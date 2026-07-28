@@ -14,6 +14,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.routes.integrations import create_router as integrations_router
 from app.routes.jobs import create_router as jobs_router
@@ -66,7 +67,12 @@ logger = logging.getLogger("main")
 
 class SPAStaticFiles(StaticFiles):
     async def get_response(self, path: str, scope):
-        response = await super().get_response(path, scope)
+        try:
+            response = await super().get_response(path, scope)
+        except StarletteHTTPException as exc:
+            if exc.status_code == 404 and "." not in Path(path).name:
+                return await super().get_response("index.html", scope)
+            raise
         if response.status_code == 404 and "." not in Path(path).name:
             return await super().get_response("index.html", scope)
         return response

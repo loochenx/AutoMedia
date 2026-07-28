@@ -848,7 +848,7 @@ class PipelineEngine:
             return "search"
         if "transfer" in state:
             return "transfer"
-        if "organize" in state:
+        if "organize" in state or state == TaskState.ORGANIZING.value:
             return "organize"
         if "strm" in state or state == TaskState.GENERATING_STRM.value:
             return "strm"

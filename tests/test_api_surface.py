@@ -1,0 +1,485 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+import uuid
+
+from fastapi.testclient import TestClient
+
+import app.main as main
+import app.routes.integrations as integration_routes
+
+
+def _client(monkeypatch):
+    monkeypatch.setattr(main.services, "bootstrap", AsyncMock())
+
+    async def no_redirect_server():
+        return None
+
+    monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
+    client = TestClient(main.app)
+    client.__enter__()
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"password": "correct-horse-battery-staple"},
+    )
+    return client, {"X-CSRF-Token": login.json()["csrfToken"]}
+
+
+def test_management_read_models_and_validation_branches(monkeypatch):
+    monkeypatch.setattr(
+        integration_routes.Pan115Client, "folders", AsyncMock(return_value=[])
+    )
+    client, headers = _client(monkeypatch)
+    try:
+        successful_gets = [
+            "/api/v1/dashboard",
+            "/api/v1/library",
+            "/api/v1/subscriptions",
+            "/api/v1/tasks",
+            "/api/v1/automations",
+            "/api/v1/resources",
+            "/api/v1/resources/stats",
+            "/api/v1/jobs/summary",
+            "/api/v1/jobs",
+            "/api/v1/jobs/track",
+            "/api/v1/drives",
+            "/api/v1/drives/115/risk-status",
+            "/api/v1/servers",
+            "/api/v1/library-mappings",
+            "/api/v1/settings",
+            "/api/v1/telegram/account",
+            "/api/v1/telegram/auth/qr/status",
+            "/api/v1/telegram/channels",
+            "/api/v1/telegram/stats",
+            "/api/v1/system/status",
+            "/api/v1/system/version",
+            "/api/v1/logs",
+        ]
+        for path in successful_gets:
+            assert client.get(path).status_code == 200, path
+        assert client.get("/dashboard").status_code == 200
+        assert client.get("/resources?state=available").status_code == 200
+        assert client.get("/assets/missing.js").status_code == 404
+
+        assert client.get("/api/v1/jobs?module=bad").status_code == 400
+        assert client.get("/api/v1/jobs?state=bad").status_code == 400
+        assert client.get("/api/v1/resources?sort=bad").status_code == 400
+        assert client.get("/api/v1/resources?accessCode=bad").status_code == 400
+        assert client.get("/api/v1/resources?sourceState=bad").status_code == 400
+        assert client.get("/api/v1/jobs/missing").status_code == 404
+        assert client.post("/api/v1/jobs/missing/retry", headers=headers).status_code == 404
+        assert client.post("/api/v1/jobs/missing/cancel", headers=headers).status_code == 404
+        assert client.get("/api/v1/resources/missing").status_code == 404
+        assert client.get("/api/v1/tasks/missing").status_code == 404
+        assert client.get("/api/v1/subscriptions/missing").status_code == 404
+        assert client.get("/api/v1/library/missing").status_code == 404
+        assert client.get("/api/v1/drives/115/folders").status_code in {200, 400}
+        assert client.get("/api/v1/servers/missing/libraries").status_code == 404
+        assert client.patch(
+            "/api/v1/telegram/channels/missing", headers=headers, json={}
+        ).status_code == 404
+        assert client.delete(
+            "/api/v1/telegram/channels/missing", headers=headers
+        ).status_code == 404
+        assert client.post(
+            "/api/v1/resources/check", headers=headers, json={"resourceIds": []}
+        ).status_code == 400
+        assert client.post(
+            "/api/v1/resources/recheck-permanent",
+            headers=headers,
+            json={"resourceIds": []},
+        ).status_code == 400
+        assert client.post(
+            "/api/v1/telegram/sync",
+            headers=headers,
+            json={"channelId": "missing", "mode": "bad"},
+        ).status_code == 400
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_subscription_resource_job_and_mapping_api_lifecycle(monkeypatch):
+    client, headers = _client(monkeypatch)
+    tmdb_id = int(uuid.uuid4().int % 1_000_000_000)
+    try:
+        created = client.post(
+            "/api/v1/subscriptions",
+            headers=headers,
+            json={
+                "title": "接口生命周期电影",
+                "tmdbId": tmdb_id,
+                "kind": "movie",
+                "category": "电影",
+            },
+        )
+        assert created.status_code == 200
+        subscription_id = created.json()["id"]
+        assert client.get(f"/api/v1/subscriptions/{subscription_id}").status_code == 200
+        assert client.put(
+            f"/api/v1/subscriptions/{subscription_id}",
+            headers=headers,
+            json={"enabled": True, "resolution": "1080p"},
+        ).status_code == 200
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/reconcile",
+            headers=headers,
+        ).status_code == 202
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/prewarm",
+            headers=headers,
+        ).status_code == 202
+
+        subscription = next(
+            item
+            for item in main.services.db_subscription_repo.fetch_all()
+            if item["id"] == subscription_id
+        )
+        task, _ = main.services.pipeline.store.create_task(subscription, 0, 0)
+        task_id = task["id"]
+        assert client.get(f"/api/v1/tasks/{task_id}").status_code == 200
+        assert client.get(f"/api/v1/tasks/{task_id}/candidates").status_code == 200
+        assert client.post(
+            f"/api/v1/tasks/{task_id}/candidates/check", headers=headers
+        ).status_code == 200
+        assert client.post(
+            "/api/v1/tasks/batch-retry",
+            headers=headers,
+            json={"taskIds": [task_id]},
+        ).status_code == 202
+
+        share_code = f"surface-{uuid.uuid4()}"
+        resource_id, origin_id = main.services.pipeline.resources.ingest(
+            "telegram",
+            "接口资源",
+            f"https://115.com/s/{share_code}",
+            source_key=f"surface:{share_code}",
+            source_name="接口频道",
+            access_code="1234",
+        )
+        assert client.get(f"/api/v1/resources/{resource_id}").status_code == 200
+        assert client.post(
+            f"/api/v1/resources/{resource_id}/origins/{origin_id}/reveal-access",
+            headers=headers,
+        ).status_code == 200
+        check = client.post(
+            "/api/v1/resources/check",
+            headers=headers,
+            json={"resourceIds": [resource_id], "force": True},
+        )
+        assert check.status_code == 202
+        job_id = check.json()["jobId"]
+        assert client.get(f"/api/v1/jobs/{job_id}").status_code == 200
+        assert client.post(
+            f"/api/v1/jobs/{job_id}/cancel", headers=headers
+        ).status_code == 200
+
+        assert client.put(
+            "/api/v1/library-mappings/电影",
+            headers=headers,
+            json={
+                "serverId": "server-id",
+                "libraryId": "library-id",
+                "libraryName": "电影库",
+            },
+        ).status_code == 200
+        assert client.put(
+            "/api/v1/library-mappings/错误分类",
+            headers=headers,
+            json={
+                "serverId": "server-id",
+                "libraryId": "library-id",
+                "libraryName": "错误",
+            },
+        ).status_code == 400
+
+        assert client.delete(
+            f"/api/v1/subscriptions/{subscription_id}", headers=headers
+        ).status_code == 200
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/restore", headers=headers
+        ).status_code == 200
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_drive_and_server_crud_with_mocked_connection_checks(monkeypatch):
+    monkeypatch.setattr(
+        integration_routes.Pan115Client, "ping", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(
+        integration_routes.EmbyClient, "ping", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(main.services, "reload_config", lambda: None)
+    client, headers = _client(monkeypatch)
+    try:
+        drive = client.post(
+            "/api/v1/drives",
+            headers=headers,
+            json={
+                "name": "测试 115",
+                "kind": "pan115",
+                "pan115": {"cookie": "UID=test"},
+            },
+        )
+        assert drive.status_code == 200
+        drive_id = drive.json()["id"]
+        assert client.put(
+            f"/api/v1/drives/{drive_id}",
+            headers=headers,
+            json={"name": "新名称", "clearCookie": True},
+        ).status_code == 200
+        assert client.delete(
+            f"/api/v1/drives/{drive_id}", headers=headers
+        ).status_code == 200
+        assert client.post(
+            "/api/v1/drives",
+            headers=headers,
+            json={"name": "错误", "kind": "unknown"},
+        ).status_code == 400
+
+        server = client.post(
+            "/api/v1/servers",
+            headers=headers,
+            json={
+                "name": "测试 Emby",
+                "url": "http://emby.invalid/",
+                "apiKey": "test-key",
+            },
+        )
+        assert server.status_code == 200
+        server_id = server.json()["id"]
+        assert client.put(
+            f"/api/v1/servers/{server_id}",
+            headers=headers,
+            json={"name": "新 Emby", "clearApiKey": True},
+        ).status_code == 200
+        assert client.delete(
+            f"/api/v1/servers/{server_id}", headers=headers
+        ).status_code == 200
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_discovery_library_task_and_automation_edges(monkeypatch):
+    class Candidate:
+        id = 880001
+
+        def to_dict(self):
+            return {"id": self.id, "title": "发现测试剧"}
+
+    tmdb = SimpleNamespace(
+        search_movie=AsyncMock(return_value=[Candidate()]),
+        search_tv=AsyncMock(return_value=[Candidate()]),
+        media_details=AsyncMock(return_value={"id": 880001, "title": "发现测试剧"}),
+    )
+    monkeypatch.setattr(main.services, "tmdb_client", tmdb)
+    client, headers = _client(monkeypatch)
+    try:
+        assert client.get(
+            "/api/v1/discovery/search?query=test&mediaType=tv"
+        ).status_code == 200
+        assert client.get(
+            "/api/v1/discovery/search?query=test&mediaType=movie"
+        ).status_code == 200
+        assert client.get(
+            "/api/v1/discovery/search?query=test&mediaType=music"
+        ).status_code == 400
+        assert client.get("/api/v1/discovery/tv/880001").status_code == 200
+        assert client.get("/api/v1/discovery/music/880001").status_code == 400
+
+        unique = int(uuid.uuid4().int % 1_000_000_000)
+        created = client.post(
+            "/api/v1/subscriptions",
+            headers=headers,
+            json={
+                "title": "详情状态测试剧",
+                "tmdbId": unique,
+                "season": 1,
+                "kind": "tv",
+                "category": "剧集",
+            },
+        )
+        assert created.status_code == 200
+        subscription_id = created.json()["id"]
+        duplicate = client.post(
+            "/api/v1/subscriptions",
+            headers=headers,
+            json={
+                "title": "重复",
+                "tmdbId": unique,
+                "season": 1,
+                "kind": "tv",
+            },
+        )
+        assert duplicate.status_code == 409
+        assert client.post(
+            "/api/v1/subscriptions",
+            headers=headers,
+            json={
+                "title": "错误偏好",
+                "tmdbId": unique + 1,
+                "kind": "movie",
+                "resolution": "16K",
+            },
+        ).status_code == 400
+        assert client.put(
+            f"/api/v1/subscriptions/{subscription_id}",
+            headers=headers,
+            json={"quality": "未知编码"},
+        ).status_code == 400
+
+        snapshots = main.services.pipeline.snapshots
+        snapshots.replace_emby_snapshot(
+            "surface-server",
+            [{
+                "id": f"media-{unique}",
+                "server_id": "surface-server",
+                "library_id": "tv-library",
+                "library_name": "剧集库",
+                "emby_item_id": f"emby-{unique}",
+                "tmdb_id": unique,
+                "title": "详情状态测试剧",
+                "kind": "tv",
+                "category": "剧集",
+            }],
+            [{
+                "server_id": "surface-server",
+                "library_id": "tv-library",
+                "series_item_id": f"emby-{unique}",
+                "emby_item_id": f"episode-{unique}-1",
+                "tmdb_id": unique,
+                "season": 1,
+                "episode": 1,
+                "title": "第一集",
+            }],
+        )
+        snapshots.replace_tmdb_episodes(
+            unique,
+            [
+                {"season": 1, "episode": 1, "title": "第一集", "aired": True},
+                {"season": 1, "episode": 2, "title": "第二集", "aired": True},
+                {"season": 1, "episode": 3, "title": "第三集", "aired": False},
+            ],
+        )
+        detail = client.get(f"/api/v1/library/media-{unique}")
+        assert detail.status_code == 200
+        assert len(detail.json()["episodes"]) == 3
+        assert detail.json()["missingEpisodeCount"] == 1
+        assert client.post(
+            f"/api/v1/library/media-{unique}/prewarm", headers=headers
+        ).status_code == 202
+        assert client.post(
+            "/api/v1/library/missing/prewarm", headers=headers
+        ).status_code == 404
+        assert client.post("/api/v1/library/sync", headers=headers).status_code == 202
+
+        subscription = next(
+            item for item in main.services.db_subscription_repo.fetch_all()
+            if item["id"] == subscription_id
+        )
+        task, _ = main.services.pipeline.store.create_task(subscription, 1, 2)
+        assert client.post(
+            f"/api/v1/tasks/{task['id']}/retry", headers=headers
+        ).status_code == 409
+        assert client.post(
+            f"/api/v1/tasks/{task['id']}/select-candidate",
+            headers=headers,
+            json={"candidateId": "missing"},
+        ).status_code == 404
+        assert client.post(
+            f"/api/v1/tasks/{task['id']}/cancel", headers=headers
+        ).status_code == 200
+
+        assert client.put(
+            "/api/v1/automations/emby.sync",
+            headers=headers,
+            json={"enabled": True, "cron": "*/15 * * * *"},
+        ).status_code == 200
+        assert client.put(
+            "/api/v1/automations/emby.sync",
+            headers=headers,
+            json={"enabled": True, "cron": "bad"},
+        ).status_code == 400
+        assert client.put(
+            "/api/v1/automations/missing",
+            headers=headers,
+            json={"enabled": True, "cron": "0 * * * *"},
+        ).status_code == 404
+        assert client.post(
+            "/api/v1/automations/emby.sync/run", headers=headers
+        ).status_code == 202
+        assert client.post(
+            "/api/v1/automations/missing/run", headers=headers
+        ).status_code == 404
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_telegram_management_api_success_paths(monkeypatch):
+    source = main.services.telegram_source
+    preview = [{
+        "status": "available",
+        "channelId": "998877",
+        "title": "接口测试频道",
+        "username": "surface_channel",
+        "kind": "public",
+        "display": "接口测试频道 · @surface_channel · 公共频道",
+        "canSave": True,
+    }]
+    monkeypatch.setattr(
+        source, "start_qr", AsyncMock(return_value={"status": "pending"})
+    )
+    monkeypatch.setattr(
+        source, "submit_2fa", AsyncMock(return_value={"status": "completed"})
+    )
+    monkeypatch.setattr(source, "logout", AsyncMock())
+    monkeypatch.setattr(source, "preview_channels", AsyncMock(return_value=preview))
+    client, headers = _client(monkeypatch)
+    try:
+        assert client.post("/api/v1/telegram/auth/qr", headers=headers).status_code == 200
+        assert client.post(
+            "/api/v1/telegram/auth/2fa",
+            headers=headers,
+            json={"password": "secret"},
+        ).status_code == 200
+        assert client.post(
+            "/api/v1/telegram/auth/logout", headers=headers
+        ).status_code == 200
+        assert client.post(
+            "/api/v1/telegram/channels/preview",
+            headers=headers,
+            json={"raw": "@surface_channel"},
+        ).status_code == 200
+        added = client.post(
+            "/api/v1/telegram/channels",
+            headers=headers,
+            json={
+                "raw": "@surface_channel",
+                "category": "影视",
+                "trustScore": 88,
+            },
+        )
+        assert added.status_code == 200
+        channel = next(
+            item for item in added.json()["channels"]
+            if item["channelId"] == "998877"
+        )
+        assert client.patch(
+            f"/api/v1/telegram/channels/{channel['id']}",
+            headers=headers,
+            json={"enabled": False, "trustScore": 120, "category": "精选"},
+        ).status_code == 200
+        assert client.post(
+            "/api/v1/telegram/sync",
+            headers=headers,
+            json={"channelId": channel["id"], "mode": "incremental"},
+        ).status_code == 202
+        assert client.post(
+            "/api/v1/telegram/index/clear",
+            headers=headers,
+            json={"channelId": channel["id"]},
+        ).status_code == 202
+        assert client.delete(
+            f"/api/v1/telegram/channels/{channel['id']}", headers=headers
+        ).status_code == 200
+    finally:
+        client.__exit__(None, None, None)

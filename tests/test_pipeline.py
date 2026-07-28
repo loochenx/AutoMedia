@@ -13,7 +13,13 @@ from app.domain import (
     EpisodeFileMatcher,
     MissingEpisodeCalculator,
     TaskState,
+    has_auto_exclusion,
+    library_status,
     library_snapshot_status,
+    normalize_resource_url,
+    normalize_share_url,
+    resource_access_code,
+    resource_url_with_access,
 )
 from app.pipeline_store import PipelineStore, SnapshotStore, iso, utcnow
 from app.services.pansou import PansouSearchEngine, PansouSearchError
@@ -413,3 +419,198 @@ def test_transient_failed_transfer_relinks_task_to_replacement_job(tmp_path):
     assert replacement["id"] != first["id"]
     assert [item["id"] for item in store.tasks_for_transfer(first["id"])] == []
     assert [item["id"] for item in store.tasks_for_transfer(replacement["id"])] == [task["id"]]
+
+
+def test_domain_helpers_and_state_classification_cover_edge_cases():
+    assert normalize_resource_url("HTTPS://EXAMPLE.COM/a?b=2&a=1#fragment") == (
+        "https://example.com/a?a=1&b=2"
+    )
+    assert normalize_resource_url("not-a-url") == "not-a-url"
+    assert normalize_resource_url("http://[") == "http://["
+    assert normalize_share_url(
+        "HTTPS://115.COM/s/abc/?password=1234&foo=bar#fragment"
+    ) == "https://115.com/s/abc?foo=bar"
+    assert normalize_share_url("share-code") == "share-code"
+    assert normalize_share_url("http://[") == "http://["
+    assert resource_access_code("https://115.com/s/a?p= 1234 ") == "1234"
+    assert resource_access_code("http://[") is None
+    assert resource_url_with_access("https://115.com/s/a?foo=1", None) == (
+        "https://115.com/s/a?foo=1"
+    )
+    assert resource_url_with_access("https://115.com/s/a?foo=1", "1234") == (
+        "https://115.com/s/a?foo=1&password=1234"
+    )
+    assert has_auto_exclusion("测试剧集 预告片") is True
+    assert has_auto_exclusion("测试剧集 正片") is False
+
+    full_season = CandidateMatcher.evaluate(
+        "测试剧集 S01 全12集 2160p", ["测试剧集"], 1, 8, "tv"
+    )
+    assert full_season["high_confidence"] is True
+    assert CandidateQuality.inspect("720p HDR AVC") == {
+        "resolution": "720p",
+        "video_codec": "AVC",
+        "dynamic_range": "HDR",
+    }
+    assert CandidateQuality.inspect("unknown") == {
+        "resolution": None,
+        "video_codec": None,
+        "dynamic_range": None,
+    }
+    assert EpisodeFileMatcher.score("", 1, 1) == 0
+    assert EpisodeFileMatcher.score("/测试剧集/README.txt", 1, 1) == 0
+    assert library_status("tv", 2, 0, True) == "importing"
+    assert library_status("tv", 0, 0, False) == "not_in_library"
+    assert library_status("tv", 2, 1, False) == "partial"
+    assert library_status("movie", 1, 0, False) == "complete"
+    assert library_status("tv", 2, 0, False, ended=True) == "complete"
+    assert library_status("tv", 2, 0, False) == "current_complete"
+
+
+def test_pipeline_store_edge_paths_and_snapshot_keyset_pagination(tmp_path):
+    conn = database(tmp_path)
+    sub = subscription()
+    SubscriptionRepo(conn).add(sub)
+    store = PipelineStore(conn)
+    task, _ = store.create_task(sub, 1, 3)
+
+    assert store.set_fields(task["id"])["id"] == task["id"]
+    with pytest.raises(ValueError, match="invalid task transition"):
+        store.transition(task["id"], TaskState.COMPLETED, "test", "非法跳转")
+    store.transition(task["id"], TaskState.SEARCHING, "search", "搜索")
+    with pytest.raises(ValueError, match="不能安全取消"):
+        store.cancel(task["id"])
+    store.fail(
+        task["id"], "search", "no_result", "无结果", True, TaskState.PENDING_SEARCH
+    )
+    assert [item["id"] for item in store.list_tasks(failure_stage="search")] == [
+        task["id"]
+    ]
+
+    assert store.link_health_for([]) == {}
+    store.cache_link_health([])
+    assert store.known_invalid_resources([]) == set()
+    expired_url = "https://115.com/s/expired-cache"
+    store.cache_link_health(
+        [
+            {
+                "url": expired_url,
+                "state": "bad",
+                "expires_at": iso(utcnow() - timedelta(days=31)),
+            }
+        ]
+    )
+    assert store.prune_link_health() == 1
+
+    candidate = store.replace_candidates(
+        task["id"], [{"title": "测试资源", "url": "https://115.com/s/test"}]
+    )[0]
+    with conn:
+        conn.execute(
+            """UPDATE resource_candidate
+               SET sources_json = '{', match_reasons_json = '{' WHERE id = ?""",
+            (candidate["id"],),
+        )
+    malformed = store.candidates(task["id"])[0]
+    assert malformed["sources"] == []
+    assert malformed["match_reasons"] == []
+    selected = store.select_candidate(task["id"], candidate["id"], force=True)
+    assert selected["state"] == TaskState.PENDING_TRANSFER.value
+    assert store.selected_candidate(task["id"])["transfer_url"] == candidate["url"]
+    assert store.known_invalid_resources([candidate["url"]]) == set()
+
+    store.save_pansou_runtime(healthy=1, last_checked_at=iso())
+    assert store.pansou_runtime()["healthy"] == 1
+    store.save_pansou_runtime(healthy=0)
+    assert store.pansou_runtime()["healthy"] == 0
+
+    snapshots = SnapshotStore(conn)
+    snapshots.replace_emby_snapshot(
+        "emby-1",
+        [
+            {
+                "id": "media-a",
+                "library_id": "lib-movie",
+                "library_name": "电影",
+                "emby_item_id": "emby-a",
+                "tmdb_id": 201,
+                "title": "阿尔法",
+                "kind": "movie",
+            },
+            {
+                "id": "media-b",
+                "library_id": "lib-tv",
+                "library_name": "剧集",
+                "emby_item_id": "emby-b",
+                "tmdb_id": 100,
+                "title": "测试剧集",
+                "kind": "tv",
+            },
+            {
+                "id": "media-c",
+                "library_id": "lib-movie",
+                "library_name": "电影",
+                "emby_item_id": "emby-c",
+                "tmdb_id": 202,
+                "title": "终章",
+                "kind": "movie",
+            },
+        ],
+        [
+            {
+                "id": "episode-1",
+                "library_id": "lib-tv",
+                "series_item_id": "emby-b",
+                "season_item_id": "season-1",
+                "emby_item_id": "emby-episode-1",
+                "tmdb_id": 100,
+                "season": 1,
+                "episode": 1,
+                "title": "第一集",
+            }
+        ],
+    )
+    assert len(snapshots.media()) == 3
+    first_page = snapshots.media_page(limit=1)
+    assert first_page["total"] == 3
+    assert first_page["nextCursor"]
+    second_page = snapshots.media_page(cursor=first_page["nextCursor"], limit=1)
+    assert second_page["items"][0]["id"] != first_page["items"][0]["id"]
+    assert snapshots.media_page(cursor="not-a-cursor", limit=100)["total"] == 3
+    assert snapshots.media_page(query="阿尔", kind="movie", library_id="lib-movie")[
+        "items"
+    ][0]["id"] == "media-a"
+    assert snapshots.media_page(status="complete")["total"] == 2
+    assert snapshots.media_by_tmdb(201)["id"] == "media-a"
+    assert snapshots.media_by_tmdb(100, "tv")["id"] == "media-b"
+    assert snapshots.media_item("emby-b")["id"] == "media-b"
+    assert snapshots.present_episodes(100) == {(1, 1)}
+    assert snapshots.episodes_for_item({"tmdb_id": 100})[0]["id"] == "episode-1"
+    assert snapshots.episodes_for_item(
+        {"tmdb_id": None, "emby_item_id": "emby-b"}
+    )[0]["id"] == "episode-1"
+
+    snapshots.replace_tmdb_episodes(
+        100,
+        [
+            {
+                "season": 1,
+                "episode": 1,
+                "title": "第一集",
+                "air_date": "2026-01-01",
+                "aired": True,
+            },
+            {
+                "season": 1,
+                "episode": 2,
+                "title": "第二集",
+                "air_date": "2026-08-01",
+                "aired": False,
+            },
+        ],
+    )
+    assert snapshots.aired_episodes(100) == {(1, 1)}
+    assert snapshots.tmdb_cache_fetched_at(100) is not None
+    assert snapshots.tmdb_season_fetched_at(100, 1) is not None
+    assert snapshots.tmdb_cache_fetched_at(999) is None
+    assert snapshots.tmdb_season_fetched_at(999, 1) is None

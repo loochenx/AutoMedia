@@ -317,3 +317,183 @@ def test_resource_link_check_and_permanent_recheck_restore_share(tmp_path):
     assert client.validate_share.await_count == 1
     assert resources.resource_detail(resource_id)["permanentState"] is None
     assert connection.execute("SELECT COUNT(*) FROM transfer_job").fetchone()[0] == 0
+
+
+def test_all_job_handlers_and_read_model_variants(tmp_path):
+    connection = database(tmp_path)
+    repo = SubscriptionRepo(connection)
+    subscription = {
+        "id": "sub-all-handlers",
+        "title": "作业处理测试剧",
+        "tmdb_id": 49001,
+        "season": 1,
+        "kind": "tv",
+        "enabled": True,
+        "start_episode": 1,
+        "category": "剧集",
+    }
+    repo.add(subscription)
+    pipeline_store = PipelineStore(connection)
+    resources = ResourceCatalog(connection)
+
+    class FullPipeline:
+        def __init__(self):
+            self.subscription_repo = repo
+            self.store = pipeline_store
+            self.resources = resources
+
+        async def sync_library_and_prewarm(self, force=False):
+            return {"force": force}
+
+        async def reconcile_subscription(self, item):
+            pipeline_store.create_task(item, 1, 1)
+            return {"created": 1}
+
+        def prewarm_subscription(self, item, priority, reason, force):
+            assert item["id"] == subscription["id"]
+            resources.schedule_fetch(
+                "pansou", item["title"], "tv", 1,
+                priority=priority, reason=reason, force=force,
+            )
+
+        async def _process_resource_fetch(self):
+            with connection:
+                connection.execute(
+                    """UPDATE resource_fetch_job
+                          SET state = 'completed', completed_at = ?, updated_at = ?
+                        WHERE state = 'pending'""",
+                    (iso(), iso()),
+                )
+
+    class FullTelegram:
+        def __init__(self):
+            self.cleared = []
+
+        def enqueue_sync(self, channel_id, mode):
+            channel = connection.execute(
+                "SELECT id FROM telegram_channel WHERE channel_id = ?",
+                (channel_id,),
+            ).fetchone()
+            internal_id = channel["id"]
+            job_id = f"tg-{mode}"
+            now = iso()
+            with connection:
+                connection.execute(
+                    """INSERT OR REPLACE INTO telegram_sync_job
+                       (id, channel_id, mode, state, priority, limit_count,
+                        next_run_at, created_at, updated_at, completed_at)
+                       VALUES (?, ?, ?, 'completed', 20, 100, ?, ?, ?, ?)""",
+                    (job_id, internal_id, mode, now, now, now, now),
+                )
+                connection.execute(
+                    """INSERT INTO telegram_sync_event
+                       (id, channel_id, kind, status, message_count,
+                        resource_count, created_at)
+                       VALUES (?, ?, ?, 'success', 23, 2, ?)""",
+                    (f"event-{mode}", internal_id, mode, now),
+                )
+            return {"id": job_id, "created": True}
+
+        async def process_one_sync(self, progress=None, cancel_check=None):
+            return False
+
+        def clear_index(self, channel_id=None):
+            self.cleared.append(channel_id)
+            return {"messages": 2, "origins": 1}
+
+    now = iso()
+    with connection:
+        connection.execute(
+            """INSERT INTO telegram_channel
+               (id, channel_id, title, kind, trust_score, enabled,
+                access_state, created_at, updated_at)
+               VALUES ('channel-row', '123456', '测试频道', 'public', 50, 1,
+                       'available', ?, ?)""",
+            (now, now),
+        )
+
+    pipeline = FullPipeline()
+    telegram = FullTelegram()
+    center = JobCenter(connection, pipeline, telegram)
+
+    async def execute_public_job(job_id):
+        acquired = center.store.acquire()
+        assert acquired["id"] == job_id
+        await center._execute(acquired)
+        current = center.store.get(job_id)
+        if current["state"] == "running":
+            center.store.finish(job_id, "succeeded", "测试完成")
+
+    prewarm = center.enqueue_prewarm(subscription["id"])["jobId"]
+    asyncio.run(execute_public_job(prewarm))
+    assert center.store.get(prewarm)["state"] == "succeeded"
+    assert center.store.relations(prewarm)[0]["item_type"] == "resource_fetch"
+
+    search_task, _ = pipeline_store.create_task(subscription, 1, 2)
+    pansou = center.enqueue_resource_search(
+        search_task["id"], "另一个标题", "tv", 1, source="manual"
+    )["jobId"]
+    asyncio.run(execute_public_job(pansou))
+    assert center.store.get(pansou)["state"] == "succeeded"
+
+    sync = center.enqueue_telegram_sync("123456", "backfill")["jobId"]
+    asyncio.run(execute_public_job(sync))
+    assert center.store.get(sync)["progress_current"] == 23
+
+    clear = center.enqueue_index_clear("123456")["jobId"]
+    asyncio.run(execute_public_job(clear))
+    assert telegram.cleared == ["123456"]
+
+    task = pipeline_store.list_tasks(subscription_id=subscription["id"])[0]
+    pipeline_store.transition(
+        task["id"], TaskState.SEARCHING, "search", "开始测试检索"
+    )
+    pipeline_store.fail(
+        task["id"], "search", "test", "测试失败", True,
+        TaskState.PENDING_SEARCH,
+    )
+    retry = center.enqueue_batch_retry([task["id"]])["jobId"]
+    asyncio.run(execute_public_job(retry))
+    assert center.store.relations(retry)[0]["item_type"] == "pipeline_task"
+
+    assert center.enqueue_automation("emby.sync", "scheduled")["jobId"]
+    assert center.enqueue_automation(
+        "subscription.reconcile", "scheduled"
+    )["jobId"]
+    with pytest.raises(KeyError):
+        center.enqueue_automation("unknown", "manual")
+    unknown = center.store.enqueue(
+        module="system", kind="unknown", title="未知作业", source="manual",
+        target_type="system", target_id="unknown",
+    )["job"]
+    with pytest.raises(RuntimeError, match="不支持"):
+        asyncio.run(center._execute(unknown))
+
+    read = JobReadModel(connection, pipeline, center.store)
+    summary = read.summary()
+    assert set(summary["modules"]) == {"media", "resources", "sync", "system"}
+    page = read.list(limit=2)
+    assert len(page["items"]) == 2
+    assert page["nextCursor"]
+    second_page = read.list(cursor=page["nextCursor"], limit=20)
+    assert second_page["items"]
+    assert read._decode_cursor("invalid") == (None, None, None)
+    assert read._timestamp(None) == 0
+    assert read._timestamp("invalid") == 0
+
+    resource_child = connection.execute(
+        "SELECT * FROM resource_fetch_job LIMIT 1"
+    ).fetchone()
+    resource_detail = read.detail(f"resource:{resource_child['id']}")
+    assert resource_detail["module"] == "resources"
+    telegram_detail = read.detail("telegram:tg-backfill")
+    assert telegram_detail["module"] == "sync"
+    with pytest.raises(KeyError):
+        read.detail("resource:missing")
+    with pytest.raises(KeyError):
+        read.detail("telegram:missing")
+    with pytest.raises(ValueError):
+        read.retry("resource:child")
+    with pytest.raises(ValueError):
+        read.cancel("telegram:child")
+    connection.close()

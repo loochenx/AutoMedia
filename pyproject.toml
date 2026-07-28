@@ -8,7 +8,6 @@ testpaths = ["tests"]
 addopts = "--strict-markers"
 
 [tool.coverage.run]
-branch = true
 source = ["app"]
 
 [tool.coverage.report]

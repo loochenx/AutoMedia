@@ -1,6 +1,9 @@
+import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import uuid
 
+import pytest
 from fastapi.testclient import TestClient
 
 import app.main as main
@@ -11,6 +14,7 @@ from app.config import (
     save_config_and_secrets,
 )
 from app.domain import TaskState
+from app.services.settings import SettingsApplicationService
 
 
 def authenticated_client(monkeypatch):
@@ -177,3 +181,70 @@ def test_settings_file_publish_failure_restores_both_documents(monkeypatch):
         raise AssertionError("预期设置发布失败")
     assert AppPaths.CONFIG.read_bytes() == config_before
     assert AppPaths.SECRETS.read_bytes() == secrets_before
+
+
+def test_settings_service_secret_merge_clear_and_validation(monkeypatch):
+    runtime = SimpleNamespace(config=AppConfig(), reload_config=lambda: None)
+    service = SettingsApplicationService(runtime)
+    saved = []
+    monkeypatch.setattr(
+        "app.services.settings.CredentialStore.load",
+        lambda: {
+            "tmdb.api_key": "old-tmdb",
+            "telegram.bot.token": "old-bot",
+            "pansou.api_token": "old-pansou",
+            "telegram.bot.chat.default": "old-chat",
+        },
+    )
+    monkeypatch.setattr(
+        "app.services.settings.save_config_and_secrets",
+        lambda config, secrets: saved.append((config, dict(secrets))),
+    )
+    monkeypatch.setattr(
+        "app.services.settings.TMDBClient.ping", AsyncMock(return_value=False)
+    )
+    target, warning = asyncio.run(service.update({
+        "redirectBaseURL": "https://media.example.test",
+        "strmMode": "full",
+        "resourcePrewarmScope": "missing",
+        "tempDir": "/incoming",
+        "targetDir": "/Media",
+        "localMediaRoot": "/media",
+        "tmdbAPIKey": "new-tmdb",
+        "tgBotToken": "new-bot",
+        "pansouToken": "new-pansou",
+        "tgChatId": " 9988 ",
+        "telegramAPIId": "12345678",
+        "telegramAPIHash": "12345678901234567890abcdef",
+    }))
+    assert target.redirectBaseURL == "https://media.example.test"
+    assert warning and "TMDB" in warning
+    assert saved[-1][1]["telegram.bot.chat.default"] == "9988"
+    assert saved[-1][1]["telegram.user.api_id"] == "12345678"
+
+    asyncio.run(service.update({
+        "clearTMDBAPIKey": True,
+        "clearTgBotToken": True,
+        "clearPansouToken": True,
+        "clearTelegramAPICredentials": True,
+        "tgChatId": "",
+    }))
+    cleared = saved[-1][1]
+    assert "tmdb.api_key" not in cleared
+    assert "telegram.bot.token" not in cleared
+    assert "pansou.api_token" not in cleared
+    assert "telegram.user.api_id" not in cleared
+    assert "telegram.bot.chat.default" not in cleared
+
+    invalid_values = [
+        {"redirectBaseURL": "javascript:bad"},
+        {"strmMode": "unknown"},
+        {"resourcePrewarmScope": "everything"},
+        {"tempDir": "relative"},
+        {"targetDir": "relative"},
+        {"localMediaRoot": "relative"},
+        {"telegramAPIId": "bad", "telegramAPIHash": "short"},
+    ]
+    for values in invalid_values:
+        with pytest.raises(ValueError):
+            asyncio.run(service.update(values))
