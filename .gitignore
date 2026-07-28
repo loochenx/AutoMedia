@@ -1,0 +1,30 @@
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+
+# Local configuration and persistent runtime data
+.env
+*.local
+data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+:memory:
+:memory:-shm
+:memory:-wal
+
+# Build and editor artifacts
+build/
+dist/
+.idea/
+.vscode/
+.claude/

@@ -1,0 +1,170 @@
+import asyncio
+import sqlite3
+
+import httpx
+import pytest
+
+from app.db import Database
+from app.services.pan115 import (
+    Pan115AccessCodeError, Pan115Client, Pan115ShareInvalidError,
+    Pan115ShareUncertainError,
+)
+from app.services.pan115_guard import Pan115CircuitOpenError, Pan115RequestCoordinator
+
+
+def database(tmp_path):
+    connection = sqlite3.connect(tmp_path / "guard.sqlite", check_same_thread=False)
+    connection.row_factory = sqlite3.Row
+    Database.run_migrations(connection)
+    return connection
+
+
+def test_guard_serializes_and_applies_read_write_intervals(tmp_path, monkeypatch):
+    clock = {"value": 100.0}
+    calls = []
+
+    async def fake_sleep(seconds):
+        clock["value"] += seconds
+
+    monkeypatch.setattr("app.services.pan115_guard.time.monotonic", lambda: clock["value"])
+    monkeypatch.setattr("app.services.pan115_guard.asyncio.sleep", fake_sleep)
+
+    async def scenario():
+        coordinator = Pan115RequestCoordinator("drive-spacing", database(tmp_path))
+        async def operation(label):
+            calls.append((label, clock["value"]))
+            return label
+        await coordinator.execute(lambda: operation("read-1"), kind="read")
+        await coordinator.execute(lambda: operation("write"), kind="write")
+        await coordinator.execute(lambda: operation("read-2"), kind="read")
+        await coordinator.close()
+
+    asyncio.run(scenario())
+    assert calls[1][1] - calls[0][1] >= 3.0
+    assert calls[2][1] - calls[1][1] >= 1.0
+
+
+def test_access_code_error_is_not_classified_as_permanent(monkeypatch):
+    response = httpx.Response(
+        200,
+        request=httpx.Request("POST", "https://webapi.115.com/share/receive"),
+        json={"state": False, "error": "提取码错误"},
+    )
+
+    async def fake_request(*args, **kwargs):
+        return response
+
+    async def scenario():
+        client = Pan115Client("drive-bad-code", "115", {"cookie": "UID=test"})
+        monkeypatch.setattr(client, "_request", fake_request)
+        with pytest.raises(Pan115AccessCodeError):
+            await client.share_receive("share-code", "wrong", "target-cid")
+
+    asyncio.run(scenario())
+
+
+def test_guard_opens_circuit_on_429_and_persists_state(tmp_path):
+    connection = database(tmp_path)
+
+    async def scenario():
+        coordinator = Pan115RequestCoordinator("drive-risk", connection)
+        request = httpx.Request("GET", "https://webapi.115.com/files")
+        response = httpx.Response(429, request=request, text="请求频繁")
+        with pytest.raises(Pan115CircuitOpenError) as caught:
+            await coordinator.execute(lambda: asyncio.sleep(0, result=response))
+        assert 1700 <= caught.value.retry_after <= 1800
+        with pytest.raises(Pan115CircuitOpenError):
+            await coordinator.execute(lambda: asyncio.sleep(0, result="never"))
+        row = connection.execute(
+            "SELECT circuit_state, risk_count FROM pan115_runtime_state WHERE drive_id = ?",
+            ("drive-risk",),
+        ).fetchone()
+        assert row["circuit_state"] == "open"
+        assert row["risk_count"] == 1
+        await coordinator.close()
+
+    asyncio.run(scenario())
+
+
+def test_guard_cache_can_be_invalidated_after_write(tmp_path):
+    async def scenario():
+        coordinator = Pan115RequestCoordinator("drive-cache", database(tmp_path))
+        calls = {"count": 0}
+
+        async def operation():
+            calls["count"] += 1
+            return calls["count"]
+
+        first = await coordinator.execute(operation, cache_key="list:42", cache_ttl=120)
+        cached = await coordinator.execute(operation, cache_key="list:42", cache_ttl=120)
+        coordinator.invalidate_cache("list:42")
+        refreshed = await coordinator.execute(operation, cache_key="list:42", cache_ttl=120)
+        await coordinator.close()
+        return first, cached, refreshed
+
+    assert asyncio.run(scenario()) == (1, 1, 2)
+
+
+def test_unavailable_share_never_enters_transfer_polling(monkeypatch):
+    response = httpx.Response(
+        200,
+        request=httpx.Request("POST", "https://webapi.115.com/share/receive"),
+        json={"state": False, "error": "分享已取消"},
+    )
+    async def fake_request(*args, **kwargs):
+        return response
+
+    async def scenario():
+        client = Pan115Client("drive-invalid-share", "115", {"cookie": "UID=test"})
+        monkeypatch.setattr(client, "_request", fake_request)
+        with pytest.raises(Pan115ShareInvalidError):
+            await client.share_receive("share-code", "", "target-cid")
+
+    asyncio.run(scenario())
+
+
+def test_ambiguous_share_error_is_not_persistable_as_permanent(monkeypatch):
+    response = httpx.Response(
+        200,
+        request=httpx.Request("POST", "https://webapi.115.com/share/receive"),
+        json={"state": False, "error": "参数错误或资源不存在"},
+    )
+
+    async def fake_request(*args, **kwargs):
+        return response
+
+    async def scenario():
+        client = Pan115Client("drive-uncertain", "115", {"cookie": "UID=test"})
+        monkeypatch.setattr(client, "_request", fake_request)
+        with pytest.raises(Pan115ShareUncertainError):
+            await client.share_receive("share-code", "", "target-cid")
+
+    asyncio.run(scenario())
+
+
+def test_read_only_share_validation_uses_guarded_snap_endpoint(monkeypatch):
+    response = httpx.Response(
+        200,
+        request=httpx.Request("GET", "https://webapi.115.com/share/snap"),
+        json={"state": True, "data": {"count": 1}},
+    )
+    captured = {}
+
+    async def fake_request(method, url, **kwargs):
+        captured.update({"method": method, "url": url, **kwargs})
+        return response
+
+    async def scenario():
+        client = Pan115Client("drive-recheck", "115", {"cookie": "UID=test"})
+        monkeypatch.setattr(client, "_request", fake_request)
+        result = await client.validate_share(
+            "https://115.com/s/share-code?password=2468"
+        )
+        assert result["state"] == "ok"
+
+    asyncio.run(scenario())
+    assert captured["method"] == "GET"
+    assert captured["url"].endswith("/share/snap")
+    assert captured["kind"] == "read"
+    assert captured["priority"] == 10
+    assert captured["params"]["receive_code"] == "2468"

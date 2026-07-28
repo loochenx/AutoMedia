@@ -1,0 +1,178 @@
+from typing import Any, List, Optional
+
+import io
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import Response
+from pydantic import BaseModel
+
+from app.api_utils import to_camel
+
+
+class ChannelInput(BaseModel):
+    raw: str
+    category: Optional[str] = None
+    trustScore: int = 50
+
+
+class ChannelUpdate(BaseModel):
+    category: Optional[str] = None
+    trustScore: Optional[int] = None
+    enabled: Optional[bool] = None
+
+
+class SyncRequest(BaseModel):
+    channelId: str
+    mode: str = "incremental"
+
+
+class TwoFactorRequest(BaseModel):
+    password: str
+
+
+class IndexClearRequest(BaseModel):
+    channelId: Optional[str] = None
+
+
+def create_router(services: Any) -> APIRouter:
+    router = APIRouter(prefix="/api/v1/telegram")
+
+    @router.get("/account")
+    def account():
+        return services.telegram_source.account_state()
+
+    @router.post("/auth/qr")
+    async def start_qr():
+        try:
+            return await services.telegram_source.start_qr()
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        except RuntimeError as exc:
+            raise HTTPException(502, str(exc)) from None
+
+    @router.get("/auth/qr/status")
+    def qr_status():
+        return services.telegram_source.account_state()
+
+    @router.get("/auth/qr/image")
+    def qr_image():
+        qr = services.telegram_source._qr
+        if not qr or services.telegram_source.account_state()["status"] != "pending":
+            raise HTTPException(404, "二维码不存在或已过期")
+        try:
+            import qrcode
+            image = qrcode.make(qr.url)
+            output = io.BytesIO()
+            image.save(output, format="PNG")
+            return Response(
+                output.getvalue(), media_type="image/png",
+                headers={"Cache-Control": "no-store"},
+            )
+        except ImportError:
+            raise HTTPException(503, "二维码组件未安装") from None
+
+    @router.post("/auth/2fa")
+    async def submit_2fa(payload: TwoFactorRequest):
+        try:
+            return await services.telegram_source.submit_2fa(payload.password)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+
+    @router.post("/auth/logout")
+    async def logout():
+        await services.telegram_source.logout()
+        return {"status": "ok"}
+
+    @router.post("/channels/preview")
+    async def preview(payload: ChannelInput):
+        try:
+            return await services.telegram_source.preview_channels(payload.raw)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+
+    @router.post("/channels")
+    async def add_channels(payload: ChannelInput):
+        try:
+            previews = await services.telegram_source.preview_channels(payload.raw)
+            count = services.telegram_source.upsert_channels(
+                previews, payload.category, payload.trustScore
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        if not count:
+            raise HTTPException(409, "没有可保存的频道，请先在官方 Telegram 客户端加入")
+        return {"status": "ok", "saved": count, "channels": to_camel(services.telegram_source.channels())}
+
+    @router.get("/channels")
+    def channels():
+        return to_camel(services.telegram_source.channels())
+
+    @router.patch("/channels/{channel_id}")
+    def update_channel(channel_id: str, payload: ChannelUpdate):
+        row = services.db_conn.execute(
+            "SELECT id FROM telegram_channel WHERE id = ? OR channel_id = ?",
+            (channel_id, channel_id),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "频道不存在")
+        values = payload.model_dump(exclude_unset=True)
+        mapping = {"trustScore": "trust_score"}
+        allowed = {"category", "trustScore", "enabled"}
+        with services.db_conn:
+            for key, value in values.items():
+                if key not in allowed:
+                    continue
+                if key == "trustScore":
+                    value = max(0, min(int(value), 100))
+                if key == "enabled":
+                    value = int(bool(value))
+                services.db_conn.execute(
+                    f"UPDATE telegram_channel SET {mapping.get(key, key)} = ?, updated_at = datetime('now') WHERE id = ?",
+                    (value, row["id"]),
+                )
+        return {"status": "ok"}
+
+    @router.delete("/channels/{channel_id}")
+    def delete_channel(channel_id: str):
+        row = services.db_conn.execute(
+            "SELECT id FROM telegram_channel WHERE id = ? OR channel_id = ?",
+            (channel_id, channel_id),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "频道不存在")
+        with services.db_conn:
+            services.db_conn.execute(
+                "DELETE FROM telegram_channel WHERE id = ?", (row["id"],)
+            )
+        return {"status": "ok"}
+
+    @router.post("/sync")
+    def sync(payload: SyncRequest, response: Response):
+        if payload.mode not in {"incremental", "backfill"}:
+            raise HTTPException(400, "同步模式无效")
+        try:
+            response.status_code = 202
+            return services.jobs.enqueue_telegram_sync(
+                payload.channelId, payload.mode, "manual"
+            )
+        except KeyError:
+            raise HTTPException(404, "频道不存在") from None
+
+    @router.get("/stats")
+    def stats():
+        return {
+            **services.telegram_source.account_state(),
+            **services.telegram_source.stats(),
+        }
+
+    @router.post("/index/clear")
+    def clear_index(payload: IndexClearRequest, response: Response):
+        try:
+            response.status_code = 202
+            return services.jobs.enqueue_index_clear(
+                payload.channelId, "manual"
+            )
+        except KeyError:
+            raise HTTPException(404, "频道不存在") from None
+
+    return router

@@ -1,0 +1,206 @@
+import os
+import json
+import logging
+import tempfile
+from typing import Dict, Any, List, Optional
+from pathlib import Path
+
+# All files created by the service are owner-only by default, including SQLite
+# journal files created internally by sqlite3.
+os.umask(0o077)
+
+# Setup logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="[%(asctime)s] [%(name)s] %(levelname)s: %(message)s",
+    datefmt="%Y-%m-%dT%H:%M:%S"
+)
+logger = logging.getLogger("config")
+
+class AppPaths:
+    ROOT = Path(os.environ.get("MEDIAVAULT_DATA_DIR", "/data")).resolve()
+    DB = ROOT / "mediavault.sqlite"
+    CONFIG = ROOT / "config.json"
+    SECRETS = ROOT / "secrets.json"
+    SESSION_KEY = ROOT / "session.key"
+    TELEGRAM_SESSION_KEY = ROOT / "telegram-session.key"
+    TELEGRAM_SESSION = ROOT / "telegram-session.enc"
+    LOGS = ROOT / "logs"
+    CACHE = ROOT / "cache"
+    STRM = ROOT / "strm"
+    BACKUP = ROOT / "backups"
+
+    @classmethod
+    def ensure(cls):
+        for path in [cls.ROOT, cls.LOGS, cls.CACHE, cls.STRM, cls.BACKUP]:
+            path.mkdir(parents=True, exist_ok=True)
+            try:
+                path.chmod(0o700)
+            except OSError:
+                pass
+
+# Ensure folders exist right away
+AppPaths.ensure()
+
+class CredentialStore:
+    """Replaces KeychainHelper by storing credentials in a local secrets.json file."""
+
+    @classmethod
+    def load(cls) -> Dict[str, str]:
+        if not AppPaths.SECRETS.exists():
+            return {}
+        try:
+            _restrict_file_permissions(AppPaths.SECRETS)
+            with open(AppPaths.SECRETS, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception as e:
+            logger.error(f"Failed to load secrets: {e}")
+            return {}
+
+    @classmethod
+    def save(cls, data: Dict[str, str]):
+        try:
+            AppPaths.ensure()
+            _atomic_json_write(AppPaths.SECRETS, data)
+        except Exception as e:
+            logger.error(f"Failed to save secrets: {e}")
+            raise
+
+    @classmethod
+    def get(cls, key: str) -> Optional[str]:
+        return cls.load().get(key)
+
+    @classmethod
+    def set(cls, key: str, value: str):
+        data = cls.load()
+        data[key] = value
+        cls.save(data)
+
+    @classmethod
+    def delete(cls, key: str):
+        data = cls.load()
+        if key in data:
+            del data[key]
+            cls.save(data)
+
+    @classmethod
+    def delete_all(cls):
+        cls.save({})
+
+
+class AppConfig:
+    def __init__(self,
+                 redirectBaseURL: str = "http://127.0.0.1:11580",
+                 tmdbAPIKey: Optional[str] = None,
+                 strReplaceRules: Optional[List[Dict[str, Any]]] = None,
+                 strmMode: str = "incremental",
+                 pansouAPIAddress: Optional[str] = "http://192.168.0.4:805",
+                 monitoredTgChannels: Optional[str] = None,
+                 httpProxy: Optional[str] = None,
+                 tempDir: str = "/115暂存",
+                 targetDir: str = "/Media",
+                 localMediaRoot: str = "/media",
+                 scrapeMode: str = "emby",
+                 enableTgNotify: bool = True,
+                 resourcePrewarmScope: str = "subscriptions"):
+        self.redirectBaseURL = redirectBaseURL
+        self.tmdbAPIKey = tmdbAPIKey
+        self.strReplaceRules = strReplaceRules or []
+        self.strmMode = strmMode
+        self.pansouAPIAddress = pansouAPIAddress
+        self.monitoredTgChannels = monitoredTgChannels
+        self.httpProxy = httpProxy
+        self.tempDir = tempDir
+        self.targetDir = targetDir
+        self.localMediaRoot = localMediaRoot
+        self.scrapeMode = scrapeMode
+        self.enableTgNotify = enableTgNotify
+        self.resourcePrewarmScope = resourcePrewarmScope
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "redirectBaseURL": self.redirectBaseURL,
+            "strReplaceRules": self.strReplaceRules,
+            "strmMode": self.strmMode,
+            "pansouAPIAddress": self.pansouAPIAddress,
+            "monitoredTgChannels": self.monitoredTgChannels,
+            "httpProxy": self.httpProxy,
+            "tempDir": self.tempDir,
+            "targetDir": self.targetDir,
+            "localMediaRoot": self.localMediaRoot,
+            "scrapeMode": self.scrapeMode,
+            "enableTgNotify": self.enableTgNotify,
+            "resourcePrewarmScope": self.resourcePrewarmScope,
+        }
+
+    @classmethod
+    def load(cls) -> "AppConfig":
+        if not AppPaths.CONFIG.exists():
+            return cls(tmdbAPIKey=CredentialStore.get("tmdb.api_key"))
+        try:
+            _restrict_file_permissions(AppPaths.CONFIG)
+            with open(AppPaths.CONFIG, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            legacy_tmdb_key = data.get("tmdbAPIKey")
+            if legacy_tmdb_key and not CredentialStore.get("tmdb.api_key"):
+                CredentialStore.set("tmdb.api_key", legacy_tmdb_key)
+            if legacy_tmdb_key is not None:
+                # Only remove the legacy copy after a secure copy exists (or the
+                # legacy value was explicitly empty).
+                if legacy_tmdb_key and not CredentialStore.get("tmdb.api_key"):
+                    raise RuntimeError("TMDB key migration did not persist")
+                data.pop("tmdbAPIKey", None)
+                _atomic_json_write(AppPaths.CONFIG, data)
+            return cls(
+                redirectBaseURL=data.get("redirectBaseURL", "http://127.0.0.1:11580"),
+                tmdbAPIKey=CredentialStore.get("tmdb.api_key"),
+                strReplaceRules=data.get("strReplaceRules", []),
+                strmMode=data.get("strmMode", "incremental"),
+                pansouAPIAddress=data.get("pansouAPIAddress", "http://192.168.0.4:805"),
+                monitoredTgChannels=data.get("monitoredTgChannels"),
+                httpProxy=data.get("httpProxy"),
+                tempDir=data.get("tempDir", "/115暂存"),
+                targetDir=data.get("targetDir", "/Media"),
+                localMediaRoot=data.get("localMediaRoot", "/media"),
+                scrapeMode=data.get("scrapeMode", "emby"),
+                enableTgNotify=data.get("enableTgNotify", True),
+                resourcePrewarmScope=data.get("resourcePrewarmScope", "subscriptions"),
+            )
+        except Exception as e:
+            logger.error(f"Failed to load config: {e}")
+            return cls(tmdbAPIKey=CredentialStore.get("tmdb.api_key"))
+
+    def save(self):
+        try:
+            AppPaths.ensure()
+            _atomic_json_write(AppPaths.CONFIG, self.to_dict())
+        except Exception as e:
+            logger.error(f"Failed to save config: {e}")
+            raise
+
+
+def _restrict_file_permissions(path: Path) -> None:
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
+def _atomic_json_write(path: Path, data: Dict[str, Any]) -> None:
+    """Write JSON atomically with owner-only permissions."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_name, path)
+        path.chmod(0o600)
+    except Exception:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise

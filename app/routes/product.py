@@ -1,0 +1,536 @@
+import uuid
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+import httpx
+from croniter import croniter
+from fastapi import APIRouter, HTTPException, Response
+from pydantic import BaseModel
+
+from app.api_utils import to_camel
+from app.domain import library_snapshot_status, library_status
+
+
+TERMINAL_TASK_STATES = {"completed", "failed", "cancelled"}
+
+
+def _validate_preferences(resolution: Optional[str], quality: Optional[str]) -> None:
+    if resolution not in {None, "", "4K", "1080p", "720p"}:
+        raise HTTPException(400, "不支持的分辨率偏好")
+    if quality:
+        allowed = {"Dolby Vision", "HDR", "HEVC", "AVC", "SDR"}
+        requested = {
+            part.strip() for part in quality.replace("，", ",").split(",") if part.strip()
+        }
+        if not requested <= allowed:
+            raise HTTPException(400, "不支持的质量偏好")
+
+
+def _library_context(services: Any, item: Dict[str, Any]) -> Dict[str, Any]:
+    tmdb_id = item.get("tmdb_id")
+    if item.get("kind") == "movie" or not tmdb_id:
+        return {
+            "status": "complete" if item.get("kind") == "movie" else "in_library",
+            "presentEpisodeCount": 0,
+            "expectedEpisodeCount": 0,
+            "missingEpisodeCount": 0,
+            "activeTaskCount": 0,
+            "subscriptionTracked": False,
+            "expected": None,
+            "tasks": [],
+        }
+
+    snapshots = services.pipeline.snapshots
+    present = snapshots.present_episodes(int(tmdb_id))
+    subscriptions = [
+        sub for sub in services.db_subscription_repo.fetch_all()
+        if sub.get("kind") == "tv"
+        and int(sub.get("tmdb_id") or 0) == int(tmdb_id)
+    ]
+    tasks = services.pipeline.store.tasks_for_media(int(tmdb_id))
+    active = [task for task in tasks if task["state"] not in TERMINAL_TASK_STATES]
+    expected = None
+    if subscriptions:
+        expected = set()
+        aired = snapshots.aired_episodes(int(tmdb_id))
+        for sub in subscriptions:
+            season = sub.get("season")
+            start = max(1, int(sub.get("start_episode") or 1))
+            expected.update(
+                (s, e) for s, e in aired
+                if (not season or s == int(season)) and e >= start
+            )
+    missing = set() if expected is None else expected - present
+    return {
+        "status": library_snapshot_status(item["kind"], present, expected, bool(active)),
+        "presentEpisodeCount": len(present),
+        "expectedEpisodeCount": 0 if expected is None else len(expected),
+        "missingEpisodeCount": len(missing),
+        "activeTaskCount": len(active),
+        "subscriptionTracked": bool(subscriptions),
+        "expected": expected,
+        "tasks": tasks,
+    }
+
+
+def _episode_rows(services: Any, item: Dict[str, Any], context: Dict[str, Any]) -> List[Dict[str, Any]]:
+    tmdb_id = item.get("tmdb_id")
+    if item.get("kind") != "tv":
+        return []
+    emby_episodes = services.pipeline.snapshots.episodes_for_item(item)
+    cached = services.pipeline.snapshots.cached_episodes(int(tmdb_id)) if tmdb_id else []
+    by_key: Dict[tuple, Dict[str, Any]] = {}
+    for episode in cached:
+        key = (int(episode["season"]), int(episode["episode"]))
+        by_key[key] = {
+            "season": key[0], "episode": key[1], "title": episode.get("title"),
+            "airDate": episode.get("air_date"), "aired": bool(episode.get("aired")),
+            "status": "not_in_library" if episode.get("aired") else "not_aired",
+            "embyItemId": None, "taskId": None,
+        }
+    for episode in emby_episodes:
+        key = (int(episode["season"]), int(episode["episode"]))
+        row = by_key.setdefault(key, {
+            "season": key[0], "episode": key[1], "title": episode.get("title"),
+            "airDate": None, "aired": True, "taskId": None,
+        })
+        row.update({
+            "title": episode.get("title") or row.get("title"),
+            "status": "completed", "embyItemId": episode.get("emby_item_id"),
+        })
+    for task in reversed(context["tasks"]):
+        if task.get("season") is None or task.get("episode") is None:
+            continue
+        key = (int(task["season"]), int(task["episode"]))
+        row = by_key.setdefault(key, {
+            "season": key[0], "episode": key[1], "title": None,
+            "airDate": None, "aired": True, "status": "not_in_library",
+            "embyItemId": None,
+        })
+        if row.get("status") != "completed" and task["state"] not in {"cancelled", "completed"}:
+            row["status"] = task["state"]
+            row["taskId"] = task["id"]
+    return [by_key[key] for key in sorted(by_key)]
+
+
+def _prewarm_for_media(services: Any, item: Dict[str, Any]) -> Dict[str, Any]:
+    tmdb_id = item.get("tmdb_id")
+    subscription = next(
+        (
+            value for value in services.db_subscription_repo.fetch_all()
+            if tmdb_id and int(value.get("tmdb_id") or 0) == int(tmdb_id)
+        ),
+        None,
+    )
+    if not subscription:
+        return {"status": "untracked", "lastCompletedAt": None, "resultCount": 0}
+    return services.pipeline.resources.prewarm_state(
+        services.pipeline._titles(subscription), subscription["kind"],
+        int(subscription.get("season") or 0),
+    )
+
+
+class SubscriptionCreate(BaseModel):
+    title: str
+    originalTitle: Optional[str] = None
+    tmdbId: int
+    season: Optional[int] = None
+    kind: str
+    category: Optional[str] = None
+    aliases: str = ""
+    posterPath: Optional[str] = None
+    startEpisode: int = 1
+    resolution: Optional[str] = None
+    quality: Optional[str] = None
+
+
+class SubscriptionUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    season: Optional[int] = None
+    startEpisode: Optional[int] = None
+    category: Optional[str] = None
+    aliases: Optional[str] = None
+    resolution: Optional[str] = None
+    quality: Optional[str] = None
+
+
+class SelectCandidate(BaseModel):
+    candidateId: str
+    force: bool = False
+
+
+class BatchTaskCommand(BaseModel):
+    taskIds: List[str]
+
+
+class AutomationUpdate(BaseModel):
+    enabled: bool
+    cron: str
+
+
+def create_router(services: Any) -> APIRouter:
+    router = APIRouter(prefix="/api/v1")
+
+    @router.get("/dashboard")
+    def dashboard():
+        store = services.pipeline.store
+        snapshots = services.pipeline.snapshots
+        counts = store.counts()
+        runtime = {
+            row["drive_id"]: dict(row)
+            for row in services.db_conn.execute("SELECT * FROM pan115_runtime_state").fetchall()
+        }
+        drives = []
+        for drive in services.db_cloud_repo.fetch_all():
+            state = runtime.get(drive["id"], {})
+            drives.append({
+                "id": drive["id"], "name": drive["name"], "kind": drive["kind"],
+                "credentialConfigured": bool(drive["configs"].get("cookie") or drive["configs"].get("token")),
+                "credentialValid": None if state.get("credential_valid") is None else bool(state["credential_valid"]),
+                "circuitState": state.get("circuit_state", "closed"), "circuitUntil": state.get("circuit_until"),
+                "queueDepth": int(state.get("queue_depth") or 0), "lastRequestAt": state.get("last_request_at"),
+            })
+        return {
+            "connections": {
+                "emby": {"configured": bool(services.db_media_repo.fetch_all()), "lastSyncAt": snapshots.latest_emby_sync()},
+                "pan115": drives, "pansou": {
+                    "configured": bool(services.config.pansouAPIAddress),
+                    "healthy": None if not services.pipeline.store.pansou_runtime() else bool(services.pipeline.store.pansou_runtime().get("healthy")),
+                    "authEnabled": bool(services.pipeline.store.pansou_runtime().get("auth_enabled")),
+                    "channelCount": int(services.pipeline.store.pansou_runtime().get("channel_count") or 0),
+                    "pluginCount": int(services.pipeline.store.pansou_runtime().get("plugin_count") or 0),
+                    "lastCheckedAt": services.pipeline.store.pansou_runtime().get("last_checked_at"),
+                    "errorCode": services.pipeline.store.pansou_runtime().get("error_code"),
+                },
+                "tmdb": {"configured": bool(services.tmdb_client)},
+                "telegram": {
+                    **services.telegram_source.account_state(),
+                    **services.telegram_source.stats(),
+                },
+            },
+            "stats": {
+                "subscriptions": len(services.db_subscription_repo.fetch_all()),
+                "libraryItems": len(snapshots.media()),
+                "activeTasks": sum(v for k, v in counts.items() if k not in {"completed", "failed", "cancelled"}),
+                "completedTasks": counts.get("completed", 0), "failedTasks": counts.get("failed", 0),
+            },
+            "recentImported": to_camel(store.list_tasks("completed", limit=8)),
+            "recentFailed": to_camel(store.list_tasks("failed", limit=8)),
+            "resources": services.pipeline.resources.stats(),
+        }
+
+    @router.get("/discovery/search")
+    async def discovery_search(query: str, mediaType: str = "tv"):
+        if not services.tmdb_client:
+            raise HTTPException(400, "TMDB API Key 未配置")
+        if mediaType not in {"movie", "tv"}:
+            raise HTTPException(400, "不支持的媒体类型")
+        candidates = await (services.tmdb_client.search_movie(query) if mediaType == "movie" else services.tmdb_client.search_tv(query))
+        subscribed = {int(item["tmdb_id"]) for item in services.db_subscription_repo.fetch_all()}
+        result = []
+        for candidate in candidates:
+            item = candidate.to_dict()
+            item.update({
+                "mediaType": mediaType, "subscribed": candidate.id in subscribed,
+                "inLibrary": bool(services.pipeline.snapshots.media_by_tmdb(candidate.id, mediaType)),
+            })
+            result.append(item)
+        return result
+
+    @router.get("/discovery/{media_type}/{tmdb_id}")
+    async def discovery_detail(media_type: str, tmdb_id: int):
+        if media_type not in {"movie", "tv"}:
+            raise HTTPException(400, "不支持的媒体类型")
+        if not services.tmdb_client:
+            raise HTTPException(400, "TMDB API Key 未配置")
+        detail = await services.tmdb_client.media_details(media_type, tmdb_id)
+        detail["subscribed"] = any(int(item["tmdb_id"]) == tmdb_id for item in services.db_subscription_repo.fetch_all())
+        detail["inLibrary"] = bool(services.pipeline.snapshots.media_by_tmdb(tmdb_id, media_type))
+        return detail
+
+    @router.get("/library")
+    def library():
+        items = []
+        for snapshot in services.pipeline.snapshots.media():
+            context = _library_context(services, snapshot)
+            public_context = {key: value for key, value in context.items() if key not in {"expected", "tasks"}}
+            items.append({
+                **to_camel(snapshot), **public_context,
+                "prewarm": _prewarm_for_media(services, snapshot),
+            })
+        return {"items": items, "total": len(items), "syncedAt": services.pipeline.snapshots.latest_emby_sync()}
+
+    @router.post("/library/sync")
+    async def library_sync(response: Response):
+        response.status_code = 202
+        return services.jobs.enqueue_emby_sync("manual", force=True)
+
+    @router.get("/library/poster/{server_id}/{item_id}")
+    async def library_poster(server_id: str, item_id: str):
+        server = next((item for item in services.db_media_repo.fetch_all() if item["id"] == server_id), None)
+        if not server:
+            raise HTTPException(404, "媒体服务器不存在")
+        try:
+            content, media_type = await services.pipeline.library_sync.client_for(server).image(item_id)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in {404, 500}:
+                return Response(status_code=404, headers={"Cache-Control": "private, max-age=300"})
+            raise HTTPException(502, "Emby 海报读取失败") from None
+        except httpx.HTTPError:
+            raise HTTPException(502, "Emby 海报连接失败") from None
+        return Response(content, media_type=media_type, headers={"Cache-Control": "private, max-age=3600"})
+
+    @router.get("/library/{item_id}")
+    def library_detail(item_id: str):
+        item = services.pipeline.snapshots.media_item(item_id)
+        if not item:
+            raise HTTPException(404, "媒体项目不存在")
+        context = _library_context(services, item)
+        public_context = {key: value for key, value in context.items() if key not in {"expected", "tasks"}}
+        return {
+            **to_camel(item),
+            **public_context,
+            "episodes": _episode_rows(services, item, context),
+            "prewarm": _prewarm_for_media(services, item),
+        }
+
+    @router.get("/subscriptions")
+    def subscriptions():
+        result = []
+        for subscription in services.db_subscription_repo.fetch_all():
+            tasks = services.pipeline.store.list_tasks(subscription_id=subscription["id"], limit=500)
+            active = [
+                task for task in tasks
+                if task["state"] not in {"completed", "cancelled", "failed"}
+                and (subscription["enabled"] or task["state"] != "pending_search")
+            ]
+            if subscription["kind"] == "movie":
+                present = int(bool(services.pipeline.snapshots.media_by_tmdb(subscription["tmdb_id"], "movie")))
+                missing = 1 - present
+            else:
+                present_set = services.pipeline.snapshots.present_episodes(subscription["tmdb_id"])
+                aired_set = services.pipeline.snapshots.aired_episodes(subscription["tmdb_id"])
+                present, missing = len(present_set), len(aired_set - present_set)
+            item = to_camel(subscription)
+            item.update({
+                "status": library_status(subscription["kind"], present, missing, bool(active)),
+                "taskCount": len(tasks), "activeTaskCount": len(active),
+                "prewarm": services.pipeline.resources.prewarm_state(
+                    services.pipeline._titles(subscription),
+                    subscription["kind"], int(subscription.get("season") or 0),
+                ),
+            })
+            result.append(item)
+        return result
+
+    @router.get("/subscriptions/{subscription_id}")
+    def subscription_detail(subscription_id: str):
+        subscription = next((item for item in services.db_subscription_repo.fetch_all() if item["id"] == subscription_id), None)
+        if not subscription:
+            raise HTTPException(404, "订阅不存在")
+        tasks = services.pipeline.store.list_tasks(subscription_id=subscription_id, limit=500)
+        present = services.pipeline.snapshots.present_episodes(int(subscription["tmdb_id"])) if subscription["kind"] == "tv" else set()
+        cached = services.pipeline.snapshots.cached_episodes(int(subscription["tmdb_id"])) if subscription["kind"] == "tv" else []
+        by_key: Dict[tuple, Dict[str, Any]] = {}
+        for episode in cached:
+            key = (int(episode["season"]), int(episode["episode"]))
+            by_key[key] = {
+                "season": key[0], "episode": key[1], "title": episode.get("title"),
+                "airDate": episode.get("air_date"), "aired": bool(episode.get("aired")),
+                "status": "completed" if key in present else ("not_in_library" if episode.get("aired") else "not_aired"),
+                "taskId": None,
+            }
+        for task in reversed(tasks):
+            if task["state"] in {"completed", "cancelled"} or not task.get("season") or not task.get("episode"):
+                continue
+            key = (int(task["season"]), int(task["episode"]))
+            row = by_key.setdefault(key, {"season": key[0], "episode": key[1], "title": None, "airDate": None, "aired": True, "status": "not_in_library", "taskId": None})
+            if row["status"] != "completed":
+                row.update({"status": task["state"], "taskId": task["id"]})
+        active = [task for task in tasks if task["state"] not in TERMINAL_TASK_STATES]
+        return {
+            **to_camel(subscription),
+            "tasks": to_camel(tasks),
+            "episodes": [by_key[key] for key in sorted(by_key)],
+            "activeTaskCount": len(active),
+            "prewarm": services.pipeline.resources.prewarm_state(
+                services.pipeline._titles(subscription),
+                subscription["kind"], int(subscription.get("season") or 0),
+            ),
+        }
+
+    @router.post("/subscriptions")
+    async def add_subscription(payload: SubscriptionCreate):
+        _validate_preferences(payload.resolution, payload.quality)
+        if any(int(item["tmdb_id"]) == payload.tmdbId for item in services.db_subscription_repo.fetch_all()):
+            raise HTTPException(409, "该媒体已在订阅列表中")
+        subscription = {
+            "id": str(uuid.uuid4()), "title": payload.title, "original_title": payload.originalTitle,
+            "tmdb_id": payload.tmdbId, "season": payload.season, "kind": payload.kind,
+            "category": payload.category or ("电影" if payload.kind == "movie" else "剧集"),
+            "aliases": payload.aliases, "poster_path": payload.posterPath,
+            "start_episode": max(1, payload.startEpisode), "enabled": True,
+            "resolution": payload.resolution, "quality": payload.quality,
+        }
+        services.db_subscription_repo.add(subscription)
+        job = services.jobs.enqueue_reconcile(
+            subscription["id"], "subscription", sync_emby=False
+        )
+        return {**to_camel(subscription), "jobId": job["jobId"]}
+
+    @router.put("/subscriptions/{subscription_id}")
+    def update_subscription(subscription_id: str, payload: SubscriptionUpdate):
+        current = next((item for item in services.db_subscription_repo.fetch_all() if item["id"] == subscription_id), None)
+        if not current:
+            raise HTTPException(404, "订阅不存在")
+        values = payload.model_dump(exclude_unset=True)
+        mapping = {"startEpisode": "start_episode"}
+        _validate_preferences(values.get("resolution"), values.get("quality"))
+        with services.db_conn:
+            for key, value in values.items():
+                column = mapping.get(key, key)
+                if column == "enabled": value = int(value)
+                services.db_conn.execute(f"UPDATE subscription SET {column} = ? WHERE id = ?", (value, subscription_id))
+        return {"status": "ok"}
+
+    @router.delete("/subscriptions/{subscription_id}")
+    def delete_subscription(subscription_id: str):
+        services.db_subscription_repo.delete(subscription_id)
+        return {"status": "ok"}
+
+    @router.post("/subscriptions/{subscription_id}/reconcile")
+    async def reconcile(subscription_id: str, response: Response):
+        item = next((value for value in services.db_subscription_repo.fetch_all() if value["id"] == subscription_id), None)
+        if not item:
+            raise HTTPException(404, "订阅不存在")
+        response.status_code = 202
+        return services.jobs.enqueue_reconcile(
+            subscription_id, "manual", sync_emby=False
+        )
+
+    @router.post("/subscriptions/{subscription_id}/prewarm")
+    def prewarm_subscription(subscription_id: str, response: Response):
+        item = next(
+            (
+                value for value in services.db_subscription_repo.fetch_all()
+                if value["id"] == subscription_id
+            ),
+            None,
+        )
+        if not item:
+            raise HTTPException(404, "订阅不存在")
+        response.status_code = 202
+        return services.jobs.enqueue_prewarm(
+            subscription_id, "manual", "manual"
+        )
+
+    @router.post("/library/{item_id}/prewarm")
+    def prewarm_library(item_id: str, response: Response):
+        media = services.pipeline.snapshots.media_item(item_id)
+        if not media or not media.get("tmdb_id"):
+            raise HTTPException(404, "媒体项目不存在或缺少 TMDB ID")
+        subscription = next(
+            (
+                value for value in services.db_subscription_repo.fetch_all()
+                if int(value["tmdb_id"]) == int(media["tmdb_id"])
+            ),
+            None,
+        )
+        if not subscription:
+            raise HTTPException(409, "仅支持预热已订阅媒体")
+        response.status_code = 202
+        return services.jobs.enqueue_prewarm(
+            subscription["id"], "manual", "manual_library"
+        )
+
+    @router.get("/resources/stats")
+    def resource_stats():
+        return services.pipeline.resources.stats()
+
+    @router.get("/tasks")
+    def tasks(state: Optional[str] = None, subscriptionId: Optional[str] = None, failureStage: Optional[str] = None, limit: int = 200):
+        return to_camel(services.pipeline.store.list_tasks(state, subscriptionId, limit, failureStage))
+
+    @router.get("/tasks/{task_id}")
+    def task_detail(task_id: str):
+        try: task = services.pipeline.store.get_task(task_id)
+        except KeyError: raise HTTPException(404, "任务不存在")
+        return {**to_camel(task), "events": to_camel(services.pipeline.store.events(task_id)), "candidates": to_camel(services.pipeline.store.candidates(task_id))}
+
+    @router.post("/tasks/{task_id}/retry")
+    def retry_task(task_id: str):
+        try:
+            task = to_camel(services.pipeline.store.retry(task_id))
+            return {**task, "jobId": f"media:{task_id}"}
+        except KeyError: raise HTTPException(404, "任务不存在")
+        except ValueError as exc: raise HTTPException(409, str(exc))
+
+    @router.post("/tasks/batch-retry")
+    def batch_retry(payload: BatchTaskCommand, response: Response):
+        response.status_code = 202
+        return services.jobs.enqueue_batch_retry(payload.taskIds, "manual")
+
+    @router.post("/tasks/{task_id}/cancel")
+    def cancel_task(task_id: str):
+        try: return to_camel(services.pipeline.store.cancel(task_id))
+        except KeyError: raise HTTPException(404, "任务不存在")
+        except ValueError as exc: raise HTTPException(409, str(exc))
+
+    @router.get("/tasks/{task_id}/candidates")
+    def candidates(task_id: str):
+        return to_camel(services.pipeline.store.candidates(task_id))
+
+    @router.post("/tasks/{task_id}/candidates/check")
+    async def check_candidates(task_id: str):
+        try:
+            task = services.pipeline.store.get_task(task_id)
+        except KeyError:
+            raise HTTPException(404, "任务不存在")
+        candidates = services.pipeline.store.candidates(task_id, internal=True)[:100]
+        if not candidates:
+            return {"checked": 0, "candidates": []}
+        try:
+            await services.pipeline._pansou_check(candidates)
+        except Exception as exc:
+            raise HTTPException(502, "盘搜链接检测暂时不可用") from exc
+        return {"checked": len(candidates), "candidates": to_camel(services.pipeline.store.candidates(task_id))}
+
+    @router.post("/tasks/{task_id}/select-candidate")
+    def choose_candidate(task_id: str, payload: SelectCandidate):
+        try:
+            task = to_camel(services.pipeline.store.select_candidate(task_id, payload.candidateId, payload.force))
+            return {**task, "jobId": f"media:{task_id}"}
+        except KeyError: raise HTTPException(404, "任务或候选资源不存在")
+        except ValueError as exc: raise HTTPException(409, str(exc))
+
+    @router.get("/automations")
+    def automations():
+        return to_camel([dict(row) for row in services.db_conn.execute("SELECT * FROM automation_schedule ORDER BY id").fetchall()])
+
+    @router.put("/automations/{automation_id}")
+    def update_automation(automation_id: str, payload: AutomationUpdate):
+        if automation_id not in {"emby.sync", "subscription.reconcile"}: raise HTTPException(404, "自动化计划不存在")
+        if not croniter.is_valid(payload.cron): raise HTTPException(400, "Cron 表达式无效")
+        now = datetime.now().astimezone(); next_run = croniter(payload.cron, now).get_next(datetime).isoformat()
+        with services.db_conn:
+            services.db_conn.execute("UPDATE automation_schedule SET enabled = ?, cron = ?, next_run_at = ?, updated_at = ? WHERE id = ?", (int(payload.enabled), payload.cron, next_run, now.isoformat(), automation_id))
+        return {"status": "ok", "nextRunAt": next_run}
+
+    @router.post("/automations/{automation_id}/run")
+    async def run_automation(automation_id: str, response: Response):
+        if automation_id not in {"emby.sync", "subscription.reconcile"}:
+            raise HTTPException(404, "自动化计划不存在")
+        response.status_code = 202
+        result = services.jobs.enqueue_automation(automation_id, "manual")
+        with services.db_conn:
+            services.db_conn.execute(
+                "UPDATE automation_schedule SET last_run_at = ?, updated_at = ? WHERE id = ?",
+                (
+                    datetime.now().astimezone().isoformat(),
+                    datetime.now().astimezone().isoformat(),
+                    automation_id,
+                ),
+            )
+        return result
+
+    return router

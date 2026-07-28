@@ -1,0 +1,330 @@
+import httpx
+import logging
+import asyncio
+from datetime import date
+from typing import List, Dict, Any, Optional
+
+logger = logging.getLogger("tmdb")
+
+class TMDBCandidate:
+    def __init__(self, id: int, title: str, original_title: Optional[str],
+                 year: Optional[int], poster_path: Optional[str],
+                 origin_country: List[str], original_language: Optional[str],
+                 release_date: Optional[str] = None, first_air_date: Optional[str] = None):
+        self.id = id
+        self.title = title
+        self.original_title = original_title
+        self.year = year
+        self.poster_path = poster_path
+        self.origin_country = origin_country
+        self.original_language = original_language
+        self.release_date = release_date
+        self.first_air_date = first_air_date
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "title": self.title,
+            "originalTitle": self.original_title,
+            "year": self.year,
+            "posterPath": self.poster_path,
+            "originCountry": self.origin_country,
+            "originalLanguage": self.original_language,
+            "releaseDate": self.release_date,
+            "firstAirDate": self.first_air_date
+        }
+
+class TMDBTVDetailsResult:
+    def __init__(self, expected_episodes: Dict[int, int], last_episode_to_air: Optional[str],
+                 next_episode_to_air: Optional[str], last_aired_season: Optional[int],
+                 last_aired_episode: Optional[int], next_aired_season: Optional[int],
+                 next_aired_episode: Optional[int], next_episode_air_date: Optional[str],
+                 status: Optional[str], poster_path: Optional[str],
+                 overview: Optional[str], first_air_date: Optional[str]):
+        self.expected_episodes = expected_episodes
+        self.last_episode_to_air = last_episode_to_air
+        self.next_episode_to_air = next_episode_to_air
+        self.last_aired_season = last_aired_season
+        self.last_aired_episode = last_aired_episode
+        self.next_aired_season = next_aired_season
+        self.next_aired_episode = next_aired_episode
+        self.next_episode_air_date = next_episode_air_date
+        self.status = status
+        self.poster_path = poster_path
+        self.overview = overview
+        self.first_air_date = first_air_date
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "expectedEpisodes": self.expected_episodes,
+            "lastEpisodeToAir": self.last_episode_to_air,
+            "nextEpisodeToAir": self.next_episode_to_air,
+            "lastAiredSeason": self.last_aired_season,
+            "lastAiredEpisode": self.last_aired_episode,
+            "nextAiredSeason": self.next_aired_season,
+            "nextAiredEpisode": self.next_aired_episode,
+            "nextEpisodeAirDate": self.next_episode_air_date,
+            "status": self.status,
+            "posterPath": self.poster_path,
+            "overview": self.overview,
+            "firstAirDate": self.first_air_date
+        }
+
+class TMDBClient:
+    def __init__(self, api_key: str, proxy: Optional[str] = None):
+        self.api_key = api_key
+        self.base_url = "https://api.themoviedb.org/3"
+        self.proxy = proxy
+        self.tv_details_cache: Dict[int, TMDBTVDetailsResult] = {}
+        self.cache_fail_times: Dict[int, float] = {}  # Track when failures occurred
+        self.cache_lock = asyncio.Lock()
+
+    def _httpx_client(self) -> httpx.AsyncClient:
+        limits = httpx.Limits(max_keepalive_connections=5, max_connections=10)
+        if self.proxy and self.proxy.strip():
+            return httpx.AsyncClient(proxy=self.proxy.strip(), limits=limits, timeout=15.0)
+        return httpx.AsyncClient(limits=limits, timeout=15.0)
+
+    async def search_movie(self, title: str, year: Optional[int] = None) -> List[TMDBCandidate]:
+        params = {
+            "api_key": self.api_key,
+            "query": title,
+            "language": "zh-CN"
+        }
+        if year:
+            params["year"] = str(year)
+
+        try:
+            async with self._httpx_client() as client:
+                resp = await client.get(f"{self.base_url}/search/movie", params=params)
+                resp.raise_for_status()
+                results = resp.json().get("results") or []
+                candidates = []
+                for row in results:
+                    r_date = row.get("release_date")
+                    candidates.append(TMDBCandidate(
+                        id=row["id"],
+                        title=row.get("title", ""),
+                        original_title=row.get("original_title"),
+                        year=int(r_date[:4]) if r_date else None,
+                        poster_path=row.get("poster_path"),
+                        origin_country=row.get("origin_country") or [],
+                        original_language=row.get("original_language"),
+                        release_date=r_date
+                    ))
+                return candidates
+        except Exception as e:
+            logger.error(f"TMDB search_movie failed: {repr(e)}")
+            return []
+
+    async def search_tv(self, title: str, year: Optional[int] = None) -> List[TMDBCandidate]:
+        params = {
+            "api_key": self.api_key,
+            "query": title,
+            "language": "zh-CN"
+        }
+        if year:
+            params["first_air_date_year"] = str(year)
+
+        try:
+            async with self._httpx_client() as client:
+                resp = await client.get(f"{self.base_url}/search/tv", params=params)
+                resp.raise_for_status()
+                results = resp.json().get("results") or []
+                candidates = []
+                for row in results:
+                    f_date = row.get("first_air_date")
+                    candidates.append(TMDBCandidate(
+                        id=row["id"],
+                        title=row.get("name", ""),
+                        original_title=row.get("original_name"),
+                        year=int(f_date[:4]) if f_date else None,
+                        poster_path=row.get("poster_path"),
+                        origin_country=row.get("origin_country") or [],
+                        original_language=row.get("original_language"),
+                        first_air_date=f_date
+                    ))
+                return candidates
+        except Exception as e:
+            logger.error(f"TMDB search_tv failed: {repr(e)}")
+            return []
+
+    async def tv_show_details(self, tmdb_id: int) -> TMDBTVDetailsResult:
+        import time
+        async with self.cache_lock:
+            if tmdb_id in self.tv_details_cache:
+                # If it was a failed cache entry, allow retry after 5 minutes
+                fail_time = self.cache_fail_times.get(tmdb_id)
+                if fail_time and (time.time() - fail_time) < 300:
+                    return self.tv_details_cache[tmdb_id]
+                elif fail_time:
+                    # Expired failure cache, remove and retry
+                    del self.tv_details_cache[tmdb_id]
+                    del self.cache_fail_times[tmdb_id]
+                else:
+                    # Successful cache entry
+                    return self.tv_details_cache[tmdb_id]
+
+        params = {
+            "api_key": self.api_key,
+            "language": "zh-CN"
+        }
+
+        try:
+            async with self._httpx_client() as client:
+                resp = await client.get(f"{self.base_url}/tv/{tmdb_id}", params=params, timeout=10.0)
+                resp.raise_for_status()
+                detail = resp.json()
+
+                # Parse expected episodes per season
+                expected_episodes = {}
+                for s in detail.get("seasons", []) or []:
+                    expected_episodes[s["season_number"]] = s.get("episode_count", 0)
+
+                # Last/Next episode formatting
+                last_ep_info = detail.get("last_episode_to_air")
+                last_ep_str = None
+                if last_ep_info:
+                    name = f" - {last_ep_info['name']}" if last_ep_info.get("name") else ""
+                    air_date = f" ({last_ep_info['air_date']})" if last_ep_info.get("air_date") else ""
+                    last_ep_str = f"S{last_ep_info['season_number']}E{last_ep_info['episode_number']}{name}{air_date}"
+
+                next_ep_info = detail.get("next_episode_to_air")
+                next_ep_str = None
+                if next_ep_info:
+                    name = f" - {next_ep_info['name']}" if next_ep_info.get("name") else ""
+                    air_date = f" ({next_ep_info['air_date']})" if next_ep_info.get("air_date") else ""
+                    next_ep_str = f"S{next_ep_info['season_number']}E{next_ep_info['episode_number']}{name}{air_date}"
+
+                last_aired_s = last_ep_info.get("season_number") if last_ep_info else None
+                last_aired_e = last_ep_info.get("episode_number") if last_ep_info else None
+                next_aired_s = next_ep_info.get("season_number") if next_ep_info else None
+                next_aired_e = next_ep_info.get("episode_number") if next_ep_info else None
+                next_air_date = next_ep_info.get("air_date") if next_ep_info else None
+
+                if next_aired_s and next_aired_e and next_air_date:
+                    try:
+                        from datetime import date
+                        air_d = date.fromisoformat(next_air_date)
+                        if air_d <= date.today():
+                            last_ep_str = next_ep_str
+                            next_ep_str = None
+                            last_aired_s = next_aired_s
+                            last_aired_e = next_aired_e
+                            next_aired_s = None
+                            next_aired_e = None
+                            next_air_date = None
+                    except Exception:
+                        pass
+
+                result = TMDBTVDetailsResult(
+                    expected_episodes=expected_episodes,
+                    last_episode_to_air=last_ep_str,
+                    next_episode_to_air=next_ep_str,
+                    last_aired_season=last_aired_s,
+                    last_aired_episode=last_aired_e,
+                    next_aired_season=next_aired_s,
+                    next_aired_episode=next_aired_e,
+                    next_episode_air_date=next_air_date,
+                    status=detail.get("status"),
+                    poster_path=detail.get("poster_path"),
+                    overview=detail.get("overview"),
+                    first_air_date=detail.get("first_air_date")
+                )
+        except Exception as e:
+            logger.error(f"Failed to fetch TMDB details for {tmdb_id}: {repr(e)}")
+            # Cache a dummy empty response with a short TTL (5 min) to avoid hammering
+            result = TMDBTVDetailsResult(
+                expected_episodes={},
+                last_episode_to_air=None,
+                next_episode_to_air=None,
+                last_aired_season=None,
+                last_aired_episode=None,
+                next_aired_season=None,
+                next_aired_episode=None,
+                next_episode_air_date=None,
+                status=None,
+                poster_path=None,
+                overview=None,
+                first_air_date=None
+            )
+            import time
+            async with self.cache_lock:
+                self.tv_details_cache[tmdb_id] = result
+                self.cache_fail_times[tmdb_id] = time.time()
+            return result
+
+        async with self.cache_lock:
+            self.tv_details_cache[tmdb_id] = result
+            # Remove from fail tracking if it was previously failed
+            self.cache_fail_times.pop(tmdb_id, None)
+        return result
+
+    async def season_episodes(self, tmdb_id: int, season: int) -> List[Dict[str, Any]]:
+        """Return episode air dates for one season; future episodes stay cached but are not aired."""
+        params = {"api_key": self.api_key, "language": "zh-CN"}
+        async with self._httpx_client() as client:
+            response = await client.get(
+                f"{self.base_url}/tv/{int(tmdb_id)}/season/{int(season)}",
+                params=params,
+                timeout=10.0,
+            )
+            response.raise_for_status()
+        result = []
+        today = date.today()
+        for row in response.json().get("episodes", []) or []:
+            air_date = row.get("air_date")
+            aired = False
+            if air_date:
+                try:
+                    aired = date.fromisoformat(air_date) <= today
+                except ValueError:
+                    aired = False
+            result.append({
+                "season": int(row.get("season_number") or season),
+                "episode": int(row.get("episode_number") or 0),
+                "title": row.get("name"),
+                "air_date": air_date,
+                "aired": aired,
+            })
+        return [item for item in result if item["episode"] > 0]
+
+    async def media_details(self, media_type: str, tmdb_id: int) -> Dict[str, Any]:
+        kind = "movie" if media_type == "movie" else "tv"
+        params = {"api_key": self.api_key, "language": "zh-CN"}
+        async with self._httpx_client() as client:
+            response = await client.get(
+                f"{self.base_url}/{kind}/{int(tmdb_id)}", params=params, timeout=10.0
+            )
+            response.raise_for_status()
+        row = response.json()
+        return {
+            "id": int(row["id"]),
+            "mediaType": kind,
+            "title": row.get("title") or row.get("name") or "",
+            "originalTitle": row.get("original_title") or row.get("original_name"),
+            "overview": row.get("overview"),
+            "posterPath": row.get("poster_path"),
+            "backdropPath": row.get("backdrop_path"),
+            "releaseDate": row.get("release_date") or row.get("first_air_date"),
+            "status": row.get("status"),
+            "genres": [item.get("name") for item in row.get("genres", []) if item.get("name")],
+            "seasons": [
+                {
+                    "season": int(item.get("season_number") or 0),
+                    "episodeCount": int(item.get("episode_count") or 0),
+                    "name": item.get("name"),
+                }
+                for item in row.get("seasons", [])
+                if int(item.get("season_number") or 0) > 0
+            ],
+        }
+
+    async def ping(self) -> bool:
+        params = {"api_key": self.api_key}
+        try:
+            async with self._httpx_client() as client:
+                resp = await client.get(f"{self.base_url}/configuration", params=params, timeout=5.0)
+                return resp.status_code == 200
+        except Exception:
+            return False

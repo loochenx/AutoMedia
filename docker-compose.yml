@@ -1,0 +1,14 @@
+services:
+  mediavault:
+    build: .
+    ports:
+      - "1158:1158"
+      - "11580:11580"
+    volumes:
+      - ./data:/data
+      - /vol1/1000/Media:/media:rw
+    environment:
+      TZ: Asia/Shanghai
+      MEDIAVAULT_ADMIN_PASSWORD: "${MEDIAVAULT_ADMIN_PASSWORD:?请先设置 MEDIAVAULT_ADMIN_PASSWORD（至少 12 位）}"
+      MEDIAVAULT_COOKIE_SECURE: "${MEDIAVAULT_COOKIE_SECURE:-false}"
+    restart: unless-stopped

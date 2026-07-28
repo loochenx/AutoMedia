@@ -1,0 +1,191 @@
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import threading
+import time
+from collections import defaultdict, deque
+from pathlib import Path
+from typing import Any, Deque, Dict, Optional
+
+from fastapi import HTTPException, Request, Response, status
+
+from app.config import AppPaths
+
+
+SESSION_COOKIE = "mediavault_session"
+SESSION_TTL_SECONDS = 24 * 60 * 60
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+AUTHORIZATION_PATTERN = re.compile(
+    r"(?i)(authorization)\s*[:=]\s*(?:bearer\s+)?[^\s,;]+"
+)
+SENSITIVE_PATTERN = re.compile(
+    r"(?i)[\"']?(authorization|cookie|token|access[_-]?token|api[_-]?key|secret|password|uid|cid|seid|kid|sign)[\"']?\s*[:=]\s*[\"']?([^\"'\s,;&]+)"
+)
+
+
+def redact_sensitive(value: Any) -> str:
+    redacted = AUTHORIZATION_PATTERN.sub(r"\1=[REDACTED]", str(value))
+    redacted = SENSITIVE_PATTERN.sub(r"\1=[REDACTED]", redacted)
+    return re.sub(r"(?i)bot\d+:[^/\s]+", "bot[REDACTED]", redacted)
+
+
+def _b64encode(value: bytes) -> str:
+    return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
+
+
+def _b64decode(value: str) -> bytes:
+    padding = "=" * (-len(value) % 4)
+    return base64.urlsafe_b64decode(value + padding)
+
+
+class LoginRateLimiter:
+    def __init__(self, limit: int = 5, window_seconds: int = 300):
+        self.limit = limit
+        self.window_seconds = window_seconds
+        self._attempts: Dict[str, Deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def _prune(self, key: str, now: float) -> Deque[float]:
+        attempts = self._attempts[key]
+        while attempts and now - attempts[0] >= self.window_seconds:
+            attempts.popleft()
+        return attempts
+
+    def check(self, key: str) -> None:
+        with self._lock:
+            attempts = self._prune(key, time.monotonic())
+            if len(attempts) >= self.limit:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="登录尝试过多，请稍后重试",
+                )
+
+    def record_failure(self, key: str) -> None:
+        with self._lock:
+            self._prune(key, time.monotonic()).append(time.monotonic())
+
+    def reset(self, key: str) -> None:
+        with self._lock:
+            self._attempts.pop(key, None)
+
+
+class SecurityManager:
+    def __init__(self):
+        self.rate_limiter = LoginRateLimiter()
+        self.cookie_secure = os.environ.get("MEDIAVAULT_COOKIE_SECURE", "false").lower() in {
+            "1", "true", "yes", "on"
+        }
+        self._session_key: Optional[bytes] = None
+
+    @property
+    def admin_password(self) -> str:
+        return os.environ.get("MEDIAVAULT_ADMIN_PASSWORD", "")
+
+    def validate_configuration(self) -> None:
+        if len(self.admin_password) < 12:
+            raise RuntimeError(
+                "MEDIAVAULT_ADMIN_PASSWORD is required and must contain at least 12 characters"
+            )
+        self._ensure_session_key()
+
+    def _ensure_session_key(self) -> bytes:
+        if self._session_key is not None:
+            return self._session_key
+        AppPaths.ensure()
+        path: Path = AppPaths.SESSION_KEY
+        if path.exists():
+            key = path.read_bytes()
+            if len(key) < 32:
+                raise RuntimeError("Invalid session signing key")
+        else:
+            key = secrets.token_bytes(32)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(key)
+                handle.flush()
+                os.fsync(handle.fileno())
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+        self._session_key = key
+        return key
+
+    def verify_password(self, candidate: str) -> bool:
+        return hmac.compare_digest(
+            candidate.encode("utf-8"), self.admin_password.encode("utf-8")
+        )
+
+    def create_session(self) -> tuple[str, str]:
+        csrf_token = secrets.token_urlsafe(32)
+        payload = {
+            "exp": int(time.time()) + SESSION_TTL_SECONDS,
+            "csrf": csrf_token,
+        }
+        encoded = _b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+        signature = _b64encode(
+            hmac.new(self._ensure_session_key(), encoded.encode("ascii"), hashlib.sha256).digest()
+        )
+        return f"{encoded}.{signature}", csrf_token
+
+    def verify_session(self, token: Optional[str]) -> Optional[Dict[str, Any]]:
+        if not token or "." not in token:
+            return None
+        encoded, signature = token.rsplit(".", 1)
+        expected = _b64encode(
+            hmac.new(self._ensure_session_key(), encoded.encode("ascii"), hashlib.sha256).digest()
+        )
+        if not hmac.compare_digest(signature, expected):
+            return None
+        try:
+            payload = json.loads(_b64decode(encoded))
+            if int(payload.get("exp", 0)) <= int(time.time()):
+                return None
+            if not payload.get("csrf"):
+                return None
+            return payload
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return None
+
+    def set_session_cookie(self, response: Response, token: str) -> None:
+        response.set_cookie(
+            SESSION_COOKIE,
+            token,
+            max_age=SESSION_TTL_SECONDS,
+            httponly=True,
+            secure=self.cookie_secure,
+            samesite="strict",
+            path="/",
+        )
+
+    def clear_session_cookie(self, response: Response) -> None:
+        response.delete_cookie(SESSION_COOKIE, path="/", secure=self.cookie_secure, samesite="strict")
+
+    def authenticate_request(self, request: Request) -> Optional[Dict[str, Any]]:
+        return self.verify_session(request.cookies.get(SESSION_COOKIE))
+
+    @staticmethod
+    def client_key(request: Request) -> str:
+        return request.client.host if request.client else "unknown"
+
+    @staticmethod
+    def check_csrf(request: Request, session: Dict[str, Any]) -> bool:
+        provided = request.headers.get("X-CSRF-Token", "")
+        return bool(provided) and hmac.compare_digest(provided, str(session["csrf"]))
+
+
+def apply_security_headers(response: Response) -> None:
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com; "
+        "img-src 'self' data: https://image.tmdb.org https://qrcodeapi.115.com; "
+        "connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    )
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"

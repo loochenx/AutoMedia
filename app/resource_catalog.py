@@ -1,0 +1,1087 @@
+import base64
+import hashlib
+import json
+import logging
+import sqlite3
+import uuid
+from datetime import datetime, timedelta
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from app.domain import (
+    CandidateMatcher,
+    CandidateQuality,
+    has_auto_exclusion,
+    normalize_share_url,
+    normalize_title,
+    resource_share_hash,
+    resource_url_hash,
+    resource_url_with_access,
+)
+from app.pipeline_store import iso, utcnow
+from app.security import redact_sensitive
+
+try:
+    from opencc import OpenCC
+except ImportError:  # pragma: no cover - compatibility fallback is intentional.
+    OpenCC = None
+
+
+logger = logging.getLogger("resource_catalog")
+
+
+def _query_hash(query: str, media_kind: str, season: int) -> str:
+    payload = f"{normalize_title(query)}|{media_kind}|{int(season or 0)}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _source_key(*values: Any) -> str:
+    payload = "\x1f".join(str(value or "") for value in values)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+class ResourceCatalog:
+    """Persistent, provider-neutral catalog used by pipeline task searches."""
+
+    def __init__(self, conn: sqlite3.Connection):
+        self.conn = conn
+        self._s2t = OpenCC("s2t") if OpenCC else None
+        self._t2s = OpenCC("t2s") if OpenCC else None
+
+    def _title_forms(self, value: str) -> List[str]:
+        forms = [normalize_title(value)]
+        if self._s2t and self._t2s:
+            forms.extend(
+                [normalize_title(self._s2t.convert(value)), normalize_title(self._t2s.convert(value))]
+            )
+        return list(dict.fromkeys(item for item in forms if item))
+
+    def ingest(
+        self,
+        provider: str,
+        title: str,
+        share_url: str,
+        *,
+        source_key: Optional[str] = None,
+        source_name: Optional[str] = None,
+        source_url: Optional[str] = None,
+        work_title: Optional[str] = None,
+        access_code: Optional[str] = None,
+        published_at: Optional[str] = None,
+        trust_score: int = 50,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[str, str]:
+        now = iso()
+        share_hash = resource_share_hash(share_url)
+        row = self.conn.execute(
+            "SELECT id FROM resource_item WHERE share_hash = ?", (share_hash,)
+        ).fetchone()
+        resource_id = row["id"] if row else str(uuid.uuid4())
+        origin_key = source_key or _source_key(
+            provider, source_name, source_url, share_hash, title, published_at, access_code
+        )
+        with self.conn:
+            if row:
+                self.conn.execute(
+                    """UPDATE resource_item SET last_seen_at = ?, updated_at = ?,
+                       title = CASE WHEN length(?) > length(title) THEN ? ELSE title END,
+                       work_title = COALESCE(work_title, ?)
+                       WHERE id = ?""",
+                    (now, now, title, title, work_title, resource_id),
+                )
+                self.conn.execute(
+                    "DELETE FROM resource_search_fts WHERE resource_id = ?",
+                    (resource_id,),
+                )
+                current = self.conn.execute(
+                    "SELECT title, work_title FROM resource_item WHERE id = ?",
+                    (resource_id,),
+                ).fetchone()
+                self.conn.execute(
+                    "UPDATE resource_item SET normalized_title = ? WHERE id = ?",
+                    (
+                        normalize_title(" ".join(
+                            item for item in (current["title"], current["work_title"])
+                            if item
+                        )),
+                        resource_id,
+                    ),
+                )
+                self.conn.execute(
+                    """INSERT INTO resource_search_fts(resource_id, title, work_title)
+                       VALUES (?, ?, ?)""",
+                    (resource_id, current["title"], current["work_title"] or ""),
+                )
+            else:
+                self.conn.execute(
+                    """INSERT INTO resource_item
+                       (id, share_hash, share_url, cloud_type, title, work_title,
+                        normalized_title, first_seen_at, last_seen_at, updated_at)
+                       VALUES (?, ?, ?, '115', ?, ?, ?, ?, ?, ?)""",
+                    (
+                        resource_id, share_hash, normalize_share_url(share_url), title, work_title,
+                        normalize_title(" ".join(item for item in (title, work_title) if item)),
+                        now, now, now,
+                    ),
+                )
+                self.conn.execute(
+                    "INSERT INTO resource_search_fts(resource_id, title, work_title) VALUES (?, ?, ?)",
+                    (resource_id, title, work_title or ""),
+                )
+            existing_origin = self.conn.execute(
+                "SELECT id FROM resource_origin WHERE provider = ? AND source_key = ?",
+                (provider, origin_key),
+            ).fetchone()
+            origin_id = existing_origin["id"] if existing_origin else str(uuid.uuid4())
+            self.conn.execute(
+                """INSERT INTO resource_origin
+                   (id, resource_id, provider, source_key, source_name, source_url,
+                    title, work_title, access_code, published_at, trust_score,
+                    enabled, metadata_json, first_seen_at, last_seen_at, stale_at,
+                    health_url_hash)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+                   ON CONFLICT(provider, source_key) DO UPDATE SET
+                     resource_id=excluded.resource_id, source_name=excluded.source_name,
+                     source_url=excluded.source_url, title=excluded.title,
+                     work_title=excluded.work_title, access_code=excluded.access_code,
+                     published_at=excluded.published_at, trust_score=excluded.trust_score,
+                     enabled=1, metadata_json=excluded.metadata_json,
+                     last_seen_at=excluded.last_seen_at, stale_at=excluded.stale_at,
+                     health_url_hash=excluded.health_url_hash,
+                     failure_code=NULL, failure_detail=NULL""",
+                (
+                    origin_id, resource_id, provider, origin_key, source_name, source_url,
+                    title, work_title, (access_code or "").strip() or None, published_at,
+                    max(0, min(int(trust_score), 100)),
+                    json.dumps(metadata or {}, ensure_ascii=False),
+                    now, now, iso(utcnow() + timedelta(days=90)) if provider == "pansou" else None,
+                    resource_url_hash(
+                        resource_url_with_access(
+                            normalize_share_url(share_url),
+                            (access_code or "").strip() or None,
+                        )
+                    ),
+                ),
+            )
+        return resource_id, origin_id
+
+    def ingest_pansou(self, query_id: str, hits: Iterable[Any]) -> int:
+        count = 0
+        with self.conn:
+            self.conn.execute("DELETE FROM resource_query_result WHERE query_id = ?", (query_id,))
+        for rank, hit in enumerate(hits):
+            resource_id, origin_id = self.ingest(
+                "pansou", hit.title, hit.link,
+                source_key=_source_key(
+                    "pansou", hit.source, resource_share_hash(hit.link),
+                    hit.title, hit.published_at, hit.password,
+                ),
+                source_name=hit.source or "PanSou",
+                work_title=hit.work_title,
+                access_code=hit.password,
+                published_at=hit.published_at,
+                metadata={"queryId": query_id},
+            )
+            with self.conn:
+                self.conn.execute(
+                    """INSERT OR REPLACE INTO resource_query_result
+                       (query_id, resource_id, origin_id, rank) VALUES (?, ?, ?, ?)""",
+                    (query_id, resource_id, origin_id, rank),
+                )
+            count += 1
+        return count
+
+    def search(
+        self,
+        titles: Sequence[str],
+        season: int,
+        episode: int,
+        media_kind: str,
+        preferred_resolution: Optional[str] = None,
+        preferred_quality: Optional[str] = None,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        title_forms = {
+            form for title in titles for form in self._title_forms(title)
+        }
+        if not title_forms:
+            return []
+        rows = self.conn.execute(
+            """SELECT item.*, origin.id AS origin_id, origin.provider,
+                      origin.source_name, origin.source_url, origin.title AS origin_title,
+                      origin.work_title AS origin_work_title, origin.access_code,
+                      origin.published_at, origin.trust_score, origin.failure_code
+                      ,origin.metadata_json
+               FROM resource_item item
+               JOIN resource_origin origin ON origin.resource_id = item.id
+               WHERE origin.enabled = 1
+                 AND (origin.stale_at IS NULL OR origin.stale_at > ?)
+                 AND item.permanent_state IS NULL
+               ORDER BY item.last_seen_at DESC LIMIT 3000""",
+            (iso(),),
+        ).fetchall()
+        grouped: Dict[str, Dict[str, Any]] = {}
+        for raw in rows:
+            row = dict(raw)
+            try:
+                origin_metadata = json.loads(row.get("metadata_json") or "{}")
+            except json.JSONDecodeError:
+                origin_metadata = {}
+            searchable = " ".join(
+                value for value in (
+                    row.get("origin_title"), row.get("origin_work_title"),
+                    row.get("title"), row.get("work_title"),
+                ) if value
+            )
+            normalized = normalize_title(searchable)
+            if not any(form in normalized for form in title_forms):
+                continue
+            match = CandidateMatcher.evaluate(
+                searchable, titles, int(season), int(episode), media_kind
+            )
+            if not match["title_matched"]:
+                continue
+            item = grouped.setdefault(row["id"], {
+                "resource_id": row["id"],
+                "share_hash": row["share_hash"],
+                "title": row["origin_title"] or row["title"],
+                "url": row["share_url"],
+                "work_title": row.get("origin_work_title") or row.get("work_title"),
+                "published_at": row.get("published_at"),
+                "origin_id": row["origin_id"],
+                "source": row.get("source_name") or row["provider"],
+                "sources": [],
+                "source_count": 0,
+                "access_code_configured": False,
+                "health_url": resource_url_with_access(row["share_url"], row.get("access_code")),
+                "trust_score": 0,
+                "ambiguous_origin": False,
+                **match,
+                **CandidateQuality.score(
+                    searchable, preferred_resolution, preferred_quality
+                ),
+            })
+            item["sources"].append({
+                "provider": row["provider"],
+                "name": row.get("source_name") or row["provider"],
+                "sourceUrl": row.get("source_url"),
+                "publishedAt": row.get("published_at"),
+                "trustScore": int(row.get("trust_score") or 0),
+                "accessCodeConfigured": bool(row.get("access_code")),
+            })
+            item["source_count"] += 1
+            item["access_code_configured"] = (
+                item["access_code_configured"] or bool(row.get("access_code"))
+            )
+            item["ambiguous_origin"] = (
+                item["ambiguous_origin"]
+                or bool(origin_metadata.get("multiLinkAmbiguous"))
+            )
+            if int(row.get("trust_score") or 0) > item["trust_score"]:
+                item["trust_score"] = int(row.get("trust_score") or 0)
+                item["origin_id"] = row["origin_id"]
+                item["health_url"] = resource_url_with_access(
+                    row["share_url"], row.get("access_code")
+                )
+            if row.get("published_at") and (
+                not item.get("published_at") or row["published_at"] > item["published_at"]
+            ):
+                item["published_at"] = row["published_at"]
+
+        results = []
+        for item in grouped.values():
+            source_names = list(dict.fromkeys(
+                source["name"] for source in item["sources"] if source.get("name")
+            ))
+            item["source"] = " · ".join(source_names[:3])
+            word_excluded = has_auto_exclusion(item["title"])
+            excluded = word_excluded or item["ambiguous_origin"]
+            item["auto_excluded"] = excluded
+            reasons = []
+            if item["title_matched"]: reasons.append("标题匹配")
+            if item["season_matched"]: reasons.append("季度匹配")
+            if item["episode_matched"]: reasons.append("集数覆盖")
+            if item["source_count"] > 1: reasons.append(f"{item['source_count']} 个来源交叉验证")
+            if word_excluded: reasons.append("包含自动排除词")
+            if item["ambiguous_origin"]: reasons.append("多链接消息需人工确认")
+            item["match_reasons"] = reasons
+            item["high_confidence"] = bool(item["high_confidence"] and not excluded)
+            results.append(item)
+        return sorted(
+            results,
+            key=lambda item: (
+                item["high_confidence"], item["episode_matched"], item["season_matched"],
+                item["quality_score"], item["source_count"], item["trust_score"],
+                item.get("published_at") or "",
+            ),
+            reverse=True,
+        )[:max(1, min(int(limit), 100))]
+
+    def mark_origin_access_error(self, origin_id: str, detail: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                """UPDATE resource_origin SET enabled = 0,
+                   failure_code = 'access_code_invalid', failure_detail = ?
+                   WHERE id = ?""",
+                (detail, origin_id),
+            )
+
+    def add_validation_event(
+        self,
+        resource_id: str,
+        kind: str,
+        result_code: str,
+        *,
+        previous_state: Optional[str] = None,
+        new_state: Optional[str] = None,
+        detail: Optional[str] = None,
+        origin_id: Optional[str] = None,
+        job_id: Optional[str] = None,
+    ) -> None:
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO resource_validation_event
+                   (id, resource_id, origin_id, job_id, kind, result_code,
+                    previous_state, new_state, detail, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    str(uuid.uuid4()), resource_id, origin_id, job_id, kind,
+                    result_code, previous_state, new_state,
+                    redact_sensitive(detail or "")[:1000] or None, iso(),
+                ),
+            )
+
+    def mark_share_invalid(
+        self,
+        share_hash: str,
+        code: str,
+        detail: str,
+        *,
+        source: str = "pan115",
+        job_id: Optional[str] = None,
+    ) -> None:
+        if code not in {"share_expired", "share_cancelled"}:
+            raise ValueError("only explicit permanent share failures may be persisted")
+        row = self.conn.execute(
+            "SELECT id, permanent_state FROM resource_item WHERE share_hash = ?",
+            (share_hash,),
+        ).fetchone()
+        if not row:
+            return
+        now = iso()
+        with self.conn:
+            self.conn.execute(
+                """UPDATE resource_item SET permanent_state = ?,
+                   permanent_reason = ?, permanent_verified_at = ?,
+                   permanent_source = ?, suspected_state = NULL,
+                   suspected_reason = NULL, suspected_at = NULL,
+                   last_recheck_at = CASE WHEN ? IS NULL THEN last_recheck_at ELSE ? END,
+                   last_recheck_result = CASE WHEN ? IS NULL THEN last_recheck_result ELSE ? END,
+                   updated_at = ? WHERE share_hash = ?""",
+                (
+                    code, redact_sensitive(detail)[:1000], now, source,
+                    job_id, now, job_id, code, now, share_hash,
+                ),
+            )
+            self.conn.execute(
+                """INSERT INTO resource_validation_event
+                   (id, resource_id, job_id, kind, result_code, previous_state,
+                    new_state, detail, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    str(uuid.uuid4()), row["id"], job_id,
+                    "permanent_recheck" if job_id else "pan115_confirmation",
+                    code, row["permanent_state"], code,
+                    redact_sensitive(detail)[:1000], now,
+                ),
+            )
+
+    def mark_share_suspected(
+        self, share_hash: str, code: str, detail: str
+    ) -> None:
+        row = self.conn.execute(
+            "SELECT id, permanent_state FROM resource_item WHERE share_hash = ?",
+            (share_hash,),
+        ).fetchone()
+        if not row or row["permanent_state"]:
+            return
+        now = iso()
+        with self.conn:
+            self.conn.execute(
+                """UPDATE resource_item SET suspected_state = ?,
+                   suspected_reason = ?, suspected_at = ?, updated_at = ?
+                   WHERE share_hash = ?""",
+                (code, redact_sensitive(detail)[:1000], now, now, share_hash),
+            )
+            self.conn.execute(
+                """INSERT INTO resource_validation_event
+                   (id, resource_id, kind, result_code, previous_state,
+                    new_state, detail, created_at)
+                   VALUES (?, ?, 'pan115_transfer', ?, NULL, 'suspected',
+                           ?, ?)""",
+                (
+                    str(uuid.uuid4()), row["id"], code,
+                    redact_sensitive(detail)[:1000], now,
+                ),
+            )
+
+    def restore_share(
+        self, resource_id: str, detail: str, job_id: str
+    ) -> None:
+        row = self.conn.execute(
+            "SELECT permanent_state FROM resource_item WHERE id = ?",
+            (resource_id,),
+        ).fetchone()
+        if not row:
+            raise KeyError(resource_id)
+        now = iso()
+        with self.conn:
+            self.conn.execute(
+                """UPDATE resource_item SET permanent_state = NULL,
+                   permanent_reason = NULL, permanent_verified_at = NULL,
+                   permanent_source = NULL, suspected_state = NULL,
+                   suspected_reason = NULL, suspected_at = NULL,
+                   last_recheck_at = ?, last_recheck_result = 'restored',
+                   updated_at = ? WHERE id = ?""",
+                (now, now, resource_id),
+            )
+            self.conn.execute(
+                """INSERT INTO resource_validation_event
+                   (id, resource_id, job_id, kind, result_code, previous_state,
+                    new_state, detail, created_at)
+                   VALUES (?, ?, ?, 'permanent_recheck', 'restored', ?,
+                           'restored', ?, ?)""",
+                (
+                    str(uuid.uuid4()), resource_id, job_id,
+                    row["permanent_state"], redact_sensitive(detail)[:1000], now,
+                ),
+            )
+
+    def record_recheck(
+        self,
+        resource_id: str,
+        result: str,
+        detail: str,
+        job_id: str,
+        origin_id: Optional[str] = None,
+    ) -> None:
+        row = self.conn.execute(
+            "SELECT permanent_state FROM resource_item WHERE id = ?",
+            (resource_id,),
+        ).fetchone()
+        if not row:
+            raise KeyError(resource_id)
+        now = iso()
+        with self.conn:
+            self.conn.execute(
+                """UPDATE resource_item SET last_recheck_at = ?,
+                   last_recheck_result = ?, updated_at = ? WHERE id = ?""",
+                (now, result, now, resource_id),
+            )
+            self.conn.execute(
+                """INSERT INTO resource_validation_event
+                   (id, resource_id, origin_id, job_id, kind, result_code,
+                    previous_state, new_state, detail, created_at)
+                   VALUES (?, ?, ?, ?, 'permanent_recheck', ?, ?, ?, ?, ?)""",
+                (
+                    str(uuid.uuid4()), resource_id, origin_id, job_id, result,
+                    row["permanent_state"], row["permanent_state"],
+                    redact_sensitive(detail)[:1000], now,
+                ),
+            )
+
+    def resources_for_check(
+        self, resource_ids: Sequence[str], *, permanent_only: bool = False
+    ) -> List[Dict[str, Any]]:
+        ids = list(dict.fromkeys(str(item) for item in resource_ids if item))
+        if not ids:
+            return []
+        marks = ",".join("?" for _ in ids)
+        permanent = " AND item.permanent_state IS NOT NULL" if permanent_only else ""
+        rows = self.conn.execute(
+            f"""SELECT item.id AS resource_id, item.share_hash, item.share_url,
+                       item.permanent_state, origin.id AS origin_id,
+                       origin.access_code, origin.trust_score,
+                       origin.last_seen_at, origin.health_url_hash
+                FROM resource_item item
+                LEFT JOIN resource_origin origin
+                  ON origin.resource_id = item.id
+                 AND origin.enabled = 1
+                 AND (origin.stale_at IS NULL OR origin.stale_at > ?)
+                WHERE item.id IN ({marks}){permanent}
+                ORDER BY item.id, origin.trust_score DESC,
+                         origin.last_seen_at DESC""",
+            (iso(), *ids),
+        ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["health_url"] = resource_url_with_access(
+                item["share_url"], item.get("access_code")
+            )
+            item["health_url_hash"] = (
+                item.get("health_url_hash")
+                or resource_url_hash(item["health_url"])
+            )
+            result.append(item)
+        order = {resource_id: index for index, resource_id in enumerate(ids)}
+        return sorted(result, key=lambda item: order.get(item["resource_id"], len(order)))
+
+    def list_resources(
+        self,
+        *,
+        query: Optional[str] = None,
+        cloud_type: Optional[str] = None,
+        provider: Optional[str] = None,
+        link_state: Optional[str] = None,
+        access_code: Optional[str] = None,
+        source_state: Optional[str] = None,
+        sort: str = "last_seen",
+        cursor: Optional[str] = None,
+        limit: int = 50,
+    ) -> Dict[str, Any]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        now = iso()
+        if cloud_type:
+            clauses.append("item.cloud_type = ?")
+            params.append(cloud_type)
+        if provider:
+            clauses.append(
+                """EXISTS (SELECT 1 FROM resource_origin origin
+                           WHERE origin.resource_id = item.id
+                             AND origin.provider = ?)"""
+            )
+            params.append(provider)
+        if access_code in {"configured", "missing"}:
+            exists = """EXISTS (SELECT 1 FROM resource_origin origin
+                                WHERE origin.resource_id = item.id
+                                  AND origin.access_code IS NOT NULL
+                                  AND origin.access_code <> '')"""
+            clauses.append(exists if access_code == "configured" else f"NOT {exists}")
+        if source_state == "active":
+            clauses.append(
+                """EXISTS (SELECT 1 FROM resource_origin origin
+                           WHERE origin.resource_id = item.id AND origin.enabled = 1
+                             AND (origin.stale_at IS NULL OR origin.stale_at > ?))"""
+            )
+            params.append(now)
+        elif source_state == "disabled":
+            clauses.append(
+                """EXISTS (SELECT 1 FROM resource_origin origin
+                           WHERE origin.resource_id = item.id AND origin.enabled = 0)"""
+            )
+        elif source_state == "stale":
+            clauses.append(
+                """EXISTS (SELECT 1 FROM resource_origin origin
+                           WHERE origin.resource_id = item.id
+                             AND origin.stale_at IS NOT NULL
+                             AND origin.stale_at <= ?)"""
+            )
+            params.append(now)
+        term = (query or "").strip()
+        if term:
+            if "://" in term or "115." in term.lower():
+                clauses.append("item.share_url LIKE ?")
+                params.append(f"%{term}%")
+            else:
+                ids: List[str] = []
+                try:
+                    escaped = term.replace('"', '""')
+                    ids = [
+                        row["resource_id"]
+                        for row in self.conn.execute(
+                            """SELECT resource_id FROM resource_search_fts
+                               WHERE resource_search_fts MATCH ? LIMIT 2000""",
+                            (f'"{escaped}"',),
+                        ).fetchall()
+                    ]
+                except sqlite3.OperationalError:
+                    ids = []
+                if ids:
+                    marks = ",".join("?" for _ in ids)
+                    clauses.append(
+                        f"(item.id IN ({marks}) OR item.share_url LIKE ?)"
+                    )
+                    params.extend(ids)
+                    params.append(f"%{term}%")
+                else:
+                    clauses.append(
+                        "(item.normalized_title LIKE ? OR item.share_url LIKE ?)"
+                    )
+                    params.extend((f"%{normalize_title(term)}%", f"%{term}%"))
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        order_by = {
+            "first_seen": "item.first_seen_at DESC, item.id",
+            "title": "item.normalized_title, item.id",
+            "last_seen": "item.last_seen_at DESC, item.id",
+        }.get(sort, "item.last_seen_at DESC, item.id")
+        rows = self.conn.execute(
+            f"SELECT item.* FROM resource_item item{where} ORDER BY {order_by}",
+            params,
+        ).fetchall()
+        grouped_origins = self._origin_rows_for([row["id"] for row in rows])
+        items = [
+            self._resource_public(
+                dict(row), origin_rows=grouped_origins.get(row["id"], [])
+            )
+            for row in rows
+        ]
+        if link_state:
+            items = [item for item in items if item["linkState"] == link_state]
+        offset = self._decode_cursor(cursor)
+        bounded_limit = max(1, min(int(limit), 100))
+        page = items[offset:offset + bounded_limit]
+        next_offset = offset + len(page)
+        next_cursor = (
+            self._encode_cursor(next_offset) if next_offset < len(items) else None
+        )
+        providers = {
+            row["provider"]: int(row["n"])
+            for row in self.conn.execute(
+                """SELECT provider, COUNT(DISTINCT resource_id) AS n
+                   FROM resource_origin GROUP BY provider"""
+            ).fetchall()
+        }
+        return {
+            "items": page,
+            "total": len(items),
+            "nextCursor": next_cursor,
+            "facets": {"providers": providers},
+        }
+
+    def resource_detail(self, resource_id: str) -> Dict[str, Any]:
+        row = self.conn.execute(
+            "SELECT * FROM resource_item WHERE id = ?", (resource_id,)
+        ).fetchone()
+        if not row:
+            raise KeyError(resource_id)
+        item = self._resource_public(dict(row), include_origins=True)
+        events = self.conn.execute(
+            """SELECT id, origin_id, job_id, kind, result_code,
+                      previous_state, new_state, detail, created_at
+               FROM resource_validation_event WHERE resource_id = ?
+               ORDER BY created_at DESC LIMIT 100""",
+            (resource_id,),
+        ).fetchall()
+        item["validationEvents"] = [
+            {
+                "id": event["id"],
+                "originId": event["origin_id"],
+                "jobId": f"job:{event['job_id']}" if event["job_id"] else None,
+                "kind": event["kind"],
+                "resultCode": event["result_code"],
+                "previousState": event["previous_state"],
+                "newState": event["new_state"],
+                "detail": redact_sensitive(event["detail"] or ""),
+                "createdAt": event["created_at"],
+            }
+            for event in events
+        ]
+        return item
+
+    def reveal_origin_access(
+        self, resource_id: str, origin_id: str
+    ) -> Dict[str, Optional[str]]:
+        row = self.conn.execute(
+            """SELECT item.share_url, origin.access_code
+               FROM resource_item item
+               JOIN resource_origin origin ON origin.resource_id = item.id
+               WHERE item.id = ? AND origin.id = ?""",
+            (resource_id, origin_id),
+        ).fetchone()
+        if not row:
+            raise KeyError(origin_id)
+        logger.info(
+            "Resource access code revealed for resource=%s origin=%s",
+            resource_id, origin_id,
+        )
+        return {
+            "shareUrl": resource_url_with_access(
+                row["share_url"], row["access_code"]
+            ),
+            "accessCode": row["access_code"],
+        }
+
+    @staticmethod
+    def _encode_cursor(offset: int) -> str:
+        return base64.urlsafe_b64encode(
+            json.dumps({"offset": offset}).encode("utf-8")
+        ).decode("ascii").rstrip("=")
+
+    @staticmethod
+    def _decode_cursor(cursor: Optional[str]) -> int:
+        if not cursor:
+            return 0
+        try:
+            padding = "=" * (-len(cursor) % 4)
+            payload = json.loads(
+                base64.urlsafe_b64decode(cursor + padding).decode("utf-8")
+            )
+            return max(0, int(payload.get("offset") or 0))
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return 0
+
+    def _resource_public(
+        self,
+        item: Dict[str, Any],
+        *,
+        include_origins: bool = False,
+        origin_rows: Optional[Sequence[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        rows = origin_rows
+        if rows is None:
+            rows = self.conn.execute(
+            """SELECT origin.*, health.state AS link_state,
+                      health.summary AS link_summary,
+                      health.checked_at AS link_checked_at,
+                      health.expires_at AS link_expires_at,
+                      health.cache_hit AS link_cache_hit
+               FROM resource_origin origin
+               LEFT JOIN resource_link_health health
+                 ON health.url_hash = origin.health_url_hash
+               WHERE origin.resource_id = ?
+               ORDER BY origin.enabled DESC, origin.trust_score DESC,
+                        origin.last_seen_at DESC""",
+            (item["id"],),
+            ).fetchall()
+        now = utcnow()
+        origins = []
+        for raw in rows:
+            origin = dict(raw)
+            expires = None
+            if origin.get("link_expires_at"):
+                try:
+                    expires = datetime.fromisoformat(origin["link_expires_at"])
+                    if expires.tzinfo is None:
+                        expires = expires.replace(tzinfo=now.tzinfo)
+                except ValueError:
+                    expires = None
+            current = not origin.get("link_expires_at") or bool(expires and expires > now)
+            stale = bool(origin.get("stale_at") and origin["stale_at"] <= iso(now))
+            origins.append({
+                "id": origin["id"],
+                "provider": origin["provider"],
+                "sourceName": origin.get("source_name") or origin["provider"],
+                "sourceURL": origin.get("source_url"),
+                "title": origin["title"],
+                "workTitle": origin.get("work_title"),
+                "publishedAt": origin.get("published_at"),
+                "trustScore": int(origin.get("trust_score") or 0),
+                "enabled": bool(origin.get("enabled")),
+                "stale": stale,
+                "staleAt": origin.get("stale_at"),
+                "firstSeenAt": origin.get("first_seen_at"),
+                "lastSeenAt": origin.get("last_seen_at"),
+                "failureCode": origin.get("failure_code"),
+                "failureDetail": redact_sensitive(origin.get("failure_detail") or ""),
+                "accessCodeConfigured": bool(origin.get("access_code")),
+                "linkState": origin.get("link_state") if current else None,
+                "linkSummary": (
+                    redact_sensitive(origin.get("link_summary") or "")
+                    if current else None
+                ),
+                "linkCheckedAt": origin.get("link_checked_at"),
+                "linkExpiresAt": origin.get("link_expires_at"),
+                "linkCacheHit": bool(origin.get("link_cache_hit")),
+            })
+        active = [
+            origin for origin in origins
+            if origin["enabled"] and not origin["stale"]
+        ]
+        active_states = [
+            origin["linkState"] for origin in active if origin["linkState"]
+        ]
+        if item.get("permanent_state"):
+            link_state = "permanent_invalid"
+        elif item.get("suspected_state"):
+            link_state = "suspected_invalid"
+        elif not active:
+            link_state = "no_active_source"
+        elif "ok" in active_states:
+            link_state = "ok"
+        elif not active_states:
+            link_state = "unchecked"
+        elif all(state == "bad" for state in active_states):
+            link_state = "bad"
+        elif "locked" in active_states:
+            link_state = "locked"
+        elif "uncertain" in active_states:
+            link_state = "uncertain"
+        else:
+            link_state = "unsupported"
+        checked = [
+            origin for origin in origins if origin.get("linkCheckedAt")
+        ]
+        latest = max(
+            checked, key=lambda origin: origin["linkCheckedAt"]
+        ) if checked else None
+        result = {
+            "id": item["id"],
+            "title": item["title"],
+            "workTitle": item.get("work_title"),
+            "shareURL": item["share_url"],
+            "cloudType": item["cloud_type"],
+            "linkState": link_state,
+            "linkSummary": latest.get("linkSummary") if latest else None,
+            "linkCheckedAt": latest.get("linkCheckedAt") if latest else None,
+            "linkExpiresAt": latest.get("linkExpiresAt") if latest else None,
+            "linkCacheHit": latest.get("linkCacheHit") if latest else False,
+            "sourceCount": len(origins),
+            "activeSourceCount": len(active),
+            "providers": list(dict.fromkeys(
+                origin["provider"] for origin in origins
+            )),
+            "accessCodeConfigured": any(
+                origin["accessCodeConfigured"] for origin in origins
+            ),
+            "permanentState": item.get("permanent_state"),
+            "permanentReason": redact_sensitive(item.get("permanent_reason") or ""),
+            "permanentVerifiedAt": item.get("permanent_verified_at"),
+            "permanentSource": item.get("permanent_source"),
+            "suspectedState": item.get("suspected_state"),
+            "suspectedReason": redact_sensitive(item.get("suspected_reason") or ""),
+            "suspectedAt": item.get("suspected_at"),
+            "lastRecheckAt": item.get("last_recheck_at"),
+            "lastRecheckResult": item.get("last_recheck_result"),
+            "firstSeenAt": item["first_seen_at"],
+            "lastSeenAt": item["last_seen_at"],
+            "canCheck": bool(active),
+            "canRecheckPermanent": bool(item.get("permanent_state") and active),
+        }
+        if include_origins:
+            result["origins"] = origins
+        return result
+
+    def _origin_rows_for(
+        self, resource_ids: Sequence[str]
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        ids = list(dict.fromkeys(resource_ids))
+        if not ids:
+            return {}
+        marks = ",".join("?" for _ in ids)
+        rows = self.conn.execute(
+            f"""SELECT origin.*, health.state AS link_state,
+                       health.summary AS link_summary,
+                       health.checked_at AS link_checked_at,
+                       health.expires_at AS link_expires_at,
+                       health.cache_hit AS link_cache_hit
+                FROM resource_origin origin
+                LEFT JOIN resource_link_health health
+                  ON health.url_hash = origin.health_url_hash
+                WHERE origin.resource_id IN ({marks})
+                ORDER BY origin.resource_id, origin.enabled DESC,
+                         origin.trust_score DESC, origin.last_seen_at DESC""",
+            ids,
+        ).fetchall()
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for row in rows:
+            grouped.setdefault(row["resource_id"], []).append(dict(row))
+        return grouped
+
+    def query(self, provider: str, query: str, media_kind: str, season: int) -> Optional[Dict[str, Any]]:
+        digest = _query_hash(query, media_kind, season)
+        row = self.conn.execute(
+            "SELECT * FROM resource_query WHERE provider = ? AND query_hash = ?",
+            (provider, digest),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def schedule_fetch(
+        self,
+        provider: str,
+        query: str,
+        media_kind: str,
+        season: int,
+        *,
+        priority: int,
+        reason: str,
+        task_id: Optional[str] = None,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        digest = _query_hash(query, media_kind, season)
+        cached = self.query(provider, query, media_kind, season)
+        if cached and not force and cached["expires_at"] > iso():
+            return {"cached": True, "queryId": cached["id"], "jobId": None}
+        row = self.conn.execute(
+            """SELECT * FROM resource_fetch_job WHERE provider = ? AND query_hash = ?
+               AND state IN ('pending', 'running') LIMIT 1""",
+            (provider, digest),
+        ).fetchone()
+        now = iso()
+        job_id = row["id"] if row else str(uuid.uuid4())
+        with self.conn:
+            if not row:
+                self.conn.execute(
+                    """INSERT INTO resource_fetch_job
+                       (id, provider, query_hash, query_text, media_kind, season,
+                        priority, reason, state, next_run_at, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)""",
+                    (
+                        job_id, provider, digest, query, media_kind, int(season or 0),
+                        int(priority), reason, now, now, now,
+                    ),
+                )
+            elif int(priority) < int(row["priority"]):
+                self.conn.execute(
+                    "UPDATE resource_fetch_job SET priority = ?, updated_at = ? WHERE id = ?",
+                    (int(priority), now, job_id),
+                )
+            if task_id:
+                self.conn.execute(
+                    """INSERT OR IGNORE INTO resource_fetch_waiter
+                       (job_id, task_id, created_at) VALUES (?, ?, ?)""",
+                    (job_id, task_id, now),
+                )
+        return {"cached": False, "queryId": cached["id"] if cached else None, "jobId": job_id}
+
+    def acquire_fetch(self, lease_seconds: int = 90) -> Optional[Dict[str, Any]]:
+        now = iso()
+        row = self.conn.execute(
+            """SELECT * FROM resource_fetch_job
+               WHERE state = 'pending' AND (next_run_at IS NULL OR next_run_at <= ?)
+                 AND (lease_until IS NULL OR lease_until <= ?)
+               ORDER BY priority ASC, created_at ASC LIMIT 1""",
+            (now, now),
+        ).fetchone()
+        if not row:
+            return None
+        lease = iso(utcnow() + timedelta(seconds=lease_seconds))
+        with self.conn:
+            changed = self.conn.execute(
+                """UPDATE resource_fetch_job SET state = 'running', lease_until = ?,
+                   updated_at = ? WHERE id = ? AND state = 'pending'""",
+                (lease, now, row["id"]),
+            )
+        return dict(row) if changed.rowcount == 1 else None
+
+    def finish_fetch(
+        self, job: Dict[str, Any], state: str, count: int = 0,
+        error_code: Optional[str] = None, retry_after: Optional[int] = None,
+    ) -> str:
+        now = utcnow()
+        if state == "success":
+            ttl = timedelta(hours=6) if count else timedelta(hours=2)
+        elif error_code == "rate_limited":
+            ttl = timedelta(seconds=max(60, int(retry_after or 900)))
+        else:
+            ttl = timedelta(minutes=15)
+        query_id = str(uuid.uuid4())
+        existing = self.conn.execute(
+            "SELECT id FROM resource_query WHERE provider = ? AND query_hash = ?",
+            (job["provider"], job["query_hash"]),
+        ).fetchone()
+        if existing:
+            query_id = existing["id"]
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO resource_query
+                   (id, provider, query_hash, query_text, media_kind, season, state,
+                    result_count, error_code, requested_at, completed_at, expires_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(provider, query_hash) DO UPDATE SET
+                     state=excluded.state, result_count=excluded.result_count,
+                     error_code=excluded.error_code, requested_at=excluded.requested_at,
+                     completed_at=excluded.completed_at, expires_at=excluded.expires_at""",
+                (
+                    query_id, job["provider"], job["query_hash"], job["query_text"],
+                    job.get("media_kind"), int(job.get("season") or 0), state,
+                    int(count), error_code, iso(now), iso(now), iso(now + ttl),
+                ),
+            )
+            self.conn.execute(
+                """UPDATE resource_fetch_job SET state = 'completed',
+                   error_code = ?, lease_until = NULL, completed_at = ?, updated_at = ?
+                   WHERE id = ?""",
+                (error_code, iso(now), iso(now), job["id"]),
+            )
+        return query_id
+
+    def query_id_for_job(self, job: Dict[str, Any]) -> str:
+        row = self.conn.execute(
+            "SELECT id FROM resource_query WHERE provider = ? AND query_hash = ?",
+            (job["provider"], job["query_hash"]),
+        ).fetchone()
+        if row:
+            return row["id"]
+        return self.finish_fetch(job, "running", 0)
+
+    def stats(self) -> Dict[str, Any]:
+        rows = self.conn.execute(
+            "SELECT * FROM resource_item ORDER BY last_seen_at DESC"
+        ).fetchall()
+        grouped_origins = self._origin_rows_for([row["id"] for row in rows])
+        items = [
+            self._resource_public(
+                dict(row), origin_rows=grouped_origins.get(row["id"], [])
+            )
+            for row in rows
+        ]
+        origins = {
+            row["provider"]: int(row["n"])
+            for row in self.conn.execute(
+                "SELECT provider, COUNT(*) AS n FROM resource_origin WHERE enabled = 1 GROUP BY provider"
+            ).fetchall()
+        }
+        queued = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM resource_fetch_job WHERE state IN ('pending', 'running')"
+        ).fetchone()["n"]
+        states: Dict[str, int] = {}
+        for item in items:
+            states[item["linkState"]] = states.get(item["linkState"], 0) + 1
+        return {
+            "resourceCount": len(items),
+            "availableCount": states.get("ok", 0),
+            "uncheckedCount": states.get("unchecked", 0),
+            "suspectedCount": states.get("suspected_invalid", 0),
+            "permanentInvalidCount": states.get("permanent_invalid", 0),
+            "restoredCount": sum(
+                item.get("lastRecheckResult") == "restored" for item in items
+            ),
+            "states": states,
+            "origins": origins,
+            "fetchQueueDepth": int(queued),
+        }
+
+    def prewarm_state(
+        self, titles: Sequence[str], media_kind: str, season: int
+    ) -> Dict[str, Any]:
+        hashes = [_query_hash(title, media_kind, season) for title in titles if title]
+        if not hashes:
+            return {"status": "idle", "lastCompletedAt": None, "resultCount": 0}
+        marks = ",".join("?" for _ in hashes)
+        active = self.conn.execute(
+            f"""SELECT COUNT(*) AS n FROM resource_fetch_job
+                WHERE provider = 'pansou' AND query_hash IN ({marks})
+                  AND state IN ('pending', 'running')""",
+            hashes,
+        ).fetchone()["n"]
+        rows = self.conn.execute(
+            f"""SELECT * FROM resource_query WHERE provider = 'pansou'
+                AND query_hash IN ({marks}) ORDER BY completed_at DESC""",
+            hashes,
+        ).fetchall()
+        if active:
+            status = "queued"
+        elif rows and any(row["state"] == "success" for row in rows):
+            status = "ready"
+        elif rows:
+            status = "error"
+        else:
+            status = "idle"
+        return {
+            "status": status,
+            "lastCompletedAt": rows[0]["completed_at"] if rows else None,
+            "resultCount": sum(int(row["result_count"] or 0) for row in rows),
+        }
+
+    def prune(self) -> Dict[str, int]:
+        cutoff = iso(utcnow() - timedelta(days=30))
+        with self.conn:
+            queries = self.conn.execute(
+                "DELETE FROM resource_query WHERE expires_at < ?", (cutoff,)
+            ).rowcount
+            jobs = self.conn.execute(
+                "DELETE FROM resource_fetch_job WHERE state = 'completed' AND completed_at < ?",
+                (cutoff,),
+            ).rowcount
+        return {"queries": queries, "jobs": jobs}

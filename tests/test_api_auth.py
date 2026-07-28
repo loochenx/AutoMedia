@@ -1,0 +1,370 @@
+from unittest.mock import AsyncMock
+import re
+from types import SimpleNamespace
+import uuid
+
+import httpx
+from fastapi.testclient import TestClient
+
+import app.main as main
+from app.config import AppConfig, CredentialStore
+from app.domain import TaskState, resource_share_hash
+
+
+def authenticated_client(monkeypatch):
+    monkeypatch.setattr(main.services, "bootstrap", AsyncMock())
+    async def no_redirect_server():
+        return None
+    monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
+    client = TestClient(main.app)
+    client.__enter__()
+    login = client.post("/api/v1/auth/login", json={"password": "correct-horse-battery-staple"})
+    assert login.status_code == 200
+    return client, login.json()["csrfToken"]
+
+
+def test_public_health_and_protected_management_api(monkeypatch):
+    monkeypatch.setattr(main.services, "bootstrap", AsyncMock())
+    async def no_redirect_server():
+        return None
+    monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
+    with TestClient(main.app) as client:
+        health = client.get("/healthz")
+        assert health.status_code == 200
+        assert "default-src 'self'" in health.headers["content-security-policy"]
+        assert health.headers["x-content-type-options"] == "nosniff"
+        assert client.get("/api/v1/settings").status_code == 401
+        assert client.post("/api/v1/auth/login", json={"password": "wrong-password"}).status_code == 401
+
+
+def test_every_management_route_is_protected(monkeypatch):
+    monkeypatch.setattr(main.services, "bootstrap", AsyncMock())
+    async def no_redirect_server():
+        return None
+    monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
+    public_auth_paths = {"/api/v1/auth/login", "/api/v1/auth/session"}
+    with TestClient(main.app) as client:
+        checked = 0
+        for route in main.app.routes:
+            path_template = getattr(route, "path", "")
+            if not path_template.startswith("/api/v1/") or path_template in public_auth_paths:
+                continue
+            path = re.sub(r"\{[^}]+\}", "test-id", path_template)
+            for method in getattr(route, "methods", set()) - {"HEAD", "OPTIONS"}:
+                response = client.request(method, path)
+                assert response.status_code == 401, f"{method} {path_template} 未受鉴权保护"
+                checked += 1
+        assert checked >= 30
+
+
+def test_csrf_required_and_logout_clears_session(monkeypatch):
+    client, csrf = authenticated_client(monkeypatch)
+    try:
+        assert client.post("/api/v1/auth/logout").status_code == 403
+        assert client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": csrf}).status_code == 200
+        assert client.get("/api/v1/settings").status_code == 401
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_secret_fields_are_redacted(monkeypatch):
+    main.services.db_cloud_repo.add({"id": "drive-secret-test", "name": "Secret Drive", "kind": "pan115", "is_default": True, "configs": {"cookie": "UID=secret-cookie", "token": "secret-token"}})
+    main.services.db_media_repo.add({"id": "server-secret-test", "name": "Secret Server", "kind": "emby", "url": "http://example.invalid", "api_key": "secret-api-key", "redirect_port": 11580, "is_default": True})
+    CredentialStore.set("tmdb.api_key", "secret-tmdb-key")
+    CredentialStore.set("telegram.bot.token", "secret-telegram-token")
+    CredentialStore.set("telegram.user.api_id", "123456")
+    CredentialStore.set("telegram.user.api_hash", "secret-telegram-api-hash")
+    client, _ = authenticated_client(monkeypatch)
+    try:
+        drives = client.get("/api/v1/drives")
+        servers = client.get("/api/v1/servers")
+        settings = client.get("/api/v1/settings")
+        combined = drives.text + servers.text + settings.text
+        assert drives.status_code == servers.status_code == settings.status_code == 200
+        for secret in ["secret-cookie", "secret-token", "secret-api-key", "secret-tmdb-key", "secret-telegram-token", "123456", "secret-telegram-api-hash"]:
+            assert secret not in combined
+        assert settings.json()["tmdbAPIKeyConfigured"] is True
+        assert settings.json()["tgBotTokenConfigured"] is True
+        assert settings.json()["telegramUserAPIConfigured"] is True
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_sensitive_exception_is_not_returned_or_logged(monkeypatch):
+    client, csrf = authenticated_client(monkeypatch)
+    main.log_buffer_handler.buffer.clear()
+    leaked = "Cookie: UID=secret-uid; token=secret-token"
+    monkeypatch.setattr(
+        main.Pan115QRLogin,
+        "exchange_cookie",
+        AsyncMock(side_effect=RuntimeError(leaked)),
+    )
+    try:
+        response = client.post(
+            "/api/v1/drives/115/qrcode/cookie?uid=test&time=1&sign=test",
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert response.status_code == 500
+        combined = response.text + str(list(main.log_buffer_handler.buffer))
+        assert "secret-uid" not in combined
+        assert "secret-token" not in combined
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_resource_library_api_hides_access_code_and_enqueues_checks(monkeypatch):
+    share_code = f"resource-api-{uuid.uuid4()}"
+    url = f"https://115.com/s/{share_code}"
+    resource_id, origin_id = main.services.pipeline.resources.ingest(
+        "telegram", "资源接口安全测试", url,
+        source_key=f"telegram:{share_code}", source_name="测试频道",
+        access_code="8642", source_url="https://t.me/example/8",
+    )
+    client, csrf = authenticated_client(monkeypatch)
+    headers = {"X-CSRF-Token": csrf}
+    created_jobs = []
+    try:
+        listing = client.get("/api/v1/resources", params={"query": share_code})
+        detail = client.get(f"/api/v1/resources/{resource_id}")
+        assert listing.status_code == detail.status_code == 200
+        assert listing.json()["total"] == 1
+        assert "8642" not in listing.text + detail.text
+        assert detail.json()["origins"][0]["accessCodeConfigured"] is True
+
+        assert client.post(
+            f"/api/v1/resources/{resource_id}/origins/{origin_id}/reveal-access"
+        ).status_code == 403
+        revealed = client.post(
+            f"/api/v1/resources/{resource_id}/origins/{origin_id}/reveal-access",
+            headers=headers,
+        )
+        assert revealed.status_code == 200
+        assert revealed.headers["cache-control"] == "no-store"
+        assert revealed.json()["accessCode"] == "8642"
+
+        ordinary = client.post(
+            "/api/v1/resources/check", headers=headers,
+            json={"resourceIds": [resource_id], "force": False},
+        )
+        assert ordinary.status_code == 202
+        created_jobs.append(ordinary.json()["jobId"])
+
+        main.services.pipeline.resources.mark_share_invalid(
+            resource_share_hash(url), "share_expired", "分享已过期"
+        )
+        recheck = client.post(
+            "/api/v1/resources/recheck-permanent", headers=headers,
+            json={"resourceIds": [resource_id]},
+        )
+        assert recheck.status_code == 202
+        created_jobs.append(recheck.json()["jobId"])
+    finally:
+        client.__exit__(None, None, None)
+        with main.services.db_conn:
+            for job_id in created_jobs:
+                main.services.db_conn.execute(
+                    "DELETE FROM job_run WHERE id = ?", (job_id,)
+                )
+            main.services.db_conn.execute(
+                "DELETE FROM resource_item WHERE id = ?", (resource_id,)
+            )
+
+
+def test_missing_emby_poster_returns_controlled_404(monkeypatch):
+    server_id = "server-poster-missing"
+    main.services.db_media_repo.add({
+        "id": server_id,
+        "name": "Poster Test",
+        "kind": "emby",
+        "url": "http://example.invalid",
+        "api_key": "test-key",
+        "redirect_port": 11580,
+        "is_default": False,
+    })
+    request = httpx.Request("GET", "http://example.invalid/Items/missing/Images/Primary")
+    response = httpx.Response(404, request=request)
+    fake_client = SimpleNamespace(
+        image=AsyncMock(side_effect=httpx.HTTPStatusError("missing", request=request, response=response))
+    )
+    monkeypatch.setattr(main.services.pipeline.library_sync, "client_for", lambda _: fake_client)
+    client, _ = authenticated_client(monkeypatch)
+    try:
+        poster_response = client.get(f"/api/v1/library/poster/{server_id}/missing")
+        assert poster_response.status_code == 404
+        assert poster_response.content == b""
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_target_dir_persists_and_blank_secrets_are_preserved(monkeypatch):
+    CredentialStore.set("tmdb.api_key", "keep-tmdb")
+    CredentialStore.set("telegram.bot.token", "keep-telegram")
+    monkeypatch.setattr(main.services, "reload_config", lambda: setattr(main.services, "config", AppConfig.load()))
+    client, csrf = authenticated_client(monkeypatch)
+    try:
+        response = client.post("/api/v1/settings", headers={"X-CSRF-Token": csrf}, json={"redirectBaseURL": "http://127.0.0.1:11580", "pansouAPIAddress": None, "monitoredTgChannels": None, "strmMode": "redirect", "strReplaceRules": [], "httpProxy": None, "tempDir": "/incoming", "targetDir": "/custom-media", "scrapeMode": "emby", "enableTgNotify": True, "tmdbAPIKey": "", "tgBotToken": "", "tgChatId": "123"})
+        assert response.status_code == 200
+        assert client.get("/api/v1/settings").json()["targetDir"] == "/custom-media"
+        assert CredentialStore.get("tmdb.api_key") == "keep-tmdb"
+        assert CredentialStore.get("telegram.bot.token") == "keep-telegram"
+
+        cleared = client.post("/api/v1/settings", headers={"X-CSRF-Token": csrf}, json={"redirectBaseURL": "http://127.0.0.1:11580", "strmMode": "redirect", "strReplaceRules": [], "targetDir": "/custom-media", "clearTMDBAPIKey": True, "clearTgBotToken": True})
+        assert cleared.status_code == 200
+        assert CredentialStore.get("tmdb.api_key") is None
+        assert CredentialStore.get("telegram.bot.token") is None
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_subscription_preferences_pause_batch_retry_and_cancel(monkeypatch):
+    subscription_id = f"sub-p1-{uuid.uuid4()}"
+    subscription = {
+        "id": subscription_id,
+        "title": "P1 测试剧集",
+        "tmdb_id": 990001,
+        "season": 1,
+        "kind": "tv",
+        "enabled": True,
+        "start_episode": 1,
+        "category": "剧集",
+    }
+    main.services.db_subscription_repo.add(subscription)
+    failed_task, _ = main.services.pipeline.store.create_task(subscription, 1, 1)
+    cancel_task, _ = main.services.pipeline.store.create_task(subscription, 1, 2)
+    main.services.pipeline.store.transition(failed_task["id"], TaskState.SEARCHING, "search", "搜索")
+    main.services.pipeline.store.fail(
+        failed_task["id"], "search", "temporary", "临时失败", True,
+        TaskState.PENDING_SEARCH,
+    )
+    client, csrf = authenticated_client(monkeypatch)
+    headers = {"X-CSRF-Token": csrf}
+    try:
+        updated = client.put(
+            f"/api/v1/subscriptions/{subscription_id}",
+            headers=headers,
+            json={"enabled": False, "resolution": "4K", "quality": "Dolby Vision,HEVC"},
+        )
+        assert updated.status_code == 200
+        item = next(row for row in client.get("/api/v1/subscriptions").json() if row["id"] == subscription_id)
+        assert item["enabled"] is False
+        assert item["resolution"] == "4K"
+        assert item["quality"] == "Dolby Vision,HEVC"
+
+        batch = client.post(
+            "/api/v1/tasks/batch-retry",
+            headers=headers,
+            json={"taskIds": [failed_task["id"]]},
+        )
+        assert batch.status_code == 202
+        assert batch.json()["state"] == "queued"
+        assert batch.json()["jobId"]
+
+        cancelled = client.post(
+            f"/api/v1/tasks/{cancel_task['id']}/cancel", headers=headers
+        )
+        assert cancelled.status_code == 200
+        assert cancelled.json()["state"] == "cancelled"
+    finally:
+        client.__exit__(None, None, None)
+        main.services.db_subscription_repo.delete(subscription_id)
+
+
+def test_unified_jobs_api_summary_dedupe_retry_and_cancel(monkeypatch):
+    target = f"api-test-{uuid.uuid4()}"
+    first = main.services.jobs.store.enqueue(
+        module="system", kind="api_test", title="API 测试作业",
+        source="manual", target_type="test", target_id=target,
+        priority=20, progress_total=2, progress_unit="项",
+    )
+    second = main.services.jobs.store.enqueue(
+        module="system", kind="api_test", title="API 测试作业",
+        source="manual", target_type="test", target_id=target,
+        priority=20, progress_total=2, progress_unit="项",
+    )
+    assert second["deduplicated"] is True
+    client, csrf = authenticated_client(monkeypatch)
+    headers = {"X-CSRF-Token": csrf}
+    try:
+        summary = client.get("/api/v1/jobs/summary")
+        listing = client.get("/api/v1/jobs?module=system&limit=200")
+        detail = client.get(f"/api/v1/jobs/job:{first['job']['id']}")
+        tracked = client.get(
+            "/api/v1/jobs/track",
+            params=[
+                ("ids", f"job:{first['job']['id']}"),
+                ("ids", "media:not-found"),
+            ],
+        )
+        assert summary.status_code == listing.status_code == detail.status_code == tracked.status_code == 200
+        assert summary.json()["modules"]["system"]["queued"] >= 1
+        assert any(row["id"] == f"job:{first['job']['id']}" for row in listing.json()["items"])
+        assert detail.json()["events"][0]["toState"] == "queued"
+        assert tracked.json()["items"][0]["id"] == f"job:{first['job']['id']}"
+        assert tracked.json()["missingIds"] == ["media:not-found"]
+        assert "events" not in tracked.json()["items"][0]
+        too_many = client.get(
+            "/api/v1/jobs/track",
+            params=[("ids", f"media:{index}") for index in range(21)],
+        )
+        assert too_many.status_code == 400
+
+        cancelled = client.post(
+            f"/api/v1/jobs/job:{first['job']['id']}/cancel", headers=headers
+        )
+        assert cancelled.status_code == 200
+        assert cancelled.json()["state"] == "cancelled"
+
+        failed = main.services.jobs.store.enqueue(
+            module="system", kind="api_test_failed", title="失败测试作业",
+            source="manual", target_type="test", target_id=target,
+            priority=20,
+        )["job"]
+        main.services.jobs.store.finish(
+            failed["id"], "failed", "测试失败", failure_code="test"
+        )
+        retried = client.post(
+            f"/api/v1/jobs/job:{failed['id']}/retry", headers=headers
+        )
+        assert retried.status_code == 200
+        assert retried.json()["state"] == "queued"
+    finally:
+        client.__exit__(None, None, None)
+        with main.services.db_conn:
+            main.services.db_conn.execute(
+                "DELETE FROM job_run WHERE target_id = ?", (target,)
+            )
+
+
+def test_media_task_commands_include_tracker_job_id(monkeypatch):
+    task_id = f"tracker-{uuid.uuid4()}"
+    monkeypatch.setattr(
+        main.services.pipeline.store,
+        "retry",
+        lambda received: {"id": received, "state": "pending_search"},
+    )
+    monkeypatch.setattr(
+        main.services.pipeline.store,
+        "select_candidate",
+        lambda received, candidate_id, force: {
+            "id": received,
+            "state": "pending_transfer",
+            "selected_candidate_id": candidate_id,
+            "forced_candidate_id": candidate_id if force else None,
+        },
+    )
+    client, csrf = authenticated_client(monkeypatch)
+    headers = {"X-CSRF-Token": csrf}
+    try:
+        retried = client.post(
+            f"/api/v1/tasks/{task_id}/retry", headers=headers
+        )
+        selected = client.post(
+            f"/api/v1/tasks/{task_id}/select-candidate",
+            headers=headers,
+            json={"candidateId": "candidate-1", "force": False},
+        )
+        assert retried.status_code == selected.status_code == 200
+        assert retried.json()["jobId"] == f"media:{task_id}"
+        assert selected.json()["jobId"] == f"media:{task_id}"
+    finally:
+        client.__exit__(None, None, None)
