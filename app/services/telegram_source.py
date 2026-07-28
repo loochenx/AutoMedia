@@ -231,13 +231,62 @@ class TelegramSourceService:
         async with self._lock:
             if self._qr_waiter:
                 self._qr_waiter.cancel()
+                self._qr_waiter = None
             if self.client:
                 await self.client.disconnect()
-            self.client = await self._make_client()
-            if await self.client.is_user_authorized():
-                await self._persist_authorized(self.client)
-                return {"status": "completed", "expiresAt": None}
-            self._qr = await self.client.qr_login()
+                self.client = None
+            self._qr = None
+            self._save_state(
+                status="connecting", qr_token_hash=None,
+                qr_expires_at=None, last_error_code=None,
+            )
+            try:
+                self.client = await self._make_client()
+                if await self.client.is_user_authorized():
+                    await self._persist_authorized(self.client)
+                    return {"status": "completed", "expiresAt": None}
+                self._qr = await asyncio.wait_for(
+                    self.client.qr_login(), timeout=15
+                )
+            except (asyncio.TimeoutError, ConnectionError, OSError) as exc:
+                if self.client:
+                    with suppress(Exception):
+                        await self.client.disconnect()
+                self.client = None
+                self._save_state(
+                    status="failed", last_error_code="connection_failed"
+                )
+                raise RuntimeError(
+                    "无法连接 Telegram，请检查系统设置中的代理地址"
+                ) from exc
+            except RuntimeError as exc:
+                if self.client:
+                    with suppress(Exception):
+                        await self.client.disconnect()
+                self.client = None
+                self._save_state(
+                    status="failed", last_error_code="connection_failed"
+                )
+                if str(exc).startswith("无法连接 Telegram"):
+                    raise
+                logger.warning(
+                    "Telegram connection initialization failed: %s",
+                    type(exc).__name__,
+                )
+                raise RuntimeError("Telegram 登录初始化失败，请稍后重试") from None
+            except Exception as exc:
+                if self.client:
+                    with suppress(Exception):
+                        await self.client.disconnect()
+                self.client = None
+                self._save_state(
+                    status="failed", last_error_code="qr_start_failed"
+                )
+                logger.warning(
+                    "Telegram QR initialization failed: %s",
+                    type(exc).__name__,
+                )
+                raise RuntimeError("Telegram 登录初始化失败，请稍后重试") from None
             expires = getattr(self._qr, "expires", None)
             expires_at = (
                 expires.astimezone(timezone.utc).isoformat()

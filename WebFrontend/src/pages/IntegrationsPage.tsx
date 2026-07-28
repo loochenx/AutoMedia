@@ -58,12 +58,40 @@ function Pansou() {
 function TelegramSource() {
   const client = useQueryClient();
   const account = useQuery({ queryKey: ["telegram-account"], queryFn: () => api<any>("/api/v1/telegram/account"), refetchInterval: 3000 });
-  const channels = useQuery({ queryKey: ["telegram-channels"], queryFn: () => api<any[]>("/api/v1/telegram/channels"), enabled: account.data?.status === "authorized" });
+  const authorized = ["authorized", "completed"].includes(account.data?.status);
+  const statusLabels: Record<string, string> = {
+    logged_out: "未登录",
+    connecting: "正在连接",
+    pending: "等待扫码",
+    waiting_scan: "等待扫码",
+    waiting_confirm: "等待确认",
+    needs_2fa: "需要两步验证",
+    password_required: "需要两步验证",
+    completed: "已登录",
+    authorized: "已登录",
+    expired: "二维码已过期",
+    failed: "登录失败",
+  };
+  const channels = useQuery({ queryKey: ["telegram-channels"], queryFn: () => api<any[]>("/api/v1/telegram/channels"), enabled: authorized });
   const [raw, setRaw] = useState("");
   const [qrNonce, setQrNonce] = useState(0);
-  const startQr = async () => { await post("/api/v1/telegram/auth/qr"); setQrNonce(Date.now()); void account.refetch(); };
+  const [starting, setStarting] = useState(false);
+  const [authError, setAuthError] = useState<unknown>(null);
+  const startQr = async () => {
+    setStarting(true);
+    setAuthError(null);
+    try {
+      await post("/api/v1/telegram/auth/qr");
+      setQrNonce(Date.now());
+    } catch (error) {
+      setAuthError(error);
+    } finally {
+      await account.refetch();
+      setStarting(false);
+    }
+  };
   const add = async (event: FormEvent) => { event.preventDefault(); await post("/api/v1/telegram/channels", { raw, trustScore: 50 }); setRaw(""); void channels.refetch(); };
-  return <div className="two-column"><section className="panel"><div className="panel-head"><h2>Telegram 资源账号</h2><Status value={account.data?.status === "authorized" ? "ok" : "warning"} label={account.data?.status || "未登录"} /></div>{account.isLoading ? <Loading /> : account.error ? <ErrorState error={account.error} /> : account.data?.status === "authorized" ? <div className="detail-stack"><p>账号 Session 已加密保存，可用于白名单频道的增量索引。</p><button className="danger" onClick={() => void post("/api/v1/telegram/auth/logout").then(() => account.refetch())}><LogOut size={16} />注销资源账号</button></div> : <div className="qr-login">{!account.data?.configured && <TelegramCredentials onDone={() => account.refetch()} />}<button className="primary" disabled={!account.data?.configured} onClick={() => void startQr()}><QrCode size={16} />生成登录二维码</button>{["pending","waiting_scan","waiting_confirm"].includes(account.data?.status) && <img key={qrNonce} src={`/api/v1/telegram/auth/qr/image?t=${qrNonce}`} alt="Telegram 登录二维码" />}{account.data?.status === "password_required" && <TwoFactor onDone={() => account.refetch()} />}</div>}</section><section className="panel"><div className="panel-head"><h2>频道白名单</h2><span>{channels.data?.length || 0} 个频道</span></div><form className="stack-form" onSubmit={add}><textarea value={raw} onChange={(event) => setRaw(event.target.value)} placeholder="@channel、t.me 链接、-100 Channel ID 或私有邀请链接" /><button disabled={!raw.trim()}>解析并添加</button></form><div className="list">{(channels.data || []).map((channel) => <article className="list-row" key={channel.id}><div><strong>{channel.title || channel.username || channel.channelId}</strong><p>{channel.category || "未分类"} · 可信度 {channel.trustScore}</p></div><button onClick={() => void post("/api/v1/telegram/sync", { channelId: channel.id, mode: "incremental" })}>同步</button></article>)}</div></section></div>;
+  return <div className="two-column"><section className="panel"><div className="panel-head"><h2>Telegram 资源账号</h2><Status value={authorized ? "ok" : account.data?.status === "failed" ? "failed" : "warning"} label={statusLabels[account.data?.status] || account.data?.status || "未登录"} /></div>{account.isLoading ? <Loading /> : account.error ? <ErrorState error={account.error} /> : authorized ? <div className="detail-stack"><p>账号 Session 已加密保存，可用于白名单频道的增量索引。</p><button className="danger" onClick={() => void post("/api/v1/telegram/auth/logout").then(() => account.refetch())}><LogOut size={16} />注销资源账号</button></div> : <div className="qr-login">{!account.data?.configured && <TelegramCredentials onDone={() => account.refetch()} />}<button className="primary" disabled={!account.data?.configured || starting} onClick={() => void startQr()}><QrCode size={16} />{starting ? "正在连接 Telegram…" : "生成登录二维码"}</button>{authError !== null && <ErrorState error={authError} />}{["pending","waiting_scan","waiting_confirm"].includes(account.data?.status) && <img key={qrNonce} src={`/api/v1/telegram/auth/qr/image?t=${qrNonce}`} alt="Telegram 登录二维码" onError={() => setAuthError(new Error("二维码加载失败，请重新生成"))} />}{["password_required","needs_2fa"].includes(account.data?.status) && <TwoFactor onDone={() => account.refetch()} />}</div>}</section><section className="panel"><div className="panel-head"><h2>频道白名单</h2><span>{channels.data?.length || 0} 个频道</span></div><form className="stack-form" onSubmit={add}><textarea value={raw} onChange={(event) => setRaw(event.target.value)} placeholder="@channel、t.me 链接、-100 Channel ID 或私有邀请链接" /><button disabled={!raw.trim()}>解析并添加</button></form><div className="list">{(channels.data || []).map((channel) => <article className="list-row" key={channel.id}><div><strong>{channel.title || channel.username || channel.channelId}</strong><p>{channel.category || "未分类"} · 可信度 {channel.trustScore}</p></div><button onClick={() => void post("/api/v1/telegram/sync", { channelId: channel.id, mode: "incremental" })}>同步</button></article>)}</div></section></div>;
 }
 
 function DriveForm({ onDone }: { onDone: () => void }) {

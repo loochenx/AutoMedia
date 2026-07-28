@@ -239,3 +239,38 @@ def test_auth_restore_two_factor_logout_and_sync_failure(monkeypatch, tmp_path):
         asyncio.run(service._authorized_client())
     asyncio.run(service.close())
     conn.close()
+
+
+def test_qr_start_records_connecting_failure_and_pending_state(
+    monkeypatch, tmp_path
+):
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        service,
+        "_make_client",
+        AsyncMock(side_effect=RuntimeError(
+            "无法连接 Telegram，请检查系统设置中的代理地址"
+        )),
+    )
+    with pytest.raises(RuntimeError, match="无法连接 Telegram"):
+        asyncio.run(service.start_qr())
+    failed = service.account_state()
+    assert failed["status"] == "failed"
+    assert failed["lastErrorCode"] == "connection_failed"
+
+    class PendingQr:
+        url = "tg://login?token=test"
+        expires = datetime.now(timezone.utc)
+
+        async def wait(self, timeout):
+            await asyncio.sleep(timeout)
+
+    client = FakeTelegramClient(authorized=False)
+    client.qr_login = AsyncMock(return_value=PendingQr())
+    monkeypatch.setattr(
+        service, "_make_client", AsyncMock(return_value=client)
+    )
+    started = asyncio.run(service.start_qr())
+    assert started["status"] == "pending"
+    assert service.account_state()["status"] == "pending"
+    conn.close()
