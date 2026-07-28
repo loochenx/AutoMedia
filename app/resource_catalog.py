@@ -610,15 +610,95 @@ class ResourceCatalog:
                     )
                     params.extend((f"%{normalize_title(term)}%", f"%{term}%"))
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        state_expression = """
+            CASE
+              WHEN item.permanent_state IS NOT NULL THEN 'permanent_invalid'
+              WHEN item.suspected_state IS NOT NULL THEN 'suspected_invalid'
+              WHEN COALESCE(origin_summary.active_count, 0) = 0
+                THEN 'no_active_source'
+              WHEN COALESCE(origin_summary.ok_count, 0) > 0 THEN 'ok'
+              WHEN COALESCE(origin_summary.checked_count, 0) = 0 THEN 'unchecked'
+              WHEN origin_summary.bad_count = origin_summary.checked_count THEN 'bad'
+              WHEN COALESCE(origin_summary.locked_count, 0) > 0 THEN 'locked'
+              WHEN COALESCE(origin_summary.uncertain_count, 0) > 0 THEN 'uncertain'
+              ELSE 'unsupported'
+            END
+        """
+        cte = f"""
+            WITH origin_summary AS (
+              SELECT origin.resource_id,
+                     SUM(CASE WHEN origin.enabled = 1
+                               AND (origin.stale_at IS NULL OR origin.stale_at > ?)
+                              THEN 1 ELSE 0 END) AS active_count,
+                     SUM(CASE WHEN origin.enabled = 1
+                               AND (origin.stale_at IS NULL OR origin.stale_at > ?)
+                               AND (health.expires_at IS NULL OR health.expires_at > ?)
+                               AND health.state IS NOT NULL
+                              THEN 1 ELSE 0 END) AS checked_count,
+                     SUM(CASE WHEN origin.enabled = 1
+                               AND (origin.stale_at IS NULL OR origin.stale_at > ?)
+                               AND (health.expires_at IS NULL OR health.expires_at > ?)
+                               AND health.state = 'ok' THEN 1 ELSE 0 END) AS ok_count,
+                     SUM(CASE WHEN origin.enabled = 1
+                               AND (origin.stale_at IS NULL OR origin.stale_at > ?)
+                               AND (health.expires_at IS NULL OR health.expires_at > ?)
+                               AND health.state = 'bad' THEN 1 ELSE 0 END) AS bad_count,
+                     SUM(CASE WHEN origin.enabled = 1
+                               AND (origin.stale_at IS NULL OR origin.stale_at > ?)
+                               AND (health.expires_at IS NULL OR health.expires_at > ?)
+                               AND health.state = 'locked' THEN 1 ELSE 0 END) AS locked_count,
+                     SUM(CASE WHEN origin.enabled = 1
+                               AND (origin.stale_at IS NULL OR origin.stale_at > ?)
+                               AND (health.expires_at IS NULL OR health.expires_at > ?)
+                               AND health.state = 'uncertain' THEN 1 ELSE 0 END)
+                       AS uncertain_count
+                FROM resource_origin origin
+                LEFT JOIN resource_link_health health
+                  ON health.url_hash = origin.health_url_hash
+               GROUP BY origin.resource_id
+            ),
+            base AS (
+              SELECT item.*, {state_expression} AS computed_link_state
+                FROM resource_item item
+                LEFT JOIN origin_summary
+                  ON origin_summary.resource_id = item.id
+                {where}
+            )
+        """
+        cte_params: List[Any] = [now] * 11 + params
+        outer_clauses: List[str] = []
+        outer_params: List[Any] = []
+        if link_state:
+            outer_clauses.append("computed_link_state = ?")
+            outer_params.append(link_state)
+        cursor_value, cursor_id = self._decode_keyset_cursor(cursor, sort)
+        if cursor_value is not None and cursor_id:
+            field = {
+                "first_seen": "first_seen_at",
+                "title": "normalized_title",
+                "last_seen": "last_seen_at",
+            }[sort]
+            operator = ">" if sort == "title" else "<"
+            outer_clauses.append(
+                f"({field} {operator} ? OR ({field} = ? AND id > ?))"
+            )
+            outer_params.extend((cursor_value, cursor_value, cursor_id))
+        outer_where = (
+            " WHERE " + " AND ".join(outer_clauses) if outer_clauses else ""
+        )
         order_by = {
-            "first_seen": "item.first_seen_at DESC, item.id",
-            "title": "item.normalized_title, item.id",
-            "last_seen": "item.last_seen_at DESC, item.id",
-        }.get(sort, "item.last_seen_at DESC, item.id")
+            "first_seen": "first_seen_at DESC, id",
+            "title": "normalized_title, id",
+            "last_seen": "last_seen_at DESC, id",
+        }.get(sort, "last_seen_at DESC, id")
+        bounded_limit = max(1, min(int(limit), 100))
         rows = self.conn.execute(
-            f"SELECT item.* FROM resource_item item{where} ORDER BY {order_by}",
-            params,
+            f"""{cte} SELECT * FROM base{outer_where}
+                 ORDER BY {order_by} LIMIT ?""",
+            (*cte_params, *outer_params, bounded_limit + 1),
         ).fetchall()
+        has_more = len(rows) > bounded_limit
+        rows = rows[:bounded_limit]
         grouped_origins = self._origin_rows_for([row["id"] for row in rows])
         items = [
             self._resource_public(
@@ -626,15 +706,24 @@ class ResourceCatalog:
             )
             for row in rows
         ]
-        if link_state:
-            items = [item for item in items if item["linkState"] == link_state]
-        offset = self._decode_cursor(cursor)
-        bounded_limit = max(1, min(int(limit), 100))
-        page = items[offset:offset + bounded_limit]
-        next_offset = offset + len(page)
-        next_cursor = (
-            self._encode_cursor(next_offset) if next_offset < len(items) else None
+        count_where = " WHERE computed_link_state = ?" if link_state else ""
+        count_params = (*cte_params, *((link_state,) if link_state else ()))
+        total = int(
+            self.conn.execute(
+                f"{cte} SELECT COUNT(*) AS n FROM base{count_where}",
+                count_params,
+            ).fetchone()["n"]
         )
+        next_cursor = None
+        if has_more and rows:
+            field = {
+                "first_seen": "first_seen_at",
+                "title": "normalized_title",
+                "last_seen": "last_seen_at",
+            }[sort]
+            next_cursor = self._encode_keyset_cursor(
+                sort, rows[-1][field], rows[-1]["id"]
+            )
         providers = {
             row["provider"]: int(row["n"])
             for row in self.conn.execute(
@@ -643,8 +732,8 @@ class ResourceCatalog:
             ).fetchall()
         }
         return {
-            "items": page,
-            "total": len(items),
+            "items": items,
+            "total": total,
             "nextCursor": next_cursor,
             "facets": {"providers": providers},
         }
@@ -703,23 +792,34 @@ class ResourceCatalog:
         }
 
     @staticmethod
-    def _encode_cursor(offset: int) -> str:
+    def _encode_keyset_cursor(sort: str, value: Any, resource_id: str) -> str:
         return base64.urlsafe_b64encode(
-            json.dumps({"offset": offset}).encode("utf-8")
+            json.dumps(
+                {"sort": sort, "value": value, "id": resource_id},
+                separators=(",", ":"),
+            ).encode("utf-8")
         ).decode("ascii").rstrip("=")
 
     @staticmethod
-    def _decode_cursor(cursor: Optional[str]) -> int:
+    def _decode_keyset_cursor(
+        cursor: Optional[str], sort: str
+    ) -> Tuple[Optional[Any], Optional[str]]:
         if not cursor:
-            return 0
+            return None, None
         try:
             padding = "=" * (-len(cursor) % 4)
             payload = json.loads(
                 base64.urlsafe_b64decode(cursor + padding).decode("utf-8")
             )
-            return max(0, int(payload.get("offset") or 0))
+            if payload.get("sort") != sort:
+                return None, None
+            value = payload.get("value")
+            resource_id = payload.get("id")
+            if value is None or not resource_id:
+                return None, None
+            return value, str(resource_id)
         except (ValueError, TypeError, json.JSONDecodeError):
-            return 0
+            return None, None
 
     def _resource_public(
         self,

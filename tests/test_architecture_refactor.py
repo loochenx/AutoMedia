@@ -1,0 +1,179 @@
+from unittest.mock import AsyncMock
+import uuid
+
+from fastapi.testclient import TestClient
+
+import app.main as main
+from app.config import (
+    AppConfig,
+    AppPaths,
+    CredentialStore,
+    save_config_and_secrets,
+)
+from app.domain import TaskState
+
+
+def authenticated_client(monkeypatch):
+    monkeypatch.setattr(main.services, "bootstrap", AsyncMock())
+
+    async def no_redirect_server():
+        return None
+
+    monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
+    client = TestClient(main.app)
+    client.__enter__()
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"password": "correct-horse-battery-staple"},
+    )
+    return client, login.json()["csrfToken"]
+
+
+def test_runtime_owners_use_distinct_sqlite_connections():
+    owners = [
+        main.services.db_conn,
+        main.services.pipeline_conn,
+        main.services.telegram_conn,
+        main.services.job_conn,
+    ]
+    assert len({id(connection) for connection in owners}) == len(owners)
+    for connection in owners:
+        assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert connection.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+
+
+def test_v16_v17_migrations_and_indexes_are_present():
+    versions = {
+        row["version"]
+        for row in main.services.db_conn.execute(
+            "SELECT version FROM schema_migration"
+        ).fetchall()
+    }
+    assert {"v16_subscription_archive", "v17_read_model_indexes"} <= versions
+    columns = {
+        row["name"]
+        for row in main.services.db_conn.execute(
+            "PRAGMA table_info(subscription)"
+        ).fetchall()
+    }
+    assert "archived_at" in columns
+
+
+def test_subscription_archive_preserves_history_and_can_restore(monkeypatch):
+    subscription = {
+        "id": f"archive-{uuid.uuid4()}",
+        "title": "归档历史测试",
+        "tmdb_id": int(uuid.uuid4().int % 1_000_000_000),
+        "season": 1,
+        "kind": "tv",
+        "enabled": True,
+        "start_episode": 1,
+        "category": "剧集",
+    }
+    main.services.db_subscription_repo.add(subscription)
+    waiting, _ = main.services.pipeline.store.create_task(subscription, 1, 1)
+    active, _ = main.services.pipeline.store.create_task(subscription, 1, 2)
+    main.services.pipeline.store.transition(
+        active["id"], TaskState.SEARCHING, "search", "进入执行阶段"
+    )
+    main.services.pipeline.store.transition(
+        active["id"], TaskState.PENDING_TRANSFER, "transfer", "已进入写入阶段"
+    )
+    before_events = len(main.services.pipeline.store.events(active["id"]))
+    client, csrf = authenticated_client(monkeypatch)
+    try:
+        archived = client.delete(
+            f"/api/v1/subscriptions/{subscription['id']}",
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert archived.status_code == 200
+        assert archived.json()["status"] == "archived"
+        assert main.services.pipeline.store.get_task(waiting["id"])["state"] == "cancelled"
+        assert main.services.pipeline.store.get_task(active["id"])["state"] == "pending_transfer"
+        assert len(main.services.pipeline.store.events(active["id"])) == before_events
+        assert all(
+            item["id"] != subscription["id"]
+            for item in client.get("/api/v1/subscriptions").json()
+        )
+        archived_items = client.get(
+            "/api/v1/subscriptions?includeArchived=true"
+        ).json()
+        assert any(
+            item["id"] == subscription["id"] and item["archivedAt"]
+            for item in archived_items
+        )
+        restored = client.post(
+            f"/api/v1/subscriptions/{subscription['id']}/restore",
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert restored.status_code == 200
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_settings_patch_is_partial_and_validation_is_all_or_nothing(monkeypatch):
+    monkeypatch.setattr(
+        main.services,
+        "reload_config",
+        lambda: setattr(main.services, "config", AppConfig.load()),
+    )
+    client, csrf = authenticated_client(monkeypatch)
+    headers = {"X-CSRF-Token": csrf}
+    try:
+        original = client.get("/api/v1/settings").json()
+        changed = client.patch(
+            "/api/v1/settings",
+            headers=headers,
+            json={"targetDir": "/transactional-target"},
+        )
+        assert changed.status_code == 200
+        current = client.get("/api/v1/settings").json()
+        assert current["targetDir"] == "/transactional-target"
+        assert current["tempDir"] == original["tempDir"]
+        assert current["strReplaceRules"] == original["strReplaceRules"]
+
+        rejected = client.patch(
+            "/api/v1/settings",
+            headers=headers,
+            json={
+                "targetDir": "/must-not-persist",
+                "telegramAPIId": "invalid",
+                "telegramAPIHash": "short",
+            },
+        )
+        assert rejected.status_code == 400
+        assert (
+            client.get("/api/v1/settings").json()["targetDir"]
+            == "/transactional-target"
+        )
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_settings_file_publish_failure_restores_both_documents(monkeypatch):
+    config = AppConfig.load()
+    config.save()
+    CredentialStore.save({"rollback.secret": "before"})
+    config_before = AppPaths.CONFIG.read_bytes()
+    secrets_before = AppPaths.SECRETS.read_bytes()
+    real_replace = __import__("os").replace
+    failed = False
+
+    def fail_second_publish(source, target):
+        nonlocal failed
+        if not failed and str(target) == str(AppPaths.SECRETS):
+            failed = True
+            raise OSError("simulated publish failure")
+        return real_replace(source, target)
+
+    monkeypatch.setattr("app.config.os.replace", fail_second_publish)
+    target = AppConfig.load()
+    target.targetDir = "/should-rollback"
+    try:
+        save_config_and_secrets(target, {"rollback.secret": "after"})
+    except OSError:
+        pass
+    else:
+        raise AssertionError("预期设置发布失败")
+    assert AppPaths.CONFIG.read_bytes() == config_before
+    assert AppPaths.SECRETS.read_bytes() == secrets_before

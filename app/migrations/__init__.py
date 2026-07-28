@@ -1,0 +1,15 @@
+import sqlite3
+from typing import Iterable
+
+from app.migrations.v16_subscription_archive import apply as apply_v16
+from app.migrations.v17_read_model_indexes import apply as apply_v17
+
+
+def run_post_v15_migrations(
+    conn: sqlite3.Connection, applied: Iterable[str]
+) -> None:
+    versions = set(applied)
+    if "v16_subscription_archive" not in versions:
+        apply_v16(conn)
+    if "v17_read_model_indexes" not in versions:
+        apply_v17(conn)

@@ -18,6 +18,7 @@ except ImportError:  # pragma: no cover - the production image installs it.
     InvalidToken = ValueError
 
 from app.config import AppConfig, AppPaths, CredentialStore
+from app.domain import resource_share_hash
 from app.pipeline_store import iso, utcnow
 from app.resource_catalog import ResourceCatalog
 
@@ -688,13 +689,15 @@ class TelegramSourceService:
         values = list(SHARE_RE.findall(text))
         for entity in getattr(message, "entities", None) or []:
             url = getattr(entity, "url", None)
-            if url and SHARE_RE.search(str(url)):
-                values.append(SHARE_RE.search(str(url)).group(0))
+            match = SHARE_RE.search(str(url)) if url else None
+            if match:
+                values.append(match.group(0))
         for row in getattr(message, "buttons", None) or []:
             for button in row:
                 url = getattr(button, "url", None)
-                if url and SHARE_RE.search(str(url)):
-                    values.append(SHARE_RE.search(str(url)).group(0))
+                match = SHARE_RE.search(str(url)) if url else None
+                if match:
+                    values.append(match.group(0))
         return list(dict.fromkeys(
             value if value.startswith(("http://", "https://", "code115://"))
             else f"https://{value}"
@@ -714,6 +717,10 @@ class TelegramSourceService:
         record_id = row["id"] if row else str(uuid.uuid4())
         now = iso()
         excerpt = re.sub(ACCESS_RE, lambda m: m.group(0).replace(m.group(1), "****"), text)[:4096]
+        message_date = getattr(message, "date", None)
+        if message_date is None:
+            raise ValueError("Telegram 消息缺少时间")
+        edit_date = getattr(message, "edit_date", None)
         with self.conn:
             self.conn.execute(
                 """INSERT INTO telegram_message
@@ -727,9 +734,8 @@ class TelegramSourceService:
                      resource_count=excluded.resource_count, deleted=0,
                      updated_at=excluded.updated_at""",
                 (
-                    record_id, channel_id, int(message.id), message.date.isoformat(),
-                    getattr(message, "edit_date", None).isoformat()
-                    if getattr(message, "edit_date", None) else None,
+                    record_id, channel_id, int(message.id), message_date.isoformat(),
+                    edit_date.isoformat() if edit_date else None,
                     excerpt, getattr(message, "reply_to_msg_id", None),
                     int(count), now, now,
                 ),

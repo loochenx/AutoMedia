@@ -7,11 +7,11 @@ def create_router(services: Any) -> APIRouter:
     router = APIRouter(prefix="/api/v1/jobs")
 
     @router.get("/summary")
-    def summary():
+    async def summary():
         return services.job_read_model.summary()
 
     @router.get("")
-    def jobs(
+    async def jobs(
         module: Optional[str] = None,
         state: Optional[str] = None,
         source: Optional[str] = None,
@@ -31,21 +31,21 @@ def create_router(services: Any) -> APIRouter:
         )
 
     @router.get("/track")
-    def track(ids: Optional[List[str]] = Query(default=None)):
+    async def track(ids: Optional[List[str]] = Query(default=None)):
         try:
             return services.job_read_model.track(ids or [])
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
 
     @router.get("/{job_id}")
-    def detail(job_id: str):
+    async def detail(job_id: str):
         try:
             return services.job_read_model.detail(job_id)
         except KeyError:
             raise HTTPException(404, "作业不存在") from None
 
     @router.post("/{job_id}/retry")
-    def retry(job_id: str):
+    async def retry(job_id: str):
         try:
             return services.job_read_model.retry(job_id)
         except KeyError:
@@ -54,7 +54,7 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(409, str(exc)) from None
 
     @router.post("/{job_id}/cancel")
-    def cancel(job_id: str):
+    async def cancel(job_id: str):
         try:
             return services.job_read_model.cancel(job_id)
         except KeyError:

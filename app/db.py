@@ -6,6 +6,7 @@ import uuid
 from typing import List, Dict, Any, Optional
 from datetime import datetime
 from app.config import AppPaths
+from app.migrations import run_post_v15_migrations
 from app.domain import (
     normalize_share_url,
     normalize_title,
@@ -21,26 +22,50 @@ class Database:
     _connection = None
 
     @classmethod
+    def connect(cls) -> sqlite3.Connection:
+        """Open one configured connection for exactly one owner."""
+        AppPaths.ensure()
+        conn = sqlite3.connect(
+            str(AppPaths.DB),
+            check_same_thread=False,
+            detect_types=sqlite3.PARSE_DECLTYPES | sqlite3.PARSE_COLNAMES,
+        )
+        try:
+            os.chmod(AppPaths.DB, 0o600)
+        except OSError:
+            pass
+        conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA synchronous = NORMAL;")
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    @classmethod
+    def initialize(cls) -> None:
+        """Run migrations with a dedicated startup connection."""
+        conn = cls.connect()
+        try:
+            cls.run_migrations(conn)
+        finally:
+            conn.close()
+
+    @classmethod
     def get_connection(cls) -> sqlite3.Connection:
+        """Compatibility connection for tests and legacy repository callers.
+
+        Runtime services use ``connect`` and never share this connection.
+        """
         if cls._connection is None:
-            AppPaths.ensure()
-            cls._connection = sqlite3.connect(
-                str(AppPaths.DB),
-                check_same_thread=False,
-                detect_types=sqlite3.PARSE_DECLTYPES | sqlite3.PARSE_COLNAMES
-            )
-            try:
-                os.chmod(AppPaths.DB, 0o600)
-            except OSError:
-                pass
-            # Enable foreign keys and set row factory to sqlite3.Row
-            cls._connection.execute("PRAGMA foreign_keys = ON;")
-            cls._connection.execute("PRAGMA journal_mode = WAL;")
-            cls._connection.execute("PRAGMA synchronous = NORMAL;")
-            cls._connection.execute("PRAGMA busy_timeout = 5000;")
-            cls._connection.row_factory = sqlite3.Row
-            cls.run_migrations(cls._connection)
+            cls.initialize()
+            cls._connection = cls.connect()
         return cls._connection
+
+    @classmethod
+    def close_connection(cls) -> None:
+        if cls._connection is not None:
+            cls._connection.close()
+            cls._connection = None
 
     @classmethod
     def run_migrations(cls, conn: sqlite3.Connection):
@@ -1048,6 +1073,8 @@ class Database:
                     "INSERT INTO schema_migration(version, applied_at) VALUES(?, ?)",
                     ("v15_resource_library", now),
                 )
+
+            run_post_v15_migrations(conn, applied)
         logger.info("Database migrations check complete.")
 
 # ----------------- REPOSITORIES -----------------
@@ -1131,9 +1158,16 @@ class SubscriptionRepo:
     def __init__(self, conn: sqlite3.Connection = None):
         self.conn = conn or Database.get_connection()
 
-    def fetch_all(self) -> List[Dict[str, Any]]:
+    def fetch_all(self, include_archived: bool = False) -> List[Dict[str, Any]]:
         cursor = self.conn.cursor()
-        cursor.execute("SELECT * FROM subscription ORDER BY created_at DESC")
+        if include_archived:
+            cursor.execute("SELECT * FROM subscription ORDER BY created_at DESC")
+        else:
+            cursor.execute(
+                """SELECT * FROM subscription
+                   WHERE archived_at IS NULL
+                   ORDER BY created_at DESC"""
+            )
         subs = []
         for row in cursor.fetchall():
             s = dict(row)
@@ -1142,23 +1176,129 @@ class SubscriptionRepo:
             subs.append(s)
         return subs
 
-    def add(self, sub: Dict[str, Any]):
+    def fetch_with_counts(
+        self, include_archived: bool = False
+    ) -> List[Dict[str, Any]]:
+        archived = "" if include_archived else "WHERE sub.archived_at IS NULL"
+        rows = self.conn.execute(
+            f"""
+            WITH task_counts AS (
+              SELECT subscription_id, COUNT(*) AS task_count,
+                     SUM(CASE WHEN state NOT IN
+                       ('completed', 'cancelled', 'failed')
+                       THEN 1 ELSE 0 END) AS active_count
+                FROM pipeline_task GROUP BY subscription_id
+            ),
+            expected AS (
+              SELECT sub.id AS subscription_id, COUNT(*) AS expected_count,
+                     SUM(CASE WHEN NOT EXISTS (
+                       SELECT 1 FROM emby_episode_snapshot present
+                        WHERE present.tmdb_id = episode.tmdb_id
+                          AND present.season = episode.season
+                          AND present.episode = episode.episode
+                     ) THEN 1 ELSE 0 END) AS missing_count
+                FROM subscription sub
+                JOIN tmdb_episode_cache episode
+                  ON episode.tmdb_id = sub.tmdb_id AND episode.aired = 1
+                 AND (sub.season IS NULL OR sub.season = episode.season)
+                 AND episode.episode >= COALESCE(sub.start_episode, 1)
+               WHERE sub.kind = 'tv'
+               GROUP BY sub.id
+            ),
+            movie_present AS (
+              SELECT sub.id AS subscription_id, COUNT(media.id) AS present_count
+                FROM subscription sub
+                LEFT JOIN emby_media_snapshot media
+                  ON media.tmdb_id = sub.tmdb_id AND media.kind = 'movie'
+               WHERE sub.kind = 'movie' GROUP BY sub.id
+            )
+            SELECT sub.*,
+                   COALESCE(task_counts.task_count, 0) AS task_count,
+                   COALESCE(task_counts.active_count, 0) AS active_count,
+                   COALESCE(expected.expected_count, 0) AS expected_count,
+                   COALESCE(expected.missing_count, 0) AS missing_count,
+                   COALESCE(movie_present.present_count, 0) AS movie_present
+              FROM subscription sub
+              LEFT JOIN task_counts ON task_counts.subscription_id = sub.id
+              LEFT JOIN expected ON expected.subscription_id = sub.id
+              LEFT JOIN movie_present
+                ON movie_present.subscription_id = sub.id
+              {archived}
+             ORDER BY sub.created_at DESC
+            """
+        ).fetchall()
+        result = []
+        for raw in rows:
+            item = dict(raw)
+            item["enabled"] = bool(item["enabled"])
+            item["best_version"] = bool(item["best_version"])
+            result.append(item)
+        return result
+
+    def add(self, sub: Dict[str, Any]) -> Dict[str, Any]:
         created_at = datetime.now().isoformat()
         poster = sub.get("poster_path") or sub.get("posterPath")
         with self.conn:
+            archived = self.conn.execute(
+                """SELECT id FROM subscription
+                   WHERE tmdb_id = ? AND kind = ?
+                     AND COALESCE(season, -1) = COALESCE(?, -1)
+                     AND archived_at IS NOT NULL
+                   ORDER BY archived_at DESC LIMIT 1""",
+                (sub["tmdb_id"], sub["kind"], sub.get("season")),
+            ).fetchone()
+            subscription_id = archived["id"] if archived else sub["id"]
             self.conn.execute(
-                """INSERT OR REPLACE INTO subscription (id, title, tmdb_id, season, kind, enabled, created_at, best_version, quality, resolution, start_episode, category, aliases, poster_path, original_title)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (sub["id"], sub["title"], sub["tmdb_id"], sub.get("season"), sub["kind"],
+                """INSERT INTO subscription
+                   (id, title, tmdb_id, season, kind, enabled, created_at,
+                    best_version, quality, resolution, start_episode, category,
+                    aliases, poster_path, original_title, archived_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                   ON CONFLICT(id) DO UPDATE SET
+                       title = excluded.title,
+                       enabled = excluded.enabled,
+                       best_version = excluded.best_version,
+                       quality = excluded.quality,
+                       resolution = excluded.resolution,
+                       start_episode = excluded.start_episode,
+                       category = excluded.category,
+                       aliases = excluded.aliases,
+                       poster_path = excluded.poster_path,
+                       original_title = excluded.original_title,
+                       archived_at = NULL""",
+                (subscription_id, sub["title"], sub["tmdb_id"], sub.get("season"), sub["kind"],
                  1 if sub.get("enabled", True) else 0, created_at,
                  1 if sub.get("best_version", False) else 0, sub.get("quality"), sub.get("resolution"), sub.get("start_episode"),
                  sub.get("category", "剧集"), sub.get("aliases", ""), poster,
                  sub.get("original_title") or sub.get("originalTitle"))
             )
+        return {"id": subscription_id, "restored": bool(archived)}
 
     def delete(self, id: str):
         with self.conn:
-            self.conn.execute("DELETE FROM subscription WHERE id = ?", (id,))
+            self.conn.execute(
+                """UPDATE subscription
+                   SET enabled = 0, archived_at = ?
+                   WHERE id = ? AND archived_at IS NULL""",
+                (datetime.now().isoformat(), id),
+            )
+            self.conn.execute(
+                """UPDATE pipeline_task
+                   SET state = 'cancelled', updated_at = ?
+                   WHERE subscription_id = ?
+                     AND state = 'pending_search'""",
+                (datetime.now().isoformat(), id),
+            )
+
+    def restore(self, id: str) -> bool:
+        with self.conn:
+            cursor = self.conn.execute(
+                """UPDATE subscription
+                   SET enabled = 1, archived_at = NULL
+                   WHERE id = ? AND archived_at IS NOT NULL""",
+                (id,),
+            )
+        return cursor.rowcount > 0
 
     def update_settings(self, id: str, best_version: bool, quality: Optional[str], resolution: Optional[str], start_episode: Optional[int], category: Optional[str] = None, aliases: Optional[str] = None):
         with self.conn:

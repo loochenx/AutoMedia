@@ -1,0 +1,136 @@
+from typing import Any, Dict, Optional, Tuple
+
+from app.config import (
+    AppConfig,
+    CredentialStore,
+    save_config_and_secrets,
+)
+from app.services.tmdb import TMDBClient
+
+
+CONFIG_FIELDS = {
+    "redirectBaseURL",
+    "pansouAPIAddress",
+    "monitoredTgChannels",
+    "strmMode",
+    "strReplaceRules",
+    "httpProxy",
+    "tempDir",
+    "targetDir",
+    "localMediaRoot",
+    "scrapeMode",
+    "enableTgNotify",
+    "resourcePrewarmScope",
+}
+
+
+class SettingsApplicationService:
+    """Validate and publish a complete settings snapshot transactionally."""
+
+    def __init__(self, runtime: Any):
+        self.runtime = runtime
+
+    async def update(
+        self, values: Dict[str, Any]
+    ) -> Tuple[AppConfig, Optional[str]]:
+        current = self.runtime.config
+        config_values = current.to_dict()
+        for field in CONFIG_FIELDS:
+            if field in values:
+                config_values[field] = values[field]
+        self._validate_config(config_values)
+
+        secrets = CredentialStore.load()
+        self._merge_secret(
+            secrets,
+            "tmdb.api_key",
+            values.get("tmdbAPIKey") if "tmdbAPIKey" in values else None,
+            bool(values.get("clearTMDBAPIKey")),
+        )
+        self._merge_secret(
+            secrets,
+            "telegram.bot.token",
+            values.get("tgBotToken") if "tgBotToken" in values else None,
+            bool(values.get("clearTgBotToken")),
+        )
+        self._merge_secret(
+            secrets,
+            "pansou.api_token",
+            values.get("pansouToken") if "pansouToken" in values else None,
+            bool(values.get("clearPansouToken")),
+        )
+
+        if "tgChatId" in values:
+            chat_id = str(values.get("tgChatId") or "").strip()
+            if chat_id:
+                secrets["telegram.bot.chat.default"] = chat_id
+            else:
+                secrets.pop("telegram.bot.chat.default", None)
+
+        if values.get("clearTelegramAPICredentials"):
+            secrets.pop("telegram.user.api_id", None)
+            secrets.pop("telegram.user.api_hash", None)
+        else:
+            api_id = str(values.get("telegramAPIId") or "").strip()
+            api_hash = str(values.get("telegramAPIHash") or "").strip()
+            if api_id or api_hash:
+                if not api_id.isdigit() or len(api_hash) < 20:
+                    raise ValueError("Telegram API ID 或 API Hash 格式无效")
+                secrets["telegram.user.api_id"] = api_id
+                secrets["telegram.user.api_hash"] = api_hash
+
+        target = AppConfig(
+            redirectBaseURL=config_values["redirectBaseURL"],
+            strReplaceRules=config_values["strReplaceRules"],
+            strmMode=config_values["strmMode"],
+            pansouAPIAddress=config_values["pansouAPIAddress"],
+            monitoredTgChannels=config_values["monitoredTgChannels"],
+            httpProxy=config_values["httpProxy"],
+            tempDir=config_values["tempDir"],
+            targetDir=config_values["targetDir"],
+            localMediaRoot=config_values["localMediaRoot"],
+            scrapeMode=config_values["scrapeMode"],
+            enableTgNotify=config_values["enableTgNotify"],
+            resourcePrewarmScope=config_values["resourcePrewarmScope"],
+        )
+
+        warning = None
+        new_tmdb = str(values.get("tmdbAPIKey") or "").strip()
+        if new_tmdb and not await TMDBClient(
+            new_tmdb, target.httpProxy
+        ).ping():
+            warning = "TMDB 连接验证失败，配置已保存，请检查 Key 或代理"
+
+        save_config_and_secrets(target, secrets)
+        self.runtime.reload_config()
+        return target, warning
+
+    @staticmethod
+    def _merge_secret(
+        secrets: Dict[str, str],
+        key: str,
+        value: Optional[Any],
+        clear: bool,
+    ) -> None:
+        candidate = str(value or "").strip()
+        if candidate:
+            secrets[key] = candidate
+        elif clear:
+            secrets.pop(key, None)
+
+    @staticmethod
+    def _validate_config(values: Dict[str, Any]) -> None:
+        redirect_url = str(values.get("redirectBaseURL") or "").strip()
+        if not redirect_url.startswith(("http://", "https://")):
+            raise ValueError("重定向地址必须使用 http:// 或 https://")
+        if values.get("strmMode") not in {"incremental", "full", "redirect"}:
+            raise ValueError("不支持的 STRM 生成模式")
+        if values.get("resourcePrewarmScope") not in {
+            "subscriptions",
+            "missing",
+            "disabled",
+        }:
+            raise ValueError("不支持的资源预热范围")
+        for field in ("tempDir", "targetDir", "localMediaRoot"):
+            if not str(values.get(field) or "").startswith("/"):
+                raise ValueError(f"{field} 必须是绝对路径")

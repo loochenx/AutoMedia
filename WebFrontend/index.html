@@ -1,60 +1,13 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>MediaVault 媒体控制台</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=54">
-  <script src="js/lucide.min.js" defer></script>
-  <script src="js/api.js" defer></script>
-  <script src="js/app.js?v=54" defer></script>
-</head>
-<body>
-  <section class="login-screen" id="login-screen">
-    <form class="login-card" id="login-form">
-      <div class="brand-mark"><i data-lucide="play"></i></div>
-      <div><p class="eyebrow">MEDIA AUTOMATION</p><h1>登录 MediaVault</h1></div>
-      <p class="muted">进入你的媒体订阅与自动入库控制台。</p>
-      <label class="field"><span>管理员密码</span><input id="admin-password" type="password" minlength="12" autocomplete="current-password" required></label>
-      <p class="form-error hidden" id="login-error" role="alert"></p>
-      <button class="button primary wide" type="submit">安全登录</button>
-    </form>
-  </section>
-
-  <div class="app-shell hidden" id="app-shell">
-    <aside class="sidebar">
-      <div class="brand"><div class="brand-mark small"><i data-lucide="play"></i></div><div><strong>MediaVault</strong><span>媒体自动化</span></div></div>
-      <nav id="main-nav" aria-label="主导航">
-        <button class="nav-item active" data-page="dashboard"><i data-lucide="layout-dashboard"></i><span>首页概览</span></button>
-        <button class="nav-item" data-page="discovery"><i data-lucide="search"></i><span>媒体发现</span></button>
-        <button class="nav-item" data-page="resources"><i data-lucide="link-2"></i><span>资源库</span></button>
-        <button class="nav-item" data-page="library"><i data-lucide="library"></i><span>媒体库</span></button>
-        <button class="nav-item" data-page="subscriptions"><i data-lucide="bookmark"></i><span>我的订阅</span></button>
-        <button class="nav-item" data-page="tasks"><i data-lucide="workflow"></i><span>任务中心</span></button>
-        <button class="nav-item" data-page="drives"><i data-lucide="hard-drive"></i><span>云盘管理</span></button>
-        <button class="nav-item" data-page="servers"><i data-lucide="server"></i><span>媒体服务器</span></button>
-        <button class="nav-item" data-page="automations"><i data-lucide="timer"></i><span>自动化管理</span></button>
-        <button class="nav-item" data-page="notifications"><i data-lucide="bell"></i><span>通知中心</span></button>
-        <button class="nav-item" data-page="logs"><i data-lucide="terminal"></i><span>系统日志</span></button>
-        <button class="nav-item" data-page="settings"><i data-lucide="settings"></i><span>系统设置</span></button>
-      </nav>
-      <div class="sidebar-foot"><span class="health-dot"></span><div><strong>服务在线</strong><span>保守请求模式</span></div></div>
-    </aside>
-
-    <main class="main-area">
-      <header class="topbar">
-        <div><p class="eyebrow" id="page-eyebrow">OVERVIEW</p><h1 id="page-title">首页概览</h1></div>
-        <div class="top-actions"><button class="icon-button" id="refresh-button" title="刷新当前页面"><i data-lucide="refresh-cw"></i></button><button class="icon-button" id="logout-button" title="退出登录"><i data-lucide="log-out"></i></button></div>
-      </header>
-      <section class="content" id="page-content" aria-live="polite"></section>
-    </main>
-  </div>
-
-  <div class="toast-region" id="toast-region" aria-live="polite"></div>
-  <aside class="job-float hidden" id="job-float" aria-live="polite" aria-label="主动任务进度"></aside>
-  <div class="drawer-backdrop hidden" id="drawer-backdrop"><aside class="drawer" id="drawer"><header><div><p class="eyebrow">TASK DETAIL</p><h2 id="drawer-title">任务详情</h2></div><button class="icon-button" id="drawer-close"><i data-lucide="x"></i></button></header><div class="drawer-body" id="drawer-body"></div></aside></div>
-</body>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0b0d10" />
+    <title>MediaVault</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
 </html>

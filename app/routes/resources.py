@@ -24,10 +24,9 @@ def _unique_ids(values: List[str], maximum: int) -> List[str]:
 
 def create_router(services: Any) -> APIRouter:
     router = APIRouter(prefix="/api/v1/resources")
-    catalog = services.pipeline.resources
 
     @router.get("")
-    def resources(
+    async def resources(
         query: Optional[str] = None,
         cloudType: Optional[str] = None,
         provider: Optional[str] = None,
@@ -44,7 +43,7 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(400, "不支持的访问码筛选")
         if sourceState not in {None, "", "active", "disabled", "stale"}:
             raise HTTPException(400, "不支持的来源状态筛选")
-        return catalog.list_resources(
+        return services.pipeline.resources.list_resources(
             query=query,
             cloud_type=cloudType,
             provider=provider,
@@ -57,11 +56,11 @@ def create_router(services: Any) -> APIRouter:
         )
 
     @router.get("/stats")
-    def stats():
-        return catalog.stats()
+    async def stats():
+        return services.pipeline.resources.stats()
 
     @router.post("/check")
-    def check_links(payload: ResourceCheckCommand, response: Response):
+    async def check_links(payload: ResourceCheckCommand, response: Response):
         resource_ids = _unique_ids(payload.resourceIds, 50)
         existing = {
             row["id"]
@@ -79,7 +78,7 @@ def create_router(services: Any) -> APIRouter:
         )
 
     @router.post("/recheck-permanent")
-    def recheck_permanent(payload: PermanentRecheckCommand, response: Response):
+    async def recheck_permanent(payload: PermanentRecheckCommand, response: Response):
         resource_ids = _unique_ids(payload.resourceIds, 20)
         rows = services.db_conn.execute(
             f"""SELECT id, permanent_state FROM resource_item
@@ -96,16 +95,16 @@ def create_router(services: Any) -> APIRouter:
         )
 
     @router.get("/{resource_id}")
-    def detail(resource_id: str):
+    async def detail(resource_id: str):
         try:
-            return catalog.resource_detail(resource_id)
+            return services.pipeline.resources.resource_detail(resource_id)
         except KeyError:
             raise HTTPException(404, "资源不存在") from None
 
     @router.post("/{resource_id}/origins/{origin_id}/reveal-access")
-    def reveal_access(resource_id: str, origin_id: str, response: Response):
+    async def reveal_access(resource_id: str, origin_id: str, response: Response):
         try:
-            result = catalog.reveal_origin_access(resource_id, origin_id)
+            result = services.pipeline.resources.reveal_origin_access(resource_id, origin_id)
         except KeyError:
             raise HTTPException(404, "资源来源不存在") from None
         response.headers["Cache-Control"] = "no-store"

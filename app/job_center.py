@@ -1,10 +1,11 @@
 import asyncio
+import base64
 import json
 import logging
 import sqlite3
 import uuid
 from contextlib import suppress
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional
 
 from app.pipeline_store import iso, utcnow
@@ -427,6 +428,33 @@ class JobCenter:
             metadata={"reason": reason}, progress_unit="查询", indeterminate=True,
         ))
 
+    def enqueue_resource_search(
+        self,
+        task_id: str,
+        query: str,
+        media_kind: str,
+        season: int,
+        source: str = "subscription",
+    ) -> Dict[str, Any]:
+        return self._public(self.store.enqueue(
+            module="resources",
+            kind="pansou_search",
+            title=f"PanSou 检索 · {query}",
+            source=source,
+            target_type="pipeline_task",
+            target_id=task_id,
+            mode=f"{media_kind}:S{int(season or 0)}:{query}",
+            priority=10 if source == "manual" else 60,
+            metadata={
+                "query": query,
+                "mediaKind": media_kind,
+                "season": int(season or 0),
+                "taskId": task_id,
+            },
+            progress_total=1,
+            progress_unit="查询",
+        ))
+
     def enqueue_telegram_sync(
         self, channel_id: str, mode: str, source: str = "manual",
     ) -> Dict[str, Any]:
@@ -539,6 +567,7 @@ class JobCenter:
             "emby_sync": self._emby_sync,
             "subscription_reconcile": self._reconcile,
             "resource_prewarm": self._prewarm,
+            "pansou_search": self._pansou_search,
             "telegram_sync": self._telegram_sync,
             "telegram_index_clear": self._index_clear,
             "batch_retry": self._batch_retry,
@@ -549,6 +578,44 @@ class JobCenter:
         if not handler:
             raise RuntimeError("不支持的作业类型")
         await handler(job)
+
+    async def _pansou_search(self, job: Dict[str, Any]) -> None:
+        metadata = _json(job["metadata_json"])
+        result = self.pipeline.resources.schedule_fetch(
+            "pansou",
+            str(metadata.get("query") or ""),
+            str(metadata.get("mediaKind") or "tv"),
+            int(metadata.get("season") or 0),
+            priority=int(job.get("priority") or 50),
+            reason="task_missing",
+            task_id=metadata.get("taskId"),
+        )
+        child = result.get("jobId")
+        if not child:
+            self.store.progress(
+                job["id"], "cache", "资源查询已命中缓存", 1, 1
+            )
+            return
+        self.store.relate(
+            job["id"], "resource_fetch", child, "blocking", job["title"]
+        )
+        while True:
+            self._checkpoint(job["id"])
+            row = self.conn.execute(
+                "SELECT state, error_code FROM resource_fetch_job WHERE id = ?",
+                (child,),
+            ).fetchone()
+            if not row:
+                raise RuntimeError("资源查询子记录不存在")
+            if row["state"] == "completed":
+                if row["error_code"]:
+                    raise RuntimeError("PanSou 查询失败或受到限流")
+                self.store.progress(
+                    job["id"], "fetch", "PanSou 查询完成", 1, 1
+                )
+                return
+            await self.pipeline._process_resource_fetch()
+            await asyncio.sleep(0.2)
 
     async def _emby_sync(self, job: Dict[str, Any]) -> None:
         self._checkpoint(job["id"])
@@ -1018,23 +1085,45 @@ class JobReadModel:
             }
             for module in MODULES
         }
-        jobs = [
-            self._media_item(dict(row))
-            for row in self.conn.execute("SELECT * FROM pipeline_task").fetchall()
-        ]
-        jobs.extend(
-            self._job_item(dict(row))
-            for row in self.conn.execute("SELECT * FROM job_run").fetchall()
-        )
-        jobs.extend(self._resource_items(None, None))
-        jobs.extend(self._telegram_items(None, None))
-        for job in jobs:
+        pipeline_rows = self.conn.execute(
+            """SELECT
+                 CASE
+                   WHEN state = 'failed' THEN 'failed'
+                   WHEN state = 'awaiting_selection' THEN 'waiting_user'
+                   WHEN next_run_at IS NOT NULL THEN 'waiting_retry'
+                   WHEN state IN (
+                     'searching', 'transferring', 'organizing',
+                     'generating_strm', 'awaiting_emby'
+                   ) OR lease_until IS NOT NULL THEN 'running'
+                   WHEN state IN ('completed', 'cancelled') THEN state
+                   ELSE 'queued'
+                 END AS state_group,
+                 COUNT(*) AS n
+               FROM pipeline_task
+              GROUP BY state_group"""
+        ).fetchall()
+        for row in pipeline_rows:
             key = {
                 "waiting_user": "waitingUser",
                 "waiting_retry": "waitingRetry",
-            }.get(job["state"], job["state"])
-            if key in result[job["module"]]:
-                result[job["module"]][key] += 1
+            }.get(row["state_group"], row["state_group"])
+            if key in result["media"]:
+                result["media"][key] += int(row["n"])
+
+        job_rows = self.conn.execute(
+            """SELECT module, state, COUNT(*) AS n
+                 FROM job_run
+                GROUP BY module, state"""
+        ).fetchall()
+        for row in job_rows:
+            if row["module"] not in result:
+                continue
+            key = {
+                "waiting_user": "waitingUser",
+                "waiting_retry": "waitingRetry",
+            }.get(row["state"], row["state"])
+            if key in result[row["module"]]:
+                result[row["module"]][key] += int(row["n"])
         return {
             "modules": result,
             "attentionCount": sum(
@@ -1051,13 +1140,63 @@ class JobReadModel:
         cursor: Optional[str] = None,
         limit: int = 100,
     ) -> Dict[str, Any]:
+        bounded_limit = max(1, min(int(limit), 200))
+        cursor_rank, cursor_updated, cursor_id = self._decode_cursor(cursor)
         items: List[Dict[str, Any]] = []
-        if module in {None, "media"}:
-            items.extend(self._media_items(state, source))
-        if module in {None, "resources"}:
-            items.extend(self._resource_items(state, source))
-        if module in {None, "sync"}:
-            items.extend(self._telegram_items(state, source))
+        if module in {None, "media"} and source in {None, "subscription"}:
+            state_sql = """
+                CASE
+                  WHEN state = 'failed' THEN 'failed'
+                  WHEN state = 'awaiting_selection' THEN 'waiting_user'
+                  WHEN next_run_at IS NOT NULL THEN 'waiting_retry'
+                  WHEN state IN (
+                    'searching', 'transferring', 'organizing',
+                    'generating_strm', 'awaiting_emby'
+                  ) OR lease_until IS NOT NULL THEN 'running'
+                  WHEN state IN ('completed', 'cancelled') THEN state
+                  ELSE 'queued'
+                END
+            """
+            rank_sql = self._state_rank_sql("state_group")
+            filters: List[str] = []
+            values: List[Any] = []
+            if state:
+                filters.append("state_group = ?")
+                values.append(state)
+            if cursor_rank is not None and cursor_updated and cursor_id:
+                filters.append(
+                    """(state_rank > ? OR (
+                         state_rank = ? AND (
+                           updated_at < ? OR (
+                             updated_at = ? AND ('media:' || id) > ?
+                           )
+                         )
+                       ))"""
+                )
+                values.extend(
+                    (
+                        cursor_rank,
+                        cursor_rank,
+                        cursor_updated,
+                        cursor_updated,
+                        cursor_id,
+                    )
+                )
+            where = " WHERE " + " AND ".join(filters) if filters else ""
+            rows = self.conn.execute(
+                f"""WITH mapped AS (
+                      SELECT *, {state_sql} AS state_group
+                        FROM pipeline_task
+                    ),
+                    ranked AS (
+                      SELECT *, {rank_sql} AS state_rank FROM mapped
+                    )
+                    SELECT * FROM ranked{where}
+                    ORDER BY state_rank, updated_at DESC, id
+                    LIMIT ?""",
+                (*values, bounded_limit + 1),
+            ).fetchall()
+            items.extend(self._media_item(dict(row)) for row in rows)
         if module != "media":
             clauses: List[str] = []
             params: List[Any] = []
@@ -1070,13 +1209,32 @@ class JobReadModel:
             if source:
                 clauses.append("source = ?")
                 params.append(source)
-            if cursor:
-                clauses.append("updated_at < ?")
-                params.append(cursor)
+            rank_sql = self._state_rank_sql("state")
+            if cursor_rank is not None and cursor_updated and cursor_id:
+                clauses.append(
+                    f"""(({rank_sql}) > ? OR (
+                         ({rank_sql}) = ? AND (
+                           updated_at < ? OR (
+                             updated_at = ? AND ('job:' || id) > ?
+                           )
+                         )
+                       ))"""
+                )
+                params.extend(
+                    (
+                        cursor_rank,
+                        cursor_rank,
+                        cursor_updated,
+                        cursor_updated,
+                        cursor_id,
+                    )
+                )
             where = " WHERE " + " AND ".join(clauses) if clauses else ""
             rows = self.conn.execute(
-                f"SELECT * FROM job_run{where} ORDER BY updated_at DESC LIMIT 1000",
-                params,
+                f"""SELECT * FROM job_run{where}
+                    ORDER BY {rank_sql}, updated_at DESC, id
+                    LIMIT ?""",
+                (*params, bounded_limit + 1),
             ).fetchall()
             items.extend(self._job_item(dict(row)) for row in rows)
         items.sort(
@@ -1085,9 +1243,53 @@ class JobReadModel:
                 -(self._timestamp(item.get("updatedAt"))),
             )
         )
-        bounded = items[:max(1, min(int(limit), 200))]
-        next_cursor = bounded[-1]["updatedAt"] if len(items) > len(bounded) else None
+        bounded = items[:bounded_limit]
+        next_cursor = (
+            self._encode_cursor(bounded[-1])
+            if len(items) > len(bounded) else None
+        )
         return {"items": bounded, "nextCursor": next_cursor}
+
+    @staticmethod
+    def _state_rank_sql(column: str) -> str:
+        return (
+            f"CASE {column} "
+            "WHEN 'waiting_user' THEN 0 WHEN 'failed' THEN 1 "
+            "WHEN 'running' THEN 2 WHEN 'queued' THEN 3 "
+            "WHEN 'waiting_retry' THEN 4 WHEN 'succeeded' THEN 5 "
+            "WHEN 'completed' THEN 5 WHEN 'cancelled' THEN 6 ELSE 99 END"
+        )
+
+    @staticmethod
+    def _encode_cursor(item: Dict[str, Any]) -> str:
+        payload = {
+            "rank": STATE_ORDER.get(item["state"], 99),
+            "updated": item["updatedAt"],
+            "id": item["id"],
+        }
+        return base64.urlsafe_b64encode(
+            json.dumps(payload, separators=(",", ":")).encode()
+        ).decode().rstrip("=")
+
+    @staticmethod
+    def _decode_cursor(
+        cursor: Optional[str],
+    ) -> tuple[Optional[int], Optional[str], Optional[str]]:
+        if not cursor:
+            return None, None, None
+        try:
+            payload = json.loads(
+                base64.urlsafe_b64decode(
+                    cursor + "=" * (-len(cursor) % 4)
+                ).decode()
+            )
+            return (
+                int(payload["rank"]),
+                str(payload["updated"]),
+                str(payload["id"]),
+            )
+        except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+            return None, None, None
 
     def detail(self, job_id: str) -> Dict[str, Any]:
         if job_id.startswith("media:"):
@@ -1118,8 +1320,8 @@ class JobReadModel:
         job = self.store.get(job_id.removeprefix("job:"))
         item = self._job_item(job)
         relations = self.store.relations(job["id"])
-        children = []
-        related = []
+        children: list[dict] = []
+        related: list[dict] = []
         for relation in relations:
             data = {
                 "type": relation["item_type"],

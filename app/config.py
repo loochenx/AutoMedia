@@ -39,9 +39,6 @@ class AppPaths:
             except OSError:
                 pass
 
-# Ensure folders exist right away
-AppPaths.ensure()
-
 class CredentialStore:
     """Replaces KeychainHelper by storing credentials in a local secrets.json file."""
 
@@ -204,3 +201,90 @@ def _atomic_json_write(path: Path, data: Dict[str, Any]) -> None:
         except OSError:
             pass
         raise
+
+
+def save_config_and_secrets(
+    config: AppConfig, secrets: Dict[str, str]
+) -> None:
+    """Atomically publish config and secrets as one recoverable settings update.
+
+    Both documents are fully staged and fsynced before either live file is
+    replaced. If publishing the second document fails, the original files are
+    restored so callers never observe a partial settings update.
+    """
+    AppPaths.ensure()
+    documents = (
+        (AppPaths.CONFIG, config.to_dict()),
+        (AppPaths.SECRETS, secrets),
+    )
+    staged: Dict[Path, str] = {}
+    originals: Dict[Path, Optional[bytes]] = {}
+    try:
+        for path, data in documents:
+            originals[path] = path.read_bytes() if path.exists() else None
+            fd, temp_name = tempfile.mkstemp(
+                prefix=f".{path.name}.settings.", dir=str(path.parent)
+            )
+            staged[path] = temp_name
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(data, handle, ensure_ascii=False, indent=2)
+                handle.flush()
+                os.fsync(handle.fileno())
+
+        published: List[Path] = []
+        try:
+            for path, _ in documents:
+                os.replace(staged.pop(path), path)
+                path.chmod(0o600)
+                published.append(path)
+            _fsync_directory(AppPaths.ROOT)
+        except Exception:
+            for path in reversed(published):
+                original = originals[path]
+                if original is None:
+                    try:
+                        path.unlink()
+                    except FileNotFoundError:
+                        pass
+                else:
+                    _atomic_bytes_write(path, original)
+            raise
+    finally:
+        for temp_name in staged.values():
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+
+
+def _atomic_bytes_write(path: Path, data: bytes) -> None:
+    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.restore.", dir=str(path.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_name, path)
+        path.chmod(0o600)
+        _fsync_directory(path.parent)
+    except Exception:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _fsync_directory(path: Path) -> None:
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        # Some container filesystems do not support directory fsync. File data
+        # is already fsynced; keep the update usable on those platforms.
+        pass

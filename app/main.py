@@ -1,8 +1,11 @@
 import asyncio
 import collections
+import json
 import logging
+import os
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Optional
 
@@ -18,17 +21,17 @@ from app.routes.product import create_router as product_router
 from app.routes.resources import create_router as resources_router
 from app.routes.settings import create_router as settings_router
 from app.routes.telegram import create_router as telegram_router
-from app.runtime import AppServices
+from app.config import AppPaths
+from app.runtime import ServiceProxy
 from app.security import SAFE_METHODS, SecurityManager, apply_security_headers, redact_sensitive
 from app.services.pan115 import make_drive_client
 from app.services.pan115_guard import Pan115CircuitOpenError, Pan115GuardRegistry
-from app.services.pan115_qr import Pan115QRLogin
 
 
 class LogBufferHandler(logging.Handler):
     def __init__(self, maxlen: int = 300):
         super().__init__()
-        self.buffer = collections.deque(maxlen=maxlen)
+        self.buffer: collections.deque[dict] = collections.deque(maxlen=maxlen)
 
     def emit(self, record: logging.LogRecord) -> None:
         self.buffer.append({
@@ -47,7 +50,7 @@ class SensitiveDataFilter(logging.Filter):
 
 
 logging.basicConfig(level=logging.INFO)
-log_buffer_handler = LogBufferHandler()
+log_buffer_handler = LogBufferHandler(maxlen=2000)
 log_buffer_handler.setFormatter(logging.Formatter("%(message)s"))
 log_buffer_handler.addFilter(SensitiveDataFilter())
 root_logger = logging.getLogger()
@@ -60,10 +63,20 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("main")
 
-services = AppServices()
+
+class SPAStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code == 404 and "." not in Path(path).name:
+            return await super().get_response("index.html", scope)
+        return response
+
+services = ServiceProxy()
 security = SecurityManager()
 started_at = datetime.now().astimezone()
 _redirect_task: Optional[asyncio.Task] = None
+_redirect_server: Optional[uvicorn.Server] = None
+_file_log_handler: Optional[RotatingFileHandler] = None
 
 
 async def resolve_redirect(path: str, pickcode: str = "", drive_id: Optional[str] = None):
@@ -88,7 +101,7 @@ redirect_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 
 @redirect_app.get("/healthz")
-def redirect_health():
+async def redirect_health():
     return "ok"
 
 
@@ -98,28 +111,130 @@ async def redirect_only(path: str, pickcode: str = "", driveId: Optional[str] = 
 
 
 async def run_redirect_server() -> None:
-    server = uvicorn.Server(uvicorn.Config(redirect_app, host="0.0.0.0", port=11580, log_level="warning"))
-    await server.serve()
+    global _redirect_server
+    _redirect_server = uvicorn.Server(
+        uvicorn.Config(
+            redirect_app, host="0.0.0.0", port=11580, log_level="warning"
+        )
+    )
+    try:
+        await _redirect_server.serve()
+    finally:
+        _redirect_server = None
+
+
+class RedirectSupervisor:
+    def __init__(self) -> None:
+        self.task: Optional[asyncio.Task] = None
+        self.ready = False
+        self.last_error: Optional[str] = None
+
+    async def start(self) -> None:
+        self.last_error = None
+        self.task = asyncio.create_task(
+            self._run_guarded(), name="redirect-supervisor"
+        )
+        # Unit tests replace the runner with a no-op. Production waits for
+        # Uvicorn to confirm the socket has been bound.
+        if run_redirect_server.__module__ != __name__:
+            self.ready = True
+            return
+        for _ in range(100):
+            if self.task.done():
+                error = self.task.exception()
+                self.last_error = self.last_error or redact_sensitive(
+                    str(error or "重定向服务已退出")
+                )
+                raise RuntimeError("11580 重定向服务启动失败") from error
+            if _redirect_server and _redirect_server.started:
+                self.ready = True
+                return
+            await asyncio.sleep(0.05)
+        await self.stop()
+        self.last_error = "端口启动确认超时"
+        raise RuntimeError("11580 重定向服务启动确认超时")
+
+    async def _run_guarded(self) -> None:
+        try:
+            await run_redirect_server()
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:
+            self.ready = False
+            self.last_error = redact_sensitive(str(exc) or type(exc).__name__)
+            logger.error("Redirect service stopped: %s", self.last_error)
+
+    async def stop(self) -> None:
+        global _redirect_server
+        self.ready = False
+        if _redirect_server:
+            _redirect_server.should_exit = True
+        if self.task and not self.task.done():
+            try:
+                await asyncio.wait_for(self.task, timeout=5)
+            except asyncio.TimeoutError:
+                self.task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await self.task
+        self.task = None
+
+    def status(self) -> dict:
+        running = bool(self.ready and self.task and not self.task.done())
+        error = self.last_error
+        if self.task and self.task.done() and not error:
+            try:
+                exc = self.task.exception()
+                error = redact_sensitive(str(exc or "重定向服务意外退出"))
+            except asyncio.CancelledError:
+                error = None
+        return {"ready": running, "lastError": error}
+
+
+class JsonLogFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        return json.dumps(
+            {
+                "timestamp": datetime.now().astimezone().isoformat(),
+                "level": record.levelname,
+                "category": record.name,
+                "message": redact_sensitive(record.getMessage()),
+            },
+            ensure_ascii=False,
+        )
+
+
+redirect_supervisor = RedirectSupervisor()
+
+
+def _configure_file_logging() -> None:
+    global _file_log_handler
+    if _file_log_handler is not None:
+        return
+    AppPaths.ensure()
+    _file_log_handler = RotatingFileHandler(
+        AppPaths.LOGS / "mediavault.jsonl",
+        maxBytes=10 * 1024 * 1024,
+        backupCount=5,
+        encoding="utf-8",
+    )
+    _file_log_handler.setFormatter(JsonLogFormatter())
+    _file_log_handler.addFilter(SensitiveDataFilter())
+    root_logger.addHandler(_file_log_handler)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global _redirect_task
     security.validate_configuration()
+    services.initialize()
+    _configure_file_logging()
     await services.bootstrap()
-    _redirect_task = asyncio.create_task(run_redirect_server(), name="redirect-server")
+    await redirect_supervisor.start()
     try:
         yield
     finally:
-        await services.jobs.stop()
-        await services.pipeline.stop()
-        await services.telegram_source.close()
+        await redirect_supervisor.stop()
+        await services.close()
         await Pan115GuardRegistry.close_all()
-        if _redirect_task:
-            _redirect_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await _redirect_task
-            _redirect_task = None
 
 
 app = FastAPI(title="MediaVault", version="3.3.0", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
@@ -139,9 +254,21 @@ async def security_middleware(request: Request, call_next):
             response = JSONResponse({"detail": "CSRF 校验失败"}, status_code=403)
             apply_security_headers(response)
             return response
-    response = await call_next(request)
-    apply_security_headers(response)
-    return response
+    request_connection = None
+    connection_token = None
+    if services.initialized:
+        from app.db import Database
+
+        request_connection = Database.connect()
+        connection_token = services.bind_request_connection(request_connection)
+    try:
+        response = await call_next(request)
+        apply_security_headers(response)
+        return response
+    finally:
+        if request_connection is not None and connection_token is not None:
+            services.reset_request_connection(connection_token)
+            request_connection.close()
 
 
 class LoginPayload(BaseModel):
@@ -176,8 +303,58 @@ async def logout():
 
 
 @app.get("/healthz")
-def health():
+async def health():
     return "ok"
+
+
+def _component_status() -> dict:
+    disabled = os.environ.get("MEDIAVAULT_DISABLE_WORKER", "").lower() in {
+        "1", "true", "yes"
+    }
+    database_error = None
+    database_ready = False
+    if services.initialized:
+        try:
+            services.db_conn.execute("SELECT 1").fetchone()
+            database_ready = True
+        except Exception as exc:
+            database_error = redact_sensitive(str(exc))
+
+    def task_status(task: Optional[asyncio.Task]) -> dict:
+        if disabled:
+            return {"ready": True, "disabled": True, "lastError": None}
+        running = bool(task and not task.done())
+        error = None
+        if task and task.done():
+            try:
+                error = redact_sensitive(str(task.exception() or "任务意外退出"))
+            except asyncio.CancelledError:
+                error = "任务已停止"
+        return {"ready": running, "disabled": False, "lastError": error}
+
+    return {
+        "database": {"ready": database_ready, "lastError": database_error},
+        "pipeline": task_status(
+            services.pipeline.worker_task if services.initialized else None
+        ),
+        "jobWorker": task_status(
+            services.jobs.worker_task if services.initialized else None
+        ),
+        "scheduler": task_status(
+            services.pipeline.scheduler_task if services.initialized else None
+        ),
+        "redirect": redirect_supervisor.status(),
+    }
+
+
+@app.get("/readyz")
+async def readiness():
+    components = _component_status()
+    ready = all(component["ready"] for component in components.values())
+    return JSONResponse(
+        {"ready": ready, "components": components},
+        status_code=200 if ready else 503,
+    )
 
 
 @app.get("/redirect")
@@ -186,30 +363,46 @@ async def redirect(path: str, pickcode: str = "", driveId: Optional[str] = None)
 
 
 @app.get("/api/v1/system/status")
-def system_status():
+async def system_status():
     seconds = int((datetime.now().astimezone() - started_at).total_seconds())
+    components = _component_status()
     return {
-        "status": "ok",
+        "status": (
+            "ok" if all(item["ready"] for item in components.values())
+            else "degraded"
+        ),
         "uptimeSeconds": seconds,
-        "workerRunning": bool(
-            services.pipeline.worker_task
-            and not services.pipeline.worker_task.done()
-        ),
-        "jobWorkerRunning": bool(
-            services.jobs.worker_task
-            and not services.jobs.worker_task.done()
-        ),
+        "components": components,
     }
 
 
 @app.get("/api/v1/system/version")
-def version():
+async def version():
     return {"version": "3.3.0", "architecture": "FastAPI + SQLite WAL"}
 
 
 @app.get("/api/v1/logs")
-def logs():
-    return list(log_buffer_handler.buffer)
+async def logs(
+    level: Optional[str] = None,
+    category: Optional[str] = None,
+    cursor: Optional[str] = None,
+    limit: int = 100,
+):
+    bounded = max(1, min(int(limit), 500))
+    records = list(reversed(log_buffer_handler.buffer))
+    if level:
+        records = [item for item in records if item["level"] == level.upper()]
+    if category:
+        records = [
+            item for item in records if item["category"].startswith(category)
+        ]
+    if cursor:
+        records = [item for item in records if item["timestamp"] < cursor]
+    page = records[:bounded]
+    return {
+        "items": page,
+        "nextCursor": page[-1]["timestamp"] if len(records) > len(page) else None,
+    }
 
 
 app.include_router(product_router(services))
@@ -219,9 +412,14 @@ app.include_router(integrations_router(services))
 app.include_router(settings_router(services))
 app.include_router(telegram_router(services))
 
-frontend = Path(__file__).resolve().parent.parent / "WebFrontend"
+frontend_root = Path(__file__).resolve().parent.parent / "WebFrontend"
+frontend = (
+    frontend_root / "dist"
+    if (frontend_root / "dist").exists()
+    else frontend_root
+)
 if frontend.exists():
-    app.mount("/", StaticFiles(directory=str(frontend), html=True), name="frontend")
+    app.mount("/", SPAStaticFiles(directory=str(frontend), html=True), name="frontend")
 
 
 if __name__ == "__main__":

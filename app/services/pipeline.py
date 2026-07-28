@@ -1,14 +1,19 @@
 import asyncio
-import json
 import logging
-import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote
 from croniter import croniter
 
-from app.domain import EpisodeFileMatcher, MissingEpisodeCalculator, TaskState, resource_share_hash, resource_url_with_access
+from app.domain import (
+    CandidateMatcher,
+    EpisodeFileMatcher,
+    MissingEpisodeCalculator,
+    TaskState,
+    resource_share_hash,
+    resource_url_with_access,
+)
 from app.config import CredentialStore
 from app.pipeline_store import PipelineStore, SnapshotStore, iso, utcnow
 from app.resource_catalog import ResourceCatalog
@@ -172,7 +177,6 @@ class PipelineEngine:
             await self._refresh_pansou_health_if_due(now)
             self.store.prune_link_health()
             self.resources.prune()
-            await self._process_resource_fetch()
             if self.telegram_source:
                 try:
                     if self.job_center:
@@ -406,10 +410,16 @@ class PipelineEngine:
             queued = 0
             fresh = 0
             for title in titles:
-                result = self.resources.schedule_fetch(
-                    "pansou", title, task["media_kind"], int(task["season"]),
-                    priority=10, reason="task_missing", task_id=task["id"],
-                )
+                if self.job_center:
+                    result = self.job_center.enqueue_resource_search(
+                        task["id"], title, task["media_kind"],
+                        int(task["season"]), "subscription",
+                    )
+                else:
+                    result = self.resources.schedule_fetch(
+                        "pansou", title, task["media_kind"], int(task["season"]),
+                        priority=10, reason="task_missing", task_id=task["id"],
+                    )
                 queued += int(bool(result.get("jobId")))
                 fresh += int(bool(result.get("cached")))
             if queued:

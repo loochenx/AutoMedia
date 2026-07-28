@@ -242,7 +242,7 @@ class Pan115RequestCoordinator:
                 self.credential_valid = False
                 if not item.future.done():
                     item.future.set_exception(exc)
-            except Pan115RiskError as exc:
+            except Pan115RiskError:
                 retry_after = self._trip_circuit()
                 if not item.future.done():
                     item.future.set_exception(Pan115CircuitOpenError(retry_after))

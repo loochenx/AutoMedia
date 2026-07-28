@@ -7,6 +7,7 @@ import httpx
 from fastapi.testclient import TestClient
 
 import app.main as main
+import app.routes.integrations as integrations_routes
 from app.config import AppConfig, CredentialStore
 from app.domain import TaskState, resource_share_hash
 
@@ -45,7 +46,15 @@ def test_every_management_route_is_protected(monkeypatch):
     public_auth_paths = {"/api/v1/auth/login", "/api/v1/auth/session"}
     with TestClient(main.app) as client:
         checked = 0
-        for route in main.app.routes:
+        pending = list(main.app.routes)
+        while pending:
+            route = pending.pop(0)
+            nested = getattr(route, "routes", None)
+            original_router = getattr(route, "original_router", None)
+            if original_router is not None:
+                nested = original_router.routes
+            if nested:
+                pending.extend(nested)
             path_template = getattr(route, "path", "")
             if not path_template.startswith("/api/v1/") or path_template in public_auth_paths:
                 continue
@@ -95,7 +104,7 @@ def test_sensitive_exception_is_not_returned_or_logged(monkeypatch):
     main.log_buffer_handler.buffer.clear()
     leaked = "Cookie: UID=secret-uid; token=secret-token"
     monkeypatch.setattr(
-        main.Pan115QRLogin,
+        integrations_routes.Pan115QRLogin,
         "exchange_cookie",
         AsyncMock(side_effect=RuntimeError(leaked)),
     )

@@ -4,25 +4,26 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from app.config import AppConfig, CredentialStore
+from app.config import CredentialStore
 from app.services.pansou import PansouSearchEngine
+from app.services.settings import SettingsApplicationService
 from app.services.tmdb import TMDBClient
 
 
 class SettingsSave(BaseModel):
     tmdbAPIKey: Optional[str] = None
-    redirectBaseURL: str
+    redirectBaseURL: Optional[str] = None
     pansouAPIAddress: Optional[str] = None
     pansouToken: Optional[str] = None
     monitoredTgChannels: Optional[str] = None
-    strmMode: str = "incremental"
-    strReplaceRules: List[Dict[str, Any]] = []
+    strmMode: Optional[str] = None
+    strReplaceRules: Optional[List[Dict[str, Any]]] = None
     httpProxy: Optional[str] = None
-    tempDir: str = "/115暂存"
-    targetDir: str = "/Media"
-    localMediaRoot: str = "/media"
-    scrapeMode: str = "emby"
-    enableTgNotify: bool = True
+    tempDir: Optional[str] = None
+    targetDir: Optional[str] = None
+    localMediaRoot: Optional[str] = None
+    scrapeMode: Optional[str] = None
+    enableTgNotify: Optional[bool] = None
     tgBotToken: Optional[str] = None
     tgChatId: Optional[str] = None
     clearTMDBAPIKey: bool = False
@@ -31,7 +32,7 @@ class SettingsSave(BaseModel):
     telegramAPIId: Optional[str] = None
     telegramAPIHash: Optional[str] = None
     clearTelegramAPICredentials: bool = False
-    resourcePrewarmScope: str = "subscriptions"
+    resourcePrewarmScope: Optional[str] = None
 
 
 class TMDBTest(BaseModel):
@@ -54,7 +55,7 @@ def create_router(services: Any) -> APIRouter:
     router = APIRouter(prefix="/api/v1/settings")
 
     @router.get("")
-    def settings():
+    async def settings():
         return {
             "tmdbAPIKeyConfigured": bool(CredentialStore.get("tmdb.api_key")),
             "redirectBaseURL": services.config.redirectBaseURL,
@@ -78,52 +79,21 @@ def create_router(services: Any) -> APIRouter:
             "resourcePrewarmScope": services.config.resourcePrewarmScope,
         }
 
+    async def _save(payload: SettingsSave):
+        values = payload.model_dump(exclude_unset=True)
+        try:
+            _, warning = await SettingsApplicationService(services).update(values)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"status": "warning" if warning else "ok", "message": warning}
+
     @router.post("")
     async def save(payload: SettingsSave):
-        new_tmdb = (payload.tmdbAPIKey or "").strip()
-        current_tmdb = CredentialStore.get("tmdb.api_key")
-        effective_tmdb = new_tmdb or (None if payload.clearTMDBAPIKey else current_tmdb)
-        warning = None
-        if new_tmdb and not await TMDBClient(new_tmdb, payload.httpProxy).ping():
-            warning = "TMDB 连接验证失败，配置已保存，请检查 Key 或代理"
-        AppConfig(
-            redirectBaseURL=payload.redirectBaseURL,
-            tmdbAPIKey=effective_tmdb,
-            strReplaceRules=payload.strReplaceRules,
-            strmMode=payload.strmMode,
-            pansouAPIAddress=payload.pansouAPIAddress,
-            monitoredTgChannels=payload.monitoredTgChannels,
-            httpProxy=payload.httpProxy,
-            tempDir=payload.tempDir,
-            targetDir=payload.targetDir,
-            localMediaRoot=payload.localMediaRoot,
-            scrapeMode=payload.scrapeMode,
-            enableTgNotify=payload.enableTgNotify,
-            resourcePrewarmScope=payload.resourcePrewarmScope,
-        ).save()
-        if new_tmdb: CredentialStore.set("tmdb.api_key", new_tmdb)
-        elif payload.clearTMDBAPIKey: CredentialStore.delete("tmdb.api_key")
-        new_token = (payload.tgBotToken or "").strip()
-        if new_token: CredentialStore.set("telegram.bot.token", new_token)
-        elif payload.clearTgBotToken: CredentialStore.delete("telegram.bot.token")
-        pansou_token = (payload.pansouToken or "").strip()
-        if pansou_token: CredentialStore.set("pansou.api_token", pansou_token)
-        elif payload.clearPansouToken: CredentialStore.delete("pansou.api_token")
-        api_id = (payload.telegramAPIId or "").strip()
-        api_hash = (payload.telegramAPIHash or "").strip()
-        if api_id or api_hash:
-            if not api_id.isdigit() or len(api_hash) < 20:
-                raise HTTPException(400, "Telegram API ID 或 API Hash 格式无效")
-            CredentialStore.set("telegram.user.api_id", api_id)
-            CredentialStore.set("telegram.user.api_hash", api_hash)
-        elif payload.clearTelegramAPICredentials:
-            CredentialStore.delete("telegram.user.api_id")
-            CredentialStore.delete("telegram.user.api_hash")
-        if payload.tgChatId is not None:
-            if payload.tgChatId.strip(): CredentialStore.set("telegram.bot.chat.default", payload.tgChatId.strip())
-            else: CredentialStore.delete("telegram.bot.chat.default")
-        services.reload_config()
-        return {"status": "warning" if warning else "ok", "message": warning}
+        return await _save(payload)
+
+    @router.patch("")
+    async def patch(payload: SettingsSave):
+        return await _save(payload)
 
     @router.post("/test/tmdb")
     async def test_tmdb(payload: TMDBTest):

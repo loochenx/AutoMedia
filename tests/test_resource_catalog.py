@@ -187,3 +187,27 @@ def test_existing_resource_title_refreshes_fts_index(tmp_path):
     result = catalog.list_resources(query="更新后的更长资源标题")
     assert result["total"] == 1
     assert result["items"][0]["title"] == "更新后的更长资源标题"
+
+
+def test_resource_library_uses_stable_keyset_pagination(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    for index in range(5):
+        catalog.ingest(
+            "pansou",
+            f"分页资源 {index}",
+            f"https://115.com/s/keyset-{index}",
+            source_key=f"pansou:keyset:{index}",
+        )
+    first = catalog.list_resources(sort="title", limit=2)
+    second = catalog.list_resources(
+        sort="title", limit=2, cursor=first["nextCursor"]
+    )
+    assert first["nextCursor"]
+    assert len(first["items"]) == 2
+    assert len(second["items"]) == 2
+    assert {
+        item["id"] for item in first["items"]
+    }.isdisjoint(item["id"] for item in second["items"])
+    decoded = catalog._decode_keyset_cursor(first["nextCursor"], "title")
+    assert decoded[0] is not None and decoded[1]

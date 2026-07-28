@@ -51,19 +51,11 @@ class MappingUpdate(BaseModel):
     libraryName: str
 
 
-class NotifyCreate(BaseModel):
-    id: Optional[str] = None
-    kind: str
-    name: str
-    routePattern: str = "*"
-    enabled: bool = True
-
-
 def create_router(services: Any) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
 
     @router.get("/drives")
-    def drives():
+    async def drives():
         result = []
         for drive in services.db_cloud_repo.fetch_all():
             configs = drive.pop("configs", {})
@@ -112,7 +104,7 @@ def create_router(services: Any) -> APIRouter:
         return {"ok": await make_drive_client(drive, drive["configs"], services.http_proxy).ping()}
 
     @router.get("/drives/115/risk-status")
-    def risk_status():
+    async def risk_status():
         stored = [to_camel(dict(row)) for row in services.db_conn.execute("SELECT * FROM pan115_runtime_state ORDER BY drive_id").fetchall()]
         live = {item["driveId"]: item for item in Pan115GuardRegistry.statuses()}
         return [live.get(item["driveId"], item) for item in stored]
@@ -150,7 +142,7 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(500, "115 扫码换取 Cookie 失败") from exc
 
     @router.get("/servers")
-    def servers():
+    async def servers():
         result = []
         for server in services.db_media_repo.fetch_all():
             configured = bool(server.pop("api_key", None)); item = to_camel(server); item["apiKeyConfigured"] = configured; result.append(item)
@@ -176,7 +168,7 @@ def create_router(services: Any) -> APIRouter:
         return {"status": "ok", "apiKeyConfigured": bool(server.get("api_key"))}
 
     @router.delete("/servers/{server_id}")
-    def delete_server(server_id: str):
+    async def delete_server(server_id: str):
         services.db_media_repo.delete(server_id); services.reload_config(); return {"status": "ok"}
 
     @router.get("/servers/{server_id}/libraries")
@@ -186,22 +178,12 @@ def create_router(services: Any) -> APIRouter:
         return [item.to_dict() for item in await services.pipeline.library_sync.client_for(server).libraries()]
 
     @router.get("/library-mappings")
-    def mappings(): return to_camel(services.pipeline.snapshots.mappings())
+    async def mappings(): return to_camel(services.pipeline.snapshots.mappings())
 
     @router.put("/library-mappings/{category}")
-    def save_mapping(category: str, payload: MappingUpdate):
+    async def save_mapping(category: str, payload: MappingUpdate):
         if category not in {"电影", "剧集", "动漫", "综艺"}: raise HTTPException(400, "分类无效")
         services.pipeline.snapshots.upsert_mapping({"server_id": payload.serverId, "category": category, "library_id": payload.libraryId, "library_name": payload.libraryName, "local_root": services.config.localMediaRoot})
         return {"status": "ok"}
-
-    @router.get("/notify_channels")
-    def notifications(): return to_camel(services.db_notify_repo.fetch_all())
-
-    @router.post("/notify_channels")
-    def add_notification(payload: NotifyCreate):
-        channel_id = payload.id or str(uuid.uuid4()); services.db_notify_repo.add({"id": channel_id, "kind": payload.kind, "name": payload.name, "route_pattern": payload.routePattern, "enabled": payload.enabled}); return {"status": "ok", "id": channel_id}
-
-    @router.delete("/notify_channels/{channel_id}")
-    def delete_notification(channel_id: str): services.db_notify_repo.delete(channel_id); return {"status": "ok"}
 
     return router

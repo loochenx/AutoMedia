@@ -2,50 +2,54 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+FRONTEND = ROOT / "WebFrontend"
 
 
-def test_no_inline_event_handlers():
-    source = (ROOT / "WebFrontend" / "index.html").read_text() + (ROOT / "WebFrontend" / "js" / "app.js").read_text()
+def frontend_source() -> str:
+    files = [FRONTEND / "index.html", *sorted((FRONTEND / "src").rglob("*.ts*"))]
+    return "\n".join(path.read_text(encoding="utf-8") for path in files)
+
+
+def test_no_unsafe_html_or_inline_event_handlers():
+    source = frontend_source()
+    markup = (FRONTEND / "index.html").read_text(encoding="utf-8").lower()
     for handler in ["onclick=", "onerror=", "onload=", "onmouseover=", "onmouseout="]:
-        assert handler not in source.lower()
-
-
-def test_external_results_are_escaped_and_urls_are_validated():
-    source = (ROOT / "WebFrontend" / "js" / "app.js").read_text()
-    assert ".textContent" in source
-    assert "safeURL(" in source
+        assert handler not in markup
+    assert "dangerouslySetInnerHTML" not in source
     assert "innerHTML" not in source
     assert "insertAdjacentHTML" not in source
+
+
+def test_external_urls_are_protocol_allowlisted():
+    source = frontend_source()
+    assert "safeExternalUrl" in source
+    assert '"http:", "https:"' in source
     assert "script-src 'self'" in (ROOT / "app" / "security.py").read_text()
 
 
 def test_active_job_tracker_is_local_bounded_and_visibility_aware():
-    source = (ROOT / "WebFrontend" / "js" / "app.js").read_text()
-    markup = (ROOT / "WebFrontend" / "index.html").read_text()
-    styles = (ROOT / "WebFrontend" / "css" / "style.css").read_text()
+    source = frontend_source()
+    styles = (FRONTEND / "src" / "styles.css").read_text()
 
-    assert "mediaVaultTrackedJobs" in source
+    assert "mediavault.activeJobs.v1" in source
     assert "slice(-20)" in source
-    assert "24*60*60*1000" in source
+    assert "24 * 60 * 60 * 1000" in source
     assert "/api/v1/jobs/track?" in source
     assert "visibilitychange" in source
-    assert "setInterval(()=>this.tick(),3000)" in source
-    assert "items.slice(0,3)" in source
-    assert "App.jobRefresh" in source
-    assert "result?.jobId" in source
-    assert 'id="job-float"' in markup
+    assert "setTimeout(refresh, 3000)" in source
+    assert "sorted.slice(0, 3)" in source
+    assert "typeof payload.jobId" in source
+    assert "job-float" in source
     assert ".job-float" in styles
-    assert "max-height:60vh" in styles
+    assert "max-height: 60vh" in styles
 
 
 def test_resource_library_uses_explicit_short_lived_secret_reveal():
-    source = (ROOT / "WebFrontend" / "js" / "app.js").read_text()
-    markup = (ROOT / "WebFrontend" / "index.html").read_text()
+    source = frontend_source()
 
-    assert 'data-page="resources"' in markup
     assert "/api/v1/resources/recheck-permanent" in source
     assert "/reveal-access" in source
-    assert "60000" in source
-    assert "accessRevealTimers" in source
-    assert "safeURL(item.shareURL)" in source
+    assert "60_000" in source
+    assert "value.shareUrl = \"\"" in source
+    assert "safeExternalUrl(origin.sourceURL)" in source
     assert "localStorage.setItem(secret" not in source

@@ -1,34 +1,39 @@
 #!/usr/bin/env bash
-# MediaVault Python 健康检查。任何步骤失败即非零退出。
+# MediaVault local/CI quality gate.
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-PYTHON="python3"
-if [[ -x "$ROOT/.venv/bin/python" ]]; then
-    PYTHON="$ROOT/.venv/bin/python"
+PYTHON="$ROOT/.venv/bin/python"
+
+if [[ ! -x "$PYTHON" ]]; then
+    echo "错误: 请先用 Python 3.12 创建 .venv 并安装 requirements-dev.txt"
+    exit 1
 fi
 
-echo "==> 1. Python 语法检查"
-"$PYTHON" -c 'import ast, pathlib; files = list(pathlib.Path("app").rglob("*.py")) + list(pathlib.Path("tests").rglob("*.py")); [ast.parse(path.read_text()) for path in files]; print(f"✓ 已解析 {len(files)} 个 Python 文件")'
+"$PYTHON" -c 'import sys; assert sys.version_info[:2] == (3, 12), "MediaVault 要求 Python 3.12"'
 
-echo "==> 2. pytest"
-"$PYTHON" -m pytest -q
+echo "==> 1. Ruff"
+"$PYTHON" -m ruff check app tests
 
-echo "==> 3. 前端 JavaScript 语法检查"
-if command -v node >/dev/null 2>&1; then
-    node --check WebFrontend/js/api.js
-    node --check WebFrontend/js/app.js
-else
-    echo "提示: 未安装 Node.js，跳过 JavaScript 语法检查"
-fi
+echo "==> 2. Mypy"
+"$PYTHON" -m mypy app
 
-echo "==> 4. Docker Compose 配置检查"
+echo "==> 3. Pytest + coverage"
+"$PYTHON" -m pytest -q --cov=app --cov-report=term-missing --cov-fail-under=80
+
+echo "==> 4. React unit tests"
+npm --prefix WebFrontend run test
+
+echo "==> 5. React production build"
+npm --prefix WebFrontend run build
+
+echo "==> 6. Docker Compose"
 if command -v docker >/dev/null 2>&1; then
     MEDIAVAULT_ADMIN_PASSWORD=check-only-password docker compose config --quiet
 else
-    echo "提示: 未安装 Docker，跳过 Compose 检查"
+    echo "提示: 未安装 Docker，跳过 Compose 配置检查"
 fi
 
 echo "==> 全部检查通过"

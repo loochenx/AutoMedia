@@ -2,9 +2,8 @@ import hashlib
 import re
 import unicodedata
 from dataclasses import dataclass
-from datetime import date
 from enum import Enum
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
@@ -289,7 +288,7 @@ class CandidateQuality:
         preferred_quality: Optional[str] = None,
     ) -> Dict[str, Any]:
         metadata = cls.inspect(title)
-        score = cls.RESOLUTION_BASE.get(metadata["resolution"], 0)
+        score = cls.RESOLUTION_BASE.get(metadata.get("resolution") or "", 0)
         if metadata["dynamic_range"] == "Dolby Vision":
             score += 12
         elif metadata["dynamic_range"] == "HDR":

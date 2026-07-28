@@ -1,8 +1,9 @@
+import base64
 import json
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from app.domain import (
     STATE_LABELS, TRANSITIONS, TaskState, resource_share_hash,
@@ -47,6 +48,9 @@ class PipelineStore:
     ) -> Tuple[Dict[str, Any], bool]:
         task_id = str(uuid.uuid4())
         now = iso()
+        tmdb_value = subscription.get("tmdb_id") or subscription.get("tmdbId")
+        if tmdb_value is None:
+            raise ValueError("订阅缺少 TMDB ID")
         try:
             with self.conn:
                 self.conn.execute(
@@ -57,7 +61,7 @@ class PipelineStore:
                     (
                         task_id,
                         subscription["id"],
-                        int(subscription.get("tmdb_id") or subscription.get("tmdbId")),
+                        int(tmdb_value),
                         str(subscription.get("kind") or "tv"),
                         subscription["title"],
                         int(season),
@@ -660,7 +664,6 @@ class PipelineStore:
         with self.conn:
             self.conn.execute("UPDATE resource_candidate SET selected = 0 WHERE task_id = ?", (task_id,))
             self.conn.execute("UPDATE resource_candidate SET selected = 1 WHERE id = ?", (candidate_id,))
-        task = self.get_task(task_id)
         target = TaskState.PENDING_TRANSFER
         return self.transition(
             task_id,
@@ -846,6 +849,169 @@ class SnapshotStore:
         return [dict(row) for row in self.conn.execute(
             "SELECT * FROM emby_media_snapshot ORDER BY title COLLATE NOCASE"
         ).fetchall()]
+
+    def media_page(
+        self,
+        *,
+        query: Optional[str] = None,
+        kind: Optional[str] = None,
+        library_id: Optional[str] = None,
+        status: Optional[str] = None,
+        cursor: Optional[str] = None,
+        limit: int = 50,
+    ) -> Dict[str, Any]:
+        """Return one SQL-aggregated, keyset-paginated Emby snapshot page."""
+        clauses: List[str] = []
+        params: List[Any] = []
+        if query:
+            clauses.append("media.title LIKE ?")
+            params.append(f"%{query.strip()}%")
+        if kind:
+            clauses.append("media.kind = ?")
+            params.append(kind)
+        if library_id:
+            clauses.append("media.library_id = ?")
+            params.append(library_id)
+        count_clauses = list(clauses)
+        count_base_params = list(params)
+        cursor_title, cursor_id = self._media_cursor(cursor)
+        if cursor_title is not None and cursor_id:
+            clauses.append(
+                "(media.title COLLATE NOCASE > ? COLLATE NOCASE "
+                "OR (media.title = ? COLLATE NOCASE AND media.id > ?))"
+            )
+            params.extend((cursor_title, cursor_title, cursor_id))
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        count_where = (
+            " WHERE " + " AND ".join(count_clauses)
+            if count_clauses else ""
+        )
+        status_filter = ""
+        status_params: List[Any] = []
+        if status:
+            accepted = {
+                "missing": "partial",
+                "complete": "complete",
+                "partial": "partial",
+                "current_complete": "current_complete",
+                "importing": "importing",
+                "in_library": "in_library",
+            }
+            expected_status = accepted.get(status, status)
+            status_filter = " WHERE read_status = ?"
+            status_params.append(expected_status)
+        bounded = max(1, min(int(limit), 100))
+        cte = f"""
+            WITH present AS (
+              SELECT tmdb_id, COUNT(*) AS n
+                FROM emby_episode_snapshot
+               WHERE tmdb_id IS NOT NULL GROUP BY tmdb_id
+            ),
+            tracked AS (
+              SELECT tmdb_id, COUNT(*) AS n
+                FROM subscription
+               WHERE archived_at IS NULL AND enabled = 1 AND kind = 'tv'
+               GROUP BY tmdb_id
+            ),
+            expected AS (
+              SELECT episode.tmdb_id, COUNT(*) AS n
+                FROM tmdb_episode_cache episode
+               WHERE episode.aired = 1
+                 AND EXISTS (
+                   SELECT 1 FROM subscription sub
+                    WHERE sub.tmdb_id = episode.tmdb_id
+                      AND sub.kind = 'tv' AND sub.enabled = 1
+                      AND sub.archived_at IS NULL
+                      AND (sub.season IS NULL OR sub.season = episode.season)
+                      AND episode.episode >= COALESCE(sub.start_episode, 1)
+                 )
+               GROUP BY episode.tmdb_id
+            ),
+            active AS (
+              SELECT tmdb_id, COUNT(*) AS n
+                FROM pipeline_task
+               WHERE state NOT IN ('completed', 'failed', 'cancelled')
+               GROUP BY tmdb_id
+            ),
+            base AS (
+              SELECT media.*,
+                     COALESCE(present.n, 0) AS present_episode_count,
+                     COALESCE(expected.n, 0) AS expected_episode_count,
+                     MAX(COALESCE(expected.n, 0) - COALESCE(present.n, 0), 0)
+                       AS missing_episode_count,
+                     COALESCE(active.n, 0) AS active_task_count,
+                     COALESCE(tracked.n, 0) > 0 AS subscription_tracked,
+                     CASE
+                       WHEN media.kind = 'movie' THEN 'complete'
+                       WHEN COALESCE(active.n, 0) > 0 THEN 'importing'
+                       WHEN COALESCE(tracked.n, 0) = 0
+                         OR COALESCE(expected.n, 0) = 0 THEN 'in_library'
+                       WHEN COALESCE(expected.n, 0) > COALESCE(present.n, 0)
+                         THEN 'partial'
+                       ELSE 'current_complete'
+                     END AS read_status
+                FROM emby_media_snapshot media
+                LEFT JOIN present ON present.tmdb_id = media.tmdb_id
+                LEFT JOIN tracked ON tracked.tmdb_id = media.tmdb_id
+                LEFT JOIN expected ON expected.tmdb_id = media.tmdb_id
+                LEFT JOIN active ON active.tmdb_id = media.tmdb_id
+                {where}
+            )
+        """
+        rows = self.conn.execute(
+            f"""{cte} SELECT * FROM base{status_filter}
+                 ORDER BY title COLLATE NOCASE, id LIMIT ?""",
+            (*params, *status_params, bounded + 1),
+        ).fetchall()
+        has_more = len(rows) > bounded
+        rows = rows[:bounded]
+        count = self.conn.execute(
+            f"{cte.replace(where, count_where)} "
+            f"SELECT COUNT(*) AS n FROM base{status_filter}",
+            (*count_base_params, *status_params),
+        ).fetchone()
+        items = []
+        for raw in rows:
+            item = dict(raw)
+            item.update({
+                "status": item.pop("read_status"),
+                "presentEpisodeCount": int(item.pop("present_episode_count")),
+                "expectedEpisodeCount": int(item.pop("expected_episode_count")),
+                "missingEpisodeCount": int(item.pop("missing_episode_count")),
+                "activeTaskCount": int(item.pop("active_task_count")),
+                "subscriptionTracked": bool(item.pop("subscription_tracked")),
+            })
+            items.append(item)
+        next_cursor = None
+        if has_more and rows:
+            next_cursor = base64.urlsafe_b64encode(
+                json.dumps(
+                    {"title": rows[-1]["title"], "id": rows[-1]["id"]},
+                    separators=(",", ":"),
+                ).encode()
+            ).decode().rstrip("=")
+        return {
+            "items": items,
+            "total": int(count["n"]),
+            "nextCursor": next_cursor,
+            "syncedAt": self.latest_emby_sync(),
+        }
+
+    @staticmethod
+    def _media_cursor(
+        cursor: Optional[str],
+    ) -> Tuple[Optional[str], Optional[str]]:
+        if not cursor:
+            return None, None
+        try:
+            payload = json.loads(
+                base64.urlsafe_b64decode(
+                    cursor + "=" * (-len(cursor) % 4)
+                ).decode()
+            )
+            return payload.get("title"), payload.get("id")
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return None, None
 
     def media_by_tmdb(self, tmdb_id: int, kind: Optional[str] = None) -> Optional[Dict[str, Any]]:
         if kind:

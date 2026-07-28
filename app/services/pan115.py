@@ -2,8 +2,7 @@ import httpx
 import json
 import logging
 from typing import List, Dict, Any, Optional
-from urllib.parse import quote, urlparse, parse_qs, urlunparse, urlencode
-from app.config import AppConfig
+from urllib.parse import urlparse, parse_qs
 from app.services.pan115_guard import Pan115GuardRegistry
 
 logger = logging.getLogger("pan115")
@@ -50,7 +49,9 @@ def classify_share_failure(payload: Dict[str, Any]) -> str:
         raw = str(payload.get(key) or "").strip().lower()
         if raw in PERMANENT_SHARE_CODES:
             return PERMANENT_SHARE_CODES[raw]
-    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    data: Dict[str, Any] = (
+        payload["data"] if isinstance(payload.get("data"), dict) else {}
+    )
     if payload.get("expired") is True or data.get("expired") is True:
         return "share_expired"
     if payload.get("cancelled") is True or data.get("cancelled") is True:
@@ -304,7 +305,7 @@ class Pan115Client:
             cache_ttl=600,
         )
         r = resp.json()
-        if r.get("state") == True and r.get("id"):
+        if r.get("state") in (True, 1) and r.get("id"):
             return str(r["id"])
         message = str(r.get("error") or r.get("message") or "unknown error")
         if any(token in message.lower() for token in ("不存在", "not exist", "not found")):
@@ -518,7 +519,7 @@ class Pan115Client:
                 timeout=5.0, priority=10, cache_key="ping", cache_ttl=60,
             )
             r = resp.json()
-            return r.get("state") == True or r.get("state") == 1
+            return r.get("state") in (True, 1)
         except Exception as e:
             logger.error(f"115 ping failed: {e}")
             return False
@@ -600,7 +601,7 @@ class OpenListClient:
             return url
 
     async def export_tree(self, root_path: str) -> List[CloudFile]:
-        out = []
+        out: List[CloudFile] = []
         await self._walk(root_path, out)
         return out
 

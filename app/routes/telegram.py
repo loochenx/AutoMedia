@@ -1,4 +1,4 @@
-from typing import Any, List, Optional
+from typing import Any, Optional
 
 import io
 
@@ -38,7 +38,7 @@ def create_router(services: Any) -> APIRouter:
     router = APIRouter(prefix="/api/v1/telegram")
 
     @router.get("/account")
-    def account():
+    async def account():
         return services.telegram_source.account_state()
 
     @router.post("/auth/qr")
@@ -51,11 +51,11 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(502, str(exc)) from None
 
     @router.get("/auth/qr/status")
-    def qr_status():
+    async def qr_status():
         return services.telegram_source.account_state()
 
     @router.get("/auth/qr/image")
-    def qr_image():
+    async def qr_image():
         qr = services.telegram_source._qr
         if not qr or services.telegram_source.account_state()["status"] != "pending":
             raise HTTPException(404, "二维码不存在或已过期")
@@ -104,11 +104,11 @@ def create_router(services: Any) -> APIRouter:
         return {"status": "ok", "saved": count, "channels": to_camel(services.telegram_source.channels())}
 
     @router.get("/channels")
-    def channels():
+    async def channels():
         return to_camel(services.telegram_source.channels())
 
     @router.patch("/channels/{channel_id}")
-    def update_channel(channel_id: str, payload: ChannelUpdate):
+    async def update_channel(channel_id: str, payload: ChannelUpdate):
         row = services.db_conn.execute(
             "SELECT id FROM telegram_channel WHERE id = ? OR channel_id = ?",
             (channel_id, channel_id),
@@ -133,7 +133,7 @@ def create_router(services: Any) -> APIRouter:
         return {"status": "ok"}
 
     @router.delete("/channels/{channel_id}")
-    def delete_channel(channel_id: str):
+    async def delete_channel(channel_id: str):
         row = services.db_conn.execute(
             "SELECT id FROM telegram_channel WHERE id = ? OR channel_id = ?",
             (channel_id, channel_id),
@@ -147,7 +147,7 @@ def create_router(services: Any) -> APIRouter:
         return {"status": "ok"}
 
     @router.post("/sync")
-    def sync(payload: SyncRequest, response: Response):
+    async def sync(payload: SyncRequest, response: Response):
         if payload.mode not in {"incremental", "backfill"}:
             raise HTTPException(400, "同步模式无效")
         try:
@@ -159,14 +159,14 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(404, "频道不存在") from None
 
     @router.get("/stats")
-    def stats():
+    async def stats():
         return {
             **services.telegram_source.account_state(),
             **services.telegram_source.stats(),
         }
 
     @router.post("/index/clear")
-    def clear_index(payload: IndexClearRequest, response: Response):
+    async def clear_index(payload: IndexClearRequest, response: Response):
         try:
             response.status_code = 202
             return services.jobs.enqueue_index_clear(

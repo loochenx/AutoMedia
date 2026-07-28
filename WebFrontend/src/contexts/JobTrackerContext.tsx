@@ -1,0 +1,235 @@
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useNavigate } from "react-router-dom";
+import { api, configureApi, post } from "../api";
+import type { AsyncJobResponse, JobSummary } from "../types";
+import { useAuth } from "./AuthContext";
+
+const STORAGE_KEY = "mediavault.activeJobs.v1";
+const COLLAPSED_KEY = "mediavault.jobTracker.collapsed";
+const MAX_AGE = 24 * 60 * 60 * 1000;
+
+interface Tracked {
+  id: string;
+  addedAt: number;
+}
+
+interface TrackerState {
+  track: (job: AsyncJobResponse) => void;
+}
+
+const JobTrackerContext = createContext<TrackerState | null>(null);
+
+function loadTracked(): Tracked[] {
+  try {
+    const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+    const cutoff = Date.now() - MAX_AGE;
+    return Array.isArray(value)
+      ? value.filter(
+          (item) =>
+            typeof item?.id === "string" &&
+            Number(item?.addedAt || 0) > cutoff,
+        ).slice(-20)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function JobTrackerProvider({ children }: { children: ReactNode }) {
+  const { authenticated } = useAuth();
+  const navigate = useNavigate();
+  const [tracked, setTracked] = useState<Tracked[]>(loadTracked);
+  const [items, setItems] = useState<JobSummary[]>([]);
+  const [collapsed, setCollapsed] = useState(
+    localStorage.getItem(COLLAPSED_KEY) === "true",
+  );
+  const completionTimers = useRef(new Map<string, number>());
+
+  const track = (job: AsyncJobResponse) => {
+    setTracked((current) => {
+      if (current.some((item) => item.id === job.jobId)) return current;
+      return [...current, { id: job.jobId, addedAt: Date.now() }].slice(-20);
+    });
+  };
+
+  useEffect(() => configureApi({ onJob: track }), []);
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(tracked));
+  }, [tracked]);
+  useEffect(() => {
+    localStorage.setItem(COLLAPSED_KEY, String(collapsed));
+  }, [collapsed]);
+
+  useEffect(() => {
+    if (!authenticated || tracked.length === 0) {
+      setItems([]);
+      return;
+    }
+    let stopped = false;
+    let timer: number | undefined;
+    const refresh = async () => {
+      if (document.hidden || stopped) return;
+      const query = tracked
+        .map((item) => `ids=${encodeURIComponent(item.id)}`)
+        .join("&");
+      try {
+        const result = await api<{
+          items: JobSummary[];
+          missingIds: string[];
+        }>(`/api/v1/jobs/track?${query}`);
+        if (stopped) return;
+        setItems(result.items);
+        if (result.missingIds.length) {
+          setTracked((current) =>
+            current.filter((item) => !result.missingIds.includes(item.id)),
+          );
+        }
+        for (const item of result.items) {
+          if (!["succeeded", "cancelled"].includes(item.state)) continue;
+          if (completionTimers.current.has(item.id)) continue;
+          const delay = item.state === "succeeded" ? 8000 : 5000;
+          const id = window.setTimeout(() => {
+            setTracked((current) =>
+              current.filter((entry) => entry.id !== item.id),
+            );
+            completionTimers.current.delete(item.id);
+          }, delay);
+          completionTimers.current.set(item.id, id);
+        }
+      } finally {
+        if (!stopped) timer = window.setTimeout(refresh, 3000);
+      }
+    };
+    const visible = () => {
+      if (!document.hidden) void refresh();
+    };
+    document.addEventListener("visibilitychange", visible);
+    void refresh();
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [authenticated, tracked.map((item) => item.id).join("|")]);
+
+  const sorted = useMemo(
+    () =>
+      [...items].sort((a, b) => {
+        const rank: Record<string, number> = {
+          waiting_user: 0,
+          failed: 1,
+          running: 2,
+          queued: 3,
+          waiting_retry: 4,
+          succeeded: 5,
+          cancelled: 6,
+        };
+        return rank[a.state] - rank[b.state];
+      }),
+    [items],
+  );
+
+  const dismiss = (id: string) =>
+    setTracked((current) => current.filter((item) => item.id !== id));
+  const open = (item: JobSummary) => {
+    if (item.state === "waiting_user" && item.id.startsWith("media:")) {
+      navigate(`/jobs?task=${encodeURIComponent(item.id)}&action=candidates`);
+    } else {
+      navigate(`/jobs?job=${encodeURIComponent(item.id)}`);
+    }
+  };
+
+  return (
+    <JobTrackerContext.Provider value={{ track }}>
+      {children}
+      {authenticated && sorted.length > 0 && (
+        <aside className={`job-float ${collapsed ? "collapsed" : ""}`}>
+          <button
+            className="job-float-head"
+            onClick={() => setCollapsed((value) => !value)}
+          >
+            <span>主动任务</span>
+            <span className="pill">
+              {sorted.filter((item) => item.state === "running").length} 执行中
+              ·{" "}
+              {
+                sorted.filter((item) =>
+                  ["waiting_user", "failed"].includes(item.state),
+                ).length
+              }{" "}
+              待处理
+            </span>
+          </button>
+          {!collapsed && (
+            <div className="job-float-body">
+              {sorted.slice(0, 3).map((item) => (
+                <article className="mini-job" key={item.id}>
+                  <button className="mini-job-main" onClick={() => open(item)}>
+                    <strong>{item.title}</strong>
+                    <span>{item.stage || stateLabel(item.state)}</span>
+                    <progress
+                      max={100}
+                      value={item.progress?.percent ?? undefined}
+                    />
+                  </button>
+                  {["failed", "waiting_user"].includes(item.state) && (
+                    <button
+                      className="icon-button"
+                      aria-label="从浮窗隐藏"
+                      onClick={() => dismiss(item.id)}
+                    >
+                      ×
+                    </button>
+                  )}
+                </article>
+              ))}
+              {sorted.length > 3 && (
+                <p className="muted">另有 {sorted.length - 3} 个任务</p>
+              )}
+              <div className="job-float-actions">
+                <button onClick={() => navigate("/jobs")}>查看全部</button>
+                {sorted[0]?.canRetry && (
+                  <button
+                    onClick={() =>
+                      void post(`/api/v1/jobs/${sorted[0].id}/retry`)
+                    }
+                  >
+                    重试
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </aside>
+      )}
+    </JobTrackerContext.Provider>
+  );
+}
+
+export function useJobTracker() {
+  const value = useContext(JobTrackerContext);
+  if (!value) throw new Error("JobTrackerProvider 缺失");
+  return value;
+}
+
+export function stateLabel(state: string) {
+  return (
+    {
+      queued: "排队中",
+      running: "执行中",
+      waiting_user: "等待人工",
+      waiting_retry: "等待重试",
+      succeeded: "成功",
+      failed: "失败",
+      cancelled: "已取消",
+    }[state] || state
+  );
+}

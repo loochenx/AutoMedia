@@ -10,6 +10,13 @@ __pycache__/
 htmlcov/
 .venv/
 venv/
+node_modules/
+WebFrontend/dist/
+*.tsbuildinfo
+WebFrontend/vite.config.js
+WebFrontend/vite.config.d.ts
+WebFrontend/test-results/
+WebFrontend/playwright-report/
 
 # Local configuration and persistent runtime data
 .env

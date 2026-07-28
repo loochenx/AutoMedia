@@ -190,7 +190,7 @@ class PansouSearchEngine:
         for item in items if isinstance(items, list) else []:
             if not isinstance(item, dict):
                 continue
-            raw = item.get("url") or item.get("link") or item.get("path")
-            if raw:
-                hits.append(ResourceHit(str(item.get("title") or item.get("name") or "115 资源"), str(raw)))
+            raw_value = item.get("url") or item.get("link") or item.get("path")
+            if raw_value:
+                hits.append(ResourceHit(str(item.get("title") or item.get("name") or "115 资源"), str(raw_value)))
         return hits

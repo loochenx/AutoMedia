@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 from croniter import croniter
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel
 
 from app.api_utils import to_camel
@@ -49,7 +49,7 @@ def _library_context(services: Any, item: Dict[str, Any]) -> Dict[str, Any]:
     ]
     tasks = services.pipeline.store.tasks_for_media(int(tmdb_id))
     active = [task for task in tasks if task["state"] not in TERMINAL_TASK_STATES]
-    expected = None
+    expected: Optional[set[tuple[int, int]]] = None
     if subscriptions:
         expected = set()
         aired = snapshots.aired_episodes(int(tmdb_id))
@@ -172,7 +172,7 @@ def create_router(services: Any) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
 
     @router.get("/dashboard")
-    def dashboard():
+    async def dashboard():
         store = services.pipeline.store
         snapshots = services.pipeline.snapshots
         counts = store.counts()
@@ -249,16 +249,24 @@ def create_router(services: Any) -> APIRouter:
         return detail
 
     @router.get("/library")
-    def library():
-        items = []
-        for snapshot in services.pipeline.snapshots.media():
-            context = _library_context(services, snapshot)
-            public_context = {key: value for key, value in context.items() if key not in {"expected", "tasks"}}
-            items.append({
-                **to_camel(snapshot), **public_context,
-                "prewarm": _prewarm_for_media(services, snapshot),
-            })
-        return {"items": items, "total": len(items), "syncedAt": services.pipeline.snapshots.latest_emby_sync()}
+    async def library(
+        query: Optional[str] = None,
+        kind: Optional[str] = None,
+        libraryId: Optional[str] = None,
+        status: Optional[str] = None,
+        cursor: Optional[str] = None,
+        limit: int = Query(50, ge=1, le=100),
+    ):
+        page = services.pipeline.snapshots.media_page(
+            query=query,
+            kind=kind,
+            library_id=libraryId,
+            status=status,
+            cursor=cursor,
+            limit=limit,
+        )
+        page["items"] = to_camel(page["items"])
+        return page
 
     @router.post("/library/sync")
     async def library_sync(response: Response):
@@ -281,7 +289,7 @@ def create_router(services: Any) -> APIRouter:
         return Response(content, media_type=media_type, headers={"Cache-Control": "private, max-age=3600"})
 
     @router.get("/library/{item_id}")
-    def library_detail(item_id: str):
+    async def library_detail(item_id: str):
         item = services.pipeline.snapshots.media_item(item_id)
         if not item:
             raise HTTPException(404, "媒体项目不存在")
@@ -295,37 +303,36 @@ def create_router(services: Any) -> APIRouter:
         }
 
     @router.get("/subscriptions")
-    def subscriptions():
+    async def subscriptions(includeArchived: bool = Query(False)):
         result = []
-        for subscription in services.db_subscription_repo.fetch_all():
-            tasks = services.pipeline.store.list_tasks(subscription_id=subscription["id"], limit=500)
-            active = [
-                task for task in tasks
-                if task["state"] not in {"completed", "cancelled", "failed"}
-                and (subscription["enabled"] or task["state"] != "pending_search")
-            ]
+        for subscription in services.db_subscription_repo.fetch_with_counts(
+            includeArchived
+        ):
+            active_count = int(subscription.pop("active_count"))
+            task_count = int(subscription.pop("task_count"))
+            expected_count = int(subscription.pop("expected_count"))
+            missing_count = int(subscription.pop("missing_count"))
+            movie_present = int(subscription.pop("movie_present"))
             if subscription["kind"] == "movie":
-                present = int(bool(services.pipeline.snapshots.media_by_tmdb(subscription["tmdb_id"], "movie")))
+                present = movie_present
                 missing = 1 - present
             else:
-                present_set = services.pipeline.snapshots.present_episodes(subscription["tmdb_id"])
-                aired_set = services.pipeline.snapshots.aired_episodes(subscription["tmdb_id"])
-                present, missing = len(present_set), len(aired_set - present_set)
+                missing = missing_count
+                present = max(0, expected_count - missing)
             item = to_camel(subscription)
             item.update({
-                "status": library_status(subscription["kind"], present, missing, bool(active)),
-                "taskCount": len(tasks), "activeTaskCount": len(active),
-                "prewarm": services.pipeline.resources.prewarm_state(
-                    services.pipeline._titles(subscription),
-                    subscription["kind"], int(subscription.get("season") or 0),
+                "status": library_status(
+                    subscription["kind"], present, missing, bool(active_count)
                 ),
+                "taskCount": task_count,
+                "activeTaskCount": active_count,
             })
             result.append(item)
         return result
 
     @router.get("/subscriptions/{subscription_id}")
-    def subscription_detail(subscription_id: str):
-        subscription = next((item for item in services.db_subscription_repo.fetch_all() if item["id"] == subscription_id), None)
+    async def subscription_detail(subscription_id: str):
+        subscription = next((item for item in services.db_subscription_repo.fetch_all(True) if item["id"] == subscription_id), None)
         if not subscription:
             raise HTTPException(404, "订阅不存在")
         tasks = services.pipeline.store.list_tasks(subscription_id=subscription_id, limit=500)
@@ -362,7 +369,12 @@ def create_router(services: Any) -> APIRouter:
     @router.post("/subscriptions")
     async def add_subscription(payload: SubscriptionCreate):
         _validate_preferences(payload.resolution, payload.quality)
-        if any(int(item["tmdb_id"]) == payload.tmdbId for item in services.db_subscription_repo.fetch_all()):
+        if any(
+            int(item["tmdb_id"]) == payload.tmdbId
+            and item["kind"] == payload.kind
+            and int(item.get("season") or 0) == int(payload.season or 0)
+            for item in services.db_subscription_repo.fetch_all()
+        ):
             raise HTTPException(409, "该媒体已在订阅列表中")
         subscription = {
             "id": str(uuid.uuid4()), "title": payload.title, "original_title": payload.originalTitle,
@@ -372,15 +384,20 @@ def create_router(services: Any) -> APIRouter:
             "start_episode": max(1, payload.startEpisode), "enabled": True,
             "resolution": payload.resolution, "quality": payload.quality,
         }
-        services.db_subscription_repo.add(subscription)
+        saved = services.db_subscription_repo.add(subscription)
+        subscription["id"] = saved["id"]
         job = services.jobs.enqueue_reconcile(
             subscription["id"], "subscription", sync_emby=False
         )
-        return {**to_camel(subscription), "jobId": job["jobId"]}
+        return {
+            **to_camel(subscription),
+            "restored": saved["restored"],
+            "jobId": job["jobId"],
+        }
 
     @router.put("/subscriptions/{subscription_id}")
-    def update_subscription(subscription_id: str, payload: SubscriptionUpdate):
-        current = next((item for item in services.db_subscription_repo.fetch_all() if item["id"] == subscription_id), None)
+    async def update_subscription(subscription_id: str, payload: SubscriptionUpdate):
+        current = next((item for item in services.db_subscription_repo.fetch_all(True) if item["id"] == subscription_id), None)
         if not current:
             raise HTTPException(404, "订阅不存在")
         values = payload.model_dump(exclude_unset=True)
@@ -394,9 +411,30 @@ def create_router(services: Any) -> APIRouter:
         return {"status": "ok"}
 
     @router.delete("/subscriptions/{subscription_id}")
-    def delete_subscription(subscription_id: str):
+    async def delete_subscription(subscription_id: str):
+        current = next(
+            (
+                item for item in services.db_subscription_repo.fetch_all(True)
+                if item["id"] == subscription_id
+            ),
+            None,
+        )
+        if not current:
+            raise HTTPException(404, "订阅不存在")
         services.db_subscription_repo.delete(subscription_id)
-        return {"status": "ok"}
+        return {"status": "archived"}
+
+    @router.post("/subscriptions/{subscription_id}/restore")
+    async def restore_subscription(subscription_id: str):
+        try:
+            restored = services.db_subscription_repo.restore(subscription_id)
+        except Exception as exc:
+            if "UNIQUE constraint failed" in str(exc):
+                raise HTTPException(409, "已有相同的活跃订阅") from exc
+            raise
+        if not restored:
+            raise HTTPException(404, "归档订阅不存在")
+        return {"status": "restored"}
 
     @router.post("/subscriptions/{subscription_id}/reconcile")
     async def reconcile(subscription_id: str, response: Response):
@@ -409,7 +447,7 @@ def create_router(services: Any) -> APIRouter:
         )
 
     @router.post("/subscriptions/{subscription_id}/prewarm")
-    def prewarm_subscription(subscription_id: str, response: Response):
+    async def prewarm_subscription(subscription_id: str, response: Response):
         item = next(
             (
                 value for value in services.db_subscription_repo.fetch_all()
@@ -425,7 +463,7 @@ def create_router(services: Any) -> APIRouter:
         )
 
     @router.post("/library/{item_id}/prewarm")
-    def prewarm_library(item_id: str, response: Response):
+    async def prewarm_library(item_id: str, response: Response):
         media = services.pipeline.snapshots.media_item(item_id)
         if not media or not media.get("tmdb_id"):
             raise HTTPException(404, "媒体项目不存在或缺少 TMDB ID")
@@ -444,21 +482,21 @@ def create_router(services: Any) -> APIRouter:
         )
 
     @router.get("/resources/stats")
-    def resource_stats():
+    async def resource_stats():
         return services.pipeline.resources.stats()
 
     @router.get("/tasks")
-    def tasks(state: Optional[str] = None, subscriptionId: Optional[str] = None, failureStage: Optional[str] = None, limit: int = 200):
+    async def tasks(state: Optional[str] = None, subscriptionId: Optional[str] = None, failureStage: Optional[str] = None, limit: int = 200):
         return to_camel(services.pipeline.store.list_tasks(state, subscriptionId, limit, failureStage))
 
     @router.get("/tasks/{task_id}")
-    def task_detail(task_id: str):
+    async def task_detail(task_id: str):
         try: task = services.pipeline.store.get_task(task_id)
         except KeyError: raise HTTPException(404, "任务不存在")
         return {**to_camel(task), "events": to_camel(services.pipeline.store.events(task_id)), "candidates": to_camel(services.pipeline.store.candidates(task_id))}
 
     @router.post("/tasks/{task_id}/retry")
-    def retry_task(task_id: str):
+    async def retry_task(task_id: str):
         try:
             task = to_camel(services.pipeline.store.retry(task_id))
             return {**task, "jobId": f"media:{task_id}"}
@@ -466,24 +504,24 @@ def create_router(services: Any) -> APIRouter:
         except ValueError as exc: raise HTTPException(409, str(exc))
 
     @router.post("/tasks/batch-retry")
-    def batch_retry(payload: BatchTaskCommand, response: Response):
+    async def batch_retry(payload: BatchTaskCommand, response: Response):
         response.status_code = 202
         return services.jobs.enqueue_batch_retry(payload.taskIds, "manual")
 
     @router.post("/tasks/{task_id}/cancel")
-    def cancel_task(task_id: str):
+    async def cancel_task(task_id: str):
         try: return to_camel(services.pipeline.store.cancel(task_id))
         except KeyError: raise HTTPException(404, "任务不存在")
         except ValueError as exc: raise HTTPException(409, str(exc))
 
     @router.get("/tasks/{task_id}/candidates")
-    def candidates(task_id: str):
+    async def candidates(task_id: str):
         return to_camel(services.pipeline.store.candidates(task_id))
 
     @router.post("/tasks/{task_id}/candidates/check")
     async def check_candidates(task_id: str):
         try:
-            task = services.pipeline.store.get_task(task_id)
+            services.pipeline.store.get_task(task_id)
         except KeyError:
             raise HTTPException(404, "任务不存在")
         candidates = services.pipeline.store.candidates(task_id, internal=True)[:100]
@@ -496,7 +534,7 @@ def create_router(services: Any) -> APIRouter:
         return {"checked": len(candidates), "candidates": to_camel(services.pipeline.store.candidates(task_id))}
 
     @router.post("/tasks/{task_id}/select-candidate")
-    def choose_candidate(task_id: str, payload: SelectCandidate):
+    async def choose_candidate(task_id: str, payload: SelectCandidate):
         try:
             task = to_camel(services.pipeline.store.select_candidate(task_id, payload.candidateId, payload.force))
             return {**task, "jobId": f"media:{task_id}"}
@@ -504,11 +542,11 @@ def create_router(services: Any) -> APIRouter:
         except ValueError as exc: raise HTTPException(409, str(exc))
 
     @router.get("/automations")
-    def automations():
+    async def automations():
         return to_camel([dict(row) for row in services.db_conn.execute("SELECT * FROM automation_schedule ORDER BY id").fetchall()])
 
     @router.put("/automations/{automation_id}")
-    def update_automation(automation_id: str, payload: AutomationUpdate):
+    async def update_automation(automation_id: str, payload: AutomationUpdate):
         if automation_id not in {"emby.sync", "subscription.reconcile"}: raise HTTPException(404, "自动化计划不存在")
         if not croniter.is_valid(payload.cron): raise HTTPException(400, "Cron 表达式无效")
         now = datetime.now().astimezone(); next_run = croniter(payload.cron, now).get_next(datetime).isoformat()
