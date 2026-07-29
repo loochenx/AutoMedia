@@ -74,6 +74,13 @@ class PipelineEngine:
         self.telegram_source: Any = None
         self.job_center: Any = None
 
+    _RESOURCE_SEARCH_STATES = {
+        TaskState.PENDING_SEARCH.value,
+        TaskState.SEARCHING.value,
+        TaskState.WAITING_RESOURCE.value,
+        TaskState.AWAITING_SELECTION.value,
+    }
+
     def reload(self, config: Any, tmdb_client: Any) -> None:
         self.config = config
         self.tmdb = tmdb_client
@@ -284,6 +291,11 @@ class PipelineEngine:
                 - self.snapshots.present_episodes(int(subscription["tmdb_id"]))
             )
             new_missing = sorted(after - before.get(subscription["id"], set()))
+            if new_missing:
+                # Materialize the new missing episodes before checking whether
+                # the structured catalog can already satisfy them.  This is
+                # still local/TMDB work; it does not touch PanSou or 115.
+                await self.reconcile_subscription(subscription)
             seasons = sorted({season for season, _ in new_missing})
             for season in seasons:
                 if queued >= 20:
@@ -305,18 +317,230 @@ class PipelineEngine:
         max_jobs: int = 3,
         force: bool = False,
     ) -> int:
-        titles = self._titles(subscription)
-        target_season = int(
-            season if season is not None else (subscription.get("season") or 0)
+        """Schedule conservative local-catalog misses for one subscription.
+
+        Automatic callers use ``force=False``.  They must have a current
+        missing pipeline task with no structured local candidate.  Manual
+        prewarm remains intentionally forceful so an administrator can refresh
+        a stale result on demand.
+        """
+
+        queries = self.resource_prewarm_queries(
+            subscription, season=season, force=force,
         )
         queued = 0
-        for title in titles[:max(1, max_jobs)]:
+        for query in queries:
+            if queued >= max(1, max_jobs):
+                break
             result = self.resources.schedule_fetch(
-                "pansou", title, subscription.get("kind") or "tv", target_season,
+                "pansou", query["title"], subscription.get("kind") or "tv",
+                query["season"],
                 priority=priority, reason=reason, force=force,
             )
-            queued += int(bool(result.get("jobId")))
+            # The budget is outbound queries, not subscriptions or cache hits.
+            queued += int(bool(result.get("externalQuery")))
         return queued
+
+    def resource_prewarm_queries(
+        self,
+        subscription: Dict[str, Any],
+        *,
+        season: Optional[int] = None,
+        force: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Build a deterministic title/season query plan without I/O."""
+
+        if force:
+            seasons = [int(season if season is not None else (subscription.get("season") or 0))]
+        else:
+            eligibility = self.resource_refresh_eligibility(subscription, season=season)
+            if not eligibility["eligible"]:
+                return []
+            seasons = eligibility["seasons"]
+        titles = self._titles(subscription)[:3]
+        return [
+            {"title": title, "season": target_season}
+            for target_season in seasons
+            for title in titles
+        ]
+
+    def resource_refresh_eligibility(
+        self,
+        subscription: Dict[str, Any],
+        *,
+        season: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Determine whether local structured resources leave a real gap.
+
+        This method reads SQLite only.  It deliberately does not call PanSou,
+        Telegram, Emby, TMDB, or 115 so it is safe for frequent reconciliation
+        and for the periodic scheduler's candidate scan.
+        """
+
+        if not subscription.get("enabled") or subscription.get("archived_at"):
+            return {"eligible": False, "reason": "inactive", "seasons": [], "missingCount": 0, "waitingCount": 0}
+        self.resources.classify_for_subscription(subscription)
+        missing: List[Dict[str, Any]] = []
+        waiting = 0
+        for task in self.store.list_tasks(subscription_id=subscription["id"], limit=500):
+            if task["state"] not in self._RESOURCE_SEARCH_STATES:
+                continue
+            if season is not None and int(task.get("season") or 0) != int(season):
+                continue
+            ranked = self.resources.structured_search(
+                int(task["tmdb_id"]), task["media_kind"],
+                int(task.get("season") or 0), int(task.get("episode") or 0),
+                subscription.get("resolution"), subscription.get("quality"), 1,
+            )
+            invalid = self.store.known_invalid_resources(
+                [item["url"] for item in ranked]
+            )
+            if any(item["share_hash"] not in invalid for item in ranked):
+                continue
+            missing.append(task)
+            waiting += int(task["state"] == TaskState.WAITING_RESOURCE.value)
+        if not missing:
+            return {"eligible": False, "reason": "local_candidate_available", "seasons": [], "missingCount": 0, "waitingCount": 0}
+        seasons = sorted({int(task.get("season") or 0) for task in missing})
+        return {
+            "eligible": True,
+            "reason": None,
+            "seasons": seasons,
+            "missingCount": len(missing),
+            "waitingCount": waiting,
+        }
+
+    def resource_refresh_candidates(self, *, ignore_timing: bool = False) -> List[Dict[str, Any]]:
+        """Return locally eligible subscriptions in the stable refresh order."""
+
+        now = utcnow()
+        candidates: List[Dict[str, Any]] = []
+        for subscription in self.subscription_repo.fetch_all():
+            state = self.resource_refresh_state(subscription["id"])
+            next_eligible = parse_iso(state.get("next_eligible_at"))
+            if not subscription.get("enabled"):
+                self.record_resource_refresh(
+                    subscription["id"], result="skipped", skip_reason="inactive",
+                    evaluated=True,
+                )
+                continue
+            if not ignore_timing and next_eligible and next_eligible > now:
+                self.record_resource_refresh(
+                    subscription["id"], result="skipped", skip_reason="cooldown",
+                    evaluated=True,
+                )
+                continue
+            eligibility = self.resource_refresh_eligibility(subscription)
+            if not eligibility["eligible"]:
+                self.record_resource_refresh(
+                    subscription["id"], result="skipped", skip_reason=eligibility["reason"],
+                    evaluated=True,
+                )
+                continue
+            if any(
+                self.resources.has_active_fetch(
+                    "pansou", self._titles(subscription), subscription.get("kind") or "tv", target_season,
+                )
+                for target_season in eligibility["seasons"]
+            ):
+                self.record_resource_refresh(
+                    subscription["id"], result="skipped", skip_reason="active_query",
+                    evaluated=True,
+                )
+                continue
+            self.record_resource_refresh(subscription["id"], result="eligible", evaluated=True)
+            candidates.append({**subscription, "_refresh": {**state, **eligibility}})
+        return sorted(
+            candidates,
+            key=lambda item: (
+                -int(item["_refresh"]["waitingCount"]),
+                0 if not item["_refresh"].get("last_completed_at") else 1,
+                item["_refresh"].get("last_completed_at") or "",
+                -int(item["_refresh"]["missingCount"]),
+                item["id"],
+            ),
+        )
+
+    def resource_refresh_state(self, subscription_id: str) -> Dict[str, Any]:
+        row = self.conn.execute(
+            "SELECT * FROM subscription_resource_refresh WHERE subscription_id = ?",
+            (subscription_id,),
+        ).fetchone()
+        return dict(row) if row else {}
+
+    def record_resource_refresh(
+        self,
+        subscription_id: str,
+        *,
+        result: Optional[str] = None,
+        skip_reason: Optional[str] = None,
+        next_eligible_at: Optional[datetime] = None,
+        job_id: Optional[str] = None,
+        error_code: Optional[str] = None,
+        clear_error: bool = False,
+        evaluated: bool = False,
+        started: bool = False,
+        completed: bool = False,
+    ) -> None:
+        now = iso()
+        current = self.resource_refresh_state(subscription_id)
+        values = {
+            "last_evaluated_at": now if evaluated else current.get("last_evaluated_at"),
+            "last_started_at": now if started else current.get("last_started_at"),
+            "last_completed_at": now if completed else current.get("last_completed_at"),
+            "last_result": result if result is not None else current.get("last_result"),
+            "last_skip_reason": skip_reason,
+            "next_eligible_at": iso(next_eligible_at) if next_eligible_at else current.get("next_eligible_at"),
+            "last_job_id": job_id if job_id is not None else current.get("last_job_id"),
+            "last_error_code": (
+                None if clear_error else (
+                    error_code if error_code is not None else current.get("last_error_code")
+                )
+            ),
+            "updated_at": now,
+        }
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO subscription_resource_refresh
+                   (subscription_id, last_evaluated_at, last_started_at, last_completed_at,
+                    last_result, last_skip_reason, next_eligible_at, last_job_id,
+                    last_error_code, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(subscription_id) DO UPDATE SET
+                     last_evaluated_at=excluded.last_evaluated_at,
+                     last_started_at=excluded.last_started_at,
+                     last_completed_at=excluded.last_completed_at,
+                     last_result=excluded.last_result,
+                     last_skip_reason=excluded.last_skip_reason,
+                     next_eligible_at=excluded.next_eligible_at,
+                     last_job_id=excluded.last_job_id,
+                     last_error_code=excluded.last_error_code,
+                     updated_at=excluded.updated_at""",
+                (subscription_id, *values.values()),
+            )
+
+    def resource_refresh_overview(self) -> Dict[str, Any]:
+        row = self.conn.execute(
+            """SELECT MAX(last_completed_at) AS last_completed_at,
+                       MAX(last_started_at) AS last_started_at,
+                       SUM(CASE WHEN last_result = 'eligible' THEN 1 ELSE 0 END) AS eligible_count,
+                       SUM(CASE WHEN last_result = 'skipped' THEN 1 ELSE 0 END) AS skipped_count,
+                       MIN(CASE WHEN last_error_code = 'rate_limited'
+                                THEN next_eligible_at END) AS rate_limited_until
+                  FROM subscription_resource_refresh"""
+        ).fetchone()
+        queued = self.conn.execute(
+            """SELECT COUNT(*) AS n FROM resource_fetch_job
+               WHERE provider = 'pansou' AND state IN ('pending', 'running')"""
+        ).fetchone()
+        return {
+            "lastCompletedAt": row["last_completed_at"] if row else None,
+            "lastStartedAt": row["last_started_at"] if row else None,
+            "eligibleCount": int(row["eligible_count"] or 0) if row else 0,
+            "skippedCount": int(row["skipped_count"] or 0) if row else 0,
+            "rateLimitedUntil": row["rate_limited_until"] if row else None,
+            "queueDepth": int(queued["n"] or 0),
+        }
 
     async def _process_resource_fetch(self) -> None:
         job = self.resources.acquire_fetch()
@@ -412,10 +636,10 @@ class PipelineEngine:
                 "UPDATE subscription SET last_reconciled_at = ? WHERE id = ?",
                 (iso(), subscription["id"]),
             )
-        prewarm = self.prewarm_subscription(
-            subscription, priority=80, reason="subscription_reconcile"
-        )
-        return {"created": created, "prewarmQueued": prewarm}
+        # Reconciliation only computes the local missing-media state.  Provider
+        # retrieval is initiated explicitly by creation/recovery, new Emby
+        # misses, a manual prewarm, or the conservative 12-hour refresh job.
+        return {"created": created, "prewarmQueued": 0}
 
     async def _search(self, task: Dict[str, Any]) -> None:
         self.store.transition(task["id"], TaskState.SEARCHING, "search", "开始检索本地统一资源库")

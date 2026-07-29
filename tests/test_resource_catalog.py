@@ -1,4 +1,5 @@
 import sqlite3
+from datetime import datetime
 
 from app.db import Database
 from app.domain import TaskState, resource_share_hash, resource_url_hash
@@ -215,6 +216,22 @@ def test_fetch_jobs_are_deduplicated_and_success_is_cached(tmp_path):
     )
     assert cached["cached"] is True
     assert cached["jobId"] is None
+    assert first["externalQuery"] is True
+    assert second["externalQuery"] is False
+    assert cached["externalQuery"] is False
+
+
+def test_v19_resource_refresh_schedule_starts_at_next_window(tmp_path):
+    connection = database(tmp_path)
+    row = connection.execute(
+        "SELECT cron, enabled, next_run_at FROM automation_schedule WHERE id = 'resource.refresh'"
+    ).fetchone()
+    assert row["cron"] == "15 */12 * * *"
+    assert row["enabled"] == 1
+    assert datetime.fromisoformat(row["next_run_at"]) > datetime.now().astimezone()
+    assert connection.execute(
+        "SELECT COUNT(*) FROM subscription_resource_refresh"
+    ).fetchone()[0] == 0
 
 
 def test_only_explicit_share_failure_can_be_permanent(tmp_path):

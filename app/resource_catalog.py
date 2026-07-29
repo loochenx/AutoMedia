@@ -1543,7 +1543,13 @@ class ResourceCatalog:
         digest = _query_hash(query, media_kind, season)
         cached = self.query(provider, query, media_kind, season)
         if cached and not force and cached["expires_at"] > iso():
-            return {"cached": True, "queryId": cached["id"], "jobId": None}
+            return {
+                "cached": True,
+                "queryId": cached["id"],
+                "jobId": None,
+                "created": False,
+                "externalQuery": False,
+            }
         row = self.conn.execute(
             """SELECT * FROM resource_fetch_job WHERE provider = ? AND query_hash = ?
                AND state IN ('pending', 'running') LIMIT 1""",
@@ -1574,7 +1580,39 @@ class ResourceCatalog:
                        (job_id, task_id, created_at) VALUES (?, ?, ?)""",
                     (job_id, task_id, now),
                 )
-        return {"cached": False, "queryId": cached["id"] if cached else None, "jobId": job_id}
+        return {
+            "cached": False,
+            "queryId": cached["id"] if cached else None,
+            "jobId": job_id,
+            # A pre-existing active row will already make exactly one provider
+            # request.  Callers can join it without spending another budget slot.
+            "created": row is None,
+            "externalQuery": row is None,
+        }
+
+    def has_active_fetch(
+        self,
+        provider: str,
+        titles: Sequence[str],
+        media_kind: str,
+        season: int,
+    ) -> bool:
+        """Whether this media/season already has a coalesced provider request."""
+
+        hashes = list(dict.fromkeys(
+            _query_hash(title, media_kind, season)
+            for title in titles if normalize_title(title)
+        ))
+        if not hashes:
+            return False
+        marks = ",".join("?" for _ in hashes)
+        row = self.conn.execute(
+            f"""SELECT 1 FROM resource_fetch_job
+                WHERE provider = ? AND query_hash IN ({marks})
+                  AND state IN ('pending', 'running') LIMIT 1""",
+            (provider, *hashes),
+        ).fetchone()
+        return row is not None
 
     def acquire_fetch(self, lease_seconds: int = 90) -> Optional[Dict[str, Any]]:
         now = iso()
@@ -1604,7 +1642,9 @@ class ResourceCatalog:
         if state == "success":
             ttl = timedelta(hours=6) if count else timedelta(hours=2)
         elif error_code == "rate_limited":
-            ttl = timedelta(seconds=max(60, int(retry_after or 900)))
+            # Honor the provider's explicit Retry-After.  Without one, leave
+            # a full 30-minute quiet period before the next automatic attempt.
+            ttl = timedelta(seconds=max(60, int(retry_after or 1800)))
         else:
             ttl = timedelta(minutes=15)
         query_id = str(uuid.uuid4())

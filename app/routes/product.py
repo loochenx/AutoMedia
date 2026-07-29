@@ -204,6 +204,7 @@ def create_router(services: Any) -> APIRouter:
                     "pluginCount": int(services.pipeline.store.pansou_runtime().get("plugin_count") or 0),
                     "lastCheckedAt": services.pipeline.store.pansou_runtime().get("last_checked_at"),
                     "errorCode": services.pipeline.store.pansou_runtime().get("error_code"),
+                    "resourceRefresh": services.pipeline.resource_refresh_overview(),
                 },
                 "tmdb": {"configured": bool(services.tmdb_client)},
                 "telegram": {
@@ -367,6 +368,9 @@ def create_router(services: Any) -> APIRouter:
                 services.pipeline._titles(subscription),
                 subscription["kind"], int(subscription.get("season") or 0),
             ),
+            "resourceRefresh": to_camel(
+                services.pipeline.resource_refresh_state(subscription_id)
+            ),
         }
 
     @router.post("/subscriptions")
@@ -396,7 +400,8 @@ def create_router(services: Any) -> APIRouter:
         catalog = ResourceCatalog(services.db_conn)
         catalog.classify_for_subscription(subscription)
         job = services.jobs.enqueue_reconcile(
-            subscription["id"], "subscription", sync_emby=False
+            subscription["id"], "subscription", sync_emby=False,
+            prewarm_after_reconcile=True,
         )
         return {
             **to_camel(subscription),
@@ -443,7 +448,11 @@ def create_router(services: Any) -> APIRouter:
             raise
         if not restored:
             raise HTTPException(404, "归档订阅不存在")
-        return {"status": "restored"}
+        job = services.jobs.enqueue_reconcile(
+            subscription_id, "subscription", sync_emby=False,
+            prewarm_after_reconcile=True,
+        )
+        return {"status": "restored", "jobId": job["jobId"]}
 
     @router.post("/subscriptions/{subscription_id}/reconcile")
     async def reconcile(subscription_id: str, response: Response):
@@ -552,11 +561,19 @@ def create_router(services: Any) -> APIRouter:
 
     @router.get("/automations")
     async def automations():
-        return to_camel([dict(row) for row in services.db_conn.execute("SELECT * FROM automation_schedule ORDER BY id").fetchall()])
+        rows = []
+        for row in services.db_conn.execute(
+            "SELECT * FROM automation_schedule ORDER BY id"
+        ).fetchall():
+            item = dict(row)
+            if item["id"] == "resource.refresh":
+                item["refresh"] = services.pipeline.resource_refresh_overview()
+            rows.append(item)
+        return to_camel(rows)
 
     @router.put("/automations/{automation_id}")
     async def update_automation(automation_id: str, payload: AutomationUpdate):
-        if automation_id not in {"emby.sync", "subscription.reconcile"}: raise HTTPException(404, "自动化计划不存在")
+        if automation_id not in {"emby.sync", "subscription.reconcile", "resource.refresh"}: raise HTTPException(404, "自动化计划不存在")
         if not croniter.is_valid(payload.cron): raise HTTPException(400, "Cron 表达式无效")
         now = datetime.now().astimezone(); next_run = croniter(payload.cron, now).get_next(datetime).isoformat()
         with services.db_conn:
@@ -565,7 +582,7 @@ def create_router(services: Any) -> APIRouter:
 
     @router.post("/automations/{automation_id}/run")
     async def run_automation(automation_id: str, response: Response):
-        if automation_id not in {"emby.sync", "subscription.reconcile"}:
+        if automation_id not in {"emby.sync", "subscription.reconcile", "resource.refresh"}:
             raise HTTPException(404, "自动化计划不存在")
         response.status_code = 202
         result = services.jobs.enqueue_automation(automation_id, "manual")

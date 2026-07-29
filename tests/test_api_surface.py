@@ -399,6 +399,18 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
             headers=headers,
             json={"enabled": True, "cron": "bad"},
         ).status_code == 400
+        schedules = client.get("/api/v1/automations", headers=headers)
+        assert schedules.status_code == 200
+        refresh = next(item for item in schedules.json() if item["id"] == "resource.refresh")
+        assert refresh["cron"] == "15 */12 * * *"
+        assert client.put(
+            "/api/v1/automations/resource.refresh",
+            headers=headers,
+            json={"enabled": True, "cron": "15 */12 * * *"},
+        ).status_code == 200
+        assert client.post(
+            "/api/v1/automations/resource.refresh/run", headers=headers
+        ).status_code == 202
         assert client.put(
             "/api/v1/automations/missing",
             headers=headers,

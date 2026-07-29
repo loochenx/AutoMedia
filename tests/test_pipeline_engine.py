@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 from app.config import AppConfig, AppPaths
 from app.db import CloudDriveRepo, Database, MediaServerRepo, SubscriptionRepo
 from app.domain import TaskState
+from app.job_center import JobCenter
 from app.pipeline_store import iso, utcnow
 from app.services.pan115 import CloudFile
 from app.services.pipeline import PipelineEngine, parse_iso
@@ -164,6 +165,9 @@ def test_pipeline_reconcile_dispatch_helpers_and_retry(monkeypatch, tmp_path):
     engine.subscription_repo.add(movie)
     result = asyncio.run(engine.reconcile_subscription(movie))
     assert result["created"] == 1
+    # The frequent reconcile path may calculate missing work, but it must not
+    # silently turn into a frequent PanSou request.
+    assert conn.execute("SELECT COUNT(*) FROM resource_fetch_job").fetchone()[0] == 0
 
     tv = {
         **movie_subscription("tv-reconcile"),
@@ -218,6 +222,65 @@ def test_pipeline_reconcile_dispatch_helpers_and_retry(monkeypatch, tmp_path):
     assert engine._category({"kind": "tv"}) == "剧集"
     assert parse_iso("bad") is None and parse_iso(None) is None
     assert parse_iso("2026-01-01T00:00:00") is not None
+
+
+def test_automatic_prewarm_only_queries_when_structured_catalog_has_a_gap(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("conditional-prewarm")
+    engine.subscription_repo.add(subscription)
+    asyncio.run(engine.reconcile_subscription(subscription))
+
+    queued = engine.prewarm_subscription(
+        subscription, priority=80, reason="subscription_initial", force=False,
+    )
+    assert queued == 2  # title + original title, each one real provider request
+    before = conn.execute("SELECT COUNT(*) FROM resource_fetch_job").fetchone()[0]
+
+    engine.resources.ingest(
+        "telegram", "测试电影 Test Movie 2026 1080p",
+        "https://115.com/s/conditional-resource",
+        source_key="conditional-resource", source_name="频道",
+    )
+    assert engine.resources.classify_for_subscription(subscription) == 1
+    assert engine.prewarm_subscription(
+        subscription, priority=80, reason="subscription_initial", force=False,
+    ) == 0
+    assert conn.execute("SELECT COUNT(*) FROM resource_fetch_job").fetchone()[0] == before
+    conn.close()
+
+
+def test_periodic_resource_refresh_has_twenty_outbound_query_budget(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    for index in range(15):
+        subscription = {
+            **movie_subscription(f"refresh-{index}"),
+            "title": f"刷新电影 {index}", "original_title": f"Refresh Movie {index}",
+            "tmdb_id": 10000 + index,
+        }
+        engine.subscription_repo.add(subscription)
+        asyncio.run(engine.reconcile_subscription(subscription))
+
+    async def finish_one_fetch():
+        pending = engine.resources.acquire_fetch()
+        if pending:
+            engine.resources.finish_fetch(pending, "success", 0)
+
+    engine._process_resource_fetch = finish_one_fetch
+    center = JobCenter(conn, engine, SimpleNamespace())
+    job_id = center.enqueue_resource_refresh("manual")["jobId"]
+    job = center.store.acquire()
+    assert job and job["id"] == job_id
+    asyncio.run(center._execute(job))
+
+    assert conn.execute(
+        "SELECT COUNT(*) FROM resource_fetch_job WHERE provider = 'pansou'"
+    ).fetchone()[0] == 20
+    skipped = conn.execute(
+        "SELECT COUNT(*) FROM subscription_resource_refresh WHERE last_skip_reason = 'capacity'"
+    ).fetchone()[0]
+    assert skipped == 5
+    assert conn.execute("SELECT COUNT(*) FROM transfer_job").fetchone()[0] == 0
+    conn.close()
 
 
 def test_pipeline_waits_for_structured_catalog_instead_of_live_source_search(tmp_path):

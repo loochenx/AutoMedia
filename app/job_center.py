@@ -405,7 +405,7 @@ class JobCenter:
 
     def enqueue_reconcile(
         self, subscription_id: Optional[str] = None, source: str = "manual",
-        sync_emby: bool = False,
+        sync_emby: bool = False, prewarm_after_reconcile: bool = False,
     ) -> Dict[str, Any]:
         title = "全部订阅缺集核对" if not subscription_id else "订阅缺集核对"
         return self._public(self.store.enqueue(
@@ -414,19 +414,39 @@ class JobCenter:
             target_id=subscription_id or "all",
             mode="with_emby" if sync_emby else "reconcile",
             priority=20 if source == "manual" else 50,
-            metadata={"syncEmby": bool(sync_emby)},
+            metadata={
+                "syncEmby": bool(sync_emby),
+                "prewarmAfterReconcile": bool(prewarm_after_reconcile),
+            },
             progress_unit="订阅", indeterminate=True,
         ))
 
     def enqueue_prewarm(
         self, subscription_id: str, source: str = "manual",
-        reason: str = "manual",
+        reason: str = "manual", force: bool = True,
     ) -> Dict[str, Any]:
         return self._public(self.store.enqueue(
             module="resources", kind="resource_prewarm", title="资源预热",
             source=source, target_type="subscription", target_id=subscription_id,
             mode=reason, priority=20 if source == "manual" else 80,
-            metadata={"reason": reason}, progress_unit="查询", indeterminate=True,
+            metadata={"reason": reason, "force": bool(force)},
+            progress_unit="查询", indeterminate=True,
+        ))
+
+    def enqueue_resource_refresh(
+        self, source: str = "scheduled",
+    ) -> Dict[str, Any]:
+        """Create the single, budgeted refresh owner for all subscriptions."""
+
+        return self._public(self.store.enqueue(
+            module="resources", kind="subscription_resource_refresh",
+            title="PanSou 订阅资源刷新", source=source,
+            target_type="subscription_refresh", target_id="eligible",
+            # The dedupe key intentionally stays identical for scheduled and
+            # manual invocations so a click cannot create a concurrent sweep.
+            mode="conditional", priority=20 if source == "manual" else 80,
+            metadata={"ignoreTiming": source == "manual", "queryLimit": 20},
+            progress_total=20, progress_unit="查询",
         ))
 
     def enqueue_resource_search(
@@ -529,6 +549,8 @@ class JobCenter:
             return self.enqueue_emby_sync(source, force=True)
         if automation_id == "subscription.reconcile":
             return self.enqueue_reconcile(None, source, sync_emby=True)
+        if automation_id == "resource.refresh":
+            return self.enqueue_resource_refresh(source)
         raise KeyError(automation_id)
 
     async def _worker(self) -> None:
@@ -568,6 +590,7 @@ class JobCenter:
             "emby_sync": self._emby_sync,
             "subscription_reconcile": self._reconcile,
             "resource_prewarm": self._prewarm,
+            "subscription_resource_refresh": self._resource_refresh,
             "pansou_search": self._pansou_search,
             "telegram_sync": self._telegram_sync,
             "telegram_index_clear": self._index_clear,
@@ -673,6 +696,15 @@ class JobCenter:
                         job["id"], "pipeline_task", task["id"], "related",
                         self._pipeline_title(task),
                     )
+            if metadata.get("prewarmAfterReconcile"):
+                prewarm = self.enqueue_prewarm(
+                    subscription["id"], "subscription", "subscription_initial",
+                    force=False,
+                )
+                self.store.relate(
+                    job["id"], "job_run", prewarm["jobId"], "related",
+                    "订阅创建后的条件资源预热",
+                )
             self.store.progress(
                 job["id"], "reconcile",
                 f"已核对 {subscription['title']}", index, total,
@@ -688,6 +720,8 @@ class JobCenter:
         )
         if not subscription:
             raise KeyError("订阅不存在")
+        metadata = _json(job["metadata_json"])
+        force = bool(metadata.get("force", True))
         before = set(self._recent_resource_jobs(None))
         self.store.progress(
             job["id"], "schedule", "生成标题和季度查询", 0, None,
@@ -695,8 +729,7 @@ class JobCenter:
         )
         self.pipeline.prewarm_subscription(
             subscription, priority=20,
-            reason=_json(job["metadata_json"]).get("reason", "manual"),
-            force=True,
+            reason=metadata.get("reason", "manual"), force=force,
         )
         children = [
             item for item in self._recent_resource_jobs(job["started_at"])
@@ -708,11 +741,23 @@ class JobCenter:
             )
         total = len(children)
         if not total:
+            self._record_resource_refresh(
+                subscription["id"], result="cached" if not force else "manual_cached",
+                skip_reason=None, job_id=job["id"], evaluated=True, started=True,
+                completed=True, clear_error=True,
+                next_eligible_at=utcnow() + timedelta(hours=12),
+            )
             self.store.progress(
-                job["id"], "cache", "资源查询已命中本地缓存", 1, 1,
+                job["id"], "cache",
+                "资源库已有可用资源或查询已命中本地缓存" if not force else "资源查询已命中本地缓存",
+                1, 1,
                 indeterminate=False,
             )
             return
+        self._record_resource_refresh(
+            subscription["id"], result="running", job_id=job["id"],
+            evaluated=True, started=True,
+        )
         while True:
             self._checkpoint(job["id"])
             rows = self.conn.execute(
@@ -728,12 +773,173 @@ class JobCenter:
             if completed >= total:
                 failures = [row for row in rows if row["error_code"]]
                 if failures:
+                    self._record_resource_refresh(
+                        subscription["id"], result="failed", job_id=job["id"],
+                        error_code="pansou_unavailable", completed=True,
+                    )
                     raise RuntimeError(
                         f"{len(failures)} 个资源查询失败或受到限流"
                     )
+                self._record_resource_refresh(
+                    subscription["id"], result="queried", job_id=job["id"],
+                    completed=True, clear_error=True,
+                    next_eligible_at=utcnow() + timedelta(hours=12),
+                )
                 return
             await self.pipeline._process_resource_fetch()
             await asyncio.sleep(0.2)
+
+    async def _resource_refresh(self, job: Dict[str, Any]) -> None:
+        """Run one conservative, serial PanSou refresh sweep.
+
+        Selection and matching remain local.  A query is created immediately
+        before it is processed so a 429 or outage can stop the sweep without
+        leaving a large pending provider queue behind.
+        """
+
+        if not self.pipeline.config.pansouAPIAddress:
+            raise RuntimeError("PanSou 未配置，无法执行资源刷新")
+        metadata = _json(job["metadata_json"])
+        limit = min(20, max(1, int(metadata.get("queryLimit") or 20)))
+        candidates = self.pipeline.resource_refresh_candidates(
+            ignore_timing=bool(metadata.get("ignoreTiming")),
+        )
+        self.store.progress(
+            job["id"], "select", f"已评估 {len(candidates)} 个可刷新订阅",
+            0, None, indeterminate=True,
+        )
+        external = cache_hits = handled = 0
+        exhausted = False
+        for subscription in candidates:
+            self._checkpoint(job["id"])
+            if exhausted:
+                self._record_resource_refresh(
+                    subscription["id"], result="skipped", skip_reason="capacity",
+                    evaluated=True,
+                )
+                continue
+            self._record_resource_refresh(
+                subscription["id"], result="running", job_id=job["id"],
+                evaluated=True, started=True,
+            )
+            query_count = 0
+            for query in self.pipeline.resource_prewarm_queries(subscription):
+                self._checkpoint(job["id"])
+                cached = self.pipeline.resources.query(
+                    "pansou", query["title"], subscription.get("kind") or "tv",
+                    int(query["season"]),
+                )
+                if cached and cached.get("expires_at") and cached["expires_at"] > iso():
+                    cache_hits += 1
+                    handled += 1
+                    if cached.get("error_code"):
+                        self._record_resource_refresh(
+                            subscription["id"], result="deferred", job_id=job["id"],
+                            error_code=cached["error_code"], evaluated=True,
+                            next_eligible_at=utcnow() + timedelta(seconds=(
+                                self._query_retry_after(cached.get("expires_at")) or 300
+                            )),
+                        )
+                        self._defer_pansou(
+                            job,
+                            PansouSearchError(
+                                "PanSou 查询仍处于退避期",
+                                429 if cached["error_code"] == "rate_limited" else None,
+                                self._query_retry_after(cached.get("expires_at")),
+                            ),
+                        )
+                    continue
+                if external >= limit:
+                    exhausted = True
+                    break
+                result = self.pipeline.resources.schedule_fetch(
+                    "pansou", query["title"], subscription.get("kind") or "tv",
+                    int(query["season"]), priority=80,
+                    reason="subscription_refresh", force=False,
+                )
+                child = result.get("jobId")
+                if not child:
+                    continue
+                self.store.relate(
+                    job["id"], "resource_fetch", child, "blocking",
+                    f"PanSou · {query['title']}",
+                )
+                if result.get("externalQuery"):
+                    external += 1
+                while True:
+                    self._checkpoint(job["id"])
+                    row = self.conn.execute(
+                        "SELECT state, error_code FROM resource_fetch_job WHERE id = ?",
+                        (child,),
+                    ).fetchone()
+                    if not row:
+                        raise RuntimeError("资源查询子记录不存在")
+                    if row["state"] == "completed":
+                        handled += 1
+                        if row["error_code"]:
+                            cached_error = self.pipeline.resources.query(
+                                "pansou", query["title"], subscription.get("kind") or "tv",
+                                int(query["season"]),
+                            )
+                            self._record_resource_refresh(
+                                subscription["id"], result="deferred", job_id=job["id"],
+                                error_code=row["error_code"], evaluated=True,
+                                next_eligible_at=utcnow() + timedelta(seconds=(
+                                    self._query_retry_after(
+                                        cached_error.get("expires_at") if cached_error else None
+                                    ) or 300
+                                )),
+                            )
+                            self._defer_pansou(
+                                job,
+                                PansouSearchError(
+                                    "PanSou 查询失败或受到限流",
+                                    429 if row["error_code"] == "rate_limited" else None,
+                                    self._query_retry_after(
+                                        cached_error.get("expires_at") if cached_error else None
+                                    ),
+                                ),
+                            )
+                        break
+                    await self.pipeline._process_resource_fetch()
+                    await asyncio.sleep(0.2)
+                query_count += 1
+                self.store.progress(
+                    job["id"], "fetch",
+                    f"已处理 {external} 次 PanSou 查询，缓存命中 {cache_hits} 次",
+                    external, limit, indeterminate=False,
+                )
+            if exhausted:
+                self._record_resource_refresh(
+                    subscription["id"], result="skipped", skip_reason="capacity",
+                    evaluated=True,
+                )
+                continue
+            self._record_resource_refresh(
+                subscription["id"],
+                result="queried" if query_count else "cached",
+                skip_reason=None, job_id=job["id"], completed=True, clear_error=True,
+                next_eligible_at=utcnow() + timedelta(hours=12),
+            )
+        total = max(1, handled)
+        self.store.progress(
+            job["id"], "complete",
+            f"刷新完成：{external} 次 PanSou 查询，{cache_hits} 次缓存命中",
+            handled, total, indeterminate=False,
+        )
+
+    @staticmethod
+    def _query_retry_after(expires_at: Optional[str]) -> Optional[int]:
+        if not expires_at:
+            return None
+        try:
+            expires = datetime.fromisoformat(expires_at)
+            now = utcnow()
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=now.tzinfo)
+            return max(60, int((expires - now).total_seconds()))
+        except ValueError:
+            return None
 
     async def _telegram_sync(self, job: Dict[str, Any]) -> None:
         result = self.telegram.enqueue_sync(job["target_id"], job["mode"])
@@ -1016,6 +1222,13 @@ class JobCenter:
                 f"已复核 {completed}/{total} 个资源",
                 completed, total,
             )
+
+    def _record_resource_refresh(self, subscription_id: str, **values: Any) -> None:
+        """Keep legacy unit-test pipelines and optional integrations compatible."""
+
+        recorder = getattr(self.pipeline, "record_resource_refresh", None)
+        if callable(recorder):
+            recorder(subscription_id, **values)
 
     def _defer_pansou(
         self, job: Dict[str, Any], exc: PansouSearchError

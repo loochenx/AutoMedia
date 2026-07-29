@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, MoreHorizontal, RefreshCw } from "lucide-react";
+import { Archive, MoreHorizontal, RefreshCw, Search } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { Drawer } from "../components/Drawer";
@@ -105,6 +105,8 @@ export function SubscriptionsPage() {
                 <dt>质量偏好</dt><dd>{detail.data?.resolution || "不限"} · {detail.data?.quality || "不限"}</dd>
                 <dt>起始集数</dt><dd>{detail.data?.startEpisode || 1}</dd>
                 <dt>主动任务</dt><dd>{detail.data?.activeTaskCount || 0}</dd>
+                <dt>资源刷新</dt><dd>{detail.data?.resourceRefresh?.lastResult || "尚未执行"}</dd>
+                <dt>下次可刷新</dt><dd>{detail.data?.resourceRefresh?.nextEligibleAt || "—"}</dd>
               </dl>
               <h3>分集状态</h3>
               <div className="episode-grid">
@@ -123,6 +125,15 @@ export function SubscriptionsPage() {
                 >
                   <RefreshCw size={16} />立即核对
                 </button>
+                {!detail.data?.archivedAt && (
+                  <button
+                    onClick={() =>
+                      void post(`/api/v1/subscriptions/${selectedId}/prewarm`)
+                    }
+                  >
+                    <Search size={16} />强制预热资源
+                  </button>
+                )}
                 {detail.data?.archivedAt ? (
                   <button
                     className="primary"

@@ -23,6 +23,8 @@ export function DashboardPage() {
   const data = dashboard.data || {};
   const task = data.tasks || {};
   const connections = data.connections || {};
+  const pansou = connections.pansou || {};
+  const refresh = pansou.resourceRefresh || {};
   const drives = Array.isArray(connections.drives)
     ? connections.drives
     : Array.isArray(connections.pan115)
@@ -76,6 +78,19 @@ export function DashboardPage() {
           tone="warning"
         />
         <Stat label="失败" value={task.failed ?? 0} tone="danger" />
+      </section>
+      <section className="panel">
+        <div className="panel-head">
+          <div>
+            <p className="eyebrow">PANSOU RESOURCE REFRESH</p>
+            <h2>订阅资源刷新</h2>
+          </div>
+          <Status value={pansou.configured ? "ok" : "warning"} label={pansou.configured ? "已配置" : "未配置"} />
+        </div>
+        <div className="list">
+          <article className="list-row"><div><strong>最近完成</strong><p>{refresh.lastCompletedAt || "暂无刷新记录"}</p></div></article>
+          <article className="list-row"><div><strong>等待查询</strong><p>{refresh.queueDepth || 0} 个本地查询作业</p></div><Status value={refresh.rateLimitedUntil ? "warning" : "ok"} label={refresh.rateLimitedUntil ? "限流退避中" : "正常"} /></article>
+        </div>
       </section>
       <div className="two-column">
         <section className="panel">
