@@ -4,8 +4,10 @@ from datetime import datetime
 from app.db import Database
 from app.domain import TaskState, resource_share_hash, resource_url_hash
 from app.migrations.v18_structured_resource_catalog import apply as apply_v18
+from app.migrations.v20_resource_origin_dedupe import collapse_duplicate_origins
 from app.pipeline_store import PipelineStore, iso
 from app.resource_catalog import ResourceCatalog
+from app.services.pansou import ResourceHit
 
 
 def database(tmp_path):
@@ -57,6 +59,68 @@ def test_catalog_recomputes_task_matching_and_fuses_sources(tmp_path):
     assert results[0]["source_count"] == 2
     assert results[0]["high_confidence"] is True
     assert "2 个来源交叉验证" in results[0]["match_reasons"]
+
+
+def test_pansou_duplicate_channel_observations_reuse_one_origin(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    hits = [
+        ResourceHit(
+            title="将夜 (2026) S01E06", link="https://115.com/s/same-share",
+            source="tg:gimy115", published_at="2026-05-21T03:23:31Z",
+        ),
+        ResourceHit(
+            title="电视剧：将夜 (2026) - S01E06", link="https://115.com/s/same-share",
+            source="tg:gimy115", published_at="2026-05-21T03:23:31Z",
+            password="1234",
+        ),
+    ]
+    assert catalog.ingest_pansou("query-duplicate", hits) == 2
+
+    assert connection.execute("SELECT COUNT(*) FROM resource_item").fetchone()[0] == 1
+    assert connection.execute("SELECT COUNT(*) FROM resource_origin").fetchone()[0] == 1
+    origin = connection.execute(
+        "SELECT access_code FROM resource_origin"
+    ).fetchone()
+    assert origin["access_code"] == "1234"
+
+
+def test_duplicate_origin_migration_preserves_one_actionable_source(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    resource_id, first_origin = catalog.ingest(
+        "pansou", "电视剧：将夜 (2026) - S01E06", "https://115.com/s/legacy-duplicate",
+        source_key="legacy:one", source_name="tg:gimy115",
+        published_at="2026-05-21T03:23:31Z",
+    )
+    _, second_origin = catalog.ingest(
+        "pansou", "将夜 (2026) S01E06", "https://115.com/s/legacy-duplicate",
+        source_key="legacy:two", source_name="legacy-temp",
+        source_url="https://t.me/gimy115/42", access_code="1234",
+        published_at="2026-05-21T03:23:31Z", trust_score=80,
+    )
+    with connection:
+        # Simulate rows created by the old legacy import before source keys
+        # were normalized around the real PanSou channel identity.
+        connection.execute(
+            "UPDATE resource_origin SET source_name = 'tg:gimy115' WHERE id = ?",
+            (second_origin,),
+        )
+        connection.execute(
+            """INSERT INTO resource_validation_event
+               (id, resource_id, origin_id, kind, result_code, created_at)
+               VALUES ('dedupe-event', ?, ?, 'pansou_check', 'ok', ?)""",
+            (resource_id, first_origin, iso()),
+        )
+
+    assert collapse_duplicate_origins(connection) == 1
+    detail = catalog.resource_detail(resource_id)
+
+    assert len(detail["origins"]) == 1
+    assert detail["origins"][0]["id"] == second_origin
+    assert detail["origins"][0]["sourceURL"] == "https://t.me/gimy115/42"
+    assert detail["origins"][0]["accessCodeConfigured"] is True
+    assert detail["validationEvents"][0]["originId"] == second_origin
 
 
 def test_structured_catalog_requires_canonical_media_and_covers_season_pack(tmp_path):

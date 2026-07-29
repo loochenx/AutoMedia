@@ -135,6 +135,28 @@ class ResourceCatalog:
                 "SELECT id FROM resource_origin WHERE provider = ? AND source_key = ?",
                 (provider, origin_key),
             ).fetchone()
+            # PanSou can return the same 115 share repeatedly from one channel
+            # and one post while titles or extraction-code formatting differ.
+            # Those are observations of one origin, not independent sources.
+            # Keep legacy source keys stable, but reuse their row when the
+            # semantic PanSou identity already exists.
+            if (
+                existing_origin is None
+                and provider == "pansou"
+                and (source_name or published_at)
+            ):
+                existing_origin = self.conn.execute(
+                    """SELECT id, source_key FROM resource_origin
+                       WHERE resource_id = ? AND provider = 'pansou'
+                         AND LOWER(TRIM(COALESCE(source_name, '')))
+                             = LOWER(TRIM(COALESCE(?, '')))
+                         AND COALESCE(published_at, '') = COALESCE(?, '')
+                       ORDER BY enabled DESC, (source_url IS NOT NULL) DESC,
+                                trust_score DESC, last_seen_at DESC LIMIT 1""",
+                    (resource_id, source_name, published_at),
+                ).fetchone()
+                if existing_origin is not None:
+                    origin_key = existing_origin["source_key"]
             origin_id = existing_origin["id"] if existing_origin else str(uuid.uuid4())
             self.conn.execute(
                 """INSERT INTO resource_origin
@@ -146,13 +168,21 @@ class ResourceCatalog:
                     coverage_kind, structure_confidence, classified_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(provider, source_key) DO UPDATE SET
-                     resource_id=excluded.resource_id, source_name=excluded.source_name,
-                     source_url=excluded.source_url, title=excluded.title,
-                     work_title=excluded.work_title, access_code=excluded.access_code,
-                     published_at=excluded.published_at, trust_score=excluded.trust_score,
+                     resource_id=excluded.resource_id,
+                     source_name=COALESCE(NULLIF(excluded.source_name, ''), resource_origin.source_name),
+                     source_url=COALESCE(NULLIF(excluded.source_url, ''), resource_origin.source_url),
+                     title=CASE WHEN length(excluded.title) > length(resource_origin.title)
+                                THEN excluded.title ELSE resource_origin.title END,
+                     work_title=COALESCE(NULLIF(excluded.work_title, ''), resource_origin.work_title),
+                     access_code=COALESCE(NULLIF(excluded.access_code, ''), resource_origin.access_code),
+                     published_at=COALESCE(excluded.published_at, resource_origin.published_at),
+                     trust_score=MAX(resource_origin.trust_score, excluded.trust_score),
                      enabled=1, metadata_json=excluded.metadata_json,
                      last_seen_at=excluded.last_seen_at, stale_at=excluded.stale_at,
-                     health_url_hash=excluded.health_url_hash,
+                     health_url_hash=CASE WHEN excluded.access_code IS NOT NULL
+                                                AND excluded.access_code != ''
+                                           THEN excluded.health_url_hash
+                                           ELSE resource_origin.health_url_hash END,
                      structured_kind=excluded.structured_kind,
                      structured_title=excluded.structured_title,
                      structured_year=excluded.structured_year,
@@ -190,8 +220,8 @@ class ResourceCatalog:
             resource_id, origin_id = self.ingest(
                 "pansou", hit.title, hit.link,
                 source_key=_source_key(
-                    "pansou", hit.source, resource_share_hash(hit.link),
-                    hit.title, hit.published_at, hit.password,
+                    "pansou", str(hit.source or "").strip().casefold(),
+                    resource_share_hash(hit.link), hit.published_at,
                 ),
                 source_name=hit.source or "PanSou",
                 work_title=hit.work_title,

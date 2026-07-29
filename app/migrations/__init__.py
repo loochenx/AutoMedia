@@ -5,6 +5,7 @@ from app.migrations.v16_subscription_archive import apply as apply_v16
 from app.migrations.v17_read_model_indexes import apply as apply_v17
 from app.migrations.v18_structured_resource_catalog import apply as apply_v18
 from app.migrations.v19_subscription_resource_refresh import apply as apply_v19
+from app.migrations.v20_resource_origin_dedupe import apply as apply_v20
 
 
 def run_post_v15_migrations(
@@ -19,3 +20,5 @@ def run_post_v15_migrations(
         apply_v18(conn)
     if "v19_subscription_resource_refresh" not in versions:
         apply_v19(conn)
+    if "v20_resource_origin_dedupe" not in versions:
+        apply_v20(conn)
