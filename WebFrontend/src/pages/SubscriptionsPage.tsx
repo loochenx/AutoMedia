@@ -5,6 +5,17 @@ import { api, post } from "../api";
 import { Drawer } from "../components/Drawer";
 import { Empty, ErrorState, Loading, PageHeader, Status } from "../components/UI";
 
+const refreshResultLabels: Record<string, string> = {
+  eligible: "等待刷新",
+  running: "正在刷新",
+  queried: "已检索",
+  cached: "命中缓存",
+  manual_cached: "手动预热命中缓存",
+  deferred: "退避等待",
+  failed: "刷新失败",
+  skipped: "已跳过",
+};
+
 export function SubscriptionsPage() {
   const [params, setParams] = useSearchParams();
   const archived = params.get("archived") === "true";
@@ -105,7 +116,7 @@ export function SubscriptionsPage() {
                 <dt>质量偏好</dt><dd>{detail.data?.resolution || "不限"} · {detail.data?.quality || "不限"}</dd>
                 <dt>起始集数</dt><dd>{detail.data?.startEpisode || 1}</dd>
                 <dt>主动任务</dt><dd>{detail.data?.activeTaskCount || 0}</dd>
-                <dt>资源刷新</dt><dd>{detail.data?.resourceRefresh?.lastResult || "尚未执行"}</dd>
+                <dt>资源刷新</dt><dd>{refreshResultLabels[detail.data?.resourceRefresh?.lastResult] || detail.data?.resourceRefresh?.lastResult || "尚未执行"}</dd>
                 <dt>下次可刷新</dt><dd>{detail.data?.resourceRefresh?.nextEligibleAt || "—"}</dd>
               </dl>
               <h3>分集状态</h3>

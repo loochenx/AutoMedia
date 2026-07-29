@@ -9,6 +9,12 @@ function displayTime(value?: string | null) {
   return Number.isNaN(date.valueOf()) ? value : date.toLocaleString();
 }
 
+const automationLabels: Record<string, string> = {
+  "emby.sync": "Emby 媒体库同步",
+  "subscription.reconcile": "订阅缺集核对",
+  "resource.refresh": "订阅资源刷新",
+};
+
 export function AutomationsPage() {
   const client = useQueryClient();
   const plans = useQuery({
@@ -39,7 +45,7 @@ export function AutomationsPage() {
                 <div className="automation-icon"><Play size={18} /></div>
                 <div className="media-main">
                   <div>
-                    <strong>{plan.name || plan.id}</strong>
+                    <strong>{plan.name || automationLabels[plan.id] || plan.id}</strong>
                     <p>{plan.cron} · 下次 {displayTime(plan.nextRunAt)}</p>
                     {refresh && (
                       <p className="muted">
