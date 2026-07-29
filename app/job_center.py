@@ -40,16 +40,17 @@ STATE_ORDER = {
 PIPELINE_STAGE_INDEX = {
     "pending_search": 0,
     "searching": 1,
-    "awaiting_selection": 2,
-    "pending_transfer": 3,
-    "transferring": 4,
-    "pending_organize": 5,
-    "organizing": 6,
-    "pending_strm": 7,
-    "generating_strm": 8,
-    "pending_emby": 9,
-    "awaiting_emby": 10,
-    "completed": 11,
+    "waiting_resource": 2,
+    "awaiting_selection": 3,
+    "pending_transfer": 4,
+    "transferring": 5,
+    "pending_organize": 6,
+    "organizing": 7,
+    "pending_strm": 8,
+    "generating_strm": 9,
+    "pending_emby": 10,
+    "awaiting_emby": 11,
+    "completed": 12,
 }
 
 
@@ -748,6 +749,8 @@ class JobCenter:
             if not row:
                 raise RuntimeError("Telegram 同步记录不存在")
             if row["state"] == "completed":
+                classifier = getattr(self.pipeline, "classify_collected_resources", None)
+                classified = classifier() if callable(classifier) else {"bindings": 0}
                 event = self.conn.execute(
                     """SELECT message_count FROM telegram_sync_event
                        WHERE channel_id = ? AND kind = ?
@@ -756,7 +759,11 @@ class JobCenter:
                 ).fetchone()
                 processed = int(event["message_count"]) if event else 0
                 self.store.progress(
-                    job["id"], "index", "频道消息索引完成",
+                    job["id"], "index",
+                    "频道消息索引完成" + (
+                        f"，已关联 {classified['bindings']} 个资源"
+                        if classified["bindings"] else ""
+                    ),
                     processed, processed,
                     indeterminate=False,
                 )
@@ -1089,7 +1096,7 @@ class JobReadModel:
             """SELECT
                  CASE
                    WHEN state = 'failed' THEN 'failed'
-                   WHEN state = 'awaiting_selection' THEN 'waiting_user'
+                   WHEN state IN ('awaiting_selection', 'waiting_resource') THEN 'waiting_user'
                    WHEN next_run_at IS NOT NULL THEN 'waiting_retry'
                    WHEN state IN (
                      'searching', 'transferring', 'organizing',
@@ -1147,7 +1154,7 @@ class JobReadModel:
             state_sql = """
                 CASE
                   WHEN state = 'failed' THEN 'failed'
-                  WHEN state = 'awaiting_selection' THEN 'waiting_user'
+                  WHEN state IN ('awaiting_selection', 'waiting_resource') THEN 'waiting_user'
                   WHEN next_run_at IS NOT NULL THEN 'waiting_retry'
                   WHEN state IN (
                     'searching', 'transferring', 'organizing',
@@ -1557,7 +1564,7 @@ class JobReadModel:
             state = "failed"
         elif pipeline_state == "cancelled":
             state = "cancelled"
-        elif pipeline_state == "awaiting_selection":
+        elif pipeline_state in {"awaiting_selection", "waiting_resource"}:
             state = "waiting_user"
         elif task.get("next_run_at"):
             state = "waiting_retry"
@@ -1589,7 +1596,7 @@ class JobReadModel:
             "nextRunAt": task.get("next_run_at"),
             "canRetry": bool(task.get("retryable")),
             "canCancel": pipeline_state in {
-                "pending_search", "awaiting_selection", "pending_transfer", "failed"
+                "pending_search", "waiting_resource", "awaiting_selection", "pending_transfer", "failed"
             },
             "cancelRequested": False,
             "error": (

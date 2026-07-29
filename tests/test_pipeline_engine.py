@@ -218,4 +218,18 @@ def test_pipeline_reconcile_dispatch_helpers_and_retry(monkeypatch, tmp_path):
     assert engine._category({"kind": "tv"}) == "剧集"
     assert parse_iso("bad") is None and parse_iso(None) is None
     assert parse_iso("2026-01-01T00:00:00") is not None
+
+
+def test_pipeline_waits_for_structured_catalog_instead_of_live_source_search(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("catalog-only")
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 0, 0)
+
+    asyncio.run(engine._search(task))
+
+    current = engine.store.get_task(task["id"])
+    assert current["state"] == TaskState.WAITING_RESOURCE.value
+    assert conn.execute("SELECT COUNT(*) FROM resource_fetch_job").fetchone()[0] == 0
+    conn.close()
     conn.close()

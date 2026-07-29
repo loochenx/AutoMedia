@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Copy, Search, ShieldCheck } from "lucide-react";
+import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, copyText, post, safeExternalUrl } from "../api";
 import { Drawer } from "../components/Drawer";
@@ -18,10 +19,29 @@ export function ResourcesPage() {
   const stats = useQuery({ queryKey: ["resource-stats"], queryFn: () => api<any>("/api/v1/resources/stats") });
   const list = useQuery({ queryKey: ["resources", qs.toString()], queryFn: () => api<CursorPage<any>>(`/api/v1/resources?${qs}`) });
   const detail = useQuery({ queryKey: ["resource", selected], queryFn: () => api<any>(`/api/v1/resources/${selected}`), enabled: Boolean(selected) });
+  const mediaOptions = useQuery({ queryKey: ["resource-media-options"], queryFn: () => api<any[]>("/api/v1/resources/media-options") });
+  const [mediaId, setMediaId] = useState("");
+  const [season, setSeason] = useState("");
   const refresh = () => { void client.invalidateQueries({ queryKey: ["resources"] }); void client.invalidateQueries({ queryKey: ["resource-stats"] }); };
   const run = async (permanent = false) => {
     if (!selected) return;
     await post(permanent ? "/api/v1/resources/recheck-permanent" : "/api/v1/resources/check", { resourceIds: [selected], ...(permanent ? {} : { force: true }) });
+    refresh();
+  };
+  const bindMedia = async () => {
+    if (!selected || !mediaId) return;
+    const media = (mediaOptions.data || []).find((item) => item.id === mediaId);
+    if (!media) return;
+    const resource = detail.data;
+    await post(`/api/v1/resources/${selected}/bind-media`, {
+      tmdbId: media.tmdbId, mediaKind: media.mediaKind, title: media.title,
+      originalTitle: media.originalTitle, releaseDate: media.releaseDate,
+      firstAirDate: media.firstAirDate,
+      season: Number(season || resource.structuredSeason) || undefined,
+    });
+    setMediaId("");
+    setSeason("");
+    void detail.refetch();
     refresh();
   };
   return (
@@ -58,8 +78,11 @@ export function ResourcesPage() {
           {detail.isLoading ? <Loading /> : detail.error ? <ErrorState error={detail.error} /> : (
             <div className="detail-stack">
               <div className="detail-hero"><Status value={detail.data.linkState} label={linkLabel(detail.data.linkState)} /><p>{detail.data.linkSummary || detail.data.permanentReason}</p></div>
-              <dl className="detail-grid"><dt>分享地址</dt><dd className="break-all">{detail.data.shareURL}</dd><dt>首次发现</dt><dd>{detail.data.firstSeenAt}</dd><dt>最近发现</dt><dd>{detail.data.lastSeenAt}</dd><dt>永久确认</dt><dd>{detail.data.permanentVerifiedAt || "—"}</dd></dl>
+              <dl className="detail-grid"><dt>分享地址</dt><dd className="break-all">{detail.data.shareURL}</dd><dt>结构化标题</dt><dd>{detail.data.structuredTitle || "待识别"}</dd><dt>媒体类型</dt><dd>{detail.data.structuredKind === "tv" ? "剧集" : detail.data.structuredKind === "movie" ? "电影" : "待识别"}</dd><dt>年份 / 季集</dt><dd>{detail.data.structuredYear || "—"} · {detail.data.structuredSeason ? `S${detail.data.structuredSeason}` : "—"}{detail.data.structuredEpisodeCount ? ` · ${detail.data.structuredEpisodeCount} 集` : ""}</dd><dt>分类状态</dt><dd>{classificationLabel(detail.data.classificationState)}</dd><dt>首次发现</dt><dd>{detail.data.firstSeenAt}</dd><dt>最近发现</dt><dd>{detail.data.lastSeenAt}</dd><dt>永久确认</dt><dd>{detail.data.permanentVerifiedAt || "—"}</dd></dl>
               <div className="button-row"><button onClick={() => void copyText(detail.data.shareURL)}><Copy size={16} />复制地址</button><button onClick={() => void run(false)}><CheckCircle2 size={16} />重新检测</button>{detail.data.canRecheckPermanent && <button className="danger" onClick={() => confirm("将先调用 PanSou，通过后由 115 执行一次只读验证，不会转存。确认继续？") && void run(true)}><ShieldCheck size={16} />永久失效复核</button>}</div>
+              <h3>媒体归类</h3>
+              {!!detail.data.mediaBindings?.length ? <div className="list">{detail.data.mediaBindings.map((binding: any) => <article className="list-row" key={binding.id}><div><strong>{binding.media.title}</strong><p>TMDB {binding.media.tmdbId} · {binding.media.mediaKind === "tv" ? "剧集" : "电影"} · {binding.matchState === "confirmed" ? "人工确认" : "自动匹配"}</p></div><span>{binding.coverage.map((item: any) => item.kind === "movie" ? "电影" : item.episode ? `S${item.season}E${String(item.episode).padStart(2, "0")}` : `S${item.season} 季包`).join("、")}</span></article>)}</div> : <p className="muted">尚未关联到媒体，订阅任务不会将它作为候选。</p>}
+              <div className="button-row"><select value={mediaId} onChange={(event) => setMediaId(event.target.value)}><option value="">选择已有订阅媒体进行确认</option>{(mediaOptions.data || []).map((media: any) => <option key={media.id} value={media.id}>{media.title} · {media.mediaKind === "tv" ? "剧集" : "电影"}</option>)}</select><input aria-label="季度" type="number" min="1" value={season} onChange={(event) => setSeason(event.target.value)} placeholder={detail.data.structuredSeason ? `S${detail.data.structuredSeason}` : "剧集请填季度"} /><button disabled={!mediaId} onClick={() => void bindMedia()}>确认媒体归类</button></div>
               <h3>全部来源</h3>
               <div className="list">{(detail.data.origins || []).map((origin: any) => <article className="origin-card" key={origin.id}><div><strong>{origin.sourceName || origin.provider}</strong><p>{origin.title}</p><span>{origin.publishedAt || "发布时间未知"} · 可信度 {origin.trustScore}</span></div><Status value={origin.linkState || "unchecked"} label={linkLabel(origin.linkState)} />{safeExternalUrl(origin.sourceURL) && <a href={safeExternalUrl(origin.sourceURL)!} target="_blank" rel="noreferrer">原消息</a>}<button onClick={() => void reveal(selected, origin.id)}>复制完整链接</button></article>)}</div>
               <h3>验证历史</h3>
@@ -79,4 +102,7 @@ async function reveal(resourceId: string, originId: string) {
 }
 function linkLabel(value?: string) {
   return ({ ok: "可用", unchecked: "待检测", bad: "临时失效", locked: "需要访问码", uncertain: "不确定", unsupported: "不支持", suspected_invalid: "疑似失效", permanent_invalid: "永久失效", no_active_source: "无有效来源" } as Record<string, string>)[value || ""] || value || "未知";
+}
+function classificationLabel(value?: string) {
+  return ({ unresolved: "待识别", structured: "已结构化，待关联", matched: "已关联媒体" } as Record<string, string>)[value || ""] || value || "待识别";
 }

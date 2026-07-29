@@ -13,6 +13,7 @@ from app.domain import (
     has_auto_exclusion,
     normalize_share_url,
     normalize_title,
+    parse_resource_structure,
     resource_share_hash,
     resource_url_hash,
     resource_url_with_access,
@@ -71,6 +72,9 @@ class ResourceCatalog:
         metadata: Optional[Dict[str, Any]] = None,
     ) -> Tuple[str, str]:
         now = iso()
+        structure = parse_resource_structure(" ".join(
+            value for value in (title, work_title) if value
+        ))
         share_hash = resource_share_hash(share_url)
         row = self.conn.execute(
             "SELECT id FROM resource_item WHERE share_hash = ?", (share_hash,)
@@ -137,8 +141,10 @@ class ResourceCatalog:
                    (id, resource_id, provider, source_key, source_name, source_url,
                     title, work_title, access_code, published_at, trust_score,
                     enabled, metadata_json, first_seen_at, last_seen_at, stale_at,
-                    health_url_hash)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+                    health_url_hash, structured_kind, structured_title,
+                    structured_year, structured_season, structured_episodes_json,
+                    coverage_kind, structure_confidence, classified_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(provider, source_key) DO UPDATE SET
                      resource_id=excluded.resource_id, source_name=excluded.source_name,
                      source_url=excluded.source_url, title=excluded.title,
@@ -147,6 +153,14 @@ class ResourceCatalog:
                      enabled=1, metadata_json=excluded.metadata_json,
                      last_seen_at=excluded.last_seen_at, stale_at=excluded.stale_at,
                      health_url_hash=excluded.health_url_hash,
+                     structured_kind=excluded.structured_kind,
+                     structured_title=excluded.structured_title,
+                     structured_year=excluded.structured_year,
+                     structured_season=excluded.structured_season,
+                     structured_episodes_json=excluded.structured_episodes_json,
+                     coverage_kind=excluded.coverage_kind,
+                     structure_confidence=excluded.structure_confidence,
+                     classified_at=excluded.classified_at,
                      failure_code=NULL, failure_detail=NULL""",
                 (
                     origin_id, resource_id, provider, origin_key, source_name, source_url,
@@ -160,8 +174,12 @@ class ResourceCatalog:
                             (access_code or "").strip() or None,
                         )
                     ),
+                    structure.kind, structure.title, structure.year,
+                    structure.season, json.dumps(structure.episodes),
+                    structure.coverage_kind, structure.confidence, now,
                 ),
             )
+            self._refresh_structured_profile_locked(resource_id)
         return resource_id, origin_id
 
     def ingest_pansou(self, query_id: str, hits: Iterable[Any]) -> int:
@@ -189,6 +207,460 @@ class ResourceCatalog:
                 )
             count += 1
         return count
+
+    def ensure_media_for_subscription(self, subscription: Dict[str, Any]) -> Dict[str, Any]:
+        """Register a canonical TMDB media record from an existing subscription.
+
+        This does not make any external request.  The subscription was created
+        from TMDB already, so it is the safest local source for a canonical
+        identity that can be used to classify collected resources.
+        """
+
+        tmdb_id = int(subscription.get("tmdb_id") or subscription.get("tmdbId") or 0)
+        media_kind = str(subscription.get("kind") or "tv")
+        if not tmdb_id or media_kind not in {"movie", "tv"}:
+            raise ValueError("订阅缺少可用的 TMDB 媒体身份")
+        now = iso()
+        existing = self.conn.execute(
+            "SELECT id FROM catalog_media WHERE tmdb_id = ? AND media_kind = ?",
+            (tmdb_id, media_kind),
+        ).fetchone()
+        media_id = existing["id"] if existing else str(uuid.uuid4())
+        title = str(subscription.get("title") or "").strip()
+        if not title:
+            raise ValueError("订阅缺少媒体标题")
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO catalog_media
+                   (id, tmdb_id, media_kind, title, original_title,
+                    normalized_title, release_date, first_air_date, poster_path,
+                    source, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'subscription', ?, ?)
+                   ON CONFLICT(tmdb_id, media_kind) DO UPDATE SET
+                     title=excluded.title,
+                     original_title=COALESCE(excluded.original_title, catalog_media.original_title),
+                     normalized_title=excluded.normalized_title,
+                     release_date=COALESCE(excluded.release_date, catalog_media.release_date),
+                     first_air_date=COALESCE(excluded.first_air_date, catalog_media.first_air_date),
+                     poster_path=COALESCE(excluded.poster_path, catalog_media.poster_path),
+                     updated_at=excluded.updated_at""",
+                (
+                    media_id, tmdb_id, media_kind, title,
+                    subscription.get("original_title") or subscription.get("originalTitle"),
+                    normalize_title(title),
+                    subscription.get("release_date") or subscription.get("releaseDate"),
+                    subscription.get("first_air_date") or subscription.get("firstAirDate"),
+                    subscription.get("poster_path") or subscription.get("posterPath"),
+                    now, now,
+                ),
+            )
+        return self.media_by_tmdb(tmdb_id, media_kind)
+
+    def media_by_tmdb(self, tmdb_id: int, media_kind: str) -> Dict[str, Any]:
+        row = self.conn.execute(
+            "SELECT * FROM catalog_media WHERE tmdb_id = ? AND media_kind = ?",
+            (int(tmdb_id), media_kind),
+        ).fetchone()
+        if not row:
+            raise KeyError(f"tmdb:{tmdb_id}:{media_kind}")
+        return dict(row)
+
+    def classify_for_subscription(self, subscription: Dict[str, Any]) -> int:
+        """Bind only locally collected, high-confidence resources to a subscription.
+
+        The matcher is intentionally strict: title must match a subscription
+        title/alias, TV resources must declare the selected season, and a
+        resource without observable episode/season-pack coverage stays
+        unresolved.  This is what prevents different shows from sharing a
+        generic PanSou result.
+        """
+
+        media = self.ensure_media_for_subscription(subscription)
+        media_kind = media["media_kind"]
+        target_season = int(subscription.get("season") or 0)
+        titles = self._subscription_titles(subscription)
+        if not titles:
+            return 0
+        patterns = [f"%{normalize_title(title)}%" for title in titles if normalize_title(title)]
+        if not patterns:
+            return 0
+        title_clause = " OR ".join("item.normalized_title LIKE ?" for _ in patterns)
+        rows = self.conn.execute(
+            f"""SELECT item.id AS resource_id, item.permanent_state,
+                       origin.id AS origin_id, origin.title, origin.work_title,
+                       origin.structured_kind, origin.structured_title,
+                       origin.structured_year, origin.structured_season,
+                       origin.structured_episodes_json, origin.coverage_kind,
+                       origin.structure_confidence
+                FROM resource_item item
+                JOIN resource_origin origin ON origin.resource_id = item.id
+                WHERE item.permanent_state IS NULL AND origin.enabled = 1
+                  AND ({title_clause})
+                ORDER BY origin.structure_confidence DESC, origin.trust_score DESC,
+                         origin.last_seen_at DESC LIMIT 500""",
+            patterns,
+        ).fetchall()
+        bound = 0
+        for row in rows:
+            source = dict(row)
+            searchable = " ".join(
+                value for value in (
+                    source.get("structured_title"), source.get("title"), source.get("work_title"),
+                ) if value
+            )
+            if not self._title_matches(searchable, titles):
+                continue
+            structured_kind = source.get("structured_kind")
+            if media_kind == "movie":
+                if structured_kind == "tv":
+                    continue
+                coverage = [(0, 0, "movie")]
+            else:
+                season = int(source.get("structured_season") or 0)
+                if not season or (target_season and season != target_season):
+                    continue
+                try:
+                    episodes = [
+                        int(value) for value in json.loads(
+                            source.get("structured_episodes_json") or "[]"
+                        ) if int(value) > 0
+                    ]
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    episodes = []
+                if episodes:
+                    kind = "season_pack" if source.get("coverage_kind") == "season_pack" else "episode"
+                    coverage = [(season, episode, kind) for episode in episodes]
+                elif source.get("coverage_kind") == "season_pack":
+                    coverage = [(season, 0, "season_pack")]
+                else:
+                    continue
+            confidence = min(100, max(90, int(source.get("structure_confidence") or 0)))
+            self._upsert_binding(
+                source["resource_id"], media["id"], "auto", confidence,
+                "subscription_match",
+                {
+                    "originId": source["origin_id"],
+                    "matchedTitles": titles,
+                    "structuredTitle": source.get("structured_title"),
+                    "structuredSeason": source.get("structured_season"),
+                },
+                coverage,
+            )
+            bound += 1
+        return bound
+
+    def bind_resource_to_media(
+        self,
+        resource_id: str,
+        *,
+        tmdb_id: int,
+        media_kind: str,
+        title: str,
+        original_title: Optional[str] = None,
+        release_date: Optional[str] = None,
+        first_air_date: Optional[str] = None,
+        season: Optional[int] = None,
+        episodes: Optional[Sequence[int]] = None,
+        coverage_kind: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Confirm a resource against a canonical media chosen by an admin."""
+
+        if media_kind not in {"movie", "tv"}:
+            raise ValueError("媒体类型仅支持 movie 或 tv")
+        if not self.conn.execute("SELECT 1 FROM resource_item WHERE id = ?", (resource_id,)).fetchone():
+            raise KeyError(resource_id)
+        subscription = {
+            "tmdb_id": int(tmdb_id), "kind": media_kind, "title": title,
+            "original_title": original_title, "release_date": release_date,
+            "first_air_date": first_air_date,
+        }
+        media = self.ensure_media_for_subscription(subscription)
+        if media_kind == "movie":
+            coverage = [(0, 0, "movie")]
+        else:
+            current = self.conn.execute(
+                """SELECT structured_season, structured_episodes_json, coverage_kind
+                   FROM resource_origin WHERE resource_id = ?
+                   ORDER BY structure_confidence DESC, trust_score DESC LIMIT 1""",
+                (resource_id,),
+            ).fetchone()
+            resolved_season = int(season or (current["structured_season"] if current else 0) or 0)
+            if not resolved_season:
+                raise ValueError("剧集资源必须指定季度")
+            raw_episodes = list(episodes or [])
+            if not raw_episodes and current:
+                try:
+                    raw_episodes = json.loads(current["structured_episodes_json"] or "[]")
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    raw_episodes = []
+            numeric = sorted({int(item) for item in raw_episodes if int(item) > 0})
+            kind = coverage_kind or (
+                current["coverage_kind"]
+                if current and current["coverage_kind"] == "season_pack"
+                else ("episode" if numeric else (current["coverage_kind"] if current else "season_pack"))
+            )
+            if kind == "episode" and not numeric:
+                raise ValueError("逐集资源必须至少包含一集")
+            if kind not in {"episode", "season_pack", "season"}:
+                raise ValueError("不支持的覆盖范围")
+            coverage = (
+                [(resolved_season, episode, kind) for episode in numeric]
+                if numeric else [(resolved_season, 0, kind)]
+            )
+        binding = self._upsert_binding(
+            resource_id, media["id"], "confirmed", 100, "manual",
+            {"manual": True}, coverage,
+        )
+        return {"binding": self._binding_public(binding), "media": self._media_public(media)}
+
+    def structured_search(
+        self,
+        tmdb_id: int,
+        media_kind: str,
+        season: int,
+        episode: int,
+        preferred_resolution: Optional[str] = None,
+        preferred_quality: Optional[str] = None,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        """Return candidates only from canonical, already-structured resources."""
+
+        params: List[Any] = [int(tmdb_id), media_kind, iso()]
+        coverage_clause = ""
+        if media_kind == "tv":
+            coverage_clause = """AND EXISTS (
+                SELECT 1 FROM resource_episode_coverage coverage
+                 WHERE coverage.binding_id = binding.id
+                   AND coverage.season = ?
+                   AND (coverage.episode = ? OR coverage.episode = 0)
+            )"""
+            params.extend((int(season), int(episode)))
+        rows = self.conn.execute(
+            f"""SELECT item.*, binding.id AS binding_id, binding.match_state,
+                       binding.confidence AS binding_confidence,
+                       media.title AS media_title, media.tmdb_id,
+                       origin.id AS origin_id, origin.provider, origin.source_name,
+                       origin.source_url, origin.title AS origin_title,
+                       origin.work_title AS origin_work_title, origin.access_code,
+                       origin.published_at, origin.trust_score,
+                       origin.coverage_kind AS origin_coverage_kind,
+                       origin.structured_season, origin.structured_episodes_json
+                FROM resource_media_binding binding
+                JOIN catalog_media media ON media.id = binding.media_id
+                JOIN resource_item item ON item.id = binding.resource_id
+                JOIN resource_origin origin ON origin.resource_id = item.id
+                WHERE media.tmdb_id = ? AND media.media_kind = ?
+                  AND binding.match_state IN ('auto', 'confirmed')
+                  AND binding.confidence >= 90
+                  AND item.permanent_state IS NULL AND origin.enabled = 1
+                  AND (origin.stale_at IS NULL OR origin.stale_at > ?)
+                  {coverage_clause}
+                ORDER BY binding.confidence DESC, origin.trust_score DESC,
+                         item.last_seen_at DESC LIMIT 1000""",
+            params,
+        ).fetchall()
+        grouped: Dict[str, Dict[str, Any]] = {}
+        for raw in rows:
+            row = dict(raw)
+            item = grouped.setdefault(row["id"], {
+                "resource_id": row["id"], "share_hash": row["share_hash"],
+                "title": row["origin_title"] or row["title"], "url": row["share_url"],
+                "work_title": row.get("origin_work_title") or row.get("work_title"),
+                "published_at": row.get("published_at"), "origin_id": row["origin_id"],
+                "source": row.get("source_name") or row["provider"], "sources": [],
+                "source_count": 0, "access_code_configured": False,
+                "health_url": resource_url_with_access(row["share_url"], row.get("access_code")),
+                "trust_score": 0, "title_matched": True, "season_matched": True,
+                "episode_matched": True, "high_confidence": True,
+                "match_reasons": ["已绑定 TMDB 媒体", "已结构化覆盖季集"],
+                "coverage_kind": self._coverage_for_task(
+                    row["binding_id"], media_kind, season, episode
+                ),
+                "coverage_episode_count": self._coverage_count(row["binding_id"]),
+                **CandidateQuality.score(
+                    " ".join(value for value in (row.get("origin_title"), row.get("origin_work_title")) if value),
+                    preferred_resolution, preferred_quality,
+                ),
+            })
+            item["sources"].append({
+                "provider": row["provider"], "name": row.get("source_name") or row["provider"],
+                "sourceUrl": row.get("source_url"), "publishedAt": row.get("published_at"),
+                "trustScore": int(row.get("trust_score") or 0),
+                "accessCodeConfigured": bool(row.get("access_code")),
+            })
+            item["source_count"] += 1
+            item["access_code_configured"] = item["access_code_configured"] or bool(row.get("access_code"))
+            if int(row.get("trust_score") or 0) > item["trust_score"]:
+                item["trust_score"] = int(row.get("trust_score") or 0)
+                item["origin_id"] = row["origin_id"]
+                item["health_url"] = resource_url_with_access(row["share_url"], row.get("access_code"))
+        return sorted(
+            grouped.values(),
+            key=lambda item: (
+                item["quality_score"], item["source_count"], item["trust_score"],
+                item.get("published_at") or "",
+            ),
+            reverse=True,
+        )[:max(1, min(int(limit), 100))]
+
+    @staticmethod
+    def _subscription_titles(subscription: Dict[str, Any]) -> List[str]:
+        values = [subscription.get("title"), subscription.get("original_title") or subscription.get("originalTitle")]
+        values.extend(str(subscription.get("aliases") or "").replace("，", ",").split(","))
+        return list(dict.fromkeys(str(value).strip() for value in values if str(value or "").strip()))
+
+    @staticmethod
+    def _title_matches(value: str, titles: Sequence[str]) -> bool:
+        normalized = normalize_title(value)
+        return any(
+            normalize_title(title) and normalize_title(title) in normalized
+            for title in titles
+        )
+
+    def _upsert_binding(
+        self,
+        resource_id: str,
+        media_id: str,
+        match_state: str,
+        confidence: int,
+        match_source: str,
+        evidence: Dict[str, Any],
+        coverage: Sequence[Tuple[int, int, str]],
+    ) -> Dict[str, Any]:
+        now = iso()
+        existing = self.conn.execute(
+            "SELECT id FROM resource_media_binding WHERE resource_id = ? AND media_id = ?",
+            (resource_id, media_id),
+        ).fetchone()
+        binding_id = existing["id"] if existing else str(uuid.uuid4())
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO resource_media_binding
+                   (id, resource_id, media_id, match_state, confidence,
+                    match_source, evidence_json, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(resource_id, media_id) DO UPDATE SET
+                     match_state=CASE
+                       WHEN resource_media_binding.match_state = 'confirmed' THEN 'confirmed'
+                       ELSE excluded.match_state END,
+                     confidence=MAX(resource_media_binding.confidence, excluded.confidence),
+                     match_source=excluded.match_source, evidence_json=excluded.evidence_json,
+                     updated_at=excluded.updated_at""",
+                (
+                    binding_id, resource_id, media_id, match_state,
+                    max(0, min(int(confidence), 100)), match_source,
+                    json.dumps(evidence, ensure_ascii=False), now, now,
+                ),
+            )
+            if coverage:
+                self.conn.execute(
+                    "DELETE FROM resource_episode_coverage WHERE binding_id = ?",
+                    (binding_id,),
+                )
+                self.conn.executemany(
+                    """INSERT INTO resource_episode_coverage
+                       (binding_id, season, episode, coverage_kind, created_at)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    [
+                        (binding_id, int(season), int(episode), kind, now)
+                        for season, episode, kind in coverage
+                    ],
+                )
+            if existing is None or match_source == "manual":
+                self.conn.execute(
+                    """INSERT INTO resource_classification_event
+                       (id, resource_id, binding_id, kind, detail, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (
+                        str(uuid.uuid4()), resource_id, binding_id,
+                        "manual" if match_source == "manual" else "auto",
+                        f"已关联到媒体库（{match_source}）", now,
+                    ),
+                )
+            self._refresh_structured_profile_locked(resource_id)
+        row = self.conn.execute(
+            "SELECT * FROM resource_media_binding WHERE id = ?", (binding_id,)
+        ).fetchone()
+        return dict(row)
+
+    def _refresh_structured_profile_locked(self, resource_id: str) -> None:
+        origin = self.conn.execute(
+            """SELECT * FROM resource_origin WHERE resource_id = ?
+               ORDER BY structure_confidence DESC, trust_score DESC, last_seen_at DESC LIMIT 1""",
+            (resource_id,),
+        ).fetchone()
+        if not origin:
+            return
+        binding = self.conn.execute(
+            """SELECT media.media_kind FROM resource_media_binding binding
+               JOIN catalog_media media ON media.id = binding.media_id
+               WHERE binding.resource_id = ? AND binding.match_state IN ('auto', 'confirmed')
+               ORDER BY CASE binding.match_state WHEN 'confirmed' THEN 0 ELSE 1 END,
+                        binding.confidence DESC LIMIT 1""",
+            (resource_id,),
+        ).fetchone()
+        try:
+            episodes = json.loads(origin["structured_episodes_json"] or "[]")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            episodes = []
+        state = "matched" if binding else (
+            "structured" if int(origin["structure_confidence"] or 0) >= 50 else "unresolved"
+        )
+        self.conn.execute(
+            """UPDATE resource_item SET structured_kind = ?, structured_title = ?,
+                   structured_year = ?, structured_season = ?,
+                   structured_episode_count = ?, classification_state = ?, updated_at = ?
+               WHERE id = ?""",
+            (
+                origin["structured_kind"] or (binding["media_kind"] if binding else None),
+                origin["structured_title"],
+                origin["structured_year"], origin["structured_season"],
+                len(episodes), state, iso(), resource_id,
+            ),
+        )
+
+    def _coverage_for_task(self, binding_id: str, media_kind: str, season: int, episode: int) -> str:
+        if media_kind == "movie":
+            return "movie"
+        row = self.conn.execute(
+            """SELECT coverage_kind FROM resource_episode_coverage
+               WHERE binding_id = ? AND season = ? AND (episode = ? OR episode = 0)
+               ORDER BY CASE episode WHEN ? THEN 0 ELSE 1 END LIMIT 1""",
+            (binding_id, int(season), int(episode), int(episode)),
+        ).fetchone()
+        return row["coverage_kind"] if row else "unknown"
+
+    def _coverage_count(self, binding_id: str) -> int:
+        return int(self.conn.execute(
+            "SELECT COUNT(*) AS n FROM resource_episode_coverage WHERE binding_id = ?",
+            (binding_id,),
+        ).fetchone()["n"])
+
+    @staticmethod
+    def _media_public(media: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "id": media["id"], "tmdbId": int(media["tmdb_id"]),
+            "mediaKind": media["media_kind"], "title": media["title"],
+            "originalTitle": media.get("original_title"),
+            "releaseDate": media.get("release_date"),
+            "firstAirDate": media.get("first_air_date"),
+            "posterPath": media.get("poster_path"),
+        }
+
+    def _binding_public(self, binding: Dict[str, Any]) -> Dict[str, Any]:
+        coverage = self.conn.execute(
+            """SELECT season, episode, coverage_kind FROM resource_episode_coverage
+               WHERE binding_id = ? ORDER BY season, episode""",
+            (binding["id"],),
+        ).fetchall()
+        return {
+            "id": binding["id"], "matchState": binding["match_state"],
+            "confidence": int(binding["confidence"]), "matchSource": binding["match_source"],
+            "coverage": [
+                {"season": int(row["season"]), "episode": int(row["episode"]), "kind": row["coverage_kind"]}
+                for row in coverage
+            ],
+        }
 
     def search(
         self,
@@ -766,7 +1238,65 @@ class ResourceCatalog:
             }
             for event in events
         ]
+        item["mediaBindings"] = self.media_bindings(resource_id)
+        item["classificationEvents"] = [
+            {
+                "id": row["id"], "bindingId": row["binding_id"],
+                "kind": row["kind"], "detail": redact_sensitive(row["detail"] or ""),
+                "createdAt": row["created_at"],
+            }
+            for row in self.conn.execute(
+                """SELECT id, binding_id, kind, detail, created_at
+                   FROM resource_classification_event WHERE resource_id = ?
+                   ORDER BY created_at DESC LIMIT 100""",
+                (resource_id,),
+            ).fetchall()
+        ]
         return item
+
+    def media_bindings(self, resource_id: str) -> List[Dict[str, Any]]:
+        rows = self.conn.execute(
+            """SELECT binding.*, media.tmdb_id, media.media_kind, media.title,
+                       media.original_title, media.release_date, media.first_air_date,
+                       media.poster_path
+                FROM resource_media_binding binding
+                JOIN catalog_media media ON media.id = binding.media_id
+                WHERE binding.resource_id = ?
+                ORDER BY CASE binding.match_state WHEN 'confirmed' THEN 0 ELSE 1 END,
+                         binding.confidence DESC, binding.updated_at DESC""",
+            (resource_id,),
+        ).fetchall()
+        result = []
+        for raw in rows:
+            binding = dict(raw)
+            media = {
+                "id": binding["media_id"], "tmdb_id": binding["tmdb_id"],
+                "media_kind": binding["media_kind"], "title": binding["title"],
+                "original_title": binding.get("original_title"),
+                "release_date": binding.get("release_date"),
+                "first_air_date": binding.get("first_air_date"),
+                "poster_path": binding.get("poster_path"),
+            }
+            result.append({
+                **self._binding_public(binding), "media": self._media_public(media),
+            })
+        return result
+
+    def media_options(self, query: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
+        clauses = []
+        params: List[Any] = []
+        if (query or "").strip():
+            normalized = normalize_title(query or "")
+            clauses.append("(normalized_title LIKE ? OR title LIKE ? OR original_title LIKE ?)")
+            params.extend((f"%{normalized}%", f"%{query}%", f"%{query}%"))
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        params.append(max(1, min(int(limit), 200)))
+        rows = self.conn.execute(
+            f"""SELECT * FROM catalog_media{where}
+               ORDER BY updated_at DESC, title COLLATE NOCASE ASC LIMIT ?""",
+            params,
+        ).fetchall()
+        return [self._media_public(dict(row)) for row in rows]
 
     def reveal_origin_access(
         self, resource_id: str, origin_id: str
@@ -883,6 +1413,12 @@ class ResourceCatalog:
                 "linkCheckedAt": origin.get("link_checked_at"),
                 "linkExpiresAt": origin.get("link_expires_at"),
                 "linkCacheHit": bool(origin.get("link_cache_hit")),
+                "structuredKind": origin.get("structured_kind"),
+                "structuredTitle": origin.get("structured_title"),
+                "structuredYear": origin.get("structured_year"),
+                "structuredSeason": origin.get("structured_season"),
+                "coverageKind": origin.get("coverage_kind"),
+                "structureConfidence": int(origin.get("structure_confidence") or 0),
             })
         active = [
             origin for origin in origins
@@ -934,6 +1470,12 @@ class ResourceCatalog:
             "accessCodeConfigured": any(
                 origin["accessCodeConfigured"] for origin in origins
             ),
+            "structuredKind": item.get("structured_kind"),
+            "structuredTitle": item.get("structured_title"),
+            "structuredYear": item.get("structured_year"),
+            "structuredSeason": item.get("structured_season"),
+            "structuredEpisodeCount": int(item.get("structured_episode_count") or 0),
+            "classificationState": item.get("classification_state") or "unresolved",
             "permanentState": item.get("permanent_state"),
             "permanentReason": redact_sensitive(item.get("permanent_reason") or ""),
             "permanentVerifiedAt": item.get("permanent_verified_at"),

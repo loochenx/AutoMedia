@@ -11,6 +11,7 @@ from app.domain import (
     EpisodeFileMatcher,
     MissingEpisodeCalculator,
     TaskState,
+    normalize_title,
     resource_share_hash,
     resource_url_with_access,
 )
@@ -337,12 +338,43 @@ class PipelineEngine:
             )
             query_id = self.resources.finish_fetch(job, "success", len(hits))
             self.resources.ingest_pansou(query_id, hits)
+            self.classify_collected_resources(query=str(job.get("query_text") or ""))
         except PansouSearchError as exc:
             self.resources.finish_fetch(
                 job, "failed",
                 error_code="rate_limited" if exc.status_code == 429 else "unavailable",
                 retry_after=exc.retry_after,
             )
+
+    def classify_collected_resources(self, query: Optional[str] = None) -> Dict[str, int]:
+        """Associate newly collected shares with known subscriptions only.
+
+        This is a local SQLite operation.  A successful PanSou/TG collection
+        wakes matching waiting tasks, but does not enqueue another provider
+        request or retry any historical failure.
+        """
+
+        target = normalize_title(query or "")
+        bound = woken = checked = 0
+        for subscription in self.subscription_repo.fetch_all():
+            if not subscription.get("enabled"):
+                continue
+            titles = self._titles(subscription)
+            if target and not any(
+                target in normalize_title(title) or normalize_title(title) in target
+                for title in titles if normalize_title(title)
+            ):
+                continue
+            checked += 1
+            added = self.resources.classify_for_subscription(subscription)
+            if not added:
+                continue
+            bound += added
+            woken += self.store.wake_waiting_resources(
+                int(subscription["tmdb_id"]), subscription["kind"],
+                int(subscription.get("season") or 0) or None,
+            )
+        return {"subscriptions": checked, "bindings": bound, "woken": woken}
 
     async def reconcile_subscription(self, subscription: Dict[str, Any]) -> Dict[str, int]:
         tmdb_id = int(subscription["tmdb_id"])
@@ -394,9 +426,13 @@ class PipelineEngine:
                 "订阅已暂停，等待恢复后继续搜索",
             )
             return
-        titles = self._titles(subscription)
-        ranked = self.resources.search(
-            titles, int(task["season"]), int(task["episode"]), task["media_kind"],
+        # A pipeline task never calls PanSou/Telegram directly.  Collection and
+        # classification happen before this point; here we choose only from the
+        # local, canonical resource catalog.
+        self.resources.classify_for_subscription(subscription)
+        ranked = self.resources.structured_search(
+            int(task["tmdb_id"]), task["media_kind"],
+            int(task["season"]), int(task["episode"]),
             subscription.get("resolution"), subscription.get("quality"), 100,
         )
         invalid_hashes = self.store.known_invalid_resources(
@@ -407,34 +443,10 @@ class PipelineEngine:
         ]
         candidates = self.store.replace_candidates(task["id"], ranked)
         if not candidates:
-            queued = 0
-            fresh = 0
-            for title in titles:
-                if self.job_center:
-                    result = self.job_center.enqueue_resource_search(
-                        task["id"], title, task["media_kind"],
-                        int(task["season"]), "subscription",
-                    )
-                else:
-                    result = self.resources.schedule_fetch(
-                        "pansou", title, task["media_kind"], int(task["season"]),
-                        priority=10, reason="task_missing", task_id=task["id"],
-                    )
-                queued += int(bool(result.get("jobId")))
-                fresh += int(bool(result.get("cached")))
-            if queued:
-                self.store.transition(
-                    task["id"], TaskState.PENDING_SEARCH, "search",
-                    "本地暂无高匹配资源，已调度 PanSou 入库后重试",
-                    next_run_at=utcnow() + timedelta(seconds=45),
-                )
-            else:
-                self._schedule_search_retry(
-                    task,
-                    "资源库及有效查询缓存中均无标题匹配候选"
-                    if fresh else "资源源暂不可用",
-                    network_error=not bool(fresh),
-                )
+            self.store.transition(
+                task["id"], TaskState.WAITING_RESOURCE, "search",
+                "资源库暂无已结构化且覆盖目标季集的资源；可在订阅详情预热或在资源库完成分类",
+            )
             return
         high = [item for item in candidates if item["high_confidence"]]
         if len(high) == 1:
@@ -571,6 +583,13 @@ class PipelineEngine:
                 transfer["id"], state="transferring",
                 submit_result={"result": result, "baselineIds": [item["id"] for item in baseline]},
             )
+        # A structured season pack is transferred only once.  Sibling episode
+        # tasks covered by the same resource join the shared transfer after
+        # 115 has accepted it; each still selects its own discovered video
+        # file and completes the later organize/STRM/Emby stages independently.
+        self.store.attach_transfer_for_covered_tasks(
+            task["id"], candidate["id"], transfer["id"], drive["id"]
+        )
         self.store.transition(
             task["id"], TaskState.TRANSFERRING, "transfer", "115 已接受转存，等待文件大小连续两次稳定",
             {"transfer_job_id": transfer["id"], "cloud_drive_id": drive["id"]},
@@ -859,6 +878,7 @@ class PipelineEngine:
         mapping = {
             TaskState.PENDING_SEARCH.value: TaskState.PENDING_SEARCH,
             TaskState.SEARCHING.value: TaskState.PENDING_SEARCH,
+            TaskState.WAITING_RESOURCE.value: TaskState.PENDING_SEARCH,
             TaskState.PENDING_TRANSFER.value: TaskState.PENDING_TRANSFER,
             TaskState.TRANSFERRING.value: TaskState.TRANSFERRING,
             TaskState.PENDING_ORGANIZE.value: TaskState.PENDING_ORGANIZE,

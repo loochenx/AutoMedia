@@ -78,7 +78,7 @@ export function JobsPage() {
                 params.set("job", job.id); setParams(params);
               }}>
                 <div className="job-title"><Status value={job.state} label={stateLabel(job.state)} /><strong>{job.title}</strong></div>
-                <p>{job.stage || "等待执行"} · {job.source}</p>
+                <p>{pipelineStageLabel(job.stage) || "等待执行"} · {job.source}</p>
                 <div className="progress-row">
                   <progress max={100} value={job.progress?.percent ?? undefined} />
                   <span>{job.progress?.total != null ? `${job.progress.current}/${job.progress.total} ${job.progress.unit || ""}` : job.progress?.type === "indeterminate" ? "处理中" : ""}</span>
@@ -98,7 +98,7 @@ export function JobsPage() {
             <div className="detail-stack">
               <div className="detail-hero">
                 <Status value={detail.data.state} label={stateLabel(detail.data.state)} />
-                <strong>{detail.data.stage || "—"}</strong>
+                <strong>{pipelineStageLabel(detail.data.stage) || "—"}</strong>
                 <p>{detail.data.error?.message}</p>
               </div>
               {detail.data.kind === "media_pipeline" && <PipelineSteps current={detail.data.pipelineState} />}
@@ -123,10 +123,12 @@ export function JobsPage() {
   );
 }
 
-const pipeline = ["pending_search","searching","awaiting_selection","pending_transfer","transferring","pending_organize","organizing","pending_strm","generating_strm","pending_emby","awaiting_emby","completed"];
+const pipeline = ["pending_search","searching","waiting_resource","awaiting_selection","pending_transfer","transferring","pending_organize","organizing","pending_strm","generating_strm","pending_emby","awaiting_emby","completed"];
+const pipelineLabels: Record<string, string> = { pending_search: "待搜索", searching: "搜索中", waiting_resource: "等待资源入库", awaiting_selection: "待人工选源", pending_transfer: "待转存", transferring: "转存中", pending_organize: "待整理", organizing: "整理中", pending_strm: "待生成 STRM", generating_strm: "生成中", pending_emby: "待 Emby 入库", awaiting_emby: "入库确认中", completed: "已入库" };
+function pipelineStageLabel(stage?: string) { return stage ? pipelineLabels[stage] || stage : ""; }
 function PipelineSteps({ current }: { current?: string }) {
   const index = pipeline.indexOf(current || "");
-  return <ol className="stepper">{pipeline.map((step, position) => <li className={position <= index ? "done" : ""} key={step}>{step.replaceAll("_", " ")}</li>)}</ol>;
+  return <ol className="stepper">{pipeline.map((step, position) => <li className={position <= index ? "done" : ""} key={step}>{pipelineStageLabel(step)}</li>)}</ol>;
 }
 
 function Candidates({ taskId, onDone }: { taskId: string; onDone: () => void }) {
@@ -135,7 +137,7 @@ function Candidates({ taskId, onDone }: { taskId: string; onDone: () => void }) 
     queryFn: () => api<any[]>(`/api/v1/tasks/${taskId}/candidates`),
   });
   if (candidates.isLoading) return <Loading />;
-  return <section className="candidate-section"><div className="panel-head"><h3>候选资源</h3><button onClick={() => void post(`/api/v1/tasks/${taskId}/candidates/check`).then(() => candidates.refetch())}>检测全部链接</button></div>{!candidates.data?.length ? <Empty>暂无候选资源</Empty> : candidates.data.map((item: any) => <article className="candidate" key={item.id}><div><strong>{item.title}</strong><p>{item.source} · {item.publishedAt || "发布时间未知"}</p><Status value={item.linkState || "unchecked"} label={item.linkState || "未检测"} /></div><button className="primary" disabled={item.linkState === "bad"} onClick={() => void post(`/api/v1/tasks/${taskId}/select-candidate`, { candidateId: item.id, force: ["locked","uncertain","unsupported"].includes(item.linkState) }).then(onDone)}>选择资源</button></article>)}</section>;
+  return <section className="candidate-section"><div className="panel-head"><h3>候选资源</h3><button onClick={() => void post(`/api/v1/tasks/${taskId}/candidates/check`).then(() => candidates.refetch())}>检测全部链接</button></div>{!candidates.data?.length ? <Empty>暂无候选资源</Empty> : candidates.data.map((item: any) => <article className="candidate" key={item.id}><div><strong>{item.title}</strong><p>{item.source} · {item.publishedAt || "发布时间未知"}{item.coverageKind === "season_pack" ? " · 整季资源，一次转存后自动分发" : item.coveredEpisodeCount > 1 ? ` · 覆盖 ${item.coveredEpisodeCount} 集` : ""}</p><Status value={item.linkState || "unchecked"} label={item.linkState || "未检测"} /></div><button className="primary" disabled={item.linkState === "bad"} onClick={() => void post(`/api/v1/tasks/${taskId}/select-candidate`, { candidateId: item.id, force: ["locked","uncertain","unsupported"].includes(item.linkState) }).then(onDone)}>选择资源</button></article>)}</section>;
 }
 
 function formatTime(value?: string) {

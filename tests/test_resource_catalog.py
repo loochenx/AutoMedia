@@ -1,7 +1,8 @@
 import sqlite3
 
 from app.db import Database
-from app.domain import resource_share_hash, resource_url_hash
+from app.domain import TaskState, resource_share_hash, resource_url_hash
+from app.migrations.v18_structured_resource_catalog import apply as apply_v18
 from app.pipeline_store import PipelineStore, iso
 from app.resource_catalog import ResourceCatalog
 
@@ -55,6 +56,135 @@ def test_catalog_recomputes_task_matching_and_fuses_sources(tmp_path):
     assert results[0]["source_count"] == 2
     assert results[0]["high_confidence"] is True
     assert "2 个来源交叉验证" in results[0]["match_reasons"]
+
+
+def test_structured_catalog_requires_canonical_media_and_covers_season_pack(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "telegram", "正确剧名 S01E01-E12 2026 1080p",
+        "https://115.com/s/structured-pack", source_key="tg:structured",
+        source_name="可信频道",
+    )
+    catalog.ingest(
+        "telegram", "同名但不同作品 S01E01-E12",
+        "https://115.com/s/other-pack", source_key="tg:other",
+    )
+    subscription = {
+        "id": "sub-structured", "tmdb_id": 9901, "kind": "tv",
+        "title": "正确剧名", "original_title": "Correct Show", "season": 1,
+        "aliases": "", "enabled": True,
+    }
+    assert catalog.classify_for_subscription(subscription) == 1
+
+    results = catalog.structured_search(9901, "tv", 1, 8)
+    assert len(results) == 1
+    assert results[0]["share_hash"] == resource_share_hash("https://115.com/s/structured-pack")
+    assert results[0]["coverage_kind"] == "episode"
+    assert results[0]["coverage_episode_count"] == 12
+
+    detail = catalog.resource_detail(results[0]["resource_id"])
+    assert detail["classificationState"] == "matched"
+    assert detail["structuredSeason"] == 1
+    assert detail["mediaBindings"][0]["media"]["tmdbId"] == 9901
+
+
+def test_unresolved_resource_never_enters_structured_task_selection(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "pansou", "看似相近的剧 S01E01", "https://115.com/s/unresolved",
+        source_key="pansou:unresolved",
+    )
+    subscription = {
+        "id": "sub-unresolved", "tmdb_id": 9902, "kind": "tv",
+        "title": "目标剧", "season": 1, "aliases": "",
+    }
+    catalog.ensure_media_for_subscription(subscription)
+    assert catalog.structured_search(9902, "tv", 1, 1) == []
+
+
+def test_v18_backfills_existing_origin_structure_without_external_calls(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    resource_id, _ = catalog.ingest(
+        "telegram", "旧资源回填测试 S02E01-E03", "https://115.com/s/legacy-structure",
+        source_key="tg:legacy-structure",
+    )
+    with connection:
+        connection.execute(
+            """UPDATE resource_origin SET structured_kind = NULL, structured_title = NULL,
+                   structured_season = NULL, structured_episodes_json = NULL,
+                   structure_confidence = 0 WHERE resource_id = ?""",
+            (resource_id,),
+        )
+        connection.execute(
+            """UPDATE resource_item SET structured_kind = NULL, structured_title = NULL,
+                   structured_season = NULL, structured_episode_count = 0,
+                   classification_state = 'unresolved' WHERE id = ?""",
+            (resource_id,),
+        )
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = 'v18_structured_resource_catalog'"
+        )
+    apply_v18(connection)
+    item = connection.execute(
+        """SELECT structured_kind, structured_season, structured_episode_count,
+                   classification_state FROM resource_item WHERE id = ?""",
+        (resource_id,),
+    ).fetchone()
+    assert item["structured_kind"] == "tv"
+    assert item["structured_season"] == 2
+    assert item["structured_episode_count"] == 3
+    assert item["classification_state"] == "structured"
+
+
+def test_season_pack_attaches_waiting_episode_tasks_to_one_transfer(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    store = PipelineStore(connection)
+    subscription = {
+        "id": "sub-pack", "tmdb_id": 9903, "kind": "tv", "title": "季包测试剧",
+        "season": 1, "aliases": "", "enabled": True,
+    }
+    with connection:
+        connection.execute(
+            """INSERT INTO subscription(id, title, tmdb_id, season, kind, enabled, created_at)
+               VALUES (?, ?, ?, ?, ?, 1, ?)""",
+            ("sub-pack", "季包测试剧", 9903, 1, "tv", iso()),
+        )
+    resource_id, _ = catalog.ingest(
+        "telegram", "季包测试剧 第1季 全12集", "https://115.com/s/season-pack",
+        source_key="tg:season-pack",
+    )
+    catalog.classify_for_subscription(subscription)
+    first, _ = store.create_task(subscription, 1, 1)
+    sibling, _ = store.create_task(subscription, 1, 2)
+    candidates = catalog.structured_search(9903, "tv", 1, 1)
+    source = store.replace_candidates(first["id"], candidates)[0]
+    store.transition(first["id"], TaskState.SEARCHING, "search", "测试搜索")
+    store.select_candidate(first["id"], source["id"])
+    now = iso()
+    with connection:
+        connection.execute(
+            """INSERT INTO transfer_job
+               (id, url, url_hash, share_hash, drive_id, target_dir, state, created_at, updated_at)
+               VALUES ('pack-transfer', ?, ?, ?, 'drive', '/incoming', 'transferring', ?, ?)""",
+            ("https://115.com/s/season-pack", resource_url_hash("https://115.com/s/season-pack"),
+             resource_share_hash("https://115.com/s/season-pack"), now, now),
+        )
+        connection.execute(
+            "INSERT INTO transfer_job_task(transfer_job_id, task_id) VALUES ('pack-transfer', ?)",
+            (first["id"],),
+        )
+    attached = store.attach_transfer_for_covered_tasks(
+        first["id"], source["id"], "pack-transfer", "drive"
+    )
+    assert attached == [sibling["id"]]
+    updated = store.get_task(sibling["id"])
+    assert updated["state"] == TaskState.TRANSFERRING.value
+    assert updated["transfer_job_id"] == "pack-transfer"
+    assert store.selected_candidate(sibling["id"])["resource_id"] == resource_id
 
 
 def test_auto_exclusion_never_becomes_high_confidence(tmp_path):

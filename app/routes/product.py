@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from app.api_utils import to_camel
 from app.domain import library_snapshot_status, library_status
+from app.resource_catalog import ResourceCatalog
 
 
 TERMINAL_TASK_STATES = {"completed", "failed", "cancelled"}
@@ -139,6 +140,8 @@ class SubscriptionCreate(BaseModel):
     category: Optional[str] = None
     aliases: str = ""
     posterPath: Optional[str] = None
+    releaseDate: Optional[str] = None
+    firstAirDate: Optional[str] = None
     startEpisode: int = 1
     resolution: Optional[str] = None
     quality: Optional[str] = None
@@ -381,11 +384,17 @@ def create_router(services: Any) -> APIRouter:
             "tmdb_id": payload.tmdbId, "season": payload.season, "kind": payload.kind,
             "category": payload.category or ("电影" if payload.kind == "movie" else "剧集"),
             "aliases": payload.aliases, "poster_path": payload.posterPath,
+            "release_date": payload.releaseDate, "first_air_date": payload.firstAirDate,
             "start_episode": max(1, payload.startEpisode), "enabled": True,
             "resolution": payload.resolution, "quality": payload.quality,
         }
         saved = services.db_subscription_repo.add(subscription)
         subscription["id"] = saved["id"]
+        # Classification only reads already collected resources.  It never
+        # reaches PanSou/Telegram and lets the first reconcile use catalog-only
+        # candidates immediately.
+        catalog = ResourceCatalog(services.db_conn)
+        catalog.classify_for_subscription(subscription)
         job = services.jobs.enqueue_reconcile(
             subscription["id"], "subscription", sync_emby=False
         )

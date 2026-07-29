@@ -1,7 +1,10 @@
 from typing import Any, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from app.pipeline_store import PipelineStore
+from app.resource_catalog import ResourceCatalog
 
 
 class ResourceCheckCommand(BaseModel):
@@ -11,6 +14,18 @@ class ResourceCheckCommand(BaseModel):
 
 class PermanentRecheckCommand(BaseModel):
     resourceIds: List[str]
+
+
+class ResourceBindMediaCommand(BaseModel):
+    tmdbId: int
+    mediaKind: str
+    title: str
+    originalTitle: Optional[str] = None
+    releaseDate: Optional[str] = None
+    firstAirDate: Optional[str] = None
+    season: Optional[int] = None
+    episodes: List[int] = Field(default_factory=list)
+    coverageKind: Optional[str] = None
 
 
 def _unique_ids(values: List[str], maximum: int) -> List[str]:
@@ -59,6 +74,10 @@ def create_router(services: Any) -> APIRouter:
     async def stats():
         return services.pipeline.resources.stats()
 
+    @router.get("/media-options")
+    async def media_options(query: Optional[str] = None):
+        return ResourceCatalog(services.db_conn).media_options(query)
+
     @router.post("/check")
     async def check_links(payload: ResourceCheckCommand, response: Response):
         resource_ids = _unique_ids(payload.resourceIds, 50)
@@ -100,6 +119,32 @@ def create_router(services: Any) -> APIRouter:
             return services.pipeline.resources.resource_detail(resource_id)
         except KeyError:
             raise HTTPException(404, "资源不存在") from None
+
+    @router.post("/{resource_id}/bind-media")
+    async def bind_media(resource_id: str, payload: ResourceBindMediaCommand):
+        if payload.mediaKind not in {"movie", "tv"}:
+            raise HTTPException(400, "媒体类型仅支持 movie 或 tv")
+        if not payload.title.strip():
+            raise HTTPException(400, "媒体标题不能为空")
+        if len(payload.episodes) > 300 or any(int(value) <= 0 for value in payload.episodes):
+            raise HTTPException(400, "集数范围无效")
+        catalog = ResourceCatalog(services.db_conn)
+        try:
+            result = catalog.bind_resource_to_media(
+                resource_id, tmdb_id=payload.tmdbId, media_kind=payload.mediaKind,
+                title=payload.title.strip(), original_title=payload.originalTitle,
+                release_date=payload.releaseDate, first_air_date=payload.firstAirDate,
+                season=payload.season, episodes=payload.episodes,
+                coverage_kind=payload.coverageKind,
+            )
+        except KeyError:
+            raise HTTPException(404, "资源不存在") from None
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        wake = PipelineStore(services.db_conn).wake_waiting_resources(
+            payload.tmdbId, payload.mediaKind, payload.season
+        )
+        return {**result, "wokenTaskCount": wake}
 
     @router.post("/{resource_id}/origins/{origin_id}/reveal-access")
     async def reveal_access(resource_id: str, origin_id: str, response: Response):

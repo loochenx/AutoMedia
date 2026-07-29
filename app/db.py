@@ -1252,8 +1252,9 @@ class SubscriptionRepo:
                 """INSERT INTO subscription
                    (id, title, tmdb_id, season, kind, enabled, created_at,
                     best_version, quality, resolution, start_episode, category,
-                    aliases, poster_path, original_title, archived_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                    aliases, poster_path, original_title, release_date,
+                    first_air_date, archived_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
                    ON CONFLICT(id) DO UPDATE SET
                        title = excluded.title,
                        enabled = excluded.enabled,
@@ -1265,12 +1266,16 @@ class SubscriptionRepo:
                        aliases = excluded.aliases,
                        poster_path = excluded.poster_path,
                        original_title = excluded.original_title,
+                       release_date = COALESCE(excluded.release_date, subscription.release_date),
+                       first_air_date = COALESCE(excluded.first_air_date, subscription.first_air_date),
                        archived_at = NULL""",
                 (subscription_id, sub["title"], sub["tmdb_id"], sub.get("season"), sub["kind"],
                  1 if sub.get("enabled", True) else 0, created_at,
                  1 if sub.get("best_version", False) else 0, sub.get("quality"), sub.get("resolution"), sub.get("start_episode"),
                  sub.get("category", "剧集"), sub.get("aliases", ""), poster,
-                 sub.get("original_title") or sub.get("originalTitle"))
+                 sub.get("original_title") or sub.get("originalTitle"),
+                 sub.get("release_date") or sub.get("releaseDate"),
+                 sub.get("first_air_date") or sub.get("firstAirDate"))
             )
         return {"id": subscription_id, "restored": bool(archived)}
 

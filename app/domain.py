@@ -10,6 +10,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 class TaskState(str, Enum):
     PENDING_SEARCH = "pending_search"
     SEARCHING = "searching"
+    WAITING_RESOURCE = "waiting_resource"
     AWAITING_SELECTION = "awaiting_selection"
     PENDING_TRANSFER = "pending_transfer"
     TRANSFERRING = "transferring"
@@ -27,6 +28,7 @@ class TaskState(str, Enum):
 STATE_LABELS = {
     TaskState.PENDING_SEARCH: "待搜索",
     TaskState.SEARCHING: "搜索中",
+    TaskState.WAITING_RESOURCE: "等待资源入库",
     TaskState.AWAITING_SELECTION: "待人工选源",
     TaskState.PENDING_TRANSFER: "待转存",
     TaskState.TRANSFERRING: "转存中",
@@ -51,9 +53,15 @@ TRANSITIONS = {
     TaskState.PENDING_SEARCH: {TaskState.SEARCHING, TaskState.CANCELLED},
     TaskState.SEARCHING: {
         TaskState.PENDING_SEARCH,
+        TaskState.WAITING_RESOURCE,
         TaskState.AWAITING_SELECTION,
         TaskState.PENDING_TRANSFER,
         TaskState.FAILED,
+    },
+    TaskState.WAITING_RESOURCE: {
+        TaskState.PENDING_SEARCH,
+        TaskState.AWAITING_SELECTION,
+        TaskState.CANCELLED,
     },
     TaskState.AWAITING_SELECTION: {TaskState.PENDING_TRANSFER, TaskState.CANCELLED},
     TaskState.PENDING_TRANSFER: {
@@ -158,6 +166,108 @@ AUTO_EXCLUSION_WORDS = (
 def has_auto_exclusion(value: str) -> bool:
     source = unicodedata.normalize("NFKC", value or "").lower()
     return any(word in source for word in AUTO_EXCLUSION_WORDS)
+
+
+@dataclass(frozen=True)
+class ResourceStructure:
+    """Conservative structural facts extracted from a collected share title.
+
+    These are deliberately *not* a TMDB identity.  A share title is often
+    incomplete or misleading, so the parser keeps only observable facts and
+    leaves canonical media association to the catalog binding layer.
+    """
+
+    title: str
+    kind: Optional[str]
+    year: Optional[int]
+    season: Optional[int]
+    episodes: Tuple[int, ...]
+    coverage_kind: str
+    confidence: int
+
+
+_RESOURCE_SEASON_RE = re.compile(r"(?:\bs\s*0*(\d{1,2})\b|第\s*(\d{1,2})\s*季)", re.I)
+_RESOURCE_EPISODE_RANGE_RE = re.compile(
+    r"(?:s\s*0*(\d{1,2})\s*)?e\s*0*(\d{1,3})\s*[-~至到]\s*(?:e\s*)?0*(\d{1,3})",
+    re.I,
+)
+_RESOURCE_EPISODE_RE = re.compile(
+    r"(?:s\s*0*(\d{1,2})\s*)?e\s*0*(\d{1,3})\b|第\s*0*(\d{1,3})\s*[集话]",
+    re.I,
+)
+_RESOURCE_FULL_SEASON_RE = re.compile(r"(?:全|完结)\s*(\d{1,3})\s*[集话]", re.I)
+_RESOURCE_YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
+_RESOURCE_MOVIE_RE = re.compile(r"(?:电影|\bmovie\b|\bfilm\b)", re.I)
+_RESOURCE_NOISE_RE = re.compile(
+    r"(?:\[[^\]]*\]|【[^】]*】|\([^)]*\)|（[^）]*）|"
+    r"\bs\s*0*\d{1,2}\s*e\s*0*\d{1,3}(?:\s*[-~至到]\s*(?:e\s*)?0*\d{1,3})?|"
+    r"第\s*\d{1,2}\s*季|第\s*\d{1,3}\s*[集话]|(?:全|完结)\s*\d{1,3}\s*[集话]|"
+    r"\b(?:19|20)\d{2}\b|\b(?:2160p|1080p|720p|4k|x265|x264|hevc|hdr|dv|webrip|web-dl|bluray)\b)",
+    re.I,
+)
+
+
+def parse_resource_structure(value: str) -> ResourceStructure:
+    """Extract season/episode coverage without guessing a media identity.
+
+    A declared ``全 N 集`` pack retains both its ``season_pack`` marker and the
+    explicit 1..N coverage bound, so it can be shared safely without claiming
+    later specials or episodes that were not present in the title.
+    """
+
+    raw = unicodedata.normalize("NFKC", value or "").strip()
+    season_match = _RESOURCE_SEASON_RE.search(raw)
+    season = int(next((part for part in season_match.groups() if part), "0")) if season_match else None
+    episodes: set[int] = set()
+    range_match = _RESOURCE_EPISODE_RANGE_RE.search(raw)
+    if range_match:
+        explicit_season = range_match.group(1)
+        if explicit_season:
+            season = int(explicit_season)
+        start, end = int(range_match.group(2)), int(range_match.group(3))
+        if abs(end - start) <= 200:
+            episodes.update(range(min(start, end), max(start, end) + 1))
+    else:
+        for match in _RESOURCE_EPISODE_RE.finditer(raw):
+            explicit_season, english_episode, chinese_episode = match.groups()
+            if explicit_season:
+                season = int(explicit_season)
+            number = english_episode or chinese_episode
+            if number:
+                episodes.add(int(number))
+
+    full = _RESOURCE_FULL_SEASON_RE.search(raw)
+    if full and season and not episodes and int(full.group(1)) <= 200:
+        # A declared "全12集" pack has an observable upper bound.  Keep that
+        # bound so a season with later special/extra episodes is never attached
+        # to this transfer by accident.
+        episodes.update(range(1, int(full.group(1)) + 1))
+    coverage_kind = "unknown"
+    if season and full:
+        coverage_kind = "season_pack"
+    elif episodes:
+        coverage_kind = "episodes"
+    elif season:
+        coverage_kind = "season"
+    year_match = _RESOURCE_YEAR_RE.search(raw)
+    year = int(year_match.group(1)) if year_match else None
+    kind = "tv" if season or episodes or full else ("movie" if _RESOURCE_MOVIE_RE.search(raw) else None)
+    title = _RESOURCE_NOISE_RE.sub(" ", raw)
+    title = re.sub(r"\s+", " ", title).strip(" ._-—") or raw
+    confidence = 30
+    if title and normalize_title(title):
+        confidence += 20
+    if kind:
+        confidence += 20
+    if season:
+        confidence += 10
+    if episodes or coverage_kind == "season_pack":
+        confidence += 20
+    return ResourceStructure(
+        title=title[:512], kind=kind, year=year, season=season,
+        episodes=tuple(sorted(episode for episode in episodes if episode > 0)),
+        coverage_kind=coverage_kind, confidence=min(confidence, 100),
+    )
 
 
 @dataclass(frozen=True)

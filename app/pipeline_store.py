@@ -380,9 +380,9 @@ class PipelineStore:
                         resolution, video_codec, dynamic_range, quality_score,
                         published_at, work_title, resource_id, origin_id, share_hash,
                         sources_json, match_reasons_json, auto_excluded, source_count,
-                        selected, created_at)
+                        coverage_kind, covered_episode_count, selected, created_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                               ?, ?, ?, ?, ?, ?, 0, ?)""",
+                               ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
                     (
                         candidate.get("id") or str(uuid.uuid4()), task_id,
                         candidate["title"], candidate["url"],
@@ -401,10 +401,135 @@ class PipelineStore:
                         json.dumps(candidate.get("match_reasons") or [], ensure_ascii=False),
                         int(bool(candidate.get("auto_excluded"))),
                         int(candidate.get("source_count") or 1),
+                        candidate.get("coverage_kind"),
+                        int(candidate.get("coverage_episode_count") or 0),
                         now,
                     ),
                 )
         return self.candidates(task_id)
+
+    def wake_waiting_resources(
+        self, tmdb_id: int, media_kind: str, season: Optional[int] = None
+    ) -> int:
+        """Wake only tasks whose local catalog may now contain a resource."""
+
+        clauses = ["state = 'waiting_resource'", "tmdb_id = ?", "media_kind = ?"]
+        params: List[Any] = [int(tmdb_id), media_kind]
+        if media_kind == "tv" and season:
+            clauses.append("season = ?")
+            params.append(int(season))
+        rows = self.conn.execute(
+            f"SELECT id, subscription_id, state FROM pipeline_task WHERE {' AND '.join(clauses)}",
+            params,
+        ).fetchall()
+        if not rows:
+            return 0
+        now = iso()
+        with self.conn:
+            for row in rows:
+                self.conn.execute(
+                    """UPDATE pipeline_task SET state = 'pending_search', next_run_at = ?,
+                       lease_until = NULL, updated_at = ? WHERE id = ?""",
+                    (now, now, row["id"]),
+                )
+                self._add_event_locked(
+                    row["id"], row["subscription_id"], "search", "waiting_resource",
+                    "pending_search", "资源库已新增或完成分类，重新匹配本地资源",
+                )
+        return len(rows)
+
+    def attach_transfer_for_covered_tasks(
+        self,
+        source_task_id: str,
+        source_candidate_id: str,
+        transfer_id: str,
+        drive_id: str,
+    ) -> List[str]:
+        """Attach waiting sibling episodes to one accepted season-pack transfer.
+
+        This never splits a merged video.  Every sibling still goes through the
+        existing exact-file matcher after the shared transfer becomes stable;
+        a non-segmented video therefore safely fails for manual handling.
+        """
+
+        source_task = self.get_task(source_task_id)
+        if source_task["media_kind"] != "tv":
+            return []
+        candidate = self.conn.execute(
+            """SELECT * FROM resource_candidate WHERE id = ? AND task_id = ?""",
+            (source_candidate_id, source_task_id),
+        ).fetchone()
+        if not candidate or not candidate["resource_id"]:
+            return []
+        coverage_rows = self.conn.execute(
+            """SELECT coverage.season, coverage.episode, coverage.coverage_kind
+               FROM resource_media_binding binding
+               JOIN catalog_media media ON media.id = binding.media_id
+               JOIN resource_episode_coverage coverage ON coverage.binding_id = binding.id
+               WHERE binding.resource_id = ? AND media.tmdb_id = ? AND media.media_kind = 'tv'
+                 AND binding.match_state IN ('auto', 'confirmed')
+                 AND binding.confidence >= 90""",
+            (candidate["resource_id"], int(source_task["tmdb_id"])),
+        ).fetchall()
+        coverage = {
+            (int(row["season"]), int(row["episode"])): row["coverage_kind"]
+            for row in coverage_rows
+        }
+        if not coverage:
+            return []
+        siblings = self.conn.execute(
+            """SELECT * FROM pipeline_task
+               WHERE subscription_id = ? AND id != ?
+                 AND state IN ('pending_search', 'waiting_resource')
+               ORDER BY season, episode""",
+            (source_task["subscription_id"], source_task_id),
+        ).fetchall()
+        now = iso()
+        attached: List[str] = []
+        with self.conn:
+            for sibling in siblings:
+                key = (int(sibling["season"]), int(sibling["episode"]))
+                if key not in coverage and (key[0], 0) not in coverage:
+                    continue
+                clone_id = str(uuid.uuid4())
+                self.conn.execute(
+                    "DELETE FROM resource_candidate WHERE task_id = ?", (sibling["id"],)
+                )
+                self.conn.execute(
+                    """INSERT INTO resource_candidate
+                       (id, task_id, title, url, url_hash, source, title_matched,
+                        season_matched, episode_matched, high_confidence,
+                        resolution, video_codec, dynamic_range, quality_score,
+                        published_at, work_title, resource_id, origin_id, share_hash,
+                        sources_json, match_reasons_json, auto_excluded, source_count,
+                        coverage_kind, covered_episode_count, selected, created_at)
+                       SELECT ?, ?, title, url, url_hash, source, title_matched,
+                              season_matched, episode_matched, high_confidence,
+                              resolution, video_codec, dynamic_range, quality_score,
+                              published_at, work_title, resource_id, origin_id, share_hash,
+                              sources_json, match_reasons_json, auto_excluded, source_count,
+                              coverage_kind, covered_episode_count, 1, ?
+                         FROM resource_candidate WHERE id = ?""",
+                    (clone_id, sibling["id"], now, source_candidate_id),
+                )
+                self.conn.execute(
+                    """INSERT OR IGNORE INTO transfer_job_task(transfer_job_id, task_id)
+                       VALUES (?, ?)""",
+                    (transfer_id, sibling["id"]),
+                )
+                self.conn.execute(
+                    """UPDATE pipeline_task SET state = 'transferring',
+                       selected_candidate_id = ?, forced_candidate_id = NULL,
+                       transfer_job_id = ?, cloud_drive_id = ?, next_run_at = ?,
+                       lease_until = NULL, updated_at = ? WHERE id = ?""",
+                    (clone_id, transfer_id, drive_id, now, now, sibling["id"]),
+                )
+                self._add_event_locked(
+                    sibling["id"], sibling["subscription_id"], "transfer", sibling["state"],
+                    "transferring", "已加入覆盖该集的共享季包转存，等待稳定后自动分发",
+                )
+                attached.append(sibling["id"])
+        return attached
 
     def candidates(self, task_id: str, internal: bool = False) -> List[Dict[str, Any]]:
         rows = self.conn.execute(

@@ -3,6 +3,7 @@ from typing import Iterable
 
 from app.migrations.v16_subscription_archive import apply as apply_v16
 from app.migrations.v17_read_model_indexes import apply as apply_v17
+from app.migrations.v18_structured_resource_catalog import apply as apply_v18
 
 
 def run_post_v15_migrations(
@@ -13,3 +14,5 @@ def run_post_v15_migrations(
         apply_v16(conn)
     if "v17_read_model_indexes" not in versions:
         apply_v17(conn)
+    if "v18_structured_resource_catalog" not in versions:
+        apply_v18(conn)

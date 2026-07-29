@@ -92,6 +92,8 @@ export function DiscoverPage() {
                         : "tv",
                     season: selected.season || 1,
                     posterPath: selected.posterPath,
+                    releaseDate: selected.releaseDate,
+                    firstAirDate: selected.firstAirDate,
                   }).then(() => setSelected(null))
                 }
               >
