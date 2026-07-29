@@ -135,7 +135,7 @@ class PansouSearchEngine:
             except (httpx.HTTPError, ValueError) as exc:
                 logger.warning("PanSou link check failed: %s", type(exc).__name__)
                 raise PansouSearchError("盘搜链接检测失败") from exc
-        rows = data.get("data", data) if isinstance(data, dict) else data
+        rows = self._link_check_rows(data)
         if not isinstance(rows, list):
             raise PansouSearchError("盘搜链接检测返回格式错误")
         checks = []
@@ -147,11 +147,49 @@ class PansouSearchEngine:
                 url=str(row["url"]), state=state if state in {"ok", "bad", "locked", "unsupported", "uncertain"} else "uncertain",
                 summary=str(row.get("summary") or "") or None,
                 normalized_url=str(row.get("normalized_url") or "") or None,
-                checked_at=str(row.get("checked_at") or "") or datetime.now(timezone.utc).isoformat(),
-                expires_at=str(row.get("expires_at") or "") or None,
+                checked_at=self._normalize_timestamp(row.get("checked_at")) or datetime.now(timezone.utc).isoformat(),
+                expires_at=self._normalize_timestamp(row.get("expires_at")),
                 cache_hit=bool(row.get("cache_hit")),
             ))
         return checks
+
+    @staticmethod
+    def _link_check_rows(payload: Any) -> Any:
+        """Accept the response envelopes used by released PanSou versions.
+
+        PanSou currently returns ``{"results": [...]}`` from
+        ``/api/check/links``. Earlier versions documented ``data`` and some
+        reverse proxies unwrap the envelope entirely, so keep all of those
+        shapes compatible instead of failing a whole resource-check job.
+        """
+        if isinstance(payload, list):
+            return payload
+        if not isinstance(payload, dict):
+            return payload
+        for key in ("results", "data", "items"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                return value
+            if isinstance(value, dict):
+                nested = PansouSearchEngine._link_check_rows(value)
+                if isinstance(nested, list):
+                    return nested
+        return payload
+
+    @staticmethod
+    def _normalize_timestamp(value: Any) -> Optional[str]:
+        """Convert Unix seconds or milliseconds to the ISO strings we persist."""
+        if value is None or value == "":
+            return None
+        if isinstance(value, (int, float)) or (isinstance(value, str) and value.strip().replace(".", "", 1).isdigit()):
+            try:
+                timestamp = float(value)
+                if timestamp > 10_000_000_000:
+                    timestamp /= 1000
+                return datetime.fromtimestamp(timestamp, timezone.utc).isoformat()
+            except (OverflowError, OSError, ValueError):
+                pass
+        return str(value)
 
     @staticmethod
     def split_share_link(link: str) -> Dict[str, str]:

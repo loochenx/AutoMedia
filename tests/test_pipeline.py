@@ -165,6 +165,24 @@ def test_pansou_link_check_uses_token_and_maps_response():
     assert checked[0].state == "bad" and checked[0].cache_hit is True
 
 
+def test_pansou_link_check_accepts_results_envelope_and_millisecond_times():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/check/links"
+        return httpx.Response(200, json={"results": [{
+            "disk_type": "115", "url": "https://115.com/s/a",
+            "normalized_url": "https://115.com/s/a", "state": "locked",
+            "summary": "115 需要提取码", "checked_at": 1785344752127,
+            "expires_at": 1785387952127, "cache_hit": False,
+        }]})
+
+    engine = PansouSearchEngine("http://pansou.test", transport=httpx.MockTransport(handler))
+    checked = asyncio.run(engine.check_links([{"disk_type": "115", "url": "https://115.com/s/a"}]))
+
+    assert checked[0].state == "locked"
+    assert checked[0].checked_at == "2026-07-29T17:05:52.127000+00:00"
+    assert checked[0].expires_at == "2026-07-30T05:05:52.127000+00:00"
+
+
 def test_link_health_cache_and_bad_candidate_cannot_be_selected(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
