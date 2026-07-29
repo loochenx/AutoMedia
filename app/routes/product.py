@@ -540,6 +540,15 @@ def create_router(services: Any) -> APIRouter:
     async def candidates(task_id: str):
         return to_camel(services.pipeline.store.candidates(task_id))
 
+    @router.post("/tasks/{task_id}/candidates/refresh")
+    async def refresh_candidates(task_id: str):
+        try:
+            return to_camel(services.pipeline.refresh_task_candidates(task_id))
+        except KeyError:
+            raise HTTPException(404, "任务不存在") from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+
     @router.post("/tasks/{task_id}/candidates/check")
     async def check_candidates(task_id: str):
         try:

@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 import app.main as main
 import app.routes.integrations as integration_routes
+from app.domain import TaskState
 
 
 def _client(monkeypatch):
@@ -433,6 +434,46 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
         assert client.post(
             "/api/v1/automations/missing/run", headers=headers
         ).status_code == 404
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_manual_candidate_refresh_api_reads_only_the_structured_catalog(monkeypatch):
+    client, headers = _client(monkeypatch)
+    unique = uuid.uuid4().hex[:10]
+    subscription = {
+        "id": f"candidate-refresh-{unique}", "title": f"候选刷新剧{unique}",
+        "original_title": f"Candidate Refresh {unique}", "tmdb_id": 700000000,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集", "aliases": "",
+    }
+    try:
+        main.services.db_subscription_repo.add(subscription)
+        task, _ = main.services.pipeline.store.create_task(subscription, 1, 6)
+        main.services.pipeline.store.transition(
+            task["id"], TaskState.SEARCHING, "search", "测试进入检索",
+        )
+        main.services.pipeline.store.transition(
+            task["id"], TaskState.AWAITING_SELECTION, "search", "测试人工选源",
+        )
+        resource_id, _ = main.services.pipeline.resources.ingest(
+            "telegram", f"候选刷新剧{unique} S01E06", f"https://115.com/s/{unique}",
+            source_key=f"candidate-refresh:{unique}", source_name="测试频道",
+        )
+        main.services.pipeline.resources.classify_for_subscription(subscription)
+
+        response = client.post(
+            f"/api/v1/tasks/{task['id']}/candidates/refresh", headers=headers,
+        )
+        assert response.status_code == 200
+        assert response.json()["changed"] is True
+        assert response.json()["candidateCount"] == 1
+        candidates = client.get(f"/api/v1/tasks/{task['id']}/candidates")
+        assert candidates.status_code == 200
+        assert candidates.json()[0]["resourceId"] == resource_id
+        assert client.post(
+            f"/api/v1/tasks/{task['id']}/candidates/refresh", headers=headers,
+        ).json()["changed"] is False
     finally:
         client.__exit__(None, None, None)
 

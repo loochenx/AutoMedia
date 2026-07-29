@@ -144,7 +144,21 @@ def create_router(services: Any) -> APIRouter:
         wake = PipelineStore(services.db_conn).wake_waiting_resources(
             payload.tmdbId, payload.mediaKind, payload.season
         )
-        return {**result, "wokenTaskCount": wake}
+        refreshed = 0
+        for subscription in services.db_subscription_repo.fetch_all():
+            if (
+                int(subscription.get("tmdb_id") or 0) == payload.tmdbId
+                and subscription.get("kind") == payload.mediaKind
+            ):
+                refreshed += services.pipeline.refresh_awaiting_selection_candidates(
+                    subscription,
+                    season=payload.season,
+                )
+        return {
+            **result,
+            "wokenTaskCount": wake,
+            "refreshedTaskCount": refreshed,
+        }
 
     @router.post("/{resource_id}/origins/{origin_id}/reveal-access")
     async def reveal_access(resource_id: str, origin_id: str, response: Response):

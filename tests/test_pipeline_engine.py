@@ -249,6 +249,42 @@ def test_automatic_prewarm_only_queries_when_structured_catalog_has_a_gap(tmp_pa
     conn.close()
 
 
+def test_new_structured_resource_refreshes_stale_manual_candidates_locally(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    subscription = {
+        "id": "manual-candidate-refresh", "title": "将夜", "original_title": "将夜",
+        "tmdb_id": 282136, "season": 1, "kind": "tv", "enabled": True,
+        "start_episode": 1, "category": "剧集", "aliases": "",
+    }
+    engine.subscription_repo.add(subscription)
+    for suffix in ("old-a", "old-b"):
+        engine.resources.ingest(
+            "telegram", f"将夜 S01E06 {suffix}", f"https://115.com/s/{suffix}",
+            source_key=f"tg:{suffix}", source_name="旧候选",
+        )
+    engine.resources.classify_for_subscription(subscription)
+    task, _ = engine.store.create_task(subscription, 1, 6)
+    asyncio.run(engine._search(task))
+    assert engine.store.get_task(task["id"])["state"] == TaskState.AWAITING_SELECTION.value
+    assert len(engine.store.candidates(task["id"])) == 2
+
+    resource_id, _ = engine.resources.ingest(
+        "pansou", "电视剧：将夜 (2026) - S01E06", "https://115.com/s/new-candidate",
+        source_key="pansou:new-candidate", source_name="tg:gimy115",
+    )
+    result = engine.classify_collected_resources("将夜")
+    refreshed = engine.store.candidates(task["id"])
+
+    assert result["refreshed"] == 1
+    assert {item["resource_id"] for item in refreshed} >= {resource_id}
+    assert len(refreshed) == 3
+    event_count = len(engine.store.events(task["id"]))
+    unchanged = engine.refresh_task_candidates(task["id"])
+    assert unchanged["changed"] is False
+    assert len(engine.store.events(task["id"])) == event_count
+    conn.close()
+
+
 def test_periodic_resource_refresh_has_twenty_outbound_query_budget(tmp_path):
     conn, engine = engine_for(tmp_path)
     for index in range(15):

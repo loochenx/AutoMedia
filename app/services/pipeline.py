@@ -579,7 +579,7 @@ class PipelineEngine:
         """
 
         target = normalize_title(query or "")
-        bound = woken = checked = 0
+        bound = woken = refreshed = checked = 0
         for subscription in self.subscription_repo.fetch_all():
             if not subscription.get("enabled"):
                 continue
@@ -598,7 +598,16 @@ class PipelineEngine:
                 int(subscription["tmdb_id"]), subscription["kind"],
                 int(subscription.get("season") or 0) or None,
             )
-        return {"subscriptions": checked, "bindings": bound, "woken": woken}
+            refreshed += self.refresh_awaiting_selection_candidates(
+                subscription,
+                season=int(subscription.get("season") or 0) or None,
+            )
+        return {
+            "subscriptions": checked,
+            "bindings": bound,
+            "woken": woken,
+            "refreshed": refreshed,
+        }
 
     async def reconcile_subscription(self, subscription: Dict[str, Any]) -> Dict[str, int]:
         tmdb_id = int(subscription["tmdb_id"])
@@ -653,18 +662,7 @@ class PipelineEngine:
         # A pipeline task never calls PanSou/Telegram directly.  Collection and
         # classification happen before this point; here we choose only from the
         # local, canonical resource catalog.
-        self.resources.classify_for_subscription(subscription)
-        ranked = self.resources.structured_search(
-            int(task["tmdb_id"]), task["media_kind"],
-            int(task["season"]), int(task["episode"]),
-            subscription.get("resolution"), subscription.get("quality"), 100,
-        )
-        invalid_hashes = self.store.known_invalid_resources(
-            [item["url"] for item in ranked]
-        )
-        ranked = [
-            item for item in ranked if item["share_hash"] not in invalid_hashes
-        ]
+        ranked = self._local_catalog_candidates(task, subscription)
         candidates = self.store.replace_candidates(task["id"], ranked)
         if not candidates:
             self.store.transition(
@@ -681,6 +679,106 @@ class PipelineEngine:
                 task["id"], TaskState.AWAITING_SELECTION, "search",
                 "候选资源需要人工确认", {"attempt_count": 0},
             )
+
+    def _local_catalog_candidates(
+        self,
+        task: Dict[str, Any],
+        subscription: Dict[str, Any],
+        *,
+        classify: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """Return the current local catalog candidates for one media task.
+
+        This deliberately has no provider I/O.  Keeping it shared by the
+        worker and the manual refresh command prevents an old candidate
+        snapshot from hiding resources collected or classified later.
+        """
+
+        if classify:
+            self.resources.classify_for_subscription(subscription)
+        ranked = self.resources.structured_search(
+            int(task["tmdb_id"]), task["media_kind"],
+            int(task.get("season") or 0), int(task.get("episode") or 0),
+            subscription.get("resolution"), subscription.get("quality"), 100,
+        )
+        invalid_hashes = self.store.known_invalid_resources(
+            [item["url"] for item in ranked]
+        )
+        return [item for item in ranked if item["share_hash"] not in invalid_hashes]
+
+    def refresh_task_candidates(self, task_id: str) -> Dict[str, Any]:
+        """Refresh one manual-selection snapshot from the local resource catalog.
+
+        The command is intentionally restricted to the two pre-transfer manual
+        states.  It never enqueues PanSou, Telegram, link-check, or 115 work.
+        """
+
+        task = self.store.get_task(task_id)
+        allowed = {
+            TaskState.WAITING_RESOURCE.value,
+            TaskState.AWAITING_SELECTION.value,
+        }
+        if task["state"] not in allowed:
+            raise ValueError("当前阶段不能刷新人工候选")
+        subscription = self._subscription(task["subscription_id"])
+        candidates = self._local_catalog_candidates(task, subscription)
+        existing = self.store.candidates(task_id)
+        existing_keys = {
+            (item.get("share_hash"), item.get("origin_id")) for item in existing
+        }
+        candidate_keys = {
+            (item.get("share_hash"), item.get("origin_id")) for item in candidates
+        }
+        if existing_keys == candidate_keys:
+            return {
+                "task": task,
+                "candidateCount": len(existing),
+                "catalogMatchCount": len(candidates),
+                "changed": False,
+            }
+        replaced = self.store.replace_candidates(task_id, candidates)
+        updated = self.store.transition(
+            task_id,
+            TaskState.AWAITING_SELECTION,
+            "search",
+            f"已从本地资源库刷新候选：{len(replaced)} 条；未请求 PanSou、Telegram 或 115",
+        )
+        return {
+            "task": updated,
+            "candidateCount": len(replaced),
+            "catalogMatchCount": len(candidates),
+            "changed": True,
+        }
+
+    def refresh_awaiting_selection_candidates(
+        self,
+        subscription: Dict[str, Any],
+        *,
+        season: Optional[int] = None,
+    ) -> int:
+        """Update stale manual-selection snapshots after local classification.
+
+        A resource can be collected after a task already entered manual
+        selection.  Refreshing just those snapshots keeps the chooser aligned
+        with the canonical catalog while preserving the manual confirmation
+        gate and avoiding every external integration.
+        """
+
+        rows = self.conn.execute(
+            """SELECT id FROM pipeline_task
+               WHERE subscription_id = ? AND state = ?
+                 AND (? IS NULL OR season = ?)
+               ORDER BY created_at ASC""",
+            (
+                subscription["id"], TaskState.AWAITING_SELECTION.value,
+                season, season,
+            ),
+        ).fetchall()
+        refreshed = 0
+        for row in rows:
+            result = self.refresh_task_candidates(row["id"])
+            refreshed += int(result["changed"])
+        return refreshed
 
     def _schedule_search_retry(
         self, task: Dict[str, Any], reason: str, network_error: bool = False
