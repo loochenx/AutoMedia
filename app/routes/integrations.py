@@ -186,4 +186,15 @@ def create_router(services: Any) -> APIRouter:
         services.pipeline.snapshots.upsert_mapping({"server_id": payload.serverId, "category": category, "library_id": payload.libraryId, "library_name": payload.libraryName, "local_root": services.config.localMediaRoot})
         return {"status": "ok"}
 
+    @router.delete("/library-mappings/{category}")
+    async def delete_mapping(category: str, serverId: str):
+        if category not in {"电影", "剧集", "动漫", "综艺"}:
+            raise HTTPException(400, "分类无效")
+        with services.db_conn:
+            services.db_conn.execute(
+                "DELETE FROM media_library_mapping WHERE server_id = ? AND category = ?",
+                (serverId, category),
+            )
+        return {"status": "ok"}
+
     return router

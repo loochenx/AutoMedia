@@ -277,6 +277,10 @@ def create_router(services: Any) -> APIRouter:
         response.status_code = 202
         return services.jobs.enqueue_emby_sync("manual", force=True)
 
+    @router.get("/library/options")
+    async def library_options():
+        return to_camel(services.pipeline.snapshots.library_options())
+
     @router.get("/library/poster/{server_id}/{item_id}")
     async def library_poster(server_id: str, item_id: str):
         server = next((item for item in services.db_media_repo.fetch_all() if item["id"] == server_id), None)

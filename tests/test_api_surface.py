@@ -33,6 +33,7 @@ def test_management_read_models_and_validation_branches(monkeypatch):
         successful_gets = [
             "/api/v1/dashboard",
             "/api/v1/library",
+            "/api/v1/library/options",
             "/api/v1/subscriptions",
             "/api/v1/tasks",
             "/api/v1/automations",
@@ -190,6 +191,9 @@ def test_subscription_resource_job_and_mapping_api_lifecycle(monkeypatch):
                 "libraryName": "错误",
             },
         ).status_code == 400
+        assert client.delete(
+            "/api/v1/library-mappings/电影?serverId=server-id", headers=headers
+        ).status_code == 200
 
         assert client.delete(
             f"/api/v1/subscriptions/{subscription_id}", headers=headers
@@ -359,6 +363,13 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
                 {"season": 1, "episode": 2, "title": "第二集", "aired": True},
                 {"season": 1, "episode": 3, "title": "第三集", "aired": False},
             ],
+        )
+        library_options = client.get("/api/v1/library/options")
+        assert library_options.status_code == 200
+        assert any(
+            item["libraryId"] == "tv-library"
+            and item["libraryName"] == "剧集库"
+            for item in library_options.json()
         )
         detail = client.get(f"/api/v1/library/media-{unique}")
         assert detail.status_code == 200

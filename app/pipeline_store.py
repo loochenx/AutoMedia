@@ -975,6 +975,17 @@ class SnapshotStore:
             "SELECT * FROM emby_media_snapshot ORDER BY title COLLATE NOCASE"
         ).fetchall()]
 
+    def library_options(self) -> List[Dict[str, Any]]:
+        """List snapshot libraries without contacting Emby."""
+        rows = self.conn.execute(
+            """SELECT server_id, library_id, COALESCE(library_name, library_id) AS library_name,
+                      COUNT(*) AS item_count
+                 FROM emby_media_snapshot
+                GROUP BY server_id, library_id, library_name
+                ORDER BY library_name COLLATE NOCASE, library_id"""
+        ).fetchall()
+        return [dict(row) for row in rows]
+
     def media_page(
         self,
         *,

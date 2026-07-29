@@ -33,6 +33,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setAuthenticated(session.authenticated);
         configureApi({ csrf: session.csrfToken });
       })
+      .catch(signedOut)
       .finally(() => setLoading(false));
   }, []);
 
@@ -46,8 +47,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = async () => {
-    await post("/api/v1/auth/logout");
-    signedOut();
+    try {
+      await post("/api/v1/auth/logout");
+    } catch {
+      // Clearing a local HttpOnly session view is still the safe outcome when
+      // the server is temporarily unreachable.
+    } finally {
+      signedOut();
+    }
   };
 
   return (

@@ -3,7 +3,8 @@ import { Archive, MoreHorizontal, RefreshCw, Search } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { Drawer } from "../components/Drawer";
-import { Empty, ErrorState, Loading, PageHeader, Status } from "../components/UI";
+import { ActionNotice, Empty, ErrorState, Loading, PageHeader, Status } from "../components/UI";
+import { useActionFeedback } from "../hooks";
 
 const refreshResultLabels: Record<string, string> = {
   eligible: "等待刷新",
@@ -16,11 +17,22 @@ const refreshResultLabels: Record<string, string> = {
   skipped: "已跳过",
 };
 
+const subscriptionStatusLabels: Record<string, string> = {
+  complete: "当前完整",
+  current_complete: "当前完整",
+  partial: "部分入库",
+  missing: "存在缺集",
+  importing: "入库中",
+  in_library: "已入库",
+  queued: "等待核对",
+};
+
 export function SubscriptionsPage() {
   const [params, setParams] = useSearchParams();
   const archived = params.get("archived") === "true";
   const selectedId = params.get("id");
   const client = useQueryClient();
+  const action = useActionFeedback();
   const list = useQuery({
     queryKey: ["subscriptions", archived],
     queryFn: () =>
@@ -33,8 +45,17 @@ export function SubscriptionsPage() {
     queryFn: () => api<any>(`/api/v1/subscriptions/${selectedId}`),
     enabled: Boolean(selectedId),
   });
-  const refresh = () =>
+  const refresh = () => {
     void client.invalidateQueries({ queryKey: ["subscriptions"] });
+    void client.invalidateQueries({ queryKey: ["subscription"] });
+  };
+  const updateParams = (mutate: (next: URLSearchParams) => void) => {
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      mutate(next);
+      return next;
+    });
+  };
   if (list.isLoading) return <Loading />;
   if (list.error) return <ErrorState error={list.error} />;
   const items = archived
@@ -51,9 +72,7 @@ export function SubscriptionsPage() {
             <input
               type="checkbox"
               checked={archived}
-              onChange={(event) =>
-                setParams(event.target.checked ? { archived: "true" } : {})
-              }
+              onChange={(event) => setParams(event.target.checked ? { archived: "true" } : {})}
             />
             显示已归档
           </label>
@@ -78,7 +97,7 @@ export function SubscriptionsPage() {
               </div>
               <Status
                 value={item.archivedAt ? "cancelled" : item.status || "queued"}
-                label={item.archivedAt ? "已归档" : item.status}
+                label={item.archivedAt ? "已归档" : subscriptionStatusLabels[item.status] || item.status}
               />
               <button
                 className="primary subtle"
@@ -89,7 +108,7 @@ export function SubscriptionsPage() {
               <button
                 className="icon-button"
                 aria-label="更多操作"
-                onClick={() => setParams({ id: item.id })}
+                onClick={() => setParams({ id: item.id, ...(archived ? { archived: "true" } : {}) })}
               >
                 <MoreHorizontal size={18} />
               </button>
@@ -101,8 +120,7 @@ export function SubscriptionsPage() {
         <Drawer
           title={detail.data?.title || "订阅详情"}
           onClose={() => {
-            params.delete("id");
-            setParams(params);
+            updateParams((next) => next.delete("id"));
           }}
         >
           {detail.isLoading ? (
@@ -130,17 +148,23 @@ export function SubscriptionsPage() {
               </div>
               <div className="button-row">
                 <button
-                  onClick={() =>
-                    void post(`/api/v1/subscriptions/${selectedId}/reconcile`)
-                  }
+                  disabled={action.busy}
+                  onClick={() => void action.run(async () => {
+                    const result = await post(`/api/v1/subscriptions/${selectedId}/reconcile`);
+                    refresh();
+                    return result;
+                  }, "已创建订阅核对作业，可在右下角查看进度")}
                 >
                   <RefreshCw size={16} />立即核对
                 </button>
                 {!detail.data?.archivedAt && (
                   <button
-                    onClick={() =>
-                      void post(`/api/v1/subscriptions/${selectedId}/prewarm`)
-                    }
+                    disabled={action.busy}
+                    onClick={() => void action.run(async () => {
+                      const result = await post(`/api/v1/subscriptions/${selectedId}/prewarm`);
+                      refresh();
+                      return result;
+                    }, "已创建资源预热作业，可在右下角查看进度")}
                   >
                     <Search size={16} />强制预热资源
                   </button>
@@ -148,27 +172,35 @@ export function SubscriptionsPage() {
                 {detail.data?.archivedAt ? (
                   <button
                     className="primary"
-                    onClick={() =>
-                      void post(`/api/v1/subscriptions/${selectedId}/restore`).then(
-                        refresh,
-                      )
-                    }
+                    disabled={action.busy}
+                    onClick={() => void action.run(async () => {
+                      const result = await post(`/api/v1/subscriptions/${selectedId}/restore`);
+                      refresh();
+                      return result;
+                    }, "订阅已恢复，并开始重新核对")}
                   >
                     恢复订阅
                   </button>
                 ) : (
                   <button
                     className="danger"
-                    onClick={() =>
-                      void api(`/api/v1/subscriptions/${selectedId}`, {
-                        method: "DELETE",
-                      }).then(refresh)
-                    }
+                    disabled={action.busy}
+                    onClick={() => {
+                      if (!confirm("归档后不再创建新的搜索任务，历史记录会保留。确认归档？")) return;
+                      void action.run(async () => {
+                        const result = await api(`/api/v1/subscriptions/${selectedId}`, {
+                          method: "DELETE",
+                        });
+                        refresh();
+                        return result;
+                      }, "订阅已归档，历史任务和资源记录仍被保留");
+                    }}
                   >
                     <Archive size={16} />归档
                   </button>
                 )}
               </div>
+              <ActionNotice feedback={action.feedback} />
             </div>
           )}
         </Drawer>

@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Play } from "lucide-react";
 import { api, post } from "../api";
-import { Empty, ErrorState, Loading, PageHeader, Status } from "../components/UI";
+import { ActionNotice, Empty, ErrorState, Loading, PageHeader, Status } from "../components/UI";
+import { useActionFeedback } from "../hooks";
 
 function displayTime(value?: string | null) {
   if (!value) return "暂无记录";
@@ -17,17 +18,21 @@ const automationLabels: Record<string, string> = {
 
 export function AutomationsPage() {
   const client = useQueryClient();
+  const action = useActionFeedback();
   const plans = useQuery({
     queryKey: ["automations"],
     queryFn: () => api<any[]>("/api/v1/automations"),
   });
   const toggle = async (plan: any) => {
-    await api(`/api/v1/automations/${plan.id}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled: !plan.enabled, cron: plan.cron }),
-    });
-    void client.invalidateQueries({ queryKey: ["automations"] });
+    await action.run(async () => {
+      const result = await api(`/api/v1/automations/${plan.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: !plan.enabled, cron: plan.cron }),
+      });
+      await client.invalidateQueries({ queryKey: ["automations"] });
+      return result;
+    }, plan.enabled ? "自动化计划已停用" : "自动化计划已启用");
   };
   return (
     <>
@@ -36,6 +41,7 @@ export function AutomationsPage() {
         title="自动化"
         description="这里只管理执行计划与手动运行；频道白名单归入集成管理。"
       />
+      <ActionNotice feedback={action.feedback} />
       {plans.isLoading ? <Loading /> : plans.error ? <ErrorState error={plans.error} /> : !plans.data?.length ? <Empty>暂无自动化计划</Empty> : (
         <section className="media-list">
           {plans.data.map((plan) => {
@@ -55,8 +61,8 @@ export function AutomationsPage() {
                     )}
                   </div>
                   <Status value={plan.enabled ? "ok" : "cancelled"} label={plan.enabled ? "已启用" : "已停用"} />
-                  <button onClick={() => void toggle(plan)}>{plan.enabled ? "停用" : "启用"}</button>
-                  <button className="primary" onClick={() => void post(`/api/v1/automations/${plan.id}/run`).then(() => client.invalidateQueries({ queryKey: ["automations"] }))}>
+                  <button disabled={action.busy} onClick={() => void toggle(plan)}>{plan.enabled ? "停用" : "启用"}</button>
+                  <button className="primary" disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/automations/${plan.id}/run`); await client.invalidateQueries({ queryKey: ["automations"] }); return result; }, "已创建自动化执行作业，可在右下角查看进度")}>
                     <Play size={15} />立即运行
                   </button>
                 </div>

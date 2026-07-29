@@ -39,6 +39,19 @@ export function ErrorState({ error }: { error: unknown }) {
   );
 }
 
+export function ActionNotice({
+  feedback,
+}: {
+  feedback?: { tone: "success" | "error"; message: string } | null;
+}) {
+  if (!feedback) return null;
+  return (
+    <p className={`action-notice ${feedback.tone}`} role="status" aria-live="polite">
+      {feedback.message}
+    </p>
+  );
+}
+
 export function Stat({
   label,
   value,

@@ -9,8 +9,10 @@ import {
 } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, configureApi, post } from "../api";
+import { ActionNotice } from "../components/UI";
 import type { AsyncJobResponse, JobSummary } from "../types";
 import { useAuth } from "./AuthContext";
+import { useActionFeedback } from "../hooks";
 
 const STORAGE_KEY = "mediavault.activeJobs.v1";
 const COLLAPSED_KEY = "mediavault.jobTracker.collapsed";
@@ -52,6 +54,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
     localStorage.getItem(COLLAPSED_KEY) === "true",
   );
   const completionTimers = useRef(new Map<string, number>());
+  const action = useActionFeedback();
 
   const track = (job: AsyncJobResponse) => {
     setTracked((current) => {
@@ -61,6 +64,10 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
   };
 
   useEffect(() => configureApi({ onJob: track }), []);
+  useEffect(() => () => {
+    completionTimers.current.forEach((timer) => window.clearTimeout(timer));
+    completionTimers.current.clear();
+  }, []);
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(tracked));
   }, [tracked]);
@@ -198,14 +205,19 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
                 <button onClick={() => navigate("/jobs")}>查看全部</button>
                 {sorted[0]?.canRetry && (
                   <button
+                    disabled={action.busy}
                     onClick={() =>
-                      void post(`/api/v1/jobs/${sorted[0].id}/retry`)
+                      void action.run(
+                        () => post(`/api/v1/jobs/${sorted[0].id}/retry`),
+                        "已重新进入任务队列",
+                      )
                     }
                   >
                     重试
                   </button>
                 )}
               </div>
+              <ActionNotice feedback={action.feedback} />
             </div>
           )}
         </aside>

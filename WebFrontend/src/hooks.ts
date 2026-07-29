@@ -1,4 +1,46 @@
+import { useCallback, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+
+export type ActionFeedback = {
+  tone: "success" | "error";
+  message: string;
+};
+
+function actionErrorMessage(reason: unknown) {
+  return reason instanceof Error ? reason.message : "操作失败，请稍后重试";
+}
+
+/**
+ * Small, page-local action state for user initiated writes.  Queries remain
+ * quiet, while buttons always get a visible result instead of failing through
+ * an unobserved promise.
+ */
+export function useActionFeedback() {
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<ActionFeedback | null>(null);
+
+  const run = useCallback(async <T,>(
+    operation: () => Promise<T>,
+    successMessage?: string,
+  ): Promise<T | undefined> => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const value = await operation();
+      if (successMessage) {
+        setFeedback({ tone: "success", message: successMessage });
+      }
+      return value;
+    } catch (reason) {
+      setFeedback({ tone: "error", message: actionErrorMessage(reason) });
+      return undefined;
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  return { busy, feedback, run, clearFeedback: () => setFeedback(null) };
+}
 
 export function useFilters<T extends Record<string, string>>(
   defaults: T,

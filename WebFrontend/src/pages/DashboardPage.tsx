@@ -2,12 +2,14 @@ import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, RefreshCw, Search, Server } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api, post } from "../api";
-import { ErrorState, Loading, PageHeader, Stat, Status } from "../components/UI";
+import { ActionNotice, ErrorState, Loading, PageHeader, Stat, Status } from "../components/UI";
+import { useActionFeedback } from "../hooks";
 
 type Dashboard = Record<string, any>;
 
 export function DashboardPage() {
   const navigate = useNavigate();
+  const action = useActionFeedback();
   const dashboard = useQuery({
     queryKey: ["dashboard"],
     queryFn: () => api<Dashboard>("/api/v1/dashboard"),
@@ -18,10 +20,22 @@ export function DashboardPage() {
     queryFn: () => api<Dashboard>("/api/v1/system/status"),
     refetchInterval: 15_000,
   });
+  const jobs = useQuery({
+    queryKey: ["job-summary"],
+    queryFn: () => api<Dashboard>("/api/v1/jobs/summary"),
+    refetchInterval: 15_000,
+  });
   if (dashboard.isLoading) return <Loading />;
   if (dashboard.error) return <ErrorState error={dashboard.error} />;
   const data = dashboard.data || {};
-  const task = data.tasks || {};
+  const jobModules = jobs.data?.modules || {};
+  const task = Object.values(jobModules).reduce(
+    (result: { waitingUser: number; failed: number }, module: any) => ({
+      waitingUser: result.waitingUser + Number(module?.waitingUser || 0),
+      failed: result.failed + Number(module?.failed || 0),
+    }),
+    { waitingUser: 0, failed: 0 },
+  );
   const connections = data.connections || {};
   const pansou = connections.pansou || {};
   const refresh = pansou.resourceRefresh || {};
@@ -47,7 +61,18 @@ export function DashboardPage() {
             </button>
             <button
               className="primary"
-              onClick={() => void post("/api/v1/library/sync")}
+              disabled={action.busy}
+              onClick={() =>
+                void action.run(async () => {
+                  const result = await post("/api/v1/library/sync");
+                  await Promise.all([
+                    dashboard.refetch(),
+                    jobs.refetch(),
+                    status.refetch(),
+                  ]);
+                  return result;
+                }, "已创建 Emby 同步作业，可在右下角查看进度")
+              }
             >
               <RefreshCw size={16} />同步 Emby
             </button>
@@ -69,6 +94,7 @@ export function DashboardPage() {
           <button onClick={() => navigate("/jobs")}>前往处理</button>
         </section>
       )}
+      <ActionNotice feedback={action.feedback} />
       <section className="stat-grid">
         <Stat label="订阅" value={data.stats?.subscriptions ?? 0} />
         <Stat label="入库任务" value={data.stats?.activeTasks ?? 0} />
@@ -107,20 +133,22 @@ export function DashboardPage() {
                 <article className="list-row" key={drive.id || drive.driveId}>
                   <div>
                     <strong>{drive.name || "115 网盘"}</strong>
-                    <p>{drive.queueLength || 0} 个请求排队</p>
+                    <p>{drive.queueDepth || 0} 个请求排队</p>
                   </div>
                   <Status
                     value={
-                      drive.circuitOpen
+                      drive.circuitState !== "closed"
                         ? "failed"
-                        : drive.configured === false
+                        : !drive.credentialConfigured || drive.credentialValid === false
                           ? "warning"
                           : "ok"
                     }
                     label={
-                      drive.circuitOpen
+                      drive.circuitState !== "closed"
                         ? "熔断中"
-                        : drive.configured === false
+                        : !drive.credentialConfigured
+                          ? "未配置凭证"
+                          : drive.credentialValid === false
                           ? "凭证失效"
                           : "正常"
                     }
