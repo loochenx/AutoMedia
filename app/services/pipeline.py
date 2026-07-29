@@ -897,7 +897,8 @@ class PipelineEngine:
                 )
                 self.store.fail(
                     task["id"], "transfer", "share_unavailable_uncertain",
-                    "115 未明确确认分享失效，资源已标记为疑似失效，可重新检测或重试",
+                    "115 未明确确认分享失效，资源已标记为疑似失效，可重新检测或重试；"
+                    f"{exc}",
                     True, TaskState.PENDING_SEARCH,
                 )
                 return

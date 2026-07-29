@@ -1,6 +1,7 @@
 import httpx
 import json
 import logging
+import re
 from typing import List, Dict, Any, Optional
 from urllib.parse import urlparse, parse_qs
 from app.services.pan115_guard import Pan115GuardRegistry
@@ -41,6 +42,17 @@ PERMANENT_SHARE_MESSAGES = {
     "分享已取消": "share_cancelled",
     "该分享已取消": "share_cancelled",
 }
+DUPLICATE_SHARE_ERRNOS = {"4100024"}
+
+
+def safe_share_response_code(payload: Dict[str, Any]) -> Optional[str]:
+    """Return a small diagnostic code without retaining a provider response body."""
+
+    for key in ("error_code", "errcode", "errno", "code"):
+        value = str(payload.get(key) or "").strip()
+        if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", value):
+            return value
+    return None
 
 
 def classify_share_failure(payload: Dict[str, Any]) -> str:
@@ -372,7 +384,6 @@ class Pan115Client:
             "share_code": share_code,
             "receive_code": receive_code,
             "cid": cid,
-            "file_id": "0",
             "is_check": "0"
         }
         resp = await self._request(
@@ -381,6 +392,9 @@ class Pan115Client:
         )
         r = resp.json()
         if not r.get("state"):
+            if safe_share_response_code(r) in DUPLICATE_SHARE_ERRNOS:
+                logger.info("115 share receive reported an already-received share")
+                return
             err_msg = str(r.get("error") or r.get("message") or "115 分享接收失败")
             if "重复" in err_msg or "已存在" in err_msg:
                 return
@@ -391,7 +405,11 @@ class Pan115Client:
             if failure in {"share_expired", "share_cancelled"}:
                 logger.warning("115 share receive rejected because the selected share is unavailable")
                 raise Pan115ShareInvalidError("115 分享链接已明确失效或取消", failure)
-            raise Pan115ShareUncertainError("115 未明确确认分享状态，已保留待复核")
+            code = safe_share_response_code(r)
+            suffix = f"（错误码 {code}）" if code else ""
+            raise Pan115ShareUncertainError(
+                f"115 分享接收被拒绝，未明确确认失效{suffix}"
+            )
 
     @staticmethod
     def _share_credentials(url: str) -> tuple[str, str]:

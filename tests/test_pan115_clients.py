@@ -38,6 +38,32 @@ def test_share_failure_classifier_and_file_model():
     assert CloudFile("1", "a", "/a", 2, False).to_dict()["isDirectory"] is False
 
 
+def test_share_receive_uses_compatible_payload_and_treats_duplicate_as_success(monkeypatch):
+    client = Pan115Client("drive-share-payload", "115", {"cookie": "UID=test"})
+    captured = {}
+
+    async def request(method, url, **kwargs):
+        captured.update({"method": method, "url": url, **kwargs})
+        return reply({"state": True})
+
+    monkeypatch.setattr(client, "_request", request)
+    asyncio.run(client.share_receive("share-code", "1234", "target-cid"))
+    assert captured["method"] == "POST"
+    assert captured["url"] == "https://webapi.115.com/share/receive"
+    assert captured["data"] == {
+        "share_code": "share-code",
+        "receive_code": "1234",
+        "cid": "target-cid",
+        "is_check": "0",
+    }
+
+    async def duplicate_request(*_args, **_kwargs):
+        return reply({"state": False, "errno": 4100024})
+
+    monkeypatch.setattr(client, "_request", duplicate_request)
+    asyncio.run(client.share_receive("share-code", "1234", "target-cid"))
+
+
 def test_pan115_read_write_and_share_surface(monkeypatch):
     client = Pan115Client("drive", "115", {"cookie": "UID=test"})
 
@@ -142,6 +168,12 @@ def test_pan115_failure_paths_and_directory_creation(monkeypatch):
             asyncio.run(client.share_receive("share", "", "0"))
         with pytest.raises(exc):
             asyncio.run(client.validate_share("https://115.com/s/share"))
+    invalid_request.message = "未知拒绝"
+    async def coded_unknown_request(*_args, **_kwargs):
+        return reply({"state": False, "errno": 500123})
+    monkeypatch.setattr(client, "_request", coded_unknown_request)
+    with pytest.raises(Pan115ShareUncertainError, match="500123"):
+        asyncio.run(client.share_receive("share", "", "0"))
     with pytest.raises(Exception):
         asyncio.run(client.direct_link("pc", "/x"))
     assert asyncio.run(client.ping()) is False
