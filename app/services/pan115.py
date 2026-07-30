@@ -2,7 +2,7 @@ import httpx
 import json
 import logging
 import re
-from typing import List, Dict, Any, Optional
+from typing import Callable, List, Dict, Any, Optional
 from urllib.parse import urlparse, parse_qs
 from app.services.pan115_guard import Pan115GuardRegistry
 
@@ -23,6 +23,33 @@ class Pan115AccessCodeError(RuntimeError):
 
 class Pan115ShareUncertainError(RuntimeError):
     """115 rejected a share request without an authoritative invalid state."""
+
+
+class Pan115DirectoryError(RuntimeError):
+    """A safe, stable directory-operation error for task events and logs."""
+
+    code = "directory_check_unconfirmed"
+
+    def __init__(self, detail: str):
+        super().__init__(detail)
+
+
+class Pan115DirectoryResponseError(Pan115DirectoryError):
+    """115 accepted a directory lookup but did not expose a usable directory ID."""
+
+    code = "directory_response_invalid"
+
+    def __init__(self):
+        super().__init__("115 目录响应格式异常")
+
+
+class Pan115DirectoryAlreadyExistsError(Pan115DirectoryError):
+    """A concurrent directory creation may have won; callers must re-read it."""
+
+    code = "directory_already_exists"
+
+    def __init__(self):
+        super().__init__("115 返回目录已存在")
 
 
 PERMANENT_SHARE_CODES = {
@@ -138,6 +165,7 @@ class Pan115Client:
         priority: int = 20,
         cache_key: Optional[str] = None,
         cache_ttl: float = 0,
+        cache_predicate: Optional[Callable[[httpx.Response], bool]] = None,
         **kwargs: Any,
     ) -> httpx.Response:
         """The only network entry point for authenticated 115 requests."""
@@ -151,6 +179,7 @@ class Pan115Client:
             priority=priority,
             cache_key=cache_key,
             cache_ttl=cache_ttl,
+            cache_predicate=cache_predicate,
         )
         response.raise_for_status()
         try:
@@ -299,6 +328,43 @@ class Pan115Client:
             ))
         return files
 
+    @staticmethod
+    def _directory_id(payload: Dict[str, Any]) -> Optional[str]:
+        """Read every documented directory-ID shape without accepting empty values."""
+        sources = [payload]
+        if isinstance(payload.get("data"), dict):
+            sources.append(payload["data"])
+        for source in sources:
+            for field in ("id", "cid", "file_id"):
+                value = source.get(field)
+                if isinstance(value, bool) or value is None:
+                    continue
+                if isinstance(value, (str, int)):
+                    directory_id = str(value).strip()
+                    if directory_id and directory_id.lower() not in {"none", "null", "undefined"}:
+                        return directory_id
+        return None
+
+    @classmethod
+    def _cacheable_directory_response(cls, response: httpx.Response) -> bool:
+        try:
+            payload = response.json()
+        except json.JSONDecodeError:
+            return False
+        return isinstance(payload, dict) and payload.get("state") in (True, 1) and bool(
+            cls._directory_id(payload)
+        )
+
+    @staticmethod
+    def _directory_not_found(payload: Dict[str, Any]) -> bool:
+        message = str(payload.get("error") or payload.get("message") or "").lower()
+        return any(token in message for token in ("不存在", "not exist", "not found"))
+
+    @staticmethod
+    def _directory_already_exists(payload: Dict[str, Any]) -> bool:
+        message = str(payload.get("error") or payload.get("message") or "").lower()
+        return any(token in message for token in ("已存在", "already exists", "already exist"))
+
     async def get_dir_id(self, path: str) -> str:
         clean_p = (path or "").replace("/根目录", "").strip()
         if not clean_p or clean_p == "/":
@@ -315,14 +381,17 @@ class Pan115Client:
             priority=15,
             cache_key=f"dir-id:{clean_p}",
             cache_ttl=600,
+            cache_predicate=self._cacheable_directory_response,
         )
         r = resp.json()
-        if r.get("state") in (True, 1) and r.get("id"):
-            return str(r["id"])
-        message = str(r.get("error") or r.get("message") or "unknown error")
-        if any(token in message.lower() for token in ("不存在", "not exist", "not found")):
+        if r.get("state") in (True, 1):
+            directory_id = self._directory_id(r)
+            if directory_id:
+                return directory_id
+            raise Pan115DirectoryResponseError()
+        if self._directory_not_found(r):
             raise FileNotFoundError(clean_p)
-        raise RuntimeError(f"115 directory check failed for path {clean_p}: {message}")
+        raise Pan115DirectoryError("115 未明确确认目录状态")
 
     async def mkdir(self, pid: str, cname: str) -> str:
         headers = self._apply_cookie({"Content-Type": "application/x-www-form-urlencoded"})
@@ -333,9 +402,17 @@ class Pan115Client:
         )
         r = resp.json()
         if r.get("state"):
-            self.guard.invalidate_cache(f"list:{pid}", f"folders:{pid}")
-            return str(r.get("cid") or r.get("id") or r.get("file_id"))
-        raise Exception(f"115 mkdir failed: {r.get('error') or r.get('errno')}")
+            directory_id = self._directory_id(r)
+            if not directory_id:
+                if self._directory_already_exists(r):
+                    raise Pan115DirectoryAlreadyExistsError()
+                raise Pan115DirectoryResponseError()
+            self.invalidate_directory_cache(pid)
+            self.invalidate_directory_cache(directory_id)
+            return directory_id
+        if self._directory_already_exists(r):
+            raise Pan115DirectoryAlreadyExistsError()
+        raise Pan115DirectoryError("115 未明确确认目录创建状态")
 
     async def ensure_dir_id(self, path: str) -> str:
         clean_p = (path or "").replace("/根目录", "").strip()
@@ -355,7 +432,12 @@ class Pan115Client:
                 try:
                     current_id = await self.get_dir_id(curr_path)
                 except FileNotFoundError:
-                    current_id = await self.mkdir(current_id, part)
+                    try:
+                        current_id = await self.mkdir(current_id, part)
+                    except Pan115DirectoryAlreadyExistsError:
+                        self.invalidate_directory_path_cache(curr_path)
+                        current_id = await self.get_dir_id(curr_path)
+                    self.invalidate_directory_path_cache(curr_path)
             return current_id
 
     async def rename_file(self, fid: str, new_name: str):
@@ -368,6 +450,14 @@ class Pan115Client:
 
     def invalidate_directory_cache(self, cid: str) -> None:
         self.guard.invalidate_cache(f"list:{cid}", f"folders:{cid}")
+
+    def invalidate_directory_path_cache(self, *paths: str) -> None:
+        for path in paths:
+            clean_p = (path or "").replace("/根目录", "").strip()
+            if clean_p and not clean_p.startswith("/"):
+                clean_p = "/" + clean_p
+            if clean_p:
+                self.guard.invalidate_cache(f"dir-id:{clean_p}")
 
     async def move_file_id(self, fid: str, to_cid: str):
         headers = self._apply_cookie({"Content-Type": "application/x-www-form-urlencoded"})

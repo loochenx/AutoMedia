@@ -23,7 +23,7 @@ from app.services.library_sync import EmbyLibrarySyncService
 from app.services.organizer import AutoOrganizer, VIDEO_EXTENSIONS
 from app.services.pan115 import (
     CloudFile, Pan115AccessCodeError, Pan115Client, Pan115ShareInvalidError,
-    Pan115ShareUncertainError,
+    Pan115ShareUncertainError, Pan115DirectoryError,
 )
 from app.services.pan115_guard import Pan115CircuitOpenError, Pan115CredentialError
 from app.services.strm import atomic_write_text
@@ -152,6 +152,8 @@ class PipelineEngine:
                             task["id"], self._stage(current["state"]), "non_retryable_error",
                             str(exc), False, self._resume_state(current["state"]),
                         )
+                    elif isinstance(exc, Pan115DirectoryError):
+                        self._schedule_business_retry(current, str(exc), exc.code)
                     else:
                         self._schedule_business_retry(current, str(exc))
                 except Exception:
@@ -792,7 +794,9 @@ class PipelineEngine:
             {"attempt_count": attempts}, utcnow() + timedelta(seconds=delay),
         )
 
-    def _schedule_business_retry(self, task: Dict[str, Any], detail: str) -> None:
+    def _schedule_business_retry(
+        self, task: Dict[str, Any], detail: str, error_code: str = "transient_error"
+    ) -> None:
         """Retry transient post-search stage failures without busy-looping.
 
         The 115 client still performs every request through its conservative
@@ -805,14 +809,17 @@ class PipelineEngine:
         resume = self._resume_state(task["state"])
         if attempts > len(delays):
             self.store.fail(
-                task["id"], stage, "automatic_retry_exhausted",
-                f"自动重试已用尽：{detail}", True, resume,
+                task["id"], stage,
+                "automatic_retry_exhausted"
+                if error_code == "transient_error"
+                else f"{error_code}_retry_exhausted",
+                f"自动重试已用尽：[{error_code}] {detail}", True, resume,
             )
             return
         delay = delays[attempts - 1]
         self.store.transition(
             task["id"], resume, stage,
-            f"临时错误，将在 {delay // 60} 分钟后自动重试：{detail}",
+            f"临时错误，将在 {delay // 60} 分钟后自动重试：[{error_code}] {detail}",
             {"attempt_count": attempts}, utcnow() + timedelta(seconds=delay),
         )
 

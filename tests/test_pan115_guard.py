@@ -105,6 +105,54 @@ def test_guard_cache_can_be_invalidated_after_write(tmp_path):
     assert asyncio.run(scenario()) == (1, 1, 2)
 
 
+def test_guard_does_not_cache_directory_failures_or_unparsed_success(tmp_path):
+    async def scenario():
+        coordinator = Pan115RequestCoordinator("drive-dir-cache", database(tmp_path))
+        responses = iter([
+            {"state": False, "message": "不存在"},
+            {"state": True, "data": {}},
+            {"state": True, "data": {"cid": "safe-cid"}},
+        ])
+        calls = {"count": 0}
+
+        async def operation():
+            calls["count"] += 1
+            return next(responses)
+
+        def predicate(payload):
+            return bool(
+                isinstance(payload, dict)
+                and payload.get("state")
+                and isinstance(payload.get("data"), dict)
+                and payload["data"].get("cid")
+            )
+        first = await coordinator.execute(
+            operation, cache_key="dir-id:/Media", cache_ttl=600,
+            cache_predicate=predicate,
+        )
+        second = await coordinator.execute(
+            operation, cache_key="dir-id:/Media", cache_ttl=600,
+            cache_predicate=predicate,
+        )
+        third = await coordinator.execute(
+            operation, cache_key="dir-id:/Media", cache_ttl=600,
+            cache_predicate=predicate,
+        )
+        cached = await coordinator.execute(
+            operation, cache_key="dir-id:/Media", cache_ttl=600,
+            cache_predicate=predicate,
+        )
+        await coordinator.close()
+        return first, second, third, cached, calls["count"]
+
+    first, second, third, cached, calls = asyncio.run(scenario())
+    assert first["state"] is False
+    assert second["data"] == {}
+    assert third["data"]["cid"] == "safe-cid"
+    assert cached == third
+    assert calls == 3
+
+
 def test_unavailable_share_never_enters_transfer_polling(monkeypatch):
     response = httpx.Response(
         200,

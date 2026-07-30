@@ -8,7 +8,7 @@ from app.db import CloudDriveRepo, Database, MediaServerRepo, SubscriptionRepo
 from app.domain import TaskState
 from app.job_center import JobCenter
 from app.pipeline_store import iso, utcnow
-from app.services.pan115 import CloudFile
+from app.services.pan115 import CloudFile, Pan115DirectoryResponseError
 from app.services.pipeline import PipelineEngine, parse_iso
 
 
@@ -156,6 +156,46 @@ def test_pipeline_movie_full_stage_workflow(monkeypatch, tmp_path):
     )
     asyncio.run(engine._confirm_emby(task))
     assert engine.store.get_task(task["id"])["state"] == TaskState.COMPLETED.value
+    conn.close()
+
+
+def test_directory_failure_manual_retry_resumes_only_organize(monkeypatch, tmp_path):
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("movie-directory-retry")
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    engine.store.transition(task["id"], TaskState.SEARCHING, "search", "测试")
+    engine.store.transition(task["id"], TaskState.PENDING_TRANSFER, "search", "测试")
+    engine.store.transition(task["id"], TaskState.TRANSFERRING, "transfer", "测试")
+    engine.store.transition(
+        task["id"], TaskState.PENDING_ORGANIZE, "transfer", "测试",
+        {"cloud_file_id": "file-1", "cloud_path": "/incoming/raw.mkv"},
+    )
+    engine.store.fail(
+        task["id"], "organize", "directory_response_invalid_retry_exhausted",
+        "自动重试已用尽：[directory_response_invalid] 115 目录响应格式异常",
+        True, TaskState.PENDING_ORGANIZE,
+    )
+    retried = engine.store.retry(task["id"])
+    assert retried["state"] == TaskState.PENDING_ORGANIZE.value
+
+    engine.organizer.organize_task_file = AsyncMock(return_value={
+        "cloudPath": "/Media/电影/测试电影/测试电影.mkv",
+    })
+    engine._search = AsyncMock()
+    engine._submit_transfer = AsyncMock()
+    monkeypatch.setattr(
+        engine, "_drive", lambda _drive_id: ({"id": "drive"}, SimpleNamespace()),
+    )
+    asyncio.run(engine.process(retried))
+    assert engine.organizer.organize_task_file.await_count == 1
+    engine._search.assert_not_awaited()
+    engine._submit_transfer.assert_not_awaited()
+    assert engine.store.get_task(task["id"])["state"] == TaskState.PENDING_STRM.value
+
+    failure = Pan115DirectoryResponseError()
+    assert failure.code == "directory_response_invalid"
+    assert "响应格式异常" in str(failure)
     conn.close()
 
 

@@ -45,6 +45,7 @@ class _QueueItem:
     future: asyncio.Future = field(compare=False)
     cache_key: Optional[str] = field(default=None, compare=False)
     cache_ttl: float = field(default=0, compare=False)
+    cache_predicate: Optional[Callable[[Any], bool]] = field(default=None, compare=False)
 
 
 class Pan115RequestCoordinator:
@@ -161,6 +162,7 @@ class Pan115RequestCoordinator:
         priority: int = 20,
         cache_key: Optional[str] = None,
         cache_ttl: float = 0,
+        cache_predicate: Optional[Callable[[Any], bool]] = None,
     ) -> Any:
         if self.closed:
             raise RuntimeError("115 request coordinator is closed")
@@ -189,6 +191,7 @@ class Pan115RequestCoordinator:
             future,
             cache_key,
             cache_ttl,
+            cache_predicate,
         )
         if cache_key:
             self.inflight[cache_key] = future
@@ -234,7 +237,11 @@ class Pan115RequestCoordinator:
                         delay = self.RETRY_DELAYS[attempt] + random.uniform(0.0, 1.0)
                         logger.warning("115 transient request failure; retrying in %.1fs: %s", delay, exc)
                         await asyncio.sleep(delay)
-                if item.cache_key and item.cache_ttl > 0:
+                if (
+                    item.cache_key
+                    and item.cache_ttl > 0
+                    and (item.cache_predicate is None or item.cache_predicate(result))
+                ):
                     self.cache[item.cache_key] = (time.monotonic() + item.cache_ttl, result)
                 if not item.future.done():
                     item.future.set_result(result)

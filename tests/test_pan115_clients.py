@@ -8,6 +8,7 @@ import app.services.pan115 as pan_module
 from app.services.pan115 import (
     CloudFile,
     CloudProviderUnsupportedError,
+    Pan115DirectoryResponseError,
     OpenListClient,
     Pan115AccessCodeError,
     Pan115Client,
@@ -177,6 +178,44 @@ def test_pan115_failure_paths_and_directory_creation(monkeypatch):
     with pytest.raises(Exception):
         asyncio.run(client.direct_link("pc", "/x"))
     assert asyncio.run(client.ping()) is False
+
+
+@pytest.mark.parametrize("payload, expected", [
+    ({"state": True, "id": "top-id"}, "top-id"),
+    ({"state": True, "cid": "top-cid"}, "top-cid"),
+    ({"state": True, "file_id": "top-file-id"}, "top-file-id"),
+    ({"state": True, "data": {"cid": "nested-cid"}}, "nested-cid"),
+])
+def test_directory_id_accepts_115_response_shapes(monkeypatch, payload, expected):
+    client = Pan115Client(f"drive-directory-{expected}", "115", {})
+    monkeypatch.setattr(client, "_request", AsyncMock(return_value=reply(payload)))
+    assert asyncio.run(client.get_dir_id("/Media/剧集")) == expected
+
+
+def test_directory_format_error_never_creates_a_path(monkeypatch):
+    client = Pan115Client("drive-directory-format", "115", {})
+    request = AsyncMock(return_value=reply({"state": True, "data": {}}))
+    monkeypatch.setattr(client, "_request", request)
+    with pytest.raises(Pan115DirectoryResponseError) as caught:
+        asyncio.run(client.ensure_dir_id("/Media/剧集"))
+    assert caught.value.code == "directory_response_invalid"
+    assert str(caught.value) == "115 目录响应格式异常"
+    assert request.await_count == 1
+
+
+def test_directory_already_exists_is_re_read_before_continuing(monkeypatch):
+    client = Pan115Client("drive-directory-exists", "115", {})
+    monkeypatch.setattr(client.guard, "invalidate_cache", lambda *_args: None)
+    responses = iter([
+        reply({"state": False, "message": "不存在"}),
+        reply({"state": False, "message": "不存在"}),
+        reply({"state": False, "message": "目录已存在"}),
+        reply({"state": True, "data": {"file_id": "existing-cid"}}),
+    ])
+    request = AsyncMock(side_effect=lambda *_args, **_kwargs: next(responses))
+    monkeypatch.setattr(client, "_request", request)
+    assert asyncio.run(client.ensure_dir_id("/Media")) == "existing-cid"
+    assert request.await_count == 4
 
 
 class FakeOpenListHTTP:

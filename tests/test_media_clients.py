@@ -269,6 +269,28 @@ def test_library_sync_organizer_and_telegram_notification(monkeypatch, tmp_path)
     drive.rename_file.assert_awaited_once()
     drive.move_file_id.assert_awaited_once()
 
+    completed_drive = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="target-cid"),
+        list=AsyncMock(return_value=[CloudFile(
+            "f1", "测试剧 - S01E02.mkv", "/Media/剧集/测试剧/Season 01/测试剧 - S01E02.mkv",
+            10, False,
+        )]),
+        rename_file=AsyncMock(),
+        move_file_id=AsyncMock(),
+        invalidate_directory_cache=lambda _cid: None,
+        invalidate_directory_path_cache=lambda _path: None,
+    )
+    resumed = asyncio.run(AutoOrganizer().organize_task_file(
+        completed_drive,
+        CloudFile("f1", "raw.mkv", "/incoming/raw.mkv", 10, False),
+        {"title": "测试剧", "media_kind": "tv", "season": 1, "episode": 2},
+        "剧集",
+        "/Media",
+    ))
+    assert resumed["cloudPath"].endswith("S01E02.mkv")
+    completed_drive.rename_file.assert_not_awaited()
+    completed_drive.move_file_id.assert_not_awaited()
+
     CredentialStore.save({
         "telegram.bot.token": "bot-token",
         "telegram.bot.chat.default": "chat-id",
