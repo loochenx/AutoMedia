@@ -232,7 +232,7 @@ function TelegramSource() {
     return result;
   }, "频道白名单已保存");
   const indexRecent = () => {
-    if (!confirm("将读取所有已启用频道最近 30 天的消息，并只保存其中的 115 分享资源。不会请求 115、PanSou 或自动转存。确认开始吗？")) return;
+    if (!confirm("将读取所有已启用频道最近 30 天的消息，并只保存可规范化的 115 分享资源。不会请求 115、PanSou 或自动转存。确认开始吗？")) return;
     void action.run(async () => {
       const result = await post("/api/v1/telegram/index/recent");
       await recentIndex.refetch();
@@ -249,7 +249,22 @@ function TelegramSource() {
       <section className="panel">
         <div className="panel-head"><h2>频道白名单</h2><span>{channels.data?.filter((channel) => channel.enabled).length || 0} 个已启用频道</span></div>
         {!authorized ? <Empty>登录 Telegram 资源账号后，才能验证并维护频道白名单。</Empty> : <>
-          <div className="detail-stack"><p>完整索引仅读取最近 30 天的频道消息，收录 115 分享链接并在本地资源库去重；不会发起 115、PanSou 或自动转存请求。</p><div className="button-row"><button className="primary" disabled={action.busy || !channels.data?.some((channel) => channel.enabled)} onClick={indexRecent}>导入近 30 天全部 115 资源</button>{recentIndex.data?.jobId && <span className="muted">已处理 {recentIndex.data.processedCount || 0} 条消息 · 收集 {recentIndex.data.resourceCount || 0} 个链接 · 新增 {recentIndex.data.uniqueResourceCount || 0} 个资源</span>}</div></div>
+          <div className="detail-stack">
+            <p>完整索引仅读取最近 30 天的频道消息，收录可转存的 115 分享链接并在本地资源库去重；不会发起 115、PanSou 或自动转存请求。</p>
+            <div className="button-row">
+              <button className="primary" disabled={action.busy || !channels.data?.some((channel) => channel.enabled)} onClick={indexRecent}>导入近 30 天全部 115 资源</button>
+              {recentIndex.data?.jobId && <span className="muted">{recentIndex.data.state === "queued" ? "已安全处理一批，排队继续" : recentIndex.data.state === "waiting_retry" ? "遇到临时错误，等待重试" : recentIndex.data.state === "completed" ? "索引完成" : recentIndex.data.state === "cancelled" ? "该索引已被新规则替代" : "正在索引"} · 已处理 {recentIndex.data.processedCount || 0} 条消息 · 收集 {recentIndex.data.resourceCount || 0} 个链接 · 新增 {recentIndex.data.uniqueResourceCount || 0} 个资源</span>}
+            </div>
+            {recentIndex.data?.jobId && <>
+              <div className="stat-grid compact">
+                <div><span>正文命中</span><strong>{recentIndex.data.bodyLinkCount || 0}</strong></div>
+                <div><span>实体命中</span><strong>{recentIndex.data.entityLinkCount || 0}</strong></div>
+                <div><span>按钮命中</span><strong>{recentIndex.data.buttonLinkCount || 0}</strong></div>
+                <div><span>未解析 115 引用</span><strong>{recentIndex.data.unresolved115Count || 0}</strong></div>
+              </div>
+              {!!recentIndex.data.channels?.length && <details className="index-diagnostics"><summary>查看各频道索引进度</summary><div className="list">{recentIndex.data.channels.map((channel: any) => <article className="list-row" key={channel.id}><div><strong>{channel.title || channel.id}</strong><p>{channel.state === "pending" ? "排队继续" : channel.state === "running" ? "正在读取" : channel.state === "completed" ? "已完成" : channel.state === "cancelled" ? "已替代" : channel.state} · 已处理 {channel.processedCount || 0} 条 · 可用分享 {channel.resourceCount || 0} · 未解析引用 {channel.unresolved115Count || 0}</p></div><span className="muted">正文 {channel.bodyLinkCount || 0} · 实体 {channel.entityLinkCount || 0} · 按钮 {channel.buttonLinkCount || 0}</span></article>)}</div></details>}
+            </>}
+          </div>
           <form className="stack-form" onSubmit={preview}><textarea value={raw} onChange={(event) => setRaw(event.target.value)} placeholder="@channel、t.me 链接、-100 Channel ID 或私有邀请链接" /><button disabled={action.busy || !raw.trim()}>解析频道</button></form>
           {!!previews.length && <div className="list channel-preview">{previews.map((item, index) => <article className="list-row" key={`${item.channelId || item.raw || "channel"}-${index}`}><div><strong>{item.title || item.display || item.raw}</strong><p>{item.status || "已识别"}{item.reason ? ` · ${item.reason}` : ""}</p></div><Status value={item.canSave ? "ok" : "warning"} label={item.canSave ? "可保存" : "需处理"} /></article>)}<button className="primary" disabled={action.busy || !previews.some((item) => item.canSave)} onClick={saveChannels}>确认保存可用频道</button></div>}
           <ActionNotice feedback={action.feedback} />

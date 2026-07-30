@@ -7,6 +7,7 @@ from app.migrations.v18_structured_resource_catalog import apply as apply_v18
 from app.migrations.v19_subscription_resource_refresh import apply as apply_v19
 from app.migrations.v20_resource_origin_dedupe import apply as apply_v20
 from app.migrations.v21_telegram_recent_index import apply as apply_v21
+from app.migrations.v22_telegram_index_diagnostics import apply as apply_v22
 
 
 def run_post_v15_migrations(
@@ -25,3 +26,5 @@ def run_post_v15_migrations(
         apply_v20(conn)
     if "v21_telegram_recent_index" not in versions:
         apply_v21(conn)
+    if "v22_telegram_index_diagnostics" not in versions:
+        apply_v22(conn)

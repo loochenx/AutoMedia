@@ -245,6 +245,46 @@ class JobStore:
             )
         return self.get(job_id)
 
+    def defer(self, job_id: str, stage: str, detail: str, next_run_at: str) -> Dict[str, Any]:
+        """Yield a successful bounded batch without presenting it as a retry."""
+        job = self.get(job_id)
+        with self.conn:
+            self.conn.execute(
+                """UPDATE job_run SET state = 'queued', stage = ?, next_run_at = ?,
+                   lease_until = NULL, failure_code = NULL, failure_detail = NULL,
+                   updated_at = ? WHERE id = ?""",
+                (stage, next_run_at, iso(), job_id),
+            )
+            self._event_locked(job_id, job["state"], "queued", stage, detail)
+        return self.get(job_id)
+
+    def supersede_legacy_recent_indexes(self, extractor_version: str) -> int:
+        """Retire only imports created by an older parser; preserve their audit trail."""
+        rows = self.conn.execute(
+            """SELECT id, metadata_json, state FROM job_run
+               WHERE kind = 'telegram_recent_index'
+                 AND state IN ('queued', 'running', 'waiting_user', 'waiting_retry')"""
+        ).fetchall()
+        replaced = 0
+        now = iso()
+        with self.conn:
+            for row in rows:
+                metadata = _json(row["metadata_json"])
+                if metadata.get("extractorVersion") == extractor_version:
+                    continue
+                self.conn.execute(
+                    """UPDATE job_run SET state = 'cancelled', stage = 'superseded',
+                       cancel_requested = 1, next_run_at = NULL, lease_until = NULL,
+                       completed_at = ?, updated_at = ? WHERE id = ?""",
+                    (now, now, row["id"]),
+                )
+                self._event_locked(
+                    row["id"], row["state"], "cancelled", "superseded",
+                    "已被 Telegram 链接提取规则修复替代，历史进度与事件已保留",
+                )
+                replaced += 1
+        return replaced
+
     def request_cancel(self, job_id: str) -> Dict[str, Any]:
         job = self.get(job_id)
         if job["state"] == "queued":
@@ -380,11 +420,15 @@ class JobCenter:
     def start(self) -> None:
         if self.worker_task and not self.worker_task.done():
             return
+        replaced = self.store.supersede_legacy_recent_indexes("v2")
         recovered = self.store.recover()
         if recovered:
             logger.info("Recovered %s unified jobs", recovered)
         self.closed = False
         self.worker_task = asyncio.create_task(self._worker(), name="job-worker")
+        if replaced:
+            self.enqueue_telegram_recent_index("migration")
+            logger.info("Queued a clean Telegram recent index after replacing %s legacy jobs", replaced)
 
     async def stop(self) -> None:
         self.closed = True
@@ -501,7 +545,11 @@ class JobCenter:
                    else "Telegram 近 30 天 115 资源入库"),
             source=source, target_type="telegram_channel", target_id=channel_id or "enabled",
             mode="recent_30d", priority=30 if source == "manual" else 60,
-            metadata={"sinceAt": since_at, "channelId": channel_id},
+            metadata={
+                "sinceAt": since_at,
+                "channelId": channel_id,
+                "extractorVersion": "v2",
+            },
             progress_unit="消息", indeterminate=True,
         ))
 
@@ -645,6 +693,10 @@ class JobCenter:
                 job["id"], "telegram_recent_index", str(channel["id"]), "blocking",
                 str(channel.get("title") or "Telegram 频道"),
             )
+        if self.store.cancelled(job["id"]):
+            self.telegram.cancel_recent_index(job["id"])
+            self.store.finish(job["id"], "cancelled", "Telegram 索引已在安全批次边界停止")
+            raise _JobDeferred()
         classified = {"bindings": 0}
         if int(result.get("chunkResourceCount") or 0):
             # This is local classification only.  It refreshes waiting task
@@ -655,6 +707,18 @@ class JobCenter:
         unique = int(result.get("uniqueResourceCount") or 0)
         if result.get("state") == "failed":
             raise RuntimeError("Telegram 近 30 天索引有频道连续失败")
+        if result.get("state") == "cancelled":
+            self.store.finish(job["id"], "cancelled", "Telegram 索引已取消")
+            raise _JobDeferred()
+        if result.get("state") == "waiting_retry":
+            next_run_at = str(result.get("nextRunAt") or iso(
+                utcnow() + timedelta(seconds=30)
+            ))
+            self.store.finish(
+                job["id"], "waiting_retry", "Telegram 索引遇到临时错误，稍后重试",
+                failure_code="telegram_temporary_error", next_run_at=next_run_at,
+            )
+            raise _JobDeferred()
         if result.get("state") == "completed":
             self.store.progress(
                 job["id"], "classify",
@@ -676,9 +740,9 @@ class JobCenter:
             f"已处理 {processed} 条消息，收集 {resources} 个 115 链接，新增 {unique} 个资源",
             processed, None, indeterminate=True,
         )
-        self.store.finish(
-            job["id"], "waiting_retry", "Telegram 索引将在下一个安全批次继续",
-            next_run_at=next_run_at,
+        self.store.defer(
+            job["id"], "index", "已安全处理一批消息，排队继续读取",
+            next_run_at,
         )
         raise _JobDeferred()
 

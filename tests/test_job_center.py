@@ -86,6 +86,80 @@ def test_job_lease_recovery_safe_cancel_retry_and_retention(tmp_path):
         store.get(old["id"])
 
 
+def test_recent_index_defer_and_legacy_replacement_preserve_history(tmp_path):
+    connection = database(tmp_path)
+    store = JobStore(connection)
+    legacy = store.enqueue(
+        module="sync", kind="telegram_recent_index", title="旧导入", source="manual",
+        target_type="telegram_channel", target_id="enabled", mode="recent_30d",
+        metadata={"sinceAt": "2026-01-01T00:00:00+00:00"},
+    )["job"]
+    active = store.acquire()
+    deferred = store.defer(active["id"], "index", "安全分页继续", iso(utcnow() + timedelta(seconds=2)))
+    assert deferred["state"] == "queued"
+    assert store.supersede_legacy_recent_indexes("v2") == 1
+    retired = store.get(legacy["id"])
+    assert retired["state"] == "cancelled"
+    assert retired["stage"] == "superseded"
+    assert store.events(legacy["id"])[-1]["stage"] == "superseded"
+
+
+def test_job_center_start_replaces_legacy_recent_index_and_queues_clean_run(tmp_path):
+    connection = database(tmp_path)
+
+    async def scenario():
+        center = JobCenter(connection, SimpleNamespace(), SimpleNamespace())
+        legacy = center.store.enqueue(
+            module="sync", kind="telegram_recent_index", title="旧导入", source="manual",
+            target_type="telegram_channel", target_id="enabled", mode="recent_30d",
+            metadata={"sinceAt": "2026-01-01T00:00:00+00:00"},
+        )["job"]
+        center.start()
+        assert center.store.get(legacy["id"])["state"] == "cancelled"
+        replacement = connection.execute(
+            """SELECT metadata_json, source FROM job_run
+               WHERE kind = 'telegram_recent_index' AND id != ?""",
+            (legacy["id"],),
+        ).fetchone()
+        assert replacement["source"] == "migration"
+        assert '"extractorVersion": "v2"' in replacement["metadata_json"]
+        await center.stop()
+
+    asyncio.run(scenario())
+
+
+def test_recent_index_temporary_error_uses_retry_state(tmp_path):
+    connection = database(tmp_path)
+
+    class Telegram:
+        def prepare_recent_index(self, *_args):
+            return {}
+
+        async def process_recent_index_chunk(self, *_args, **_kwargs):
+            return {
+                "state": "waiting_retry",
+                "processedCount": 100,
+                "resourceCount": 0,
+                "uniqueResourceCount": 0,
+                "nextRunAt": iso(utcnow() + timedelta(seconds=30)),
+                "channels": [],
+            }
+
+    center = JobCenter(connection, SimpleNamespace(), Telegram())
+    job_id = center.enqueue_telegram_recent_index()["jobId"]
+
+    async def scenario():
+        acquired = center.store.acquire()
+        with pytest.raises(Exception) as deferred:
+            await center._telegram_recent_index(acquired)
+        assert type(deferred.value).__name__ == "_JobDeferred"
+
+    asyncio.run(scenario())
+    job = center.store.get(job_id)
+    assert job["state"] == "waiting_retry"
+    assert job["failure_code"] == "telegram_temporary_error"
+
+
 def test_media_pipeline_is_adapted_without_copying(tmp_path):
     connection = database(tmp_path)
     subscription = {

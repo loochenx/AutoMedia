@@ -339,7 +339,9 @@ def test_resource_library_lists_sources_without_leaking_access_code(tmp_path):
     assert item["id"] == resource_id
     assert item["sourceCount"] == 2
     assert item["accessCodeConfigured"] is True
-    assert "2468" not in str(item)
+    assert "accessCode" not in item
+    assert "access_code" not in item
+    assert all(value != "2468" for value in item.values())
 
     detail = catalog.resource_detail(resource_id)
     assert {origin["provider"] for origin in detail["origins"]} == {

@@ -53,7 +53,7 @@ def test_v16_v17_migrations_and_indexes_are_present():
             "SELECT version FROM schema_migration"
         ).fetchall()
     }
-    assert {"v16_subscription_archive", "v17_read_model_indexes"} <= versions
+    assert {"v16_subscription_archive", "v17_read_model_indexes", "v22_telegram_index_diagnostics"} <= versions
     columns = {
         row["name"]
         for row in main.services.db_conn.execute(

@@ -241,13 +241,17 @@ def test_recent_index_scans_all_messages_in_window_and_resumes_pages(monkeypatch
     service.prepare_recent_index(parent_id, (now - timedelta(days=30)).isoformat())
 
     first = asyncio.run(service.process_recent_index_chunk(parent_id))
-    assert first["state"] in {"running", "waiting_retry"}
+    assert first["state"] in {"running", "queued"}
     assert first["processedCount"] == 100
+    assert first["bodyLinkCount"] == 100
+    assert first["entityLinkCount"] == 0
+    assert first["buttonLinkCount"] == 0
     second = asyncio.run(service.process_recent_index_chunk(parent_id))
     assert second["state"] == "completed"
     assert second["processedCount"] == 150
     assert second["resourceCount"] == 150
     assert second["uniqueResourceCount"] == 150
+    assert second["unresolved115Count"] == 0
     assert conn.execute("SELECT COUNT(*) FROM telegram_message").fetchone()[0] == 150
     assert conn.execute(
         "SELECT COUNT(*) FROM resource_origin WHERE provider = 'telegram'"
@@ -257,6 +261,75 @@ def test_recent_index_scans_all_messages_in_window_and_resumes_pages(monkeypatch
         "SELECT COUNT(*) FROM resource_item WHERE share_url LIKE '%too-old%'"
     ).fetchone()[0] == 0
     assert channel["id"] == second["channels"][0]["id"]
+    conn.close()
+
+
+def test_recent_index_keeps_existing_origin_when_an_edited_message_has_no_share(monkeypatch, tmp_path):
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    now = datetime.now(timezone.utc)
+    original = SimpleNamespace(
+        id=20, date=now, edit_date=None,
+        message="资源 https://115.com/s/keep-origin", entities=[], buttons=[], reply_to_msg_id=None,
+    )
+    client = FakeTelegramClient([original])
+    service.client = client
+    service.upsert_channels([service._channel_preview(client.entity, "available")])
+    service.prepare_recent_index("keep-first", (now - timedelta(days=30)).isoformat())
+    asyncio.run(service.process_recent_index_chunk("keep-first"))
+    origin_id = conn.execute("SELECT id FROM resource_origin WHERE provider = 'telegram'").fetchone()[0]
+
+    edited = SimpleNamespace(
+        id=20, date=now, edit_date=now,
+        message="资源说明已更新", entities=[], buttons=[], reply_to_msg_id=None,
+    )
+    service.client = FakeTelegramClient([edited])
+    service.prepare_recent_index("keep-second", (now - timedelta(days=30)).isoformat())
+    second = asyncio.run(service.process_recent_index_chunk("keep-second"))
+    assert second["resourceCount"] == 0
+    assert conn.execute(
+        "SELECT enabled FROM resource_origin WHERE id = ?", (origin_id,)
+    ).fetchone()[0] == 1
+    conn.close()
+
+
+def test_recent_index_distinguishes_pagination_from_temporary_retry(monkeypatch, tmp_path):
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    service.client = FakeTelegramClient()
+    service.upsert_channels([service._channel_preview(service.client.entity, "available")])
+    service.prepare_recent_index("retry-parent", datetime.now(timezone.utc).isoformat())
+    with conn:
+        conn.execute(
+            """UPDATE telegram_recent_index_channel SET next_run_at = ?,
+               last_error_code = 'flood_wait' WHERE parent_job_id = ?""",
+            (datetime.now(timezone.utc).isoformat(), "retry-parent"),
+        )
+    status = service.recent_index_status("retry-parent")
+    assert status["state"] == "waiting_retry"
+    assert status["nextRunAt"]
+    conn.close()
+
+
+def test_recent_index_caches_channel_entity_and_cancels_at_batch_boundary(monkeypatch, tmp_path):
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    monkeypatch.setattr("app.services.telegram_source.RECENT_INDEX_PAGE_DELAY_SECONDS", 0)
+    now = datetime.now(timezone.utc)
+    messages = [
+        SimpleNamespace(
+            id=500 - index, date=now - timedelta(minutes=index), edit_date=None,
+            message="普通消息", entities=[], buttons=[], reply_to_msg_id=None,
+        )
+        for index in range(120)
+    ]
+    client = FakeTelegramClient(messages)
+    client.get_entity = AsyncMock(return_value=client.entity)
+    service.client = client
+    service.upsert_channels([service._channel_preview(client.entity, "available")])
+    service.prepare_recent_index("cancel-parent", (now - timedelta(days=30)).isoformat())
+    first = asyncio.run(service.process_recent_index_chunk("cancel-parent"))
+    assert first["state"] == "queued"
+    second = asyncio.run(service.process_recent_index_chunk("cancel-parent", cancel_check=lambda: True))
+    assert second["state"] == "cancelled"
+    assert client.get_entity.await_count == 1
     conn.close()
 
 

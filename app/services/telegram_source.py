@@ -1,12 +1,16 @@
 import asyncio
 import hashlib
+import html
 import json
 import logging
 import os
 import re
 import sqlite3
+import time
+import unicodedata
 import uuid
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
@@ -46,12 +50,29 @@ SHARE_RE = re.compile(
     r"115cdn\.cn|anxia\.com)/s/[A-Za-z0-9_-]+(?:\?[^\s<>'\"]*)?|code115://[A-Za-z0-9_-]+",
     re.I,
 )
+HOSTED_115_RE = re.compile(
+    r"(?:https?://)?(?:www\.)?(?:115\.com|115\.cn|115cdn\.com|115p\.com|"
+    r"115cdn\.cn|anxia\.com)(?:/[^\s<>'\"]*)?",
+    re.I,
+)
 ACCESS_RE = re.compile(
     r"(?:提取码|访问码|密码|口令|pwd|password)\s*[:：=]?\s*([A-Za-z0-9]{4,12})",
     re.I,
 )
 RECENT_INDEX_BATCH_SIZE = 100
 RECENT_INDEX_PAGE_DELAY_SECONDS = 2
+CHANNEL_ENTITY_CACHE_SECONDS = 600
+
+
+@dataclass(frozen=True)
+class TelegramLinkExtraction:
+    """Safe, in-memory classification of one Telegram message's links."""
+
+    share_urls: List[str]
+    body_count: int = 0
+    entity_count: int = 0
+    button_count: int = 0
+    unresolved_115_count: int = 0
 
 
 def _safe_mode(path: Path, mode: int) -> None:
@@ -118,6 +139,7 @@ class TelegramSourceService:
         self._qr: Any = None
         self._qr_waiter: Optional[asyncio.Task] = None
         self._lock = asyncio.Lock()
+        self._channel_entities: Dict[str, tuple[float, Any]] = {}
 
     def _credentials(self) -> tuple[int, str]:
         raw_id = (CredentialStore.get("telegram.user.api_id") or "").strip()
@@ -625,7 +647,7 @@ class TelegramSourceService:
             (parent_job_id,),
         ).fetchall()
         items = [dict(row) for row in rows]
-        terminal = {"completed", "skipped"}
+        terminal = {"completed", "skipped", "cancelled"}
         failed = any(row["state"] == "failed" for row in items)
         active = any(
             row["state"] == "running"
@@ -635,16 +657,42 @@ class TelegramSourceService:
         waiting = any(
             row.get("next_run_at") for row in items if row["state"] == "pending"
         )
+        retrying = any(
+            row["state"] == "pending"
+            and row.get("next_run_at")
+            and row.get("last_error_code")
+            for row in items
+        )
+        if failed:
+            overall_state = "failed"
+        elif active:
+            overall_state = "running"
+        elif retrying:
+            overall_state = "waiting_retry"
+        elif waiting:
+            overall_state = "queued"
+        elif items and all(row["state"] == "cancelled" for row in items):
+            overall_state = "cancelled"
+        else:
+            overall_state = "completed"
         return {
             "jobId": parent_job_id,
-            "state": "failed" if failed else "running" if active else "waiting_retry" if waiting else "completed",
+            "state": overall_state,
             "channelCount": len(items),
             "completedChannels": sum(row["state"] in terminal for row in items),
             "processedCount": sum(int(row["processed_count"] or 0) for row in items),
             "resourceCount": sum(int(row["resource_count"] or 0) for row in items),
             "uniqueResourceCount": sum(int(row["unique_resource_count"] or 0) for row in items),
             "duplicateCount": sum(int(row["duplicate_count"] or 0) for row in items),
+            "bodyLinkCount": sum(int(row.get("body_link_count") or 0) for row in items),
+            "entityLinkCount": sum(int(row.get("entity_link_count") or 0) for row in items),
+            "buttonLinkCount": sum(int(row.get("button_link_count") or 0) for row in items),
+            "unresolved115Count": sum(int(row.get("unresolved_115_count") or 0) for row in items),
             "sinceAt": items[0]["since_at"] if items else None,
+            "nextRunAt": min(
+                (str(row["next_run_at"]) for row in items if row.get("next_run_at")),
+                default=None,
+            ),
             "channels": [
                 {
                     "id": row["channel_id"], "title": row["channel_title"],
@@ -652,6 +700,10 @@ class TelegramSourceService:
                     "resourceCount": int(row["resource_count"] or 0),
                     "uniqueResourceCount": int(row["unique_resource_count"] or 0),
                     "duplicateCount": int(row["duplicate_count"] or 0),
+                    "bodyLinkCount": int(row.get("body_link_count") or 0),
+                    "entityLinkCount": int(row.get("entity_link_count") or 0),
+                    "buttonLinkCount": int(row.get("button_link_count") or 0),
+                    "unresolved115Count": int(row.get("unresolved_115_count") or 0),
                     "oldestMessageAt": row.get("oldest_message_at"),
                     "nextRunAt": row.get("next_run_at"),
                     "lastErrorCode": row.get("last_error_code"),
@@ -659,6 +711,17 @@ class TelegramSourceService:
                 for row in items
             ],
         }
+
+    def cancel_recent_index(self, parent_job_id: str) -> int:
+        """Stop unclaimed channel runs without deleting their cursors or audit data."""
+        now = iso()
+        with self.conn:
+            return self.conn.execute(
+                """UPDATE telegram_recent_index_channel
+                   SET state = 'cancelled', next_run_at = NULL, completed_at = ?, updated_at = ?
+                   WHERE parent_job_id = ? AND state IN ('pending', 'running')""",
+                (now, now, parent_job_id),
+            ).rowcount
 
     async def process_recent_index_chunk(
         self,
@@ -692,7 +755,7 @@ class TelegramSourceService:
 
         try:
             client = await self._authorized_client()
-            entity = await client.get_entity(PeerChannel(int(run["telegram_id"])))
+            entity = await self._channel_entity(client, str(run["telegram_id"]))
             live_title = str(getattr(entity, "title", None) or run["title"])
             live_username = str(getattr(entity, "username", None) or "").strip() or None
             with self.conn:
@@ -710,12 +773,16 @@ class TelegramSourceService:
             since_at = datetime.fromisoformat(run["since_at"])
             cursor = int(run.get("cursor_max_id") or 0)
             processed = resources = unique_resources = duplicates = 0
+            body_links = entity_links = button_links = unresolved_115 = 0
             oldest_message_at = run.get("oldest_message_at")
             next_cursor = cursor
             reached_cutoff = False
             async for message in client.iter_messages(
                 entity, limit=RECENT_INDEX_BATCH_SIZE, max_id=cursor or 0,
             ):
+                if self._is_deleted_message(message):
+                    self._mark_explicitly_deleted_message(run["channel_id"], message)
+                    continue
                 message_date = getattr(message, "date", None)
                 if not message_date or message_date < since_at:
                     reached_cutoff = True
@@ -724,15 +791,23 @@ class TelegramSourceService:
                 message_id = int(message.id)
                 next_cursor = message_id
                 oldest_message_at = message_date.isoformat()
-                text = str(getattr(message, "message", None) or "")
-                urls = self._extract_urls(message, text)
+                text = str(
+                    getattr(message, "message", None)
+                    or getattr(message, "raw_text", None)
+                    or getattr(message, "text", None)
+                    or ""
+                )
+                extracted = self._extract_links(message, text)
+                urls = extracted.share_urls
+                body_links += extracted.body_count
+                entity_links += extracted.entity_count
+                button_links += extracted.button_count
+                unresolved_115 += extracted.unresolved_115_count
                 if not urls:
-                    existing = self.conn.execute(
-                        "SELECT id FROM telegram_message WHERE channel_id = ? AND message_id = ?",
-                        (run["channel_id"], message_id),
-                    ).fetchone()
-                    if existing:
-                        self._mark_message_deleted(existing["id"])
+                    # A normal message, an edited message, or a newly supported
+                    # link representation must never be treated as a deletion.
+                    # Only Telegram's explicit deleted-message signal may disable
+                    # an existing origin.
                     continue
                 access_code = self._extract_access_code(text)
                 if not access_code and getattr(message, "reply_to_msg_id", None):
@@ -795,21 +870,24 @@ class TelegramSourceService:
                     resources += 1
                     unique_resources += int(existed is None)
                     duplicates += int(existed is not None or not inserted)
-            completed = reached_cutoff or processed < RECENT_INDEX_BATCH_SIZE
-            if cancel_check and cancel_check():
-                completed = False
+            cancelled = bool(cancel_check and cancel_check())
+            completed = (reached_cutoff or processed < RECENT_INDEX_BATCH_SIZE) and not cancelled
             with self.conn:
                 self.conn.execute(
                     """UPDATE telegram_recent_index_channel SET state = ?, cursor_max_id = ?,
                        processed_count = processed_count + ?, resource_count = resource_count + ?,
                        unique_resource_count = unique_resource_count + ?, duplicate_count = duplicate_count + ?,
+                       body_link_count = body_link_count + ?, entity_link_count = entity_link_count + ?,
+                       button_link_count = button_link_count + ?, unresolved_115_count = unresolved_115_count + ?,
                        oldest_message_at = ?, next_run_at = ?, last_error_code = NULL,
                        completed_at = ?, updated_at = ? WHERE id = ?""",
                     (
-                        "completed" if completed else "pending", next_cursor,
-                        processed, resources, unique_resources, duplicates, oldest_message_at,
-                        None if completed else iso(utcnow() + timedelta(seconds=RECENT_INDEX_PAGE_DELAY_SECONDS)),
-                        iso() if completed else None, iso(), run["id"],
+                        "cancelled" if cancelled else "completed" if completed else "pending", next_cursor,
+                        processed, resources, unique_resources, duplicates,
+                        body_links, entity_links, button_links, unresolved_115,
+                        oldest_message_at,
+                        None if completed or cancelled else iso(utcnow() + timedelta(seconds=RECENT_INDEX_PAGE_DELAY_SECONDS)),
+                        iso() if completed or cancelled else None, iso(), run["id"],
                     ),
                 )
             if progress:
@@ -818,6 +896,10 @@ class TelegramSourceService:
             result["chunkProcessedCount"] = processed
             result["chunkResourceCount"] = resources
             result["chunkUniqueResourceCount"] = unique_resources
+            result["chunkBodyLinkCount"] = body_links
+            result["chunkEntityLinkCount"] = entity_links
+            result["chunkButtonLinkCount"] = button_links
+            result["chunkUnresolved115Count"] = unresolved_115
             return result
         except FloodWaitError as exc:
             delay = max(1, int(getattr(exc, "seconds", 60)))
@@ -916,7 +998,7 @@ class TelegramSourceService:
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> None:
         client = await self._authorized_client()
-        entity = await client.get_entity(PeerChannel(int(job["telegram_id"])))
+        entity = await self._channel_entity(client, str(job["telegram_id"]))
         live_title = str(getattr(entity, "title", None) or job["title"])
         live_username = str(getattr(entity, "username", None) or "").strip() or None
         with self.conn:
@@ -939,21 +1021,22 @@ class TelegramSourceService:
         if job["mode"] == "incremental" and min_id:
             iterator_options.update({"min_id": min_id, "reverse": True})
         async for message in client.iter_messages(entity, **iterator_options):
+            if self._is_deleted_message(message):
+                self._mark_explicitly_deleted_message(job["channel_id"], message)
+                continue
             if since_at and message.date < since_at:
                 break
             processed += 1
             seen_ids.add(int(message.id))
             max_message_id = max(max_message_id, int(message.id))
-            text = str(getattr(message, "message", None) or "")
-            urls = self._extract_urls(message, text)
+            text = str(
+                getattr(message, "message", None)
+                or getattr(message, "raw_text", None)
+                or getattr(message, "text", None)
+                or ""
+            )
+            urls = self._extract_links(message, text).share_urls
             if not urls:
-                existing = self.conn.execute(
-                    """SELECT id FROM telegram_message
-                       WHERE channel_id = ? AND message_id = ?""",
-                    (job["channel_id"], int(message.id)),
-                ).fetchone()
-                if existing:
-                    self._mark_message_deleted(existing["id"])
                 if processed % 100 == 0:
                     if progress:
                         progress(processed)
@@ -1019,25 +1102,100 @@ class TelegramSourceService:
                 ),
             )
 
+    async def _channel_entity(self, client: Any, telegram_id: str) -> Any:
+        """Reuse one resolved entity per channel for bounded index chunks."""
+        cached = self._channel_entities.get(telegram_id)
+        if cached and cached[0] > time.monotonic():
+            return cached[1]
+        entity = await client.get_entity(PeerChannel(int(telegram_id)))
+        self._channel_entities[telegram_id] = (
+            time.monotonic() + CHANNEL_ENTITY_CACHE_SECONDS, entity,
+        )
+        return entity
+
     @staticmethod
-    def _extract_urls(message: Any, text: str) -> List[str]:
-        values = list(SHARE_RE.findall(text))
+    def _clean_link_text(value: Any) -> str:
+        """Normalize only presentation artifacts; never resolve external URLs."""
+        normalized = unicodedata.normalize("NFKC", html.unescape(str(value or "")))
+        return re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", normalized)
+
+    @classmethod
+    def _share_values(cls, value: Any) -> List[str]:
+        clean = cls._clean_link_text(value)
+        return [
+            match.group(0) if match.group(0).lower().startswith(("http://", "https://", "code115://"))
+            else f"https://{match.group(0)}"
+            for match in SHARE_RE.finditer(clean)
+        ]
+
+    @classmethod
+    def _unresolved_115_values(cls, value: Any) -> List[str]:
+        clean = cls._clean_link_text(value)
+        return [
+            match.group(0) for match in HOSTED_115_RE.finditer(clean)
+            if not cls._share_values(match.group(0))
+        ]
+
+    @staticmethod
+    def _entity_text(text: str, entity: Any) -> str:
+        """Telegram offsets are UTF-16 code units, not Python character offsets."""
+        offset = getattr(entity, "offset", None)
+        length = getattr(entity, "length", None)
+        if not isinstance(offset, int) or not isinstance(length, int) or length <= 0:
+            return ""
+        raw = text.encode("utf-16-le")
+        return raw[offset * 2:(offset + length) * 2].decode("utf-16-le", "ignore")
+
+    @staticmethod
+    def _is_deleted_message(message: Any) -> bool:
+        return type(message).__name__ == "MessageEmpty"
+
+    def _mark_explicitly_deleted_message(self, channel_id: str, message: Any) -> None:
+        message_id = getattr(message, "id", None)
+        if not isinstance(message_id, int):
+            return
+        existing = self.conn.execute(
+            "SELECT id FROM telegram_message WHERE channel_id = ? AND message_id = ?",
+            (channel_id, message_id),
+        ).fetchone()
+        if existing:
+            self._mark_message_deleted(existing["id"])
+
+    @classmethod
+    def _extract_links(cls, message: Any, text: str) -> TelegramLinkExtraction:
+        body_values = cls._share_values(text)
+        unresolved = set(cls._unresolved_115_values(text))
+        entity_values: List[str] = []
+        button_values: List[str] = []
         for entity in getattr(message, "entities", None) or []:
-            url = getattr(entity, "url", None)
-            match = SHARE_RE.search(str(url)) if url else None
-            if match:
-                values.append(match.group(0))
-        for row in getattr(message, "buttons", None) or []:
-            for button in row:
-                url = getattr(button, "url", None)
-                match = SHARE_RE.search(str(url)) if url else None
-                if match:
-                    values.append(match.group(0))
-        return list(dict.fromkeys(
-            value if value.startswith(("http://", "https://", "code115://"))
-            else f"https://{value}"
-            for value in values
-        ))
+            explicit = getattr(entity, "url", None)
+            entity_values.extend(cls._share_values(explicit or cls._entity_text(text, entity)))
+            unresolved.update(cls._unresolved_115_values(explicit or cls._entity_text(text, entity)))
+
+        def collect_buttons(value: Any) -> None:
+            if isinstance(value, (list, tuple)):
+                for nested in value:
+                    collect_buttons(nested)
+                return
+            url = getattr(value, "url", None)
+            if url:
+                button_values.extend(cls._share_values(url))
+                unresolved.update(cls._unresolved_115_values(url))
+
+        collect_buttons(getattr(message, "buttons", None) or [])
+        all_values = body_values + entity_values + button_values
+        return TelegramLinkExtraction(
+            share_urls=list(dict.fromkeys(all_values)),
+            body_count=len(body_values),
+            entity_count=len(entity_values),
+            button_count=len(button_values),
+            unresolved_115_count=len(unresolved),
+        )
+
+    @classmethod
+    def _extract_urls(cls, message: Any, text: str) -> List[str]:
+        """Compatibility surface for older callers and tests."""
+        return cls._extract_links(message, text).share_urls
 
     @staticmethod
     def _extract_access_code(text: str) -> Optional[str]:

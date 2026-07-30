@@ -42,6 +42,31 @@ def test_button_and_entity_links_are_supported():
     ]
 
 
+def test_link_extractor_normalizes_real_share_forms_and_reports_unresolved_115():
+    url = "https://115cdn.com/s/sws3ao033xj"
+    message = SimpleNamespace(
+        entities=[SimpleNamespace(url=None, offset=4, length=len(url))],
+        buttons=[[SimpleNamespace(url="https://115.com/?cid=not-a-share")]],
+    )
+    text = f"资源 \u200b{url}"
+    extracted = TelegramSourceService._extract_links(message, text)
+    assert extracted.share_urls == [url]
+    assert extracted.body_count == 1
+    # The URL entity repeats the body URL; it is still visible in diagnostics.
+    assert extracted.entity_count == 1
+    assert extracted.button_count == 0
+    assert extracted.unresolved_115_count == 1
+
+
+def test_link_extractor_supports_code115_and_does_not_keep_unusable_reference():
+    message = SimpleNamespace(entities=[], buttons=[])
+    extracted = TelegramSourceService._extract_links(
+        message, "可用 code115://abc_123，页面 https://115.cn/folder/123"
+    )
+    assert extracted.share_urls == ["code115://abc_123"]
+    assert extracted.unresolved_115_count == 1
+
+
 def test_telegram_proxy_parses_shared_http_proxy():
     proxy = TelegramSourceService._proxy_from_url(
         "http://user%40name:secret%21@192.168.0.12:6152"
