@@ -95,6 +95,10 @@ def test_management_read_models_and_validation_branches(monkeypatch):
             headers=headers,
             json={"channelId": "missing", "mode": "bad"},
         ).status_code == 400
+        recent = client.post("/api/v1/telegram/index/recent", headers=headers)
+        assert recent.status_code == 202
+        assert recent.json()["jobId"]
+        assert client.get("/api/v1/telegram/index/status").status_code == 200
     finally:
         client.__exit__(None, None, None)
 

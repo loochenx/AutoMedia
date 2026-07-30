@@ -205,6 +205,7 @@ function TelegramSource() {
   const account = useQuery({ queryKey: ["telegram-account"], queryFn: () => api<any>("/api/v1/telegram/account"), refetchInterval: () => document.hidden ? false : 3000 });
   const authorized = ["authorized", "completed"].includes(account.data?.status);
   const channels = useQuery({ queryKey: ["telegram-channels"], queryFn: () => api<any[]>("/api/v1/telegram/channels"), enabled: authorized });
+  const recentIndex = useQuery({ queryKey: ["telegram-recent-index"], queryFn: () => api<any>("/api/v1/telegram/index/status"), enabled: authorized, refetchInterval: () => document.hidden ? false : 3000 });
   const [raw, setRaw] = useState("");
   const [previews, setPreviews] = useState<any[]>([]);
   const [qrNonce, setQrNonce] = useState(0);
@@ -230,6 +231,14 @@ function TelegramSource() {
     await client.invalidateQueries({ queryKey: ["telegram-channels"] });
     return result;
   }, "频道白名单已保存");
+  const indexRecent = () => {
+    if (!confirm("将读取所有已启用频道最近 30 天的消息，并只保存其中的 115 分享资源。不会请求 115、PanSou 或自动转存。确认开始吗？")) return;
+    void action.run(async () => {
+      const result = await post("/api/v1/telegram/index/recent");
+      await recentIndex.refetch();
+      return result;
+    }, "近 30 天资源索引任务已创建，可在右下角或任务中心查看进度");
+  };
   return (
     <div className="two-column">
       <section className="panel">
@@ -238,8 +247,9 @@ function TelegramSource() {
         <ActionNotice feedback={action.feedback} />
       </section>
       <section className="panel">
-        <div className="panel-head"><h2>频道白名单</h2><span>{channels.data?.length || 0} 个频道</span></div>
+        <div className="panel-head"><h2>频道白名单</h2><span>{channels.data?.filter((channel) => channel.enabled).length || 0} 个已启用频道</span></div>
         {!authorized ? <Empty>登录 Telegram 资源账号后，才能验证并维护频道白名单。</Empty> : <>
+          <div className="detail-stack"><p>完整索引仅读取最近 30 天的频道消息，收录 115 分享链接并在本地资源库去重；不会发起 115、PanSou 或自动转存请求。</p><div className="button-row"><button className="primary" disabled={action.busy || !channels.data?.some((channel) => channel.enabled)} onClick={indexRecent}>导入近 30 天全部 115 资源</button>{recentIndex.data?.jobId && <span className="muted">已处理 {recentIndex.data.processedCount || 0} 条消息 · 收集 {recentIndex.data.resourceCount || 0} 个链接 · 新增 {recentIndex.data.uniqueResourceCount || 0} 个资源</span>}</div></div>
           <form className="stack-form" onSubmit={preview}><textarea value={raw} onChange={(event) => setRaw(event.target.value)} placeholder="@channel、t.me 链接、-100 Channel ID 或私有邀请链接" /><button disabled={action.busy || !raw.trim()}>解析频道</button></form>
           {!!previews.length && <div className="list channel-preview">{previews.map((item, index) => <article className="list-row" key={`${item.channelId || item.raw || "channel"}-${index}`}><div><strong>{item.title || item.display || item.raw}</strong><p>{item.status || "已识别"}{item.reason ? ` · ${item.reason}` : ""}</p></div><Status value={item.canSave ? "ok" : "warning"} label={item.canSave ? "可保存" : "需处理"} /></article>)}<button className="primary" disabled={action.busy || !previews.some((item) => item.canSave)} onClick={saveChannels}>确认保存可用频道</button></div>}
           <ActionNotice feedback={action.feedback} />

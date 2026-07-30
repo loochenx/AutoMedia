@@ -57,9 +57,12 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
   const action = useActionFeedback();
 
   const track = (job: AsyncJobResponse) => {
+    const id = /^(job|media|resource|telegram):/.test(job.jobId)
+      ? job.jobId
+      : `job:${job.jobId}`;
     setTracked((current) => {
-      if (current.some((item) => item.id === job.jobId)) return current;
-      return [...current, { id: job.jobId, addedAt: Date.now() }].slice(-20);
+      if (current.some((item) => item.id === id)) return current;
+      return [...current, { id, addedAt: Date.now() }].slice(-20);
     });
   };
 

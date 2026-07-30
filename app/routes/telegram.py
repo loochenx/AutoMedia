@@ -148,7 +148,7 @@ def create_router(services: Any) -> APIRouter:
 
     @router.post("/sync")
     async def sync(payload: SyncRequest, response: Response):
-        if payload.mode not in {"incremental", "backfill"}:
+        if payload.mode not in {"incremental", "backfill", "recent_full"}:
             raise HTTPException(400, "同步模式无效")
         try:
             response.status_code = 202
@@ -157,6 +157,15 @@ def create_router(services: Any) -> APIRouter:
             )
         except KeyError:
             raise HTTPException(404, "频道不存在") from None
+
+    @router.post("/index/recent")
+    async def index_recent(response: Response):
+        response.status_code = 202
+        return services.jobs.enqueue_telegram_recent_index("manual")
+
+    @router.get("/index/status")
+    async def recent_index_status():
+        return services.telegram_source.recent_index_status()
 
     @router.get("/stats")
     async def stats():

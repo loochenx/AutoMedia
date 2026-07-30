@@ -479,12 +479,30 @@ class JobCenter:
     def enqueue_telegram_sync(
         self, channel_id: str, mode: str, source: str = "manual",
     ) -> Dict[str, Any]:
-        title = "Telegram 30 天回溯" if mode == "backfill" else "Telegram 增量同步"
+        if mode == "recent_full":
+            return self.enqueue_telegram_recent_index(source, channel_id)
+        title = {
+            "backfill": "Telegram 30 天回溯",
+        }.get(mode, "Telegram 增量同步")
         return self._public(self.store.enqueue(
             module="sync", kind="telegram_sync", title=title, source=source,
             target_type="telegram_channel", target_id=channel_id, mode=mode,
             priority=20 if source == "manual" else 50,
             metadata={"mode": mode}, progress_unit="消息", indeterminate=True,
+        ))
+
+    def enqueue_telegram_recent_index(
+        self, source: str = "manual", channel_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        since_at = iso(utcnow() - timedelta(days=30))
+        return self._public(self.store.enqueue(
+            module="sync", kind="telegram_recent_index",
+            title=("Telegram 近 30 天全部 115 资源入库" if not channel_id
+                   else "Telegram 近 30 天 115 资源入库"),
+            source=source, target_type="telegram_channel", target_id=channel_id or "enabled",
+            mode="recent_30d", priority=30 if source == "manual" else 60,
+            metadata={"sinceAt": since_at, "channelId": channel_id},
+            progress_unit="消息", indeterminate=True,
         ))
 
     def enqueue_index_clear(
@@ -593,6 +611,7 @@ class JobCenter:
             "subscription_resource_refresh": self._resource_refresh,
             "pansou_search": self._pansou_search,
             "telegram_sync": self._telegram_sync,
+            "telegram_recent_index": self._telegram_recent_index,
             "telegram_index_clear": self._index_clear,
             "batch_retry": self._batch_retry,
             "resource_link_check": self._resource_link_check,
@@ -602,6 +621,66 @@ class JobCenter:
         if not handler:
             raise RuntimeError("不支持的作业类型")
         await handler(job)
+
+    async def _telegram_recent_index(self, job: Dict[str, Any]) -> None:
+        metadata = _json(job["metadata_json"])
+        since_at = str(metadata.get("sinceAt") or iso(utcnow() - timedelta(days=30)))
+        try:
+            self.telegram.prepare_recent_index(job["id"], since_at, metadata.get("channelId"))
+            self._checkpoint(job["id"])
+            result = await self.telegram.process_recent_index_chunk(
+                job["id"], cancel_check=lambda: self.store.cancelled(job["id"]),
+            )
+        except ValueError as exc:
+            if str(exc) == "Telegram 用户账号未登录":
+                self.store.finish(
+                    job["id"], "waiting_user", "Telegram 资源账号未登录，完成登录后将继续",
+                    failure_code="telegram_not_authorized", failure_detail=str(exc),
+                )
+                raise _JobDeferred() from None
+            raise
+
+        for channel in result.get("channels", []):
+            self.store.relate(
+                job["id"], "telegram_recent_index", str(channel["id"]), "blocking",
+                str(channel.get("title") or "Telegram 频道"),
+            )
+        classified = {"bindings": 0}
+        if int(result.get("chunkResourceCount") or 0):
+            # This is local classification only.  It refreshes waiting task
+            # candidates but never issues PanSou, 115, or Emby requests.
+            classified = self.pipeline.classify_collected_resources()
+        processed = int(result.get("processedCount") or 0)
+        resources = int(result.get("resourceCount") or 0)
+        unique = int(result.get("uniqueResourceCount") or 0)
+        if result.get("state") == "failed":
+            raise RuntimeError("Telegram 近 30 天索引有频道连续失败")
+        if result.get("state") == "completed":
+            self.store.progress(
+                job["id"], "classify",
+                f"近 30 天索引完成：{processed} 条消息，{resources} 个链接，新增 {unique} 个资源"
+                + (f"，已关联 {classified['bindings']} 个订阅资源" if classified.get("bindings") else ""),
+                processed, processed, indeterminate=False,
+            )
+            return
+
+        next_runs = [
+            str(channel["nextRunAt"]) for channel in result.get("channels", [])
+            if channel.get("nextRunAt")
+        ]
+        next_run_at = min(next_runs) if next_runs else iso(
+            utcnow() + timedelta(seconds=2)
+        )
+        self.store.progress(
+            job["id"], "index",
+            f"已处理 {processed} 条消息，收集 {resources} 个 115 链接，新增 {unique} 个资源",
+            processed, None, indeterminate=True,
+        )
+        self.store.finish(
+            job["id"], "waiting_retry", "Telegram 索引将在下一个安全批次继续",
+            next_run_at=next_run_at,
+        )
+        raise _JobDeferred()
 
     async def _pansou_search(self, job: Dict[str, Any]) -> None:
         metadata = _json(job["metadata_json"])

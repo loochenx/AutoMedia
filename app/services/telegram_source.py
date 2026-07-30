@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import re
@@ -42,13 +43,15 @@ TG_URL_RE = re.compile(
 )
 SHARE_RE = re.compile(
     r"(?:https?://)?(?:www\.)?(?:115\.com|115\.cn|115cdn\.com|115p\.com|"
-    r"anxia\.com)/s/[A-Za-z0-9_-]+(?:\?[^\s<>'\"]*)?|code115://[A-Za-z0-9_-]+",
+    r"115cdn\.cn|anxia\.com)/s/[A-Za-z0-9_-]+(?:\?[^\s<>'\"]*)?|code115://[A-Za-z0-9_-]+",
     re.I,
 )
 ACCESS_RE = re.compile(
     r"(?:提取码|访问码|密码|口令|pwd|password)\s*[:：=]?\s*([A-Za-z0-9]{4,12})",
     re.I,
 )
+RECENT_INDEX_BATCH_SIZE = 100
+RECENT_INDEX_PAGE_DELAY_SECONDS = 2
 
 
 def _safe_mode(path: Path, mode: int) -> None:
@@ -563,6 +566,285 @@ class TelegramSourceService:
         ).fetchall()
         return sum(int(self.enqueue_sync(row["id"])["created"]) for row in rows)
 
+    def prepare_recent_index(
+        self, parent_job_id: str, since_at: str, channel_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Snapshot enabled channels for one resumable 30-day import."""
+        if channel_id:
+            rows = self.conn.execute(
+                """SELECT id FROM telegram_channel WHERE enabled = 1
+                   AND (id = ? OR channel_id = ?) ORDER BY created_at, id""",
+                (channel_id, channel_id),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                """SELECT id FROM telegram_channel WHERE enabled = 1
+                   ORDER BY created_at, id"""
+            ).fetchall()
+        if not rows:
+            raise ValueError("没有已启用的 Telegram 频道")
+        now = iso()
+        with self.conn:
+            for row in rows:
+                self.conn.execute(
+                    """INSERT OR IGNORE INTO telegram_recent_index_channel
+                       (id, parent_job_id, channel_id, since_at, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (str(uuid.uuid4()), parent_job_id, row["id"], since_at, now, now),
+                )
+            # Retrying a failed parent resumes its saved cursor rather than
+            # restarting the 30-day window or leaving the parent permanently
+            # failed because of a historical child state.
+            self.conn.execute(
+                """UPDATE telegram_recent_index_channel SET state = 'pending',
+                   attempt_count = 0, next_run_at = NULL, last_error_code = NULL,
+                   updated_at = ? WHERE parent_job_id = ? AND state = 'failed'""",
+                (now, parent_job_id),
+            )
+        return self.recent_index_status(parent_job_id)
+
+    def recent_index_status(self, parent_job_id: Optional[str] = None) -> Dict[str, Any]:
+        if not parent_job_id:
+            row = self.conn.execute(
+                """SELECT parent_job_id FROM telegram_recent_index_channel
+                   ORDER BY updated_at DESC LIMIT 1"""
+            ).fetchone()
+            parent_job_id = row["parent_job_id"] if row else None
+        if not parent_job_id:
+            return {
+                "jobId": None, "state": "idle", "channelCount": 0,
+                "completedChannels": 0, "processedCount": 0,
+                "resourceCount": 0, "uniqueResourceCount": 0,
+                "duplicateCount": 0, "channels": [],
+            }
+        rows = self.conn.execute(
+            """SELECT run.*, channel.title AS channel_title
+               FROM telegram_recent_index_channel AS run
+               JOIN telegram_channel AS channel ON channel.id = run.channel_id
+               WHERE run.parent_job_id = ? ORDER BY run.created_at, run.channel_id""",
+            (parent_job_id,),
+        ).fetchall()
+        items = [dict(row) for row in rows]
+        terminal = {"completed", "skipped"}
+        failed = any(row["state"] == "failed" for row in items)
+        active = any(
+            row["state"] == "running"
+            or (row["state"] == "pending" and not row.get("next_run_at"))
+            for row in items
+        )
+        waiting = any(
+            row.get("next_run_at") for row in items if row["state"] == "pending"
+        )
+        return {
+            "jobId": parent_job_id,
+            "state": "failed" if failed else "running" if active else "waiting_retry" if waiting else "completed",
+            "channelCount": len(items),
+            "completedChannels": sum(row["state"] in terminal for row in items),
+            "processedCount": sum(int(row["processed_count"] or 0) for row in items),
+            "resourceCount": sum(int(row["resource_count"] or 0) for row in items),
+            "uniqueResourceCount": sum(int(row["unique_resource_count"] or 0) for row in items),
+            "duplicateCount": sum(int(row["duplicate_count"] or 0) for row in items),
+            "sinceAt": items[0]["since_at"] if items else None,
+            "channels": [
+                {
+                    "id": row["channel_id"], "title": row["channel_title"],
+                    "state": row["state"], "processedCount": int(row["processed_count"] or 0),
+                    "resourceCount": int(row["resource_count"] or 0),
+                    "uniqueResourceCount": int(row["unique_resource_count"] or 0),
+                    "duplicateCount": int(row["duplicate_count"] or 0),
+                    "oldestMessageAt": row.get("oldest_message_at"),
+                    "nextRunAt": row.get("next_run_at"),
+                    "lastErrorCode": row.get("last_error_code"),
+                }
+                for row in items
+            ],
+        }
+
+    async def process_recent_index_chunk(
+        self,
+        parent_job_id: str,
+        progress: Optional[Callable[[int], None]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> Dict[str, Any]:
+        """Index one bounded page so the shared JobCenter worker can yield."""
+        now = iso()
+        row = self.conn.execute(
+            """SELECT run.*, channel.channel_id AS telegram_id, channel.username,
+                      channel.title, channel.trust_score, channel.enabled
+               FROM telegram_recent_index_channel AS run
+               JOIN telegram_channel AS channel ON channel.id = run.channel_id
+               WHERE run.parent_job_id = ? AND run.state = 'pending'
+                 AND (run.next_run_at IS NULL OR run.next_run_at <= ?)
+               ORDER BY run.created_at, run.channel_id LIMIT 1""",
+            (parent_job_id, now),
+        ).fetchone()
+        if not row:
+            return self.recent_index_status(parent_job_id)
+        run = dict(row)
+        if not run["enabled"]:
+            with self.conn:
+                self.conn.execute(
+                    """UPDATE telegram_recent_index_channel SET state = 'skipped',
+                       completed_at = ?, updated_at = ? WHERE id = ?""",
+                    (now, now, run["id"]),
+                )
+            return self.recent_index_status(parent_job_id)
+
+        try:
+            client = await self._authorized_client()
+            entity = await client.get_entity(PeerChannel(int(run["telegram_id"])))
+            live_title = str(getattr(entity, "title", None) or run["title"])
+            live_username = str(getattr(entity, "username", None) or "").strip() or None
+            with self.conn:
+                self.conn.execute(
+                    """UPDATE telegram_recent_index_channel SET state = 'running',
+                       attempt_count = attempt_count + 1, updated_at = ? WHERE id = ?""",
+                    (iso(), run["id"]),
+                )
+                self.conn.execute(
+                    """UPDATE telegram_channel SET title = ?, username = ?, updated_at = ?
+                       WHERE id = ?""",
+                    (live_title, live_username, iso(), run["channel_id"]),
+                )
+
+            since_at = datetime.fromisoformat(run["since_at"])
+            cursor = int(run.get("cursor_max_id") or 0)
+            processed = resources = unique_resources = duplicates = 0
+            oldest_message_at = run.get("oldest_message_at")
+            next_cursor = cursor
+            reached_cutoff = False
+            async for message in client.iter_messages(
+                entity, limit=RECENT_INDEX_BATCH_SIZE, max_id=cursor or 0,
+            ):
+                message_date = getattr(message, "date", None)
+                if not message_date or message_date < since_at:
+                    reached_cutoff = True
+                    break
+                processed += 1
+                message_id = int(message.id)
+                next_cursor = message_id
+                oldest_message_at = message_date.isoformat()
+                text = str(getattr(message, "message", None) or "")
+                urls = self._extract_urls(message, text)
+                if not urls:
+                    existing = self.conn.execute(
+                        "SELECT id FROM telegram_message WHERE channel_id = ? AND message_id = ?",
+                        (run["channel_id"], message_id),
+                    ).fetchone()
+                    if existing:
+                        self._mark_message_deleted(existing["id"])
+                    continue
+                access_code = self._extract_access_code(text)
+                if not access_code and getattr(message, "reply_to_msg_id", None):
+                    reply = await client.get_messages(entity, ids=message.reply_to_msg_id)
+                    access_code = self._extract_access_code(
+                        str(getattr(reply, "message", None) or "")
+                    )
+                message_row_id = self._save_message(run["channel_id"], message, text, len(urls))
+                source_url = (
+                    f"https://t.me/{live_username}/{message.id}" if live_username else None
+                )
+                for share_url in urls:
+                    share_hash = resource_share_hash(share_url)
+                    existed = self.conn.execute(
+                        "SELECT id FROM resource_item WHERE share_hash = ?", (share_hash,)
+                    ).fetchone()
+                    resource_id, origin_id = self.catalog.ingest(
+                        "telegram", text[:512] or live_title, share_url,
+                        source_key=f"telegram:{run['telegram_id']}:{share_hash}",
+                        source_name=live_title, source_url=source_url,
+                        access_code=access_code, published_at=message_date.isoformat(),
+                        trust_score=int(run.get("trust_score") or 50),
+                        metadata={
+                            "telegramMessageId": message_row_id,
+                            "telegramChannelId": run["telegram_id"],
+                            "multiLinkAmbiguous": len(urls) > 1,
+                        },
+                    )
+                    with self.conn:
+                        inserted = self.conn.execute(
+                            """INSERT OR IGNORE INTO telegram_resource_occurrence
+                               (id, resource_id, origin_id, telegram_message_id, channel_id,
+                                message_id, share_hash, source_url, published_at, created_at, updated_at)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            (
+                                str(uuid.uuid4()), resource_id, origin_id, message_row_id,
+                                run["channel_id"], message_id, share_hash, source_url,
+                                message_date.isoformat(), iso(), iso(),
+                            ),
+                        ).rowcount
+                        latest_metadata = json.dumps({
+                            "telegramMessageId": message_row_id,
+                            "telegramChannelId": run["telegram_id"],
+                        }, ensure_ascii=False)
+                        self.conn.execute(
+                            """UPDATE resource_origin SET
+                               source_url = CASE WHEN published_at IS NULL OR published_at <= ?
+                                                   THEN ? ELSE source_url END,
+                               published_at = CASE WHEN published_at IS NULL OR published_at <= ?
+                                                   THEN ? ELSE published_at END,
+                               metadata_json = CASE WHEN published_at IS NULL OR published_at <= ?
+                                                    THEN ? ELSE metadata_json END,
+                               enabled = 1, last_seen_at = ? WHERE id = ?""",
+                            (
+                                message_date.isoformat(), source_url,
+                                message_date.isoformat(), message_date.isoformat(),
+                                message_date.isoformat(), latest_metadata, iso(), origin_id,
+                            ),
+                        )
+                    resources += 1
+                    unique_resources += int(existed is None)
+                    duplicates += int(existed is not None or not inserted)
+            completed = reached_cutoff or processed < RECENT_INDEX_BATCH_SIZE
+            if cancel_check and cancel_check():
+                completed = False
+            with self.conn:
+                self.conn.execute(
+                    """UPDATE telegram_recent_index_channel SET state = ?, cursor_max_id = ?,
+                       processed_count = processed_count + ?, resource_count = resource_count + ?,
+                       unique_resource_count = unique_resource_count + ?, duplicate_count = duplicate_count + ?,
+                       oldest_message_at = ?, next_run_at = ?, last_error_code = NULL,
+                       completed_at = ?, updated_at = ? WHERE id = ?""",
+                    (
+                        "completed" if completed else "pending", next_cursor,
+                        processed, resources, unique_resources, duplicates, oldest_message_at,
+                        None if completed else iso(utcnow() + timedelta(seconds=RECENT_INDEX_PAGE_DELAY_SECONDS)),
+                        iso() if completed else None, iso(), run["id"],
+                    ),
+                )
+            if progress:
+                progress(processed)
+            result = self.recent_index_status(parent_job_id)
+            result["chunkProcessedCount"] = processed
+            result["chunkResourceCount"] = resources
+            result["chunkUniqueResourceCount"] = unique_resources
+            return result
+        except FloodWaitError as exc:
+            delay = max(1, int(getattr(exc, "seconds", 60)))
+            with self.conn:
+                self.conn.execute(
+                    """UPDATE telegram_recent_index_channel SET state = 'pending',
+                       next_run_at = ?, last_error_code = 'flood_wait', updated_at = ? WHERE id = ?""",
+                    (iso(utcnow() + timedelta(seconds=delay)), iso(), run["id"]),
+                )
+            return self.recent_index_status(parent_job_id)
+        except ValueError:
+            raise
+        except Exception as exc:
+            attempts = int(run.get("attempt_count") or 0) + 1
+            retry_at = iso(utcnow() + timedelta(seconds=30))
+            with self.conn:
+                self.conn.execute(
+                    """UPDATE telegram_recent_index_channel SET state = ?, next_run_at = ?,
+                       last_error_code = ?, updated_at = ? WHERE id = ?""",
+                    (
+                        "failed" if attempts >= 3 else "pending",
+                        None if attempts >= 3 else retry_at,
+                        type(exc).__name__.lower(), iso(), run["id"],
+                    ),
+                )
+            return self.recent_index_status(parent_job_id)
+
     async def process_one_sync(
         self,
         progress: Optional[Callable[[int], None]] = None,
@@ -650,9 +932,13 @@ class TelegramSourceService:
         processed = resources = 0
         max_message_id = min_id
         seen_ids = set()
-        async for message in client.iter_messages(
-            entity, limit=int(job["limit_count"]),
-        ):
+        iterator_options: Dict[str, Any] = {"limit": int(job["limit_count"])}
+        # Once a high-water mark exists, read oldest unseen messages first.
+        # This advances safely through high-volume channels instead of setting
+        # the watermark to the newest page and silently skipping a backlog.
+        if job["mode"] == "incremental" and min_id:
+            iterator_options.update({"min_id": min_id, "reverse": True})
+        async for message in client.iter_messages(entity, **iterator_options):
             if since_at and message.date < since_at:
                 break
             processed += 1
@@ -798,11 +1084,49 @@ class TelegramSourceService:
                    resource_count = 0, updated_at = ? WHERE id = ?""",
                 (iso(), message_row_id),
             )
+            origins = self.conn.execute(
+                """SELECT DISTINCT origin_id FROM telegram_resource_occurrence
+                   WHERE telegram_message_id = ? AND deleted = 0""",
+                (message_row_id,),
+            ).fetchall()
+            self.conn.execute(
+                """UPDATE telegram_resource_occurrence SET deleted = 1, updated_at = ?
+                   WHERE telegram_message_id = ?""",
+                (iso(), message_row_id),
+            )
+            for origin in origins:
+                remaining = self.conn.execute(
+                    """SELECT source_url, published_at, telegram_message_id
+                       FROM telegram_resource_occurrence WHERE origin_id = ? AND deleted = 0
+                       ORDER BY published_at DESC, message_id DESC LIMIT 1""",
+                    (origin["origin_id"],),
+                ).fetchone()
+                if remaining:
+                    self.conn.execute(
+                        """UPDATE resource_origin SET enabled = 1, source_url = ?, published_at = ?,
+                           metadata_json = ?, failure_code = NULL, failure_detail = NULL WHERE id = ?""",
+                        (
+                            remaining["source_url"], remaining["published_at"],
+                            json.dumps({"telegramMessageId": remaining["telegram_message_id"]}),
+                            origin["origin_id"],
+                        ),
+                    )
+                else:
+                    self.conn.execute(
+                        """UPDATE resource_origin SET enabled = 0, failure_code = 'source_deleted',
+                           failure_detail = 'Telegram 原消息已删除' WHERE id = ?""",
+                        (origin["origin_id"],),
+                    )
+            # Compatibility for origins written before occurrence tracking.
             self.conn.execute(
                 """UPDATE resource_origin SET enabled = 0, failure_code = 'source_deleted',
                    failure_detail = 'Telegram 原消息已删除'
                    WHERE provider = 'telegram'
-                     AND json_extract(metadata_json, '$.telegramMessageId') = ?""",
+                     AND json_extract(metadata_json, '$.telegramMessageId') = ?
+                     AND NOT EXISTS (
+                         SELECT 1 FROM telegram_resource_occurrence occurrence
+                         WHERE occurrence.origin_id = resource_origin.id AND occurrence.deleted = 0
+                     )""",
                 (message_row_id,),
             )
 

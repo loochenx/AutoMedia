@@ -365,6 +365,9 @@ def test_all_job_handlers_and_read_model_variants(tmp_path):
                     (iso(), iso()),
                 )
 
+        def classify_collected_resources(self):
+            return {"bindings": 0}
+
     class FullTelegram:
         def __init__(self):
             self.cleared = []
@@ -400,6 +403,22 @@ def test_all_job_handlers_and_read_model_variants(tmp_path):
         def clear_index(self, channel_id=None):
             self.cleared.append(channel_id)
             return {"messages": 2, "origins": 1}
+
+        def prepare_recent_index(self, parent_job_id, since_at, channel_id=None):
+            self.recent_parent = parent_job_id
+            self.recent_since_at = since_at
+            self.recent_channel_id = channel_id
+            return {}
+
+        async def process_recent_index_chunk(self, parent_job_id, cancel_check=None):
+            assert parent_job_id == self.recent_parent
+            assert callable(cancel_check)
+            return {
+                "state": "completed", "processedCount": 200,
+                "resourceCount": 12, "uniqueResourceCount": 10,
+                "chunkResourceCount": 12,
+                "channels": [{"id": "channel-row", "title": "测试频道"}],
+            }
 
     now = iso()
     with connection:
@@ -439,6 +458,12 @@ def test_all_job_handlers_and_read_model_variants(tmp_path):
     sync = center.enqueue_telegram_sync("123456", "backfill")["jobId"]
     asyncio.run(execute_public_job(sync))
     assert center.store.get(sync)["progress_current"] == 23
+
+    recent = center.enqueue_telegram_recent_index()["jobId"]
+    asyncio.run(execute_public_job(recent))
+    assert center.store.get(recent)["state"] == "succeeded"
+    assert center.store.get(recent)["progress_current"] == 200
+    assert telegram.recent_channel_id is None
 
     clear = center.enqueue_index_clear("123456")["jobId"]
     asyncio.run(execute_public_job(clear))

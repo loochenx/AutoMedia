@@ -1395,7 +1395,10 @@ class ResourceCatalog:
                       health.summary AS link_summary,
                       health.checked_at AS link_checked_at,
                       health.expires_at AS link_expires_at,
-                      health.cache_hit AS link_cache_hit
+                      health.cache_hit AS link_cache_hit,
+                      (SELECT COUNT(*) FROM telegram_resource_occurrence occurrence
+                       WHERE occurrence.origin_id = origin.id AND occurrence.deleted = 0)
+                      AS telegram_message_count
                FROM resource_origin origin
                LEFT JOIN resource_link_health health
                  ON health.url_hash = origin.health_url_hash
@@ -1449,6 +1452,7 @@ class ResourceCatalog:
                 "structuredSeason": origin.get("structured_season"),
                 "coverageKind": origin.get("coverage_kind"),
                 "structureConfidence": int(origin.get("structure_confidence") or 0),
+                "messageCount": int(origin.get("telegram_message_count") or 0),
             })
         active = [
             origin for origin in origins
@@ -1536,7 +1540,10 @@ class ResourceCatalog:
                        health.summary AS link_summary,
                        health.checked_at AS link_checked_at,
                        health.expires_at AS link_expires_at,
-                       health.cache_hit AS link_cache_hit
+                       health.cache_hit AS link_cache_hit,
+                       (SELECT COUNT(*) FROM telegram_resource_occurrence occurrence
+                        WHERE occurrence.origin_id = origin.id AND occurrence.deleted = 0)
+                       AS telegram_message_count
                 FROM resource_origin origin
                 LEFT JOIN resource_link_health health
                   ON health.url_hash = origin.health_url_hash

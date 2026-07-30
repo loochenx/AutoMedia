@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -83,9 +83,18 @@ class FakeTelegramClient:
         assert ids == 9
         return SimpleNamespace(message="回复内的访问码：A1B2")
 
-    async def iter_messages(self, _entity, limit):
+    async def iter_messages(self, _entity, limit, **options):
         assert limit > 0
-        for message in self.messages:
+        messages = list(self.messages)
+        min_id = int(options.get("min_id") or 0)
+        max_id = int(options.get("max_id") or 0)
+        if min_id:
+            messages = [message for message in messages if int(message.id) > min_id]
+        if max_id:
+            messages = [message for message in messages if int(message.id) < max_id]
+        if options.get("reverse"):
+            messages = list(reversed(messages))
+        for message in messages[:limit]:
             yield message
 
     async def disconnect(self):
@@ -203,6 +212,86 @@ def test_sync_ingests_only_resource_messages_and_clears_index(monkeypatch, tmp_p
         service.clear_index("missing")
     assert service.clear_index() == {"messages": 0, "origins": 0}
     assert asyncio.run(service.process_one_sync()) is False
+    conn.close()
+
+
+def test_recent_index_scans_all_messages_in_window_and_resumes_pages(monkeypatch, tmp_path):
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    monkeypatch.setattr("app.services.telegram_source.RECENT_INDEX_PAGE_DELAY_SECONDS", 0)
+    now = datetime.now(timezone.utc)
+    messages = [
+        SimpleNamespace(
+            id=202 - index,
+            date=now - timedelta(minutes=index),
+            edit_date=None,
+            message=f"近 30 天资源 {202 - index} https://115cdn.cn/s/recent-{202 - index}",
+            entities=[], buttons=[], reply_to_msg_id=None,
+        )
+        for index in range(150)
+    ]
+    messages.append(SimpleNamespace(
+        id=52, date=now - timedelta(days=31), edit_date=None,
+        message="窗口外资源 https://115.com/s/too-old",
+        entities=[], buttons=[], reply_to_msg_id=None,
+    ))
+    service.client = FakeTelegramClient(messages)
+    service.upsert_channels([service._channel_preview(service.client.entity, "available")])
+    channel = service.channels()[0]
+    parent_id = "recent-parent"
+    service.prepare_recent_index(parent_id, (now - timedelta(days=30)).isoformat())
+
+    first = asyncio.run(service.process_recent_index_chunk(parent_id))
+    assert first["state"] in {"running", "waiting_retry"}
+    assert first["processedCount"] == 100
+    second = asyncio.run(service.process_recent_index_chunk(parent_id))
+    assert second["state"] == "completed"
+    assert second["processedCount"] == 150
+    assert second["resourceCount"] == 150
+    assert second["uniqueResourceCount"] == 150
+    assert conn.execute("SELECT COUNT(*) FROM telegram_message").fetchone()[0] == 150
+    assert conn.execute(
+        "SELECT COUNT(*) FROM resource_origin WHERE provider = 'telegram'"
+    ).fetchone()[0] == 150
+    assert conn.execute("SELECT COUNT(*) FROM resource_item").fetchone()[0] == 150
+    assert conn.execute(
+        "SELECT COUNT(*) FROM resource_item WHERE share_url LIKE '%too-old%'"
+    ).fetchone()[0] == 0
+    assert channel["id"] == second["channels"][0]["id"]
+    conn.close()
+
+
+def test_recent_index_aggregates_repeated_channel_source(monkeypatch, tmp_path):
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    now = datetime.now(timezone.utc)
+    messages = [
+        SimpleNamespace(
+            id=20 - index, date=now - timedelta(minutes=index), edit_date=None,
+            message="重复资源 https://115.com/s/repeated-recent", entities=[], buttons=[],
+            reply_to_msg_id=None,
+        )
+        for index in range(2)
+    ]
+    service.client = FakeTelegramClient(messages)
+    service.upsert_channels([service._channel_preview(service.client.entity, "available")])
+    service.prepare_recent_index("duplicate-parent", (now - timedelta(days=30)).isoformat())
+    result = asyncio.run(service.process_recent_index_chunk("duplicate-parent"))
+    assert result["state"] == "completed"
+    assert result["resourceCount"] == 2
+    assert result["uniqueResourceCount"] == 1
+    assert result["duplicateCount"] == 1
+    assert conn.execute("SELECT COUNT(*) FROM resource_item").fetchone()[0] == 1
+    assert conn.execute(
+        "SELECT COUNT(*) FROM resource_origin WHERE provider = 'telegram'"
+    ).fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM telegram_resource_occurrence").fetchone()[0] == 2
+    origin_id = conn.execute("SELECT id FROM resource_origin").fetchone()[0]
+    message_id = conn.execute(
+        "SELECT telegram_message_id FROM telegram_resource_occurrence ORDER BY message_id LIMIT 1"
+    ).fetchone()[0]
+    service._mark_message_deleted(message_id)
+    assert conn.execute(
+        "SELECT enabled FROM resource_origin WHERE id = ?", (origin_id,)
+    ).fetchone()[0] == 1
     conn.close()
 
 
