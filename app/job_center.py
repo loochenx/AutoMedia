@@ -259,12 +259,24 @@ class JobStore:
         return self.get(job_id)
 
     def supersede_legacy_recent_indexes(self, extractor_version: str) -> int:
-        """Retire only imports created by an older parser; preserve their audit trail."""
+        """Retire the active or most recent obsolete parser run, preserving its audit trail."""
         rows = self.conn.execute(
             """SELECT id, metadata_json, state FROM job_run
                WHERE kind = 'telegram_recent_index'
                  AND state IN ('queued', 'running', 'waiting_user', 'waiting_retry')"""
         ).fetchall()
+        # A bounded import can have been marked successful before a parser bug
+        # was diagnosed.  Replace that *latest* obsolete result once as well,
+        # otherwise deployment would never schedule the requested clean rescan.
+        # Do not revisit an already superseded record or a later v2 run.
+        if not rows:
+            latest = self.conn.execute(
+                """SELECT id, metadata_json, state FROM job_run
+                   WHERE kind = 'telegram_recent_index' AND stage != 'superseded'
+                   ORDER BY created_at DESC LIMIT 1"""
+            ).fetchone()
+            if latest and _json(latest["metadata_json"]).get("extractorVersion") != extractor_version:
+                rows = [latest]
         replaced = 0
         now = iso()
         with self.conn:

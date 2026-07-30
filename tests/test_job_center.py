@@ -128,6 +128,28 @@ def test_job_center_start_replaces_legacy_recent_index_and_queues_clean_run(tmp_
     asyncio.run(scenario())
 
 
+def test_job_center_replaces_latest_completed_legacy_index_once(tmp_path):
+    connection = database(tmp_path)
+
+    async def scenario():
+        center = JobCenter(connection, SimpleNamespace(), SimpleNamespace())
+        legacy = center.store.enqueue(
+            module="sync", kind="telegram_recent_index", title="旧结果", source="manual",
+            target_type="telegram_channel", target_id="enabled", mode="recent_30d",
+        )["job"]
+        center.store.finish(legacy["id"], "succeeded", "旧规则完成")
+        center.start()
+        assert center.store.get(legacy["id"])["stage"] == "superseded"
+        replacements = connection.execute(
+            """SELECT COUNT(*) FROM job_run
+               WHERE kind = 'telegram_recent_index' AND source = 'migration'"""
+        ).fetchone()[0]
+        assert replacements == 1
+        await center.stop()
+
+    asyncio.run(scenario())
+
+
 def test_recent_index_temporary_error_uses_retry_state(tmp_path):
     connection = database(tmp_path)
 
