@@ -44,7 +44,6 @@ h2 { margin-bottom: 5px; font-size: 17px; }
 h3 { font-size: 14px; margin: 6px 0; }
 p { line-height: 1.55; }
 .muted { color: var(--muted); }
-.eyebrow { margin: 0 0 7px; color: #778291; font-size: 10px; font-weight: 700; letter-spacing: .14em; }
 .app-loading { display: grid; min-height: 100vh; place-items: center; color: var(--muted); letter-spacing: .15em; }
 .app-shell { min-height: 100vh; }
 .sidebar {
@@ -52,8 +51,7 @@ p { line-height: 1.55; }
   width: var(--sidebar); padding: 20px 14px; background: #0e1115; border-right: 1px solid #20242b;
 }
 .brand { display: flex; align-items: center; gap: 10px; padding: 0 7px 22px; }
-.brand strong { display: block; font-size: 15px; }
-.brand small { display: block; margin-top: 2px; color: #67707d; font-size: 8px; letter-spacing: .12em; }
+.brand strong { font-size: 15px; }
 .brand-mark {
   display: grid; width: 50px; height: 50px; place-items: center; border: 1px solid #416cb0;
   border-radius: 15px; color: white; background: linear-gradient(145deg, #426fb7, #223964);
@@ -72,8 +70,8 @@ p { line-height: 1.55; }
 .nav-group a.active { box-shadow: inset 2px 0 var(--accent); }
 .logout:hover { color: var(--danger); background: #2a191c; }
 .main-content { min-height: 100vh; margin-left: var(--sidebar); padding: 38px clamp(24px, 4vw, 58px) 90px; }
-.page-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 30px; margin-bottom: 26px; }
-.page-header .muted { margin: 0; max-width: 720px; font-size: 13px; }
+.page-header { display: flex; align-items: center; justify-content: space-between; gap: 30px; margin-bottom: 22px; }
+.page-header h1 { margin: 0; }
 .page-actions, .button-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .panel {
   padding: 20px; border: 1px solid var(--line); border-radius: 13px;

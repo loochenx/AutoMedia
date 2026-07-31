@@ -34,9 +34,7 @@ export function DiscoverPage() {
   return (
     <>
       <PageHeader
-        eyebrow="DISCOVERY"
         title="媒体发现"
-        description="通过 TMDB 发现媒体并创建订阅；资源匹配在任务中心完成。"
       />
       <form className="search-bar" onSubmit={submit}>
         <Search size={18} />
@@ -57,9 +55,9 @@ export function DiscoverPage() {
       </form>
       <ActionNotice feedback={action.feedback} />
       {search.error && <ErrorState error={search.error} />}
-      {!query && <Empty>输入标题开始发现媒体</Empty>}
+      {!query && <Empty>搜索媒体</Empty>}
       {query && !search.isLoading && search.data?.length === 0 && (
-        <Empty>没有找到相关媒体</Empty>
+        <Empty>暂无结果</Empty>
       )}
       <section className="poster-grid">
         {(search.data || []).map((item: any) => (
@@ -116,7 +114,7 @@ export function DiscoverPage() {
                   await search.refetch();
                   setSelected(null);
                   return result;
-                }, "已创建订阅并开始本地核对")}
+                }, "订阅已创建")}
               >
                 创建订阅
               </button>

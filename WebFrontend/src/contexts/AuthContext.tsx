@@ -94,9 +94,7 @@ export function LoginPage() {
       <form className="login-card" onSubmit={submit}>
         <div className="brand-mark">M</div>
         <div>
-          <p className="eyebrow">MEDIA AUTOMATION</p>
           <h1>MediaVault</h1>
-          <p className="muted">登录后管理媒体订阅、资源与入库任务。</p>
         </div>
         <label>
           管理员密码

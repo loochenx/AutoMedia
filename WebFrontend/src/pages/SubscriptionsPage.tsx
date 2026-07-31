@@ -64,9 +64,7 @@ export function SubscriptionsPage() {
   return (
     <>
       <PageHeader
-        eyebrow="SUBSCRIPTIONS"
         title="我的订阅"
-        description="订阅卡聚焦媒体进度，暂停、偏好与归档在详情中管理。"
         actions={
           <label className="toggle">
             <input
@@ -133,7 +131,7 @@ export function SubscriptionsPage() {
                 <dt>订阅状态</dt><dd>{detail.data?.enabled ? "追更中" : "已暂停"}</dd>
                 <dt>质量偏好</dt><dd>{detail.data?.resolution || "不限"} · {detail.data?.quality || "不限"}</dd>
                 <dt>起始集数</dt><dd>{detail.data?.startEpisode || 1}</dd>
-                <dt>主动任务</dt><dd>{detail.data?.activeTaskCount || 0}</dd>
+                <dt>任务</dt><dd>{detail.data?.activeTaskCount || 0}</dd>
                 <dt>资源刷新</dt><dd>{refreshResultLabels[detail.data?.resourceRefresh?.lastResult] || detail.data?.resourceRefresh?.lastResult || "尚未执行"}</dd>
                 <dt>下次可刷新</dt><dd>{detail.data?.resourceRefresh?.nextEligibleAt || "—"}</dd>
               </dl>
@@ -153,7 +151,7 @@ export function SubscriptionsPage() {
                     const result = await post(`/api/v1/subscriptions/${selectedId}/reconcile`);
                     refresh();
                     return result;
-                  }, "已创建订阅核对作业，可在右下角查看进度")}
+                  }, "核对已开始")}
                 >
                   <RefreshCw size={16} />立即核对
                 </button>
@@ -164,7 +162,7 @@ export function SubscriptionsPage() {
                       const result = await post(`/api/v1/subscriptions/${selectedId}/prewarm`);
                       refresh();
                       return result;
-                    }, "已创建资源预热作业，可在右下角查看进度")}
+                  }, "预热已开始")}
                   >
                     <Search size={16} />强制预热资源
                   </button>
@@ -177,7 +175,7 @@ export function SubscriptionsPage() {
                       const result = await post(`/api/v1/subscriptions/${selectedId}/restore`);
                       refresh();
                       return result;
-                    }, "订阅已恢复，并开始重新核对")}
+                    }, "订阅已恢复")}
                   >
                     恢复订阅
                   </button>
@@ -186,14 +184,14 @@ export function SubscriptionsPage() {
                     className="danger"
                     disabled={action.busy}
                     onClick={() => {
-                      if (!confirm("归档后不再创建新的搜索任务，历史记录会保留。确认归档？")) return;
+                      if (!confirm("归档将停止新任务，历史保留。继续？")) return;
                       void action.run(async () => {
                         const result = await api(`/api/v1/subscriptions/${selectedId}`, {
                           method: "DELETE",
                         });
                         refresh();
                         return result;
-                      }, "订阅已归档，历史任务和资源记录仍被保留");
+                      }, "已归档");
                     }}
                   >
                     <Archive size={16} />归档

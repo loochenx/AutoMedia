@@ -37,9 +37,7 @@ export function AutomationsPage() {
   return (
     <>
       <PageHeader
-        eyebrow="SCHEDULES"
         title="自动化"
-        description="这里只管理执行计划与手动运行；频道白名单归入集成管理。"
       />
       <ActionNotice feedback={action.feedback} />
       {plans.isLoading ? <Loading /> : plans.error ? <ErrorState error={plans.error} /> : !plans.data?.length ? <Empty>暂无自动化计划</Empty> : (
@@ -55,14 +53,14 @@ export function AutomationsPage() {
                     <p>{plan.cron} · 下次 {displayTime(plan.nextRunAt)}</p>
                     {refresh && (
                       <p className="muted">
-                        最近完成 {displayTime(refresh.lastCompletedAt)} · 队列 {refresh.queueDepth || 0}
-                        {refresh.rateLimitedUntil ? ` · 限流至 ${displayTime(refresh.rateLimitedUntil)}` : ""}
+                        最近 {displayTime(refresh.lastCompletedAt)} · 队列 {refresh.queueDepth || 0}
+                        {refresh.rateLimitedUntil ? ` · 限流 ${displayTime(refresh.rateLimitedUntil)}` : ""}
                       </p>
                     )}
                   </div>
                   <Status value={plan.enabled ? "ok" : "cancelled"} label={plan.enabled ? "已启用" : "已停用"} />
                   <button disabled={action.busy} onClick={() => void toggle(plan)}>{plan.enabled ? "停用" : "启用"}</button>
-                  <button className="primary" disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/automations/${plan.id}/run`); await client.invalidateQueries({ queryKey: ["automations"] }); return result; }, "已创建自动化执行作业，可在右下角查看进度")}>
+                  <button className="primary" disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/automations/${plan.id}/run`); await client.invalidateQueries({ queryKey: ["automations"] }); return result; }, "已开始")}>
                     <Play size={15} />立即运行
                   </button>
                 </div>

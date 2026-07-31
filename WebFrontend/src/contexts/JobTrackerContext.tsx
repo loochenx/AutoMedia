@@ -166,7 +166,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
             className="job-float-head"
             onClick={() => setCollapsed((value) => !value)}
           >
-            <span>主动任务</span>
+            <span>任务</span>
             <span className="pill">
               {sorted.filter((item) => item.state === "running").length} 执行中
               ·{" "}
@@ -201,18 +201,16 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
                   )}
                 </article>
               ))}
-              {sorted.length > 3 && (
-                <p className="muted">另有 {sorted.length - 3} 个任务</p>
-              )}
+              {sorted.length > 3 && <p className="muted">+{sorted.length - 3}</p>}
               <div className="job-float-actions">
-                <button onClick={() => navigate("/jobs")}>查看全部</button>
+                <button onClick={() => navigate("/jobs")}>全部</button>
                 {sorted[0]?.canRetry && (
                   <button
                     disabled={action.busy}
                     onClick={() =>
                       void action.run(
                         () => post(`/api/v1/jobs/${sorted[0].id}/retry`),
-                        "已重新进入任务队列",
+                        "已重试",
                       )
                     }
                   >

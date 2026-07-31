@@ -7,6 +7,14 @@ import { useActionFeedback } from "../hooks";
 
 type Dashboard = Record<string, any>;
 
+const componentLabels: Record<string, string> = {
+  database: "数据库",
+  pipeline: "媒体流程",
+  jobWorker: "作业执行器",
+  scheduler: "定时计划",
+  redirect: "重定向服务",
+};
+
 export function DashboardPage() {
   const navigate = useNavigate();
   const action = useActionFeedback();
@@ -51,9 +59,7 @@ export function DashboardPage() {
   return (
     <>
       <PageHeader
-        eyebrow="OVERVIEW"
         title="首页"
-        description="优先处理风险与人工事项，再关注媒体入库趋势。"
         actions={
           <>
             <button onClick={() => navigate("/discover")}>
@@ -71,7 +77,7 @@ export function DashboardPage() {
                     status.refetch(),
                   ]);
                   return result;
-                }, "已创建 Emby 同步作业，可在右下角查看进度")
+                }, "同步已开始")
               }
             >
               <RefreshCw size={16} />同步 Emby
@@ -85,7 +91,7 @@ export function DashboardPage() {
         <section className="priority-strip">
           <AlertTriangle size={19} />
           <div>
-            <strong>需要关注</strong>
+            <strong>需处理</strong>
             <p>
               {degraded.length} 个内部组件异常 · {task.waitingUser || 0}{" "}
               个任务等待人工 · {task.failed || 0} 个任务失败
@@ -108,22 +114,20 @@ export function DashboardPage() {
       <section className="panel">
         <div className="panel-head">
           <div>
-            <p className="eyebrow">PANSOU RESOURCE REFRESH</p>
-            <h2>订阅资源刷新</h2>
+            <h2>资源刷新</h2>
           </div>
           <Status value={pansou.configured ? "ok" : "warning"} label={pansou.configured ? "已配置" : "未配置"} />
         </div>
         <div className="list">
-          <article className="list-row"><div><strong>最近完成</strong><p>{refresh.lastCompletedAt || "暂无刷新记录"}</p></div></article>
-          <article className="list-row"><div><strong>等待查询</strong><p>{refresh.queueDepth || 0} 个本地查询作业</p></div><Status value={refresh.rateLimitedUntil ? "warning" : "ok"} label={refresh.rateLimitedUntil ? "限流退避中" : "正常"} /></article>
+          <article className="list-row"><div><strong>最近刷新</strong><p>{refresh.lastCompletedAt || "暂无记录"}</p></div></article>
+          <article className="list-row"><div><strong>队列</strong><p>{refresh.queueDepth || 0}</p></div><Status value={refresh.rateLimitedUntil ? "warning" : "ok"} label={refresh.rateLimitedUntil ? "限流中" : "正常"} /></article>
         </div>
       </section>
       <div className="two-column">
         <section className="panel">
           <div className="panel-head">
             <div>
-              <p className="eyebrow">115 ACCOUNTS</p>
-              <h2>云盘运行状态</h2>
+              <h2>115 网盘</h2>
             </div>
             <Server size={18} />
           </div>
@@ -133,7 +137,7 @@ export function DashboardPage() {
                 <article className="list-row" key={drive.id || drive.driveId}>
                   <div>
                     <strong>{drive.name || "115 网盘"}</strong>
-                    <p>{drive.queueDepth || 0} 个请求排队</p>
+                    <p>队列 {drive.queueDepth || 0}</p>
                   </div>
                   <Status
                     value={
@@ -163,15 +167,14 @@ export function DashboardPage() {
         <section className="panel">
           <div className="panel-head">
             <div>
-              <p className="eyebrow">INTERNAL SERVICES</p>
-              <h2>服务就绪状态</h2>
+              <h2>服务状态</h2>
             </div>
           </div>
           <div className="list">
             {Object.entries(components).map(([name, component]: any) => (
-              <article className="list-row" key={name}>
-                <div>
-                  <strong>{name}</strong>
+                <article className="list-row" key={name}>
+                  <div>
+                    <strong>{componentLabels[name] || name}</strong>
                   <p>{component.lastError || (component.disabled ? "已停用" : "运行正常")}</p>
                 </div>
                 <Status

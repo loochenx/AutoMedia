@@ -63,9 +63,7 @@ export function JobsPage() {
   return (
     <>
       <PageHeader
-        eyebrow="OPERATIONS"
         title="任务中心"
-        description="查看关键异步作业的执行过程、人工节点与失败阶段。"
       />
       <div className="module-tabs">
         {modules.map(([module, label]) => {
@@ -164,12 +162,12 @@ function Candidates({ taskId, onDone }: { taskId: string; onDone: () => void }) 
     await candidates.refetch();
     onDone();
     return result;
-  }, "已从本地资源库刷新候选，未请求第三方服务");
+  }, "候选已刷新");
   const checkAllLinks = () => void action.run(async () => {
     const result = await post(`/api/v1/tasks/${taskId}/candidates/check`);
     await candidates.refetch();
     return result;
-  }, "已提交候选链接检测");
+  }, "检测已提交");
 
   return (
     <section className="candidate-section">
@@ -182,7 +180,6 @@ function Candidates({ taskId, onDone }: { taskId: string; onDone: () => void }) 
           <button disabled={action.busy} onClick={checkAllLinks}>检测全部链接</button>
         </div>
       </div>
-      <p className="muted">刷新仅重新匹配已入库的结构化资源，不会请求 PanSou、Telegram 或 115。</p>
       <ActionNotice feedback={action.feedback} />
       {!candidates.data?.length ? <Empty>资源库中暂无覆盖当前季集的候选</Empty> : candidates.data.map((item: any) => (
         <article className="candidate" key={item.id}>

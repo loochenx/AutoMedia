@@ -49,11 +49,11 @@ describe("Telegram 登录交互", () => {
     );
 
     const button = await screen.findByRole("button", {
-      name: "生成登录二维码",
+      name: "生成二维码",
     });
     fireEvent.click(button);
     expect(
-      screen.getByRole("button", { name: "正在连接 Telegram…" }),
+      screen.getByRole("button", { name: "连接中…" }),
     ).toBeDisabled();
     expect(
       await screen.findByText("无法连接 Telegram，请检查系统设置中的代理地址"),
@@ -89,7 +89,7 @@ describe("Telegram 登录交互", () => {
 
     expect(await screen.findByText("已登录")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "注销资源账号" }),
+      screen.getByRole("button", { name: "注销" }),
     ).toBeInTheDocument();
   });
 });

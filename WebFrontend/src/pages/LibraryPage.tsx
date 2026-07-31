@@ -52,9 +52,7 @@ export function LibraryPage() {
   return (
     <>
       <PageHeader
-        eyebrow="EMBY SNAPSHOT"
         title="媒体库"
-        description="只展示本地缓存的 Emby 快照，不因浏览页面请求 Emby。"
       />
       <div className="filter-bar">
         <label className="filter-search">
@@ -80,7 +78,7 @@ export function LibraryPage() {
           <option value="">全部完整度</option><option value="complete">当前完整</option><option value="partial">部分入库</option><option value="missing">存在缺集</option>
         </select>
       </div>
-      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty>媒体库快照为空</Empty> : (
+      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty>暂无媒体</Empty> : (
         <section className="media-list">
           {list.data.items.map((item: any) => (
             <button className="media-row clickable" key={item.id} onClick={() => {

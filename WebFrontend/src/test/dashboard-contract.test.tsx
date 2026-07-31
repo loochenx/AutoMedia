@@ -44,7 +44,7 @@ describe("首页读模型契约", () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByText("3 个请求排队")).toBeInTheDocument();
+    expect(await screen.findByText("队列 3")).toBeInTheDocument();
     expect(screen.getByText((_, node) =>
       node?.tagName === "P" && /2\s*个任务等待人工\s*·\s*1\s*个任务失败/.test(node.textContent || ""),
     )).toBeInTheDocument();
