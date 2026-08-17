@@ -5,10 +5,14 @@ import { AutomationsPage } from "./pages/AutomationsPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { DiscoverPage } from "./pages/DiscoverPage";
 import { ConfigurationPage } from "./pages/ConfigurationPage";
+import { JobDetailPage } from "./pages/JobDetailPage";
 import { JobsPage } from "./pages/JobsPage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { LogsPage } from "./pages/LogsPage";
+import { MediaDetailPage } from "./pages/MediaDetailPage";
+import { ResourceDetailPage } from "./pages/ResourceDetailPage";
 import { ResourcesPage } from "./pages/ResourcesPage";
+import { SubscriptionDetailPage } from "./pages/SubscriptionDetailPage";
 import { SubscriptionsPage } from "./pages/SubscriptionsPage";
 
 export function App() {
@@ -21,9 +25,13 @@ export function App() {
         <Route path="/dashboard" element={<DashboardPage />} />
         <Route path="/discover" element={<DiscoverPage />} />
         <Route path="/subscriptions" element={<SubscriptionsPage />} />
+        <Route path="/subscriptions/:subscriptionId" element={<SubscriptionDetailPage />} />
         <Route path="/library" element={<LibraryPage />} />
+        <Route path="/library/:mediaId" element={<MediaDetailPage />} />
         <Route path="/jobs" element={<JobsPage />} />
+        <Route path="/jobs/:jobId" element={<JobDetailPage />} />
         <Route path="/resources" element={<ResourcesPage />} />
+        <Route path="/resources/:resourceId" element={<ResourceDetailPage />} />
         <Route path="/config" element={<ConfigurationPage />} />
         <Route path="/integrations" element={<LegacyConfigurationRedirect section="services" defaultTab="115" />} />
         <Route path="/automations" element={<AutomationsPage />} />

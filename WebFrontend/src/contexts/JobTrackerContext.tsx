@@ -12,6 +12,7 @@ import { useNavigate } from "react-router-dom";
 import { api, configureApi, post } from "../api";
 import { ActionNotice } from "../components/UI";
 import type { AsyncJobResponse, JobSummary } from "../types";
+import { subscriptionUrl } from "../pages/jobParts";
 import { pipelineStageLabel, stateLabel as localizedStateLabel } from "../uiLabels";
 import { useAuth } from "./AuthContext";
 import { useActionFeedback } from "../hooks";
@@ -168,13 +169,9 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
     setTracked((current) => current.filter((item) => item.id !== id));
   const open = (item: JobSummary) => {
     if (item.id.startsWith("media:") && item.subscriptionId) {
-      const params = new URLSearchParams({ id: item.subscriptionId });
-      if (item.season != null && item.episode != null) {
-        params.set("episode", `${item.season}x${item.episode}`);
-      }
-      navigate(`/subscriptions?${params.toString()}`);
+      navigate(subscriptionUrl(item));
     } else {
-      navigate(`/jobs?function=${encodeURIComponent(item.function || "system")}&job=${encodeURIComponent(item.id)}`);
+      navigate(`/jobs/${encodeURIComponent(item.id)}`);
     }
   };
 

@@ -1,4 +1,6 @@
+import { ArrowLeft } from "lucide-react";
 import { type ChangeEvent, type InputHTMLAttributes, type ReactNode, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 
 /**
  * Keeps the locally composed value while an IME is active. URL-backed filters
@@ -52,6 +54,14 @@ export function PageHeader({
       </div>
       {actions && <div className="page-actions">{actions}</div>}
     </header>
+  );
+}
+
+export function DetailBackLink({ to, children }: { to: string; children: ReactNode }) {
+  return (
+    <Link className="detail-back" to={to}>
+      <ArrowLeft size={15} />{children}
+    </Link>
   );
 }
 

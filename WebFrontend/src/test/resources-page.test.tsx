@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ResourceDetailPage } from "../pages/ResourceDetailPage";
 import { ResourcesPage } from "../pages/ResourcesPage";
 
 function response(payload: unknown, status = 200) {
@@ -18,7 +19,12 @@ function renderPage() {
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={["/resources"]}><ResourcesPage /></MemoryRouter>
+      <MemoryRouter initialEntries={["/resources"]}>
+        <Routes>
+          <Route path="/resources" element={<ResourcesPage />} />
+          <Route path="/resources/:resourceId" element={<ResourceDetailPage />} />
+        </Routes>
+      </MemoryRouter>
     </QueryClientProvider>,
   );
 }
@@ -121,7 +127,8 @@ describe("网络资源库读模型", () => {
 
     renderPage();
     fireEvent.click((await screen.findAllByRole("button", { name: "花开锦绣（2026）· S01E01-E10" }))[0]);
-    expect(await screen.findByRole("dialog", { name: "花开锦绣（2026）· S01E01-E10" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "花开锦绣（2026）· S01E01-E10" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "返回网络资源库" })).toBeInTheDocument();
     expect(screen.getByText("转存地址")).toBeInTheDocument();
     expect(screen.getByText("访问码")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "资源信息" })).toBeInTheDocument();

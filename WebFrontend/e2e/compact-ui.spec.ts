@@ -16,6 +16,28 @@ const job = {
   canCancel: true,
 };
 
+const failedJob = {
+  ...job,
+  id: "job-2",
+  module: "resources",
+  kind: "subscription_resource_refresh",
+  title: "PanSou 订阅资源刷新",
+  state: "failed",
+  stage: "select",
+  canRetry: true,
+  canCancel: false,
+  error: { code: "pansousearcherror", message: "PanSou 查询仍处于退避期" },
+};
+
+// Some failures reach the queue with a code but no prose, and those rows used
+// to render nothing at all.
+const codeOnlyFailure = {
+  ...failedJob,
+  id: "job-3",
+  title: "全部订阅缺集核对",
+  error: { code: "connecttimeout", message: "" },
+};
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem(
@@ -48,10 +70,16 @@ test.beforeEach(async ({ page }) => {
         return { items: [{ ...job, id: "job:job-1" }], missingIds: [] };
       }
       if (pathname === "/api/v1/jobs") {
-        return { items: [job], nextCursor: null };
+        return { items: [job, failedJob, codeOnlyFailure], nextCursor: null };
       }
       if (pathname === "/api/v1/jobs/job-1") {
         return { ...job, events: [], children: [], relatedTasks: [] };
+      }
+      if (pathname === "/api/v1/jobs/job-2") {
+        return { ...failedJob, events: [], children: [], relatedTasks: [] };
+      }
+      if (pathname === "/api/v1/jobs/job-3") {
+        return { ...codeOnlyFailure, events: [], children: [], relatedTasks: [] };
       }
       return {};
     })();
@@ -59,16 +87,38 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test("紧凑页面、任务浮窗和抽屉在各尺寸下无横向溢出", async ({ page }) => {
+test("紧凑页面、任务浮窗和任务详情页在各尺寸下无横向溢出", async ({ page }) => {
   await page.goto("/dashboard");
   await expect(page.getByRole("heading", { name: "首页" })).toBeVisible();
   await expect(page.locator(".page-header .muted")).toHaveCount(0);
   await expect(page.getByText("资源刷新", { exact: true })).toBeVisible();
   await expect(page.locator(".job-float-head")).toBeVisible();
 
-  await page.goto("/jobs?module=media&job=job-1");
-  await expect(page.getByRole("heading", { name: "任务中心" })).toBeVisible();
-  await expect(page.locator(".drawer")).toBeVisible();
+  await page.goto("/jobs/job-1");
   await expect(page.getByRole("heading", { name: "将夜 S01E06 整理任务" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "返回任务中心" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
+});
+
+test("任务详情的旧抽屉链接重定向到二级页面", async ({ page }) => {
+  await page.goto("/jobs?module=media&job=job-1");
+  await expect(page).toHaveURL(/\/jobs\/job-1$/);
+  await expect(page.getByRole("heading", { name: "将夜 S01E06 整理任务" })).toBeVisible();
+});
+
+test("失败任务在列表和详情页都显示原因", async ({ page }) => {
+  await page.goto("/jobs");
+  await expect(page.getByText("PanSou 查询仍处于退避期").first()).toBeVisible();
+
+  await page.goto("/jobs/job-2");
+  await expect(page.getByRole("alert")).toContainText("PanSou 查询仍处于退避期");
+  await expect(page.getByRole("alert")).toContainText("pansousearcherror");
+});
+
+test("只有错误码没有描述的失败任务仍然显示原因", async ({ page }) => {
+  await page.goto("/jobs");
+  await expect(page.locator(".job-failure").filter({ hasText: "connecttimeout" })).toBeVisible();
+
+  await page.goto("/jobs/job-3");
+  await expect(page.getByRole("alert")).toContainText("connecttimeout");
 });
