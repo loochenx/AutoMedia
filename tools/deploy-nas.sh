@@ -45,29 +45,42 @@ SMOKE_CONTAINER="mediavault-staging-check-$STAMP"
 STAGING_IMAGE="mediaz-mediavault-staging:$STAMP"
 ROLLBACK_IMAGE="mediaz-mediavault:rollback-$STAMP"
 
-if [[ -z "${MEDIAVAULT_NAS_PASSWORD:-}" ]]; then
-    read -r -s -p "NAS SSH 密码: " MEDIAVAULT_NAS_PASSWORD
-    printf '\n'
-fi
-[[ -n "$MEDIAVAULT_NAS_PASSWORD" ]] || fail "NAS SSH 密码不能为空"
-export MEDIAVAULT_NAS_PASSWORD
-
-ASKPASS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mediavault-askpass.XXXXXX")"
-ASKPASS="$ASKPASS_DIR/askpass.sh"
-umask 077
-printf '#!/bin/sh\nprintf "%%s\\n" "$MEDIAVAULT_NAS_PASSWORD"\n' > "$ASKPASS"
-chmod 700 "$ASKPASS"
-export DISPLAY=:0 SSH_ASKPASS="$ASKPASS" SSH_ASKPASS_REQUIRE=force
-
-cleanup_local() { rm -rf "$ASKPASS_DIR"; }
-trap cleanup_local EXIT
-
 SSH_OPTS=(
     -o ConnectTimeout=10
     -o StrictHostKeyChecking=accept-new
-    -o PreferredAuthentications=password
-    -o PubkeyAuthentication=no
 )
+
+# Prefer key authentication when the NAS already trusts this machine. It keeps
+# the password out of the process environment entirely and lets the script run
+# unattended. BatchMode never prompts, so this probe is safe to run first.
+if ssh -o BatchMode=yes "${SSH_OPTS[@]}" "$NAS_USER@$NAS_HOST" true 2>/dev/null; then
+    AUTH_MODE="publickey"
+    SSH_OPTS+=(-o BatchMode=yes)
+else
+    AUTH_MODE="password"
+    if [[ -z "${MEDIAVAULT_NAS_PASSWORD:-}" ]]; then
+        read -r -s -p "NAS SSH 密码: " MEDIAVAULT_NAS_PASSWORD
+        printf '\n'
+    fi
+    [[ -n "$MEDIAVAULT_NAS_PASSWORD" ]] || fail "NAS SSH 密码不能为空"
+    export MEDIAVAULT_NAS_PASSWORD
+
+    ASKPASS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mediavault-askpass.XXXXXX")"
+    ASKPASS="$ASKPASS_DIR/askpass.sh"
+    umask 077
+    printf '#!/bin/sh\nprintf "%%s\\n" "$MEDIAVAULT_NAS_PASSWORD"\n' > "$ASKPASS"
+    chmod 700 "$ASKPASS"
+    export DISPLAY=:0 SSH_ASKPASS="$ASKPASS" SSH_ASKPASS_REQUIRE=force
+
+    cleanup_local() { rm -rf "${ASKPASS_DIR:-}"; }
+    trap cleanup_local EXIT
+
+    SSH_OPTS+=(
+        -o PreferredAuthentications=password
+        -o PubkeyAuthentication=no
+    )
+fi
+echo "SSH 认证方式: $AUTH_MODE"
 
 ssh_cmd() {
     ssh "${SSH_OPTS[@]}" "$NAS_USER@$NAS_HOST" "$@" < /dev/null
@@ -234,6 +247,68 @@ if [ "$ready" -ne 1 ]; then
 fi
 curl -fsS --max-time 3 "http://127.0.0.1:$SMOKE_HTTP_PORT/healthz" >/dev/null
 docker exec "$SMOKE_CONTAINER" python -c 'import sqlite3; c=sqlite3.connect("/data/mediavault.sqlite"); assert c.execute("pragma integrity_check").fetchone()[0] == "ok"'
+# Compare the untouched backup against the copy the staging container just
+# migrated.  This is the only point in the deployment where both the pre- and
+# post-migration state exist side by side, so data-repair migrations are
+# verified here rather than after the formal switch.
+python3 - "$BACKUP/data/mediavault.sqlite" "$smoke_data/mediavault.sqlite" <<'MIGRATION_CHECK'
+import sqlite3
+import sys
+
+TERMINAL = {"completed", "failed"}
+
+
+def transfers(path):
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(transfer_job)")}
+    if "receive_phase" not in columns:
+        conn.close()
+        return None
+    rows = {
+        row[0]: (row[1], row[2])
+        for row in conn.execute("SELECT id, state, receive_phase FROM transfer_job")
+    }
+    conn.close()
+    return rows
+
+
+before = transfers(sys.argv[1])
+after = transfers(sys.argv[2])
+if after is None:
+    raise SystemExit("迁移后缺少 transfer_job.receive_phase 列")
+
+stranded = [
+    row_id for row_id, (state, phase) in after.items()
+    if state in TERMINAL and phase == "submitted"
+]
+if stranded:
+    raise SystemExit(
+        f"v40 未生效：{len(stranded)} 行终态转存仍停留在 submitted"
+    )
+
+if before is None:
+    print("迁移校验: 备份早于 v25，跳过前后比对；终态行均已带结果")
+else:
+    repaired = 0
+    for row_id, (state, phase) in after.items():
+        if row_id not in before:
+            continue
+        old_state, old_phase = before[row_id]
+        if (state, phase) == (old_state, old_phase):
+            continue
+        if state != old_state:
+            raise SystemExit(f"迁移改动了 transfer_job.state: {row_id}")
+        if old_state not in TERMINAL or old_phase != "submitted":
+            raise SystemExit(f"迁移改动了在途转存: {row_id} {old_phase} -> {phase}")
+        if phase != old_state:
+            raise SystemExit(f"迁移映射结果不符: {row_id} -> {phase}")
+        repaired += 1
+    in_flight = sum(1 for state, _ in before.values() if state not in TERMINAL)
+    print(
+        f"迁移校验: 修复 {repaired} 行历史转存，"
+        f"{in_flight} 行在途转存未被改动"
+    )
+MIGRATION_CHECK
 set -a
 . "$STAGING/.env"
 set +a
