@@ -40,6 +40,17 @@ class PipelineStore:
 
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
+        self._catalog: Optional[Any] = None
+
+    @property
+    def catalog(self) -> Any:
+        # Built lazily and kept: the constructor loads OpenCC dictionaries, so
+        # rebuilding it on every candidate read would be wasteful.
+        if self._catalog is None:
+            from app.resource_catalog import ResourceCatalog
+
+            self._catalog = ResourceCatalog(self.conn)
+        return self._catalog
 
     def create_task(
         self,
@@ -853,7 +864,29 @@ class PipelineStore:
             if not internal:
                 item.pop("_access_code", None)
             result.append(item)
+        if not internal:
+            # Only the UI needs the normalized name; the engine matches on
+            # url_hash and would just pay for the extra queries.
+            self._attach_display_names(result)
         return result
+
+    def _attach_display_names(self, items: List[Dict[str, Any]]) -> None:
+        """Name candidates the way the resource library names the same item.
+
+        The stored title is the provider's raw caption; the catalog already
+        derives "剧名（年份）· S01E05" from the structured binding.
+        """
+        profiles = self.catalog.display_profiles_for(
+            [item.get("resource_id") for item in items]
+        )
+        if not profiles:
+            return
+        for item in items:
+            profile = profiles.get(str(item.get("resource_id") or ""))
+            if not profile:
+                continue
+            for key in ("displayName", "displayTitle", "coverageLabel", "structuredKind"):
+                item[key] = profile.get(key)
 
     def link_health_for(self, urls: Sequence[str]) -> Dict[str, Dict[str, Any]]:
         hashes = list(dict.fromkeys(resource_url_hash(url) for url in urls))

@@ -682,3 +682,60 @@ def test_resource_library_uses_stable_keyset_pagination(tmp_path):
     }.isdisjoint(item["id"] for item in second["items"])
     decoded = catalog._decode_keyset_cursor(first["nextCursor"], "title")
     assert decoded[0] is not None and decoded[1]
+
+
+def test_candidates_carry_the_catalog_display_name(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    store = PipelineStore(connection)
+    subscription = {
+        "id": "sub-name", "tmdb_id": 9904, "kind": "tv", "title": "花开锦绣",
+        "season": 1, "aliases": "", "enabled": True,
+    }
+    with connection:
+        connection.execute(
+            """INSERT INTO subscription(id, title, tmdb_id, season, kind, enabled, created_at)
+               VALUES (?, ?, ?, ?, ?, 1, ?)""",
+            ("sub-name", "花开锦绣", 9904, 1, "tv", iso()),
+        )
+    # A real provider caption: a name line, a plot summary and mirror links.
+    catalog.ingest(
+        "telegram",
+        "名称：花开锦绣 (2026) S01E01【4K.高码率】\n\n描述：剧情简介很长很长\n"
+        "夸克：https://pan.quark.cn/s/abc\n115：https://115.com/s/display-name",
+        "https://115.com/s/display-name",
+        source_key="tg:display-name",
+    )
+    catalog.classify_for_subscription(subscription)
+    task, _ = store.create_task(subscription, 1, 1)
+    store.replace_candidates(task["id"], catalog.structured_search(9904, "tv", 1, 1))
+
+    candidate = store.candidates(task["id"])[0]
+    assert candidate["displayName"] == "花开锦绣（2026）· S01E01"
+    assert candidate["displayTitle"] == "花开锦绣（2026）"
+    assert candidate["coverageLabel"] == "S01E01"
+    # The raw caption stays available; it is only no longer the headline.
+    assert candidate["title"].startswith("名称：花开锦绣")
+
+
+def test_candidates_without_a_resource_keep_working(tmp_path):
+    connection = database(tmp_path)
+    store = PipelineStore(connection)
+    subscription = {
+        "id": "sub-orphan", "tmdb_id": 9905, "kind": "tv", "title": "无资源剧",
+        "season": 1, "aliases": "", "enabled": True,
+    }
+    with connection:
+        connection.execute(
+            """INSERT INTO subscription(id, title, tmdb_id, season, kind, enabled, created_at)
+               VALUES (?, ?, ?, ?, ?, 1, ?)""",
+            ("sub-orphan", "无资源剧", 9905, 1, "tv", iso()),
+        )
+    task, _ = store.create_task(subscription, 1, 1)
+    store.replace_candidates(task["id"], [
+        {"title": "无资源剧 S01E01", "url": "https://115.com/s/orphan", "source": "tg:orphan"},
+    ])
+
+    candidate = store.candidates(task["id"])[0]
+    assert candidate["title"] == "无资源剧 S01E01"
+    assert candidate.get("displayName") is None

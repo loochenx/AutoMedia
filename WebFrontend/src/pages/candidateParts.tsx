@@ -1,0 +1,76 @@
+import { safeExternalUrl } from "../api";
+import { Status } from "../components/UI";
+import { dateTimeLabel, linkStateLabel, sourceLabel } from "../uiLabels";
+
+// Provider captions are whole Telegram posts: a name line, a plot summary and
+// four mirror links. Only the first line ever names the resource.
+function rawTitleLine(title?: string) {
+  const first = String(title || "").split("\n").find((line) => line.trim());
+  return (first || "").replace(/^名称[:：]\s*/, "").trim() || "未识别资源";
+}
+
+export function candidateTitle(item: any) {
+  return item.displayName || item.workTitle || rawTitleLine(item.title);
+}
+
+function coverageNote(item: any) {
+  const offline = ["ed2k", "magnet"].includes(
+    item.transferType || (item.url || item.transferUrl || "").split(":", 1)[0].toLowerCase(),
+  );
+  if (item.coverageKind === "season_pack") {
+    return offline ? "整季资源，离线下载完成后自动处理各集" : "整季资源，转存完成后自动处理各集";
+  }
+  return item.coveredEpisodeCount > 1 ? `覆盖 ${item.coveredEpisodeCount} 集` : "";
+}
+
+export function CandidateCard({ item, busy, onSelect }: { item: any; busy: boolean; onSelect: () => void }) {
+  const source = (item.sources || [])[0] || {};
+  const originUrl = safeExternalUrl(source.sourceUrl);
+  const shareUrl = item.transferType === "share" ? safeExternalUrl(item.transferUrl || item.shareURL) : null;
+  const quality = [item.resolution, item.videoCodec, item.dynamicRange, item.transferLabel, coverageNote(item)]
+    .filter(Boolean);
+  const origin = [
+    sourceLabel(item.source),
+    item.publishedAt ? dateTimeLabel(item.publishedAt) : "发布时间未知",
+    source.trustScore == null ? "" : `可信度 ${source.trustScore}`,
+  ].filter(Boolean);
+
+  return (
+    <article className="candidate">
+      <div>
+        <strong>{candidateTitle(item)}</strong>
+        <p className="candidate-quality">
+          {quality.join(" · ")}
+          <Status
+            value={item.linkState || (item.transferType === "share" ? "unchecked" : "not_applicable")}
+            label={linkStateLabel(item.linkState || "not_applicable")}
+          />
+        </p>
+        <p className="candidate-origin">
+          <span title={item.source || undefined}>{origin.join(" · ")}</span>
+          {originUrl && <a href={originUrl} target="_blank" rel="noreferrer">原消息</a>}
+        </p>
+        {Boolean(item.matchReasons?.length) && (
+          <p className="candidate-reasons">
+            {item.matchReasons.map((reason: string) => <span key={reason}>{reason}</span>)}
+          </p>
+        )}
+        <details className="resource-original-title">
+          <summary>原始文案与链接</summary>
+          <p>{item.title}</p>
+          {shareUrl
+            ? <p className="break-all"><a href={shareUrl} target="_blank" rel="noreferrer">{item.transferUrl || item.shareURL}</a></p>
+            : <p className="break-all">{item.transferUrl || item.shareURL}</p>}
+          {item.transferType === "share" && item.accessCode && <p>访问码 {item.accessCode}</p>}
+        </details>
+      </div>
+      <button
+        className="primary"
+        disabled={busy || (item.transferType === "share" && item.linkState === "bad")}
+        onClick={onSelect}
+      >
+        选择资源
+      </button>
+    </article>
+  );
+}

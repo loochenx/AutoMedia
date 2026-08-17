@@ -1955,6 +1955,26 @@ class ResourceCatalog:
             for origin_id, seasons in raw.items()
         }
 
+    def display_profiles_for(
+        self, resource_ids: Sequence[str]
+    ) -> Dict[str, Dict[str, Any]]:
+        """Normalized names for resources referenced from outside the catalog.
+
+        Candidates carry a resource_id but no name of their own, so without
+        this they can only show the raw provider caption.
+        """
+        ids = [str(value) for value in dict.fromkeys(resource_ids) if value]
+        if not ids:
+            return {}
+        marks = ",".join("?" for _ in ids)
+        rows = self.conn.execute(
+            f"SELECT * FROM resource_item WHERE id IN ({marks})", ids
+        ).fetchall()
+        if not rows:
+            return {}
+        grouped_origins = self._origin_rows_for([row["id"] for row in rows])
+        return self._display_profiles([dict(row) for row in rows], grouped_origins)
+
     def _display_profiles(
         self,
         item_rows: Sequence[Dict[str, Any]],

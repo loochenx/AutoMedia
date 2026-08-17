@@ -2,10 +2,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, RefreshCw, Search } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
-import { api, post, safeExternalUrl } from "../api";
+import { api, post } from "../api";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status } from "../components/UI";
 import { useActionFeedback } from "../hooks";
-import { dateTimeLabel, episodeStatusLabel, linkStateLabel, pipelineStageLabel, sourceLabel } from "../uiLabels";
+import { dateTimeLabel, episodeStatusLabel, pipelineStageLabel } from "../uiLabels";
+import { CandidateCard } from "./candidateParts";
 import { listUrl } from "./detailNav";
 
 const refreshResultLabels: Record<string, string> = {
@@ -203,10 +204,19 @@ function SubscriptionCandidates({ taskId, onDone }: { taskId: string; onDone: ()
     <section className="candidate-section">
       <div className="panel-head"><h3>候选资源</h3>{hasCheckable && <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测分享链接</button>}</div>
       {!candidates.data?.length ? <Empty>暂无候选资源</Empty> : candidates.data.map((item: any) => (
-        <article className="candidate" key={item.id}>
-          <div><strong>{item.title}</strong><p>{sourceLabel(item.source)} · {item.transferLabel || (item.transferType === "ed2k" || item.transferType === "magnet" ? "115 离线下载" : "转存")} · {item.publishedAt ? dateTimeLabel(item.publishedAt) : "发布时间未知"}</p>{item.transferType === "share" && safeExternalUrl(item.transferUrl || item.shareURL) && <p className="break-all"><a href={safeExternalUrl(item.transferUrl || item.shareURL)!} target="_blank" rel="noreferrer">{item.transferUrl || item.shareURL}</a></p>}{item.transferType !== "share" && <p className="break-all">{item.transferUrl || item.shareURL}</p>}{item.transferType === "share" && item.accessCode && <p>访问码 {item.accessCode}</p>}<Status value={item.linkState || (item.transferType === "share" ? "unchecked" : "not_applicable")} label={linkStateLabel(item.linkState || "not_applicable")} /></div>
-          <button className="primary" disabled={action.busy || (item.transferType === "share" && item.linkState === "bad")} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/select-candidate`, { candidateId: item.id, force: item.transferType === "share" && ["locked", "uncertain", "unsupported"].includes(item.linkState) }); await onDone(); return result; }, "已选择资源")}>选择资源</button>
-        </article>
+        <CandidateCard
+          key={item.id}
+          item={item}
+          busy={action.busy}
+          onSelect={() => void action.run(async () => {
+            const result = await post(`/api/v1/tasks/${taskId}/select-candidate`, {
+              candidateId: item.id,
+              force: item.transferType === "share" && ["locked", "uncertain", "unsupported"].includes(item.linkState),
+            });
+            await onDone();
+            return result;
+          }, "已选择资源")}
+        />
       ))}
       <ActionNotice feedback={action.feedback} />
     </section>

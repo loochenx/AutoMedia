@@ -172,11 +172,17 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .timeline { position: relative; display: grid; gap: 13px; margin: 0; padding: 0 0 0 20px; list-style: none; }.timeline::before { position: absolute; left: 4px; top: 5px; bottom: 5px; width: 1px; content: ""; background: var(--line); }.timeline li::before { position: absolute; left: 0; width: 9px; height: 9px; margin-top: 4px; content: ""; border-radius: 50%; background: var(--accent); }.timeline p { margin: 3px 0; color: var(--muted); font-size: 11px; }.timeline time { color: #67707c; font-size: 9px; }
 .stepper { display: flex; overflow-x: auto; margin: 0; padding: 0; list-style: none; }.stepper li { min-width: 86px; padding: 9px 6px; color: #68717d; border-top: 2px solid var(--line); font-size: 9px; }.stepper li.done { color: #b8cfff; border-color: var(--accent); }
 .candidate-section { display: grid; gap: 8px; }.candidate { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 13px; border: 1px solid var(--line); border-radius: 9px; }.candidate p { margin: 4px 0; color: var(--muted); font-size: 10px; }
-/* Candidate titles are raw Telegram captions with unbreakable URLs; without
-   these the text column refuses to shrink and squeezes 选择资源 into a single
-   character per line. */
-.candidate > div { min-width: 0; overflow-wrap: anywhere; }
+/* The raw caption lives in a details block; the summary lines must still be
+   able to shrink, or the unbreakable URLs squeeze 选择资源 to one character
+   per line. */
+.candidate > div { display: grid; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
 .candidate > button { flex: none; }
+.candidate-quality { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.candidate-origin { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+.candidate-origin span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.candidate-origin a { flex: none; color: var(--accent); }
+.candidate-reasons { display: flex; flex-wrap: wrap; gap: 5px; }
+.candidate-reasons span { padding: 2px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); }
 .origin-card { display: grid; grid-template-columns: 1fr auto auto auto; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; }.origin-card p { margin: 3px 0; color: var(--muted); font-size: 10px; }.origin-card span { color: #69727f; font-size: 9px; }.origin-card a { color: var(--accent); font-size: 11px; }
 .stack-form { display: grid; gap: 10px; }.stack-form label, .settings-form label { display: grid; gap: 7px; color: #aab1bb; font-size: 11px; }
 .mapping-panel { display: grid; gap: 12px; margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }

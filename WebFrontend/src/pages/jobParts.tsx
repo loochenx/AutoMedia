@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
-import { api, post, safeExternalUrl } from "../api";
-import { ActionNotice, Empty, ErrorState, Loading, Status } from "../components/UI";
+import { api, post } from "../api";
+import { ActionNotice, Empty, ErrorState, Loading } from "../components/UI";
 import { useActionFeedback } from "../hooks";
-import { dateTimeLabel, linkStateLabel, pipelineStageLabel, sourceLabel } from "../uiLabels";
+import { pipelineStageLabel } from "../uiLabels";
+import { CandidateCard } from "./candidateParts";
 
 const pipeline = ["pending_search", "searching", "waiting_resource", "awaiting_selection", "pending_transfer", "transferring", "pending_organize", "organizing", "pending_strm", "generating_strm", "pending_emby", "awaiting_emby", "completed"];
 
@@ -75,37 +76,19 @@ export function Candidates({ taskId, onDone }: { taskId: string; onDone: () => v
       </div>
       <ActionNotice feedback={action.feedback} />
       {!candidates.data?.length ? <Empty>网络资源库中暂无覆盖当前季集的候选</Empty> : candidates.data.map((item: any) => (
-        <article className="candidate" key={item.id}>
-          <div>
-            <strong>{item.title}</strong>
-            <p>
-              {sourceLabel(item.source)} · {item.publishedAt ? dateTimeLabel(item.publishedAt) : "发布时间未知"}
-              {item.coverageKind === "season_pack"
-                ? ["ed2k", "magnet"].includes(item.transferType || (item.url || item.transferUrl || "").split(":", 1)[0].toLowerCase())
-                  ? " · 整季资源，离线下载完成后自动处理各集"
-                  : " · 整季资源，转存完成后自动处理各集"
-                : item.coveredEpisodeCount > 1 ? ` · 覆盖 ${item.coveredEpisodeCount} 集` : ""}
-            </p>
-            {item.transferType === "share" && safeExternalUrl(item.transferUrl || item.shareURL) && <p className="break-all"><a href={safeExternalUrl(item.transferUrl || item.shareURL)!} target="_blank" rel="noreferrer">{item.transferUrl || item.shareURL}</a></p>}
-            {item.transferType !== "share" && <p className="break-all">{item.transferUrl || item.shareURL}</p>}
-            {item.transferType === "share" && item.accessCode && <p>访问码 {item.accessCode}</p>}
-            <Status value={item.linkState || (item.transferType === "share" ? "unchecked" : "not_applicable")} label={linkStateLabel(item.linkState || "not_applicable")} />
-          </div>
-          <button
-            className="primary"
-            disabled={action.busy || (item.transferType === "share" && item.linkState === "bad")}
-            onClick={() => void action.run(async () => {
-              const result = await post(`/api/v1/tasks/${taskId}/select-candidate`, {
-                candidateId: item.id,
-                force: item.transferType === "share" && ["locked", "uncertain", "unsupported"].includes(item.linkState),
-              });
-              onDone();
-              return result;
-            }, "已选择资源，任务将按当前阶段继续")}
-          >
-            选择资源
-          </button>
-        </article>
+        <CandidateCard
+          key={item.id}
+          item={item}
+          busy={action.busy}
+          onSelect={() => void action.run(async () => {
+            const result = await post(`/api/v1/tasks/${taskId}/select-candidate`, {
+              candidateId: item.id,
+              force: item.transferType === "share" && ["locked", "uncertain", "unsupported"].includes(item.linkState),
+            });
+            onDone();
+            return result;
+          }, "已选择资源，任务将按当前阶段继续")}
+        />
       ))}
     </section>
   );
