@@ -171,6 +171,18 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .break-all { word-break: break-all; }.episode-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 7px; }.episode { display: flex; flex-direction: column; gap: 5px; padding: 9px; border: 1px solid var(--line); border-radius: 8px; background: #13171c; font-size: 10px; }.episode.is-focused { border-color: var(--accent); background: var(--accent-2); }
 .timeline { position: relative; display: grid; gap: 13px; margin: 0; padding: 0 0 0 20px; list-style: none; }.timeline::before { position: absolute; left: 4px; top: 5px; bottom: 5px; width: 1px; content: ""; background: var(--line); }.timeline li::before { position: absolute; left: 0; width: 9px; height: 9px; margin-top: 4px; content: ""; border-radius: 50%; background: var(--accent); }.timeline p { margin: 3px 0; color: var(--muted); font-size: 11px; }.timeline time { color: #67707c; font-size: 9px; }
 .stepper { display: flex; overflow-x: auto; margin: 0; padding: 0; list-style: none; }.stepper li { min-width: 86px; padding: 9px 6px; color: #68717d; border-top: 2px solid var(--line); font-size: 9px; }.stepper li.done { color: #b8cfff; border-color: var(--accent); }
+/* The dialog owns the focus trap, Escape and the inert backdrop; only the
+   presentation is ours. `::backdrop` cannot read custom properties. */
+.dialog { width: min(760px, calc(100vw - 32px)); max-height: min(80vh, 720px); padding: 0; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 13px; }
+.dialog::backdrop { background: #05070ac2; }
+.dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.dialog-head h2 { margin: 0; font-size: 16px; }
+.dialog-body { max-height: min(calc(80vh - 60px), 660px); overflow-y: auto; padding: 14px 16px; }
+.more-menu { position: relative; flex: none; }
+.more-menu > button { padding-inline: 9px; }
+.more-menu-list { position: absolute; z-index: 5; top: calc(100% + 6px); right: 0; display: grid; min-width: 148px; padding: 5px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 12px 28px #04060ab8; }
+.more-menu-list button { justify-content: flex-start; background: transparent; border: 0; }
+.candidate-tools { display: flex; justify-content: flex-end; margin-bottom: 8px; }
 .candidate-section { display: grid; gap: 8px; }.candidate { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 13px; border: 1px solid var(--line); border-radius: 9px; }.candidate p { margin: 4px 0; color: var(--muted); font-size: 10px; }
 /* The raw caption lives in a details block; the summary lines must still be
    able to shrink, or the unbreakable URLs squeeze 选择资源 to one character
@@ -217,7 +229,13 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
   .global-alert { align-items: stretch; flex-direction: column; margin: -8px 0 15px; }
   .global-alert button { width: 100%; }
   .page-header { align-items: flex-start; flex-direction: column; margin-bottom: 20px; }.page-actions { width: 100%; }
-  .page-actions button { flex: 1; }
+  /* Without nowrap the labels break inside the buttons instead of moving the
+     button to the next row, which is unreadable once there are three of them. */
+  .page-actions button { flex: 1; white-space: nowrap; }
+  /* A dialog is centred by its auto margins; pinning the block-end one turns it
+     into a sheet that rises from the bottom edge. */
+  .dialog { width: 100%; max-height: 88vh; margin: auto 0 0; border-width: 1px 0 0; border-radius: 13px 13px 0 0; }
+  .dialog-body { max-height: calc(88vh - 58px); padding: 14px 14px 24px; }
   .two-column, .form-grid { grid-template-columns: 1fr; }
   .folder-picker-current, .inline-error { align-items: stretch; flex-direction: column; }.folder-picker-current > button, .inline-error > button { width: 100%; }
   .filter-bar { display: grid; grid-template-columns: 1fr 1fr; }.filter-search { grid-column: 1 / -1; width: 100%; }

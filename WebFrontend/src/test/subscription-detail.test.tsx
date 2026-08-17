@@ -99,7 +99,43 @@ describe("订阅详情的分集定位", () => {
     expect(await screen.findByText("S02E06")).toBeInTheDocument();
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "人工选源" }));
-    expect(await screen.findByRole("heading", { name: "候选资源" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "为 S02E06 选择资源" })).toBeInTheDocument();
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  });
+
+  it("关闭候选弹窗后保留分集定位", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/candidates")) return response([]);
+      return response(detail);
+    }));
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      value: vi.fn(),
+      configurable: true,
+      writable: true,
+    });
+
+    const { container } = renderPage("/subscriptions/sub-1?episode=2x6&task=task-6&action=candidates");
+
+    expect(await screen.findByRole("dialog", { name: "为 S02E06 选择资源" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(container.querySelectorAll(".episode.is-focused")).toHaveLength(1);
+  });
+
+  it("页头收起归档，确认后才发出删除请求", async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => response(detail));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("confirm", vi.fn(() => true));
+
+    renderPage("/subscriptions/sub-1");
+
+    expect(await screen.findByText("S02E06")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "归档" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "归档" }));
+
+    await screen.findByText("已归档");
+    const archive = fetchMock.mock.calls.find(([, init]) => init?.method === "DELETE");
+    expect(archive?.[0]).toContain("/api/v1/subscriptions/sub-1");
   });
 });

@@ -9,8 +9,21 @@ const subscription = {
   activeTaskCount: 1,
   enabled: true,
   startEpisode: 1,
-  episodes: [{ season: 1, episode: 6, status: "missing" }],
+  episodes: [{ season: 1, episode: 6, status: "awaiting_selection", taskId: "task-6", canSelectCandidate: true }],
   resourceRefresh: {},
+};
+
+const candidate = {
+  id: "cand-1",
+  displayName: "将夜（2018）· S01E06",
+  title: "名称：将夜\n链接：https://115cdn.com/s/test",
+  transferType: "share",
+  source: "测试频道",
+  transferUrl: "https://115cdn.com/s/test",
+  linkState: "unchecked",
+  resolution: "1080p",
+  publishedAt: "2026-08-10T12:00:00Z",
+  sources: [{ sourceName: "测试频道", trustScore: 80 }],
 };
 
 const media = {
@@ -61,6 +74,7 @@ test.beforeEach(async ({ page }) => {
       if (pathname === "/api/v1/jobs/track") return { items: [], missingIds: [] };
       if (pathname === "/api/v1/subscriptions") return [subscription];
       if (pathname === "/api/v1/subscriptions/sub-1") return subscription;
+      if (pathname === "/api/v1/tasks/task-6/candidates") return [candidate];
       if (pathname === "/api/v1/library") return { items: [media], nextCursor: null };
       if (pathname === "/api/v1/library/options") return [];
       if (pathname === "/api/v1/library/media-1") return media;
@@ -96,6 +110,56 @@ test("任务链接带来的分集参数会定位到对应分集", async ({ page 
   const focused = page.locator(".episode.is-focused");
   await expect(focused).toHaveCount(1);
   await expect(focused).toHaveAttribute("data-episode", "1x6");
+});
+
+test("人工选源在弹窗里选择候选资源", async ({ page }) => {
+  await page.goto("/subscriptions/sub-1");
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeHidden();
+  await page.getByRole("button", { name: "人工选源" }).click();
+
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "为 S01E06 选择资源" })).toBeVisible();
+  await expect(dialog.getByText("将夜（2018）· S01E06")).toBeVisible();
+  // The browser moves focus into the modal, which is the whole reason for
+  // using a native dialog instead of an in-page section.
+  await expect(dialog).toContainText("测试频道");
+  expect(await dialog.evaluate((node) => node.contains(document.activeElement))).toBe(true);
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  // The episode stays in the URL so the grid keeps the card highlighted.
+  await expect(page).toHaveURL(/\?episode=1x6$/);
+  await expect(page.locator(".episode.is-focused")).toHaveCount(1);
+});
+
+test("弹窗点击遮罩关闭，点击内容不关闭", async ({ page }) => {
+  await page.goto("/subscriptions/sub-1?episode=1x6&task=task-6&action=candidates");
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await dialog.getByText("将夜（2018）· S01E06").click();
+  await expect(dialog).toBeVisible();
+
+  await page.mouse.click(4, 4);
+  await expect(dialog).toBeHidden();
+});
+
+test("页头承接订阅操作，归档收在更多菜单里", async ({ page }) => {
+  await page.goto("/subscriptions/sub-1");
+
+  // The page header sits inside <main>, so it carries no banner role.
+  const header = page.locator(".page-header");
+  await expect(header.getByRole("button", { name: "重新执行订阅" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "立即核对" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "强制预热资源" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "归档" })).toHaveCount(0);
+
+  await header.getByRole("button", { name: "更多" }).click();
+  await expect(page.getByRole("menuitem", { name: "归档" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
 });
 
 test("媒体详情是二级页面，返回时保留筛选条件", async ({ page }) => {

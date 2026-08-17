@@ -1,4 +1,4 @@
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, MoreHorizontal, X } from "lucide-react";
 import { type ChangeEvent, type InputHTMLAttributes, type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -54,6 +54,114 @@ export function PageHeader({
       </div>
       {actions && <div className="page-actions">{actions}</div>}
     </header>
+  );
+}
+
+/**
+ * A one-off decision that interrupts the page, driven by a native `<dialog>`:
+ * the focus trap, Escape and the inert background come from the browser.
+ * Closing always goes through `onClose`, whichever way it was triggered.
+ */
+export function Dialog({
+  title,
+  onClose,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement | null>(null);
+
+  useEffect(() => {
+    const node = ref.current;
+    if (node && !node.open) node.showModal();
+  }, []);
+
+  return (
+    <dialog
+      className="dialog"
+      ref={ref}
+      aria-label={title}
+      onClose={onClose}
+      // A backdrop click lands on the dialog element itself; anything inside
+      // reports one of the children as the target.
+      onClick={(event) => { if (event.target === ref.current) ref.current?.close(); }}
+    >
+      <header className="dialog-head">
+        <h2>{title}</h2>
+        <button className="quiet" aria-label="关闭" onClick={() => ref.current?.close()}>
+          <X size={16} />
+        </button>
+      </header>
+      <div className="dialog-body">{children}</div>
+    </dialog>
+  );
+}
+
+/**
+ * Overflow menu for actions that should stay out of reach: page-level
+ * destructive ones sit here instead of next to the buttons people use daily.
+ */
+export function MoreMenu({
+  label = "更多",
+  items,
+}: {
+  label?: string;
+  items: Array<{ key: string; label: string; icon?: ReactNode; danger?: boolean; onSelect: () => void }>;
+}) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement | null>(null);
+  const list = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    (list.current?.querySelector("button") as HTMLButtonElement | null)?.focus();
+    const clicked = (event: MouseEvent) => {
+      if (!box.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", clicked);
+    return () => document.removeEventListener("mousedown", clicked);
+  }, [open]);
+
+  const move = (from: HTMLElement, step: number) => {
+    const buttons = Array.from(list.current?.querySelectorAll("button") || []);
+    const next = buttons[(buttons.indexOf(from as HTMLButtonElement) + step + buttons.length) % buttons.length];
+    next?.focus();
+  };
+
+  return (
+    <div
+      className="more-menu"
+      ref={box}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && open) {
+          setOpen(false);
+          (box.current?.querySelector("button") as HTMLButtonElement | null)?.focus();
+        }
+        if (!open || !(event.target instanceof HTMLElement)) return;
+        if (event.key === "ArrowDown") { event.preventDefault(); move(event.target, 1); }
+        if (event.key === "ArrowUp") { event.preventDefault(); move(event.target, -1); }
+      }}
+    >
+      <button aria-expanded={open} aria-haspopup="menu" aria-label={label} onClick={() => setOpen(!open)}>
+        <MoreHorizontal size={16} />
+      </button>
+      {open && (
+        <div className="more-menu-list" role="menu" ref={list}>
+          {items.map((item) => (
+            <button
+              key={item.key}
+              role="menuitem"
+              className={item.danger ? "danger" : undefined}
+              onClick={() => { setOpen(false); item.onSelect(); }}
+            >
+              {item.icon}{item.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

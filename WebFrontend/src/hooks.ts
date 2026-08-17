@@ -44,7 +44,9 @@ export function useActionFeedback() {
     }
   }, []);
 
-  return { busy, feedback, run, clearFeedback: () => setFeedback(null) };
+  // `report` exists for results produced by a nested component that is about to
+  // unmount — a dialog closing on success has nowhere left to show its notice.
+  return { busy, feedback, run, clearFeedback: () => setFeedback(null), report: setFeedback };
 }
 
 export function useFilters<T extends Record<string, string>>(

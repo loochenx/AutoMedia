@@ -3,7 +3,7 @@ import { Archive, RefreshCw, Search } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
-import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status } from "../components/UI";
+import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, Loading, MoreMenu, PageHeader, Status } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import { dateTimeLabel, episodeStatusLabel, pipelineStageLabel } from "../uiLabels";
 import { CandidateCard } from "./candidateParts";
@@ -67,14 +67,98 @@ export function SubscriptionDetailPage() {
     ]);
   };
 
+  // Leaves the episode in place, so the grid keeps the card highlighted after
+  // the dialog closes, and replaces the entry so 后退 does not reopen it.
+  const closeCandidates = () => setParams((current) => {
+    const next = new URLSearchParams(current);
+    next.delete("task");
+    next.delete("action");
+    return next;
+  }, { replace: true });
+
   if (detail.isLoading) return <>{back}<Loading /></>;
   if (detail.error) return <>{back}<ErrorState error={detail.error} /></>;
   if (!detail.data) return <>{back}<Empty>订阅不存在或已被清理</Empty></>;
 
+  const archived = Boolean(detail.data.archivedAt);
+  const actions = (
+    <>
+      {!archived && detail.data.enabled && (
+        <button
+          className="primary"
+          disabled={action.busy}
+          onClick={() => {
+            if (!confirm("将清除当前订阅的历史任务和记录，再同步 Emby 并刷新资源；不影响其他订阅、媒体库和网络资源库。继续？")) return;
+            void action.run(async () => {
+              const result = await post(`/api/v1/subscriptions/${subscriptionId}/restart`);
+              await refresh();
+              return result;
+            }, "订阅流程已开始");
+          }}
+        >
+          <RefreshCw size={16} />重新执行订阅
+        </button>
+      )}
+      <button
+        disabled={action.busy}
+        onClick={() => void action.run(async () => {
+          const result = await post(`/api/v1/subscriptions/${subscriptionId}/reconcile`);
+          await refresh();
+          return result;
+        }, "核对已开始")}
+      >
+        <RefreshCw size={16} />立即核对
+      </button>
+      {!archived && (
+        <button
+          disabled={action.busy}
+          onClick={() => void action.run(async () => {
+            const result = await post(`/api/v1/subscriptions/${subscriptionId}/prewarm`);
+            await refresh();
+            return result;
+          }, "预热已开始")}
+        >
+          <Search size={16} />强制预热资源
+        </button>
+      )}
+      {archived ? (
+        <button
+          className="primary"
+          disabled={action.busy}
+          onClick={() => void action.run(async () => {
+            const result = await post(`/api/v1/subscriptions/${subscriptionId}/restore`);
+            await refresh();
+            return result;
+          }, "订阅已恢复")}
+        >
+          恢复订阅
+        </button>
+      ) : (
+        <MoreMenu
+          items={[{
+            key: "archive",
+            label: "归档",
+            danger: true,
+            icon: <Archive size={16} />,
+            onSelect: () => {
+              if (!confirm("归档将停止新任务，历史保留。继续？")) return;
+              void action.run(async () => {
+                const result = await api(`/api/v1/subscriptions/${subscriptionId}`, { method: "DELETE" });
+                await refresh();
+                return result;
+              }, "已归档");
+            },
+          }]}
+        />
+      )}
+    </>
+  );
+
   return (
     <>
       {back}
-      <PageHeader title={detail.data.title || "订阅详情"} />
+      <PageHeader title={detail.data.title || "订阅详情"} actions={actions} />
+      <ActionNotice feedback={action.feedback} />
       <div className="detail-stack">
         <dl className="detail-grid">
           <dt>订阅状态</dt><dd>{detail.data.enabled ? "追更中" : "已暂停"}</dd>
@@ -114,84 +198,39 @@ export function SubscriptionDetailPage() {
             </div>
           ))}
         </div>
-        {params.get("action") === "candidates" && candidateTaskId && <SubscriptionCandidates taskId={candidateTaskId} onDone={refresh} />}
-        <div className="button-row">
-          {!detail.data.archivedAt && detail.data.enabled && (
-            <button
-              className="primary"
-              disabled={action.busy}
-              onClick={() => {
-                if (!confirm("将清除当前订阅的历史任务和记录，再同步 Emby 并刷新资源；不影响其他订阅、媒体库和网络资源库。继续？")) return;
-                void action.run(async () => {
-                  const result = await post(`/api/v1/subscriptions/${subscriptionId}/restart`);
-                  await refresh();
-                  return result;
-                }, "订阅流程已开始");
-              }}
-            >
-              <RefreshCw size={16} />重新执行订阅
-            </button>
-          )}
-          <button
-            disabled={action.busy}
-            onClick={() => void action.run(async () => {
-              const result = await post(`/api/v1/subscriptions/${subscriptionId}/reconcile`);
-              await refresh();
-              return result;
-            }, "核对已开始")}
-          >
-            <RefreshCw size={16} />立即核对
-          </button>
-          {!detail.data.archivedAt && (
-            <button
-              disabled={action.busy}
-              onClick={() => void action.run(async () => {
-                const result = await post(`/api/v1/subscriptions/${subscriptionId}/prewarm`);
-                await refresh();
-                return result;
-              }, "预热已开始")}
-            >
-              <Search size={16} />强制预热资源
-            </button>
-          )}
-          {detail.data.archivedAt ? (
-            <button
-              className="primary"
-              disabled={action.busy}
-              onClick={() => void action.run(async () => {
-                const result = await post(`/api/v1/subscriptions/${subscriptionId}/restore`);
-                await refresh();
-                return result;
-              }, "订阅已恢复")}
-            >
-              恢复订阅
-            </button>
-          ) : (
-            <button
-              className="danger"
-              disabled={action.busy}
-              onClick={() => {
-                if (!confirm("归档将停止新任务，历史保留。继续？")) return;
-                void action.run(async () => {
-                  const result = await api(`/api/v1/subscriptions/${subscriptionId}`, {
-                    method: "DELETE",
-                  });
-                  await refresh();
-                  return result;
-                }, "已归档");
-              }}
-            >
-              <Archive size={16} />归档
-            </button>
-          )}
-        </div>
-        <ActionNotice feedback={action.feedback} />
       </div>
+      {params.get("action") === "candidates" && candidateTaskId && (
+        <Dialog title={candidateDialogTitle(focusEpisode)} onClose={closeCandidates}>
+          <SubscriptionCandidates
+            taskId={candidateTaskId}
+            onDone={refresh}
+            onSelected={() => {
+              closeCandidates();
+              action.report({ tone: "success", message: "已选择资源" });
+            }}
+          />
+        </Dialog>
+      )}
     </>
   );
 }
 
-function SubscriptionCandidates({ taskId, onDone }: { taskId: string; onDone: () => Promise<void> }) {
+// The episode arrives as the "1x185" the grid uses for its anchors.
+function candidateDialogTitle(episode: string | null) {
+  const [season, number] = (episode || "").split("x");
+  if (!season || !number) return "选择资源";
+  return `为 S${season.padStart(2, "0")}E${number.padStart(2, "0")} 选择资源`;
+}
+
+function SubscriptionCandidates({
+  taskId,
+  onDone,
+  onSelected,
+}: {
+  taskId: string;
+  onDone: () => Promise<void>;
+  onSelected: () => void;
+}) {
   const candidates = useQuery({
     queryKey: ["candidates", taskId],
     queryFn: () => api<any[]>(`/api/v1/tasks/${taskId}/candidates`),
@@ -202,20 +241,29 @@ function SubscriptionCandidates({ taskId, onDone }: { taskId: string; onDone: ()
   const hasCheckable = (candidates.data || []).some((item: any) => item.linkCheckApplicable !== false && item.transferType !== "ed2k" && item.transferType !== "magnet");
   return (
     <section className="candidate-section">
-      <div className="panel-head"><h3>候选资源</h3>{hasCheckable && <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测分享链接</button>}</div>
+      {hasCheckable && (
+        <div className="candidate-tools">
+          <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测分享链接</button>
+        </div>
+      )}
       {!candidates.data?.length ? <Empty>暂无候选资源</Empty> : candidates.data.map((item: any) => (
         <CandidateCard
           key={item.id}
           item={item}
           busy={action.busy}
-          onSelect={() => void action.run(async () => {
-            const result = await post(`/api/v1/tasks/${taskId}/select-candidate`, {
-              candidateId: item.id,
-              force: item.transferType === "share" && ["locked", "uncertain", "unsupported"].includes(item.linkState),
+          onSelect={() => void (async () => {
+            // A success message would go down with the dialog, so only failures
+            // are reported here; the page raises the success notice itself.
+            const outcome = await action.run(async () => {
+              await post(`/api/v1/tasks/${taskId}/select-candidate`, {
+                candidateId: item.id,
+                force: item.transferType === "share" && ["locked", "uncertain", "unsupported"].includes(item.linkState),
+              });
+              await onDone();
+              return true;
             });
-            await onDone();
-            return result;
-          }, "已选择资源")}
+            if (outcome) onSelected();
+          })()}
         />
       ))}
       <ActionNotice feedback={action.feedback} />
