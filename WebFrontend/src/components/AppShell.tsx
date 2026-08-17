@@ -88,7 +88,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <aside className="sidebar">
         <div className="brand">
           <span className="brand-mark small">M</span>
-          <strong>MediaVault</strong>
+          <strong>MediaAuto</strong>
         </div>
         <nav><NavItems /></nav>
         <button className="logout" onClick={() => void logout()}>

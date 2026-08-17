@@ -18,14 +18,14 @@ ENV VIRTUAL_ENV=/opt/venv \
     PATH="/opt/venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    MEDIAVAULT_DATA_DIR=/data
+    MEDIAAUTO_DATA_DIR=/data
 WORKDIR /app
 COPY --from=python-builder /opt/venv /opt/venv
 COPY app/ /app/app/
 COPY --from=frontend /frontend/dist/ /app/WebFrontend/dist/
 
-RUN groupadd --gid 1001 mediavault \
-    && useradd --uid 1000 --gid 1001 --no-create-home --home-dir /app mediavault \
+RUN groupadd --gid 1001 mediaauto \
+    && useradd --uid 1000 --gid 1001 --no-create-home --home-dir /app mediaauto \
     && mkdir -p /data /media \
     && chown -R 1000:1001 /app /data /media \
     && chmod 0750 /app /media \

@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-MediaVault：自托管媒体订阅与自动入库服务。FastAPI + SQLite(WAL) + React 19/Vite，Docker 单实例运行。管理端口 `1158`，STRM 重定向端口 `11580`。
+MediaAuto：自托管媒体订阅与自动入库服务。FastAPI + SQLite(WAL) + React 19/Vite，Docker 单实例运行。管理端口 `1158`，STRM 重定向端口 `11580`。
 
 ## 常用命令
 
@@ -35,10 +35,10 @@ npm --prefix WebFrontend run test:e2e
 本地起后端（Vite 会把 `/api`、`/healthz`、`/readyz` 代理到 `127.0.0.1:1158`）：
 
 ```bash
-MEDIAVAULT_DATA_DIR="$PWD/data" MEDIAVAULT_ADMIN_PASSWORD='local-development-password' .venv/bin/python -m app.main
+MEDIAAUTO_DATA_DIR="$PWD/data" MEDIAAUTO_ADMIN_PASSWORD='local-development-password' .venv/bin/python -m app.main
 ```
 
-`tests/conftest.py` 会在导入时就设好 `MEDIAVAULT_DATA_DIR`（临时目录）、管理员密码和 `MEDIAVAULT_DISABLE_WORKER=true`；测试里不要另外启动 worker。
+`tests/conftest.py` 会在导入时就设好 `MEDIAAUTO_DATA_DIR`（临时目录）、管理员密码和 `MEDIAAUTO_DISABLE_WORKER=true`；测试里不要另外启动 worker。
 
 ## 架构要点
 

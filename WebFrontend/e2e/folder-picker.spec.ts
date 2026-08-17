@@ -23,15 +23,15 @@ test.beforeEach(async ({ page }) => {
       }
       if (url.pathname === "/api/v1/drives/115/folders") {
         return cid === "media" ? {
-          currentCid: "media", currentPath: "/MediaVault",
+          currentCid: "media", currentPath: "/MediaAuto",
           driveId: "default-115", driveName: "家庭 115",
-          crumbs: [{ cid: "0", name: "根目录" }, { cid: "media", name: "MediaVault" }],
+          crumbs: [{ cid: "0", name: "根目录" }, { cid: "media", name: "MediaAuto" }],
           folders: [{ cid: "temp", pid: "media", name: "临时" }],
         } : {
           currentCid: "0", currentPath: "",
           driveId: "default-115", driveName: "家庭 115",
           crumbs: [{ cid: "0", name: "根目录" }],
-          folders: [{ cid: "media", pid: "0", name: "MediaVault" }],
+          folders: [{ cid: "media", pid: "0", name: "MediaAuto" }],
         };
       }
       return {};
@@ -50,11 +50,11 @@ test("115 路径只能通过目录选择器设置", async ({ page }) => {
   await expect(page.getByText("家庭 115", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "选择此目录" })).toBeDisabled();
 
-  await page.getByRole("button", { name: "MediaVault" }).click();
-  await expect(page.getByText("/MediaVault", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "MediaAuto" }).click();
+  await expect(page.getByText("/MediaAuto", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "选择此目录" }).click();
 
   await expect(page.locator(".drawer")).toHaveCount(0);
-  await expect(page.locator(".cloud-path-field").first()).toContainText("/MediaVault");
+  await expect(page.locator(".cloud-path-field").first()).toContainText("/MediaAuto");
   expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
 });

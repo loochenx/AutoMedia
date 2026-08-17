@@ -10,7 +10,7 @@ _TMDB_RELATIVE_POSTER = re.compile(
 
 
 def public_poster_url(value: Any) -> Optional[str]:
-    """Return a browser-safe poster URL for known MediaVault image sources."""
+    """Return a browser-safe poster URL for known MediaAuto image sources."""
     if not isinstance(value, str):
         return None
     poster = value.strip()

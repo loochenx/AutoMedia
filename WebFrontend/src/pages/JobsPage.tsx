@@ -30,7 +30,7 @@ export function JobsPage() {
       : null;
   const active = params.get("function")
     || legacyFunction
-    || localStorage.getItem("mediavault.jobs.function")
+    || localStorage.getItem("mediaauto.jobs.function")
     || "search";
   const jobId = params.get("job") || params.get("task");
   const queryClient = useQueryClient();
@@ -53,7 +53,7 @@ export function JobsPage() {
     refetchInterval: jobId ? 3000 : false,
   });
   const selectFunction = (functionName: string) => {
-    localStorage.setItem("mediavault.jobs.function", functionName);
+    localStorage.setItem("mediaauto.jobs.function", functionName);
     setParams({ function: functionName });
   };
   const updateParams = (mutate: (next: URLSearchParams) => void) => {

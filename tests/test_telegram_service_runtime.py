@@ -14,7 +14,7 @@ from app.services.telegram_source import EncryptedTelegramSession, TelegramSourc
 def telegram_service(monkeypatch, tmp_path):
     paths = {
         "ROOT": tmp_path,
-        "DB": tmp_path / "mediavault.sqlite",
+        "DB": tmp_path / "mediaauto.sqlite",
         "CONFIG": tmp_path / "config.json",
         "SECRETS": tmp_path / "secrets.json",
         "SESSION_KEY": tmp_path / "session.key",
@@ -64,7 +64,7 @@ class FakeTelegramClient:
 
     async def get_me(self):
         return SimpleNamespace(
-            id=42, first_name="Media", last_name="Vault", username="mediavault"
+            id=42, first_name="Media", last_name="Vault", username="mediaauto"
         )
 
     async def get_entity(self, _ref):

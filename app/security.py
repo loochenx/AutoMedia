@@ -13,10 +13,10 @@ from typing import Any, Deque, Dict, Optional
 
 from fastapi import HTTPException, Request, Response, status
 
-from app.config import AppPaths
+from app.config import AppPaths, env_setting
 
 
-SESSION_COOKIE = "mediavault_session"
+SESSION_COOKIE = "mediaauto_session"
 SESSION_TTL_SECONDS = 24 * 60 * 60
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 AUTHORIZATION_PATTERN = re.compile(
@@ -76,19 +76,19 @@ class LoginRateLimiter:
 class SecurityManager:
     def __init__(self):
         self.rate_limiter = LoginRateLimiter()
-        self.cookie_secure = os.environ.get("MEDIAVAULT_COOKIE_SECURE", "false").lower() in {
+        self.cookie_secure = env_setting("COOKIE_SECURE", "false").lower() in {
             "1", "true", "yes", "on"
         }
         self._session_key: Optional[bytes] = None
 
     @property
     def admin_password(self) -> str:
-        return os.environ.get("MEDIAVAULT_ADMIN_PASSWORD", "")
+        return env_setting("ADMIN_PASSWORD")
 
     def validate_configuration(self) -> None:
         if len(self.admin_password) < 12:
             raise RuntimeError(
-                "MEDIAVAULT_ADMIN_PASSWORD is required and must contain at least 12 characters"
+                "MEDIAAUTO_ADMIN_PASSWORD is required and must contain at least 12 characters"
             )
         self._ensure_session_key()
 

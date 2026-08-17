@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# MediaVault local/CI quality gate.
+# MediaAuto local/CI quality gate.
 
 set -euo pipefail
 
@@ -15,7 +15,7 @@ if [[ ! -x "$PYTHON" ]]; then
     exit 1
 fi
 
-"$PYTHON" -c 'import sys; assert sys.version_info[:2] == (3, 12), "MediaVault 要求 Python 3.12"'
+"$PYTHON" -c 'import sys; assert sys.version_info[:2] == (3, 12), "MediaAuto 要求 Python 3.12"'
 
 echo "==> 1. Ruff"
 "$PYTHON" -m ruff check app tests
@@ -34,7 +34,7 @@ npm --prefix WebFrontend run build
 
 echo "==> 6. Docker Compose"
 if command -v docker >/dev/null 2>&1; then
-    MEDIAVAULT_ADMIN_PASSWORD=check-only-password docker compose config --quiet
+    MEDIAAUTO_ADMIN_PASSWORD=check-only-password docker compose config --quiet
 else
     echo "提示: 未安装 Docker，跳过 Compose 配置检查"
 fi

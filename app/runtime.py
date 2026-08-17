@@ -1,10 +1,9 @@
-import os
 import sqlite3
 import logging
 from contextvars import ContextVar, Token
 from typing import Optional
 
-from app.config import AppConfig, CredentialStore
+from app.config import AppConfig, CredentialStore, env_setting
 from app.db import CloudDriveRepo, Database, MediaServerRepo, SubscriptionRepo
 from app.job_center import JobCenter, JobReadModel
 from app.resource_catalog import ResourceCatalog
@@ -23,7 +22,7 @@ class RequestConnection:
     def __init__(self, fallback: sqlite3.Connection):
         self.fallback = fallback
         self._current: ContextVar[Optional[sqlite3.Connection]] = ContextVar(
-            "mediavault_request_connection", default=None
+            "mediaauto_request_connection", default=None
         )
 
     def bind(self, conn: sqlite3.Connection) -> Token:
@@ -98,7 +97,7 @@ class AppServices:
             # PanSou/115 pipeline from starting.
             logger.warning("Telegram session restore failed: %s", redact_sensitive(str(exc)))
             self.telegram_restore_error = redact_sensitive(str(exc))
-        if os.environ.get("MEDIAVAULT_DISABLE_WORKER", "").lower() not in {"1", "true", "yes"}:
+        if env_setting("DISABLE_WORKER").lower() not in {"1", "true", "yes"}:
             self.pipeline.start()
             self.jobs.start()
 

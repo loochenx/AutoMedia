@@ -20,7 +20,7 @@ from app.migrations.v40_transfer_phase_backfill import apply as apply_v40
 
 def test_legacy_tmdb_key_is_migrated_and_files_are_private(tmp_path, monkeypatch):
     monkeypatch.setattr(AppPaths, "ROOT", tmp_path)
-    monkeypatch.setattr(AppPaths, "DB", tmp_path / "mediavault.sqlite")
+    monkeypatch.setattr(AppPaths, "DB", tmp_path / "mediaauto.sqlite")
     monkeypatch.setattr(AppPaths, "CONFIG", tmp_path / "config.json")
     monkeypatch.setattr(AppPaths, "SECRETS", tmp_path / "secrets.json")
     monkeypatch.setattr(AppPaths, "SESSION_KEY", tmp_path / "session.key")
@@ -170,7 +170,7 @@ def test_all_discovered_migrations_are_recorded_after_initialize(tmp_path, monke
     from app.migrations import discover
 
     monkeypatch.setattr(AppPaths, "ROOT", tmp_path)
-    monkeypatch.setattr(AppPaths, "DB", tmp_path / "mediavault.sqlite")
+    monkeypatch.setattr(AppPaths, "DB", tmp_path / "mediaauto.sqlite")
     monkeypatch.setattr(AppPaths, "LOGS", tmp_path / "logs")
     monkeypatch.setattr(AppPaths, "CACHE", tmp_path / "cache")
     monkeypatch.setattr(AppPaths, "STRM", tmp_path / "strm")
@@ -186,3 +186,46 @@ def test_all_discovered_migrations_are_recorded_after_initialize(tmp_path, monke
     # which would make it re-run on every start.
     missing = {version for _, version, _ in discover()} - recorded
     assert not missing, f"迁移未写入 schema_migration: {sorted(missing)}"
+
+
+def test_legacy_database_is_adopted_instead_of_starting_empty(tmp_path, monkeypatch):
+    monkeypatch.setattr(AppPaths, "ROOT", tmp_path)
+    monkeypatch.setattr(AppPaths, "DB", tmp_path / "mediaauto.sqlite")
+    monkeypatch.setattr(AppPaths, "LEGACY_DB", tmp_path / "mediavault.sqlite")
+    AppPaths.LEGACY_DB.write_bytes(b"legacy-database")
+    Path(f"{AppPaths.LEGACY_DB}-wal").write_bytes(b"legacy-wal")
+    Path(f"{AppPaths.LEGACY_DB}-shm").write_bytes(b"legacy-shm")
+
+    assert AppPaths.adopt_legacy_database() is True
+
+    # The rename must carry the WAL sidecars, or committed transactions that
+    # have not been checkpointed would be lost.
+    assert AppPaths.DB.read_bytes() == b"legacy-database"
+    assert Path(f"{AppPaths.DB}-wal").read_bytes() == b"legacy-wal"
+    assert Path(f"{AppPaths.DB}-shm").read_bytes() == b"legacy-shm"
+    assert not AppPaths.LEGACY_DB.exists()
+
+
+def test_adoption_never_overwrites_an_existing_database(tmp_path, monkeypatch):
+    monkeypatch.setattr(AppPaths, "ROOT", tmp_path)
+    monkeypatch.setattr(AppPaths, "DB", tmp_path / "mediaauto.sqlite")
+    monkeypatch.setattr(AppPaths, "LEGACY_DB", tmp_path / "mediavault.sqlite")
+    AppPaths.DB.write_bytes(b"current-database")
+    AppPaths.LEGACY_DB.write_bytes(b"legacy-database")
+
+    assert AppPaths.adopt_legacy_database() is False
+    assert AppPaths.DB.read_bytes() == b"current-database"
+    assert AppPaths.LEGACY_DB.exists()
+
+
+def test_legacy_env_prefix_is_still_honoured(monkeypatch):
+    from app.config import env_setting
+
+    monkeypatch.delenv("MEDIAAUTO_ADMIN_PASSWORD", raising=False)
+    monkeypatch.setenv("MEDIAVAULT_ADMIN_PASSWORD", "legacy-password-value")
+    # An existing .env keeps working after the rename.
+    assert env_setting("ADMIN_PASSWORD") == "legacy-password-value"
+
+    monkeypatch.setenv("MEDIAAUTO_ADMIN_PASSWORD", "current-password-value")
+    assert env_setting("ADMIN_PASSWORD") == "current-password-value"
+    assert env_setting("NOT_SET_ANYWHERE", "fallback") == "fallback"

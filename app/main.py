@@ -2,7 +2,6 @@ import asyncio
 import collections
 import json
 import logging
-import os
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
@@ -22,7 +21,7 @@ from app.routes.product import create_router as product_router
 from app.routes.resources import create_router as resources_router
 from app.routes.settings import create_router as settings_router
 from app.routes.telegram import create_router as telegram_router
-from app.config import AppPaths
+from app.config import AppPaths, env_setting
 from app.runtime import ServiceProxy
 from app.security import SAFE_METHODS, SecurityManager, apply_security_headers, redact_sensitive
 from app.services.pan115 import make_drive_client
@@ -255,7 +254,7 @@ def _configure_file_logging() -> None:
         return
     AppPaths.ensure()
     _file_log_handler = RotatingFileHandler(
-        AppPaths.LOGS / "mediavault.jsonl",
+        AppPaths.LOGS / "mediaauto.jsonl",
         maxBytes=10 * 1024 * 1024,
         backupCount=5,
         encoding="utf-8",
@@ -280,7 +279,7 @@ async def lifespan(_app: FastAPI):
         await Pan115GuardRegistry.close_all()
 
 
-app = FastAPI(title="MediaVault", version="4.0.0", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app = FastAPI(title="MediaAuto", version="4.0.0", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -351,7 +350,7 @@ async def health():
 
 
 def _component_status() -> dict:
-    disabled = os.environ.get("MEDIAVAULT_DISABLE_WORKER", "").lower() in {
+    disabled = env_setting("DISABLE_WORKER").lower() in {
         "1", "true", "yes"
     }
     database_error = None

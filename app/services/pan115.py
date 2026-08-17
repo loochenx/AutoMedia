@@ -506,7 +506,7 @@ class Pan115Client:
         self.instance_id = instance_id
         self.name = name
         self.app_id = config.get("appId", "")
-        self.app_name = config.get("appName", "mediavault")
+        self.app_name = config.get("appName", "mediaauto")
         self.cookie = config.get("cookie", "")
         self.login_app = str(config.get("loginApp") or "web").strip().lower() or "web"
         self.credential_source = str(config.get("credentialSource") or "").strip() or None

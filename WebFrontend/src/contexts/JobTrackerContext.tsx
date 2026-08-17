@@ -16,8 +16,8 @@ import { pipelineStageLabel, stateLabel as localizedStateLabel } from "../uiLabe
 import { useAuth } from "./AuthContext";
 import { useActionFeedback } from "../hooks";
 
-const STORAGE_KEY = "mediavault.activeJobs.v1";
-const COLLAPSED_KEY = "mediavault.jobTracker.collapsed";
+const STORAGE_KEY = "mediaauto.activeJobs.v1";
+const COLLAPSED_KEY = "mediaauto.jobTracker.collapsed";
 const MAX_AGE = 24 * 60 * 60 * 1000;
 
 interface Tracked {

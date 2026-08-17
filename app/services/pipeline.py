@@ -1706,7 +1706,7 @@ class PipelineEngine:
             )
             if self.config.enableTgNotify:
                 label = task["title"] if task["media_kind"] == "movie" else f"{task['title']} S{int(task['season']):02d}E{int(task['episode']):02d}"
-                await self.notify.send("MediaVault 入库完成", f"{label} 已被 Emby 识别。")
+                await self.notify.send("MediaAuto 入库完成", f"{label} 已被 Emby 识别。")
             return
         attempts = int(task.get("attempt_count") or 0) + 1
         if attempts >= 20:

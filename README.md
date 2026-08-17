@@ -1,6 +1,6 @@
-# MediaVault
+# MediaAuto
 
-MediaVault 是一个自托管的媒体订阅与自动入库服务，使用 FastAPI、SQLite、React 和 Docker 运行。它将媒体发现、资源索引、115 转存、文件整理、STRM 生成和 Emby 入库确认串成一条可恢复的流水线。
+MediaAuto 是一个自托管的媒体订阅与自动入库服务，使用 FastAPI、SQLite、React 和 Docker 运行。它将媒体发现、资源索引、115 转存、文件整理、STRM 生成和 Emby 入库确认串成一条可恢复的流水线。
 
 ## 架构
 
@@ -47,13 +47,13 @@ TMDB 发现与订阅
 
 - Docker 24+ 与 Docker Compose v2
 - 本地开发需要 Python 3.12、Node.js 22
-- `MEDIAVAULT_ADMIN_PASSWORD` 至少 12 位，不提供默认密码
+- `MEDIAAUTO_ADMIN_PASSWORD` 至少 12 位，不提供默认密码
 - 容器用户为 `1000:1001`，挂载的媒体目录必须可写
 
 ## Docker 部署
 
 ```bash
-export MEDIAVAULT_ADMIN_PASSWORD='请替换为至少12位的强密码'
+export MEDIAAUTO_ADMIN_PASSWORD='请替换为至少12位的强密码'
 docker compose up -d --build
 ```
 
@@ -74,7 +74,7 @@ docker compose up -d --build
 HTTPS 反向代理部署时设置：
 
 ```bash
-export MEDIAVAULT_COOKIE_SECURE=true
+export MEDIAAUTO_COOKIE_SECURE=true
 ```
 
 ## 一键部署到 NAS
@@ -94,7 +94,7 @@ export MEDIAVAULT_COOKIE_SECURE=true
 媒体目录：/vol1/1000/Media
 ```
 
-NAS 密码不会写入脚本，可在运行时隐藏输入，或临时设置 `MEDIAVAULT_NAS_PASSWORD`。NAS 的 `/data`、`.env`、密钥、Telegram Session 和 `/media` 不会被本机源码覆盖。备份统一保存在：
+NAS 密码不会写入脚本，可在运行时隐藏输入，或临时设置 `MEDIAAUTO_NAS_PASSWORD`。NAS 的 `/data`、`.env`、密钥、Telegram Session 和 `/media` 不会被本机源码覆盖。备份统一保存在：
 
 ```text
 /vol1/1000/Docker/backups/latest
@@ -121,8 +121,8 @@ npm run dev
 启动后端：
 
 ```bash
-export MEDIAVAULT_DATA_DIR="$PWD/data"
-export MEDIAVAULT_ADMIN_PASSWORD='local-development-password'
+export MEDIAAUTO_DATA_DIR="$PWD/data"
+export MEDIAAUTO_ADMIN_PASSWORD='local-development-password'
 .venv/bin/python -m app.main
 ```
 
@@ -150,7 +150,7 @@ Vite 会将 `/api`、`/healthz` 和 `/readyz` 代理到 `127.0.0.1:1158`。
 - `secrets.json`：TMDB、PanSou、Telegram 和 115 凭证
 - `telegram-session.enc`：加密的 Telegram Session
 - `session.key`：管理员会话签名密钥
-- `mediavault.sqlite`：业务数据、任务和历史事件
+- `mediaauto.sqlite`：业务数据、任务和历史事件
 
 服务使用 `HttpOnly`、`SameSite=Strict` 会话 Cookie 和 CSRF Header。除登录、健康检查和公开重定向外，管理接口均要求管理员会话。密钥、配置和 SQLite 文件使用受限权限；设置保存采用预校验、`fsync` 和原子替换。
 

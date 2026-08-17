@@ -1,5 +1,5 @@
 services:
-  mediavault:
+  mediaauto:
     build: .
     ports:
       - "1158:1158"
@@ -9,6 +9,6 @@ services:
       - /vol1/1000/Media:/media:rw
     environment:
       TZ: Asia/Shanghai
-      MEDIAVAULT_ADMIN_PASSWORD: "${MEDIAVAULT_ADMIN_PASSWORD:?请先设置 MEDIAVAULT_ADMIN_PASSWORD（至少 12 位）}"
-      MEDIAVAULT_COOKIE_SECURE: "${MEDIAVAULT_COOKIE_SECURE:-false}"
+      MEDIAAUTO_ADMIN_PASSWORD: "${MEDIAAUTO_ADMIN_PASSWORD:?请先设置 MEDIAAUTO_ADMIN_PASSWORD（至少 12 位）}"
+      MEDIAAUTO_COOKIE_SECURE: "${MEDIAAUTO_COOKIE_SECURE:-false}"
     restart: unless-stopped

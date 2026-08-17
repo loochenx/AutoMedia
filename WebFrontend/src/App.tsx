@@ -13,7 +13,7 @@ import { SubscriptionsPage } from "./pages/SubscriptionsPage";
 
 export function App() {
   const auth = useAuth();
-  if (auth.loading) return <div className="app-loading">MediaVault</div>;
+  if (auth.loading) return <div className="app-loading">MediaAuto</div>;
   if (!auth.authenticated) return <LoginPage />;
   return (
     <AppShell>

@@ -28,7 +28,7 @@ def test_next_local_cron_uses_local_wall_clock():
 
 def engine_for(tmp_path):
     AppPaths.ROOT = tmp_path
-    AppPaths.DB = tmp_path / "mediavault.sqlite"
+    AppPaths.DB = tmp_path / "mediaauto.sqlite"
     AppPaths.CONFIG = tmp_path / "config.json"
     AppPaths.SECRETS = tmp_path / "secrets.json"
     AppPaths.SESSION_KEY = tmp_path / ".session-key"

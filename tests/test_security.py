@@ -19,10 +19,10 @@ def test_session_round_trip_tamper_and_expiry(monkeypatch):
 
 
 def test_missing_or_short_admin_password_is_rejected(monkeypatch):
-    monkeypatch.delenv("MEDIAVAULT_ADMIN_PASSWORD", raising=False)
+    monkeypatch.delenv("MEDIAAUTO_ADMIN_PASSWORD", raising=False)
     with pytest.raises(RuntimeError):
         SecurityManager().validate_configuration()
-    monkeypatch.setenv("MEDIAVAULT_ADMIN_PASSWORD", "too-short")
+    monkeypatch.setenv("MEDIAAUTO_ADMIN_PASSWORD", "too-short")
     with pytest.raises(RuntimeError):
         SecurityManager().validate_configuration()
 

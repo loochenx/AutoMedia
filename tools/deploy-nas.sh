@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploy the current working tree to the configured MediaVault NAS.
+# Deploy the current working tree to the configured MediaAuto NAS.
 
 set -Eeuo pipefail
 
@@ -41,9 +41,9 @@ FINAL_BACKUP="$NAS_BACKUP_ROOT/latest"
 STAGING="$NAS_ROOT-staging-$STAMP"
 PREVIOUS="$NAS_ROOT-previous-$STAMP"
 FAILED="$NAS_ROOT-failed-$STAMP"
-SMOKE_CONTAINER="mediavault-staging-check-$STAMP"
-STAGING_IMAGE="mediaz-mediavault-staging:$STAMP"
-ROLLBACK_IMAGE="mediaz-mediavault:rollback-$STAMP"
+SMOKE_CONTAINER="mediaauto-staging-check-$STAMP"
+STAGING_IMAGE="mediaz-mediaauto-staging:$STAMP"
+ROLLBACK_IMAGE="mediaz-mediaauto:rollback-$STAMP"
 
 SSH_OPTS=(
     -o ConnectTimeout=10
@@ -58,17 +58,17 @@ if ssh -o BatchMode=yes "${SSH_OPTS[@]}" "$NAS_USER@$NAS_HOST" true 2>/dev/null;
     SSH_OPTS+=(-o BatchMode=yes)
 else
     AUTH_MODE="password"
-    if [[ -z "${MEDIAVAULT_NAS_PASSWORD:-}" ]]; then
-        read -r -s -p "NAS SSH 密码: " MEDIAVAULT_NAS_PASSWORD
+    if [[ -z "${MEDIAAUTO_NAS_PASSWORD:-}" ]]; then
+        read -r -s -p "NAS SSH 密码: " MEDIAAUTO_NAS_PASSWORD
         printf '\n'
     fi
-    [[ -n "$MEDIAVAULT_NAS_PASSWORD" ]] || fail "NAS SSH 密码不能为空"
-    export MEDIAVAULT_NAS_PASSWORD
+    [[ -n "$MEDIAAUTO_NAS_PASSWORD" ]] || fail "NAS SSH 密码不能为空"
+    export MEDIAAUTO_NAS_PASSWORD
 
-    ASKPASS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mediavault-askpass.XXXXXX")"
+    ASKPASS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mediaauto-askpass.XXXXXX")"
     ASKPASS="$ASKPASS_DIR/askpass.sh"
     umask 077
-    printf '#!/bin/sh\nprintf "%%s\\n" "$MEDIAVAULT_NAS_PASSWORD"\n' > "$ASKPASS"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$MEDIAAUTO_NAS_PASSWORD"\n' > "$ASKPASS"
     chmod 700 "$ASKPASS"
     export DISPLAY=:0 SSH_ASKPASS="$ASKPASS" SSH_ASKPASS_REQUIRE=force
 
@@ -120,7 +120,9 @@ test -d "$NAS_ROOT"
 test -d "$NAS_MEDIA_ROOT"
 test -f "$NAS_ROOT/docker-compose.yml"
 test -f "$NAS_ROOT/.env"
-grep -q '^MEDIAVAULT_ADMIN_PASSWORD=' "$NAS_ROOT/.env"
+# The project was renamed from MediaVault to MediaAuto. A deployment whose
+# .env still carries the old prefix is valid; the app reads it as a fallback.
+grep -qE '^(MEDIAAUTO|MEDIAVAULT)_ADMIN_PASSWORD=' "$NAS_ROOT/.env"
 command -v docker >/dev/null 2>&1
 docker compose version >/dev/null
 command -v curl >/dev/null 2>&1
@@ -161,21 +163,32 @@ restore_on_exit() {
     exit "$status"
 }
 trap restore_on_exit 0
-if docker ps --format '{{.Names}}' | grep -qx 'mediaz-mediavault-1'; then
-    docker inspect mediaz-mediavault-1 > "$BACKUP/container.inspect.json"
-fi
-if docker ps --format '{{.Names}}' | grep -qx 'mediaz-mediavault-1'; then
+# A deployment made before the MediaVault -> MediaAuto rename still runs under
+# the old container and image names. Resolve whichever is actually present so
+# the backup and rollback tag are never silently skipped.
+running=""
+for name in mediaz-mediaauto-1 mediaz-mediavault-1; do
+    if docker ps --format '{{.Names}}' | grep -qx "$name"; then running="$name"; break; fi
+done
+current_image=""
+for name in mediaz-mediaauto mediaz-mediavault; do
+    if docker image inspect "$name" >/dev/null 2>&1; then current_image="$name"; break; fi
+done
+if [ -n "$running" ]; then
+    docker inspect "$running" > "$BACKUP/container.inspect.json"
     was_running=1
     docker compose -f "$root/docker-compose.yml" stop
 fi
 cp -a "$root/data" "$BACKUP/data"
 cp -a "$root/docker-compose.yml" "$root/Dockerfile" "$root/.env" "$BACKUP/"
-for name in config.json secrets.json telegram-session.enc telegram-session.key session.key mediavault.sqlite mediavault.sqlite-shm mediavault.sqlite-wal; do
+for name in config.json secrets.json telegram-session.enc telegram-session.key session.key \
+            mediaauto.sqlite mediaauto.sqlite-shm mediaauto.sqlite-wal \
+            mediavault.sqlite mediavault.sqlite-shm mediavault.sqlite-wal; do
     if [ -e "$root/data/$name" ]; then cp -a "$root/data/$name" "$BACKUP/data/$name"; fi
 done
-if docker image inspect mediaz-mediavault >/dev/null 2>&1; then
-    docker image inspect mediaz-mediavault > "$BACKUP/image.inspect.json"
-    docker image tag mediaz-mediavault "$ROLLBACK_IMAGE"
+if [ -n "$current_image" ]; then
+    docker image inspect "$current_image" > "$BACKUP/image.inspect.json"
+    docker image tag "$current_image" "$ROLLBACK_IMAGE"
 fi
 if [ "$was_running" -eq 1 ]; then
     docker compose -f "$root/docker-compose.yml" start
@@ -202,12 +215,16 @@ root="$NAS_ROOT"
 cp "$root/.env" "$STAGING/.env"
 build_log="$BACKUP/build.log"
 if ! docker build --pull=false -t "$STAGING_IMAGE" "$STAGING" > "$build_log" 2>&1; then
-    if ! docker image inspect mediaz-mediavault:latest >/dev/null 2>&1; then
+    base_image=""
+    for name in mediaz-mediaauto:latest mediaz-mediavault:latest; do
+        if docker image inspect "$name" >/dev/null 2>&1; then base_image="$name"; break; fi
+    done
+    if [ -z "$base_image" ]; then
         tail -80 "$build_log" >&2
         exit 1
     fi
-    cat > "$STAGING/Dockerfile" <<'OFFLINE_DOCKERFILE'
-FROM mediaz-mediavault:latest
+    cat > "$STAGING/Dockerfile" <<OFFLINE_DOCKERFILE
+FROM $base_image
 USER root
 COPY app/ /app/app/
 COPY WebFrontend/dist/ /app/WebFrontend/dist/
@@ -246,12 +263,12 @@ if [ "$ready" -ne 1 ]; then
     exit 1
 fi
 curl -fsS --max-time 3 "http://127.0.0.1:$SMOKE_HTTP_PORT/healthz" >/dev/null
-docker exec "$SMOKE_CONTAINER" python -c 'import sqlite3; c=sqlite3.connect("/data/mediavault.sqlite"); assert c.execute("pragma integrity_check").fetchone()[0] == "ok"'
+docker exec "$SMOKE_CONTAINER" python -c 'import sqlite3; c=sqlite3.connect("/data/mediaauto.sqlite"); assert c.execute("pragma integrity_check").fetchone()[0] == "ok"'
 # Compare the untouched backup against the copy the staging container just
 # migrated.  This is the only point in the deployment where both the pre- and
 # post-migration state exist side by side, so data-repair migrations are
 # verified here rather than after the formal switch.
-python3 - "$BACKUP/data/mediavault.sqlite" "$smoke_data/mediavault.sqlite" <<'MIGRATION_CHECK'
+python3 - "$BACKUP/data/mediaauto.sqlite" "$smoke_data/mediaauto.sqlite" <<'MIGRATION_CHECK'
 import sqlite3
 import sys
 
@@ -312,7 +329,7 @@ MIGRATION_CHECK
 set -a
 . "$STAGING/.env"
 set +a
-payload=$(python3 -c 'import json,os; print(json.dumps({"password": os.environ["MEDIAVAULT_ADMIN_PASSWORD"]}))')
+payload=$(python3 -c 'import json,os; print(json.dumps({"password": os.environ.get("MEDIAAUTO_ADMIN_PASSWORD") or os.environ["MEDIAVAULT_ADMIN_PASSWORD"]}))')
 cookie="$BACKUP/smoke-cookie.txt"
 login="$BACKUP/smoke-login.json"
 code=$(curl -fsS --max-time 8 -c "$cookie" -H 'Content-Type: application/json' -d "$payload" -o "$login" -w '%{http_code}' "http://127.0.0.1:$SMOKE_HTTP_PORT/api/v1/auth/login")
@@ -339,6 +356,9 @@ rollback() {
         if [ -d "$FAILED/data" ]; then mv "$FAILED/data" "$root/data" || true; fi
     fi
     if docker image inspect "$ROLLBACK_IMAGE" >/dev/null 2>&1; then
+        # The restored tree may predate the MediaVault -> MediaAuto rename and
+        # its compose file would then expect the old image name. Tag both.
+        docker image tag "$ROLLBACK_IMAGE" mediaz-mediaauto >/dev/null 2>&1 || true
         docker image tag "$ROLLBACK_IMAGE" mediaz-mediavault >/dev/null 2>&1 || true
     fi
     if [ -f "$root/docker-compose.yml" ]; then
@@ -369,7 +389,7 @@ for attempt in $(seq 1 30); do
     sleep 2
 done
 if [ "$ready" -ne 1 ]; then
-    docker logs --tail 80 mediaz-mediavault-1 >&2 || true
+    docker compose -f "$root/docker-compose.yml" logs --tail 80 >&2 || true
     rollback
 fi
 # Keep only the stable backup folder after a successful switch. The old source

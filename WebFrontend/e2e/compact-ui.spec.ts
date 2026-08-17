@@ -19,7 +19,7 @@ const job = {
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem(
-      "mediavault.activeJobs.v1",
+      "mediaauto.activeJobs.v1",
       JSON.stringify([{ id: "job:job-1", addedAt: Date.now() }]),
     );
   });
