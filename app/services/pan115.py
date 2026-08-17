@@ -646,7 +646,20 @@ class Pan115Client:
             for item in payload.get("path", [])
             if isinstance(item, dict) and item.get("name")
         ]
-        return {"currentCid": cid, "folders": folders, "crumbs": crumbs}
+        # Build the path here rather than in the browser.  The root is
+        # identified by its cid, so a directory that happens to be named
+        # "根目录" or "/" keeps its segment instead of being filtered out by a
+        # name comparison.
+        segments = [
+            item["name"].strip()
+            for item in crumbs if item["cid"] != "0" and item["name"].strip()
+        ]
+        return {
+            "currentCid": cid,
+            "folders": folders,
+            "crumbs": crumbs,
+            "currentPath": f"/{'/'.join(segments)}" if segments else "",
+        }
 
     async def search(self, query: str, path: Optional[str] = None) -> List[CloudFile]:
         headers = self._apply_cookie({})

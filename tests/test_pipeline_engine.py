@@ -14,6 +14,7 @@ from app.services.pan115 import (
     Pan115DirectoryResponseError,
     Pan115ShareReceiveRejectedError,
 )
+import app.services.pipeline as pipeline_module
 from app.services.pipeline import PipelineEngine, next_local_cron, parse_iso
 
 
@@ -777,4 +778,111 @@ def test_pipeline_waits_for_structured_catalog_instead_of_live_source_search(tmp
     assert current["state"] == TaskState.WAITING_RESOURCE.value
     assert conn.execute("SELECT COUNT(*) FROM resource_fetch_job").fetchone()[0] == 0
     conn.close()
+    conn.close()
+
+
+def test_pending_provider_cannot_extend_the_confirmation_deadline(monkeypatch, tmp_path):
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("share-pending-forever")
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou",
+        "测试电影 Test Movie 2026 1080p",
+        "https://115.com/s/share-pending?password=1234",
+        source_key="pipeline:share-pending",
+        source_name="PanSou", access_code="1234",
+    )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    asyncio.run(engine._search(task))
+    candidate = engine.store.selected_candidate(task["id"])
+    monkeypatch.setattr(engine, "_pansou_check", AsyncMock(return_value={
+        resource_url_hash(candidate["transfer_url"]): {
+            "state": "ok", "expires_at": iso(utcnow() + timedelta(hours=1)),
+        }
+    }))
+    drive_client = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="incoming"),
+        list=AsyncMock(return_value=[]),
+        offload=AsyncMock(return_value={
+            "type": "share", "share_code": "share-pending", "target_cid": "incoming",
+        }),
+        # 115 keeps reporting the receive as still running, with an id.
+        share_receive_status=AsyncMock(return_value={
+            "found": True, "state": "pending", "providerReceiveId": "receive-1",
+        }),
+    )
+    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, drive_client))
+    asyncio.run(engine._submit_transfer(task))
+    transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
+    original_deadline = engine.store.get_transfer(transfer_id)["deadline_at"]
+    assert original_deadline
+
+    for _ in range(3):
+        engine.store.update_transfer(
+            transfer_id, last_checked_at=iso(utcnow() - timedelta(minutes=3))
+        )
+        asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
+        transfer = engine.store.get_transfer(transfer_id)
+        assert transfer["receive_phase"] == "waiting_confirmation"
+        # The deadline set at submission time must survive every poll.
+        assert transfer["deadline_at"] == original_deadline
+    assert engine.store.get_task(task["id"])["state"] == TaskState.TRANSFERRING.value
+
+    # Once the original deadline passes the transfer fails instead of polling
+    # 115 forever.
+    engine.store.update_transfer(
+        transfer_id,
+        deadline_at=iso(utcnow() - timedelta(seconds=1)),
+        last_checked_at=iso(utcnow() - timedelta(minutes=3)),
+    )
+    asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
+    assert engine.store.get_task(task["id"])["state"] == TaskState.FAILED.value
+    assert engine.store.get_transfer(transfer_id)["receive_phase"] == "timed_out"
+    conn.close()
+
+
+def test_confirmation_stops_after_the_receive_check_cap(monkeypatch, tmp_path):
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("share-check-cap")
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou",
+        "测试电影 Test Movie 2026 1080p",
+        "https://115.com/s/share-cap?password=1234",
+        source_key="pipeline:share-cap",
+        source_name="PanSou", access_code="1234",
+    )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    asyncio.run(engine._search(task))
+    candidate = engine.store.selected_candidate(task["id"])
+    monkeypatch.setattr(engine, "_pansou_check", AsyncMock(return_value={
+        resource_url_hash(candidate["transfer_url"]): {
+            "state": "ok", "expires_at": iso(utcnow() + timedelta(hours=1)),
+        }
+    }))
+    drive_client = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="incoming"),
+        list=AsyncMock(return_value=[]),
+        offload=AsyncMock(return_value={
+            "type": "share", "share_code": "share-cap", "target_cid": "incoming",
+        }),
+        share_receive_status=AsyncMock(return_value={
+            "found": True, "state": "pending", "providerReceiveId": "receive-1",
+        }),
+    )
+    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, drive_client))
+    asyncio.run(engine._submit_transfer(task))
+    transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
+
+    # A clock that never reaches the deadline still must not poll forever.
+    engine.store.update_transfer(
+        transfer_id,
+        receive_check_count=pipeline_module.TRANSFER_RECEIVE_MAX_CHECKS,
+        last_checked_at=iso(utcnow() - timedelta(minutes=3)),
+    )
+    asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
+    assert engine.store.get_task(task["id"])["state"] == TaskState.FAILED.value
+    assert engine.store.get_transfer(transfer_id)["receive_phase"] == "timed_out"
     conn.close()

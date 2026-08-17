@@ -40,7 +40,9 @@ def apply(conn: sqlite3.Connection) -> None:
            ON transfer_job(receive_phase, state, updated_at)"""
     )
     # Existing rows are historical.  Keep their outcome and expose a stable
-    # phase for the new read model without waking any task.
+    # phase for the new read model without waking any task.  ADD COLUMN above
+    # already filled every existing row with 'submitted', so that is the value
+    # this backfill has to match; a NULL/'' guard would never select a row.
     conn.execute(
         """UPDATE transfer_job
            SET receive_phase = CASE
@@ -48,7 +50,7 @@ def apply(conn: sqlite3.Connection) -> None:
                WHEN state = 'failed' THEN 'failed'
                ELSE 'submitted'
            END
-           WHERE receive_phase IS NULL OR receive_phase = ''"""
+           WHERE receive_phase = 'submitted'"""
     )
     conn.execute(
         "INSERT INTO schema_migration(version, applied_at) VALUES(?, ?)",

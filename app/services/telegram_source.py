@@ -23,7 +23,7 @@ except ImportError:  # pragma: no cover - the production image installs it.
     InvalidToken = ValueError
 
 from app.config import AppConfig, AppPaths, CredentialStore
-from app.domain import resource_access_code, resource_share_hash
+from app.domain import is_115_share, resource_access_code, resource_share_hash
 from app.domain import transfer_type_for_url
 from app.pipeline_store import iso, utcnow
 from app.resource_catalog import ResourceCatalog
@@ -1634,7 +1634,7 @@ class TelegramSourceService:
         non_115_urls = [
             match.group(0) for clean in clean_values
             for match in URL_BOUNDARY_RE.finditer(clean)
-            if not self._is_115_share_url(match.group(0))
+            if not is_115_share(match.group(0), allow_code115=True)
         ]
         if non_115_urls:
             return references
@@ -1648,7 +1648,7 @@ class TelegramSourceService:
                 match.group(0) for match in URL_BOUNDARY_RE.finditer(
                     self._clean_link_text(reply_text)
                 )
-                if not self._is_115_share_url(match.group(0))
+                if not is_115_share(match.group(0), allow_code115=True)
             ]
             if not reply_urls:
                 access_code = self._extract_access_code(reply_text)
@@ -1658,17 +1658,6 @@ class TelegramSourceService:
             url=references[0].url, access_code=access_code,
             carrier=references[0].carrier,
         )]
-
-    @staticmethod
-    def _is_115_share_url(value: str) -> bool:
-        parsed = urlsplit(str(value or "").strip())
-        if parsed.scheme.lower() == "code115":
-            return True
-        host = (parsed.hostname or "").lower().removeprefix("www.")
-        return host in {
-            "115.com", "115.cn", "115cdn.com", "115p.com",
-            "115cdn.cn", "anxia.com",
-        } and parsed.path.lower().startswith("/s/")
 
     def access_code_backfill_candidates(self) -> Dict[str, Any]:
         """Return only existing Telegram origins whose code is missing.

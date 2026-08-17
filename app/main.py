@@ -86,11 +86,30 @@ _file_log_handler: Optional[RotatingFileHandler] = None
 _redirect_hits: dict[str, collections.deque[float]] = {}
 _REDIRECT_LIMIT = 60
 _REDIRECT_WINDOW_SECONDS = 60.0
+# /redirect is public and unauthenticated, so the counter map is keyed by an
+# attacker-controlled dimension. Idle clients are dropped and the map is
+# bounded so it can never grow with the number of source addresses seen.
+_REDIRECT_CLIENT_LIMIT = 4096
+
+
+def _evict_idle_redirect_clients(now: float) -> None:
+    for key in [
+        key for key, hits in _redirect_hits.items()
+        if not hits or now - hits[-1] >= _REDIRECT_WINDOW_SECONDS
+    ]:
+        _redirect_hits.pop(key, None)
+    # Drop the least recently seen clients rather than refusing a new one:
+    # playback must not fail because of someone else's request volume.
+    while len(_redirect_hits) >= _REDIRECT_CLIENT_LIMIT:
+        oldest = min(_redirect_hits, key=lambda item: _redirect_hits[item][-1])
+        _redirect_hits.pop(oldest, None)
 
 
 def _allow_redirect(request: Request) -> bool:
     now = asyncio.get_running_loop().time()
     key = request.client.host if request.client else "unknown"
+    if key not in _redirect_hits and len(_redirect_hits) >= _REDIRECT_CLIENT_LIMIT:
+        _evict_idle_redirect_clients(now)
     hits = _redirect_hits.setdefault(key, collections.deque())
     while hits and now - hits[0] >= _REDIRECT_WINDOW_SECONDS:
         hits.popleft()

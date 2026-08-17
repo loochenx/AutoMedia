@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import stat
 import pytest
 
@@ -8,6 +9,9 @@ from app.config import (
     AppPaths,
     CredentialStore,
 )
+from app.migrations.v25_transfer_confirmation import apply as apply_v25
+from app.migrations.v40_transfer_phase_backfill import VERSION as VERSION_V40
+from app.migrations.v40_transfer_phase_backfill import apply as apply_v40
 
 
 def test_legacy_tmdb_key_is_migrated_and_files_are_private(tmp_path, monkeypatch):
@@ -70,3 +74,68 @@ def test_corrupt_configuration_fails_closed_instead_of_becoming_defaults(tmp_pat
         AppConfig.load()
     with pytest.raises(RuntimeError, match="secrets.json"):
         CredentialStore.load()
+
+
+def _transfer_job_fixture() -> sqlite3.Connection:
+    """A minimal pre-v25 transfer_job table with the v25 column already added."""
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(
+        """
+        CREATE TABLE schema_migration (
+            version TEXT PRIMARY KEY, applied_at DATETIME NOT NULL
+        );
+        CREATE TABLE transfer_job (
+            id TEXT PRIMARY KEY,
+            state TEXT NOT NULL,
+            updated_at DATETIME,
+            receive_phase TEXT NOT NULL DEFAULT 'submitted'
+        );
+        CREATE TABLE pipeline_task (id TEXT PRIMARY KEY);
+        """
+    )
+    conn.executemany(
+        "INSERT INTO transfer_job(id, state, receive_phase) VALUES(?, ?, ?)",
+        [
+            ("legacy-done", "completed", "submitted"),
+            ("legacy-failed", "failed", "submitted"),
+            ("in-flight", "transferring", "submitted"),
+            ("already-mapped", "completed", "completed"),
+            ("timed-out", "failed", "timed_out"),
+        ],
+    )
+    return conn
+
+
+def test_v40_restores_terminal_phases_without_touching_live_transfers():
+    conn = _transfer_job_fixture()
+    apply_v40(conn)
+
+    phases = {
+        row["id"]: row["receive_phase"]
+        for row in conn.execute("SELECT id, receive_phase FROM transfer_job")
+    }
+    assert phases["legacy-done"] == "completed"
+    assert phases["legacy-failed"] == "failed"
+    # An in-flight transfer keeps its phase; the repair must not wake any task.
+    assert phases["in-flight"] == "submitted"
+    # Rows the engine already wrote correctly are left exactly as they are.
+    assert phases["already-mapped"] == "completed"
+    assert phases["timed-out"] == "timed_out"
+    assert conn.execute(
+        "SELECT COUNT(*) FROM schema_migration WHERE version = ?", (VERSION_V40,)
+    ).fetchone()[0] == 1
+    conn.close()
+
+
+def test_v25_backfill_matches_the_value_add_column_actually_writes():
+    conn = _transfer_job_fixture()
+    conn.execute("DELETE FROM transfer_job WHERE id != 'legacy-done'")
+    apply_v25(conn)
+
+    # ADD COLUMN ... NOT NULL DEFAULT 'submitted' fills every existing row, so
+    # a NULL/'' guard would silently skip the whole backfill.
+    assert conn.execute(
+        "SELECT receive_phase FROM transfer_job WHERE id = 'legacy-done'"
+    ).fetchone()[0] == "completed"
+    conn.close()

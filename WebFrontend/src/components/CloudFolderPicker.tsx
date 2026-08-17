@@ -8,18 +8,12 @@ type Crumb = { cid: string; name: string };
 type FolderItem = { cid: string; name: string; pid: string };
 type FolderResponse = {
   currentCid: string;
+  currentPath: string;
   folders: FolderItem[];
   crumbs: Crumb[];
   driveId: string;
   driveName: string;
 };
-
-function folderPath(crumbs: Crumb[] = []): string {
-  const names = crumbs
-    .map((item) => item.name.trim())
-    .filter((name) => name && name !== "根目录" && name !== "/");
-  return names.length ? `/${names.join("/")}` : "";
-}
 
 export function CloudFolderPicker({
   label,
@@ -35,10 +29,8 @@ export function CloudFolderPicker({
     queryKey: ["115-folders", cid],
     queryFn: () => api<FolderResponse>(`/api/v1/drives/115/folders?cid=${encodeURIComponent(cid)}`),
   });
-  const currentPath = folderPath(folders.data?.crumbs);
-  const crumbs = (folders.data?.crumbs || []).filter(
-    (item) => item.cid !== "0" && item.name !== "根目录" && item.name !== "/",
-  );
+  const currentPath = folders.data?.currentPath || "";
+  const crumbs = (folders.data?.crumbs || []).filter((item) => item.cid !== "0");
   const error = folders.error instanceof ApiError
     ? folders.error.message
     : "无法读取 115 文件夹";

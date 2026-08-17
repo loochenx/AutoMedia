@@ -16,17 +16,18 @@ def _add_column(conn: sqlite3.Connection, statement: str) -> None:
 
 def apply(conn: sqlite3.Connection) -> None:
     now = datetime.now(timezone.utc).isoformat()
-    with conn:
-        _add_column(conn, "ALTER TABLE resource_item ADD COLUMN transfer_type TEXT NOT NULL DEFAULT 'share'")
-        _add_column(conn, "ALTER TABLE resource_origin ADD COLUMN transfer_type TEXT NOT NULL DEFAULT 'share'")
-        _add_column(conn, "ALTER TABLE resource_candidate ADD COLUMN transfer_type TEXT NOT NULL DEFAULT 'share'")
-        conn.execute("UPDATE resource_item SET transfer_type = 'share' WHERE transfer_type IS NULL OR transfer_type = ''")
-        conn.execute("UPDATE resource_origin SET transfer_type = 'share' WHERE transfer_type IS NULL OR transfer_type = ''")
-        conn.execute("UPDATE resource_candidate SET transfer_type = 'share' WHERE transfer_type IS NULL OR transfer_type = ''")
-        # Existing rows are all 115 share resources.  Keep this explicit so a
-        # future migration cannot accidentally infer a download mode from a
-        # legacy title or event text.
-        conn.execute(
-            "INSERT INTO schema_migration(version, applied_at) VALUES(?, ?)",
-            (VERSION, now),
-        )
+    # Database.run_migrations owns the surrounding transaction; a nested
+    # `with conn` would commit it early.
+    _add_column(conn, "ALTER TABLE resource_item ADD COLUMN transfer_type TEXT NOT NULL DEFAULT 'share'")
+    _add_column(conn, "ALTER TABLE resource_origin ADD COLUMN transfer_type TEXT NOT NULL DEFAULT 'share'")
+    _add_column(conn, "ALTER TABLE resource_candidate ADD COLUMN transfer_type TEXT NOT NULL DEFAULT 'share'")
+    conn.execute("UPDATE resource_item SET transfer_type = 'share' WHERE transfer_type IS NULL OR transfer_type = ''")
+    conn.execute("UPDATE resource_origin SET transfer_type = 'share' WHERE transfer_type IS NULL OR transfer_type = ''")
+    conn.execute("UPDATE resource_candidate SET transfer_type = 'share' WHERE transfer_type IS NULL OR transfer_type = ''")
+    # Existing rows are all 115 share resources.  Keep this explicit so a
+    # future migration cannot accidentally infer a download mode from a
+    # legacy title or event text.
+    conn.execute(
+        "INSERT INTO schema_migration(version, applied_at) VALUES(?, ?)",
+        (VERSION, now),
+    )

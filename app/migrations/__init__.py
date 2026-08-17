@@ -25,6 +25,7 @@ from app.migrations.v36_resource_url_episode_guard import apply as apply_v36
 from app.migrations.v37_access_code_review_state import apply as apply_v37
 from app.migrations.v38_offline_transfer_type import apply as apply_v38
 from app.migrations.v39_unified_resource_types import apply as apply_v39
+from app.migrations.v40_transfer_phase_backfill import apply as apply_v40
 
 
 def run_post_v15_migrations(
@@ -79,3 +80,5 @@ def run_post_v15_migrations(
         apply_v38(conn)
     if "v39_unified_resource_types" not in versions:
         apply_v39(conn)
+    if "v40_transfer_phase_backfill" not in versions:
+        apply_v40(conn)

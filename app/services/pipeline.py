@@ -39,6 +39,10 @@ TRANSFER_CONFIRMATION_GRACE_SECONDS = 15 * 60
 TRANSFER_CONFIRMATION_DEADLINE_SECONDS = 90 * 60
 TRANSFER_UNCONFIRMED_MAX_CHECKS = 3
 TRANSFER_UNCONFIRMED_WINDOW_SECONDS = 10 * 60
+# Backstop for a provider that keeps answering "pending" forever.  The
+# confirmation loop re-checks every 120 seconds, so this bounds a single
+# transfer to roughly the same wall clock as the deadline above.
+TRANSFER_RECEIVE_MAX_CHECKS = 45
 
 
 def parse_iso(value: Optional[str]) -> Optional[datetime]:
@@ -1254,6 +1258,24 @@ class PipelineEngine:
         )
 
     @staticmethod
+    def _confirmation_deadline_fields(
+        transfer: Dict[str, Any], now: datetime
+    ) -> Dict[str, Any]:
+        """Set the confirmation deadline once, never extend it.
+
+        A provider that keeps reporting "pending" must not be able to push the
+        deadline forward on every poll; that would make ``transfer_timeout``
+        unreachable and keep the task polling 115 indefinitely.
+        """
+        if str(transfer.get("deadline_at") or "").strip():
+            return {}
+        return {
+            "deadline_at": iso(
+                now + timedelta(seconds=TRANSFER_CONFIRMATION_DEADLINE_SECONDS)
+            )
+        }
+
+    @staticmethod
     def _provider_file_refs_to_files(refs: Any, target_dir: str) -> List[Dict[str, Any]]:
         """Convert safe provider file references into the snapshot shape."""
         if not isinstance(refs, list):
@@ -1402,7 +1424,7 @@ class PipelineEngine:
                 if offline_state == "pending":
                     transfer = self.store.update_transfer(
                         transfer["id"], receive_phase="waiting_confirmation",
-                        deadline_at=iso(now + timedelta(seconds=TRANSFER_CONFIRMATION_DEADLINE_SECONDS)),
+                        **self._confirmation_deadline_fields(transfer, now),
                     )
             if not discovered and receive_result.get("type") == "share" and receive_result.get("duplicate"):
                 recovered = await self._recover_duplicate_received_files(
@@ -1508,7 +1530,7 @@ class PipelineEngine:
                     if status in {"pending", "duplicate", "already_received"} and status_id:
                         transfer = self.store.update_transfer(
                             transfer["id"], receive_phase="waiting_confirmation",
-                            deadline_at=iso(now + timedelta(seconds=TRANSFER_CONFIRMATION_DEADLINE_SECONDS)),
+                            **self._confirmation_deadline_fields(transfer, now),
                         )
                     elif status in {"duplicate", "already_received", "not_found", "unknown"} and not status_id and not discovered:
                         checks = int(transfer.get("provider_unconfirmed_checks") or 0) + 1
@@ -1533,8 +1555,11 @@ class PipelineEngine:
                             return
             # Always take the final directory snapshot before timing out.  A
             # file that arrived at the deadline is still a successful transfer
-            # and must be allowed to pass the normal two-observation check.
-            if deadline_expired and not discovered:
+            # and must be allowed to pass the normal stability check.
+            checks_exhausted = (
+                int(transfer.get("receive_check_count") or 0) >= TRANSFER_RECEIVE_MAX_CHECKS
+            )
+            if (deadline_expired or checks_exhausted) and not discovered:
                 self.store.update_transfer(
                     transfer["id"], state="failed", receive_phase="timed_out",
                     failure_code="transfer_timeout",
@@ -1546,6 +1571,9 @@ class PipelineEngine:
                 )
                 return
             previous = transfer.get("discovered_files") or []
+            # The first poll that finds files has no previous sizes to compare
+            # against, so completion needs three polls in total: one discovery
+            # plus two consecutive matches (>= 120 seconds apart each).
             same_sizes = bool(discovered) and self._file_sizes(discovered) == self._file_sizes(previous)
             stable = int(transfer.get("stable_observations") or 0) + 1 if same_sizes else 0
             phase = transfer.get("receive_phase") or "submitted"

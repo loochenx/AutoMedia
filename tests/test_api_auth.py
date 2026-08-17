@@ -1,9 +1,11 @@
+import collections
 from unittest.mock import AsyncMock
 import re
 from types import SimpleNamespace
 import uuid
 
 import httpx
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
 import app.main as main
@@ -449,3 +451,46 @@ def test_media_task_commands_include_tracker_job_id(monkeypatch):
         assert selected.json()["jobId"] == f"media:{task_id}"
     finally:
         client.__exit__(None, None, None)
+
+
+def test_public_redirect_rate_limit_bounds_its_client_map(monkeypatch):
+    monkeypatch.setattr(main.services, "bootstrap", AsyncMock())
+
+    async def no_redirect_server():
+        return None
+
+    monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
+    monkeypatch.setattr(main, "_redirect_hits", {})
+    resolve = AsyncMock(return_value=JSONResponse({"ok": True}))
+    monkeypatch.setattr(main, "resolve_redirect", resolve)
+
+    with TestClient(main.app) as client:
+        for _ in range(main._REDIRECT_LIMIT):
+            assert client.get("/redirect", params={"path": "/a.mkv"}).status_code == 200
+        blocked = client.get("/redirect", params={"path": "/a.mkv"})
+        assert blocked.status_code == 429
+        assert blocked.headers["Retry-After"] == "60"
+
+    # One entry per source address, and idle addresses are evicted rather than
+    # accumulating on a public endpoint.
+    assert len(main._redirect_hits) == 1
+    main._evict_idle_redirect_clients(
+        next(iter(main._redirect_hits.values()))[-1] + main._REDIRECT_WINDOW_SECONDS
+    )
+    assert main._redirect_hits == {}
+
+
+def test_redirect_client_map_stays_bounded_without_denying_new_clients(monkeypatch):
+    monkeypatch.setattr(main, "_redirect_hits", {})
+    monkeypatch.setattr(main, "_REDIRECT_CLIENT_LIMIT", 8)
+    now = 1_000.0
+    for index in range(main._REDIRECT_CLIENT_LIMIT):
+        # All active within the window, so the idle sweep cannot free anything.
+        main._redirect_hits[f"10.0.0.{index}"] = collections.deque([now + index])
+
+    main._evict_idle_redirect_clients(now + main._REDIRECT_CLIENT_LIMIT)
+
+    assert len(main._redirect_hits) < main._REDIRECT_CLIENT_LIMIT
+    # The least recently seen client is the one that was dropped.
+    assert "10.0.0.0" not in main._redirect_hits
+    assert f"10.0.0.{main._REDIRECT_CLIENT_LIMIT - 1}" in main._redirect_hits

@@ -2,13 +2,12 @@ import uuid
 import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
-from urllib.parse import urlparse
 
 from fastapi import APIRouter, Body, HTTPException, Response
 from pydantic import BaseModel
 
 from app.api_utils import to_camel
-from app.domain import transfer_label, transfer_type_for_url
+from app.domain import is_115_share, transfer_label, transfer_type_for_url
 from app.services.emby import EmbyClient
 from app.services.pan115 import (
     OpenListClient,
@@ -51,6 +50,7 @@ class TransferTestPayload(BaseModel):
     shareUrl: str
     targetCid: Optional[str] = None
     targetDir: Optional[str] = None
+    confirm: bool = False
 
 
 class QRCookieExchangePayload(BaseModel):
@@ -308,6 +308,11 @@ def create_router(services: Any) -> APIRouter:
         drive = find_drive(drive_id)
         if not drive or drive.get("kind") != "pan115":
             raise HTTPException(404, "115 云盘不存在")
+        if not payload.confirm:
+            # This submits a real task against the user's 115 account. The
+            # console asks before calling, but the safeguard belongs with the
+            # action rather than only in the UI.
+            raise HTTPException(400, "真实转存测试需要明确确认")
         if not payload.shareUrl.strip():
             raise HTTPException(400, "请提供 115 分享、ed2k 或 magnet 链接")
         if not payload.targetCid and not payload.targetDir:
@@ -316,12 +321,8 @@ def create_router(services: Any) -> APIRouter:
         try:
             cid = payload.targetCid.strip() if payload.targetCid else await client.get_dir_id(payload.targetDir or "")
             share_url = payload.shareUrl.strip()
-            parsed = urlparse(share_url)
             transfer_type = transfer_type_for_url(share_url)
-            is_115 = parsed.scheme.lower() == "code115" or (
-                any(domain in parsed.netloc.lower() for domain in ("115.com", "115.cn", "115cdn.com", "115p.com", "115cdn.cn", "anxia.com"))
-                and "/s/" in parsed.path
-            )
+            is_115 = is_115_share(share_url, allow_code115=True)
             if transfer_type in {"ed2k", "magnet"}:
                 result = await client.offload(
                     share_url, payload.targetDir or "", target_cid=cid if payload.targetCid else None,

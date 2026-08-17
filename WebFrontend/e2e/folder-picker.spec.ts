@@ -23,11 +23,13 @@ test.beforeEach(async ({ page }) => {
       }
       if (url.pathname === "/api/v1/drives/115/folders") {
         return cid === "media" ? {
-          currentCid: "media", driveId: "default-115", driveName: "家庭 115",
+          currentCid: "media", currentPath: "/MediaVault",
+          driveId: "default-115", driveName: "家庭 115",
           crumbs: [{ cid: "0", name: "根目录" }, { cid: "media", name: "MediaVault" }],
           folders: [{ cid: "temp", pid: "media", name: "临时" }],
         } : {
-          currentCid: "0", driveId: "default-115", driveName: "家庭 115",
+          currentCid: "0", currentPath: "",
+          driveId: "default-115", driveName: "家庭 115",
           crumbs: [{ cid: "0", name: "根目录" }],
           folders: [{ cid: "media", pid: "0", name: "MediaVault" }],
         };

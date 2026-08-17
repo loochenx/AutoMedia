@@ -163,17 +163,25 @@ def normalize_share_url(value: str) -> str:
         return raw
 
 
-def _is_115_share(value: str) -> bool:
-    """Return whether *value* is a supported 115 share URL."""
+def is_115_share(value: str, *, allow_code115: bool = False) -> bool:
+    """Return whether *value* is a supported 115 share URL.
+
+    The host must match ``_115_SHARE_HOSTS`` exactly.  Substring checks against
+    the netloc accept lookalikes such as ``evil-115.com.example.net``, so this
+    is the only 115 host test the codebase should use.  Callers that also
+    accept the ``code115:`` deep link pass ``allow_code115=True``.
+    """
     try:
-        parts = urlsplit(value or "")
+        parts = urlsplit((value or "").strip())
     except ValueError:
         return False
+    if allow_code115 and parts.scheme.lower() == "code115":
+        return True
     host = (parts.hostname or "").lower()
     return (
         parts.scheme.lower() in {"http", "https"}
         and host in _115_SHARE_HOSTS
-        and parts.path.rstrip("/").startswith("/s/")
+        and parts.path.rstrip("/").lower().startswith("/s/")
     )
 
 
@@ -211,7 +219,7 @@ def preferred_share_url(current: str, incoming: str) -> str:
 
 def resource_share_hash(value: str) -> str:
     clean = normalize_share_url(value)
-    if _is_115_share(clean):
+    if is_115_share(clean):
         # 115.com and 115cdn.com are aliases for one share.  Keeping the
         # hostname in the identity created duplicate resources and made an
         # otherwise valid CDN share appear as a different candidate.

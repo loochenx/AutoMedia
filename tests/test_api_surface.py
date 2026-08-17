@@ -155,10 +155,17 @@ def test_pan115_multi_app_capability_probe_and_explicit_transfer_test(monkeypatc
         tested_account = client.post(f"/api/v1/drives/{drive_id}/test", headers=headers)
         assert tested_account.status_code == 200
         assert tested_account.json()["credentialValid"] is True
-        tested = client.post(
+        # A real 115 task requires explicit confirmation on the API itself,
+        # not only in the console.
+        assert client.post(
             f"/api/v1/drives/{drive_id}/transfer-test",
             headers=headers,
             json={"shareUrl": "https://115.com/s/test-share", "targetCid": "0"},
+        ).status_code == 400
+        tested = client.post(
+            f"/api/v1/drives/{drive_id}/transfer-test",
+            headers=headers,
+            json={"shareUrl": "https://115.com/s/test-share", "targetCid": "0", "confirm": True},
         )
         assert tested.status_code == 200
         assert tested.json()["transferState"] == "processing"
@@ -166,7 +173,13 @@ def test_pan115_multi_app_capability_probe_and_explicit_transfer_test(monkeypatc
         assert client.post(
             f"/api/v1/drives/{drive_id}/transfer-test",
             headers=headers,
-            json={"shareUrl": "https://example.com/s/not-115", "targetCid": "0"},
+            json={"shareUrl": "https://example.com/s/not-115", "targetCid": "0", "confirm": True},
+        ).status_code == 400
+        # A lookalike host must not pass the 115 share check.
+        assert client.post(
+            f"/api/v1/drives/{drive_id}/transfer-test",
+            headers=headers,
+            json={"shareUrl": "https://evil-115.com.example.net/s/abc", "targetCid": "0", "confirm": True},
         ).status_code == 400
     finally:
         client.__exit__(None, None, None)

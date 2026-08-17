@@ -146,7 +146,7 @@ function Drives() {
                     const targetCid = shareUrl ? window.prompt("输入已有目标目录 ID") : null;
                     if (!shareUrl || !targetCid || !window.confirm("将向 115 提交一次真实任务，不会自动重试。继续？")) return;
                     void action.run(async () => {
-                      const result = await post<any>(`/api/v1/drives/${drive.id}/transfer-test`, { shareUrl, targetCid });
+                      const result = await post<any>(`/api/v1/drives/${drive.id}/transfer-test`, { shareUrl, targetCid, confirm: true });
                       return result;
                     }, (result) => result?.transferType === "ed2k" || result?.transferType === "magnet" ? "115 离线下载任务已提交" : "115 转存任务已提交");
                   }}>转存/离线测试</button>
