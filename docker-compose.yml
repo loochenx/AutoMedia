@@ -20,12 +20,8 @@ services:
       MEDIAAUTO_ADMIN_PASSWORD: "${MEDIAAUTO_ADMIN_PASSWORD:?请先设置 MEDIAAUTO_ADMIN_PASSWORD（至少 12 位）}"
       MEDIAAUTO_COOKIE_SECURE: "${MEDIAAUTO_COOKIE_SECURE:-false}"
     restart: unless-stopped
-    networks:
-      - bridge
-
-# PanSou 等被依赖的容器都挂在 Docker 默认的 bridge 上，所以这里不另建项目网络。
-# 注意默认 bridge 没有内嵌 DNS：容器之间只能用 172.17.x.x 的 IP，不能用容器名。
-networks:
-  bridge:
-    name: bridge
-    external: true
+    # PanSou 等被依赖的容器都挂在 Docker 默认的 bridge 上，所以这里不另建项目网络。
+    # 用 network_mode 而不是 networks：后者会自动加服务名别名，而默认 bridge 只接受
+    # 用户自建网络的别名。注意默认 bridge 没有内嵌 DNS，容器之间只能用 172.17.x.x
+    # 的 IP，不能用容器名。
+    network_mode: bridge
