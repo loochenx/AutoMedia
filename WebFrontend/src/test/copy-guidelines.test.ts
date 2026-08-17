@@ -46,4 +46,12 @@ describe("界面文案", () => {
       "不会发起 115、PanSou 或自动转存请求",
     ].forEach((text) => expect(visibleSource).not.toContain(text));
   });
+
+  it("导航和状态使用统一中文显示名称", () => {
+    expect(visibleSource).toContain("网络资源库");
+    expect(visibleSource).toContain("配置中心");
+    expect(visibleSource).toContain("运行日志");
+    expect(visibleSource).not.toContain('title="集成管理"');
+    expect(visibleSource).not.toContain('title="系统设置"');
+  });
 });

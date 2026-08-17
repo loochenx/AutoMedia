@@ -12,9 +12,12 @@ from app.services.pan115 import (
     OpenListClient,
     Pan115AccessCodeError,
     Pan115Client,
+    Pan115ShareReceiveRejectedError,
     Pan115ShareInvalidError,
     Pan115ShareUncertainError,
     classify_share_failure,
+    parse_offline_response,
+    parse_share_receive_response,
     make_drive_client,
 )
 from app.services.pan115_qr import Pan115QRLogin
@@ -36,10 +39,39 @@ def test_share_failure_classifier_and_file_model():
     assert classify_share_failure({"message": "分享已取消"}) == "share_cancelled"
     assert classify_share_failure({"message": "访问码错误"}) == "access_code_invalid"
     assert classify_share_failure({"message": "参数异常"}) == "share_unavailable_uncertain"
+
+
+def test_offline_response_parser_keeps_task_identity_and_state():
+    result = parse_offline_response(
+        {"state": True, "data": {"task_id": "task-1", "status": 12, "progress": 18}},
+        "ed2k", "cid-1",
+    )
+    assert result["accepted"] is True
+    assert result["state"] == "pending"
+    assert result["providerReceiveId"] == "task-1"
+    assert result["providerProgress"] == 18
+
+
+def test_offline_task_status_reads_running_and_completed_shapes(monkeypatch):
+    client = Pan115Client("drive", "115", {"cookie": "UID=test"})
+    responses = iter([
+        reply({"state": True, "tasks": [{"task_id": "task-1", "status": 12, "percent": 40}]}),
+        reply({"state": True, "tasks": [{"task_id": "task-1", "status": 11}]}),
+    ])
+
+    async def request(*_args, **_kwargs):
+        return next(responses)
+
+    monkeypatch.setattr(client, "_request", request)
+    running = asyncio.run(client.offline_task_status("task-1"))
+    completed = asyncio.run(client.offline_task_status("task-1"))
+    assert running["state"] == "pending"
+    assert running["providerProgress"] == 40
+    assert completed["state"] == "completed"
     assert CloudFile("1", "a", "/a", 2, False).to_dict()["isDirectory"] is False
 
 
-def test_share_receive_uses_compatible_payload_and_treats_duplicate_as_success(monkeypatch):
+def test_share_receive_uses_compatible_payload_and_marks_duplicate_for_reconciliation(monkeypatch):
     client = Pan115Client("drive-share-payload", "115", {"cookie": "UID=test"})
     captured = {}
 
@@ -48,21 +80,178 @@ def test_share_receive_uses_compatible_payload_and_treats_duplicate_as_success(m
         return reply({"state": True})
 
     monkeypatch.setattr(client, "_request", request)
-    asyncio.run(client.share_receive("share-code", "1234", "target-cid"))
+    accepted = asyncio.run(client.share_receive("share-code", "1234", "target-cid"))
+    assert accepted["state"] == "pending"
     assert captured["method"] == "POST"
     assert captured["url"] == "https://webapi.115.com/share/receive"
     assert captured["data"] == {
         "share_code": "share-code",
         "receive_code": "1234",
         "cid": "target-cid",
-        "is_check": "0",
     }
 
     async def duplicate_request(*_args, **_kwargs):
         return reply({"state": False, "errno": 4100024})
 
     monkeypatch.setattr(client, "_request", duplicate_request)
-    asyncio.run(client.share_receive("share-code", "1234", "target-cid"))
+    duplicate = asyncio.run(client.share_receive("share-code", "1234", "target-cid"))
+    assert duplicate["duplicate"] is True
+    assert duplicate["accepted"] is False
+
+
+def test_share_receive_response_is_classified_without_treating_duplicate_as_success():
+    duplicate = parse_share_receive_response({"state": False, "errno": 4100024})
+    assert duplicate["state"] == "duplicate"
+    assert duplicate["duplicate"] is True
+    assert duplicate["accepted"] is False
+
+    completed = parse_share_receive_response({
+        "state": True,
+        "data": {
+            "status": "completed",
+            "receive_id": "receive-1",
+            "files": [{"fid": "file-1", "path": "/incoming/video.mkv", "fs": 12}],
+        },
+    })
+    assert completed["state"] == "completed"
+    assert completed["providerReceiveId"] == "receive-1"
+    assert completed["providerFileRefs"][0]["id"] == "file-1"
+
+    direct_file = parse_share_receive_response({
+        "state": True,
+        "status": "completed",
+        "file_id": "file-top",
+        "path": "/incoming/top.mkv",
+    })
+    assert direct_file["state"] == "completed"
+    assert direct_file["providerFileRefs"][0]["id"] == "file-top"
+
+    # A generic "already exists" message is not enough to claim that this
+    # share was already received; it may describe a target-directory conflict.
+    ambiguous = parse_share_receive_response({
+        "state": False, "message": "目标文件已存在",
+    })
+    assert ambiguous["state"] == "unknown"
+    assert ambiguous["duplicate"] is False
+    nested_rejection = parse_share_receive_response(
+        {"state": False, "data": {"errno": 4200045}}
+    )
+    assert nested_rejection["providerCode"] == "4200045"
+
+
+def test_offload_maps_4100024_to_already_received_without_claiming_success(monkeypatch):
+    client = Pan115Client("drive-duplicate", "115", {"cookie": "UID=test"})
+    monkeypatch.setattr(client, "ensure_dir_id", AsyncMock(return_value="target-cid"))
+    monkeypatch.setattr(client, "_share_file_ids", AsyncMock(return_value=["file-1"]))
+    monkeypatch.setattr(
+        client, "share_receive",
+        AsyncMock(return_value={
+            "accepted": False, "duplicate": True, "state": "duplicate",
+            "providerCode": "4100024", "providerReceiveId": None,
+        }),
+    )
+    result = asyncio.run(client.offload("https://115cdn.com/s/share?password=8888", "/incoming"))
+    assert result["provider_state"] == "already_received"
+    assert result["duplicate"] is True
+    assert result["provider_receive_id"] is None
+
+
+def test_share_receive_uses_snapshot_file_ids_for_real_transfer(monkeypatch):
+    client = Pan115Client("drive-share-file-ids", "115", {"cookie": "UID=test"})
+    captured = {}
+
+    async def request(method, url, **kwargs):
+        captured.update({"method": method, "url": url, **kwargs})
+        if url.endswith("/share/snap"):
+            return reply({"state": True, "data": [{"fid": "f1"}, {"file_id": "f2"}]})
+        return reply({"state": True})
+
+    monkeypatch.setattr(client, "_request", request)
+    ids = asyncio.run(client._share_file_ids("share", "1234"))
+    assert ids == ["f1", "f2"]
+    result = asyncio.run(client.share_receive("share", "1234", "target", file_ids=ids))
+    assert result["state"] == "pending"
+    assert captured["data"]["file_id"] == "f1,f2"
+
+
+def test_cdn_share_uses_cdn_api_and_reject_code_is_not_share_invalid(monkeypatch):
+    client = Pan115Client("drive-cdn-share", "115", {"cookie": "UID=test"})
+    calls = []
+
+    async def request(method, url, **kwargs):
+        calls.append((method, url, kwargs.get("data")))
+        if url.endswith("/files/getid"):
+            return reply({"state": True, "id": "incoming"})
+        if url.endswith("/share/snap"):
+            return reply({"state": True, "data": [{"p": 0, "cid": "folder"}]})
+        return reply({"state": False, "errno": 4200045})
+
+    monkeypatch.setattr(client, "_request", request)
+    with pytest.raises(Pan115ShareReceiveRejectedError):
+        asyncio.run(client.offload(
+            "https://115cdn.com/s/share?password=1234", "/incoming"
+        ))
+    assert calls[1][1] == "https://115cdn.com/webapi/share/snap"
+    assert calls[2][1] == "https://115cdn.com/webapi/share/receive"
+    assert calls[2][2]["file_id"] == "folder"
+    assert "is_check" not in calls[2][2]
+
+
+def test_share_snapshot_paginates_multi_file_share(monkeypatch):
+    client = Pan115Client("drive-share-paginated", "115", {"cookie": "UID=test"})
+    calls = []
+
+    async def request(_method, _url, **kwargs):
+        offset = int(kwargs["params"]["offset"])
+        calls.append(offset)
+        rows = [{"fid": f"f{index}"} for index in range(offset, offset + 100)]
+        return reply({
+            "state": True,
+            "count": 150,
+            "data": rows if offset == 0 else rows[:50],
+        })
+
+    monkeypatch.setattr(client, "_request", request)
+    ids = asyncio.run(client._share_file_ids("share", "1234"))
+    assert len(ids) == 150
+    assert calls == [0, 100]
+
+
+def test_share_receive_status_matches_history_without_exposing_payload(monkeypatch):
+    client = Pan115Client("drive-share-history", "115", {"cookie": "UID=test"})
+
+    async def request(_method, url, **_kwargs):
+        assert url.endswith("/history/receive_list")
+        return reply({
+            "state": True,
+            "data": [{
+                "share_code": "share-code",
+                "cid": "target-cid",
+                "status": "processing",
+                "create_time": "1760000000",
+                "receive_code": "secret",
+            }],
+        })
+
+    monkeypatch.setattr(client, "_request", request)
+    status = asyncio.run(client.share_receive_status("share-code", "target-cid"))
+    assert status["found"] is True
+    assert status["state"] == "pending"
+    assert "receive_code" not in status
+
+
+def test_share_receive_status_handles_nested_history(monkeypatch):
+    client = Pan115Client("drive-share-history-nested", "115", {})
+
+    async def request(_method, _url, **_kwargs):
+        return reply({
+            "state": True,
+            "data": {"list": [{"shareCode": "share-code", "state": "success"}]},
+        })
+
+    monkeypatch.setattr(client, "_request", request)
+    status = asyncio.run(client.share_receive_status("share-code", "cid"))
+    assert status == {"found": True, "state": "completed", "recordAt": None}
 
 
 def test_pan115_read_write_and_share_surface(monkeypatch):
@@ -95,7 +284,7 @@ def test_pan115_read_write_and_share_surface(monkeypatch):
         if url.endswith("/files/add"):
             return reply({"state": True, "cid": "new-cid"})
         if url.endswith("/share/snap"):
-            return reply({"state": True})
+            return reply({"state": True, "data": [{"fid": "shared-file"}]})
         if url.endswith("/share/receive"):
             return reply({"state": True})
         if "add_task_url" in url:
@@ -125,7 +314,9 @@ def test_pan115_read_write_and_share_surface(monkeypatch):
     assert asyncio.run(client.validate_share("https://115.com/s/share?password=1234"))["state"] == "ok"
     shared = asyncio.run(client.offload("https://115.com/s/share?password=1234", "/tmp"))
     assert shared["type"] == "share"
-    assert asyncio.run(client.offload("magnet:?xt=test", "/tmp")) is None
+    offline = asyncio.run(client.offload("magnet:?xt=test", "/tmp"))
+    assert offline["type"] == "offline"
+    assert offline["provider_state"] == "pending"
     asyncio.run(client.move("/a", "/b"))
     asyncio.run(client.copy("/a", "/b"))
     asyncio.run(client.delete("/a"))
@@ -134,6 +325,90 @@ def test_pan115_read_write_and_share_surface(monkeypatch):
     assert asyncio.run(client.ping()) is True
     assert client._apply_cookie({})["Cookie"] == "UID=test"
     assert Pan115Client._share_credentials("code115://abc?pwd=4321") == ("abc", "4321")
+
+
+def test_pan115_capability_probe_is_read_only_and_separates_endpoint_states(monkeypatch):
+    client = Pan115Client("drive-capability-probe", "115", {"cookie": "UID=test", "loginApp": "web"})
+    calls = []
+
+    async def request(method, url, **kwargs):
+        calls.append((method, url))
+        if url.endswith("/files/index_info"):
+            return reply({"state": True})
+        if url.endswith("/history/receive_list"):
+            return reply({"state": True, "data": []})
+        return reply({"state": True, "data": []})
+
+    monkeypatch.setattr(client, "_request", request)
+    result = asyncio.run(client.probe_capabilities())
+    assert result["credentialValid"] is True
+    assert result["capabilities"]["account"] == "ok"
+    assert result["capabilities"]["shareReceive"] == "unknown"
+    assert all(method == "GET" for method, _ in calls)
+    assert not any("share/receive" in url for _, url in calls)
+
+
+def test_pan115_capability_probe_does_not_mark_cookie_invalid_for_history_only(monkeypatch):
+    client = Pan115Client("drive-capability-history", "115", {"cookie": "UID=test"})
+
+    async def request(_method, url, **_kwargs):
+        if url.endswith("/history/receive_list"):
+            return reply({"state": False, "errno": 405})
+        return reply({"state": True, "data": []})
+
+    monkeypatch.setattr(client, "_request", request)
+    result = asyncio.run(client.probe_capabilities())
+    assert result["credentialValid"] is True
+    assert result["capabilities"]["receiveHistory"] == "unknown"
+
+
+def test_pan115_capability_probe_marks_account_false_as_invalid(monkeypatch):
+    client = Pan115Client("drive-capability-invalid", "115", {"cookie": "UID=test"})
+
+    async def request(_method, url, **_kwargs):
+        if url.endswith("/files/index_info"):
+            return reply({"state": False})
+        return reply({"state": True, "data": []})
+
+    monkeypatch.setattr(client, "_request", request)
+    result = asyncio.run(client.probe_capabilities())
+    assert result["credentialValid"] is False
+    assert result["capabilities"]["account"] == "invalid"
+
+
+def test_pan115_qr_login_app_allowlist_defaults_to_web():
+    assert Pan115QRLogin.normalize_app(None) == "web"
+    assert Pan115QRLogin.normalize_app("macOS") == "mac"
+    with pytest.raises(ValueError):
+        Pan115QRLogin.normalize_app("arbitrary-client")
+
+
+def test_pan115_search_accepts_variant_file_fields(monkeypatch):
+    client = Pan115Client("drive-search-variant", "115", {"cookie": "UID=test"})
+    captured = {}
+
+    async def request(_method, url, **kwargs):
+        assert url.endswith("/files/search")
+        captured.update(kwargs)
+        return reply({
+            "state": True,
+            "data": [{
+                "file_id": "f-variant", "name": "将夜 S01E01.mkv",
+                "path": "/incoming/将夜 S01E01.mkv", "size": "42",
+                "file_type": "1", "pick_code": "pc-variant",
+            }],
+        })
+
+    monkeypatch.setattr(client, "_request", request)
+    files = asyncio.run(client.search("将夜"))
+    assert files[0].id == "f-variant"
+    assert files[0].name == "将夜 S01E01.mkv"
+    assert files[0].size == 42
+    assert files[0].pickcode == "pc-variant"
+    assert captured["params"] == {
+        "aid": "1", "cid": "0", "offset": "0", "limit": "100",
+        "show_dir": "1", "type": "99", "search_value": "将夜",
+    }
 
 
 def test_pan115_failure_paths_and_directory_creation(monkeypatch):
@@ -298,3 +573,107 @@ def test_qr_status_token_and_cookie_exchange(monkeypatch):
     assert asyncio.run(Pan115QRLogin.poll_status_only("u", 1, "s"))["status"] == "confirmed"
     exchanged = asyncio.run(Pan115QRLogin.exchange_cookie("u", 1, "s"))
     assert "UID=uid" in exchanged["cookie"] and "SEID=seid" in exchanged["cookie"]
+
+
+def test_qr_exchange_uses_qrcode_api_namespace_and_client_mapping(monkeypatch):
+    captured = {}
+
+    async def qr_request(method, url, _proxy=None, **kwargs):
+        captured.update({"method": method, "url": url, **kwargs})
+        if "/login/qrcode/" in url:
+            return reply({"state": True, "data": {"cookie": {"UID": "uid"}}})
+        return reply({"state": True, "code": 0, "data": {"status": 2}})
+
+    monkeypatch.setattr(Pan115QRLogin, "_request", qr_request)
+    result = asyncio.run(Pan115QRLogin.exchange_cookie("u", 1, "s", app="windows"))
+    assert result["cookie"] == "UID=uid"
+    assert "/app/1.0/os_windows/1.0/login/qrcode/" in captured["url"]
+    assert captured["data"] == {"account": "u"}
+
+
+def test_qr_cookie_exchange_requires_confirmed_status(monkeypatch):
+    async def qr_request(_method, _url, _proxy=None, **_kwargs):
+        return reply({"state": True, "code": 0, "data": {"status": 1}})
+
+    monkeypatch.setattr(Pan115QRLogin, "_request", qr_request)
+    with pytest.raises(Pan115QRLogin.ResponseError, match="尚未确认"):
+        asyncio.run(Pan115QRLogin.exchange_cookie("u", 1, "s"))
+
+
+def test_qr_token_rejects_missing_ticket_fields(monkeypatch):
+    async def qr_request(*_args, **_kwargs):
+        return reply({"state": True, "data": {"uid": "u"}})
+
+    monkeypatch.setattr(Pan115QRLogin, "_request", qr_request)
+    with pytest.raises(Pan115QRLogin.ResponseError, match="参数不完整"):
+        asyncio.run(Pan115QRLogin.get_token())
+
+
+def test_qr_image_falls_back_for_mobile_namespace(monkeypatch):
+    calls = []
+    request = httpx.Request("GET", "https://qrcodeapi.115.com/qrcode")
+
+    async def qr_request(_method, url, _proxy=None, **_kwargs):
+        calls.append(url)
+        if "/api/1.0/android/" in url:
+            raise httpx.HTTPStatusError(
+                "redirect", request=request,
+                response=httpx.Response(302, request=request),
+            )
+        return httpx.Response(200, content=b"png", headers={"content-type": "image/png"}, request=request)
+
+    monkeypatch.setattr(Pan115QRLogin, "_request", qr_request)
+    response = asyncio.run(Pan115QRLogin.get_qr_image("uid", app="android"))
+    assert response.content == b"png"
+    assert calls == [
+        "https://qrcodeapi.115.com/api/1.0/android/1.0/qrcode/",
+        "https://qrcodeapi.115.com/api/1.0/web/1.0/qrcode/",
+    ]
+
+
+def test_qr_status_uses_shared_endpoint_for_mobile_login_apps(monkeypatch):
+    captured = {}
+
+    async def qr_request(method, url, _proxy=None, **_kwargs):
+        captured.update({"method": method, "url": url})
+        return reply({"state": False, "code": 90038, "message": "请扫描二维码"})
+
+    monkeypatch.setattr(Pan115QRLogin, "_request", qr_request)
+    status = asyncio.run(Pan115QRLogin.poll_status_only("mobile", 1, "sign", app="android"))
+    assert status["status"] == "waiting"
+    assert captured["method"] == "GET"
+    assert "/api/1.0/web/1.0/status/" in captured["url"]
+
+
+def test_qr_status_falls_back_to_canonical_endpoint(monkeypatch):
+    calls = []
+
+    async def qr_request(method, url, _proxy=None, **kwargs):
+        calls.append(url)
+        if "/api/1.0/web/1.0/status/" in url:
+            raise httpx.ReadTimeout("edge timeout")
+        return reply({"state": False, "code": 90038, "message": "请扫描二维码"})
+
+    monkeypatch.setattr(Pan115QRLogin, "_request", qr_request)
+    status = asyncio.run(Pan115QRLogin.poll_status_only("mobile", 1, "sign", app="web"))
+    assert status["status"] == "waiting"
+    assert calls[-1] == "https://qrcodeapi.115.com/get/status/"
+
+
+def test_qr_status_recognizes_canonical_expired_code(monkeypatch):
+    async def qr_request(_method, _url, _proxy=None, **_kwargs):
+        return reply({"state": False, "code": 40199002, "message": "key invalid"})
+
+    monkeypatch.setattr(Pan115QRLogin, "_request", qr_request)
+    status = asyncio.run(Pan115QRLogin.poll_status_only("mobile", 1, "sign"))
+    assert status["status"] == "expired"
+
+
+def test_qr_non_json_or_redirect_response_is_safe_error():
+    request = httpx.Request("GET", "https://qrcodeapi.115.com/status")
+    redirect = httpx.Response(302, headers={"location": "https://www.115.com/"}, request=request)
+    with pytest.raises(Pan115QRLogin.ResponseError, match="返回重定向"):
+        Pan115QRLogin._json_payload(redirect, "扫码状态")
+    empty = httpx.Response(200, content=b"", request=request)
+    with pytest.raises(Pan115QRLogin.ResponseError, match="返回格式异常"):
+        Pan115QRLogin._json_payload(empty, "二维码")

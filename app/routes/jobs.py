@@ -13,6 +13,7 @@ def create_router(services: Any) -> APIRouter:
     @router.get("")
     async def jobs(
         module: Optional[str] = None,
+        function: Optional[str] = None,
         state: Optional[str] = None,
         source: Optional[str] = None,
         cursor: Optional[str] = None,
@@ -20,15 +21,23 @@ def create_router(services: Any) -> APIRouter:
     ):
         if module and module not in {"media", "resources", "sync", "system"}:
             raise HTTPException(400, "任务模块无效")
+        if function and function not in {
+            "search", "transfer", "organize", "strm", "emby", "sync", "system",
+        }:
+            raise HTTPException(400, "任务功能无效")
         if state and state not in {
             "queued", "running", "waiting_user", "waiting_retry",
             "succeeded", "failed", "cancelled",
         }:
             raise HTTPException(400, "任务状态无效")
         return services.job_read_model.list(
-            module=module, state=state, source=source,
+            module=module, function=function, state=state, source=source,
             cursor=cursor, limit=limit,
         )
+
+    @router.post("/clear-completed")
+    async def clear_completed():
+        return services.job_read_model.clear_completed()
 
     @router.get("/track")
     async def track(ids: Optional[List[str]] = Query(default=None)):

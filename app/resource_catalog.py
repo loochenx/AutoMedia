@@ -10,13 +10,18 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from app.domain import (
     CandidateMatcher,
     CandidateQuality,
+    canonical_share_url,
     has_auto_exclusion,
     normalize_share_url,
     normalize_title,
     parse_resource_structure,
+    preferred_share_url,
+    resource_access_code,
     resource_share_hash,
     resource_url_hash,
     resource_url_with_access,
+    transfer_label,
+    transfer_type_for_url,
 )
 from app.pipeline_store import iso, utcnow
 from app.security import redact_sensitive
@@ -38,6 +43,60 @@ def _query_hash(query: str, media_kind: str, season: int) -> str:
 def _source_key(*values: Any) -> str:
     payload = "\x1f".join(str(value or "") for value in values)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _episode_parts(episodes: Sequence[int]) -> List[str]:
+    values = sorted({int(value) for value in episodes if int(value) > 0})
+    if not values:
+        return []
+    parts: List[str] = []
+    start = previous = values[0]
+    for value in values[1:]:
+        if value == previous + 1:
+            previous = value
+            continue
+        parts.append(
+            f"E{start:02d}-E{previous:02d}" if start != previous else f"E{start:02d}"
+        )
+        start = previous = value
+    parts.append(
+        f"E{start:02d}-E{previous:02d}" if start != previous else f"E{start:02d}"
+    )
+    return parts
+
+
+def _coverage_label(groups: Sequence[Dict[str, Any]]) -> str:
+    ordered = sorted(groups, key=lambda item: int(item.get("season") or 0))
+    if not ordered:
+        return ""
+    seasons = [int(item.get("season") or 0) for item in ordered]
+    if (
+        len(ordered) > 1
+        and seasons == list(range(seasons[0], seasons[-1] + 1))
+        and all(
+            item.get("coverageKind") == "season_pack" and not item.get("episodes")
+            for item in ordered
+        )
+    ):
+        return f"S{seasons[0]:02d}-S{seasons[-1]:02d} 全集"
+    labels: List[str] = []
+    for group in ordered:
+        season = int(group.get("season") or 0)
+        episodes = _episode_parts(group.get("episodes") or [])
+        if episodes:
+            labels.append(f"S{season:02d}{'、'.join(episodes)}")
+        elif group.get("coverageKind") == "season_pack":
+            labels.append(f"S{season:02d} 全集")
+        else:
+            labels.append(f"S{season:02d}")
+    return "、".join(labels)
+
+
+def _display_name(title: str, year: Optional[int], coverage_label: str) -> str:
+    base = (title or "").strip() or "未识别资源"
+    if year:
+        base = f"{base}（{int(year)}）"
+    return f"{base}· {coverage_label}" if coverage_label else base
 
 
 class ResourceCatalog:
@@ -70,14 +129,27 @@ class ResourceCatalog:
         published_at: Optional[str] = None,
         trust_score: int = 50,
         metadata: Optional[Dict[str, Any]] = None,
+        transfer_type: Optional[str] = None,
     ) -> Tuple[str, str]:
         now = iso()
+        # Telegram and other providers may carry the access code only in the
+        # share URL (for example a hidden button URL).  Extract it before
+        # canonicalization removes the query string.  An explicit value still
+        # wins, while an empty value never overwrites an existing origin code.
+        access_code = (
+            str(access_code or "").strip()
+            or resource_access_code(share_url)
+            or None
+        )
+        transfer_type = transfer_type if transfer_type in {"share", "ed2k", "magnet"} else transfer_type_for_url(share_url)
+        if transfer_type != "share":
+            access_code = None
         structure = parse_resource_structure(" ".join(
             value for value in (title, work_title) if value
         ))
         share_hash = resource_share_hash(share_url)
         row = self.conn.execute(
-            "SELECT id FROM resource_item WHERE share_hash = ?", (share_hash,)
+            "SELECT id, share_url, transfer_type FROM resource_item WHERE share_hash = ?", (share_hash,)
         ).fetchone()
         resource_id = row["id"] if row else str(uuid.uuid4())
         origin_key = source_key or _source_key(
@@ -87,10 +159,15 @@ class ResourceCatalog:
             if row:
                 self.conn.execute(
                     """UPDATE resource_item SET last_seen_at = ?, updated_at = ?,
+                       share_url = ?, transfer_type = ?,
                        title = CASE WHEN length(?) > length(title) THEN ? ELSE title END,
                        work_title = COALESCE(work_title, ?)
                        WHERE id = ?""",
-                    (now, now, title, title, work_title, resource_id),
+                    (
+                        now, now,
+                        preferred_share_url(row["share_url"], share_url), transfer_type,
+                        title, title, work_title, resource_id,
+                    ),
                 )
                 self.conn.execute(
                     "DELETE FROM resource_search_fts WHERE resource_id = ?",
@@ -118,11 +195,11 @@ class ResourceCatalog:
             else:
                 self.conn.execute(
                     """INSERT INTO resource_item
-                       (id, share_hash, share_url, cloud_type, title, work_title,
+                       (id, share_hash, share_url, cloud_type, transfer_type, title, work_title,
                         normalized_title, first_seen_at, last_seen_at, updated_at)
-                       VALUES (?, ?, ?, '115', ?, ?, ?, ?, ?, ?)""",
+                       VALUES (?, ?, ?, '115', ?, ?, ?, ?, ?, ?, ?)""",
                     (
-                        resource_id, share_hash, normalize_share_url(share_url), title, work_title,
+                        resource_id, share_hash, normalize_share_url(share_url), transfer_type, title, work_title,
                         normalize_title(" ".join(item for item in (title, work_title) if item)),
                         now, now, now,
                     ),
@@ -161,12 +238,12 @@ class ResourceCatalog:
             self.conn.execute(
                 """INSERT INTO resource_origin
                    (id, resource_id, provider, source_key, source_name, source_url,
-                    title, work_title, access_code, published_at, trust_score,
+                    title, work_title, access_code, access_code_state, transfer_type, published_at, trust_score,
                     enabled, metadata_json, first_seen_at, last_seen_at, stale_at,
                     health_url_hash, structured_kind, structured_title,
                     structured_year, structured_season, structured_episodes_json,
                     coverage_kind, structure_confidence, classified_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(provider, source_key) DO UPDATE SET
                      resource_id=excluded.resource_id,
                      source_name=COALESCE(NULLIF(excluded.source_name, ''), resource_origin.source_name),
@@ -175,6 +252,9 @@ class ResourceCatalog:
                                 THEN excluded.title ELSE resource_origin.title END,
                      work_title=COALESCE(NULLIF(excluded.work_title, ''), resource_origin.work_title),
                      access_code=COALESCE(NULLIF(excluded.access_code, ''), resource_origin.access_code),
+                     transfer_type=excluded.transfer_type,
+                     access_code_state=CASE WHEN NULLIF(excluded.access_code, '') IS NOT NULL
+                                           THEN 'configured' ELSE resource_origin.access_code_state END,
                      published_at=COALESCE(excluded.published_at, resource_origin.published_at),
                      trust_score=MAX(resource_origin.trust_score, excluded.trust_score),
                      enabled=1, metadata_json=excluded.metadata_json,
@@ -194,7 +274,8 @@ class ResourceCatalog:
                      failure_code=NULL, failure_detail=NULL""",
                 (
                     origin_id, resource_id, provider, origin_key, source_name, source_url,
-                    title, work_title, (access_code or "").strip() or None, published_at,
+                    title, work_title, (access_code or "").strip() or None,
+                    "configured" if (access_code or "").strip() else "missing", transfer_type, published_at,
                     max(0, min(int(trust_score), 100)),
                     json.dumps(metadata or {}, ensure_ascii=False),
                     now, now, iso(utcnow() + timedelta(days=90)) if provider == "pansou" else None,
@@ -209,6 +290,7 @@ class ResourceCatalog:
                     structure.coverage_kind, structure.confidence, now,
                 ),
             )
+            self._replace_origin_coverage_locked(origin_id, structure)
             self._refresh_structured_profile_locked(resource_id)
         return resource_id, origin_id
 
@@ -237,6 +319,99 @@ class ResourceCatalog:
                 )
             count += 1
         return count
+
+    def update_origin_access_code(
+        self, origin_id: str, access_code: str, share_url: Optional[str] = None,
+    ) -> bool:
+        """Fill a missing origin code without changing catalog identity/profile."""
+        code = str(access_code or "").strip()
+        if not code:
+            return False
+        row = self.conn.execute(
+            "SELECT resource_id, share_url FROM resource_origin JOIN resource_item "
+            "ON resource_item.id = resource_origin.resource_id WHERE resource_origin.id = ?",
+            (origin_id,),
+        ).fetchone()
+        if not row:
+            return False
+        candidate_url = share_url or row["share_url"]
+        with self.conn:
+            changed = self.conn.execute(
+                """UPDATE resource_origin SET
+                       access_code = CASE WHEN NULLIF(TRIM(access_code), '') IS NULL
+                                          THEN ? ELSE access_code END,
+                       access_code_state = CASE WHEN NULLIF(TRIM(access_code), '') IS NULL
+                                                THEN 'configured' ELSE COALESCE(access_code_state, 'configured') END,
+                       health_url_hash = CASE WHEN NULLIF(TRIM(access_code), '') IS NULL
+                                             THEN ? ELSE health_url_hash END,
+                       failure_code = CASE WHEN failure_code = 'access_code_invalid'
+                                           THEN NULL ELSE failure_code END,
+                       failure_detail = CASE WHEN failure_code = 'access_code_invalid'
+                                             THEN NULL ELSE failure_detail END,
+                       last_seen_at = ?
+                   WHERE id = ? AND NULLIF(TRIM(access_code), '') IS NULL""",
+                (
+                    code,
+                    resource_url_hash(resource_url_with_access(
+                        normalize_share_url(candidate_url), code,
+                    )),
+                    iso(), origin_id,
+                ),
+            ).rowcount
+        return bool(changed)
+
+    def set_origin_access_code_state(
+        self,
+        origin_id: str,
+        access_code: Optional[str],
+        state: str,
+        share_url: Optional[str] = None,
+    ) -> bool:
+        """Replace a Telegram origin code during an explicit reconciliation.
+
+        This is intentionally separate from the legacy fill-only helper: a
+        readable message with no unambiguous code must be allowed to clear an
+        incorrectly inherited value, while an unavailable message is handled
+        by the caller without touching the row.
+        """
+        if state not in {"configured", "missing", "needs_review", "source_unavailable"}:
+            raise ValueError("访问码状态无效")
+        row = self.conn.execute(
+            """SELECT origin.resource_id, item.share_url
+                 FROM resource_origin origin
+                 JOIN resource_item item ON item.id = origin.resource_id
+                WHERE origin.id = ?""",
+            (origin_id,),
+        ).fetchone()
+        if not row:
+            return False
+        code = str(access_code or "").strip() or None
+        base_url = normalize_share_url(share_url or row["share_url"])
+        health_hash = resource_url_hash(resource_url_with_access(base_url, code))
+        with self.conn:
+            changed = self.conn.execute(
+                """UPDATE resource_origin SET access_code = ?, access_code_state = ?,
+                           health_url_hash = ?,
+                           failure_code = CASE WHEN failure_code = 'access_code_invalid'
+                                               THEN NULL ELSE failure_code END,
+                           failure_detail = CASE WHEN failure_code = 'access_code_invalid'
+                                                 THEN NULL ELSE failure_detail END,
+                           last_seen_at = ?
+                     WHERE id = ?""",
+                (code, state, health_hash, iso(), origin_id),
+            ).rowcount
+        return bool(changed)
+
+    def mark_origin_access_code_review(self, origin_id: str, state: str) -> bool:
+        """Change review state while preserving the last known code."""
+        if state not in {"needs_review", "source_unavailable"}:
+            raise ValueError("访问码复核状态无效")
+        with self.conn:
+            changed = self.conn.execute(
+                "UPDATE resource_origin SET access_code_state = ?, last_seen_at = ? WHERE id = ?",
+                (state, iso(), origin_id),
+            ).rowcount
+        return bool(changed)
 
     def ensure_media_for_subscription(self, subscription: Dict[str, Any]) -> Dict[str, Any]:
         """Register a canonical TMDB media record from an existing subscription.
@@ -330,6 +505,9 @@ class ResourceCatalog:
                          origin.last_seen_at DESC LIMIT 500""",
             patterns,
         ).fetchall()
+        coverage_by_origin = self._origin_coverage_groups(
+            [str(row["origin_id"]) for row in rows]
+        )
         bound = 0
         for row in rows:
             source = dict(row)
@@ -346,23 +524,39 @@ class ResourceCatalog:
                     continue
                 coverage = [(0, 0, "movie")]
             else:
-                season = int(source.get("structured_season") or 0)
-                if not season or (target_season and season != target_season):
+                groups = coverage_by_origin.get(str(source["origin_id"]), [])
+                if not groups:
+                    season = int(source.get("structured_season") or 0)
+                    try:
+                        legacy_episodes = [
+                            int(value) for value in json.loads(
+                                source.get("structured_episodes_json") or "[]"
+                            ) if int(value) > 0
+                        ]
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        legacy_episodes = []
+                    if season:
+                        groups = [{
+                            "season": season,
+                            "episodes": legacy_episodes,
+                            "coverageKind": source.get("coverage_kind") or "episode",
+                        }]
+                selected_groups = [
+                    group for group in groups
+                    if not target_season or int(group["season"]) == target_season
+                ]
+                if not selected_groups:
                     continue
-                try:
-                    episodes = [
-                        int(value) for value in json.loads(
-                            source.get("structured_episodes_json") or "[]"
-                        ) if int(value) > 0
-                    ]
-                except (TypeError, ValueError, json.JSONDecodeError):
-                    episodes = []
-                if episodes:
-                    kind = "season_pack" if source.get("coverage_kind") == "season_pack" else "episode"
-                    coverage = [(season, episode, kind) for episode in episodes]
-                elif source.get("coverage_kind") == "season_pack":
-                    coverage = [(season, 0, "season_pack")]
-                else:
+                coverage = []
+                for group in selected_groups:
+                    season = int(group["season"])
+                    episodes = [int(value) for value in group.get("episodes") or []]
+                    kind = str(group.get("coverageKind") or "episode")
+                    if episodes:
+                        coverage.extend((season, episode, kind) for episode in episodes)
+                    elif kind in {"season_pack", "season"}:
+                        coverage.append((season, 0, kind))
+                if not coverage:
                     continue
             confidence = min(100, max(90, int(source.get("structure_confidence") or 0)))
             self._upsert_binding(
@@ -472,6 +666,8 @@ class ResourceCatalog:
                        origin.id AS origin_id, origin.provider, origin.source_name,
                        origin.source_url, origin.title AS origin_title,
                        origin.work_title AS origin_work_title, origin.access_code,
+                       origin.access_code_state,
+                       origin.transfer_type AS origin_transfer_type,
                        origin.published_at, origin.trust_score,
                        origin.coverage_kind AS origin_coverage_kind,
                        origin.structured_season, origin.structured_episodes_json
@@ -496,9 +692,14 @@ class ResourceCatalog:
                 "resource_id": row["id"], "share_hash": row["share_hash"],
                 "title": row["origin_title"] or row["title"], "url": row["share_url"],
                 "work_title": row.get("origin_work_title") or row.get("work_title"),
+                "transfer_type": row.get("origin_transfer_type") or row.get("transfer_type") or "share",
                 "published_at": row.get("published_at"), "origin_id": row["origin_id"],
                 "source": row.get("source_name") or row["provider"], "sources": [],
                 "source_count": 0, "access_code_configured": False,
+                "access_code": str(row.get("access_code") or "") or None,
+                "access_code_state": row.get("access_code_state") or (
+                    "configured" if row.get("access_code") else "missing"
+                ),
                 "health_url": resource_url_with_access(row["share_url"], row.get("access_code")),
                 "trust_score": 0, "title_matched": True, "season_matched": True,
                 "episode_matched": True, "high_confidence": True,
@@ -516,14 +717,48 @@ class ResourceCatalog:
                 "provider": row["provider"], "name": row.get("source_name") or row["provider"],
                 "sourceUrl": row.get("source_url"), "publishedAt": row.get("published_at"),
                 "trustScore": int(row.get("trust_score") or 0),
+                "accessCode": str(row.get("access_code") or "") or None,
                 "accessCodeConfigured": bool(row.get("access_code")),
+                "accessCodeState": row.get("access_code_state") or (
+                    "configured" if row.get("access_code") else "missing"
+                ),
+                "accessCodeReviewRequired": row.get("access_code_state") in {
+                    "needs_review", "source_unavailable"
+                },
+                "transferType": row.get("origin_transfer_type") or row.get("transfer_type") or "share",
+                "transferLabel": transfer_label(row.get("origin_transfer_type") or row.get("transfer_type") or "share"),
             })
             item["source_count"] += 1
             item["access_code_configured"] = item["access_code_configured"] or bool(row.get("access_code"))
+            if row.get("access_code_state") in {"needs_review", "source_unavailable"}:
+                item["access_code_review_required"] = True
             if int(row.get("trust_score") or 0) > item["trust_score"]:
                 item["trust_score"] = int(row.get("trust_score") or 0)
                 item["origin_id"] = row["origin_id"]
+                item["access_code"] = str(row.get("access_code") or "") or None
                 item["health_url"] = resource_url_with_access(row["share_url"], row.get("access_code"))
+                item["access_code_state"] = row.get("access_code_state") or (
+                    "configured" if row.get("access_code") else "missing"
+                )
+        for item in grouped.values():
+            item["transfer_type"] = item.get("transfer_type") or transfer_type_for_url(item.get("url") or "")
+            item["transfer_url"] = (
+                resource_url_with_access(item["url"], item.get("access_code"))
+                if item["transfer_type"] == "share" else item["url"]
+            )
+            item["transferUrl"] = item["transfer_url"]
+            item["link_check_applicable"] = item["transfer_type"] == "share"
+            item["linkCheckApplicable"] = item["link_check_applicable"]
+            if not item["link_check_applicable"]:
+                item["access_code"] = None
+                item["access_code_configured"] = False
+            item["accessCodeState"] = (
+                item.get("access_code_state") or ("configured" if item.get("access_code") else "missing")
+            ) if item["link_check_applicable"] else "missing"
+            item["accessCodeReviewRequired"] = bool(
+                item.get("access_code_review_required")
+                or item["accessCodeState"] in {"needs_review", "source_unavailable"}
+            ) if item["link_check_applicable"] else False
         return sorted(
             grouped.values(),
             key=lambda item: (
@@ -629,10 +864,11 @@ class ResourceCatalog:
                         binding.confidence DESC LIMIT 1""",
             (resource_id,),
         ).fetchone()
-        try:
-            episodes = json.loads(origin["structured_episodes_json"] or "[]")
-        except (TypeError, ValueError, json.JSONDecodeError):
-            episodes = []
+        episode_count = int(self.conn.execute(
+            """SELECT COUNT(*) AS n FROM resource_origin_coverage
+               WHERE origin_id = ? AND episode > 0""",
+            (origin["id"],),
+        ).fetchone()["n"])
         state = "matched" if binding else (
             "structured" if int(origin["structure_confidence"] or 0) >= 50 else "unresolved"
         )
@@ -645,9 +881,31 @@ class ResourceCatalog:
                 origin["structured_kind"] or (binding["media_kind"] if binding else None),
                 origin["structured_title"],
                 origin["structured_year"], origin["structured_season"],
-                len(episodes), state, iso(), resource_id,
+                episode_count, state, iso(), resource_id,
             ),
         )
+
+    def _replace_origin_coverage_locked(self, origin_id: str, structure: Any) -> None:
+        self.conn.execute(
+            "DELETE FROM resource_origin_coverage WHERE origin_id = ?", (origin_id,)
+        )
+        now = iso()
+        for group in structure.coverage_groups:
+            episodes = group.episodes or (0,)
+            kind = (
+                "season_pack"
+                if group.coverage_kind == "season_pack"
+                else ("episode" if group.episodes else "season")
+            )
+            self.conn.executemany(
+                """INSERT INTO resource_origin_coverage
+                   (origin_id, season, episode, coverage_kind, created_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                [
+                    (origin_id, int(group.season), int(episode), kind, now)
+                    for episode in episodes
+                ],
+            )
 
     def _coverage_for_task(self, binding_id: str, media_kind: str, season: int, episode: int) -> str:
         if media_kind == "movie":
@@ -711,7 +969,9 @@ class ResourceCatalog:
             """SELECT item.*, origin.id AS origin_id, origin.provider,
                       origin.source_name, origin.source_url, origin.title AS origin_title,
                       origin.work_title AS origin_work_title, origin.access_code,
-                      origin.published_at, origin.trust_score, origin.failure_code
+                      origin.access_code_state, origin.published_at, origin.trust_score,
+                      origin.transfer_type AS origin_transfer_type,
+                      origin.failure_code
                       ,origin.metadata_json
                FROM resource_item item
                JOIN resource_origin origin ON origin.resource_id = item.id
@@ -748,12 +1008,17 @@ class ResourceCatalog:
                 "title": row["origin_title"] or row["title"],
                 "url": row["share_url"],
                 "work_title": row.get("origin_work_title") or row.get("work_title"),
+                "transfer_type": row.get("origin_transfer_type") or row.get("transfer_type") or "share",
                 "published_at": row.get("published_at"),
                 "origin_id": row["origin_id"],
                 "source": row.get("source_name") or row["provider"],
                 "sources": [],
                 "source_count": 0,
                 "access_code_configured": False,
+                "access_code": str(row.get("access_code") or "") or None,
+                "access_code_state": row.get("access_code_state") or (
+                    "configured" if row.get("access_code") else "missing"
+                ),
                 "health_url": resource_url_with_access(row["share_url"], row.get("access_code")),
                 "trust_score": 0,
                 "ambiguous_origin": False,
@@ -768,7 +1033,16 @@ class ResourceCatalog:
                 "sourceUrl": row.get("source_url"),
                 "publishedAt": row.get("published_at"),
                 "trustScore": int(row.get("trust_score") or 0),
+                "accessCode": str(row.get("access_code") or "") or None,
                 "accessCodeConfigured": bool(row.get("access_code")),
+                "accessCodeState": row.get("access_code_state") or (
+                    "configured" if row.get("access_code") else "missing"
+                ),
+                "accessCodeReviewRequired": row.get("access_code_state") in {
+                    "needs_review", "source_unavailable"
+                },
+                "transferType": row.get("origin_transfer_type") or row.get("transfer_type") or "share",
+                "transferLabel": transfer_label(row.get("origin_transfer_type") or row.get("transfer_type") or "share"),
             })
             item["source_count"] += 1
             item["access_code_configured"] = (
@@ -781,6 +1055,7 @@ class ResourceCatalog:
             if int(row.get("trust_score") or 0) > item["trust_score"]:
                 item["trust_score"] = int(row.get("trust_score") or 0)
                 item["origin_id"] = row["origin_id"]
+                item["access_code"] = str(row.get("access_code") or "") or None
                 item["health_url"] = resource_url_with_access(
                     row["share_url"], row.get("access_code")
                 )
@@ -791,6 +1066,24 @@ class ResourceCatalog:
 
         results = []
         for item in grouped.values():
+            item["transfer_type"] = item.get("transfer_type") or transfer_type_for_url(item.get("url") or "")
+            item["transfer_url"] = (
+                resource_url_with_access(item["url"], item.get("access_code"))
+                if item["transfer_type"] == "share" else item["url"]
+            )
+            item["transferUrl"] = item["transfer_url"]
+            item["link_check_applicable"] = item["transfer_type"] == "share"
+            item["linkCheckApplicable"] = item["link_check_applicable"]
+            if not item["link_check_applicable"]:
+                item["access_code"] = None
+                item["access_code_configured"] = False
+            item["accessCodeState"] = (
+                item.get("access_code_state") or ("configured" if item.get("access_code") else "missing")
+            ) if item["link_check_applicable"] else "missing"
+            item["accessCodeReviewRequired"] = bool(
+                item.get("access_code_review_required")
+                or item["accessCodeState"] in {"needs_review", "source_unavailable"}
+            ) if item["link_check_applicable"] else False
             source_names = list(dict.fromkeys(
                 source["name"] for source in item["sources"] if source.get("name")
             ))
@@ -1009,7 +1302,7 @@ class ResourceCatalog:
                   ON origin.resource_id = item.id
                  AND origin.enabled = 1
                  AND (origin.stale_at IS NULL OR origin.stale_at > ?)
-                WHERE item.id IN ({marks}){permanent}
+                WHERE item.id IN ({marks}) AND item.transfer_type = 'share'{permanent}
                 ORDER BY item.id, origin.trust_score DESC,
                          origin.last_seen_at DESC""",
             (iso(), *ids),
@@ -1033,6 +1326,7 @@ class ResourceCatalog:
         *,
         query: Optional[str] = None,
         cloud_type: Optional[str] = None,
+        transfer_type: Optional[str] = None,
         provider: Optional[str] = None,
         link_state: Optional[str] = None,
         access_code: Optional[str] = None,
@@ -1047,6 +1341,9 @@ class ResourceCatalog:
         if cloud_type:
             clauses.append("item.cloud_type = ?")
             params.append(cloud_type)
+        if transfer_type:
+            clauses.append("item.transfer_type = ?")
+            params.append(transfer_type)
         if provider:
             clauses.append(
                 """EXISTS (SELECT 1 FROM resource_origin origin
@@ -1113,7 +1410,8 @@ class ResourceCatalog:
                     params.extend((f"%{normalize_title(term)}%", f"%{term}%"))
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         state_expression = """
-            CASE
+            CASE WHEN item.transfer_type IN ('ed2k', 'magnet') THEN 'not_applicable'
+              ELSE CASE
               WHEN item.permanent_state IS NOT NULL THEN 'permanent_invalid'
               WHEN item.suspected_state IS NOT NULL THEN 'suspected_invalid'
               WHEN COALESCE(origin_summary.active_count, 0) = 0
@@ -1124,7 +1422,7 @@ class ResourceCatalog:
               WHEN COALESCE(origin_summary.locked_count, 0) > 0 THEN 'locked'
               WHEN COALESCE(origin_summary.uncertain_count, 0) > 0 THEN 'uncertain'
               ELSE 'unsupported'
-            END
+            END END
         """
         cte = f"""
             WITH origin_summary AS (
@@ -1153,14 +1451,17 @@ class ResourceCatalog:
                                AND (origin.stale_at IS NULL OR origin.stale_at > ?)
                                AND (health.expires_at IS NULL OR health.expires_at > ?)
                                AND health.state = 'uncertain' THEN 1 ELSE 0 END)
-                       AS uncertain_count
+                       AS uncertain_count,
+                     MAX(NULLIF(origin.published_at, '')) AS latest_published_at
                 FROM resource_origin origin
                 LEFT JOIN resource_link_health health
                   ON health.url_hash = origin.health_url_hash
                GROUP BY origin.resource_id
             ),
             base AS (
-              SELECT item.*, {state_expression} AS computed_link_state
+              SELECT item.*, {state_expression} AS computed_link_state,
+                     COALESCE(origin_summary.latest_published_at, item.first_seen_at)
+                       AS latest_published_at
                 FROM resource_item item
                 LEFT JOIN origin_summary
                   ON origin_summary.resource_id = item.id
@@ -1179,6 +1480,7 @@ class ResourceCatalog:
                 "first_seen": "first_seen_at",
                 "title": "normalized_title",
                 "last_seen": "last_seen_at",
+                "latest_published": "latest_published_at",
             }[sort]
             operator = ">" if sort == "title" else "<"
             outer_clauses.append(
@@ -1192,6 +1494,7 @@ class ResourceCatalog:
             "first_seen": "first_seen_at DESC, id",
             "title": "normalized_title, id",
             "last_seen": "last_seen_at DESC, id",
+            "latest_published": "latest_published_at DESC, id",
         }.get(sort, "last_seen_at DESC, id")
         bounded_limit = max(1, min(int(limit), 100))
         rows = self.conn.execute(
@@ -1208,6 +1511,11 @@ class ResourceCatalog:
             )
             for row in rows
         ]
+        profiles = self._display_profiles(
+            [dict(row) for row in rows], grouped_origins
+        )
+        for item in items:
+            item.update(profiles.get(item["id"], {}))
         count_where = " WHERE computed_link_state = ?" if link_state else ""
         count_params = (*cte_params, *((link_state,) if link_state else ()))
         total = int(
@@ -1222,6 +1530,7 @@ class ResourceCatalog:
                 "first_seen": "first_seen_at",
                 "title": "normalized_title",
                 "last_seen": "last_seen_at",
+                "latest_published": "latest_published_at",
             }[sort]
             next_cursor = self._encode_keyset_cursor(
                 sort, rows[-1][field], rows[-1]["id"]
@@ -1246,12 +1555,30 @@ class ResourceCatalog:
         ).fetchone()
         if not row:
             raise KeyError(resource_id)
-        item = self._resource_public(dict(row), include_origins=True)
+        grouped_origins = self._origin_rows_for([resource_id])
+        item = self._resource_public(
+            dict(row), include_origins=True,
+            origin_rows=grouped_origins.get(resource_id, []),
+        )
+        item.update(
+            self._display_profiles([dict(row)], grouped_origins).get(resource_id, {})
+        )
+        origin_coverage = self._origin_coverage_groups(
+            [origin["id"] for origin in item.get("origins", [])]
+        )
+        for origin in item.get("origins", []):
+            origin["coverageGroups"] = origin_coverage.get(origin["id"], [])
+            origin["coverageLabel"] = _coverage_label(
+                origin["coverageGroups"]
+            )
         events = self.conn.execute(
-            """SELECT id, origin_id, job_id, kind, result_code,
-                      previous_state, new_state, detail, created_at
-               FROM resource_validation_event WHERE resource_id = ?
-               ORDER BY created_at DESC LIMIT 100""",
+            """SELECT event.id, event.origin_id, event.job_id, event.kind,
+                      event.result_code, event.previous_state, event.new_state,
+                      event.detail, event.created_at, origin.access_code
+               FROM resource_validation_event event
+               LEFT JOIN resource_origin origin ON origin.id = event.origin_id
+               WHERE event.resource_id = ?
+               ORDER BY event.created_at DESC LIMIT 100""",
             (resource_id,),
         ).fetchall()
         item["validationEvents"] = [
@@ -1264,6 +1591,14 @@ class ResourceCatalog:
                 "previousState": event["previous_state"],
                 "newState": event["new_state"],
                 "detail": redact_sensitive(event["detail"] or ""),
+                "accessCode": str(event["access_code"] or "") or None,
+                "shareUrl": (
+                    canonical_share_url(
+                        str(item.get("shareURL") or ""),
+                        str(event["access_code"] or ""),
+                    )
+                    if event["origin_id"] else None
+                ),
                 "createdAt": event["created_at"],
             }
             for event in events
@@ -1328,29 +1663,6 @@ class ResourceCatalog:
         ).fetchall()
         return [self._media_public(dict(row)) for row in rows]
 
-    def reveal_origin_access(
-        self, resource_id: str, origin_id: str
-    ) -> Dict[str, Optional[str]]:
-        row = self.conn.execute(
-            """SELECT item.share_url, origin.access_code
-               FROM resource_item item
-               JOIN resource_origin origin ON origin.resource_id = item.id
-               WHERE item.id = ? AND origin.id = ?""",
-            (resource_id, origin_id),
-        ).fetchone()
-        if not row:
-            raise KeyError(origin_id)
-        logger.info(
-            "Resource access code revealed for resource=%s origin=%s",
-            resource_id, origin_id,
-        )
-        return {
-            "shareUrl": resource_url_with_access(
-                row["share_url"], row["access_code"]
-            ),
-            "accessCode": row["access_code"],
-        }
-
     @staticmethod
     def _encode_keyset_cursor(sort: str, value: Any, resource_id: str) -> str:
         return base64.urlsafe_b64encode(
@@ -1408,9 +1720,13 @@ class ResourceCatalog:
             (item["id"],),
             ).fetchall()
         now = utcnow()
+        item_transfer_type = item.get("transfer_type") or transfer_type_for_url(item.get("share_url") or "")
+        item_link_applicable = item_transfer_type == "share"
         origins = []
         for raw in rows:
             origin = dict(raw)
+            origin_transfer_type = origin.get("transfer_type") or item_transfer_type
+            origin_link_applicable = origin_transfer_type == "share"
             expires = None
             if origin.get("link_expires_at"):
                 try:
@@ -1437,8 +1753,28 @@ class ResourceCatalog:
                 "lastSeenAt": origin.get("last_seen_at"),
                 "failureCode": origin.get("failure_code"),
                 "failureDetail": redact_sensitive(origin.get("failure_detail") or ""),
-                "accessCodeConfigured": bool(origin.get("access_code")),
-                "linkState": origin.get("link_state") if current else None,
+                "accessCode": str(origin.get("access_code") or "") or None if origin_link_applicable else None,
+                "accessCodeConfigured": bool(origin.get("access_code")) if origin_link_applicable else False,
+                "accessCodeState": origin.get("access_code_state") or (
+                    "configured" if origin.get("access_code") else "missing"
+                ),
+                "accessCodeReviewRequired": origin_link_applicable and origin.get("access_code_state") in {
+                    "needs_review", "source_unavailable"
+                },
+                "transferType": origin_transfer_type,
+                "transferLabel": transfer_label(origin_transfer_type),
+                "transferUrl": (
+                    canonical_share_url(str(item.get("share_url") or ""), str(origin.get("access_code") or ""))
+                    if origin_link_applicable else str(item.get("share_url") or "")
+                ),
+                "shareURL": (
+                    canonical_share_url(str(item.get("share_url") or ""), str(origin.get("access_code") or ""))
+                    if origin_link_applicable else str(item.get("share_url") or "")
+                ),
+                "linkCheckApplicable": origin_link_applicable,
+                "linkState": (
+                    origin.get("link_state") if current else None
+                ) if origin_link_applicable else "not_applicable",
                 "linkSummary": (
                     redact_sensitive(origin.get("link_summary") or "")
                     if current else None
@@ -1458,10 +1794,19 @@ class ResourceCatalog:
             origin for origin in origins
             if origin["enabled"] and not origin["stale"]
         ]
-        active_states = [
-            origin["linkState"] for origin in active if origin["linkState"]
+        active_states = [origin["linkState"] for origin in active if origin["linkState"]]
+        published_values = [
+            str(origin["publishedAt"])
+            for origin in origins if origin.get("publishedAt")
         ]
-        if item.get("permanent_state"):
+        latest_published_at = (
+            item.get("latest_published_at")
+            or (max(published_values) if published_values else None)
+            or item.get("first_seen_at")
+        )
+        if not item_link_applicable:
+            link_state = "not_applicable"
+        elif item.get("permanent_state"):
             link_state = "permanent_invalid"
         elif item.get("suspected_state"):
             link_state = "suspected_invalid"
@@ -1485,13 +1830,27 @@ class ResourceCatalog:
         latest = max(
             checked, key=lambda origin: origin["linkCheckedAt"]
         ) if checked else None
+        primary_origin = next(
+            (origin for origin in active if origin.get("accessCode")),
+            next((origin for origin in origins if origin.get("accessCode")), None),
+        )
         result = {
             "id": item["id"],
             "title": item["title"],
             "workTitle": item.get("work_title"),
             "shareURL": item["share_url"],
+            "shareURLWithAccess": (
+                primary_origin["shareURL"] if primary_origin else item["share_url"]
+            ),
+            "accessCode": primary_origin.get("accessCode") if primary_origin and item_link_applicable else None,
             "cloudType": item["cloud_type"],
+            "transferType": item_transfer_type,
+            "transferLabel": transfer_label(item_transfer_type),
+            "transferUrl": (
+                primary_origin["shareURL"] if primary_origin and item_link_applicable else item["share_url"]
+            ),
             "linkState": link_state,
+            "linkCheckApplicable": item_link_applicable,
             "linkSummary": latest.get("linkSummary") if latest else None,
             "linkCheckedAt": latest.get("linkCheckedAt") if latest else None,
             "linkExpiresAt": latest.get("linkExpiresAt") if latest else None,
@@ -1501,8 +1860,17 @@ class ResourceCatalog:
             "providers": list(dict.fromkeys(
                 origin["provider"] for origin in origins
             )),
-            "accessCodeConfigured": any(
+            "accessCodeConfigured": item_link_applicable and any(
                 origin["accessCodeConfigured"] for origin in origins
+            ),
+            "accessCodeState": next(
+                (origin.get("accessCodeState") for origin in origins
+                 if origin.get("accessCodeState") in {"needs_review", "source_unavailable"}),
+                "configured" if any(origin["accessCodeConfigured"] for origin in origins)
+                else "missing",
+            ) if item_link_applicable else "missing",
+            "accessCodeReviewRequired": item_link_applicable and any(
+                origin.get("accessCodeReviewRequired") for origin in origins
             ),
             "structuredKind": item.get("structured_kind"),
             "structuredTitle": item.get("structured_title"),
@@ -1521,8 +1889,9 @@ class ResourceCatalog:
             "lastRecheckResult": item.get("last_recheck_result"),
             "firstSeenAt": item["first_seen_at"],
             "lastSeenAt": item["last_seen_at"],
-            "canCheck": bool(active),
-            "canRecheckPermanent": bool(item.get("permanent_state") and active),
+            "latestPublishedAt": latest_published_at,
+            "canCheck": bool(active) and item_link_applicable,
+            "canRecheckPermanent": bool(item.get("permanent_state") and active and item_link_applicable),
         }
         if include_origins:
             result["origins"] = origins
@@ -1556,6 +1925,142 @@ class ResourceCatalog:
         for row in rows:
             grouped.setdefault(row["resource_id"], []).append(dict(row))
         return grouped
+
+    def _origin_coverage_groups(
+        self, origin_ids: Sequence[str]
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        ids = list(dict.fromkeys(str(value) for value in origin_ids if value))
+        if not ids:
+            return {}
+        marks = ",".join("?" for _ in ids)
+        rows = self.conn.execute(
+            f"""SELECT origin_id, season, episode, coverage_kind
+                  FROM resource_origin_coverage
+                 WHERE origin_id IN ({marks})
+                 ORDER BY origin_id, season, episode""",
+            ids,
+        ).fetchall()
+        raw: Dict[str, Dict[int, Dict[str, Any]]] = {}
+        for row in rows:
+            origin = raw.setdefault(str(row["origin_id"]), {})
+            group = origin.setdefault(int(row["season"]), {
+                "season": int(row["season"]),
+                "episodes": [],
+                "coverageKind": str(row["coverage_kind"]),
+            })
+            if int(row["episode"] or 0) > 0:
+                group["episodes"].append(int(row["episode"]))
+        return {
+            origin_id: list(seasons.values())
+            for origin_id, seasons in raw.items()
+        }
+
+    def _display_profiles(
+        self,
+        item_rows: Sequence[Dict[str, Any]],
+        origins_by_resource: Dict[str, List[Dict[str, Any]]],
+    ) -> Dict[str, Dict[str, Any]]:
+        resource_ids = [str(item["id"]) for item in item_rows]
+        if not resource_ids:
+            return {}
+        marks = ",".join("?" for _ in resource_ids)
+        binding_rows = self.conn.execute(
+            f"""SELECT binding.resource_id, binding.id AS binding_id,
+                       binding.match_state, binding.confidence,
+                       media.media_kind, media.title, media.release_date,
+                       media.first_air_date, coverage.season, coverage.episode,
+                       coverage.coverage_kind
+                  FROM resource_media_binding binding
+                  JOIN catalog_media media ON media.id = binding.media_id
+                  LEFT JOIN resource_episode_coverage coverage
+                    ON coverage.binding_id = binding.id
+                 WHERE binding.resource_id IN ({marks})
+                   AND binding.match_state IN ('confirmed', 'auto')
+                 ORDER BY binding.resource_id,
+                          CASE binding.match_state WHEN 'confirmed' THEN 0 ELSE 1 END,
+                          binding.confidence DESC, coverage.season, coverage.episode""",
+            resource_ids,
+        ).fetchall()
+        bindings: Dict[str, Dict[str, Any]] = {}
+        binding_seasons: Dict[str, Dict[int, Dict[str, Any]]] = {}
+        for row in binding_rows:
+            resource_id = str(row["resource_id"])
+            selected = bindings.get(resource_id)
+            if selected and selected["bindingId"] != row["binding_id"]:
+                continue
+            if not selected:
+                selected = {
+                    "bindingId": row["binding_id"],
+                    "title": row["title"],
+                    "kind": row["media_kind"],
+                    "year": self._date_year(
+                        row["release_date"] or row["first_air_date"]
+                    ),
+                }
+                bindings[resource_id] = selected
+            if row["season"] is None or int(row["season"] or 0) <= 0:
+                continue
+            seasons = binding_seasons.setdefault(resource_id, {})
+            group = seasons.setdefault(int(row["season"]), {
+                "season": int(row["season"]), "episodes": [],
+                "coverageKind": row["coverage_kind"] or "episode",
+            })
+            if int(row["episode"] or 0) > 0:
+                group["episodes"].append(int(row["episode"]))
+
+        all_origin_ids = [
+            str(origin["id"])
+            for origins in origins_by_resource.values() for origin in origins
+        ]
+        origin_coverage = self._origin_coverage_groups(all_origin_ids)
+        result: Dict[str, Dict[str, Any]] = {}
+        for item in item_rows:
+            resource_id = str(item["id"])
+            binding = bindings.get(resource_id)
+            origins = origins_by_resource.get(resource_id, [])
+            preferred_origin = origins[0] if origins else None
+            if binding:
+                title = str(binding["title"] or item.get("structured_title") or item["title"])
+                year = binding.get("year") or item.get("structured_year")
+                kind = binding.get("kind") or item.get("structured_kind")
+                groups = list(binding_seasons.get(resource_id, {}).values())
+            else:
+                title = str(
+                    item.get("structured_title")
+                    or (preferred_origin or {}).get("structured_title")
+                    or item["title"]
+                )
+                year = item.get("structured_year") or (
+                    (preferred_origin or {}).get("structured_year")
+                )
+                kind = item.get("structured_kind") or (
+                    (preferred_origin or {}).get("structured_kind")
+                )
+                groups = origin_coverage.get(
+                    str((preferred_origin or {}).get("id") or ""), []
+                )
+            full_label = _coverage_label(groups)
+            visible_groups = groups[:2]
+            compact_label = _coverage_label(visible_groups)
+            if len(groups) > 2:
+                compact_label = f"{compact_label} +{len(groups) - 2} 季"
+            result[resource_id] = {
+                "displayTitle": _display_name(title, year, ""),
+                "displayName": _display_name(title, year, full_label),
+                "compactDisplayName": _display_name(title, year, compact_label),
+                "coverageLabel": full_label,
+                "coverageGroups": groups,
+                "structuredKind": kind,
+                "structuredYear": int(year) if year else None,
+            }
+        return result
+
+    @staticmethod
+    def _date_year(value: Optional[str]) -> Optional[int]:
+        text = str(value or "")
+        if len(text) >= 4 and text[:4].isdigit():
+            return int(text[:4])
+        return None
 
     def query(self, provider: str, query: str, media_kind: str, season: int) -> Optional[Dict[str, Any]]:
         digest = _query_hash(query, media_kind, season)
@@ -1745,20 +2250,50 @@ class ResourceCatalog:
             "SELECT COUNT(*) AS n FROM resource_fetch_job WHERE state IN ('pending', 'running')"
         ).fetchone()["n"]
         states: Dict[str, int] = {}
+        transfer_type_counts: Dict[str, int] = {}
         for item in items:
             states[item["linkState"]] = states.get(item["linkState"], 0) + 1
+            kind = item.get("transferType") or "share"
+            transfer_type_counts[kind] = transfer_type_counts.get(kind, 0) + 1
+        latest = self.conn.execute(
+            """WITH resource_latest AS (
+                   SELECT item.id,
+                          COALESCE(MAX(NULLIF(origin.published_at, '')),
+                                   item.first_seen_at) AS latest_at
+                     FROM resource_item item
+                     LEFT JOIN resource_origin origin ON origin.resource_id = item.id
+                    GROUP BY item.id
+                 )
+                 SELECT latest.id, latest.latest_at,
+                        (SELECT origin.provider FROM resource_origin origin
+                          WHERE origin.resource_id = latest.id
+                          ORDER BY NULLIF(origin.published_at, '') DESC,
+                                   origin.enabled DESC, origin.last_seen_at DESC
+                          LIMIT 1) AS provider
+                   FROM resource_latest latest
+                  ORDER BY latest.latest_at DESC, latest.id
+                  LIMIT 1"""
+        ).fetchone()
+        telegram_last = self.conn.execute(
+            "SELECT MAX(last_synced_at) AS value FROM telegram_channel"
+        ).fetchone()
         return {
             "resourceCount": len(items),
             "availableCount": states.get("ok", 0),
             "uncheckedCount": states.get("unchecked", 0),
             "suspectedCount": states.get("suspected_invalid", 0),
             "permanentInvalidCount": states.get("permanent_invalid", 0),
+            "transferTypeCounts": transfer_type_counts,
+            "notCheckableCount": states.get("not_applicable", 0),
             "restoredCount": sum(
                 item.get("lastRecheckResult") == "restored" for item in items
             ),
             "states": states,
             "origins": origins,
             "fetchQueueDepth": int(queued),
+            "latestResourceAt": latest["latest_at"] if latest else None,
+            "latestResourceProvider": latest["provider"] if latest else None,
+            "latestTelegramSyncAt": telegram_last["value"] if telegram_last else None,
         }
 
     def prewarm_state(

@@ -7,7 +7,7 @@ import { useActionFeedback } from "../hooks";
 function displayTime(value?: string | null) {
   if (!value) return "暂无记录";
   const date = new Date(value);
-  return Number.isNaN(date.valueOf()) ? value : date.toLocaleString();
+  return Number.isNaN(date.valueOf()) ? value : date.toLocaleString("zh-CN");
 }
 
 const automationLabels: Record<string, string> = {
@@ -49,7 +49,7 @@ export function AutomationsPage() {
                 <div className="automation-icon"><Play size={18} /></div>
                 <div className="media-main">
                   <div>
-                    <strong>{plan.name || automationLabels[plan.id] || plan.id}</strong>
+                    <strong>{plan.name || automationLabels[plan.id] || "自动化计划"}</strong>
                     <p>{plan.cron} · 下次 {displayTime(plan.nextRunAt)}</p>
                     {refresh && (
                       <p className="muted">

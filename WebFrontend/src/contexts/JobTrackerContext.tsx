@@ -7,10 +7,12 @@ import {
   useRef,
   useState,
 } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { api, configureApi, post } from "../api";
 import { ActionNotice } from "../components/UI";
 import type { AsyncJobResponse, JobSummary } from "../types";
+import { pipelineStageLabel, stateLabel as localizedStateLabel } from "../uiLabels";
 import { useAuth } from "./AuthContext";
 import { useActionFeedback } from "../hooks";
 
@@ -47,6 +49,7 @@ function loadTracked(): Tracked[] {
 
 export function JobTrackerProvider({ children }: { children: ReactNode }) {
   const { authenticated } = useAuth();
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [tracked, setTracked] = useState<Tracked[]>(loadTracked);
   const [items, setItems] = useState<JobSummary[]>([]);
@@ -66,7 +69,21 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
     });
   };
 
-  useEffect(() => configureApi({ onJob: track }), []);
+  useEffect(() => {
+    configureApi({
+      onJob: (job) => {
+        track(job);
+        // Keep the task center read model in sync with async actions started
+        // from any page, including pages that are not currently displaying
+        // the job list.
+        void Promise.all([
+          queryClient.invalidateQueries({ queryKey: ["jobs"], refetchType: "all" }),
+          queryClient.invalidateQueries({ queryKey: ["job-summary"], refetchType: "all" }),
+          queryClient.invalidateQueries({ queryKey: ["dashboard"], refetchType: "all" }),
+        ]);
+      },
+    });
+  }, [queryClient]);
   useEffect(() => () => {
     completionTimers.current.forEach((timer) => window.clearTimeout(timer));
     completionTimers.current.clear();
@@ -150,10 +167,14 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
   const dismiss = (id: string) =>
     setTracked((current) => current.filter((item) => item.id !== id));
   const open = (item: JobSummary) => {
-    if (item.state === "waiting_user" && item.id.startsWith("media:")) {
-      navigate(`/jobs?task=${encodeURIComponent(item.id)}&action=candidates`);
+    if (item.id.startsWith("media:") && item.subscriptionId) {
+      const params = new URLSearchParams({ id: item.subscriptionId });
+      if (item.season != null && item.episode != null) {
+        params.set("episode", `${item.season}x${item.episode}`);
+      }
+      navigate(`/subscriptions?${params.toString()}`);
     } else {
-      navigate(`/jobs?job=${encodeURIComponent(item.id)}`);
+      navigate(`/jobs?function=${encodeURIComponent(item.function || "system")}&job=${encodeURIComponent(item.id)}`);
     }
   };
 
@@ -184,7 +205,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
                 <article className="mini-job" key={item.id}>
                   <button className="mini-job-main" onClick={() => open(item)}>
                     <strong>{item.title}</strong>
-                    <span>{item.stage || stateLabel(item.state)}</span>
+                    <span>{item.functionLabel ? `${item.functionLabel} · ` : ""}{item.stage ? pipelineStageLabel(item.stage) : stateLabel(item.state)}</span>
                     <progress
                       max={100}
                       value={item.progress?.percent ?? undefined}
@@ -234,15 +255,5 @@ export function useJobTracker() {
 }
 
 export function stateLabel(state: string) {
-  return (
-    {
-      queued: "排队中",
-      running: "执行中",
-      waiting_user: "等待人工",
-      waiting_retry: "等待重试",
-      succeeded: "成功",
-      failed: "失败",
-      cancelled: "已取消",
-    }[state] || state
-  );
+  return localizedStateLabel(state);
 }

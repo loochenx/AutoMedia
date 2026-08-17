@@ -1,4 +1,51 @@
-from typing import Any
+import re
+from typing import Any, Optional
+from urllib.parse import urlparse
+
+
+TMDB_POSTER_BASE_URL = "https://image.tmdb.org/t/p/w342"
+_TMDB_RELATIVE_POSTER = re.compile(
+    r"^/[A-Za-z0-9_-]+\.(?:jpe?g|png|webp)$", re.IGNORECASE
+)
+
+
+def public_poster_url(value: Any) -> Optional[str]:
+    """Return a browser-safe poster URL for known MediaVault image sources."""
+    if not isinstance(value, str):
+        return None
+    poster = value.strip()
+    if not poster:
+        return None
+
+    parsed = urlparse(poster)
+    if not parsed.scheme and not parsed.netloc:
+        if (
+            parsed.path.startswith("/api/v1/library/poster/")
+            and not parsed.query
+            and not parsed.fragment
+        ):
+            return parsed.path
+        if (
+            _TMDB_RELATIVE_POSTER.fullmatch(parsed.path)
+            and ".." not in parsed.path.split("/")
+            and not parsed.query
+            and not parsed.fragment
+        ):
+            return f"{TMDB_POSTER_BASE_URL}{parsed.path}"
+        return None
+
+    if (
+        parsed.scheme == "https"
+        and parsed.hostname == "image.tmdb.org"
+        and parsed.port is None
+        and parsed.username is None
+        and parsed.password is None
+        and parsed.path.startswith("/t/p/")
+        and not parsed.query
+        and not parsed.fragment
+    ):
+        return poster
+    return None
 
 
 def to_camel(value: Any) -> Any:

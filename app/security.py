@@ -23,7 +23,7 @@ AUTHORIZATION_PATTERN = re.compile(
     r"(?i)(authorization)\s*[:=]\s*(?:bearer\s+)?[^\s,;]+"
 )
 SENSITIVE_PATTERN = re.compile(
-    r"(?i)[\"']?(authorization|cookie|token|access[_-]?token|api[_-]?key|secret|password|uid|cid|seid|kid|sign)[\"']?\s*[:=]\s*[\"']?([^\"'\s,;&]+)"
+    r"(?i)[\"']?(authorization|cookie|token|access[_-]?token|access[_-]?code|passcode|api[_-]?key|secret|password|uid|cid|seid|kid|sign)[\"']?\s*[:=]\s*[\"']?([^\"'\s,;&]+)"
 )
 
 

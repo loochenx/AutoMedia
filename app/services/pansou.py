@@ -212,7 +212,7 @@ class PansouSearchEngine:
                     if not isinstance(item, dict) or not item.get("url"):
                         continue
                     raw = str(item["url"])
-                    link = raw if raw.lower().startswith(("http", "magnet")) else f"code115://{raw}"
+                    link = raw if raw.lower().startswith(("http", "magnet", "ed2k")) else f"code115://{raw}"
                     password = str(item.get("password") or "").strip()
                     if password:
                         link += ("&" if "?" in link else "?") + f"password={quote(password)}"
@@ -230,5 +230,7 @@ class PansouSearchEngine:
                 continue
             raw_value = item.get("url") or item.get("link") or item.get("path")
             if raw_value:
-                hits.append(ResourceHit(str(item.get("title") or item.get("name") or "115 资源"), str(raw_value)))
+                raw = str(raw_value)
+                link = raw if raw.lower().startswith(("http", "magnet", "ed2k")) else f"code115://{raw}"
+                hits.append(ResourceHit(str(item.get("title") or item.get("name") or "115 资源"), link))
         return hits

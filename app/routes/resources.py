@@ -44,23 +44,27 @@ def create_router(services: Any) -> APIRouter:
     async def resources(
         query: Optional[str] = None,
         cloudType: Optional[str] = None,
+        transferType: Optional[str] = None,
         provider: Optional[str] = None,
         linkState: Optional[str] = None,
         accessCode: Optional[str] = None,
         sourceState: Optional[str] = None,
-        sort: str = "last_seen",
+        sort: str = "latest_published",
         cursor: Optional[str] = None,
         limit: int = Query(default=50, ge=1, le=100),
     ):
-        if sort not in {"last_seen", "first_seen", "title"}:
+        if sort not in {"latest_published", "last_seen", "first_seen", "title"}:
             raise HTTPException(400, "不支持的排序方式")
         if accessCode not in {None, "", "configured", "missing"}:
             raise HTTPException(400, "不支持的访问码筛选")
+        if transferType not in {None, "", "share", "ed2k", "magnet"}:
+            raise HTTPException(400, "不支持的传输类型")
         if sourceState not in {None, "", "active", "disabled", "stale"}:
             raise HTTPException(400, "不支持的来源状态筛选")
         return services.pipeline.resources.list_resources(
             query=query,
             cloud_type=cloudType,
+            transfer_type=transferType or None,
             provider=provider,
             link_state=linkState,
             access_code=accessCode,
@@ -81,31 +85,46 @@ def create_router(services: Any) -> APIRouter:
     @router.post("/check")
     async def check_links(payload: ResourceCheckCommand, response: Response):
         resource_ids = _unique_ids(payload.resourceIds, 50)
-        existing = {
-            row["id"]
-            for row in services.db_conn.execute(
-                f"""SELECT id FROM resource_item
-                    WHERE id IN ({','.join('?' for _ in resource_ids)})""",
-                resource_ids,
-            ).fetchall()
-        }
+        rows = services.db_conn.execute(
+            f"""SELECT id, transfer_type FROM resource_item
+                WHERE id IN ({','.join('?' for _ in resource_ids)})""",
+            resource_ids,
+        ).fetchall()
+        existing = {row["id"] for row in rows}
         if len(existing) != len(resource_ids):
             raise HTTPException(404, "选择中包含不存在的资源")
-        response.status_code = 202
-        return services.jobs.enqueue_resource_check(
-            resource_ids, force=payload.force, source="manual"
+        skipped = [row["id"] for row in rows if row["transfer_type"] in {"ed2k", "magnet"}]
+        skipped_types = sorted({row["transfer_type"] for row in rows if row["transfer_type"] in {"ed2k", "magnet"}})
+        share_ids = [row["id"] for row in rows if row["transfer_type"] == "share"]
+        if not share_ids:
+            response.status_code = 202
+            return {
+                "jobId": None, "state": "skipped", "deduplicated": False,
+                "checked": 0, "skippedResourceIds": skipped,
+                "skippedTransferTypes": skipped_types,
+            }
+        result = services.jobs.enqueue_resource_check(
+            share_ids, force=payload.force, source="manual"
         )
+        response.status_code = 202
+        return {
+            **result,
+            "skippedResourceIds": skipped,
+            "skippedTransferTypes": skipped_types,
+        }
 
     @router.post("/recheck-permanent")
     async def recheck_permanent(payload: PermanentRecheckCommand, response: Response):
         resource_ids = _unique_ids(payload.resourceIds, 20)
         rows = services.db_conn.execute(
-            f"""SELECT id, permanent_state FROM resource_item
+            f"""SELECT id, permanent_state, transfer_type FROM resource_item
                 WHERE id IN ({','.join('?' for _ in resource_ids)})""",
             resource_ids,
         ).fetchall()
         if len(rows) != len(resource_ids):
             raise HTTPException(404, "选择中包含不存在的资源")
+        if any(row["transfer_type"] in {"ed2k", "magnet"} for row in rows):
+            raise HTTPException(409, "离线资源无需链接复核")
         if any(not row["permanent_state"] for row in rows):
             raise HTTPException(409, "只能重新检测当前永久失效的资源")
         response.status_code = 202
@@ -160,14 +179,12 @@ def create_router(services: Any) -> APIRouter:
             "refreshedTaskCount": refreshed,
         }
 
-    @router.post("/{resource_id}/origins/{origin_id}/reveal-access")
-    async def reveal_access(resource_id: str, origin_id: str, response: Response):
-        try:
-            result = services.pipeline.resources.reveal_origin_access(resource_id, origin_id)
-        except KeyError:
-            raise HTTPException(404, "资源来源不存在") from None
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["Pragma"] = "no-cache"
-        return result
+    @router.post(
+        "/{resource_id}/origins/{origin_id}/reveal-access",
+        include_in_schema=False,
+    )
+    async def retired_reveal_access(resource_id: str, origin_id: str):
+        del resource_id, origin_id
+        raise HTTPException(404, "访问码读取接口已移除")
 
     return router

@@ -44,12 +44,13 @@ def test_active_job_tracker_is_local_bounded_and_visibility_aware():
     assert "max-height: 60vh" in styles
 
 
-def test_resource_library_uses_explicit_short_lived_secret_reveal():
+def test_resource_library_displays_access_code_without_persisting_it_locally():
     source = frontend_source()
 
     assert "/api/v1/resources/recheck-permanent" in source
-    assert "/reveal-access" in source
-    assert "60_000" in source
-    assert "value.shareUrl = \"\"" in source
+    assert "/reveal-access" not in source
+    assert "origin.accessCode" in source
+    assert "访问码" in source
+    assert "copyText(origin.shareURL)" in source
     assert "safeExternalUrl(origin.sourceURL)" in source
     assert "localStorage.setItem(secret" not in source

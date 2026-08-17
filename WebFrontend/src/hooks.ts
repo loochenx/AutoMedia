@@ -21,14 +21,19 @@ export function useActionFeedback() {
 
   const run = useCallback(async <T,>(
     operation: () => Promise<T>,
-    successMessage?: string,
+    successMessage?: string | ((value: T) => string),
   ): Promise<T | undefined> => {
     setBusy(true);
     setFeedback(null);
     try {
       const value = await operation();
       if (successMessage) {
-        setFeedback({ tone: "success", message: successMessage });
+        setFeedback({
+          tone: "success",
+          message: typeof successMessage === "function"
+            ? successMessage(value)
+            : successMessage,
+        });
       }
       return value;
     } catch (reason) {

@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import uuid
 
+import httpx
 from fastapi.testclient import TestClient
 
 import app.main as main
@@ -27,7 +28,9 @@ def _client(monkeypatch):
 
 def test_management_read_models_and_validation_branches(monkeypatch):
     monkeypatch.setattr(
-        integration_routes.Pan115Client, "folders", AsyncMock(return_value=[])
+        integration_routes.Pan115Client,
+        "folders",
+        AsyncMock(return_value={"currentCid": "0", "folders": [], "crumbs": []}),
     )
     client, headers = _client(monkeypatch)
     try:
@@ -103,6 +106,94 @@ def test_management_read_models_and_validation_branches(monkeypatch):
         client.__exit__(None, None, None)
 
 
+def test_pan115_multi_app_capability_probe_and_explicit_transfer_test(monkeypatch):
+    drive_id = f"capability-{uuid.uuid4()}"
+    main.services.db_cloud_repo.add({
+        "id": drive_id,
+        "name": "能力测试 115",
+        "kind": "pan115",
+        "is_default": False,
+        "configs": {"cookie": "UID=test", "loginApp": "web"},
+    })
+    monkeypatch.setattr(
+        integration_routes.Pan115Client,
+        "probe_capabilities",
+        AsyncMock(return_value={
+            "credentialValid": True,
+            "loginApp": "web",
+            "capabilities": {
+                "account": "ok", "files": "ok", "folders": "ok",
+                "receiveHistory": "ok", "shareReceive": "unknown",
+            },
+            "lastErrorCode": None,
+        }),
+    )
+    monkeypatch.setattr(
+        integration_routes.Pan115Client,
+        "share_receive",
+        AsyncMock(return_value={
+            "accepted": True,
+            "duplicate": False,
+            "state": "pending",
+            "providerReceiveId": "receive-test",
+            "providerProgress": 0,
+            "providerCode": None,
+            "providerMessage": None,
+        }),
+    )
+    monkeypatch.setattr(
+        integration_routes.Pan115Client,
+        "_share_file_ids",
+        AsyncMock(return_value=["file-test"]),
+    )
+    client, headers = _client(monkeypatch)
+    try:
+        assert client.post(f"/api/v1/drives/{drive_id}/capabilities/check").status_code == 403
+        checked = client.post(f"/api/v1/drives/{drive_id}/capabilities/check", headers=headers)
+        assert checked.status_code == 200
+        assert checked.json()["capabilities"]["shareReceive"] == "unknown"
+        tested_account = client.post(f"/api/v1/drives/{drive_id}/test", headers=headers)
+        assert tested_account.status_code == 200
+        assert tested_account.json()["credentialValid"] is True
+        tested = client.post(
+            f"/api/v1/drives/{drive_id}/transfer-test",
+            headers=headers,
+            json={"shareUrl": "https://115.com/s/test-share", "targetCid": "0"},
+        )
+        assert tested.status_code == 200
+        assert tested.json()["transferState"] == "processing"
+        assert tested.json()["providerReceiveId"] == "receive-test"
+        assert client.post(
+            f"/api/v1/drives/{drive_id}/transfer-test",
+            headers=headers,
+            json={"shareUrl": "https://example.com/s/not-115", "targetCid": "0"},
+        ).status_code == 400
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_pan115_qr_image_is_served_from_authenticated_api(monkeypatch):
+    monkeypatch.setattr(
+        integration_routes.Pan115QRLogin,
+        "get_qr_image",
+        AsyncMock(return_value=httpx.Response(
+            200,
+            content=b"png-bytes",
+            headers={"content-type": "image/png"},
+            request=httpx.Request("GET", "https://qrcodeapi.115.com/qrcode"),
+        )),
+    )
+    client, _headers = _client(monkeypatch)
+    try:
+        response = client.get("/api/v1/drives/115/qrcode/image?uid=short-lived&app=android")
+        assert response.status_code == 200
+        assert response.content == b"png-bytes"
+        assert response.headers["content-type"].startswith("image/png")
+        assert response.headers["cache-control"] == "no-store, max-age=0"
+    finally:
+        client.__exit__(None, None, None)
+
+
 def test_subscription_resource_job_and_mapping_api_lifecycle(monkeypatch):
     client, headers = _client(monkeypatch)
     tmdb_id = int(uuid.uuid4().int % 1_000_000_000)
@@ -133,6 +224,18 @@ def test_subscription_resource_job_and_mapping_api_lifecycle(monkeypatch):
             f"/api/v1/subscriptions/{subscription_id}/prewarm",
             headers=headers,
         ).status_code == 202
+        restart = client.post(
+            f"/api/v1/subscriptions/{subscription_id}/restart",
+            headers=headers,
+        )
+        assert restart.status_code == 202
+        assert restart.json()["jobId"]
+        duplicate_restart = client.post(
+            f"/api/v1/subscriptions/{subscription_id}/restart",
+            headers=headers,
+        )
+        assert duplicate_restart.status_code == 202
+        assert duplicate_restart.json()["deduplicated"] is True
 
         subscription = next(
             item
@@ -165,7 +268,7 @@ def test_subscription_resource_job_and_mapping_api_lifecycle(monkeypatch):
         assert client.post(
             f"/api/v1/resources/{resource_id}/origins/{origin_id}/reveal-access",
             headers=headers,
-        ).status_code == 200
+        ).status_code == 404
         check = client.post(
             "/api/v1/resources/check",
             headers=headers,
@@ -204,8 +307,60 @@ def test_subscription_resource_job_and_mapping_api_lifecycle(monkeypatch):
             f"/api/v1/subscriptions/{subscription_id}", headers=headers
         ).status_code == 200
         assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/restart", headers=headers
+        ).status_code == 409
+        assert client.post(
             f"/api/v1/subscriptions/{subscription_id}/restore", headers=headers
         ).status_code == 200
+        assert client.put(
+            f"/api/v1/subscriptions/{subscription_id}",
+            headers=headers,
+            json={"enabled": False},
+        ).status_code == 200
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/restart", headers=headers
+        ).status_code == 409
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_library_tv_can_start_follow_subscription(monkeypatch):
+    client, headers = _client(monkeypatch)
+    tmdb_id = int(uuid.uuid4().int % 1_000_000_000)
+    try:
+        main.services.pipeline.snapshots.replace_emby_snapshot(
+            "library-follow-server",
+            [{
+                "id": f"follow-media-{tmdb_id}",
+                "server_id": "library-follow-server",
+                "library_id": "tv-library",
+                "library_name": "剧集库",
+                "emby_item_id": f"follow-emby-{tmdb_id}",
+                "tmdb_id": tmdb_id,
+                "title": "媒体库追更测试",
+                "kind": "tv",
+                "category": "动漫",
+            }],
+            [],
+        )
+        created = client.post(
+            f"/api/v1/library/follow-media-{tmdb_id}/subscribe",
+            headers=headers,
+        )
+        assert created.status_code == 202
+        assert created.json()["jobId"]
+        subscription = next(
+            value for value in main.services.db_subscription_repo.fetch_all()
+            if int(value["tmdb_id"]) == tmdb_id
+        )
+        assert subscription["kind"] == "tv"
+        assert subscription["season"] is None
+        assert subscription["category"] == "动漫"
+        duplicate = client.post(
+            f"/api/v1/library/follow-media-{tmdb_id}/subscribe",
+            headers=headers,
+        )
+        assert duplicate.status_code == 409
     finally:
         client.__exit__(None, None, None)
 
@@ -216,6 +371,11 @@ def test_drive_and_server_crud_with_mocked_connection_checks(monkeypatch):
     )
     monkeypatch.setattr(
         integration_routes.EmbyClient, "ping", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(
+        integration_routes.Pan115Client,
+        "folders",
+        AsyncMock(return_value={"currentCid": "0", "folders": [], "crumbs": []}),
     )
     monkeypatch.setattr(main.services, "reload_config", lambda: None)
     client, headers = _client(monkeypatch)
@@ -229,8 +389,23 @@ def test_drive_and_server_crud_with_mocked_connection_checks(monkeypatch):
                 "pan115": {"cookie": "UID=test"},
             },
         )
-        assert drive.status_code == 200
-        drive_id = drive.json()["id"]
+        assert drive.status_code == 400
+        assert "扫码" in drive.json()["detail"]
+        drive_id = "drive-crud-test"
+        main.services.db_cloud_repo.add({
+            "id": drive_id,
+            "name": "测试 115",
+            "kind": "pan115",
+            "configs": {"cookie": "UID=test"},
+            "is_default": True,
+        })
+        folders = client.get("/api/v1/drives/115/folders")
+        assert folders.status_code == 200
+        assert folders.json()["driveId"] == drive_id
+        assert folders.json()["driveName"] == "测试 115"
+        assert client.get(
+            "/api/v1/drives/115/folders?drive_id=not-default"
+        ).status_code == 400
         assert client.put(
             f"/api/v1/drives/{drive_id}",
             headers=headers,
@@ -273,26 +448,42 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
         id = 880001
 
         def to_dict(self):
-            return {"id": self.id, "title": "发现测试剧"}
+            return {
+                "id": self.id,
+                "title": "发现测试剧",
+                "posterPath": "/discovery-poster.jpg",
+            }
 
     tmdb = SimpleNamespace(
         search_movie=AsyncMock(return_value=[Candidate()]),
         search_tv=AsyncMock(return_value=[Candidate()]),
-        media_details=AsyncMock(return_value={"id": 880001, "title": "发现测试剧"}),
+        media_details=AsyncMock(return_value={
+            "id": 880001,
+            "title": "发现测试剧",
+            "posterPath": "/detail-poster.jpg",
+        }),
     )
     monkeypatch.setattr(main.services, "tmdb_client", tmdb)
     client, headers = _client(monkeypatch)
     try:
-        assert client.get(
+        discovery = client.get(
             "/api/v1/discovery/search?query=test&mediaType=tv"
-        ).status_code == 200
+        )
+        assert discovery.status_code == 200
+        assert discovery.json()[0]["posterURL"] == (
+            "https://image.tmdb.org/t/p/w342/discovery-poster.jpg"
+        )
         assert client.get(
             "/api/v1/discovery/search?query=test&mediaType=movie"
         ).status_code == 200
         assert client.get(
             "/api/v1/discovery/search?query=test&mediaType=music"
         ).status_code == 400
-        assert client.get("/api/v1/discovery/tv/880001").status_code == 200
+        discovery_detail = client.get("/api/v1/discovery/tv/880001")
+        assert discovery_detail.status_code == 200
+        assert discovery_detail.json()["posterURL"] == (
+            "https://image.tmdb.org/t/p/w342/detail-poster.jpg"
+        )
         assert client.get("/api/v1/discovery/music/880001").status_code == 400
 
         unique = int(uuid.uuid4().int % 1_000_000_000)
@@ -305,6 +496,7 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
                 "season": 1,
                 "kind": "tv",
                 "category": "剧集",
+                "posterPath": "/subscription-poster.jpg",
             },
         )
         assert created.status_code == 200
@@ -380,6 +572,10 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
         assert detail.status_code == 200
         assert len(detail.json()["episodes"]) == 3
         assert detail.json()["missingEpisodeCount"] == 1
+        assert detail.json()["expectedEpisodeCountKnown"] is True
+        assert detail.json()["latestEpisodeSeason"] == 1
+        assert detail.json()["latestEpisodeNumber"] == 2
+        assert detail.json()["latestEpisodeSource"] == "tmdb"
         assert client.post(
             f"/api/v1/library/media-{unique}/prewarm", headers=headers
         ).status_code == 202
@@ -393,6 +589,23 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
             if item["id"] == subscription_id
         )
         task, _ = main.services.pipeline.store.create_task(subscription, 1, 2)
+        subscription_detail = client.get(f"/api/v1/subscriptions/{subscription_id}")
+        assert subscription_detail.status_code == 200
+        assert subscription_detail.json()["posterPath"] == "/subscription-poster.jpg"
+        assert subscription_detail.json()["posterURL"] == (
+            "https://image.tmdb.org/t/p/w342/subscription-poster.jpg"
+        )
+        episode = next(
+            item for item in subscription_detail.json()["episodes"]
+            if item["season"] == 1 and item["episode"] == 2
+        )
+        assert episode["taskId"] == task["id"]
+        assert episode["pipelineState"] == "pending_search"
+        assert episode["function"] == "search"
+        assert episode["functionLabel"] == "检索"
+        assert episode["canRetry"] is False
+        assert episode["canCancel"] is True
+        assert episode["canSelectCandidate"] is False
         assert client.post(
             f"/api/v1/tasks/{task['id']}/retry", headers=headers
         ).status_code == 409

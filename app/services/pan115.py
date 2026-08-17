@@ -2,9 +2,16 @@ import httpx
 import json
 import logging
 import re
-from typing import Callable, List, Dict, Any, Optional
+import sqlite3
+import hashlib
+from datetime import datetime, timedelta, timezone
+from typing import Callable, List, Dict, Any, Optional, Sequence, Tuple
 from urllib.parse import urlparse, parse_qs
-from app.services.pan115_guard import Pan115GuardRegistry
+from app.services.pan115_guard import (
+    Pan115CircuitOpenError,
+    Pan115CredentialError,
+    Pan115GuardRegistry,
+)
 
 logger = logging.getLogger("pan115")
 
@@ -23,6 +30,14 @@ class Pan115AccessCodeError(RuntimeError):
 
 class Pan115ShareUncertainError(RuntimeError):
     """115 rejected a share request without an authoritative invalid state."""
+
+
+class Pan115ShareReceiveRejectedError(Pan115ShareUncertainError):
+    """The receive API rejected the request, but did not invalidate the share."""
+
+    def __init__(self, message: str, provider_code: Optional[str] = None):
+        super().__init__(message)
+        self.provider_code = provider_code
 
 
 class Pan115DirectoryError(RuntimeError):
@@ -70,6 +85,7 @@ PERMANENT_SHARE_MESSAGES = {
     "该分享已取消": "share_cancelled",
 }
 DUPLICATE_SHARE_ERRNOS = {"4100024"}
+RECEIVE_REJECTED_ERRNOS = {"4200045"}
 
 
 def safe_share_response_code(payload: Dict[str, Any]) -> Optional[str]:
@@ -107,6 +123,349 @@ def classify_share_failure(payload: Dict[str, Any]) -> str:
     return "share_unavailable_uncertain"
 
 
+def _parse_provider_timestamp(value: Any) -> Optional[datetime]:
+    if value in (None, ""):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(value), timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            return None
+    text = str(value).strip()
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            parsed = datetime.fromtimestamp(float(text), timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _provider_row_timestamp(row: Dict[str, Any]) -> Optional[datetime]:
+    for key in (
+        "created_at", "createdAt", "create_time", "createTime", "receive_time",
+        "receiveTime", "time", "timestamp", "updated_at", "updatedAt",
+    ):
+        parsed = _parse_provider_timestamp(row.get(key))
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def _provider_receive_state(row: Dict[str, Any]) -> str:
+    values: List[str] = []
+    for key in ("state", "status", "receive_state", "receiveState", "result"):
+        if row.get(key) is True:
+            # A boolean success flag without a terminal status means that the
+            # request was accepted, not that files are already available.
+            values.append("pending")
+    for key in (
+        "state", "status", "receive_state", "receiveState", "result",
+        "status_text", "statusText",
+    ):
+        value = row.get(key)
+        if value is not None:
+            token = _provider_state_token(value)
+            if token:
+                values.append(token)
+    text = " ".join(values)
+    if any(token in text for token in ("fail", "error", "cancel", "expire", "失败", "取消", "过期")):
+        return "failed"
+    if any(token in text for token in ("success", "complete", "finish", "done", "成功", "完成")):
+        return "completed"
+    if any(token in text for token in ("pending", "process", "running", "queue", "等待", "进行")):
+        return "pending"
+    return "unknown"
+
+
+def _provider_state_token(value: Any) -> str:
+    """Normalize textual and common numeric receive states conservatively."""
+    if isinstance(value, bool) or value in (None, ""):
+        return ""
+    if isinstance(value, (int, float)):
+        numeric = int(value)
+        # 115 receive history variants use small numeric states.  Keep the
+        # mapping intentionally bounded; unknown values stay unknown instead
+        # of being treated as success.
+        return {
+            1: "pending",
+            2: "completed",
+            3: "failed",
+            4: "failed",
+        }.get(numeric, "unknown")
+    text = str(value).strip().lower()
+    if text.isdigit():
+        return _provider_state_token(int(text))
+    return text
+
+
+def _provider_receive_id(row: Dict[str, Any]) -> Optional[str]:
+    """Extract a short provider receive identifier without retaining payload."""
+    for key in (
+        "id", "receive_id", "receiveId", "record_id", "recordId",
+        "task_id", "taskId", "rid",
+    ):
+        value = str(row.get(key) or "").strip()
+        if re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value):
+            return value
+    nested = row.get("data")
+    if isinstance(nested, dict):
+        return _provider_receive_id(nested)
+    return None
+
+
+def _provider_nodes(payload: Any, max_depth: int = 3) -> List[Dict[str, Any]]:
+    """Return bounded nested provider objects without retaining the payload."""
+    nodes: List[Dict[str, Any]] = []
+    queue: List[Tuple[Any, int]] = [(payload, 0)]
+    seen: set[int] = set()
+    while queue:
+        value, depth = queue.pop(0)
+        if not isinstance(value, (dict, list)) or depth > max_depth:
+            continue
+        marker = id(value)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        if isinstance(value, dict):
+            nodes.append(value)
+            for child in value.values():
+                if isinstance(child, (dict, list)):
+                    queue.append((child, depth + 1))
+        else:
+            for child in value:
+                if isinstance(child, (dict, list)):
+                    queue.append((child, depth + 1))
+    return nodes
+
+
+def _provider_value(nodes: Sequence[Dict[str, Any]], keys: Sequence[str]) -> Any:
+    for node in nodes:
+        for key in keys:
+            if key in node and node[key] not in (None, ""):
+                return node[key]
+    return None
+
+
+def _provider_file_refs(nodes: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Extract only safe file identity fields from a receive response."""
+    refs: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for node in nodes:
+        # Some receive endpoints return one file directly at the top level
+        # instead of wrapping it in ``files``/``list``.  Treat that shape as
+        # a file reference too; otherwise a terminal response can be
+        # incorrectly downgraded to "completed but no files".
+        candidates: List[Any] = []
+        if any(
+            node.get(key) not in (None, "")
+            for key in (
+                "fid", "file_id", "fileId", "fileID", "path", "file_path",
+                "filePath", "name", "file_name", "fileName",
+            )
+        ):
+            candidates.append(node)
+        for key in ("files", "file", "items", "list", "file_list", "fileList"):
+            value = node.get(key)
+            if isinstance(value, list):
+                candidates.extend(value)
+            elif isinstance(value, dict):
+                candidates.append(value)
+        for item in candidates:
+            if not isinstance(item, dict):
+                continue
+            file_id = (
+                item.get("fid") or item.get("file_id") or item.get("fileId")
+                or item.get("fileID") or item.get("id")
+            )
+            path = item.get("path") or item.get("file_path") or item.get("filePath")
+            name = item.get("name") or item.get("n") or item.get("file_name") or item.get("fileName")
+            if isinstance(path, (dict, list, tuple, set)):
+                path = None
+            if not file_id and not path:
+                continue
+            identity = str(file_id or path)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            ref: Dict[str, Any] = {}
+            if file_id is not None:
+                ref["id"] = str(file_id)
+            if path:
+                ref["path"] = str(path)[:1024]
+            if name:
+                ref["name"] = str(name)[:512]
+            size = item.get("size") or item.get("fs") or item.get("file_size")
+            try:
+                if size is not None:
+                    ref["size"] = max(0, int(size))
+            except (TypeError, ValueError):
+                pass
+            pickcode = item.get("pickcode") or item.get("pick_code") or item.get("pc")
+            if pickcode:
+                ref["pickcode"] = str(pickcode)[:128]
+            refs.append(ref)
+    return refs[:100]
+
+
+def _provider_progress(nodes: Sequence[Dict[str, Any]]) -> Optional[float]:
+    value = _provider_value(nodes, ("progress", "percent", "percentage", "completed_percent"))
+    if value in (None, ""):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number < 0 or number > 100:
+        return None
+    return number
+
+
+def _provider_message(nodes: Sequence[Dict[str, Any]]) -> Optional[str]:
+    value = _provider_value(nodes, ("message", "msg", "error_msg", "status_text", "statusText", "error"))
+    if value in (None, ""):
+        return None
+    text = re.sub(r"https?://\S+|(?:Cookie|cookie|token|Token|password|密码)[^\s，。；;]*", "[REDACTED]", str(value))
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:240] or None
+
+
+def _provider_next_check_at(nodes: Sequence[Dict[str, Any]]) -> Optional[str]:
+    value = _provider_value(nodes, ("next_check_at", "nextCheckAt", "retry_at", "retryAt", "retry_after", "retryAfter"))
+    if value in (None, ""):
+        return None
+    now = datetime.now(timezone.utc)
+    try:
+        number = float(value)
+        # Retry-After is a duration; Unix timestamps are much larger.
+        when = datetime.fromtimestamp(number, timezone.utc) if number > 1_000_000_000 else now + timedelta(seconds=max(0, number))
+        return when.isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        parsed = _parse_provider_timestamp(value)
+        return parsed.isoformat() if parsed is not None else None
+
+
+def parse_share_receive_response(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize the safe, decision-relevant fields returned by 115.
+
+    A successful HTTP response only acknowledges the request.  ``pending``
+    means that 115 explicitly reported a live receive operation; ``duplicate``
+    means 115 says the share was already received and must be reconciled with
+    the target directory, never treated as a new successful transfer.
+    """
+    nodes = _provider_nodes(payload)
+    code = safe_share_response_code(payload)
+    if code is None:
+        raw_code = _provider_value(nodes, ("error_code", "errcode", "errno", "code"))
+        if raw_code not in (None, ""):
+            code = str(raw_code)[:64]
+    provider_id = _provider_value(nodes, ("receive_id", "receiveId", "record_id", "recordId", "task_id", "taskId", "rid", "id"))
+    provider_id = str(provider_id)[:128] if provider_id not in (None, "") else None
+    target_cid = _provider_value(nodes, ("target_cid", "targetCid", "cid", "parent_id", "parentId"))
+    target_cid = str(target_cid)[:128] if target_cid not in (None, "") else None
+    refs = _provider_file_refs(nodes)
+    progress = _provider_progress(nodes)
+    message = _provider_message(nodes)
+    next_check_at = _provider_next_check_at(nodes)
+    status_values: List[str] = []
+    for node in nodes:
+        for key in ("status", "state", "receive_state", "receiveState", "task_state", "taskState", "result"):
+            value = node.get(key)
+            if isinstance(value, bool):
+                continue
+            if value not in (None, ""):
+                token = _provider_state_token(value)
+                if token:
+                    status_values.append(token)
+    status_text = " ".join(status_values)
+    explicit_failed = any(token in status_text for token in ("fail", "error", "reject", "cancel", "expire", "失败", "取消", "过期"))
+    explicit_completed = bool(refs) or any(token in status_text for token in ("success", "complete", "finish", "done", "成功", "完成"))
+    explicit_pending = any(token in status_text for token in ("pending", "process", "running", "queue", "wait", "等待", "进行"))
+    # Do not infer duplication from generic provider messages such as
+    # "already exists".  115 uses those messages for directory/file
+    # conflicts too.  Only the documented business code or an explicit
+    # duplicate status is strong enough to enter reconciliation.
+    duplicate = code in DUPLICATE_SHARE_ERRNOS or any(
+        token in status_text
+        for token in ("duplicate", "already received", "已转存", "重复转存", "重复接收")
+    )
+    state = "failed" if explicit_failed else "completed" if explicit_completed else "pending" if explicit_pending else "duplicate" if duplicate else "unknown"
+    if payload.get("state") is True and state == "unknown":
+        state = "pending"
+    return {
+        "accepted": payload.get("state") in (True, 1),
+        "duplicate": duplicate,
+        "state": state,
+        "providerCode": code,
+        "providerReceiveId": provider_id,
+        "providerProgress": progress,
+        "providerTargetCid": target_cid,
+        "providerFileRefs": refs,
+        "providerMessage": message,
+        "providerNextCheckAt": next_check_at,
+        "terminal": state in {"completed", "failed"},
+    }
+
+
+def parse_offline_response(payload: Dict[str, Any], protocol: str, target_cid: str) -> Dict[str, Any]:
+    """Normalize the 115 cloud-download submit response."""
+    nodes = _provider_nodes(payload)
+    code = safe_share_response_code(payload)
+    raw_id = _provider_value(nodes, (
+        "task_id", "taskId", "offline_id", "offlineId", "info_hash", "infoHash",
+        "hash", "id",
+    ))
+    provider_id = str(raw_id)[:128] if raw_id not in (None, "") else None
+    progress = _provider_progress(nodes)
+    message = _provider_message(nodes)
+    next_check_at = _provider_next_check_at(nodes)
+    status_values: List[str] = []
+    for node in nodes:
+        for key in ("status", "state", "task_state", "taskState", "result"):
+            value = node.get(key)
+            if value in (None, "", True, False):
+                continue
+            if isinstance(value, (int, float)):
+                # Cloud-download list uses 12=running, 11=completed,
+                # 9=failed; submit endpoints commonly use 1/0 booleans.
+                status_values.append({12: "pending", 11: "completed", 9: "failed"}.get(int(value), "unknown"))
+            else:
+                status_values.append(_provider_state_token(value))
+    status_text = " ".join(item for item in status_values if item)
+    failed = any(token in status_text for token in ("fail", "error", "reject", "cancel", "expire", "失败", "取消", "过期"))
+    completed = any(token in status_text for token in ("success", "complete", "finish", "done", "成功", "完成"))
+    pending = any(token in status_text for token in ("pending", "process", "running", "queue", "wait", "等待", "进行"))
+    # Different 115 clients expose acceptance as a boolean ``state``, a
+    # textual SUCCESS/processing state, or a zero business error code with a
+    # task/hash identifier.  Treat only those explicit success signals as
+    # accepted; an arbitrary response object must remain unconfirmed.
+    explicit_success_code = str(code or "").lower() in {"0", "ok", "success", "200"}
+    state = "failed" if failed else "completed" if completed else "pending" if pending else "unknown"
+    accepted = (
+        payload.get("state") in (True, 1)
+        or any(node.get("state") in (True, 1) for node in nodes)
+        or state in {"pending", "completed"}
+        or (explicit_success_code and provider_id is not None)
+    )
+    if state == "unknown" and accepted:
+        state = "pending"
+    return {
+        "type": "offline",
+        "protocol": protocol,
+        "accepted": bool(accepted),
+        "state": state,
+        "providerCode": code,
+        "providerReceiveId": provider_id,
+        "providerProgress": progress,
+        "providerTargetCid": str(target_cid or "") or None,
+        "providerFileRefs": [],
+        "providerMessage": message,
+        "providerNextCheckAt": next_check_at,
+        "terminal": state in {"completed", "failed"},
+    }
+
+
 def get_httpx_client(proxy: Optional[str] = None) -> httpx.AsyncClient:
     """Helper to create an async client with optional HTTP proxy."""
     # httpx automatically respects http_proxy/https_proxy env variables if proxy is not explicitly passed.
@@ -142,19 +501,44 @@ class CloudFile:
         }
 
 class Pan115Client:
-    def __init__(self, instance_id: str, name: str, config: Dict[str, Any], proxy: Optional[str] = None):
+    def __init__(self, instance_id: str, name: str, config: Dict[str, Any], proxy: Optional[str] = None,
+                 conn: Optional[sqlite3.Connection] = None):
         self.instance_id = instance_id
         self.name = name
         self.app_id = config.get("appId", "")
         self.app_name = config.get("appName", "mediavault")
         self.cookie = config.get("cookie", "")
+        self.login_app = str(config.get("loginApp") or "web").strip().lower() or "web"
+        self.credential_source = str(config.get("credentialSource") or "").strip() or None
+        self.user_agent = str(config.get("userAgent") or "Mozilla/5.0").strip() or "Mozilla/5.0"
         self.proxy = proxy
-        self.guard = Pan115GuardRegistry.get(instance_id)
+        self.guard = Pan115GuardRegistry.get(instance_id, conn=conn)
 
     def _apply_cookie(self, headers: Dict[str, str]) -> Dict[str, str]:
         if self.cookie:
             headers["Cookie"] = self.cookie
         return headers
+
+    def _browser_headers(self, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+        headers = {"User-Agent": self.user_agent}
+        if extra:
+            headers.update(extra)
+        return self._apply_cookie(headers)
+
+    @staticmethod
+    def _safe_json(response: httpx.Response, operation: str) -> Dict[str, Any]:
+        """Parse a provider response without leaking JSON decoder errors."""
+        try:
+            payload = response.json()
+        except (ValueError, TypeError) as exc:
+            raise Pan115ShareUncertainError(
+                f"115 {operation}返回格式异常，可重新提交"
+            ) from exc
+        if not isinstance(payload, dict):
+            raise Pan115ShareUncertainError(
+                f"115 {operation}返回格式异常，可重新提交"
+            )
+        return payload
 
     async def _request(
         self,
@@ -189,7 +573,7 @@ class Pan115Client:
         return response
 
     async def list(self, path: str) -> List[CloudFile]:
-        headers = self._apply_cookie({"User-Agent": "Mozilla/5.0"})
+        headers = self._browser_headers()
         clean_p = (path or "").replace("/根目录", "").strip()
         if not clean_p.startswith("/") and clean_p != "":
             clean_p = "/" + clean_p
@@ -203,7 +587,12 @@ class Pan115Client:
             cache_key=f"list:{cid}",
             cache_ttl=110,
         )
-        r = resp.json()
+        try:
+            r = resp.json()
+        except (ValueError, TypeError) as exc:
+            raise Pan115DirectoryResponseError() from exc
+        if not isinstance(r, dict):
+            raise Pan115DirectoryResponseError()
         if not r.get("state"):
             logger.error(f"115 list error for {path}: {r.get('error') or r.get('message')}")
             return []
@@ -226,7 +615,7 @@ class Pan115Client:
         return files
 
     async def folders(self, cid: str = "0") -> Dict[str, Any]:
-        headers = self._apply_cookie({"User-Agent": "Mozilla/5.0"})
+        headers = self._browser_headers()
         resp = await self._request(
             "GET",
             "https://webapi.115.com/files",
@@ -235,7 +624,12 @@ class Pan115Client:
             cache_key=f"folders:{cid}",
             cache_ttl=120,
         )
-        payload = resp.json()
+        try:
+            payload = resp.json()
+        except (ValueError, TypeError) as exc:
+            raise Pan115DirectoryResponseError() from exc
+        if not isinstance(payload, dict):
+            raise Pan115DirectoryResponseError()
         if not payload.get("state"):
             raise RuntimeError("115 获取文件夹失败")
         folders = []
@@ -258,27 +652,58 @@ class Pan115Client:
         headers = self._apply_cookie({})
         resp = await self._request(
             "GET",
-            "https://proapi.115.com/files/search",
-            params={"search_value": query, "limit": "100"},
+            # The pro API requires an application prefix.  The unscoped
+            # endpoint may return an HTTP error even with a valid cookie,
+            # which used to make duplicate receive reconciliation look like
+            # an empty temporary directory.
+            "https://proapi.115.com/android/files/search",
+            params={
+                "aid": "1",
+                "cid": "0",
+                "offset": "0",
+                "limit": "100",
+                "show_dir": "1",
+                "type": "99",
+                "search_value": query,
+            },
             headers=headers,
             cache_key=f"search:{query}",
             cache_ttl=60,
         )
-        r = resp.json()
-        if not r.get("state"):
-            logger.error(f"115 search error: {r.get('message')}")
+        payload = resp.json()
+        if not isinstance(payload, dict):
             return []
+        if not payload.get("state"):
+            logger.error("115 search returned an unsuccessful state")
+            return []
+        rows: Any = payload.get("data")
+        if isinstance(rows, dict):
+            rows = rows.get("list") or rows.get("data") or rows.get("items")
+        if not isinstance(rows, list):
+            rows = payload.get("list") or payload.get("items") or []
+        if not isinstance(rows, list):
+            rows = []
 
         files = []
-        for row in r.get("data", []):
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            file_id = row.get("fid") or row.get("file_id") or row.get("id") or row.get("cid")
+            file_name = row.get("fn") or row.get("n") or row.get("name") or row.get("file_name")
+            if not file_id or not file_name:
+                continue
             files.append(CloudFile(
-                id=row["fid"],
-                name=row["fn"],
-                path=row.get("path") or ((path or "").rstrip("/") + "/" + row["fn"]),
-                size=int(row.get("fs") or 0),
-                is_directory=row.get("fc") == "0",
-                modified_at=row.get("upldr"),
-                pickcode=row.get("pc")
+                id=str(file_id),
+                name=str(file_name),
+                path=row.get("path") or ((path or "").rstrip("/") + "/" + str(file_name)),
+                size=int(row.get("fs") or row.get("s") or row.get("size") or 0),
+                is_directory=(
+                    row.get("fc") == "0"
+                    or str(row.get("file_type") or "") == "0"
+                    or bool(row.get("is_dir"))
+                ),
+                modified_at=row.get("upldr") or row.get("mtime") or row.get("updated_at"),
+                pickcode=row.get("pc") or row.get("pick_code") or row.get("pickcode"),
             ))
         return files
 
@@ -349,7 +774,7 @@ class Pan115Client:
     def _cacheable_directory_response(cls, response: httpx.Response) -> bool:
         try:
             payload = response.json()
-        except json.JSONDecodeError:
+        except (ValueError, TypeError):
             return False
         return isinstance(payload, dict) and payload.get("state") in (True, 1) and bool(
             cls._directory_id(payload)
@@ -383,7 +808,12 @@ class Pan115Client:
             cache_ttl=600,
             cache_predicate=self._cacheable_directory_response,
         )
-        r = resp.json()
+        try:
+            r = resp.json()
+        except (ValueError, TypeError) as exc:
+            raise Pan115DirectoryResponseError() from exc
+        if not isinstance(r, dict):
+            raise Pan115DirectoryResponseError()
         if r.get("state") in (True, 1):
             directory_id = self._directory_id(r)
             if directory_id:
@@ -468,26 +898,152 @@ class Pan115Client:
         )
         self.invalidate_directory_cache(to_cid)
 
-    async def share_receive(self, share_code: str, receive_code: str, cid: str):
+    @staticmethod
+    def _share_api_base(url: str = "") -> str:
+        """Use the same API host as a CDN share page when possible."""
+        host = urlparse(url or "").netloc.lower()
+        if host == "115cdn.com" or host.endswith(".115cdn.com"):
+            return "https://115cdn.com/webapi"
+        return "https://webapi.115.com"
+
+    async def _share_file_ids(
+        self,
+        share_code: str,
+        receive_code: str,
+        *,
+        api_base: Optional[str] = None,
+    ) -> List[str]:
+        """Read the share snapshot and return IDs required by receive.
+
+        The 115 receive endpoint accepts the target directory and the source
+        file IDs.  Sending only ``share_code``/``receive_code`` can return an
+        apparently accepted response without creating a usable receive task,
+        which was the root of the previous "转存成功但目录为空" reports.
+        """
+        headers = self._browser_headers()
+        endpoint = (api_base or "https://webapi.115.com").rstrip("/")
+        cache_key = "share-snap:" + hashlib.sha256(
+            f"{share_code}\0{receive_code}".encode("utf-8")
+        ).hexdigest()
+        cache_key = f"{endpoint}:{cache_key}"
+        file_ids: List[str] = []
+        seen: set[str] = set()
+        offset = 0
+        total: Optional[int] = None
+        # A season pack may be larger than the default 100-row page.  Keep
+        # this bounded (and serial) while still including every root item
+        # that 115 says is part of the share.
+        while offset < 1000 and (total is None or offset == 0 or len(file_ids) < min(total, 1000)):
+            page_cache_key = f"{cache_key}:{offset}"
+            response = await self._request(
+                "GET",
+                f"{endpoint}/share/snap",
+                params={
+                    "share_code": share_code,
+                    "receive_code": receive_code,
+                    "cid": "0",
+                    "offset": str(offset),
+                    "limit": "100",
+                },
+                headers=headers,
+                kind="read",
+                priority=12,
+                cache_key=page_cache_key,
+                cache_ttl=60,
+            )
+            payload = self._safe_json(response, "分享内容")
+            if not isinstance(payload, dict) or not payload.get("state"):
+                failure = classify_share_failure(payload if isinstance(payload, dict) else {})
+                if failure == "access_code_invalid":
+                    raise Pan115AccessCodeError("115 分享访问码无效")
+                if failure in {"share_expired", "share_cancelled"}:
+                    raise Pan115ShareInvalidError("115 分享链接已明确失效或取消", failure)
+                raise Pan115ShareUncertainError("115 未明确确认分享内容")
+
+            for key in ("count", "total", "total_count", "totalCount"):
+                raw_total = payload.get(key)
+                if raw_total in (None, "") and isinstance(payload.get("data"), dict):
+                    raw_total = payload["data"].get(key)
+                try:
+                    if raw_total not in (None, ""):
+                        total = max(0, int(raw_total))
+                        break
+                except (TypeError, ValueError):
+                    continue
+
+            rows: Any = payload.get("data")
+            if isinstance(rows, dict):
+                rows = rows.get("list") or rows.get("data") or rows.get("items")
+            if not isinstance(rows, list):
+                rows = payload.get("list") or payload.get("items") or []
+            if not isinstance(rows, list):
+                rows = []
+
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                value = (
+                    row.get("fid") or row.get("file_id") or row.get("fileId")
+                    or row.get("id") or row.get("cid")
+                )
+                if value in (None, ""):
+                    continue
+                file_id = str(value).strip()
+                if file_id and file_id not in seen:
+                    seen.add(file_id)
+                    file_ids.append(file_id)
+            if len(rows) < 100 or not rows:
+                break
+            offset += 100
+        if not file_ids:
+            raise Pan115ShareUncertainError("115 分享未返回可转存文件")
+        return file_ids[:1000]
+
+    async def share_receive(
+        self,
+        share_code: str,
+        receive_code: str,
+        cid: str,
+        file_ids: Optional[Sequence[str]] = None,
+        *,
+        api_base: Optional[str] = None,
+    ) -> Dict[str, Any]:
         headers = self._apply_cookie({"Content-Type": "application/x-www-form-urlencoded"})
         data = {
             "share_code": share_code,
             "receive_code": receive_code,
             "cid": cid,
-            "is_check": "0"
         }
+        selected_ids = [str(item).strip() for item in (file_ids or []) if str(item).strip()]
+        if selected_ids:
+            data["file_id"] = ",".join(selected_ids)
+        endpoint = (api_base or "https://webapi.115.com").rstrip("/")
         resp = await self._request(
-            "POST", "https://webapi.115.com/share/receive", data=data, headers=headers,
+            "POST", f"{endpoint}/share/receive", data=data, headers=headers,
             kind="write", priority=30,
         )
-        r = resp.json()
+        r = self._safe_json(resp, "转存")
+        normalized = parse_share_receive_response(r)
+        # Match the web client: only send is_check=0 for the bounded
+        # duplicate fallback.  Sending it on the initial CDN-folder request
+        # can be rejected without creating a provider task.
+        if (
+            not r.get("state")
+            and normalized.get("providerCode") in DUPLICATE_SHARE_ERRNOS
+            and selected_ids
+        ):
+            fallback = dict(data)
+            fallback["is_check"] = "0"
+            resp = await self._request(
+                "POST", f"{endpoint}/share/receive", data=fallback,
+                headers=headers, kind="write", priority=30,
+            )
+            r = self._safe_json(resp, "转存")
+            normalized = parse_share_receive_response(r)
         if not r.get("state"):
-            if safe_share_response_code(r) in DUPLICATE_SHARE_ERRNOS:
+            if normalized.get("providerCode") in DUPLICATE_SHARE_ERRNOS:
                 logger.info("115 share receive reported an already-received share")
-                return
-            err_msg = str(r.get("error") or r.get("message") or "115 分享接收失败")
-            if "重复" in err_msg or "已存在" in err_msg:
-                return
+                return normalized
             failure = classify_share_failure(r)
             if failure == "access_code_invalid":
                 logger.warning("115 share receive rejected because its access code is invalid")
@@ -495,11 +1051,107 @@ class Pan115Client:
             if failure in {"share_expired", "share_cancelled"}:
                 logger.warning("115 share receive rejected because the selected share is unavailable")
                 raise Pan115ShareInvalidError("115 分享链接已明确失效或取消", failure)
-            code = safe_share_response_code(r)
+            code = normalized.get("providerCode") or safe_share_response_code(r)
             suffix = f"（错误码 {code}）" if code else ""
+            if code in RECEIVE_REJECTED_ERRNOS:
+                raise Pan115ShareReceiveRejectedError(
+                    f"115 分享接收请求被拒绝，未判定分享失效{suffix}", code
+                )
             raise Pan115ShareUncertainError(
                 f"115 分享接收被拒绝，未明确确认失效{suffix}"
             )
+        return normalized
+
+    async def share_receive_status(
+        self,
+        share_code: str,
+        target_cid: str,
+        *,
+        submitted_at: Optional[str] = None,
+        provider_receive_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Read the provider receive history for a previously submitted share.
+
+        ``share/receive`` returning ``state=true`` only means that 115 accepted
+        the request.  The receive history is the only read-only signal we can
+        use to distinguish an accepted request from one that never entered the
+        provider queue.  Keep the parser deliberately tolerant because the
+        history payload differs between web and app endpoints.  The raw
+        response is never returned or persisted.
+        """
+
+        headers = self._browser_headers()
+        response = await self._request(
+            "GET",
+            "https://webapi.115.com/history/receive_list",
+            params={"offset": "0", "limit": "1150"},
+            headers=headers,
+            kind="read",
+            priority=10,
+            cache_key="receive-history",
+            cache_ttl=30,
+        )
+        try:
+            payload = response.json()
+        except (ValueError, TypeError):
+            return {"found": False, "state": "unknown", "reason": "provider_response_invalid"}
+        if not isinstance(payload, dict):
+            return {"found": False, "state": "unknown", "reason": "provider_response_invalid"}
+        if not payload.get("state"):
+            return {"found": False, "state": "unknown", "reason": "provider_rejected"}
+
+        rows: Any = payload.get("data")
+        if isinstance(rows, dict):
+            rows = rows.get("list") or rows.get("data") or rows.get("items")
+        if not isinstance(rows, list):
+            rows = payload.get("list") or payload.get("items") or []
+        if not isinstance(rows, list):
+            rows = []
+
+        share_text = str(share_code or "").strip()
+        submitted = _parse_provider_timestamp(submitted_at)
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            flattened = json.dumps(row, ensure_ascii=False, separators=(",", ":"))
+            provider_id = _provider_receive_id(row)
+            id_match = bool(
+                provider_receive_id and provider_id
+                and provider_receive_id == provider_id
+            )
+            share_match = bool(share_text and share_text in flattened)
+            # A target CID by itself is not enough: many receive records can
+            # share the same destination.  Match by provider ID or share
+            # code, otherwise the record must remain unconfirmed.
+            if not id_match and not share_match:
+                continue
+            if not id_match and submitted is not None:
+                row_time = _provider_row_timestamp(row)
+                if row_time is not None and abs((row_time - submitted).total_seconds()) > 1800:
+                    continue
+            row_time = _provider_row_timestamp(row)
+            normalized = parse_share_receive_response(row)
+            result = {
+                "found": True,
+                "state": normalized.get("state") or _provider_receive_state(row),
+                "recordAt": row_time.isoformat() if row_time is not None else None,
+            }
+            if normalized.get("providerProgress") is not None:
+                result["providerProgress"] = normalized["providerProgress"]
+            if normalized.get("providerTargetCid"):
+                result["providerTargetCid"] = normalized["providerTargetCid"]
+            if normalized.get("providerCode"):
+                result["providerCode"] = normalized["providerCode"]
+            if normalized.get("providerFileRefs"):
+                result["providerFileRefs"] = normalized["providerFileRefs"]
+            if normalized.get("providerMessage"):
+                result["providerMessage"] = normalized["providerMessage"]
+            if normalized.get("providerNextCheckAt"):
+                result["providerNextCheckAt"] = normalized["providerNextCheckAt"]
+            if provider_id:
+                result["providerReceiveId"] = provider_id
+            return result
+        return {"found": False, "state": "not_found"}
 
     @staticmethod
     def _share_credentials(url: str) -> tuple[str, str]:
@@ -524,7 +1176,7 @@ class Pan115Client:
         share_code, receive_code = self._share_credentials(url)
         if not share_code:
             raise Pan115ShareUncertainError("无法识别 115 分享码")
-        headers = self._apply_cookie({"User-Agent": "Mozilla/5.0"})
+        headers = self._browser_headers()
         response = await self._request(
             "GET",
             "https://webapi.115.com/share/snap",
@@ -539,7 +1191,12 @@ class Pan115Client:
             kind="read",
             priority=10,
         )
-        payload = response.json()
+        try:
+            payload = response.json()
+        except (ValueError, TypeError) as exc:
+            raise Pan115ShareUncertainError("115 分享状态返回格式异常") from exc
+        if not isinstance(payload, dict):
+            raise Pan115ShareUncertainError("115 分享状态返回格式异常")
         if payload.get("state"):
             return {"state": "ok", "shareCode": share_code}
         failure = classify_share_failure(payload)
@@ -549,7 +1206,7 @@ class Pan115Client:
             raise Pan115ShareInvalidError("115 分享链接已明确失效或取消", failure)
         raise Pan115ShareUncertainError("115 未明确确认分享状态，已保留原状态")
 
-    async def offload(self, url: str, remote_path: str):
+    async def offload(self, url: str, remote_path: str, *, target_cid: Optional[str] = None):
         # Check if 115 share URL
         parsed = urlparse(url)
         netloc_lower = parsed.netloc.lower()
@@ -567,13 +1224,36 @@ class Pan115Client:
                 else:
                     receive_code = frag
 
+            api_base = self._share_api_base(url)
             cid = await self.ensure_dir_id(remote_path)
-            await self.share_receive(share_code, receive_code, cid)
-            logger.info("115 share transfer accepted for CID %s", cid)
-            return {"type": "share", "share_code": share_code, "target_cid": cid}
+            file_ids = await self._share_file_ids(
+                share_code, receive_code, api_base=api_base
+            )
+            receive = await self.share_receive(
+                share_code, receive_code, cid, file_ids=file_ids,
+                api_base=api_base,
+            )
+            logger.info("115 share transfer response state=%s for CID %s", receive.get("state"), cid)
+            return {
+                "type": "share", "share_code": share_code, "target_cid": cid,
+                "accepted": bool(receive.get("accepted")),
+                "duplicate": bool(receive.get("duplicate")),
+                "provider_receive_id": receive.get("providerReceiveId"),
+                "provider_code": receive.get("providerCode"),
+                "provider_state": (
+                    "already_received"
+                    if receive.get("duplicate")
+                    else receive.get("state")
+                ),
+                "provider_progress": receive.get("providerProgress"),
+                "provider_target_cid": receive.get("providerTargetCid"),
+                "provider_file_refs": receive.get("providerFileRefs") or [],
+                "provider_message": receive.get("providerMessage"),
+                "provider_next_check_at": receive.get("providerNextCheckAt"),
+            }
 
         # Regular magnet / offline downurl
-        cid = await self.ensure_dir_id(remote_path)
+        cid = target_cid or await self.ensure_dir_id(remote_path)
         headers = self._apply_cookie({})
         resp = await self._request(
             "POST",
@@ -581,9 +1261,65 @@ class Pan115Client:
             data={"url": url, "wp_path_id": cid}, headers=headers,
             kind="write", priority=30,
         )
-        r = resp.json()
-        if not r.get("state"):
-            raise Exception(f"115 offline add task failed: {r.get('error_msg') or r.get('errno')}")
+        try:
+            r = resp.json()
+        except (ValueError, TypeError) as exc:
+            raise Pan115ShareUncertainError("115 离线任务返回格式异常") from exc
+        if not isinstance(r, dict):
+            raise Pan115ShareUncertainError("115 离线任务返回格式异常")
+        protocol = parsed.scheme.lower() or "url"
+        normalized = parse_offline_response(r, protocol, cid)
+        if normalized.get("state") == "failed" or not normalized.get("accepted"):
+            code = normalized.get("providerCode") or r.get("errno")
+            message = normalized.get("providerMessage") or "115 未接受离线任务"
+            raise Pan115ShareUncertainError(
+                f"115 离线任务提交失败{f'（错误码 {code}）' if code else ''}：{message}"
+            )
+        return {
+            "type": "offline",
+            "protocol": protocol,
+            "accepted": normalized.get("accepted"),
+            "provider_receive_id": normalized.get("providerReceiveId"),
+            "provider_code": normalized.get("providerCode"),
+            "provider_state": normalized.get("state") or "pending",
+            "provider_progress": normalized.get("providerProgress"),
+            "provider_target_cid": normalized.get("providerTargetCid") or cid,
+            "provider_file_refs": [],
+            "provider_message": normalized.get("providerMessage"),
+            "provider_next_check_at": normalized.get("providerNextCheckAt"),
+        }
+
+    async def offline_task_status(self, task_id: str) -> Dict[str, Any]:
+        """Read one 115 cloud-download task without submitting another task."""
+        response = await self._request(
+            "GET", "https://clouddownload.115.com/",
+            params={"ac": "task_lists", "page": "1", "page_size": "100"},
+            headers=self._browser_headers(), kind="read", priority=10,
+            cache_key=f"offline-task:{task_id}", cache_ttl=30,
+        )
+        try:
+            payload = response.json()
+        except (ValueError, TypeError):
+            return {"found": False, "state": "unknown", "providerMessage": "115 离线任务响应格式异常"}
+        nodes = _provider_nodes(payload)
+        for node in nodes:
+            values = [node.get(key) for key in ("task_id", "taskId", "offline_id", "offlineId", "info_hash", "infoHash", "hash", "id")]
+            if str(task_id) not in {str(value) for value in values if value not in (None, "")}:
+                continue
+            state_value = node.get("status", node.get("state"))
+            state = _provider_state_token(state_value)
+            if isinstance(state_value, (int, float)):
+                state = {12: "pending", 11: "completed", 9: "failed"}.get(int(state_value), "unknown")
+            return {
+                "found": True, "state": state or "unknown",
+                "providerReceiveId": str(task_id),
+                "providerProgress": _provider_progress([node]),
+                "providerMessage": _provider_message([node]),
+                "providerCode": safe_share_response_code(node),
+                "providerNextCheckAt": _provider_next_check_at([node]),
+                "providerFileRefs": _provider_file_refs([node]),
+            }
+        return {"found": False, "state": "not_found", "providerReceiveId": str(task_id)}
 
     async def move(self, from_path: str, to_path: str):
         await self._write_op("move", from_path, to_path)
@@ -618,6 +1354,115 @@ class Pan115Client:
             "POST", f"https://proapi.115.com/files/{endpoint}", json=body, headers=headers,
             kind="write", priority=30,
         )
+
+    @staticmethod
+    def _capability_from_payload(payload: Any, *, account: bool = False) -> Tuple[str, Optional[str]]:
+        """Map a business response to a safe capability state.
+
+        HTTP 200 does not imply that the requested 115 operation is usable;
+        the provider frequently returns ``state=false`` with a business code.
+        Keep that distinction here and never expose the provider body.
+        """
+        if not isinstance(payload, dict):
+            return "unknown", None
+        code = safe_share_response_code(payload)
+        state = payload.get("state")
+        if state in (True, 1):
+            return "ok", code
+        message = str(payload.get("message") or payload.get("msg") or payload.get("error") or "")
+        if re.search(r"未登录|登录已失效|请重新登录|cookie.{0,6}失效|凭证.{0,6}失效", message, re.I):
+            return "invalid", code
+        # A false account response is authoritative for credentials.  For
+        # individual business endpoints it is only an endpoint-level unknown.
+        return ("invalid" if account else "unknown"), code
+
+    async def _probe_request(self, url: str, *, params: Optional[Dict[str, Any]] = None,
+                             account: bool = False) -> Tuple[str, Optional[str]]:
+        try:
+            response = await self._request(
+                "GET", url, params=params or {}, headers=self._browser_headers(),
+                kind="read", priority=8,
+            )
+            return self._capability_from_payload(response.json(), account=account)
+        except Pan115CredentialError:
+            return "invalid", None
+        except Pan115CircuitOpenError:
+            return "rate_limited", None
+        except (httpx.TimeoutException, httpx.NetworkError):
+            return "network_error", None
+        except Exception as exc:
+            # Only retain a stable class/code in the capability record.
+            code = safe_share_response_code(exc.args[0]) if exc.args and isinstance(exc.args[0], dict) else None
+            return "unknown", code
+
+    async def probe_capabilities(self) -> Dict[str, Any]:
+        """Run a bounded, read-only capability probe for this account.
+
+        The share receive endpoint is intentionally never called here.  Its
+        capability remains ``unknown`` until a user explicitly starts a real
+        transfer test.
+        """
+        account, account_code = await self._probe_request(
+            "https://webapi.115.com/files/index_info", account=True
+        )
+        if account == "ok":
+            self.guard.set_credential_status(True)
+        elif account == "invalid":
+            self.guard.set_credential_status(False)
+        if account == "invalid":
+            return {
+                "credentialValid": False,
+                "loginApp": self.login_app,
+                "capabilities": {
+                    "account": "invalid", "files": "invalid", "folders": "invalid",
+                    "receiveHistory": "invalid", "shareReceive": "unknown",
+                },
+                "lastErrorCode": account_code,
+            }
+        files, files_code = await self._probe_request(
+            "https://webapi.115.com/files",
+            params={"aid": "1", "cid": "0", "show_dir": "1", "limit": "1"},
+        )
+        if files == "invalid":
+            return {
+                "credentialValid": False,
+                "loginApp": self.login_app,
+                "capabilities": {
+                    "account": account, "files": "invalid", "folders": "invalid",
+                    "receiveHistory": "invalid", "shareReceive": "unknown",
+                },
+                "lastErrorCode": files_code or account_code,
+            }
+        folders, folders_code = await self._probe_request(
+            "https://webapi.115.com/files",
+            params={"cid": "0", "show_dir": "1", "limit": "1"},
+        )
+        history, history_code = await self._probe_request(
+            "https://webapi.115.com/history/receive_list",
+            params={"offset": "0", "limit": "1"},
+        )
+        endpoint_credential_invalid = any(
+            state == "invalid" for state in (files, folders, history)
+        )
+        if endpoint_credential_invalid:
+            self.guard.set_credential_status(False)
+        return {
+            # A provider business error is ``unknown``; only an explicit
+            # credential exception is returned as ``invalid`` by the probe.
+            "credentialValid": (
+                False if account == "invalid" or endpoint_credential_invalid
+                else True if account == "ok" else None
+            ),
+            "loginApp": self.login_app,
+            "capabilities": {
+                "account": account,
+                "files": files,
+                "folders": folders,
+                "receiveHistory": history,
+                "shareReceive": "unknown",
+            },
+            "lastErrorCode": account_code or files_code or folders_code or history_code,
+        }
 
     async def ping(self) -> bool:
         headers = self._apply_cookie({})
@@ -756,10 +1601,11 @@ class OpenListClient:
             return False
 
 
-def make_drive_client(instance: Dict[str, Any], config_dict: Dict[str, Any], proxy: Optional[str] = None):
+def make_drive_client(instance: Dict[str, Any], config_dict: Dict[str, Any], proxy: Optional[str] = None,
+                      conn: Optional[sqlite3.Connection] = None):
     kind = instance["kind"]
     if kind == "pan115":
-        return Pan115Client(instance["id"], instance["name"], config_dict, proxy)
+        return Pan115Client(instance["id"], instance["name"], config_dict, proxy, conn)
     elif kind == "openlist":
         return OpenListClient(instance["id"], instance["name"], config_dict, proxy)
     else:

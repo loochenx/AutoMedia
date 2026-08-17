@@ -1,7 +1,12 @@
+import asyncio
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
 
+from app.db import Database
+from app.pipeline_store import iso
+from app.resource_catalog import ResourceCatalog
 from app.services.telegram_source import TelegramSourceService
 
 
@@ -40,6 +45,249 @@ def test_button_and_entity_links_are_supported():
     assert TelegramSourceService._extract_urls(message, "") == [
         "https://115.com/s/entity", "https://115.com/s/button"
     ]
+
+
+def test_structured_references_keep_button_password_and_do_not_cross_assign_codes():
+    message = SimpleNamespace(
+        entities=[SimpleNamespace(url="https://115cdn.com/s/entity?password=2468")],
+        buttons=[[SimpleNamespace(url="https://115cdn.com/s/button?pwd=1357")]],
+    )
+    extracted = TelegramSourceService._extract_links(
+        message,
+        "点击跳转 https://115.com/s/entity 提取码: 9999 "
+        "另一个 https://115.com/s/other",
+    )
+    by_url = {item.url.split("?")[0]: item for item in extracted.references}
+    assert by_url["https://115cdn.com/s/entity"].access_code == "2468"
+    assert by_url["https://115cdn.com/s/button"].access_code == "1357"
+    assert by_url["https://115.com/s/other"].access_code is None
+
+
+def test_multi_provider_body_code_never_leaks_into_115():
+    message = SimpleNamespace(entities=[], buttons=[])
+    extracted = TelegramSourceService._extract_links(
+        message,
+        "115：https://115cdn.com/s/example "
+        "百度：https://pan.baidu.com/s/example?pwd=Yu66 "
+        "迅雷：https://pan.xunlei.com/s/example?pwd=prxt",
+    )
+    assert [(item.url, item.access_code) for item in extracted.references] == [
+        ("https://115cdn.com/s/example", None),
+    ]
+
+
+def test_multi_provider_body_keeps_115_url_code():
+    message = SimpleNamespace(entities=[], buttons=[])
+    extracted = TelegramSourceService._extract_links(
+        message,
+        "百度：https://pan.baidu.com/s/example?pwd=Yu66 "
+        "115：https://115cdn.com/s/example?password=p443",
+    )
+    assert extracted.references[0].access_code == "p443"
+
+
+def test_ed2k_and_magnet_are_extracted_without_access_codes():
+    message = SimpleNamespace(entities=[], buttons=[])
+    extracted = TelegramSourceService._extract_links(
+        message,
+        "115：ed2k://|file|凡人修仙传.S01E186.mp4|2736387860|7FBE4F89BFE6FB3034B31AEA5EAF6F85|/ "
+        "磁力 magnet:?xt=urn:btih:ABC123",
+    )
+    assert [(item.transfer_type, item.access_code) for item in extracted.references] == [
+        ("ed2k", None), ("magnet", None)
+    ]
+
+
+def test_url_access_code_is_extracted_from_all_supported_query_names():
+    message = SimpleNamespace(entities=[], buttons=[])
+    for key in ("password", "pwd", "passcode", "code", "access_code", "p"):
+        extracted = TelegramSourceService._extract_links(
+            message, f"https://115cdn.com/s/{key}?{key}=A1B2"
+        )
+        assert extracted.references[0].access_code == "A1B2"
+
+
+def test_access_code_backfill_reads_existing_origin_only(tmp_path):
+    connection = sqlite3.connect(tmp_path / "telegram.sqlite", check_same_thread=False)
+    connection.row_factory = sqlite3.Row
+    Database.run_migrations(connection)
+    now = iso()
+    with connection:
+        connection.execute(
+            """INSERT INTO telegram_channel
+               (id, channel_id, title, username, kind, trust_score, enabled,
+                access_state, created_at, updated_at)
+               VALUES ('channel-row', '2255128290', '测试频道', 'test', 'public',
+                       80, 1, 'available', ?, ?)""", (now, now)
+        )
+        connection.execute(
+            """INSERT INTO telegram_message
+               (id, channel_id, message_id, message_date, text_excerpt,
+                resource_count, deleted, created_at, updated_at)
+               VALUES ('message-row', 'channel-row', 2685688, ?, '', 1, 0, ?, ?)""",
+            (now, now, now),
+        )
+    catalog = ResourceCatalog(connection)
+    resource_id, origin_id = catalog.ingest(
+        "telegram", "花开锦绣 S01E05", "https://115cdn.com/s/button-code",
+        source_key="telegram:2255128290:button-code", source_name="测试频道",
+        metadata={"telegramMessageId": "message-row", "telegramChannelId": "2255128290"},
+    )
+    service = TelegramSourceService(connection, catalog)
+    candidates = service.access_code_backfill_candidates()
+    assert candidates["missingOrigins"] == 1
+    assert candidates["recoverableMessages"] == 1
+    assert candidates["items"][0]["originId"] == origin_id
+    assert service.access_code_backfill_status()["state"] == "idle"
+
+    class FakeClient:
+        async def get_messages(self, _entity, ids):
+            return [SimpleNamespace(
+                id=2685688, message="点击跳转", entities=[],
+                buttons=[[SimpleNamespace(url="https://115cdn.com/s/button-code?password=8888")]],
+            )]
+
+    service._authorized_client = lambda: asyncio.sleep(0, result=FakeClient())
+    service._channel_entity = lambda _client, _channel: asyncio.sleep(0, result=object())
+    checkpoints = []
+    result = asyncio.run(service.process_access_code_backfill(
+        candidates["items"], 0,
+        lambda cursor, stats: checkpoints.append((cursor, dict(stats))),
+    ))
+    assert result["state"] == "completed"
+    assert result["recovered"] == 1
+    assert checkpoints[-1][0] == 1
+    assert connection.execute(
+        "SELECT access_code FROM resource_origin WHERE id = ?", (origin_id,)
+    ).fetchone()[0] == "8888"
+    assert connection.execute("SELECT COUNT(*) FROM resource_item").fetchone()[0] == 1
+
+
+def test_access_code_reconcile_isolates_provider_codes_and_clears_ambiguous(tmp_path):
+    connection = sqlite3.connect(tmp_path / "reconcile.sqlite", check_same_thread=False)
+    connection.row_factory = sqlite3.Row
+    Database.run_migrations(connection)
+    now = iso()
+    with connection:
+        connection.execute(
+            """INSERT INTO telegram_channel
+               (id, channel_id, title, username, kind, trust_score, enabled,
+                access_state, created_at, updated_at)
+               VALUES ('channel-row', '2255128290', '测试频道', 'test', 'public',
+                       80, 1, 'available', ?, ?)""", (now, now)
+        )
+        connection.execute(
+            """INSERT INTO telegram_message
+               (id, channel_id, message_id, message_date, text_excerpt,
+                resource_count, deleted, created_at, updated_at)
+               VALUES ('message-row', 'channel-row', 2685688, ?, '', 2, 0, ?, ?)""",
+            (now, now, now),
+        )
+    catalog = ResourceCatalog(connection)
+    _, first = catalog.ingest(
+        "telegram", "凡人修仙传 S01E05", "https://115cdn.com/s/first",
+        source_key="telegram:first", metadata={"telegramMessageId": "message-row"},
+        access_code="Yu66",
+    )
+    _, second = catalog.ingest(
+        "telegram", "将夜 S01E01", "https://115cdn.com/s/second",
+        source_key="telegram:second", metadata={"telegramMessageId": "message-row"},
+        access_code="old1",
+    )
+    service = TelegramSourceService(connection, catalog)
+    candidates = service.access_code_reconcile_candidates()
+    assert candidates["originCount"] == 2
+    assert candidates["messageCount"] == 1
+
+    class FakeClient:
+        async def get_messages(self, _entity, ids):
+            return [SimpleNamespace(
+                id=ids,
+                message=(
+                    "百度：https://pan.baidu.com/s/a?pwd=Yu66 "
+                    "115：https://115cdn.com/s/first?password=p443 "
+                    "115：https://115cdn.com/s/second"
+                ), entities=[], buttons=[],
+            )]
+
+    service._authorized_client = lambda: asyncio.sleep(0, result=FakeClient())
+    service._channel_entity = lambda _client, _channel: asyncio.sleep(0, result=object())
+    result = asyncio.run(service.process_access_code_reconcile(
+        candidates["items"], 0, lambda *_: None,
+    ))
+    assert result["state"] == "completed"
+    assert result["corrected"] == 1
+    assert result["cleared"] == 1
+    rows = connection.execute(
+        "SELECT id, access_code, access_code_state FROM resource_origin ORDER BY source_key"
+    ).fetchall()
+    assert (rows[0]["access_code"], rows[0]["access_code_state"]) == ("p443", "configured")
+    assert (rows[1]["access_code"], rows[1]["access_code_state"]) == (None, "needs_review")
+    detail = catalog.resource_detail(connection.execute(
+        "SELECT resource_id FROM resource_origin WHERE id = ?", (first,)
+    ).fetchone()[0])
+    assert detail["origins"][0]["accessCodeState"] == "configured"
+    assert service.access_code_reconcile_status()["state"] == "idle"
+
+    assert catalog.mark_origin_access_code_review(first, "source_unavailable")
+    assert connection.execute(
+        "SELECT access_code, access_code_state FROM resource_origin WHERE id = ?", (first,)
+    ).fetchone()["access_code"] == "p443"
+
+    assert not catalog.set_origin_access_code_state("missing-origin", None, "missing")
+    with pytest.raises(ValueError):
+        catalog.set_origin_access_code_state(first, None, "invalid")
+    assert catalog.set_origin_access_code_state(first, None, "missing")
+    assert connection.execute(
+        "SELECT access_code, access_code_state FROM resource_origin WHERE id = ?", (first,)
+    ).fetchone()["access_code_state"] == "missing"
+
+
+def test_access_code_reconcile_handles_not_logged_in_and_temporary_error(tmp_path):
+    connection = sqlite3.connect(tmp_path / "reconcile-errors.sqlite", check_same_thread=False)
+    connection.row_factory = sqlite3.Row
+    Database.run_migrations(connection)
+    now = iso()
+    with connection:
+        connection.execute(
+            """INSERT INTO telegram_channel
+               (id, channel_id, title, username, kind, trust_score, enabled,
+                access_state, created_at, updated_at)
+               VALUES ('channel-row', '2255128290', '测试频道', 'test', 'public',
+                       80, 1, 'available', ?, ?)""", (now, now)
+        )
+        connection.execute(
+            """INSERT INTO telegram_message
+               (id, channel_id, message_id, message_date, text_excerpt,
+                resource_count, deleted, created_at, updated_at)
+               VALUES ('message-row', 'channel-row', 2685688, ?, '', 1, 0, ?, ?)""",
+            (now, now, now),
+        )
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "telegram", "测试", "https://115cdn.com/s/error",
+        source_key="telegram:error", metadata={"telegramMessageId": "message-row"},
+    )
+    service = TelegramSourceService(connection, catalog)
+    candidates = service.access_code_reconcile_candidates()
+
+    async def not_logged_in():
+        raise ValueError("Telegram 用户账号未登录")
+
+    service._authorized_client = not_logged_in
+    waiting_user = asyncio.run(service.process_access_code_reconcile(
+        candidates["items"], 0, lambda *_: None,
+    ))
+    assert waiting_user["state"] == "waiting_user"
+
+    async def temporary_error():
+        raise RuntimeError("connection closed")
+
+    service._authorized_client = temporary_error
+    waiting_retry = asyncio.run(service.process_access_code_reconcile(
+        candidates["items"], 0, lambda *_: None,
+    ))
+    assert waiting_retry["state"] == "waiting_retry"
 
 
 def test_link_extractor_normalizes_real_share_forms_and_reports_unresolved_115():

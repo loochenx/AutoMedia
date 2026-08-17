@@ -7,9 +7,10 @@ from croniter import croniter
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel
 
-from app.api_utils import to_camel
+from app.api_utils import public_poster_url, to_camel
 from app.domain import library_snapshot_status, library_status
 from app.resource_catalog import ResourceCatalog
+from app.security import redact_sensitive
 
 
 TERMINAL_TASK_STATES = {"completed", "failed", "cancelled"}
@@ -27,6 +28,34 @@ def _validate_preferences(resolution: Optional[str], quality: Optional[str]) -> 
             raise HTTPException(400, "不支持的质量偏好")
 
 
+def _task_episode_fields(services: Any, task: Dict[str, Any]) -> Dict[str, Any]:
+    state = str(task.get("state") or "")
+    function = services.job_read_model.pipeline_function(task)
+    can_cancel = state in {
+        "pending_search", "waiting_resource", "awaiting_selection", "pending_transfer",
+        "failed",
+    }
+    can_select = state in {"waiting_resource", "awaiting_selection"}
+    failure = None
+    if task.get("failure_code") or task.get("failure_detail"):
+        failure = {
+            "code": task.get("failure_code"),
+            "message": redact_sensitive(str(task.get("failure_detail") or ""))[:500],
+        }
+    return {
+        "taskId": task["id"],
+        "pipelineState": state,
+        "function": function,
+        "functionLabel": services.job_read_model.pipeline_function_label(task),
+        "failureStage": task.get("failure_stage"),
+        "retryable": bool(task.get("retryable")),
+        "canRetry": bool(task.get("retryable")),
+        "canCancel": can_cancel,
+        "canSelectCandidate": can_select,
+        "failure": failure,
+    }
+
+
 def _library_context(services: Any, item: Dict[str, Any]) -> Dict[str, Any]:
     tmdb_id = item.get("tmdb_id")
     if item.get("kind") == "movie" or not tmdb_id:
@@ -34,9 +63,13 @@ def _library_context(services: Any, item: Dict[str, Any]) -> Dict[str, Any]:
             "status": "complete" if item.get("kind") == "movie" else "in_library",
             "presentEpisodeCount": 0,
             "expectedEpisodeCount": 0,
+            "expectedEpisodeCountKnown": False,
             "missingEpisodeCount": 0,
             "activeTaskCount": 0,
             "subscriptionTracked": False,
+            "latestEpisodeSeason": None,
+            "latestEpisodeNumber": None,
+            "latestEpisodeSource": None,
             "expected": None,
             "tasks": [],
         }
@@ -62,13 +95,18 @@ def _library_context(services: Any, item: Dict[str, Any]) -> Dict[str, Any]:
                 if (not season or s == int(season)) and e >= start
             )
     missing = set() if expected is None else expected - present
+    latest = snapshots.latest_episode(int(tmdb_id))
     return {
         "status": library_snapshot_status(item["kind"], present, expected, bool(active)),
         "presentEpisodeCount": len(present),
         "expectedEpisodeCount": 0 if expected is None else len(expected),
+        "expectedEpisodeCountKnown": bool(expected),
         "missingEpisodeCount": len(missing),
         "activeTaskCount": len(active),
         "subscriptionTracked": bool(subscriptions),
+        "latestEpisodeSeason": latest["season"] if latest else None,
+        "latestEpisodeNumber": latest["episode"] if latest else None,
+        "latestEpisodeSource": latest["source"] if latest else None,
         "expected": expected,
         "tasks": tasks,
     }
@@ -183,15 +221,37 @@ def create_router(services: Any) -> APIRouter:
             row["drive_id"]: dict(row)
             for row in services.db_conn.execute("SELECT * FROM pan115_runtime_state").fetchall()
         }
+        capabilities = {
+            row["drive_id"]: dict(row)
+            for row in services.db_conn.execute("SELECT * FROM pan115_capability_probe").fetchall()
+        }
         drives = []
         for drive in services.db_cloud_repo.fetch_all():
             state = runtime.get(drive["id"], {})
+            capability = capabilities.get(drive["id"], {})
+            account_state = str(capability.get("account_state") or "")
+            capability_valid = {
+                "ok": True,
+                "invalid": False,
+            }.get(account_state)
             drives.append({
                 "id": drive["id"], "name": drive["name"], "kind": drive["kind"],
                 "credentialConfigured": bool(drive["configs"].get("cookie") or drive["configs"].get("token")),
-                "credentialValid": None if state.get("credential_valid") is None else bool(state["credential_valid"]),
+                "credentialValid": (
+                    None if state.get("credential_valid") is None and capability_valid is None
+                    else bool(state["credential_valid"]) if state.get("credential_valid") is not None
+                    else capability_valid
+                ),
                 "circuitState": state.get("circuit_state", "closed"), "circuitUntil": state.get("circuit_until"),
                 "queueDepth": int(state.get("queue_depth") or 0), "lastRequestAt": state.get("last_request_at"),
+                "loginApp": drive["configs"].get("loginApp") or capability.get("login_app") or "web",
+                "capabilities": {
+                    "account": capability.get("account_state", "unknown"),
+                    "files": capability.get("files_state", "unknown"),
+                    "folders": capability.get("folders_state", "unknown"),
+                    "receiveHistory": capability.get("receive_history_state", "unknown"),
+                    "shareReceive": capability.get("share_receive_state", "unknown"),
+                },
             })
         return {
             "connections": {
@@ -237,6 +297,7 @@ def create_router(services: Any) -> APIRouter:
             item.update({
                 "mediaType": mediaType, "subscribed": candidate.id in subscribed,
                 "inLibrary": bool(services.pipeline.snapshots.media_by_tmdb(candidate.id, mediaType)),
+                "posterURL": public_poster_url(item.get("posterPath")),
             })
             result.append(item)
         return result
@@ -248,6 +309,7 @@ def create_router(services: Any) -> APIRouter:
         if not services.tmdb_client:
             raise HTTPException(400, "TMDB API Key 未配置")
         detail = await services.tmdb_client.media_details(media_type, tmdb_id)
+        detail["posterURL"] = public_poster_url(detail.get("posterPath"))
         detail["subscribed"] = any(int(item["tmdb_id"]) == tmdb_id for item in services.db_subscription_repo.fetch_all())
         detail["inLibrary"] = bool(services.pipeline.snapshots.media_by_tmdb(tmdb_id, media_type))
         return detail
@@ -329,6 +391,7 @@ def create_router(services: Any) -> APIRouter:
                 present = max(0, expected_count - missing)
             item = to_camel(subscription)
             item.update({
+                "posterURL": public_poster_url(subscription.get("poster_path")),
                 "status": library_status(
                     subscription["kind"], present, missing, bool(active_count)
                 ),
@@ -353,18 +416,29 @@ def create_router(services: Any) -> APIRouter:
                 "season": key[0], "episode": key[1], "title": episode.get("title"),
                 "airDate": episode.get("air_date"), "aired": bool(episode.get("aired")),
                 "status": "completed" if key in present else ("not_in_library" if episode.get("aired") else "not_aired"),
-                "taskId": None,
+                "taskId": None, "pipelineState": None, "function": None,
+                "functionLabel": None, "failureStage": None, "retryable": False,
+                "canRetry": False, "canCancel": False, "canSelectCandidate": False,
+                "failure": None,
             }
         for task in reversed(tasks):
             if task["state"] in {"completed", "cancelled"} or not task.get("season") or not task.get("episode"):
                 continue
             key = (int(task["season"]), int(task["episode"]))
-            row = by_key.setdefault(key, {"season": key[0], "episode": key[1], "title": None, "airDate": None, "aired": True, "status": "not_in_library", "taskId": None})
+            row = by_key.setdefault(key, {
+                "season": key[0], "episode": key[1], "title": None,
+                "airDate": None, "aired": True, "status": "not_in_library",
+                "taskId": None, "pipelineState": None, "function": None,
+                "functionLabel": None, "failureStage": None, "retryable": False,
+                "canRetry": False, "canCancel": False,
+                "canSelectCandidate": False, "failure": None,
+            })
             if row["status"] != "completed":
-                row.update({"status": task["state"], "taskId": task["id"]})
+                row.update({"status": task["state"], **_task_episode_fields(services, task)})
         active = [task for task in tasks if task["state"] not in TERMINAL_TASK_STATES]
         return {
             **to_camel(subscription),
+            "posterURL": public_poster_url(subscription.get("poster_path")),
             "tasks": to_camel(tasks),
             "episodes": [by_key[key] for key in sorted(by_key)],
             "activeTaskCount": len(active),
@@ -377,8 +451,7 @@ def create_router(services: Any) -> APIRouter:
             ),
         }
 
-    @router.post("/subscriptions")
-    async def add_subscription(payload: SubscriptionCreate):
+    async def create_subscription(payload: SubscriptionCreate) -> Dict[str, Any]:
         _validate_preferences(payload.resolution, payload.quality)
         if any(
             int(item["tmdb_id"]) == payload.tmdbId
@@ -412,6 +485,28 @@ def create_router(services: Any) -> APIRouter:
             "restored": saved["restored"],
             "jobId": job["jobId"],
         }
+
+    @router.post("/subscriptions")
+    async def add_subscription(payload: SubscriptionCreate):
+        return await create_subscription(payload)
+
+    @router.post("/library/{item_id}/subscribe")
+    async def subscribe_library(item_id: str, response: Response):
+        media = services.pipeline.snapshots.media_item(item_id)
+        if not media:
+            raise HTTPException(404, "媒体项目不存在")
+        if media.get("kind") != "tv":
+            raise HTTPException(409, "仅剧集支持追更订阅")
+        if not media.get("tmdb_id"):
+            raise HTTPException(409, "媒体缺少 TMDB ID，无法追更订阅")
+        response.status_code = 202
+        return await create_subscription(SubscriptionCreate(
+            title=media["title"],
+            tmdbId=int(media["tmdb_id"]),
+            kind="tv",
+            category=media.get("category") or "剧集",
+            posterPath=media.get("poster_url"),
+        ))
 
     @router.put("/subscriptions/{subscription_id}")
     async def update_subscription(subscription_id: str, payload: SubscriptionUpdate):
@@ -467,6 +562,24 @@ def create_router(services: Any) -> APIRouter:
         return services.jobs.enqueue_reconcile(
             subscription_id, "manual", sync_emby=False
         )
+
+    @router.post("/subscriptions/{subscription_id}/restart")
+    async def restart_subscription(subscription_id: str, response: Response):
+        item = next(
+            (
+                value for value in services.db_subscription_repo.fetch_all(True)
+                if value["id"] == subscription_id
+            ),
+            None,
+        )
+        if not item:
+            raise HTTPException(404, "订阅不存在")
+        if item.get("archived_at"):
+            raise HTTPException(409, "归档订阅无法重新执行，请先恢复")
+        if not item.get("enabled"):
+            raise HTTPException(409, "暂停订阅无法重新执行，请先恢复追更")
+        response.status_code = 202
+        return services.jobs.enqueue_subscription_restart(subscription_id, "manual")
 
     @router.post("/subscriptions/{subscription_id}/prewarm")
     async def prewarm_subscription(subscription_id: str, response: Response):
@@ -558,11 +671,25 @@ def create_router(services: Any) -> APIRouter:
         candidates = services.pipeline.store.candidates(task_id, internal=True)[:100]
         if not candidates:
             return {"checked": 0, "candidates": []}
+        share_candidates = [item for item in candidates if item.get("transfer_type") == "share"]
+        skipped = [item for item in candidates if item.get("transfer_type") in {"ed2k", "magnet"}]
+        if not share_candidates:
+            return {
+                "checked": 0,
+                "skipped": len(skipped),
+                "skippedTransferTypes": sorted({item.get("transfer_type") for item in skipped}),
+                "candidates": to_camel(services.pipeline.store.candidates(task_id)),
+            }
         try:
-            await services.pipeline._pansou_check(candidates)
+            await services.pipeline._pansou_check(share_candidates)
         except Exception as exc:
             raise HTTPException(502, "盘搜链接检测暂时不可用") from exc
-        return {"checked": len(candidates), "candidates": to_camel(services.pipeline.store.candidates(task_id))}
+        return {
+            "checked": len(share_candidates),
+            "skipped": len(skipped),
+            "skippedTransferTypes": sorted({item.get("transfer_type") for item in skipped}),
+            "candidates": to_camel(services.pipeline.store.candidates(task_id)),
+        }
 
     @router.post("/tasks/{task_id}/select-candidate")
     async def choose_candidate(task_id: str, payload: SelectCandidate):

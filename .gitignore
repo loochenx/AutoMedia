@@ -20,6 +20,7 @@ WebFrontend/playwright-report/
 
 # Local configuration and persistent runtime data
 .env
+.env.nas
 *.local
 data/
 *.sqlite

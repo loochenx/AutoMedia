@@ -83,6 +83,21 @@ started_at = datetime.now().astimezone()
 _redirect_task: Optional[asyncio.Task] = None
 _redirect_server: Optional[uvicorn.Server] = None
 _file_log_handler: Optional[RotatingFileHandler] = None
+_redirect_hits: dict[str, collections.deque[float]] = {}
+_REDIRECT_LIMIT = 60
+_REDIRECT_WINDOW_SECONDS = 60.0
+
+
+def _allow_redirect(request: Request) -> bool:
+    now = asyncio.get_running_loop().time()
+    key = request.client.host if request.client else "unknown"
+    hits = _redirect_hits.setdefault(key, collections.deque())
+    while hits and now - hits[0] >= _REDIRECT_WINDOW_SECONDS:
+        hits.popleft()
+    if len(hits) >= _REDIRECT_LIMIT:
+        return False
+    hits.append(now)
+    return True
 
 
 async def resolve_redirect(path: str, pickcode: str = "", drive_id: Optional[str] = None):
@@ -112,7 +127,10 @@ async def redirect_health():
 
 
 @redirect_app.get("/redirect")
-async def redirect_only(path: str, pickcode: str = "", driveId: Optional[str] = None):
+async def redirect_only(request: Request, path: str, pickcode: str = "", driveId: Optional[str] = None):
+    if not _allow_redirect(request):
+        return JSONResponse({"detail": "播放请求过于频繁，请稍后重试"}, status_code=429,
+                            headers={"Retry-After": "60"})
     return await resolve_redirect(path, pickcode, driveId)
 
 
@@ -243,7 +261,7 @@ async def lifespan(_app: FastAPI):
         await Pan115GuardRegistry.close_all()
 
 
-app = FastAPI(title="MediaVault", version="3.3.0", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app = FastAPI(title="MediaVault", version="4.0.0", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -338,25 +356,58 @@ def _component_status() -> dict:
                 error = "任务已停止"
         return {"ready": running, "disabled": False, "lastError": error}
 
+    def workers_status() -> dict:
+        if disabled:
+            return {"ready": True, "disabled": True, "lanes": {}}
+        if not services.initialized:
+            return {"ready": False, "disabled": False, "lanes": {}}
+        lanes = {}
+        for lane, tasks in services.jobs.worker_tasks.items():
+            lanes[lane] = {
+                "ready": bool(tasks) and all(not task.done() for task in tasks),
+                "slots": len(tasks),
+                "runningSlots": sum(not task.done() for task in tasks),
+                "lastError": next(
+                    (
+                        redact_sensitive(str(task.exception() or "任务意外退出"))
+                        for task in tasks if task.done() and not task.cancelled()
+                    ),
+                    None,
+                ),
+            }
+        return {
+            "ready": bool(lanes) and all(item["ready"] for item in lanes.values()),
+            "disabled": False,
+            "lanes": lanes,
+        }
+
+    telegram_error = services.telegram_restore_error if services.initialized else None
     return {
         "database": {"ready": database_ready, "lastError": database_error},
         "pipeline": task_status(
             services.pipeline.worker_task if services.initialized else None
         ),
-        "jobWorker": task_status(
-            services.jobs.worker_task if services.initialized else None
-        ),
+        "jobWorker": workers_status(),
         "scheduler": task_status(
             services.pipeline.scheduler_task if services.initialized else None
         ),
         "redirect": redirect_supervisor.status(),
+        "telegram": {
+            "ready": telegram_error is None,
+            "optional": True,
+            "configured": bool(services.initialized and services.telegram_source.client),
+            "lastError": telegram_error,
+        },
     }
 
 
 @app.get("/readyz")
 async def readiness():
     components = _component_status()
-    ready = all(component["ready"] for component in components.values())
+    ready = all(
+        component["ready"] for component in components.values()
+        if not component.get("optional")
+    )
     return JSONResponse(
         {"ready": ready, "components": components},
         status_code=200 if ready else 503,
@@ -364,7 +415,10 @@ async def readiness():
 
 
 @app.get("/redirect")
-async def redirect(path: str, pickcode: str = "", driveId: Optional[str] = None):
+async def redirect(request: Request, path: str, pickcode: str = "", driveId: Optional[str] = None):
+    if not _allow_redirect(request):
+        return JSONResponse({"detail": "播放请求过于频繁，请稍后重试"}, status_code=429,
+                            headers={"Retry-After": "60"})
     return await resolve_redirect(path, pickcode, driveId)
 
 
@@ -374,7 +428,10 @@ async def system_status():
     components = _component_status()
     return {
         "status": (
-            "ok" if all(item["ready"] for item in components.values())
+            "ok" if all(
+                item["ready"] for item in components.values()
+                if not item.get("optional")
+            )
             else "degraded"
         ),
         "uptimeSeconds": seconds,
@@ -384,7 +441,7 @@ async def system_status():
 
 @app.get("/api/v1/system/version")
 async def version():
-    return {"version": "3.3.0", "architecture": "FastAPI + SQLite WAL"}
+    return {"version": "4.0.0", "architecture": "FastAPI + SQLite WAL"}
 
 
 @app.get("/api/v1/logs")

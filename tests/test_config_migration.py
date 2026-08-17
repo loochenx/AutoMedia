@@ -1,7 +1,13 @@
 import json
 import stat
+import pytest
 
-from app.config import AppConfig, AppPaths, CredentialStore
+from app.config import (
+    CLOUD_PATH_PICKER_RESET_VERSION,
+    AppConfig,
+    AppPaths,
+    CredentialStore,
+)
 
 
 def test_legacy_tmdb_key_is_migrated_and_files_are_private(tmp_path, monkeypatch):
@@ -20,9 +26,47 @@ def test_legacy_tmdb_key_is_migrated_and_files_are_private(tmp_path, monkeypatch
     config = AppConfig.load()
 
     assert config.tmdbAPIKey == "legacy-secret"
-    assert config.targetDir == "/Library"
+    assert config.tempDir == ""
+    assert config.targetDir == ""
     assert config.localMediaRoot == "/media"
     assert CredentialStore.get("tmdb.api_key") == "legacy-secret"
-    assert "tmdbAPIKey" not in json.loads(AppPaths.CONFIG.read_text())
+    persisted = json.loads(AppPaths.CONFIG.read_text())
+    assert "tmdbAPIKey" not in persisted
+    assert persisted["cloudPathPickerResetVersion"] == CLOUD_PATH_PICKER_RESET_VERSION
     assert stat.S_IMODE(AppPaths.CONFIG.stat().st_mode) == 0o600
     assert stat.S_IMODE(AppPaths.SECRETS.stat().st_mode) == 0o600
+
+
+def test_cloud_paths_are_reset_once_then_preserved(tmp_path, monkeypatch):
+    monkeypatch.setattr(AppPaths, "ROOT", tmp_path)
+    monkeypatch.setattr(AppPaths, "CONFIG", tmp_path / "config.json")
+    monkeypatch.setattr(AppPaths, "SECRETS", tmp_path / "secrets.json")
+    AppPaths.CONFIG.write_text(json.dumps({
+        "tempDir": "/legacy-temp",
+        "targetDir": "/legacy-media",
+        "localMediaRoot": "/media",
+    }))
+
+    first = AppConfig.load()
+    assert first.tempDir == ""
+    assert first.targetDir == ""
+
+    first.tempDir = "/已选/临时"
+    first.targetDir = "/已选/媒体"
+    first.save()
+    restored = AppConfig.load()
+    assert restored.tempDir == "/已选/临时"
+    assert restored.targetDir == "/已选/媒体"
+
+
+def test_corrupt_configuration_fails_closed_instead_of_becoming_defaults(tmp_path, monkeypatch):
+    monkeypatch.setattr(AppPaths, "ROOT", tmp_path)
+    monkeypatch.setattr(AppPaths, "CONFIG", tmp_path / "config.json")
+    monkeypatch.setattr(AppPaths, "SECRETS", tmp_path / "secrets.json")
+    AppPaths.CONFIG.write_text("{broken", encoding="utf-8")
+    AppPaths.SECRETS.write_text("[]", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="config.json"):
+        AppConfig.load()
+    with pytest.raises(RuntimeError, match="secrets.json"):
+        CredentialStore.load()

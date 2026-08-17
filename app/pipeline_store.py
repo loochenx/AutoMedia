@@ -7,7 +7,8 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from app.domain import (
     STATE_LABELS, TRANSITIONS, TaskState, resource_share_hash,
-    resource_url_hash, resource_url_with_access,
+    canonical_share_url, resource_url_hash,
+    resource_url_with_access, transfer_label, transfer_type_for_url,
 )
 
 
@@ -98,6 +99,122 @@ class PipelineStore:
         if row is None:
             raise KeyError(task_id)
         return _task_dict(row)
+
+    def has_active_lease(self, subscription_id: str) -> bool:
+        """Whether this subscription has a pipeline task at an active safe boundary."""
+        row = self.conn.execute(
+            """SELECT 1 FROM pipeline_task
+               WHERE subscription_id = ? AND lease_until IS NOT NULL
+                 AND lease_until > ? LIMIT 1""",
+            (subscription_id, iso()),
+        ).fetchone()
+        return row is not None
+
+    def has_unsafe_activity(self, subscription_id: str) -> bool:
+        """Return true while any task/transfer cannot safely be discarded.
+
+        A transfer confirmation task intentionally releases its lease between
+        polls.  Lease presence alone therefore cannot protect a restart from
+        deleting an in-flight 115 operation.
+        """
+        row = self.conn.execute(
+            """SELECT 1 FROM pipeline_task
+               WHERE subscription_id = ?
+                 AND state IN (
+                   'searching', 'pending_transfer', 'transferring',
+                   'pending_organize', 'organizing', 'pending_strm',
+                   'generating_strm', 'pending_emby', 'awaiting_emby'
+                 ) LIMIT 1""",
+            (subscription_id,),
+        ).fetchone()
+        if row is not None:
+            return True
+        row = self.conn.execute(
+            """SELECT 1 FROM transfer_job transfer
+               JOIN transfer_job_task link ON link.transfer_job_id = transfer.id
+               JOIN pipeline_task task ON task.id = link.task_id
+               WHERE task.subscription_id = ?
+                 AND transfer.state NOT IN ('completed', 'failed', 'cancelled')
+               LIMIT 1""",
+            (subscription_id,),
+        ).fetchone()
+        return row is not None
+
+    def clear_subscription_history(self, subscription_id: str) -> Dict[str, Any]:
+        """Remove only this subscription's derived pipeline history.
+
+        Media snapshots, collected resources, 115 credentials, STRM files and
+        cloud content deliberately remain outside this reset boundary.
+        """
+        task_ids = [
+            row["id"] for row in self.conn.execute(
+                "SELECT id FROM pipeline_task WHERE subscription_id = ?",
+                (subscription_id,),
+            ).fetchall()
+        ]
+        transfer_ids = [
+            row["transfer_id"] for row in self.conn.execute(
+                """SELECT DISTINCT transfer_id FROM (
+                       SELECT transfer_job_id AS transfer_id FROM pipeline_task
+                        WHERE subscription_id = ? AND transfer_job_id IS NOT NULL
+                       UNION ALL
+                       SELECT link.transfer_job_id AS transfer_id
+                         FROM transfer_job_task link
+                         JOIN pipeline_task task ON task.id = link.task_id
+                        WHERE task.subscription_id = ?
+                   ) WHERE transfer_id IS NOT NULL""",
+                (subscription_id, subscription_id),
+            ).fetchall()
+        ]
+        counts: Dict[str, Any] = {
+            "tasks": len(task_ids),
+            "events": int(self.conn.execute(
+                "SELECT COUNT(*) FROM pipeline_event WHERE subscription_id = ?",
+                (subscription_id,),
+            ).fetchone()[0]),
+            "candidates": int(self.conn.execute(
+                """SELECT COUNT(*) FROM resource_candidate candidate
+                   JOIN pipeline_task task ON task.id = candidate.task_id
+                   WHERE task.subscription_id = ?""",
+                (subscription_id,),
+            ).fetchone()[0]),
+            # Kept internal to the reset coordinator.  It is never exposed by
+            # an API response or stored in a job event.
+            "taskIds": task_ids,
+        }
+        with self.conn:
+            self.conn.execute(
+                "UPDATE subscription SET last_reconciled_at = NULL WHERE id = ?",
+                (subscription_id,),
+            )
+            self.conn.execute(
+                "DELETE FROM task_log WHERE sub_id = ?", (subscription_id,)
+            )
+            self.conn.execute(
+                "DELETE FROM pipeline_event WHERE subscription_id = ?",
+                (subscription_id,),
+            )
+            self.conn.execute(
+                "DELETE FROM subscription_resource_refresh WHERE subscription_id = ?",
+                (subscription_id,),
+            )
+            self.conn.execute(
+                "DELETE FROM pipeline_task WHERE subscription_id = ?",
+                (subscription_id,),
+            )
+            for transfer_id in transfer_ids:
+                self.conn.execute(
+                    """DELETE FROM transfer_job
+                         WHERE id = ?
+                           AND NOT EXISTS (
+                             SELECT 1 FROM transfer_job_task WHERE transfer_job_id = ?
+                           )
+                           AND NOT EXISTS (
+                             SELECT 1 FROM pipeline_task WHERE transfer_job_id = ?
+                           )""",
+                    (transfer_id, transfer_id, transfer_id),
+                )
+        return counts
 
     def list_tasks(
         self,
@@ -308,6 +425,73 @@ class PipelineStore:
         task = self.get_task(task_id)
         if task["state"] != TaskState.FAILED.value or not task["retryable"]:
             raise ValueError("task is not retryable")
+        # A season-pack transfer is one provider operation shared by several
+        # episode tasks.  Retry the group once instead of letting every failed
+        # episode submit the same 115 share independently.
+        transfer_id = task.get("transfer_job_id")
+        if transfer_id and task.get("failure_stage") == "transfer":
+            linked = self.conn.execute(
+                """SELECT task.* FROM pipeline_task task
+                   JOIN transfer_job_task link ON link.task_id = task.id
+                   WHERE link.transfer_job_id = ?
+                   ORDER BY task.season, task.episode""",
+                (transfer_id,),
+            ).fetchall()
+            retryable_group = [
+                row for row in linked
+                if row["state"] == TaskState.FAILED.value
+                and bool(row["retryable"])
+                and row["failure_stage"] == "transfer"
+            ]
+            # A rejected/uncertain receive has no provider task to resume.
+            # Retrying it must create one replacement transfer; otherwise the
+            # failed row is reused and the retry can never submit again.
+            if task.get("failure_code") in {
+                "share_receive_rejected", "share_unavailable_uncertain",
+                "provider_unconfirmed", "duplicate_unresolved",
+            }:
+                # Keep the failed row until the worker performs its bounded
+                # read-only reconciliation.  If the provider still has an
+                # active receive task it can be resumed; otherwise the worker
+                # supersedes this row and creates one replacement transfer.
+                pass
+            if len(retryable_group) > 1:
+                now = iso()
+                with self.conn:
+                    for row in retryable_group:
+                        target = (
+                            TaskState.PENDING_TRANSFER.value
+                            if row["id"] == task_id
+                            else TaskState.WAITING_RESOURCE.value
+                        )
+                        self.conn.execute(
+                            """UPDATE pipeline_task SET state = ?, failure_stage = NULL,
+                               failure_code = NULL, failure_detail = NULL,
+                               retryable = 0, next_run_at = ?, lease_until = NULL,
+                               retry_transfer_id = ?, attempt_count = ?, updated_at = ? WHERE id = ?""",
+                            (
+                                target, now, transfer_id if row["id"] == task_id else None,
+                                int(row["attempt_count"] or 0) + 1, now, row["id"],
+                            ),
+                        )
+                        self._add_event_locked(
+                            row["id"], row["subscription_id"], "retry",
+                            TaskState.FAILED.value, target,
+                            "共享季包转存组已重置，只重新提交一次115转存",
+                        )
+                return self.get_task(task_id)
+            if task.get("failure_code") in {
+                "share_receive_rejected", "share_unavailable_uncertain",
+                "provider_unconfirmed", "duplicate_unresolved",
+            }:
+                return self.transition(
+                    task_id,
+                    TaskState.PENDING_TRANSFER,
+                    "retry",
+                    "已安排一次受控转存重试，先核验原转存结果",
+                    {"retry_transfer_id": transfer_id},
+                    utcnow(),
+                )
         target = TaskState(task.get("resume_state") or TaskState.PENDING_SEARCH.value)
         return self.transition(
             task_id,
@@ -319,6 +503,7 @@ class PipelineStore:
                 "failure_code": None,
                 "failure_detail": None,
                 "retryable": 0,
+                "retry_transfer_id": None,
                 "attempt_count": int(task.get("attempt_count") or 0) + 1,
             },
             utcnow(),
@@ -339,13 +524,92 @@ class PipelineStore:
         )
 
     def events(self, task_id: str) -> List[Dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM pipeline_event WHERE task_id = ? ORDER BY created_at ASC",
+            (task_id,),
+        ).fetchall()
+        transfer = self.conn.execute(
+            """SELECT transfer.url AS transfer_url,
+                      candidate.url AS candidate_url,
+                      candidate.resource_id,
+                      candidate.share_hash,
+                      item.share_url AS resource_url,
+                      origin.access_code
+                 FROM pipeline_task task
+               LEFT JOIN transfer_job transfer ON transfer.id = task.transfer_job_id
+               LEFT JOIN resource_candidate candidate
+                 ON candidate.id = task.selected_candidate_id
+               LEFT JOIN resource_item item ON item.id = candidate.resource_id
+               LEFT JOIN resource_origin origin ON origin.id = candidate.origin_id
+               WHERE task.id = ?""",
+            (task_id,),
+        ).fetchone()
+        transfer_url = str(transfer["transfer_url"] or "") if transfer else ""
+        source_url = ""
+        access_code = None
+        resource_id = None
+        share_hash = None
+        if transfer:
+            source_url = str(
+                transfer["resource_url"]
+                or transfer["candidate_url"]
+                or transfer_url
+                or ""
+            )
+            resource_id = transfer["resource_id"]
+            share_hash = transfer["share_hash"]
+            access_code = str(transfer["access_code"] or "") or None
+            source_url = canonical_share_url(
+                source_url,
+                access_code or transfer_url,
+            )
         return [
-            dict(row)
-            for row in self.conn.execute(
-                "SELECT * FROM pipeline_event WHERE task_id = ? ORDER BY created_at ASC",
-                (task_id,),
-            ).fetchall()
+            {
+                **dict(row),
+                "detail": self._legacy_transfer_detail(row["detail"], source_url),
+                "shareUrl": source_url or None,
+                "accessCode": access_code,
+                "resourceId": resource_id,
+                "shareHash": share_hash,
+            }
+            for row in rows
         ]
+
+    @staticmethod
+    def _legacy_transfer_detail(detail: Optional[str], transfer_url: str) -> Optional[str]:
+        """Render old event wording and replace stale embedded share links."""
+        if not detail:
+            return detail
+        magnet = transfer_url.lower().startswith("magnet:")
+        if detail == "115 正在下载资源，下载完成后将继续处理":
+            return (
+                "115 正在离线下载磁力资源，下载完成后将继续处理"
+                if magnet else "115 正在转存分享资源，转存完成后将继续处理"
+            )
+        if detail in {
+            "已加入覆盖该集的共享季包转存，等待稳定后自动分发",
+            "已加入整季转存，下载完成后将自动处理本集",
+        }:
+            return (
+                "已加入整季离线下载，下载完成后将自动处理本集"
+                if magnet else "已加入整季转存，转存完成后将自动处理本集"
+            )
+        if detail in {"转存文件已确认稳定", "转存已稳定"}:
+            return "下载完成，已找到匹配文件" if magnet else "转存完成，已找到匹配文件"
+        if detail.startswith("转存已稳定，但未找到"):
+            return detail.replace("转存已稳定", "下载完成" if magnet else "转存完成", 1)
+        if transfer_url:
+            # Historical PanSou titles embedded the provider URL.  Keep the
+            # event text readable, but make its link agree with the current
+            # catalog alias instead of the stale host saved at selection time.
+            import re
+            detail = re.sub(
+                r"https?://(?:www\.)?(?:115\.com|115\.cn|115cdn\.com|115cdn\.cn|115p\.com|anxia\.com)/s/[^\s，。；;]+",
+                transfer_url,
+                detail,
+                flags=re.IGNORECASE,
+            )
+        return detail
 
     def _add_event_locked(
         self,
@@ -375,17 +639,18 @@ class PipelineStore:
             for candidate in candidates:
                 self.conn.execute(
                     """INSERT OR IGNORE INTO resource_candidate
-                       (id, task_id, title, url, url_hash, source, title_matched,
+                       (id, task_id, title, url, transfer_type, url_hash, source, title_matched,
                         season_matched, episode_matched, high_confidence,
                         resolution, video_codec, dynamic_range, quality_score,
                         published_at, work_title, resource_id, origin_id, share_hash,
                         sources_json, match_reasons_json, auto_excluded, source_count,
                         coverage_kind, covered_episode_count, selected, created_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                                ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
                     (
                         candidate.get("id") or str(uuid.uuid4()), task_id,
                         candidate["title"], candidate["url"],
+                        candidate.get("transfer_type") or transfer_type_for_url(candidate["url"]),
                         resource_url_hash(candidate.get("health_url") or candidate["url"]),
                         candidate.get("source", "盘搜"),
                         int(candidate.get("title_matched", False)),
@@ -444,6 +709,7 @@ class PipelineStore:
         source_candidate_id: str,
         transfer_id: str,
         drive_id: str,
+        message: str = "已加入整季转存，转存完成后将自动处理本集",
     ) -> List[str]:
         """Attach waiting sibling episodes to one accepted season-pack transfer.
 
@@ -497,13 +763,13 @@ class PipelineStore:
                 )
                 self.conn.execute(
                     """INSERT INTO resource_candidate
-                       (id, task_id, title, url, url_hash, source, title_matched,
+                       (id, task_id, title, url, transfer_type, url_hash, source, title_matched,
                         season_matched, episode_matched, high_confidence,
                         resolution, video_codec, dynamic_range, quality_score,
                         published_at, work_title, resource_id, origin_id, share_hash,
                         sources_json, match_reasons_json, auto_excluded, source_count,
                         coverage_kind, covered_episode_count, selected, created_at)
-                       SELECT ?, ?, title, url, url_hash, source, title_matched,
+                       SELECT ?, ?, title, url, transfer_type, url_hash, source, title_matched,
                               season_matched, episode_matched, high_confidence,
                               resolution, video_codec, dynamic_range, quality_score,
                               published_at, work_title, resource_id, origin_id, share_hash,
@@ -512,11 +778,17 @@ class PipelineStore:
                          FROM resource_candidate WHERE id = ?""",
                     (clone_id, sibling["id"], now, source_candidate_id),
                 )
-                self.conn.execute(
-                    """INSERT OR IGNORE INTO transfer_job_task(transfer_job_id, task_id)
-                       VALUES (?, ?)""",
+                updated_link = self.conn.execute(
+                    """UPDATE transfer_job_task SET transfer_job_id = ?
+                       WHERE task_id = ?""",
                     (transfer_id, sibling["id"]),
                 )
+                if updated_link.rowcount == 0:
+                    self.conn.execute(
+                        """INSERT OR IGNORE INTO transfer_job_task(transfer_job_id, task_id)
+                           VALUES (?, ?)""",
+                        (transfer_id, sibling["id"]),
+                    )
                 self.conn.execute(
                     """UPDATE pipeline_task SET state = 'transferring',
                        selected_candidate_id = ?, forced_candidate_id = NULL,
@@ -526,7 +798,7 @@ class PipelineStore:
                 )
                 self._add_event_locked(
                     sibling["id"], sibling["subscription_id"], "transfer", sibling["state"],
-                    "transferring", "已加入覆盖该集的共享季包转存，等待稳定后自动分发",
+                    "transferring", message,
                 )
                 attached.append(sibling["id"])
         return attached
@@ -557,6 +829,27 @@ class PipelineStore:
                 except json.JSONDecodeError:
                     item[public_key] = []
             item["access_code_configured"] = bool(item.get("_access_code"))
+            item["access_code"] = str(item.get("_access_code") or "") or None
+            item["share_url"] = canonical_share_url(
+                str(item.get("url") or ""),
+                str(item.get("access_code") or ""),
+            )
+            item["shareURL"] = item["share_url"]
+            item["transfer_type"] = item.get("transfer_type") or transfer_type_for_url(item.get("url") or "")
+            if item["transfer_type"] != "share":
+                item["access_code"] = None
+                item["access_code_configured"] = False
+                item["share_url"] = item.get("url") or ""
+                item["shareURL"] = item["share_url"]
+            item["transferType"] = item["transfer_type"]
+            item["transferLabel"] = transfer_label(item["transfer_type"])
+            item["transfer_url"] = item["share_url"]
+            item["transferUrl"] = item["share_url"]
+            item["link_check_applicable"] = item["transfer_type"] == "share"
+            item["linkCheckApplicable"] = item["link_check_applicable"]
+            if not item["link_check_applicable"]:
+                item["link_state"] = "not_applicable"
+                item["linkState"] = "not_applicable"
             if not internal:
                 item.pop("_access_code", None)
             result.append(item)
@@ -781,10 +1074,11 @@ class PipelineStore:
         ).fetchone()
         if candidate is None:
             raise KeyError(candidate_id)
-        health = self.active_link_health(
+        transfer_type = candidate["transfer_type"] or transfer_type_for_url(candidate["url"])
+        health = None if transfer_type != "share" else self.active_link_health(
             resource_url_with_access(candidate["url"], candidate["_access_code"])
         )
-        if health and health["state"] == "bad":
+        if transfer_type == "share" and health and health["state"] == "bad":
             raise ValueError("已确认失效的分享链接不能转存")
         with self.conn:
             self.conn.execute("UPDATE resource_candidate SET selected = 0 WHERE task_id = ?", (task_id,))
@@ -794,7 +1088,7 @@ class PipelineStore:
             task_id,
             target,
             "search",
-            f"已选择资源：{candidate['title']}",
+            "已选择资源",
             {"selected_candidate_id": candidate_id, "forced_candidate_id": candidate_id if force else None},
             utcnow(),
         )
@@ -810,27 +1104,39 @@ class PipelineStore:
         if not row:
             return None
         result = dict(row)
+        result["access_code"] = str(result.get("_access_code") or "") or None
         result["transfer_url"] = resource_url_with_access(
-            result["url"], result.pop("_access_code", None)
+            result["url"], result["access_code"]
         )
+        result["transfer_type"] = result.get("transfer_type") or transfer_type_for_url(result["url"])
+        result.pop("_access_code", None)
         return result
 
     def find_or_create_transfer(
-        self, task_id: str, url: str, drive_id: str, target_dir: str
+        self, task_id: str, url: str, drive_id: str, target_dir: str,
+        *, reuse_unconfirmed_failure: bool = True,
     ) -> Dict[str, Any]:
         digest = resource_url_hash(url)
         share_digest = resource_share_hash(url)
+        transfer_type = transfer_type_for_url(url)
         row = self.conn.execute(
             """SELECT * FROM transfer_job
                WHERE COALESCE(share_hash, url_hash) = ? AND drive_id = ?
-               AND state NOT IN ('completed', 'failed', 'cancelled') LIMIT 1""",
-            (share_digest, drive_id),
+                 AND target_dir = ? AND transfer_type = ?
+               AND (
+                 state NOT IN ('completed', 'failed', 'cancelled') OR
+                 (? = 1 AND state = 'failed' AND failure_code IN
+                   ('share_receive_rejected', 'share_unavailable_uncertain',
+                    'provider_unconfirmed', 'duplicate_unresolved'))
+               ) LIMIT 1""",
+            (share_digest, drive_id, target_dir, transfer_type, int(reuse_unconfirmed_failure)),
         ).fetchone()
         if row is None:
             row = self.conn.execute(
                 """SELECT transfer.* FROM transfer_job transfer
                    WHERE COALESCE(transfer.share_hash, transfer.url_hash) = ?
-                     AND transfer.drive_id = ?
+                     AND transfer.drive_id = ? AND transfer.target_dir = ?
+                     AND transfer.transfer_type = ?
                      AND (
                        transfer.state = 'completed' OR (
                        transfer.state = 'failed' AND (
@@ -860,7 +1166,7 @@ class PipelineStore:
                      )
                    ORDER BY CASE transfer.state WHEN 'completed' THEN 0 ELSE 1 END,
                             transfer.updated_at DESC LIMIT 1""",
-                (share_digest, drive_id),
+                (share_digest, drive_id, target_dir, transfer_type),
             ).fetchone()
         now = iso()
         with self.conn:
@@ -869,9 +1175,9 @@ class PipelineStore:
                 self.conn.execute(
                     """INSERT INTO transfer_job
                        (id, url, url_hash, share_hash, drive_id, target_dir,
-                        state, created_at, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
-                    (transfer_id, url, digest, share_digest, drive_id, target_dir, now, now),
+                        transfer_type, state, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
+                    (transfer_id, url, digest, share_digest, drive_id, target_dir, transfer_type, now, now),
                 )
             else:
                 transfer_id = row["id"]
@@ -897,7 +1203,7 @@ class PipelineStore:
         if row is None:
             raise KeyError(transfer_id)
         result = dict(row)
-        for key in ("submit_result_json", "discovered_files_json"):
+        for key in ("submit_result_json", "discovered_files_json", "provider_file_refs_json"):
             try:
                 result[key.removesuffix("_json")] = json.loads(result.get(key) or "null")
             except json.JSONDecodeError:
@@ -915,7 +1221,7 @@ class PipelineStore:
 
     def update_transfer(self, transfer_id: str, **fields: Any) -> Dict[str, Any]:
         values = dict(fields)
-        for key in ("submit_result", "discovered_files"):
+        for key in ("submit_result", "discovered_files", "provider_file_refs"):
             if key in values:
                 values[f"{key}_json"] = json.dumps(values.pop(key), ensure_ascii=False)
         values["updated_at"] = iso()
@@ -1063,6 +1369,35 @@ class SnapshotStore:
                  )
                GROUP BY episode.tmdb_id
             ),
+            tmdb_latest_season AS (
+              SELECT tmdb_id, MAX(season) AS season
+                FROM tmdb_episode_cache
+               WHERE aired = 1 AND season > 0
+               GROUP BY tmdb_id
+            ),
+            tmdb_latest AS (
+              SELECT episode.tmdb_id, episode.season, MAX(episode.episode) AS episode
+                FROM tmdb_episode_cache episode
+                JOIN tmdb_latest_season latest
+                  ON latest.tmdb_id = episode.tmdb_id
+                 AND latest.season = episode.season
+               WHERE episode.aired = 1
+               GROUP BY episode.tmdb_id, episode.season
+            ),
+            emby_latest_season AS (
+              SELECT tmdb_id, MAX(season) AS season
+                FROM emby_episode_snapshot
+               WHERE tmdb_id IS NOT NULL AND season > 0
+               GROUP BY tmdb_id
+            ),
+            emby_latest AS (
+              SELECT episode.tmdb_id, episode.season, MAX(episode.episode) AS episode
+                FROM emby_episode_snapshot episode
+                JOIN emby_latest_season latest
+                  ON latest.tmdb_id = episode.tmdb_id
+                 AND latest.season = episode.season
+               GROUP BY episode.tmdb_id, episode.season
+            ),
             active AS (
               SELECT tmdb_id, COUNT(*) AS n
                 FROM pipeline_task
@@ -1073,10 +1408,20 @@ class SnapshotStore:
               SELECT media.*,
                      COALESCE(present.n, 0) AS present_episode_count,
                      COALESCE(expected.n, 0) AS expected_episode_count,
+                     COALESCE(expected.n, 0) > 0 AS expected_episode_count_known,
                      MAX(COALESCE(expected.n, 0) - COALESCE(present.n, 0), 0)
                        AS missing_episode_count,
                      COALESCE(active.n, 0) AS active_task_count,
                      COALESCE(tracked.n, 0) > 0 AS subscription_tracked,
+                     COALESCE(tmdb_latest.season, emby_latest.season)
+                       AS latest_episode_season,
+                     COALESCE(tmdb_latest.episode, emby_latest.episode)
+                       AS latest_episode_number,
+                     CASE
+                       WHEN tmdb_latest.tmdb_id IS NOT NULL THEN 'tmdb'
+                       WHEN emby_latest.tmdb_id IS NOT NULL THEN 'emby'
+                       ELSE NULL
+                     END AS latest_episode_source,
                      CASE
                        WHEN media.kind = 'movie' THEN 'complete'
                        WHEN COALESCE(active.n, 0) > 0 THEN 'importing'
@@ -1090,6 +1435,8 @@ class SnapshotStore:
                 LEFT JOIN present ON present.tmdb_id = media.tmdb_id
                 LEFT JOIN tracked ON tracked.tmdb_id = media.tmdb_id
                 LEFT JOIN expected ON expected.tmdb_id = media.tmdb_id
+                LEFT JOIN tmdb_latest ON tmdb_latest.tmdb_id = media.tmdb_id
+                LEFT JOIN emby_latest ON emby_latest.tmdb_id = media.tmdb_id
                 LEFT JOIN active ON active.tmdb_id = media.tmdb_id
                 {where}
             )
@@ -1113,9 +1460,13 @@ class SnapshotStore:
                 "status": item.pop("read_status"),
                 "presentEpisodeCount": int(item.pop("present_episode_count")),
                 "expectedEpisodeCount": int(item.pop("expected_episode_count")),
+                "expectedEpisodeCountKnown": bool(item.pop("expected_episode_count_known")),
                 "missingEpisodeCount": int(item.pop("missing_episode_count")),
                 "activeTaskCount": int(item.pop("active_task_count")),
                 "subscriptionTracked": bool(item.pop("subscription_tracked")),
+                "latestEpisodeSeason": item.pop("latest_episode_season"),
+                "latestEpisodeNumber": item.pop("latest_episode_number"),
+                "latestEpisodeSource": item.pop("latest_episode_source"),
             })
             items.append(item)
         next_cursor = None
@@ -1223,6 +1574,31 @@ class SnapshotStore:
             (int(tmdb_id),),
         ).fetchall()
         return {(int(row["season"]), int(row["episode"])) for row in rows}
+
+    def latest_episode(self, tmdb_id: int) -> Optional[Dict[str, Any]]:
+        """Return the latest normal-season episode from cached local snapshots.
+
+        TMDB describes the external airing state.  Emby is used only when that
+        local TMDB cache has no aired normal-season episode; neither branch
+        performs an external request.
+        """
+        for table, source, where in (
+            ("tmdb_episode_cache", "tmdb", "aired = 1"),
+            ("emby_episode_snapshot", "emby", "1 = 1"),
+        ):
+            row = self.conn.execute(
+                f"""SELECT season, episode FROM {table}
+                    WHERE tmdb_id = ? AND season > 0 AND {where}
+                    ORDER BY season DESC, episode DESC LIMIT 1""",
+                (int(tmdb_id),),
+            ).fetchone()
+            if row:
+                return {
+                    "season": int(row["season"]),
+                    "episode": int(row["episode"]),
+                    "source": source,
+                }
+        return None
 
     def cached_episodes(self, tmdb_id: int) -> List[Dict[str, Any]]:
         return [dict(row) for row in self.conn.execute(

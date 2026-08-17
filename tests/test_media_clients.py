@@ -260,19 +260,20 @@ def test_library_sync_organizer_and_telegram_notification(monkeypatch, tmp_path)
     )
     organized = asyncio.run(AutoOrganizer().organize_task_file(
         drive,
-        CloudFile("f1", "raw.mkv", "/incoming/raw.mkv", 10, False),
-        {"title": "测试/剧", "media_kind": "tv", "season": 1, "episode": 2},
+        CloudFile("f1", "牧神记.2160p.SDR.x264.30fps.AAC 2.0.mkv", "/incoming/raw.mkv", 10, False),
+        {"title": "牧神/记", "media_kind": "tv", "season": 1, "episode": 1, "tmdb_id": 236534},
         "剧集",
         "/Media",
+        {"release_date": "2024-01-01", "tmdb_id": 236534},
     ))
-    assert organized["cloudPath"].endswith("S01E02.mkv")
+    assert organized["cloudPath"] == "/Media/剧集/牧神 记 (2024) {tmdb-236534}/Season 1/牧神 记.2024.S01E01.第1集.2160p.SDR.H.264.30fps.AAC 2.0.mkv"
     drive.rename_file.assert_awaited_once()
     drive.move_file_id.assert_awaited_once()
 
     completed_drive = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="target-cid"),
         list=AsyncMock(return_value=[CloudFile(
-            "f1", "测试剧 - S01E02.mkv", "/Media/剧集/测试剧/Season 01/测试剧 - S01E02.mkv",
+            "f1", "测试剧.2024.S01E02.第2集.mkv", "/Media/剧集/测试剧 (2024) {tmdb-901}/Season 1/测试剧.2024.S01E02.第2集.mkv",
             10, False,
         )]),
         rename_file=AsyncMock(),
@@ -283,13 +284,31 @@ def test_library_sync_organizer_and_telegram_notification(monkeypatch, tmp_path)
     resumed = asyncio.run(AutoOrganizer().organize_task_file(
         completed_drive,
         CloudFile("f1", "raw.mkv", "/incoming/raw.mkv", 10, False),
-        {"title": "测试剧", "media_kind": "tv", "season": 1, "episode": 2},
+        {"title": "测试剧", "media_kind": "tv", "season": 1, "episode": 2, "tmdb_id": 901},
         "剧集",
         "/Media",
+        {"release_date": "2024-01-01", "tmdb_id": 901},
     ))
-    assert resumed["cloudPath"].endswith("S01E02.mkv")
+    assert resumed["cloudPath"].endswith("S01E02.第2集.mkv")
     completed_drive.rename_file.assert_not_awaited()
     completed_drive.move_file_id.assert_not_awaited()
+
+    movie_drive = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="movie-cid"),
+        list=AsyncMock(return_value=[]),
+        rename_file=AsyncMock(),
+        move_file_id=AsyncMock(),
+        invalidate_directory_cache=lambda _cid: None,
+    )
+    movie = asyncio.run(AutoOrganizer().organize_task_file(
+        movie_drive,
+        CloudFile("m1", "电影.2160p.HEVC.AAC 5.1.mkv", "/incoming/movie.mkv", 10, False),
+        {"title": "测试电影", "media_kind": "movie", "tmdb_id": 123456},
+        "电影",
+        "/Media",
+        {"release_date": "2024-06-01", "tmdb_id": 123456},
+    ))
+    assert movie["cloudPath"] == "/Media/电影/测试电影 (2024) {tmdb-123456}/测试电影.2024.2160p.H.265.AAC 5.1.mkv"
 
     CredentialStore.save({
         "telegram.bot.token": "bot-token",

@@ -1,0 +1,183 @@
+export const stateLabels: Record<string, string> = {
+  queued: "排队中",
+  running: "执行中",
+  waiting_user: "等待人工",
+  waiting_retry: "等待重试",
+  succeeded: "成功",
+  completed: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+};
+
+export const pipelineStageLabels: Record<string, string> = {
+  search: "检索",
+  transfer: "转存",
+  organize: "整理",
+  strm: "生成 STRM",
+  emby: "Emby 入库",
+  pending_search: "待检索",
+  searching: "检索中",
+  waiting_resource: "等待资源",
+  awaiting_selection: "待人工选源",
+  pending_transfer: "待转存",
+  transferring: "转存中",
+  pending_organize: "待整理",
+  organizing: "整理中",
+  pending_strm: "待生成 STRM",
+  generating_strm: "生成 STRM",
+  pending_emby: "待 Emby 入库",
+  awaiting_emby: "确认 Emby 入库",
+  completed: "已入库",
+  queued: "排队中",
+  starting: "启动中",
+  fetch: "检索中",
+  sync: "同步中",
+  clear: "清理中",
+  classify: "归类中",
+  reconcile: "缺集核对",
+  prewarm: "资源预热",
+};
+
+export const episodeStatusLabels: Record<string, string> = {
+  not_aired: "未播出",
+  not_in_library: "未入库",
+  pending_search: "待检索",
+  searching: "检索中",
+  waiting_resource: "等待资源",
+  awaiting_selection: "待人工选源",
+  pending_transfer: "待转存",
+  transferring: "转存中",
+  pending_organize: "待整理",
+  organizing: "整理中",
+  pending_strm: "待生成 STRM",
+  generating_strm: "生成 STRM",
+  pending_emby: "待 Emby 入库",
+  awaiting_emby: "确认 Emby 入库",
+  completed: "已入库",
+  failed: "失败",
+  cancelled: "已取消",
+};
+
+export const linkStateLabels: Record<string, string> = {
+  ok: "可用",
+  unchecked: "待检测",
+  bad: "临时失效",
+  locked: "需要访问码",
+  uncertain: "状态不确定",
+  unsupported: "格式不支持",
+  suspected_invalid: "疑似失效",
+  permanent_invalid: "永久失效",
+  no_active_source: "无有效来源",
+  not_applicable: "无需检测",
+};
+
+export const transferStateLabels: Record<string, string> = {
+  submitted: "提交成功",
+  waiting_confirmation: "等待 115 确认",
+  discovered: "已发现文件",
+  completed: "转存完成",
+  failed: "转存失败",
+  timed_out: "转存超时",
+  reconciling: "核验转存结果",
+  duplicate_unresolved: "已提示转存过，未找到文件",
+  superseded: "已由新转存替代",
+  already_received: "115 已提示转存过",
+  provider_completed: "115 已完成，等待目录文件",
+  pending: "等待转存",
+  submitting: "提交转存",
+  transferring: "转存中",
+};
+
+export const providerStateLabels: Record<string, string> = {
+  pending: "处理中",
+  completed: "已完成",
+  failed: "失败",
+  not_found: "暂未找到记录",
+  unknown: "等待确认",
+  duplicate: "结果待确认，正在核验",
+  already_received: "已提示转存过，正在核验",
+  processing: "处理中",
+  queued: "排队中",
+};
+
+export const sourceLabels: Record<string, string> = {
+  manual: "手动",
+  scheduled: "定时",
+  subscription: "订阅",
+  system: "系统",
+  migration: "迁移",
+};
+
+export const logLevelLabels: Record<string, string> = {
+  DEBUG: "调试",
+  INFO: "信息",
+  WARNING: "警告",
+  ERROR: "错误",
+  CRITICAL: "严重",
+};
+
+export const validationResultLabels: Record<string, string> = {
+  completed: "检测完成",
+  ok: "链接可用",
+  bad: "链接失效",
+  locked: "需要访问码",
+  uncertain: "状态不确定",
+  unsupported: "格式不支持",
+  restored: "已恢复",
+  share_expired: "分享已过期",
+  share_cancelled: "分享已取消",
+  pansou_blocked: "预检未通过",
+  access_code_invalid: "访问码无效",
+  credential_invalid: "115 凭证失效",
+  not_restored: "未恢复",
+  legacy_import: "历史记录导入",
+};
+
+export function stateLabel(value?: string | null): string {
+  return (value && stateLabels[value]) || value || "未知状态";
+}
+
+export function pipelineStageLabel(value?: string | null): string {
+  return (value && pipelineStageLabels[value]) || "处理中";
+}
+
+export function episodeStatusLabel(value?: string | null): string {
+  return (value && episodeStatusLabels[value]) || "状态未知";
+}
+
+export function linkStateLabel(value?: string | null): string {
+  return (value && linkStateLabels[value]) || "状态未知";
+}
+
+export function transferStateLabel(value?: string | null): string {
+  return (value && transferStateLabels[value]) || "等待确认";
+}
+
+export function providerStateLabel(value?: string | null): string {
+  return (value && providerStateLabels[value]) || "等待确认";
+}
+
+export function sourceLabel(value?: string | null): string {
+  if (!value) return "未知来源";
+  if (value.startsWith("tg:")) return `Telegram · ${value.slice(3)}`;
+  if (value === "pansou") return "PanSou";
+  if (value === "telegram") return "Telegram";
+  if (value.startsWith("manual")) return "手动";
+  if (value.startsWith("scheduled")) return "定时";
+  return sourceLabels[value] || value;
+}
+
+export function mediaTypeLabel(value?: string | null): string {
+  return ({
+    tv: "剧集",
+    movie: "电影",
+    anime: "动漫",
+    variety: "综艺",
+  } as Record<string, string>)[value || ""] || value || "未分类";
+}
+
+export function dateTimeLabel(value?: string | null): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.valueOf()) ? value : date.toLocaleString("zh-CN");
+}

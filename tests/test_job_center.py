@@ -8,7 +8,7 @@ import pytest
 
 from app.db import Database, SubscriptionRepo
 from app.domain import TaskState, resource_share_hash
-from app.job_center import JobCenter, JobReadModel, JobStore
+from app.job_center import JobCenter, JobReadModel, JobStore, _JobDeferred
 from app.pipeline_store import PipelineStore, iso, utcnow
 from app.resource_catalog import ResourceCatalog
 
@@ -56,6 +56,42 @@ def test_v14_job_deduplication_progress_and_events(tmp_path):
     ]
 
 
+def test_telegram_access_code_reconcile_job_is_deduplicated(tmp_path):
+    connection = database(tmp_path)
+
+    class Telegram:
+        def access_code_reconcile_candidates(self):
+            return {"originCount": 2, "messageCount": 1, "items": [{"telegramId": "1", "messageId": 2, "origins": []}]}
+
+    center = JobCenter(connection, SimpleNamespace(), Telegram())
+    first = center.enqueue_telegram_access_code_reconcile()
+    second = center.enqueue_telegram_access_code_reconcile()
+    assert first["originCount"] == 2
+    assert first["messageCount"] == 1
+    assert second["deduplicated"] is True
+
+
+def test_telegram_access_code_reconcile_handler_records_summary(tmp_path):
+    connection = database(tmp_path)
+
+    class Telegram:
+        def access_code_reconcile_candidates(self):
+            return {"originCount": 1, "messageCount": 1, "items": [{"telegramId": "1", "messageId": 2, "origins": []}]}
+
+        async def process_access_code_reconcile(self, items, cursor, checkpoint, cancel_check=None):
+            checkpoint(1, {"processed": 1, "corrected": 1, "cleared": 0, "review": 0, "unavailable": 0, "failed": 0})
+            return {"state": "completed", "cursor": 1, "processed": 1, "corrected": 1,
+                    "cleared": 0, "review": 0, "unavailable": 0, "failed": 0}
+
+    center = JobCenter(connection, SimpleNamespace(), Telegram())
+    job_id = center.enqueue_telegram_access_code_reconcile()["jobId"]
+    job = center.store.get(job_id)
+    asyncio.run(center._telegram_access_code_reconcile(job))
+    stored = center.store.get(job_id)
+    assert stored["progress_current"] == 1
+    assert "修正 1 个" in center.store.events(job_id)[-1]["detail"]
+
+
 def test_job_lease_recovery_safe_cancel_retry_and_retention(tmp_path):
     connection = database(tmp_path)
     store = JobStore(connection)
@@ -84,6 +120,101 @@ def test_job_lease_recovery_safe_cancel_retry_and_retention(tmp_path):
     assert store.prune() == 1
     with pytest.raises(KeyError):
         store.get(old["id"])
+
+
+def test_clear_completed_removes_jobs_and_hides_media_history(tmp_path):
+    connection = database(tmp_path)
+    subscription = {
+        "id": "clear-media-sub", "title": "清理测试剧", "tmdb_id": 91001,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    SubscriptionRepo(connection).add(subscription)
+    pipeline_store = PipelineStore(connection)
+    media_task, _ = pipeline_store.create_task(subscription, 1, 1)
+    pipeline_store.set_fields(media_task["id"], state="completed")
+    with connection:
+        connection.execute(
+            "UPDATE pipeline_task SET completed_at = ? WHERE id = ?",
+            (iso(), media_task["id"]),
+        )
+
+    store = JobStore(connection)
+    succeeded = enqueue(store, "clear-succeeded")["job"]
+    store.finish(succeeded["id"], "succeeded", "完成")
+    cancelled = enqueue(store, "clear-cancelled")["job"]
+    store.finish(cancelled["id"], "cancelled", "已取消")
+    failed = enqueue(store, "clear-failed")["job"]
+    store.finish(failed["id"], "failed", "失败", failure_code="test")
+    queued = enqueue(store, "clear-queued")["job"]
+
+    result = store.clear_completed()
+    assert result["deletedJobs"] == 2
+    assert result["hiddenMediaTasks"] == 1
+    for job_id in (succeeded["id"], cancelled["id"]):
+        with pytest.raises(KeyError):
+            store.get(job_id)
+        assert connection.execute(
+            "SELECT COUNT(*) FROM job_event WHERE job_id = ?", (job_id,)
+        ).fetchone()[0] == 0
+    assert store.get(failed["id"])["state"] == "failed"
+    assert store.get(queued["id"])["state"] == "queued"
+    assert pipeline_store.get_task(media_task["id"])["state"] == "completed"
+
+    read_model = JobReadModel(connection, SimpleNamespace(store=pipeline_store), store)
+    assert not read_model.list(module="media")["items"]
+
+    fresh_task, _ = pipeline_store.create_task(subscription, 1, 2)
+    pipeline_store.set_fields(fresh_task["id"], state="completed")
+    with connection:
+        connection.execute(
+            "UPDATE pipeline_task SET completed_at = ? WHERE id = ?",
+            (iso(), fresh_task["id"]),
+        )
+    assert [item["id"] for item in read_model.list(module="media")["items"]] == [
+        f"media:{fresh_task['id']}"
+    ]
+    assert store.clear_completed()["deletedJobs"] == 0
+
+
+def test_function_mapping_groups_pipeline_stages_and_system_jobs(tmp_path):
+    connection = database(tmp_path)
+    store = JobStore(connection)
+    read_model = JobReadModel(connection, SimpleNamespace(), store)
+
+    expected = {
+        "pending_search": "search",
+        "searching": "search",
+        "waiting_resource": "search",
+        "awaiting_selection": "search",
+        "pending_transfer": "transfer",
+        "transferring": "transfer",
+        "pending_organize": "organize",
+        "organizing": "organize",
+        "pending_strm": "strm",
+        "generating_strm": "strm",
+        "pending_emby": "emby",
+        "awaiting_emby": "emby",
+        "completed": "emby",
+    }
+    for state, function in expected.items():
+        task = {"id": f"map-{state}", "state": state}
+        assert read_model.pipeline_function(task) == function
+    assert read_model.pipeline_function({
+        "id": "map-failed", "state": "failed", "failure_stage": "organize",
+    }) == "organize"
+    assert read_model.pipeline_function({
+        "id": "map-cancelled", "state": "cancelled", "last_event_stage": "transfer",
+    }) == "transfer"
+
+    resource = store.enqueue(
+        module="resources", kind="pansou_search", title="PanSou 检索",
+        source="subscription", target_type="task", target_id="map-resource",
+    )["job"]
+    search_items = read_model.list(function="search")["items"]
+    assert any(item["id"] == f"job:{resource['id']}" for item in search_items)
+    assert all(item["function"] == "search" for item in search_items)
+    assert read_model.summary()["functions"]["search"]["queued"] >= 1
 
 
 def test_recent_index_defer_and_legacy_replacement_preserve_history(tmp_path):
@@ -349,6 +480,142 @@ def test_reconcile_parent_finishes_after_linking_nonblocking_media_tasks(tmp_pat
             await center.stop()
 
     asyncio.run(scenario())
+
+
+def test_subscription_restart_syncs_only_target_and_forces_prewarm(tmp_path):
+    connection = database(tmp_path)
+    subscription = {
+        "id": "sub-restart", "title": "重新执行测试剧", "tmdb_id": 30002,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    repo = SubscriptionRepo(connection)
+    repo.add(subscription)
+    pipeline_store = PipelineStore(connection)
+    resources = ResourceCatalog(connection)
+    old_task, _ = pipeline_store.create_task(subscription, 1, 1)
+    pipeline_store.replace_candidates(
+        old_task["id"], [{"title": "旧候选", "url": "https://115.com/s/old-history"}]
+    )
+
+    class FakePipeline:
+        def __init__(self):
+            self.subscription_repo = repo
+            self.store = pipeline_store
+            self.resources = resources
+            self.library_sync = SimpleNamespace(sync_all=AsyncMock(return_value={}))
+            self.prewarm_calls = []
+
+        async def reconcile_subscription(self, item):
+            pipeline_store.create_task(item, 1, 2)
+            return {"created": 1}
+
+        def prewarm_subscription(self, item, priority, reason, force):
+            self.prewarm_calls.append((item["id"], priority, reason, force))
+            resources.schedule_fetch(
+                "pansou", item["title"], "tv", 1,
+                priority=priority, reason=reason, force=force,
+            )
+
+        async def _process_resource_fetch(self):
+            with connection:
+                connection.execute(
+                    """UPDATE resource_fetch_job
+                          SET state = 'completed', completed_at = ?, updated_at = ?
+                        WHERE state = 'pending'""",
+                    (iso(), iso()),
+                )
+
+    pipeline = FakePipeline()
+    center = JobCenter(connection, pipeline, SimpleNamespace())
+    old_job = center.enqueue_prewarm(subscription["id"], "manual", "old_history")
+    center.store.relate(old_job["jobId"], "pipeline_task", old_task["id"], "related", "旧任务")
+    center.store.finish(old_job["jobId"], "succeeded", "旧预热已完成")
+    first = center.enqueue_subscription_restart(subscription["id"])
+    second = center.enqueue_subscription_restart(subscription["id"])
+    assert second["deduplicated"] is True
+
+    async def scenario():
+        acquired = center.store.acquire()
+        assert acquired and acquired["id"] == first["jobId"]
+        await center._execute(acquired)
+        center.store.finish(acquired["id"], "succeeded", "测试完成")
+
+    asyncio.run(scenario())
+    assert pipeline.library_sync.sync_all.await_count == 1
+    assert pipeline.prewarm_calls == [(subscription["id"], 20, "manual_restart", True)]
+    assert [task["episode"] for task in pipeline_store.list_tasks(subscription_id=subscription["id"])] == [2]
+    assert connection.execute(
+        "SELECT COUNT(*) FROM resource_candidate WHERE task_id = ?", (old_task["id"],)
+    ).fetchone()[0] == 0
+    with pytest.raises(KeyError):
+        center.store.get(old_job["jobId"])
+    stages = [event["stage"] for event in center.store.events(first["jobId"])]
+    assert {"sync_emby", "reconcile", "prewarm", "fetch"} <= set(stages)
+    relations = center.store.relations(first["jobId"])
+    assert {relation["item_type"] for relation in relations} == {
+        "pipeline_task", "resource_fetch"
+    }
+
+
+def test_subscription_history_reset_keeps_other_subscription_and_shared_resources(tmp_path):
+    connection = database(tmp_path)
+    first = {
+        "id": "sub-reset-first", "title": "当前订阅", "tmdb_id": 70001,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    second = {
+        "id": "sub-reset-second", "title": "其他订阅", "tmdb_id": 70002,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    repo = SubscriptionRepo(connection)
+    repo.add(first)
+    repo.add(second)
+    pipeline_store = PipelineStore(connection)
+    first_task, _ = pipeline_store.create_task(first, 1, 1)
+    second_task, _ = pipeline_store.create_task(second, 1, 1)
+    pipeline_store.replace_candidates(
+        first_task["id"], [{"title": "当前候选", "url": "https://115.com/s/current"}]
+    )
+    pipeline_store.replace_candidates(
+        second_task["id"], [{"title": "其他候选", "url": "https://115.com/s/other"}]
+    )
+    jobs = JobStore(connection)
+    previous = jobs.enqueue(
+        module="resources", kind="resource_prewarm", title="旧预热", source="manual",
+        target_type="subscription", target_id=first["id"], mode="old",
+    )["job"]
+    keep = jobs.enqueue(
+        module="system", kind="subscription_restart", title="重新执行订阅流程", source="manual",
+        target_type="subscription", target_id=first["id"], mode="full",
+    )["job"]
+    other_job = jobs.enqueue(
+        module="resources", kind="resource_prewarm", title="其他预热", source="manual",
+        target_type="subscription", target_id=second["id"], mode="old",
+    )["job"]
+    jobs.relate(previous["id"], "pipeline_task", first_task["id"], "related")
+    jobs.relate(other_job["id"], "pipeline_task", second_task["id"], "related")
+
+    pipeline_history = pipeline_store.clear_subscription_history(first["id"])
+    job_history = jobs.clear_subscription_history(
+        first["id"], keep_job_id=keep["id"], pipeline_task_ids=pipeline_history["taskIds"],
+    )
+
+    assert pipeline_history["tasks"] == 1
+    assert pipeline_history["candidates"] == 1
+    assert job_history["jobs"] == 1
+    with pytest.raises(KeyError):
+        pipeline_store.get_task(first_task["id"])
+    with pytest.raises(KeyError):
+        jobs.get(previous["id"])
+    assert jobs.get(keep["id"])["kind"] == "subscription_restart"
+    assert pipeline_store.get_task(second_task["id"])["subscription_id"] == second["id"]
+    assert jobs.get(other_job["id"])["target_id"] == second["id"]
+    assert connection.execute(
+        "SELECT COUNT(*) FROM resource_candidate WHERE task_id = ?", (second_task["id"],)
+    ).fetchone()[0] == 1
 
 
 def test_resource_link_check_and_permanent_recheck_restore_share(tmp_path):
@@ -617,4 +884,45 @@ def test_all_job_handlers_and_read_model_variants(tmp_path):
         read.retry("resource:child")
     with pytest.raises(ValueError):
         read.cancel("telegram:child")
+    connection.close()
+
+
+def test_telegram_parent_yields_until_child_retry_window(tmp_path):
+    connection = database(tmp_path)
+    now = iso()
+    with connection:
+        connection.execute(
+            """INSERT INTO telegram_channel
+               (id, channel_id, title, kind, trust_score, enabled,
+                access_state, created_at, updated_at)
+               VALUES ('channel-retry', '123456', '测试频道', 'public', 50, 1,
+                       'retrying', ?, ?)""",
+            (now, now),
+        )
+        connection.execute(
+            """INSERT INTO telegram_sync_job
+               (id, channel_id, mode, state, priority, limit_count,
+                next_run_at, created_at, updated_at)
+               VALUES ('child-retry', 'channel-retry', 'incremental', 'pending',
+                       50, 500, ?, ?, ?)""",
+            (iso(utcnow() + timedelta(minutes=5)), now, now),
+        )
+
+    class Telegram:
+        def enqueue_sync(self, channel_id, mode):
+            assert channel_id == "123456"
+            assert mode == "incremental"
+            return {"id": "child-retry", "created": False}
+
+    center = JobCenter(connection, SimpleNamespace(), Telegram())
+    job_id = center.enqueue_telegram_sync("123456", "incremental")["jobId"]
+    acquired = center.store.acquire()
+    with pytest.raises(_JobDeferred):
+        asyncio.run(center._execute(acquired))
+    parent = center.store.get(job_id)
+    assert parent["state"] == "queued"
+    assert parent["next_run_at"]
+    assert connection.execute(
+        "SELECT state FROM telegram_sync_job WHERE id = 'child-retry'"
+    ).fetchone()[0] == "pending"
     connection.close()

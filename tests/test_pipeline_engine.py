@@ -1,15 +1,28 @@
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+from zoneinfo import ZoneInfo
 
 from app.config import AppConfig, AppPaths
 from app.db import CloudDriveRepo, Database, MediaServerRepo, SubscriptionRepo
-from app.domain import TaskState
+from app.domain import TaskState, resource_url_hash
 from app.job_center import JobCenter
 from app.pipeline_store import iso, utcnow
-from app.services.pan115 import CloudFile, Pan115DirectoryResponseError
-from app.services.pipeline import PipelineEngine, parse_iso
+from app.services.pan115 import (
+    CloudFile,
+    Pan115DirectoryResponseError,
+    Pan115ShareReceiveRejectedError,
+)
+from app.services.pipeline import PipelineEngine, next_local_cron, parse_iso
+
+
+def test_next_local_cron_uses_local_wall_clock():
+    local = ZoneInfo("Asia/Shanghai")
+    current = datetime(2026, 8, 5, 11, 0, tzinfo=timezone.utc).astimezone(local)
+    assert next_local_cron("15 */12 * * *", current) == datetime(
+        2026, 8, 6, 0, 15, tzinfo=local
+    )
 
 
 def engine_for(tmp_path):
@@ -55,6 +68,39 @@ def movie_subscription(identifier="movie-sub"):
         "category": "电影",
         "aliases": "",
     }
+
+
+def test_selected_event_uses_current_cdn_share_url_with_access_code(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("canonical-event")
+    engine.subscription_repo.add(subscription)
+    resource_id, origin_id = engine.resources.ingest(
+        "pansou", "测试电影 2026 1080p https://115.com/s/old-share",
+        "https://115cdn.com/s/old-share", source_key="canonical:event",
+        source_name="PanSou", access_code="8888",
+    )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    engine.store.replace_candidates(task["id"], [{
+        "title": "测试电影 2026",
+        "url": "https://115.com/s/old-share",
+        "resource_id": resource_id,
+        "origin_id": origin_id,
+        "share_hash": engine.resources.conn.execute(
+            "SELECT share_hash FROM resource_item WHERE id = ?", (resource_id,)
+        ).fetchone()["share_hash"],
+        "high_confidence": True,
+        "title_matched": True,
+    }])
+    engine.store.transition(task["id"], TaskState.SEARCHING, "search", "开始检索")
+    candidate = engine.store.candidates(task["id"])[0]
+    assert candidate["access_code"] == "8888"
+    assert candidate["shareURL"] == "https://115cdn.com/s/old-share?password=8888"
+    engine.store.select_candidate(task["id"], candidate["id"])
+    event = engine.store.events(task["id"])[-1]
+    assert event["shareUrl"] == "https://115cdn.com/s/old-share?password=8888"
+    assert event["accessCode"] == "8888"
+    assert "115.com/s/old-share" not in (event["detail"] or "")
+    conn.close()
 
 
 def test_pipeline_movie_full_stage_workflow(monkeypatch, tmp_path):
@@ -159,6 +205,250 @@ def test_pipeline_movie_full_stage_workflow(monkeypatch, tmp_path):
     conn.close()
 
 
+def test_empty_share_receive_is_reconciled_and_does_not_wait_90_minutes(monkeypatch, tmp_path):
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("share-history-missing")
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou",
+        "测试电影 Test Movie 2026 1080p",
+        "https://115.com/s/share-history?password=1234",
+        source_key="pipeline:share-history",
+        source_name="PanSou", access_code="1234",
+    )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    asyncio.run(engine._search(task))
+    candidate = engine.store.selected_candidate(task["id"])
+    link_check = AsyncMock(return_value={
+        resource_url_hash(candidate["transfer_url"]): {
+            "state": "ok",
+            "expires_at": iso(utcnow() + timedelta(hours=1)),
+        }
+    })
+    monkeypatch.setattr(
+        engine,
+        "_pansou_check",
+        link_check,
+    )
+    drive_client = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="incoming"),
+        list=AsyncMock(return_value=[]),
+        offload=AsyncMock(return_value={
+            "type": "share", "share_code": "share-history", "target_cid": "incoming",
+        }),
+        share_receive_status=AsyncMock(return_value={"found": False, "state": "not_found"}),
+    )
+    monkeypatch.setattr(
+        engine,
+        "_default_drive",
+        lambda: ({"id": "drive", "name": "115"}, drive_client),
+    )
+    monkeypatch.setattr(
+        engine,
+        "_drive",
+        lambda _drive_id: ({"id": "drive", "name": "115"}, drive_client),
+    )
+    asyncio.run(engine._submit_transfer(task))
+    checked_candidate = link_check.await_args.args[0][0]
+    assert checked_candidate["_access_code"] == "1234"
+    transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
+    transfer = engine.store.get_transfer(transfer_id)
+    engine.store.update_transfer(
+        transfer["id"],
+        submitted_at=iso(utcnow() - timedelta(minutes=16)),
+        last_checked_at=iso(utcnow() - timedelta(minutes=3)),
+    )
+    asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
+    waiting = engine.store.get_task(task["id"])
+    assert waiting["state"] == TaskState.TRANSFERRING.value
+    transfer = engine.store.get_transfer(transfer_id)
+    assert transfer["receive_phase"] == "reconciling"
+    assert transfer["provider_unconfirmed_checks"] == 1
+
+    engine.store.update_transfer(
+        transfer_id,
+        deadline_at=iso(utcnow() - timedelta(seconds=1)),
+        last_checked_at=iso(utcnow() - timedelta(minutes=3)),
+    )
+    asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
+    failed = engine.store.get_task(task["id"])
+    assert failed["state"] == TaskState.FAILED.value
+    assert failed["failure_code"] == "provider_unconfirmed"
+    assert "已提示存在原转存" in failed["failure_detail"]
+    assert drive_client.share_receive_status.await_count == 2
+    retried = engine.store.retry(failed["id"])
+    assert retried["retry_transfer_id"] == transfer_id
+    asyncio.run(engine._submit_transfer(engine.store.get_task(failed["id"])))
+    replacement = engine.store.get_task(failed["id"])["transfer_job_id"]
+    assert replacement != transfer_id
+    assert engine.store.get_transfer(transfer_id)["state"] == "cancelled"
+    conn.close()
+
+
+def test_pansou_check_reuses_access_code_specific_cache(monkeypatch, tmp_path):
+    conn, engine = engine_for(tmp_path)
+    full_url = "https://115cdn.com/s/cache-code?password=8888"
+    engine.store.cache_link_health([{
+        "url": full_url,
+        "state": "ok",
+        "summary": "可用",
+        "checked_at": iso(),
+        "expires_at": iso(utcnow() + timedelta(hours=1)),
+    }])
+    monkeypatch.setattr(
+        engine,
+        "_pansou",
+        Mock(side_effect=AssertionError("有效缓存不应再次请求 PanSou")),
+    )
+
+    result = asyncio.run(engine._pansou_check([{
+        "url": "https://115cdn.com/s/cache-code",
+        "_access_code": "8888",
+        "url_hash": resource_url_hash("https://115cdn.com/s/cache-code"),
+    }]))
+
+    assert result[resource_url_hash(full_url)]["state"] == "ok"
+    conn.close()
+
+
+def test_locked_pansou_result_with_access_code_is_verified_by_115(monkeypatch, tmp_path):
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("locked-with-code")
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou",
+        "测试电影 Test Movie 2026 1080p",
+        "https://115cdn.com/s/locked-with-code",
+        source_key="pipeline:locked-with-code",
+        source_name="PanSou",
+        access_code="8888",
+    )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    asyncio.run(engine._search(task))
+    candidate = engine.store.selected_candidate(task["id"])
+    full_hash = resource_url_hash(candidate["transfer_url"])
+    link_check = AsyncMock(return_value={
+        full_hash: {
+            "state": "locked",
+            "summary": "115 需要提取码",
+            "expires_at": iso(utcnow() + timedelta(hours=12)),
+        }
+    })
+    monkeypatch.setattr(engine, "_pansou_check", link_check)
+    drive_client = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="incoming"),
+        list=AsyncMock(return_value=[]),
+        offload=AsyncMock(return_value={
+            "type": "share",
+            "share_code": "locked-with-code",
+            "target_cid": "incoming",
+            "accepted": True,
+            "provider_state": "pending",
+        }),
+    )
+    monkeypatch.setattr(
+        engine,
+        "_default_drive",
+        lambda: ({"id": "drive", "name": "115"}, drive_client),
+    )
+
+    asyncio.run(engine._submit_transfer(task))
+
+    assert link_check.await_args.args[0][0]["_access_code"] == "8888"
+    drive_client.offload.assert_awaited_once_with(
+        "https://115cdn.com/s/locked-with-code?password=8888", "/incoming"
+    )
+    assert engine.store.get_task(task["id"])["state"] == TaskState.TRANSFERRING.value
+    assert engine.store.events(task["id"])[-1]["detail"] == "115 已接受，正在核验目标目录"
+    conn.close()
+
+
+def test_locked_pansou_result_without_access_code_still_waits(monkeypatch, tmp_path):
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("locked-without-code")
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou",
+        "测试电影 Test Movie 2026 1080p",
+        "https://115cdn.com/s/locked-without-code",
+        source_key="pipeline:locked-without-code",
+        source_name="PanSou",
+    )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    asyncio.run(engine._search(task))
+    candidate = engine.store.selected_candidate(task["id"])
+    monkeypatch.setattr(
+        engine,
+        "_pansou_check",
+        AsyncMock(return_value={
+            resource_url_hash(candidate["transfer_url"]): {
+                "state": "locked",
+                "summary": "115 需要提取码",
+                "expires_at": iso(utcnow() + timedelta(hours=12)),
+            }
+        }),
+    )
+    monkeypatch.setattr(
+        engine,
+        "_default_drive",
+        Mock(side_effect=AssertionError("无访问码时不得请求 115")),
+    )
+
+    asyncio.run(engine._submit_transfer(task))
+
+    waiting = engine.store.get_task(task["id"])
+    assert waiting["state"] == TaskState.PENDING_TRANSFER.value
+    assert parse_iso(waiting["next_run_at"]) > utcnow()
+    conn.close()
+
+
+def test_rejected_season_share_is_submitted_once_and_reused(tmp_path, monkeypatch):
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("rejected-season")
+    subscription.update({"kind": "tv", "season": 1, "tmdb_id": 902, "title": "测试剧集"})
+    engine.subscription_repo.add(subscription)
+    first, _ = engine.store.create_task(subscription, 1, 1)
+    second, _ = engine.store.create_task(subscription, 1, 2)
+    url = "https://115cdn.com/s/season-pack?password=1234"
+    for task in (first, second):
+        engine.store.replace_candidates(task["id"], [{
+            "title": "测试剧集 S01E01-E12",
+            "url": url,
+            "high_confidence": True,
+            "season_matched": True,
+            "episode_matched": True,
+        }])
+        engine.store.transition(task["id"], TaskState.SEARCHING, "search", "测试")
+        engine.store.select_candidate(task["id"], engine.store.candidates(task["id"])[0]["id"])
+
+    monkeypatch.setattr(
+        engine,
+        "_pansou_check",
+        AsyncMock(return_value={}),
+    )
+    drive_client = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="incoming"),
+        list=AsyncMock(return_value=[]),
+        offload=AsyncMock(
+            side_effect=Pan115ShareReceiveRejectedError("115 拒绝接收", "4200045")
+        ),
+    )
+    monkeypatch.setattr(
+        engine,
+        "_default_drive",
+        lambda: ({"id": "drive", "name": "115"}, drive_client),
+    )
+    asyncio.run(engine._submit_transfer(engine.store.get_task(first["id"])))
+    asyncio.run(engine._submit_transfer(engine.store.get_task(second["id"])))
+    first_after = engine.store.get_task(first["id"])
+    second_after = engine.store.get_task(second["id"])
+    assert first_after["failure_code"] == "share_receive_rejected"
+    assert second_after["failure_code"] == "share_receive_rejected"
+    assert first_after["transfer_job_id"] == second_after["transfer_job_id"]
+    assert drive_client.offload.await_count == 1
+    conn.close()
+
+
 def test_directory_failure_manual_retry_resumes_only_organize(monkeypatch, tmp_path):
     conn, engine = engine_for(tmp_path)
     subscription = movie_subscription("movie-directory-retry")
@@ -196,6 +486,122 @@ def test_directory_failure_manual_retry_resumes_only_organize(monkeypatch, tmp_p
     failure = Pan115DirectoryResponseError()
     assert failure.code == "directory_response_invalid"
     assert "响应格式异常" in str(failure)
+    conn.close()
+
+
+def test_duplicate_receive_reconciliation_recovers_only_target_files(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("duplicate-reconcile")
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    transfer = engine.store.find_or_create_transfer(
+        task["id"], "https://115.com/s/duplicate", "drive", "/incoming",
+    )
+    engine.store.update_transfer(
+        transfer["id"],
+        submit_result={
+            "result": {"type": "share", "duplicate": True},
+            "duplicateSearchAt": None,
+        },
+    )
+    client = SimpleNamespace(search=AsyncMock(return_value=[
+        CloudFile("inside", "测试电影.mkv", "/incoming/测试电影.mkv", 10, False, pickcode="pc"),
+        CloudFile("outside", "测试电影 S01E02.mkv", "/Media/测试电影 S01E02.mkv", 20, False),
+        CloudFile("folder", "测试电影", "/incoming/测试电影", 0, True),
+    ]))
+
+    recovered = asyncio.run(
+        engine._recover_duplicate_received_files(
+            engine.store.get_task(task["id"]), client,
+            engine.store.get_transfer(transfer["id"]), "/incoming",
+        )
+    )
+    assert [item["id"] for item in recovered] == ["inside"]
+    assert client.search.await_count == 1
+    assert engine.store.get_transfer(transfer["id"])["submit_result"]["duplicateSearchAt"]
+    conn.close()
+
+
+def test_shared_transfer_retry_resets_group_once(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("shared-retry")
+    subscription.update({"kind": "tv", "season": 1, "tmdb_id": 902, "title": "测试剧集"})
+    engine.subscription_repo.add(subscription)
+    first, _ = engine.store.create_task(subscription, 1, 1)
+    second, _ = engine.store.create_task(subscription, 1, 2)
+    for task in (first, second):
+        engine.store.transition(task["id"], TaskState.SEARCHING, "search", "测试")
+        engine.store.transition(task["id"], TaskState.PENDING_TRANSFER, "search", "测试")
+        engine.store.transition(task["id"], TaskState.TRANSFERRING, "transfer", "测试")
+        engine.store.fail(
+            task["id"], "transfer", "transfer_failed", "115 未确认", True,
+            TaskState.PENDING_TRANSFER,
+        )
+    transfer_id = "shared-transfer"
+    now = iso()
+    conn.execute(
+        """INSERT INTO transfer_job
+           (id, url, url_hash, drive_id, target_dir, state, created_at, updated_at,
+            failure_code, receive_phase)
+           VALUES (?, ?, ?, ?, ?, 'failed', ?, ?, ?, 'failed')""",
+        (transfer_id, "https://115.com/s/shared", "shared-url", "drive", "/incoming", now, now, "transfer_failed"),
+    )
+    conn.execute(
+        """INSERT INTO transfer_job_task(transfer_job_id, task_id) VALUES (?, ?), (?, ?)""",
+        (transfer_id, first["id"], transfer_id, second["id"]),
+    )
+    conn.execute(
+        """UPDATE pipeline_task SET transfer_job_id = ?, cloud_drive_id = ?
+           WHERE id IN (?, ?)""",
+        (transfer_id, "drive", first["id"], second["id"]),
+    )
+    conn.commit()
+
+    retried = engine.store.retry(first["id"])
+    assert retried["state"] == TaskState.PENDING_TRANSFER.value
+    assert engine.store.get_task(second["id"])["state"] == TaskState.WAITING_RESOURCE.value
+    assert engine.store.get_task(first["id"])["retry_transfer_id"] == transfer_id
+    assert engine.store.get_task(second["id"])["retry_transfer_id"] is None
+    conn.close()
+
+
+def test_missing_cloud_paths_fail_before_any_115_request(monkeypatch, tmp_path):
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("cloud-path-required")
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    engine.store.transition(task["id"], TaskState.SEARCHING, "search", "测试")
+    engine.store.transition(task["id"], TaskState.PENDING_TRANSFER, "search", "测试")
+
+    def unexpected_115_request():
+        raise AssertionError("未配置目录时不得请求 115")
+
+    engine.config.tempDir = ""
+    monkeypatch.setattr(engine, "_default_drive", unexpected_115_request)
+    asyncio.run(engine._submit_transfer(task))
+    failed = engine.store.get_task(task["id"])
+    assert failed["state"] == TaskState.FAILED.value
+    assert failed["failure_code"] == "tempDir_not_configured"
+    assert "未选择 115 临时目录" in failed["failure_detail"]
+    assert engine.store.retry(task["id"])["state"] == TaskState.PENDING_TRANSFER.value
+
+    task = engine.store.get_task(task["id"])
+    engine.store.transition(task["id"], TaskState.TRANSFERRING, "transfer", "测试")
+    asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
+    assert engine.store.get_task(task["id"])["failure_code"] == "tempDir_not_configured"
+
+    retry = engine.store.retry(task["id"])
+    engine.store.transition(
+        retry["id"], TaskState.PENDING_ORGANIZE, "transfer", "测试",
+        {"cloud_file_id": "file", "cloud_path": "/raw.mkv", "cloud_drive_id": "drive"},
+    )
+    engine.config.targetDir = ""
+    monkeypatch.setattr(engine, "_drive", unexpected_115_request)
+    asyncio.run(engine._organize(engine.store.get_task(task["id"])))
+    failed = engine.store.get_task(task["id"])
+    assert failed["failure_code"] == "targetDir_not_configured"
+    assert "未选择 115 媒体目录" in failed["failure_detail"]
+    assert engine.store.retry(task["id"])["state"] == TaskState.PENDING_ORGANIZE.value
     conn.close()
 
 

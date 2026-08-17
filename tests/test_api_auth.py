@@ -121,7 +121,72 @@ def test_sensitive_exception_is_not_returned_or_logged(monkeypatch):
         client.__exit__(None, None, None)
 
 
-def test_resource_library_api_hides_access_code_and_enqueues_checks(monkeypatch):
+def test_qr_exchange_persists_drive_without_returning_cookie(monkeypatch):
+    client, csrf = authenticated_client(monkeypatch)
+    cookie = "UID=server-only; CID=cid; SEID=seid"
+    monkeypatch.setattr(
+        integrations_routes.Pan115QRLogin,
+        "exchange_cookie",
+        AsyncMock(return_value={"status": "success", "cookie": cookie, "loginApp": "web"}),
+    )
+    try:
+        created = client.post(
+            "/api/v1/drives/115/qrcode/cookie",
+            headers={"X-CSRF-Token": csrf},
+            json={"name": "扫码账号", "app": "macos", "uid": "u", "time": 1, "sign": "s"},
+        )
+        assert created.status_code == 200
+        body = created.json()
+        assert body["drive"]["name"] == "扫码账号"
+        assert body["drive"]["loginApp"] == "mac"
+        assert cookie not in created.text
+        drive_id = body["drive"]["id"]
+        stored = next(item for item in main.services.db_cloud_repo.fetch_all() if item["id"] == drive_id)
+        assert stored["configs"]["cookie"] == cookie
+        assert stored["configs"]["credentialSource"] == "qr"
+
+        updated = client.post(
+            "/api/v1/drives/115/qrcode/cookie",
+            headers={"X-CSRF-Token": csrf},
+            json={"driveId": drive_id, "app": "tv", "uid": "u2", "time": 2, "sign": "s2"},
+        )
+        assert updated.status_code == 200
+        assert updated.json()["drive"]["id"] == drive_id
+        assert updated.json()["drive"]["loginApp"] == "tv"
+        assert "server-only" not in updated.text
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_manual_pan115_cookie_write_is_rejected(monkeypatch):
+    client, csrf = authenticated_client(monkeypatch)
+    drive_id = "manual-cookie-rejected"
+    main.services.db_cloud_repo.add({
+        "id": drive_id,
+        "name": "已有账号",
+        "kind": "pan115",
+        "configs": {"cookie": "UID=old"},
+        "is_default": True,
+    })
+    try:
+        created = client.post(
+            "/api/v1/drives",
+            headers={"X-CSRF-Token": csrf},
+            json={"name": "新账号", "kind": "pan115", "pan115": {"cookie": "UID=manual"}},
+        )
+        assert created.status_code == 400
+        updated = client.put(
+            f"/api/v1/drives/{drive_id}",
+            headers={"X-CSRF-Token": csrf},
+            json={"cookie": "UID=manual"},
+        )
+        assert updated.status_code == 400
+        assert "扫码" in updated.json()["detail"]
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_resource_library_api_displays_access_code_and_enqueues_checks(monkeypatch):
     share_code = f"resource-api-{uuid.uuid4()}"
     url = f"https://115.com/s/{share_code}"
     resource_id, origin_id = main.services.pipeline.resources.ingest(
@@ -137,19 +202,16 @@ def test_resource_library_api_hides_access_code_and_enqueues_checks(monkeypatch)
         detail = client.get(f"/api/v1/resources/{resource_id}")
         assert listing.status_code == detail.status_code == 200
         assert listing.json()["total"] == 1
-        assert "8642" not in listing.text + detail.text
+        assert listing.json()["items"][0]["accessCode"] == "8642"
+        assert "password=8642" in listing.json()["items"][0]["shareURLWithAccess"]
+        assert detail.json()["accessCode"] == "8642"
+        assert "password=8642" in detail.json()["shareURLWithAccess"]
         assert detail.json()["origins"][0]["accessCodeConfigured"] is True
-
+        assert detail.json()["origins"][0]["accessCode"] == "8642"
         assert client.post(
-            f"/api/v1/resources/{resource_id}/origins/{origin_id}/reveal-access"
-        ).status_code == 403
-        revealed = client.post(
             f"/api/v1/resources/{resource_id}/origins/{origin_id}/reveal-access",
             headers=headers,
-        )
-        assert revealed.status_code == 200
-        assert revealed.headers["cache-control"] == "no-store"
-        assert revealed.json()["accessCode"] == "8642"
+        ).status_code == 404
 
         ordinary = client.post(
             "/api/v1/resources/check", headers=headers,
@@ -296,6 +358,7 @@ def test_unified_jobs_api_summary_dedupe_retry_and_cancel(monkeypatch):
     try:
         summary = client.get("/api/v1/jobs/summary")
         listing = client.get("/api/v1/jobs?module=system&limit=200")
+        functional_listing = client.get("/api/v1/jobs?function=system&limit=200")
         detail = client.get(f"/api/v1/jobs/job:{first['job']['id']}")
         tracked = client.get(
             "/api/v1/jobs/track",
@@ -304,9 +367,11 @@ def test_unified_jobs_api_summary_dedupe_retry_and_cancel(monkeypatch):
                 ("ids", "media:not-found"),
             ],
         )
-        assert summary.status_code == listing.status_code == detail.status_code == tracked.status_code == 200
+        assert summary.status_code == listing.status_code == functional_listing.status_code == detail.status_code == tracked.status_code == 200
         assert summary.json()["modules"]["system"]["queued"] >= 1
+        assert summary.json()["functions"]["system"]["queued"] >= 1
         assert any(row["id"] == f"job:{first['job']['id']}" for row in listing.json()["items"])
+        assert any(row["id"] == f"job:{first['job']['id']}" for row in functional_listing.json()["items"])
         assert detail.json()["events"][0]["toState"] == "queued"
         assert tracked.json()["items"][0]["id"] == f"job:{first['job']['id']}"
         assert tracked.json()["missingIds"] == ["media:not-found"]
@@ -336,6 +401,13 @@ def test_unified_jobs_api_summary_dedupe_retry_and_cancel(monkeypatch):
         )
         assert retried.status_code == 200
         assert retried.json()["state"] == "queued"
+
+        assert client.post("/api/v1/jobs/clear-completed").status_code == 403
+        cleared = client.post("/api/v1/jobs/clear-completed", headers=headers)
+        assert cleared.status_code == 200
+        assert cleared.json()["deletedJobs"] >= 1
+        assert client.get(f"/api/v1/jobs/job:{first['job']['id']}").status_code == 404
+        assert client.get(f"/api/v1/jobs/job:{failed['id']}").status_code == 200
     finally:
         client.__exit__(None, None, None)
         with main.services.db_conn:

@@ -23,18 +23,21 @@ except ImportError:  # pragma: no cover - the production image installs it.
     InvalidToken = ValueError
 
 from app.config import AppConfig, AppPaths, CredentialStore
-from app.domain import resource_share_hash
+from app.domain import resource_access_code, resource_share_hash
+from app.domain import transfer_type_for_url
 from app.pipeline_store import iso, utcnow
 from app.resource_catalog import ResourceCatalog
+from app.security import redact_sensitive
 
 try:
-    from telethon import TelegramClient
+    from telethon import TelegramClient, errors as telegram_errors
     from telethon.errors import FloodWaitError, SessionPasswordNeededError
     from telethon.sessions import StringSession
     from telethon.tl.functions.messages import CheckChatInviteRequest
     from telethon.tl.types import ChatInviteAlready, PeerChannel
 except ImportError:  # pragma: no cover
     TelegramClient = None
+    telegram_errors = None
     FloodWaitError = SessionPasswordNeededError = RuntimeError
     StringSession = CheckChatInviteRequest = ChatInviteAlready = PeerChannel = None
 
@@ -50,6 +53,14 @@ SHARE_RE = re.compile(
     r"115cdn\.cn|anxia\.com)/s/[A-Za-z0-9_-]+(?:\?[^\s<>'\"]*)?|code115://[A-Za-z0-9_-]+",
     re.I,
 )
+DOWNLOAD_RE = re.compile(
+    r"ed2k://[^\s<>'\"]+|magnet:\?[^\s<>'\"]+",
+    re.I,
+)
+URL_BOUNDARY_RE = re.compile(
+    r"(?:https?://|code115://)[^\s<>'\"]+",
+    re.I,
+)
 HOSTED_115_RE = re.compile(
     r"(?:https?://)?(?:www\.)?(?:115\.com|115\.cn|115cdn\.com|115p\.com|"
     r"115cdn\.cn|anxia\.com)(?:/[^\s<>'\"]*)?",
@@ -59,20 +70,44 @@ ACCESS_RE = re.compile(
     r"(?:提取码|访问码|密码|口令|pwd|password)\s*[:：=]?\s*([A-Za-z0-9]{4,12})",
     re.I,
 )
+URL_ACCESS_RE = re.compile(
+    r"(?i)([?&](?:password|pwd|passcode|access[_-]?code|accesscode|p)=)[^&#\s]+"
+)
 RECENT_INDEX_BATCH_SIZE = 100
 RECENT_INDEX_PAGE_DELAY_SECONDS = 2
 CHANNEL_ENTITY_CACHE_SECONDS = 600
+# A transient Telegram/proxy outage must not permanently disable a channel.
+# Keep retries sparse so a broken proxy does not create a request storm.
+TELEGRAM_SYNC_RETRY_DELAYS_SECONDS = (300, 900, 1800, 3600, 21600)
+TERMINAL_CHANNEL_ERROR_CODES = {
+    "channel_inaccessible", "channel_invalid", "channel_removed", "channel_banned",
+}
+
+
+@dataclass(frozen=True)
+class TelegramShareReference:
+    """One normalized 115 share observed in a Telegram message."""
+
+    url: str
+    access_code: Optional[str] = None
+    carrier: str = "body"
+    transfer_type: str = "share"
 
 
 @dataclass(frozen=True)
 class TelegramLinkExtraction:
     """Safe, in-memory classification of one Telegram message's links."""
 
-    share_urls: List[str]
+    references: List[TelegramShareReference]
     body_count: int = 0
     entity_count: int = 0
     button_count: int = 0
     unresolved_115_count: int = 0
+
+    @property
+    def share_urls(self) -> List[str]:
+        """Compatibility view retained for existing index callers."""
+        return [item.url for item in self.references]
 
 
 def _safe_mode(path: Path, mode: int) -> None:
@@ -140,6 +175,7 @@ class TelegramSourceService:
         self._qr_waiter: Optional[asyncio.Task] = None
         self._lock = asyncio.Lock()
         self._channel_entities: Dict[str, tuple[float, Any]] = {}
+        self.restore_error: Optional[str] = None
 
     def _credentials(self) -> tuple[int, str]:
         raw_id = (CredentialStore.get("telegram.user.api_id") or "").strip()
@@ -160,6 +196,34 @@ class TelegramSourceService:
             "SELECT * FROM telegram_account_state WHERE id = 1"
         ).fetchone()
         state = dict(row) if row else {"status": "logged_out"}
+        channel_health = self.conn.execute(
+            """SELECT
+                 SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END) AS total,
+                 SUM(CASE WHEN enabled = 1 AND access_state = 'error' THEN 1 ELSE 0 END) AS errors,
+                 SUM(CASE WHEN enabled = 1 AND access_state = 'retrying' THEN 1 ELSE 0 END) AS retrying,
+                 MAX(CASE WHEN enabled = 1 THEN last_success_at END) AS last_success_at,
+                 MAX(CASE WHEN enabled = 1 THEN last_attempt_at END) AS last_attempt_at,
+                 MIN(CASE WHEN enabled = 1 AND access_state = 'retrying'
+                          THEN next_retry_at END) AS next_retry_at,
+                 MAX(CASE WHEN enabled = 1 THEN consecutive_failures ELSE 0 END)
+                   AS consecutive_failures
+               FROM telegram_channel"""
+        ).fetchone()
+        channel_count = int(channel_health["total"] or 0) if channel_health else 0
+        channel_error_count = int(channel_health["errors"] or 0) if channel_health else 0
+        channel_retrying_count = int(channel_health["retrying"] or 0) if channel_health else 0
+        if channel_error_count:
+            channel_status = "error"
+        elif channel_retrying_count:
+            channel_status = "retrying"
+        else:
+            channel_status = "ok"
+        channel_issue = self.conn.execute(
+            """SELECT last_error_code, last_failure_code FROM telegram_channel
+               WHERE enabled = 1
+                 AND (last_error_code IS NOT NULL OR last_failure_code IS NOT NULL)
+               ORDER BY updated_at DESC LIMIT 1"""
+        ).fetchone()
         return {
             "configured": self.configured(),
             "status": state.get("status") or "logged_out",
@@ -169,6 +233,18 @@ class TelegramSourceService:
             "floodWaitUntil": state.get("flood_wait_until"),
             "lastErrorCode": state.get("last_error_code"),
             "updatedAt": state.get("updated_at"),
+            "channelHealth": channel_status,
+            "channelCount": channel_count,
+            "channelErrorCount": channel_error_count,
+            "channelRetryingCount": channel_retrying_count,
+            "lastChannelErrorCode": channel_issue["last_error_code"] if channel_issue else None,
+            "lastSuccessAt": channel_health["last_success_at"] if channel_health else None,
+            "lastAttemptAt": channel_health["last_attempt_at"] if channel_health else None,
+            "nextRetryAt": channel_health["next_retry_at"] if channel_health else None,
+            "consecutiveFailures": int(channel_health["consecutive_failures"] or 0)
+            if channel_health else 0,
+            "lastFailureCode": channel_issue["last_failure_code"]
+            if channel_issue else None,
         }
 
     def _save_state(self, **values: Any) -> None:
@@ -237,7 +313,12 @@ class TelegramSourceService:
         return proxy
 
     async def restore(self) -> bool:
-        if not self.configured() or not self.sessions.load():
+        self.restore_error = None
+        session = self.sessions.load()
+        if not self.configured() or not session:
+            if self.configured() and self.sessions.session_path.exists():
+                self.restore_error = "session_invalid"
+                self._save_state(status="failed", last_error_code=self.restore_error)
             return False
         async with self._lock:
             if self.client and await self.client.is_user_authorized():
@@ -246,6 +327,7 @@ class TelegramSourceService:
             if not await client.is_user_authorized():
                 await client.disconnect()
                 self.sessions.clear()
+                self.restore_error = "session_invalid"
                 self._save_state(status="logged_out", last_error_code="session_invalid")
                 return False
             self.client = client
@@ -268,7 +350,7 @@ class TelegramSourceService:
             try:
                 self.client = await self._make_client()
                 if await self.client.is_user_authorized():
-                    await self._persist_authorized(self.client)
+                    await self._persist_authorized(self.client, recover_channels=True)
                     return {"status": "completed", "expiresAt": None}
                 self._qr = await asyncio.wait_for(
                     self.client.qr_login(), timeout=15
@@ -329,7 +411,7 @@ class TelegramSourceService:
     async def _wait_for_qr(self) -> None:
         try:
             await self._qr.wait(timeout=130)
-            await self._persist_authorized(self.client)
+            await self._persist_authorized(self.client, recover_channels=True)
         except SessionPasswordNeededError:
             self._save_state(status="needs_2fa", last_error_code=None)
         except asyncio.TimeoutError:
@@ -348,10 +430,12 @@ class TelegramSourceService:
         except Exception as exc:
             logger.warning("Telegram 2FA failed: %s", type(exc).__name__)
             raise ValueError("两步验证密码错误") from None
-        await self._persist_authorized(self.client)
+        await self._persist_authorized(self.client, recover_channels=True)
         return self.account_state()
 
-    async def _persist_authorized(self, client: Any) -> None:
+    async def _persist_authorized(
+        self, client: Any, *, recover_channels: bool = False,
+    ) -> None:
         me = await client.get_me()
         self.sessions.save(client.session.save())
         display_name = " ".join(
@@ -363,6 +447,22 @@ class TelegramSourceService:
             username=getattr(me, "username", None), user_id=str(getattr(me, "id", "")),
             qr_token_hash=None, qr_expires_at=None, last_error_code=None,
         )
+        if not recover_channels:
+            return
+        now = iso()
+        terminal_codes = sorted(TERMINAL_CHANNEL_ERROR_CODES)
+        marks = ",".join("?" for _ in terminal_codes)
+        with self.conn:
+            self.conn.execute(
+                f"""UPDATE telegram_channel
+                       SET access_state = 'retrying', next_retry_at = ?,
+                           consecutive_failures = 0, last_error_code = NULL,
+                           last_failure_code = NULL, updated_at = ?
+                     WHERE enabled = 1 AND access_state = 'error'
+                       AND COALESCE(last_failure_code, last_error_code, '')
+                           NOT IN ({marks})""",
+                (now, now, *terminal_codes),
+            )
 
     async def logout(self) -> None:
         async with self._lock:
@@ -577,14 +677,67 @@ class TelegramSourceService:
             )
         return {"id": job_id, "created": True}
 
+    def recover_sync_jobs(self) -> int:
+        """Return child sync records abandoned by a previous process to the queue.
+
+        The unified JobCenter owns the parent job, but the Telegram domain
+        record has its own lease.  A process restart must clear that lease even
+        when its timestamp has not elapsed yet; otherwise the recovered parent
+        would wait forever on a child that belonged to the dead process.
+        """
+        now = iso()
+        with self.conn:
+            return self.conn.execute(
+                """UPDATE telegram_sync_job
+                   SET state = 'pending', lease_until = NULL,
+                       next_run_at = ?, failure_code = NULL, updated_at = ?
+                   WHERE state = 'running'""",
+                (now, now),
+            ).rowcount
+
+    def requeue_sync_job(
+        self, job_id: str, next_run_at: Optional[str] = None,
+        error_code: Optional[str] = None,
+    ) -> bool:
+        """Release one child after a bounded network operation times out."""
+        now = iso()
+        scheduled = next_run_at or now
+        with self.conn:
+            changed = self.conn.execute(
+                """UPDATE telegram_sync_job
+                   SET state = 'pending', lease_until = NULL,
+                       next_run_at = ?, attempt_count = attempt_count + 1,
+                       failure_code = ?,
+                       updated_at = ?
+                   WHERE id = ? AND state = 'running'""",
+                (scheduled, error_code, now, job_id),
+            ).rowcount
+            if changed and error_code:
+                self.conn.execute(
+                    """UPDATE telegram_channel
+                       SET access_state = 'retrying', last_error_code = ?,
+                           last_failure_code = ?, next_retry_at = ?,
+                           consecutive_failures = consecutive_failures + 1,
+                           last_attempt_at = ?, updated_at = ?
+                       WHERE id = (SELECT channel_id FROM telegram_sync_job WHERE id = ?)""",
+                    (error_code, error_code, scheduled, now, now, job_id),
+                )
+        return bool(changed)
+
     def enqueue_due_incremental(self) -> int:
         cutoff = iso(utcnow() - timedelta(minutes=10))
         rows = self.conn.execute(
             """SELECT id FROM telegram_channel
-               WHERE enabled = 1 AND access_state = 'available'
+               WHERE enabled = 1 AND access_state IN ('available', 'retrying')
                  AND (last_synced_at IS NULL OR last_synced_at <= ?)
+                 AND (next_retry_at IS NULL OR next_retry_at <= ?)
+                 AND NOT EXISTS (
+                       SELECT 1 FROM telegram_recent_index_channel recent
+                        WHERE recent.channel_id = telegram_channel.id
+                          AND recent.state IN ('pending', 'running')
+                 )
                ORDER BY COALESCE(last_synced_at, created_at) LIMIT 10""",
-            (cutoff,),
+            (cutoff, iso()),
         ).fetchall()
         return sum(int(self.enqueue_sync(row["id"])["created"]) for row in rows)
 
@@ -733,7 +886,8 @@ class TelegramSourceService:
         now = iso()
         row = self.conn.execute(
             """SELECT run.*, channel.channel_id AS telegram_id, channel.username,
-                      channel.title, channel.trust_score, channel.enabled
+                      channel.title, channel.trust_score, channel.enabled,
+                      channel.consecutive_failures AS channel_failures
                FROM telegram_recent_index_channel AS run
                JOIN telegram_channel AS channel ON channel.id = run.channel_id
                WHERE run.parent_job_id = ? AND run.state = 'pending'
@@ -765,13 +919,15 @@ class TelegramSourceService:
                     (iso(), run["id"]),
                 )
                 self.conn.execute(
-                    """UPDATE telegram_channel SET title = ?, username = ?, updated_at = ?
+                    """UPDATE telegram_channel SET title = ?, username = ?,
+                       last_attempt_at = ?, updated_at = ?
                        WHERE id = ?""",
-                    (live_title, live_username, iso(), run["channel_id"]),
+                    (live_title, live_username, iso(), iso(), run["channel_id"]),
                 )
 
             since_at = datetime.fromisoformat(run["since_at"])
             cursor = int(run.get("cursor_max_id") or 0)
+            newest_message_id = int(run.get("newest_message_id") or 0)
             processed = resources = unique_resources = duplicates = 0
             body_links = entity_links = button_links = unresolved_115 = 0
             oldest_message_at = run.get("oldest_message_at")
@@ -789,6 +945,7 @@ class TelegramSourceService:
                     break
                 processed += 1
                 message_id = int(message.id)
+                newest_message_id = max(newest_message_id, message_id)
                 next_cursor = message_id
                 oldest_message_at = message_date.isoformat()
                 text = str(
@@ -809,17 +966,15 @@ class TelegramSourceService:
                     # Only Telegram's explicit deleted-message signal may disable
                     # an existing origin.
                     continue
-                access_code = self._extract_access_code(text)
-                if not access_code and getattr(message, "reply_to_msg_id", None):
-                    reply = await client.get_messages(entity, ids=message.reply_to_msg_id)
-                    access_code = self._extract_access_code(
-                        str(getattr(reply, "message", None) or "")
-                    )
+                references = await self._references_with_fallback_code(
+                    client, entity, message, text, extracted,
+                )
                 message_row_id = self._save_message(run["channel_id"], message, text, len(urls))
                 source_url = (
                     f"https://t.me/{live_username}/{message.id}" if live_username else None
                 )
-                for share_url in urls:
+                for reference in references:
+                    share_url = reference.url
                     share_hash = resource_share_hash(share_url)
                     existed = self.conn.execute(
                         "SELECT id FROM resource_item WHERE share_hash = ?", (share_hash,)
@@ -828,7 +983,9 @@ class TelegramSourceService:
                         "telegram", text[:512] or live_title, share_url,
                         source_key=f"telegram:{run['telegram_id']}:{share_hash}",
                         source_name=live_title, source_url=source_url,
-                        access_code=access_code, published_at=message_date.isoformat(),
+                        access_code=reference.access_code,
+                        transfer_type=reference.transfer_type,
+                        published_at=message_date.isoformat(),
                         trust_score=int(run.get("trust_score") or 50),
                         metadata={
                             "telegramMessageId": message_row_id,
@@ -875,6 +1032,7 @@ class TelegramSourceService:
             with self.conn:
                 self.conn.execute(
                     """UPDATE telegram_recent_index_channel SET state = ?, cursor_max_id = ?,
+                       newest_message_id = ?,
                        processed_count = processed_count + ?, resource_count = resource_count + ?,
                        unique_resource_count = unique_resource_count + ?, duplicate_count = duplicate_count + ?,
                        body_link_count = body_link_count + ?, entity_link_count = entity_link_count + ?,
@@ -883,6 +1041,7 @@ class TelegramSourceService:
                        completed_at = ?, updated_at = ? WHERE id = ?""",
                     (
                         "cancelled" if cancelled else "completed" if completed else "pending", next_cursor,
+                        newest_message_id,
                         processed, resources, unique_resources, duplicates,
                         body_links, entity_links, button_links, unresolved_115,
                         oldest_message_at,
@@ -890,6 +1049,21 @@ class TelegramSourceService:
                         iso() if completed or cancelled else None, iso(), run["id"],
                     ),
                 )
+                if completed:
+                    completed_at = iso()
+                    self.conn.execute(
+                        """UPDATE telegram_channel
+                              SET last_message_id = MAX(last_message_id, ?),
+                                  last_synced_at = ?, access_state = 'available',
+                                  last_error_code = NULL, last_failure_code = NULL,
+                                  consecutive_failures = 0, next_retry_at = NULL,
+                                  last_success_at = ?, updated_at = ?
+                            WHERE id = ?""",
+                        (
+                            newest_message_id, completed_at, completed_at,
+                            completed_at, run["channel_id"],
+                        ),
+                    )
             if progress:
                 progress(processed)
             result = self.recent_index_status(parent_job_id)
@@ -903,48 +1077,89 @@ class TelegramSourceService:
             return result
         except FloodWaitError as exc:
             delay = max(1, int(getattr(exc, "seconds", 60)))
+            retry_at = iso(utcnow() + timedelta(seconds=delay))
             with self.conn:
                 self.conn.execute(
                     """UPDATE telegram_recent_index_channel SET state = 'pending',
                        next_run_at = ?, last_error_code = 'flood_wait', updated_at = ? WHERE id = ?""",
-                    (iso(utcnow() + timedelta(seconds=delay)), iso(), run["id"]),
+                    (retry_at, iso(), run["id"]),
+                )
+                self.conn.execute(
+                    """UPDATE telegram_channel SET access_state = 'retrying',
+                       next_retry_at = ?, last_error_code = 'flood_wait',
+                       last_failure_code = 'flood_wait',
+                       consecutive_failures = consecutive_failures + 1,
+                       last_attempt_at = ?, updated_at = ? WHERE id = ?""",
+                    (retry_at, iso(), iso(), run["channel_id"]),
                 )
             return self.recent_index_status(parent_job_id)
         except ValueError:
             raise
         except Exception as exc:
-            attempts = int(run.get("attempt_count") or 0) + 1
-            retry_at = iso(utcnow() + timedelta(seconds=30))
+            failure_kind, failure_code = self._classify_sync_error(exc)
+            failures = int(run.get("channel_failures") or 0) + 1
+            delay = TELEGRAM_SYNC_RETRY_DELAYS_SECONDS[
+                min(failures - 1, len(TELEGRAM_SYNC_RETRY_DELAYS_SECONDS) - 1)
+            ]
+            retry_at = iso(utcnow() + timedelta(seconds=delay))
+            retrying = failure_kind == "temporary"
             with self.conn:
                 self.conn.execute(
                     """UPDATE telegram_recent_index_channel SET state = ?, next_run_at = ?,
                        last_error_code = ?, updated_at = ? WHERE id = ?""",
                     (
-                        "failed" if attempts >= 3 else "pending",
-                        None if attempts >= 3 else retry_at,
-                        type(exc).__name__.lower(), iso(), run["id"],
+                        "pending" if retrying else "failed",
+                        retry_at if retrying else None,
+                        failure_code, iso(), run["id"],
                     ),
                 )
+                self.conn.execute(
+                    """UPDATE telegram_channel SET access_state = ?,
+                       next_retry_at = ?, last_error_code = ?, last_failure_code = ?,
+                       consecutive_failures = ?, last_attempt_at = ?, updated_at = ?
+                       WHERE id = ?""",
+                    (
+                        "retrying" if retrying else "error",
+                        retry_at if retrying else None,
+                        "sync_retrying" if retrying else failure_code,
+                        failure_code, failures, iso(), iso(), run["channel_id"],
+                    ),
+                )
+            if failure_kind == "auth":
+                with self.conn:
+                    self.conn.execute(
+                        """UPDATE telegram_channel SET access_state = 'error',
+                           last_error_code = 'session_invalid',
+                           last_failure_code = 'session_invalid',
+                           next_retry_at = NULL, updated_at = ?
+                           WHERE enabled = 1""",
+                        (iso(),),
+                    )
+                self._save_state(status="logged_out", last_error_code="session_invalid")
             return self.recent_index_status(parent_job_id)
 
     async def process_one_sync(
         self,
         progress: Optional[Callable[[int], None]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
+        job_id: Optional[str] = None,
     ) -> bool:
         now = iso()
-        row = self.conn.execute(
-            """SELECT job.*, channel.channel_id AS telegram_id,
-                      channel.username, channel.title, channel.trust_score,
-                      channel.last_message_id
-               FROM telegram_sync_job job
-               JOIN telegram_channel channel ON channel.id = job.channel_id
-               WHERE job.state = 'pending'
-                 AND (job.next_run_at IS NULL OR job.next_run_at <= ?)
-                 AND (job.lease_until IS NULL OR job.lease_until <= ?)
-               ORDER BY job.priority, job.created_at LIMIT 1""",
-            (now, now),
-        ).fetchone()
+        query = """SELECT job.*, channel.channel_id AS telegram_id,
+                          channel.username, channel.title, channel.trust_score,
+                          channel.last_message_id
+                   FROM telegram_sync_job job
+                   JOIN telegram_channel channel ON channel.id = job.channel_id
+                   WHERE job.state = 'pending'
+                     AND (job.next_run_at IS NULL OR job.next_run_at <= ?)
+                     AND (job.lease_until IS NULL OR job.lease_until <= ?)"""
+        params: List[Any] = [now, now]
+        if job_id:
+            query += " AND job.id = ?"
+            params.append(job_id)
+        else:
+            query += " ORDER BY job.priority, job.created_at LIMIT 1"
+        row = self.conn.execute(query, params).fetchone()
         if not row:
             return False
         job = dict(row)
@@ -954,12 +1169,18 @@ class TelegramSourceService:
                    lease_until = ?, updated_at = ? WHERE id = ?""",
                 (iso(utcnow() + timedelta(minutes=10)), now, job["id"]),
             )
+            self.conn.execute(
+                """UPDATE telegram_channel SET last_attempt_at = ?, updated_at = ?
+                   WHERE id = ?""",
+                (now, now, job["channel_id"]),
+            )
         try:
             await self._sync_channel(job, progress, cancel_check)
             with self.conn:
                 self.conn.execute(
                     """UPDATE telegram_sync_job SET state = 'completed',
-                       lease_until = NULL, completed_at = ?, updated_at = ?
+                       lease_until = NULL, failure_code = NULL,
+                       completed_at = ?, updated_at = ?
                        WHERE id = ?""",
                     (iso(), iso(), job["id"]),
                 )
@@ -972,24 +1193,106 @@ class TelegramSourceService:
                 self.conn.execute(
                     """UPDATE telegram_sync_job SET state = 'pending',
                        lease_until = NULL, next_run_at = ?, attempt_count = attempt_count + 1,
-                       updated_at = ? WHERE id = ?""",
+                       failure_code = 'flood_wait', updated_at = ? WHERE id = ?""",
                     (until, iso(), job["id"]),
+                )
+                self.conn.execute(
+                    """UPDATE telegram_channel SET access_state = 'retrying',
+                       next_retry_at = ?, last_error_code = 'flood_wait',
+                       last_failure_code = 'flood_wait',
+                       consecutive_failures = consecutive_failures + 1,
+                       updated_at = ? WHERE id = ?""",
+                    (until, iso(), job["channel_id"]),
                 )
             return True
         except Exception as exc:
             logger.warning("Telegram channel sync failed: %s", type(exc).__name__)
+            attempt = int(job.get("attempt_count") or 0) + 1
+            failure_kind, failure_code = self._classify_sync_error(exc)
+            if failure_kind == "temporary":
+                delay = TELEGRAM_SYNC_RETRY_DELAYS_SECONDS[
+                    min(attempt - 1, len(TELEGRAM_SYNC_RETRY_DELAYS_SECONDS) - 1)
+                ]
+                retry_at = iso(utcnow() + timedelta(seconds=delay))
+                with self.conn:
+                    self.conn.execute(
+                        """UPDATE telegram_sync_job SET state = 'pending',
+                           lease_until = NULL, next_run_at = ?,
+                           attempt_count = ?, failure_code = ?, updated_at = ?
+                           WHERE id = ?""",
+                        (retry_at, attempt, failure_code, iso(), job["id"]),
+                    )
+                    self.conn.execute(
+                        """UPDATE telegram_channel SET access_state = 'retrying',
+                           last_error_code = 'sync_retrying', last_failure_code = ?,
+                           next_retry_at = ?, consecutive_failures = ?,
+                           updated_at = ? WHERE id = ?""",
+                        (failure_code, retry_at, attempt, iso(), job["channel_id"]),
+                    )
+                return True
             with self.conn:
                 self.conn.execute(
                     """UPDATE telegram_sync_job SET state = 'failed', lease_until = NULL,
-                       attempt_count = attempt_count + 1, updated_at = ? WHERE id = ?""",
-                    (iso(), job["id"]),
+                       attempt_count = ?, failure_code = ?, updated_at = ? WHERE id = ?""",
+                    (attempt, failure_code, iso(), job["id"]),
                 )
                 self.conn.execute(
                     """UPDATE telegram_channel SET access_state = 'error',
-                       last_error_code = 'sync_failed', updated_at = ? WHERE id = ?""",
-                    (iso(), job["channel_id"]),
+                       last_error_code = ?, last_failure_code = ?,
+                       next_retry_at = NULL, consecutive_failures = ?,
+                       updated_at = ? WHERE id = ?""",
+                    (failure_code, failure_code, attempt, iso(), job["channel_id"]),
                 )
+            if failure_kind == "auth":
+                with self.conn:
+                    self.conn.execute(
+                        """UPDATE telegram_channel SET access_state = 'error',
+                           last_error_code = 'session_invalid',
+                           last_failure_code = 'session_invalid',
+                           next_retry_at = NULL, updated_at = ?
+                           WHERE enabled = 1""",
+                        (iso(),),
+                    )
+                self._save_state(status="logged_out", last_error_code="session_invalid")
             return True
+
+    @staticmethod
+    def _telethon_error_types(*names: str) -> tuple[type[BaseException], ...]:
+        if telegram_errors is None:
+            return ()
+        return tuple(
+            error_type for name in names
+            if isinstance((error_type := getattr(telegram_errors, name, None)), type)
+        )
+
+    @classmethod
+    def _classify_sync_error(cls, exc: BaseException) -> tuple[str, str]:
+        channel_errors = cls._telethon_error_types(
+            "ChannelPrivateError", "ChannelInvalidError", "ChatAdminRequiredError",
+        )
+        auth_errors = cls._telethon_error_types(
+            "AuthKeyUnregisteredError", "SessionRevokedError",
+            "UserDeactivatedError", "UserDeactivatedBanError",
+        )
+        temporary_errors = cls._telethon_error_types(
+            "ServerError", "RpcCallFailError", "TimedOutError",
+            "InterdcCallErrorError", "InterdcCallRichErrorError",
+        )
+        if channel_errors and isinstance(exc, channel_errors):
+            return "channel", "channel_inaccessible"
+        if auth_errors and isinstance(exc, auth_errors):
+            return "auth", "session_invalid"
+        if isinstance(exc, (ConnectionError, TimeoutError, OSError, EOFError)):
+            return "temporary", "telegram_connection_error"
+        if temporary_errors and isinstance(exc, temporary_errors):
+            return "temporary", "telegram_server_error"
+        # Unknown errors are deliberately retried with a capped six-hour
+        # backoff. Only explicit auth/channel errors may permanently pause.
+        return "temporary", f"telegram_{type(exc).__name__.lower()}"
+
+    @classmethod
+    def _is_temporary_sync_error(cls, exc: BaseException) -> bool:
+        return cls._classify_sync_error(exc)[0] == "temporary"
 
     async def _sync_channel(
         self,
@@ -1035,7 +1338,8 @@ class TelegramSourceService:
                 or getattr(message, "text", None)
                 or ""
             )
-            urls = self._extract_links(message, text).share_urls
+            extracted = self._extract_links(message, text)
+            urls = extracted.share_urls
             if not urls:
                 if processed % 100 == 0:
                     if progress:
@@ -1044,14 +1348,12 @@ class TelegramSourceService:
                         break
                     await asyncio.sleep(2)
                 continue
-            access_code = self._extract_access_code(text)
-            if not access_code and getattr(message, "reply_to_msg_id", None):
-                reply = await client.get_messages(entity, ids=message.reply_to_msg_id)
-                access_code = self._extract_access_code(
-                    str(getattr(reply, "message", None) or "")
-                )
+            references = await self._references_with_fallback_code(
+                client, entity, message, text, extracted,
+            )
             message_row_id = self._save_message(job["channel_id"], message, text, len(urls))
-            for share_url in urls:
+            for reference in references:
+                share_url = reference.url
                 source_url = (
                     f"https://t.me/{live_username}/{message.id}"
                     if live_username else None
@@ -1060,7 +1362,9 @@ class TelegramSourceService:
                     "telegram", text[:512] or live_title, share_url,
                     source_key=f"{job['telegram_id']}:{message.id}:{resource_share_hash(share_url)}",
                     source_name=live_title, source_url=source_url,
-                    access_code=access_code, published_at=message.date.isoformat(),
+                    access_code=reference.access_code,
+                    transfer_type=reference.transfer_type,
+                    published_at=message.date.isoformat(),
                     trust_score=int(job.get("trust_score") or 50),
                     metadata={
                         "telegramMessageId": message_row_id,
@@ -1088,8 +1392,10 @@ class TelegramSourceService:
             self.conn.execute(
                 """UPDATE telegram_channel SET last_message_id = ?,
                    last_synced_at = ?, access_state = 'available',
-                   last_error_code = NULL, updated_at = ? WHERE id = ?""",
-                (max_message_id, iso(), iso(), job["channel_id"]),
+                   last_error_code = NULL, last_failure_code = NULL,
+                   consecutive_failures = 0, next_retry_at = NULL,
+                   last_success_at = ?, updated_at = ? WHERE id = ?""",
+                (max_message_id, iso(), iso(), iso(), job["channel_id"]),
             )
             self.conn.execute(
                 """INSERT INTO telegram_sync_event
@@ -1121,12 +1427,84 @@ class TelegramSourceService:
 
     @classmethod
     def _share_values(cls, value: Any) -> List[str]:
+        return [item.url for item in cls._share_references(value, "body")]
+
+    @staticmethod
+    def _trim_share_url(value: str) -> str:
+        # Telegram captions frequently put a closing punctuation mark right
+        # after a hidden URL.  It is presentation text, not part of the
+        # share/password query.
+        return str(value or "").rstrip("\u3002，；、,.!?！？:：;)]}>")
+
+    @classmethod
+    def _nearby_access_code(
+        cls, clean: str, start: int, end: int, next_start: int,
+        previous_end: int = 0,
+    ) -> Optional[str]:
+        """Find an explicitly-labelled code adjacent to one share only."""
+        direct = resource_access_code(clean[start:end])
+        if direct:
+            return direct
+        after = clean[end:next_start][:96]
+        before = clean[max(previous_end, start - 96):start]
+        match = ACCESS_RE.search(after)
+        if match:
+            return match.group(1)
+        # A code before a link is only unambiguous when it is the final
+        # labelled token immediately before that link.  This prevents the
+        # code belonging to the previous URL from leaking to the next one.
+        match = re.search(
+            rf"{ACCESS_RE.pattern}\s*$", before,
+        )
+        if match:
+            return match.group(1)
+        return None
+
+    @classmethod
+    def _share_references(
+        cls, value: Any, carrier: str,
+    ) -> List[TelegramShareReference]:
         clean = cls._clean_link_text(value)
-        return [
-            match.group(0) if match.group(0).lower().startswith(("http://", "https://", "code115://"))
-            else f"https://{match.group(0)}"
-            for match in SHARE_RE.finditer(clean)
-        ]
+        matches = list(SHARE_RE.finditer(clean))
+        url_boundaries = list(URL_BOUNDARY_RE.finditer(clean))
+        references: List[TelegramShareReference] = []
+        for index, match in enumerate(matches):
+            raw = cls._trim_share_url(match.group(0))
+            url = raw if raw.lower().startswith(("http://", "https://", "code115://")) else f"https://{raw}"
+            next_start = len(clean)
+            previous_end = 0
+            for boundary in url_boundaries:
+                if boundary.start() > match.start():
+                    next_start = min(next_start, boundary.start())
+                elif boundary.end() <= match.start():
+                    previous_end = max(previous_end, boundary.end())
+            references.append(TelegramShareReference(
+                url=url,
+                access_code=(
+                    resource_access_code(url)
+                    or cls._nearby_access_code(
+                        clean, match.start(), match.end(), next_start, previous_end,
+                    )
+                ),
+                carrier=carrier,
+                transfer_type="share",
+            ))
+        return references
+
+    @classmethod
+    def _resource_references(cls, value: Any, carrier: str) -> List[TelegramShareReference]:
+        """Extract 115 shares and 115 offline-download URLs together."""
+        references = cls._share_references(value, carrier)
+        clean = cls._clean_link_text(value)
+        for match in DOWNLOAD_RE.finditer(clean):
+            raw = cls._trim_share_url(match.group(0))
+            transfer_type = transfer_type_for_url(raw)
+            if transfer_type not in {"ed2k", "magnet"}:
+                continue
+            references.append(TelegramShareReference(
+                url=raw, carrier=carrier, transfer_type=transfer_type,
+            ))
+        return references
 
     @classmethod
     def _unresolved_115_values(cls, value: Any) -> List[str]:
@@ -1163,13 +1541,15 @@ class TelegramSourceService:
 
     @classmethod
     def _extract_links(cls, message: Any, text: str) -> TelegramLinkExtraction:
-        body_values = cls._share_values(text)
+        body_references = cls._resource_references(text, "body")
         unresolved = set(cls._unresolved_115_values(text))
-        entity_values: List[str] = []
-        button_values: List[str] = []
+        entity_references: List[TelegramShareReference] = []
+        button_references: List[TelegramShareReference] = []
         for entity in getattr(message, "entities", None) or []:
             explicit = getattr(entity, "url", None)
-            entity_values.extend(cls._share_values(explicit or cls._entity_text(text, entity)))
+            entity_references.extend(cls._resource_references(
+                explicit or cls._entity_text(text, entity), "entity"
+            ))
             unresolved.update(cls._unresolved_115_values(explicit or cls._entity_text(text, entity)))
 
         def collect_buttons(value: Any) -> None:
@@ -1179,16 +1559,33 @@ class TelegramSourceService:
                 return
             url = getattr(value, "url", None)
             if url:
-                button_values.extend(cls._share_values(url))
+                button_references.extend(cls._resource_references(url, "button"))
                 unresolved.update(cls._unresolved_115_values(url))
 
         collect_buttons(getattr(message, "buttons", None) or [])
-        all_values = body_values + entity_values + button_values
+        all_references = body_references + entity_references + button_references
+        # The same URL is commonly exposed once as visible text, once as an
+        # entity and once as a button.  Keep one source reference while
+        # preferring whichever duplicate carries an access code.
+        deduped: Dict[str, TelegramShareReference] = {}
+        for reference in all_references:
+            key = resource_share_hash(reference.url)
+            previous = deduped.get(key)
+            if (
+                previous is None
+                or (reference.access_code and not previous.access_code)
+                or (
+                    reference.access_code
+                    and previous.carrier == "body"
+                    and reference.carrier != "body"
+                )
+            ):
+                deduped[key] = reference
         return TelegramLinkExtraction(
-            share_urls=list(dict.fromkeys(all_values)),
-            body_count=len(body_values),
-            entity_count=len(entity_values),
-            button_count=len(button_values),
+            references=list(deduped.values()),
+            body_count=len(body_references),
+            entity_count=len(entity_references),
+            button_count=len(button_references),
             unresolved_115_count=len(unresolved),
         )
 
@@ -1197,10 +1594,474 @@ class TelegramSourceService:
         """Compatibility surface for older callers and tests."""
         return cls._extract_links(message, text).share_urls
 
+    @classmethod
+    def _extract_access_code(cls, text: str) -> Optional[str]:
+        clean = cls._clean_link_text(text)
+        url_spans = [match.span() for match in URL_BOUNDARY_RE.finditer(clean)]
+        for match in ACCESS_RE.finditer(clean):
+            if any(start <= match.start() and match.end() <= end for start, end in url_spans):
+                continue
+            return match.group(1)
+        return None
+
+    async def _references_with_fallback_code(
+        self, client: Any, entity: Any, message: Any, text: str,
+        extracted: TelegramLinkExtraction,
+    ) -> List[TelegramShareReference]:
+        """Apply body/reply codes only when one share can be identified."""
+        references = list(extracted.references)
+        if len(references) != 1 or references[0].access_code or references[0].transfer_type != "share":
+            return references
+        # A generic body/reply code is only safe when the message contains no
+        # other provider URL.  Otherwise a Baidu/迅雷/夸克 pwd must never leak
+        # into the single 115 reference.
+        values = [text]
+        for link_entity in getattr(message, "entities", None) or []:
+            values.append(
+                getattr(link_entity, "url", None)
+                or self._entity_text(text, link_entity)
+            )
+        def collect_button_values(value: Any) -> None:
+            if isinstance(value, (list, tuple)):
+                for nested in value:
+                    collect_button_values(nested)
+                return
+            button_url = getattr(value, "url", None)
+            if button_url:
+                values.append(button_url)
+        collect_button_values(getattr(message, "buttons", None) or [])
+        clean_values = [self._clean_link_text(value) for value in values if value]
+        non_115_urls = [
+            match.group(0) for clean in clean_values
+            for match in URL_BOUNDARY_RE.finditer(clean)
+            if not self._is_115_share_url(match.group(0))
+        ]
+        if non_115_urls:
+            return references
+        access_code = self._extract_access_code(text)
+        if not access_code and getattr(message, "reply_to_msg_id", None):
+            reply = await client.get_messages(entity, ids=message.reply_to_msg_id)
+            reply_text = str(getattr(reply, "message", None)
+                             or getattr(reply, "raw_text", None)
+                             or getattr(reply, "text", None) or "")
+            reply_urls = [
+                match.group(0) for match in URL_BOUNDARY_RE.finditer(
+                    self._clean_link_text(reply_text)
+                )
+                if not self._is_115_share_url(match.group(0))
+            ]
+            if not reply_urls:
+                access_code = self._extract_access_code(reply_text)
+        if not access_code:
+            return references
+        return [TelegramShareReference(
+            url=references[0].url, access_code=access_code,
+            carrier=references[0].carrier,
+        )]
+
     @staticmethod
-    def _extract_access_code(text: str) -> Optional[str]:
-        match = ACCESS_RE.search(text or "")
-        return match.group(1) if match else None
+    def _is_115_share_url(value: str) -> bool:
+        parsed = urlsplit(str(value or "").strip())
+        if parsed.scheme.lower() == "code115":
+            return True
+        host = (parsed.hostname or "").lower().removeprefix("www.")
+        return host in {
+            "115.com", "115.cn", "115cdn.com", "115p.com",
+            "115cdn.cn", "anxia.com",
+        } and parsed.path.lower().startswith("/s/")
+
+    def access_code_backfill_candidates(self) -> Dict[str, Any]:
+        """Return only existing Telegram origins whose code is missing.
+
+        The lookup is deliberately local.  It never creates resources and it
+        only schedules rows for which the stored Telegram message can be
+        mapped back to an accessible channel/message id.
+        """
+        rows = self.conn.execute(
+            """SELECT origin.id AS origin_id, origin.resource_id, item.share_hash,
+                      origin.metadata_json, origin.source_key, origin.source_url,
+                      item.share_url
+                 FROM resource_origin AS origin
+                 JOIN resource_item AS item ON item.id = origin.resource_id
+                WHERE origin.provider = 'telegram'
+                  AND origin.enabled = 1
+                  AND NULLIF(TRIM(COALESCE(origin.access_code, '')), '') IS NULL
+                ORDER BY origin.first_seen_at, origin.id"""
+        ).fetchall()
+        items: List[Dict[str, Any]] = []
+        for row in rows:
+            metadata: Dict[str, Any]
+            try:
+                value = json.loads(row["metadata_json"] or "{}")
+                metadata = value if isinstance(value, dict) else {}
+            except (TypeError, ValueError):
+                metadata = {}
+            message_row_id = str(metadata.get("telegramMessageId") or "").strip()
+            message = None
+            if message_row_id:
+                message = self.conn.execute(
+                    """SELECT message.channel_id, message.message_id,
+                              channel.channel_id AS telegram_id
+                         FROM telegram_message AS message
+                         JOIN telegram_channel AS channel ON channel.id = message.channel_id
+                        WHERE message.id = ?""",
+                    (message_row_id,),
+                ).fetchone()
+            # A few early rows only retained the Telegram source URL.  Recover
+            # their message id locally when possible; never guess from the
+            # share hash or query Telegram for a search.
+            if not message and row["source_url"]:
+                try:
+                    bits = [part for part in urlsplit(row["source_url"]).path.split("/") if part]
+                    message_id = int(bits[-1]) if bits and bits[-1].isdigit() else 0
+                    channel_hint = bits[-2] if len(bits) > 1 else ""
+                except (TypeError, ValueError):
+                    message_id = 0
+                    channel_hint = ""
+                if message_id:
+                    message = self.conn.execute(
+                        """SELECT message.channel_id, message.message_id,
+                                  channel.channel_id AS telegram_id
+                             FROM telegram_message AS message
+                             JOIN telegram_channel AS channel ON channel.id = message.channel_id
+                            WHERE message.message_id = ?
+                              AND (channel.username = ? OR channel.channel_id = ?)
+                            LIMIT 1""",
+                        (message_id, channel_hint, channel_hint),
+                    ).fetchone()
+            if not message:
+                continue
+            items.append({
+                "originId": row["origin_id"],
+                "resourceId": row["resource_id"],
+                "shareHash": row["share_hash"],
+                "shareUrl": row["share_url"],
+                "telegramId": str(message["telegram_id"]),
+                "messageId": int(message["message_id"]),
+            })
+        items.sort(key=lambda item: (item["telegramId"], item["messageId"], item["originId"]))
+        total = int(len(rows))
+        return {
+            "missingOrigins": total,
+            "recoverableMessages": len(items),
+            "items": items,
+        }
+
+    def access_code_reconcile_candidates(self) -> Dict[str, Any]:
+        """Build a stable list of every readable Telegram origin to recheck.
+
+        Rows are grouped by the original Telegram message so one API read can
+        correct several 115 origins from a multi-link post.
+        """
+        rows = self.conn.execute(
+            """SELECT origin.id AS origin_id, origin.resource_id, item.share_hash,
+                      item.share_url, origin.metadata_json, origin.source_key,
+                      origin.source_url
+                 FROM resource_origin origin
+                 JOIN resource_item item ON item.id = origin.resource_id
+                WHERE origin.provider = 'telegram' AND origin.enabled = 1
+                ORDER BY origin.first_seen_at, origin.id"""
+        ).fetchall()
+        grouped: Dict[tuple[str, int], Dict[str, Any]] = {}
+        for row in rows:
+            try:
+                metadata = json.loads(row["metadata_json"] or "{}")
+                metadata = metadata if isinstance(metadata, dict) else {}
+            except (TypeError, ValueError):
+                metadata = {}
+            message = None
+            message_row_id = str(metadata.get("telegramMessageId") or "").strip()
+            if message_row_id:
+                message = self.conn.execute(
+                    """SELECT message.message_id, channel.channel_id AS telegram_id
+                         FROM telegram_message message
+                         JOIN telegram_channel channel ON channel.id = message.channel_id
+                        WHERE message.id = ?""",
+                    (message_row_id,),
+                ).fetchone()
+            if not message and row["source_url"]:
+                parts = [part for part in urlsplit(row["source_url"]).path.split("/") if part]
+                message_id = int(parts[-1]) if parts and parts[-1].isdigit() else 0
+                hint = parts[-2] if len(parts) > 1 else ""
+                if message_id:
+                    message = self.conn.execute(
+                        """SELECT message.message_id, channel.channel_id AS telegram_id
+                             FROM telegram_message message
+                             JOIN telegram_channel channel ON channel.id = message.channel_id
+                            WHERE message.message_id = ?
+                              AND (channel.username = ? OR channel.channel_id = ?)
+                            LIMIT 1""",
+                        (message_id, hint, hint),
+                    ).fetchone()
+            if not message:
+                continue
+            key = (str(message["telegram_id"]), int(message["message_id"]))
+            group = grouped.setdefault(key, {
+                "telegramId": key[0], "messageId": key[1], "origins": []
+            })
+            group["origins"].append({
+                "originId": row["origin_id"], "resourceId": row["resource_id"],
+                "shareHash": row["share_hash"], "shareUrl": row["share_url"],
+            })
+        items = sorted(grouped.values(), key=lambda item: (item["telegramId"], item["messageId"]))
+        return {
+            "originCount": len(rows), "messageCount": len(items), "items": items,
+        }
+
+    def access_code_reconcile_status(self) -> Dict[str, Any]:
+        current = self.conn.execute(
+            """SELECT id, state, stage, metadata_json, created_at, updated_at,
+                      completed_at, failure_code
+                 FROM job_run WHERE kind = 'telegram_access_code_reconcile'
+                ORDER BY created_at DESC LIMIT 1"""
+        ).fetchone()
+        candidates = self.access_code_reconcile_candidates()
+        if not current:
+            return {
+                "jobId": None, "state": "idle",
+                "originCount": candidates["originCount"],
+                "messageCount": candidates["messageCount"],
+                "processed": 0, "corrected": 0, "cleared": 0,
+                "review": 0, "unavailable": 0, "failed": 0,
+            }
+        try:
+            metadata = json.loads(current["metadata_json"] or "{}")
+            metadata = metadata if isinstance(metadata, dict) else {}
+        except (TypeError, ValueError):
+            metadata = {}
+        return {
+            "jobId": current["id"], "state": current["state"],
+            "stage": current["stage"], "createdAt": current["created_at"],
+            "updatedAt": current["updated_at"], "completedAt": current["completed_at"],
+            "failureCode": current["failure_code"],
+            "originCount": int(metadata.get("originCount") or candidates["originCount"]),
+            "messageCount": int(metadata.get("messageCount") or candidates["messageCount"]),
+            "processed": int(metadata.get("processed") or 0),
+            "corrected": int(metadata.get("corrected") or 0),
+            "cleared": int(metadata.get("cleared") or 0),
+            "review": int(metadata.get("review") or 0),
+            "unavailable": int(metadata.get("unavailable") or 0),
+            "failed": int(metadata.get("failed") or 0),
+        }
+
+    def access_code_backfill_status(self) -> Dict[str, Any]:
+        current = self.conn.execute(
+            """SELECT id, state, stage, metadata_json, created_at, updated_at,
+                      completed_at, failure_code, failure_detail
+                 FROM job_run WHERE kind = 'telegram_access_code_backfill'
+                ORDER BY created_at DESC LIMIT 1"""
+        ).fetchone()
+        candidates = self.access_code_backfill_candidates()
+        if not current:
+            return {
+                "jobId": None, "state": "idle",
+                "missingOrigins": candidates["missingOrigins"],
+                "recoverableMessages": candidates["recoverableMessages"],
+                "processed": 0, "recovered": 0, "noCode": 0,
+                "unavailable": 0, "failed": 0,
+            }
+        metadata = {}
+        try:
+            parsed = json.loads(current["metadata_json"] or "{}")
+            metadata = parsed if isinstance(parsed, dict) else {}
+        except (TypeError, ValueError):
+            pass
+        return {
+            "jobId": current["id"], "state": current["state"],
+            "stage": current["stage"], "createdAt": current["created_at"],
+            "updatedAt": current["updated_at"], "completedAt": current["completed_at"],
+            "failureCode": current["failure_code"],
+            "missingOrigins": int(metadata.get("missingOrigins") or candidates["missingOrigins"]),
+            "recoverableMessages": int(metadata.get("recoverableMessages") or candidates["recoverableMessages"]),
+            "processed": int(metadata.get("processed") or 0),
+            "recovered": int(metadata.get("recovered") or 0),
+            "noCode": int(metadata.get("noCode") or 0),
+            "unavailable": int(metadata.get("unavailable") or 0),
+            "failed": int(metadata.get("failed") or 0),
+        }
+
+    async def process_access_code_backfill(
+        self,
+        items: List[Dict[str, Any]],
+        cursor: int,
+        checkpoint: Callable[[int, Dict[str, int]], None],
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> Dict[str, Any]:
+        """Read existing messages in bounded batches and fill missing codes."""
+        stats = {"processed": 0, "recovered": 0, "noCode": 0,
+                 "unavailable": 0, "failed": 0}
+        total = len(items)
+        try:
+            client = await self._authorized_client()
+            while cursor < total:
+                if cancel_check and cancel_check():
+                    return {"state": "cancelled", "cursor": cursor, **stats}
+                batch = items[cursor:cursor + RECENT_INDEX_BATCH_SIZE]
+                groups: Dict[str, List[Dict[str, Any]]] = {}
+                for item in batch:
+                    groups.setdefault(str(item["telegramId"]), []).append(item)
+                for telegram_id, group in groups.items():
+                    entity = await self._channel_entity(client, telegram_id)
+                    message_ids = [int(item["messageId"]) for item in group]
+                    fetched = await client.get_messages(entity, ids=message_ids)
+                    if not isinstance(fetched, (list, tuple)):
+                        fetched = [fetched] if fetched is not None else []
+                    by_id = {
+                        int(getattr(message, "id")): message
+                        for message in fetched if getattr(message, "id", None) is not None
+                    }
+                    for item in group:
+                        message = by_id.get(int(item["messageId"]))
+                        stats["processed"] += 1
+                        if not message or self._is_deleted_message(message):
+                            stats["unavailable"] += 1
+                            continue
+                        text = str(
+                            getattr(message, "message", None)
+                            or getattr(message, "raw_text", None)
+                            or getattr(message, "text", None)
+                            or ""
+                        )
+                        extracted = self._extract_links(message, text)
+                        references = await self._references_with_fallback_code(
+                            client, entity, message, text, extracted,
+                        )
+                        target_hash = str(item["shareHash"])
+                        match = next(
+                            (reference for reference in references
+                             if resource_share_hash(reference.url) == target_hash
+                             and reference.access_code),
+                            None,
+                        )
+                        if match and self.catalog.update_origin_access_code(
+                            str(item["originId"]), str(match.access_code), match.url,
+                        ):
+                            stats["recovered"] += 1
+                        else:
+                            stats["noCode"] += 1
+                cursor += len(batch)
+                checkpoint(cursor, stats)
+                if cursor < total:
+                    await asyncio.sleep(RECENT_INDEX_PAGE_DELAY_SECONDS)
+            return {"state": "completed", "cursor": cursor, **stats}
+        except ValueError as exc:
+            if str(exc) == "Telegram 用户账号未登录":
+                return {"state": "waiting_user", "errorCode": "telegram_not_authorized",
+                        "cursor": cursor, **stats}
+            raise
+
+    async def process_access_code_reconcile(
+        self,
+        items: List[Dict[str, Any]],
+        cursor: int,
+        checkpoint: Callable[[int, Dict[str, int]], None],
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> Dict[str, Any]:
+        """Re-read existing messages and isolate each provider's code.
+
+        A message is fetched once even when it contains several 115 origins.
+        We never create a resource here; the operation only updates rows that
+        were already present when the job was created.
+        """
+        stats = {
+            "processed": 0, "corrected": 0, "cleared": 0, "review": 0,
+            "unavailable": 0, "failed": 0,
+        }
+        try:
+            client = await self._authorized_client()
+            while cursor < len(items):
+                if cancel_check and cancel_check():
+                    return {"state": "cancelled", "cursor": cursor, **stats}
+                batch = items[cursor:cursor + RECENT_INDEX_BATCH_SIZE]
+                for item in batch:
+                    if cancel_check and cancel_check():
+                        return {"state": "cancelled", "cursor": cursor, **stats}
+                    telegram_id = str(item["telegramId"])
+                    entity = await self._channel_entity(client, telegram_id)
+                    fetched = await client.get_messages(entity, ids=int(item["messageId"]))
+                    message = fetched[0] if isinstance(fetched, (list, tuple)) and fetched else fetched
+                    if not message or self._is_deleted_message(message):
+                        for origin in item.get("origins") or []:
+                            self.catalog.mark_origin_access_review(
+                                str(origin["originId"]), "source_unavailable"
+                            )
+                            stats["unavailable"] += 1
+                        stats["processed"] += 1
+                        continue
+                    text = str(
+                        getattr(message, "message", None)
+                        or getattr(message, "raw_text", None)
+                        or getattr(message, "text", None) or ""
+                    )
+                    extracted = self._extract_links(message, text)
+                    references = await self._references_with_fallback_code(
+                        client, entity, message, text, extracted,
+                    )
+                    by_hash = {
+                        resource_share_hash(reference.url): reference
+                        for reference in references
+                    }
+                    for origin in item.get("origins") or []:
+                        reference = by_hash.get(str(origin["shareHash"]))
+                        if reference and reference.access_code:
+                            if self.catalog.set_origin_access_code_state(
+                                str(origin["originId"]), str(reference.access_code),
+                                "configured", reference.url,
+                            ):
+                                stats["corrected"] += 1
+                        else:
+                            self.catalog.set_origin_access_code_state(
+                                str(origin["originId"]), None, "needs_review",
+                                str(origin.get("shareUrl") or ""),
+                            )
+                            stats["cleared"] += 1
+                            stats["review"] += 1
+                    stats["processed"] += 1
+                cursor += len(batch)
+                checkpoint(cursor, stats)
+                if cursor < len(items):
+                    await asyncio.sleep(RECENT_INDEX_PAGE_DELAY_SECONDS)
+            return {"state": "completed", "cursor": cursor, **stats}
+        except ValueError as exc:
+            if str(exc) == "Telegram 用户账号未登录":
+                return {"state": "waiting_user", "errorCode": "telegram_not_authorized",
+                        "cursor": cursor, **stats}
+            raise
+        except Exception as exc:
+            kind, code = self._classify_sync_error(exc)
+            if kind == "auth":
+                return {"state": "waiting_user", "errorCode": code,
+                        "cursor": cursor, **stats}
+            if kind == "temporary":
+                delay = getattr(exc, "seconds", None)
+                try:
+                    delay_seconds = max(5, int(delay)) if delay is not None else 300
+                except (TypeError, ValueError):
+                    delay_seconds = 300
+                return {
+                    "state": "waiting_retry", "errorCode": code,
+                    "nextRunAt": iso(utcnow() + timedelta(seconds=delay_seconds)),
+                    "cursor": cursor, **stats,
+                }
+            stats["failed"] += 1
+            raise
+        except Exception as exc:
+            kind, code = self._classify_sync_error(exc)
+            if kind == "auth":
+                return {"state": "waiting_user", "errorCode": code,
+                        "cursor": cursor, **stats}
+            if kind == "temporary":
+                delay = getattr(exc, "seconds", None)
+                try:
+                    delay_seconds = max(5, int(delay)) if delay is not None else 300
+                except (TypeError, ValueError):
+                    delay_seconds = 300
+                return {
+                    "state": "waiting_retry", "errorCode": code,
+                    "nextRunAt": iso(utcnow() + timedelta(seconds=delay_seconds)),
+                    "cursor": cursor, **stats,
+                }
+            raise
 
     def _save_message(self, channel_id: str, message: Any, text: str, count: int) -> str:
         row = self.conn.execute(
@@ -1209,7 +2070,9 @@ class TelegramSourceService:
         ).fetchone()
         record_id = row["id"] if row else str(uuid.uuid4())
         now = iso()
-        excerpt = re.sub(ACCESS_RE, lambda m: m.group(0).replace(m.group(1), "****"), text)[:4096]
+        excerpt = re.sub(ACCESS_RE, lambda m: m.group(0).replace(m.group(1), "****"), text)
+        excerpt = URL_ACCESS_RE.sub(r"\1[REDACTED]", excerpt)
+        excerpt = redact_sensitive(excerpt)[:4096]
         message_date = getattr(message, "date", None)
         if message_date is None:
             raise ValueError("Telegram 消息缺少时间")

@@ -368,7 +368,53 @@ def test_recent_index_aggregates_repeated_channel_source(monkeypatch, tmp_path):
     conn.close()
 
 
-def test_auth_restore_two_factor_logout_and_sync_failure(monkeypatch, tmp_path):
+def test_recent_index_completion_advances_incremental_watermark(monkeypatch, tmp_path):
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    now = datetime.now(timezone.utc)
+    messages = [
+        SimpleNamespace(
+            id=message_id, date=now - timedelta(minutes=offset), edit_date=None,
+            message="普通消息", entities=[], buttons=[], reply_to_msg_id=None,
+        )
+        for offset, message_id in enumerate((105, 104, 103))
+    ]
+    service.client = FakeTelegramClient(messages)
+    service.upsert_channels([service._channel_preview(service.client.entity, "available")])
+    channel_id = service.channels()[0]["id"]
+    with conn:
+        conn.execute(
+            """UPDATE telegram_channel SET last_message_id = 50,
+               access_state = 'retrying', last_error_code = 'sync_retrying'
+               WHERE id = ?""",
+            (channel_id,),
+        )
+    service.prepare_recent_index("watermark-parent", (now - timedelta(days=30)).isoformat())
+
+    result = asyncio.run(service.process_recent_index_chunk("watermark-parent"))
+
+    assert result["state"] == "completed"
+    channel = conn.execute(
+        """SELECT last_message_id, last_synced_at, last_success_at, access_state,
+                  consecutive_failures, next_retry_at, last_failure_code
+             FROM telegram_channel WHERE id = ?""",
+        (channel_id,),
+    ).fetchone()
+    assert channel["last_message_id"] == 105
+    assert channel["last_synced_at"]
+    assert channel["last_success_at"]
+    assert channel["access_state"] == "available"
+    assert channel["consecutive_failures"] == 0
+    assert channel["next_retry_at"] is None
+    assert channel["last_failure_code"] is None
+    run = conn.execute(
+        """SELECT newest_message_id FROM telegram_recent_index_channel
+           WHERE parent_job_id = 'watermark-parent'"""
+    ).fetchone()
+    assert run["newest_message_id"] == 105
+    conn.close()
+
+
+def test_auth_restore_two_factor_logout_and_unknown_sync_retry(monkeypatch, tmp_path):
     conn, service = telegram_service(monkeypatch, tmp_path)
     client = FakeTelegramClient()
     service.sessions.save("existing-session")
@@ -390,8 +436,12 @@ def test_auth_restore_two_factor_logout_and_sync_failure(monkeypatch, tmp_path):
         service, "_sync_channel", AsyncMock(side_effect=RuntimeError("network"))
     )
     assert asyncio.run(service.process_one_sync()) is True
-    failed = conn.execute("SELECT state FROM telegram_sync_job").fetchone()["state"]
-    assert failed == "failed"
+    child = conn.execute(
+        "SELECT state, failure_code FROM telegram_sync_job"
+    ).fetchone()
+    assert child["state"] == "pending"
+    assert child["failure_code"] == "telegram_runtimeerror"
+    assert service.account_state()["channelHealth"] == "retrying"
 
     asyncio.run(service.logout())
     assert service.account_state()["status"] == "logged_out"
@@ -400,6 +450,105 @@ def test_auth_restore_two_factor_logout_and_sync_failure(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="未登录"):
         asyncio.run(service._authorized_client())
     asyncio.run(service.close())
+    conn.close()
+
+
+def test_explicit_channel_error_is_terminal(monkeypatch, tmp_path):
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    service.client = FakeTelegramClient()
+    service.upsert_channels([service._channel_preview(service.client.entity, "available")])
+    channel = service.channels()[0]
+    service.enqueue_sync(channel["id"])
+    monkeypatch.setattr(
+        service, "_sync_channel", AsyncMock(side_effect=RuntimeError("private"))
+    )
+    monkeypatch.setattr(
+        service, "_classify_sync_error",
+        lambda _exc: ("channel", "channel_inaccessible"),
+    )
+
+    assert asyncio.run(service.process_one_sync()) is True
+    child = conn.execute(
+        "SELECT state, failure_code FROM telegram_sync_job"
+    ).fetchone()
+    state = conn.execute(
+        "SELECT access_state, last_failure_code FROM telegram_channel"
+    ).fetchone()
+    assert (child["state"], child["failure_code"]) == (
+        "failed", "channel_inaccessible",
+    )
+    assert (state["access_state"], state["last_failure_code"]) == (
+        "error", "channel_inaccessible",
+    )
+    conn.close()
+
+
+def test_authorized_login_recovers_only_non_terminal_channels(monkeypatch, tmp_path):
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    client = FakeTelegramClient()
+    service.upsert_channels([service._channel_preview(client.entity, "available")])
+    channel_id = service.channels()[0]["id"]
+    with conn:
+        conn.execute(
+            """UPDATE telegram_channel SET access_state = 'error',
+               last_error_code = 'sync_failed', last_failure_code = 'sync_failed'
+               WHERE id = ?""",
+            (channel_id,),
+        )
+
+    asyncio.run(service._persist_authorized(client, recover_channels=True))
+    recovered = conn.execute(
+        """SELECT access_state, next_retry_at, consecutive_failures,
+                  last_failure_code FROM telegram_channel WHERE id = ?""",
+        (channel_id,),
+    ).fetchone()
+    assert recovered["access_state"] == "retrying"
+    assert recovered["next_retry_at"]
+    assert recovered["consecutive_failures"] == 0
+    assert recovered["last_failure_code"] is None
+
+    with conn:
+        conn.execute(
+            """UPDATE telegram_channel SET access_state = 'error',
+               last_error_code = 'channel_inaccessible',
+               last_failure_code = 'channel_inaccessible' WHERE id = ?""",
+            (channel_id,),
+        )
+    asyncio.run(service._persist_authorized(client, recover_channels=True))
+    assert conn.execute(
+        "SELECT access_state FROM telegram_channel WHERE id = ?", (channel_id,)
+    ).fetchone()[0] == "error"
+    conn.close()
+
+
+def test_temporary_sync_failure_retries_without_disabling_channel(monkeypatch, tmp_path):
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    service.client = FakeTelegramClient()
+    service.upsert_channels([service._channel_preview(service.client.entity, "available")])
+    channel = service.channels()[0]
+    queued = service.enqueue_sync(channel["id"])
+    monkeypatch.setattr(
+        service, "_sync_channel",
+        AsyncMock(side_effect=RuntimeError("无法连接 Telegram，请检查系统设置中的代理地址")),
+    )
+
+    assert asyncio.run(service.process_one_sync()) is True
+    child = conn.execute(
+        "SELECT state, next_run_at, attempt_count FROM telegram_sync_job WHERE id = ?",
+        (queued["id"],),
+    ).fetchone()
+    assert child["state"] == "pending"
+    assert child["next_run_at"]
+    assert child["attempt_count"] == 1
+    channel_row = conn.execute(
+        "SELECT access_state, last_error_code FROM telegram_channel WHERE id = ?",
+        (channel["id"],),
+    ).fetchone()
+    assert channel_row["access_state"] == "retrying"
+    assert channel_row["last_error_code"] == "sync_retrying"
+    state = service.account_state()
+    assert state["channelHealth"] == "retrying"
+    assert state["channelRetryingCount"] == 1
     conn.close()
 
 

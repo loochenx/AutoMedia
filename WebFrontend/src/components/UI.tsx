@@ -1,4 +1,42 @@
-import type { ReactNode } from "react";
+import { type ChangeEvent, type InputHTMLAttributes, type ReactNode, useEffect, useRef, useState } from "react";
+
+/**
+ * Keeps the locally composed value while an IME is active. URL-backed filters
+ * otherwise update the route on every partial pinyin change and cancel the
+ * composition in mobile browsers.
+ */
+export function ImeInput({
+  value,
+  onChange,
+  ...props
+}: Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange"> & {
+  value: string;
+  onChange: (event: ChangeEvent<HTMLInputElement>) => void;
+}) {
+  const composing = useRef(false);
+  const [draft, setDraft] = useState(value);
+
+  useEffect(() => {
+    if (!composing.current) setDraft(value);
+  }, [value]);
+
+  return (
+    <input
+      {...props}
+      value={draft}
+      onCompositionStart={() => { composing.current = true; }}
+      onCompositionEnd={(event) => {
+        composing.current = false;
+        setDraft(event.currentTarget.value);
+        onChange(event as unknown as ChangeEvent<HTMLInputElement>);
+      }}
+      onChange={(event) => {
+        setDraft(event.target.value);
+        if (!composing.current) onChange(event);
+      }}
+    />
+  );
+}
 
 export function PageHeader({
   title,

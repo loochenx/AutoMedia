@@ -17,6 +17,12 @@ logging.basicConfig(
 )
 logger = logging.getLogger("config")
 
+
+# Bump this only when a deliberately user-visible configuration reset is
+# required.  It lives in config.json rather than the database because the two
+# cloud paths are configuration, not business data.
+CLOUD_PATH_PICKER_RESET_VERSION = 1
+
 class AppPaths:
     ROOT = Path(os.environ.get("MEDIAVAULT_DATA_DIR", "/data")).resolve()
     DB = ROOT / "mediavault.sqlite"
@@ -49,10 +55,16 @@ class CredentialStore:
         try:
             _restrict_file_permissions(AppPaths.SECRETS)
             with open(AppPaths.SECRETS, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception as e:
-            logger.error(f"Failed to load secrets: {e}")
-            return {}
+                data = json.load(f)
+            if not isinstance(data, dict) or any(
+                not isinstance(key, str) or not isinstance(value, str)
+                for key, value in data.items()
+            ):
+                raise ValueError("secrets.json 必须是字符串键值对象")
+            return data
+        except (json.JSONDecodeError, OSError, TypeError, ValueError) as e:
+            logger.error("Failed to load secrets: %s", e)
+            raise RuntimeError("secrets.json 损坏或不可读取，请从备份恢复") from e
 
     @classmethod
     def save(cls, data: Dict[str, str]):
@@ -94,12 +106,13 @@ class AppConfig:
                  pansouAPIAddress: Optional[str] = "http://192.168.0.4:805",
                  monitoredTgChannels: Optional[str] = None,
                  httpProxy: Optional[str] = None,
-                 tempDir: str = "/115暂存",
-                 targetDir: str = "/Media",
+                 tempDir: str = "",
+                 targetDir: str = "",
                  localMediaRoot: str = "/media",
                  scrapeMode: str = "emby",
                  enableTgNotify: bool = True,
-                 resourcePrewarmScope: str = "subscriptions"):
+                 resourcePrewarmScope: str = "subscriptions",
+                 cloudPathPickerResetVersion: int = CLOUD_PATH_PICKER_RESET_VERSION):
         self.redirectBaseURL = redirectBaseURL
         self.tmdbAPIKey = tmdbAPIKey
         self.strReplaceRules = strReplaceRules or []
@@ -113,6 +126,7 @@ class AppConfig:
         self.scrapeMode = scrapeMode
         self.enableTgNotify = enableTgNotify
         self.resourcePrewarmScope = resourcePrewarmScope
+        self.cloudPathPickerResetVersion = cloudPathPickerResetVersion
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -128,6 +142,7 @@ class AppConfig:
             "scrapeMode": self.scrapeMode,
             "enableTgNotify": self.enableTgNotify,
             "resourcePrewarmScope": self.resourcePrewarmScope,
+            "cloudPathPickerResetVersion": self.cloudPathPickerResetVersion,
         }
 
     @classmethod
@@ -138,6 +153,9 @@ class AppConfig:
             _restrict_file_permissions(AppPaths.CONFIG)
             with open(AppPaths.CONFIG, "r", encoding="utf-8") as f:
                 data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError("config.json 必须是对象")
+            changed = False
             legacy_tmdb_key = data.get("tmdbAPIKey")
             if legacy_tmdb_key and not CredentialStore.get("tmdb.api_key"):
                 CredentialStore.set("tmdb.api_key", legacy_tmdb_key)
@@ -147,6 +165,21 @@ class AppConfig:
                 if legacy_tmdb_key and not CredentialStore.get("tmdb.api_key"):
                     raise RuntimeError("TMDB key migration did not persist")
                 data.pop("tmdbAPIKey", None)
+                changed = True
+
+            # The old editable defaults can silently point at a wrong account
+            # or an unintended folder.  Reset them once, atomically, while
+            # retaining all other configuration and business data.
+            try:
+                reset_version = int(data.get("cloudPathPickerResetVersion", 0))
+            except (TypeError, ValueError):
+                reset_version = 0
+            if reset_version < CLOUD_PATH_PICKER_RESET_VERSION:
+                data["tempDir"] = ""
+                data["targetDir"] = ""
+                data["cloudPathPickerResetVersion"] = CLOUD_PATH_PICKER_RESET_VERSION
+                changed = True
+            if changed:
                 _atomic_json_write(AppPaths.CONFIG, data)
             return cls(
                 redirectBaseURL=data.get("redirectBaseURL", "http://127.0.0.1:11580"),
@@ -156,16 +189,19 @@ class AppConfig:
                 pansouAPIAddress=data.get("pansouAPIAddress", "http://192.168.0.4:805"),
                 monitoredTgChannels=data.get("monitoredTgChannels"),
                 httpProxy=data.get("httpProxy"),
-                tempDir=data.get("tempDir", "/115暂存"),
-                targetDir=data.get("targetDir", "/Media"),
+                tempDir=data.get("tempDir", ""),
+                targetDir=data.get("targetDir", ""),
                 localMediaRoot=data.get("localMediaRoot", "/media"),
                 scrapeMode=data.get("scrapeMode", "emby"),
                 enableTgNotify=data.get("enableTgNotify", True),
                 resourcePrewarmScope=data.get("resourcePrewarmScope", "subscriptions"),
+                cloudPathPickerResetVersion=max(
+                    reset_version, CLOUD_PATH_PICKER_RESET_VERSION
+                ),
             )
-        except Exception as e:
-            logger.error(f"Failed to load config: {e}")
-            return cls(tmdbAPIKey=CredentialStore.get("tmdb.api_key"))
+        except (json.JSONDecodeError, OSError, TypeError, ValueError) as e:
+            logger.error("Failed to load config: %s", e)
+            raise RuntimeError("config.json 损坏或不可读取，请从备份恢复") from e
 
     def save(self):
         try:

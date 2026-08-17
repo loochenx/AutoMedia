@@ -11,13 +11,13 @@ import {
   ListTodo,
   LogOut,
   Menu,
-  Settings,
   SlidersHorizontal,
   X,
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
+import { ConnectionAlert } from "./ConnectionAlert";
 
 const groups = [
   {
@@ -30,27 +30,21 @@ const groups = [
       { to: "/discover", label: "媒体发现", icon: Compass },
       { to: "/subscriptions", label: "我的订阅", icon: Clapperboard },
       { to: "/library", label: "媒体库", icon: Library },
+      { to: "/resources", label: "网络资源库", icon: Database },
     ],
   },
   {
-    label: "运营",
+    label: "运行",
     items: [
       { to: "/jobs", label: "任务中心", icon: ListTodo },
-      { to: "/resources", label: "资源库", icon: Database },
+      { to: "/logs", label: "运行日志", icon: Activity },
     ],
   },
   {
     label: "配置",
     items: [
-      { to: "/integrations", label: "集成管理", icon: Boxes },
+      { to: "/config?section=services&tab=115", label: "配置中心", icon: Boxes },
       { to: "/automations", label: "自动化", icon: CalendarClock },
-    ],
-  },
-  {
-    label: "系统",
-    items: [
-      { to: "/logs", label: "运行日志", icon: Activity },
-      { to: "/settings", label: "系统设置", icon: Settings },
     ],
   },
 ];
@@ -102,7 +96,10 @@ export function AppShell({ children }: { children: ReactNode }) {
           退出登录
         </button>
       </aside>
-      <main className="main-content">{children}</main>
+      <main className="main-content">
+        <ConnectionAlert />
+        {children}
+      </main>
       <nav className="mobile-nav">
         {mobileMain.map(({ to, label, icon: Icon }) => (
           <NavLink key={to} to={to}>

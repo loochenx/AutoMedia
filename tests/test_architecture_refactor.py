@@ -46,14 +46,22 @@ def test_runtime_owners_use_distinct_sqlite_connections():
         assert connection.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
 
 
-def test_v16_v17_migrations_and_indexes_are_present():
+def test_read_model_and_recovery_migrations_are_present():
     versions = {
         row["version"]
         for row in main.services.db_conn.execute(
             "SELECT version FROM schema_migration"
         ).fetchall()
     }
-    assert {"v16_subscription_archive", "v17_read_model_indexes", "v22_telegram_index_diagnostics"} <= versions
+    assert {
+        "v16_subscription_archive", "v17_read_model_indexes",
+        "v22_telegram_index_diagnostics", "v32_telegram_sync_recovery",
+        "v33_resource_origin_coverage",
+        "v34_resource_title_cleanup",
+        "v35_resource_episode_markers",
+        "v36_resource_url_episode_guard", "v37_access_code_review_state",
+        "v38_offline_transfer_type", "v39_unified_resource_types",
+    } <= versions
     columns = {
         row["name"]
         for row in main.services.db_conn.execute(
@@ -61,6 +69,28 @@ def test_v16_v17_migrations_and_indexes_are_present():
         ).fetchall()
     }
     assert "archived_at" in columns
+    telegram_columns = {
+        row["name"]
+        for row in main.services.db_conn.execute(
+            "PRAGMA table_info(telegram_channel)"
+        ).fetchall()
+    }
+    assert {
+        "consecutive_failures", "next_retry_at", "last_attempt_at",
+        "last_success_at", "last_failure_code",
+    } <= telegram_columns
+    origin_columns = {
+        row["name"] for row in main.services.db_conn.execute(
+            "PRAGMA table_info(resource_origin)"
+        ).fetchall()
+    }
+    assert "access_code_state" in origin_columns
+    assert {
+        row["name"]
+        for row in main.services.db_conn.execute(
+            "PRAGMA table_info(resource_origin_coverage)"
+        ).fetchall()
+    } >= {"origin_id", "season", "episode", "coverage_kind"}
 
 
 def test_subscription_archive_preserves_history_and_can_restore(monkeypatch):
@@ -242,9 +272,15 @@ def test_settings_service_secret_merge_clear_and_validation(monkeypatch):
         {"resourcePrewarmScope": "everything"},
         {"tempDir": "relative"},
         {"targetDir": "relative"},
+        {"tempDir": "/"},
+        {"targetDir": "/"},
         {"localMediaRoot": "relative"},
         {"telegramAPIId": "bad", "telegramAPIHash": "short"},
     ]
     for values in invalid_values:
         with pytest.raises(ValueError):
             asyncio.run(service.update(values))
+
+    target, _ = asyncio.run(service.update({"tempDir": "", "targetDir": ""}))
+    assert target.tempDir == ""
+    assert target.targetDir == ""

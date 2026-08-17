@@ -57,7 +57,8 @@ class Pan115RequestCoordinator:
 
     def __init__(self, drive_id: str, conn: Optional[sqlite3.Connection] = None):
         self.drive_id = drive_id
-        self.conn = conn or Database.get_connection()
+        self._owns_conn = conn is None
+        self.conn = conn or Database.connect()
         self.queue: asyncio.PriorityQueue[_QueueItem] = asyncio.PriorityQueue()
         self.sequence = 0
         self.worker_task: Optional[asyncio.Task] = None
@@ -70,7 +71,27 @@ class Pan115RequestCoordinator:
         self.risk_count = 0
         self.last_risk_at: Optional[datetime] = None
         self.closed = False
+        self._ensure_runtime_table()
         self._load_state()
+
+    def _ensure_runtime_table(self) -> None:
+        # Runtime normally reaches a fully migrated database.  Keeping this
+        # tiny compatibility guard makes standalone clients/tests safe without
+        # reopening the legacy global connection or running all migrations.
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS pan115_runtime_state (
+                drive_id TEXT PRIMARY KEY,
+                circuit_state TEXT NOT NULL DEFAULT 'closed',
+                circuit_until DATETIME,
+                risk_count INTEGER NOT NULL DEFAULT 0,
+                last_risk_at DATETIME,
+                last_request_at DATETIME,
+                credential_valid BOOLEAN,
+                queue_depth INTEGER NOT NULL DEFAULT 0,
+                updated_at DATETIME NOT NULL
+            )"""
+        )
+        self.conn.commit()
 
     def _load_state(self) -> None:
         row = self.conn.execute(
@@ -153,6 +174,11 @@ class Pan115RequestCoordinator:
         """Drop read results made stale by a successful write operation."""
         for key in keys:
             self.cache.pop(key, None)
+
+    def set_credential_status(self, valid: Optional[bool]) -> None:
+        """Persist an explicit capability-probe result for the dashboard."""
+        self.credential_valid = valid
+        self._persist_state()
 
     async def execute(
         self,
@@ -304,16 +330,18 @@ class Pan115RequestCoordinator:
             if not item.future.done():
                 item.future.set_exception(RuntimeError("115 coordinator stopped"))
             self.queue.task_done()
+        if self._owns_conn:
+            self.conn.close()
 
 
 class Pan115GuardRegistry:
     _coordinators: Dict[str, Pan115RequestCoordinator] = {}
 
     @classmethod
-    def get(cls, drive_id: str) -> Pan115RequestCoordinator:
+    def get(cls, drive_id: str, conn: Optional[sqlite3.Connection] = None) -> Pan115RequestCoordinator:
         coordinator = cls._coordinators.get(drive_id)
         if coordinator is None or coordinator.closed:
-            coordinator = Pan115RequestCoordinator(drive_id)
+            coordinator = Pan115RequestCoordinator(drive_id, conn=conn)
             cls._coordinators[drive_id] = coordinator
         return coordinator
 
@@ -324,15 +352,20 @@ class Pan115GuardRegistry:
     @classmethod
     async def reset(cls, drive_id: str) -> None:
         coordinator = cls._coordinators.pop(drive_id, None)
+        conn = coordinator.conn if coordinator else Database.connect()
+        owns_conn = bool(coordinator and coordinator._owns_conn)
         if coordinator:
             await coordinator.close()
-        conn = Database.get_connection()
+            if owns_conn:
+                conn = Database.connect()
         with conn:
             conn.execute(
                 "UPDATE pan115_runtime_state SET credential_valid = NULL, circuit_state = 'closed', "
                 "circuit_until = NULL, updated_at = ? WHERE drive_id = ?",
                 (utcnow().isoformat(), drive_id),
             )
+        if coordinator is None:
+            conn.close()
 
     @classmethod
     async def close_all(cls) -> None:

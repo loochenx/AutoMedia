@@ -44,6 +44,28 @@ STATE_LABELS = {
 }
 
 
+_115_SHARE_HOSTS = {
+    "115.com", "www.115.com", "115.cn", "www.115.cn",
+    "115cdn.com", "www.115cdn.com", "115cdn.cn", "www.115cdn.cn",
+    "115p.com", "www.115p.com", "anxia.com", "www.anxia.com",
+}
+
+
+def _coerce_known_115_url(value: str) -> str:
+    raw = (value or "").strip()
+    if raw.startswith("//"):
+        candidate = "https:" + raw
+    elif re.match(r"(?i)^(?:www\.)?(?:115\.com|115\.cn|115cdn\.com|115cdn\.cn|115p\.com|anxia\.com)(?:/|$)", raw):
+        candidate = "https://" + raw
+    else:
+        return raw
+    try:
+        host = (urlsplit(candidate).hostname or "").lower()
+    except ValueError:
+        return raw
+    return candidate if host in _115_SHARE_HOSTS else raw
+
+
 ACTIVE_STATES = tuple(
     state.value for state in TaskState if state not in {TaskState.COMPLETED, TaskState.CANCELLED}
 )
@@ -95,10 +117,15 @@ def normalize_title(value: str) -> str:
 
 
 def normalize_resource_url(value: str) -> str:
-    raw = (value or "").strip()
+    raw = _coerce_known_115_url(value)
     try:
         parts = urlsplit(raw)
         if not parts.scheme:
+            return raw
+        if parts.scheme.lower() in {"ed2k", "magnet"}:
+            # These protocols carry case-sensitive hashes and filenames in
+            # their opaque payload; urlsplit would otherwise treat the
+            # payload as a hostname and lowercase it.
             return raw
         query = urlencode(sorted(parse_qsl(parts.query, keep_blank_values=True)))
         return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path, query, ""))
@@ -112,10 +139,12 @@ def resource_url_hash(value: str) -> str:
 
 def normalize_share_url(value: str) -> str:
     """Return the stable identity of a cloud share, excluding its access code."""
-    raw = (value or "").strip()
+    raw = _coerce_known_115_url(value)
     try:
         parts = urlsplit(raw)
         if not parts.scheme:
+            return raw
+        if parts.scheme.lower() in {"ed2k", "magnet"}:
             return raw
         ignored = {
             "password", "pwd", "passcode", "code", "access_code", "accesscode",
@@ -134,17 +163,90 @@ def normalize_share_url(value: str) -> str:
         return raw
 
 
+def _is_115_share(value: str) -> bool:
+    """Return whether *value* is a supported 115 share URL."""
+    try:
+        parts = urlsplit(value or "")
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    return (
+        parts.scheme.lower() in {"http", "https"}
+        and host in _115_SHARE_HOSTS
+        and parts.path.rstrip("/").startswith("/s/")
+    )
+
+
+def preferred_share_url(current: str, incoming: str) -> str:
+    """Keep the most useful public host without exposing access codes.
+
+    ``115cdn.com`` is the host returned by current PanSou/115 share records.
+    A later observation from that host should replace a legacy ``115.com``
+    URL, while ordinary source URLs remain untouched.
+    """
+    current_clean = normalize_share_url(current)
+    incoming_clean = normalize_share_url(incoming)
+    try:
+        current_host = (urlsplit(current_clean).hostname or "").lower()
+        incoming_host = (urlsplit(incoming_clean).hostname or "").lower()
+    except ValueError:
+        return current_clean or incoming_clean
+    if not current_clean:
+        return incoming_clean
+    # A legacy 115.com URL is still a valid alias.  Normalize it even when
+    # there is no newer observation, so old resources and timeline entries do
+    # not keep leaking the legacy host.
+    legacy_hosts = {
+        "115.com", "www.115.com", "115.cn", "www.115.cn",
+        "115p.com", "www.115p.com", "anxia.com", "www.anxia.com",
+    }
+    if current_host in legacy_hosts and current_host != "115cdn.com":
+        return urlunsplit(("https", "115cdn.com", urlsplit(current_clean).path,
+                           urlsplit(current_clean).query, ""))
+    if incoming_host in {"115cdn.com", "www.115cdn.com", "115cdn.cn", "www.115cdn.cn"}:
+        if current_host not in {"115cdn.com", "www.115cdn.com", "115cdn.cn", "www.115cdn.cn"}:
+            return incoming_clean
+    return current_clean
+
+
 def resource_share_hash(value: str) -> str:
-    return hashlib.sha256(normalize_share_url(value).encode("utf-8")).hexdigest()
+    clean = normalize_share_url(value)
+    if _is_115_share(clean):
+        # 115.com and 115cdn.com are aliases for one share.  Keeping the
+        # hostname in the identity created duplicate resources and made an
+        # otherwise valid CDN share appear as a different candidate.
+        parts = urlsplit(clean)
+        query = urlencode(sorted(parse_qsl(parts.query, keep_blank_values=True)))
+        identity = f"115:{parts.path.rstrip('/')}?{query}"
+        return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    if (urlsplit(clean).scheme or "").lower() == "code115":
+        parts = urlsplit(clean)
+        identity = f"115:{(parts.netloc or parts.path).strip('/')}"
+        return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    return hashlib.sha256(clean.encode("utf-8")).hexdigest()
 
 
 def resource_access_code(value: str) -> Optional[str]:
     try:
-        pairs = parse_qsl(urlsplit(value or "").query, keep_blank_values=True)
+        pairs = parse_qsl(urlsplit(_coerce_known_115_url(value)).query, keep_blank_values=True)
     except ValueError:
         return None
     keys = {"password", "pwd", "passcode", "code", "access_code", "accesscode", "p"}
     return next((item.strip() for key, item in pairs if key.lower() in keys and item.strip()), None)
+
+
+def transfer_type_for_url(value: str) -> str:
+    """Return the safe 115 ingestion mode for a resource URL."""
+    scheme = (urlsplit(str(value or "")).scheme or "").lower()
+    if scheme == "ed2k":
+        return "ed2k"
+    if scheme == "magnet":
+        return "magnet"
+    return "share"
+
+
+def transfer_label(transfer_type: str) -> str:
+    return "115 离线下载" if transfer_type in {"ed2k", "magnet"} else "转存"
 
 
 def resource_url_with_access(value: str, access_code: Optional[str]) -> str:
@@ -157,6 +259,22 @@ def resource_url_with_access(value: str, access_code: Optional[str]) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ""))
 
 
+def canonical_share_url(current: str, incoming: str = "") -> str:
+    """Return the preferred 115 share alias while retaining its access code.
+
+    Resource identity deliberately ignores the host and access code, but the
+    browser-facing link must retain the usable code.  Prefer a newer CDN
+    observation and fall back to the code carried by either URL.
+    """
+    current_value = (current or "").strip()
+    incoming_value = (incoming or "").strip()
+    base = preferred_share_url(current_value, incoming_value)
+    access_code = resource_access_code(incoming_value) or resource_access_code(current_value)
+    if not access_code and incoming_value and "/" not in incoming_value and "://" not in incoming_value:
+        access_code = incoming_value
+    return resource_url_with_access(base, access_code)
+
+
 AUTO_EXCLUSION_WORDS = (
     "预告", "preview", "trailer", "解说", "花絮", "幕后", "音频",
     "有声书", "试看", "枪版", "camrip", "ts版",
@@ -166,6 +284,13 @@ AUTO_EXCLUSION_WORDS = (
 def has_auto_exclusion(value: str) -> bool:
     source = unicodedata.normalize("NFKC", value or "").lower()
     return any(word in source for word in AUTO_EXCLUSION_WORDS)
+
+
+@dataclass(frozen=True)
+class ResourceCoverageGroup:
+    season: int
+    episodes: Tuple[int, ...]
+    coverage_kind: str
 
 
 @dataclass(frozen=True)
@@ -184,25 +309,61 @@ class ResourceStructure:
     episodes: Tuple[int, ...]
     coverage_kind: str
     confidence: int
+    coverage_groups: Tuple[ResourceCoverageGroup, ...]
 
 
 _RESOURCE_SEASON_RE = re.compile(r"(?:\bs\s*0*(\d{1,2})\b|第\s*(\d{1,2})\s*季)", re.I)
+_RESOURCE_SEASON_RANGE_RE = re.compile(
+    r"\bs\s*0*(\d{1,2})\s*[-~至到]\s*s?\s*0*(\d{1,2})\b",
+    re.I,
+)
 _RESOURCE_EPISODE_RANGE_RE = re.compile(
     r"(?:s\s*0*(\d{1,2})\s*)?e\s*0*(\d{1,3})\s*[-~至到]\s*(?:e\s*)?0*(\d{1,3})",
     re.I,
 )
+_RESOURCE_CHINESE_EPISODE_RANGE_RE = re.compile(
+    r"第\s*0*(\d{1,3})\s*[-~至到]\s*0*(\d{1,3})\s*[集话]",
+    re.I,
+)
+_RESOURCE_UP_TO_EPISODE_RE = re.compile(
+    r"(?:更|更新至|更新到|已更至|已更新至)\s*(?:第\s*)?0*(\d{1,3})\s*[集话]",
+    re.I,
+)
+_RESOURCE_URL_RE = re.compile(r"https?://\S+", re.I)
 _RESOURCE_EPISODE_RE = re.compile(
     r"(?:s\s*0*(\d{1,2})\s*)?e\s*0*(\d{1,3})\b|第\s*0*(\d{1,3})\s*[集话]",
     re.I,
 )
 _RESOURCE_FULL_SEASON_RE = re.compile(r"(?:全|完结)\s*(\d{1,3})\s*[集话]", re.I)
+_RESOURCE_EXPLICIT_FULL_SEASON_RE = re.compile(
+    r"(?:(?:\bs\s*0*(\d{1,2})\b)|(?:第\s*(\d{1,2})\s*季))"
+    r".{0,16}?(?:全|完结)\s*(\d{1,3})\s*[集话]",
+    re.I,
+)
 _RESOURCE_YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 _RESOURCE_MOVIE_RE = re.compile(r"(?:电影|\bmovie\b|\bfilm\b)", re.I)
+_RESOURCE_TITLE_STOP_RE = re.compile(
+    r"(?:🍿|⭐|🌟|✨|🔶|🟣|🎭|📽|🌍|🗣|👥|📖|💾|🔗|🙋|"
+    r"(?:评分|类型|题材|地区|语言|主演|简介|大小|链接|投稿人)\s*[:：])",
+    re.I,
+)
+_RESOURCE_TITLE_BOUNDARY_RE = re.compile(
+    r"(?:https?://|(?:www\.)?115(?:cdn)?\.com/s/|"
+    r"\b(?:2160p|1080p|720p|4k|x265|x264|hevc|avc|h\.?26[45]|hdr10|hdr|sdr|"
+    r"dv|vivid|webrip|web-dl|bluray|remux|atmos|aac|ddp|dts|truehd)\b|"
+    r"(?:高码率|杜比(?:视界|全景声|环绕声)?|60\s*帧|120\s*帧)|"
+    r"[✨🔶🟣🍿⭐🌟🎭📽🌍🗣👥📖💾🔗🙋])",
+    re.I,
+)
 _RESOURCE_NOISE_RE = re.compile(
     r"(?:\[[^\]]*\]|【[^】]*】|\([^)]*\)|（[^）]*）|"
+    r"\bs\s*0*\d{1,2}\s*[-~至到]\s*s?\s*0*\d{1,2}\b|"
     r"\bs\s*0*\d{1,2}\s*e\s*0*\d{1,3}(?:\s*[-~至到]\s*(?:e\s*)?0*\d{1,3})?|"
-    r"第\s*\d{1,2}\s*季|第\s*\d{1,3}\s*[集话]|(?:全|完结)\s*\d{1,3}\s*[集话]|"
-    r"\b(?:19|20)\d{2}\b|\b(?:2160p|1080p|720p|4k|x265|x264|hevc|hdr|dv|webrip|web-dl|bluray)\b)",
+    r"第\s*\d{1,2}\s*季|第\s*\d{1,3}(?:\s*[-~至到]\s*\d{1,3})?\s*[集话]|"
+    r"(?:更|更新至|更新到|已更至|已更新至)\s*(?:第\s*)?\d{1,3}\s*[集话]|"
+    r"(?:全|完结)\s*\d{1,3}\s*[集话]|(?:全集|全季|整季)|\b(?:19|20)\d{2}\b|"
+    r"\b(?:2160p|1080p|720p|4k|x265|x264|hevc|avc|h\.?26[45]|hdr10|hdr|sdr|dv|"
+    r"webrip|web-dl|bluray|remux|atmos|aac|ddp|dts|truehd)\b)",
     re.I,
 )
 
@@ -217,43 +378,160 @@ def parse_resource_structure(value: str) -> ResourceStructure:
 
     raw = unicodedata.normalize("NFKC", value or "").strip()
     season_match = _RESOURCE_SEASON_RE.search(raw)
-    season = int(next((part for part in season_match.groups() if part), "0")) if season_match else None
-    episodes: set[int] = set()
-    range_match = _RESOURCE_EPISODE_RANGE_RE.search(raw)
-    if range_match:
-        explicit_season = range_match.group(1)
-        if explicit_season:
-            season = int(explicit_season)
-        start, end = int(range_match.group(2)), int(range_match.group(3))
+    default_season = (
+        int(next((part for part in season_match.groups() if part), "0"))
+        if season_match else None
+    )
+    if default_season is None:
+        explicit_episode_season = re.search(
+            r"\bs\s*0*(\d{1,2})\s*e", raw, re.I
+        )
+        if explicit_episode_season:
+            default_season = int(explicit_episode_season.group(1))
+    up_to_matches = list(_RESOURCE_UP_TO_EPISODE_RE.finditer(raw))
+    # Chinese resource posts commonly use “更182集” / “更新至第182集”
+    # without an explicit season.  Treat that as the first season's cumulative
+    # coverage; “年番4” is an arc label, not a TMDB season marker.
+    if default_season is None and up_to_matches:
+        default_season = 1
+    grouped: dict[int, set[int]] = {}
+    group_kinds: dict[int, str] = {}
+    url_spans = [match.span() for match in _RESOURCE_URL_RE.finditer(raw)]
+
+    def overlaps_url(span: tuple[int, int]) -> bool:
+        return any(span[0] < end and start < span[1] for start, end in url_spans)
+
+    for match in _RESOURCE_SEASON_RANGE_RE.finditer(raw):
+        if overlaps_url(match.span()):
+            continue
+        start, end = int(match.group(1)), int(match.group(2))
+        if abs(end - start) > 20:
+            continue
+        for season_number in range(min(start, end), max(start, end) + 1):
+            grouped.setdefault(season_number, set())
+            group_kinds[season_number] = "season_pack"
+
+    episode_range_spans: list[tuple[int, int]] = []
+    for match in _RESOURCE_EPISODE_RANGE_RE.finditer(raw):
+        if overlaps_url(match.span()):
+            continue
+        episode_range_spans.append(match.span())
+        resolved_season = int(match.group(1)) if match.group(1) else default_season
+        if not resolved_season:
+            continue
+        start, end = int(match.group(2)), int(match.group(3))
         if abs(end - start) <= 200:
-            episodes.update(range(min(start, end), max(start, end) + 1))
-    else:
-        for match in _RESOURCE_EPISODE_RE.finditer(raw):
-            explicit_season, english_episode, chinese_episode = match.groups()
-            if explicit_season:
-                season = int(explicit_season)
-            number = english_episode or chinese_episode
-            if number:
-                episodes.add(int(number))
+            grouped.setdefault(resolved_season, set()).update(
+                range(min(start, end), max(start, end) + 1)
+            )
+            group_kinds.setdefault(resolved_season, "episodes")
+
+    for match in _RESOURCE_CHINESE_EPISODE_RANGE_RE.finditer(raw):
+        episode_range_spans.append(match.span())
+        if not default_season:
+            continue
+        start, end = int(match.group(1)), int(match.group(2))
+        if abs(end - start) <= 200:
+            grouped.setdefault(default_season, set()).update(
+                range(min(start, end), max(start, end) + 1)
+            )
+            group_kinds.setdefault(default_season, "episodes")
+
+    for match in up_to_matches:
+        episode_range_spans.append(match.span())
+        resolved_season = default_season or 1
+        end = int(match.group(1))
+        if end <= 200:
+            grouped.setdefault(resolved_season, set()).update(range(1, end + 1))
+            group_kinds.setdefault(resolved_season, "episodes")
+
+    for match in _RESOURCE_EPISODE_RE.finditer(raw):
+        if overlaps_url(match.span()):
+            continue
+        if any(start <= match.start() and match.end() <= end for start, end in episode_range_spans):
+            continue
+        explicit_season, english_episode, chinese_episode = match.groups()
+        resolved_season = int(explicit_season) if explicit_season else default_season
+        number = english_episode or chinese_episode
+        if resolved_season and number:
+            grouped.setdefault(resolved_season, set()).add(int(number))
+            group_kinds.setdefault(resolved_season, "episodes")
+
+    for match in _RESOURCE_EXPLICIT_FULL_SEASON_RE.finditer(raw):
+        resolved_season = int(match.group(1) or match.group(2))
+        count = int(match.group(3))
+        if count <= 200:
+            grouped.setdefault(resolved_season, set()).update(range(1, count + 1))
+            group_kinds[resolved_season] = "season_pack"
 
     full = _RESOURCE_FULL_SEASON_RE.search(raw)
-    if full and season and not episodes and int(full.group(1)) <= 200:
-        # A declared "全12集" pack has an observable upper bound.  Keep that
-        # bound so a season with later special/extra episodes is never attached
-        # to this transfer by accident.
-        episodes.update(range(1, int(full.group(1)) + 1))
-    coverage_kind = "unknown"
-    if season and full:
-        coverage_kind = "season_pack"
-    elif episodes:
-        coverage_kind = "episodes"
-    elif season:
-        coverage_kind = "season"
-    year_match = _RESOURCE_YEAR_RE.search(raw)
+    if full and default_season and default_season not in grouped:
+        count = int(full.group(1))
+        if count <= 200:
+            grouped[default_season] = set(range(1, count + 1))
+            group_kinds[default_season] = "season_pack"
+
+    for match in _RESOURCE_SEASON_RE.finditer(raw):
+        resolved_season = int(next(part for part in match.groups() if part))
+        grouped.setdefault(resolved_season, set())
+        group_kinds.setdefault(resolved_season, "season")
+
+    coverage_groups = tuple(
+        ResourceCoverageGroup(
+            season=value,
+            episodes=tuple(sorted(episode for episode in grouped[value] if episode > 0)),
+            coverage_kind=group_kinds.get(value, "episodes" if grouped[value] else "season"),
+        )
+        for value in sorted(grouped)
+    )
+    season = coverage_groups[0].season if coverage_groups else None
+    episodes = coverage_groups[0].episodes if coverage_groups else ()
+    coverage_kind = (
+        coverage_groups[0].coverage_kind
+        if len(coverage_groups) == 1
+        else ("season_pack" if coverage_groups and all(
+            group.coverage_kind == "season_pack" for group in coverage_groups
+        ) else "episodes")
+    )
+    year_matches = list(_RESOURCE_YEAR_RE.finditer(raw))
+    year_match = year_matches[-1] if year_matches else None
     year = int(year_match.group(1)) if year_match else None
-    kind = "tv" if season or episodes or full else ("movie" if _RESOURCE_MOVIE_RE.search(raw) else None)
-    title = _RESOURCE_NOISE_RE.sub(" ", raw)
-    title = re.sub(r"\s+", " ", title).strip(" ._-—") or raw
+    kind = "tv" if coverage_groups or full else ("movie" if _RESOURCE_MOVIE_RE.search(raw) else None)
+    title_source = re.sub(
+        r"^(?:📺|🎬|📽️?)?\s*(?:(?:电视剧|剧集|电影|动漫|综艺)\s*[:：]\s*|(?:名称|标题)\s*[:：]\s*)",
+        "",
+        raw,
+    )
+    boundary_starts: list[int] = []
+    for pattern in (
+        _RESOURCE_YEAR_RE,
+        _RESOURCE_SEASON_RANGE_RE,
+        _RESOURCE_EPISODE_RANGE_RE,
+        _RESOURCE_UP_TO_EPISODE_RE,
+        _RESOURCE_SEASON_RE,
+        _RESOURCE_EPISODE_RE,
+        _RESOURCE_TITLE_STOP_RE,
+        _RESOURCE_TITLE_BOUNDARY_RE,
+    ):
+        boundary_match = pattern.search(title_source)
+        if boundary_match and boundary_match.start() > 0:
+            boundary_starts.append(boundary_match.start())
+    if boundary_starts:
+        title_source = title_source[:min(boundary_starts)]
+    title = _RESOURCE_NOISE_RE.sub(" ", title_source)
+    title = "".join(
+        character
+        for character in title
+        if unicodedata.category(character) != "So"
+        and character not in {"\ufe0f", "\u200b", "\u200c", "\u200d", "\ufeff"}
+    )
+    title = re.sub(
+        r"(?<=[\u3400-\u9fff\uac00-\ud7af]),(?=[\u3400-\u9fff\uac00-\ud7af])",
+        "，",
+        title,
+    )
+    title = re.sub(r"^[^0-9A-Za-z\u3400-\u9fff\uac00-\ud7af]+", "", title)
+    title = re.sub(r"\s+", " ", title).strip(" ._-—([{（【") or raw
     confidence = 30
     if title and normalize_title(title):
         confidence += 20
@@ -265,8 +543,9 @@ def parse_resource_structure(value: str) -> ResourceStructure:
         confidence += 20
     return ResourceStructure(
         title=title[:512], kind=kind, year=year, season=season,
-        episodes=tuple(sorted(episode for episode in episodes if episode > 0)),
+        episodes=episodes,
         coverage_kind=coverage_kind, confidence=min(confidence, 100),
+        coverage_groups=coverage_groups,
     )
 
 

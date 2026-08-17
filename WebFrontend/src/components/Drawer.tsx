@@ -7,10 +7,12 @@ import { X } from "lucide-react";
 
 export function Drawer({
   title,
+  actions,
   children,
   onClose,
 }: {
   title: string;
+  actions?: ReactNode;
   children: ReactNode;
   onClose: () => void;
 }) {
@@ -57,9 +59,12 @@ export function Drawer({
       >
         <header className="drawer-head">
           <h2>{title}</h2>
-          <button className="icon-button" onClick={onClose} aria-label="关闭">
-            <X size={18} />
-          </button>
+          <div className="drawer-head-actions">
+            {actions}
+            <button className="icon-button" onClick={onClose} aria-label="关闭">
+              <X size={18} />
+            </button>
+          </div>
         </header>
         <div className="drawer-content">{children}</div>
       </aside>

@@ -381,6 +381,21 @@ def test_season_pack_transfer_is_shared_across_episode_tasks(tmp_path):
     assert {task["id"] for task in store.tasks_for_transfer(job_one["id"])} == {first["id"], second["id"]}
 
 
+def test_same_share_in_different_target_directories_is_not_reused(tmp_path):
+    conn = database(tmp_path)
+    sub = subscription()
+    SubscriptionRepo(conn).add(sub)
+    store = PipelineStore(conn)
+    first, _ = store.create_task(sub, 1, 2)
+    second, _ = store.create_task(sub, 1, 3)
+    url = "https://115.com/s/target-aware"
+    first_job = store.find_or_create_transfer(first["id"], url, "drive-1", "/incoming-a")
+    second_job = store.find_or_create_transfer(second["id"], url, "drive-1", "/incoming-b")
+    assert first_job["id"] != second_job["id"]
+    assert first_job["target_dir"] == "/incoming-a"
+    assert second_job["target_dir"] == "/incoming-b"
+
+
 def test_invalid_season_pack_is_shared_without_another_transfer_attempt(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
@@ -437,6 +452,30 @@ def test_transient_failed_transfer_relinks_task_to_replacement_job(tmp_path):
     assert replacement["id"] != first["id"]
     assert [item["id"] for item in store.tasks_for_transfer(first["id"])] == []
     assert [item["id"] for item in store.tasks_for_transfer(replacement["id"])] == [task["id"]]
+
+
+def test_manual_retry_does_not_reuse_any_older_unconfirmed_failure(tmp_path):
+    conn = database(tmp_path)
+    sub = subscription()
+    SubscriptionRepo(conn).add(sub)
+    store = PipelineStore(conn)
+    task, _ = store.create_task(sub, 1, 2)
+    url = "https://115.com/s/manual-retry"
+
+    first = store.find_or_create_transfer(task["id"], url, "drive-1", "/115暂存")
+    store.update_transfer(
+        first["id"], state="failed", failure_code="share_unavailable_uncertain"
+    )
+    sibling, _ = store.create_task(sub, 1, 3)
+    second = store.find_or_create_transfer(sibling["id"], url, "drive-1", "/115暂存")
+    assert second["id"] == first["id"]
+
+    replacement = store.find_or_create_transfer(
+        task["id"], url, "drive-1", "/115暂存",
+        reuse_unconfirmed_failure=False,
+    )
+    assert replacement["id"] != first["id"]
+    assert replacement["state"] == "pending"
 
 
 def test_domain_helpers_and_state_classification_cover_edge_cases():
@@ -602,6 +641,11 @@ def test_pipeline_store_edge_paths_and_snapshot_keyset_pagination(tmp_path):
     assert snapshots.media_by_tmdb(201)["id"] == "media-a"
     assert snapshots.media_by_tmdb(100, "tv")["id"] == "media-b"
     assert snapshots.media_item("emby-b")["id"] == "media-b"
+    library_tv = next(item for item in snapshots.media_page()["items"] if item["id"] == "media-b")
+    assert library_tv["expectedEpisodeCountKnown"] is False
+    assert library_tv["latestEpisodeSeason"] == 1
+    assert library_tv["latestEpisodeNumber"] == 1
+    assert library_tv["latestEpisodeSource"] == "emby"
     assert snapshots.present_episodes(100) == {(1, 1)}
     assert snapshots.episodes_for_item({"tmdb_id": 100})[0]["id"] == "episode-1"
     assert snapshots.episodes_for_item(
@@ -632,3 +676,16 @@ def test_pipeline_store_edge_paths_and_snapshot_keyset_pagination(tmp_path):
     assert snapshots.tmdb_season_fetched_at(100, 1) is not None
     assert snapshots.tmdb_cache_fetched_at(999) is None
     assert snapshots.tmdb_season_fetched_at(999, 1) is None
+    snapshots.replace_tmdb_episodes(
+        100,
+        [
+            {"season": 1, "episode": 181, "title": "第一季终", "aired": True},
+            {"season": 2, "episode": 16, "title": "第二季第十六集", "aired": True},
+            {"season": 2, "episode": 17, "title": "未播", "aired": False},
+        ],
+    )
+    latest_page_tv = next(item for item in snapshots.media_page()["items"] if item["id"] == "media-b")
+    assert latest_page_tv["latestEpisodeSeason"] == 2
+    assert latest_page_tv["latestEpisodeNumber"] == 16
+    assert latest_page_tv["latestEpisodeSource"] == "tmdb"
+    assert snapshots.latest_episode(100) == {"season": 2, "episode": 16, "source": "tmdb"}

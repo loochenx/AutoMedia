@@ -167,6 +167,25 @@ def create_router(services: Any) -> APIRouter:
     async def recent_index_status():
         return services.telegram_source.recent_index_status()
 
+    @router.post("/access-codes/backfill")
+    async def backfill_access_codes(response: Response):
+        """Re-read only existing Telegram origins missing an access code."""
+        response.status_code = 202
+        return services.jobs.enqueue_telegram_access_code_backfill("manual")
+
+    @router.get("/access-codes/status")
+    async def access_codes_status():
+        return services.telegram_source.access_code_backfill_status()
+
+    @router.post("/access-codes/reconcile")
+    async def reconcile_access_codes(response: Response):
+        response.status_code = 202
+        return services.jobs.enqueue_telegram_access_code_reconcile("manual")
+
+    @router.get("/access-codes/reconcile/status")
+    async def reconcile_access_codes_status():
+        return services.telegram_source.access_code_reconcile_status()
+
     @router.get("/stats")
     async def stats():
         return {

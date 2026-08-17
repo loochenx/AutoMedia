@@ -1,0 +1,132 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { ResourcesPage } from "../pages/ResourcesPage";
+
+function response(payload: unknown, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function renderPage() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={["/resources"]}><ResourcesPage /></MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+describe("网络资源库读模型", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("读取规范统计字段并提示 Telegram 停更", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/resources/stats") return response({
+        resourceCount: 774,
+        availableCount: 500,
+        uncheckedCount: 270,
+        suspectedCount: 4,
+        permanentInvalidCount: 3,
+        latestResourceAt: "2026-08-04T18:03:55+00:00",
+        latestTelegramSyncAt: "2026-08-05T01:56:55+00:00",
+      });
+      if (path === "/api/v1/telegram/stats") return response({
+        channelCount: 2, channelHealth: "error",
+        lastSyncedAt: "2026-08-05T01:56:55+00:00",
+      });
+      if (path.startsWith("/api/v1/resources?")) return response({
+        items: [{
+          id: "resource-1", title: "最新资源", shareURL: "https://115cdn.com/s/test",
+          displayName: "花开锦绣（2026）· S01E01-E10",
+          compactDisplayName: "花开锦绣（2026）· S01E01-E10",
+          structuredKind: "tv",
+          providers: ["telegram"], sourceCount: 1, linkState: "unchecked",
+          latestPublishedAt: "2026-08-04T18:03:55+00:00",
+        }],
+        total: 1,
+      });
+      if (path === "/api/v1/resources/media-options") return response([]);
+      return response({});
+    }));
+
+    renderPage();
+
+    expect(await screen.findByText("774")).toBeInTheDocument();
+    expect(screen.getByText("500")).toBeInTheDocument();
+    expect(screen.getByText("274")).toBeInTheDocument();
+    expect(screen.getByText("3")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Telegram 同步异常");
+    expect(screen.getByRole("button", { name: "检查 Telegram" })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "资源" })).toBeInTheDocument();
+    expect(screen.getAllByText("花开锦绣（2026）· S01E01-E10").length).toBeGreaterThan(0);
+    expect(screen.queryByText("全部访问码")).not.toBeInTheDocument();
+    expect(screen.queryByText("来源过期")).not.toBeInTheDocument();
+    expect(screen.queryByText("最近发布")).not.toBeInTheDocument();
+  });
+
+  it("统计请求失败时不把错误显示成零资源", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/resources/stats") return response({ detail: "统计不可用" }, 500);
+      if (path === "/api/v1/telegram/stats") return response({ channelCount: 0, channelHealth: "ok" });
+      if (path.startsWith("/api/v1/resources?")) return response({ items: [], total: 0 });
+      if (path === "/api/v1/resources/media-options") return response([]);
+      return response({});
+    }));
+
+    renderPage();
+
+    expect(await screen.findByText("统计不可用")).toBeInTheDocument();
+    expect(screen.getAllByText("—")).toHaveLength(4);
+  });
+
+  it("详情按资源信息、来源、媒体归类和验证记录分层", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/resources/stats") return response({
+        resourceCount: 1, availableCount: 0, uncheckedCount: 1,
+        suspectedCount: 0, permanentInvalidCount: 0,
+      });
+      if (path === "/api/v1/telegram/stats") return response({ channelCount: 0, channelHealth: "ok" });
+      if (path.startsWith("/api/v1/resources?")) return response({ items: [{
+        id: "resource-1", title: "Telegram 原始长标题", displayTitle: "花开锦绣（2026）",
+        displayName: "花开锦绣（2026）· S01E01-E10",
+        compactDisplayName: "花开锦绣（2026）· S01E01-E10",
+        coverageLabel: "S01E01-E10", structuredKind: "tv",
+        shareURL: "https://115cdn.com/s/test", providers: ["telegram"],
+        sourceCount: 1, linkState: "unchecked", latestPublishedAt: "2026-08-10T12:00:00Z",
+      }], total: 1 });
+      if (path === "/api/v1/resources/resource-1") return response({
+        id: "resource-1", title: "Telegram 原始长标题", displayTitle: "花开锦绣（2026）",
+        displayName: "花开锦绣（2026）· S01E01-E10", coverageLabel: "S01E01-E10",
+        structuredKind: "tv", shareURL: "https://115cdn.com/s/test",
+        shareURLWithAccess: "https://115cdn.com/s/test?password=8888", accessCode: "8888",
+        providers: ["telegram"], sourceCount: 1, linkState: "unchecked",
+        canCheck: true, canRecheckPermanent: false, mediaBindings: [], validationEvents: [],
+        origins: [{ id: "origin-1", provider: "telegram", sourceName: "测试频道",
+          title: "来源标题", trustScore: 80, enabled: true, stale: false,
+          shareURL: "https://115cdn.com/s/test?password=8888", coverageLabel: "S01E01-E10" }],
+      });
+      if (path === "/api/v1/resources/media-options") return response([]);
+      return response({});
+    }));
+
+    renderPage();
+    fireEvent.click((await screen.findAllByRole("button", { name: "花开锦绣（2026）· S01E01-E10" }))[0]);
+    expect(await screen.findByRole("dialog", { name: "花开锦绣（2026）· S01E01-E10" })).toBeInTheDocument();
+    expect(screen.getByText("转存地址")).toBeInTheDocument();
+    expect(screen.getByText("访问码")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "资源信息" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "全部来源 1" }));
+    expect(await screen.findByText("测试频道")).toBeInTheDocument();
+    expect(screen.queryByText("覆盖范围待识别")).not.toBeInTheDocument();
+  });
+});

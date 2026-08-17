@@ -1,3 +1,4 @@
+from pathlib import PurePosixPath
 from typing import Any, Dict, Optional, Tuple
 
 from app.config import (
@@ -38,6 +39,10 @@ class SettingsApplicationService:
         for field in CONFIG_FIELDS:
             if field in values:
                 config_values[field] = values[field]
+        for field in ("tempDir", "targetDir"):
+            config_values[field] = self._normalize_cloud_path(
+                config_values.get(field), field
+            )
         self._validate_config(config_values)
 
         secrets = CredentialStore.load()
@@ -92,6 +97,9 @@ class SettingsApplicationService:
             scrapeMode=config_values["scrapeMode"],
             enableTgNotify=config_values["enableTgNotify"],
             resourcePrewarmScope=config_values["resourcePrewarmScope"],
+            cloudPathPickerResetVersion=config_values.get(
+                "cloudPathPickerResetVersion", 1
+            ),
         )
 
         warning = None
@@ -119,6 +127,26 @@ class SettingsApplicationService:
             secrets.pop(key, None)
 
     @staticmethod
+    def _normalize_cloud_path(value: Optional[Any], field: str) -> str:
+        path = str(value or "").strip()
+        if not path:
+            return ""
+        if (
+            "\\" in path
+            or "\x00" in path
+            or not path.startswith("/")
+            or path.startswith("//")
+        ):
+            raise ValueError(f"{field} 必须是有效的 115 文件夹")
+        pure_path = PurePosixPath(path)
+        if path == "/" or any(part in {".", ".."} for part in pure_path.parts):
+            raise ValueError(f"{field} 必须选择非根目录的 115 文件夹")
+        normalized = "/" + "/".join(part for part in pure_path.parts if part != "/")
+        if normalized == "/":
+            raise ValueError(f"{field} 必须选择非根目录的 115 文件夹")
+        return normalized
+
+    @staticmethod
     def _validate_config(values: Dict[str, Any]) -> None:
         redirect_url = str(values.get("redirectBaseURL") or "").strip()
         if not redirect_url.startswith(("http://", "https://")):
@@ -131,6 +159,9 @@ class SettingsApplicationService:
             "disabled",
         }:
             raise ValueError("不支持的资源预热范围")
-        for field in ("tempDir", "targetDir", "localMediaRoot"):
-            if not str(values.get(field) or "").startswith("/"):
-                raise ValueError(f"{field} 必须是绝对路径")
+        for field in ("tempDir", "targetDir"):
+            path = str(values.get(field) or "")
+            if path and not path.startswith("/"):
+                raise ValueError(f"{field} 必须是有效的 115 文件夹")
+        if not str(values.get("localMediaRoot") or "").startswith("/"):
+            raise ValueError("localMediaRoot 必须是绝对路径")

@@ -1,10 +1,18 @@
+import hashlib
 import sqlite3
 from datetime import datetime
 
-from app.db import Database
-from app.domain import TaskState, resource_share_hash, resource_url_hash
+from app.db import Database, SubscriptionRepo
+from app.domain import (
+    TaskState,
+    parse_resource_structure,
+    resource_share_hash,
+    resource_url_hash,
+)
 from app.migrations.v18_structured_resource_catalog import apply as apply_v18
 from app.migrations.v20_resource_origin_dedupe import collapse_duplicate_origins
+from app.migrations.v29_115_share_aliases import apply as apply_v29_aliases
+from app.migrations.v39_unified_resource_types import apply as apply_v39_types, _type_for_url
 from app.pipeline_store import PipelineStore, iso
 from app.resource_catalog import ResourceCatalog
 from app.services.pansou import ResourceHit
@@ -36,6 +44,140 @@ def test_same_share_with_different_access_codes_has_one_resource(tmp_path):
     assert resource_share_hash(first) == resource_share_hash(second)
     assert connection.execute("SELECT COUNT(*) FROM resource_item").fetchone()[0] == 1
     assert connection.execute("SELECT COUNT(*) FROM resource_origin").fetchone()[0] == 2
+    detail = catalog.resource_detail(resource_a)
+    assert detail["accessCode"] == "2222"
+    assert "password=2222" in detail["shareURLWithAccess"]
+    codes = {origin["sourceName"]: origin["accessCode"] for origin in detail["origins"]}
+    assert codes == {"频道 A": "1111", "频道 B": "2222"}
+    assert all(
+        f"password={origin['accessCode']}" in origin["shareURL"]
+        for origin in detail["origins"]
+    )
+
+
+def test_ingest_recovers_access_code_from_share_url_and_never_clears_it(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    _, origin_id = catalog.ingest(
+        "telegram", "按钮资源 S01E01",
+        "https://115cdn.com/s/button-code?password=2468",
+        source_key="telegram:button-code",
+    )
+    assert connection.execute(
+        "SELECT access_code FROM resource_origin WHERE id = ?", (origin_id,)
+    ).fetchone()[0] == "2468"
+    catalog.ingest(
+        "telegram", "按钮资源 S01E01", "https://115.com/s/button-code",
+        source_key="telegram:button-code", access_code=None,
+    )
+    assert connection.execute(
+        "SELECT access_code FROM resource_origin WHERE id = ?", (origin_id,)
+    ).fetchone()[0] == "2468"
+
+
+def test_resources_sort_and_stats_use_source_publication_time(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    older_id, _ = catalog.ingest(
+        "telegram", "较早资源", "https://115.com/s/older-resource",
+        source_key="telegram:older", published_at="2026-08-01T12:00:00+00:00",
+    )
+    newer_id, _ = catalog.ingest(
+        "telegram", "较新资源", "https://115.com/s/newer-resource",
+        source_key="telegram:newer", published_at="2026-08-09T12:00:00+00:00",
+    )
+    with connection:
+        connection.execute(
+            "UPDATE resource_item SET last_seen_at = '2026-08-10T12:00:00+00:00' WHERE id = ?",
+            (older_id,),
+        )
+        connection.execute(
+            "UPDATE resource_item SET last_seen_at = '2026-08-02T12:00:00+00:00' WHERE id = ?",
+            (newer_id,),
+        )
+
+    page = catalog.list_resources(sort="latest_published")
+    assert [item["id"] for item in page["items"]] == [newer_id, older_id]
+    assert page["items"][0]["latestPublishedAt"] == "2026-08-09T12:00:00+00:00"
+    stats = catalog.stats()
+    assert stats["resourceCount"] == 2
+    assert stats["latestResourceAt"] == "2026-08-09T12:00:00+00:00"
+    assert stats["latestResourceProvider"] == "telegram"
+
+
+def test_multi_season_resource_has_compact_structured_display_name(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    resource_id, _ = catalog.ingest(
+        "telegram",
+        "📺 花开锦绣 (2026) S01E01-E10 S02E01-E12 🌟 评分：9.0",
+        "https://115.com/s/multi-season",
+        source_key="telegram:multi-season",
+        published_at="2026-08-10T12:00:00+00:00",
+    )
+
+    item = catalog.list_resources(sort="latest_published")["items"][0]
+    assert item["id"] == resource_id
+    assert item["displayTitle"] == "花开锦绣（2026）"
+    assert item["displayName"] == "花开锦绣（2026）· S01E01-E10、S02E01-E12"
+    assert item["coverageLabel"] == "S01E01-E10、S02E01-E12"
+    assert [group["season"] for group in item["coverageGroups"]] == [1, 2]
+    detail = catalog.resource_detail(resource_id)
+    assert detail["origins"][0]["coverageLabel"] == "S01E01-E10、S02E01-E12"
+
+
+def test_resource_structure_supports_full_multi_season_and_non_contiguous_episodes():
+    full = parse_resource_structure("花开锦绣（2026） S01-S05 全集")
+    assert full.title == "花开锦绣"
+    assert [group.season for group in full.coverage_groups] == [1, 2, 3, 4, 5]
+    assert all(group.coverage_kind == "season_pack" for group in full.coverage_groups)
+
+    sparse = parse_resource_structure("花开锦绣（2026） S01E01 E03 E05")
+    assert sparse.coverage_groups[0].episodes == (1, 3, 5)
+
+
+def test_resource_structure_supports_cumulative_chinese_episode_marker():
+    parsed = parse_resource_structure(
+        "名称:凡人修仙传 年番4 幕兰之战（2026）【更182集】【4K.高码率】"
+    )
+    assert parsed.kind == "tv"
+    assert parsed.title == "凡人修仙传 年番4 幕兰之战"
+    assert parsed.year == 2026
+    assert parsed.season == 1
+    assert parsed.episodes[0] == 1
+    assert parsed.episodes[-1] == 182
+    assert len(parsed.episodes) == 182
+    assert parsed.coverage_kind == "episodes"
+
+    # URL path/query fragments such as ``e799`` are not episode markers.
+    with_links = parse_resource_structure(
+        "名称：凡人修仙传（2026）【更182集】"
+        " 百度：https://pan.baidu.com/s/10w1ORIhwTcipOH6eIgxc-A?pwd=Yu66"
+    )
+    assert with_links.episodes[-1] == 182
+    assert len(with_links.episodes) == 182
+
+    updated = parse_resource_structure("凡人修仙传（2026）更新至第182集")
+    assert updated.coverage_groups[0].episodes[-1] == 182
+
+
+def test_resource_structure_removes_telegram_metadata_from_display_title():
+    rich = parse_resource_structure(
+        "📺 花开锦绣 (2026) S01E05 ✨4K WEB-DL 🔶HDR10 ATMOS "
+        "🌟 评分：0.0 📽 类型：剧情"
+    )
+    assert rich.title == "花开锦绣"
+    assert rich.year == 2026
+
+    inline_link = parse_resource_structure(
+        "📺 凛冬下的罪恶 Vivid 高码率 杜比环绕声 "
+        "https://115cdn.com/s/example?password=x5e1 (2026)"
+    )
+    assert inline_link.title == "凛冬下的罪恶"
+    assert inline_link.year == 2026
+
+    punctuation = parse_resource_structure("📺 天才，女友 (2026) S01E21 4K")
+    assert punctuation.title == "天才，女友"
 
 
 def test_catalog_recomputes_task_matching_and_fuses_sources(tmp_path):
@@ -120,7 +262,10 @@ def test_duplicate_origin_migration_preserves_one_actionable_source(tmp_path):
     assert detail["origins"][0]["id"] == second_origin
     assert detail["origins"][0]["sourceURL"] == "https://t.me/gimy115/42"
     assert detail["origins"][0]["accessCodeConfigured"] is True
+    assert detail["origins"][0]["accessCode"] == "1234"
     assert detail["validationEvents"][0]["originId"] == second_origin
+    assert detail["validationEvents"][0]["accessCode"] == "1234"
+    assert "password=1234" in detail["validationEvents"][0]["shareUrl"]
 
 
 def test_structured_catalog_requires_canonical_media_and_covers_season_pack(tmp_path):
@@ -202,6 +347,66 @@ def test_v18_backfills_existing_origin_structure_without_external_calls(tmp_path
     assert item["structured_season"] == 2
     assert item["structured_episode_count"] == 3
     assert item["classification_state"] == "structured"
+
+
+def test_v29_merges_115_host_aliases_and_repoints_candidates(tmp_path):
+    connection = database(tmp_path)
+    now = iso()
+    legacy_url = "https://115.com/s/alias-share"
+    cdn_url = "https://115cdn.com/s/alias-share"
+    legacy_hash = hashlib.sha256(legacy_url.encode()).hexdigest()
+    cdn_hash = hashlib.sha256(cdn_url.encode()).hexdigest()
+    for resource_id, url, share_hash in (
+        ("legacy-resource", legacy_url, legacy_hash),
+        ("cdn-resource", cdn_url, cdn_hash),
+    ):
+        connection.execute(
+            """INSERT INTO resource_item
+               (id, share_hash, share_url, cloud_type, title, work_title,
+                normalized_title, first_seen_at, last_seen_at, updated_at)
+               VALUES (?, ?, ?, '115', '别名资源', NULL, '别名资源', ?, ?, ?)""",
+            (resource_id, share_hash, url, now, now, now),
+        )
+    for origin_id, resource_id in (("legacy-origin", "legacy-resource"), ("cdn-origin", "cdn-resource")):
+        connection.execute(
+            """INSERT INTO resource_origin
+               (id, resource_id, provider, source_key, title, first_seen_at, last_seen_at)
+               VALUES (?, ?, 'telegram', ?, '别名资源', ?, ?)""",
+            (origin_id, resource_id, origin_id, now, now),
+        )
+    subscription = SubscriptionRepo(connection).add(
+        {"id": "alias-sub", "title": "别名资源", "tmdb_id": 9001, "kind": "tv", "season": 1}
+    )
+    task, _ = PipelineStore(connection).create_task(
+        {"id": subscription["id"], "title": "别名资源", "tmdb_id": 9001, "kind": "tv"}, 1, 1
+    )
+    PipelineStore(connection).replace_candidates(
+        task["id"], [{
+            "id": "alias-candidate", "title": "别名资源", "url": legacy_url,
+            "resource_id": "legacy-resource", "origin_id": "legacy-origin",
+            "share_hash": legacy_hash,
+        }]
+    )
+    connection.execute(
+        """INSERT INTO transfer_job
+           (id, url, url_hash, share_hash, drive_id, target_dir, state, created_at, updated_at)
+           VALUES ('alias-transfer', ?, ?, ?, 'drive', '/temp', 'failed', ?, ?)""",
+        (legacy_url, resource_url_hash(legacy_url), legacy_hash, now, now),
+    )
+    connection.commit()
+    connection.execute("DELETE FROM schema_migration WHERE version = 'v29_115_share_aliases'")
+    apply_v29_aliases(connection)
+    rows = connection.execute("SELECT id, share_url, share_hash FROM resource_item").fetchall()
+    assert [(row["id"], row["share_url"]) for row in rows] == [("cdn-resource", cdn_url)]
+    candidate = connection.execute(
+        "SELECT resource_id, url FROM resource_candidate WHERE id = 'alias-candidate'"
+    ).fetchone()
+    assert (candidate["resource_id"], candidate["url"]) == ("cdn-resource", cdn_url)
+    transfer = connection.execute(
+        "SELECT share_hash, url FROM transfer_job WHERE id = 'alias-transfer'"
+    ).fetchone()
+    assert transfer["share_hash"] == resource_share_hash(cdn_url)
+    assert transfer["url"] == cdn_url
 
 
 def test_season_pack_attaches_waiting_episode_tasks_to_one_transfer(tmp_path):
@@ -319,7 +524,7 @@ def test_only_explicit_share_failure_can_be_permanent(tmp_path):
     ).fetchone()["permanent_state"] == "share_cancelled"
 
 
-def test_resource_library_lists_sources_without_leaking_access_code(tmp_path):
+def test_resource_library_lists_sources_with_access_code(tmp_path):
     connection = database(tmp_path)
     catalog = ResourceCatalog(connection)
     resource_id, _ = catalog.ingest(
@@ -339,21 +544,74 @@ def test_resource_library_lists_sources_without_leaking_access_code(tmp_path):
     assert item["id"] == resource_id
     assert item["sourceCount"] == 2
     assert item["accessCodeConfigured"] is True
-    assert "accessCode" not in item
-    assert "access_code" not in item
-    assert all(value != "2468" for value in item.values())
+    assert item["accessCode"] == "2468"
+    assert "password=2468" in item["shareURLWithAccess"]
 
     detail = catalog.resource_detail(resource_id)
     assert {origin["provider"] for origin in detail["origins"]} == {
         "pansou", "telegram",
     }
-    assert "2468" not in str(detail)
-    revealed = catalog.reveal_origin_access(
-        resource_id,
-        next(origin["id"] for origin in detail["origins"] if origin["accessCodeConfigured"]),
+    assert detail["accessCode"] == "2468"
+    assert "password=2468" in detail["shareURLWithAccess"]
+    protected = next(origin for origin in detail["origins"] if origin["accessCodeConfigured"])
+    assert protected["accessCode"] == "2468"
+    assert "password=2468" in protected["shareURL"]
+
+
+def test_offline_resources_are_first_class_and_not_checkable(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    ed2k = "ed2k://|file|测试剧.S01E01.mkv|123|ABC|/"
+    magnet = "magnet:?xt=urn:btih:ABC123&dn=测试剧"
+    ed_id, ed_origin = catalog.ingest(
+        "telegram", "测试剧 S01E01 2026", ed2k,
+        source_key="telegram:ed2k", access_code="不应保存",
+        transfer_type="ed2k",
     )
-    assert revealed["accessCode"] == "2468"
-    assert "password=2468" in revealed["shareUrl"]
+    mag_id, _ = catalog.ingest(
+        "telegram", "测试剧 S01E02 2026", magnet,
+        source_key="telegram:magnet", transfer_type="magnet",
+    )
+    detail = catalog.resource_detail(ed_id)
+    assert detail["transferType"] == "ed2k"
+    assert detail["transferLabel"] == "115 离线下载"
+    assert detail["linkState"] == "not_applicable"
+    assert detail["linkCheckApplicable"] is False
+    assert detail["canCheck"] is False
+    assert detail["accessCode"] is None
+    assert detail["origins"][0]["accessCode"] is None
+    assert detail["origins"][0]["transferUrl"] == ed2k
+    assert catalog.list_resources(transfer_type="ed2k")["items"][0]["id"] == ed_id
+    assert catalog.list_resources(transfer_type="magnet")["items"][0]["id"] == mag_id
+    stats = catalog.stats()
+    assert stats["transferTypeCounts"] == {"ed2k": 1, "magnet": 1}
+    assert stats["notCheckableCount"] == 2
+    assert connection.execute(
+        "SELECT access_code FROM resource_origin WHERE id = ?", (ed_origin,)
+    ).fetchone()[0] is None
+
+
+def test_v39_corrects_protocol_types_and_builds_indexes(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    resource_id, origin_id = catalog.ingest(
+        "telegram", "迁移电驴资源", "ed2k://|file|迁移.mkv|1|ABCDEF|/",
+        source_key="telegram:migration-ed2k", transfer_type="ed2k",
+    )
+    with connection:
+        connection.execute("UPDATE resource_item SET transfer_type = 'share' WHERE id = ?", (resource_id,))
+        connection.execute("UPDATE resource_origin SET transfer_type = 'share', access_code = 'bad' WHERE id = ?", (origin_id,))
+        connection.execute("DELETE FROM schema_migration WHERE version = 'v39_unified_resource_types'")
+    apply_v39_types(connection)
+    row = connection.execute("SELECT transfer_type FROM resource_item WHERE id = ?", (resource_id,)).fetchone()
+    origin = connection.execute("SELECT transfer_type, access_code FROM resource_origin WHERE id = ?", (origin_id,)).fetchone()
+    assert row["transfer_type"] == "ed2k"
+    assert origin["transfer_type"] == "ed2k"
+    assert origin["access_code"] is None
+    indexes = {row["name"] for row in connection.execute("PRAGMA index_list(resource_item)").fetchall()}
+    assert "idx_resource_item_transfer_seen" in indexes
+    assert _type_for_url("magnet:?xt=urn:btih:test") == "magnet"
+    assert _type_for_url("https://115cdn.com/s/test") == "share"
 
 
 def test_restored_resource_ignores_historical_transfer_failure(tmp_path):

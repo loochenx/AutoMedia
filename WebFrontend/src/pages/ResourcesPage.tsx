@@ -1,31 +1,118 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Copy, Search, ShieldCheck } from "lucide-react";
-import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { AlertTriangle, CheckCircle2, Copy, ExternalLink, Search, ShieldCheck } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, copyText, post, safeExternalUrl } from "../api";
 import { Drawer } from "../components/Drawer";
-import { ActionNotice, Empty, ErrorState, Loading, PageHeader, Stat, Status } from "../components/UI";
+import { ActionNotice, Empty, ErrorState, ImeInput, Loading, PageHeader, Stat, Status } from "../components/UI";
 import { useActionFeedback, useFilters } from "../hooks";
-import type { CursorPage } from "../types";
+import type { CursorPage, ResourceDetail, ResourceListItem, ResourceOrigin } from "../types";
+import { dateTimeLabel, linkStateLabel, sourceLabel, validationResultLabels } from "../uiLabels";
+
+type ResourceStats = {
+  resourceCount: number;
+  availableCount: number;
+  uncheckedCount: number;
+  suspectedCount: number;
+  permanentInvalidCount: number;
+  latestResourceAt?: string | null;
+  latestResourceProvider?: string | null;
+  latestTelegramSyncAt?: string | null;
+  transferTypeCounts?: Record<string, number>;
+  notCheckableCount?: number;
+};
+
+type TelegramStats = {
+  channelCount?: number;
+  channelHealth?: "ok" | "retrying" | "error";
+  lastSyncedAt?: string | null;
+};
+
+type MediaOption = {
+  id: string;
+  tmdbId: number;
+  mediaKind: "movie" | "tv";
+  title: string;
+  originalTitle?: string | null;
+  releaseDate?: string | null;
+  firstAirDate?: string | null;
+};
+
+type DetailTab = "info" | "sources" | "classification" | "history";
 
 export function ResourcesPage() {
+  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const [filters, update] = useFilters({ query: "", cloudType: "", provider: "", linkState: "", accessCode: "", sourceState: "", sort: "last_seen" });
+  const [filters, update] = useFilters({ query: "", cloudType: "", transferType: "", provider: "", linkState: "" });
   const selected = params.get("id");
   const cursor = params.get("cursor") || "";
-  const qs = new URLSearchParams({ ...filters, limit: "50" });
+  const qs = new URLSearchParams({ ...filters, sort: "latest_published", limit: "50" });
   if (cursor) qs.set("cursor", cursor);
   const client = useQueryClient();
   const action = useActionFeedback();
-  const stats = useQuery({ queryKey: ["resource-stats"], queryFn: () => api<any>("/api/v1/resources/stats") });
-  const list = useQuery({ queryKey: ["resources", qs.toString()], queryFn: () => api<CursorPage<any>>(`/api/v1/resources?${qs}`) });
-  const detail = useQuery({ queryKey: ["resource", selected], queryFn: () => api<any>(`/api/v1/resources/${selected}`), enabled: Boolean(selected) });
-  const mediaOptions = useQuery({ queryKey: ["resource-media-options"], queryFn: () => api<any[]>("/api/v1/resources/media-options") });
+  const stats = useQuery({
+    queryKey: ["resource-stats"],
+    queryFn: () => api<ResourceStats>("/api/v1/resources/stats"),
+    refetchInterval: () => document.hidden ? false : 30_000,
+  });
+  const telegram = useQuery({
+    queryKey: ["telegram-resource-freshness"],
+    queryFn: () => api<TelegramStats>("/api/v1/telegram/stats"),
+    refetchInterval: () => document.hidden ? false : 30_000,
+  });
+  const list = useQuery({
+    queryKey: ["resources", qs.toString()],
+    queryFn: () => api<CursorPage<ResourceListItem>>(`/api/v1/resources?${qs}`),
+    refetchInterval: () => document.hidden || Boolean(cursor) ? false : 30_000,
+  });
+  const detail = useQuery({
+    queryKey: ["resource", selected],
+    queryFn: () => api<ResourceDetail>(`/api/v1/resources/${selected}`),
+    enabled: Boolean(selected),
+  });
+  const mediaOptions = useQuery({
+    queryKey: ["resource-media-options"],
+    queryFn: () => api<MediaOption[]>("/api/v1/resources/media-options"),
+  });
+  const [detailTab, setDetailTab] = useState<DetailTab>("info");
+  const [editingClassification, setEditingClassification] = useState(false);
+  const [showAllEvents, setShowAllEvents] = useState(false);
   const [mediaId, setMediaId] = useState("");
   const [season, setSeason] = useState("");
   const [episodes, setEpisodes] = useState("");
   const [coverageKind, setCoverageKind] = useState("");
-  const refresh = () => { void client.invalidateQueries({ queryKey: ["resources"] }); void client.invalidateQueries({ queryKey: ["resource-stats"] }); };
+
+  useEffect(() => {
+    setParams((current) => {
+      if (!["accessCode", "sourceState", "sort"].some((key) => current.has(key))) return current;
+      const next = new URLSearchParams(current);
+      next.delete("accessCode");
+      next.delete("sourceState");
+      next.delete("sort");
+      next.delete("cursor");
+      return next;
+    }, { replace: true });
+  }, [setParams]);
+
+  useEffect(() => {
+    setDetailTab("info");
+    setEditingClassification(false);
+    setShowAllEvents(false);
+  }, [selected]);
+
+  const telegramLastSync = telegram.data?.lastSyncedAt || stats.data?.latestTelegramSyncAt;
+  const telegramStale = Boolean(
+    telegram.data?.channelCount
+    && telegramLastSync
+    && Date.now() - Date.parse(telegramLastSync) > 30 * 60 * 1000,
+  );
+  const telegramUnhealthy = telegram.data?.channelHealth === "error"
+    || telegram.data?.channelHealth === "retrying"
+    || telegramStale;
+  const refresh = () => {
+    void client.invalidateQueries({ queryKey: ["resources"] });
+    void client.invalidateQueries({ queryKey: ["resource-stats"] });
+  };
   const updateParams = (mutate: (next: URLSearchParams) => void) => {
     setParams((current) => {
       const next = new URLSearchParams(current);
@@ -33,26 +120,35 @@ export function ResourcesPage() {
       return next;
     });
   };
+  const openResource = (resourceId: string) => {
+    updateParams((next) => next.set("id", resourceId));
+  };
   const run = (permanent = false) => {
     if (!selected) return;
     void action.run(async () => {
-      const result = await post(permanent ? "/api/v1/resources/recheck-permanent" : "/api/v1/resources/check", { resourceIds: [selected], ...(permanent ? {} : { force: true }) });
+      const result = await post(
+        permanent ? "/api/v1/resources/recheck-permanent" : "/api/v1/resources/check",
+        { resourceIds: [selected], ...(permanent ? {} : { force: true }) },
+      );
       refresh();
       await detail.refetch();
       return result;
     }, permanent ? "复核已开始" : "检测已提交");
   };
   const bindMedia = () => {
-    if (!selected || !mediaId) return;
+    if (!selected || !mediaId || !detail.data) return;
     const media = (mediaOptions.data || []).find((item) => item.id === mediaId);
     if (!media) return;
     const resource = detail.data;
     void action.run(async () => {
       const result = await post(`/api/v1/resources/${selected}/bind-media`, {
-        tmdbId: media.tmdbId, mediaKind: media.mediaKind, title: media.title,
-        originalTitle: media.originalTitle, releaseDate: media.releaseDate,
+        tmdbId: media.tmdbId,
+        mediaKind: media.mediaKind,
+        title: media.title,
+        originalTitle: media.originalTitle,
+        releaseDate: media.releaseDate,
         firstAirDate: media.firstAirDate,
-        season: Number(season || resource.structuredSeason) || undefined,
+        season: Number(season || resource.coverageGroups?.[0]?.season) || undefined,
         episodes: parseEpisodes(episodes),
         coverageKind: coverageKind || undefined,
       });
@@ -60,64 +156,260 @@ export function ResourcesPage() {
       setSeason("");
       setEpisodes("");
       setCoverageKind("");
+      setEditingClassification(false);
       await detail.refetch();
       refresh();
       return result;
-    }, "媒体归类已确认，等待资源的订阅任务可重新匹配")
+    }, "媒体归类已更新");
   };
+  const copyCurrent = () => {
+    if (!detail.data) return;
+    void action.run(
+      () => copyText(detail.data!.transferUrl || detail.data!.shareURLWithAccess || detail.data!.shareURL),
+      "已复制",
+    );
+  };
+
   return (
     <>
-      <PageHeader title="资源库" />
+      <PageHeader title="网络资源库" />
+      {telegramUnhealthy && (
+        <aside className="global-alert warning" role="alert">
+          <AlertTriangle size={18} aria-hidden="true" />
+          <div>
+            Telegram 同步异常
+            {stats.data?.latestResourceAt ? `，资源更新停留在 ${shortDateTime(stats.data.latestResourceAt)}` : ""}
+          </div>
+          <button type="button" onClick={() => navigate("/config?section=services&tab=telegram")}>检查 Telegram</button>
+        </aside>
+      )}
+      {stats.error && <ErrorState error={stats.error} />}
       <section className="stat-grid compact">
-        <Stat label="资源总数" value={stats.data?.total ?? 0} />
-        <Stat label="当前可用" value={stats.data?.ok ?? stats.data?.available ?? 0} tone="success" />
-        <Stat label="待处理" value={(stats.data?.unchecked || 0) + (stats.data?.suspected || 0)} tone="warning" />
-        <Stat label="永久失效" value={stats.data?.permanentInvalid ?? stats.data?.permanent_invalid ?? 0} tone="danger" />
+        <Stat label="资源总数" value={stats.error ? "—" : stats.data?.resourceCount ?? 0} />
+        <Stat label="当前可用" value={stats.error ? "—" : stats.data?.availableCount ?? 0} tone="success" />
+        <Stat label="待检测 / 复核" value={stats.error ? "—" : (stats.data?.uncheckedCount || 0) + (stats.data?.suspectedCount || 0)} tone="warning" />
+        <Stat label="永久失效" value={stats.error ? "—" : stats.data?.permanentInvalidCount ?? 0} tone="danger" />
       </section>
-      <div className="filter-bar">
-        <label className="filter-search"><Search size={16} /><input value={filters.query} onChange={(event) => update("query", event.target.value)} placeholder="标题、原始标题或分享链接" /></label>
-        <select value={filters.cloudType} onChange={(event) => update("cloudType", event.target.value)}><option value="">全部网盘</option><option value="115">115 网盘</option></select>
-        <select value={filters.provider} onChange={(event) => update("provider", event.target.value)}><option value="">全部来源</option><option value="pansou">PanSou</option><option value="telegram">Telegram</option></select>
-        <select value={filters.linkState} onChange={(event) => update("linkState", event.target.value)}><option value="">全部状态</option><option value="ok">可用</option><option value="unchecked">待检测</option><option value="suspected_invalid">疑似失效</option><option value="permanent_invalid">永久失效</option></select>
-        <select value={filters.accessCode} onChange={(event) => update("accessCode", event.target.value)}><option value="">全部访问码</option><option value="configured">已配置访问码</option><option value="missing">未配置访问码</option></select>
-        <select value={filters.sourceState} onChange={(event) => update("sourceState", event.target.value)}><option value="">全部来源状态</option><option value="active">来源正常</option><option value="disabled">来源停用</option><option value="stale">来源过期</option></select>
-        <select value={filters.sort} onChange={(event) => update("sort", event.target.value)}><option value="last_seen">最近发现</option><option value="first_seen">首次发现</option><option value="title">标题</option></select>
+      <div className="filter-bar resource-filters">
+        <label className="filter-search"><Search size={16} /><ImeInput value={filters.query} onChange={(event) => update("query", event.target.value)} placeholder="标题或分享链接" /></label>
+        <select aria-label="网盘类型" value={filters.cloudType} onChange={(event) => update("cloudType", event.target.value)}><option value="">全部网盘</option><option value="115">115 网盘</option></select>
+        <select aria-label="传输类型" value={filters.transferType} onChange={(event) => update("transferType", event.target.value)}><option value="">全部类型</option><option value="share">115 分享</option><option value="ed2k">电驴</option><option value="magnet">磁力</option></select>
+        <select aria-label="资源来源" value={filters.provider} onChange={(event) => update("provider", event.target.value)}><option value="">全部来源</option><option value="pansou">PanSou</option><option value="telegram">Telegram</option></select>
+        <select aria-label="链接状态" value={filters.linkState} onChange={(event) => update("linkState", event.target.value)}><option value="">全部状态</option><option value="ok">可用</option><option value="unchecked">待检测</option><option value="suspected_invalid">疑似失效</option><option value="permanent_invalid">永久失效</option></select>
       </div>
       {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty>没有符合条件的资源</Empty> : (
-        <section className="resource-table">
-          {list.data.items.map((item: any) => (
-            <button className="resource-row" key={item.id} onClick={() => updateParams((next) => next.set("id", item.id))}>
-              <div><strong>{item.title}</strong><p>{item.workTitle || item.shareURL}</p></div>
-              <span>{(item.providers || []).join(" · ")}</span>
-              <span>{item.sourceCount} 个来源</span>
-              <Status value={item.linkState} label={linkLabel(item.linkState)} />
-              <time>{item.lastSeenAt ? new Date(item.lastSeenAt).toLocaleDateString("zh-CN") : "—"}</time>
-            </button>
-          ))}
-        </section>
+        <ResourceResults items={list.data.items} onOpen={openResource} />
       )}
       {list.data?.nextCursor && <div className="pagination"><button onClick={() => updateParams((next) => next.set("cursor", list.data!.nextCursor!))}>下一页</button></div>}
       {selected && (
-        <Drawer title={detail.data?.title || "资源详情"} onClose={() => updateParams((next) => next.delete("id"))}>
-          {detail.isLoading ? <Loading /> : detail.error ? <ErrorState error={detail.error} /> : (
-            <div className="detail-stack">
-              <div className="detail-hero"><Status value={detail.data.linkState} label={linkLabel(detail.data.linkState)} /><p>{detail.data.linkSummary || detail.data.permanentReason}</p></div>
-              <dl className="detail-grid"><dt>分享地址</dt><dd className="break-all">{detail.data.shareURL}</dd><dt>结构化标题</dt><dd>{detail.data.structuredTitle || "待识别"}</dd><dt>媒体类型</dt><dd>{detail.data.structuredKind === "tv" ? "剧集" : detail.data.structuredKind === "movie" ? "电影" : "待识别"}</dd><dt>年份 / 季集</dt><dd>{detail.data.structuredYear || "—"} · {detail.data.structuredSeason ? `S${detail.data.structuredSeason}` : "—"}{detail.data.structuredEpisodeCount ? ` · ${detail.data.structuredEpisodeCount} 集` : ""}</dd><dt>分类状态</dt><dd>{classificationLabel(detail.data.classificationState)}</dd><dt>首次发现</dt><dd>{detail.data.firstSeenAt}</dd><dt>最近发现</dt><dd>{detail.data.lastSeenAt}</dd><dt>永久确认</dt><dd>{detail.data.permanentVerifiedAt || "—"}</dd></dl>
-              <div className="button-row"><button disabled={action.busy} onClick={() => void action.run(() => copyText(detail.data.shareURL), "已复制") }><Copy size={16} />复制地址</button><button disabled={action.busy} onClick={() => run(false)}><CheckCircle2 size={16} />重新检测</button>{detail.data.canRecheckPermanent && <button className="danger" disabled={action.busy} onClick={() => { if (confirm("复核将进行一次 115 只读验证，不会转存。继续？")) run(true); }}><ShieldCheck size={16} />永久失效复核</button>}</div>
-              <ActionNotice feedback={action.feedback} />
-              <h3>媒体归类</h3>
-              {!!detail.data.mediaBindings?.length ? <div className="list">{detail.data.mediaBindings.map((binding: any) => <article className="list-row" key={binding.id}><div><strong>{binding.media.title}</strong><p>TMDB {binding.media.tmdbId} · {binding.media.mediaKind === "tv" ? "剧集" : "电影"} · {binding.matchState === "confirmed" ? "人工确认" : "自动匹配"}</p></div><span>{binding.coverage.map((item: any) => item.kind === "movie" ? "电影" : item.episode ? `S${item.season}E${String(item.episode).padStart(2, "0")}` : `S${item.season} 季包`).join("、")}</span></article>)}</div> : <p className="muted">未关联媒体</p>}
-              <div className="button-row"><select value={mediaId} onChange={(event) => setMediaId(event.target.value)}><option value="">选择已有订阅媒体进行确认</option>{(mediaOptions.data || []).map((media: any) => <option key={media.id} value={media.id}>{media.title} · {media.mediaKind === "tv" ? "剧集" : "电影"}</option>)}</select><input aria-label="季度" type="number" min="1" value={season} onChange={(event) => setSeason(event.target.value)} placeholder={detail.data.structuredSeason ? `S${detail.data.structuredSeason}` : "剧集请填季度"} /><input aria-label="覆盖集数" value={episodes} onChange={(event) => setEpisodes(event.target.value)} placeholder="覆盖集数，例如 1-12,15" /><select aria-label="资源覆盖类型" value={coverageKind} onChange={(event) => setCoverageKind(event.target.value)}><option value="">按结构自动判断</option><option value="season_pack">整季资源</option><option value="episode">指定集数</option></select><button disabled={action.busy || !mediaId} onClick={bindMedia}>确认媒体归类</button></div>
-              <h3>全部来源</h3>
-              <div className="list">{(detail.data.origins || []).map((origin: any) => <article className="origin-card" key={origin.id}><div><strong>{origin.sourceName || origin.provider}</strong><p>{origin.title}</p><span>{origin.publishedAt || "时间未知"} · 可信度 {origin.trustScore}{origin.provider === "telegram" && origin.messageCount > 1 ? ` · ${origin.messageCount} 条消息` : ""}</span></div><Status value={origin.linkState || "unchecked"} label={linkLabel(origin.linkState)} />{safeExternalUrl(origin.sourceURL) && <a href={safeExternalUrl(origin.sourceURL)!} target="_blank" rel="noreferrer">原消息</a>}<button disabled={action.busy} onClick={() => void action.run(() => reveal(selected, origin.id), "已复制")}>复制完整链接</button></article>)}</div>
-              <h3>验证历史</h3>
-              <ol className="timeline">{(detail.data.validationEvents || []).map((event: any) => <li key={event.id}><strong>{event.resultCode}</strong><p>{event.detail}</p><time>{event.createdAt}</time></li>)}</ol>
-            </div>
+        <Drawer
+          title={detail.data?.displayName || "资源详情"}
+          actions={detail.data && <button className="quiet" disabled={action.busy} onClick={copyCurrent}><Copy size={16} />复制链接</button>}
+          onClose={() => updateParams((next) => next.delete("id"))}
+        >
+          {detail.isLoading ? <Loading /> : detail.error ? <ErrorState error={detail.error} /> : detail.data && (
+            <ResourceDetailPanel
+              resource={detail.data}
+              activeTab={detailTab}
+              setActiveTab={setDetailTab}
+              actionBusy={action.busy}
+              actionFeedback={action.feedback}
+              onCopy={copyCurrent}
+              onCheck={() => run(false)}
+              onPermanentCheck={() => run(true)}
+              editingClassification={editingClassification}
+              setEditingClassification={setEditingClassification}
+              mediaOptions={mediaOptions.data || []}
+              mediaId={mediaId}
+              setMediaId={setMediaId}
+              season={season}
+              setSeason={setSeason}
+              episodes={episodes}
+              setEpisodes={setEpisodes}
+              coverageKind={coverageKind}
+              setCoverageKind={setCoverageKind}
+              onBind={bindMedia}
+              showAllEvents={showAllEvents}
+              setShowAllEvents={setShowAllEvents}
+            />
           )}
         </Drawer>
       )}
     </>
   );
+}
+
+function ResourceResults({ items, onOpen }: { items: ResourceListItem[]; onOpen: (id: string) => void }) {
+  return (
+    <>
+      <div className="resource-table-wrap">
+        <table className="resource-data-table">
+          <thead><tr><th>资源</th><th>传输方式</th><th>媒体类型</th><th>来源</th><th>状态</th><th>发布时间</th></tr></thead>
+          <tbody>{items.map((item) => (
+            <tr key={item.id}>
+              <td><button className="resource-name-button" onClick={() => onOpen(item.id)} title={item.displayName || item.title}>{resourceName(item)}</button></td>
+              <td>{item.transferLabel || transferLabel(item.transferType)}</td>
+              <td>{resourceKind(item.structuredKind)}</td>
+              <td>{sourceSummary(item)}</td>
+              <td><Status value={item.linkState} label={linkStateLabel(item.linkState)} /></td>
+              <td><time>{resourceDate(item.latestPublishedAt)}</time></td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+      <section className="resource-mobile-list">{items.map((item) => (
+        <button className="resource-mobile-card" key={item.id} onClick={() => onOpen(item.id)}>
+          <strong>{resourceName(item)}</strong>
+          <span>{item.transferLabel || transferLabel(item.transferType)} · {resourceKind(item.structuredKind)} · {sourceSummary(item)}</span>
+          <div><Status value={item.linkState} label={linkStateLabel(item.linkState)} /><time>{resourceDate(item.latestPublishedAt)}</time></div>
+        </button>
+      ))}</section>
+    </>
+  );
+}
+
+function ResourceDetailPanel(props: {
+  resource: ResourceDetail;
+  activeTab: DetailTab;
+  setActiveTab: (tab: DetailTab) => void;
+  actionBusy: boolean;
+  actionFeedback: { tone: "success" | "error"; message: string } | null;
+  onCopy: () => void;
+  onCheck: () => void;
+  onPermanentCheck: () => void;
+  editingClassification: boolean;
+  setEditingClassification: (value: boolean) => void;
+  mediaOptions: MediaOption[];
+  mediaId: string;
+  setMediaId: (value: string) => void;
+  season: string;
+  setSeason: (value: string) => void;
+  episodes: string;
+  setEpisodes: (value: string) => void;
+  coverageKind: string;
+  setCoverageKind: (value: string) => void;
+  onBind: () => void;
+  showAllEvents: boolean;
+  setShowAllEvents: (value: boolean) => void;
+}) {
+  const { resource } = props;
+  const transferType = resource.transferType || "share";
+  const link = resource.transferUrl || resource.shareURLWithAccess || resource.shareURL;
+  const external = transferType === "share" ? safeExternalUrl(link) : null;
+  const addressLabel = transferType === "ed2k" ? "电驴地址" : transferType === "magnet" ? "磁力地址" : "转存地址";
+  const events = props.showAllEvents ? resource.validationEvents : resource.validationEvents.slice(0, 10);
+  return (
+    <div className="resource-detail">
+      <section className="resource-detail-summary">
+        <div><Status value={resource.linkState} label={linkStateLabel(resource.linkState)} /><span>{resourceKind(resource.structuredKind)} · {resource.sourceCount} 个来源 · {resourceDate(resource.latestPublishedAt)}</span></div>
+        {(resource.linkSummary || resource.permanentReason) && <p>{resource.linkSummary || resource.permanentReason}</p>}
+      </section>
+      <section className="share-panel">
+        <div><span>{addressLabel}</span><strong>{link || "—"}</strong></div>
+        {transferType === "share" && <div className="share-code"><span>访问码</span><strong>{resource.accessCode || "无"}</strong></div>}
+        <div className="share-actions"><button disabled={props.actionBusy} onClick={props.onCopy}><Copy size={16} />复制完整链接</button>{external && <a className="button-link" href={external} target="_blank" rel="noreferrer"><ExternalLink size={16} />打开链接</a>}</div>
+      </section>
+      <nav className="tabs resource-detail-tabs" aria-label="资源详情">
+        {([
+          ["info", "资源信息"], ["sources", `全部来源 ${resource.origins.length}`],
+          ["classification", "媒体归类"], ["history", "验证记录"],
+        ] as Array<[DetailTab, string]>).map(([value, label]) => (
+          <button key={value} className={props.activeTab === value ? "active" : ""} onClick={() => props.setActiveTab(value)}>{label}</button>
+        ))}
+      </nav>
+      <ActionNotice feedback={props.actionFeedback} />
+      {props.activeTab === "info" && <ResourceInfo resource={resource} busy={props.actionBusy} onCheck={props.onCheck} onPermanentCheck={props.onPermanentCheck} />}
+      {props.activeTab === "sources" && <ResourceSources origins={resource.origins} busy={props.actionBusy} />}
+      {props.activeTab === "classification" && <ClassificationPanel {...props} />}
+      {props.activeTab === "history" && (
+        <section className="resource-tab-panel">
+          {!events.length ? <Empty>暂无验证记录</Empty> : <ol className="timeline">{events.map((event) => <li key={String(event.id)}><strong>{validationResultLabels[String(event.resultCode)] || "状态更新"}</strong>{event.detail && <p>{String(event.detail)}</p>}{event.accessCode && <p>访问码 {String(event.accessCode)}</p>}{safeExternalUrl(String(event.shareUrl || "")) && <p className="break-all"><a href={safeExternalUrl(String(event.shareUrl))!} target="_blank" rel="noreferrer">{String(event.shareUrl)}</a></p>}<time>{dateTimeLabel(String(event.createdAt))}</time></li>)}</ol>}
+          {!props.showAllEvents && resource.validationEvents.length > 10 && <button className="quiet" onClick={() => props.setShowAllEvents(true)}>查看全部</button>}
+        </section>
+      )}
+    </div>
+  );
+}
+
+function ResourceInfo({ resource, busy, onCheck, onPermanentCheck }: { resource: ResourceDetail; busy: boolean; onCheck: () => void; onPermanentCheck: () => void }) {
+  return (
+    <section className="resource-tab-panel">
+      <dl className="detail-grid">
+        <dt>资源名称</dt><dd>{resource.displayTitle || resource.title}</dd>
+        <dt>媒体类型</dt><dd>{resourceKind(resource.structuredKind)}</dd>
+        <dt>季集覆盖</dt><dd>{resource.coverageLabel || "待识别"}</dd>
+        <dt>原始标题</dt><dd><details className="resource-original-title"><summary>查看原始标题</summary><p>{resource.title}</p></details></dd>
+        <dt>首次发现</dt><dd>{dateTimeLabel(resource.firstSeenAt)}</dd>
+        <dt>最近发布</dt><dd>{dateTimeLabel(resource.latestPublishedAt)}</dd>
+        <dt>最近收录</dt><dd>{dateTimeLabel(resource.lastSeenAt)}</dd>
+        <dt>链接检测</dt><dd>{resource.linkCheckApplicable === false ? "无需检测" : dateTimeLabel(resource.linkCheckedAt)}</dd>
+      </dl>
+      <div className="button-row resource-state-actions">
+        {resource.linkCheckApplicable !== false && <button disabled={busy || !resource.canCheck} onClick={onCheck}><CheckCircle2 size={16} />{resource.linkState === "unchecked" ? "检测链接" : "重新检测"}</button>}
+        {resource.canRecheckPermanent && <button className="danger" disabled={busy} onClick={() => { if (confirm("将进行一次 115 只读验证，不会转存。继续？")) onPermanentCheck(); }}><ShieldCheck size={16} />复核永久失效</button>}
+      </div>
+    </section>
+  );
+}
+
+function ResourceSources({ origins, busy }: { origins: ResourceOrigin[]; busy: boolean }) {
+  return (
+    <section className="resource-tab-panel resource-origin-list">
+      {!origins.length ? <Empty>暂无来源</Empty> : origins.map((origin) => (
+        <article className="origin-card" key={origin.id}>
+          <div><strong>{origin.sourceName || sourceLabel(origin.provider)}</strong><span> · {origin.transferLabel || transferLabel(origin.transferType)}</span><p className="origin-title">{origin.title}</p><span>{origin.transferType === "share" && origin.accessCode ? `访问码 ${origin.accessCode} · ` : ""}{origin.transferType === "share" && (origin.accessCodeState === "needs_review" ? "访问码待确认 · " : origin.accessCodeState === "source_unavailable" ? "原消息待复核 · " : origin.accessCodeState === "configured" ? "访问码已确认 · " : "")}{origin.coverageLabel || "覆盖范围待识别"} · {origin.publishedAt ? dateTimeLabel(origin.publishedAt) : "时间未知"}{origin.provider === "telegram" && (origin.messageCount || 0) > 1 ? ` · ${origin.messageCount} 条消息` : ""}</span></div>
+          <Status value={origin.linkState || "unchecked"} label={linkStateLabel(origin.linkState)} />
+          {safeExternalUrl(origin.sourceURL) && <a href={safeExternalUrl(origin.sourceURL)!} target="_blank" rel="noreferrer">原消息</a>}
+          <button disabled={busy} onClick={() => void copyText(origin.shareURL)}>复制链接</button>
+        </article>
+      ))}
+    </section>
+  );
+}
+
+function ClassificationPanel(props: Parameters<typeof ResourceDetailPanel>[0]) {
+  const bindings = props.resource.mediaBindings || [];
+  return (
+    <section className="resource-tab-panel classification-panel">
+      <header><h3>当前归类</h3>{!props.editingClassification && <button onClick={() => props.setEditingClassification(true)}>修改归类</button>}</header>
+      {bindings.length ? <div className="list">{bindings.map((binding) => {
+        const media = binding.media as Record<string, unknown>;
+        return <article className="list-row" key={String(binding.id)}><div><strong>{String(media.title || "未命名媒体")}</strong><p>TMDB {String(media.tmdbId || "—")} · {media.mediaKind === "tv" ? "剧集" : "电影"} · {binding.matchState === "confirmed" ? "人工确认" : "自动匹配"}</p></div><span>{props.resource.coverageLabel || "覆盖范围待识别"}</span></article>;
+      })}</div> : <p className="muted">未关联媒体</p>}
+      {props.editingClassification && (
+        <div className="classification-form">
+          <label>关联媒体<select value={props.mediaId} onChange={(event) => props.setMediaId(event.target.value)}><option value="">选择已有订阅媒体</option>{props.mediaOptions.map((media) => <option key={media.id} value={media.id}>{media.title} · {media.mediaKind === "tv" ? "剧集" : "电影"}</option>)}</select></label>
+          <div className="form-grid"><label>季度<input type="number" min="1" value={props.season} onChange={(event) => props.setSeason(event.target.value)} placeholder={props.resource.coverageGroups?.[0] ? `S${String(props.resource.coverageGroups[0].season).padStart(2, "0")}` : "剧集请填季度"} /></label><label>覆盖类型<select value={props.coverageKind} onChange={(event) => props.setCoverageKind(event.target.value)}><option value="">按结构自动判断</option><option value="season_pack">整季资源</option><option value="episode">指定集数</option></select></label></div>
+          <label>覆盖集数<input value={props.episodes} onChange={(event) => props.setEpisodes(event.target.value)} placeholder="例如 1-12,15" /></label>
+          <p className="form-hint">保存前请确认季度和覆盖集数，避免资源关联到错误分集。</p>
+          <div className="button-row"><button className="quiet" onClick={() => props.setEditingClassification(false)}>取消</button><button disabled={props.actionBusy || !props.mediaId} onClick={props.onBind}>确认归类</button></div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function resourceName(item: ResourceListItem) {
+  return item.compactDisplayName || item.displayName || item.displayTitle || item.title;
+}
+
+function resourceKind(value?: string | null) {
+  return value === "tv" ? "剧集" : value === "movie" ? "电影" : "待识别";
+}
+
+function transferLabel(value?: string | null) {
+  return value === "ed2k" || value === "magnet" ? "115 离线下载" : "转存";
+}
+
+function sourceSummary(item: ResourceListItem) {
+  const sources = (item.providers || []).map((provider) => sourceLabel(provider)).join(" · ") || "未知来源";
+  return `${sources} · ${item.sourceCount} 个`;
+}
+
+function resourceDate(value?: string | null) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleDateString("zh-CN");
 }
 
 function parseEpisodes(value: string): number[] {
@@ -134,14 +426,10 @@ function parseEpisodes(value: string): number[] {
   return [...result].sort((a, b) => a - b);
 }
 
-async function reveal(resourceId: string, originId: string) {
-  const value = await post<{ shareUrl: string }>(`/api/v1/resources/${resourceId}/origins/${originId}/reveal-access`);
-  await copyText(value.shareUrl);
-  window.setTimeout(() => { value.shareUrl = ""; }, 60_000);
-}
-function linkLabel(value?: string) {
-  return ({ ok: "可用", unchecked: "待检测", bad: "临时失效", locked: "需要访问码", uncertain: "不确定", unsupported: "不支持", suspected_invalid: "疑似失效", permanent_invalid: "永久失效", no_active_source: "无有效来源" } as Record<string, string>)[value || ""] || value || "未知";
-}
-function classificationLabel(value?: string) {
-  return ({ unresolved: "待识别", structured: "已结构化，待关联", matched: "已关联媒体" } as Record<string, string>)[value || ""] || value || "待识别";
+function shortDateTime(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "未知时间";
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+  }).format(date);
 }

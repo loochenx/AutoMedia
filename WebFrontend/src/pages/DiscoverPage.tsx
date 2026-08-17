@@ -3,8 +3,10 @@ import { Search } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { api, post } from "../api";
 import { Drawer } from "../components/Drawer";
+import { PosterImage } from "../components/PosterImage";
 import { ActionNotice, Empty, ErrorState, PageHeader, Status } from "../components/UI";
 import { useActionFeedback } from "../hooks";
+import { mediaTypeLabel } from "../uiLabels";
 
 export function DiscoverPage() {
   const [input, setInput] = useState("");
@@ -67,15 +69,11 @@ export function DiscoverPage() {
             onClick={() => setSelected(item)}
           >
             <div className="poster">
-              {item.posterURL || item.posterUrl ? (
-                <img
-                  src={item.posterURL || item.posterUrl}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                />
-              ) : (
-                <span>暂无海报</span>
-              )}
+              <PosterImage
+                src={item.posterURL || item.posterUrl}
+                title={item.title || item.name}
+                variant="card"
+              />
               {(item.subscribed || item.subscriptionTracked) && (
                 <Status value="ok" label="已订阅" />
               )}
@@ -92,7 +90,7 @@ export function DiscoverPage() {
             <p>{detail.data?.overview || selected.overview || "暂无简介"}</p>
             <dl className="detail-grid">
               <dt>TMDB ID</dt><dd>{detail.data?.tmdbId || selected.tmdbId || selected.id}</dd>
-              <dt>类型</dt><dd>{detail.data?.mediaType || selected.mediaType || selected.kind}</dd>
+              <dt>类型</dt><dd>{mediaTypeLabel(detail.data?.mediaType || selected.mediaType || selected.kind)}</dd>
               <dt>媒体库</dt><dd>{(detail.data?.inLibrary ?? selected.inLibrary) ? "已入库" : "未入库"}</dd>
             </dl>
             {!(detail.data?.subscribed ?? detail.data?.subscriptionTracked ?? selected.subscribed ?? selected.subscriptionTracked) && (

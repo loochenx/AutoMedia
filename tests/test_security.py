@@ -38,9 +38,14 @@ def test_rate_limiter_blocks_after_five_failures():
 
 
 def test_redacts_common_secret_shapes():
-    output = redact_sensitive("Authorization: Bearer abc Cookie: UID=1 token=xyz api_key=qwerty sign=signed-value")
+    output = redact_sensitive(
+        "Authorization: Bearer abc Cookie: UID=1 token=xyz api_key=qwerty "
+        "sign=signed-value access_code=8642 password=2468"
+    )
     assert "abc" not in output
     assert "xyz" not in output
     assert "qwerty" not in output
     assert "signed-value" not in output
+    assert "8642" not in output
+    assert "2468" not in output
     assert "UID=1" not in output

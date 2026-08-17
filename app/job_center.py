@@ -5,10 +5,11 @@ import logging
 import sqlite3
 import uuid
 from contextlib import suppress
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
 from app.pipeline_store import iso, utcnow
+from app.domain import transfer_label, transfer_type_for_url
 from app.security import redact_sensitive
 from app.services.pan115 import (
     Pan115AccessCodeError,
@@ -27,6 +28,34 @@ logger = logging.getLogger("job_center")
 ACTIVE_STATES = {"queued", "running", "waiting_user", "waiting_retry"}
 TERMINAL_STATES = {"succeeded", "failed", "cancelled"}
 MODULES = ("media", "resources", "sync", "system")
+FUNCTIONS = ("search", "transfer", "organize", "strm", "emby", "sync", "system")
+LANES = ("system", "resources", "sync")
+LANE_KINDS = {
+    "system": {"subscription_reconcile", "subscription_restart", "batch_retry"},
+    "resources": {
+        "resource_prewarm", "subscription_resource_refresh", "pansou_search",
+        "resource_link_check", "resource_permanent_recheck",
+    },
+    "sync": {
+        "emby_sync", "telegram_sync", "telegram_recent_index",
+        "telegram_access_code_backfill", "telegram_access_code_reconcile",
+        "telegram_index_clear",
+    },
+}
+# Telegram can occasionally wait indefinitely while Telethon reconnects.  A
+# bounded child operation is required because JobCenter intentionally has one
+# worker; otherwise a single channel blocks Emby sync and subscription
+# reconciliation behind it.
+TELEGRAM_SYNC_TIMEOUT_SECONDS = 120
+FUNCTION_LABELS = {
+    "search": "检索",
+    "transfer": "转存",
+    "organize": "整理",
+    "strm": "STRM",
+    "emby": "Emby 入库",
+    "sync": "同步与索引",
+    "system": "系统作业",
+}
 STATE_ORDER = {
     "waiting_user": 0,
     "failed": 1,
@@ -52,6 +81,73 @@ PIPELINE_STAGE_INDEX = {
     "awaiting_emby": 11,
     "completed": 12,
 }
+
+PIPELINE_FUNCTIONS = {
+    "pending_search": "search",
+    "searching": "search",
+    "waiting_resource": "search",
+    "awaiting_selection": "search",
+    "pending_transfer": "transfer",
+    "transferring": "transfer",
+    "pending_organize": "organize",
+    "organizing": "organize",
+    "pending_strm": "strm",
+    "generating_strm": "strm",
+    "pending_emby": "emby",
+    "awaiting_emby": "emby",
+    "completed": "emby",
+}
+
+STAGE_FUNCTIONS = {
+    "search": "search", "searching": "search", "pending_search": "search",
+    "reconcile": "search", "fetch": "search",
+    "transfer": "transfer", "transferring": "transfer", "pending_transfer": "transfer",
+    "organize": "organize", "organizing": "organize", "pending_organize": "organize",
+    "strm": "strm", "generating_strm": "strm", "pending_strm": "strm",
+    "emby": "emby", "awaiting_emby": "emby", "pending_emby": "emby",
+}
+
+PIPELINE_STATE_SQL = """
+CASE
+  WHEN state = 'failed' THEN 'failed'
+  WHEN state IN ('awaiting_selection', 'waiting_resource') THEN 'waiting_user'
+  WHEN next_run_at IS NOT NULL THEN 'waiting_retry'
+  WHEN state IN (
+    'searching', 'transferring', 'organizing',
+    'generating_strm', 'awaiting_emby'
+  ) OR lease_until IS NOT NULL THEN 'running'
+  WHEN state IN ('completed', 'cancelled') THEN state
+  ELSE 'queued'
+END
+"""
+
+PIPELINE_FUNCTION_SQL = """
+CASE
+  WHEN state = 'completed' THEN 'emby'
+  WHEN state = 'failed' AND failure_stage IN ('transfer', 'transferring', 'pending_transfer') THEN 'transfer'
+  WHEN state = 'failed' AND failure_stage IN ('organize', 'organizing', 'pending_organize') THEN 'organize'
+  WHEN state = 'failed' AND failure_stage IN ('strm', 'generating_strm', 'pending_strm') THEN 'strm'
+  WHEN state = 'failed' AND failure_stage IN ('emby', 'awaiting_emby', 'pending_emby') THEN 'emby'
+  WHEN state = 'failed' AND failure_stage IN ('search', 'searching', 'pending_search', 'reconcile') THEN 'search'
+  WHEN state = 'cancelled' AND last_event_stage IN ('transfer', 'transferring') THEN 'transfer'
+  WHEN state = 'cancelled' AND last_event_stage IN ('organize', 'organizing') THEN 'organize'
+  WHEN state = 'cancelled' AND last_event_stage IN ('strm', 'generating_strm') THEN 'strm'
+  WHEN state = 'cancelled' AND last_event_stage IN ('emby', 'awaiting_emby') THEN 'emby'
+  WHEN state = 'cancelled' AND last_event_stage IN ('search', 'searching', 'reconcile') THEN 'search'
+  WHEN state = 'failed' OR state = 'cancelled' THEN 'search'
+  ELSE CASE state
+    WHEN 'pending_transfer' THEN 'transfer'
+    WHEN 'transferring' THEN 'transfer'
+    WHEN 'pending_organize' THEN 'organize'
+    WHEN 'organizing' THEN 'organize'
+    WHEN 'pending_strm' THEN 'strm'
+    WHEN 'generating_strm' THEN 'strm'
+    WHEN 'pending_emby' THEN 'emby'
+    WHEN 'awaiting_emby' THEN 'emby'
+    ELSE 'search'
+  END
+END
+"""
 
 
 def _json(value: Optional[str]) -> Dict[str, Any]:
@@ -145,14 +241,34 @@ class JobStore:
         return dict(row)
 
     def acquire(self, lease_seconds: int = 300) -> Optional[Dict[str, Any]]:
+        return self.acquire_for_lane(None, lease_seconds)
+
+    def acquire_for_lane(
+        self, lane: Optional[str], lease_seconds: int = 300,
+    ) -> Optional[Dict[str, Any]]:
         now = iso()
+        clauses = [
+            "state IN ('queued', 'waiting_retry')",
+            "(next_run_at IS NULL OR next_run_at <= ?)",
+            "(lease_until IS NULL OR lease_until <= ?)",
+        ]
+        params: List[Any] = [now, now]
+        if lane:
+            kinds = sorted(LANE_KINDS[lane])
+            placeholders = ",".join("?" for _ in kinds)
+            clauses.append(f"kind IN ({placeholders})")
+            params.extend(kinds)
+        # Waiting jobs gain one priority point every five minutes, capped at
+        # 30 points. Manual work remains first, while old scheduled work cannot
+        # starve forever behind repeated manual submissions.
+        order = (
+            "(priority - MIN(30, CAST(MAX(0, "
+            "(julianday(?) - julianday(created_at)) * 1440 / 5) AS INTEGER)))"
+        )
         row = self.conn.execute(
-            """SELECT * FROM job_run
-               WHERE state IN ('queued', 'waiting_retry')
-                 AND (next_run_at IS NULL OR next_run_at <= ?)
-                 AND (lease_until IS NULL OR lease_until <= ?)
-               ORDER BY priority, created_at LIMIT 1""",
-            (now, now),
+            f"SELECT * FROM job_run WHERE {' AND '.join(clauses)} "
+            f"ORDER BY {order}, created_at LIMIT 1",
+            (*params, now),
         ).fetchone()
         if not row:
             return None
@@ -203,6 +319,19 @@ class JobStore:
             self._event_locked(
                 job_id, job["state"], job["state"], stage, detail,
                 current, total,
+            )
+        return self.get(job_id)
+
+    def update_metadata(self, job_id: str, metadata: Dict[str, Any]) -> Dict[str, Any]:
+        """Persist resumable, non-secret worker state in the job row."""
+        with self.conn:
+            self.conn.execute(
+                """UPDATE job_run SET metadata_json = ?, updated_at = ?,
+                           lease_until = ? WHERE id = ?""",
+                (
+                    json.dumps(metadata, ensure_ascii=False), iso(),
+                    iso(utcnow() + timedelta(minutes=5)), job_id,
+                ),
             )
         return self.get(job_id)
 
@@ -370,6 +499,47 @@ class JobStore:
             ).fetchall()
         ]
 
+    def clear_subscription_history(
+        self,
+        subscription_id: str,
+        *,
+        keep_job_id: str,
+        pipeline_task_ids: Iterable[str],
+    ) -> Dict[str, int]:
+        """Remove prior job history for one subscription only.
+
+        The currently running restart job remains as the new history root.
+        Resource fetch records are intentionally retained because they are a
+        shared local cache and can belong to more than one subscription.
+        """
+        task_ids = [str(item) for item in pipeline_task_ids]
+        previous_jobs = self.conn.execute(
+            """SELECT COUNT(*) FROM job_run
+               WHERE target_type = 'subscription' AND target_id = ? AND id != ?""",
+            (subscription_id, keep_job_id),
+        ).fetchone()[0]
+        relation_count = 0
+        if task_ids:
+            placeholders = ",".join("?" for _ in task_ids)
+            relation_count = self.conn.execute(
+                f"""SELECT COUNT(*) FROM job_relation
+                    WHERE item_type = 'pipeline_task' AND item_id IN ({placeholders})""",
+                task_ids,
+            ).fetchone()[0]
+        with self.conn:
+            if task_ids:
+                self.conn.execute(
+                    f"""DELETE FROM job_relation
+                        WHERE item_type = 'pipeline_task' AND item_id IN ({placeholders})""",
+                    task_ids,
+                )
+            self.conn.execute(
+                """DELETE FROM job_run
+                   WHERE target_type = 'subscription' AND target_id = ? AND id != ?""",
+                (subscription_id, keep_job_id),
+            )
+        return {"jobs": int(previous_jobs), "relations": int(relation_count)}
+
     def recover(self) -> int:
         now = iso()
         rows = self.conn.execute(
@@ -389,6 +559,38 @@ class JobStore:
                 )
         return len(rows)
 
+    def compact_queued_automatic(self) -> int:
+        """Keep the newest queued automatic job for each dedupe target."""
+        rows = self.conn.execute(
+            """SELECT id, dedupe_key, created_at FROM job_run
+               WHERE state IN ('queued', 'waiting_retry')
+                 AND source NOT IN ('manual', 'user')
+               ORDER BY dedupe_key, created_at DESC"""
+        ).fetchall()
+        seen: set[str] = set()
+        compacted = 0
+        now = iso()
+        with self.conn:
+            for row in rows:
+                key = str(row["dedupe_key"] or "")
+                if key not in seen:
+                    seen.add(key)
+                    continue
+                changed = self.conn.execute(
+                    """UPDATE job_run SET state='cancelled', stage='coalesced',
+                       failure_code='coalesced', failure_detail='重复自动作业已合并',
+                       lease_until=NULL, next_run_at=NULL, updated_at=?, completed_at=?
+                       WHERE id=? AND state IN ('queued','waiting_retry')""",
+                    (now, now, row["id"]),
+                )
+                if changed.rowcount:
+                    self._event_locked(
+                        row["id"], "queued", "cancelled", "coalesced",
+                        "重复自动作业已合并，保留最新作业",
+                    )
+                    compacted += changed.rowcount
+        return compacted
+
     def prune(self) -> int:
         cutoff = iso(utcnow() - timedelta(days=30))
         with self.conn:
@@ -397,6 +599,41 @@ class JobStore:
                    AND completed_at < ?""",
                 (cutoff,),
             ).rowcount
+
+    def clear_completed(self) -> Dict[str, Any]:
+        """Remove terminal unified jobs and advance the media read-model watermark.
+
+        Media pipeline rows are business history and must remain available to
+        subscriptions and media details.  The read model uses the watermark
+        to hide terminal rows from the task center without deleting them.
+        """
+        cleared_at = iso()
+        with self.conn:
+            job_count = int(self.conn.execute(
+                """SELECT COUNT(*) FROM job_run
+                   WHERE state IN ('succeeded', 'cancelled')"""
+            ).fetchone()[0])
+            media_count = int(self.conn.execute(
+                """SELECT COUNT(*) FROM pipeline_task
+                   WHERE state IN ('completed', 'cancelled')
+                     AND COALESCE(completed_at, updated_at) <= ?""",
+                (cleared_at,),
+            ).fetchone()[0])
+            self.conn.execute(
+                """DELETE FROM job_run
+                   WHERE state IN ('succeeded', 'cancelled')"""
+            )
+            self.conn.execute(
+                """UPDATE job_center_clear_state
+                   SET media_cleared_before = ?, updated_at = ?
+                   WHERE id = 1""",
+                (cleared_at, cleared_at),
+            )
+        return {
+            "deletedJobs": job_count,
+            "hiddenMediaTasks": media_count,
+            "clearedAt": cleared_at,
+        }
 
     def _event_locked(
         self,
@@ -427,27 +664,52 @@ class JobCenter:
         self.telegram = telegram
         self.store = JobStore(conn)
         self.worker_task: Optional[asyncio.Task] = None
+        self.worker_tasks: Dict[str, List[asyncio.Task]] = {}
+        self._pansou_lock = asyncio.Lock()
+        self._telegram_lock = asyncio.Lock()
         self.closed = False
 
     def start(self) -> None:
-        if self.worker_task and not self.worker_task.done():
+        if any(not task.done() for tasks in self.worker_tasks.values() for task in tasks):
             return
+        recover_sync_jobs = getattr(self.telegram, "recover_sync_jobs", None)
+        if callable(recover_sync_jobs):
+            recovered_sync = recover_sync_jobs()
+            if recovered_sync:
+                logger.info("Recovered %s Telegram sync child jobs", recovered_sync)
         replaced = self.store.supersede_legacy_recent_indexes("v2")
         recovered = self.store.recover()
+        compacted = self.store.compact_queued_automatic()
         if recovered:
             logger.info("Recovered %s unified jobs", recovered)
+        if compacted:
+            logger.info("Coalesced %s duplicate automatic jobs", compacted)
         self.closed = False
-        self.worker_task = asyncio.create_task(self._worker(), name="job-worker")
+        self.worker_tasks = {
+            "system": [asyncio.create_task(self._worker("system"), name="job-system")],
+            "resources": [asyncio.create_task(self._worker("resources"), name="job-resources")],
+            # Emby and Telegram are independent integrations. Two slots keep a
+            # large Telegram import from delaying the local media snapshot.
+            "sync": [
+                asyncio.create_task(self._worker("sync"), name="job-sync-1"),
+                asyncio.create_task(self._worker("sync"), name="job-sync-2"),
+            ],
+        }
+        # Compatibility for readiness checks and older callers.
+        self.worker_task = self.worker_tasks["system"][0]
         if replaced:
             self.enqueue_telegram_recent_index("migration")
             logger.info("Queued a clean Telegram recent index after replacing %s legacy jobs", replaced)
 
     async def stop(self) -> None:
         self.closed = True
-        if self.worker_task:
-            self.worker_task.cancel()
+        tasks = [task for group in self.worker_tasks.values() for task in group]
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
             with suppress(asyncio.CancelledError):
-                await self.worker_task
+                await task
+        self.worker_tasks = {}
         self.worker_task = None
 
     def enqueue_emby_sync(self, source: str = "manual", force: bool = True) -> Dict[str, Any]:
@@ -487,6 +749,18 @@ class JobCenter:
             mode=reason, priority=20 if source == "manual" else 80,
             metadata={"reason": reason, "force": bool(force)},
             progress_unit="查询", indeterminate=True,
+        ))
+
+    def enqueue_subscription_restart(
+        self, subscription_id: str, source: str = "manual",
+    ) -> Dict[str, Any]:
+        return self._public(self.store.enqueue(
+            module="system", kind="subscription_restart",
+            title="重新执行订阅流程", source=source,
+            target_type="subscription", target_id=subscription_id,
+            mode="full", priority=20 if source == "manual" else 50,
+            metadata={"forcePansou": True}, progress_total=4,
+            progress_unit="阶段",
         ))
 
     def enqueue_resource_refresh(
@@ -565,6 +839,56 @@ class JobCenter:
             progress_unit="消息", indeterminate=True,
         ))
 
+    def enqueue_telegram_access_code_backfill(
+        self, source: str = "manual",
+    ) -> Dict[str, Any]:
+        candidates = self.telegram.access_code_backfill_candidates()
+        result = self.store.enqueue(
+            module="sync", kind="telegram_access_code_backfill",
+            title="Telegram 缺失访问码回补", source=source,
+            target_type="telegram_access_code", target_id="all",
+            mode="existing_origins", priority=20 if source == "manual" else 60,
+            metadata={
+                "items": candidates["items"], "cursor": 0,
+                "missingOrigins": candidates["missingOrigins"],
+                "recoverableMessages": candidates["recoverableMessages"],
+                "processed": 0, "recovered": 0, "noCode": 0,
+                "unavailable": 0, "failed": 0,
+            },
+            progress_total=candidates["recoverableMessages"], progress_unit="消息",
+        )
+        payload = self._public(result)
+        payload.update({
+            "missingOrigins": candidates["missingOrigins"],
+            "recoverableMessages": candidates["recoverableMessages"],
+        })
+        return payload
+
+    def enqueue_telegram_access_code_reconcile(
+        self, source: str = "manual",
+    ) -> Dict[str, Any]:
+        candidates = self.telegram.access_code_reconcile_candidates()
+        result = self.store.enqueue(
+            module="sync", kind="telegram_access_code_reconcile",
+            title="Telegram 多网盘访问码复核", source=source,
+            target_type="telegram_access_code", target_id="all",
+            mode="existing_origins", priority=20 if source == "manual" else 60,
+            metadata={
+                "items": candidates["items"], "cursor": 0,
+                "originCount": candidates["originCount"],
+                "messageCount": candidates["messageCount"],
+                "processed": 0, "corrected": 0, "cleared": 0,
+                "review": 0, "unavailable": 0, "failed": 0,
+            },
+            progress_total=candidates["messageCount"], progress_unit="消息",
+        )
+        payload = self._public(result)
+        payload.update({
+            "originCount": candidates["originCount"],
+            "messageCount": candidates["messageCount"],
+        })
+        return payload
+
     def enqueue_index_clear(
         self, channel_id: Optional[str], source: str = "manual"
     ) -> Dict[str, Any]:
@@ -631,9 +955,9 @@ class JobCenter:
             return self.enqueue_resource_refresh(source)
         raise KeyError(automation_id)
 
-    async def _worker(self) -> None:
+    async def _worker(self, lane: Optional[str] = None) -> None:
         while not self.closed:
-            job = self.store.acquire()
+            job = self.store.acquire_for_lane(lane)
             if not job:
                 self.store.prune()
                 await asyncio.sleep(1)
@@ -659,7 +983,7 @@ class JobCenter:
                 logger.exception("Unified job %s failed", job["id"])
                 self.store.finish(
                     job["id"], "failed", "作业执行失败",
-                    failure_code=type(exc).__name__.lower(),
+                    failure_code=getattr(exc, "code", type(exc).__name__.lower()),
                     failure_detail=str(exc),
                 )
 
@@ -667,11 +991,14 @@ class JobCenter:
         handlers = {
             "emby_sync": self._emby_sync,
             "subscription_reconcile": self._reconcile,
+            "subscription_restart": self._restart_subscription,
             "resource_prewarm": self._prewarm,
             "subscription_resource_refresh": self._resource_refresh,
             "pansou_search": self._pansou_search,
             "telegram_sync": self._telegram_sync,
             "telegram_recent_index": self._telegram_recent_index,
+            "telegram_access_code_backfill": self._telegram_access_code_backfill,
+            "telegram_access_code_reconcile": self._telegram_access_code_reconcile,
             "telegram_index_clear": self._index_clear,
             "batch_retry": self._batch_retry,
             "resource_link_check": self._resource_link_check,
@@ -680,7 +1007,25 @@ class JobCenter:
         handler = handlers.get(job["kind"])
         if not handler:
             raise RuntimeError("不支持的作业类型")
-        await handler(job)
+        # Subscription restart also performs a PanSou refresh. Keep all
+        # PanSou callers behind one process-level lock even though they live
+        # in different logical queues.
+        pansou_kinds = {
+            "resource_prewarm", "subscription_resource_refresh", "pansou_search",
+            "resource_link_check", "resource_permanent_recheck", "subscription_restart",
+        }
+        if job["kind"] in pansou_kinds:
+            async with self._pansou_lock:
+                await handler(job)
+        elif job["kind"] in {
+            "telegram_sync", "telegram_recent_index", "telegram_access_code_backfill",
+            "telegram_access_code_reconcile",
+            "telegram_index_clear",
+        }:
+            async with self._telegram_lock:
+                await handler(job)
+        else:
+            await handler(job)
 
     async def _telegram_recent_index(self, job: Dict[str, Any]) -> None:
         metadata = _json(job["metadata_json"])
@@ -757,6 +1102,103 @@ class JobCenter:
             next_run_at,
         )
         raise _JobDeferred()
+
+    async def _telegram_access_code_backfill(self, job: Dict[str, Any]) -> None:
+        metadata = _json(job["metadata_json"])
+        items = list(metadata.get("items") or [])
+        cursor = max(0, min(int(metadata.get("cursor") or 0), len(items)))
+
+        def checkpoint(next_cursor: int, stats: Dict[str, int]) -> None:
+            metadata.update({"cursor": next_cursor, **stats})
+            self.store.update_metadata(job["id"], metadata)
+            self.store.progress(
+                job["id"], "read", "正在回读 Telegram 原消息",
+                next_cursor, len(items), indeterminate=False,
+            )
+
+        result = await self.telegram.process_access_code_backfill(
+            items, cursor, checkpoint,
+            cancel_check=lambda: self.store.cancelled(job["id"]),
+        )
+        metadata.update({
+            "cursor": int(result.get("cursor") or cursor),
+            "processed": int(result.get("processed") or metadata.get("processed") or 0),
+            "recovered": int(result.get("recovered") or metadata.get("recovered") or 0),
+            "noCode": int(result.get("noCode") or metadata.get("noCode") or 0),
+            "unavailable": int(result.get("unavailable") or metadata.get("unavailable") or 0),
+            "failed": int(result.get("failed") or metadata.get("failed") or 0),
+        })
+        self.store.update_metadata(job["id"], metadata)
+        state = result.get("state")
+        if state == "cancelled" or self.store.cancelled(job["id"]):
+            self.store.finish(job["id"], "cancelled", "访问码回补已在安全批次边界停止")
+            raise _JobDeferred()
+        if state == "waiting_user":
+            self.store.finish(
+                job["id"], "waiting_user", "Telegram 资源账号未登录，完成登录后可继续",
+                failure_code=str(result.get("errorCode") or "telegram_not_authorized"),
+            )
+            raise _JobDeferred()
+        if state == "waiting_retry":
+            next_run_at = str(result.get("nextRunAt") or iso(utcnow() + timedelta(minutes=5)))
+            self.store.finish(
+                job["id"], "waiting_retry", "Telegram 暂时不可用，稍后继续回补",
+                failure_code=str(result.get("errorCode") or "telegram_temporary_error"),
+                next_run_at=next_run_at,
+            )
+            raise _JobDeferred()
+        self.store.progress(
+            job["id"], "complete",
+            f"访问码回补完成：恢复 {metadata['recovered']} 个，"
+            f"原消息无访问码 {metadata['noCode']} 个，不可用 {metadata['unavailable']} 个",
+            len(items), len(items), indeterminate=False,
+        )
+
+    async def _telegram_access_code_reconcile(self, job: Dict[str, Any]) -> None:
+        metadata = _json(job["metadata_json"])
+        items = list(metadata.get("items") or [])
+        cursor = max(0, min(int(metadata.get("cursor") or 0), len(items)))
+
+        def checkpoint(next_cursor: int, stats: Dict[str, int]) -> None:
+            metadata.update({"cursor": next_cursor, **stats})
+            self.store.update_metadata(job["id"], metadata)
+            self.store.progress(
+                job["id"], "read", "正在复核 Telegram 多网盘访问码",
+                next_cursor, len(items), indeterminate=False,
+            )
+
+        result = await self.telegram.process_access_code_reconcile(
+            items, cursor, checkpoint,
+            cancel_check=lambda: self.store.cancelled(job["id"]),
+        )
+        for key in ("processed", "corrected", "cleared", "review", "unavailable", "failed"):
+            metadata[key] = int(result.get(key) or metadata.get(key) or 0)
+        metadata["cursor"] = int(result.get("cursor") or cursor)
+        self.store.update_metadata(job["id"], metadata)
+        state = result.get("state")
+        if state == "cancelled" or self.store.cancelled(job["id"]):
+            self.store.finish(job["id"], "cancelled", "访问码复核已在安全批次边界停止")
+            raise _JobDeferred()
+        if state == "waiting_user":
+            self.store.finish(
+                job["id"], "waiting_user", "Telegram 资源账号未登录，完成登录后可继续",
+                failure_code=str(result.get("errorCode") or "telegram_not_authorized"),
+            )
+            raise _JobDeferred()
+        if state == "waiting_retry":
+            self.store.finish(
+                job["id"], "waiting_retry", "Telegram 暂时不可用，稍后继续复核",
+                failure_code=str(result.get("errorCode") or "telegram_temporary_error"),
+                next_run_at=str(result.get("nextRunAt") or iso(utcnow() + timedelta(minutes=5))),
+            )
+            raise _JobDeferred()
+        self.store.progress(
+            job["id"], "complete",
+            f"访问码复核完成：修正 {metadata['corrected']} 个，"
+            f"清除串码 {metadata['cleared']} 个，待确认 {metadata['review']} 个，"
+            f"原消息不可用 {metadata['unavailable']} 个",
+            len(items), len(items), indeterminate=False,
+        )
 
     async def _pansou_search(self, job: Dict[str, Any]) -> None:
         metadata = _json(job["metadata_json"])
@@ -836,21 +1278,7 @@ class JobCenter:
         )
         for index, subscription in enumerate(subscriptions, 1):
             self._checkpoint(job["id"])
-            before = {
-                row["id"] for row in self.pipeline.store.list_tasks(
-                    subscription_id=subscription["id"], limit=500
-                )
-            }
-            await self.pipeline.reconcile_subscription(subscription)
-            after = self.pipeline.store.list_tasks(
-                subscription_id=subscription["id"], limit=500
-            )
-            for task in after:
-                if task["id"] not in before:
-                    self.store.relate(
-                        job["id"], "pipeline_task", task["id"], "related",
-                        self._pipeline_title(task),
-                    )
+            await self._reconcile_subscription(job, subscription)
             if metadata.get("prewarmAfterReconcile"):
                 prewarm = self.enqueue_prewarm(
                     subscription["id"], "subscription", "subscription_initial",
@@ -865,6 +1293,73 @@ class JobCenter:
                 f"已核对 {subscription['title']}", index, total,
             )
 
+    async def _restart_subscription(self, job: Dict[str, Any]) -> None:
+        subscription = next(
+            (
+                item for item in self.pipeline.subscription_repo.fetch_all()
+                if item["id"] == job["target_id"] and item.get("enabled")
+            ),
+            None,
+        )
+        if not subscription:
+            raise KeyError("订阅不存在或已暂停")
+        # A pipeline task may be in the middle of a 115/STRM safe section.
+        # Do not clear rows beneath it; the restart will resume shortly after
+        # the worker releases its lease.
+        if self.pipeline.store.has_unsafe_activity(subscription["id"]):
+            self.store.finish(
+                job["id"], "waiting_retry", "等待当前媒体任务到达安全边界",
+                failure_code="subscription_reset_busy",
+                next_run_at=iso(utcnow() + timedelta(seconds=10)),
+            )
+            raise _JobDeferred()
+
+        self.store.progress(job["id"], "reset", "清除当前订阅的历史记录", 1, 4)
+        pipeline_history = self.pipeline.store.clear_subscription_history(subscription["id"])
+        job_history = self.store.clear_subscription_history(
+            subscription["id"], keep_job_id=job["id"],
+            pipeline_task_ids=pipeline_history["taskIds"],
+        )
+        self.store.progress(
+            job["id"], "reset",
+            f"已清除 {pipeline_history['tasks']} 个任务、{pipeline_history['candidates']} 个候选和 {job_history['jobs']} 条作业记录",
+            1, 4,
+        )
+        self._checkpoint(job["id"])
+        self.store.progress(job["id"], "sync_emby", "同步 Emby 媒体库", 2, 4)
+        # This intentionally avoids sync_library_and_prewarm(), which may
+        # enqueue resource work for unrelated subscriptions.
+        await self.pipeline.library_sync.sync_all(force=True)
+        self._checkpoint(job["id"])
+        self.store.progress(job["id"], "reconcile", "核对订阅缺失内容", 3, 4)
+        await self._reconcile_subscription(job, subscription)
+        self._checkpoint(job["id"])
+        self.store.progress(job["id"], "prewarm", "强制刷新 PanSou 资源", 4, 4)
+        await self._run_prewarm(
+            job, subscription, force=True, reason="manual_restart",
+        )
+
+    async def _reconcile_subscription(
+        self,
+        job: Dict[str, Any],
+        subscription: Dict[str, Any],
+    ) -> None:
+        before = {
+            row["id"] for row in self.pipeline.store.list_tasks(
+                subscription_id=subscription["id"], limit=500
+            )
+        }
+        await self.pipeline.reconcile_subscription(subscription)
+        after = self.pipeline.store.list_tasks(
+            subscription_id=subscription["id"], limit=500
+        )
+        for task in after:
+            if task["id"] not in before:
+                self.store.relate(
+                    job["id"], "pipeline_task", task["id"], "related",
+                    self._pipeline_title(task),
+                )
+
     async def _prewarm(self, job: Dict[str, Any]) -> None:
         subscription = next(
             (
@@ -876,7 +1371,19 @@ class JobCenter:
         if not subscription:
             raise KeyError("订阅不存在")
         metadata = _json(job["metadata_json"])
-        force = bool(metadata.get("force", True))
+        await self._run_prewarm(
+            job, subscription, force=bool(metadata.get("force", True)),
+            reason=str(metadata.get("reason") or "manual"),
+        )
+
+    async def _run_prewarm(
+        self,
+        job: Dict[str, Any],
+        subscription: Dict[str, Any],
+        *,
+        force: bool,
+        reason: str,
+    ) -> None:
         before = set(self._recent_resource_jobs(None))
         self.store.progress(
             job["id"], "schedule", "生成标题和季度查询", 0, None,
@@ -884,7 +1391,7 @@ class JobCenter:
         )
         self.pipeline.prewarm_subscription(
             subscription, priority=20,
-            reason=metadata.get("reason", "manual"), force=force,
+            reason=reason, force=force,
         )
         children = [
             item for item in self._recent_resource_jobs(job["started_at"])
@@ -1129,20 +1636,58 @@ class JobCenter:
                     indeterminate=False,
                 )
                 return
+            if row["state"] == "pending" and row["next_run_at"]:
+                try:
+                    next_run = datetime.fromisoformat(row["next_run_at"])
+                    if next_run.tzinfo is None:
+                        next_run = next_run.replace(tzinfo=timezone.utc)
+                    if next_run > utcnow():
+                        self.store.defer(
+                            job["id"], "sync",
+                            "Telegram 连接暂时失败，稍后自动重试",
+                            row["next_run_at"],
+                        )
+                        raise _JobDeferred()
+                except ValueError:
+                    pass
             if row["state"] == "failed":
-                raise RuntimeError("Telegram 频道同步失败")
+                code = str(row["failure_code"] or "telegram_sync_failed")
+                message = {
+                    "session_invalid": "Telegram 登录已失效，请重新登录",
+                    "channel_inaccessible": "Telegram 频道不可访问，请检查频道权限",
+                }.get(code, "Telegram 频道同步失败，已记录具体错误状态")
+                raise _JobExecutionError(code, message)
             self.store.progress(
                 job["id"], "sync", "正在串行处理频道消息",
                 0, None, indeterminate=True,
             )
-            await self.telegram.process_one_sync(
-                progress=lambda count: self.store.progress(
+            try:
+                await asyncio.wait_for(
+                    self.telegram.process_one_sync(
+                        progress=lambda count: self.store.progress(
+                            job["id"], "sync",
+                            f"已处理 {count} 条频道消息",
+                            count, None, indeterminate=True,
+                        ),
+                        cancel_check=lambda: self.store.cancelled(job["id"]),
+                        job_id=child,
+                    ),
+                    timeout=TELEGRAM_SYNC_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                requeue = getattr(self.telegram, "requeue_sync_job", None)
+                if callable(requeue):
+                    requeue(
+                        child,
+                        iso(utcnow() + timedelta(seconds=30)),
+                        "telegram_sync_timeout",
+                    )
+                self.store.defer(
                     job["id"], "sync",
-                    f"已处理 {count} 条频道消息",
-                    count, None, indeterminate=True,
-                ),
-                cancel_check=lambda: self.store.cancelled(job["id"]),
-            )
+                    "Telegram 同步暂时无响应，已释放队列，稍后继续",
+                    iso(utcnow() + timedelta(seconds=30)),
+                )
+                raise _JobDeferred()
             await asyncio.sleep(0.2)
 
     async def _index_clear(self, job: Dict[str, Any]) -> None:
@@ -1446,11 +1991,52 @@ class _JobDeferred(Exception):
     pass
 
 
+class _JobExecutionError(RuntimeError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 class JobReadModel:
     def __init__(self, conn: sqlite3.Connection, pipeline: Any, store: JobStore):
         self.conn = conn
         self.pipeline = pipeline
         self.store = store
+
+    @staticmethod
+    def _job_function(module: str) -> str:
+        return {
+            "resources": "search",
+            "sync": "sync",
+            "system": "system",
+        }.get(module, "system")
+
+    def _pipeline_function(self, task: Dict[str, Any]) -> str:
+        row = task
+        if "last_event_stage" not in row:
+            event = self.conn.execute(
+                """SELECT stage FROM pipeline_event
+                   WHERE task_id = ? ORDER BY created_at DESC, id DESC LIMIT 1""",
+                (task["id"],),
+            ).fetchone()
+            row = {**task, "last_event_stage": event["stage"] if event else None}
+        state = str(row.get("state") or "")
+        if state == "failed":
+            failure = str(row.get("failure_stage") or "")
+            return STAGE_FUNCTIONS.get(failure, "search")
+        if state == "cancelled":
+            return STAGE_FUNCTIONS.get(str(row.get("last_event_stage") or ""), "search")
+        return PIPELINE_FUNCTIONS.get(state, "search")
+
+    @staticmethod
+    def _function_label(function: str) -> str:
+        return FUNCTION_LABELS.get(function, function)
+
+    def pipeline_function(self, task: Dict[str, Any]) -> str:
+        return self._pipeline_function(task)
+
+    def pipeline_function_label(self, task: Dict[str, Any]) -> str:
+        return self._function_label(self._pipeline_function(task))
 
     def summary(self) -> Dict[str, Any]:
         result = {
@@ -1460,22 +2046,36 @@ class JobReadModel:
             }
             for module in MODULES
         }
+        functions = {
+            function: {
+                "queued": 0, "running": 0, "waitingUser": 0,
+                "waitingRetry": 0, "failed": 0,
+            }
+            for function in FUNCTIONS
+        }
         pipeline_rows = self.conn.execute(
-            """SELECT
-                 CASE
-                   WHEN state = 'failed' THEN 'failed'
-                   WHEN state IN ('awaiting_selection', 'waiting_resource') THEN 'waiting_user'
-                   WHEN next_run_at IS NOT NULL THEN 'waiting_retry'
-                   WHEN state IN (
-                     'searching', 'transferring', 'organizing',
-                     'generating_strm', 'awaiting_emby'
-                   ) OR lease_until IS NOT NULL THEN 'running'
-                   WHEN state IN ('completed', 'cancelled') THEN state
-                   ELSE 'queued'
-                 END AS state_group,
-                 COUNT(*) AS n
-               FROM pipeline_task
-              GROUP BY state_group"""
+            f"""WITH base AS (
+                    SELECT task.*,
+                           (SELECT event.stage FROM pipeline_event event
+                              WHERE event.task_id = task.id
+                              ORDER BY event.created_at DESC, event.id DESC
+                              LIMIT 1) AS last_event_stage
+                      FROM pipeline_task task
+                     WHERE NOT (
+                       task.state IN ('completed', 'cancelled')
+                       AND COALESCE(task.completed_at, task.updated_at) <= COALESCE(
+                         (SELECT media_cleared_before FROM job_center_clear_state WHERE id = 1), ''
+                       )
+                     )
+                ), mapped AS (
+                    SELECT base.*,
+                           {PIPELINE_STATE_SQL} AS state_group,
+                           {PIPELINE_FUNCTION_SQL} AS function_group
+                      FROM base
+                )
+                SELECT state_group, function_group, COUNT(*) AS n
+                  FROM mapped
+                 GROUP BY state_group, function_group"""
         ).fetchall()
         for row in pipeline_rows:
             key = {
@@ -1484,6 +2084,8 @@ class JobReadModel:
             }.get(row["state_group"], row["state_group"])
             if key in result["media"]:
                 result["media"][key] += int(row["n"])
+            if key in functions[row["function_group"]]:
+                functions[row["function_group"]][key] += int(row["n"])
 
         job_rows = self.conn.execute(
             """SELECT module, state, COUNT(*) AS n
@@ -1499,45 +2101,103 @@ class JobReadModel:
             }.get(row["state"], row["state"])
             if key in result[row["module"]]:
                 result[row["module"]][key] += int(row["n"])
+            function = self._job_function(row["module"])
+            if key in functions[function]:
+                functions[function][key] += int(row["n"])
+        clearable_jobs = int(self.conn.execute(
+            """SELECT COUNT(*) FROM job_run
+               WHERE state IN ('succeeded', 'cancelled')"""
+        ).fetchone()[0])
+        clear_state = self.conn.execute(
+            "SELECT media_cleared_before FROM job_center_clear_state WHERE id = 1"
+        ).fetchone()
+        media_clear_before = clear_state["media_cleared_before"] if clear_state else None
+        clearable_media = int(self.conn.execute(
+            """SELECT COUNT(*) FROM pipeline_task
+               WHERE state IN ('completed', 'cancelled')
+                 AND COALESCE(completed_at, updated_at) > COALESCE(?, '')""",
+            (media_clear_before,),
+        ).fetchone()[0])
         return {
             "modules": result,
+            "functions": functions,
+            "queue": self.queue_summary(),
             "attentionCount": sum(
                 values["waitingUser"] + values["failed"]
                 for values in result.values()
             ),
+            "clearableCount": clearable_jobs + clearable_media,
         }
+
+    def queue_summary(self) -> Dict[str, Any]:
+        summary: Dict[str, Any] = {}
+        for lane, kinds in LANE_KINDS.items():
+            placeholders = ",".join("?" for _ in kinds)
+            rows = self.conn.execute(
+                f"""SELECT state, COUNT(*) AS n, MIN(created_at) AS oldest
+                    FROM job_run
+                   WHERE kind IN ({placeholders})
+                     AND state IN ('queued','waiting_retry','running')
+                   GROUP BY state""",
+                tuple(sorted(kinds)),
+            ).fetchall()
+            queued = running = 0
+            oldest = None
+            for row in rows:
+                if row["state"] == "running":
+                    running += int(row["n"])
+                else:
+                    queued += int(row["n"])
+                    if row["oldest"] and (oldest is None or row["oldest"] < oldest):
+                        oldest = row["oldest"]
+            wait_seconds = 0
+            if oldest:
+                try:
+                    wait_seconds = max(
+                        0, int((utcnow() - datetime.fromisoformat(oldest)).total_seconds())
+                    )
+                except ValueError:
+                    pass
+            summary[lane] = {
+                "queued": queued,
+                "running": running,
+                "oldestWaitSeconds": wait_seconds,
+            }
+        return summary
+
+    def clear_completed(self) -> Dict[str, Any]:
+        return self.store.clear_completed()
 
     def list(
         self,
         module: Optional[str] = None,
+        function: Optional[str] = None,
         state: Optional[str] = None,
         source: Optional[str] = None,
         cursor: Optional[str] = None,
         limit: int = 100,
     ) -> Dict[str, Any]:
         bounded_limit = max(1, min(int(limit), 200))
+        if function and function not in FUNCTIONS:
+            raise ValueError("任务功能无效")
         cursor_rank, cursor_updated, cursor_id = self._decode_cursor(cursor)
         items: List[Dict[str, Any]] = []
-        if module in {None, "media"} and source in {None, "subscription"}:
-            state_sql = """
-                CASE
-                  WHEN state = 'failed' THEN 'failed'
-                  WHEN state IN ('awaiting_selection', 'waiting_resource') THEN 'waiting_user'
-                  WHEN next_run_at IS NOT NULL THEN 'waiting_retry'
-                  WHEN state IN (
-                    'searching', 'transferring', 'organizing',
-                    'generating_strm', 'awaiting_emby'
-                  ) OR lease_until IS NOT NULL THEN 'running'
-                  WHEN state IN ('completed', 'cancelled') THEN state
-                  ELSE 'queued'
-                END
-            """
+        media_functions = {"search", "transfer", "organize", "strm", "emby"}
+        include_media = (
+            source in {None, "subscription"}
+            and module in {None, "media"}
+            and (function is None or function in media_functions)
+        )
+        if include_media:
             rank_sql = self._state_rank_sql("state_group")
             filters: List[str] = []
             values: List[Any] = []
             if state:
                 filters.append("state_group = ?")
                 values.append(state)
+            if function:
+                filters.append("function_group = ?")
+                values.append(function)
             if cursor_rank is not None and cursor_updated and cursor_id:
                 filters.append(
                     """(state_rank > ? OR (
@@ -1559,9 +2219,25 @@ class JobReadModel:
                 )
             where = " WHERE " + " AND ".join(filters) if filters else ""
             rows = self.conn.execute(
-                f"""WITH mapped AS (
-                      SELECT *, {state_sql} AS state_group
-                        FROM pipeline_task
+                f"""WITH base AS (
+                      SELECT task.*,
+                             (SELECT event.stage FROM pipeline_event event
+                                WHERE event.task_id = task.id
+                                ORDER BY event.created_at DESC, event.id DESC
+                                LIMIT 1) AS last_event_stage
+                        FROM pipeline_task task
+                       WHERE NOT (
+                         task.state IN ('completed', 'cancelled')
+                         AND COALESCE(task.completed_at, task.updated_at) <= COALESCE(
+                           (SELECT media_cleared_before
+                              FROM job_center_clear_state WHERE id = 1), ''
+                         )
+                       )
+                    ), mapped AS (
+                      SELECT base.*,
+                             {PIPELINE_STATE_SQL} AS state_group,
+                             {PIPELINE_FUNCTION_SQL} AS function_group
+                        FROM base
                     ),
                     ranked AS (
                       SELECT *, {rank_sql} AS state_rank FROM mapped
@@ -1572,12 +2248,28 @@ class JobReadModel:
                 (*values, bounded_limit + 1),
             ).fetchall()
             items.extend(self._media_item(dict(row)) for row in rows)
-        if module != "media":
+
+        include_jobs = False
+        job_function: Optional[str] = None
+        if function:
+            include_jobs = function in {"search", "sync", "system"} and module != "media"
+            job_function = function
+        else:
+            include_jobs = module != "media"
+        if include_jobs:
             clauses: List[str] = []
             params: List[Any] = []
             if module:
                 clauses.append("module = ?")
                 params.append(module)
+            if job_function:
+                clauses.append(
+                    "module = ?" if job_function == "search"
+                    else "module = ?"
+                )
+                params.append(
+                    "resources" if job_function == "search" else job_function
+                )
             if state:
                 clauses.append("state = ?")
                 params.append(state)
@@ -1761,6 +2453,7 @@ class JobReadModel:
     def _job_item(self, row: Dict[str, Any]) -> Dict[str, Any]:
         total = row.get("progress_total")
         current = int(row.get("progress_current") or 0)
+        function = self._job_function(str(row.get("module") or "system"))
         progress = {
             "type": (
                 "indeterminate" if row.get("progress_indeterminate")
@@ -1777,6 +2470,8 @@ class JobReadModel:
         return {
             "id": f"job:{row['id']}",
             "module": row["module"],
+            "function": function,
+            "functionLabel": self._function_label(function),
             "kind": row["kind"],
             "title": row["title"],
             "source": row["source"],
@@ -1849,6 +2544,7 @@ class JobReadModel:
         )
         return {
             "id": f"resource:{row['id']}", "module": "resources",
+            "function": "search", "functionLabel": self._function_label("search"),
             "kind": "pansou_search",
             "title": f"PanSou 检索 · {row['query_text']}",
             "source": source, "state": state,
@@ -1902,6 +2598,7 @@ class JobReadModel:
             state = "succeeded"
         return {
             "id": f"telegram:{row['id']}", "module": "sync",
+            "function": "sync", "functionLabel": self._function_label("sync"),
             "kind": "telegram_sync",
             "title": (
                 f"Telegram {'30 天回溯' if row['mode'] == 'backfill' else '增量同步'}"
@@ -1924,8 +2621,63 @@ class JobReadModel:
             ),
         }
 
-    def _media_item(self, task: Dict[str, Any]) -> Dict[str, Any]:
+    def _transfer_summary(self, task: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        transfer_id = task.get("transfer_job_id")
+        if not transfer_id:
+            return None
+        try:
+            transfer = self.pipeline.store.get_transfer(transfer_id)
+        except KeyError:
+            return None
+        submitted_at = transfer.get("submitted_at")
+        elapsed = None
+        if submitted_at:
+            try:
+                elapsed = max(0, int((utcnow() - datetime.fromisoformat(submitted_at)).total_seconds()))
+            except (TypeError, ValueError):
+                elapsed = None
+        try:
+            related_count = len(self.pipeline.store.tasks_for_transfer(transfer_id))
+        except Exception:
+            related_count = 1
+        try:
+            candidate = self.pipeline.store.selected_candidate(task["id"]) or {}
+        except Exception:
+            candidate = {}
+        failure_code = str(transfer.get("failure_code") or "")
+        transfer_type = candidate.get("transfer_type") or transfer_type_for_url(candidate.get("url") or "")
+        transfer_url = candidate.get("transfer_url") or candidate.get("url")
+        return {
+            "transferState": transfer.get("receive_phase") or transfer.get("state"),
+            "providerState": transfer.get("provider_receive_state"),
+            "providerCode": transfer.get("provider_code"),
+            "providerReceiveId": transfer.get("provider_receive_id"),
+            "providerProgress": transfer.get("provider_progress"),
+            "providerMessage": transfer.get("provider_message"),
+            "targetDir": transfer.get("target_dir"),
+            "elapsedSeconds": elapsed,
+            "nextCheckAt": transfer.get("provider_next_check_at") or task.get("next_run_at"),
+            "lastReceiveCheckedAt": transfer.get("last_receive_checked_at"),
+            "receiveCheckCount": int(transfer.get("receive_check_count") or 0),
+            "unconfirmedChecks": int(transfer.get("provider_unconfirmed_checks") or 0),
+            "sharedTransfer": related_count > 1,
+            "relatedEpisodeCount": related_count,
+            "shareUrl": transfer_url if transfer_type == "share" else None,
+            "transferUrl": transfer_url,
+            "accessCode": candidate.get("access_code") if transfer_type == "share" else None,
+            "transferType": transfer_type,
+            "transferLabel": candidate.get("transfer_label") or transfer_label(transfer_type),
+            "linkCheckApplicable": transfer_type == "share",
+            "resourceId": candidate.get("resource_id"),
+            "canResubmit": failure_code in {
+                "provider_unconfirmed", "duplicate_unresolved",
+                "share_receive_rejected", "share_unavailable_uncertain",
+            },
+        }
+
+    def _media_item(self, task: Dict[str, Any], include_transfer: bool = False) -> Dict[str, Any]:
         pipeline_state = task["state"]
+        function = self._pipeline_function(task)
         if pipeline_state == "completed":
             state = "succeeded"
         elif pipeline_state == "failed":
@@ -1944,9 +2696,11 @@ class JobReadModel:
         else:
             state = "queued"
         current = PIPELINE_STAGE_INDEX.get(pipeline_state, 0)
-        return {
+        result = {
             "id": f"media:{task['id']}",
             "module": "media",
+            "function": function,
+            "functionLabel": self._function_label(function),
             "kind": "media_pipeline",
             "title": JobCenter._pipeline_title(task),
             "source": "subscription",
@@ -1955,7 +2709,7 @@ class JobReadModel:
             "pipelineState": pipeline_state,
             "progress": {
                 "type": "steps", "current": current, "total": 11,
-                "unit": "阶段", "percent": round(current * 100 / 11),
+                "unit": "阶段", "percent": min(100, round(current * 100 / 11)),
             },
             "createdAt": task["created_at"],
             "startedAt": task["created_at"],
@@ -1975,11 +2729,19 @@ class JobReadModel:
                 if task.get("failure_code") or task.get("failure_detail") else None
             ),
             "domainTaskId": task["id"],
+            "subscriptionId": task.get("subscription_id"),
+            "season": task.get("season"),
+            "episode": task.get("episode"),
         }
+        if include_transfer:
+            transfer = self._transfer_summary(task)
+            if transfer:
+                result.update(transfer)
+        return result
 
     def _media_detail(self, task_id: str) -> Dict[str, Any]:
         task = self.pipeline.store.get_task(task_id)
-        item = self._media_item(task)
+        item = self._media_item(task, include_transfer=True)
         item.update({
             "events": [
                 {
@@ -1988,6 +2750,10 @@ class JobReadModel:
                     "fromState": event.get("from_state"),
                     "toState": event.get("to_state"),
                     "detail": _safe(event.get("detail")),
+                    "shareUrl": event.get("shareUrl"),
+                    "accessCode": event.get("accessCode"),
+                    "resourceId": event.get("resourceId"),
+                    "shareHash": event.get("shareHash"),
                     "createdAt": event["created_at"],
                 }
                 for event in self.pipeline.store.events(task_id)

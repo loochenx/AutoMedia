@@ -1,5 +1,6 @@
 import os
 import sqlite3
+import logging
 from contextvars import ContextVar, Token
 from typing import Optional
 
@@ -11,6 +12,9 @@ from app.services.notify import NotifyRouter
 from app.services.pipeline import PipelineEngine
 from app.services.telegram_source import TelegramSourceService
 from app.services.tmdb import TMDBClient
+from app.security import redact_sensitive
+
+logger = logging.getLogger("runtime")
 
 
 class RequestConnection:
@@ -73,6 +77,7 @@ class AppServices:
         self.telegram_source = TelegramSourceService(
             self.telegram_conn, ResourceCatalog(self.telegram_conn)
         )
+        self.telegram_restore_error: Optional[str] = None
         self.pipeline.telegram_source = self.telegram_source
         self.jobs = JobCenter(self.job_conn, self.pipeline, self.telegram_source)
         self.job_read_model = JobReadModel(
@@ -87,10 +92,12 @@ class AppServices:
     async def bootstrap(self) -> None:
         try:
             await self.telegram_source.restore()
-        except Exception:
+            self.telegram_restore_error = self.telegram_source.restore_error
+        except Exception as exc:
             # Telegram is an optional source and must never prevent the main
             # PanSou/115 pipeline from starting.
-            pass
+            logger.warning("Telegram session restore failed: %s", redact_sensitive(str(exc)))
+            self.telegram_restore_error = redact_sensitive(str(exc))
         if os.environ.get("MEDIAVAULT_DISABLE_WORKER", "").lower() not in {"1", "true", "yes"}:
             self.pipeline.start()
             self.jobs.start()
