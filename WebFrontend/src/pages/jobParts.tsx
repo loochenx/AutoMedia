@@ -1,10 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
-import { RefreshCw } from "lucide-react";
-import { api, post } from "../api";
-import { ActionNotice, Empty, ErrorState, Loading } from "../components/UI";
-import { useActionFeedback } from "../hooks";
 import { pipelineStageLabel } from "../uiLabels";
-import { CandidateCard } from "./candidateParts";
 
 const pipeline = ["pending_search", "searching", "waiting_resource", "awaiting_selection", "pending_transfer", "transferring", "pending_organize", "organizing", "pending_strm", "generating_strm", "pending_emby", "awaiting_emby", "completed"];
 
@@ -16,9 +10,19 @@ export function childTypeLabel(type?: string) {
   } as Record<string, string>)[type || ""] || type || "关联任务";
 }
 
-export function subscriptionUrl(job: { subscriptionId?: string; season?: number; episode?: number }) {
+// The candidate list lives on the subscription page, which is the only place
+// that knows which episode it belongs to; a job links into that dialog rather
+// than rendering a second copy of it.
+export function subscriptionUrl(
+  job: { subscriptionId?: string; season?: number; episode?: number; domainTaskId?: string },
+  options?: { candidates?: boolean },
+) {
   const params = new URLSearchParams();
   if (job.season != null && job.episode != null) params.set("episode", `${job.season}x${job.episode}`);
+  if (options?.candidates && job.domainTaskId) {
+    params.set("task", job.domainTaskId);
+    params.set("action", "candidates");
+  }
   const query = params.toString();
   return `/subscriptions/${encodeURIComponent(job.subscriptionId || "")}${query ? `?${query}` : ""}`;
 }
@@ -41,55 +45,4 @@ export function formatDuration(seconds?: number | null) {
   const minutes = Math.floor(Math.max(0, seconds) / 60);
   if (minutes < 60) return `${minutes} 分钟`;
   return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`;
-}
-
-export function Candidates({ taskId, onDone }: { taskId: string; onDone: () => void }) {
-  const action = useActionFeedback();
-  const candidates = useQuery({
-    queryKey: ["candidates", taskId],
-    queryFn: () => api<any[]>(`/api/v1/tasks/${taskId}/candidates`),
-  });
-  if (candidates.isLoading) return <Loading />;
-  if (candidates.error) return <ErrorState error={candidates.error} />;
-  const refreshFromCatalog = () => void action.run(async () => {
-    const result = await post(`/api/v1/tasks/${taskId}/candidates/refresh`);
-    await candidates.refetch();
-    onDone();
-    return result;
-  }, "候选已刷新");
-  const checkAllLinks = () => void action.run(async () => {
-    const result = await post(`/api/v1/tasks/${taskId}/candidates/check`);
-    await candidates.refetch();
-    return result;
-  }, "检测已提交");
-
-  return (
-    <section className="candidate-section">
-      <div className="panel-head">
-        <h3>候选资源</h3>
-        <div className="button-row">
-          <button disabled={action.busy} onClick={refreshFromCatalog}>
-            <RefreshCw size={15} />从网络资源库刷新
-          </button>
-          <button disabled={action.busy} onClick={checkAllLinks}>检测全部链接</button>
-        </div>
-      </div>
-      <ActionNotice feedback={action.feedback} />
-      {!candidates.data?.length ? <Empty>网络资源库中暂无覆盖当前季集的候选</Empty> : candidates.data.map((item: any) => (
-        <CandidateCard
-          key={item.id}
-          item={item}
-          busy={action.busy}
-          onSelect={() => void action.run(async () => {
-            const result = await post(`/api/v1/tasks/${taskId}/select-candidate`, {
-              candidateId: item.id,
-              force: item.transferType === "share" && ["locked", "uncertain", "unsupported"].includes(item.linkState),
-            });
-            onDone();
-            return result;
-          }, "已选择资源，任务将按当前阶段继续")}
-        />
-      ))}
-    </section>
-  );
 }

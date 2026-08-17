@@ -343,6 +343,10 @@ def test_media_pipeline_is_adapted_without_copying(tmp_path):
     assert connection.execute("SELECT COUNT(*) FROM job_run").fetchone()[0] == 0
     detail = read.detail(item["id"])
     assert detail["events"][-1]["toState"] == "awaiting_selection"
+    # 任务详情页的「人工选源」按钮读这个标志，规则与订阅分集的 canSelectCandidate 一致。
+    assert detail["canSelectCandidate"] is True
+    pipeline.transition(task["id"], TaskState.PENDING_TRANSFER, "transfer", "已选源")
+    assert read.detail(item["id"])["canSelectCandidate"] is False
 
 
 def test_parent_relations_are_split_into_blocking_and_related(tmp_path):

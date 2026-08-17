@@ -241,11 +241,12 @@ function SubscriptionCandidates({
   const hasCheckable = (candidates.data || []).some((item: any) => item.linkCheckApplicable !== false && item.transferType !== "ed2k" && item.transferType !== "magnet");
   return (
     <section className="candidate-section">
-      {hasCheckable && (
-        <div className="candidate-tools">
-          <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测分享链接</button>
-        </div>
-      )}
+      <div className="candidate-tools">
+        {/* Refreshing is what an empty list needs most, so it stays regardless
+            of whether there is anything here to check. */}
+        <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/refresh`); await candidates.refetch(); await onDone(); return result; }, "候选已刷新")}><RefreshCw size={15} />从网络资源库刷新</button>
+        {hasCheckable && <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测分享链接</button>}
+      </div>
       {!candidates.data?.length ? <Empty>暂无候选资源</Empty> : candidates.data.map((item: any) => (
         <CandidateCard
           key={item.id}

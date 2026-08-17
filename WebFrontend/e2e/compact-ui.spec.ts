@@ -38,6 +38,46 @@ const codeOnlyFailure = {
   error: { code: "connecttimeout", message: "" },
 };
 
+// 人工选源的作业：任务详情页只给入口，候选列表在订阅页的弹窗里。
+const waitingJob = {
+  ...job,
+  id: "job-4",
+  title: "将夜 S01E06 人工选源",
+  state: "waiting_user",
+  stage: "awaiting_selection",
+  pipelineState: "awaiting_selection",
+  canSelectCandidate: true,
+  subscriptionId: "sub-1",
+  season: 1,
+  episode: 6,
+  domainTaskId: "task-6",
+};
+
+const subscription = {
+  id: "sub-1",
+  title: "将夜",
+  kind: "tv",
+  season: 1,
+  status: "missing",
+  activeTaskCount: 1,
+  enabled: true,
+  startEpisode: 1,
+  episodes: [{ season: 1, episode: 6, status: "awaiting_selection", taskId: "task-6", canSelectCandidate: true }],
+  resourceRefresh: {},
+};
+
+const candidate = {
+  id: "cand-1",
+  displayName: "将夜（2018）· S01E06",
+  title: "名称：将夜",
+  transferType: "share",
+  source: "测试频道",
+  transferUrl: "https://115cdn.com/s/test",
+  linkState: "unchecked",
+  publishedAt: "2026-08-10T12:00:00Z",
+  sources: [{ sourceName: "测试频道", trustScore: 80 }],
+};
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem(
@@ -81,6 +121,11 @@ test.beforeEach(async ({ page }) => {
       if (pathname === "/api/v1/jobs/job-3") {
         return { ...codeOnlyFailure, events: [], children: [], relatedTasks: [] };
       }
+      if (pathname === "/api/v1/jobs/job-4") {
+        return { ...waitingJob, events: [], children: [], relatedTasks: [] };
+      }
+      if (pathname === "/api/v1/subscriptions/sub-1") return subscription;
+      if (pathname === "/api/v1/tasks/task-6/candidates") return [candidate];
       return {};
     })();
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
@@ -104,6 +149,19 @@ test("任务详情的旧抽屉链接重定向到二级页面", async ({ page }) 
   await page.goto("/jobs?module=media&job=job-1");
   await expect(page).toHaveURL(/\/jobs\/job-1$/);
   await expect(page.getByRole("heading", { name: "将夜 S01E06 整理任务" })).toBeVisible();
+});
+
+test("任务详情的人工选源跳到订阅页的候选弹窗", async ({ page }) => {
+  await page.goto("/jobs/job-4");
+  await expect(page.getByRole("heading", { name: "将夜 S01E06 人工选源" })).toBeVisible();
+
+  await page.getByRole("button", { name: "人工选源" }).click();
+
+  await expect(page).toHaveURL(/\/subscriptions\/sub-1\?episode=1x6&task=task-6&action=candidates$/);
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "为 S01E06 选择资源" })).toBeVisible();
+  await expect(dialog.getByText("将夜（2018）· S01E06")).toBeVisible();
 });
 
 test("失败任务在列表和详情页都显示原因", async ({ page }) => {

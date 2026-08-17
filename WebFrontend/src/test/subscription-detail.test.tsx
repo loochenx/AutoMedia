@@ -122,6 +122,30 @@ describe("订阅详情的分集定位", () => {
     expect(container.querySelectorAll(".episode.is-focused")).toHaveLength(1);
   });
 
+  it("候选为空时仍可从网络资源库刷新", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (String(input).includes("/candidates")) return response([]);
+      return response(detail);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      value: vi.fn(),
+      configurable: true,
+      writable: true,
+    });
+
+    renderPage("/subscriptions/sub-1?episode=2x6&task=task-6&action=candidates");
+
+    // 空列表恰恰是最需要刷新的时候，所以这个按钮不跟着「检测分享链接」一起隐藏。
+    expect(await screen.findByText("暂无候选资源")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "检测分享链接" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "从网络资源库刷新" }));
+
+    await screen.findByText("候选已刷新");
+    const refresh = fetchMock.mock.calls.find(([input]) => String(input).includes("/candidates/refresh"));
+    expect(refresh?.[0]).toContain("/api/v1/tasks/task-6/candidates/refresh");
+  });
+
   it("页头收起归档，确认后才发出删除请求", async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => response(detail));
     vi.stubGlobal("fetch", fetchMock);

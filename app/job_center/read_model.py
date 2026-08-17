@@ -751,6 +751,7 @@ class JobReadModel:
             "canCancel": pipeline_state in {
                 "pending_search", "waiting_resource", "awaiting_selection", "pending_transfer", "failed"
             },
+            "canSelectCandidate": pipeline_state in {"waiting_resource", "awaiting_selection"},
             "cancelRequested": False,
             "error": (
                 {
