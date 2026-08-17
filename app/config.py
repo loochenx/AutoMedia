@@ -24,6 +24,13 @@ logger = logging.getLogger("config")
 CLOUD_PATH_PICKER_RESET_VERSION = 1
 
 
+# The docker0 gateway plus PanSou's published host port.  A host's own LAN
+# address is not reachable from inside a bridge container on every NAS, and a
+# container IP changes on restart; the gateway is stable and always routes to
+# the published port.
+DEFAULT_PANSOU_ADDRESS = "http://172.17.0.1:805"
+
+
 ENV_PREFIX = "MEDIAAUTO_"
 
 
@@ -112,7 +119,7 @@ class AppConfig:
                  tmdbAPIKey: Optional[str] = None,
                  strReplaceRules: Optional[List[Dict[str, Any]]] = None,
                  strmMode: str = "incremental",
-                 pansouAPIAddress: Optional[str] = "http://192.168.0.4:805",
+                 pansouAPIAddress: Optional[str] = DEFAULT_PANSOU_ADDRESS,
                  monitoredTgChannels: Optional[str] = None,
                  httpProxy: Optional[str] = None,
                  tempDir: str = "",
@@ -195,7 +202,7 @@ class AppConfig:
                 tmdbAPIKey=CredentialStore.get("tmdb.api_key"),
                 strReplaceRules=data.get("strReplaceRules", []),
                 strmMode=data.get("strmMode", "incremental"),
-                pansouAPIAddress=data.get("pansouAPIAddress", "http://192.168.0.4:805"),
+                pansouAPIAddress=data.get("pansouAPIAddress", DEFAULT_PANSOU_ADDRESS),
                 monitoredTgChannels=data.get("monitoredTgChannels"),
                 httpProxy=data.get("httpProxy"),
                 tempDir=data.get("tempDir", ""),
