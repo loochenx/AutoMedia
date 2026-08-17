@@ -173,7 +173,9 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .stepper { display: flex; overflow-x: auto; margin: 0; padding: 0; list-style: none; }.stepper li { min-width: 86px; padding: 9px 6px; color: #68717d; border-top: 2px solid var(--line); font-size: 9px; }.stepper li.done { color: #b8cfff; border-color: var(--accent); }
 /* The dialog owns the focus trap, Escape and the inert backdrop; only the
    presentation is ours. `::backdrop` cannot read custom properties. */
-.dialog { width: min(760px, calc(100vw - 32px)); max-height: min(80vh, 720px); padding: 0; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 13px; }
+/* max-width overrides the UA's calc(100% - 6px - 2em), which is what keeps a
+   full-width sheet 38px short of the screen on a phone. */
+.dialog { width: min(760px, calc(100vw - 32px)); max-width: 100%; max-height: min(80vh, 720px); padding: 0; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 13px; }
 .dialog::backdrop { background: #05070ac2; }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
 .dialog-head h2 { margin: 0; font-size: 16px; }
