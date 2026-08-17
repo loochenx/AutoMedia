@@ -33,6 +33,7 @@ data/
 # Build and editor artifacts
 build/
 dist/
+output/
 .idea/
 .vscode/
 .claude/

@@ -1,0 +1,169 @@
+"""Shared constants, helpers and control-flow exceptions for the job center.
+
+Split out of the former single-module job_center so JobStore, JobCenter and
+JobReadModel can live in their own files without duplicating this table of
+lane, module and pipeline mappings.
+"""
+
+import json
+import logging
+from typing import Any, Dict, Optional
+
+from app.security import redact_sensitive
+
+
+logger = logging.getLogger("job_center")
+
+ACTIVE_STATES = {"queued", "running", "waiting_user", "waiting_retry"}
+TERMINAL_STATES = {"succeeded", "failed", "cancelled"}
+MODULES = ("media", "resources", "sync", "system")
+FUNCTIONS = ("search", "transfer", "organize", "strm", "emby", "sync", "system")
+LANES = ("system", "resources", "sync")
+LANE_KINDS = {
+    "system": {"subscription_reconcile", "subscription_restart", "batch_retry"},
+    "resources": {
+        "resource_prewarm", "subscription_resource_refresh", "pansou_search",
+        "resource_link_check", "resource_permanent_recheck",
+    },
+    "sync": {
+        "emby_sync", "telegram_sync", "telegram_recent_index",
+        "telegram_access_code_backfill", "telegram_access_code_reconcile",
+        "telegram_index_clear",
+    },
+}
+# Telegram can occasionally wait indefinitely while Telethon reconnects.  A
+# bounded child operation is required because JobCenter intentionally has one
+# worker; otherwise a single channel blocks Emby sync and subscription
+# reconciliation behind it.
+TELEGRAM_SYNC_TIMEOUT_SECONDS = 120
+FUNCTION_LABELS = {
+    "search": "检索",
+    "transfer": "转存",
+    "organize": "整理",
+    "strm": "STRM",
+    "emby": "Emby 入库",
+    "sync": "同步与索引",
+    "system": "系统作业",
+}
+STATE_ORDER = {
+    "waiting_user": 0,
+    "failed": 1,
+    "running": 2,
+    "queued": 3,
+    "waiting_retry": 4,
+    "succeeded": 5,
+    "cancelled": 6,
+}
+
+PIPELINE_STAGE_INDEX = {
+    "pending_search": 0,
+    "searching": 1,
+    "waiting_resource": 2,
+    "awaiting_selection": 3,
+    "pending_transfer": 4,
+    "transferring": 5,
+    "pending_organize": 6,
+    "organizing": 7,
+    "pending_strm": 8,
+    "generating_strm": 9,
+    "pending_emby": 10,
+    "awaiting_emby": 11,
+    "completed": 12,
+}
+
+PIPELINE_FUNCTIONS = {
+    "pending_search": "search",
+    "searching": "search",
+    "waiting_resource": "search",
+    "awaiting_selection": "search",
+    "pending_transfer": "transfer",
+    "transferring": "transfer",
+    "pending_organize": "organize",
+    "organizing": "organize",
+    "pending_strm": "strm",
+    "generating_strm": "strm",
+    "pending_emby": "emby",
+    "awaiting_emby": "emby",
+    "completed": "emby",
+}
+
+STAGE_FUNCTIONS = {
+    "search": "search", "searching": "search", "pending_search": "search",
+    "reconcile": "search", "fetch": "search",
+    "transfer": "transfer", "transferring": "transfer", "pending_transfer": "transfer",
+    "organize": "organize", "organizing": "organize", "pending_organize": "organize",
+    "strm": "strm", "generating_strm": "strm", "pending_strm": "strm",
+    "emby": "emby", "awaiting_emby": "emby", "pending_emby": "emby",
+}
+
+PIPELINE_STATE_SQL = """
+CASE
+  WHEN state = 'failed' THEN 'failed'
+  WHEN state IN ('awaiting_selection', 'waiting_resource') THEN 'waiting_user'
+  WHEN next_run_at IS NOT NULL THEN 'waiting_retry'
+  WHEN state IN (
+    'searching', 'transferring', 'organizing',
+    'generating_strm', 'awaiting_emby'
+  ) OR lease_until IS NOT NULL THEN 'running'
+  WHEN state IN ('completed', 'cancelled') THEN state
+  ELSE 'queued'
+END
+"""
+
+PIPELINE_FUNCTION_SQL = """
+CASE
+  WHEN state = 'completed' THEN 'emby'
+  WHEN state = 'failed' AND failure_stage IN ('transfer', 'transferring', 'pending_transfer') THEN 'transfer'
+  WHEN state = 'failed' AND failure_stage IN ('organize', 'organizing', 'pending_organize') THEN 'organize'
+  WHEN state = 'failed' AND failure_stage IN ('strm', 'generating_strm', 'pending_strm') THEN 'strm'
+  WHEN state = 'failed' AND failure_stage IN ('emby', 'awaiting_emby', 'pending_emby') THEN 'emby'
+  WHEN state = 'failed' AND failure_stage IN ('search', 'searching', 'pending_search', 'reconcile') THEN 'search'
+  WHEN state = 'cancelled' AND last_event_stage IN ('transfer', 'transferring') THEN 'transfer'
+  WHEN state = 'cancelled' AND last_event_stage IN ('organize', 'organizing') THEN 'organize'
+  WHEN state = 'cancelled' AND last_event_stage IN ('strm', 'generating_strm') THEN 'strm'
+  WHEN state = 'cancelled' AND last_event_stage IN ('emby', 'awaiting_emby') THEN 'emby'
+  WHEN state = 'cancelled' AND last_event_stage IN ('search', 'searching', 'reconcile') THEN 'search'
+  WHEN state = 'failed' OR state = 'cancelled' THEN 'search'
+  ELSE CASE state
+    WHEN 'pending_transfer' THEN 'transfer'
+    WHEN 'transferring' THEN 'transfer'
+    WHEN 'pending_organize' THEN 'organize'
+    WHEN 'organizing' THEN 'organize'
+    WHEN 'pending_strm' THEN 'strm'
+    WHEN 'generating_strm' THEN 'strm'
+    WHEN 'pending_emby' THEN 'emby'
+    WHEN 'awaiting_emby' THEN 'emby'
+    ELSE 'search'
+  END
+END
+"""
+
+
+def _json(value: Optional[str]) -> Dict[str, Any]:
+    try:
+        parsed = json.loads(value or "{}")
+        return parsed if isinstance(parsed, dict) else {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def _safe(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    return redact_sensitive(str(value))[:2000]
+
+
+
+class _CancelledAtCheckpoint(Exception):
+    pass
+
+
+class _JobDeferred(Exception):
+    pass
+
+
+class _JobExecutionError(RuntimeError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+

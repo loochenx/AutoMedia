@@ -1,0 +1,817 @@
+"""Read model that shapes job, media and resource rows for the console."""
+
+import base64
+import json
+import sqlite3
+from datetime import datetime
+from typing import Any, Dict, Iterable, List, Optional
+
+from app.pipeline_store import iso, utcnow
+from app.domain import transfer_label, transfer_type_for_url
+
+from .constants import (
+    ACTIVE_STATES,
+    FUNCTIONS,
+    FUNCTION_LABELS,
+    LANE_KINDS,
+    MODULES,
+    PIPELINE_FUNCTIONS,
+    PIPELINE_FUNCTION_SQL,
+    PIPELINE_STAGE_INDEX,
+    PIPELINE_STATE_SQL,
+    STAGE_FUNCTIONS,
+    STATE_ORDER,
+    TERMINAL_STATES,
+    _safe,
+)
+from .center import JobCenter
+from .store import JobStore
+
+
+class JobReadModel:
+    def __init__(self, conn: sqlite3.Connection, pipeline: Any, store: JobStore):
+        self.conn = conn
+        self.pipeline = pipeline
+        self.store = store
+
+    @staticmethod
+    def _job_function(module: str) -> str:
+        return {
+            "resources": "search",
+            "sync": "sync",
+            "system": "system",
+        }.get(module, "system")
+
+    def _pipeline_function(self, task: Dict[str, Any]) -> str:
+        row = task
+        if "last_event_stage" not in row:
+            event = self.conn.execute(
+                """SELECT stage FROM pipeline_event
+                   WHERE task_id = ? ORDER BY created_at DESC, id DESC LIMIT 1""",
+                (task["id"],),
+            ).fetchone()
+            row = {**task, "last_event_stage": event["stage"] if event else None}
+        state = str(row.get("state") or "")
+        if state == "failed":
+            failure = str(row.get("failure_stage") or "")
+            return STAGE_FUNCTIONS.get(failure, "search")
+        if state == "cancelled":
+            return STAGE_FUNCTIONS.get(str(row.get("last_event_stage") or ""), "search")
+        return PIPELINE_FUNCTIONS.get(state, "search")
+
+    @staticmethod
+    def _function_label(function: str) -> str:
+        return FUNCTION_LABELS.get(function, function)
+
+    def pipeline_function(self, task: Dict[str, Any]) -> str:
+        return self._pipeline_function(task)
+
+    def pipeline_function_label(self, task: Dict[str, Any]) -> str:
+        return self._function_label(self._pipeline_function(task))
+
+    def summary(self) -> Dict[str, Any]:
+        result = {
+            module: {
+                "queued": 0, "running": 0, "waitingUser": 0,
+                "waitingRetry": 0, "failed": 0,
+            }
+            for module in MODULES
+        }
+        functions = {
+            function: {
+                "queued": 0, "running": 0, "waitingUser": 0,
+                "waitingRetry": 0, "failed": 0,
+            }
+            for function in FUNCTIONS
+        }
+        pipeline_rows = self.conn.execute(
+            f"""WITH base AS (
+                    SELECT task.*,
+                           (SELECT event.stage FROM pipeline_event event
+                              WHERE event.task_id = task.id
+                              ORDER BY event.created_at DESC, event.id DESC
+                              LIMIT 1) AS last_event_stage
+                      FROM pipeline_task task
+                     WHERE NOT (
+                       task.state IN ('completed', 'cancelled')
+                       AND COALESCE(task.completed_at, task.updated_at) <= COALESCE(
+                         (SELECT media_cleared_before FROM job_center_clear_state WHERE id = 1), ''
+                       )
+                     )
+                ), mapped AS (
+                    SELECT base.*,
+                           {PIPELINE_STATE_SQL} AS state_group,
+                           {PIPELINE_FUNCTION_SQL} AS function_group
+                      FROM base
+                )
+                SELECT state_group, function_group, COUNT(*) AS n
+                  FROM mapped
+                 GROUP BY state_group, function_group"""
+        ).fetchall()
+        for row in pipeline_rows:
+            key = {
+                "waiting_user": "waitingUser",
+                "waiting_retry": "waitingRetry",
+            }.get(row["state_group"], row["state_group"])
+            if key in result["media"]:
+                result["media"][key] += int(row["n"])
+            if key in functions[row["function_group"]]:
+                functions[row["function_group"]][key] += int(row["n"])
+
+        job_rows = self.conn.execute(
+            """SELECT module, state, COUNT(*) AS n
+                 FROM job_run
+                GROUP BY module, state"""
+        ).fetchall()
+        for row in job_rows:
+            if row["module"] not in result:
+                continue
+            key = {
+                "waiting_user": "waitingUser",
+                "waiting_retry": "waitingRetry",
+            }.get(row["state"], row["state"])
+            if key in result[row["module"]]:
+                result[row["module"]][key] += int(row["n"])
+            function = self._job_function(row["module"])
+            if key in functions[function]:
+                functions[function][key] += int(row["n"])
+        clearable_jobs = int(self.conn.execute(
+            """SELECT COUNT(*) FROM job_run
+               WHERE state IN ('succeeded', 'cancelled')"""
+        ).fetchone()[0])
+        clear_state = self.conn.execute(
+            "SELECT media_cleared_before FROM job_center_clear_state WHERE id = 1"
+        ).fetchone()
+        media_clear_before = clear_state["media_cleared_before"] if clear_state else None
+        clearable_media = int(self.conn.execute(
+            """SELECT COUNT(*) FROM pipeline_task
+               WHERE state IN ('completed', 'cancelled')
+                 AND COALESCE(completed_at, updated_at) > COALESCE(?, '')""",
+            (media_clear_before,),
+        ).fetchone()[0])
+        return {
+            "modules": result,
+            "functions": functions,
+            "queue": self.queue_summary(),
+            "attentionCount": sum(
+                values["waitingUser"] + values["failed"]
+                for values in result.values()
+            ),
+            "clearableCount": clearable_jobs + clearable_media,
+        }
+
+    def queue_summary(self) -> Dict[str, Any]:
+        summary: Dict[str, Any] = {}
+        for lane, kinds in LANE_KINDS.items():
+            placeholders = ",".join("?" for _ in kinds)
+            rows = self.conn.execute(
+                f"""SELECT state, COUNT(*) AS n, MIN(created_at) AS oldest
+                    FROM job_run
+                   WHERE kind IN ({placeholders})
+                     AND state IN ('queued','waiting_retry','running')
+                   GROUP BY state""",
+                tuple(sorted(kinds)),
+            ).fetchall()
+            queued = running = 0
+            oldest = None
+            for row in rows:
+                if row["state"] == "running":
+                    running += int(row["n"])
+                else:
+                    queued += int(row["n"])
+                    if row["oldest"] and (oldest is None or row["oldest"] < oldest):
+                        oldest = row["oldest"]
+            wait_seconds = 0
+            if oldest:
+                try:
+                    wait_seconds = max(
+                        0, int((utcnow() - datetime.fromisoformat(oldest)).total_seconds())
+                    )
+                except ValueError:
+                    pass
+            summary[lane] = {
+                "queued": queued,
+                "running": running,
+                "oldestWaitSeconds": wait_seconds,
+            }
+        return summary
+
+    def clear_completed(self) -> Dict[str, Any]:
+        return self.store.clear_completed()
+
+    def list(
+        self,
+        module: Optional[str] = None,
+        function: Optional[str] = None,
+        state: Optional[str] = None,
+        source: Optional[str] = None,
+        cursor: Optional[str] = None,
+        limit: int = 100,
+    ) -> Dict[str, Any]:
+        bounded_limit = max(1, min(int(limit), 200))
+        if function and function not in FUNCTIONS:
+            raise ValueError("任务功能无效")
+        cursor_rank, cursor_updated, cursor_id = self._decode_cursor(cursor)
+        items: List[Dict[str, Any]] = []
+        media_functions = {"search", "transfer", "organize", "strm", "emby"}
+        include_media = (
+            source in {None, "subscription"}
+            and module in {None, "media"}
+            and (function is None or function in media_functions)
+        )
+        if include_media:
+            rank_sql = self._state_rank_sql("state_group")
+            filters: List[str] = []
+            values: List[Any] = []
+            if state:
+                filters.append("state_group = ?")
+                values.append(state)
+            if function:
+                filters.append("function_group = ?")
+                values.append(function)
+            if cursor_rank is not None and cursor_updated and cursor_id:
+                filters.append(
+                    """(state_rank > ? OR (
+                         state_rank = ? AND (
+                           updated_at < ? OR (
+                             updated_at = ? AND ('media:' || id) > ?
+                           )
+                         )
+                       ))"""
+                )
+                values.extend(
+                    (
+                        cursor_rank,
+                        cursor_rank,
+                        cursor_updated,
+                        cursor_updated,
+                        cursor_id,
+                    )
+                )
+            where = " WHERE " + " AND ".join(filters) if filters else ""
+            rows = self.conn.execute(
+                f"""WITH base AS (
+                      SELECT task.*,
+                             (SELECT event.stage FROM pipeline_event event
+                                WHERE event.task_id = task.id
+                                ORDER BY event.created_at DESC, event.id DESC
+                                LIMIT 1) AS last_event_stage
+                        FROM pipeline_task task
+                       WHERE NOT (
+                         task.state IN ('completed', 'cancelled')
+                         AND COALESCE(task.completed_at, task.updated_at) <= COALESCE(
+                           (SELECT media_cleared_before
+                              FROM job_center_clear_state WHERE id = 1), ''
+                         )
+                       )
+                    ), mapped AS (
+                      SELECT base.*,
+                             {PIPELINE_STATE_SQL} AS state_group,
+                             {PIPELINE_FUNCTION_SQL} AS function_group
+                        FROM base
+                    ),
+                    ranked AS (
+                      SELECT *, {rank_sql} AS state_rank FROM mapped
+                    )
+                    SELECT * FROM ranked{where}
+                    ORDER BY state_rank, updated_at DESC, id
+                    LIMIT ?""",
+                (*values, bounded_limit + 1),
+            ).fetchall()
+            items.extend(self._media_item(dict(row)) for row in rows)
+
+        include_jobs = False
+        job_function: Optional[str] = None
+        if function:
+            include_jobs = function in {"search", "sync", "system"} and module != "media"
+            job_function = function
+        else:
+            include_jobs = module != "media"
+        if include_jobs:
+            clauses: List[str] = []
+            params: List[Any] = []
+            if module:
+                clauses.append("module = ?")
+                params.append(module)
+            if job_function:
+                clauses.append(
+                    "module = ?" if job_function == "search"
+                    else "module = ?"
+                )
+                params.append(
+                    "resources" if job_function == "search" else job_function
+                )
+            if state:
+                clauses.append("state = ?")
+                params.append(state)
+            if source:
+                clauses.append("source = ?")
+                params.append(source)
+            rank_sql = self._state_rank_sql("state")
+            if cursor_rank is not None and cursor_updated and cursor_id:
+                clauses.append(
+                    f"""(({rank_sql}) > ? OR (
+                         ({rank_sql}) = ? AND (
+                           updated_at < ? OR (
+                             updated_at = ? AND ('job:' || id) > ?
+                           )
+                         )
+                       ))"""
+                )
+                params.extend(
+                    (
+                        cursor_rank,
+                        cursor_rank,
+                        cursor_updated,
+                        cursor_updated,
+                        cursor_id,
+                    )
+                )
+            where = " WHERE " + " AND ".join(clauses) if clauses else ""
+            rows = self.conn.execute(
+                f"""SELECT * FROM job_run{where}
+                    ORDER BY {rank_sql}, updated_at DESC, id
+                    LIMIT ?""",
+                (*params, bounded_limit + 1),
+            ).fetchall()
+            items.extend(self._job_item(dict(row)) for row in rows)
+        items.sort(
+            key=lambda item: (
+                STATE_ORDER.get(item["state"], 99),
+                -(self._timestamp(item.get("updatedAt"))),
+            )
+        )
+        bounded = items[:bounded_limit]
+        next_cursor = (
+            self._encode_cursor(bounded[-1])
+            if len(items) > len(bounded) else None
+        )
+        return {"items": bounded, "nextCursor": next_cursor}
+
+    @staticmethod
+    def _state_rank_sql(column: str) -> str:
+        return (
+            f"CASE {column} "
+            "WHEN 'waiting_user' THEN 0 WHEN 'failed' THEN 1 "
+            "WHEN 'running' THEN 2 WHEN 'queued' THEN 3 "
+            "WHEN 'waiting_retry' THEN 4 WHEN 'succeeded' THEN 5 "
+            "WHEN 'completed' THEN 5 WHEN 'cancelled' THEN 6 ELSE 99 END"
+        )
+
+    @staticmethod
+    def _encode_cursor(item: Dict[str, Any]) -> str:
+        payload = {
+            "rank": STATE_ORDER.get(item["state"], 99),
+            "updated": item["updatedAt"],
+            "id": item["id"],
+        }
+        return base64.urlsafe_b64encode(
+            json.dumps(payload, separators=(",", ":")).encode()
+        ).decode().rstrip("=")
+
+    @staticmethod
+    def _decode_cursor(
+        cursor: Optional[str],
+    ) -> tuple[Optional[int], Optional[str], Optional[str]]:
+        if not cursor:
+            return None, None, None
+        try:
+            payload = json.loads(
+                base64.urlsafe_b64decode(
+                    cursor + "=" * (-len(cursor) % 4)
+                ).decode()
+            )
+            return (
+                int(payload["rank"]),
+                str(payload["updated"]),
+                str(payload["id"]),
+            )
+        except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+            return None, None, None
+
+    def detail(self, job_id: str) -> Dict[str, Any]:
+        if job_id.startswith("media:"):
+            return self._media_detail(job_id.removeprefix("media:"))
+        if job_id.startswith("resource:"):
+            row = self.conn.execute(
+                "SELECT * FROM resource_fetch_job WHERE id = ?",
+                (job_id.removeprefix("resource:"),),
+            ).fetchone()
+            if not row:
+                raise KeyError(job_id)
+            item = self._resource_item(dict(row))
+            item.update({"events": [], "children": [], "relatedTasks": []})
+            return item
+        if job_id.startswith("telegram:"):
+            row = self.conn.execute(
+                """SELECT job.*, channel.title AS channel_title
+                   FROM telegram_sync_job job
+                   JOIN telegram_channel channel ON channel.id = job.channel_id
+                   WHERE job.id = ?""",
+                (job_id.removeprefix("telegram:"),),
+            ).fetchone()
+            if not row:
+                raise KeyError(job_id)
+            item = self._telegram_item(dict(row))
+            item.update({"events": [], "children": [], "relatedTasks": []})
+            return item
+        job = self.store.get(job_id.removeprefix("job:"))
+        item = self._job_item(job)
+        relations = self.store.relations(job["id"])
+        children: list[dict] = []
+        related: list[dict] = []
+        for relation in relations:
+            data = {
+                "type": relation["item_type"],
+                "id": relation["item_id"],
+                "title": relation.get("title") or relation["item_id"],
+                "relation": relation["relation_type"],
+            }
+            (children if relation["relation_type"] == "blocking" else related).append(data)
+        item.update({
+            "events": [self._event_item(event) for event in self.store.events(job["id"])],
+            "children": children,
+            "relatedTasks": related,
+        })
+        return item
+
+    def track(self, job_ids: Iterable[str]) -> Dict[str, Any]:
+        requested: List[str] = []
+        for raw_id in job_ids:
+            job_id = str(raw_id).strip()
+            if job_id and job_id not in requested:
+                requested.append(job_id)
+        if len(requested) > 20:
+            raise ValueError("单次最多追踪 20 个作业")
+
+        items: List[Dict[str, Any]] = []
+        missing: List[str] = []
+        supported = ("job:", "media:", "resource:", "telegram:")
+        for job_id in requested:
+            if not job_id.startswith(supported):
+                missing.append(job_id)
+                continue
+            try:
+                detail = self.detail(job_id)
+            except KeyError:
+                missing.append(job_id)
+                continue
+            items.append({
+                key: value
+                for key, value in detail.items()
+                if key not in {"events", "children", "relatedTasks"}
+            })
+        return {"items": items, "missingIds": missing}
+
+    def retry(self, job_id: str) -> Dict[str, Any]:
+        if job_id.startswith("media:"):
+            task = self.pipeline.store.retry(job_id.removeprefix("media:"))
+            return self._media_item(task)
+        if job_id.startswith(("resource:", "telegram:")):
+            raise ValueError("历史子作业请从对应父作业重新执行")
+        return self._job_item(self.store.retry(job_id.removeprefix("job:")))
+
+    def cancel(self, job_id: str) -> Dict[str, Any]:
+        if job_id.startswith("media:"):
+            task = self.pipeline.store.cancel(job_id.removeprefix("media:"))
+            return self._media_item(task)
+        if job_id.startswith(("resource:", "telegram:")):
+            raise ValueError("历史子作业不可直接取消")
+        return self._job_item(
+            self.store.request_cancel(job_id.removeprefix("job:"))
+        )
+
+    def _job_item(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        total = row.get("progress_total")
+        current = int(row.get("progress_current") or 0)
+        function = self._job_function(str(row.get("module") or "system"))
+        progress = {
+            "type": (
+                "indeterminate" if row.get("progress_indeterminate")
+                else "count" if total is not None else "none"
+            ),
+            "current": current,
+            "total": total,
+            "unit": row.get("progress_unit"),
+            "percent": (
+                min(100, round(current * 100 / int(total)))
+                if total not in {None, 0} else None
+            ),
+        }
+        return {
+            "id": f"job:{row['id']}",
+            "module": row["module"],
+            "function": function,
+            "functionLabel": self._function_label(function),
+            "kind": row["kind"],
+            "title": row["title"],
+            "source": row["source"],
+            "state": row["state"],
+            "stage": row.get("stage"),
+            "progress": progress,
+            "createdAt": row["created_at"],
+            "startedAt": row.get("started_at"),
+            "updatedAt": row["updated_at"],
+            "completedAt": row.get("completed_at"),
+            "nextRunAt": row.get("next_run_at"),
+            "canRetry": row["state"] == "failed",
+            "canCancel": row["state"] in ACTIVE_STATES,
+            "cancelRequested": bool(row.get("cancel_requested")),
+            "error": (
+                {
+                    "code": row.get("failure_code"),
+                    "message": _safe(row.get("failure_detail")),
+                }
+                if row.get("failure_code") or row.get("failure_detail") else None
+            ),
+        }
+
+    def _media_items(
+        self, state: Optional[str], source: Optional[str]
+    ) -> List[Dict[str, Any]]:
+        if source and source != "subscription":
+            return []
+        return [
+            item for item in (
+                self._media_item(task)
+                for task in self.pipeline.store.list_tasks(limit=500)
+            )
+            if not state or item["state"] == state
+        ]
+
+    def _resource_items(
+        self, state: Optional[str], source: Optional[str]
+    ) -> List[Dict[str, Any]]:
+        if source and source not in {"manual", "scheduled", "subscription", "system"}:
+            return []
+        rows = self.conn.execute(
+            """SELECT fetch.* FROM resource_fetch_job fetch
+               WHERE NOT EXISTS (
+                 SELECT 1 FROM job_relation relation
+                 WHERE relation.item_type = 'resource_fetch'
+                   AND relation.item_id = fetch.id
+               )"""
+        ).fetchall()
+        result = [self._resource_item(dict(row)) for row in rows]
+        return [
+            item for item in result
+            if (not state or item["state"] == state)
+            and (not source or item["source"] == source)
+        ]
+
+    def _resource_item(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        if row["state"] == "pending":
+            state = "waiting_retry" if row.get("next_run_at") and row["next_run_at"] > iso() else "queued"
+        elif row["state"] == "running":
+            state = "running"
+        elif row.get("error_code"):
+            state = "failed"
+        else:
+            state = "succeeded"
+        source = (
+            "manual" if str(row.get("reason") or "").startswith("manual")
+            else "subscription" if "subscription" in str(row.get("reason") or "")
+            else "system"
+        )
+        return {
+            "id": f"resource:{row['id']}", "module": "resources",
+            "function": "search", "functionLabel": self._function_label("search"),
+            "kind": "pansou_search",
+            "title": f"PanSou 检索 · {row['query_text']}",
+            "source": source, "state": state,
+            "stage": "fetch" if state in {"queued", "running", "waiting_retry"} else state,
+            "progress": {
+                "type": "indeterminate" if state in ACTIVE_STATES else "count",
+                "current": 1 if state in TERMINAL_STATES else 0,
+                "total": 1, "unit": "查询",
+                "percent": 100 if state in TERMINAL_STATES else 0,
+            },
+            "createdAt": row["created_at"], "startedAt": row.get("created_at"),
+            "updatedAt": row["updated_at"], "completedAt": row.get("completed_at"),
+            "nextRunAt": row.get("next_run_at"), "canRetry": False,
+            "canCancel": False, "cancelRequested": False,
+            "error": (
+                {"code": row.get("error_code"), "message": "资源查询失败或受到限流"}
+                if row.get("error_code") else None
+            ),
+        }
+
+    def _telegram_items(
+        self, state: Optional[str], source: Optional[str]
+    ) -> List[Dict[str, Any]]:
+        if source and source not in {"manual", "scheduled", "system"}:
+            return []
+        rows = self.conn.execute(
+            """SELECT job.*, channel.title AS channel_title
+               FROM telegram_sync_job job
+               JOIN telegram_channel channel ON channel.id = job.channel_id
+               WHERE NOT EXISTS (
+                 SELECT 1 FROM job_relation relation
+                 WHERE relation.item_type = 'telegram_sync'
+                   AND relation.item_id = job.id
+               )"""
+        ).fetchall()
+        result = [self._telegram_item(dict(row)) for row in rows]
+        return [
+            item for item in result
+            if (not state or item["state"] == state)
+            and (not source or item["source"] == source)
+        ]
+
+    def _telegram_item(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        if row["state"] == "pending":
+            state = "waiting_retry" if row.get("next_run_at") and row["next_run_at"] > iso() else "queued"
+        elif row["state"] == "running":
+            state = "running"
+        elif row["state"] == "failed":
+            state = "failed"
+        else:
+            state = "succeeded"
+        return {
+            "id": f"telegram:{row['id']}", "module": "sync",
+            "function": "sync", "functionLabel": self._function_label("sync"),
+            "kind": "telegram_sync",
+            "title": (
+                f"Telegram {'30 天回溯' if row['mode'] == 'backfill' else '增量同步'}"
+                f" · {row.get('channel_title') or '频道'}"
+            ),
+            "source": "system", "state": state, "stage": "sync",
+            "progress": {
+                "type": "indeterminate" if state in ACTIVE_STATES else "count",
+                "current": 1 if state == "succeeded" else 0,
+                "total": 1, "unit": "频道",
+                "percent": 100 if state == "succeeded" else 0,
+            },
+            "createdAt": row["created_at"], "startedAt": row.get("created_at"),
+            "updatedAt": row["updated_at"], "completedAt": row.get("completed_at"),
+            "nextRunAt": row.get("next_run_at"), "canRetry": False,
+            "canCancel": False, "cancelRequested": False,
+            "error": (
+                {"code": "sync_failed", "message": "Telegram 频道同步失败"}
+                if state == "failed" else None
+            ),
+        }
+
+    def _transfer_summary(self, task: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        transfer_id = task.get("transfer_job_id")
+        if not transfer_id:
+            return None
+        try:
+            transfer = self.pipeline.store.get_transfer(transfer_id)
+        except KeyError:
+            return None
+        submitted_at = transfer.get("submitted_at")
+        elapsed = None
+        if submitted_at:
+            try:
+                elapsed = max(0, int((utcnow() - datetime.fromisoformat(submitted_at)).total_seconds()))
+            except (TypeError, ValueError):
+                elapsed = None
+        try:
+            related_count = len(self.pipeline.store.tasks_for_transfer(transfer_id))
+        except Exception:
+            related_count = 1
+        try:
+            candidate = self.pipeline.store.selected_candidate(task["id"]) or {}
+        except Exception:
+            candidate = {}
+        failure_code = str(transfer.get("failure_code") or "")
+        transfer_type = candidate.get("transfer_type") or transfer_type_for_url(candidate.get("url") or "")
+        transfer_url = candidate.get("transfer_url") or candidate.get("url")
+        return {
+            "transferState": transfer.get("receive_phase") or transfer.get("state"),
+            "providerState": transfer.get("provider_receive_state"),
+            "providerCode": transfer.get("provider_code"),
+            "providerReceiveId": transfer.get("provider_receive_id"),
+            "providerProgress": transfer.get("provider_progress"),
+            "providerMessage": transfer.get("provider_message"),
+            "targetDir": transfer.get("target_dir"),
+            "elapsedSeconds": elapsed,
+            "nextCheckAt": transfer.get("provider_next_check_at") or task.get("next_run_at"),
+            "lastReceiveCheckedAt": transfer.get("last_receive_checked_at"),
+            "receiveCheckCount": int(transfer.get("receive_check_count") or 0),
+            "unconfirmedChecks": int(transfer.get("provider_unconfirmed_checks") or 0),
+            "sharedTransfer": related_count > 1,
+            "relatedEpisodeCount": related_count,
+            "shareUrl": transfer_url if transfer_type == "share" else None,
+            "transferUrl": transfer_url,
+            "accessCode": candidate.get("access_code") if transfer_type == "share" else None,
+            "transferType": transfer_type,
+            "transferLabel": candidate.get("transfer_label") or transfer_label(transfer_type),
+            "linkCheckApplicable": transfer_type == "share",
+            "resourceId": candidate.get("resource_id"),
+            "canResubmit": failure_code in {
+                "provider_unconfirmed", "duplicate_unresolved",
+                "share_receive_rejected", "share_unavailable_uncertain",
+            },
+        }
+
+    def _media_item(self, task: Dict[str, Any], include_transfer: bool = False) -> Dict[str, Any]:
+        pipeline_state = task["state"]
+        function = self._pipeline_function(task)
+        if pipeline_state == "completed":
+            state = "succeeded"
+        elif pipeline_state == "failed":
+            state = "failed"
+        elif pipeline_state == "cancelled":
+            state = "cancelled"
+        elif pipeline_state in {"awaiting_selection", "waiting_resource"}:
+            state = "waiting_user"
+        elif task.get("next_run_at"):
+            state = "waiting_retry"
+        elif task.get("lease_until") or pipeline_state in {
+            "searching", "transferring", "organizing",
+            "generating_strm", "awaiting_emby",
+        }:
+            state = "running"
+        else:
+            state = "queued"
+        current = PIPELINE_STAGE_INDEX.get(pipeline_state, 0)
+        result = {
+            "id": f"media:{task['id']}",
+            "module": "media",
+            "function": function,
+            "functionLabel": self._function_label(function),
+            "kind": "media_pipeline",
+            "title": JobCenter._pipeline_title(task),
+            "source": "subscription",
+            "state": state,
+            "stage": pipeline_state,
+            "pipelineState": pipeline_state,
+            "progress": {
+                "type": "steps", "current": current, "total": 11,
+                "unit": "阶段", "percent": min(100, round(current * 100 / 11)),
+            },
+            "createdAt": task["created_at"],
+            "startedAt": task["created_at"],
+            "updatedAt": task["updated_at"],
+            "completedAt": task.get("completed_at"),
+            "nextRunAt": task.get("next_run_at"),
+            "canRetry": bool(task.get("retryable")),
+            "canCancel": pipeline_state in {
+                "pending_search", "waiting_resource", "awaiting_selection", "pending_transfer", "failed"
+            },
+            "cancelRequested": False,
+            "error": (
+                {
+                    "code": task.get("failure_code"),
+                    "message": _safe(task.get("failure_detail")),
+                }
+                if task.get("failure_code") or task.get("failure_detail") else None
+            ),
+            "domainTaskId": task["id"],
+            "subscriptionId": task.get("subscription_id"),
+            "season": task.get("season"),
+            "episode": task.get("episode"),
+        }
+        if include_transfer:
+            transfer = self._transfer_summary(task)
+            if transfer:
+                result.update(transfer)
+        return result
+
+    def _media_detail(self, task_id: str) -> Dict[str, Any]:
+        task = self.pipeline.store.get_task(task_id)
+        item = self._media_item(task, include_transfer=True)
+        item.update({
+            "events": [
+                {
+                    "id": event["id"],
+                    "stage": event["stage"],
+                    "fromState": event.get("from_state"),
+                    "toState": event.get("to_state"),
+                    "detail": _safe(event.get("detail")),
+                    "shareUrl": event.get("shareUrl"),
+                    "accessCode": event.get("accessCode"),
+                    "resourceId": event.get("resourceId"),
+                    "shareHash": event.get("shareHash"),
+                    "createdAt": event["created_at"],
+                }
+                for event in self.pipeline.store.events(task_id)
+            ],
+            "children": [],
+            "relatedTasks": [],
+        })
+        return item
+
+    @staticmethod
+    def _event_item(event: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "id": event["id"],
+            "stage": event.get("stage"),
+            "fromState": event.get("from_state"),
+            "toState": event.get("to_state"),
+            "detail": _safe(event.get("detail")),
+            "progressCurrent": event.get("progress_current"),
+            "progressTotal": event.get("progress_total"),
+            "createdAt": event["created_at"],
+        }
+
+    @staticmethod
+    def _timestamp(value: Optional[str]) -> float:
+        if not value:
+            return 0
+        try:
+            return datetime.fromisoformat(value).timestamp()
+        except ValueError:
+            return 0

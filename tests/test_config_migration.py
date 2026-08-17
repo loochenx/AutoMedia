@@ -1,14 +1,18 @@
 import json
 import sqlite3
 import stat
+from pathlib import Path
+
 import pytest
 
+import app.migrations as migrations_pkg
 from app.config import (
     CLOUD_PATH_PICKER_RESET_VERSION,
     AppConfig,
     AppPaths,
     CredentialStore,
 )
+from app.db import Database
 from app.migrations.v25_transfer_confirmation import apply as apply_v25
 from app.migrations.v40_transfer_phase_backfill import VERSION as VERSION_V40
 from app.migrations.v40_transfer_phase_backfill import apply as apply_v40
@@ -139,3 +143,46 @@ def test_v25_backfill_matches_the_value_add_column_actually_writes():
         "SELECT receive_phase FROM transfer_job WHERE id = 'legacy-done'"
     ).fetchone()[0] == "completed"
     conn.close()
+
+
+def test_every_migration_module_is_discovered_and_ordered():
+    from app.migrations import discover
+
+    found = discover()
+    numbers = [number for number, _, _ in found]
+
+    # Discovery replaces a hand-maintained dispatch list. A file that lands in
+    # the package without being reachable used to fail silently.
+    files = sorted(
+        path.stem for path in Path(migrations_pkg.__path__[0]).glob("v*.py")
+    )
+    assert sorted(version for _, version, _ in found) == files
+    assert numbers == sorted(numbers)
+    assert len(set(numbers)) == len(numbers), "存在重复的迁移编号"
+    for _, version, module in found:
+        # A copied migration that keeps the original VERSION would re-record an
+        # already-applied version and skip its own work.
+        assert module.VERSION == version
+        assert callable(module.apply)
+
+
+def test_all_discovered_migrations_are_recorded_after_initialize(tmp_path, monkeypatch):
+    from app.migrations import discover
+
+    monkeypatch.setattr(AppPaths, "ROOT", tmp_path)
+    monkeypatch.setattr(AppPaths, "DB", tmp_path / "mediavault.sqlite")
+    monkeypatch.setattr(AppPaths, "LOGS", tmp_path / "logs")
+    monkeypatch.setattr(AppPaths, "CACHE", tmp_path / "cache")
+    monkeypatch.setattr(AppPaths, "STRM", tmp_path / "strm")
+    monkeypatch.setattr(AppPaths, "BACKUP", tmp_path / "backups")
+    Database.close_connection()
+    Database.initialize()
+
+    conn = Database.connect()
+    recorded = {row[0] for row in conn.execute("SELECT version FROM schema_migration")}
+    conn.close()
+
+    # Catches a migration that runs but forgets to insert its own version,
+    # which would make it re-run on every start.
+    missing = {version for _, version, _ in discover()} - recorded
+    assert not missing, f"迁移未写入 schema_migration: {sorted(missing)}"
