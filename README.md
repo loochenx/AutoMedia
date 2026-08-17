@@ -90,7 +90,7 @@ export MEDIAAUTO_COOKIE_SECURE=true
 ```text
 地址：192.168.0.4
 用户：luochen
-项目目录：/vol1/1000/Docker/mediaz
+项目目录：/vol1/1000/Docker/mediaauto
 媒体目录：/vol1/1000/Media
 ```
 

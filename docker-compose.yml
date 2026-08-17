@@ -1,6 +1,14 @@
+# Pinning the project name detaches it from the deploy directory, so the
+# container keeps its name wherever the project lives. The tradeoff: a copy of
+# this file targets the same project, so never run compose from the staging or
+# previous directories that tools/deploy-nas.sh creates.
+name: mediaauto
+
 services:
   mediaauto:
     build: .
+    image: mediaauto
+    container_name: mediaauto
     ports:
       - "1158:1158"
       - "11580:11580"

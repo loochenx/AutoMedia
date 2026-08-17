@@ -6,7 +6,7 @@ set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NAS_HOST="${NAS_HOST:-192.168.0.4}"
 NAS_USER="${NAS_USER:-luochen}"
-NAS_ROOT="${NAS_ROOT:-/vol1/1000/Docker/mediaz}"
+NAS_ROOT="${NAS_ROOT:-/vol1/1000/Docker/mediaauto}"
 NAS_MEDIA_ROOT="${NAS_MEDIA_ROOT:-/vol1/1000/Media}"
 NAS_BACKUP_ROOT="${NAS_BACKUP_ROOT:-/vol1/1000/Docker/backups}"
 SMOKE_HTTP_PORT="${SMOKE_HTTP_PORT:-2158}"
@@ -36,14 +36,14 @@ command -v tar >/dev/null 2>&1 || fail "未找到 tar"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 # Keep one stable backup directory. A timestamped staging directory is used
 # during deployment and is promoted after the new container is ready.
-BACKUP="$NAS_BACKUP_ROOT/.mediaz-$STAMP"
+BACKUP="$NAS_BACKUP_ROOT/.mediaauto-$STAMP"
 FINAL_BACKUP="$NAS_BACKUP_ROOT/latest"
 STAGING="$NAS_ROOT-staging-$STAMP"
 PREVIOUS="$NAS_ROOT-previous-$STAMP"
 FAILED="$NAS_ROOT-failed-$STAMP"
 SMOKE_CONTAINER="mediaauto-staging-check-$STAMP"
-STAGING_IMAGE="mediaz-mediaauto-staging:$STAMP"
-ROLLBACK_IMAGE="mediaz-mediaauto:rollback-$STAMP"
+STAGING_IMAGE="mediaauto-staging:$STAMP"
+ROLLBACK_IMAGE="mediaauto:rollback-$STAMP"
 
 SSH_OPTS=(
     -o ConnectTimeout=10
@@ -120,9 +120,7 @@ test -d "$NAS_ROOT"
 test -d "$NAS_MEDIA_ROOT"
 test -f "$NAS_ROOT/docker-compose.yml"
 test -f "$NAS_ROOT/.env"
-# The project was renamed from MediaVault to MediaAuto. A deployment whose
-# .env still carries the old prefix is valid; the app reads it as a fallback.
-grep -qE '^(MEDIAAUTO|MEDIAVAULT)_ADMIN_PASSWORD=' "$NAS_ROOT/.env"
+grep -q '^MEDIAAUTO_ADMIN_PASSWORD=' "$NAS_ROOT/.env"
 command -v docker >/dev/null 2>&1
 docker compose version >/dev/null
 command -v curl >/dev/null 2>&1
@@ -139,7 +137,7 @@ ssh_script "$(remote_prefix)" <<'REMOTE_BACKUP'
 set -eu
 root="$NAS_ROOT"
 mkdir -p "$NAS_BACKUP_ROOT"
-find "$NAS_BACKUP_ROOT" -maxdepth 1 -mindepth 1 -type d -name '.mediaz-*' -exec rm -rf -- {} +
+find "$NAS_BACKUP_ROOT" -maxdepth 1 -mindepth 1 -type d -name '.mediaauto-*' -exec rm -rf -- {} +
 mkdir -p "$BACKUP"
 mkdir -p "$STAGING"
 # Quiesce SQLite before copying the database and WAL files.  A live file copy
@@ -163,32 +161,20 @@ restore_on_exit() {
     exit "$status"
 }
 trap restore_on_exit 0
-# A deployment made before the MediaVault -> MediaAuto rename still runs under
-# the old container and image names. Resolve whichever is actually present so
-# the backup and rollback tag are never silently skipped.
-running=""
-for name in mediaz-mediaauto-1 mediaz-mediavault-1; do
-    if docker ps --format '{{.Names}}' | grep -qx "$name"; then running="$name"; break; fi
-done
-current_image=""
-for name in mediaz-mediaauto mediaz-mediavault; do
-    if docker image inspect "$name" >/dev/null 2>&1; then current_image="$name"; break; fi
-done
-if [ -n "$running" ]; then
-    docker inspect "$running" > "$BACKUP/container.inspect.json"
+if docker ps --format '{{.Names}}' | grep -qx 'mediaauto'; then
+    docker inspect mediaauto > "$BACKUP/container.inspect.json"
     was_running=1
     docker compose -f "$root/docker-compose.yml" stop
 fi
 cp -a "$root/data" "$BACKUP/data"
 cp -a "$root/docker-compose.yml" "$root/Dockerfile" "$root/.env" "$BACKUP/"
 for name in config.json secrets.json telegram-session.enc telegram-session.key session.key \
-            mediaauto.sqlite mediaauto.sqlite-shm mediaauto.sqlite-wal \
-            mediavault.sqlite mediavault.sqlite-shm mediavault.sqlite-wal; do
+            mediaauto.sqlite mediaauto.sqlite-shm mediaauto.sqlite-wal; do
     if [ -e "$root/data/$name" ]; then cp -a "$root/data/$name" "$BACKUP/data/$name"; fi
 done
-if [ -n "$current_image" ]; then
-    docker image inspect "$current_image" > "$BACKUP/image.inspect.json"
-    docker image tag "$current_image" "$ROLLBACK_IMAGE"
+if docker image inspect mediaauto >/dev/null 2>&1; then
+    docker image inspect mediaauto > "$BACKUP/image.inspect.json"
+    docker image tag mediaauto "$ROLLBACK_IMAGE"
 fi
 if [ "$was_running" -eq 1 ]; then
     docker compose -f "$root/docker-compose.yml" start
@@ -215,16 +201,12 @@ root="$NAS_ROOT"
 cp "$root/.env" "$STAGING/.env"
 build_log="$BACKUP/build.log"
 if ! docker build --pull=false -t "$STAGING_IMAGE" "$STAGING" > "$build_log" 2>&1; then
-    base_image=""
-    for name in mediaz-mediaauto:latest mediaz-mediavault:latest; do
-        if docker image inspect "$name" >/dev/null 2>&1; then base_image="$name"; break; fi
-    done
-    if [ -z "$base_image" ]; then
+    if ! docker image inspect mediaauto:latest >/dev/null 2>&1; then
         tail -80 "$build_log" >&2
         exit 1
     fi
-    cat > "$STAGING/Dockerfile" <<OFFLINE_DOCKERFILE
-FROM $base_image
+    cat > "$STAGING/Dockerfile" <<'OFFLINE_DOCKERFILE'
+FROM mediaauto:latest
 USER root
 COPY app/ /app/app/
 COPY WebFrontend/dist/ /app/WebFrontend/dist/
@@ -329,7 +311,7 @@ MIGRATION_CHECK
 set -a
 . "$STAGING/.env"
 set +a
-payload=$(python3 -c 'import json,os; print(json.dumps({"password": os.environ.get("MEDIAAUTO_ADMIN_PASSWORD") or os.environ["MEDIAVAULT_ADMIN_PASSWORD"]}))')
+payload=$(python3 -c 'import json,os; print(json.dumps({"password": os.environ["MEDIAAUTO_ADMIN_PASSWORD"]}))')
 cookie="$BACKUP/smoke-cookie.txt"
 login="$BACKUP/smoke-login.json"
 code=$(curl -fsS --max-time 8 -c "$cookie" -H 'Content-Type: application/json' -d "$payload" -o "$login" -w '%{http_code}' "http://127.0.0.1:$SMOKE_HTTP_PORT/api/v1/auth/login")
@@ -356,10 +338,7 @@ rollback() {
         if [ -d "$FAILED/data" ]; then mv "$FAILED/data" "$root/data" || true; fi
     fi
     if docker image inspect "$ROLLBACK_IMAGE" >/dev/null 2>&1; then
-        # The restored tree may predate the MediaVault -> MediaAuto rename and
-        # its compose file would then expect the old image name. Tag both.
-        docker image tag "$ROLLBACK_IMAGE" mediaz-mediaauto >/dev/null 2>&1 || true
-        docker image tag "$ROLLBACK_IMAGE" mediaz-mediavault >/dev/null 2>&1 || true
+        docker image tag "$ROLLBACK_IMAGE" mediaauto >/dev/null 2>&1 || true
     fi
     if [ -f "$root/docker-compose.yml" ]; then
         docker compose -f "$root/docker-compose.yml" up -d --no-build >/dev/null 2>&1 || true

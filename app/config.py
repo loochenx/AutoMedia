@@ -24,32 +24,17 @@ logger = logging.getLogger("config")
 CLOUD_PATH_PICKER_RESET_VERSION = 1
 
 
-# The project was renamed from MediaVault to MediaAuto.  Deployments carry the
-# old variable names in their .env, so read those as a fallback rather than
-# failing to start on an otherwise valid configuration.
-LEGACY_ENV_PREFIX = "MEDIAVAULT_"
 ENV_PREFIX = "MEDIAAUTO_"
 
 
 def env_setting(suffix: str, default: str = "") -> str:
-    """Return ``MEDIAAUTO_<suffix>``, falling back to the legacy prefix."""
-    value = os.environ.get(f"{ENV_PREFIX}{suffix}")
-    if value is not None:
-        return value
-    legacy = os.environ.get(f"{LEGACY_ENV_PREFIX}{suffix}")
-    if legacy is not None:
-        logger.warning(
-            "%s%s is deprecated, rename it to %s%s",
-            LEGACY_ENV_PREFIX, suffix, ENV_PREFIX, suffix,
-        )
-        return legacy
-    return default
+    """Return the ``MEDIAAUTO_<suffix>`` environment variable."""
+    return os.environ.get(f"{ENV_PREFIX}{suffix}", default)
 
 
 class AppPaths:
     ROOT = Path(env_setting("DATA_DIR", "/data")).resolve()
     DB = ROOT / "mediaauto.sqlite"
-    LEGACY_DB = ROOT / "mediavault.sqlite"
     CONFIG = ROOT / "config.json"
     SECRETS = ROOT / "secrets.json"
     SESSION_KEY = ROOT / "session.key"
@@ -68,27 +53,6 @@ class AppPaths:
                 path.chmod(0o700)
             except OSError:
                 pass
-        cls.adopt_legacy_database()
-
-    @classmethod
-    def adopt_legacy_database(cls) -> bool:
-        """Rename a MediaVault-era database to the current name.
-
-        Without this the rename would silently start a fresh, empty database
-        beside the real one.  Only runs when the new name is absent, so it can
-        never overwrite live data, and the WAL sidecars move with it so no
-        committed transaction is left behind.
-        """
-        if cls.DB.exists() or not cls.LEGACY_DB.exists():
-            return False
-        for suffix in ("", "-wal", "-shm"):
-            source = Path(f"{cls.LEGACY_DB}{suffix}")
-            if source.exists():
-                source.rename(Path(f"{cls.DB}{suffix}"))
-        logger.info(
-            "Adopted the MediaVault-era database as %s", cls.DB.name
-        )
-        return True
 
 class CredentialStore:
     """Replaces KeychainHelper by storing credentials in a local secrets.json file."""
