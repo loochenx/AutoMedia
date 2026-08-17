@@ -4,9 +4,11 @@ import logging
 import re
 import sqlite3
 import hashlib
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable, List, Dict, Any, Optional, Sequence, Tuple
 from urllib.parse import urlparse, parse_qs
+from app.services import pan115_cipher
 from app.services.pan115_guard import (
     Pan115CircuitOpenError,
     Pan115CredentialError,
@@ -14,6 +16,32 @@ from app.services.pan115_guard import (
 )
 
 logger = logging.getLogger("pan115")
+
+# Direct links are resolved per playback request and stay valid for hours, so a
+# short cache absorbs the probe-then-play burst every player makes.  It cannot
+# live in the request guard's response cache: each request carries a one-time
+# session key, and a replayed response would decode to nothing.
+_DIRECT_LINK_TTL_SECONDS = 60.0
+_direct_links: Dict[Tuple[str, str, str], Tuple[float, str]] = {}
+
+
+def _cached_direct_link(instance_id: str, pickcode: str, agent: str) -> Optional[str]:
+    entry = _direct_links.get((instance_id, pickcode, agent))
+    if not entry:
+        return None
+    expires_at, url = entry
+    if expires_at <= time.monotonic():
+        _direct_links.pop((instance_id, pickcode, agent), None)
+        return None
+    return url
+
+
+def _store_direct_link(instance_id: str, pickcode: str, agent: str, url: str) -> None:
+    now = time.monotonic()
+    for cached_key, (expires_at, _url) in list(_direct_links.items()):
+        if expires_at <= now:
+            _direct_links.pop(cached_key, None)
+    _direct_links[(instance_id, pickcode, agent)] = (now + _DIRECT_LINK_TTL_SECONDS, url)
 
 
 class Pan115ShareInvalidError(RuntimeError):
@@ -720,23 +748,44 @@ class Pan115Client:
             ))
         return files
 
-    async def direct_link(self, pickcode: str, path: str) -> str:
-        headers = self._apply_cookie({"Content-Type": "application/json"})
+    async def direct_link(
+        self, pickcode: str, path: str, user_agent: Optional[str] = None
+    ) -> str:
+        """Resolve a playable URL for ``pickcode``.
+
+        115 issues the URL against the User-Agent that asked for it and answers
+        403 to any other one, so the player's own User-Agent has to be the one
+        on this request.  The request body and the response are both wrapped in
+        the provider's own encoding (see :mod:`app.services.pan115_cipher`);
+        plain parameters are rejected with 参数错误.
+        """
+        agent = (user_agent or "").strip() or self.user_agent
+        cached = _cached_direct_link(self.instance_id, pickcode, agent)
+        if cached:
+            return cached
+        key = pan115_cipher.generate_key()
+        body = json.dumps({"pickcode": pickcode}, separators=(",", ":")).encode()
         resp = await self._request(
             "POST",
-            "https://proapi.115.com/files/download_url_with_pc",
-            json={"pickcode": pickcode},
-            headers=headers,
+            "https://proapi.115.com/app/chrome/downurl",
+            params={"t": int(time.time())},
+            data={"data": pan115_cipher.encode(body, key)},
+            headers=self._browser_headers({"User-Agent": agent}),
             priority=0,
-            cache_key=f"direct:{pickcode}",
-            cache_ttl=60,
         )
         r = resp.json()
-        if not r.get("state"):
-            raise Exception(f"115 direct link error: {r.get('message') or r.get('errno')}")
-        url = r.get("data", {}).get("url")
+        if not r.get("state") or not isinstance(r.get("data"), str):
+            raise Exception(f"115 direct link error: {r.get('error') or r.get('msg') or r.get('errno')}")
+        try:
+            payload = json.loads(pan115_cipher.decode(r["data"], key))
+        except (ValueError, TypeError) as exc:
+            raise Exception("115 direct link response could not be decoded") from exc
+        # The response is keyed by file id and holds exactly the one file asked for.
+        entry = next(iter(payload.values()), None) if isinstance(payload, dict) else None
+        url = entry.get("url", {}).get("url") if isinstance(entry, dict) else None
         if not url:
             raise Exception("115 direct link missing URL in response")
+        _store_direct_link(self.instance_id, pickcode, agent, url)
         return url
 
     async def export_tree(self, root_path: str) -> List[CloudFile]:
@@ -1551,7 +1600,12 @@ class OpenListClient:
                 ))
             return files
 
-    async def direct_link(self, pickcode: str, path: str) -> str:
+    async def direct_link(
+        self, pickcode: str, path: str, user_agent: Optional[str] = None
+    ) -> str:
+        # OpenList hands out its own unbound link, so the player's User-Agent
+        # does not take part here; the parameter only keeps both drives callable
+        # through the same redirect path.
         headers = {"Authorization": self.token}
         async with get_httpx_client(self.proxy) as client:
             resp = await client.get(

@@ -118,14 +118,21 @@ def _allow_redirect(request: Request) -> bool:
     return True
 
 
-async def resolve_redirect(path: str, pickcode: str = "", drive_id: Optional[str] = None):
+async def resolve_redirect(
+    path: str, pickcode: str = "", drive_id: Optional[str] = None,
+    user_agent: Optional[str] = None,
+):
     drives = services.db_cloud_repo.fetch_all()
     if not drives:
         raise HTTPException(502, "未配置云盘")
     drive = next((item for item in drives if drive_id and item["id"] == drive_id), None)
     drive = drive or next((item for item in drives if item["is_default"]), drives[0])
     try:
-        url = await make_drive_client(drive, drive["configs"], services.http_proxy).direct_link(pickcode, path)
+        # The direct link is issued against the caller's User-Agent, so the
+        # player has to be the one it is bound to — not this service.
+        url = await make_drive_client(drive, drive["configs"], services.http_proxy).direct_link(
+            pickcode, path, user_agent
+        )
         return RedirectResponse(url)
     except Pan115CircuitOpenError as exc:
         response = JSONResponse({"detail": "115 风控保护已开启"}, status_code=503)
@@ -149,7 +156,7 @@ async def redirect_only(request: Request, path: str, pickcode: str = "", driveId
     if not _allow_redirect(request):
         return JSONResponse({"detail": "播放请求过于频繁，请稍后重试"}, status_code=429,
                             headers={"Retry-After": "60"})
-    return await resolve_redirect(path, pickcode, driveId)
+    return await resolve_redirect(path, pickcode, driveId, request.headers.get("user-agent"))
 
 
 async def run_redirect_server() -> None:
@@ -437,7 +444,7 @@ async def redirect(request: Request, path: str, pickcode: str = "", driveId: Opt
     if not _allow_redirect(request):
         return JSONResponse({"detail": "播放请求过于频繁，请稍后重试"}, status_code=429,
                             headers={"Retry-After": "60"})
-    return await resolve_redirect(path, pickcode, driveId)
+    return await resolve_redirect(path, pickcode, driveId, request.headers.get("user-agent"))
 
 
 @app.get("/api/v1/system/status")

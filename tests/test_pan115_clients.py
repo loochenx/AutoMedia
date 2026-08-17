@@ -1,4 +1,5 @@
 import asyncio
+import base64
 from unittest.mock import AsyncMock
 
 import httpx
@@ -274,8 +275,8 @@ def test_pan115_read_write_and_share_surface(monkeypatch):
                 "fid": "f2", "fn": "search.mkv", "fs": "20",
                 "path": "/search.mkv", "fc": "1", "pc": "pc2",
             }]})
-        if url.endswith("/download_url_with_pc"):
-            return reply({"state": True, "data": {"url": "https://download.invalid/file"}})
+        if url.endswith("/app/chrome/downurl"):
+            return reply({"state": True, "data": "encoded-response"})
         if url.endswith("/files/get_dir"):
             return reply({"state": True, "data": {"files": [{
                 "file_id": "f3", "file_name": "tree.mkv", "file_size": "30",
@@ -296,6 +297,10 @@ def test_pan115_read_write_and_share_surface(monkeypatch):
         return reply({"state": True})
 
     monkeypatch.setattr(client, "_request", request)
+    monkeypatch.setattr(
+        pan_module.pan115_cipher, "decode",
+        lambda _payload, _key: b'{"9":{"url":{"url":"https://download.invalid/file"}}}',
+    )
     listed = asyncio.run(client.list("/Media"))
     assert [(item.name, item.is_directory) for item in listed] == [
         ("video.mkv", False), ("目录", True)
@@ -325,6 +330,49 @@ def test_pan115_read_write_and_share_surface(monkeypatch):
     assert asyncio.run(client.ping()) is True
     assert client._apply_cookie({})["Cookie"] == "UID=test"
     assert Pan115Client._share_credentials("code115://abc?pwd=4321") == ("abc", "4321")
+
+
+def test_pan115_direct_link_binds_the_player_user_agent(monkeypatch):
+    pan_module._direct_links.clear()
+    client = Pan115Client("drive-direct", "115", {"cookie": "UID=test"})
+    calls = []
+
+    async def request(method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        return reply({"state": True, "data": "encoded-response"})
+
+    monkeypatch.setattr(client, "_request", request)
+    monkeypatch.setattr(
+        pan_module.pan115_cipher, "decode",
+        lambda _payload, _key: b'{"312":{"file_name":"x.mkv","url":{"url":"https://cdn.invalid/x.mkv"}}}',
+    )
+
+    assert asyncio.run(client.direct_link("pc", "/x", "Lavf/60.16.100")) == "https://cdn.invalid/x.mkv"
+    method, url, kwargs = calls[0]
+    assert (method, url) == ("POST", "https://proapi.115.com/app/chrome/downurl")
+    # 明文参数会被 115 回「参数错误」，pickcode 只能藏在编码后的 data 里。
+    assert set(kwargs["data"]) == {"data"}
+    blob = base64.b64decode(kwargs["data"]["data"])
+    assert len(blob) % 128 == 0 and blob
+    assert "pc" not in kwargs["data"]["data"]
+    assert kwargs["params"]["t"] > 0
+    # 直链绑定在请求时的 User-Agent 上，换一个 UA 取流会 403。
+    assert kwargs["headers"]["User-Agent"] == "Lavf/60.16.100"
+    assert kwargs["headers"]["Cookie"] == "UID=test"
+
+    assert asyncio.run(client.direct_link("pc", "/x", "Lavf/60.16.100")) == "https://cdn.invalid/x.mkv"
+    assert len(calls) == 1, "同一播放器的重复请求走缓存"
+    asyncio.run(client.direct_link("pc", "/x", "Emby/4.8"))
+    assert calls[-1][2]["headers"]["User-Agent"] == "Emby/4.8"
+    assert len(calls) == 2, "换播放器必须重新解析，不能复用别人的直链"
+
+    pan_module._direct_links.clear()
+    monkeypatch.setattr(pan_module.pan115_cipher, "decode", lambda _payload, _key: b'{"312":{}}')
+    with pytest.raises(Exception, match="missing URL"):
+        asyncio.run(client.direct_link("pc", "/x", "Lavf/60.16.100"))
+    monkeypatch.setattr(pan_module.pan115_cipher, "decode", lambda _payload, _key: b"not json")
+    with pytest.raises(Exception, match="could not be decoded"):
+        asyncio.run(client.direct_link("pc2", "/x", "Lavf/60.16.100"))
 
 
 def test_pan115_capability_probe_is_read_only_and_separates_endpoint_states(monkeypatch):

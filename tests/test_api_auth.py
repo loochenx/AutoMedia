@@ -453,6 +453,40 @@ def test_media_task_commands_include_tracker_job_id(monkeypatch):
         client.__exit__(None, None, None)
 
 
+def test_public_redirect_resolves_with_the_players_user_agent(monkeypatch):
+    monkeypatch.setattr(main.services, "bootstrap", AsyncMock())
+
+    async def no_redirect_server():
+        return None
+
+    monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
+    monkeypatch.setattr(main, "_redirect_hits", {})
+    seen = {}
+
+    class RecordingDrive:
+        async def direct_link(self, pickcode, path, user_agent=None):
+            seen.update(pickcode=pickcode, path=path, user_agent=user_agent)
+            return "https://cdn.invalid/x.mkv"
+
+    main.services.db_cloud_repo.add({
+        "id": "drive-redirect-ua", "name": "Redirect Drive", "kind": "pan115",
+        "is_default": False, "configs": {},
+    })
+    monkeypatch.setattr(main, "make_drive_client", lambda *_args, **_kwargs: RecordingDrive())
+
+    with TestClient(main.app) as client:
+        response = client.get(
+            "/redirect",
+            params={"path": "/a.mkv", "pickcode": "pc", "driveId": "drive-redirect-ua"},
+            headers={"User-Agent": "Lavf/60.16.100"}, follow_redirects=False,
+        )
+
+    assert response.status_code == 307
+    assert response.headers["location"] == "https://cdn.invalid/x.mkv"
+    # 115 把直链绑定在请求时的 UA 上，所以必须是播放器的 UA，不是本服务的。
+    assert seen == {"pickcode": "pc", "path": "/a.mkv", "user_agent": "Lavf/60.16.100"}
+
+
 def test_public_redirect_rate_limit_bounds_its_client_map(monkeypatch):
     monkeypatch.setattr(main.services, "bootstrap", AsyncMock())
 
