@@ -474,8 +474,11 @@ def test_public_redirect_rate_limit_bounds_its_client_map(monkeypatch):
     # One entry per source address, and idle addresses are evicted rather than
     # accumulating on a public endpoint.
     assert len(main._redirect_hits) == 1
+    # A full window past the last hit, plus a second: landing exactly on the
+    # boundary makes the result depend on where the monotonic clock happens to
+    # be, because `last + 60.0 - last` is not always 60.0.
     main._evict_idle_redirect_clients(
-        next(iter(main._redirect_hits.values()))[-1] + main._REDIRECT_WINDOW_SECONDS
+        next(iter(main._redirect_hits.values()))[-1] + main._REDIRECT_WINDOW_SECONDS + 1
     )
     assert main._redirect_hits == {}
 
