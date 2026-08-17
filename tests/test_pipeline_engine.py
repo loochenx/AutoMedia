@@ -886,3 +886,81 @@ def test_confirmation_stops_after_the_receive_check_cap(monkeypatch, tmp_path):
     assert engine.store.get_task(task["id"])["state"] == TaskState.FAILED.value
     assert engine.store.get_transfer(transfer_id)["receive_phase"] == "timed_out"
     conn.close()
+
+
+def _share_task_awaiting_confirmation(monkeypatch, tmp_path, identifier, status):
+    """Drive a share task to TRANSFERRING with a stubbed provider status."""
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription(identifier)
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou",
+        "测试电影 Test Movie 2026 1080p",
+        f"https://115.com/s/{identifier}?password=1234",
+        source_key=f"pipeline:{identifier}",
+        source_name="PanSou", access_code="1234",
+    )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    asyncio.run(engine._search(task))
+    candidate = engine.store.selected_candidate(task["id"])
+    monkeypatch.setattr(engine, "_pansou_check", AsyncMock(return_value={
+        resource_url_hash(candidate["transfer_url"]): {
+            "state": "ok", "expires_at": iso(utcnow() + timedelta(hours=1)),
+        }
+    }))
+    drive_client = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="incoming"),
+        list=AsyncMock(return_value=[]),
+        offload=AsyncMock(return_value={
+            "type": "share", "share_code": identifier, "target_cid": "incoming",
+        }),
+        share_receive_status=AsyncMock(return_value=status),
+    )
+    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, drive_client))
+    asyncio.run(engine._submit_transfer(task))
+    transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
+    engine.store.update_transfer(
+        transfer_id, last_checked_at=iso(utcnow() - timedelta(minutes=3))
+    )
+    asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
+    return conn, engine, task["id"], transfer_id
+
+
+def test_provider_target_mismatch_fails_instead_of_adopting_foreign_files(monkeypatch, tmp_path):
+    conn, engine, task_id, transfer_id = _share_task_awaiting_confirmation(
+        monkeypatch, tmp_path, "share-target-mismatch",
+        {"found": True, "state": "pending", "providerReceiveId": "r-1",
+         "providerTargetCid": "some-other-folder"},
+    )
+    # A receive record pointing at a different folder is not this transfer.
+    assert engine.store.get_task(task_id)["state"] == TaskState.FAILED.value
+    transfer = engine.store.get_transfer(transfer_id)
+    assert transfer["failure_code"] == "provider_target_mismatch"
+    assert transfer["receive_phase"] == "failed"
+    conn.close()
+
+
+def test_provider_reported_failure_stops_the_task(monkeypatch, tmp_path):
+    conn, engine, task_id, transfer_id = _share_task_awaiting_confirmation(
+        monkeypatch, tmp_path, "share-provider-failed",
+        {"found": True, "state": "failed", "providerReceiveId": "r-2",
+         "providerMessage": "分享已失效"},
+    )
+    assert engine.store.get_task(task_id)["state"] == TaskState.FAILED.value
+    transfer = engine.store.get_transfer(transfer_id)
+    assert transfer["failure_code"] == "provider_receive_failed"
+    conn.close()
+
+
+def test_provider_completed_without_files_is_not_treated_as_success(monkeypatch, tmp_path):
+    conn, engine, task_id, transfer_id = _share_task_awaiting_confirmation(
+        monkeypatch, tmp_path, "share-completed-empty",
+        {"found": True, "state": "completed", "providerReceiveId": "r-3"},
+    )
+    # 115 claiming completion with an empty target directory must not advance
+    # the task to organize; there is nothing to organize.
+    assert engine.store.get_task(task_id)["state"] == TaskState.FAILED.value
+    transfer = engine.store.get_transfer(transfer_id)
+    assert transfer["failure_code"] == "provider_completed_no_files"
+    conn.close()
