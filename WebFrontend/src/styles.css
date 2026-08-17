@@ -178,8 +178,11 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .candidate > div { display: grid; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
 .candidate > button { flex: none; }
 .candidate-quality { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
-.candidate-origin { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
-.candidate-origin span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Only the channel name may be shortened; the time and trust score wrap to a
+   second line rather than disappear behind the ellipsis. */
+.candidate-origin { display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px 10px; min-width: 0; }
+.candidate-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.candidate-meta { flex: none; white-space: nowrap; }
 .candidate-origin a { flex: none; color: var(--accent); }
 .candidate-reasons { display: flex; flex-wrap: wrap; gap: 5px; }
 .candidate-reasons span { padding: 2px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); }

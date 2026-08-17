@@ -29,8 +29,9 @@ export function CandidateCard({ item, busy, onSelect }: { item: any; busy: boole
   const shareUrl = item.transferType === "share" ? safeExternalUrl(item.transferUrl || item.shareURL) : null;
   const quality = [item.resolution, item.videoCodec, item.dynamicRange, item.transferLabel, coverageNote(item)]
     .filter(Boolean);
-  const origin = [
-    sourceLabel(item.source),
+  // Channel names run long ("懒狗集中营-115/阿里/百度/迅雷/夸克 影视分享 …"), so the
+  // time and trust score are kept out of the truncated part.
+  const meta = [
     item.publishedAt ? dateTimeLabel(item.publishedAt) : "发布时间未知",
     source.trustScore == null ? "" : `可信度 ${source.trustScore}`,
   ].filter(Boolean);
@@ -47,7 +48,8 @@ export function CandidateCard({ item, busy, onSelect }: { item: any; busy: boole
           />
         </p>
         <p className="candidate-origin">
-          <span title={item.source || undefined}>{origin.join(" · ")}</span>
+          <span className="candidate-source" title={item.source || undefined}>{sourceLabel(item.source)}</span>
+          <span className="candidate-meta">{meta.join(" · ")}</span>
           {originUrl && <a href={originUrl} target="_blank" rel="noreferrer">原消息</a>}
         </p>
         {Boolean(item.matchReasons?.length) && (
