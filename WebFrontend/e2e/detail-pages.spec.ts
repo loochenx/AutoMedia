@@ -90,6 +90,14 @@ test("订阅详情是二级页面，可从列表进入并返回", async ({ page 
   await expect(page).toHaveURL(/\/subscriptions$/);
 });
 
+test("任务链接带来的分集参数会定位到对应分集", async ({ page }) => {
+  await page.goto("/subscriptions/sub-1?episode=1x6");
+
+  const focused = page.locator(".episode.is-focused");
+  await expect(focused).toHaveCount(1);
+  await expect(focused).toHaveAttribute("data-episode", "1x6");
+});
+
 test("媒体详情是二级页面，返回时保留筛选条件", async ({ page }) => {
   await page.goto("/library?kind=tv");
   await page.getByRole("button", { name: /花开锦绣/ }).click();

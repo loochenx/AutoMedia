@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, RefreshCw, Search } from "lucide-react";
+import { useEffect, useRef } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api, post, safeExternalUrl } from "../api";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status } from "../components/UI";
@@ -24,12 +25,29 @@ export function SubscriptionDetailPage() {
   const client = useQueryClient();
   const action = useActionFeedback();
   const candidateTaskId = params.get("task");
+  // Task links carry the episode they are about ("2x6").  Without this the
+  // parameter would ride along unused and the user has to find the episode by
+  // hand in a grid that can hold a whole season.
+  const focusEpisode = params.get("episode");
   const back = <DetailBackLink to={listUrl("/subscriptions", params)}>返回我的订阅</DetailBackLink>;
   const detail = useQuery({
     queryKey: ["subscription", subscriptionId],
     queryFn: () => api<any>(`/api/v1/subscriptions/${subscriptionId}`),
     enabled: Boolean(subscriptionId),
   });
+  const grid = useRef<HTMLDivElement | null>(null);
+  const scrolledTo = useRef<string | null>(null);
+  const episodesLoaded = Boolean(detail.data);
+  useEffect(() => {
+    if (!focusEpisode || !episodesLoaded) return;
+    // Scroll only when the target changes, so clicking 人工选源 on the focused
+    // episode does not yank the page while the candidate list opens below.
+    if (scrolledTo.current === focusEpisode) return;
+    const card = grid.current?.querySelector(`[data-episode="${CSS.escape(focusEpisode)}"]`);
+    if (!card) return;
+    scrolledTo.current = focusEpisode;
+    card.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [focusEpisode, episodesLoaded]);
   const refresh = async () => {
     await Promise.all([
       client.invalidateQueries({ queryKey: ["subscriptions"] }),
@@ -66,9 +84,13 @@ export function SubscriptionDetailPage() {
           <dt>下次可刷新</dt><dd>{dateTimeLabel(detail.data.resourceRefresh?.nextEligibleAt)}</dd>
         </dl>
         <h3>分集状态</h3>
-        <div className="episode-grid">
+        <div className="episode-grid" ref={grid}>
           {(detail.data.episodes || []).map((episode: any) => (
-            <div className="episode" key={`${episode.season}-${episode.episode}`}>
+            <div
+              className={`episode${focusEpisode === `${episode.season}x${episode.episode}` ? " is-focused" : ""}`}
+              data-episode={`${episode.season}x${episode.episode}`}
+              key={`${episode.season}-${episode.episode}`}
+            >
               <div className="episode-head">
                 <strong>S{String(episode.season).padStart(2, "0")}E{String(episode.episode).padStart(2, "0")}</strong>
                 <Status value={episode.status} label={episodeStatusLabel(episode.status)} />
