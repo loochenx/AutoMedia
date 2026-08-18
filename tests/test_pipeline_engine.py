@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlsplit
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
@@ -16,6 +17,7 @@ from app.services.pan115 import (
 )
 import app.services.pipeline as pipeline_module
 from app.services.pipeline import PipelineEngine, next_local_cron, parse_iso
+from app.services.strm import parse_redirect_url, verify_signature
 
 
 def test_next_local_cron_uses_local_wall_clock():
@@ -41,7 +43,7 @@ def engine_for(tmp_path):
         tempDir="/incoming",
         targetDir="/Media",
         localMediaRoot=str(tmp_path / "media"),
-        redirectBaseURL="http://127.0.0.1:11580",
+        redirectBaseURL="https://media.example.com",
         pansouAPIAddress="http://pansou.invalid",
     )
     engine = PipelineEngine(
@@ -176,7 +178,12 @@ def test_pipeline_movie_full_stage_workflow(monkeypatch, tmp_path):
     asyncio.run(engine._generate_strm(task))
     task = engine.store.get_task(task["id"])
     strm_path = tmp_path / "media" / "电影" / "测试电影" / "测试电影.strm"
-    assert strm_path.exists() and "driveId=drive" in strm_path.read_text()
+    content = strm_path.read_text()
+    assert strm_path.exists() and "driveId=drive" in content
+    # .strm 是长期落盘的公开链接，必须自带签名，否则 /redirect 会拒绝它。
+    parsed = parse_redirect_url(content)
+    assert parsed == ("/Media/电影/测试电影/测试电影.mkv", task["pickcode"], "drive")
+    assert verify_signature(*parsed, parse_qs(urlsplit(content).query)["sig"][0])
 
     engine.snapshots.upsert_mapping({
         "server_id": "server",

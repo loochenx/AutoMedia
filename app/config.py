@@ -45,6 +45,9 @@ class AppPaths:
     CONFIG = ROOT / "config.json"
     SECRETS = ROOT / "secrets.json"
     SESSION_KEY = ROOT / "session.key"
+    # Kept apart from SESSION_KEY on purpose: rotating admin sessions must
+    # not invalidate every .strm file already written to the NAS.
+    STRM_KEY = ROOT / "strm-sign.key"
     TELEGRAM_SESSION_KEY = ROOT / "telegram-session.key"
     TELEGRAM_SESSION = ROOT / "telegram-session.enc"
     LOGS = ROOT / "logs"
@@ -115,10 +118,9 @@ class CredentialStore:
 
 class AppConfig:
     def __init__(self,
-                 redirectBaseURL: str = "http://127.0.0.1:11580",
+                 redirectBaseURL: str = "",
                  tmdbAPIKey: Optional[str] = None,
                  strReplaceRules: Optional[List[Dict[str, Any]]] = None,
-                 strmMode: str = "incremental",
                  pansouAPIAddress: Optional[str] = DEFAULT_PANSOU_ADDRESS,
                  monitoredTgChannels: Optional[str] = None,
                  httpProxy: Optional[str] = None,
@@ -132,7 +134,6 @@ class AppConfig:
         self.redirectBaseURL = redirectBaseURL
         self.tmdbAPIKey = tmdbAPIKey
         self.strReplaceRules = strReplaceRules or []
-        self.strmMode = strmMode
         self.pansouAPIAddress = pansouAPIAddress
         self.monitoredTgChannels = monitoredTgChannels
         self.httpProxy = httpProxy
@@ -148,7 +149,6 @@ class AppConfig:
         return {
             "redirectBaseURL": self.redirectBaseURL,
             "strReplaceRules": self.strReplaceRules,
-            "strmMode": self.strmMode,
             "pansouAPIAddress": self.pansouAPIAddress,
             "monitoredTgChannels": self.monitoredTgChannels,
             "httpProxy": self.httpProxy,
@@ -198,10 +198,9 @@ class AppConfig:
             if changed:
                 _atomic_json_write(AppPaths.CONFIG, data)
             return cls(
-                redirectBaseURL=data.get("redirectBaseURL", "http://127.0.0.1:11580"),
+                redirectBaseURL=data.get("redirectBaseURL", ""),
                 tmdbAPIKey=CredentialStore.get("tmdb.api_key"),
                 strReplaceRules=data.get("strReplaceRules", []),
-                strmMode=data.get("strmMode", "incremental"),
                 pansouAPIAddress=data.get("pansouAPIAddress", DEFAULT_PANSOU_ADDRESS),
                 monitoredTgChannels=data.get("monitoredTgChannels"),
                 httpProxy=data.get("httpProxy"),

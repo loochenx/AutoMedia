@@ -1,194 +1,126 @@
+"""Construction and verification of the playback URLs written into .strm files.
+
+``/redirect`` is a public, unauthenticated endpoint: whoever reaches it with a
+valid ``path``/``pickcode`` pair gets a signed 115 download link.  That is
+tolerable on a LAN but not once the service sits behind a public domain, so
+every generated URL carries an HMAC over the parameters that select the file.
+The signature deliberately has **no expiry** — a .strm file is a long-lived
+asset on the NAS, and an expiring URL would have to be rewritten constantly.
+It stops forgery, not replay of a leaked URL.
+"""
+
+import hmac
 import os
-import re
-import tempfile
+import hashlib
+import base64
 import logging
-from typing import List, Dict, Any, Optional, Tuple
+import tempfile
+import secrets
+from typing import Optional, Tuple
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
+
+from app.config import AppPaths
 
 logger = logging.getLogger("strm")
 
-class EpisodeMatch:
-    def __init__(self, series: str, season: int, episode: int):
-        self.series = series
-        self.season = season
-        self.episode = episode
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
 
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "series": self.series,
-            "season": self.season,
-            "episode": self.episode
-        }
+_signing_key: Optional[bytes] = None
 
-class EpisodeParser:
-    _s01e01_pattern = re.compile(r"^(?P<series>.+?)[.\s_-]+[sS](?P<s>\d{1,2})[eE](?P<e>\d{1,2})", re.IGNORECASE)
-    _chinese_patterns = [
-        re.compile(r"(?P<series>.+?)[.\s_-]+第(?P<e>\d{1,4})[集话]", re.IGNORECASE),
-        re.compile(r"(?P<series>.+?)[.\s_-]+(?P<e>\d{1,4})\b", re.IGNORECASE)
-    ]
 
-    @classmethod
-    def parse(cls, name: str) -> Optional[EpisodeMatch]:
-        m = cls._s01e01_pattern.match(name)
-        if m:
-            series_raw = m.group("series")
-            series = series_raw.replace(".", " ").replace("_", " ").replace("-", " ").strip().lower()
-            try:
-                s = int(m.group("s"))
-                e = int(m.group("e"))
-                return EpisodeMatch(series, s, e)
-            except ValueError:
-                pass
+def is_loopback_base_url(base_url: str) -> bool:
+    """Report whether ``base_url`` is only reachable from the NAS itself.
+
+    A player is rarely the machine that runs this service, so a loopback
+    redirect address produces .strm files that nothing else can open.
+    """
+    host = (urlsplit(base_url.strip()).hostname or "").strip().lower()
+    return host in LOOPBACK_HOSTS
+
+
+def signing_key() -> bytes:
+    """Return the STRM signing key, creating it on first use."""
+    global _signing_key
+    if _signing_key is not None:
+        return _signing_key
+    AppPaths.ensure()
+    path: Path = AppPaths.STRM_KEY
+    if path.exists():
+        key = path.read_bytes()
+        if len(key) < 32:
+            raise RuntimeError("STRM 签名密钥无效")
+    else:
+        key = secrets.token_bytes(32)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(key)
+            handle.flush()
+            os.fsync(handle.fileno())
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+    _signing_key = key
+    return key
+
+
+def reset_signing_key_cache() -> None:
+    """Drop the in-process key cache so a new data directory is picked up."""
+    global _signing_key
+    _signing_key = None
+
+
+def sign(cloud_path: str, pickcode: str, drive_id: str) -> str:
+    # drive_id is part of the message: without it the same file could be
+    # requested against a different account's drive.
+    message = "\n".join([cloud_path, pickcode, drive_id]).encode("utf-8")
+    digest = hmac.new(signing_key(), message, hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
+def verify_signature(
+    cloud_path: str, pickcode: str, drive_id: str, signature: str
+) -> bool:
+    if not signature:
+        return False
+    return hmac.compare_digest(sign(cloud_path, pickcode, drive_id), signature)
+
+
+def build_strm_url(
+    base_url: str, cloud_path: str, pickcode: str, drive_id: str
+) -> str:
+    """Render the single line that goes into a .strm file."""
+    base = base_url.strip().rstrip("/")
+    if not base:
+        raise ValueError("未配置公开重定向地址")
+    if is_loopback_base_url(base):
+        raise ValueError("公开重定向地址不能使用本机回环地址")
+    return (
+        f"{base}/redirect?path={quote(cloud_path)}"
+        f"&pickcode={quote(pickcode)}&driveId={quote(drive_id)}"
+        f"&sig={sign(cloud_path, pickcode, drive_id)}"
+    )
+
+
+def parse_redirect_url(content: str) -> Optional[Tuple[str, str, str]]:
+    """Recover ``(cloud_path, pickcode, drive_id)`` from a URL we once wrote.
+
+    Everything needed to re-sign a .strm lives in the URL itself, so a rebuild
+    needs no database lookup and covers files whose pipeline task is long gone.
+    Foreign .strm files — other tools write their own URL shapes into the same
+    media tree — do not match and are reported as ``None`` so a rebuild leaves
+    them alone.
+    """
+    parts = urlsplit(content.strip())
+    if parts.path.rstrip("/") != "/redirect":
         return None
-
-    @classmethod
-    def parse_chinese(cls, name: str) -> Optional[EpisodeMatch]:
-        # Try s01e01 first
-        matched = cls.parse(name)
-        if matched:
-            return matched
-
-        for pattern in cls._chinese_patterns:
-            m = pattern.search(name)
-            if m:
-                try:
-                    e = int(m.group("e"))
-                    series_raw = m.group("series")
-                    series = series_raw.replace(".", " ").replace("_", " ").replace("-", " ").strip().lower()
-                    return EpisodeMatch(series, 1, e)
-                except ValueError:
-                    pass
+    query = parse_qs(parts.query)
+    cloud_path = (query.get("path") or [""])[0]
+    pickcode = (query.get("pickcode") or [""])[0]
+    if not cloud_path or not pickcode:
         return None
-
-
-class PathReplacer:
-    def __init__(self, rules: Optional[List[Dict[str, Any]]] = None):
-        self.rules = rules or []
-
-    def apply(self, path: str) -> str:
-        current = path
-        for rule in self.rules:
-            pattern_str = rule.get("pattern")
-            replacement = rule.get("replacement", "")
-            if not pattern_str:
-                continue
-            try:
-                pattern = re.compile(pattern_str, re.IGNORECASE)
-                if pattern.search(current):
-                    current = pattern.sub(replacement, current)
-                    break # Matches first rule only
-            except Exception as e:
-                logger.error(f"Invalid regex rule {pattern_str}: {e}")
-        return current
-
-
-class StrmPathResolver:
-    def __init__(self, local_root: Path, path_map: List[Dict[str, Any]], replacer: PathReplacer):
-        self.local_root = local_root
-        self.path_map = path_map
-        self.replacer = replacer
-
-    def _get_mapped_emby_path(self, cloud_path: str) -> Optional[str]:
-        # Path map entries use cloud-path prefix matching.
-        # path_map entries are {"drive_id": str, "rule_id": str, "emby_path": str, "cloud_path": str}
-        # Match from cloud_path prefix
-        normalized_cloud = cloud_path if cloud_path.startswith("/") else "/" + cloud_path
-        for mapping in self.path_map:
-            mapped_prefix = mapping.get("cloud_path", "")
-            if mapped_prefix and normalized_cloud.startswith(mapped_prefix):
-                rel = normalized_cloud[len(mapped_prefix):].lstrip("/")
-                emby_base = mapping.get("emby_path", "").rstrip("/")
-                return emby_base + "/" + rel
-        return None
-
-    def resolve(self, cloud_path: str) -> Path:
-        stripped = cloud_path.lstrip("/")
-        mapped_emby = self._get_mapped_emby_path(cloud_path)
-
-        if mapped_emby:
-            segments = [seg for seg in mapped_emby.lstrip("/").split("/") if seg]
-        else:
-            segments = [seg for seg in stripped.split("/") if seg]
-
-        # Apply replacer to each segment
-        normalized = [self.replacer.apply(seg) for seg in segments if seg]
-
-        path = self.local_root
-        for seg in normalized:
-            path = path / seg
-        return path
-
-    def strm_path(self, cloud_path: str) -> Tuple[Path, Path]:
-        resolved = self.resolve(cloud_path)
-        strm = resolved.with_suffix(resolved.suffix + ".strm")
-        return strm, strm.parent
-
-
-class StrmGenerator:
-    def __init__(self, redirect_base_url: str, output_directory: Path, resolver: StrmPathResolver, mode: str = "incremental"):
-        self.redirect_base_url = redirect_base_url
-        self.output_directory = output_directory
-        self.resolver = resolver
-        self.mode = mode # "incremental", "localWalk", "cloudTree"
-
-    def render_template(self, cloud_file: str, pickcode: str, drive_id: Optional[str] = None) -> str:
-        # http://127.0.0.1:11580/redirect?path={cloud_file}&pickcode={pick_code}
-        suffix = f"&driveId={quote(drive_id)}" if drive_id else ""
-        return f"{self.redirect_base_url}/redirect?path={quote(cloud_file)}&pickcode={quote(pickcode or '')}{suffix}"
-
-    async def generate_single(self, cloud_path: str, pickcode: str) -> str:
-        """Generates a single .strm file and returns outcome: 'generated', 'skipped', 'failed'."""
-        strm_file, parent_dir = self.resolver.strm_path(cloud_path)
-
-        if self.mode == "incremental" and strm_file.exists():
-            return "skipped"
-
-        content = self.render_template(cloud_path, pickcode)
-        try:
-            atomic_write_text(strm_file, content)
-            return "generated"
-        except Exception as e:
-            logger.error(f"Failed to generate STRM for {cloud_path}: {e}")
-            return "failed"
-
-    async def generate_local_metadata(self, cloud_path: str, title: str, overview: Optional[str] = None, year: Optional[int] = None, tmdb_id: Optional[int] = None, poster_path: Optional[str] = None):
-        """Generates local tvshow.nfo and downloads poster.jpg in the target directory (Scheme B)."""
-        strm_file, parent_dir = self.resolver.strm_path(cloud_path)
-        show_dir = parent_dir.parent if parent_dir.name.lower().startswith("season") else parent_dir
-
-        nfo_file = show_dir / "tvshow.nfo"
-        if not nfo_file.exists():
-            nfo_content = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
-<tvshow>
-    <title>{title}</title>
-    <plot>{overview or ''}</plot>
-    <year>{year or ''}</year>
-    <uniqueid type="tmdb">{tmdb_id or ''}</uniqueid>
-</tvshow>
-"""
-            try:
-                show_dir.mkdir(parents=True, exist_ok=True)
-                with open(nfo_file, "w", encoding="utf-8") as f:
-                    f.write(nfo_content)
-                logger.info(f"Generated local NFO file: {nfo_file}")
-            except Exception as e:
-                logger.error(f"Failed to generate NFO file for {title}: {e}")
-
-        if poster_path:
-            poster_url = poster_path if poster_path.startswith("http") else f"https://image.tmdb.org/t/p/w500{poster_path}"
-            poster_file = show_dir / "poster.jpg"
-            if not poster_file.exists():
-                try:
-                    import httpx
-                    async with httpx.AsyncClient(timeout=15.0) as client:
-                        r = await client.get(poster_url)
-                        if r.status_code == 200:
-                            with open(poster_file, "wb") as f:
-                                f.write(r.content)
-                            logger.info(f"Downloaded local poster image: {poster_file}")
-                except Exception as e:
-                    logger.error(f"Failed to download poster for {title}: {e}")
+    return cloud_path, pickcode, (query.get("driveId") or [""])[0]
 
 
 def atomic_write_text(path: Path, content: str, mode: int = 0o644) -> None:

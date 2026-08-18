@@ -12,6 +12,7 @@ import app.main as main
 import app.routes.integrations as integrations_routes
 from app.config import AppConfig, CredentialStore
 from app.domain import TaskState, resource_share_hash
+from app.services.strm import sign
 
 
 def authenticated_client(monkeypatch):
@@ -275,13 +276,13 @@ def test_target_dir_persists_and_blank_secrets_are_preserved(monkeypatch):
     monkeypatch.setattr(main.services, "reload_config", lambda: setattr(main.services, "config", AppConfig.load()))
     client, csrf = authenticated_client(monkeypatch)
     try:
-        response = client.post("/api/v1/settings", headers={"X-CSRF-Token": csrf}, json={"redirectBaseURL": "http://127.0.0.1:11580", "pansouAPIAddress": None, "monitoredTgChannels": None, "strmMode": "redirect", "strReplaceRules": [], "httpProxy": None, "tempDir": "/incoming", "targetDir": "/custom-media", "scrapeMode": "emby", "enableTgNotify": True, "tmdbAPIKey": "", "tgBotToken": "", "tgChatId": "123"})
+        response = client.post("/api/v1/settings", headers={"X-CSRF-Token": csrf}, json={"redirectBaseURL": "https://media.example.com", "pansouAPIAddress": None, "monitoredTgChannels": None, "strReplaceRules": [], "httpProxy": None, "tempDir": "/incoming", "targetDir": "/custom-media", "scrapeMode": "emby", "enableTgNotify": True, "tmdbAPIKey": "", "tgBotToken": "", "tgChatId": "123"})
         assert response.status_code == 200
         assert client.get("/api/v1/settings").json()["targetDir"] == "/custom-media"
         assert CredentialStore.get("tmdb.api_key") == "keep-tmdb"
         assert CredentialStore.get("telegram.bot.token") == "keep-telegram"
 
-        cleared = client.post("/api/v1/settings", headers={"X-CSRF-Token": csrf}, json={"redirectBaseURL": "http://127.0.0.1:11580", "strmMode": "redirect", "strReplaceRules": [], "targetDir": "/custom-media", "clearTMDBAPIKey": True, "clearTgBotToken": True})
+        cleared = client.post("/api/v1/settings", headers={"X-CSRF-Token": csrf}, json={"redirectBaseURL": "https://media.example.com", "strReplaceRules": [], "targetDir": "/custom-media", "clearTMDBAPIKey": True, "clearTgBotToken": True})
         assert cleared.status_code == 200
         assert CredentialStore.get("tmdb.api_key") is None
         assert CredentialStore.get("telegram.bot.token") is None
@@ -475,16 +476,58 @@ def test_public_redirect_resolves_with_the_players_user_agent(monkeypatch):
     monkeypatch.setattr(main, "make_drive_client", lambda *_args, **_kwargs: RecordingDrive())
 
     with TestClient(main.app) as client:
-        response = client.get(
+        response = client.request(
+            "HEAD",
             "/redirect",
-            params={"path": "/a.mkv", "pickcode": "pc", "driveId": "drive-redirect-ua"},
+            params={
+                "path": "/a.mkv", "pickcode": "pc", "driveId": "drive-redirect-ua",
+                "sig": sign("/a.mkv", "pc", "drive-redirect-ua"),
+            },
             headers={"User-Agent": "Lavf/60.16.100"}, follow_redirects=False,
         )
 
+    # 播放器打开远程 .strm 前会先发 HEAD 探测，返回 405 会让 Emby 直接判定不可播。
     assert response.status_code == 307
     assert response.headers["location"] == "https://cdn.invalid/x.mkv"
     # 115 把直链绑定在请求时的 UA 上，所以必须是播放器的 UA，不是本服务的。
     assert seen == {"pickcode": "pc", "path": "/a.mkv", "user_agent": "Lavf/60.16.100"}
+
+
+def test_public_redirect_rejects_an_unsigned_or_tampered_request(monkeypatch):
+    monkeypatch.setattr(main.services, "bootstrap", AsyncMock())
+
+    async def no_redirect_server():
+        return None
+
+    monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
+    monkeypatch.setattr(main, "_redirect_hits", {})
+    calls = []
+
+    class RecordingDrive:
+        async def direct_link(self, pickcode, path, user_agent=None):
+            calls.append(pickcode)
+            return "https://cdn.invalid/x.mkv"
+
+    main.services.db_cloud_repo.add({
+        "id": "drive-redirect-sig", "name": "Redirect Drive", "kind": "pan115",
+        "is_default": False, "configs": {},
+    })
+    monkeypatch.setattr(main, "make_drive_client", lambda *_args, **_kwargs: RecordingDrive())
+    valid = sign("/a.mkv", "pc", "drive-redirect-sig")
+    variants = [
+        {"path": "/a.mkv", "pickcode": "pc", "driveId": "drive-redirect-sig"},
+        {"path": "/a.mkv", "pickcode": "pc", "driveId": "drive-redirect-sig", "sig": valid[:-1] + "0"},
+        {"path": "/secret.mkv", "pickcode": "pc", "driveId": "drive-redirect-sig", "sig": valid},
+        {"path": "/a.mkv", "pickcode": "pc", "driveId": "other-drive", "sig": valid},
+    ]
+
+    with TestClient(main.app) as client:
+        for params in variants:
+            response = client.get("/redirect", params=params, follow_redirects=False)
+            assert response.status_code == 403, params
+
+    # 校验必须发生在取直链之前，伪造请求不该消耗 115 的配额。
+    assert calls == []
 
 
 def test_public_redirect_rate_limit_bounds_its_client_map(monkeypatch):

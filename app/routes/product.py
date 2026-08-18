@@ -643,6 +643,11 @@ def create_router(services: Any) -> APIRouter:
         response.status_code = 202
         return services.jobs.enqueue_batch_retry(payload.taskIds, "manual")
 
+    @router.post("/system/strm/rebuild")
+    async def rebuild_strm(response: Response):
+        response.status_code = 202
+        return services.jobs.enqueue_strm_rebuild("manual")
+
     @router.post("/tasks/{task_id}/cancel")
     async def cancel_task(task_id: str):
         try: return to_camel(services.pipeline.store.cancel(task_id))

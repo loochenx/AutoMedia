@@ -26,6 +26,7 @@ from app.runtime import ServiceProxy
 from app.security import SAFE_METHODS, SecurityManager, apply_security_headers, redact_sensitive
 from app.services.pan115 import make_drive_client
 from app.services.pan115_guard import Pan115CircuitOpenError, Pan115GuardRegistry
+from app.services.strm import verify_signature
 
 
 class LogBufferHandler(logging.Handler):
@@ -83,7 +84,11 @@ _redirect_task: Optional[asyncio.Task] = None
 _redirect_server: Optional[uvicorn.Server] = None
 _file_log_handler: Optional[RotatingFileHandler] = None
 _redirect_hits: dict[str, collections.deque[float]] = {}
-_REDIRECT_LIMIT = 60
+# Behind a reverse proxy every viewer shares the proxy's address (uvicorn only
+# trusts X-Forwarded-For from 127.0.0.1, and a spoofable header must not be the
+# rate-limit key).  The signature below is what keeps strangers out; this
+# counter only damps abuse, so it has to leave room for a seek-heavy 4K stream.
+_REDIRECT_LIMIT = 300
 _REDIRECT_WINDOW_SECONDS = 60.0
 # /redirect is public and unauthenticated, so the counter map is keyed by an
 # attacker-controlled dimension. Idle clients are dropped and the map is
@@ -120,8 +125,12 @@ def _allow_redirect(request: Request) -> bool:
 
 async def resolve_redirect(
     path: str, pickcode: str = "", drive_id: Optional[str] = None,
-    user_agent: Optional[str] = None,
+    user_agent: Optional[str] = None, signature: str = "",
 ):
+    # Checked before anything else: an unsigned request must not reach the
+    # drive lookup, let alone spend a 115 request.
+    if not verify_signature(path, pickcode, drive_id or "", signature):
+        raise HTTPException(403, "播放链接签名无效")
     drives = services.db_cloud_repo.fetch_all()
     if not drives:
         raise HTTPException(502, "未配置云盘")
@@ -151,12 +160,14 @@ async def redirect_health():
     return "ok"
 
 
-@redirect_app.get("/redirect")
-async def redirect_only(request: Request, path: str, pickcode: str = "", driveId: Optional[str] = None):
+# Players probe a remote .strm with HEAD before they open it, and FastAPI's
+# @get does not imply HEAD the way Starlette's own routes do.
+@redirect_app.api_route("/redirect", methods=["GET", "HEAD"])
+async def redirect_only(request: Request, path: str, pickcode: str = "", driveId: Optional[str] = None, sig: str = ""):
     if not _allow_redirect(request):
         return JSONResponse({"detail": "播放请求过于频繁，请稍后重试"}, status_code=429,
                             headers={"Retry-After": "60"})
-    return await resolve_redirect(path, pickcode, driveId, request.headers.get("user-agent"))
+    return await resolve_redirect(path, pickcode, driveId, request.headers.get("user-agent"), sig)
 
 
 async def run_redirect_server() -> None:
@@ -439,12 +450,12 @@ async def readiness():
     )
 
 
-@app.get("/redirect")
-async def redirect(request: Request, path: str, pickcode: str = "", driveId: Optional[str] = None):
+@app.api_route("/redirect", methods=["GET", "HEAD"])
+async def redirect(request: Request, path: str, pickcode: str = "", driveId: Optional[str] = None, sig: str = ""):
     if not _allow_redirect(request):
         return JSONResponse({"detail": "播放请求过于频繁，请稍后重试"}, status_code=429,
                             headers={"Retry-After": "60"})
-    return await resolve_redirect(path, pickcode, driveId, request.headers.get("user-agent"))
+    return await resolve_redirect(path, pickcode, driveId, request.headers.get("user-agent"), sig)
 
 
 @app.get("/api/v1/system/status")

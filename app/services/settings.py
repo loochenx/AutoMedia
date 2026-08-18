@@ -6,6 +6,7 @@ from app.config import (
     CredentialStore,
     save_config_and_secrets,
 )
+from app.services.strm import is_loopback_base_url
 from app.services.tmdb import TMDBClient
 
 
@@ -13,7 +14,6 @@ CONFIG_FIELDS = {
     "redirectBaseURL",
     "pansouAPIAddress",
     "monitoredTgChannels",
-    "strmMode",
     "strReplaceRules",
     "httpProxy",
     "tempDir",
@@ -87,7 +87,6 @@ class SettingsApplicationService:
         target = AppConfig(
             redirectBaseURL=config_values["redirectBaseURL"],
             strReplaceRules=config_values["strReplaceRules"],
-            strmMode=config_values["strmMode"],
             pansouAPIAddress=config_values["pansouAPIAddress"],
             monitoredTgChannels=config_values["monitoredTgChannels"],
             httpProxy=config_values["httpProxy"],
@@ -149,10 +148,15 @@ class SettingsApplicationService:
     @staticmethod
     def _validate_config(values: Dict[str, Any]) -> None:
         redirect_url = str(values.get("redirectBaseURL") or "").strip()
-        if not redirect_url.startswith(("http://", "https://")):
-            raise ValueError("重定向地址必须使用 http:// 或 https://")
-        if values.get("strmMode") not in {"incremental", "full", "redirect"}:
-            raise ValueError("不支持的 STRM 生成模式")
+        # Blank means "not configured yet"; STRM generation refuses to run
+        # without it, so an unrelated settings change must not be blocked here.
+        if redirect_url:
+            if not redirect_url.startswith(("http://", "https://")):
+                raise ValueError("重定向地址必须使用 http:// 或 https://")
+            # A player is rarely the machine running this service, so a loopback
+            # address produces .strm files nothing else on the network can open.
+            if is_loopback_base_url(redirect_url):
+                raise ValueError("重定向地址不能使用本机回环地址，播放器通常不在 NAS 上运行")
         if values.get("resourcePrewarmScope") not in {
             "subscriptions",
             "missing",

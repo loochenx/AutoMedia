@@ -158,16 +158,6 @@ class Database:
                     )
                 """)
                 conn.execute("""
-                    CREATE TABLE strm_record (
-                        id TEXT PRIMARY KEY,
-                        cloud_drive_id TEXT NOT NULL,
-                        source_path TEXT NOT NULL,
-                        strm_path TEXT NOT NULL,
-                        pickcode TEXT,
-                        created_at DATETIME NOT NULL
-                    )
-                """)
-                conn.execute("""
                     CREATE TABLE notify_channel (
                         id TEXT PRIMARY KEY,
                         kind TEXT NOT NULL,

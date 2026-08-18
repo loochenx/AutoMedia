@@ -5,6 +5,7 @@ import sqlite3
 import uuid
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 from app.pipeline_store import iso, utcnow
@@ -18,6 +19,12 @@ from app.services.pan115_guard import (
     Pan115CredentialError,
 )
 from app.services.pansou import PansouSearchError
+from app.services.strm import (
+    atomic_write_text,
+    build_strm_url,
+    is_loopback_base_url,
+    parse_redirect_url,
+)
 
 from .constants import (
     TELEGRAM_SYNC_TIMEOUT_SECONDS,
@@ -285,6 +292,13 @@ class JobCenter:
             progress_total=len(unique), progress_unit="任务",
         ))
 
+    def enqueue_strm_rebuild(self, source: str = "manual") -> Dict[str, Any]:
+        return self._public(self.store.enqueue(
+            module="system", kind="strm_rebuild", title="重建 STRM 文件",
+            source=source, target_type="strm_library", target_id="all",
+            priority=20, metadata={}, progress_total=1, progress_unit="文件",
+        ))
+
     def enqueue_resource_check(
         self,
         resource_ids: Iterable[str],
@@ -374,6 +388,7 @@ class JobCenter:
             "telegram_access_code_reconcile": self._telegram_access_code_reconcile,
             "telegram_index_clear": self._index_clear,
             "batch_retry": self._batch_retry,
+            "strm_rebuild": self._strm_rebuild,
             "resource_link_check": self._resource_link_check,
             "resource_permanent_recheck": self._resource_permanent_recheck,
         }
@@ -1091,6 +1106,64 @@ class JobCenter:
             )
         if errors:
             raise RuntimeError(f"{errors} 个媒体任务无法重试")
+
+    async def _strm_rebuild(self, job: Dict[str, Any]) -> None:
+        """Re-point every .strm this service wrote at the current address.
+
+        Changing the redirect address does not touch files already on disk, and
+        the signature added to the URL means older files stop resolving until
+        they are rewritten.  Both are fixed by the same sweep.
+        """
+        config = self.pipeline.config
+        base_url = str(getattr(config, "redirectBaseURL", "") or "").strip()
+        if not base_url:
+            raise RuntimeError("请先在配置中心填写公开重定向地址")
+        if is_loopback_base_url(base_url):
+            raise RuntimeError("公开重定向地址是本机回环地址，播放器无法访问")
+        root = Path(str(getattr(config, "localMediaRoot", "") or "").strip())
+        if not root.is_dir():
+            raise RuntimeError("媒体库本地根目录不存在")
+
+        files = sorted(root.rglob("*.strm"))
+        total = len(files)
+        self.store.progress(
+            job["id"], "strm", f"共发现 {total} 个 STRM 文件", 0, total,
+        )
+        rewritten = skipped = foreign = errors = 0
+        for index, path in enumerate(files, 1):
+            self._checkpoint(job["id"])
+            try:
+                current = path.read_text(encoding="utf-8")
+                params = parse_redirect_url(current)
+                if params is None:
+                    # Other tools write .strm files into the same media tree;
+                    # a URL shape we do not recognise is not ours to rewrite.
+                    foreign += 1
+                else:
+                    content = build_strm_url(base_url, *params)
+                    if content == current.strip():
+                        skipped += 1
+                    else:
+                        atomic_write_text(path, content)
+                        rewritten += 1
+            except (OSError, UnicodeDecodeError, ValueError):
+                logger.exception("Rebuilding STRM %s failed", path)
+                errors += 1
+            if index % 50 == 0 or index == total:
+                self.store.progress(
+                    job["id"], "strm", f"已处理 {index}/{total} 个文件",
+                    index, total,
+                )
+                # One sweep can cover thousands of files; hand the loop back so
+                # the other lanes are not starved by a long stretch of file I/O.
+                await asyncio.sleep(0)
+        self.store.progress(
+            job["id"], "strm",
+            f"重写 {rewritten} 个，跳过 {skipped} 个，非本服务 {foreign} 个",
+            total, total,
+        )
+        if errors:
+            raise RuntimeError(f"{errors} 个 STRM 文件重建失败")
 
     async def _resource_link_check(self, job: Dict[str, Any]) -> None:
         metadata = _json(job["metadata_json"])

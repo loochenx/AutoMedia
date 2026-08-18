@@ -235,7 +235,6 @@ def test_settings_service_secret_merge_clear_and_validation(monkeypatch):
     )
     target, warning = asyncio.run(service.update({
         "redirectBaseURL": "https://media.example.test",
-        "strmMode": "full",
         "resourcePrewarmScope": "missing",
         "tempDir": "/incoming",
         "targetDir": "/Media",
@@ -268,7 +267,8 @@ def test_settings_service_secret_merge_clear_and_validation(monkeypatch):
 
     invalid_values = [
         {"redirectBaseURL": "javascript:bad"},
-        {"strmMode": "unknown"},
+        {"redirectBaseURL": "http://127.0.0.1:11580"},
+        {"redirectBaseURL": "http://localhost:11580"},
         {"resourcePrewarmScope": "everything"},
         {"tempDir": "relative"},
         {"targetDir": "relative"},

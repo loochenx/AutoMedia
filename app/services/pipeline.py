@@ -3,7 +3,6 @@ import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
-from urllib.parse import quote
 from croniter import croniter
 
 from app.domain import (
@@ -30,7 +29,7 @@ from app.services.pan115 import (
     Pan115DirectoryError,
 )
 from app.services.pan115_guard import Pan115CircuitOpenError, Pan115CredentialError
-from app.services.strm import atomic_write_text
+from app.services.strm import atomic_write_text, build_strm_url
 
 
 logger = logging.getLogger("pipeline")
@@ -1659,9 +1658,9 @@ class PipelineEngine:
         local_root = Path(self.config.localMediaRoot).resolve()
         if local_root not in local_path.resolve().parents:
             raise ValueError("STRM 目标路径越界")
-        content = (
-            f"{self.config.redirectBaseURL.rstrip('/')}/redirect?path={quote(cloud_path)}"
-            f"&pickcode={quote(task.get('pickcode') or '')}&driveId={quote(task['cloud_drive_id'])}"
+        content = build_strm_url(
+            self.config.redirectBaseURL, cloud_path,
+            task.get("pickcode") or "", task["cloud_drive_id"],
         )
         atomic_write_text(local_path, content)
         self.store.transition(

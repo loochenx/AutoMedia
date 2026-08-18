@@ -16,7 +16,6 @@ class SettingsSave(BaseModel):
     pansouAPIAddress: Optional[str] = None
     pansouToken: Optional[str] = None
     monitoredTgChannels: Optional[str] = None
-    strmMode: Optional[str] = None
     strReplaceRules: Optional[List[Dict[str, Any]]] = None
     httpProxy: Optional[str] = None
     tempDir: Optional[str] = None
@@ -62,7 +61,6 @@ def create_router(services: Any) -> APIRouter:
             "pansouAPIAddress": services.config.pansouAPIAddress,
             "pansouTokenConfigured": bool(CredentialStore.get("pansou.api_token")),
             "monitoredTgChannels": services.config.monitoredTgChannels,
-            "strmMode": services.config.strmMode,
             "strReplaceRules": services.config.strReplaceRules,
             "httpProxy": services.config.httpProxy,
             "tempDir": services.config.tempDir,

@@ -20,7 +20,10 @@ MODULES = ("media", "resources", "sync", "system")
 FUNCTIONS = ("search", "transfer", "organize", "strm", "emby", "sync", "system")
 LANES = ("system", "resources", "sync")
 LANE_KINDS = {
-    "system": {"subscription_reconcile", "subscription_restart", "batch_retry"},
+    "system": {
+        "subscription_reconcile", "subscription_restart", "batch_retry",
+        "strm_rebuild",
+    },
     "resources": {
         "resource_prewarm", "subscription_resource_refresh", "pansou_search",
         "resource_link_check", "resource_permanent_recheck",

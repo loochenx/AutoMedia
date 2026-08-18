@@ -3,6 +3,7 @@ import asyncio
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -11,6 +12,7 @@ from app.domain import TaskState, resource_share_hash
 from app.job_center import JobCenter, JobReadModel, JobStore, _JobDeferred
 from app.pipeline_store import PipelineStore, iso, utcnow
 from app.resource_catalog import ResourceCatalog
+from app.services.strm import parse_redirect_url, verify_signature
 
 
 def database(tmp_path):
@@ -930,3 +932,60 @@ def test_telegram_parent_yields_until_child_retry_window(tmp_path):
         "SELECT state FROM telegram_sync_job WHERE id = 'child-retry'"
     ).fetchone()[0] == "pending"
     connection.close()
+
+
+def _rebuild_center(tmp_path, connection, base_url):
+    media_root = tmp_path / "media"
+    (media_root / "电影").mkdir(parents=True)
+    pipeline = SimpleNamespace(config=SimpleNamespace(
+        redirectBaseURL=base_url, localMediaRoot=str(media_root),
+    ))
+    return media_root, JobCenter(connection, pipeline, SimpleNamespace())
+
+
+def test_strm_rebuild_repoints_our_files_and_leaves_foreign_ones_alone(tmp_path):
+    connection = database(tmp_path)
+    media_root, center = _rebuild_center(
+        tmp_path, connection, "https://media.example.com"
+    )
+    ours = media_root / "电影" / "测试电影.strm"
+    ours.write_text(
+        "http://127.0.0.1:11580/redirect?path=%2FMedia%2Fa.mkv"
+        "&pickcode=pick1&driveId=drive-a",
+        encoding="utf-8",
+    )
+    # 另一个工具写进同一棵媒体树的文件，形状不同，必须原样保留。
+    foreign = media_root / "电影" / "旧片.strm"
+    foreign_url = "http://127.0.0.1:1152/play115/pick/1/SHA1/9/name.mkv"
+    foreign.write_text(foreign_url, encoding="utf-8")
+
+    job_id = center.enqueue_strm_rebuild()["jobId"]
+    asyncio.run(center._strm_rebuild(center.store.get(job_id)))
+
+    rebuilt = ours.read_text(encoding="utf-8")
+    assert rebuilt.startswith("https://media.example.com/redirect?")
+    assert parse_redirect_url(rebuilt) == ("/Media/a.mkv", "pick1", "drive-a")
+    assert verify_signature(
+        "/Media/a.mkv", "pick1", "drive-a",
+        parse_qs(urlsplit(rebuilt).query)["sig"][0],
+    )
+    assert foreign.read_text(encoding="utf-8") == foreign_url
+
+    # 再跑一次不该重写任何文件，内容一致时直接跳过。
+    before = ours.stat().st_mtime_ns
+    asyncio.run(center._strm_rebuild(center.store.get(job_id)))
+    assert ours.stat().st_mtime_ns == before
+
+
+@pytest.mark.parametrize("base_url", ["", "http://127.0.0.1:11580"])
+def test_strm_rebuild_refuses_to_write_an_unreachable_address(tmp_path, base_url):
+    connection = database(tmp_path)
+    media_root, center = _rebuild_center(tmp_path, connection, base_url)
+    target = media_root / "电影" / "测试电影.strm"
+    original = "http://127.0.0.1:11580/redirect?path=%2Fa.mkv&pickcode=pick"
+    target.write_text(original, encoding="utf-8")
+
+    job_id = center.enqueue_strm_rebuild()["jobId"]
+    with pytest.raises(RuntimeError):
+        asyncio.run(center._strm_rebuild(center.store.get(job_id)))
+    assert target.read_text(encoding="utf-8") == original
