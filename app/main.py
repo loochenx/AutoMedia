@@ -24,6 +24,7 @@ from app.routes.telegram import create_router as telegram_router
 from app.config import AppPaths, env_setting
 from app.runtime import ServiceProxy
 from app.security import SAFE_METHODS, SecurityManager, apply_security_headers, redact_sensitive
+from app.services import playback_proxy
 from app.services.pan115 import make_drive_client
 from app.services.pan115_guard import Pan115CircuitOpenError, Pan115GuardRegistry
 from app.services.strm import verify_signature
@@ -124,8 +125,8 @@ def _allow_redirect(request: Request) -> bool:
 
 
 async def resolve_redirect(
-    path: str, pickcode: str = "", drive_id: Optional[str] = None,
-    user_agent: Optional[str] = None, signature: str = "",
+    request: Request, path: str, pickcode: str = "",
+    drive_id: Optional[str] = None, signature: str = "",
 ):
     # Checked before anything else: an unsigned request must not reach the
     # drive lookup, let alone spend a 115 request.
@@ -136,13 +137,15 @@ async def resolve_redirect(
         raise HTTPException(502, "未配置云盘")
     drive = next((item for item in drives if drive_id and item["id"] == drive_id), None)
     drive = drive or next((item for item in drives if item["is_default"]), drives[0])
+    # 115 binds the direct link to the User-Agent that asked for it. A caller
+    # that sends none can never satisfy that check, so it gets the bytes
+    # relayed through us under an agent we control on both ends instead.
+    user_agent = (request.headers.get("user-agent") or "").strip()
+    relayed = not user_agent
     try:
-        # The direct link is issued against the caller's User-Agent, so the
-        # player has to be the one it is bound to — not this service.
         url = await make_drive_client(drive, drive["configs"], services.http_proxy).direct_link(
-            pickcode, path, user_agent
+            pickcode, path, playback_proxy.PROXY_USER_AGENT if relayed else user_agent
         )
-        return RedirectResponse(url)
     except Pan115CircuitOpenError as exc:
         response = JSONResponse({"detail": "115 风控保护已开启"}, status_code=503)
         response.headers["Retry-After"] = str(exc.retry_after)
@@ -150,6 +153,11 @@ async def resolve_redirect(
     except Exception as exc:
         logger.error("Redirect resolution failed: %s", exc)
         raise HTTPException(502, "播放直链解析失败") from exc
+    if not relayed:
+        return RedirectResponse(url)
+    if request.method == "HEAD":
+        return await playback_proxy.probe(url, request.headers)
+    return await playback_proxy.stream(url, request.headers)
 
 
 redirect_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -167,7 +175,7 @@ async def redirect_only(request: Request, path: str, pickcode: str = "", driveId
     if not _allow_redirect(request):
         return JSONResponse({"detail": "播放请求过于频繁，请稍后重试"}, status_code=429,
                             headers={"Retry-After": "60"})
-    return await resolve_redirect(path, pickcode, driveId, request.headers.get("user-agent"), sig)
+    return await resolve_redirect(request, path, pickcode, driveId, sig)
 
 
 async def run_redirect_server() -> None:
@@ -455,7 +463,7 @@ async def redirect(request: Request, path: str, pickcode: str = "", driveId: Opt
     if not _allow_redirect(request):
         return JSONResponse({"detail": "播放请求过于频繁，请稍后重试"}, status_code=429,
                             headers={"Retry-After": "60"})
-    return await resolve_redirect(path, pickcode, driveId, request.headers.get("user-agent"), sig)
+    return await resolve_redirect(request, path, pickcode, driveId, sig)
 
 
 @app.get("/api/v1/system/status")

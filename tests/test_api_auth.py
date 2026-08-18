@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import uuid
 
 import httpx
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.testclient import TestClient
 
 import app.main as main
@@ -574,3 +574,89 @@ def test_redirect_client_map_stays_bounded_without_denying_new_clients(monkeypat
     # The least recently seen client is the one that was dropped.
     assert "10.0.0.0" not in main._redirect_hits
     assert f"10.0.0.{main._REDIRECT_CLIENT_LIMIT - 1}" in main._redirect_hits
+
+
+def _relay_drive(monkeypatch, drive_id, seen):
+    class RecordingDrive:
+        async def direct_link(self, pickcode, path, user_agent=None):
+            seen.append(user_agent)
+            return "https://cdn.invalid/x.mkv"
+
+    main.services.db_cloud_repo.add({
+        "id": drive_id, "name": "Redirect Drive", "kind": "pan115",
+        "is_default": False, "configs": {},
+    })
+    monkeypatch.setattr(main, "make_drive_client", lambda *_a, **_k: RecordingDrive())
+
+
+def test_public_redirect_relays_the_stream_when_the_caller_sends_no_user_agent(monkeypatch):
+    monkeypatch.setattr(main.services, "bootstrap", AsyncMock())
+
+    async def no_redirect_server():
+        return None
+
+    monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
+    monkeypatch.setattr(main, "_redirect_hits", {})
+    seen: list = []
+    _relay_drive(monkeypatch, "drive-redirect-relay", seen)
+
+    relayed = {}
+
+    async def fake_stream(url, headers):
+        relayed["url"] = url
+        relayed["range"] = headers.get("range")
+        return Response(b"payload", status_code=206,
+                        headers={"content-range": "bytes 0-6/7"})
+
+    monkeypatch.setattr(main.playback_proxy, "stream", fake_stream)
+
+    with TestClient(main.app) as client:
+        response = client.get(
+            "/redirect",
+            params={
+                "path": "/a.mkv", "pickcode": "pc", "driveId": "drive-redirect-relay",
+                "sig": sign("/a.mkv", "pc", "drive-redirect-relay"),
+            },
+            # Emby fetches a remote .strm server-side without any User-Agent.
+            headers={"User-Agent": "", "Range": "bytes=0-6"},
+            follow_redirects=False,
+        )
+
+    assert response.status_code == 206
+    assert response.content == b"payload"
+    assert relayed == {"url": "https://cdn.invalid/x.mkv", "range": "bytes=0-6"}
+    # 115 绑定 UA，空 UA 永远取不到流；转发端必须用我们自己的 UA 去要直链。
+    assert seen == [main.playback_proxy.PROXY_USER_AGENT]
+
+
+def test_public_redirect_answers_an_agentless_head_without_opening_a_stream(monkeypatch):
+    monkeypatch.setattr(main.services, "bootstrap", AsyncMock())
+
+    async def no_redirect_server():
+        return None
+
+    monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
+    monkeypatch.setattr(main, "_redirect_hits", {})
+    _relay_drive(monkeypatch, "drive-redirect-head", [])
+
+    async def fail_stream(url, headers):  # pragma: no cover - must not run
+        raise AssertionError("HEAD 不该打开流")
+
+    async def fake_probe(url, headers):
+        return Response(status_code=200, headers={"content-length": "7"})
+
+    monkeypatch.setattr(main.playback_proxy, "stream", fail_stream)
+    monkeypatch.setattr(main.playback_proxy, "probe", fake_probe)
+
+    with TestClient(main.app) as client:
+        response = client.request(
+            "HEAD", "/redirect",
+            params={
+                "path": "/a.mkv", "pickcode": "pc", "driveId": "drive-redirect-head",
+                "sig": sign("/a.mkv", "pc", "drive-redirect-head"),
+            },
+            headers={"User-Agent": ""}, follow_redirects=False,
+        )
+
+    assert response.status_code == 200
+    assert response.headers["content-length"] == "7"
