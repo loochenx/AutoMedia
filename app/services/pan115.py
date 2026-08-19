@@ -838,9 +838,12 @@ class Pan115Client:
             payload = response.json()
         except (ValueError, TypeError):
             return False
-        return isinstance(payload, dict) and payload.get("state") in (True, 1) and bool(
-            cls._directory_id(payload)
-        )
+        if not isinstance(payload, dict) or payload.get("state") not in (True, 1):
+            return False
+        # id 0 is how 115 says the directory is missing; caching that for ten
+        # minutes would hide a folder created in the meantime.
+        directory_id = cls._directory_id(payload)
+        return bool(directory_id) and directory_id != "0"
 
     @staticmethod
     def _directory_not_found(payload: Dict[str, Any]) -> bool:
@@ -878,6 +881,13 @@ class Pan115Client:
             raise Pan115DirectoryResponseError()
         if r.get("state") in (True, 1):
             directory_id = self._directory_id(r)
+            # A missing directory comes back as state true, an empty error and
+            # a literal id of 0.  Zero is the root, and the root is already
+            # handled above, so no non-empty path can legitimately resolve to
+            # it -- reading it as "found" makes ensure_dir_id skip creating the
+            # folder and move_file_id drop the file straight into the root.
+            if directory_id == "0":
+                raise FileNotFoundError(clean_p)
             if directory_id:
                 return directory_id
             raise Pan115DirectoryResponseError()

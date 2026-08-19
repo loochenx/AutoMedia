@@ -651,6 +651,7 @@ class PipelineEngine:
     async def reconcile_subscription(self, subscription: Dict[str, Any]) -> Dict[str, int]:
         tmdb_id = int(subscription["tmdb_id"])
         created = 0
+        first_air_date: Optional[str] = None
         if subscription.get("kind") == "movie":
             if not self.snapshots.media_by_tmdb(tmdb_id, "movie"):
                 _, was_created = self.store.create_task(subscription, 0, 0)
@@ -659,6 +660,7 @@ class PipelineEngine:
             if not self.tmdb:
                 raise RuntimeError("TMDB API Key 未配置，无法计算已播出缺集")
             details = await self.tmdb.tv_show_details(tmdb_id)
+            first_air_date = details.first_air_date
             seasons = [int(subscription["season"])] if subscription.get("season") else [
                 int(season) for season in details.expected_episodes if int(season) > 0
             ]
@@ -680,9 +682,15 @@ class PipelineEngine:
                 _, was_created = self.store.create_task(subscription, key.season, key.episode)
                 created += int(was_created)
         with self.conn:
+            # 整理 names the library folder from this date and looks nothing up
+            # itself, so a subscription that arrived without one -- everything
+            # created by 追更订阅, and everything predating the column -- would
+            # file the show with no year at all, which Emby then fails to match.
+            # COALESCE keeps whatever the subscriber already supplied.
             self.conn.execute(
-                "UPDATE subscription SET last_reconciled_at = ? WHERE id = ?",
-                (iso(), subscription["id"]),
+                "UPDATE subscription SET last_reconciled_at = ?, "
+                "first_air_date = COALESCE(first_air_date, ?) WHERE id = ?",
+                (iso(), first_air_date, subscription["id"]),
             )
         # Reconciliation only computes the local missing-media state.  Provider
         # retrieval is initiated explicitly by creation/recovery, new Emby

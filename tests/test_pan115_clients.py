@@ -725,3 +725,46 @@ def test_qr_non_json_or_redirect_response_is_safe_error():
     empty = httpx.Response(200, content=b"", request=request)
     with pytest.raises(Pan115QRLogin.ResponseError, match="返回格式异常"):
         Pan115QRLogin._json_payload(empty, "二维码")
+
+
+def test_a_missing_directory_is_not_mistaken_for_the_drive_root(monkeypatch):
+    """115 answers a missing directory with ``state: true`` and ``id: 0``.
+
+    Reading that as "found, and it is the root" made ensure_dir_id skip every
+    mkdir and hand back cid 0, so the organizer moved each file it had just
+    renamed straight into the drive root while recording the folder it meant
+    to use.  The library then looked correct everywhere except on 115.
+    """
+    client = Pan115Client("drive", "115", {"cookie": "UID=test"})
+    existing = {"/媒体"}
+    created: list = []
+
+    async def request(method, url, **kwargs):
+        if url.endswith("/files/getid"):
+            path = kwargs["params"]["path"]
+            if path in existing:
+                return reply({"state": True, "error": "", "errno": 0, "id": f"cid{len(path)}"})
+            # The real not-found answer: success, no error text, integer zero.
+            return reply({"state": True, "error": "", "errno": 0, "id": 0})
+        if url.endswith("/files/add"):
+            parent, name = kwargs["data"]["pid"], kwargs["data"]["cname"]
+            created.append((parent, name))
+            existing.add(f"/媒体/{name}" if parent != "0" else f"/{name}")
+            return reply({"state": True, "cid": f"new-{name}"})
+        return reply({"state": True})
+
+    monkeypatch.setattr(client, "_request", request)
+
+    with pytest.raises(FileNotFoundError):
+        asyncio.run(client.get_dir_id("/媒体/剧集"))
+
+    assert asyncio.run(client.ensure_dir_id("/媒体/剧集")) == "new-剧集"
+    assert created == [("cid3", "剧集")]
+
+
+def test_a_missing_directory_answer_is_never_cached(monkeypatch):
+    """Caching the id-0 answer would hide a folder created moments later."""
+    payload = {"state": True, "error": "", "errno": 0, "id": 0}
+    assert Pan115Client._cacheable_directory_response(reply(payload)) is False
+    payload["id"] = "3477474351563933283"
+    assert Pan115Client._cacheable_directory_response(reply(payload)) is True

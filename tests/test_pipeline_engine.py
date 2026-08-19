@@ -633,7 +633,9 @@ def test_pipeline_reconcile_dispatch_helpers_and_retry(monkeypatch, tmp_path):
     }
     engine.subscription_repo.add(tv)
     engine.tmdb = SimpleNamespace(
-        tv_show_details=AsyncMock(return_value=SimpleNamespace(expected_episodes={1: 2})),
+        tv_show_details=AsyncMock(return_value=SimpleNamespace(
+            expected_episodes={1: 2}, first_air_date="2024-03-08",
+        )),
         season_episodes=AsyncMock(return_value=[
             {"season": 1, "episode": 1, "title": "第一集", "air_date": "2026-01-01", "aired": True},
             {"season": 1, "episode": 2, "title": "第二集", "air_date": "2026-01-02", "aired": True},
@@ -970,4 +972,48 @@ def test_provider_completed_without_files_is_not_treated_as_success(monkeypatch,
     assert engine.store.get_task(task_id)["state"] == TaskState.FAILED.value
     transfer = engine.store.get_transfer(transfer_id)
     assert transfer["failure_code"] == "provider_completed_no_files"
+    conn.close()
+
+
+def test_reconcile_fills_in_the_air_date_the_library_folder_is_named_after(tmp_path):
+    """整理 reads the year off the subscription and looks nothing up itself.
+
+    A subscription created from 追更订阅 carries no date at all, and so did
+    every subscription made before the column existed.  Those shows were filed
+    as ``将夜 {tmdb-282136}`` with no year, which Emby then refused to match
+    against the same show it already had.  Reconcile already fetches the
+    detail record, so it can close the gap without a second TMDB call.
+    """
+    conn, engine = engine_for(tmp_path)
+    tracked = {
+        **movie_subscription("no-air-date"),
+        "title": "将夜", "tmdb_id": 282136, "kind": "tv", "season": 1,
+        "category": "剧集", "first_air_date": None,
+    }
+    engine.subscription_repo.add(tracked)
+    engine.tmdb = SimpleNamespace(
+        tv_show_details=AsyncMock(return_value=SimpleNamespace(
+            expected_episodes={1: 1}, first_air_date="2026-04-23",
+        )),
+        season_episodes=AsyncMock(return_value=[
+            {"season": 1, "episode": 1, "title": "第一集",
+             "air_date": "2026-04-23", "aired": True},
+        ]),
+    )
+
+    asyncio.run(engine.reconcile_subscription(tracked))
+
+    stored = conn.execute(
+        "SELECT first_air_date FROM subscription WHERE id = ?", (tracked["id"],)
+    ).fetchone()[0]
+    assert stored == "2026-04-23"
+
+    # A date the subscriber already supplied is theirs, not ours to overwrite.
+    engine.tmdb.tv_show_details = AsyncMock(return_value=SimpleNamespace(
+        expected_episodes={1: 1}, first_air_date="1999-09-09",
+    ))
+    asyncio.run(engine.reconcile_subscription(tracked))
+    assert conn.execute(
+        "SELECT first_air_date FROM subscription WHERE id = ?", (tracked["id"],)
+    ).fetchone()[0] == "2026-04-23"
     conn.close()
