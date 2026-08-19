@@ -12,6 +12,7 @@ from app.services.tmdb import TMDBClient
 
 CONFIG_FIELDS = {
     "redirectBaseURL",
+    "embyBaseURL",
     "pansouAPIAddress",
     "monitoredTgChannels",
     "strReplaceRules",
@@ -86,6 +87,7 @@ class SettingsApplicationService:
 
         target = AppConfig(
             redirectBaseURL=config_values["redirectBaseURL"],
+            embyBaseURL=config_values["embyBaseURL"],
             strReplaceRules=config_values["strReplaceRules"],
             pansouAPIAddress=config_values["pansouAPIAddress"],
             monitoredTgChannels=config_values["monitoredTgChannels"],
@@ -157,6 +159,16 @@ class SettingsApplicationService:
             # address produces .strm files nothing else on the network can open.
             if is_loopback_base_url(redirect_url):
                 raise ValueError("重定向地址不能使用本机回环地址，播放器通常不在 NAS 上运行")
+        emby_url = str(values.get("embyBaseURL") or "").strip()
+        # Blank turns the Emby direct-play interception off entirely.
+        if emby_url:
+            if not emby_url.startswith(("http://", "https://")):
+                raise ValueError("Emby 地址必须使用 http:// 或 https://")
+            # Same rejection as above but for a different reason: we run in a
+            # container, and loopback there is the container itself, not the
+            # host where Emby listens.
+            if is_loopback_base_url(emby_url):
+                raise ValueError("Emby 地址不能使用本机回环地址，容器内请填写宿主机地址")
         if values.get("resourcePrewarmScope") not in {
             "subscriptions",
             "missing",

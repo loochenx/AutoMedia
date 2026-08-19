@@ -74,6 +74,20 @@ def test_parse_leaves_urls_this_service_never_wrote_alone(content: str):
     assert strm.parse_redirect_url(content) is None
 
 
+def test_signed_parse_accepts_only_urls_this_service_signed():
+    url = strm.build_strm_url("https://media.example.com", "/电视剧/S01E01.mkv", "pick1", "drive-a")
+    assert strm.parse_signed_redirect_url(url) == ("/电视剧/S01E01.mkv", "pick1", "drive-a")
+    # 换掉文件名但留着原签名，是能写入媒体目录的人最容易伪造的一种；
+    # 直连换链前必须拦住，否则等于把整个网盘的点播权交出去。
+    swapped = url.replace("S01E01.mkv", "Other.mkv")
+    assert strm.parse_signed_redirect_url(swapped) is None
+    # 旧的无签名链接对重建仍然有效，但不足以换直链。
+    assert strm.parse_signed_redirect_url(
+        "https://media.example.com/redirect?path=%2Fa.mkv&pickcode=pick"
+    ) is None
+    assert strm.parse_signed_redirect_url("http://x/play115/pickcode/1/a.mkv") is None
+
+
 def test_atomic_write_replaces_without_exposing_a_partial_file(tmp_path: Path):
     target = tmp_path / "Show" / "S01E01.strm"
     strm.atomic_write_text(target, "http://example.com/redirect?path=%2Fa.mkv")

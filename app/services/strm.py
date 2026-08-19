@@ -123,6 +123,24 @@ def parse_redirect_url(content: str) -> Optional[Tuple[str, str, str]]:
     return cloud_path, pickcode, (query.get("driveId") or [""])[0]
 
 
+def parse_signed_redirect_url(content: str) -> Optional[Tuple[str, str, str]]:
+    """Like :func:`parse_redirect_url`, but only for URLs this service signed.
+
+    The Emby interception path reads the URL out of Emby's own database rather
+    than off the wire, so forgery is not the worry — but anything with write
+    access to the media tree could otherwise point a .strm at an arbitrary
+    pickcode on our drive and have us mint a link for it.
+    """
+    parsed = parse_redirect_url(content)
+    if parsed is None:
+        return None
+    cloud_path, pickcode, drive_id = parsed
+    signature = (parse_qs(urlsplit(content.strip()).query).get("sig") or [""])[0]
+    if not verify_signature(cloud_path, pickcode, drive_id, signature):
+        return None
+    return parsed
+
+
 def atomic_write_text(path: Path, content: str, mode: int = 0o644) -> None:
     """Durably publish a STRM without exposing a partial file to Emby."""
     path.parent.mkdir(parents=True, exist_ok=True)

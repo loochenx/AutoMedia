@@ -269,6 +269,9 @@ def test_settings_service_secret_merge_clear_and_validation(monkeypatch):
         {"redirectBaseURL": "javascript:bad"},
         {"redirectBaseURL": "http://127.0.0.1:11580"},
         {"redirectBaseURL": "http://localhost:11580"},
+        {"embyBaseURL": "javascript:bad"},
+        # Loopback inside the container is the container, not the host Emby.
+        {"embyBaseURL": "http://127.0.0.1:8096"},
         {"resourcePrewarmScope": "everything"},
         {"tempDir": "relative"},
         {"targetDir": "relative"},
@@ -283,4 +286,11 @@ def test_settings_service_secret_merge_clear_and_validation(monkeypatch):
 
     target, _ = asyncio.run(service.update({"tempDir": "", "targetDir": ""}))
     assert target.tempDir == ""
+
+    # Blank is how the Emby interception is turned off, so it has to survive
+    # the same validation that rejects a malformed address.
+    target, _ = asyncio.run(service.update({"embyBaseURL": "http://172.17.0.1:8096"}))
+    assert target.embyBaseURL == "http://172.17.0.1:8096"
+    target, _ = asyncio.run(service.update({"embyBaseURL": ""}))
+    assert target.embyBaseURL == ""
     assert target.targetDir == ""

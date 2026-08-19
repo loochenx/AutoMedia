@@ -104,3 +104,58 @@ def test_probe_reports_an_upstream_refusal_as_a_gateway_error(monkeypatch):
     with pytest.raises(HTTPException) as excinfo:
         asyncio.run(playback_proxy.probe("https://cdn.invalid/x.mkv", {}))
     assert excinfo.value.status_code == 502
+
+
+def test_a_player_that_walks_away_mid_stream_releases_the_upstream(monkeypatch):
+    """Aborting the body iterator has to close the socket, not leak it.
+
+    Starlette tears a streaming response down by throwing ``GeneratorExit``
+    into the body generator, so the cleanup in its ``finally`` runs while the
+    generator is already closing.
+    """
+
+    def handler(request):
+        return httpx.Response(
+            206,
+            headers={"content-type": "video/x-matroska"},
+            content=b"0123456789" * 4096,
+        )
+
+    _patched_client(monkeypatch, handler)
+
+    async def run():
+        response = await playback_proxy.stream("https://cdn.invalid/x.mkv", {})
+        iterator = response.body_iterator
+        await iterator.__anext__()
+        # What Starlette does the moment the player disconnects.
+        await iterator.aclose()
+        return response
+
+    response = asyncio.run(run())
+    assert response.status_code == 206
+
+
+def test_closing_an_upstream_twice_is_harmless(monkeypatch):
+    """Teardown reaches the same upstream from more than one direction.
+
+    A disconnect cancels the task that is streaming and finalizes the body
+    generator, and both routes end in ``aclose``.  The second one has to be a
+    no-op: closing an ``httpx`` stream context manager twice re-enters a
+    generator that is already running, which is how a socket ends up held
+    open with "anext(): asynchronous generator is already running" in the log.
+    """
+
+    def handler(request):
+        return httpx.Response(200, content=b"abcd")
+
+    _patched_client(monkeypatch, handler)
+
+    async def run():
+        upstream = await playback_proxy.open_upstream(
+            "GET", "https://cdn.invalid/x.mkv", {}
+        )
+        await upstream.aclose()
+        await upstream.aclose()
+        return upstream
+
+    assert asyncio.run(run()).client.is_closed

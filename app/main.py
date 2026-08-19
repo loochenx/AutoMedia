@@ -2,6 +2,7 @@ import asyncio
 import collections
 import json
 import logging
+import re
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
@@ -24,10 +25,10 @@ from app.routes.telegram import create_router as telegram_router
 from app.config import AppPaths, env_setting
 from app.runtime import ServiceProxy
 from app.security import SAFE_METHODS, SecurityManager, apply_security_headers, redact_sensitive
-from app.services import playback_proxy
+from app.services import emby_direct, playback_proxy
 from app.services.pan115 import make_drive_client
 from app.services.pan115_guard import Pan115CircuitOpenError, Pan115GuardRegistry
-from app.services.strm import verify_signature
+from app.services.strm import parse_signed_redirect_url, verify_signature
 
 
 class LogBufferHandler(logging.Handler):
@@ -124,6 +125,17 @@ def _allow_redirect(request: Request) -> bool:
     return True
 
 
+def _playback_drive(drive_id: str) -> Optional[dict]:
+    """Pick the drive a playback URL names, falling back to the default one."""
+    drives = services.db_cloud_repo.fetch_all()
+    if not drives:
+        return None
+    return (
+        next((item for item in drives if drive_id and item["id"] == drive_id), None)
+        or next((item for item in drives if item["is_default"]), drives[0])
+    )
+
+
 async def resolve_redirect(
     request: Request, path: str, pickcode: str = "",
     drive_id: Optional[str] = None, signature: str = "",
@@ -132,11 +144,9 @@ async def resolve_redirect(
     # drive lookup, let alone spend a 115 request.
     if not verify_signature(path, pickcode, drive_id or "", signature):
         raise HTTPException(403, "播放链接签名无效")
-    drives = services.db_cloud_repo.fetch_all()
-    if not drives:
+    drive = _playback_drive(drive_id or "")
+    if drive is None:
         raise HTTPException(502, "未配置云盘")
-    drive = next((item for item in drives if drive_id and item["id"] == drive_id), None)
-    drive = drive or next((item for item in drives if item["is_default"]), drives[0])
     # 115 binds the direct link to the User-Agent that asked for it. A caller
     # that sends none can never satisfy that check, so it gets the bytes
     # relayed through us under an agent we control on both ends instead.
@@ -160,6 +170,108 @@ async def resolve_redirect(
     return await playback_proxy.stream(url, request.headers)
 
 
+# Emby serves the bytes of an item at exactly these shapes; clients reach them
+# with or without the /emby prefix and with either capitalisation.  Matching a
+# narrow pattern rather than a catch-all is deliberate: master.m3u8, main.m3u8
+# and hls/ are the transcoder's own routes, and swallowing one of those turns a
+# working transcode into a 302 at a file the player cannot use.
+_EMBY_STREAM_PATH = re.compile(
+    r"^/(?:emby/)?[Vv]ideos/(?P<item_id>[^/]+)/"
+    r"(?P<route>stream|original)(?:\.[A-Za-z0-9]+)?$"
+)
+_TRUTHY = {"true", "1", "yes"}
+
+
+def _emby_unauthorized() -> JSONResponse:
+    # The same answer Emby gives, so a client refreshes its ticket instead of
+    # marking the item unplayable.
+    return JSONResponse({"detail": "Emby 播放凭证无效"}, status_code=401)
+
+
+async def resolve_emby_stream(request: Request, item_id: str, route: str):
+    """Answer Emby's own byte-serving request with a link to the 115 CDN.
+
+    Everything that is not certain to work as a redirect falls through to a
+    transparent forward, which is exactly the behaviour that shipped before
+    this endpoint existed.  The optimisation may fail; playback may not.
+    """
+    base_url = (services.config.embyBaseURL or "").strip().rstrip("/")
+    if not base_url:
+        # Not configured means the interception is off, and nothing should be
+        # routed here in the first place.
+        raise HTTPException(404, "未配置 Emby 地址")
+    query = {key.lower(): value for key, value in request.query_params.items()}
+    # ``original`` is the route Emby hands a client that will play the file as
+    # it lies on disk, so it is direct play by definition and carries no
+    # Static flag — that flag belongs to ``stream``, which without it may still
+    # come back remuxed or transcoded and must keep going through Emby.
+    direct_play = route == "original" or (
+        query.get("static", "").strip().lower() in _TRUTHY
+    )
+    # 115 binds the link to the agent that minted it and answers 403 to every
+    # other one, an empty agent included, so a caller without one keeps the
+    # relay that already works.
+    user_agent = (request.headers.get("user-agent") or "").strip()
+    if not direct_play or not user_agent:
+        return await emby_direct.passthrough(base_url, request)
+
+    credentials = emby_direct.caller_credentials(request.headers, query)
+    if not credentials:
+        return _emby_unauthorized()
+    try:
+        source_path = await emby_direct.media_source_path(
+            base_url, item_id, query.get("mediasourceid", "").strip(), credentials
+        )
+    except emby_direct.EmbyUnauthorized:
+        # Emby is the only authority on who may play this, and it said no. No
+        # link is minted, which is the difference between this and handing out
+        # an unauthenticated redirect.
+        return _emby_unauthorized()
+    except Exception as exc:
+        logger.warning("Emby 播放信息查询失败，回退中转: %s", exc)
+        return await emby_direct.passthrough(base_url, request)
+
+    parsed = parse_signed_redirect_url(source_path or "")
+    if parsed is None:
+        # A local file, or a .strm some other tool wrote into the same media
+        # tree. Not ours to redirect.
+        return await emby_direct.passthrough(base_url, request)
+    cloud_path, pickcode, drive_id = parsed
+    drive = _playback_drive(drive_id)
+    if drive is None:
+        return await emby_direct.passthrough(base_url, request)
+    try:
+        url = await make_drive_client(
+            drive, drive["configs"], services.http_proxy
+        ).direct_link(pickcode, cloud_path, user_agent)
+    except Pan115CircuitOpenError:
+        # The relay holds a link far longer than a single request, so the
+        # breaker being open is a reason to stop minting, not to stop playing.
+        return await emby_direct.passthrough(base_url, request)
+    except Exception as exc:
+        logger.warning("Emby 直连换链失败，回退中转: %s", exc)
+        return await emby_direct.passthrough(base_url, request)
+    # 307, matching /redirect: a 302 lets a client turn the player's HEAD probe
+    # into a GET, and 115 counts that as a download.
+    return RedirectResponse(url)
+
+
+def install_emby_direct(target: FastAPI) -> None:
+    """Intercept Emby's stream routes on ``target`` ahead of its own routing."""
+
+    @target.middleware("http")
+    async def emby_direct_middleware(request: Request, call_next):
+        match = _EMBY_STREAM_PATH.match(request.url.path)
+        if match is None:
+            return await call_next(request)
+        if not _allow_redirect(request):
+            return JSONResponse({"detail": "播放请求过于频繁，请稍后重试"}, status_code=429,
+                                headers={"Retry-After": "60"})
+        return await resolve_emby_stream(
+            request, match.group("item_id"), match.group("route")
+        )
+
+
 redirect_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -176,6 +288,10 @@ async def redirect_only(request: Request, path: str, pickcode: str = "", driveId
         return JSONResponse({"detail": "播放请求过于频繁，请稍后重试"}, status_code=429,
                             headers={"Retry-After": "60"})
     return await resolve_redirect(request, path, pickcode, driveId, sig)
+
+
+# 11580 is the listener the Cloudflare Tunnel splits Emby's stream paths to.
+install_emby_direct(redirect_app)
 
 
 async def run_redirect_server() -> None:
@@ -464,6 +580,12 @@ async def redirect(request: Request, path: str, pickcode: str = "", driveId: Opt
         return JSONResponse({"detail": "播放请求过于频繁，请稍后重试"}, status_code=429,
                             headers={"Retry-After": "60"})
     return await resolve_redirect(request, path, pickcode, driveId, sig)
+
+
+# Also on the management port, so the endpoint can be exercised the same way
+# /redirect is. Added after the security middleware, which makes it the outer
+# layer: these requests carry an Emby ticket, never a MediaAuto session.
+install_emby_direct(app)
 
 
 @app.get("/api/v1/system/status")

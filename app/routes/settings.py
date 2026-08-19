@@ -13,6 +13,7 @@ from app.services.tmdb import TMDBClient
 class SettingsSave(BaseModel):
     tmdbAPIKey: Optional[str] = None
     redirectBaseURL: Optional[str] = None
+    embyBaseURL: Optional[str] = None
     pansouAPIAddress: Optional[str] = None
     pansouToken: Optional[str] = None
     monitoredTgChannels: Optional[str] = None
@@ -58,6 +59,7 @@ def create_router(services: Any) -> APIRouter:
         return {
             "tmdbAPIKeyConfigured": bool(CredentialStore.get("tmdb.api_key")),
             "redirectBaseURL": services.config.redirectBaseURL,
+            "embyBaseURL": services.config.embyBaseURL,
             "pansouAPIAddress": services.config.pansouAPIAddress,
             "pansouTokenConfigured": bool(CredentialStore.get("pansou.api_token")),
             "monitoredTgChannels": services.config.monitoredTgChannels,

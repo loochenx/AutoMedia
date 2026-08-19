@@ -660,3 +660,61 @@ def test_public_redirect_answers_an_agentless_head_without_opening_a_stream(monk
 
     assert response.status_code == 200
     assert response.headers["content-length"] == "7"
+
+
+def _emby_stack(monkeypatch, resolved):
+    monkeypatch.setattr(main.services, "bootstrap", AsyncMock())
+
+    async def no_redirect_server():
+        return None
+
+    async def fake_resolve(request, item_id, route):
+        resolved.append((request.method, request.url.path, item_id, route))
+        return JSONResponse({"intercepted": True})
+
+    monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
+    monkeypatch.setattr(main, "_redirect_hits", {})
+    monkeypatch.setattr(main, "resolve_emby_stream", fake_resolve)
+
+
+def test_emby_stream_routes_are_intercepted_in_every_shape_clients_use(monkeypatch):
+    resolved: list = []
+    _emby_stack(monkeypatch, resolved)
+
+    with TestClient(main.app) as client:
+        for path in (
+            "/Videos/21305/stream",
+            "/emby/Videos/21305/stream",
+            "/emby/videos/21305/stream.mkv",
+            "/emby/Videos/21305/original.mkv",
+        ):
+            assert client.get(path, params={"Static": "true"}).status_code == 200
+        # Players probe with HEAD before opening the stream.
+        assert client.request("HEAD", "/emby/Videos/21305/stream").status_code == 200
+
+    assert [entry[2] for entry in resolved] == ["21305"] * 5
+    # The route decides whether a missing Static flag still means direct play.
+    assert [entry[3] for entry in resolved] == [
+        "stream", "stream", "stream", "original", "stream",
+    ]
+    assert resolved[-1][0] == "HEAD"
+
+
+def test_emby_transcode_and_socket_routes_are_never_intercepted(monkeypatch):
+    resolved: list = []
+    _emby_stack(monkeypatch, resolved)
+
+    with TestClient(main.app) as client:
+        for path in (
+            "/emby/Videos/21305/master.m3u8",
+            "/emby/Videos/21305/main.m3u8",
+            "/emby/Videos/21305/hls1/main/0.ts",
+            "/emby/Videos/21305/subtitles.m3u8",
+            "/embywebsocket",
+            "/emby/Items/21305/Images/Primary",
+        ):
+            client.get(path, params={"Static": "true"})
+
+    # Swallowing a transcode route turns a working transcode into a redirect
+    # at a file the player asked us not to give it.
+    assert resolved == []

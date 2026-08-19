@@ -119,6 +119,7 @@ class CredentialStore:
 class AppConfig:
     def __init__(self,
                  redirectBaseURL: str = "",
+                 embyBaseURL: str = "",
                  tmdbAPIKey: Optional[str] = None,
                  strReplaceRules: Optional[List[Dict[str, Any]]] = None,
                  pansouAPIAddress: Optional[str] = DEFAULT_PANSOU_ADDRESS,
@@ -132,6 +133,7 @@ class AppConfig:
                  resourcePrewarmScope: str = "subscriptions",
                  cloudPathPickerResetVersion: int = CLOUD_PATH_PICKER_RESET_VERSION):
         self.redirectBaseURL = redirectBaseURL
+        self.embyBaseURL = embyBaseURL
         self.tmdbAPIKey = tmdbAPIKey
         self.strReplaceRules = strReplaceRules or []
         self.pansouAPIAddress = pansouAPIAddress
@@ -148,6 +150,7 @@ class AppConfig:
     def to_dict(self) -> Dict[str, Any]:
         return {
             "redirectBaseURL": self.redirectBaseURL,
+            "embyBaseURL": self.embyBaseURL,
             "strReplaceRules": self.strReplaceRules,
             "pansouAPIAddress": self.pansouAPIAddress,
             "monitoredTgChannels": self.monitoredTgChannels,
@@ -199,6 +202,7 @@ class AppConfig:
                 _atomic_json_write(AppPaths.CONFIG, data)
             return cls(
                 redirectBaseURL=data.get("redirectBaseURL", ""),
+                embyBaseURL=data.get("embyBaseURL", ""),
                 tmdbAPIKey=CredentialStore.get("tmdb.api_key"),
                 strReplaceRules=data.get("strReplaceRules", []),
                 pansouAPIAddress=data.get("pansouAPIAddress", DEFAULT_PANSOU_ADDRESS),
