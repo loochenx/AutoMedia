@@ -11,7 +11,14 @@ VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".flv", ".wmv", ".m2ts", ".t
 
 _INVALID_COMPONENT_RE = re.compile(r"[\\/:*?\"<>|\x00-\x1f]+")
 _YEAR_RE = re.compile(r"(?:19|20)\d{2}")
-_FPS_RE = re.compile(r"(?<![A-Za-z0-9])(?P<fps>\d{2,3}(?:[.,]\d+)?)\s*fps(?:$|[^a-z0-9])", re.I)
+# The second lookbehind keeps a codec number out of the frame rate.  Names
+# this module writes itself read "H.265.60fps", and without it the leftmost
+# match wins and reports 265.60fps -- so re-organizing a file corrupted the
+# very name organizing had just given it.
+_FPS_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?<![A-Za-z]\.)(?P<fps>\d{2,3}(?:[.,]\d+)?)\s*fps(?:$|[^a-z0-9])",
+    re.I,
+)
 _AUDIO_RE = re.compile(
     r"(?:^|[._\-\s])(?P<codec>truehd|e[ ._-]?ac[ ._-]?3|ddp|dd\+|ac[ ._-]?3|aac|flac|dts(?:[ ._-]?hd)?)(?:[._\-\s]*(?P<channels>\d(?:[._]\d+)?))?(?:$|[._\-\s])",
     re.I,

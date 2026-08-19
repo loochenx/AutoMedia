@@ -1,4 +1,5 @@
 import asyncio
+import re
 from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -10,7 +11,7 @@ from app.pipeline_store import SnapshotStore
 from app.services.emby import EmbyClient, MediaItem, MediaLibrary, MediaUser
 from app.services.library_sync import EmbyLibrarySyncService
 from app.services.notify import NotifyRouter
-from app.services.organizer import AutoOrganizer
+from app.services.organizer import AutoOrganizer, MediaNaming
 from app.services.pan115 import CloudFile
 from app.services.tmdb import TMDBClient
 
@@ -322,3 +323,25 @@ def test_library_sync_organizer_and_telegram_notification(monkeypatch, tmp_path)
     CredentialStore.save({})
     asyncio.run(notifier.send("跳过", "未配置"))
     conn.close()
+
+
+def test_organizing_an_already_organized_name_is_idempotent():
+    """A retried task re-enters整理 with the name整理 itself produced.
+
+    Those names read "...H.265.60fps...", and the frame-rate pattern used to
+    match from the codec number, turning 60fps into 265.60fps and moving the
+    file to a name nothing else referred to.  The 25.001fps case is the reason
+    the decimal part has to stay: it is a real frame rate, not a codec.
+    """
+    for name in (
+        "九门.2026.S01E11.第11集.2160p.HDR.H.265.60fps.DTS 5.1.mkv",
+        "凡人修仙传.2020.S01E99.第99集.2160p.SDR.H.264.25.001fps.AAC 2.0.mkv",
+    ):
+        task = {"title": name.split(".")[0], "media_kind": "tv", "season": 1,
+                "episode": int(re.search(r"E(\d+)", name).group(1)), "tmdb_id": 1}
+        built = MediaNaming.build(
+            CloudFile("f1", name, f"/Media/x/{name}", 10, False), task, "剧集", "/Media",
+            {"title": task["title"], "first_air_date": f"{name.split('.')[1]}-01-01",
+             "tmdb_id": 1},
+        )
+        assert built["fileName"] == name
