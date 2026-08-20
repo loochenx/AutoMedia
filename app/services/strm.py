@@ -143,12 +143,21 @@ def parse_signed_redirect_url(content: str) -> Optional[Tuple[str, str, str]]:
 
 def atomic_write_text(path: Path, content: str, mode: int = 0o644) -> None:
     """Durably publish a STRM without exposing a partial file to Emby."""
+    _atomic_publish(path, content.encode("utf-8"), mode)
+
+
+def atomic_write_bytes(path: Path, content: bytes, mode: int = 0o644) -> None:
+    """Same guarantee for sidecar images, which are not text."""
+    _atomic_publish(path, content, mode)
+
+
+def _atomic_publish(path: Path, payload: bytes, mode: int) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     try:
         os.fchmod(fd, mode)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(content)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp_name, path)

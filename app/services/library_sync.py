@@ -18,17 +18,16 @@ def utc_iso() -> str:
 class EmbyLibrarySyncService:
     """Builds the local read-only Emby snapshot used by every product page."""
 
-    def __init__(self, server_repo: Any, snapshots: SnapshotStore, proxy: Optional[str] = None):
+    def __init__(self, server_repo: Any, snapshots: SnapshotStore):
         self.server_repo = server_repo
         self.snapshots = snapshots
-        self.proxy = proxy
         self._sync_lock = asyncio.Lock()
         self._last_sync_monotonic = 0.0
         self._last_sync_result: Optional[Dict[str, Any]] = None
 
     def client_for(self, server: Dict[str, Any]) -> EmbyClient:
         return EmbyClient(
-            server["id"], server["name"], server["url"], server.get("api_key"), self.proxy
+            server["id"], server["name"], server["url"], server.get("api_key")
         )
 
     async def sync_all(self, *, force: bool = False) -> Dict[str, Any]:
@@ -122,13 +121,15 @@ class EmbyLibrarySyncService:
             "episodeCount": len(episode_rows),
         }
 
-    async def refresh(self, server_id: str, library_id: Optional[str] = None) -> None:
+    async def refresh(
+        self, server_id: str, library_id: Optional[str] = None, **options: Any
+    ) -> None:
         server = next(
             (item for item in self.server_repo.fetch_all() if item["id"] == server_id), None
         )
         if not server:
             raise KeyError(server_id)
-        await self.client_for(server).refresh(library_id)
+        await self.client_for(server).refresh(library_id, **options)
 
     @staticmethod
     def _category(library_name: str, kind: str) -> str:

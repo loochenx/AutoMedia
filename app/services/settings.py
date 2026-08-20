@@ -13,6 +13,7 @@ from app.services.tmdb import TMDBClient
 CONFIG_FIELDS = {
     "redirectBaseURL",
     "embyBaseURL",
+    "tmdbAPIBaseURL",
     "pansouAPIAddress",
     "monitoredTgChannels",
     "strReplaceRules",
@@ -88,6 +89,7 @@ class SettingsApplicationService:
         target = AppConfig(
             redirectBaseURL=config_values["redirectBaseURL"],
             embyBaseURL=config_values["embyBaseURL"],
+            tmdbAPIBaseURL=config_values["tmdbAPIBaseURL"],
             strReplaceRules=config_values["strReplaceRules"],
             pansouAPIAddress=config_values["pansouAPIAddress"],
             monitoredTgChannels=config_values["monitoredTgChannels"],
@@ -106,7 +108,7 @@ class SettingsApplicationService:
         warning = None
         new_tmdb = str(values.get("tmdbAPIKey") or "").strip()
         if new_tmdb and not await TMDBClient(
-            new_tmdb, target.httpProxy
+            new_tmdb, target.httpProxy, target.tmdbAPIBaseURL
         ).ping():
             warning = "TMDB 连接验证失败，配置已保存，请检查 Key 或代理"
 
@@ -169,6 +171,14 @@ class SettingsApplicationService:
             # host where Emby listens.
             if is_loopback_base_url(emby_url):
                 raise ValueError("Emby 地址不能使用本机回环地址，容器内请填写宿主机地址")
+        tmdb_url = str(values.get("tmdbAPIBaseURL") or "").strip()
+        # Unlike the two above, this one has a working default and no "not
+        # configured yet" state: an empty value would silently disable every
+        # metadata lookup.
+        if not tmdb_url:
+            raise ValueError("TMDB 接口地址不能为空")
+        if not tmdb_url.startswith(("http://", "https://")):
+            raise ValueError("TMDB 接口地址必须使用 http:// 或 https://")
         if values.get("resourcePrewarmScope") not in {
             "subscriptions",
             "missing",

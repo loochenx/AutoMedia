@@ -39,8 +39,8 @@ export function MediaDetailPage() {
           {media.kind === "tv" && <><dt>进度</dt><dd>{episodeProgress(media)}</dd></>}
           {media.kind === "tv" && <><dt>追更</dt><dd>{media.subscriptionTracked ? "已订阅" : "未订阅"}</dd></>}
         </dl>
-        {media.kind === "tv" && !media.subscriptionTracked && media.tmdbId && (
-          <div className="button-row">
+        <div className="button-row">
+          {media.kind === "tv" && !media.subscriptionTracked && media.tmdbId && (
             <button
               className="primary"
               disabled={action.busy}
@@ -53,8 +53,19 @@ export function MediaDetailPage() {
             >
               追更订阅
             </button>
-          </div>
-        )}
+          )}
+          {media.tmdbId && (
+            <button
+              disabled={action.busy}
+              onClick={() => void action.run(
+                () => post(`/api/v1/library/${mediaId}/scrape`),
+                "已开始重新刮削",
+              )}
+            >
+              重新刮削
+            </button>
+          )}
+        </div>
         <h3>每集状态</h3>
         <div className="episode-grid">
           {(media.episodes || []).map((episode: any) => (

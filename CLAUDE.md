@@ -64,7 +64,7 @@ JobCenter 分 3 条 lane（`system` / `resources` / `sync`）。跨 lane 的外�
 
 ### 数据迁移只增不删
 
-`app/migrations/` 下每个 `vNN_*.py` 导出 `apply(conn)`，在 `app/migrations/__init__.py` 的 `run_post_v15_migrations` 中按 `schema_migration` 表逐个判断是否已应用。v15 及之前的建表在 `app/db.py`。新增迁移：加文件 → 在 `__init__.py` 加 import 和判断分支。已应用的迁移不可修改。
+`app/migrations/` 下每个 `vNN_*.py` 导出 `VERSION`（必须与模块名一致）和 `apply(conn)`，由 `app/migrations/__init__.py` 的 `discover()` 按数字前缀自动发现，`run_post_v15_migrations` 再按 `schema_migration` 表逐个判断是否已应用。v15 及之前的建表在 `app/db.py`。**新增迁移只需加文件**，不用改 `__init__.py`；事务由 `Database.run_migrations` 持有，`apply` 里不要再写 `with conn`。已应用的迁移不可修改。
 
 ### 配置与设置
 

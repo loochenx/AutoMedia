@@ -272,6 +272,9 @@ def test_settings_service_secret_merge_clear_and_validation(monkeypatch):
         {"embyBaseURL": "javascript:bad"},
         # Loopback inside the container is the container, not the host Emby.
         {"embyBaseURL": "http://127.0.0.1:8096"},
+        # 空值不是「未配置」而是「所有元数据查询静默失效」，必须拒绝。
+        {"tmdbAPIBaseURL": ""},
+        {"tmdbAPIBaseURL": "api.tmdb.org"},
         {"resourcePrewarmScope": "everything"},
         {"tempDir": "relative"},
         {"targetDir": "relative"},
@@ -294,3 +297,10 @@ def test_settings_service_secret_merge_clear_and_validation(monkeypatch):
     target, _ = asyncio.run(service.update({"embyBaseURL": ""}))
     assert target.embyBaseURL == ""
     assert target.targetDir == ""
+
+    # 没填就落在能直连的官方备用域名上；填了就照填的走。
+    assert target.tmdbAPIBaseURL == "https://api.tmdb.org/3"
+    target, _ = asyncio.run(
+        service.update({"tmdbAPIBaseURL": "https://api.themoviedb.org/3"})
+    )
+    assert target.tmdbAPIBaseURL == "https://api.themoviedb.org/3"

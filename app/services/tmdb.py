@@ -4,7 +4,21 @@ import asyncio
 from datetime import date
 from typing import List, Dict, Any, Optional
 
+from app.config import DEFAULT_TMDB_API_BASE_URL
+
 logger = logging.getLogger("tmdb")
+
+
+def _first_runtime(row: Dict[str, Any]) -> Optional[int]:
+    """Minutes per episode (tv) or per feature (movie), whichever TMDB gave."""
+    for value in (row.get("runtime"), *(row.get("episode_run_time") or [])):
+        try:
+            minutes = int(value)
+        except (TypeError, ValueError):
+            continue
+        if minutes > 0:
+            return minutes
+    return None
 
 class TMDBCandidate:
     def __init__(self, id: int, title: str, original_title: Optional[str],
@@ -71,9 +85,14 @@ class TMDBTVDetailsResult:
         }
 
 class TMDBClient:
-    def __init__(self, api_key: str, proxy: Optional[str] = None):
+    def __init__(
+        self,
+        api_key: str,
+        proxy: Optional[str] = None,
+        base_url: Optional[str] = None,
+    ):
         self.api_key = api_key
-        self.base_url = "https://api.themoviedb.org/3"
+        self.base_url = (base_url or DEFAULT_TMDB_API_BASE_URL).strip().rstrip("/")
         self.proxy = proxy
         self.tv_details_cache: Dict[int, TMDBTVDetailsResult] = {}
         self.cache_fail_times: Dict[int, float] = {}  # Track when failures occurred
@@ -308,6 +327,8 @@ class TMDBClient:
             "backdropPath": row.get("backdrop_path"),
             "releaseDate": row.get("release_date") or row.get("first_air_date"),
             "status": row.get("status"),
+            "rating": round(float(row.get("vote_average") or 0.0), 1) or None,
+            "runtime": _first_runtime(row),
             "genres": [item.get("name") for item in row.get("genres", []) if item.get("name")],
             "seasons": [
                 {

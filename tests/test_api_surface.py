@@ -378,6 +378,64 @@ def test_library_tv_can_start_follow_subscription(monkeypatch):
         client.__exit__(None, None, None)
 
 
+def test_library_item_and_whole_library_scrape_are_queued_not_run(monkeypatch):
+    client, headers = _client(monkeypatch)
+    tmdb_id = int(uuid.uuid4().int % 1_000_000_000)
+    try:
+        main.services.pipeline.snapshots.replace_emby_snapshot(
+            "library-scrape-server",
+            [
+                {
+                    "id": f"scrape-media-{tmdb_id}",
+                    "server_id": "library-scrape-server",
+                    "library_id": "tv-library",
+                    "library_name": "剧集库",
+                    "emby_item_id": f"scrape-emby-{tmdb_id}",
+                    "tmdb_id": tmdb_id,
+                    "title": "媒体库刮削测试",
+                    "kind": "tv",
+                    "category": "动漫",
+                },
+                {
+                    "id": f"scrape-unmatched-{tmdb_id}",
+                    "server_id": "library-scrape-server",
+                    "library_id": "tv-library",
+                    "library_name": "剧集库",
+                    "emby_item_id": f"scrape-emby-x-{tmdb_id}",
+                    "tmdb_id": None,
+                    "title": "没有匹配到 TMDB",
+                    "kind": "tv",
+                    "category": "动漫",
+                },
+            ],
+            [],
+        )
+        queued = client.post(
+            f"/api/v1/library/scrape-media-{tmdb_id}/scrape", headers=headers
+        )
+        assert queued.status_code == 202
+        assert queued.json()["jobId"]
+        # 同一条再点一次落回同一个作业，不会排出第二个。
+        again = client.post(
+            f"/api/v1/library/scrape-media-{tmdb_id}/scrape", headers=headers
+        )
+        assert again.json()["jobId"] == queued.json()["jobId"]
+
+        # 没有 TMDB ID 就无从刮起，这是配置问题不是服务器错误。
+        assert client.post(
+            f"/api/v1/library/scrape-unmatched-{tmdb_id}/scrape", headers=headers
+        ).status_code == 409
+        assert client.post(
+            "/api/v1/library/does-not-exist/scrape", headers=headers
+        ).status_code == 404
+
+        sweep = client.post("/api/v1/system/metadata/rebuild", headers=headers)
+        assert sweep.status_code == 202
+        assert sweep.json()["jobId"] != queued.json()["jobId"]
+    finally:
+        client.__exit__(None, None, None)
+
+
 def test_drive_and_server_crud_with_mocked_connection_checks(monkeypatch):
     monkeypatch.setattr(
         integration_routes.Pan115Client, "ping", AsyncMock(return_value=True)

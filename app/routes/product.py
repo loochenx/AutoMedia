@@ -7,7 +7,7 @@ from croniter import croniter
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel
 
-from app.api_utils import public_poster_url, to_camel
+from app.api_utils import public_poster_url, tmdb_poster_path, to_camel
 from app.domain import library_snapshot_status, library_status
 from app.resource_catalog import ResourceCatalog
 from app.security import redact_sensitive
@@ -464,7 +464,12 @@ def create_router(services: Any) -> APIRouter:
             "id": str(uuid.uuid4()), "title": payload.title, "original_title": payload.originalTitle,
             "tmdb_id": payload.tmdbId, "season": payload.season, "kind": payload.kind,
             "category": payload.category or ("电影" if payload.kind == "movie" else "剧集"),
-            "aliases": payload.aliases, "poster_path": payload.posterPath,
+            "aliases": payload.aliases,
+            # The column holds a TMDB path, and the caller hands back whatever
+            # it was displaying — which for a library-sourced poster is our own
+            # Emby proxy URL.  Storing that points the subscription at the very
+            # item whose poster we could not get.
+            "poster_path": tmdb_poster_path(payload.posterPath),
             "release_date": payload.releaseDate, "first_air_date": payload.firstAirDate,
             "start_episode": max(1, payload.startEpisode), "enabled": True,
             "resolution": payload.resolution, "quality": payload.quality,
@@ -647,6 +652,30 @@ def create_router(services: Any) -> APIRouter:
     async def rebuild_strm(response: Response):
         response.status_code = 202
         return services.jobs.enqueue_strm_rebuild("manual")
+
+    @router.post("/system/metadata/rebuild")
+    async def rebuild_metadata(response: Response):
+        response.status_code = 202
+        return services.jobs.enqueue_metadata_scrape(source="manual")
+
+    @router.post("/library/{item_id}/scrape")
+    async def scrape_media(item_id: str, response: Response):
+        media = services.pipeline.snapshots.media_item(item_id)
+        if not media:
+            raise HTTPException(404, "媒体项目不存在")
+        if not media.get("tmdb_id"):
+            raise HTTPException(409, "媒体缺少 TMDB ID，无法刮削")
+        response.status_code = 202
+        # No directory: the sweep finds this item by its folder's {tmdb-id}
+        # suffix, which is the only mapping between an Emby item and a path
+        # that does not depend on Emby telling us where the file is.
+        return services.jobs.enqueue_metadata_scrape(
+            tmdb_id=int(media["tmdb_id"]),
+            kind=media.get("kind") or "tv",
+            emby_item_id=media.get("emby_item_id"),
+            force=True,
+            source="manual",
+        )
 
     @router.post("/tasks/{task_id}/cancel")
     async def cancel_task(task_id: str):

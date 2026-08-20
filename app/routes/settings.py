@@ -14,6 +14,7 @@ class SettingsSave(BaseModel):
     tmdbAPIKey: Optional[str] = None
     redirectBaseURL: Optional[str] = None
     embyBaseURL: Optional[str] = None
+    tmdbAPIBaseURL: Optional[str] = None
     pansouAPIAddress: Optional[str] = None
     pansouToken: Optional[str] = None
     monitoredTgChannels: Optional[str] = None
@@ -38,6 +39,7 @@ class SettingsSave(BaseModel):
 class TMDBTest(BaseModel):
     tmdbAPIKey: Optional[str] = None
     httpProxy: Optional[str] = None
+    tmdbAPIBaseURL: Optional[str] = None
 
 
 class PansouTest(BaseModel):
@@ -60,6 +62,7 @@ def create_router(services: Any) -> APIRouter:
             "tmdbAPIKeyConfigured": bool(CredentialStore.get("tmdb.api_key")),
             "redirectBaseURL": services.config.redirectBaseURL,
             "embyBaseURL": services.config.embyBaseURL,
+            "tmdbAPIBaseURL": services.config.tmdbAPIBaseURL,
             "pansouAPIAddress": services.config.pansouAPIAddress,
             "pansouTokenConfigured": bool(CredentialStore.get("pansou.api_token")),
             "monitoredTgChannels": services.config.monitoredTgChannels,
@@ -99,7 +102,8 @@ def create_router(services: Any) -> APIRouter:
     async def test_tmdb(payload: TMDBTest):
         key = (payload.tmdbAPIKey or CredentialStore.get("tmdb.api_key") or "").strip()
         if not key: raise HTTPException(400, "TMDB API Key 不能为空")
-        if not await TMDBClient(key, payload.httpProxy).ping(): raise HTTPException(400, "TMDB 连接或密钥验证失败")
+        base_url = (payload.tmdbAPIBaseURL or services.config.tmdbAPIBaseURL or "").strip()
+        if not await TMDBClient(key, payload.httpProxy, base_url).ping(): raise HTTPException(400, "TMDB 连接或密钥验证失败")
         return {"status": "success", "message": "TMDB 连接成功"}
 
     @router.post("/test/pansou")

@@ -86,7 +86,7 @@ class PipelineEngine:
         self.store = PipelineStore(conn)
         self.snapshots = SnapshotStore(conn)
         self.resources = ResourceCatalog(conn)
-        self.library_sync = EmbyLibrarySyncService(media_repo, self.snapshots, config.httpProxy)
+        self.library_sync = EmbyLibrarySyncService(media_repo, self.snapshots)
         self.organizer = AutoOrganizer()
         self.worker_task: Optional[asyncio.Task] = None
         self.scheduler_task: Optional[asyncio.Task] = None
@@ -105,7 +105,6 @@ class PipelineEngine:
     def reload(self, config: Any, tmdb_client: Any) -> None:
         self.config = config
         self.tmdb = tmdb_client
-        self.library_sync.proxy = config.httpProxy
 
     @staticmethod
     def _transfer_terms(url: Optional[str]) -> Tuple[str, str]:
@@ -1671,10 +1670,34 @@ class PipelineEngine:
             task.get("pickcode") or "", task["cloud_drive_id"],
         )
         atomic_write_text(local_path, content)
+        self._enqueue_metadata_scrape(task, local_path)
         self.store.transition(
             task["id"], TaskState.PENDING_EMBY, "strm", "STRM 已安全写入 NAS",
             {"local_strm_path": str(local_path), "attempt_count": 0}, utcnow(),
         )
+
+    def _enqueue_metadata_scrape(self, task: Dict[str, Any], local_path: Path) -> None:
+        """Queue the sidecar NFO and artwork for the folder this STRM landed in.
+
+        Scraping is deliberately not done inline: it is two network calls plus
+        an image download, and none of it should be able to hold up — or fail —
+        an ingest whose file is already on disk.  The job center deduplicates
+        by TMDB id, so an entire season enqueues one job, not one per episode.
+        """
+        tmdb_id = task.get("tmdb_id")
+        if not self.job_center or not self.tmdb or not tmdb_id:
+            return
+        is_movie = task["media_kind"] == "movie"
+        # Movie:  <root>/<category>/<title (year) {tmdb-id}>/file.strm
+        # Series: <root>/<category>/<title (year) {tmdb-id}>/Season N/file.strm
+        media_dir = local_path.parent if is_movie else local_path.parent.parent
+        try:
+            self.job_center.enqueue_metadata_scrape(
+                tmdb_id=int(tmdb_id), kind="movie" if is_movie else "tv",
+                media_dir=str(media_dir), source="pipeline",
+            )
+        except Exception:
+            logger.exception("Enqueuing metadata scrape for %s failed", media_dir)
 
     async def _request_emby(self, task: Dict[str, Any]) -> None:
         subscription = self._subscription(task["subscription_id"])

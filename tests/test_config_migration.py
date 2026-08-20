@@ -16,6 +16,8 @@ from app.db import Database
 from app.migrations.v25_transfer_confirmation import apply as apply_v25
 from app.migrations.v40_transfer_phase_backfill import VERSION as VERSION_V40
 from app.migrations.v40_transfer_phase_backfill import apply as apply_v40
+from app.migrations.v42_clean_proxy_poster_paths import VERSION as VERSION_V42
+from app.migrations.v42_clean_proxy_poster_paths import apply as apply_v42
 
 
 def test_legacy_tmdb_key_is_migrated_and_files_are_private(tmp_path, monkeypatch):
@@ -186,3 +188,33 @@ def test_all_discovered_migrations_are_recorded_after_initialize(tmp_path, monke
     # which would make it re-run on every start.
     missing = {version for _, version, _ in discover()} - recorded
     assert not missing, f"迁移未写入 schema_migration: {sorted(missing)}"
+
+
+def test_v42_clears_poster_paths_that_point_back_at_our_own_proxy():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    Database.run_migrations(conn)
+    conn.execute("DELETE FROM schema_migration WHERE version = ?", (VERSION_V42,))
+    conn.executemany(
+        """INSERT INTO subscription(
+               id, tmdb_id, kind, title, poster_path, created_at
+           ) VALUES(?, ?, 'tv', ?, ?, '2026-08-20T00:00:00+00:00')""",
+        [
+            ("proxy", 1, "回环海报", "/api/v1/library/poster/FnEmby/14943"),
+            ("tmdb", 2, "正常海报", "/xS1jaBgymz4Smc3IUNDwh9uYxhX.jpg"),
+            ("blank", 3, "本来就没有", None),
+        ],
+    )
+    apply_v42(conn)
+
+    posters = {
+        row["id"]: row["poster_path"]
+        for row in conn.execute("SELECT id, poster_path FROM subscription")
+    }
+    assert posters == {
+        "proxy": None, "tmdb": "/xS1jaBgymz4Smc3IUNDwh9uYxhX.jpg", "blank": None,
+    }
+    assert conn.execute(
+        "SELECT COUNT(*) FROM schema_migration WHERE version = ?", (VERSION_V42,)
+    ).fetchone()[0] == 1
+    conn.close()

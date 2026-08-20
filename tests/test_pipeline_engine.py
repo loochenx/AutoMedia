@@ -1017,3 +1017,43 @@ def test_reconcile_fills_in_the_air_date_the_library_folder_is_named_after(tmp_p
         "SELECT first_air_date FROM subscription WHERE id = ?", (tracked["id"],)
     ).fetchone()[0] == "2026-04-23"
     conn.close()
+
+
+def test_strm_generation_queues_the_folder_that_holds_it(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    queued = []
+    engine.job_center = SimpleNamespace(
+        enqueue_metadata_scrape=lambda **kwargs: queued.append(kwargs)
+    )
+    engine.tmdb = SimpleNamespace()
+    root = tmp_path / "media"
+
+    # 电影的 STRM 就落在条目目录里；剧集还隔着一层 Season N。
+    engine._enqueue_metadata_scrape(
+        {"tmdb_id": 438631, "media_kind": "movie"},
+        root / "电影" / "沙丘 (2021) {tmdb-438631}" / "沙丘.strm",
+    )
+    engine._enqueue_metadata_scrape(
+        {"tmdb_id": 259537, "media_kind": "tv"},
+        root / "剧集" / "剑来 (2024) {tmdb-259537}" / "Season 1" / "S01E01.strm",
+    )
+    assert queued == [
+        {"tmdb_id": 438631, "kind": "movie", "source": "pipeline",
+         "media_dir": str(root / "电影" / "沙丘 (2021) {tmdb-438631}")},
+        {"tmdb_id": 259537, "kind": "tv", "source": "pipeline",
+         "media_dir": str(root / "剧集" / "剑来 (2024) {tmdb-259537}")},
+    ]
+
+    # 没匹配到 TMDB、没配 Key 都只是不刮，入库照常走完。
+    engine._enqueue_metadata_scrape({"tmdb_id": None, "media_kind": "tv"}, root / "a.strm")
+    engine.tmdb = None
+    engine._enqueue_metadata_scrape({"tmdb_id": 1, "media_kind": "tv"}, root / "a.strm")
+    assert len(queued) == 2
+
+    # 派作业失败同样不能掀翻已经落盘的 STRM。
+    engine.tmdb = SimpleNamespace()
+    engine.job_center = SimpleNamespace(
+        enqueue_metadata_scrape=Mock(side_effect=RuntimeError("作业中心不可用"))
+    )
+    engine._enqueue_metadata_scrape({"tmdb_id": 1, "media_kind": "movie"}, root / "a.strm")
+    conn.close()

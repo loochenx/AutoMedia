@@ -71,12 +71,11 @@ class MediaItem:
         }
 
 class EmbyClient:
-    def __init__(self, instance_id: str, name: str, url: str, api_key: Optional[str] = None, proxy: Optional[str] = None):
+    def __init__(self, instance_id: str, name: str, url: str, api_key: Optional[str] = None):
         self.instance_id = instance_id
         self.name = name
         self.url = url.rstrip("/")
         self.api_key = api_key
-        self.proxy = proxy
 
     def _headers(self) -> Dict[str, str]:
         headers = {}
@@ -85,9 +84,11 @@ class EmbyClient:
         return headers
 
     def _httpx_client(self) -> httpx.AsyncClient:
+        # Deliberately never proxied.  Emby is our own server on the same LAN
+        # (in production, on the very host this container runs on); sending its
+        # traffic through the outbound HTTP proxy makes every library sync
+        # depend on a machine that has nothing to do with either end.
         limits = httpx.Limits(max_keepalive_connections=5, max_connections=10)
-        if self.proxy and self.proxy.strip():
-            return httpx.AsyncClient(proxy=self.proxy.strip(), limits=limits, timeout=10.0)
         return httpx.AsyncClient(limits=limits, timeout=10.0)
 
     async def ping(self) -> bool:
@@ -135,13 +136,43 @@ class EmbyClient:
                 ))
             return libs
 
-    async def refresh(self, library_id: Optional[str] = None):
+    async def refresh(
+        self,
+        library_id: Optional[str] = None,
+        *,
+        metadata_mode: Optional[str] = None,
+        image_mode: Optional[str] = None,
+        recursive: bool = False,
+        replace_metadata: bool = False,
+        replace_images: bool = False,
+    ):
+        """Ask Emby to re-read an item, optionally re-reading its metadata.
+
+        With no keyword arguments this is a plain file scan — Emby notices new
+        and removed files but leaves existing items untouched, which is all the
+        ingest path ever needed.  Pass ``metadata_mode="Default"`` to make it
+        re-read the sidecar NFO and images we just wrote, or ``"FullRefresh"``
+        with ``replace_images=True`` to rebuild an item whose stored image
+        record points at a file that is no longer there.
+        """
         headers = self._headers()
         headers["Content-Type"] = "application/json"
+        params: Dict[str, str] = {}
+        if metadata_mode:
+            params["MetadataRefreshMode"] = metadata_mode
+        if image_mode:
+            params["ImageRefreshMode"] = image_mode
+        if recursive:
+            params["Recursive"] = "true"
+        if replace_metadata:
+            params["ReplaceAllMetadata"] = "true"
+        if replace_images:
+            params["ReplaceAllImages"] = "true"
         async with self._httpx_client() as client:
             endpoint = f"{self.url}/Items/{library_id}/Refresh" if library_id else f"{self.url}/Library/Refresh"
             resp = await client.post(
                 endpoint,
+                params=params or None,
                 headers=headers
             )
             resp.raise_for_status()

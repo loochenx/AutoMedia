@@ -535,7 +535,7 @@ def create_router(services: Any) -> APIRouter:
 
     @router.post("/servers")
     async def add_server(payload: ServerCreate):
-        client = EmbyClient("test", payload.name, payload.url, payload.apiKey, services.http_proxy)
+        client = EmbyClient("test", payload.name, payload.url, payload.apiKey)
         if not await client.ping(): raise HTTPException(400, "媒体服务器连接或 API Key 验证失败")
         server = {"id": payload.id or str(uuid.uuid4()), "name": payload.name, "kind": payload.kind, "url": payload.url.rstrip("/"), "api_key": payload.apiKey, "redirect_port": payload.redirectPort, "is_default": payload.isDefault}
         services.db_media_repo.add(server); services.reload_config()
@@ -548,7 +548,7 @@ def create_router(services: Any) -> APIRouter:
         server["name"] = payload.name or server["name"]; server["url"] = (payload.url or server["url"]).rstrip("/")
         if payload.clearApiKey: server["api_key"] = None
         elif payload.apiKey and payload.apiKey.strip(): server["api_key"] = payload.apiKey.strip()
-        if not await EmbyClient(server_id, server["name"], server["url"], server.get("api_key"), services.http_proxy).ping(): raise HTTPException(400, "更新后的媒体服务器配置无法连接")
+        if not await EmbyClient(server_id, server["name"], server["url"], server.get("api_key")).ping(): raise HTTPException(400, "更新后的媒体服务器配置无法连接")
         services.db_media_repo.add(server); services.reload_config()
         return {"status": "ok", "apiKeyConfigured": bool(server.get("api_key"))}
 

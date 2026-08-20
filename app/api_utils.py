@@ -9,6 +9,25 @@ _TMDB_RELATIVE_POSTER = re.compile(
 )
 
 
+def tmdb_poster_path(value: Any) -> Optional[str]:
+    """Return ``value`` only if it is a TMDB relative poster path.
+
+    The subscription record stores a TMDB path, not a display URL.  The
+    frontend hands back whatever it was showing, which for an Emby-sourced
+    poster is our own ``/api/v1/library/poster/...`` proxy path — storing that
+    creates a reference that resolves back to the very item we could not get a
+    poster for.  Anything that is not a bare TMDB path is dropped.
+    """
+    if not isinstance(value, str):
+        return None
+    poster = value.strip()
+    if not poster:
+        return None
+    if not _TMDB_RELATIVE_POSTER.fullmatch(poster):
+        return None
+    return poster
+
+
 def public_poster_url(value: Any) -> Optional[str]:
     """Return a browser-safe poster URL for known MediaAuto image sources."""
     if not isinstance(value, str):

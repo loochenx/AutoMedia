@@ -345,3 +345,31 @@ def test_organizing_an_already_organized_name_is_idempotent():
              "tmdb_id": 1},
         )
         assert built["fileName"] == name
+
+
+def test_emby_refresh_keeps_the_bare_scan_and_forwards_explicit_modes(monkeypatch):
+    calls = []
+
+    def handler(_method, url, kwargs):
+        calls.append((url, kwargs.get("params")))
+        return response()
+
+    client = EmbyClient("s1", "Emby", "http://emby.invalid/", "api-key")
+    monkeypatch.setattr(client, "_httpx_client", lambda: FakeAsyncClient(handler))
+
+    asyncio.run(client.refresh())
+    asyncio.run(client.refresh("lib-tv"))
+    # 入库收尾一直是「只扫文件」，加了参数以后这条路径必须一个 query 都不多带。
+    assert calls == [
+        ("http://emby.invalid/Library/Refresh", None),
+        ("http://emby.invalid/Items/lib-tv/Refresh", None),
+    ]
+
+    asyncio.run(client.refresh(
+        "21305", metadata_mode="FullRefresh", image_mode="FullRefresh",
+        recursive=True, replace_metadata=True, replace_images=True,
+    ))
+    assert calls[-1] == ("http://emby.invalid/Items/21305/Refresh", {
+        "MetadataRefreshMode": "FullRefresh", "ImageRefreshMode": "FullRefresh",
+        "Recursive": "true", "ReplaceAllMetadata": "true", "ReplaceAllImages": "true",
+    })

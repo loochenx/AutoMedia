@@ -989,3 +989,136 @@ def test_strm_rebuild_refuses_to_write_an_unreachable_address(tmp_path, base_url
     with pytest.raises(RuntimeError):
         asyncio.run(center._strm_rebuild(center.store.get(job_id)))
     assert target.read_text(encoding="utf-8") == original
+
+
+class ScrapeTMDB:
+    """只回详情，不回图：作业层的测试不该依赖网络形状。"""
+
+    def __init__(self):
+        self.calls = []
+
+    async def media_details(self, kind, tmdb_id):
+        self.calls.append((kind, int(tmdb_id)))
+        return {
+            "id": int(tmdb_id), "mediaType": kind, "title": f"标题{tmdb_id}",
+            "overview": "简介", "releaseDate": "2024-08-15",
+            "genres": [], "posterPath": None, "backdropPath": None,
+        }
+
+
+def _scrape_center(tmp_path, connection, *, tmdb=True):
+    media_root = tmp_path / "media"
+    (media_root / "剧集" / "剑来 (2024) {tmdb-259537}" / "Season 1").mkdir(parents=True)
+    (media_root / "电影" / "沙丘 (2021) {tmdb-438631}").mkdir(parents=True)
+    # 没有 {tmdb-} 后缀的目录不是我们的整理产物，扫库时必须跳过。
+    (media_root / "电影" / "来路不明").mkdir(parents=True)
+    refreshes = []
+
+    class Sync:
+        async def refresh(self, server_id, library_id=None, **options):
+            refreshes.append((server_id, library_id, options))
+
+    pipeline = SimpleNamespace(
+        config=SimpleNamespace(localMediaRoot=str(media_root)),
+        tmdb=ScrapeTMDB() if tmdb else None,
+        snapshots=SimpleNamespace(mappings=lambda: [
+            {"server_id": "s1", "library_id": "lib-tv"},
+            {"server_id": "s1", "library_id": "lib-tv"},
+            {"server_id": "s1", "library_id": "lib-movie"},
+        ]),
+        library_sync=Sync(),
+    )
+    return media_root, JobCenter(connection, pipeline, SimpleNamespace()), refreshes
+
+
+def test_metadata_scrape_sweeps_the_media_root_and_asks_emby_to_reread(tmp_path):
+    connection = database(tmp_path)
+    media_root, center, refreshes = _scrape_center(tmp_path, connection)
+
+    center.enqueue_metadata_scrape()
+    # 走 lane 取件 + _execute 派发，一并守住 LANE_KINDS 与 handler 映射两处登记。
+    acquired = center.store.acquire_for_lane("system")
+    assert acquired["kind"] == "metadata_scrape"
+    asyncio.run(center._execute(acquired))
+
+    assert center.pipeline.tmdb.calls == [("tv", 259537), ("movie", 438631)]
+    series = (media_root / "剧集" / "剑来 (2024) {tmdb-259537}" / "tvshow.nfo")
+    movie = (media_root / "电影" / "沙丘 (2021) {tmdb-438631}" / "movie.nfo")
+    assert "<lockdata>true</lockdata>" in series.read_text(encoding="utf-8")
+    assert movie.exists()
+    assert not (media_root / "电影" / "来路不明" / "movie.nfo").exists()
+
+    # 每个媒体库只刷一次，且用不上网的档位。
+    assert refreshes == [
+        ("s1", "lib-tv", {"metadata_mode": "Default", "image_mode": "Default", "recursive": True}),
+        ("s1", "lib-movie", {"metadata_mode": "Default", "image_mode": "Default", "recursive": True}),
+    ]
+    assert center.store.get(acquired["id"])["progress_current"] == 2
+    connection.close()
+
+
+def test_metadata_scrape_of_one_item_resolves_its_folder_and_refreshes_only_it(tmp_path):
+    connection = database(tmp_path)
+    media_root, center, refreshes = _scrape_center(tmp_path, connection)
+
+    # 媒体详情页只知道 TMDB ID 和 Emby item，不知道盘上路径。
+    job_id = center.enqueue_metadata_scrape(
+        tmdb_id=259537, kind="tv", emby_item_id="21305", force=True,
+    )["jobId"]
+    asyncio.run(center._metadata_scrape(center.store.get(job_id)))
+
+    assert center.pipeline.tmdb.calls == [("tv", 259537)]
+    assert (media_root / "剧集" / "剑来 (2024) {tmdb-259537}" / "tvshow.nfo").exists()
+    assert not (media_root / "电影" / "沙丘 (2021) {tmdb-438631}" / "movie.nfo").exists()
+    # 重刮一条不该把整个媒体库拖去重新联网刮一遍：重档位只打在那一个 item 上。
+    assert refreshes == [(
+        "s1", "21305",
+        {"metadata_mode": "FullRefresh", "image_mode": "FullRefresh", "replace_images": True},
+    )]
+    connection.close()
+
+
+def test_metadata_scrape_collapses_one_series_worth_of_episodes_into_one_job(tmp_path):
+    connection = database(tmp_path)
+    _media_root, center, _refreshes = _scrape_center(tmp_path, connection)
+
+    first = center.enqueue_metadata_scrape(tmdb_id=259537, kind="tv", source="pipeline")
+    second = center.enqueue_metadata_scrape(tmdb_id=259537, kind="tv", source="pipeline")
+    assert second["deduplicated"] is True
+    assert second["jobId"] == first["jobId"]
+
+    # 同一个 ID 落在不同类型上是两个条目，全库补扫又是另一件事。
+    assert center.enqueue_metadata_scrape(
+        tmdb_id=259537, kind="movie")["deduplicated"] is False
+    assert center.enqueue_metadata_scrape()["deduplicated"] is False
+    connection.close()
+
+
+def test_metadata_scrape_reports_why_it_cannot_run(tmp_path):
+    connection = database(tmp_path)
+    _media_root, center, _refreshes = _scrape_center(tmp_path, connection, tmdb=False)
+    job_id = center.enqueue_metadata_scrape()["jobId"]
+    with pytest.raises(RuntimeError, match="TMDB API Key"):
+        asyncio.run(center._metadata_scrape(center.store.get(job_id)))
+
+    center.pipeline.tmdb = ScrapeTMDB()
+    center.pipeline.config.localMediaRoot = str(tmp_path / "missing")
+    with pytest.raises(RuntimeError, match="本地根目录"):
+        asyncio.run(center._metadata_scrape(center.store.get(job_id)))
+    connection.close()
+
+
+def test_metadata_scrape_surfaces_per_item_failures(tmp_path):
+    connection = database(tmp_path)
+    _media_root, center, refreshes = _scrape_center(tmp_path, connection)
+
+    async def broken(_kind, _tmdb_id):
+        raise RuntimeError("TMDB 拒绝了请求")
+
+    center.pipeline.tmdb.media_details = broken
+    job_id = center.enqueue_metadata_scrape()["jobId"]
+    with pytest.raises(RuntimeError, match="2 个条目刮削失败"):
+        asyncio.run(center._metadata_scrape(center.store.get(job_id)))
+    # 刷新在抛错之前发出：已经落盘的部分仍要让 Emby 看见。
+    assert refreshes
+    connection.close()

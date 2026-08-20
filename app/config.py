@@ -31,6 +31,14 @@ CLOUD_PATH_PICKER_RESET_VERSION = 1
 DEFAULT_PANSOU_ADDRESS = "http://172.17.0.1:805"
 
 
+# TMDB publishes the API under two hostnames.  api.themoviedb.org is the one
+# in the documentation and the one that is routinely unreachable from a
+# mainland-China network; api.tmdb.org is the same service and answers
+# directly.  Defaulting to the reachable name keeps metadata working without a
+# proxy, and the field stays editable for anyone who needs the other host.
+DEFAULT_TMDB_API_BASE_URL = "https://api.tmdb.org/3"
+
+
 ENV_PREFIX = "MEDIAAUTO_"
 
 
@@ -121,6 +129,7 @@ class AppConfig:
                  redirectBaseURL: str = "",
                  embyBaseURL: str = "",
                  tmdbAPIKey: Optional[str] = None,
+                 tmdbAPIBaseURL: str = DEFAULT_TMDB_API_BASE_URL,
                  strReplaceRules: Optional[List[Dict[str, Any]]] = None,
                  pansouAPIAddress: Optional[str] = DEFAULT_PANSOU_ADDRESS,
                  monitoredTgChannels: Optional[str] = None,
@@ -135,6 +144,7 @@ class AppConfig:
         self.redirectBaseURL = redirectBaseURL
         self.embyBaseURL = embyBaseURL
         self.tmdbAPIKey = tmdbAPIKey
+        self.tmdbAPIBaseURL = tmdbAPIBaseURL or DEFAULT_TMDB_API_BASE_URL
         self.strReplaceRules = strReplaceRules or []
         self.pansouAPIAddress = pansouAPIAddress
         self.monitoredTgChannels = monitoredTgChannels
@@ -151,6 +161,7 @@ class AppConfig:
         return {
             "redirectBaseURL": self.redirectBaseURL,
             "embyBaseURL": self.embyBaseURL,
+            "tmdbAPIBaseURL": self.tmdbAPIBaseURL,
             "strReplaceRules": self.strReplaceRules,
             "pansouAPIAddress": self.pansouAPIAddress,
             "monitoredTgChannels": self.monitoredTgChannels,
@@ -204,6 +215,9 @@ class AppConfig:
                 redirectBaseURL=data.get("redirectBaseURL", ""),
                 embyBaseURL=data.get("embyBaseURL", ""),
                 tmdbAPIKey=CredentialStore.get("tmdb.api_key"),
+                tmdbAPIBaseURL=data.get(
+                    "tmdbAPIBaseURL", DEFAULT_TMDB_API_BASE_URL
+                ),
                 strReplaceRules=data.get("strReplaceRules", []),
                 pansouAPIAddress=data.get("pansouAPIAddress", DEFAULT_PANSOU_ADDRESS),
                 monitoredTgChannels=data.get("monitoredTgChannels"),

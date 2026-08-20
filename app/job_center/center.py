@@ -19,6 +19,11 @@ from app.services.pan115_guard import (
     Pan115CredentialError,
 )
 from app.services.pansou import PansouSearchError
+from app.services.scraper import (
+    MetadataScraper,
+    scrape_many,
+    tmdb_id_from_folder,
+)
 from app.services.strm import (
     atomic_write_text,
     build_strm_url,
@@ -299,6 +304,45 @@ class JobCenter:
             priority=20, metadata={}, progress_total=1, progress_unit="文件",
         ))
 
+    def enqueue_metadata_scrape(
+        self,
+        *,
+        tmdb_id: Optional[int] = None,
+        kind: Optional[str] = None,
+        media_dir: Optional[str] = None,
+        emby_item_id: Optional[str] = None,
+        force: bool = False,
+        source: str = "manual",
+    ) -> Dict[str, Any]:
+        """Queue a scrape for one folder, or for the whole media root.
+
+        A series lands here once per episode.  Keying the dedupe on the TMDB id
+        rather than the task means the thirty episodes of one season collapse
+        into the single folder-level job they actually describe.
+        """
+        if tmdb_id is None:
+            return self._public(self.store.enqueue(
+                module="system", kind="metadata_scrape", title="重建媒体元数据",
+                source=source, target_type="metadata_library", target_id="all",
+                mode="force" if force else "sweep",
+                priority=20, metadata={"force": bool(force)},
+                progress_total=1, progress_unit="条目",
+            ))
+        media_kind = "movie" if kind == "movie" else "tv"
+        return self._public(self.store.enqueue(
+            module="system", kind="metadata_scrape", title="刮削媒体元数据",
+            source=source, target_type="metadata_item",
+            target_id=f"{media_kind}:{int(tmdb_id)}",
+            mode="force" if force else "item",
+            priority=30,
+            metadata={
+                "tmdbId": int(tmdb_id), "kind": media_kind,
+                "dir": media_dir, "force": bool(force),
+                "embyItemId": emby_item_id,
+            },
+            progress_total=1, progress_unit="条目",
+        ))
+
     def enqueue_resource_check(
         self,
         resource_ids: Iterable[str],
@@ -389,6 +433,7 @@ class JobCenter:
             "telegram_index_clear": self._index_clear,
             "batch_retry": self._batch_retry,
             "strm_rebuild": self._strm_rebuild,
+            "metadata_scrape": self._metadata_scrape,
             "resource_link_check": self._resource_link_check,
             "resource_permanent_recheck": self._resource_permanent_recheck,
         }
@@ -1164,6 +1209,141 @@ class JobCenter:
         )
         if errors:
             raise RuntimeError(f"{errors} 个 STRM 文件重建失败")
+
+    def _scrape_targets(self, root: Path) -> List[Dict[str, Any]]:
+        """Every folder under the media root that names a TMDB id.
+
+        AutoOrganizer writes ``<root>/<category>/<title> (year) {tmdb-id}``, so
+        the ids are already on disk and the sweep needs neither the Emby
+        snapshot nor our own task table — it repairs folders this service never
+        created just as well as the ones it did.
+        """
+        targets: Dict[str, Dict[str, Any]] = {}
+        candidates: List[Path] = []
+        for first in sorted(root.iterdir()):
+            if not first.is_dir():
+                continue
+            candidates.append(first)
+            candidates.extend(sorted(item for item in first.iterdir() if item.is_dir()))
+        for path in candidates:
+            tmdb_id = tmdb_id_from_folder(path.name)
+            if tmdb_id is None:
+                continue
+            has_season = any(
+                child.is_dir() and child.name.lower().startswith("season")
+                for child in path.iterdir()
+            )
+            targets[str(path)] = {
+                "tmdbId": tmdb_id,
+                "kind": "tv" if has_season else "movie",
+                "dir": str(path),
+            }
+        return [targets[key] for key in sorted(targets)]
+
+    async def _metadata_scrape(self, job: Dict[str, Any]) -> None:
+        """Write the Emby sidecar metadata for one folder, or for every folder.
+
+        Emby only scrapes an item once; when that first attempt misses, nothing
+        ever retries it and the item stays blank forever.  Producing the NFO
+        and artwork ourselves — from the TMDB id we already matched during
+        ingest — removes that one-shot dependency entirely.
+        """
+        config = self.pipeline.config
+        tmdb = self.pipeline.tmdb
+        if not tmdb:
+            raise RuntimeError("请先在配置中心填写 TMDB API Key")
+        root = Path(str(getattr(config, "localMediaRoot", "") or "").strip())
+        if not root.is_dir():
+            raise RuntimeError("媒体库本地根目录不存在")
+
+        metadata = _json(job["metadata_json"])
+        force = bool(metadata.get("force"))
+        if metadata.get("tmdbId") is not None:
+            tmdb_id = int(metadata["tmdbId"])
+            media_dir = str(metadata.get("dir") or "")
+            if media_dir:
+                targets = [{
+                    "tmdbId": tmdb_id,
+                    "kind": str(metadata.get("kind") or "tv"),
+                    "dir": media_dir,
+                }]
+            else:
+                # A re-scrape asked for from the library page knows the TMDB id
+                # but not the path; the folder name carries the id, so the same
+                # scan that drives the sweep resolves it.
+                targets = [
+                    item for item in self._scrape_targets(root)
+                    if item["tmdbId"] == tmdb_id
+                ]
+                if not targets:
+                    raise RuntimeError("媒体库本地目录中没有该 TMDB 条目")
+        else:
+            targets = self._scrape_targets(root)
+
+        total = len(targets)
+        self.store.progress(
+            job["id"], "emby", f"共 {total} 个条目待刮削", 0, total,
+        )
+
+        def report(index: int, _total: int) -> None:
+            if index % 10 == 0 or index == total:
+                self.store.progress(
+                    job["id"], "emby", f"已刮削 {index}/{total} 个条目", index, total,
+                )
+
+        # _checkpoint honours a cancel request; call it once up front because
+        # scrape_many owns the loop and must not import job-center internals.
+        self._checkpoint(job["id"])
+        summary = await scrape_many(
+            MetadataScraper(tmdb), targets, root, force=force, on_progress=report,
+        )
+        await self._refresh_after_scrape(metadata.get("embyItemId"), force=force)
+        self.store.progress(
+            job["id"], "emby",
+            f"更新 {summary['written']} 个，跳过 {summary['skipped']} 个",
+            total, total,
+        )
+        if summary["errors"]:
+            raise RuntimeError(f"{summary['errors']} 个条目刮削失败")
+
+    async def _refresh_after_scrape(
+        self, emby_item_id: Optional[str], *, force: bool = False
+    ) -> None:
+        """Tell Emby to re-read the sidecars we just wrote.
+
+        Emby's file watcher notices the write on its own, but it only queues a
+        validation pass; the metadata modes below are what make it actually
+        re-read the NFO and pick up the artwork.  A failure here loses nothing
+        that is already on disk, so it never fails the scrape.
+        """
+        mappings = self.pipeline.snapshots.mappings()
+        if emby_item_id and force and mappings:
+            # A single item asked for by hand is the one case worth the
+            # heavy modes: an item whose stored image record points at a file
+            # that no longer exists only recovers when the record is replaced.
+            # Scoped to that item, never to a whole library.
+            await self._refresh_library(
+                mappings[0]["server_id"], str(emby_item_id),
+                metadata_mode="FullRefresh", image_mode="FullRefresh",
+                replace_images=True,
+            )
+            return
+        seen = set()
+        for mapping in mappings:
+            key = (mapping["server_id"], mapping["library_id"])
+            if key in seen:
+                continue
+            seen.add(key)
+            await self._refresh_library(
+                mapping["server_id"], mapping["library_id"],
+                metadata_mode="Default", image_mode="Default", recursive=True,
+            )
+
+    async def _refresh_library(self, server_id: str, target_id: str, **options: Any) -> None:
+        try:
+            await self.pipeline.library_sync.refresh(server_id, target_id, **options)
+        except Exception as exc:
+            logger.warning("Refreshing Emby target %s failed: %s", target_id, exc)
 
     async def _resource_link_check(self, job: Dict[str, Any]) -> None:
         metadata = _json(job["metadata_json"])
