@@ -332,6 +332,25 @@ def test_pan115_read_write_and_share_surface(monkeypatch):
     assert Pan115Client._share_credentials("code115://abc?pwd=4321") == ("abc", "4321")
 
 
+# 用于「明文不外泄」断言的 pickcode：32 位十六进制串。短字面量（如 "pc"）会以
+# 不可忽略的概率随机出现在 base64 密文里，那样断言测的是随机数而不是代码。
+DIRECT_LINK_PICKCODE = "3f9c1ab74e0d42688b5ce7a01d6f83b2"
+OTHER_PICKCODE = "c05e8d1749ba43f2a6187e3d92b40c6f"
+
+
+def flatten_request_values(value):
+    """展开一次请求的所有叶子值，供「明文不得出现在请求任意位置」的断言使用。"""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield str(key)
+            yield from flatten_request_values(item)
+    elif isinstance(value, (list, tuple, set)):
+        for item in value:
+            yield from flatten_request_values(item)
+    else:
+        yield str(value)
+
+
 def test_pan115_direct_link_binds_the_player_user_agent(monkeypatch):
     pan_module._direct_links.clear()
     client = Pan115Client("drive-direct", "115", {"cookie": "UID=test"})
@@ -347,32 +366,41 @@ def test_pan115_direct_link_binds_the_player_user_agent(monkeypatch):
         lambda _payload, _key: b'{"312":{"file_name":"x.mkv","url":{"url":"https://cdn.invalid/x.mkv"}}}',
     )
 
-    assert asyncio.run(client.direct_link("pc", "/x", "Lavf/60.16.100")) == "https://cdn.invalid/x.mkv"
+    assert asyncio.run(client.direct_link(
+        DIRECT_LINK_PICKCODE, "/x", "Lavf/60.16.100"
+    )) == "https://cdn.invalid/x.mkv"
     method, url, kwargs = calls[0]
     assert (method, url) == ("POST", "https://proapi.115.com/app/chrome/downurl")
     # 明文参数会被 115 回「参数错误」，pickcode 只能藏在编码后的 data 里。
     assert set(kwargs["data"]) == {"data"}
     blob = base64.b64decode(kwargs["data"]["data"])
     assert len(blob) % 128 == 0 and blob
-    assert "pc" not in kwargs["data"]["data"]
+    # pickcode 不得以明文出现在请求的任何位置：URL、查询参数、请求头、请求体。
+    assert DIRECT_LINK_PICKCODE not in url
+    leaked = [
+        item for item in flatten_request_values(kwargs) if DIRECT_LINK_PICKCODE in item
+    ]
+    assert not leaked, f"pickcode 以明文出现在请求里: {leaked}"
     assert kwargs["params"]["t"] > 0
     # 直链绑定在请求时的 User-Agent 上，换一个 UA 取流会 403。
     assert kwargs["headers"]["User-Agent"] == "Lavf/60.16.100"
     assert kwargs["headers"]["Cookie"] == "UID=test"
 
-    assert asyncio.run(client.direct_link("pc", "/x", "Lavf/60.16.100")) == "https://cdn.invalid/x.mkv"
+    assert asyncio.run(client.direct_link(
+        DIRECT_LINK_PICKCODE, "/x", "Lavf/60.16.100"
+    )) == "https://cdn.invalid/x.mkv"
     assert len(calls) == 1, "同一播放器的重复请求走缓存"
-    asyncio.run(client.direct_link("pc", "/x", "Emby/4.8"))
+    asyncio.run(client.direct_link(DIRECT_LINK_PICKCODE, "/x", "Emby/4.8"))
     assert calls[-1][2]["headers"]["User-Agent"] == "Emby/4.8"
     assert len(calls) == 2, "换播放器必须重新解析，不能复用别人的直链"
 
     pan_module._direct_links.clear()
     monkeypatch.setattr(pan_module.pan115_cipher, "decode", lambda _payload, _key: b'{"312":{}}')
     with pytest.raises(Exception, match="missing URL"):
-        asyncio.run(client.direct_link("pc", "/x", "Lavf/60.16.100"))
+        asyncio.run(client.direct_link(DIRECT_LINK_PICKCODE, "/x", "Lavf/60.16.100"))
     monkeypatch.setattr(pan_module.pan115_cipher, "decode", lambda _payload, _key: b"not json")
     with pytest.raises(Exception, match="could not be decoded"):
-        asyncio.run(client.direct_link("pc2", "/x", "Lavf/60.16.100"))
+        asyncio.run(client.direct_link(OTHER_PICKCODE, "/x", "Lavf/60.16.100"))
 
 
 def test_pan115_capability_probe_is_read_only_and_separates_endpoint_states(monkeypatch):
