@@ -84,7 +84,7 @@ describe("TMDB 网络设置", () => {
 
   it("代理开关只改 TMDB 这一条链路", async () => {
     const fetchMock = renderNetworkTab(baseSettings);
-    const toggle = await screen.findByLabelText("TMDB 请求走 HTTP 代理");
+    const toggle = await screen.findByRole("switch", { name: "TMDB 请求走 HTTP 代理" });
 
     expect(toggle).toBeChecked();
     expect(toggle).toBeEnabled();
@@ -100,6 +100,6 @@ describe("TMDB 网络设置", () => {
 
   it("没配代理时开关无从谈起，直接禁用", async () => {
     renderNetworkTab({ ...baseSettings, httpProxy: "" });
-    expect(await screen.findByLabelText("TMDB 请求走 HTTP 代理")).toBeDisabled();
+    expect(await screen.findByRole("switch", { name: "TMDB 请求走 HTTP 代理" })).toBeDisabled();
   });
 });

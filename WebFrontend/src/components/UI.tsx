@@ -208,6 +208,34 @@ export function DetailBackLink({ to, children }: { to: string; children: ReactNo
   );
 }
 
+// 表单里的开关自成一行：文案在左、开关在右，跟上面的输入框对齐成一列，
+// 而不是一个孤零零浮在中间的方块。
+export function SwitchField({
+  label,
+  checked,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <label className="switch-field">
+      <span>{label}</span>
+      <input
+        className="switch"
+        type="checkbox"
+        role="switch"
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.checked)}
+      />
+    </label>
+  );
+}
+
 export function Empty({ children }: { children: ReactNode }) {
   return <div className="empty">{children}</div>;
 }
