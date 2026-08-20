@@ -265,7 +265,10 @@ def test_pan115_read_write_and_share_surface(monkeypatch):
             return reply({
                 "state": True,
                 "data": [
-                    {"fid": "f1", "n": "video.mkv", "s": "12", "file_type": "1", "pc": "pc1"},
+                    # 文件行也带 cid，那是它所在目录的 id——目录选择器一旦拿它当
+                    # 目录 id，点进去就回到父目录，原地打转。
+                    {"fid": "f1", "cid": "0", "n": "video.mkv", "s": "12",
+                     "file_type": "1", "pc": "pc1"},
                     {"cid": "d1", "n": "目录", "file_type": "0", "pid": "0"},
                 ],
                 "path": [{"cid": "0", "name": "根目录"}],
@@ -301,7 +304,7 @@ def test_pan115_read_write_and_share_surface(monkeypatch):
         ("video.mkv", False), ("目录", True)
     ]
     folders = asyncio.run(client.folders())
-    assert folders["folders"][0]["cid"] == "d1"
+    assert [(item["name"], item["cid"]) for item in folders["folders"]] == [("目录", "d1")]
     assert asyncio.run(client.search("video"))[0].pickcode == "pc2"
     assert asyncio.run(client.direct_link("pc", "/x")) == "https://download.invalid/file"
     assert asyncio.run(client.get_dir_id("/Media")) == "cid"

@@ -693,10 +693,14 @@ class Pan115Client:
             raise RuntimeError("115 获取文件夹失败")
         folders = []
         for row in payload.get("data", []):
-            is_dir = ("cid" in row) or row.get("fc") == "0" or row.get("file_type") == 0
+            # A file row carries `cid` too — the id of the folder it sits in —
+            # so presence of `cid` says nothing.  `fid` is what separates the
+            # two, exactly as in `list`: with it the row is a file, and reading
+            # its `cid` as a folder id walks the picker back to the parent.
+            is_dir = "fid" not in row or str(row.get("file_type", "")) == "0"
             if is_dir and row.get("n"):
                 folders.append({
-                    "cid": str(row.get("cid") or row.get("fid") or ""),
+                    "cid": str(row.get("cid") or ""),
                     "name": str(row.get("n") or row.get("fn")),
                     "pid": str(row.get("pid") or cid),
                 })
