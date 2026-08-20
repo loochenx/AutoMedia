@@ -208,6 +208,7 @@ function Emby() {
   const client = useQueryClient();
   const action = useActionFeedback();
   const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<any>(null);
   const servers = useQuery({ queryKey: ["servers"], queryFn: () => api<any[]>("/api/v1/servers") });
   const configured = Boolean(servers.data?.length);
   return (
@@ -230,6 +231,11 @@ function Emby() {
                 <Status value={server.apiKeyConfigured ? "ok" : "warning"} label={server.apiKeyConfigured ? "凭证已配置" : "缺少 API Key"} />
                 {/* 删除和 115 那边一样收进溢出菜单，别和日常按钮并排。 */}
                 <MoreMenu items={[{
+                  key: "edit",
+                  label: "编辑",
+                  disabled: action.busy,
+                  onSelect: () => setEditing(server),
+                }, {
                   key: "delete",
                   label: "删除",
                   danger: true,
@@ -252,6 +258,11 @@ function Emby() {
       {adding && (
         <Dialog title="添加 Emby" onClose={() => setAdding(false)}>
           <ServerForm onDone={() => { setAdding(false); void client.invalidateQueries({ queryKey: ["servers"] }); }} />
+        </Dialog>
+      )}
+      {editing && (
+        <Dialog title={`编辑 ${editing.name}`} onClose={() => setEditing(null)}>
+          <ServerForm server={editing} onDone={() => { setEditing(null); void client.invalidateQueries({ queryKey: ["servers"] }); }} />
         </Dialog>
       )}
     </section>
@@ -593,12 +604,29 @@ function DriveCredentialForm({ drive, onDone }: { drive: any; onDone: () => void
   return <div className={qr ? "drive-credential scanning" : "drive-credential"}><select aria-label={`${drive.name} 登录端`} value={loginApp} disabled={Boolean(qr)} onChange={(event) => setLoginApp(event.target.value)}>{qrApps.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><button type="button" disabled={action.busy || Boolean(qr)} onClick={start}>重新扫码</button>{qrUrl && <div className="qr-login"><img src={qrUrl} alt={`${drive.name} 登录二维码`} onError={() => setQrImageError("二维码加载失败，请重新生成") } onLoad={() => setQrImageError("")} /><span className="muted">{status}</span>{qrImageError && <span className="error-text">{qrImageError}</span>}</div>}{!qr && status && <span className="muted">{status}</span>}{action.feedback && <span className="muted">{action.feedback.message}</span>}</div>;
 }
 
-function ServerForm({ onDone }: { onDone: () => void }) {
+function ServerForm({ server, onDone }: { server?: any; onDone: () => void }) {
   const action = useActionFeedback();
-  const [name, setName] = useState("家庭 Emby");
-  const [url, setUrl] = useState("");
+  const editing = Boolean(server);
+  const [name, setName] = useState(server?.name || "家庭 Emby");
+  const [url, setUrl] = useState(server?.url || "");
+  // 改地址是最常见的编辑理由（比如换成容器内可达的宿主机地址），不该为此
+  // 逼用户重新翻一遍 Emby 的 API Key。留空即沿用已存的那份。
   const [apiKey, setApiKey] = useState("");
-  return <><form className="stack-form" onSubmit={(event) => { event.preventDefault(); void action.run(async () => { const result = await post("/api/v1/servers", { name, kind: "emby", url, apiKey, isDefault: true, redirectPort: 11580 }); setApiKey(""); onDone(); return result; }, "已添加"); }}><label>名称<input value={name} onChange={(event) => setName(event.target.value)} /></label><label>服务器地址<input type="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="http://192.168.0.4:8096" /></label><label>API Key<input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} /></label><button className="primary" disabled={action.busy || !url || !apiKey}>验证并添加</button></form><ActionNotice feedback={action.feedback} /></>;
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    void action.run(async () => {
+      const result = editing
+        ? await api(`/api/v1/servers/${server.id}`, {
+            method: "PUT",
+            body: JSON.stringify(apiKey ? { name, url, apiKey } : { name, url }),
+          })
+        : await post("/api/v1/servers", { name, kind: "emby", url, apiKey, isDefault: true, redirectPort: 11580 });
+      setApiKey("");
+      onDone();
+      return result;
+    }, editing ? "已保存" : "已添加");
+  };
+  return <><form className="stack-form" onSubmit={submit}><label>名称<input value={name} onChange={(event) => setName(event.target.value)} /></label><label>服务器地址<input type="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="http://192.168.0.4:8096" /></label><label>API Key<input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={editing ? "留空表示不修改" : ""} /></label><p className="form-hint">保存前会先连一次，连不上不会写入。容器内请填宿主机地址，例如 http://172.17.0.1:8096。</p><button className="primary" disabled={action.busy || !url || (!editing && !apiKey)}>{editing ? "验证并保存" : "验证并添加"}</button></form><ActionNotice feedback={action.feedback} /></>;
 }
 
 function TelegramCredentials({ onDone }: { onDone: () => void | Promise<void> }) {
