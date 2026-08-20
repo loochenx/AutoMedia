@@ -81,6 +81,26 @@ describe("MoreMenu", () => {
     expect(second).toHaveFocus();
   });
 
+  it("停用项不可点击，也不参与方向键循环", () => {
+    const withDisabled = [
+      { key: "a", label: "转存测试", disabled: true, onSelect: vi.fn() },
+      { key: "b", label: "导出", onSelect: vi.fn() },
+      { key: "c", label: "删除", danger: true, onSelect: vi.fn() },
+    ];
+    render(<MoreMenu items={withDisabled} />);
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+
+    expect(screen.getByRole("menuitem", { name: "转存测试" })).toBeDisabled();
+    // 打开时焦点要落在第一个可用项上，停用项拿不到焦点。
+    const exportItem = screen.getByRole("menuitem", { name: "导出" });
+    expect(exportItem).toHaveFocus();
+
+    fireEvent.keyDown(exportItem, { key: "ArrowDown" });
+    expect(screen.getByRole("menuitem", { name: "删除" })).toHaveFocus();
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: "删除" }), { key: "ArrowDown" });
+    expect(exportItem).toHaveFocus();
+  });
+
   it("点击菜单之外收起", () => {
     render(<><MoreMenu items={items} /><button>别处</button></>);
 

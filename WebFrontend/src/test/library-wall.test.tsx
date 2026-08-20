@@ -1,0 +1,137 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter, useSearchParams } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { LibraryPage } from "../pages/LibraryPage";
+
+// 四条覆盖角标的四种组合：都不挂 / 两个都挂 / 只挂订阅中 / 只挂缺集。
+const items = [
+  {
+    id: "m1", title: "沙丘", kind: "movie", productionYear: 2021,
+    status: "complete", posterURL: "https://image.tmdb.org/t/p/w300/dune.jpg",
+    // 电影给个非零缺集数：这样「沙丘一个角标都不挂」才真正守住 kind 判断。
+    libraryName: "电影", subscriptionTracked: false, missingEpisodeCount: 1,
+  },
+  {
+    id: "t1", title: "凡人修仙传", kind: "tv", productionYear: 2020,
+    status: "partial", presentEpisodeCount: 94, expectedEpisodeCount: 120,
+    expectedEpisodeCountKnown: true, libraryName: "动漫",
+    subscriptionTracked: true, missingEpisodeCount: 26,
+  },
+  {
+    id: "t2", title: "将夜", kind: "tv", productionYear: 2018,
+    status: "current_complete", presentEpisodeCount: 60, expectedEpisodeCount: 60,
+    expectedEpisodeCountKnown: true, libraryName: "剧集",
+    subscriptionTracked: true, missingEpisodeCount: 0,
+  },
+  {
+    id: "t3", title: "遮天", kind: "tv", productionYear: 2023,
+    status: "in_library", presentEpisodeCount: 8, expectedEpisodeCount: 12,
+    expectedEpisodeCountKnown: true, libraryName: "动漫",
+    subscriptionTracked: false, missingEpisodeCount: 4,
+  },
+];
+
+function response(payload: unknown) {
+  return new Response(JSON.stringify(payload), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function CurrentSearch() {
+  const [params] = useSearchParams();
+  return <output>{params.toString()}</output>;
+}
+
+function renderPage() {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const path = String(input);
+    if (path.startsWith("/api/v1/library/options")) {
+      return response([
+        { libraryId: "1", libraryName: "剧集", itemCount: 10 },
+        { libraryId: "2", libraryName: "动漫", itemCount: 14 },
+      ]);
+    }
+    if (path.startsWith("/api/v1/library")) return response({ items, nextCursor: null });
+    return response({});
+  }));
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={["/library"]}>
+        <LibraryPage />
+        <CurrentSearch />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+describe("媒体库", () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it("以海报墙呈现，不再是文本列表行", async () => {
+    renderPage();
+    expect(await screen.findByText("凡人修仙传")).toBeInTheDocument();
+
+    expect(document.querySelector(".poster-grid")).toBeInTheDocument();
+    expect(document.querySelectorAll(".media-row")).toHaveLength(0);
+    expect(screen.getByRole("img", { name: "沙丘海报" })).toBeInTheDocument();
+  });
+
+  it("订阅中与缺集各挂各的，都不成立就不挂", async () => {
+    renderPage();
+    expect(await screen.findByText("凡人修仙传")).toBeInTheDocument();
+
+    const badges = (title: string) =>
+      Array.from(
+        screen.getByText(title).closest(".poster-card")!.querySelectorAll(".poster-badges .status"),
+        (node) => node.textContent,
+      );
+
+    expect(badges("凡人修仙传")).toEqual(["订阅中", "缺集"]);
+    expect(badges("将夜")).toEqual(["订阅中"]);
+    expect(badges("遮天")).toEqual(["缺集"]);
+    expect(badges("沙丘")).toEqual([]);
+
+    // 两个角标要分得开：缺集走告警色，订阅中走进行色。
+    const only = screen.getByText("遮天").closest(".poster-card")!;
+    expect(only.querySelector(".poster-badges .status")).toHaveClass("status-missing");
+  });
+
+  it("卡片下留年份与集数", async () => {
+    renderPage();
+    expect(await screen.findByText("凡人修仙传")).toBeInTheDocument();
+
+    expect(screen.getByText("2020 · 94/120 集")).toBeInTheDocument();
+    expect(screen.getByText("2021")).toBeInTheDocument();
+  });
+
+  it("类型与完整度是分段筛选器，选中即写进地址", async () => {
+    renderPage();
+    expect(await screen.findByText("凡人修仙传")).toBeInTheDocument();
+
+    const kinds = screen.getByRole("group", { name: "类型" });
+    expect(screen.getByRole("button", { name: "全部类型" })).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "剧集" }));
+    expect(kinds.querySelector('[aria-pressed="true"]')).toHaveTextContent("剧集");
+    expect(screen.getByRole("status")).toHaveTextContent("kind=tv");
+
+    // 「当前完整」以前传的是 complete，后端只有电影是这个值，剧集一个都筛不出来。
+    fireEvent.click(screen.getByRole("button", { name: "当前完整" }));
+    expect(screen.getByRole("status")).toHaveTextContent("status=current_complete");
+  });
+
+  it("Emby 媒体库选项由数据决定，保留下拉", async () => {
+    renderPage();
+    expect(await screen.findByText("凡人修仙传")).toBeInTheDocument();
+
+    const select = await screen.findByRole("combobox");
+    expect(select).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "动漫（14）" })).toBeInTheDocument();
+
+    fireEvent.change(select, { target: { value: "2" } });
+    expect(screen.getByRole("status")).toHaveTextContent("libraryId=2");
+  });
+});

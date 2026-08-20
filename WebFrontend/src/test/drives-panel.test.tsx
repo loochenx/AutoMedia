@@ -1,0 +1,116 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { IntegrationsPage } from "../pages/IntegrationsPage";
+
+const drive = {
+  id: "d1",
+  name: "我的115网盘",
+  loginApp: "android",
+  cookieConfigured: true,
+  capabilities: { account: "ok", files: "ok", folders: "ok", receiveHistory: "ok" },
+};
+
+function response(payload: unknown) {
+  return new Response(JSON.stringify(payload), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function renderPanel(drives: unknown[]) {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const path = String(input);
+    if (path === "/api/v1/drives") return response(drives);
+    if (path === "/api/v1/drives/115/risk-status") return response([]);
+    return response({});
+  }));
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={["/integrations?tab=115"]}>
+        <IntegrationsPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+describe("115 网盘面板", () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it("添加表单收在弹窗里，不常驻页面", async () => {
+    renderPanel([drive]);
+    expect(await screen.findByText("我的115网盘")).toBeInTheDocument();
+
+    expect(screen.queryByRole("dialog", { name: "添加 115 网盘" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "添加网盘" }));
+    expect(screen.getByRole("dialog", { name: "添加 115 网盘" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog", { name: "添加 115 网盘" })).not.toBeInTheDocument();
+  });
+
+  it("转存测试用弹窗表单，不再连着弹两次 prompt", async () => {
+    const prompt = vi.fn();
+    vi.stubGlobal("prompt", prompt);
+    renderPanel([drive]);
+    expect(await screen.findByText("我的115网盘")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "转存/离线测试" }));
+
+    expect(prompt).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "我的115网盘 · 转存/离线测试" })).toBeInTheDocument();
+    // 两个值同时可见可改，都填齐了才让提交。
+    const submit = screen.getByRole("button", { name: "提交测试" });
+    expect(submit).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("分享 / ed2k / magnet 链接"), { target: { value: "https://115.com/s/abc" } });
+    expect(submit).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("目标目录 ID"), { target: { value: "12345" } });
+    expect(submit).toBeEnabled();
+  });
+
+  it("没有网盘时依然能找到添加入口", async () => {
+    renderPanel([]);
+    expect(await screen.findByText("暂无网盘")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "添加网盘" })).toBeInTheDocument();
+  });
+
+  it("日常操作留在行内，危险操作收进更多菜单", async () => {
+    renderPanel([drive]);
+    expect(await screen.findByText("我的115网盘")).toBeInTheDocument();
+
+    ["重新扫码", "检查能力", "测试账号"].forEach((label) => {
+      expect(screen.getByRole("button", { name: label })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: "删除" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "转存/离线测试" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    expect(screen.getByRole("menuitem", { name: "转存/离线测试" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "删除" })).toBeInTheDocument();
+  });
+
+  it("凭证未配置时转存测试不可用", async () => {
+    renderPanel([{ ...drive, cookieConfigured: false }]);
+    expect(await screen.findByText("我的115网盘")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    expect(screen.getByRole("menuitem", { name: "转存/离线测试" })).toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: "删除" })).toBeEnabled();
+  });
+
+  it("网盘行把操作放在自己的一行里，不和身份信息抢宽度", async () => {
+    renderPanel([drive]);
+    const row = (await screen.findByText("我的115网盘")).closest("article");
+
+    expect(row).toHaveClass("drive-row");
+    expect(row?.querySelector(".drive-actions")).toContainElement(
+      screen.getByRole("button", { name: "检查能力" }),
+    );
+    expect(row?.querySelector(".drive-credential")).toContainElement(
+      screen.getByRole("button", { name: "重新扫码" }),
+    );
+  });
+});

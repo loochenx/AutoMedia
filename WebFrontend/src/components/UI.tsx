@@ -100,6 +100,40 @@ export function Dialog({
 }
 
 /**
+ * A filter whose options are few, short and fixed. Laid out like `.tabs`, but
+ * it selects a value rather than a view, so every option stays visible and
+ * choosing one costs a single click instead of opening a `<select>`.
+ * Data-driven filters keep the `<select>`: their option list grows with the
+ * user's data and would wrap the bar into several rows.
+ */
+export function SegmentedFilter({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  options: Array<[value: string, label: string]>;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className="segmented" role="group" aria-label={label}>
+      {options.map(([option, text]) => (
+        <button
+          key={option}
+          type="button"
+          aria-pressed={option === value}
+          onClick={() => onChange(option)}
+        >
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/**
  * Overflow menu for actions that should stay out of reach: page-level
  * destructive ones sit here instead of next to the buttons people use daily.
  */
@@ -108,7 +142,7 @@ export function MoreMenu({
   items,
 }: {
   label?: string;
-  items: Array<{ key: string; label: string; icon?: ReactNode; danger?: boolean; onSelect: () => void }>;
+  items: Array<{ key: string; label: string; icon?: ReactNode; danger?: boolean; disabled?: boolean; onSelect: () => void }>;
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement | null>(null);
@@ -116,7 +150,7 @@ export function MoreMenu({
 
   useEffect(() => {
     if (!open) return;
-    (list.current?.querySelector("button") as HTMLButtonElement | null)?.focus();
+    (list.current?.querySelector("button:not(:disabled)") as HTMLButtonElement | null)?.focus();
     const clicked = (event: MouseEvent) => {
       if (!box.current?.contains(event.target as Node)) setOpen(false);
     };
@@ -125,7 +159,7 @@ export function MoreMenu({
   }, [open]);
 
   const move = (from: HTMLElement, step: number) => {
-    const buttons = Array.from(list.current?.querySelectorAll("button") || []);
+    const buttons = Array.from(list.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") || []);
     const next = buttons[(buttons.indexOf(from as HTMLButtonElement) + step + buttons.length) % buttons.length];
     next?.focus();
   };
@@ -154,6 +188,7 @@ export function MoreMenu({
               key={item.key}
               role="menuitem"
               className={item.danger ? "danger" : undefined}
+              disabled={item.disabled}
               onClick={() => { setOpen(false); item.onSelect(); }}
             >
               {item.icon}{item.label}

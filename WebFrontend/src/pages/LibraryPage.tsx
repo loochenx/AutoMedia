@@ -3,11 +3,20 @@ import { Search } from "lucide-react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { PosterImage } from "../components/PosterImage";
-import { Empty, ErrorState, ImeInput, Loading, PageHeader, Status } from "../components/UI";
+import { Empty, ErrorState, ImeInput, Loading, PageHeader, SegmentedFilter, Status } from "../components/UI";
 import { useFilters } from "../hooks";
 import type { CursorPage } from "../types";
 import { detailUrl, legacyDetailUrl } from "./detailNav";
-import { episodeProgress, mediaStatus } from "./libraryParts";
+import { episodeSummary, mediaBadges } from "./libraryParts";
+
+const kinds: Array<[string, string]> = [["", "全部类型"], ["movie", "电影"], ["tv", "剧集"]];
+// 后端的 read_status 只有 complete（仅电影）/ importing / in_library / partial /
+// current_complete 五种。原来「当前完整」传的是 complete，筛出来全是电影；「存在缺集」
+// 和「部分入库」传的又是同一个值，两个选项结果完全一样。分段筛选器会把它们并排摆出来，
+// 所以这里按后端真实取值对齐。
+const completeness: Array<[string, string]> = [
+  ["", "全部完整度"], ["current_complete", "当前完整"], ["partial", "部分入库"], ["in_library", "未追更"],
+];
 
 export function LibraryPage() {
   const [params, setParams] = useSearchParams();
@@ -48,7 +57,7 @@ export function LibraryPage() {
       <PageHeader
         title="媒体库"
       />
-      <div className="filter-bar">
+      <div className="filter-bar library-filters">
         <label className="filter-search">
           <Search size={16} />
           <ImeInput
@@ -57,9 +66,7 @@ export function LibraryPage() {
             placeholder="搜索标题"
           />
         </label>
-        <select value={filters.kind} onChange={(event) => update("kind", event.target.value)}>
-          <option value="">全部类型</option><option value="movie">电影</option><option value="tv">剧集</option>
-        </select>
+        {/* Emby 媒体库随用户自己的库增减，选项还带着计数，做成分段会把筛选条撑成好几行。 */}
         <select value={filters.libraryId} onChange={(event) => update("libraryId", event.target.value)}>
           <option value="">全部 Emby 媒体库</option>
           {(libraries.data || []).map((library) => (
@@ -68,20 +75,23 @@ export function LibraryPage() {
             </option>
           ))}
         </select>
-        <select value={filters.status} onChange={(event) => update("status", event.target.value)}>
-          <option value="">全部完整度</option><option value="complete">当前完整</option><option value="partial">部分入库</option><option value="missing">存在缺集</option>
-        </select>
+        <SegmentedFilter label="类型" value={filters.kind} options={kinds} onChange={(value) => update("kind", value)} />
+        <SegmentedFilter label="完整度" value={filters.status} options={completeness} onChange={(value) => update("status", value)} />
       </div>
       {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty>暂无媒体</Empty> : (
-        <section className="media-list">
+        <section className="poster-grid">
           {list.data.items.map((item: any) => (
-            <button className="media-row clickable" key={item.id} onClick={() => navigate(detailUrl("/library", item.id, params))}>
-              <div className="media-thumb"><PosterImage src={item.posterURL} title={item.title} /></div>
-              <div className="media-main">
-                <div><strong>{item.title}</strong><p>{item.libraryName || "Emby"} · {item.productionYear || "年份未知"}</p></div>
-                <Status value={item.status || "complete"} label={mediaStatus(item)} />
-                <span className="episode-progress">{item.kind === "tv" ? episodeProgress(item) : "电影"}</span>
+            <button className="poster-card" key={item.id} onClick={() => navigate(detailUrl("/library", item.id, params))}>
+              <div className="poster">
+                <PosterImage src={item.posterURL} title={item.title} variant="card" />
+                <div className="poster-badges">
+                  {mediaBadges(item).map((badge) => (
+                    <Status key={badge.value} value={badge.value} label={badge.label} />
+                  ))}
+                </div>
               </div>
+              <strong>{item.title}</strong>
+              <span>{[item.productionYear || "年份未知", item.kind === "tv" ? episodeSummary(item) : null].filter(Boolean).join(" · ")}</span>
             </button>
           ))}
         </section>
