@@ -4,7 +4,13 @@ from contextvars import ContextVar, Token
 from typing import Optional
 
 from app.config import AppConfig, CredentialStore, env_setting
-from app.db import CloudDriveRepo, Database, MediaServerRepo, SubscriptionRepo
+from app.db import (
+    CloudDriveRepo,
+    Database,
+    MediaServerRepo,
+    StrmOrphanRepo,
+    SubscriptionRepo,
+)
 from app.job_center import JobCenter, JobReadModel
 from app.resource_catalog import ResourceCatalog
 from app.services.notify import NotifyRouter
@@ -57,6 +63,7 @@ class AppServices:
         self.db_cloud_repo = CloudDriveRepo(self.db_conn)
         self.db_media_repo = MediaServerRepo(self.db_conn)
         self.db_subscription_repo = SubscriptionRepo(self.db_conn)
+        self.db_strm_orphan_repo = StrmOrphanRepo(self.db_conn)
         pipeline_subscriptions = SubscriptionRepo(self.pipeline_conn)
         pipeline_drives = CloudDriveRepo(self.pipeline_conn)
         pipeline_media = MediaServerRepo(self.pipeline_conn)

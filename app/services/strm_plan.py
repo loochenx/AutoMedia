@@ -1,0 +1,183 @@
+"""Compare the 115 media folder against the local STRM tree.
+
+The cloud folder is the authority here, not the database and not the disk.
+Every video file under the configured ``targetDir`` should have exactly one
+``.strm`` beside it locally; a local ``.strm`` with no video behind it is dead
+weight that Emby still lists as a playable episode.  Rebuilding from the cloud
+therefore repairs three things the existing sweep cannot: files this service
+never wrote, files whose cloud path moved, and files that are simply missing.
+
+Nothing here writes to the media tree — a plan is data.  Deciding to act on it
+is the caller's job.
+"""
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
+
+from app.services.organizer import VIDEO_EXTENSIONS
+from app.services.pan115 import CloudFile
+from app.services.strm import build_strm_url, parse_redirect_url
+
+# What the plan says should happen to one local path.
+ACTION_IDENTICAL = "identical"   # already correct, leave it alone
+ACTION_REWRITE = "rewrite"       # ours, but the URL changed
+ACTION_TAKEOVER = "takeover"     # written by another tool, we would claim it
+ACTION_CREATE = "create"         # no local file yet
+
+ORPHAN_MISSING = "missing_cloud_file"  # our URL shape, cloud file is gone
+ORPHAN_RELOCATED = "relocated"         # cloud file exists, under a new local name
+ORPHAN_FOREIGN = "foreign"             # another tool's file, unknown target
+
+
+@dataclass
+class StrmPlanEntry:
+    cloud_path: str
+    local_path: Path
+    content: str
+    action: str
+
+
+@dataclass
+class StrmPlan:
+    entries: List[StrmPlanEntry] = field(default_factory=list)
+    orphans: List[Dict[str, str]] = field(default_factory=list)
+    # Two cloud videos that differ only by container map onto one .strm; acting
+    # on either would silently drop the other, so they are reported, not chosen.
+    conflicts: List[Dict[str, str]] = field(default_factory=list)
+    skipped_no_pickcode: int = 0
+
+    def counts(self) -> Dict[str, int]:
+        tally = {
+            ACTION_IDENTICAL: 0, ACTION_REWRITE: 0,
+            ACTION_TAKEOVER: 0, ACTION_CREATE: 0,
+        }
+        for entry in self.entries:
+            tally[entry.action] += 1
+        tally["orphan"] = len(self.orphans)
+        tally["conflict"] = len(self.conflicts)
+        return tally
+
+
+async def walk_cloud(
+    client: Any,
+    root: str,
+    *,
+    on_directory: Optional[Callable[[int, str], Awaitable[None]]] = None,
+    max_directories: int = 5000,
+) -> List[CloudFile]:
+    """Every video file under ``root``, found by listing one directory at a time.
+
+    115's own recursive export endpoint answers 200 with an empty body, so the
+    walk is the only way to get the pickcodes this plan is built from.  Listing
+    runs at read priority, well behind playback in the guard's queue.
+    """
+    pending = [root.rstrip("/") or "/"]
+    seen: Set[str] = set()
+    videos: List[CloudFile] = []
+    visited = 0
+    while pending:
+        path = pending.pop(0)
+        if path in seen:
+            continue
+        seen.add(path)
+        if visited >= max_directories:
+            raise RuntimeError(f"云端目录超过 {max_directories} 个，已停止遍历")
+        # strict: an empty listing must mean "empty", never "the call failed" —
+        # the difference decides whether local files are called orphans.
+        items = await client.list(path, strict=True)
+        visited += 1
+        for item in items:
+            if item.is_directory:
+                pending.append(item.path)
+            elif Path(item.name).suffix.lower() in VIDEO_EXTENSIONS:
+                videos.append(item)
+        if on_directory:
+            await on_directory(visited, path)
+    return videos
+
+
+def build_plan(
+    cloud_files: List[CloudFile],
+    *,
+    target_root: str,
+    local_root: Path,
+    base_url: str,
+    drive_id: str,
+) -> StrmPlan:
+    prefix = "/" + target_root.strip("/")
+    resolved_root = local_root.resolve()
+    plan = StrmPlan()
+    expected: Dict[Path, str] = {}
+
+    for item in cloud_files:
+        if not item.pickcode:
+            # Without a pickcode the redirect cannot resolve the file, and a
+            # .strm that 404s is worse than one that does not exist.
+            plan.skipped_no_pickcode += 1
+            continue
+        if not item.path.startswith(prefix + "/"):
+            continue
+        relative = item.path[len(prefix):].lstrip("/")
+        local_path = (local_root / relative).with_suffix(".strm")
+        if resolved_root not in local_path.resolve().parents:
+            continue
+        if local_path in expected:
+            plan.conflicts.append({
+                "path": str(local_path),
+                "cloudPath": item.path,
+                "otherCloudPath": expected[local_path],
+            })
+            continue
+        expected[local_path] = item.path
+        content = build_strm_url(base_url, item.path, item.pickcode, drive_id)
+        plan.entries.append(StrmPlanEntry(
+            cloud_path=item.path,
+            local_path=local_path,
+            content=content,
+            action=_classify(local_path, content),
+        ))
+
+    cloud_paths = set(expected.values())
+    for path in sorted(local_root.rglob("*.strm")):
+        if path in expected:
+            continue
+        plan.orphans.append({
+            "path": str(path),
+            **_orphan_detail(path, cloud_paths),
+        })
+    return plan
+
+
+def _classify(local_path: Path, content: str) -> str:
+    try:
+        current = local_path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return ACTION_CREATE if not local_path.exists() else ACTION_TAKEOVER
+    if current == content:
+        return ACTION_IDENTICAL
+    return ACTION_REWRITE if parse_redirect_url(current) else ACTION_TAKEOVER
+
+
+def _orphan_detail(path: Path, cloud_paths: Set[str]) -> Dict[str, str]:
+    """Say why a local file has no cloud file behind it, as far as we can tell.
+
+    Only our own URL shape carries a cloud path we can check.  Another tool's
+    .strm may well point at a working file outside our media folder, so it is
+    reported as unverified rather than presented as safe to delete.
+    """
+    try:
+        current = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return {"cloudPath": "", "reason": ORPHAN_FOREIGN}
+    params = parse_redirect_url(current)
+    if not params:
+        return {"cloudPath": "", "reason": ORPHAN_FOREIGN}
+    cloud_path = params[0]
+    # Still in the cloud set means the file is fine but now lives under a
+    # different local name — the plan creates that one, so this copy is a
+    # leftover and deleting it is the safest case of the three.
+    return {
+        "cloudPath": cloud_path,
+        "reason": ORPHAN_RELOCATED if cloud_path in cloud_paths else ORPHAN_MISSING,
+    }

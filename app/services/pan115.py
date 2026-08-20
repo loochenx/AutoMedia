@@ -529,6 +529,9 @@ class CloudFile:
         }
 
 class Pan115Client:
+    # 115 caps a directory listing at 1000 rows per page.
+    LIST_PAGE_SIZE = 1000
+
     def __init__(self, instance_id: str, name: str, config: Dict[str, Any], proxy: Optional[str] = None,
                  conn: Optional[sqlite3.Connection] = None):
         self.instance_id = instance_id
@@ -600,46 +603,74 @@ class Pan115Client:
             pass
         return response
 
-    async def list(self, path: str) -> List[CloudFile]:
+    async def list(self, path: str, *, strict: bool = False) -> List[CloudFile]:
+        """List one directory, following 115's pagination to the last page.
+
+        `strict` turns a provider-side failure into an exception instead of an
+        empty list: callers that decide what to delete must be able to tell
+        "this directory is empty" apart from "this listing did not come back".
+        """
         headers = self._browser_headers()
         clean_p = (path or "").replace("/根目录", "").strip()
         if not clean_p.startswith("/") and clean_p != "":
             clean_p = "/" + clean_p
         cid = await self.get_dir_id(clean_p)
 
-        resp = await self._request(
-            "GET",
-            "https://webapi.115.com/files",
-            params={"aid": "1", "cid": cid, "show_dir": "1", "limit": "1000"},
-            headers=headers,
-            cache_key=f"list:{cid}",
-            cache_ttl=110,
-        )
-        try:
-            r = resp.json()
-        except (ValueError, TypeError) as exc:
-            raise Pan115DirectoryResponseError() from exc
-        if not isinstance(r, dict):
-            raise Pan115DirectoryResponseError()
-        if not r.get("state"):
-            logger.error(f"115 list error for {path}: {r.get('error') or r.get('message')}")
-            return []
+        files: List[CloudFile] = []
+        offset = 0
+        while True:
+            resp = await self._request(
+                "GET",
+                "https://webapi.115.com/files",
+                params={
+                    "aid": "1",
+                    "cid": cid,
+                    "show_dir": "1",
+                    "limit": str(self.LIST_PAGE_SIZE),
+                    "offset": str(offset),
+                },
+                headers=headers,
+                # The offset belongs in the key: without it page 2 would be
+                # served page 1 out of the cache and the walk would never end.
+                cache_key=f"list:{cid}:{offset}",
+                cache_ttl=110,
+            )
+            try:
+                r = resp.json()
+            except (ValueError, TypeError) as exc:
+                raise Pan115DirectoryResponseError() from exc
+            if not isinstance(r, dict):
+                raise Pan115DirectoryResponseError()
+            if not r.get("state"):
+                logger.error(f"115 list error for {path}: {r.get('error') or r.get('message')}")
+                # A page that fails halfway would otherwise look like a shorter
+                # directory, which is exactly the lie a caller must not be told.
+                if strict or offset:
+                    raise Pan115DirectoryResponseError()
+                return []
 
-        files = []
-        for row in r.get("data", []):
-            is_dir = "fid" not in row or str(row.get("file_type", "")) == "0"
-            fid = str(row.get("fid") or row.get("cid"))
-            fname = str(row.get("n") or "")
-            fsize = int(row.get("s") or 0)
-            fpath = clean_p.rstrip("/") + "/" + fname
-            files.append(CloudFile(
-                id=fid,
-                name=fname,
-                path=fpath,
-                size=fsize,
-                is_directory=is_dir,
-                pickcode=row.get("pc", "")
-            ))
+            rows = r.get("data") or []
+            if not isinstance(rows, list):
+                raise Pan115DirectoryResponseError()
+            for row in rows:
+                is_dir = "fid" not in row or str(row.get("file_type", "")) == "0"
+                fid = str(row.get("fid") or row.get("cid"))
+                fname = str(row.get("n") or "")
+                fsize = int(row.get("s") or 0)
+                fpath = clean_p.rstrip("/") + "/" + fname
+                files.append(CloudFile(
+                    id=fid,
+                    name=fname,
+                    path=fpath,
+                    size=fsize,
+                    is_directory=is_dir,
+                    pickcode=row.get("pc", "")
+                ))
+
+            offset += len(rows)
+            total = int(r.get("count") or 0)
+            if len(rows) < self.LIST_PAGE_SIZE or offset >= total:
+                break
         return files
 
     async def folders(self, cid: str = "0") -> Dict[str, Any]:
@@ -787,33 +818,6 @@ class Pan115Client:
             raise Exception("115 direct link missing URL in response")
         _store_direct_link(self.instance_id, pickcode, agent, url)
         return url
-
-    async def export_tree(self, root_path: str) -> List[CloudFile]:
-        headers = self._apply_cookie({})
-        resp = await self._request(
-            "GET",
-            "https://webapi.115.com/files/get_dir",
-            params={"path": root_path},
-            headers=headers,
-            cache_key=f"tree:{root_path}",
-            cache_ttl=120,
-        )
-        r = resp.json()
-        if not r.get("state"):
-            logger.error(f"115 exportTree error: {r.get('message')}")
-            return []
-        files = []
-        for row in r.get("data", {}).get("files", []):
-            files.append(CloudFile(
-                id=row["file_id"],
-                name=row["file_name"],
-                path=row.get("path") or (root_path.rstrip("/") + "/" + row["file_name"]),
-                size=int(row.get("file_size") or 0),
-                is_directory=row.get("is_dir", False),
-                modified_at=row.get("mtime"),
-                pickcode=row.get("pick_code")
-            ))
-        return files
 
     @staticmethod
     def _directory_id(payload: Dict[str, Any]) -> Optional[str]:

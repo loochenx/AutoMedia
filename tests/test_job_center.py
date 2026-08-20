@@ -7,12 +7,14 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from app.db import Database, SubscriptionRepo
+from app.db import Database, StrmOrphanRepo, SubscriptionRepo
 from app.domain import TaskState, resource_share_hash
 from app.job_center import JobCenter, JobReadModel, JobStore, _JobDeferred
+from app.job_center.constants import LANE_KINDS
 from app.pipeline_store import PipelineStore, iso, utcnow
 from app.resource_catalog import ResourceCatalog
-from app.services.strm import parse_redirect_url, verify_signature
+from app.services.pan115 import CloudFile
+from app.services.strm import build_strm_url, parse_redirect_url, verify_signature
 
 
 def database(tmp_path):
@@ -975,6 +977,98 @@ def test_strm_rebuild_repoints_our_files_and_leaves_foreign_ones_alone(tmp_path)
     before = ours.stat().st_mtime_ns
     asyncio.run(center._strm_rebuild(center.store.get(job_id)))
     assert ours.stat().st_mtime_ns == before
+
+
+def _generate_center(tmp_path, connection, tree):
+    """带 115 目录的作业中心：全量生成的取材方是云端，不是本地也不是库。"""
+    media_root = tmp_path / "media"
+    (media_root / "剧集" / "某剧" / "Season 1").mkdir(parents=True)
+
+    class Drive:
+        async def list(self, path, *, strict=False):
+            return tree.get(path, [])
+
+    pipeline = SimpleNamespace(
+        config=SimpleNamespace(
+            redirectBaseURL="https://media.example.com",
+            localMediaRoot=str(media_root),
+            targetDir="/Media",
+        ),
+        _default_drive=lambda: ({"id": "drive-a"}, Drive()),
+    )
+    return media_root, JobCenter(connection, pipeline, SimpleNamespace())
+
+
+def _cloud(path, *, directory=False, pickcode="pc"):
+    return CloudFile(
+        id=path, name=path.rsplit("/", 1)[-1], path=path, size=0,
+        is_directory=directory, pickcode="" if directory else pickcode,
+    )
+
+
+def test_strm_generate_previews_the_cloud_tree_and_records_orphans(tmp_path):
+    connection = database(tmp_path)
+    season_cloud = "/Media/剧集/某剧/Season 1"
+    media_root, center = _generate_center(tmp_path, connection, {
+        "/Media": [_cloud("/Media/剧集", directory=True)],
+        "/Media/剧集": [_cloud("/Media/剧集/某剧", directory=True)],
+        "/Media/剧集/某剧": [_cloud(f"{season_cloud}", directory=True)],
+        season_cloud: [
+            _cloud(f"{season_cloud}/S01E01.mkv", pickcode="p1"),
+            _cloud(f"{season_cloud}/S01E02.mkv", pickcode="p2"),
+        ],
+    })
+    season = media_root / "剧集" / "某剧" / "Season 1"
+    (season / "S01E01.strm").write_text(
+        build_strm_url("https://media.example.com", f"{season_cloud}/S01E01.mkv",
+                       "p1", "drive-a"),
+        encoding="utf-8",
+    )
+    orphan = season / "S01E99.strm"
+    orphan.write_text(
+        build_strm_url("https://media.example.com", f"{season_cloud}/S01E99.mkv",
+                       "p99", "drive-a"),
+        encoding="utf-8",
+    )
+
+    job_id = center.enqueue_strm_generate()["jobId"]
+    asyncio.run(center._strm_generate(center.store.get(job_id)))
+
+    # 预览只报数，一个媒体文件都不写。
+    assert not (season / "S01E02.strm").exists()
+    assert orphan.exists()
+    detail = center.store.events(job_id)[-1]["detail"]
+    assert "一致 1 个" in detail and "缺失 1 个" in detail and "本地孤儿 1 个" in detail
+
+    listed = StrmOrphanRepo(connection).fetch_all()
+    assert [row["path"] for row in listed] == [str(orphan)]
+    assert listed[0]["cloud_path"] == f"{season_cloud}/S01E99.mkv"
+    connection.close()
+
+
+def test_strm_generate_aborts_when_the_cloud_folder_looks_empty(tmp_path):
+    """空的云端目录多半是没读到，而不是真的没有——绝不能据此生成孤儿清单。"""
+    connection = database(tmp_path)
+    media_root, center = _generate_center(tmp_path, connection, {"/Media": []})
+    stale = media_root / "剧集" / "某剧" / "Season 1" / "S01E01.strm"
+    stale.write_text("http://x/redirect?path=%2Fa.mkv&pickcode=p", encoding="utf-8")
+
+    job_id = center.enqueue_strm_generate()["jobId"]
+    with pytest.raises(RuntimeError, match="已中止"):
+        asyncio.run(center._strm_generate(center.store.get(job_id)))
+    assert StrmOrphanRepo(connection).fetch_all() == []
+    connection.close()
+
+
+def test_strm_generate_runs_in_the_system_lane_and_deduplicates(tmp_path):
+    connection = database(tmp_path)
+    _, center = _generate_center(tmp_path, connection, {})
+    assert "strm_generate" in LANE_KINDS["system"]
+    first = center.enqueue_strm_generate()
+    second = center.enqueue_strm_generate()
+    assert second["jobId"] == first["jobId"]
+    assert second["deduplicated"] is True
+    connection.close()
 
 
 @pytest.mark.parametrize("base_url", ["", "http://127.0.0.1:11580"])

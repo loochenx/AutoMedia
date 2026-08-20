@@ -1078,7 +1078,11 @@ class Database:
 from app.repositories import (  # noqa: E402
     CloudDriveRepo,
     MediaServerRepo,
+    StrmOrphanRepo,
     SubscriptionRepo,
 )
 
-__all__ = ["Database", "CloudDriveRepo", "MediaServerRepo", "SubscriptionRepo"]
+__all__ = [
+    "Database", "CloudDriveRepo", "MediaServerRepo", "SubscriptionRepo",
+    "StrmOrphanRepo",
+]

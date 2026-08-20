@@ -876,3 +876,68 @@ def test_tmdb_host_is_offered_as_a_closed_choice_with_its_own_proxy_switch(monke
             main.services.config.tmdbUseProxy,
         ) = restore
         client.__exit__(None, None, None)
+
+
+def test_strm_orphan_cleanup_only_touches_what_the_last_scan_listed(monkeypatch, tmp_path):
+    """删文件的入口只认三样：在快照里、在媒体根下、是 .strm。"""
+    client, headers = _client(monkeypatch)
+    try:
+        media_root = tmp_path / "media"
+        (media_root / "剧集").mkdir(parents=True)
+        monkeypatch.setattr(main.services.config, "localMediaRoot", str(media_root))
+        repo = main.services.db_strm_orphan_repo
+
+        orphan = media_root / "剧集" / "旧集.strm"
+        orphan.write_text("http://x/redirect?path=%2Fa.mkv&pickcode=p", encoding="utf-8")
+        # 快照里也列着，但它不是 STRM：媒体文件不能从这个入口消失。
+        video = media_root / "剧集" / "真片.mkv"
+        video.write_text("binary", encoding="utf-8")
+        outside = tmp_path / "别处.strm"
+        outside.write_text("x", encoding="utf-8")
+        repo.replace_all("scan-1", [
+            {"path": str(orphan)}, {"path": str(video)}, {"path": str(outside)},
+        ])
+
+        listed = client.get("/api/v1/system/strm/orphans").json()["items"]
+        assert {item["path"] for item in listed} == {
+            str(orphan), str(video), str(outside)
+        }
+
+        never_scanned = media_root / "剧集" / "没扫到.strm"
+        never_scanned.write_text("x", encoding="utf-8")
+        result = client.post(
+            "/api/v1/system/strm/orphans/delete",
+            json={"paths": [
+                str(orphan), str(video), str(outside), str(never_scanned),
+            ]},
+            headers=headers,
+        ).json()
+
+        assert result["deleted"] == 1
+        assert not orphan.exists()
+        assert video.exists() and outside.exists() and never_scanned.exists()
+        assert set(result["rejected"]) == {
+            str(video), str(outside), str(never_scanned)
+        }
+        # 删掉的那条要从快照里消失，剩下的原样留着。
+        assert {row["path"] for row in repo.fetch_all()} == {str(video), str(outside)}
+        repo.replace_all("scan-1", [])
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_metadata_rebuild_accepts_a_force_flag(monkeypatch):
+    client, headers = _client(monkeypatch)
+    try:
+        calls = []
+        monkeypatch.setattr(
+            main.services.jobs, "enqueue_metadata_scrape",
+            lambda **kwargs: calls.append(kwargs) or {"jobId": "j"},
+        )
+        client.post("/api/v1/system/metadata/rebuild", headers=headers)
+        client.post(
+            "/api/v1/system/metadata/rebuild", json={"force": True}, headers=headers
+        )
+        assert [item["force"] for item in calls] == [False, True]
+    finally:
+        client.__exit__(None, None, None)

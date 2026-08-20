@@ -1,0 +1,105 @@
+import { useQuery } from "@tanstack/react-query";
+import { Trash2 } from "lucide-react";
+import { useState } from "react";
+import { api, post } from "../api";
+import { useActionFeedback } from "../hooks";
+import { strmOrphanReasonLabel } from "../uiLabels";
+import { Drawer } from "./Drawer";
+import { ActionNotice, Empty, ErrorState, Loading } from "./UI";
+
+type Orphan = {
+  path: string;
+  cloudPath: string;
+  reason: string;
+  detectedAt: string;
+};
+
+/**
+ * 本地有、云端没有的 STRM。Emby 照样把它们列成可播放的剧集，点开才报错，
+ * 所以清单要能看，也要能删——但删哪些由人决定：`foreign` 那一类可能指向
+ * 我们管不着的另一个网盘目录，默认不勾。
+ */
+export function StrmOrphanDrawer({ onClose }: { onClose: () => void }) {
+  const action = useActionFeedback();
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const orphans = useQuery({
+    queryKey: ["strm-orphans"],
+    queryFn: () => api<{ items: Orphan[] }>("/api/v1/system/strm/orphans"),
+  });
+
+  const items = orphans.data?.items || [];
+  const safe = items.filter((item) => item.reason !== "foreign");
+  const toggle = (path: string) => setSelected((current) => {
+    const next = new Set(current);
+    if (!next.delete(path)) next.add(path);
+    return next;
+  });
+  const remove = () => {
+    const paths = [...selected];
+    if (!paths.length) return;
+    if (!confirm(`将从 NAS 删除 ${paths.length} 个 STRM 文件，媒体文件不受影响。继续？`)) return;
+    void action.run(async () => {
+      const result = await post<{ deleted: number; rejected: string[] }>(
+        "/api/v1/system/strm/orphans/delete", { paths },
+      );
+      setSelected(new Set());
+      await orphans.refetch();
+      return result;
+    }, (result) => result.rejected.length
+      ? `已删除 ${result.deleted} 个，${result.rejected.length} 个被拒绝`
+      : `已删除 ${result.deleted} 个 STRM 文件`);
+  };
+
+  return (
+    <Drawer
+      title="STRM 孤儿清单"
+      onClose={onClose}
+      actions={
+        <button
+          className="danger"
+          disabled={action.busy || !selected.size}
+          onClick={remove}
+        >
+          <Trash2 size={16} />删除所选（{selected.size}）
+        </button>
+      }
+    >
+      <ActionNotice feedback={action.feedback} />
+      {orphans.isLoading && <Loading />}
+      {orphans.error && <ErrorState error={orphans.error} />}
+      {!orphans.isLoading && !orphans.error && !items.length && (
+        <Empty>没有孤儿文件。跑一次「全量生成（预览）」会刷新这份清单。</Empty>
+      )}
+      {!!items.length && (
+        <>
+          <div className="button-row">
+            <button
+              type="button"
+              disabled={!safe.length}
+              onClick={() => setSelected(new Set(safe.map((item) => item.path)))}
+            >
+              选中可安全删除的 {safe.length} 个
+            </button>
+            <button type="button" disabled={!selected.size} onClick={() => setSelected(new Set())}>
+              取消选择
+            </button>
+          </div>
+          <div className="list">
+            {items.map((item) => (
+              <label className="list-row" key={item.path}>
+                <input
+                  type="checkbox"
+                  checked={selected.has(item.path)}
+                  onChange={() => toggle(item.path)}
+                />
+                <strong className="break-all">{item.path}</strong>
+                <span>{strmOrphanReasonLabel(item.reason)}</span>
+                {item.cloudPath && <span className="break-all">{item.cloudPath}</span>}
+              </label>
+            ))}
+          </div>
+        </>
+      )}
+    </Drawer>
+  );
+}

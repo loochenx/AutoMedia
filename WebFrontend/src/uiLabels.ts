@@ -200,3 +200,16 @@ export function tmdbHostOptions(choices?: string[] | null, current?: string | nu
   if (current && !options.includes(current)) options.push(current);
   return options;
 }
+
+// 孤儿 STRM 的三种成因。删不删由用户决定，所以文案要说清「凭什么这么判断」，
+// 而不只是给个分类名。
+const STRM_ORPHAN_REASONS: Record<string, string> = {
+  relocated: "云端文件已换名字",
+  missing_cloud_file: "云端已无此文件",
+  foreign: "非本服务写入",
+};
+
+export function strmOrphanReasonLabel(value?: string | null): string {
+  if (!value) return "未知";
+  return STRM_ORPHAN_REASONS[value] || value;
+}

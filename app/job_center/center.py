@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
+from app.db import StrmOrphanRepo
 from app.pipeline_store import iso, utcnow
 from app.services.pan115 import (
     Pan115AccessCodeError,
@@ -30,6 +31,7 @@ from app.services.strm import (
     is_loopback_base_url,
     parse_redirect_url,
 )
+from app.services.strm_plan import build_plan, walk_cloud
 
 from .constants import (
     TELEGRAM_SYNC_TIMEOUT_SECONDS,
@@ -304,6 +306,21 @@ class JobCenter:
             priority=20, metadata={}, progress_total=1, progress_unit="文件",
         ))
 
+    def enqueue_strm_generate(self, source: str = "manual") -> Dict[str, Any]:
+        """Preview a full rebuild driven by the 115 media folder.
+
+        Unlike ``strm_rebuild``, which can only rewrite files that already
+        exist, this walks the cloud and reports what the local tree is missing,
+        what points somewhere stale, and what has nothing behind it any more.
+        It writes no media files.
+        """
+        return self._public(self.store.enqueue(
+            module="system", kind="strm_generate", title="全量生成 STRM（预览）",
+            source=source, target_type="strm_library", target_id="all",
+            mode="preview", priority=20, metadata={},
+            progress_total=1, progress_unit="目录",
+        ))
+
     def enqueue_metadata_scrape(
         self,
         *,
@@ -433,6 +450,7 @@ class JobCenter:
             "telegram_index_clear": self._index_clear,
             "batch_retry": self._batch_retry,
             "strm_rebuild": self._strm_rebuild,
+            "strm_generate": self._strm_generate,
             "metadata_scrape": self._metadata_scrape,
             "resource_link_check": self._resource_link_check,
             "resource_permanent_recheck": self._resource_permanent_recheck,
@@ -1209,6 +1227,70 @@ class JobCenter:
         )
         if errors:
             raise RuntimeError(f"{errors} 个 STRM 文件重建失败")
+
+    async def _strm_generate(self, job: Dict[str, Any]) -> None:
+        """Diff the whole local STRM tree against the 115 media folder.
+
+        `strm_rebuild` can only ever fix files that already exist: it reads
+        each one, re-signs what it finds and writes it back.  Anything the
+        local tree never had, or has under a stale path, is invisible to it.
+        The cloud folder knows all of that, and carries the pickcodes a STRM
+        URL is built from, so it — not the database, not the disk — is the
+        source a full rebuild has to start from.
+
+        This run writes nothing to the media tree.  It records what it found so
+        the numbers can be looked at before anything acts on them.
+        """
+        config = self.pipeline.config
+        base_url = str(getattr(config, "redirectBaseURL", "") or "").strip()
+        if not base_url:
+            raise RuntimeError("请先在配置中心填写公开重定向地址")
+        if is_loopback_base_url(base_url):
+            raise RuntimeError("公开重定向地址是本机回环地址，播放器无法访问")
+        root = Path(str(getattr(config, "localMediaRoot", "") or "").strip())
+        if not root.is_dir():
+            raise RuntimeError("媒体库本地根目录不存在")
+        target_dir = str(getattr(config, "targetDir", "") or "").strip()
+        if not target_dir:
+            raise RuntimeError("请先在配置中心填写云端媒体目录")
+
+        drive, client = self.pipeline._default_drive()
+        target_root = "/" + target_dir.strip("/")
+        self.store.progress(job["id"], "strm", f"正在遍历 {target_root}", 0, 1)
+
+        async def on_directory(visited: int, path: str) -> None:
+            self._checkpoint(job["id"])
+            if visited % 5 == 0:
+                self.store.progress(
+                    job["id"], "strm", f"已遍历 {visited} 个云端目录", visited, visited + 1,
+                )
+            await asyncio.sleep(0)
+
+        cloud_files = await walk_cloud(client, target_root, on_directory=on_directory)
+        if not cloud_files:
+            raise RuntimeError(f"{target_root} 下没有找到任何视频文件，已中止")
+
+        plan = build_plan(
+            cloud_files, target_root=target_root, local_root=root,
+            base_url=base_url, drive_id=drive["id"],
+        )
+        StrmOrphanRepo(self.conn).replace_all(job["id"], plan.orphans)
+
+        counts = plan.counts()
+        summary = (
+            f"云端 {len(cloud_files)} 个视频："
+            f"一致 {counts['identical']} 个，"
+            f"需更新 {counts['rewrite']} 个，"
+            f"待接管 {counts['takeover']} 个，"
+            f"缺失 {counts['create']} 个；"
+            f"本地孤儿 {counts['orphan']} 个"
+        )
+        if counts["conflict"]:
+            summary += f"，同名冲突 {counts['conflict']} 个"
+        if plan.skipped_no_pickcode:
+            summary += f"，无 pickcode 跳过 {plan.skipped_no_pickcode} 个"
+        total = len(plan.entries)
+        self.store.progress(job["id"], "strm", summary, total, total)
 
     def _scrape_targets(self, root: Path) -> List[Dict[str, Any]]:
         """Every folder under the media root that names a TMDB id.

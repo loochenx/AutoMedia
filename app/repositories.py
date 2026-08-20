@@ -248,3 +248,52 @@ class SubscriptionRepo:
                 (1 if best_version else 0, quality, resolution, start_episode, category, aliases, id)
             )
 
+
+
+class StrmOrphanRepo:
+    """The local ``.strm`` files a full generate found no cloud file behind.
+
+    Written wholesale by each preview and read by the maintenance drawer, so a
+    row here always describes the most recent scan and never an older one.
+    """
+
+    def __init__(self, conn: sqlite3.Connection = None):
+        self.conn = conn or Database.get_connection()
+
+    def replace_all(self, scan_id: str, orphans: List[Dict[str, str]]) -> None:
+        detected_at = datetime.now().isoformat()
+        with self.conn:
+            self.conn.execute("DELETE FROM strm_orphan")
+            self.conn.executemany(
+                """INSERT INTO strm_orphan (path, cloud_path, reason, scan_id, detected_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                [
+                    (
+                        item["path"],
+                        item.get("cloudPath") or "",
+                        item.get("reason") or "missing_cloud_file",
+                        scan_id,
+                        detected_at,
+                    )
+                    for item in orphans
+                ],
+            )
+
+    def fetch_all(self) -> List[Dict[str, Any]]:
+        cursor = self.conn.execute(
+            "SELECT * FROM strm_orphan ORDER BY path"
+        )
+        return [dict(row) for row in cursor.fetchall()]
+
+    def contains(self, path: str) -> bool:
+        return self.conn.execute(
+            "SELECT 1 FROM strm_orphan WHERE path = ?", (path,)
+        ).fetchone() is not None
+
+    def forget(self, paths: List[str]) -> None:
+        if not paths:
+            return
+        with self.conn:
+            self.conn.executemany(
+                "DELETE FROM strm_orphan WHERE path = ?", [(path,) for path in paths]
+            )

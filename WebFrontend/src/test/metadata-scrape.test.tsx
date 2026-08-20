@@ -40,16 +40,14 @@ function wrap(children: React.ReactNode, entry: string, path?: string) {
 describe("刮削入口", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-  it("运行设置里能整库重建元数据", async () => {
-    const calls = stubFetch({ "/api/v1/settings": {}, "/api/v1/drives": [] });
+  it("运行设置里不再有库级维护按钮", async () => {
+    stubFetch({ "/api/v1/settings": {}, "/api/v1/drives": [] });
     wrap(<ConfigurationPage />, "/config?section=runtime&tab=paths");
 
-    const button = await screen.findByRole("button", { name: "重建元数据" });
-    fireEvent.click(button);
-    await waitFor(() => expect(calls).toContainEqual({
-      path: "/api/v1/system/metadata/rebuild", method: "POST",
-    }));
-    expect(await screen.findByText("已开始重建媒体元数据")).toBeInTheDocument();
+    await screen.findByText("115 临时目录");
+    // 这两个动作排的是作业，归任务中心的「维护」菜单。
+    expect(screen.queryByRole("button", { name: "重建元数据" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "重建 STRM" })).toBeNull();
   });
 
   it("媒体详情页能重刮单条，匹配不到 TMDB 时不给入口", async () => {

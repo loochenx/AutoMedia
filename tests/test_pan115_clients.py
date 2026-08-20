@@ -277,11 +277,6 @@ def test_pan115_read_write_and_share_surface(monkeypatch):
             }]})
         if url.endswith("/app/chrome/downurl"):
             return reply({"state": True, "data": "encoded-response"})
-        if url.endswith("/files/get_dir"):
-            return reply({"state": True, "data": {"files": [{
-                "file_id": "f3", "file_name": "tree.mkv", "file_size": "30",
-                "is_dir": False, "pick_code": "pc3",
-            }]}})
         if url.endswith("/files/add"):
             return reply({"state": True, "cid": "new-cid"})
         if url.endswith("/share/snap"):
@@ -309,7 +304,6 @@ def test_pan115_read_write_and_share_surface(monkeypatch):
     assert folders["folders"][0]["cid"] == "d1"
     assert asyncio.run(client.search("video"))[0].pickcode == "pc2"
     assert asyncio.run(client.direct_link("pc", "/x")) == "https://download.invalid/file"
-    assert asyncio.run(client.export_tree("/Media"))[0].name == "tree.mkv"
     assert asyncio.run(client.get_dir_id("/Media")) == "cid"
     assert asyncio.run(client.mkdir("0", "Media")) == "new-cid"
     assert asyncio.run(client.ensure_dir_id("/Media")) == "cid"
@@ -796,3 +790,62 @@ def test_a_missing_directory_answer_is_never_cached(monkeypatch):
     assert Pan115Client._cacheable_directory_response(reply(payload)) is False
     payload["id"] = "3477474351563933283"
     assert Pan115Client._cacheable_directory_response(reply(payload)) is True
+
+
+def test_pan115_list_follows_pagination(monkeypatch):
+    """A directory past the 1000-row page cap must come back whole."""
+    client = Pan115Client("drive-paged", "115", {"cookie": "UID=test"})
+    monkeypatch.setattr(Pan115Client, "LIST_PAGE_SIZE", 2)
+    seen: list[str] = []
+
+    async def request(_method, url, **kwargs):
+        if url.endswith("/files/getid"):
+            return reply({"state": True, "id": "cid"})
+        offset = int(kwargs["params"]["offset"])
+        seen.append(kwargs["cache_key"])
+        rows = [
+            {"fid": f"f{index}", "n": f"ep{index}.mkv", "s": "10",
+             "file_type": "1", "pc": f"pc{index}"}
+            for index in range(offset, min(offset + 2, 5))
+        ]
+        return reply({"state": True, "count": 5, "data": rows})
+
+    monkeypatch.setattr(client, "_request", request)
+    listed = asyncio.run(client.list("/Media"))
+    assert [item.name for item in listed] == [f"ep{index}.mkv" for index in range(5)]
+    # Each page needs its own cache key, or page two is served page one.
+    assert seen == ["list:cid:0", "list:cid:2", "list:cid:4"]
+
+
+def test_pan115_list_refuses_to_truncate_on_a_failed_page(monkeypatch):
+    """Half a listing must raise: callers would read it as "these files are gone"."""
+    client = Pan115Client("drive-paged-fail", "115", {"cookie": "UID=test"})
+    monkeypatch.setattr(Pan115Client, "LIST_PAGE_SIZE", 2)
+
+    async def request(_method, url, **kwargs):
+        if url.endswith("/files/getid"):
+            return reply({"state": True, "id": "cid"})
+        if int(kwargs["params"]["offset"]):
+            return reply({"state": False, "message": "busy"})
+        return reply({"state": True, "count": 5, "data": [
+            {"fid": "f0", "n": "ep0.mkv", "s": "10", "file_type": "1", "pc": "pc0"},
+            {"fid": "f1", "n": "ep1.mkv", "s": "10", "file_type": "1", "pc": "pc1"},
+        ]})
+
+    monkeypatch.setattr(client, "_request", request)
+    with pytest.raises(Pan115DirectoryResponseError):
+        asyncio.run(client.list("/Media"))
+
+
+def test_pan115_list_strict_rejects_an_empty_failed_listing(monkeypatch):
+    client = Pan115Client("drive-strict", "115", {"cookie": "UID=test"})
+
+    async def request(_method, url, **_kwargs):
+        if url.endswith("/files/getid"):
+            return reply({"state": True, "id": "cid"})
+        return reply({"state": False, "message": "busy"})
+
+    monkeypatch.setattr(client, "_request", request)
+    assert asyncio.run(client.list("/Media")) == []
+    with pytest.raises(Pan115DirectoryResponseError):
+        asyncio.run(client.list("/Media", strict=True))
