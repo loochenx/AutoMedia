@@ -31,7 +31,7 @@ from app.services.strm import (
     is_loopback_base_url,
     parse_redirect_url,
 )
-from app.services.strm_plan import build_plan, walk_cloud
+from app.services.strm_plan import APPLY_SAFE, APPLY_TAKEOVER, build_plan, walk_cloud
 
 from .constants import (
     TELEGRAM_SYNC_TIMEOUT_SECONDS,
@@ -306,18 +306,42 @@ class JobCenter:
             priority=20, metadata={}, progress_total=1, progress_unit="文件",
         ))
 
-    def enqueue_strm_generate(self, source: str = "manual") -> Dict[str, Any]:
-        """Preview a full rebuild driven by the 115 media folder.
+    GENERATE_MODES = ("preview", "apply", "takeover")
+    GENERATE_TITLES = {
+        "preview": "全量生成 STRM（预览）",
+        "apply": "全量生成 STRM",
+        "takeover": "接管 STRM",
+    }
+
+    def enqueue_strm_generate(
+        self,
+        source: str = "manual",
+        *,
+        mode: str = "preview",
+        subpath: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Rebuild — or first just describe — the local tree from the 115 folder.
 
         Unlike ``strm_rebuild``, which can only rewrite files that already
-        exist, this walks the cloud and reports what the local tree is missing,
+        exist, this walks the cloud and sees what the local tree is missing,
         what points somewhere stale, and what has nothing behind it any more.
-        It writes no media files.
+
+        ``preview`` writes no media files.  ``apply`` repairs only what this
+        service wrote or never wrote at all; ``takeover`` additionally claims
+        files another tool wrote, which is a decision about who owns the
+        library rather than a repair, so it takes its own mode.  ``subpath``
+        limits the whole run to one folder under the cloud media directory —
+        enough to try a takeover on a single show before committing to it.
         """
+        if mode not in self.GENERATE_MODES:
+            raise ValueError(f"unsupported generate mode: {mode}")
+        scope = (subpath or "").strip().strip("/")
         return self._public(self.store.enqueue(
-            module="system", kind="strm_generate", title="全量生成 STRM（预览）",
-            source=source, target_type="strm_library", target_id="all",
-            mode="preview", priority=20, metadata={},
+            module="system", kind="strm_generate",
+            title=self.GENERATE_TITLES[mode],
+            source=source, target_type="strm_library", target_id=scope or "all",
+            mode=mode, priority=20,
+            metadata={"subpath": scope} if scope else {},
             progress_total=1, progress_unit="目录",
         ))
 
@@ -1238,8 +1262,10 @@ class JobCenter:
         URL is built from, so it — not the database, not the disk — is the
         source a full rebuild has to start from.
 
-        This run writes nothing to the media tree.  It records what it found so
-        the numbers can be looked at before anything acts on them.
+        In ``preview`` this writes nothing to the media tree and records what it
+        found, so the numbers can be looked at before anything acts on them.
+        The write modes act on that same plan, rebuilt from a fresh walk — a
+        stored plan says what was true when it ran, not what is true now.
         """
         config = self.pipeline.config
         base_url = str(getattr(config, "redirectBaseURL", "") or "").strip()
@@ -1254,9 +1280,12 @@ class JobCenter:
         if not target_dir:
             raise RuntimeError("请先在配置中心填写云端媒体目录")
 
+        mode = str(job.get("mode") or "preview")
+        scope = str(_json(job["metadata_json"]).get("subpath") or "").strip("/")
         drive, client = self.pipeline._default_drive()
         target_root = "/" + target_dir.strip("/")
-        self.store.progress(job["id"], "strm", f"正在遍历 {target_root}", 0, 1)
+        walk_root = f"{target_root}/{scope}" if scope else target_root
+        self.store.progress(job["id"], "strm", f"正在遍历 {walk_root}", 0, 1)
 
         async def on_directory(visited: int, path: str) -> None:
             self._checkpoint(job["id"])
@@ -1266,15 +1295,22 @@ class JobCenter:
                 )
             await asyncio.sleep(0)
 
-        cloud_files = await walk_cloud(client, target_root, on_directory=on_directory)
+        cloud_files = await walk_cloud(client, walk_root, on_directory=on_directory)
         if not cloud_files:
-            raise RuntimeError(f"{target_root} 下没有找到任何视频文件，已中止")
+            # An empty answer here would mark the whole local tree as orphaned
+            # and, in a write mode, hand every file to the takeover pile.  A
+            # media folder is never legitimately empty, so stop instead.
+            raise RuntimeError(f"{walk_root} 下没有找到任何视频文件，已中止")
 
         plan = build_plan(
             cloud_files, target_root=target_root, local_root=root,
             base_url=base_url, drive_id=drive["id"],
+            orphan_root=(root / scope) if scope else None,
         )
-        StrmOrphanRepo(self.conn).replace_all(job["id"], plan.orphans)
+        if not scope:
+            # A scoped run saw one folder; letting it replace the snapshot would
+            # drop every orphan outside that folder from the cleanup list.
+            StrmOrphanRepo(self.conn).replace_all(job["id"], plan.orphans)
 
         counts = plan.counts()
         summary = (
@@ -1289,8 +1325,40 @@ class JobCenter:
             summary += f"，同名冲突 {counts['conflict']} 个"
         if plan.skipped_no_pickcode:
             summary += f"，无 pickcode 跳过 {plan.skipped_no_pickcode} 个"
+        if scope:
+            summary = f"{walk_root}：{summary}"
         total = len(plan.entries)
-        self.store.progress(job["id"], "strm", summary, total, total)
+        if mode == "preview":
+            self.store.progress(job["id"], "strm", summary, total, total)
+            return
+
+        allowed = APPLY_TAKEOVER if mode == "takeover" else APPLY_SAFE
+        todo = [entry for entry in plan.entries if entry.action in allowed]
+        written = failed = 0
+        self.store.progress(
+            job["id"], "strm", f"{summary}；开始写入 {len(todo)} 个", 0, len(todo),
+        )
+        for index, entry in enumerate(todo, 1):
+            self._checkpoint(job["id"])
+            try:
+                entry.local_path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_text(entry.local_path, entry.content)
+                written += 1
+            except OSError:
+                logger.exception("Writing STRM %s failed", entry.local_path)
+                failed += 1
+            if index % 50 == 0 or index == len(todo):
+                self.store.progress(
+                    job["id"], "strm", f"已写入 {index}/{len(todo)} 个",
+                    index, len(todo),
+                )
+                await asyncio.sleep(0)
+        summary += f"；本次写入 {written} 个"
+        if failed:
+            summary += f"，失败 {failed} 个"
+        self.store.progress(job["id"], "strm", summary, len(todo), len(todo))
+        if failed:
+            raise RuntimeError(f"{failed} 个 STRM 文件写入失败")
 
     def _scrape_targets(self, root: Path) -> List[Dict[str, Any]]:
         """Every folder under the media root that names a TMDB id.

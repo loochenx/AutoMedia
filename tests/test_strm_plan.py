@@ -79,10 +79,10 @@ def test_walk_cloud_refuses_an_unbounded_tree():
         asyncio.run(walk_cloud(FakeDrive(tree), "/Media", max_directories=3))
 
 
-def _plan(cloud_files, local_root):
+def _plan(cloud_files, local_root, orphan_root=None):
     return build_plan(
         cloud_files, target_root="/Media", local_root=local_root,
-        base_url=BASE, drive_id=DRIVE,
+        base_url=BASE, drive_id=DRIVE, orphan_root=orphan_root,
     )
 
 
@@ -171,3 +171,32 @@ def test_plan_ignores_cloud_files_outside_the_media_folder(tmp_path):
     root.mkdir()
     plan = _plan([node("/别处/某片.mkv", pickcode="p1")], root)
     assert plan.entries == []
+
+
+def test_orphan_scan_stays_inside_the_scope_it_was_given(tmp_path):
+    """只比对了一个目录，就不能替整棵树宣布哪些文件是孤儿。"""
+    root = tmp_path / "media"
+    scoped = root / "剧集" / "某剧"
+    scoped.mkdir(parents=True)
+    (root / "剧集" / "别的剧").mkdir(parents=True)
+    inside = scoped / "多余.strm"
+    inside.write_text(build_strm_url(BASE, "/Media/剧集/某剧/多余.mkv", "p9", DRIVE),
+                      encoding="utf-8")
+    outside = root / "剧集" / "别的剧" / "多余.strm"
+    outside.write_text("http://127.0.0.1:1152/play115/abc", encoding="utf-8")
+
+    files = [node("/Media/剧集/某剧/S01E01.mkv", pickcode="p1")]
+    assert {row["path"] for row in _plan(files, root).orphans} == {
+        str(inside), str(outside),
+    }
+    assert [row["path"] for row in _plan(files, root, scoped).orphans] == [str(inside)]
+
+
+def test_orphan_scan_tolerates_a_scope_with_no_local_folder_yet(tmp_path):
+    """云端有、本地还没有这个目录时，计划照样要算得出来。"""
+    root = tmp_path / "media"
+    root.mkdir()
+    files = [node("/Media/剧集/新剧/S01E01.mkv", pickcode="p1")]
+    plan = _plan(files, root, root / "剧集" / "新剧")
+    assert [entry.action for entry in plan.entries] == [ACTION_CREATE]
+    assert plan.orphans == []

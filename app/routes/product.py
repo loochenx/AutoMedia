@@ -218,6 +218,11 @@ class StrmOrphanCleanup(BaseModel):
     paths: List[str]
 
 
+class StrmGenerate(BaseModel):
+    mode: str = "preview"
+    subpath: Optional[str] = None
+
+
 def create_router(services: Any) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
 
@@ -663,9 +668,19 @@ def create_router(services: Any) -> APIRouter:
         return services.jobs.enqueue_strm_rebuild("manual")
 
     @router.post("/system/strm/generate")
-    async def generate_strm(response: Response):
+    async def generate_strm(response: Response, payload: Optional[StrmGenerate] = None):
+        """Walk the 115 media folder and, in a write mode, act on the diff.
+
+        ``takeover`` claims .strm files another tool wrote, so it stays a
+        deliberate request rather than a default: nothing in the UI sends it.
+        """
+        mode = (payload.mode if payload else "preview") or "preview"
+        if mode not in services.jobs.GENERATE_MODES:
+            raise HTTPException(status_code=400, detail="不支持的生成模式")
         response.status_code = 202
-        return services.jobs.enqueue_strm_generate("manual")
+        return services.jobs.enqueue_strm_generate(
+            "manual", mode=mode, subpath=payload.subpath if payload else None,
+        )
 
     @router.get("/system/strm/orphans")
     async def list_strm_orphans():

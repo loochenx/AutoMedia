@@ -56,8 +56,19 @@ describe("STRM 维护入口", () => {
     await openMaintenance();
     fireEvent.click(screen.getByRole("menuitem", { name: "全量生成 STRM（预览）" }));
     await waitFor(() => expect(calls).toContainEqual({
-      path: "/api/v1/system/strm/generate", method: "POST", body: null,
+      path: "/api/v1/system/strm/generate", method: "POST",
+      body: JSON.stringify({ mode: "preview" }),
     }));
+
+    // 写入档要先问一句，而且只发 apply——接管别的工具的文件界面上没有入口。
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    await openMaintenance();
+    fireEvent.click(screen.getByRole("menuitem", { name: "全量生成 STRM（写入）" }));
+    await waitFor(() => expect(calls).toContainEqual({
+      path: "/api/v1/system/strm/generate", method: "POST",
+      body: JSON.stringify({ mode: "apply" }),
+    }));
+    expect(calls.every((call) => !String(call.body).includes("takeover"))).toBe(true);
 
     await openMaintenance();
     fireEvent.click(screen.getByRole("menuitem", { name: "重建元数据" }));

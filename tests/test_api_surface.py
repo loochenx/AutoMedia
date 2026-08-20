@@ -941,3 +941,37 @@ def test_metadata_rebuild_accepts_a_force_flag(monkeypatch):
         assert [item["force"] for item in calls] == [False, True]
     finally:
         client.__exit__(None, None, None)
+
+
+def test_strm_generate_passes_the_mode_through_and_rejects_unknown_ones(monkeypatch):
+    """接管是单独一档，别的字符串一律不认——写入路径不接受即兴参数。"""
+    client, headers = _client(monkeypatch)
+    try:
+        calls = []
+        monkeypatch.setattr(
+            main.services.jobs, "enqueue_strm_generate",
+            lambda source, **kwargs: calls.append(kwargs) or {"jobId": "j"},
+        )
+        assert client.post(
+            "/api/v1/system/strm/generate", headers=headers,
+        ).status_code == 202
+        client.post(
+            "/api/v1/system/strm/generate",
+            json={"mode": "apply"}, headers=headers,
+        )
+        client.post(
+            "/api/v1/system/strm/generate",
+            json={"mode": "takeover", "subpath": "剧集/某剧"}, headers=headers,
+        )
+        assert [(item["mode"], item["subpath"]) for item in calls] == [
+            ("preview", None), ("apply", None), ("takeover", "剧集/某剧"),
+        ]
+
+        refused = client.post(
+            "/api/v1/system/strm/generate",
+            json={"mode": "wipe"}, headers=headers,
+        )
+        assert refused.status_code == 400
+        assert len(calls) == 3
+    finally:
+        client.__exit__(None, None, None)

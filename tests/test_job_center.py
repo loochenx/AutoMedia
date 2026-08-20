@@ -1216,3 +1216,106 @@ def test_metadata_scrape_surfaces_per_item_failures(tmp_path):
     # 刷新在抛错之前发出：已经落盘的部分仍要让 Emby 看见。
     assert refreshes
     connection.close()
+
+
+def _mixed_generate_center(tmp_path, connection):
+    """四种情形各一份：一致、地址过期、别的工具写的、本地根本没有。"""
+    season_cloud = "/Media/剧集/某剧/Season 1"
+    media_root, center = _generate_center(tmp_path, connection, {
+        "/Media": [_cloud("/Media/剧集", directory=True)],
+        "/Media/剧集": [_cloud("/Media/剧集/某剧", directory=True)],
+        "/Media/剧集/某剧": [_cloud(season_cloud, directory=True)],
+        season_cloud: [
+            _cloud(f"{season_cloud}/S01E0{n}.mkv", pickcode=f"p{n}") for n in (1, 2, 3, 4)
+        ],
+    })
+    season = media_root / "剧集" / "某剧" / "Season 1"
+    def url(episode, pickcode):
+        return build_strm_url(
+            "https://media.example.com", f"{season_cloud}/S01E0{episode}.mkv",
+            pickcode, "drive-a",
+        )
+
+    (season / "S01E01.strm").write_text(url(1, "p1"), encoding="utf-8")
+    (season / "S01E02.strm").write_text(url(2, "stale"), encoding="utf-8")
+    (season / "S01E03.strm").write_text(
+        "http://127.0.0.1:1152/play115/abc", encoding="utf-8",
+    )
+    return season, center, url
+
+
+def test_strm_generate_apply_leaves_another_tools_files_alone(tmp_path):
+    """写入只修本服务写过的和压根没有的，别人的 STRM 不是它的。"""
+    connection = database(tmp_path)
+    season, center, url = _mixed_generate_center(tmp_path, connection)
+    identical = (season / "S01E01.strm").stat().st_mtime_ns
+
+    job_id = center.enqueue_strm_generate(mode="apply")["jobId"]
+    asyncio.run(center._strm_generate(center.store.get(job_id)))
+
+    assert (season / "S01E01.strm").stat().st_mtime_ns == identical
+    assert (season / "S01E02.strm").read_text(encoding="utf-8") == url(2, "p2")
+    assert (season / "S01E03.strm").read_text(encoding="utf-8") == \
+        "http://127.0.0.1:1152/play115/abc"
+    assert (season / "S01E04.strm").read_text(encoding="utf-8") == url(4, "p4")
+    assert "本次写入 2 个" in center.store.events(job_id)[-1]["detail"]
+    connection.close()
+
+
+def test_strm_generate_takeover_claims_the_other_tools_files(tmp_path):
+    connection = database(tmp_path)
+    season, center, url = _mixed_generate_center(tmp_path, connection)
+
+    job_id = center.enqueue_strm_generate(mode="takeover")["jobId"]
+    asyncio.run(center._strm_generate(center.store.get(job_id)))
+
+    assert (season / "S01E03.strm").read_text(encoding="utf-8") == url(3, "p3")
+    assert "本次写入 3 个" in center.store.events(job_id)[-1]["detail"]
+    connection.close()
+
+
+def test_strm_generate_scope_does_not_shrink_the_orphan_list(tmp_path):
+    """只跑了一个目录的那次，没资格改写整库的孤儿清单。"""
+    connection = database(tmp_path)
+    other_cloud = "/Media/剧集/别的剧/Season 1"
+    season_cloud = "/Media/剧集/某剧/Season 1"
+    media_root, center = _generate_center(tmp_path, connection, {
+        "/Media": [_cloud("/Media/剧集", directory=True)],
+        "/Media/剧集": [
+            _cloud("/Media/剧集/某剧", directory=True),
+            _cloud("/Media/剧集/别的剧", directory=True),
+        ],
+        "/Media/剧集/某剧": [_cloud(season_cloud, directory=True)],
+        "/Media/剧集/别的剧": [_cloud(other_cloud, directory=True)],
+        season_cloud: [_cloud(f"{season_cloud}/S01E01.mkv", pickcode="p1")],
+        other_cloud: [_cloud(f"{other_cloud}/S01E01.mkv", pickcode="q1")],
+    })
+    outside = media_root / "剧集" / "别的剧" / "Season 1"
+    outside.mkdir(parents=True)
+    orphan = outside / "S01E99.strm"
+    orphan.write_text(
+        build_strm_url("https://media.example.com", f"{other_cloud}/S01E99.mkv",
+                       "q99", "drive-a"),
+        encoding="utf-8",
+    )
+
+    full = center.enqueue_strm_generate()["jobId"]
+    asyncio.run(center._strm_generate(center.store.get(full)))
+    assert [row["path"] for row in StrmOrphanRepo(connection).fetch_all()] == [str(orphan)]
+
+    scoped = center.enqueue_strm_generate(mode="apply", subpath="剧集/某剧")["jobId"]
+    job = center.store.get(scoped)
+    assert job["target_id"] == "剧集/某剧"
+    asyncio.run(center._strm_generate(job))
+
+    assert [row["path"] for row in StrmOrphanRepo(connection).fetch_all()] == [str(orphan)]
+    assert "/Media/剧集/某剧：" in center.store.events(scoped)[-1]["detail"]
+    connection.close()
+
+
+def test_strm_generate_rejects_an_unknown_mode(tmp_path):
+    connection = database(tmp_path)
+    _, center = _generate_center(tmp_path, connection, {})
+    with pytest.raises(ValueError, match="unsupported generate mode"):
+        center.enqueue_strm_generate(mode="delete-everything")
+    connection.close()

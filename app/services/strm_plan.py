@@ -29,6 +29,12 @@ ORPHAN_MISSING = "missing_cloud_file"  # our URL shape, cloud file is gone
 ORPHAN_RELOCATED = "relocated"         # cloud file exists, under a new local name
 ORPHAN_FOREIGN = "foreign"             # another tool's file, unknown target
 
+# What a write run is allowed to touch.  Repairing a file this service wrote
+# and claiming one another tool wrote are different decisions with different
+# blast radii, so taking over is never part of the default set.
+APPLY_SAFE = frozenset({ACTION_REWRITE, ACTION_CREATE})
+APPLY_TAKEOVER = frozenset({ACTION_REWRITE, ACTION_CREATE, ACTION_TAKEOVER})
+
 
 @dataclass
 class StrmPlanEntry:
@@ -104,7 +110,15 @@ def build_plan(
     local_root: Path,
     base_url: str,
     drive_id: str,
+    orphan_root: Optional[Path] = None,
 ) -> StrmPlan:
+    """Diff ``cloud_files`` against the local tree under ``local_root``.
+
+    ``orphan_root`` narrows the orphan scan for a run that only walked part of
+    the cloud folder.  It has to: a scoped walk knows nothing about the rest of
+    the library, and scanning the whole tree would report every file outside
+    the scope as having no cloud file behind it.
+    """
     prefix = "/" + target_root.strip("/")
     resolved_root = local_root.resolve()
     plan = StrmPlan()
@@ -139,7 +153,10 @@ def build_plan(
         ))
 
     cloud_paths = set(expected.values())
-    for path in sorted(local_root.rglob("*.strm")):
+    scan_root = orphan_root or local_root
+    if not scan_root.is_dir():
+        return plan
+    for path in sorted(scan_root.rglob("*.strm")):
         if path in expected:
             continue
         plan.orphans.append({

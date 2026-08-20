@@ -119,7 +119,23 @@ export function JobsPage() {
                   disabled: action.busy,
                   onSelect: () => maintain(
                     "/api/v1/system/strm/generate", "已开始比对 115 媒体目录",
+                    { mode: "preview" },
                   ),
+                },
+                {
+                  key: "strm-generate-apply",
+                  label: "全量生成 STRM（写入）",
+                  icon: <Wand2 size={16} />,
+                  disabled: action.busy,
+                  onSelect: () => {
+                    // 写入只补齐缺失、修正本服务自己写过的文件；接管别的工具
+                    // 写入的 STRM 是另一回事，界面上不给这个入口。
+                    if (!confirm("将按 115 媒体目录补齐缺失的 STRM 并修正地址过期的。其它工具写入的文件不会被改动，继续？")) return;
+                    maintain(
+                      "/api/v1/system/strm/generate", "已开始生成 STRM",
+                      { mode: "apply" },
+                    );
+                  },
                 },
                 {
                   key: "strm-orphans",
