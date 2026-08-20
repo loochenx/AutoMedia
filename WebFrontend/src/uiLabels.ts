@@ -181,3 +181,13 @@ export function dateTimeLabel(value?: string | null): string {
   const date = new Date(value);
   return Number.isNaN(date.valueOf()) ? value : date.toLocaleString("zh-CN");
 }
+
+export function tmdbHostLabel(value?: string | null): string {
+  if (!value) return "—";
+  const known: Record<string, string> = {
+    "https://api.tmdb.org/3": "api.tmdb.org（官方备用域名，国内可直连）",
+    "https://api.themoviedb.org/3": "api.themoviedb.org（官方主域名）",
+  };
+  // 一个不在名单里的值只可能来自手改 config.json，原样列出来，别让下拉把它吃掉。
+  return known[value] || `${value}（自定义）`;
+}

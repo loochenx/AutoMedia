@@ -12,6 +12,7 @@ import app.main as main
 import app.routes.integrations as integrations_routes
 from app.config import AppConfig, CredentialStore
 from app.domain import TaskState, resource_share_hash
+from app.runtime import AppServices
 from app.services.strm import sign
 
 
@@ -273,7 +274,14 @@ def test_missing_emby_poster_returns_controlled_404(monkeypatch):
 def test_target_dir_persists_and_blank_secrets_are_preserved(monkeypatch):
     CredentialStore.set("tmdb.api_key", "keep-tmdb")
     CredentialStore.set("telegram.bot.token", "keep-telegram")
-    monkeypatch.setattr(main.services, "reload_config", lambda: setattr(main.services, "config", AppConfig.load()))
+    # Patch the class, not main.services: that is a ServiceProxy, so an
+    # attribute set on it shadows the live AppServices for the rest of the
+    # session — monkeypatch's undo puts a dead instance's bound method back
+    # on the proxy, and every later reload_config() then updates an object
+    # nobody reads.
+    monkeypatch.setattr(
+        AppServices, "reload_config", lambda self: setattr(self, "config", AppConfig.load())
+    )
     client, csrf = authenticated_client(monkeypatch)
     try:
         response = client.post("/api/v1/settings", headers={"X-CSRF-Token": csrf}, json={"redirectBaseURL": "https://media.example.com", "pansouAPIAddress": None, "monitoredTgChannels": None, "strReplaceRules": [], "httpProxy": None, "tempDir": "/incoming", "targetDir": "/custom-media", "scrapeMode": "emby", "enableTgNotify": True, "tmdbAPIKey": "", "tgBotToken": "", "tgChatId": "123"})

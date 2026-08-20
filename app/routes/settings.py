@@ -4,7 +4,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from app.config import CredentialStore
+from app.config import TMDB_API_BASE_URL_CHOICES, CredentialStore
 from app.services.pansou import PansouSearchEngine
 from app.services.settings import SettingsApplicationService
 from app.services.tmdb import TMDBClient
@@ -15,6 +15,7 @@ class SettingsSave(BaseModel):
     redirectBaseURL: Optional[str] = None
     embyBaseURL: Optional[str] = None
     tmdbAPIBaseURL: Optional[str] = None
+    tmdbUseProxy: Optional[bool] = None
     pansouAPIAddress: Optional[str] = None
     pansouToken: Optional[str] = None
     monitoredTgChannels: Optional[str] = None
@@ -63,6 +64,17 @@ def create_router(services: Any) -> APIRouter:
             "redirectBaseURL": services.config.redirectBaseURL,
             "embyBaseURL": services.config.embyBaseURL,
             "tmdbAPIBaseURL": services.config.tmdbAPIBaseURL,
+            # A value already in config.json that is not one of the two
+            # official hosts stays selectable instead of being dropped.
+            "tmdbAPIBaseURLChoices": sorted(
+                {*TMDB_API_BASE_URL_CHOICES, services.config.tmdbAPIBaseURL},
+                key=lambda url: (
+                    TMDB_API_BASE_URL_CHOICES.index(url)
+                    if url in TMDB_API_BASE_URL_CHOICES
+                    else len(TMDB_API_BASE_URL_CHOICES)
+                ),
+            ),
+            "tmdbUseProxy": services.config.tmdbUseProxy,
             "pansouAPIAddress": services.config.pansouAPIAddress,
             "pansouTokenConfigured": bool(CredentialStore.get("pansou.api_token")),
             "monitoredTgChannels": services.config.monitoredTgChannels,

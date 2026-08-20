@@ -38,6 +38,16 @@ DEFAULT_PANSOU_ADDRESS = "http://172.17.0.1:805"
 # proxy, and the field stays editable for anyone who needs the other host.
 DEFAULT_TMDB_API_BASE_URL = "https://api.tmdb.org/3"
 
+# The only two hostnames TMDB actually serves the API on.  The setting is a
+# choice between them rather than free text: a typo here silently kills every
+# metadata lookup, and there is no third valid answer.  A value already in
+# config.json that is not on this list still loads and still saves — the UI
+# carries it as an extra option instead of overwriting it.
+TMDB_API_BASE_URL_CHOICES = (
+    DEFAULT_TMDB_API_BASE_URL,
+    "https://api.themoviedb.org/3",
+)
+
 
 ENV_PREFIX = "MEDIAAUTO_"
 
@@ -130,6 +140,7 @@ class AppConfig:
                  embyBaseURL: str = "",
                  tmdbAPIKey: Optional[str] = None,
                  tmdbAPIBaseURL: str = DEFAULT_TMDB_API_BASE_URL,
+                 tmdbUseProxy: bool = True,
                  strReplaceRules: Optional[List[Dict[str, Any]]] = None,
                  pansouAPIAddress: Optional[str] = DEFAULT_PANSOU_ADDRESS,
                  monitoredTgChannels: Optional[str] = None,
@@ -145,6 +156,7 @@ class AppConfig:
         self.embyBaseURL = embyBaseURL
         self.tmdbAPIKey = tmdbAPIKey
         self.tmdbAPIBaseURL = tmdbAPIBaseURL or DEFAULT_TMDB_API_BASE_URL
+        self.tmdbUseProxy = tmdbUseProxy
         self.strReplaceRules = strReplaceRules or []
         self.pansouAPIAddress = pansouAPIAddress
         self.monitoredTgChannels = monitoredTgChannels
@@ -162,6 +174,7 @@ class AppConfig:
             "redirectBaseURL": self.redirectBaseURL,
             "embyBaseURL": self.embyBaseURL,
             "tmdbAPIBaseURL": self.tmdbAPIBaseURL,
+            "tmdbUseProxy": self.tmdbUseProxy,
             "strReplaceRules": self.strReplaceRules,
             "pansouAPIAddress": self.pansouAPIAddress,
             "monitoredTgChannels": self.monitoredTgChannels,
@@ -218,6 +231,9 @@ class AppConfig:
                 tmdbAPIBaseURL=data.get(
                     "tmdbAPIBaseURL", DEFAULT_TMDB_API_BASE_URL
                 ),
+                # Existing installs reached TMDB through the proxy whenever one
+                # was configured, so that stays the default.
+                tmdbUseProxy=bool(data.get("tmdbUseProxy", True)),
                 strReplaceRules=data.get("strReplaceRules", []),
                 pansouAPIAddress=data.get("pansouAPIAddress", DEFAULT_PANSOU_ADDRESS),
                 monitoredTgChannels=data.get("monitoredTgChannels"),

@@ -14,6 +14,7 @@ from app.config import (
     save_config_and_secrets,
 )
 from app.domain import TaskState
+from app.runtime import AppServices
 from app.services.settings import SettingsApplicationService
 
 
@@ -146,10 +147,11 @@ def test_subscription_archive_preserves_history_and_can_restore(monkeypatch):
 
 
 def test_settings_patch_is_partial_and_validation_is_all_or_nothing(monkeypatch):
+    # See test_api_auth: patching the ServiceProxy leaks past the test.
     monkeypatch.setattr(
-        main.services,
+        AppServices,
         "reload_config",
-        lambda: setattr(main.services, "config", AppConfig.load()),
+        lambda self: setattr(self, "config", AppConfig.load()),
     )
     client, csrf = authenticated_client(monkeypatch)
     headers = {"X-CSRF-Token": csrf}
@@ -304,3 +306,40 @@ def test_settings_service_secret_merge_clear_and_validation(monkeypatch):
         service.update({"tmdbAPIBaseURL": "https://api.themoviedb.org/3"})
     )
     assert target.tmdbAPIBaseURL == "https://api.themoviedb.org/3"
+
+
+def test_tmdb_proxy_toggle_decides_whether_the_client_gets_the_proxy(monkeypatch):
+    # api.tmdb.org answers directly, so routing TMDB through the shared HTTP
+    # proxy is a choice — and while it is on, a sleeping proxy machine takes
+    # metadata down with it.  The toggle has to reach the client, not just the
+    # config file.
+    for use_proxy, expected in ((True, "http://192.168.0.12:6152"), (False, None)):
+        services = AppServices.__new__(AppServices)
+        services.config = AppConfig(
+            httpProxy="http://192.168.0.12:6152",
+            tmdbUseProxy=use_proxy,
+        )
+        services.http_proxy = services.config.httpProxy
+        monkeypatch.setattr(
+            "app.runtime.CredentialStore.get", lambda key: "tmdb-key"
+        )
+        assert services._make_tmdb().proxy == expected
+
+
+def test_tmdb_proxy_preference_survives_a_config_round_trip(tmp_path, monkeypatch):
+    import json
+
+    from app.config import AppConfig, AppPaths
+
+    path = tmp_path / "config.json"
+    monkeypatch.setattr(AppPaths, "CONFIG", path)
+    monkeypatch.setattr("app.config.CredentialStore.get", lambda key: None)
+
+    # An install that predates the toggle keeps reaching TMDB through the proxy.
+    path.write_text(json.dumps({"httpProxy": "http://proxy:1080"}), encoding="utf-8")
+    assert AppConfig.load().tmdbUseProxy is True
+
+    path.write_text(
+        json.dumps({**AppConfig(tmdbUseProxy=False).to_dict()}), encoding="utf-8"
+    )
+    assert AppConfig.load().tmdbUseProxy is False

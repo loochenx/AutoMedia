@@ -14,6 +14,7 @@ CONFIG_FIELDS = {
     "redirectBaseURL",
     "embyBaseURL",
     "tmdbAPIBaseURL",
+    "tmdbUseProxy",
     "pansouAPIAddress",
     "monitoredTgChannels",
     "strReplaceRules",
@@ -90,6 +91,7 @@ class SettingsApplicationService:
             redirectBaseURL=config_values["redirectBaseURL"],
             embyBaseURL=config_values["embyBaseURL"],
             tmdbAPIBaseURL=config_values["tmdbAPIBaseURL"],
+            tmdbUseProxy=bool(config_values["tmdbUseProxy"]),
             strReplaceRules=config_values["strReplaceRules"],
             pansouAPIAddress=config_values["pansouAPIAddress"],
             monitoredTgChannels=config_values["monitoredTgChannels"],
@@ -107,8 +109,11 @@ class SettingsApplicationService:
 
         warning = None
         new_tmdb = str(values.get("tmdbAPIKey") or "").strip()
+        # Verify the key over the same route the running client will take, so
+        # a failing proxy toggle shows up here rather than at the next scrape.
+        tmdb_proxy = target.httpProxy if target.tmdbUseProxy else None
         if new_tmdb and not await TMDBClient(
-            new_tmdb, target.httpProxy, target.tmdbAPIBaseURL
+            new_tmdb, tmdb_proxy, target.tmdbAPIBaseURL
         ).ping():
             warning = "TMDB 连接验证失败，配置已保存，请检查 Key 或代理"
 

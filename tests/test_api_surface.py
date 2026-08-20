@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 import app.main as main
 import app.routes.integrations as integration_routes
 from app.domain import TaskState
+from app.runtime import AppServices
 
 
 def _client(monkeypatch):
@@ -448,7 +449,11 @@ def test_drive_and_server_crud_with_mocked_connection_checks(monkeypatch):
         "folders",
         AsyncMock(return_value={"currentCid": "0", "folders": [], "crumbs": []}),
     )
-    monkeypatch.setattr(main.services, "reload_config", lambda: None)
+    # Patch the class, not main.services: that is a ServiceProxy which drops
+    # its AppServices when the client shuts down, so an instance-level patch
+    # is undone into a bound method of an object nobody uses any more — and
+    # every later reload_config() then updates that dead object instead.
+    monkeypatch.setattr(AppServices, "reload_config", lambda self: None)
     client, headers = _client(monkeypatch)
     try:
         drive = client.post(
@@ -834,4 +839,40 @@ def test_telegram_management_api_success_paths(monkeypatch):
             f"/api/v1/telegram/channels/{channel['id']}", headers=headers
         ).status_code == 200
     finally:
+        client.__exit__(None, None, None)
+
+
+def test_tmdb_host_is_offered_as_a_closed_choice_with_its_own_proxy_switch(monkeypatch):
+    client, headers = _client(monkeypatch)
+    # services.config is a process-wide singleton; put it back so the rest of
+    # the suite does not inherit this test's TMDB settings.
+    restore = (
+        main.services.config.tmdbAPIBaseURL,
+        main.services.config.tmdbUseProxy,
+    )
+    try:
+        settings = client.get("/api/v1/settings").json()
+        # 前端把这一项做成下拉，选项由后端给，免得两边各存一份域名。
+        assert settings["tmdbAPIBaseURLChoices"] == [
+            "https://api.tmdb.org/3",
+            "https://api.themoviedb.org/3",
+        ]
+        assert settings["tmdbAPIBaseURL"] in settings["tmdbAPIBaseURLChoices"]
+        assert settings["tmdbUseProxy"] is True
+
+        assert client.patch(
+            "/api/v1/settings", json={"tmdbUseProxy": False}, headers=headers
+        ).status_code == 200
+        assert client.get("/api/v1/settings").json()["tmdbUseProxy"] is False
+
+        # 手改进 config.json 的自定义地址不能被下拉吞掉。
+        main.services.config.tmdbAPIBaseURL = "https://tmdb.example.com/3"
+        choices = client.get("/api/v1/settings").json()["tmdbAPIBaseURLChoices"]
+        assert choices[-1] == "https://tmdb.example.com/3"
+        assert len(choices) == 3
+    finally:
+        (
+            main.services.config.tmdbAPIBaseURL,
+            main.services.config.tmdbUseProxy,
+        ) = restore
         client.__exit__(None, None, None)

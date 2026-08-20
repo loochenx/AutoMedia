@@ -88,7 +88,8 @@ class AppServices:
         key = CredentialStore.get("tmdb.api_key")
         if not key:
             return None
-        return TMDBClient(key, self.http_proxy, self.config.tmdbAPIBaseURL)
+        proxy = self.http_proxy if self.config.tmdbUseProxy else None
+        return TMDBClient(key, proxy, self.config.tmdbAPIBaseURL)
 
     async def bootstrap(self) -> None:
         try:
