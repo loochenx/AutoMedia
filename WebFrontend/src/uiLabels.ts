@@ -182,12 +182,21 @@ export function dateTimeLabel(value?: string | null): string {
   return Number.isNaN(date.valueOf()) ? value : date.toLocaleString("zh-CN");
 }
 
+const TMDB_HOST_LABELS: Record<string, string> = {
+  "https://api.tmdb.org/3": "api.tmdb.org（官方备用域名，国内可直连）",
+  "https://api.themoviedb.org/3": "api.themoviedb.org（官方主域名）",
+};
+
 export function tmdbHostLabel(value?: string | null): string {
   if (!value) return "—";
-  const known: Record<string, string> = {
-    "https://api.tmdb.org/3": "api.tmdb.org（官方备用域名，国内可直连）",
-    "https://api.themoviedb.org/3": "api.themoviedb.org（官方主域名）",
-  };
   // 一个不在名单里的值只可能来自手改 config.json，原样列出来，别让下拉把它吃掉。
-  return known[value] || `${value}（自定义）`;
+  return TMDB_HOST_LABELS[value] || `${value}（自定义）`;
+}
+
+// 候选列表本该由后端给，但后端比前端旧一个版本时它是 undefined——那时下拉不能
+// 变成一个空框，更不能把正在用的地址从列表里漏掉，否则看上去像没配。
+export function tmdbHostOptions(choices?: string[] | null, current?: string | null): string[] {
+  const options = choices?.length ? [...choices] : Object.keys(TMDB_HOST_LABELS);
+  if (current && !options.includes(current)) options.push(current);
+  return options;
 }

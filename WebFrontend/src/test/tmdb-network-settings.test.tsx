@@ -70,6 +70,18 @@ describe("TMDB 网络设置", () => {
     expect(screen.getByRole("option", { name: /自定义/ })).toBeInTheDocument();
   });
 
+  it("后端还没带候选列表时也不会变成空下拉", async () => {
+    const { tmdbAPIBaseURLChoices: _unused, ...withoutChoices } = baseSettings;
+    renderNetworkTab(withoutChoices);
+    const select = await screen.findByLabelText("TMDB 接口地址");
+
+    expect(Array.from(select.querySelectorAll("option")).map((option) => option.value)).toEqual([
+      "https://api.tmdb.org/3",
+      "https://api.themoviedb.org/3",
+    ]);
+    expect(select).toHaveValue("https://api.tmdb.org/3");
+  });
+
   it("代理开关只改 TMDB 这一条链路", async () => {
     const fetchMock = renderNetworkTab(baseSettings);
     const toggle = await screen.findByLabelText("TMDB 请求走 HTTP 代理");
