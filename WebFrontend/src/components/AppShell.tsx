@@ -3,7 +3,6 @@ import {
   Boxes,
   CalendarClock,
   Clapperboard,
-  Compass,
   Database,
   House,
   Library,
@@ -28,8 +27,7 @@ const groups = [
   {
     label: "媒体",
     items: [
-      { to: "/discover", label: "媒体发现", icon: Compass },
-      { to: "/subscriptions", label: "我的订阅", icon: Clapperboard },
+      { to: "/subscriptions", label: "订阅", icon: Clapperboard },
       { to: "/library", label: "媒体库", icon: Library },
       { to: "/resources", label: "网络资源库", icon: Database },
     ],

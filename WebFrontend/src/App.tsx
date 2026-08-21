@@ -3,7 +3,6 @@ import { AppShell } from "./components/AppShell";
 import { LoginPage, useAuth } from "./contexts/AuthContext";
 import { AutomationsPage } from "./pages/AutomationsPage";
 import { DashboardPage } from "./pages/DashboardPage";
-import { DiscoverPage } from "./pages/DiscoverPage";
 import { ConfigurationPage } from "./pages/ConfigurationPage";
 import { JobDetailPage } from "./pages/JobDetailPage";
 import { JobsPage } from "./pages/JobsPage";
@@ -23,7 +22,8 @@ export function App() {
     <AppShell>
       <Routes>
         <Route path="/dashboard" element={<DashboardPage />} />
-        <Route path="/discover" element={<DiscoverPage />} />
+        {/* 媒体发现已经并进订阅页，旧地址还在书签和外链里。 */}
+        <Route path="/discover" element={<Navigate to="/subscriptions" replace />} />
         <Route path="/subscriptions" element={<SubscriptionsPage />} />
         <Route path="/subscriptions/:subscriptionId" element={<SubscriptionDetailPage />} />
         <Route path="/library" element={<LibraryPage />} />

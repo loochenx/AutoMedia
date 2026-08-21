@@ -132,7 +132,9 @@ p { line-height: 1.55; }
 .status-failed, .status-error, .status-permanent_invalid, .status-ERROR { color: #f0afb3; background: #3b2023; }
 .status-warning, .status-waiting_user, .status-awaiting_selection, .status-partial, .status-missing, .status-WARNING { color: #f0d19c; background: #382d1c; }
 .status-running, .status-searching, .status-transferring, .status-importing, .status-subscribed { color: #aac6ff; background: #1c2c49; }
-.search-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) 88px auto; align-items: center; gap: 10px; max-width: 850px; margin: 0 auto 26px; padding: 7px 7px 7px 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+/* Sits above the subscription list now, so it lines up with the list rather
+   than floating centred the way a search-only page wanted. */
+.search-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) 88px auto; align-items: center; gap: 10px; margin: 0 0 20px; padding: 7px 7px 7px 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .search-bar input { padding: 6px; border: 0; background: transparent; box-shadow: none; }
 .filter-bar { display: flex; flex-wrap: wrap; gap: 9px; margin-bottom: 15px; }
 .filter-bar > * { width: auto; min-width: 140px; }

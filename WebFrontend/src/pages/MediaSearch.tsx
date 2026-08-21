@@ -1,26 +1,32 @@
-import { useQuery } from "@tanstack/react-query";
-import { Search } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { api, post } from "../api";
 import { Drawer } from "../components/Drawer";
 import { PosterImage } from "../components/PosterImage";
-import { ActionNotice, Empty, ErrorState, PageHeader, Status } from "../components/UI";
+import { ActionNotice, Empty, ErrorState, Loading, Status } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import { mediaTypeLabel } from "../uiLabels";
 
-export function DiscoverPage() {
-  const [input, setInput] = useState("");
-  const [query, setQuery] = useState("");
-  const [mediaType, setMediaType] = useState<"tv" | "movie">("tv");
+/**
+ * TMDB 搜索结果。搜索框、媒体类型和「返回我的订阅」都归订阅页管，这里只负责
+ * 把结果摆出来，以及把选中的条目变成一条订阅。
+ */
+export function MediaSearch({
+  query,
+  mediaType,
+}: {
+  query: string;
+  mediaType: "tv" | "movie";
+}) {
   const [selected, setSelected] = useState<any>(null);
   const action = useActionFeedback();
+  const queryClient = useQueryClient();
   const search = useQuery({
     queryKey: ["discover", mediaType, query],
     queryFn: () =>
       api<any[]>(
         `/api/v1/discovery/search?query=${encodeURIComponent(query)}&mediaType=${mediaType}`,
       ),
-    enabled: Boolean(query),
   });
   const detail = useQuery({
     queryKey: ["discover-detail", selected?.mediaType || mediaType, selected?.tmdbId || selected?.id],
@@ -29,36 +35,12 @@ export function DiscoverPage() {
     ),
     enabled: Boolean(selected?.tmdbId || selected?.id),
   });
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    setQuery(input.trim());
-  };
   return (
     <>
-      <PageHeader
-        title="媒体发现"
-      />
-      <form className="search-bar" onSubmit={submit}>
-        <Search size={18} />
-        <input
-          value={input}
-          onChange={(event) => setInput(event.target.value)}
-          placeholder="搜索电影、剧集、动漫或综艺"
-        />
-        <select
-          aria-label="媒体类型"
-          value={mediaType}
-          onChange={(event) => setMediaType(event.target.value as "tv" | "movie")}
-        >
-          <option value="tv">剧集</option>
-          <option value="movie">电影</option>
-        </select>
-        <button className="primary">搜索</button>
-      </form>
       <ActionNotice feedback={action.feedback} />
       {search.error && <ErrorState error={search.error} />}
-      {!query && <Empty hint="输入片名或剧名，结果来自 TMDB；选中条目即可创建订阅。">搜索媒体</Empty>}
-      {query && !search.isLoading && search.data?.length === 0 && (
+      {search.isLoading && <Loading />}
+      {!search.isLoading && search.data?.length === 0 && (
         <Empty hint="换个关键词，或者用原名再搜一次。">暂无结果</Empty>
       )}
       <section className="poster-grid">
@@ -110,6 +92,8 @@ export function DiscoverPage() {
                     firstAirDate: media.firstAirDate,
                   });
                   await search.refetch();
+                  // 订阅列表就在同一页的另一态里，不失效的话退回去看不到新订的这条。
+                  await queryClient.invalidateQueries({ queryKey: ["subscriptions"] });
                   setSelected(null);
                   return result;
                 }, "订阅已创建")}

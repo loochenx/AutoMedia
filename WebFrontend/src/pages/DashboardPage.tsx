@@ -78,7 +78,7 @@ export function DashboardPage() {
         title="首页"
         actions={
           <>
-            <button onClick={() => navigate("/discover")}>
+            <button onClick={() => navigate("/subscriptions")}>
               <Search size={16} />发现媒体
             </button>
             <button
