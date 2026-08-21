@@ -1644,11 +1644,51 @@ class PipelineEngine:
                 "first_air_date": subscription.get("first_air_date"),
                 "tmdb_id": subscription.get("tmdb_id"),
             },
+            rule=self.config.organizeDedupeRule,
         )
+        removed = list(result.get("removed") or [])
+        self._remove_local_strm(removed)
+        payload: Dict[str, Any] = {"cloud_path": result["cloudPath"], "attempt_count": 0}
+        # When the copy already in the library wins the comparison the
+        # task carries on with that file, so every later stage -- STRM, Emby --
+        # has to be pointed at it rather than at the one just deleted.
+        if result.get("cloudFileId"):
+            payload["cloud_file_id"] = result["cloudFileId"]
+        if result.get("pickcode"):
+            payload["pickcode"] = result["pickcode"]
+        # The event has to name the rule that decided, or a user looking at a
+        # deleted file has no way to tell why it lost.
+        basis = "画质" if self.config.organizeDedupeRule == "quality" else "体积"
+        if result.get("keptExisting"):
+            message = f"媒体库已有同集的{basis}不低于本次文件，已保留原文件、删除本次转存件"
+        elif removed:
+            message = f"本次文件{basis}更好，已替换媒体库中的同集文件（{len(removed)} 个）"
+        else:
+            message = "115 文件已按标准目录整理"
         self.store.transition(
-            task["id"], TaskState.PENDING_STRM, "organize", "115 文件已按标准目录整理",
-            {"cloud_path": result["cloudPath"], "attempt_count": 0}, utcnow(),
+            task["id"], TaskState.PENDING_STRM, "organize", message, payload, utcnow(),
         )
+
+    def _remove_local_strm(self, cloud_paths: Sequence[str]) -> None:
+        """Drop the .strm files that pointed at cloud files we just deleted.
+
+        Leaving them behind would show the episode twice in Emby, with the
+        older entry no longer playable -- the exact duplicate the
+        comparison exists to prevent.  Paths outside the media root (the
+        transfer folder, for one) never had a .strm and are skipped.
+        """
+        target_root = "/" + self.config.targetDir.strip("/")
+        local_root = Path(self.config.localMediaRoot).resolve()
+        for cloud_path in cloud_paths:
+            if not cloud_path.startswith(target_root + "/"):
+                continue
+            relative = cloud_path[len(target_root):].lstrip("/")
+            local_path = (Path(self.config.localMediaRoot) / relative).with_suffix(".strm")
+            if local_root not in local_path.resolve().parents:
+                continue
+            if local_path.exists():
+                logger.info("整理去重：删除失效 STRM %s", local_path)
+            local_path.unlink(missing_ok=True)
 
     async def _generate_strm(self, task: Dict[str, Any]) -> None:
         if not self._require_cloud_path(

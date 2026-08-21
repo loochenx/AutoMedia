@@ -1573,7 +1573,10 @@ class OpenListClient:
                 return v + path[len(k):]
         return path
 
-    async def list(self, path: str) -> List[CloudFile]:
+    async def list(self, path: str, *, strict: bool = False) -> List[CloudFile]:
+        # `strict` is accepted for signature parity with the 115 client. This
+        # one raises on any provider failure regardless, so a listing it
+        # returns is always a real one.
         headers = {"Authorization": self.token}
         async with get_httpx_client(self.proxy) as client:
             resp = await client.get(

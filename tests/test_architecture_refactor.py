@@ -278,6 +278,8 @@ def test_settings_service_secret_merge_clear_and_validation(monkeypatch):
         {"tmdbAPIBaseURL": ""},
         {"tmdbAPIBaseURL": "api.tmdb.org"},
         {"resourcePrewarmScope": "everything"},
+        {"organizeDedupeRule": "whatever"},
+        {"organizeDedupeRule": ""},
         {"tempDir": "relative"},
         {"targetDir": "relative"},
         {"tempDir": "/"},
@@ -306,6 +308,11 @@ def test_settings_service_secret_merge_clear_and_validation(monkeypatch):
         service.update({"tmdbAPIBaseURL": "https://api.themoviedb.org/3"})
     )
     assert target.tmdbAPIBaseURL == "https://api.themoviedb.org/3"
+
+    # 整理去重默认按画质排，因为体积大不等于画质好；改成体积优先要能存住。
+    assert target.organizeDedupeRule == "quality"
+    target, _ = asyncio.run(service.update({"organizeDedupeRule": "size"}))
+    assert target.organizeDedupeRule == "size"
 
 
 def test_tmdb_proxy_toggle_decides_whether_the_client_gets_the_proxy(monkeypatch):

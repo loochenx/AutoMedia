@@ -3,6 +3,7 @@ import re
 import unicodedata
 from typing import Any, Dict
 
+from app.config import DEFAULT_ORGANIZE_DEDUPE_RULE
 from app.services.pan115 import CloudFile, Pan115Client
 
 
@@ -23,6 +24,24 @@ _AUDIO_RE = re.compile(
     r"(?:^|[._\-\s])(?P<codec>truehd|e[ ._-]?ac[ ._-]?3|ddp|dd\+|ac[ ._-]?3|aac|flac|dts(?:[ ._-]?hd)?)(?:[._\-\s]*(?P<channels>\d(?:[._]\d+)?))?(?:$|[._\-\s])",
     re.I,
 )
+# Two releases of the same episode never share a filename -- the quality
+# tokens differ -- so a whole-name comparison lets a second copy through.
+# The season/episode pair is the only part that identifies the episode itself.
+_EPISODE_RE = re.compile(r"(?:^|[^A-Za-z0-9])[Ss](\d{1,3})[Ee](\d{1,4})(?![0-9])")
+# Emby keeps extras next to the feature in a movie folder.  They are not a
+# second copy of the movie and must never lose a size comparison to one.
+_MOVIE_EXTRA_RE = re.compile(
+    r"-(trailer|sample|behindthescenes|deleted(?:scene)?s?|featurette|interview|scene|short|clip|other)$",
+    re.I,
+)
+
+
+# Bit depth is not part of the name this module writes, so the axis only
+# decides between two files that both spell it out.  The digits are guarded
+# from the left so a release year or a resolution can never be read as one.
+_BIT_DEPTH_RE = re.compile(r"(?<!\d)(8|10|12)\s*bits?(?![a-z0-9])", re.I)
+_RESOLUTION_RANK = {"720p": 1, "1080p": 2, "2160p": 3}
+_DYNAMIC_RANK = {"SDR": 1, "HDR": 2, "DV": 3}
 
 
 def _safe_component(value: Any) -> str:
@@ -56,6 +75,14 @@ def _identity_title(task: Dict[str, Any], metadata: Dict[str, Any]) -> str:
     if tmdb_id:
         suffix += f" {{tmdb-{tmdb_id}}}"
     return f"{title}{suffix}"
+
+
+def _episode_of(name: str) -> tuple[int, int] | None:
+    """Return the (season, episode) a filename claims, or None when it says nothing."""
+    match = _EPISODE_RE.search(name)
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
 
 
 def _quality_tokens(source_name: str) -> list[str]:
@@ -111,6 +138,52 @@ def _quality_tokens(source_name: str) -> list[str]:
     return tokens
 
 
+def _quality_axes(name: str) -> tuple[int | None, ...]:
+    """Rank one filename on resolution, dynamic range and bit depth.
+
+    ``None`` on an axis means the name is silent about it, which is not the
+    same as ranking last: an attribute only one of two names declares says
+    nothing about which file is better.
+    """
+    tokens = _quality_tokens(name)
+    depth = _BIT_DEPTH_RE.search(unicodedata.normalize("NFKC", name))
+    return (
+        next((_RESOLUTION_RANK[token] for token in tokens if token in _RESOLUTION_RANK), None),
+        next((_DYNAMIC_RANK[token] for token in tokens if token in _DYNAMIC_RANK), None),
+        int(depth.group(1)) if depth else None,
+    )
+
+
+def _quality_delta(challenger: str, holder: str) -> int:
+    """Return >0 when ``challenger`` is the better release, <0 when ``holder`` is.
+
+    The axes are ordered rather than summed, because two releases usually
+    differ on several at once and only the leading one should decide: 2160p
+    SDR beats 1080p HDR, but 2160p HDR beats 2160p SDR.  Codec is deliberately
+    not an axis -- H.265 only beats H.264 at the same bitrate, and file size
+    already stands in for bitrate.
+    """
+    for mine, theirs in zip(_quality_axes(challenger), _quality_axes(holder)):
+        if mine is None or theirs is None or mine == theirs:
+            continue
+        return 1 if mine > theirs else -1
+    return 0
+
+
+def _wins(rule: str, challenger: tuple[str, int], holder: tuple[str, int]) -> bool:
+    """Return whether ``challenger`` (name, size) should displace ``holder``.
+
+    A tie always goes to the holder.  Under the size rule that keeps the copy
+    Emby has already scanned and every .strm points at; under the quality rule
+    it does the same once the attributes come out even.
+    """
+    if rule == "quality":
+        delta = _quality_delta(challenger[0], holder[0])
+        if delta:
+            return delta > 0
+    return challenger[1] > holder[1]
+
+
 class MediaNaming:
     """Build deterministic cloud folders and filenames for one pipeline task."""
 
@@ -146,6 +219,56 @@ class MediaNaming:
 class AutoOrganizer:
     """Task-scoped organizer. It never performs a recursive whole-drive scan."""
 
+    @staticmethod
+    def _same_media(
+        items: list[CloudFile], task: Dict[str, Any], source_id: str
+    ) -> list[CloudFile]:
+        """Return the destination files that already hold this episode or movie.
+
+        Matching is by the season/episode pair rather than by the whole
+        filename, because two releases of one episode differ in their quality
+        tokens: a name comparison alone lets the second copy in and the library
+        ends up showing the episode twice.
+        """
+        wanted = None
+        if task.get("media_kind") != "movie":
+            wanted = (int(task["season"]), int(task["episode"]))
+        rivals = []
+        for item in items:
+            if item.is_directory or item.id == source_id:
+                continue
+            stem, extension = os.path.splitext(item.name)
+            if extension.lower() not in VIDEO_EXTENSIONS:
+                continue
+            if wanted is None:
+                if _MOVIE_EXTRA_RE.search(stem):
+                    continue
+                rivals.append(item)
+            elif _episode_of(item.name) == wanted:
+                rivals.append(item)
+        return rivals
+
+    @staticmethod
+    async def _incoming_size(
+        drive_client: Pan115Client, cloud_file: CloudFile, target_items: list[CloudFile]
+    ) -> int:
+        """Resolve the byte size of the file being organized.
+
+        The pipeline carries a task's file id and path across restarts but not
+        its size, so it has to be read back before anything is deleted on the
+        strength of a comparison against it.
+        """
+        if cloud_file.size:
+            return cloud_file.size
+        for item in target_items:
+            if item.id == cloud_file.id:
+                return item.size
+        parent = os.path.dirname(cloud_file.path) or "/"
+        for item in await drive_client.list(parent, strict=True):
+            if item.id == cloud_file.id:
+                return item.size
+        return 0
+
     async def organize_task_file(
         self,
         drive_client: Pan115Client,
@@ -154,7 +277,8 @@ class AutoOrganizer:
         category: str,
         target_dir: str = "/Media",
         metadata: Dict[str, Any] | None = None,
-    ) -> Dict[str, str]:
+        rule: str = DEFAULT_ORGANIZE_DEDUPE_RULE,
+    ) -> Dict[str, Any]:
         naming = MediaNaming.build(cloud_file, task, category, target_dir, metadata)
         target_folder = naming["targetFolder"]
         new_name = naming["fileName"]
@@ -162,12 +286,14 @@ class AutoOrganizer:
         target_cid = await drive_client.ensure_dir_id(target_folder)
         # The directory client only creates a path after an explicit
         # not-found response.  A malformed or unconfirmed lookup propagates
-        # here and can never be mistaken for a missing directory.
-        target_items = await drive_client.list(target_folder)
+        # here and can never be mistaken for a missing directory.  `strict`
+        # matters more here than anywhere else in this module: a listing that
+        # silently came back empty would read as "no existing copy" and let a
+        # duplicate through, and an empty one after a deletion decision would
+        # be worse still.
+        target_items = await drive_client.list(target_folder, strict=True)
         conflict = next((item for item in target_items if item.name == new_name), None)
-        if conflict:
-            if conflict.id != cloud_file.id:
-                raise FileExistsError(f"目标文件已存在：{target_folder}/{new_name}")
+        if conflict and conflict.id == cloud_file.id:
             # A previous attempt already completed both rename and move.
             drive_client.invalidate_directory_cache(target_cid)
             return {
@@ -176,6 +302,53 @@ class AutoOrganizer:
                 "targetFolder": target_folder,
             }
 
+        rivals = self._same_media(target_items, task, cloud_file.id)
+        removed: list[str] = []
+        if rivals:
+            incoming_size = await self._incoming_size(drive_client, cloud_file, target_items)
+            if incoming_size <= 0:
+                # Without a size there is no comparison, and without a
+                # comparison there is nothing that justifies a deletion.
+                raise FileExistsError(
+                    f"目标已存在同集文件，且无法确定本次文件体积：{target_folder}/{new_name}"
+                )
+            # The incoming file is judged on the name it arrived with rather
+            # than the one it is about to get: MediaNaming drops attributes it
+            # has no token for, bit depth among them.
+            incoming = (cloud_file.name, incoming_size)
+            best = rivals[0]
+            for rival in rivals[1:]:
+                if _wins(rule, (rival.name, rival.size), (best.name, best.size)):
+                    best = rival
+            if not _wins(rule, incoming, (best.name, best.size)):
+                # A tie keeps the copy already in the library: it is the one
+                # Emby has scanned and the one the .strm files point at.
+                for loser in [item for item in rivals if item.id != best.id]:
+                    await drive_client.delete(loser.path)
+                    removed.append(loser.path)
+                await drive_client.delete(cloud_file.path)
+                removed.append(cloud_file.path)
+                drive_client.invalidate_directory_cache(target_cid)
+                return {
+                    "cloudPath": best.path,
+                    "fileName": best.name,
+                    "targetFolder": target_folder,
+                    "cloudFileId": best.id,
+                    "pickcode": best.pickcode,
+                    "keptExisting": True,
+                    "removed": removed,
+                }
+            for loser in rivals:
+                await drive_client.delete(loser.path)
+                removed.append(loser.path)
+            drive_client.invalidate_directory_cache(target_cid)
+            gone = {item.id for item in rivals}
+            target_items = [item for item in target_items if item.id not in gone]
+            conflict = next((item for item in target_items if item.name == new_name), None)
+
+        if conflict:
+            raise FileExistsError(f"目标文件已存在：{target_folder}/{new_name}")
+
         if cloud_file.name != new_name:
             await drive_client.rename_file(cloud_file.id, new_name)
 
@@ -183,7 +356,7 @@ class AutoOrganizer:
         # the intended destination.  This is a single target-directory check,
         # never a recursive cloud-drive scan.
         drive_client.invalidate_directory_cache(target_cid)
-        target_items = await drive_client.list(target_folder)
+        target_items = await drive_client.list(target_folder, strict=True)
         conflict = next((item for item in target_items if item.name == new_name), None)
         if conflict:
             if conflict.id != cloud_file.id:
@@ -192,6 +365,7 @@ class AutoOrganizer:
                 "cloudPath": f"{target_folder}/{new_name}",
                 "fileName": new_name,
                 "targetFolder": target_folder,
+                "removed": removed,
             }
 
         await drive_client.move_file_id(cloud_file.id, target_cid)
@@ -204,4 +378,5 @@ class AutoOrganizer:
             "cloudPath": f"{target_folder}/{new_name}",
             "fileName": new_name,
             "targetFolder": target_folder,
+            "removed": removed,
         }

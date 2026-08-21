@@ -497,6 +497,66 @@ def test_directory_failure_manual_retry_resumes_only_organize(monkeypatch, tmp_p
     conn.close()
 
 
+def test_organize_follows_the_surviving_copy_and_clears_its_predecessor_strm(monkeypatch, tmp_path):
+    """整理去重换掉的那个文件，本地 .strm 必须跟着走。
+
+    留下来的话 Emby 里会多出一集，指向一个已经被删掉的 115 文件——正是
+    体积比较想要避免的重复。转存目录下的路径从来没有 .strm，不该被当成
+    媒体库路径去推算。
+    """
+    conn, engine = engine_for(tmp_path)
+    monkeypatch.setattr(
+        engine, "_drive", lambda _drive_id: ({"id": "drive"}, SimpleNamespace()),
+    )
+
+    def ready_to_organize(identifier, tmdb_id):
+        subscription = movie_subscription(identifier) | {"tmdb_id": tmdb_id}
+        engine.subscription_repo.add(subscription)
+        created, _ = engine.store.create_task(subscription, 0, 0)
+        engine.store.transition(created["id"], TaskState.SEARCHING, "search", "测试")
+        engine.store.transition(created["id"], TaskState.PENDING_TRANSFER, "search", "测试")
+        engine.store.transition(created["id"], TaskState.TRANSFERRING, "transfer", "测试")
+        engine.store.transition(
+            created["id"], TaskState.PENDING_ORGANIZE, "transfer", "测试",
+            {"cloud_file_id": "file-new", "pickcode": "pc-new",
+             "cloud_path": "/incoming/raw.mkv"},
+        )
+        return created
+
+    task = ready_to_organize("movie-organize-replaced", 9011)
+
+    stale = tmp_path / "media" / "电影" / "测试电影" / "旧版.strm"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("https://media.example.com/redirect?x=1", encoding="utf-8")
+
+    engine.organizer.organize_task_file = AsyncMock(return_value={
+        "cloudPath": "/Media/电影/测试电影/测试电影.mkv",
+        "removed": ["/Media/电影/测试电影/旧版.mkv", "/incoming/raw.mkv"],
+    })
+    asyncio.run(engine._organize(engine.store.get_task(task["id"])))
+    assert not stale.exists()
+    moved = engine.store.get_task(task["id"])
+    assert moved["state"] == TaskState.PENDING_STRM.value
+    assert "画质更好" in engine.store.events(task["id"])[-1]["detail"]
+
+    # 反过来：库里的版本胜出时，后续阶段要改用它的 id 与 pickcode。
+    task = ready_to_organize("movie-organize-kept", 9012)
+    engine.organizer.organize_task_file = AsyncMock(return_value={
+        "cloudPath": "/Media/电影/测试电影/留下的.mkv",
+        "cloudFileId": "file-old",
+        "pickcode": "pc-old",
+        "keptExisting": True,
+        "removed": ["/incoming/raw.mkv"],
+    })
+    asyncio.run(engine._organize(engine.store.get_task(task["id"])))
+    kept = engine.store.get_task(task["id"])
+    assert (kept["cloud_file_id"], kept["pickcode"], kept["cloud_path"]) == (
+        "file-old", "pc-old", "/Media/电影/测试电影/留下的.mkv",
+    )
+    assert "保留原文件" in engine.store.events(task["id"])[-1]["detail"]
+    conn.close()
+
+
 def test_duplicate_receive_reconciliation_recovers_only_target_files(tmp_path):
     conn, engine = engine_for(tmp_path)
     subscription = movie_subscription("duplicate-reconcile")

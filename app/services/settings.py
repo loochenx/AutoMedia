@@ -2,6 +2,7 @@ from pathlib import PurePosixPath
 from typing import Any, Dict, Optional, Tuple
 
 from app.config import (
+    ORGANIZE_DEDUPE_RULES,
     AppConfig,
     CredentialStore,
     save_config_and_secrets,
@@ -25,6 +26,7 @@ CONFIG_FIELDS = {
     "scrapeMode",
     "enableTgNotify",
     "resourcePrewarmScope",
+    "organizeDedupeRule",
 }
 
 
@@ -102,6 +104,7 @@ class SettingsApplicationService:
             scrapeMode=config_values["scrapeMode"],
             enableTgNotify=config_values["enableTgNotify"],
             resourcePrewarmScope=config_values["resourcePrewarmScope"],
+            organizeDedupeRule=config_values["organizeDedupeRule"],
             cloudPathPickerResetVersion=config_values.get(
                 "cloudPathPickerResetVersion", 1
             ),
@@ -190,6 +193,8 @@ class SettingsApplicationService:
             "disabled",
         }:
             raise ValueError("不支持的资源预热范围")
+        if values.get("organizeDedupeRule") not in ORGANIZE_DEDUPE_RULES:
+            raise ValueError("不支持的整理去重规则")
         for field in ("tempDir", "targetDir"):
             path = str(values.get(field) or "")
             if path and not path.startswith("/"):

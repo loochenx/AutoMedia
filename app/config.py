@@ -49,6 +49,15 @@ TMDB_API_BASE_URL_CHOICES = (
 )
 
 
+# Which of two copies of the same episode to keep.  "quality" reads the
+# release attributes out of the filename and only falls back to bytes once
+# they tie; "size" is the plain byte comparison.  Bigger is not better on its
+# own -- a 4K H.265 HDR encode is routinely smaller than the 4K H.264 SDR one
+# it beats -- so the ordered comparison is the default.
+ORGANIZE_DEDUPE_RULES = ("quality", "size")
+DEFAULT_ORGANIZE_DEDUPE_RULE = "quality"
+
+
 ENV_PREFIX = "MEDIAAUTO_"
 
 
@@ -151,6 +160,7 @@ class AppConfig:
                  scrapeMode: str = "emby",
                  enableTgNotify: bool = True,
                  resourcePrewarmScope: str = "subscriptions",
+                 organizeDedupeRule: str = DEFAULT_ORGANIZE_DEDUPE_RULE,
                  cloudPathPickerResetVersion: int = CLOUD_PATH_PICKER_RESET_VERSION):
         self.redirectBaseURL = redirectBaseURL
         self.embyBaseURL = embyBaseURL
@@ -167,6 +177,11 @@ class AppConfig:
         self.scrapeMode = scrapeMode
         self.enableTgNotify = enableTgNotify
         self.resourcePrewarmScope = resourcePrewarmScope
+        self.organizeDedupeRule = (
+            organizeDedupeRule
+            if organizeDedupeRule in ORGANIZE_DEDUPE_RULES
+            else DEFAULT_ORGANIZE_DEDUPE_RULE
+        )
         self.cloudPathPickerResetVersion = cloudPathPickerResetVersion
 
     def to_dict(self) -> Dict[str, Any]:
@@ -185,6 +200,7 @@ class AppConfig:
             "scrapeMode": self.scrapeMode,
             "enableTgNotify": self.enableTgNotify,
             "resourcePrewarmScope": self.resourcePrewarmScope,
+            "organizeDedupeRule": self.organizeDedupeRule,
             "cloudPathPickerResetVersion": self.cloudPathPickerResetVersion,
         }
 
@@ -244,6 +260,9 @@ class AppConfig:
                 scrapeMode=data.get("scrapeMode", "emby"),
                 enableTgNotify=data.get("enableTgNotify", True),
                 resourcePrewarmScope=data.get("resourcePrewarmScope", "subscriptions"),
+                organizeDedupeRule=data.get(
+                    "organizeDedupeRule", DEFAULT_ORGANIZE_DEDUPE_RULE
+                ),
                 cloudPathPickerResetVersion=max(
                     reset_version, CLOUD_PATH_PICKER_RESET_VERSION
                 ),

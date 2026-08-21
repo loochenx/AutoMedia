@@ -35,6 +35,7 @@ class SettingsSave(BaseModel):
     telegramAPIHash: Optional[str] = None
     clearTelegramAPICredentials: bool = False
     resourcePrewarmScope: Optional[str] = None
+    organizeDedupeRule: Optional[str] = None
 
 
 class TMDBTest(BaseModel):
@@ -92,6 +93,7 @@ def create_router(services: Any) -> APIRouter:
                 and CredentialStore.get("telegram.user.api_hash")
             ),
             "resourcePrewarmScope": services.config.resourcePrewarmScope,
+            "organizeDedupeRule": services.config.organizeDedupeRule,
         }
 
     async def _save(payload: SettingsSave):
