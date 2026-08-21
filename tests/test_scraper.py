@@ -212,6 +212,7 @@ def test_season_and_episode_nfo_land_beside_every_strm(tmp_path):
         "season": 1,
         "written": ["season.nfo", first.with_suffix(".nfo").name,
                     second.with_suffix(".nfo").name],
+        "removed": [],
     }]
 
     parsed = ElementTree.fromstring(
@@ -246,7 +247,9 @@ def test_files_the_season_payload_cannot_describe_are_left_alone(tmp_path):
 
     result = scrape(tmdb, tmp_path)
 
-    assert result["seasons"] == [{"season": 1, "written": ["season.nfo"]}]
+    assert result["seasons"] == [
+        {"season": 1, "written": ["season.nfo"], "removed": []},
+    ]
     for path in (stray, unaired, unnamed):
         assert not path.with_suffix(".nfo").exists()
     # extras 不是 Season N，连一次 TMDB 都不该问。
@@ -258,12 +261,19 @@ def test_a_season_tmdb_does_not_have_is_skipped_not_fatal(tmp_path):
     media_dir = tmp_path / "剧集/剑来 (2024) {tmdb-259537}"
     make_strm(media_dir / "Season 0", "剑来.S00E01.strm")
     make_strm(media_dir / "Season 1", "剑来.S01E01.strm")
+    # 特典季一样会攒下失效元数据，清理它不用问 TMDB。
+    orphan = media_dir / "Season 0/剑来.S00E02.nfo"
+    orphan.write_text("<episodedetails/>", encoding="utf-8")
 
     result = scrape(tmdb, tmp_path)
 
     # 特典季 TMDB 没有，不能因此拖垮整次刮削。
     assert result["nfo"] == "tvshow.nfo"
-    assert [item["season"] for item in result["seasons"]] == [1]
+    assert [item["season"] for item in result["seasons"]] == [0, 1]
+    assert result["seasons"][0] == {
+        "season": 0, "written": [], "removed": [orphan.name],
+    }
+    assert not orphan.exists()
     assert not (media_dir / "Season 0/season.nfo").exists()
     assert tmdb.season_requests == [0, 1]
 
@@ -277,13 +287,61 @@ def test_season_sidecars_are_rewritten_only_when_asked(tmp_path):
     stamp = strm.with_suffix(".nfo").stat().st_mtime_ns
 
     # 30 集会把同一个季刮 30 遍，内容没变就一个字节都不该重写。
-    assert scrape(tmdb, tmp_path)["seasons"] == [{"season": 1, "written": []}]
+    assert scrape(tmdb, tmp_path)["seasons"] == [
+        {"season": 1, "written": [], "removed": []},
+    ]
     assert strm.with_suffix(".nfo").stat().st_mtime_ns == stamp
 
     forced = scrape(tmdb, tmp_path, force=True)
     assert forced["seasons"] == [
-        {"season": 1, "written": ["season.nfo", strm.with_suffix(".nfo").name]},
+        {
+            "season": 1,
+            "written": ["season.nfo", strm.with_suffix(".nfo").name],
+            "removed": [],
+        },
     ]
+
+
+def test_the_sidecars_of_a_replaced_episode_do_not_outlive_it(tmp_path):
+    """画质替换会换一个文件名落地，旧名字的 .nfo 和剧照没人删。
+
+    留下的是一份描述已删文件的元数据，跟目录里真正有的东西对不上。刮削本来
+    就在遍历这个目录，是唯一看得见「配不上对」的地方。
+    """
+    tmdb = FakeTMDB({}, seasons={1: season(episodes=(1,))})
+    media_dir = tmp_path / "剧集/剑来 (2024) {tmdb-259537}"
+    season_dir = media_dir / "Season 1"
+    strm = make_strm(season_dir, "剑来.S01E01.2160p.HDR.strm")
+    orphan = season_dir / "剑来.S01E01.1080p.SDR.nfo"
+    orphan.write_text("<episodedetails/>", encoding="utf-8")
+    # 剧照跟着它的那一集走，媒体文件没了就一起清掉。
+    orphan_art = season_dir / "剑来.S01E01.1080p.SDR.jpg"
+    orphan_art.write_bytes(b"jpg")
+    # 只按同名清：这张剧照属于 -HiveWeb 那一集，前缀相同不代表是同一个文件。
+    neighbour = make_strm(season_dir, "剑来.S01E01.1080p.SDR-HiveWeb.strm")
+    neighbour_art = season_dir / "剑来.S01E01.1080p.SDR-HiveWeb.jpg"
+    neighbour_art.write_bytes(b"jpg")
+    # 目录级海报没有同名 .nfo，永远轮不到它。
+    poster = season_dir / "poster.jpg"
+    poster.write_bytes(b"jpg")
+    # 手放进来的视频不是 .strm，它的 sidecar 一样有主。
+    (season_dir / "番外.mkv").write_text("video", encoding="utf-8")
+    keep = season_dir / "番外.nfo"
+    keep.write_text("<episodedetails/>", encoding="utf-8")
+
+    result = scrape(tmdb, tmp_path)
+
+    assert result["seasons"] == [{
+        "season": 1,
+        "written": ["season.nfo", neighbour.with_suffix(".nfo").name,
+                    strm.with_suffix(".nfo").name],
+        "removed": [orphan_art.name, orphan.name],
+    }]
+    assert not orphan.exists() and not orphan_art.exists()
+    assert neighbour_art.exists() and poster.exists()
+    assert keep.read_text(encoding="utf-8") == "<episodedetails/>"
+    # season.nfo 从来没有同名伙伴，清理不能把它当孤儿。
+    assert (season_dir / "season.nfo").exists()
 
 
 def test_scrape_many_counts_a_new_episode_even_when_the_series_nfo_is_current(tmp_path):
@@ -330,5 +388,7 @@ def test_scrape_many_counts_outcomes_instead_of_stopping(tmp_path):
         MetadataScraper(FakeTMDB({})), targets, root,
         on_progress=lambda index, total: seen.append((index, total)),
     ))
-    assert summary == {"written": 1, "skipped": 0, "errors": 1, "total": 2}
+    assert summary == {
+        "written": 1, "skipped": 0, "errors": 1, "removed": 0, "total": 2,
+    }
     assert seen == [(1, 2), (2, 2)]

@@ -38,6 +38,13 @@ SEASON_FOLDER = re.compile(r"^Season\s+(\d+)$", re.I)
 # full-library sweep repair folders whose task rows are long gone.
 EPISODE_IN_NAME = re.compile(r"S(\d{1,3})E(\d{1,4})", re.I)
 
+# Emby keeps an episode's artwork beside it under the episode's own name, so an
+# image whose media file is gone is stranded exactly like the NFO: it cannot
+# keep one alive, and it goes when the NFO goes.  Folder-level artwork
+# (poster.jpg, season01-poster.jpg, landscape.jpg) has no NFO of its own and is
+# therefore never even considered.
+_ARTWORK_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tbn"}
+
 _XML_DECLARATION = '<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n'
 
 
@@ -232,6 +239,9 @@ class MetadataScraper:
             if not folder:
                 continue
             number = int(folder.group(1))
+            # Pruning asks TMDB nothing, and a season TMDB cannot describe
+            # collects orphans just the same, so it runs before the lookup.
+            removed = self._prune_orphan_nfo(season_dir)
             try:
                 details = await self.tmdb.season_details(tmdb_id, number)
             except Exception as exc:
@@ -240,6 +250,10 @@ class MetadataScraper:
                 logger.warning(
                     "Season %s of TMDB %s is unavailable: %s", number, tmdb_id, exc
                 )
+                if removed:
+                    results.append(
+                        {"season": number, "written": [], "removed": removed}
+                    )
                 continue
             written: List[str] = []
             season_nfo = season_dir / "season.nfo"
@@ -265,8 +279,53 @@ class MetadataScraper:
                     continue
                 atomic_write_text(target, content)
                 written.append(target.name)
-            results.append({"season": number, "written": written})
+            results.append(
+                {"season": number, "written": written, "removed": removed}
+            )
         return results
+
+    @staticmethod
+    def _prune_orphan_nfo(season_dir: Path) -> List[str]:
+        """Delete the episode sidecars whose .strm is no longer there.
+
+        Replacing an episode with a better copy lands the new file under a new
+        name, so the sidecars written for the old name stay behind for good.
+        This sweep already walks the folder, so it is the one place that can
+        see the pairing is broken.
+
+        Only an exact stem match counts.  "剑来.S01E01-HiveWeb.jpg" belongs to
+        "剑来.S01E01-HiveWeb.strm", not to "剑来.S01E01.nfo", and a prefix rule
+        would take a live episode's artwork with the dead one's.
+        """
+        by_stem: Dict[str, List[Path]] = {}
+        for item in season_dir.iterdir():
+            if item.is_file():
+                by_stem.setdefault(item.stem, []).append(item)
+        removed: List[str] = []
+        nfos = (item for group in by_stem.values() for item in group
+                if item.suffix.lower() == ".nfo")
+        for nfo in sorted(nfos):
+            # season.nfo describes the folder itself, so it never has a
+            # companion.  Anything that is neither an NFO nor artwork is one:
+            # the .strm, but also a video or a subtitle placed there by hand.
+            group = by_stem[nfo.stem]
+            if nfo.name == "season.nfo" or any(
+                item.suffix.lower() != ".nfo"
+                and item.suffix.lower() not in _ARTWORK_SUFFIXES
+                for item in group
+            ):
+                continue
+            for stranded in sorted(group):
+                try:
+                    stranded.unlink()
+                except OSError as exc:
+                    logger.warning(
+                        "Removing the stranded %s failed: %s", stranded, exc
+                    )
+                    continue
+                logger.info("刮削：删除失效元数据 %s", stranded)
+                removed.append(stranded.name)
+        return removed
 
     async def _download(self, url: str) -> bytes:
         # Reuse the TMDB client's transport so artwork follows the same proxy
@@ -307,7 +366,7 @@ async def scrape_many(
     on_progress: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Scrape a batch, counting outcomes instead of failing on the first error."""
-    written = skipped = errors = 0
+    written = skipped = errors = removed = 0
     total = len(targets)
     for index, target in enumerate(targets, 1):
         try:
@@ -315,8 +374,10 @@ async def scrape_many(
                 int(target["tmdbId"]), str(target["kind"]),
                 Path(target["dir"]), media_root, force=force,
             )
+            seasons = result.get("seasons") or []
+            removed += sum(len(season["removed"]) for season in seasons)
             touched = any(
-                season["written"] for season in result.get("seasons") or []
+                season["written"] or season["removed"] for season in seasons
             )
             if result["nfo"] or result["images"] or touched:
                 written += 1
@@ -328,4 +389,10 @@ async def scrape_many(
         if on_progress:
             on_progress(index, total)
         await asyncio.sleep(0)
-    return {"written": written, "skipped": skipped, "errors": errors, "total": total}
+    return {
+        "written": written,
+        "skipped": skipped,
+        "errors": errors,
+        "removed": removed,
+        "total": total,
+    }

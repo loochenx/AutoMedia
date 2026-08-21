@@ -1717,6 +1717,10 @@ class PipelineEngine:
             if local_path.exists():
                 logger.info("整理去重：删除失效 STRM %s", local_path)
             local_path.unlink(missing_ok=True)
+            # The scraper names each episode NFO after its .strm, so a
+            # replacement -- which arrives under a new name -- would otherwise
+            # leave the old NFO behind, describing a file that is gone.
+            local_path.with_suffix(".nfo").unlink(missing_ok=True)
 
     async def _generate_strm(self, task: Dict[str, Any]) -> None:
         if not self._require_cloud_path(

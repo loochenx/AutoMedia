@@ -501,8 +501,9 @@ def test_organize_follows_the_surviving_copy_and_clears_its_predecessor_strm(mon
     """整理去重换掉的那个文件，本地 .strm 必须跟着走。
 
     留下来的话 Emby 里会多出一集，指向一个已经被删掉的 115 文件——正是
-    体积比较想要避免的重复。转存目录下的路径从来没有 .strm，不该被当成
-    媒体库路径去推算。
+    体积比较想要避免的重复。刮削写的 .nfo 按 .strm 命名，不跟着走就留下一份
+    描述已删文件的元数据。转存目录下的路径从来没有 .strm，不该被当成媒体库
+    路径去推算。
     """
     conn, engine = engine_for(tmp_path)
     monkeypatch.setattr(
@@ -528,13 +529,15 @@ def test_organize_follows_the_surviving_copy_and_clears_its_predecessor_strm(mon
     stale = tmp_path / "media" / "电影" / "测试电影" / "旧版.strm"
     stale.parent.mkdir(parents=True)
     stale.write_text("https://media.example.com/redirect?x=1", encoding="utf-8")
+    stale_nfo = stale.with_suffix(".nfo")
+    stale_nfo.write_text("<movie/>", encoding="utf-8")
 
     engine.organizer.organize_task_file = AsyncMock(return_value={
         "cloudPath": "/Media/电影/测试电影/测试电影.mkv",
         "removed": ["/Media/电影/测试电影/旧版.mkv", "/incoming/raw.mkv"],
     })
     asyncio.run(engine._organize(engine.store.get_task(task["id"])))
-    assert not stale.exists()
+    assert not stale.exists() and not stale_nfo.exists()
     moved = engine.store.get_task(task["id"])
     assert moved["state"] == TaskState.PENDING_STRM.value
     assert "画质更好" in engine.store.events(task["id"])[-1]["detail"]

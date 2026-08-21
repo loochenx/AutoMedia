@@ -1452,11 +1452,12 @@ class JobCenter:
             MetadataScraper(tmdb), targets, root, force=force, on_progress=report,
         )
         await self._refresh_after_scrape(metadata.get("embyItemId"), force=force)
-        self.store.progress(
-            job["id"], "emby",
-            f"更新 {summary['written']} 个，跳过 {summary['skipped']} 个",
-            total, total,
-        )
+        done = f"更新 {summary['written']} 个，跳过 {summary['skipped']} 个"
+        # Say it only when it happened: a clean library would otherwise read
+        # "清理 0 个" on every sweep.
+        if summary["removed"]:
+            done += f"，清理失效元数据 {summary['removed']} 个"
+        self.store.progress(job["id"], "emby", done, total, total)
         if summary["errors"]:
             raise RuntimeError(f"{summary['errors']} 个条目刮削失败")
 

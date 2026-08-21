@@ -347,6 +347,26 @@ def test_organizing_an_already_organized_name_is_idempotent():
         assert built["fileName"] == name
 
 
+
+def test_a_frame_rate_after_a_source_tag_keeps_its_place_in_the_name():
+    """"WEB-DL.25fps" 里的 25 前面是一个字母加一个点——和 "H.264" 同形。
+
+    挡编解码器号的办法本来是「字母 + 点」的反向断言，代价是这种名字的帧率
+    整个被丢掉，改完名就少了一项本来写得出来的信息。
+    """
+    name = "沧元图.S01E01.2160p.SDR.H.265.WEB-DL.25fps.AAC 2.0.mkv"
+    built = MediaNaming.build(
+        CloudFile("f1", name, f"/incoming/{name}", 10, False),
+        {"title": "沧元图", "media_kind": "tv", "season": 1, "episode": 1,
+         "tmdb_id": 2},
+        "剧集", "/Media",
+        {"title": "沧元图", "first_air_date": "2023-01-01", "tmdb_id": 2},
+    )
+    assert built["fileName"] == (
+        "沧元图.2023.S01E01.第1集.2160p.SDR.H.265.25fps.AAC 2.0.mkv"
+    )
+
+
 def _dedupe_drive(existing):
     return SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="target-cid"),

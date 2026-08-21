@@ -12,13 +12,16 @@ VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".flv", ".wmv", ".m2ts", ".t
 
 _INVALID_COMPONENT_RE = re.compile(r"[\\/:*?\"<>|\x00-\x1f]+")
 _YEAR_RE = re.compile(r"(?:19|20)\d{2}")
-# The second lookbehind keeps a codec number out of the frame rate.  Names
-# this module writes itself read "H.265.60fps", and without it the leftmost
-# match wins and reports 265.60fps -- so re-organizing a file corrupted the
-# very name organizing had just given it.
+# "H.264" puts a dot between a letter and three digits, which is exactly the
+# shape of a fractional frame rate: without help the leftmost match reads
+# "H.265.60fps" as 265.60fps, and re-organizing a file corrupts the very name
+# organizing had just given it.  Removing the codec before looking for a frame
+# rate is simpler than a lookbehind that has to tell "H.265.60fps" from
+# "1080p.23.976fps" -- the old one could not, and blocked "WEB-DL.25fps" as
+# collateral.
+_CODEC_DIGITS_RE = re.compile(r"(?<![A-Za-z0-9])[HXhx][ ._-]?26[3-6](?![0-9])", re.I)
 _FPS_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?<![A-Za-z]\.)(?P<fps>\d{2,3}(?:[.,]\d+)?)\s*fps(?:$|[^a-z0-9])",
-    re.I,
+    r"(?<![A-Za-z0-9])(?P<fps>\d{2,3}(?:[.,]\d+)?)\s*fps(?:$|[^a-z0-9])", re.I
 )
 _AUDIO_RE = re.compile(
     r"(?:^|[._\-\s])(?P<codec>truehd|e[ ._-]?ac[ ._-]?3|ddp|dd\+|ac[ ._-]?3|aac|flac|dts(?:[ ._-]?hd)?)(?:[._\-\s]*(?P<channels>\d(?:[._]\d+)?))?(?:$|[._\-\s])",
@@ -111,7 +114,7 @@ def _quality_tokens(source_name: str) -> list[str]:
     elif re.search(r"(?:x265|hevc|h[ ._-]?265)", lowered):
         tokens.append("H.265")
 
-    fps = _FPS_RE.search(source)
+    fps = _FPS_RE.search(_CODEC_DIGITS_RE.sub(" ", source))
     if fps:
         tokens.append(f"{fps.group('fps').replace(',', '.')}fps")
 
