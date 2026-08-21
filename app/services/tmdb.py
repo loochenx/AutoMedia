@@ -308,6 +308,44 @@ class TMDBClient:
             })
         return [item for item in result if item["episode"] > 0]
 
+    async def season_details(self, tmdb_id: int, season: int) -> Dict[str, Any]:
+        """Return one season and its episodes, in the shape the scraper writes out.
+
+        ``season_episodes`` answers a different question -- which episodes have
+        aired -- and deliberately drops everything an NFO needs.  One TMDB call
+        covers both the season record and every episode in it.
+        """
+        params = {"api_key": self.api_key, "language": "zh-CN"}
+        async with self._httpx_client() as client:
+            response = await client.get(
+                f"{self.base_url}/tv/{int(tmdb_id)}/season/{int(season)}",
+                params=params,
+                timeout=10.0,
+            )
+            response.raise_for_status()
+        row = response.json()
+        number = row.get("season_number")
+        return {
+            "season": int(number) if number is not None else int(season),
+            "name": row.get("name") or "",
+            "overview": row.get("overview"),
+            "posterPath": row.get("poster_path"),
+            "airDate": row.get("air_date"),
+            "episodes": [
+                {
+                    "id": int(item["id"]),
+                    "season": int(item.get("season_number") or season),
+                    "episode": int(item.get("episode_number") or 0),
+                    "title": item.get("name") or "",
+                    "overview": item.get("overview"),
+                    "airDate": item.get("air_date"),
+                    "rating": round(float(item.get("vote_average") or 0.0), 1) or None,
+                }
+                for item in row.get("episodes", []) or []
+                if item.get("id") is not None and int(item.get("episode_number") or 0) > 0
+            ],
+        }
+
     async def media_details(self, media_type: str, tmdb_id: int) -> Dict[str, Any]:
         kind = "movie" if media_type == "movie" else "tv"
         params = {"api_key": self.api_key, "language": "zh-CN"}

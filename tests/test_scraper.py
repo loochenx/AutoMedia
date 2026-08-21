@@ -31,16 +31,51 @@ def details(**overrides):
     return payload
 
 
-class FakeTMDB:
-    """只提供刮削器用到的两个入口：详情查询与 HTTP 客户端。"""
+def season(number=1, episodes=(1, 2)):
+    return {
+        "season": number,
+        "name": f"第 {number} 季",
+        "overview": f"第 {number} 季的简介。",
+        "posterPath": "/season.jpg",
+        "airDate": "2024-08-15",
+        "episodes": [
+            {
+                "id": 5000 + index,
+                "season": number,
+                "episode": index,
+                "title": f"第{index}集",
+                "overview": f"第 {index} 集的简介。",
+                "airDate": "2024-08-15",
+                "rating": 8.1,
+            }
+            for index in episodes
+        ],
+    }
 
-    def __init__(self, payload, handler=None):
+
+class FakeTMDB:
+    """只提供刮削器用到的三个入口：详情查询、分季查询与 HTTP 客户端。"""
+
+    def __init__(self, payload, handler=None, seasons=None):
         self.payload = payload
         self.handler = handler or (lambda _request: httpx.Response(200, content=b"\xff\xd8jpeg"))
+        self.seasons = seasons or {}
         self.requests = []
+        self.season_requests = []
 
     async def media_details(self, kind, tmdb_id):
         return details(**{**self.payload, "mediaType": "movie" if kind == "movie" else "tv"})
+
+    async def season_details(self, tmdb_id, number):
+        # TMDB 对没有的季直接 404，httpx 的 raise_for_status 会抛出来。
+        self.season_requests.append(number)
+        if number not in self.seasons:
+            raise httpx.HTTPStatusError(
+                "404 Not Found",
+                request=httpx.Request("GET", "https://api.tmdb.org/3"),
+                response=httpx.Response(404),
+            )
+        return self.seasons[number]
 
     def _httpx_client(self):
         def record(request):
@@ -156,6 +191,114 @@ def test_image_failure_leaves_the_nfo_on_disk(tmp_path):
 def test_empty_image_body_is_not_published(tmp_path):
     tmdb = FakeTMDB({}, handler=lambda _request: httpx.Response(200, content=b""))
     assert scrape(tmdb, tmp_path)["images"] == []
+
+
+def make_strm(season_dir, name):
+    season_dir.mkdir(parents=True, exist_ok=True)
+    target = season_dir / name
+    target.write_text("http://127.0.0.1:11580/redirect?token=x", encoding="utf-8")
+    return target
+
+
+def test_season_and_episode_nfo_land_beside_every_strm(tmp_path):
+    tmdb = FakeTMDB({}, seasons={1: season()})
+    media_dir = tmp_path / "剧集/剑来 (2024) {tmdb-259537}"
+    first = make_strm(media_dir / "Season 1", "剑来.S01E01.2160p.WEB-DL.strm")
+    second = make_strm(media_dir / "Season 1", "剑来.S01E02.2160p.WEB-DL.strm")
+
+    result = scrape(tmdb, tmp_path)
+
+    assert result["seasons"] == [{
+        "season": 1,
+        "written": ["season.nfo", first.with_suffix(".nfo").name,
+                    second.with_suffix(".nfo").name],
+    }]
+
+    parsed = ElementTree.fromstring(
+        (media_dir / "Season 1/season.nfo").read_text(encoding="utf-8").split("?>", 1)[1]
+    )
+    assert parsed.tag == "season"
+    assert parsed.findtext("lockdata") == "true"
+    assert parsed.findtext("seasonnumber") == "1"
+    # 季级不写 id：Emby 靠剧集下的季号定位，多一个 id 就多一处对不上的可能。
+    assert parsed.findtext("tmdbid") is None and parsed.find("uniqueid") is None
+
+    episode = ElementTree.fromstring(
+        first.with_suffix(".nfo").read_text(encoding="utf-8").split("?>", 1)[1]
+    )
+    assert episode.tag == "episodedetails"
+    assert episode.findtext("lockdata") == "true"
+    assert episode.findtext("title") == "第1集"
+    assert episode.findtext("season") == "1"
+    assert episode.findtext("episode") == "1"
+    assert episode.findtext("aired") == "2024-08-15"
+    assert episode.findtext("tmdbid") == "5001"
+    assert episode.find("uniqueid").get("type") == "tmdb"
+
+
+def test_files_the_season_payload_cannot_describe_are_left_alone(tmp_path):
+    tmdb = FakeTMDB({}, seasons={1: season()})
+    media_dir = tmp_path / "剧集/剑来 (2024) {tmdb-259537}"
+    stray = make_strm(media_dir / "Season 1", "剑来.S02E01.strm")
+    unaired = make_strm(media_dir / "Season 1", "剑来.S01E99.strm")
+    unnamed = make_strm(media_dir / "Season 1", "剑来 第三集.strm")
+    (media_dir / "extras").mkdir()
+
+    result = scrape(tmdb, tmp_path)
+
+    assert result["seasons"] == [{"season": 1, "written": ["season.nfo"]}]
+    for path in (stray, unaired, unnamed):
+        assert not path.with_suffix(".nfo").exists()
+    # extras 不是 Season N，连一次 TMDB 都不该问。
+    assert tmdb.season_requests == [1]
+
+
+def test_a_season_tmdb_does_not_have_is_skipped_not_fatal(tmp_path):
+    tmdb = FakeTMDB({}, seasons={1: season()})
+    media_dir = tmp_path / "剧集/剑来 (2024) {tmdb-259537}"
+    make_strm(media_dir / "Season 0", "剑来.S00E01.strm")
+    make_strm(media_dir / "Season 1", "剑来.S01E01.strm")
+
+    result = scrape(tmdb, tmp_path)
+
+    # 特典季 TMDB 没有，不能因此拖垮整次刮削。
+    assert result["nfo"] == "tvshow.nfo"
+    assert [item["season"] for item in result["seasons"]] == [1]
+    assert not (media_dir / "Season 0/season.nfo").exists()
+    assert tmdb.season_requests == [0, 1]
+
+
+def test_season_sidecars_are_rewritten_only_when_asked(tmp_path):
+    tmdb = FakeTMDB({}, seasons={1: season(episodes=(1,))})
+    media_dir = tmp_path / "剧集/剑来 (2024) {tmdb-259537}"
+    strm = make_strm(media_dir / "Season 1", "剑来.S01E01.strm")
+
+    scrape(tmdb, tmp_path)
+    stamp = strm.with_suffix(".nfo").stat().st_mtime_ns
+
+    # 30 集会把同一个季刮 30 遍，内容没变就一个字节都不该重写。
+    assert scrape(tmdb, tmp_path)["seasons"] == [{"season": 1, "written": []}]
+    assert strm.with_suffix(".nfo").stat().st_mtime_ns == stamp
+
+    forced = scrape(tmdb, tmp_path, force=True)
+    assert forced["seasons"] == [
+        {"season": 1, "written": ["season.nfo", strm.with_suffix(".nfo").name]},
+    ]
+
+
+def test_scrape_many_counts_a_new_episode_even_when_the_series_nfo_is_current(tmp_path):
+    root = tmp_path / "media"
+    media_dir = root / "剧集/剑来 (2024) {tmdb-259537}"
+    tmdb = FakeTMDB({}, seasons={1: season(episodes=(1,))})
+    scraper = MetadataScraper(tmdb)
+    targets = [{"tmdbId": 259537, "kind": "tv", "dir": str(media_dir)}]
+    make_strm(media_dir / "Season 1", "剑来.S01E01.strm")
+    assert asyncio.run(scrape_many(scraper, targets, root))["written"] == 1
+
+    # 剧集级 sidecar 已是最新，但新到一集——这仍然算「写过」。
+    tmdb.seasons = {1: season(episodes=(1, 2))}
+    make_strm(media_dir / "Season 1", "剑来.S01E02.strm")
+    assert asyncio.run(scrape_many(scraper, targets, root))["written"] == 1
 
 
 def test_directory_outside_the_media_root_is_refused(tmp_path):

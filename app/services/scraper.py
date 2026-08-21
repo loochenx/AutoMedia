@@ -7,7 +7,10 @@ downloads the artwork next to the .strm, and marks the NFO ``<lockdata>true``
 so Emby consumes what we wrote instead of scraping on its own.
 
 The on-disk shape is Emby's own: the same element names, in the same order, as
-the files Emby writes when it scrapes successfully.
+the files Emby writes when it scrapes successfully.  All three levels are
+covered -- series, season and episode -- because a tvshow.nfo on its own still
+leaves Emby fetching every episode title and synopsis over the network, which
+is the round trip this module exists to remove.
 """
 
 import asyncio
@@ -27,6 +30,13 @@ DEFAULT_IMAGE_BASE_URL = "https://image.tmdb.org/t/p"
 # it.  Reading it back is what lets a full-library sweep repair folders that
 # were created before this feature existed — or by another tool entirely.
 TMDB_FOLDER_ID = re.compile(r"\{tmdb-(\d+)\}")
+
+# AutoOrganizer writes "Season 3".  A padded or translated variant is some
+# other tool's folder, and guessing at those is how you scrape the wrong season.
+SEASON_FOLDER = re.compile(r"^Season\s+(\d+)$", re.I)
+# Which episode a .strm holds is spelled in its own name, which is what lets a
+# full-library sweep repair folders whose task rows are long gone.
+EPISODE_IN_NAME = re.compile(r"S(\d{1,3})E(\d{1,4})", re.I)
 
 _XML_DECLARATION = '<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n'
 
@@ -86,6 +96,55 @@ def render_nfo(details: Dict[str, Any]) -> str:
     return _XML_DECLARATION + ElementTree.tostring(root, encoding="unicode") + "\n"
 
 
+
+def render_season_nfo(details: Dict[str, Any]) -> str:
+    """Render a season.nfo body from a TMDB season payload."""
+    root = ElementTree.Element("season")
+    overview = details.get("overview")
+    _child(root, "plot", overview)
+    _child(root, "outline", overview)
+    _child(root, "lockdata", "true")
+    title = details.get("name") or f"第 {details.get('season')} 季"
+    _child(root, "title", title)
+    air_date = str(details.get("airDate") or "")
+    _child(root, "year", air_date[:4] if len(air_date) >= 4 else None)
+    _child(root, "sorttitle", title)
+    _child(root, "premiered", air_date or None)
+    _child(root, "releasedate", air_date or None)
+    # No tmdbid or uniqueid here on purpose: Emby keys a season off its number
+    # under the series, so a season-level id is one more thing that can end up
+    # disagreeing with the series record.
+    _child(root, "seasonnumber", details.get("season"))
+    ElementTree.indent(root, space="  ")
+    return _XML_DECLARATION + ElementTree.tostring(root, encoding="unicode") + "\n"
+
+
+def render_episode_nfo(episode: Dict[str, Any]) -> str:
+    """Render an episodedetails body for one episode of a season payload."""
+    root = ElementTree.Element("episodedetails")
+    overview = episode.get("overview")
+    _child(root, "plot", overview)
+    _child(root, "outline", overview)
+    _child(root, "lockdata", "true")
+    title = episode.get("title") or f"第{episode.get('episode')}集"
+    _child(root, "title", title)
+    _child(root, "rating", episode.get("rating"))
+    air_date = str(episode.get("airDate") or "")
+    _child(root, "year", air_date[:4] if len(air_date) >= 4 else None)
+    _child(root, "sorttitle", title)
+    episode_id = episode.get("id")
+    if episode_id:
+        _child(root, "tmdbid", episode_id)
+        unique = ElementTree.SubElement(root, "uniqueid")
+        unique.set("type", "tmdb")
+        unique.text = str(episode_id)
+    _child(root, "episode", episode.get("episode"))
+    _child(root, "season", episode.get("season"))
+    _child(root, "aired", air_date or None)
+    ElementTree.indent(root, space="  ")
+    return _XML_DECLARATION + ElementTree.tostring(root, encoding="unicode") + "\n"
+
+
 class MetadataScraper:
     """Writes tvshow.nfo/movie.nfo plus poster.jpg/fanart.jpg for one folder."""
 
@@ -141,13 +200,73 @@ class MetadataScraper:
             atomic_write_bytes(target, payload)
             images.append(filename)
 
+        seasons = (
+            await self._scrape_seasons(int(tmdb_id), media_dir, force=force)
+            if is_tv
+            else []
+        )
+
         return {
             "tmdbId": int(tmdb_id),
             "kind": "tv" if is_tv else "movie",
             "dir": str(media_dir),
             "nfo": nfo_path.name if nfo_written else None,
             "images": images,
+            "seasons": seasons,
         }
+
+    async def _scrape_seasons(
+        self, tmdb_id: int, media_dir: Path, *, force: bool
+    ) -> List[Dict[str, Any]]:
+        """Write season.nfo, plus one NFO beside every .strm we put there.
+
+        The episode file is named after the .strm rather than after the TMDB
+        title, because that is the pairing Emby looks for: `<basename>.nfo`
+        next to `<basename>.strm`.
+        """
+        if not media_dir.is_dir():
+            return []
+        results: List[Dict[str, Any]] = []
+        for season_dir in sorted(item for item in media_dir.iterdir() if item.is_dir()):
+            folder = SEASON_FOLDER.match(season_dir.name)
+            if not folder:
+                continue
+            number = int(folder.group(1))
+            try:
+                details = await self.tmdb.season_details(tmdb_id, number)
+            except Exception as exc:
+                # A season TMDB does not carry -- a specials folder, or one that
+                # has not been announced yet -- is not a failed scrape.
+                logger.warning(
+                    "Season %s of TMDB %s is unavailable: %s", number, tmdb_id, exc
+                )
+                continue
+            written: List[str] = []
+            season_nfo = season_dir / "season.nfo"
+            body = render_season_nfo(details)
+            if force or self._differs(season_nfo, body):
+                atomic_write_text(season_nfo, body)
+                written.append(season_nfo.name)
+            episodes = {
+                int(item["episode"]): item for item in details.get("episodes") or []
+            }
+            for strm in sorted(season_dir.glob("*.strm")):
+                found = EPISODE_IN_NAME.search(strm.name)
+                # A file whose name claims a different season than the folder it
+                # sits in is not one we can describe with any confidence.
+                if not found or int(found.group(1)) != number:
+                    continue
+                episode = episodes.get(int(found.group(2)))
+                if not episode:
+                    continue
+                target = strm.with_suffix(".nfo")
+                content = render_episode_nfo(episode)
+                if not force and not self._differs(target, content):
+                    continue
+                atomic_write_text(target, content)
+                written.append(target.name)
+            results.append({"season": number, "written": written})
+        return results
 
     async def _download(self, url: str) -> bytes:
         # Reuse the TMDB client's transport so artwork follows the same proxy
@@ -196,7 +315,10 @@ async def scrape_many(
                 int(target["tmdbId"]), str(target["kind"]),
                 Path(target["dir"]), media_root, force=force,
             )
-            if result["nfo"] or result["images"]:
+            touched = any(
+                season["written"] for season in result.get("seasons") or []
+            )
+            if result["nfo"] or result["images"] or touched:
                 written += 1
             else:
                 skipped += 1
