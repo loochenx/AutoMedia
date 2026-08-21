@@ -1,6 +1,5 @@
 import {
   Activity,
-  Bot,
   Boxes,
   CalendarClock,
   Clapperboard,
@@ -13,13 +12,13 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
-  SlidersHorizontal,
   X,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import { ConnectionAlert } from "./ConnectionAlert";
+import { GlobalProgress } from "./GlobalProgress";
 
 const groups = [
   {
@@ -111,6 +110,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   // with the account settings.
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const location = useLocation();
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const drawer = useRef<HTMLDivElement>(null);
 
   const toggleSidebar = () => {
     setCollapsed((current) => {
@@ -119,8 +120,31 @@ export function AppShell({ children }: { children: ReactNode }) {
     });
   };
 
+  const closeMore = () => {
+    setMore(false);
+    // Send focus back where it came from, or a keyboard user lands at the top
+    // of the document every time the drawer shuts.
+    moreButton.current?.focus();
+  };
+
+  // A drawer that only closes by finding the same small button again is a trap.
+  useEffect(() => {
+    if (!more) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeMore();
+    };
+    window.addEventListener("keydown", onKey);
+    drawer.current?.focus();
+    return () => window.removeEventListener("keydown", onKey);
+  }, [more]);
+
+  // Following a link should leave the drawer behind -- including the tabs in
+  // the bar underneath it, which are not part of NavItems.
+  useEffect(() => setMore(false), [location.pathname]);
+
   return (
     <div className={`app-shell${collapsed ? " sidebar-collapsed" : ""}`}>
+      <GlobalProgress />
       <aside className="sidebar">
         <div className="brand">
           <span className="brand-mark small">M</span>
@@ -153,17 +177,33 @@ export function AppShell({ children }: { children: ReactNode }) {
           </NavLink>
         ))}
         <button
+          ref={moreButton}
           className={more ? "active" : ""}
-          onClick={() => setMore((value) => !value)}
+          aria-expanded={more}
+          onClick={() => (more ? closeMore() : setMore(true))}
         >
           {more ? <X size={19} /> : <Menu size={19} />}
           <span>更多</span>
         </button>
       </nav>
       {more && (
-        <div className="mobile-more" key={location.pathname}>
-          <div className="mobile-more-card">
-            <NavItems close={() => setMore(false)} />
+        <div
+          className="mobile-more"
+          onClick={(event) => {
+            // Clicks inside the card bubble up here too, so only a hit on the
+            // scrim itself counts as tapping outside.
+            if (event.target === event.currentTarget) closeMore();
+          }}
+        >
+          <div
+            className="mobile-more-card"
+            ref={drawer}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label="更多导航"
+          >
+            <NavItems close={closeMore} />
             <button className="logout" onClick={() => void logout()}>
               <LogOut size={17} />
               <span>退出登录</span>
