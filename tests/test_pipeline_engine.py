@@ -765,6 +765,41 @@ def test_automatic_prewarm_only_queries_when_structured_catalog_has_a_gap(tmp_pa
     conn.close()
 
 
+def test_prewarm_scope_gates_automatic_work_but_never_the_manual_button(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("scoped-prewarm")
+    engine.subscription_repo.add(subscription)
+    asyncio.run(engine.reconcile_subscription(subscription))
+
+    def matrix():
+        return [
+            engine.prewarm_allowed(reason)
+            for reason in ("emby_new_missing", "subscription_initial", "manual")
+        ]
+
+    assert engine.config.resourcePrewarmScope == "subscriptions"
+    assert matrix() == [True, True, True]
+
+    # 仅新缺集：新建订阅那一次不再自动检索。
+    engine.config.resourcePrewarmScope = "missing"
+    assert matrix() == [True, False, True]
+
+    # 设置管的是 MediaAuto 自己的行为，不该把人手动点的按钮也一起关掉。
+    engine.config.resourcePrewarmScope = "disabled"
+    assert matrix() == [False, False, True]
+
+    before = conn.execute("SELECT COUNT(*) FROM resource_fetch_job").fetchone()[0]
+    assert engine.prewarm_subscription(
+        subscription, priority=80, reason="emby_new_missing", force=False,
+    ) == 0
+    assert conn.execute("SELECT COUNT(*) FROM resource_fetch_job").fetchone()[0] == before
+    assert engine.prewarm_subscription(
+        subscription, priority=20, reason="manual", force=True,
+    ) == 2
+
+    conn.close()
+
+
 def test_new_structured_resource_refreshes_stale_manual_candidates_locally(tmp_path):
     conn, engine = engine_for(tmp_path)
     subscription = {

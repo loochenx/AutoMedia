@@ -754,7 +754,11 @@ class JobCenter:
         for index, subscription in enumerate(subscriptions, 1):
             self._checkpoint(job["id"])
             await self._reconcile_subscription(job, subscription)
-            if metadata.get("prewarmAfterReconcile"):
+            # Gated here rather than inside the handler so a disabled scope
+            # leaves no job rows behind that exist only to do nothing.
+            if metadata.get("prewarmAfterReconcile") and self.pipeline.prewarm_allowed(
+                "subscription_initial"
+            ):
                 prewarm = self.enqueue_prewarm(
                     subscription["id"], "subscription", "subscription_initial",
                     force=False,

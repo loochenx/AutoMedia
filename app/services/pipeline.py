@@ -63,6 +63,12 @@ def next_local_cron(cron_expression: str, now: Optional[datetime] = None) -> dat
     return following
 
 
+# The two reasons MediaAuto prewarms without being asked: an Emby sync turning
+# up episodes that are newly missing, and the first fill after a subscription is
+# created.  Everything else is somebody pressing a button.
+AUTOMATIC_PREWARM_REASONS = {"emby_new_missing", "subscription_initial"}
+
+
 class PipelineEngine:
     """Single-process persistent ingestion worker with restart-safe stage boundaries."""
 
@@ -342,6 +348,21 @@ class PipelineEngine:
         result["prewarmQueued"] = queued
         return result
 
+    def prewarm_allowed(self, reason: str) -> bool:
+        """Whether ``resourcePrewarmScope`` lets an automatic prewarm through.
+
+        A manual prewarm is never gated.  The setting describes what MediaAuto
+        does on its own, not what an administrator is allowed to ask for.
+        """
+        if reason not in AUTOMATIC_PREWARM_REASONS:
+            return True
+        scope = getattr(self.config, "resourcePrewarmScope", "") or "subscriptions"
+        if scope == "disabled":
+            return False
+        if scope == "missing":
+            return reason == "emby_new_missing"
+        return True
+
     def prewarm_subscription(
         self,
         subscription: Dict[str, Any],
@@ -360,6 +381,8 @@ class PipelineEngine:
         a stale result on demand.
         """
 
+        if not self.prewarm_allowed(reason):
+            return 0
         queries = self.resource_prewarm_queries(
             subscription, season=season, force=force,
         )
