@@ -304,12 +304,19 @@ def create_router(services: Any) -> APIRouter:
         if mediaType not in {"movie", "tv"}:
             raise HTTPException(400, "不支持的媒体类型")
         candidates = await (services.tmdb_client.search_movie(query) if mediaType == "movie" else services.tmdb_client.search_tv(query))
-        subscribed = {int(item["tmdb_id"]) for item in services.db_subscription_repo.fetch_all()}
+        # The id, not just the flag: a result the user already follows should
+        # open the subscription they already have, the same way the list opens
+        # it, instead of a dead end that only says "已订阅".
+        subscribed = {
+            int(item["tmdb_id"]): item["id"]
+            for item in services.db_subscription_repo.fetch_all()
+        }
         result = []
         for candidate in candidates:
             item = candidate.to_dict()
             item.update({
                 "mediaType": mediaType, "subscribed": candidate.id in subscribed,
+                "subscriptionId": subscribed.get(candidate.id),
                 "inLibrary": bool(services.pipeline.snapshots.media_by_tmdb(candidate.id, mediaType)),
                 "posterURL": public_poster_url(item.get("posterPath")),
             })
@@ -324,7 +331,13 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(400, "TMDB API Key 未配置")
         detail = await services.tmdb_client.media_details(media_type, tmdb_id)
         detail["posterURL"] = public_poster_url(detail.get("posterPath"))
-        detail["subscribed"] = any(int(item["tmdb_id"]) == tmdb_id for item in services.db_subscription_repo.fetch_all())
+        tracked = next(
+            (item for item in services.db_subscription_repo.fetch_all()
+             if int(item["tmdb_id"]) == tmdb_id),
+            None,
+        )
+        detail["subscribed"] = bool(tracked)
+        detail["subscriptionId"] = tracked["id"] if tracked else None
         detail["inLibrary"] = bool(services.pipeline.snapshots.media_by_tmdb(tmdb_id, media_type))
         return detail
 
@@ -386,6 +399,27 @@ def create_router(services: Any) -> APIRouter:
             "prewarm": _prewarm_for_media(services, item),
         }
 
+    def subscription_poster(subscription: Dict[str, Any]) -> Optional[str]:
+        """The TMDB artwork if the row has it, otherwise Emby's own.
+
+        ``poster_path`` is only filled in for subscriptions created from a TMDB
+        search; one created from the library page, or before that column
+        existed, has nothing.  A list row could carry that gap quietly behind a
+        44px thumbnail -- a wall of posters cannot -- so fall back to the image
+        Emby already holds for the same TMDB id.  Display only: the column
+        still holds TMDB paths and nothing else.
+        """
+        poster = public_poster_url(subscription.get("poster_path"))
+        if poster:
+            return poster
+        tmdb_id = subscription.get("tmdb_id")
+        if not tmdb_id:
+            return None
+        media = services.pipeline.snapshots.media_by_tmdb(
+            int(tmdb_id), subscription.get("kind")
+        )
+        return public_poster_url((media or {}).get("poster_url"))
+
     @router.get("/subscriptions")
     async def subscriptions(includeArchived: bool = Query(False)):
         result = []
@@ -405,7 +439,7 @@ def create_router(services: Any) -> APIRouter:
                 present = max(0, expected_count - missing)
             item = to_camel(subscription)
             item.update({
-                "posterURL": public_poster_url(subscription.get("poster_path")),
+                "posterURL": subscription_poster(subscription),
                 "status": library_status(
                     subscription["kind"], present, missing, bool(active_count)
                 ),
@@ -452,7 +486,7 @@ def create_router(services: Any) -> APIRouter:
         active = [task for task in tasks if task["state"] not in TERMINAL_TASK_STATES]
         return {
             **to_camel(subscription),
-            "posterURL": public_poster_url(subscription.get("poster_path")),
+            "posterURL": subscription_poster(subscription),
             "tasks": to_camel(tasks),
             "episodes": [by_key[key] for key in sorted(by_key)],
             "activeTaskCount": len(active),

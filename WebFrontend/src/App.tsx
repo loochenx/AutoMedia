@@ -13,6 +13,7 @@ import { ResourceDetailPage } from "./pages/ResourceDetailPage";
 import { ResourcesPage } from "./pages/ResourcesPage";
 import { SubscriptionDetailPage } from "./pages/SubscriptionDetailPage";
 import { SubscriptionsPage } from "./pages/SubscriptionsPage";
+import { TmdbDetailPage } from "./pages/TmdbDetailPage";
 
 export function App() {
   const auth = useAuth();
@@ -25,6 +26,8 @@ export function App() {
         {/* 媒体发现已经并进订阅页，旧地址还在书签和外链里。 */}
         <Route path="/discover" element={<Navigate to="/subscriptions" replace />} />
         <Route path="/subscriptions" element={<SubscriptionsPage />} />
+        {/* 还不是订阅的 TMDB 条目也有自己的详情，点一张卡片的结果才不用先看它订没订过。 */}
+        <Route path="/subscriptions/tmdb/:mediaType/:tmdbId" element={<TmdbDetailPage />} />
         <Route path="/subscriptions/:subscriptionId" element={<SubscriptionDetailPage />} />
         <Route path="/library" element={<LibraryPage />} />
         <Route path="/library/:mediaId" element={<MediaDetailPage />} />

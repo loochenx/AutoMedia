@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SubscriptionsPage } from "../pages/SubscriptionsPage";
@@ -9,7 +9,10 @@ const subscriptions = [
   { id: "sub-1", title: "剑来", kind: "tv", season: 1, status: "missing", activeTaskCount: 2 },
 ];
 const results = [
-  { id: 259537, tmdbId: 259537, mediaType: "tv", title: "剑来", year: "2024", subscribed: true },
+  {
+    id: 259537, tmdbId: 259537, mediaType: "tv", title: "剑来", year: "2024",
+    subscribed: true, subscriptionId: "sub-1",
+  },
   { id: 271016, tmdbId: 271016, mediaType: "tv", title: "九门", year: "2026" },
 ];
 
@@ -18,6 +21,11 @@ function response(payload: unknown) {
     status: 200,
     headers: { "Content-Type": "application/json" },
   });
+}
+
+function CurrentPath() {
+  const location = useLocation();
+  return <output>{location.pathname}</output>;
 }
 
 function renderPage() {
@@ -33,6 +41,7 @@ function renderPage() {
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter initialEntries={["/subscriptions"]}>
         <SubscriptionsPage />
+        <CurrentPath />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -45,6 +54,9 @@ function search(keyword: string) {
   });
   fireEvent.click(screen.getByRole("button", { name: "搜索" }));
 }
+
+const card = (title: string) => screen.getByText(title).closest(".poster-card")!;
+const path = () => screen.getByRole("status").textContent;
 
 describe("订阅页的两个状态", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -59,7 +71,66 @@ describe("订阅页的两个状态", () => {
     // 搜索态里「显示已归档」没有意义，让位给回到列表的出口。
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.getByRole("button", { name: "返回我的订阅" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "查看详情" })).toBeNull();
+  });
+
+  it("两个状态都是海报墙，不再一边卡片一边列表行", async () => {
+    renderPage();
+    expect(await screen.findByText("剑来")).toBeInTheDocument();
+    expect(document.querySelector(".poster-grid")).toBeInTheDocument();
+    expect(document.querySelectorAll(".media-row")).toHaveLength(0);
+    expect(screen.getByRole("img", { name: "剑来海报" })).toBeInTheDocument();
+
+    search("九门");
+    await screen.findByText("九门");
+    expect(document.querySelector(".poster-grid")).toBeInTheDocument();
+    expect(document.querySelectorAll(".media-row")).toHaveLength(0);
+  });
+
+  it("追平的订阅不挂角标，缺集和归档的才挂", async () => {
+    renderPage();
+    await screen.findByText("剑来");
+    const badges = (title: string) => Array.from(
+      card(title).querySelectorAll(".poster-badges .status"),
+      (node) => node.textContent,
+    );
+    expect(badges("剑来")).toEqual(["存在缺集"]);
+
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      String(input).startsWith("/api/v1/subscriptions")
+        ? response([{ ...subscriptions[0], status: "current_complete" }])
+        : response({}),
+    ));
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={["/subscriptions"]}><SubscriptionsPage /></MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByText("剑来");
+    expect(badges("剑来")).toEqual([]);
+  });
+
+  it("订阅和未订阅点下去是同一个动作：进详情", async () => {
+    renderPage();
+    await screen.findByText("剑来");
+
+    fireEvent.click(card("剑来"));
+    expect(path()).toBe("/subscriptions/sub-1");
+  });
+
+  it("搜索结果里已经订过的直接进那条订阅，没订过的进 TMDB 详情", async () => {
+    renderPage();
+    await screen.findByText("剑来");
+    search("九门");
+    await screen.findByText("九门");
+
+    // 已订阅的结果以前只能弹一层「已订阅」然后到此为止。
+    fireEvent.click(card("剑来"));
+    expect(path()).toBe("/subscriptions/sub-1");
+
+    fireEvent.click(card("九门"));
+    expect(path()).toBe("/subscriptions/tmdb/tv/271016");
   });
 
   it("搜索词留在地址里，回到列表也只是把它删掉", async () => {
@@ -70,7 +141,7 @@ describe("订阅页的两个状态", () => {
     await screen.findByText("九门");
     fireEvent.click(screen.getByRole("button", { name: "返回我的订阅" }));
 
-    expect(await screen.findByRole("button", { name: "查看详情" })).toBeInTheDocument();
+    expect(await screen.findByRole("checkbox", { name: "显示已归档" })).toBeInTheDocument();
     expect(screen.getByPlaceholderText("搜索片名，添加新的订阅")).toHaveValue("");
   });
 

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { MoreHorizontal, Search } from "lucide-react";
+import { Search } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
@@ -18,10 +18,34 @@ const subscriptionStatusLabels: Record<string, string> = {
   queued: "等待核对",
 };
 
+// 追平了的订阅不用喊。七张卡片都挂一句「当前完整」，真正缺集或者卡在入库中的
+// 那张就沉进去了——所以理想态不挂角标，剩下的才挂。
+const quietStatuses = new Set(["complete", "current_complete", "in_library"]);
+
+function subscriptionBadges(item: any): Array<{ value: string; label: string }> {
+  if (item.archivedAt) return [{ value: "cancelled", label: "已归档" }];
+  const status = item.status || "queued";
+  if (quietStatuses.has(status)) return [];
+  return [{ value: status, label: subscriptionStatusLabels[status] || "状态未知" }];
+}
+
+/**
+ * 卡片只有 145px 宽，摆不下「第 1 季 · 7 个任务进行中」。季和在跑的任务数是这里
+ * 唯一还需要的两件事，任务在跑本身就是重点，进行中三个字留给详情页。
+ */
+function subscriptionSummary(item: any) {
+  const active = Number(item.activeTaskCount || 0);
+  return [
+    item.kind === "movie" ? "电影" : `第 ${item.season || 1} 季`,
+    active > 0 ? `${active} 个任务` : null,
+  ].filter(Boolean).join(" · ");
+}
+
 /**
  * 找一部新剧和看自己追了什么是同一件事的两端，所以它们是同一页的两个状态：
  * 地址里没有 "q" 就是我的订阅，有就是 TMDB 结果。搜索词走地址而不是组件状态，
- * 前进后退才能回到当时那一屏。
+ * 前进后退才能回到当时那一屏。两个状态都是海报墙，点一张卡片都是进详情——
+ * 换的是内容，不是操作方式。
  */
 export function SubscriptionsPage() {
   const [params, setParams] = useSearchParams();
@@ -106,41 +130,24 @@ export function SubscriptionsPage() {
       {query ? <MediaSearch query={query} mediaType={mediaType} /> : list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : (
         <>
           {!items.length && <Empty hint="用上面的搜索框找到想追的剧，订阅之后会自动检索资源、转存到 115 并生成 STRM。">暂无订阅</Empty>}
-          <section className="media-list">
+          <section className="poster-grid">
             {items.map((item: any) => (
-              <article className="media-row" key={item.id}>
-                <div className="media-thumb">
-                  <PosterImage src={item.posterURL} title={item.title} />
-                </div>
-                <div className="media-main">
-                  <div>
-                    <strong>{item.title}</strong>
-                    <p>
-                      {item.kind === "movie"
-                        ? "电影"
-                        : `第 ${item.season || 1} 季`}{" "}
-                      · {item.activeTaskCount || 0} 个任务进行中
-                    </p>
+              <button
+                className="poster-card"
+                key={item.id}
+                onClick={() => navigate(detailUrl("/subscriptions", item.id, params))}
+              >
+                <div className="poster">
+                  <PosterImage src={item.posterURL} title={item.title} variant="card" />
+                  <div className="poster-badges">
+                    {subscriptionBadges(item).map((badge) => (
+                      <Status key={badge.value} value={badge.value} label={badge.label} />
+                    ))}
                   </div>
-                  <Status
-                    value={item.archivedAt ? "cancelled" : item.status || "queued"}
-                    label={item.archivedAt ? "已归档" : subscriptionStatusLabels[item.status] || "状态未知"}
-                  />
-                  <button
-                    className="primary subtle"
-                    onClick={() => navigate(detailUrl("/subscriptions", item.id, params))}
-                  >
-                    查看详情
-                  </button>
-                  <button
-                    className="icon-button"
-                    aria-label="更多操作"
-                    onClick={() => navigate(detailUrl("/subscriptions", item.id, params))}
-                  >
-                    <MoreHorizontal size={18} />
-                  </button>
                 </div>
-              </article>
+                <strong>{item.title}</strong>
+                <span>{subscriptionSummary(item)}</span>
+              </button>
             ))}
           </section>
         </>

@@ -30,7 +30,13 @@ export function SubscriptionDetailPage() {
   // parameter would ride along unused and the user has to find the episode by
   // hand in a grid that can hold a whole season.
   const focusEpisode = params.get("episode");
-  const back = <DetailBackLink to={listUrl("/subscriptions", params)}>返回我的订阅</DetailBackLink>;
+  // 同一条订阅可以从我的订阅进来，也可以从搜索结果里点进来；返回链接说的是
+  // 回到刚才那一屏，所以按地址里还带不带关键词决定怎么称呼它。
+  const back = (
+    <DetailBackLink to={listUrl("/subscriptions", params)}>
+      {params.get("q") ? "返回搜索结果" : "返回我的订阅"}
+    </DetailBackLink>
+  );
   const detail = useQuery({
     queryKey: ["subscription", subscriptionId],
     queryFn: () => api<any>(`/api/v1/subscriptions/${subscriptionId}`),

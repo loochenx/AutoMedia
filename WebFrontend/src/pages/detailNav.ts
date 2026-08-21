@@ -37,3 +37,19 @@ export function legacyDetailUrl(listPath: string, search: URLSearchParams) {
   const query = next.toString();
   return `${listPath}/${encodeURIComponent(id)}${query ? `?${query}` : ""}`;
 }
+
+/**
+ * A TMDB result is not a subscription yet, so there is no subscription id to
+ * address it by. It still gets a real route rather than an overlay: reaching a
+ * title from the search results and from the list should land in the same kind
+ * of place, and only the actions on offer should differ.
+ */
+export function tmdbDetailUrl(
+  mediaType: string,
+  tmdbId: string | number,
+  search: URLSearchParams,
+) {
+  const query = listSearch(search);
+  const path = `/subscriptions/tmdb/${encodeURIComponent(mediaType)}/${encodeURIComponent(String(tmdbId))}`;
+  return query ? `${path}?${query}` : path;
+}

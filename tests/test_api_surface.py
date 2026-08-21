@@ -975,3 +975,95 @@ def test_strm_generate_passes_the_mode_through_and_rejects_unknown_ones(monkeypa
         assert len(calls) == 3
     finally:
         client.__exit__(None, None, None)
+
+
+def test_search_result_carries_the_subscription_it_already_has(monkeypatch):
+    """已订阅的搜索结果要能直接指回那条订阅。
+
+    A boolean only lets the UI print "已订阅" and stop there.  Carrying the id
+    is what makes clicking a result behave the same as clicking the same title
+    in the list -- both land on the subscription itself.
+    """
+    unique = int(uuid.uuid4().int % 1_000_000_000)
+
+    class Candidate:
+        id = unique
+
+        def to_dict(self):
+            return {"id": self.id, "title": "同一部剧", "posterPath": "/s.jpg"}
+
+    monkeypatch.setattr(main.services, "tmdb_client", SimpleNamespace(
+        search_tv=AsyncMock(return_value=[Candidate()]),
+        search_movie=AsyncMock(return_value=[]),
+        media_details=AsyncMock(return_value={
+            "id": unique, "title": "同一部剧", "posterPath": "/s.jpg",
+        }),
+    ))
+    client, headers = _client(monkeypatch)
+    try:
+        created = client.post(
+            "/api/v1/subscriptions",
+            headers=headers,
+            json={"title": "同一部剧", "tmdbId": unique, "season": 1, "kind": "tv"},
+        )
+        assert created.status_code == 200
+        subscription_id = created.json()["id"]
+
+        hit = client.get("/api/v1/discovery/search?query=x&mediaType=tv").json()[0]
+        assert hit["subscribed"] is True
+        assert hit["subscriptionId"] == subscription_id
+
+        detail = client.get(f"/api/v1/discovery/tv/{unique}").json()
+        assert detail["subscriptionId"] == subscription_id
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_subscription_without_a_tmdb_poster_falls_back_to_the_emby_artwork(monkeypatch):
+    """海报墙上没有「暂时先空着」这种格子。
+
+    Subscriptions created from the library page never had a TMDB poster path,
+    and v42 cleared the proxy URLs that used to be stored there by mistake.
+    Emby still holds an image for the same TMDB id, so serve that rather than
+    an empty card -- without writing it back into a column that means "TMDB".
+    """
+    unique = int(uuid.uuid4().int % 1_000_000_000)
+    monkeypatch.setattr(main.services, "tmdb_client", None)
+    client, headers = _client(monkeypatch)
+    try:
+        created = client.post(
+            "/api/v1/subscriptions",
+            headers=headers,
+            json={"title": "没有海报的订阅", "tmdbId": unique, "season": 1, "kind": "tv"},
+        )
+        assert created.status_code == 200
+        subscription_id = created.json()["id"]
+
+        listed = next(
+            item for item in client.get("/api/v1/subscriptions").json()
+            if item["id"] == subscription_id
+        )
+        assert listed["posterURL"] is None
+
+        main.services.pipeline.snapshots.replace_emby_snapshot("poster-server", [{
+            "id": f"media-{unique}",
+            "server_id": "poster-server",
+            "library_id": "tv-library",
+            "library_name": "剧集库",
+            "emby_item_id": f"emby-{unique}",
+            "tmdb_id": unique,
+            "title": "没有海报的订阅",
+            "kind": "tv",
+            "category": "剧集",
+            "poster_url": f"/api/v1/library/poster/poster-server/emby-{unique}",
+        }], [])
+
+        listed = next(
+            item for item in client.get("/api/v1/subscriptions").json()
+            if item["id"] == subscription_id
+        )
+        assert listed["posterURL"] == f"/api/v1/library/poster/poster-server/emby-{unique}"
+        detail = client.get(f"/api/v1/subscriptions/{subscription_id}").json()
+        assert detail["posterURL"] == f"/api/v1/library/poster/poster-server/emby-{unique}"
+    finally:
+        client.__exit__(None, None, None)
