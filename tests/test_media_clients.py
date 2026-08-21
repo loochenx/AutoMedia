@@ -351,7 +351,7 @@ def _dedupe_drive(existing):
     return SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="target-cid"),
         list=AsyncMock(return_value=existing),
-        delete=AsyncMock(),
+        delete_file_id=AsyncMock(),
         rename_file=AsyncMock(),
         move_file_id=AsyncMock(),
         invalidate_directory_cache=lambda _cid: None,
@@ -399,7 +399,7 @@ def test_a_bigger_incoming_file_replaces_the_same_episode_already_in_the_library
     result = _dedupe_organize(drive, incoming)
 
     assert result["removed"] == [old.path]
-    drive.delete.assert_awaited_once_with(old.path)
+    drive.delete_file_id.assert_awaited_once_with(old.id, "target-cid")
     drive.rename_file.assert_awaited_once()
     drive.move_file_id.assert_awaited_once()
     assert result["cloudPath"].endswith("S01E187.第187集.2160p.HDR.H.265.AAC 2.0.mp4")
@@ -420,7 +420,7 @@ def test_a_smaller_incoming_file_is_deleted_and_the_task_follows_the_library_cop
     assert (result["cloudPath"], result["cloudFileId"], result["pickcode"]) == (
         old.path, "old", "pc-old",
     )
-    drive.delete.assert_awaited_once_with(incoming.path)
+    drive.delete_file_id.assert_awaited_once_with(incoming.id)
     drive.rename_file.assert_not_awaited()
     drive.move_file_id.assert_not_awaited()
 
@@ -436,7 +436,7 @@ def test_an_equal_sized_file_keeps_the_copy_the_library_already_scanned():
         drive, CloudFile("new", "raw.S01E187.mp4", "/MediaTemp/raw.S01E187.mp4", 2_000, False)
     )
     assert result["keptExisting"] is True
-    drive.delete.assert_awaited_once_with("/MediaTemp/raw.S01E187.mp4")
+    drive.delete_file_id.assert_awaited_once_with("new")
 
 
 def test_a_different_episode_in_the_same_season_is_never_a_rival():
@@ -449,7 +449,7 @@ def test_a_different_episode_in_the_same_season_is_never_a_rival():
     result = _dedupe_organize(
         drive, CloudFile("new", "raw.S01E187.mp4", "/MediaTemp/raw.S01E187.mp4", 10, False)
     )
-    drive.delete.assert_not_awaited()
+    drive.delete_file_id.assert_not_awaited()
     drive.move_file_id.assert_awaited_once()
     assert result["removed"] == []
 
@@ -470,7 +470,7 @@ def test_a_missing_incoming_size_refuses_to_delete_anything():
         assert "无法确定本次文件体积" in str(exc)
     else:
         raise AssertionError("体积未知时不该继续整理")
-    drive.delete.assert_not_awaited()
+    drive.delete_file_id.assert_not_awaited()
 
 
 def test_movie_extras_are_not_treated_as_a_second_copy_of_the_feature():
@@ -487,7 +487,7 @@ def test_movie_extras_are_not_treated_as_a_second_copy_of_the_feature():
         "/Media",
         {"release_date": "2024-06-01", "tmdb_id": 123456},
     ))
-    drive.delete.assert_not_awaited()
+    drive.delete_file_id.assert_not_awaited()
     assert result["removed"] == []
     drive.move_file_id.assert_awaited_once()
 
@@ -508,7 +508,7 @@ def test_quality_first_keeps_the_hdr_encode_over_a_bigger_sdr_one():
     result = _dedupe_organize(drive, incoming)
 
     assert result["removed"] == [old.path]
-    drive.delete.assert_awaited_once_with(old.path)
+    drive.delete_file_id.assert_awaited_once_with(old.id, "target-cid")
     drive.move_file_id.assert_awaited_once()
 
 
@@ -524,7 +524,7 @@ def test_the_size_rule_keeps_the_bigger_file_even_when_the_smaller_one_looks_bet
     result = _dedupe_organize(drive, incoming, rule="size")
 
     assert result["keptExisting"] is True
-    drive.delete.assert_awaited_once_with(incoming.path)
+    drive.delete_file_id.assert_awaited_once_with(incoming.id)
     drive.move_file_id.assert_not_awaited()
 
 
@@ -563,7 +563,7 @@ def test_an_attribute_only_one_name_declares_never_decides_on_its_own():
     # Nothing on the incoming name lines up with anything on the library one,
     # so every axis is skipped and the byte count is all that is left.
     assert result["keptExisting"] is True
-    drive.delete.assert_awaited_once_with("/MediaTemp/raw.S01E187.10bit.mp4")
+    drive.delete_file_id.assert_awaited_once_with("new")
 
 
 def test_emby_refresh_keeps_the_bare_scan_and_forwards_explicit_modes(monkeypatch):

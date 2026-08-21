@@ -255,6 +255,34 @@ def test_share_receive_status_handles_nested_history(monkeypatch):
     assert status == {"found": True, "state": "completed", "recordAt": None}
 
 
+def test_delete_recycles_by_file_id_on_the_endpoint_115_actually_serves():
+    """删除必须打 115 真正提供的接口，而且只能删进回收站。
+
+    旧实现按路径 POST 到 ``proapi.115.com/files/delete``——115 根本不提供这个
+    地址，整理去重每次都撞 404 然后无限重试。115 只按文件 id 寻址，``rb/delete``
+    正是网页端用的那个，删掉的东西还躺在回收站里，去重的判断因此是可撤销的。
+    """
+
+    client = Pan115Client("drive", "115", {"cookie": "UID=test"})
+    calls = []
+
+    async def request(method, url, **kwargs):
+        calls.append((method, url, kwargs.get("data")))
+        return reply({"state": True})
+
+    client._request = request
+    asyncio.run(client.delete_file_id("f1", "cid"))
+
+    method, url, data = calls[0]
+    assert (method, url) == ("POST", "https://webapi.115.com/rb/delete")
+    assert data == {"fid[0]": "f1", "ignore_warn": "1", "pid": "cid"}
+
+    # 父目录未知时照样能删，只是少一个 pid。
+    calls.clear()
+    asyncio.run(client.delete_file_id("f2"))
+    assert calls[0][2] == {"fid[0]": "f2", "ignore_warn": "1"}
+
+
 def test_pan115_read_write_and_share_surface(monkeypatch):
     client = Pan115Client("drive", "115", {"cookie": "UID=test"})
 
@@ -319,10 +347,6 @@ def test_pan115_read_write_and_share_surface(monkeypatch):
     offline = asyncio.run(client.offload("magnet:?xt=test", "/tmp"))
     assert offline["type"] == "offline"
     assert offline["provider_state"] == "pending"
-    asyncio.run(client.move("/a", "/b"))
-    asyncio.run(client.copy("/a", "/b"))
-    asyncio.run(client.delete("/a"))
-    asyncio.run(client.recycle("/a"))
     assert asyncio.run(client.share("/a")) == "https://115.com/s/new"
     assert asyncio.run(client.ping()) is True
     assert client._apply_cookie({})["Cookie"] == "UID=test"
@@ -604,10 +628,7 @@ def test_openlist_surface_and_factory(monkeypatch):
     assert len(asyncio.run(client.export_tree("/Media"))) == 2
     assert asyncio.run(client.ping()) is True
     for operation, args in [
-        (client.move, ("/a", "/b")),
-        (client.copy, ("/a", "/b")),
-        (client.delete, ("/a",)),
-        (client.recycle, ("/a",)),
+        (client.delete_file_id, ("f1",)),
         (client.share, ("/a",)),
         (client.offload, ("magnet:x", "/a")),
     ]:

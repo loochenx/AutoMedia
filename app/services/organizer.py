@@ -324,9 +324,9 @@ class AutoOrganizer:
                 # A tie keeps the copy already in the library: it is the one
                 # Emby has scanned and the one the .strm files point at.
                 for loser in [item for item in rivals if item.id != best.id]:
-                    await drive_client.delete(loser.path)
+                    await drive_client.delete_file_id(loser.id, target_cid)
                     removed.append(loser.path)
-                await drive_client.delete(cloud_file.path)
+                await drive_client.delete_file_id(cloud_file.id)
                 removed.append(cloud_file.path)
                 drive_client.invalidate_directory_cache(target_cid)
                 return {
@@ -339,7 +339,7 @@ class AutoOrganizer:
                     "removed": removed,
                 }
             for loser in rivals:
-                await drive_client.delete(loser.path)
+                await drive_client.delete_file_id(loser.id, target_cid)
                 removed.append(loser.path)
             drive_client.invalidate_directory_cache(target_cid)
             gone = {item.id for item in rivals}

@@ -1401,17 +1401,26 @@ class Pan115Client:
             }
         return {"found": False, "state": "not_found", "providerReceiveId": str(task_id)}
 
-    async def move(self, from_path: str, to_path: str):
-        await self._write_op("move", from_path, to_path)
+    async def delete_file_id(self, fid: str, parent_cid: Optional[str] = None):
+        """Move one file to the 115 recycle bin.
 
-    async def copy(self, from_path: str, to_path: str):
-        await self._write_op("copy", from_path, to_path)
+        115 addresses files by id, not by path -- ``rb/delete`` is the same
+        endpoint the web client uses, and it recycles rather than destroys, so
+        a dedupe decision stays reversible from 115's own 回收站.
+        """
 
-    async def delete(self, path: str):
-        await self._write_op("delete", path)
-
-    async def recycle(self, path: str):
-        await self.delete(path)
+        headers = self._apply_cookie(
+            {"Content-Type": "application/x-www-form-urlencoded"}
+        )
+        data = {"fid[0]": fid, "ignore_warn": "1"}
+        if parent_cid:
+            data["pid"] = parent_cid
+        await self._request(
+            "POST", "https://webapi.115.com/rb/delete", data=data, headers=headers,
+            kind="write", priority=30,
+        )
+        if parent_cid:
+            self.invalidate_directory_cache(parent_cid)
 
     async def share(self, path: str) -> str:
         headers = self._apply_cookie({"Content-Type": "application/json"})
@@ -1424,16 +1433,6 @@ class Pan115Client:
         if not share_url:
             raise Exception(f"115 share failed: errno={r.get('errno', '?')}")
         return share_url
-
-    async def _write_op(self, endpoint: str, from_path: str, to_path: Optional[str] = None):
-        headers = self._apply_cookie({"Content-Type": "application/json"})
-        body = {"from": from_path}
-        if to_path:
-            body["to"] = to_path
-        await self._request(
-            "POST", f"https://proapi.115.com/files/{endpoint}", json=body, headers=headers,
-            kind="write", priority=30,
-        )
 
     @staticmethod
     def _capability_from_payload(payload: Any, *, account: bool = False) -> Tuple[str, Optional[str]]:
@@ -1653,17 +1652,8 @@ class OpenListClient:
             if item.is_directory:
                 await self._walk(item.path, out)
 
-    async def move(self, from_path: str, to_path: str):
-        raise CloudProviderUnsupportedError("OpenList 云盘协议暂不支持移动 (move) 操作")
-
-    async def copy(self, from_path: str, to_path: str):
-        raise CloudProviderUnsupportedError("OpenList 云盘协议暂不支持复制 (copy) 操作")
-
-    async def delete(self, path: str):
+    async def delete_file_id(self, fid: str, parent_cid: Optional[str] = None):
         raise CloudProviderUnsupportedError("OpenList 云盘协议暂不支持删除 (delete) 操作")
-
-    async def recycle(self, path: str):
-        raise CloudProviderUnsupportedError("OpenList 云盘协议暂不支持回收站 (recycle) 操作")
 
     async def share(self, path: str) -> str:
         raise CloudProviderUnsupportedError("OpenList 云盘协议暂不支持分享 (share) 操作")
