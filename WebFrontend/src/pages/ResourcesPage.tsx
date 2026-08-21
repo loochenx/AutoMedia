@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Search } from "lucide-react";
+import { AlertTriangle, Ban, CircleCheck, CircleHelp, Database, Search } from "lucide-react";
 import { useEffect } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
@@ -108,10 +108,10 @@ export function ResourcesPage() {
       )}
       {stats.error && <ErrorState error={stats.error} />}
       <section className="stat-grid compact">
-        <Stat label="资源总数" value={stats.error ? "—" : stats.data?.resourceCount ?? 0} />
-        <Stat label="当前可用" value={stats.error ? "—" : stats.data?.availableCount ?? 0} tone="success" />
-        <Stat label="待检测 / 复核" value={stats.error ? "—" : (stats.data?.uncheckedCount || 0) + (stats.data?.suspectedCount || 0)} tone="warning" />
-        <Stat label="永久失效" value={stats.error ? "—" : stats.data?.permanentInvalidCount ?? 0} tone="danger" />
+        <Stat label="资源总数" value={stats.error ? "—" : stats.data?.resourceCount ?? 0} icon={<Database size={16} />} />
+        <Stat label="当前可用" value={stats.error ? "—" : stats.data?.availableCount ?? 0} tone="success" icon={<CircleCheck size={16} />} />
+        <Stat label="待检测 / 复核" value={stats.error ? "—" : (stats.data?.uncheckedCount || 0) + (stats.data?.suspectedCount || 0)} tone="warning" icon={<CircleHelp size={16} />} />
+        <Stat label="永久失效" value={stats.error ? "—" : stats.data?.permanentInvalidCount ?? 0} tone="danger" icon={<Ban size={16} />} />
       </section>
       <div className="filter-bar resource-filters">
         <label className="filter-search"><Search size={16} /><ImeInput value={filters.query} onChange={(event) => update("query", event.target.value)} placeholder="标题或分享链接" /></label>

@@ -102,9 +102,13 @@ p { line-height: 1.55; }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 17px; }
 .panel-head h2, .panel-head h3 { margin: 0; }
 .stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0 0 18px; }
-.stat { padding: 17px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
-.stat span { display: block; color: var(--muted); font-size: 12px; }
+.stat { position: relative; padding: 17px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.stat-label { display: block; color: var(--muted); font-size: 12px; }
 .stat strong { display: block; margin-top: 8px; font-size: 26px; }
+/* Dim on purpose: the icon is there to make a row of four cards scannable, not
+   to compete with the number. Tone stays on the number alone. */
+.stat-icon { position: absolute; top: 15px; right: 15px; display: grid; color: var(--muted); opacity: .5; }
+.stat:has(.stat-icon) .stat-label { padding-right: 24px; }
 .stat.danger strong { color: var(--danger); } .stat.warning strong { color: var(--warning); } .stat.success strong { color: var(--success); }
 .two-column { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .priority-strip { display: flex; align-items: center; gap: 13px; margin-bottom: 14px; padding: 14px 16px; border: 1px solid #5f3b3d; border-radius: 12px; background: #27191b; color: #f2c2c5; }
@@ -249,7 +253,14 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .action-tiles > div { display: grid; justify-items: start; align-content: start; gap: 6px; min-width: 0; }
 .action-tiles span { font-size: 11px; }
 .qr-login { display: grid; justify-items: start; gap: 15px; }.qr-login img { width: 220px; max-width: 100%; border-radius: 12px; background: white; }
-.form-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 15px; }.field-group { display: grid; align-content: start; gap: 7px; min-width: 0; }.field-group .form-hint { margin: 0; }.form-footer { display: flex; justify-content: flex-end; align-items: center; gap: 15px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }.form-footer p { margin: 0; color: var(--success); font-size: 11px; }
+.form-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 15px; }
+/* Groups inside a settings form: lifted a step off the panel so each block of
+   fields reads as one subject rather than a wall of inputs. */
+.form-section { display: grid; gap: 13px; padding: 16px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-2); }
+.form-section > h3 { margin: 0; font-size: 13px; }
+.form-section > .form-section-hint { margin: -7px 0 0; color: var(--muted); font-size: 12px; }
+.form-section + .form-section, .form-section + .form-hint { margin-top: 14px; }
+.field-group { display: grid; align-content: start; gap: 7px; min-width: 0; }.field-group .form-hint { margin: 0; }.form-footer { display: flex; justify-content: flex-end; align-items: center; gap: 15px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }.form-footer p { margin: 0; color: var(--success); font-size: 11px; }
 .cloud-path-field, .readonly-field { display: grid; gap: 8px; min-width: 0; }.cloud-path-field > span, .readonly-field > span { color: var(--muted); font-size: 12px; }.cloud-path-field > strong, .readonly-field > strong { min-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }.cloud-path-field > div { display: flex; gap: 8px; }.cloud-path-field button { min-width: 0; }.quiet { color: var(--muted); background: transparent; }.form-hint { grid-column: 1 / -1; margin: -2px 0 0; color: var(--muted); font-size: 12px; }.form-callout { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 18px; padding: 12px 14px; border: 1px solid #4a3f22; border-radius: 9px; background: #201c11; }.form-callout p { margin: 0; font-size: 12px; color: var(--warning); }.form-hint a { color: var(--accent); }
 .folder-picker { display: grid; gap: 16px; }.folder-picker > .muted { margin: 0; }.folder-crumbs { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; min-width: 0; }.folder-crumbs > button, .folder-crumbs span button { min-height: 30px; padding-inline: 8px; color: var(--muted); border: 0; background: transparent; }.folder-crumbs button.active { color: var(--text); background: var(--accent-2); }.folder-crumbs span { display: inline-flex; align-items: center; color: var(--muted); }.folder-picker-current { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }.folder-picker-current div { display: grid; min-width: 0; gap: 3px; }.folder-picker-current span { color: var(--muted); font-size: 11px; }.folder-picker-current strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }.folder-list { display: grid; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; }.folder-list .muted { padding: 18px; text-align: center; }.folder-list-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; justify-content: initial; min-height: 46px; border: 0; border-radius: 0; border-bottom: 1px solid var(--line); background: transparent; text-align: left; }.folder-list-item:last-child { border-bottom: 0; }.folder-list-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.inline-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px; border: 1px solid #613a3e; border-radius: 10px; color: #ffd9db; background: #2d1b1d; }.inline-error p { margin: 0; }.inline-error button { flex: none; }
 .security-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 9px; }.security-grid > div { display: flex; justify-content: space-between; padding: 13px; border: 1px solid var(--line); border-radius: 9px; }.text-success { color: var(--success); }.text-warning { color: var(--warning); }

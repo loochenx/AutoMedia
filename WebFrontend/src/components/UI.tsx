@@ -283,18 +283,41 @@ export function ActionNotice({
   );
 }
 
+export function FormSection({
+  title,
+  hint,
+  children,
+}: {
+  title: string;
+  hint?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className="form-section">
+      <h3>{title}</h3>
+      {hint && <p className="form-section-hint">{hint}</p>}
+      <div className="form-grid">{children}</div>
+    </section>
+  );
+}
+
 export function Stat({
   label,
   value,
   tone,
+  icon,
 }: {
   label: string;
   value: ReactNode;
   tone?: "danger" | "warning" | "success";
+  icon?: ReactNode;
 }) {
   return (
     <article className={`stat ${tone || ""}`}>
-      <span>{label}</span>
+      {/* A landmark for scanning a row of four, not information -- the label
+          already says what the number is, so screen readers skip it. */}
+      {icon && <span className="stat-icon" aria-hidden="true">{icon}</span>}
+      <span className="stat-label">{label}</span>
       <strong>{value}</strong>
     </article>
   );

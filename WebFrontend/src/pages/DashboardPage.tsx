@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, RefreshCw, Search, Server } from "lucide-react";
+import { AlertTriangle, CircleAlert, CircleX, Clapperboard, ListTodo, RefreshCw, Search, Server } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, ErrorState, Loading, PageHeader, Stat, Status } from "../components/UI";
@@ -115,14 +115,15 @@ export function DashboardPage() {
       )}
       <ActionNotice feedback={action.feedback} />
       <section className="stat-grid">
-        <Stat label="订阅" value={data.stats?.subscriptions ?? 0} />
-        <Stat label="入库任务" value={data.stats?.activeTasks ?? 0} />
+        <Stat label="订阅" value={data.stats?.subscriptions ?? 0} icon={<Clapperboard size={16} />} />
+        <Stat label="入库任务" value={data.stats?.activeTasks ?? 0} icon={<ListTodo size={16} />} />
         <Stat
           label="等待人工"
           value={task.waitingUser ?? 0}
           tone="warning"
+          icon={<CircleAlert size={16} />}
         />
-        <Stat label="失败" value={task.failed ?? 0} tone="danger" />
+        <Stat label="失败" value={task.failed ?? 0} tone="danger" icon={<CircleX size={16} />} />
       </section>
       <section className="panel">
         <div className="panel-head">

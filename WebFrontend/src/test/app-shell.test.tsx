@@ -4,7 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppShell } from "../components/AppShell";
-import { Empty, PageHeader } from "../components/UI";
+import { Empty, PageHeader, Stat } from "../components/UI";
 
 vi.mock("../contexts/AuthContext", () => ({
   useAuth: () => ({ logout: vi.fn() }),
@@ -50,6 +50,23 @@ describe("空状态", () => {
   it("不带提示时只有状态一行", () => {
     const { container } = render(<Empty>暂无日志</Empty>);
     expect(container.querySelectorAll(".empty-hint")).toHaveLength(0);
+  });
+});
+
+describe("统计卡片", () => {
+  it("图标只是给眼睛找位置用的，读屏时不出声", () => {
+    const { container } = render(
+      <Stat label="失败" value={3} tone="danger" icon={<svg data-testid="mark" />} />,
+    );
+
+    expect(container.querySelector(".stat-icon")).toHaveAttribute("aria-hidden", "true");
+    // 卡片读出来仍然只有标签和数字，没有多一个说不清的图形。
+    expect(container.querySelector(".stat")).toHaveTextContent("失败3");
+  });
+
+  it("不给图标就不留位置", () => {
+    const { container } = render(<Stat label="订阅" value={0} />);
+    expect(container.querySelector(".stat-icon")).toBeNull();
   });
 });
 
