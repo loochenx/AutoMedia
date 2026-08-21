@@ -11,6 +11,8 @@ import {
   ListTodo,
   LogOut,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   SlidersHorizontal,
   X,
 } from "lucide-react";
@@ -34,8 +36,11 @@ const groups = [
     ],
   },
   {
+    // Plan, then run, then read the result: the order is the order things
+    // happen in, which is why 自动化 sits here rather than under 配置.
     label: "运行",
     items: [
+      { to: "/automations", label: "自动化", icon: CalendarClock },
       { to: "/jobs", label: "任务中心", icon: ListTodo },
       { to: "/logs", label: "运行日志", icon: Activity },
     ],
@@ -44,10 +49,29 @@ const groups = [
     label: "配置",
     items: [
       { to: "/config?section=services&tab=115", label: "配置中心", icon: Boxes },
-      { to: "/automations", label: "自动化", icon: CalendarClock },
     ],
   },
 ];
+
+const COLLAPSED_KEY = "mediaauto.sidebarCollapsed.v1";
+
+// Storage is not guaranteed -- Safari's private mode throws on write -- and a
+// remembered sidebar width is not worth taking the whole shell down for.
+function readCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(COLLAPSED_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function writeCollapsed(value: boolean): void {
+  try {
+    window.localStorage.setItem(COLLAPSED_KEY, String(value));
+  } catch {
+    // The preference just does not survive a reload.
+  }
+}
 
 const mobileMain = [
   { to: "/dashboard", label: "首页", icon: House },
@@ -66,6 +90,7 @@ function NavItems({ close }: { close?: () => void }) {
               key={to}
               to={to}
               onClick={close}
+              title={label}
               className={({ isActive }) => (isActive ? "active" : "")}
             >
               <Icon size={18} />
@@ -81,19 +106,39 @@ function NavItems({ close }: { close?: () => void }) {
 export function AppShell({ children }: { children: ReactNode }) {
   const { logout } = useAuth();
   const [more, setMore] = useState(false);
+  // Collapsing is a per-machine preference -- a 13" laptop wants the 160px
+  // back, a desktop does not -- so it is remembered locally rather than saved
+  // with the account settings.
+  const [collapsed, setCollapsed] = useState(readCollapsed);
   const location = useLocation();
 
+  const toggleSidebar = () => {
+    setCollapsed((current) => {
+      writeCollapsed(!current);
+      return !current;
+    });
+  };
+
   return (
-    <div className="app-shell">
+    <div className={`app-shell${collapsed ? " sidebar-collapsed" : ""}`}>
       <aside className="sidebar">
         <div className="brand">
           <span className="brand-mark small">M</span>
           <strong>MediaAuto</strong>
         </div>
         <nav><NavItems /></nav>
-        <button className="logout" onClick={() => void logout()}>
+        <button
+          className="sidebar-toggle"
+          onClick={toggleSidebar}
+          title={collapsed ? "展开侧栏" : "收起侧栏"}
+          aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
+        >
+          {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+          <span>收起侧栏</span>
+        </button>
+        <button className="logout" onClick={() => void logout()} title="退出登录">
           <LogOut size={17} />
-          退出登录
+          <span>退出登录</span>
         </button>
       </aside>
       <main className="main-content">
@@ -120,7 +165,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="mobile-more-card">
             <NavItems close={() => setMore(false)} />
             <button className="logout" onClick={() => void logout()}>
-              <LogOut size={17} />退出登录
+              <LogOut size={17} />
+              <span>退出登录</span>
             </button>
           </div>
         </div>

@@ -1,0 +1,103 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { AppShell } from "../components/AppShell";
+import { Empty, PageHeader } from "../components/UI";
+
+vi.mock("../contexts/AuthContext", () => ({
+  useAuth: () => ({ logout: vi.fn() }),
+}));
+vi.mock("../components/ConnectionAlert", () => ({
+  ConnectionAlert: () => null,
+}));
+
+function renderShell() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={["/dashboard"]}>
+        <AppShell><p>页面内容</p></AppShell>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+afterEach(cleanup);
+
+describe("页面标题", () => {
+  it("页头把标题同步到浏览器标签", () => {
+    render(<PageHeader title="网络资源库" />);
+    expect(document.title).toBe("网络资源库 · MediaAuto");
+
+    cleanup();
+    render(<PageHeader title="运行日志" />);
+    expect(document.title).toBe("运行日志 · MediaAuto");
+  });
+});
+
+describe("空状态", () => {
+  it("在状态之外给出下一步", () => {
+    render(<Empty hint="加一条计划后会自动检索。">暂无自动化计划</Empty>);
+
+    expect(screen.getByText("暂无自动化计划")).toBeInTheDocument();
+    expect(screen.getByText("加一条计划后会自动检索。")).toBeInTheDocument();
+  });
+
+  it("不带提示时只有状态一行", () => {
+    const { container } = render(<Empty>暂无日志</Empty>);
+    expect(container.querySelectorAll(".empty-hint")).toHaveLength(0);
+  });
+});
+
+describe("侧栏折叠", () => {
+  // Node 25 ships its own localStorage global that jsdom does not replace, so
+  // the suite supplies a working one rather than relying on the environment.
+  beforeEach(() => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("折叠状态写进本地存储，重新挂载后仍然生效", () => {
+    const { container, unmount } = renderShell();
+    expect(container.querySelector(".app-shell.sidebar-collapsed")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "收起侧栏" }));
+    expect(container.querySelector(".app-shell.sidebar-collapsed")).not.toBeNull();
+    expect(window.localStorage.getItem("mediaauto.sidebarCollapsed.v1")).toBe("true");
+
+    unmount();
+    const second = renderShell();
+    expect(second.container.querySelector(".app-shell.sidebar-collapsed")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "展开侧栏" })).toBeInTheDocument();
+  });
+
+  it("导航项即使收起也留有可读名称", () => {
+    renderShell();
+    // The collapsed rail hides the label with CSS, so the accessible name has
+    // to come from the title attribute rather than the text node.
+    expect(screen.getByRole("link", { name: "网络资源库" })).toHaveAttribute(
+      "title",
+      "网络资源库",
+    );
+  });
+});
+
+describe("侧栏分组", () => {
+  it("自动化归到运行组，配置组只剩配置中心", () => {
+    renderShell();
+
+    const run = screen.getByText("运行").closest("section");
+    const config = screen.getByText("配置").closest("section");
+    expect(run?.textContent).toContain("自动化");
+    expect(run?.textContent).toContain("任务中心");
+    expect(config?.textContent).toBe("配置配置中心");
+  });
+});

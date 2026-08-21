@@ -78,7 +78,7 @@ export function LibraryPage() {
         <SegmentedFilter label="类型" value={filters.kind} options={kinds} onChange={(value) => update("kind", value)} />
         <SegmentedFilter label="完整度" value={filters.status} options={completeness} onChange={(value) => update("status", value)} />
       </div>
-      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty>暂无媒体</Empty> : (
+      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty hint="这一页是 Emby 媒体库的镜像。订阅入库后条目会自动出现，也可以在「配置中心 → 服务连接」里手动同步一次。">暂无媒体</Empty> : (
         <section className="poster-grid">
           {list.data.items.map((item: any) => (
             <button className="poster-card" key={item.id} onClick={() => navigate(detailUrl("/library", item.id, params))}>

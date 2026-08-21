@@ -47,6 +47,13 @@ export function PageHeader({
   title: string;
   actions?: ReactNode;
 }) {
+  // The browser tab strip is the only place several open MediaAuto tabs can be
+  // told apart, and every page routes its heading through here -- so this is
+  // the one component that has to keep the document title honest.
+  useEffect(() => {
+    document.title = `${title} · MediaAuto`;
+  }, [title]);
+
   return (
     <header className="page-header">
       <div>
@@ -236,8 +243,19 @@ export function SwitchField({
   );
 }
 
-export function Empty({ children }: { children: ReactNode }) {
-  return <div className="empty">{children}</div>;
+/**
+ * An empty list is the one screen a new user is guaranteed to read, so `hint`
+ * carries the next step rather than another way of saying "nothing here".
+ */
+export function Empty({ children, hint }: { children: ReactNode; hint?: ReactNode }) {
+  return (
+    <div className="empty">
+      <div>
+        {children}
+        {hint && <p className="empty-hint">{hint}</p>}
+      </div>
+    </div>
+  );
 }
 
 export function Loading() {

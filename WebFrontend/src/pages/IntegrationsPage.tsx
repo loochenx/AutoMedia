@@ -126,7 +126,7 @@ function Drives() {
         <button className="primary" onClick={() => setAdding(true)}><Plus size={16} />添加网盘</button>
       </div>
       <ActionNotice feedback={action.feedback} />
-      {drives.error ? <ErrorState error={drives.error} /> : !drives.data?.length ? <Empty>暂无网盘</Empty> : (
+      {drives.error ? <ErrorState error={drives.error} /> : !drives.data?.length ? <Empty hint="用 115 扫码登录添加一个云盘，转存与 STRM 都依赖它。">暂无网盘</Empty> : (
         <div className="list">
           {drives.data.map((drive) => {
             const state = risk.data?.find((item) => item.driveId === drive.id);
@@ -222,7 +222,7 @@ function Emby() {
         </div>
       </div>
       <ActionNotice feedback={action.feedback} />
-      {servers.isLoading ? <Loading /> : servers.error ? <ErrorState error={servers.error} /> : !configured ? <Empty>尚未配置 Emby</Empty> : (
+      {servers.isLoading ? <Loading /> : servers.error ? <ErrorState error={servers.error} /> : !configured ? <Empty hint="在「运行设置 → 网络与代理」里填好 Emby 地址，媒体库页才有数据。">尚未配置 Emby</Empty> : (
         <>
           <div className="list">
             {servers.data!.map((server) => (
@@ -447,7 +447,7 @@ function TelegramSource() {
             </>}
           </div>
           <ActionNotice feedback={action.feedback} />
-          {!channels.data?.length ? <Empty>还没有频道，先添加一个</Empty> : <div className="list">{channels.data.map((channel) => <article className="list-row" key={channel.id}><div><strong>{channel.title || channel.username || channel.channelId}</strong><p>{channel.category || "未分类"} · 可信度 {channel.trustScore} · {channel.enabled ? "已启用" : "已停用"} · {channelStateLabels[channel.accessState] || "状态未知"}{channelRetryLabel(channel) ? ` · ${channelRetryLabel(channel)}` : ""}</p></div><div className="row-actions"><button disabled={action.busy} onClick={() => void action.run(async () => { const result = await patch(`/api/v1/telegram/channels/${channel.id}`, { enabled: !channel.enabled }); await client.invalidateQueries({ queryKey: ["telegram-channels"] }); return result; }, channel.enabled ? "已停用" : "已启用")}>{channel.enabled ? "停用" : "启用"}</button><button disabled={action.busy || !channel.enabled} onClick={() => void action.run(() => post("/api/v1/telegram/sync", { channelId: channel.id, mode: "incremental" }), "同步已开始")}>同步</button><MoreMenu items={[{ key: "remove", label: "移除", danger: true, disabled: action.busy, onSelect: () => { if (!confirm(`移除「${channel.title || channel.username || channel.channelId}」不删除已索引资源。继续？`)) return; void action.run(async () => { const result = await api(`/api/v1/telegram/channels/${channel.id}`, { method: "DELETE" }); await client.invalidateQueries({ queryKey: ["telegram-channels"] }); return result; }, "已移除"); } }]} /></div></article>)}</div>}
+          {!channels.data?.length ? <Empty hint="添加频道后，系统会索引里面的分享链接，作为检索资源的补充来源。">还没有频道</Empty> : <div className="list">{channels.data.map((channel) => <article className="list-row" key={channel.id}><div><strong>{channel.title || channel.username || channel.channelId}</strong><p>{channel.category || "未分类"} · 可信度 {channel.trustScore} · {channel.enabled ? "已启用" : "已停用"} · {channelStateLabels[channel.accessState] || "状态未知"}{channelRetryLabel(channel) ? ` · ${channelRetryLabel(channel)}` : ""}</p></div><div className="row-actions"><button disabled={action.busy} onClick={() => void action.run(async () => { const result = await patch(`/api/v1/telegram/channels/${channel.id}`, { enabled: !channel.enabled }); await client.invalidateQueries({ queryKey: ["telegram-channels"] }); return result; }, channel.enabled ? "已停用" : "已启用")}>{channel.enabled ? "停用" : "启用"}</button><button disabled={action.busy || !channel.enabled} onClick={() => void action.run(() => post("/api/v1/telegram/sync", { channelId: channel.id, mode: "incremental" }), "同步已开始")}>同步</button><MoreMenu items={[{ key: "remove", label: "移除", danger: true, disabled: action.busy, onSelect: () => { if (!confirm(`移除「${channel.title || channel.username || channel.channelId}」不删除已索引资源。继续？`)) return; void action.run(async () => { const result = await api(`/api/v1/telegram/channels/${channel.id}`, { method: "DELETE" }); await client.invalidateQueries({ queryKey: ["telegram-channels"] }); return result; }, "已移除"); } }]} /></div></article>)}</div>}
         </>}
         {addingChannel && (
           <Dialog title="添加频道" onClose={() => setAddingChannel(false)}>

@@ -40,7 +40,7 @@ export function AutomationsPage() {
         title="自动化"
       />
       <ActionNotice feedback={action.feedback} />
-      {plans.isLoading ? <Loading /> : plans.error ? <ErrorState error={plans.error} /> : !plans.data?.length ? <Empty>暂无自动化计划</Empty> : (
+      {plans.isLoading ? <Loading /> : plans.error ? <ErrorState error={plans.error} /> : !plans.data?.length ? <Empty hint="加一条计划后，系统会按设定的周期自动检索订阅里缺失的剧集。">暂无自动化计划</Empty> : (
         <section className="media-list">
           {plans.data.map((plan) => {
             const refresh = plan.refresh;

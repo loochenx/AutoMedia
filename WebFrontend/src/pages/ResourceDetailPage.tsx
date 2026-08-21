@@ -140,7 +140,7 @@ export function ResourceDetailPage() {
         )}
         {activeTab === "history" && (
           <section className="resource-tab-panel">
-            {!events.length ? <Empty>暂无验证记录</Empty> : <ol className="timeline">{events.map((event) => <li key={String(event.id)}><strong>{validationResultLabels[String(event.resultCode)] || "状态更新"}</strong>{event.detail && <p>{String(event.detail)}</p>}{event.accessCode && <p>访问码 {String(event.accessCode)}</p>}{safeExternalUrl(String(event.shareUrl || "")) && <p className="break-all"><a href={safeExternalUrl(String(event.shareUrl))!} target="_blank" rel="noreferrer">{String(event.shareUrl)}</a></p>}<time>{dateTimeLabel(String(event.createdAt))}</time></li>)}</ol>}
+            {!events.length ? <Empty hint="每次校验分享链接是否仍然有效，都会在这里留下一条记录。">暂无验证记录</Empty> : <ol className="timeline">{events.map((event) => <li key={String(event.id)}><strong>{validationResultLabels[String(event.resultCode)] || "状态更新"}</strong>{event.detail && <p>{String(event.detail)}</p>}{event.accessCode && <p>访问码 {String(event.accessCode)}</p>}{safeExternalUrl(String(event.shareUrl || "")) && <p className="break-all"><a href={safeExternalUrl(String(event.shareUrl))!} target="_blank" rel="noreferrer">{String(event.shareUrl)}</a></p>}<time>{dateTimeLabel(String(event.createdAt))}</time></li>)}</ol>}
             {!showAllEvents && resource.validationEvents.length > 10 && <button className="quiet" onClick={() => setShowAllEvents(true)}>查看全部</button>}
           </section>
         )}

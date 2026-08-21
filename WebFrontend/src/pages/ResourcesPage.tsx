@@ -120,7 +120,7 @@ export function ResourcesPage() {
         <select aria-label="资源来源" value={filters.provider} onChange={(event) => update("provider", event.target.value)}><option value="">全部来源</option><option value="pansou">PanSou</option><option value="telegram">Telegram</option></select>
         <select aria-label="链接状态" value={filters.linkState} onChange={(event) => update("linkState", event.target.value)}><option value="">全部状态</option><option value="ok">可用</option><option value="unchecked">待检测</option><option value="suspected_invalid">疑似失效</option><option value="permanent_invalid">永久失效</option></select>
       </div>
-      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty>没有符合条件的资源</Empty> : (
+      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty hint="资源来自 PanSou 检索与 Telegram 频道索引，换个筛选条件再看看。">没有符合条件的资源</Empty> : (
         <ResourceResults items={list.data.items} onOpen={openResource} />
       )}
       {list.data?.nextCursor && <div className="pagination"><button onClick={() => updateParams((next) => next.set("cursor", list.data!.nextCursor!))}>下一页</button></div>}

@@ -57,9 +57,9 @@ export function DiscoverPage() {
       </form>
       <ActionNotice feedback={action.feedback} />
       {search.error && <ErrorState error={search.error} />}
-      {!query && <Empty>搜索媒体</Empty>}
+      {!query && <Empty hint="输入片名或剧名，结果来自 TMDB；选中条目即可创建订阅。">搜索媒体</Empty>}
       {query && !search.isLoading && search.data?.length === 0 && (
-        <Empty>暂无结果</Empty>
+        <Empty hint="换个关键词，或者用原名再搜一次。">暂无结果</Empty>
       )}
       <section className="poster-grid">
         {(search.data || []).map((item: any) => (

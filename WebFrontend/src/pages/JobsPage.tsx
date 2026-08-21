@@ -202,7 +202,7 @@ export function JobsPage() {
         })}
       </div>
       <ActionNotice feedback={action.feedback} />
-      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty>当前分类没有任务</Empty> : (
+      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty hint="切换上方分类可以查看其他任务，定时执行在「自动化」里安排。">当前分类没有任务</Empty> : (
         <section className="job-list">
           {list.data.items.map((job) => (
             <article className="job-card" key={job.id}>

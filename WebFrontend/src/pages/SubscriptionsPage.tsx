@@ -52,7 +52,7 @@ export function SubscriptionsPage() {
           </label>
         }
       />
-      {!items.length && <Empty>暂无订阅</Empty>}
+      {!items.length && <Empty hint="在「媒体发现」里搜到想追的剧，订阅之后会自动检索资源、转存到 115 并生成 STRM。">暂无订阅</Empty>}
       <section className="media-list">
         {items.map((item: any) => (
           <article className="media-row" key={item.id}>
