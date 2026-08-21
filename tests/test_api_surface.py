@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 import app.main as main
 import app.routes.integrations as integration_routes
+import app.routes.product as product_routes
 from app.domain import TaskState
 from app.runtime import AppServices
 
@@ -1067,3 +1068,34 @@ def test_subscription_without_a_tmdb_poster_falls_back_to_the_emby_artwork(monke
         assert detail["posterURL"] == f"/api/v1/library/poster/poster-server/emby-{unique}"
     finally:
         client.__exit__(None, None, None)
+
+
+def test_episode_actions_offer_manual_selection_only_where_candidates_exist():
+    """等待资源的那一集没有候选可选，给它的动作是「重新匹配」。
+
+    ``_search`` 只有在候选列表为空时才把任务落到 ``waiting_resource``，所以那里
+    的「人工选源」永远只能打开一个空列表；而 ``awaiting_selection`` 恰恰相反，
+    它就是因为候选多于一条、自动选源不敢替人拿主意才停在那里的。
+    """
+
+    services = SimpleNamespace(job_read_model=SimpleNamespace(
+        pipeline_function=lambda task: "search",
+        pipeline_function_label=lambda task: "检索",
+    ))
+
+    def fields(state):
+        return product_routes._task_episode_fields(services, {"id": "t", "state": state})
+
+    waiting = fields(TaskState.WAITING_RESOURCE.value)
+    assert waiting["canSelectCandidate"] is False
+    assert waiting["canResearch"] is True
+
+    awaiting = fields(TaskState.AWAITING_SELECTION.value)
+    assert awaiting["canSelectCandidate"] is True
+    assert awaiting["canResearch"] is False
+
+    # 其余状态两个动作都不给。
+    for state in (TaskState.PENDING_SEARCH, TaskState.PENDING_TRANSFER, TaskState.FAILED):
+        row = fields(state.value)
+        assert row["canSelectCandidate"] is False
+        assert row["canResearch"] is False

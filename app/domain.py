@@ -763,8 +763,18 @@ class EpisodeFileMatcher:
         if any(re.search(pattern, source, re.I) for pattern in episode_only):
             return 75 if season in seasons else 65
 
-        stem = value.rsplit("/", 1)[-1].rsplit(".", 1)[0]
-        if season in seasons and re.fullmatch(rf"0*{episode}", stem.strip()):
+        # 115 receives a share into one flat temporary directory, so a file that
+        # sat under "凡人修仙传/年番4/" inside the share arrives as "182 4K.mp4"
+        # with every bit of series and season context stripped off.  Read the
+        # number the stem *starts* with as the file's own claim about which
+        # episode it is -- a file named for a different episode still scores
+        # zero, and a path that named a conflicting season already returned
+        # above, so no season marker is required here.  The number has to be
+        # followed by a separator or the end of the stem: "4K" and "1080p" are
+        # tags, not episode labels.
+        stem = value.rsplit("/", 1)[-1].rsplit(".", 1)[0].strip()
+        claimed = re.match(r"0*(\d{1,4})(?:[\s._\-\[\]()]|$)", stem)
+        if claimed and int(claimed.group(1)) == episode:
             return 50
         return 0
 

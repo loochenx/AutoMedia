@@ -751,7 +751,9 @@ class JobReadModel:
             "canCancel": pipeline_state in {
                 "pending_search", "waiting_resource", "awaiting_selection", "pending_transfer", "failed"
             },
-            "canSelectCandidate": pipeline_state in {"waiting_resource", "awaiting_selection"},
+            # 等待资源 means the catalog matched nothing at all, so there has
+            # never been anything for 人工选源 to show there.
+            "canSelectCandidate": pipeline_state == "awaiting_selection",
             "cancelRequested": False,
             "error": (
                 {

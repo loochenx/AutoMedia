@@ -188,7 +188,7 @@ export function SubscriptionDetailPage() {
               </div>
               {episode.functionLabel && <p>{episode.functionLabel}{episode.failureStage ? ` · ${pipelineStageLabel(episode.failureStage)}` : ""}</p>}
               {episode.failure?.message && <p className="form-error">{episode.failure.message}</p>}
-              {(episode.canRetry || episode.canCancel || episode.canSelectCandidate) && (
+              {(episode.canRetry || episode.canCancel || episode.canSelectCandidate || episode.canResearch) && (
                 <div className="episode-actions">
                   {episode.canRetry && <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${episode.taskId}/retry`); await refresh(); return result; }, "已重新进入队列")}>重试</button>}
                   {episode.canCancel && <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${episode.taskId}/cancel`); await refresh(); return result; }, "已请求取消")}>取消</button>}
@@ -199,6 +199,13 @@ export function SubscriptionDetailPage() {
                     next.set("action", "candidates");
                     return next;
                   })}>人工选源</button>}
+                  {episode.canResearch && <button disabled={action.busy} onClick={() => void action.run(async () => {
+                    const result = await post<{ candidateCount: number }>(`/api/v1/tasks/${episode.taskId}/candidates/refresh`);
+                    await refresh();
+                    return result;
+                  }, (result) => result?.candidateCount
+                    ? `已匹配到 ${result.candidateCount} 条候选，可人工选源`
+                    : "资源库里仍没有覆盖这一集的资源")}>重新匹配</button>}
                 </div>
               )}
             </div>

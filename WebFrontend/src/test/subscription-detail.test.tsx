@@ -146,6 +146,32 @@ describe("订阅详情的分集定位", () => {
     expect(refresh?.[0]).toContain("/api/v1/tasks/task-6/candidates/refresh");
   });
 
+  it("等待资源的分集给的是重新匹配，不是打不开东西的人工选源", async () => {
+    const waiting = {
+      ...detail,
+      episodes: [
+        { season: 2, episode: 8, status: "waiting_resource", taskId: "task-8", canResearch: true },
+      ],
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/candidates/refresh")) return response({ candidateCount: 0 });
+      return response(waiting);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderPage("/subscriptions/sub-1");
+
+    expect(await screen.findByText("S02E08")).toBeInTheDocument();
+    // 等待资源就是「一条候选都没匹配到」，那里的人工选源只能打开一个空列表。
+    expect(screen.queryByRole("button", { name: "人工选源" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重新匹配" }));
+
+    // 仍然没匹配到时要照直说，不能报一句「已刷新」了事。
+    await screen.findByText("资源库里仍没有覆盖这一集的资源");
+    const refresh = fetchMock.mock.calls.find(([input]) => String(input).includes("/candidates/refresh"));
+    expect(refresh?.[0]).toContain("/api/v1/tasks/task-8/candidates/refresh");
+  });
+
   it("页头收起归档，确认后才发出删除请求", async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => response(detail));
     vi.stubGlobal("fetch", fetchMock);

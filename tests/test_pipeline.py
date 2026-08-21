@@ -77,6 +77,25 @@ def test_multi_file_share_episode_name_matching_is_strict():
     assert EpisodeFileMatcher.score("/将夜/S01E05-E06.mkv", 1, 6) == 0
 
 
+def test_flat_temp_directory_file_is_read_by_its_leading_episode_number():
+    """115 收下分享后把文件摊平放进一个临时目录，剧名和季都没了。
+
+    真实失败样本是 ``/MediaTemp/182 4K.mp4``——原本在分享里是「第182集」，落到
+    临时目录就只剩一个编号加清晰度标签。文件名开头那个数字就是它对自己是第几集
+    的声明：对得上才收，对不上照样拒。
+    """
+
+    assert EpisodeFileMatcher.score("/MediaTemp/182 4K.mp4", 1, 182) == 50
+    assert EpisodeFileMatcher.score("/MediaTemp/182.4K.高码率.mp4", 1, 182) == 50
+    # 邻集的文件不能冒名顶替。
+    assert EpisodeFileMatcher.score("/MediaTemp/181 4K.mp4", 1, 182) == 0
+    # 数字后面直接跟字母的是清晰度标签，不是集号。
+    assert EpisodeFileMatcher.score("/MediaTemp/4K.mp4", 1, 4) == 0
+    assert EpisodeFileMatcher.score("/MediaTemp/1080p.mkv", 1, 1080) == 0
+    # 路径里写明了别的季，仍然一票否决。
+    assert EpisodeFileMatcher.score("/将夜/Season 02/005.mkv", 1, 5) == 0
+
+
 def test_candidate_quality_respects_subscription_preferences():
     preferred = CandidateQuality.score(
         "测试剧集 S01E03 2160p Dolby Vision HEVC", "4K", "Dolby Vision,HEVC"

@@ -36,7 +36,12 @@ def _task_episode_fields(services: Any, task: Dict[str, Any]) -> Dict[str, Any]:
         "pending_search", "waiting_resource", "awaiting_selection", "pending_transfer",
         "failed",
     }
-    can_select = state in {"waiting_resource", "awaiting_selection"}
+    # 待人工选源 is the one state that is guaranteed to hold candidates: 等待资源
+    # is entered precisely because the catalog matched nothing, so offering
+    # 人工选源 there only ever opened an empty chooser.  That episode gets
+    # 重新匹配 instead -- the action that can actually change the situation.
+    can_select = state == "awaiting_selection"
+    can_research = state == "waiting_resource"
     failure = None
     if task.get("failure_code") or task.get("failure_detail"):
         failure = {
@@ -53,6 +58,7 @@ def _task_episode_fields(services: Any, task: Dict[str, Any]) -> Dict[str, Any]:
         "canRetry": bool(task.get("retryable")),
         "canCancel": can_cancel,
         "canSelectCandidate": can_select,
+        "canResearch": can_research,
         "failure": failure,
     }
 
@@ -467,7 +473,7 @@ def create_router(services: Any) -> APIRouter:
                 "taskId": None, "pipelineState": None, "function": None,
                 "functionLabel": None, "failureStage": None, "retryable": False,
                 "canRetry": False, "canCancel": False, "canSelectCandidate": False,
-                "failure": None,
+                "canResearch": False, "failure": None,
             }
         for task in reversed(tasks):
             if task["state"] in {"completed", "cancelled"} or not task.get("season") or not task.get("episode"):
@@ -479,7 +485,7 @@ def create_router(services: Any) -> APIRouter:
                 "taskId": None, "pipelineState": None, "function": None,
                 "functionLabel": None, "failureStage": None, "retryable": False,
                 "canRetry": False, "canCancel": False,
-                "canSelectCandidate": False, "failure": None,
+                "canSelectCandidate": False, "canResearch": False, "failure": None,
             })
             if row["status"] != "completed":
                 row.update({"status": task["state"], **_task_episode_fields(services, task)})

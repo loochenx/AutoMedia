@@ -836,6 +836,42 @@ def test_new_structured_resource_refreshes_stale_manual_candidates_locally(tmp_p
     conn.close()
 
 
+def test_empty_refresh_keeps_the_candidates_the_chooser_is_showing(tmp_path):
+    """刷新扑空不能把人工选源的列表清成空的。
+
+    待人工选源存在的意义就是让人从里面挑一个，而状态机没有从这里退回等待资源的
+    路；真把候选清空了，这一集就只剩一个点不动的空对话框。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = {
+        "id": "empty-refresh", "title": "将夜", "original_title": "将夜",
+        "tmdb_id": 282136, "season": 1, "kind": "tv", "enabled": True,
+        "start_episode": 1, "category": "剧集", "aliases": "",
+    }
+    engine.subscription_repo.add(subscription)
+    for suffix in ("keep-a", "keep-b"):
+        engine.resources.ingest(
+            "telegram", f"将夜 S01E06 {suffix}", f"https://115.com/s/{suffix}",
+            source_key=f"tg:{suffix}", source_name="旧候选",
+        )
+    engine.resources.classify_for_subscription(subscription)
+    task, _ = engine.store.create_task(subscription, 1, 6)
+    asyncio.run(engine._search(task))
+    assert engine.store.get_task(task["id"])["state"] == TaskState.AWAITING_SELECTION.value
+    assert len(engine.store.candidates(task["id"])) == 2
+
+    engine._local_catalog_candidates = lambda *args, **kwargs: []
+    result = engine.refresh_task_candidates(task["id"])
+
+    assert result["changed"] is False
+    assert result["catalogMatchCount"] == 0
+    assert result["candidateCount"] == 2
+    assert len(engine.store.candidates(task["id"])) == 2
+    assert engine.store.get_task(task["id"])["state"] == TaskState.AWAITING_SELECTION.value
+    conn.close()
+
+
 def test_periodic_resource_refresh_has_twenty_outbound_query_budget(tmp_path):
     conn, engine = engine_for(tmp_path)
     for index in range(15):

@@ -801,7 +801,12 @@ class PipelineEngine:
         candidate_keys = {
             (item.get("share_hash"), item.get("origin_id")) for item in candidates
         }
-        if existing_keys == candidate_keys:
+        # A refresh that comes back empty must not wipe the snapshot the user is
+        # looking at.  待人工选源 exists precisely so a human can pick from
+        # something, the state machine has no way back to 等待资源 from there,
+        # and an empty chooser is the one outcome the caller cannot act on.
+        # Report the miss and leave the existing candidates alone.
+        if existing_keys == candidate_keys or not candidates:
             return {
                 "task": task,
                 "candidateCount": len(existing),
