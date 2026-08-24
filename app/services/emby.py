@@ -34,7 +34,8 @@ class MediaItem:
     def __init__(self, id: str, name: str, kind: str, library_id: str,
                  tags: Optional[List[str]] = None, sort_meta: Optional[Dict[str, str]] = None,
                  provider_ids: Optional[Dict[str, str]] = None, overview: Optional[str] = None,
-                 production_year: Optional[int] = None, run_time_minutes: Optional[int] = None):
+                 production_year: Optional[int] = None, run_time_minutes: Optional[int] = None,
+                 path: Optional[str] = None):
         self.id = id
         self.name = name
         self.kind = kind
@@ -45,6 +46,10 @@ class MediaItem:
         self.overview = overview
         self.production_year = production_year
         self.run_time_minutes = run_time_minutes
+        # Emby reports the path as the *host* sees it, which is not the
+        # path we wrote from inside the container.  Only the file name is
+        # comparable across the two.
+        self.path = path
 
     @property
     def tmdb_id(self) -> Optional[int]:
@@ -248,7 +253,7 @@ class EmbyClient:
         params = {
             "ParentId": season_id,
             "IncludeItemTypes": "Episode",
-            "Fields": "IndexNumber,Overview,RunTimeMinutes"
+            "Fields": "IndexNumber,Overview,RunTimeMinutes,Path"
         }
         async with self._httpx_client() as client:
             resp = await client.get(
@@ -268,7 +273,8 @@ class EmbyClient:
                     library_id=season_id,
                     sort_meta=sort_meta,
                     overview=row.get("Overview"),
-                    run_time_minutes=row.get("RunTimeMinutes")
+                    run_time_minutes=row.get("RunTimeMinutes"),
+                    path=row.get("Path"),
                 ))
             return items
 

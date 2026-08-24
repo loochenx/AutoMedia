@@ -341,3 +341,41 @@ def test_telegram_proxy_supports_socks_and_rejects_invalid_urls():
     }
     with pytest.raises(ValueError):
         TelegramSourceService._proxy_from_url("ftp://127.0.0.1:21")
+
+
+def test_ed2k_link_survives_spaces_and_apostrophes_in_its_filename():
+    """A whitespace-terminated match used to truncate this to "ed2k://|file|A"."""
+
+    message = SimpleNamespace(entities=[], buttons=[])
+    link = (
+        "ed2k://|file|A Record of a Mortal's Journey to Immortality.2020."
+        "S01E184.2160p.WEB-DL.AVC.AAC-WF.mp4|2479018799|"
+        "0A4D8CE88316E178104F791344B7BEEF|/"
+    )
+    extracted = TelegramSourceService._extract_links(
+        message,
+        f"📺 凡人修仙传 年番4 慕兰之战【更184集】\n{link}\n"
+        "网盘 https://115cdn.com/s/swzabc 访问码：a1b2",
+    )
+    offline = [item for item in extracted.references if item.transfer_type == "ed2k"]
+    assert [item.url for item in offline] == [link]
+
+
+def test_ed2k_link_keeps_its_optional_hash_parameters():
+    message = SimpleNamespace(entities=[], buttons=[])
+    link = (
+        "ed2k://|file|Some Show S01E02.mkv|1024|"
+        "7FBE4F89BFE6FB3034B31AEA5EAF6F85|h=XZ3PLQ2K7NB4VUY6WERT5MJHGFDS|/"
+    )
+    extracted = TelegramSourceService._extract_links(message, f"链接 {link} 完")
+    assert [item.url for item in extracted.references] == [link]
+
+
+def test_malformed_ed2k_without_size_and_hash_is_not_collected():
+    """An ed2k missing its mandatory fields cannot be handed to 115."""
+
+    message = SimpleNamespace(entities=[], buttons=[])
+    extracted = TelegramSourceService._extract_links(
+        message, "ed2k://|file|只有名字.mkv|/",
+    )
+    assert extracted.references == []

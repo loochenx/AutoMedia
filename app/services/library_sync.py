@@ -124,12 +124,23 @@ class EmbyLibrarySyncService:
     async def refresh(
         self, server_id: str, library_id: Optional[str] = None, **options: Any
     ) -> None:
+        await self.client_for(self._server(server_id)).refresh(library_id, **options)
+
+    async def season_episodes(self, server_id: str, season_item_id: str) -> List[Any]:
+        """List one season's episodes straight from Emby, snapshot bypassed.
+
+        The snapshot deliberately drops episodes Emby imported without a
+        number, so a caller that needs to *see* those has to ask Emby itself.
+        """
+        return await self.client_for(self._server(server_id)).episodes(season_item_id)
+
+    def _server(self, server_id: str) -> Dict[str, Any]:
         server = next(
             (item for item in self.server_repo.fetch_all() if item["id"] == server_id), None
         )
         if not server:
             raise KeyError(server_id)
-        await self.client_for(server).refresh(library_id, **options)
+        return server
 
     @staticmethod
     def _category(library_name: str, kind: str) -> str:

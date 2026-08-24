@@ -23,7 +23,10 @@ except ImportError:  # pragma: no cover - the production image installs it.
     InvalidToken = ValueError
 
 from app.config import AppConfig, AppPaths, CredentialStore
-from app.domain import is_115_share, resource_access_code, resource_share_hash
+from app.domain import (
+    ED2K_LINK_PATTERN, MAGNET_LINK_PATTERN,
+    is_115_share, resource_access_code, resource_share_hash,
+)
 from app.domain import transfer_type_for_url
 from app.pipeline_store import iso, utcnow
 from app.resource_catalog import ResourceCatalog
@@ -53,9 +56,12 @@ SHARE_RE = re.compile(
     r"115cdn\.cn|anxia\.com)/s/[A-Za-z0-9_-]+(?:\?[^\s<>'\"]*)?|code115://[A-Za-z0-9_-]+",
     re.I,
 )
+# A whitespace-terminated match truncated every ed2k link whose filename holds
+# a space or apostrophe down to "ed2k://|file|A".  The shared patterns anchor
+# on the URI's pipe structure instead, so the same boundaries apply here and in
+# the structure parser.
 DOWNLOAD_RE = re.compile(
-    r"ed2k://[^\s<>'\"]+|magnet:\?[^\s<>'\"]+",
-    re.I,
+    f"{ED2K_LINK_PATTERN}|{MAGNET_LINK_PATTERN}", re.I,
 )
 URL_BOUNDARY_RE = re.compile(
     r"(?:https?://|code115://)[^\s<>'\"]+",

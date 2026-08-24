@@ -14,6 +14,7 @@ from app.domain import (
     has_auto_exclusion,
     normalize_share_url,
     normalize_title,
+    parse_download_link_structure,
     parse_resource_structure,
     preferred_share_url,
     resource_access_code,
@@ -147,6 +148,10 @@ class ResourceCatalog:
         structure = parse_resource_structure(" ".join(
             value for value in (title, work_title) if value
         ))
+        if transfer_type != "share":
+            # An offline-download link delivers exactly the one file it names;
+            # it must not inherit the surrounding caption's season-wide span.
+            structure = parse_download_link_structure(structure, share_url)
         share_hash = resource_share_hash(share_url)
         row = self.conn.execute(
             "SELECT id, share_url, transfer_type FROM resource_item WHERE share_hash = ?", (share_hash,)

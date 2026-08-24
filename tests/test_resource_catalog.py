@@ -13,6 +13,7 @@ from app.migrations.v18_structured_resource_catalog import apply as apply_v18
 from app.migrations.v20_resource_origin_dedupe import collapse_duplicate_origins
 from app.migrations.v29_115_share_aliases import apply as apply_v29_aliases
 from app.migrations.v39_unified_resource_types import apply as apply_v39_types, _type_for_url
+from app.migrations.v44_ed2k_link_repair import VERSION as V44_VERSION, apply as apply_v44
 from app.pipeline_store import PipelineStore, iso
 from app.resource_catalog import ResourceCatalog
 from app.services.pansou import ResourceHit
@@ -739,3 +740,150 @@ def test_candidates_without_a_resource_keep_working(tmp_path):
     candidate = store.candidates(task["id"])[0]
     assert candidate["title"] == "无资源剧 S01E01"
     assert candidate.get("displayName") is None
+
+
+def test_offline_link_coverage_comes_from_its_own_filename(tmp_path):
+    """An ed2k delivers one file and must not inherit the caption's 【更N集】."""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    caption = "凡人修仙传 年番4 慕兰之战【更184集】"
+    ed2k = (
+        "ed2k://|file|A Record of a Mortal's Journey to Immortality.2020."
+        "S01E184.2160p.WEB-DL.AVC.AAC-WF.mp4|2479018799|"
+        "0A4D8CE88316E178104F791344B7BEEF|/"
+    )
+    ed_id, ed_origin = catalog.ingest(
+        "telegram", caption, ed2k,
+        source_key="telegram:mortal-ed2k", transfer_type="ed2k",
+    )
+    share_id, share_origin = catalog.ingest(
+        "telegram", caption, "https://115cdn.com/s/swzmortal",
+        source_key="telegram:mortal-share",
+    )
+
+    def coverage(origin_id):
+        return sorted(
+            row["episode"] for row in connection.execute(
+                "SELECT episode FROM resource_origin_coverage WHERE origin_id = ?",
+                (origin_id,),
+            ).fetchall()
+        )
+
+    assert coverage(ed_origin) == [184]
+    assert coverage(share_origin) == list(range(1, 185))
+    assert connection.execute(
+        "SELECT structured_episode_count FROM resource_item WHERE id = ?",
+        (ed_id,),
+    ).fetchone()[0] == 1
+    # The display title still comes from the caption, not the filename.
+    assert catalog.resource_detail(ed_id)["structuredTitle"] == "凡人修仙传 年番4 慕兰之战"
+    assert share_id != ed_id
+
+
+def test_offline_link_without_episode_markers_keeps_the_caption_coverage(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    _, origin_id = catalog.ingest(
+        "telegram", "某剧 第1季 第1-6集", "ed2k://|file|某剧.合集.mkv|4096|ABCDEF|/",
+        source_key="telegram:pack-ed2k", transfer_type="ed2k",
+    )
+    assert sorted(
+        row["episode"] for row in connection.execute(
+            "SELECT episode FROM resource_origin_coverage WHERE origin_id = ?",
+            (origin_id,),
+        ).fetchall()
+    ) == [1, 2, 3, 4, 5, 6]
+
+
+def test_magnet_coverage_comes_from_its_display_name(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    _, origin_id = catalog.ingest(
+        "telegram", "某剧【更20集】",
+        "magnet:?xt=urn:btih:0A4D8CE88316E178104F791344B7BEEF"
+        "&dn=%E6%9F%90%E5%89%A7.S01E07.mkv",
+        source_key="telegram:magnet-dn", transfer_type="magnet",
+    )
+    assert [
+        row["episode"] for row in connection.execute(
+            "SELECT episode FROM resource_origin_coverage WHERE origin_id = ?",
+            (origin_id,),
+        ).fetchall()
+    ] == [7]
+
+
+def test_link_payloads_never_contribute_episodes_to_a_caption(tmp_path):
+    """A sibling link's filename must not widen the share's own coverage."""
+
+    structure = parse_resource_structure(
+        "某剧 第3集 "
+        "ed2k://|file|某剧.S01E99.mkv|1|0A4D8CE88316E178104F791344B7BEEF|/"
+    )
+    assert structure.episodes == (3,)
+
+
+def test_v44_repairs_truncated_ed2k_links_and_their_coverage(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    full = (
+        "ed2k://|file|A Record of a Mortal's Journey to Immortality.2020."
+        "S01E184.2160p.WEB-DL.AVC.AAC-WF.mp4|2479018799|"
+        "0A4D8CE88316E178104F791344B7B1BC|/"
+    )
+    caption = (
+        "名称：凡人修仙传 年番4 慕兰之战(2026)【更184集】【4K.高码率】\n"
+        "115用户复制直接云保存\n" + full
+    )
+    # The shape the old whitespace-terminated extractor produced.
+    resource_id, origin_id = catalog.ingest(
+        "telegram", caption, "ed2k://|file|A",
+        source_key="telegram:truncated", transfer_type="ed2k",
+    )
+    assert connection.execute(
+        "SELECT COUNT(*) FROM resource_origin_coverage WHERE origin_id = ?",
+        (origin_id,),
+    ).fetchone()[0] == 184
+
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V44_VERSION,)
+        )
+    apply_v44(connection)
+
+    row = connection.execute(
+        "SELECT share_url, share_hash, structured_episode_count FROM resource_item WHERE id = ?",
+        (resource_id,),
+    ).fetchone()
+    assert row["share_url"] == full
+    assert row["share_hash"] == resource_share_hash(full)
+    assert row["structured_episode_count"] == 1
+    assert [
+        item["episode"] for item in connection.execute(
+            "SELECT episode FROM resource_origin_coverage WHERE origin_id = ?",
+            (origin_id,),
+        ).fetchall()
+    ] == [184]
+    # The candidate that already pointed at this row still points at it.
+    assert catalog.resource_detail(resource_id)["origins"][0]["transferUrl"] == full
+
+
+def test_v44_leaves_share_resources_alone(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    resource_id, origin_id = catalog.ingest(
+        "telegram", "凡人修仙传【更184集】", "https://115cdn.com/s/swzkeep",
+        source_key="telegram:share-keep",
+    )
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V44_VERSION,)
+        )
+    apply_v44(connection)
+    assert connection.execute(
+        "SELECT COUNT(*) FROM resource_origin_coverage WHERE origin_id = ?",
+        (origin_id,),
+    ).fetchone()[0] == 184
+    assert connection.execute(
+        "SELECT share_url FROM resource_item WHERE id = ?", (resource_id,),
+    ).fetchone()[0] == "https://115cdn.com/s/swzkeep"

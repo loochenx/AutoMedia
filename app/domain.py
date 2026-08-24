@@ -1,10 +1,12 @@
 import hashlib
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import (
+    parse_qsl, unquote, unquote_plus, urlencode, urlsplit, urlunsplit,
+)
 
 
 class TaskState(str, Enum):
@@ -253,6 +255,31 @@ def transfer_type_for_url(value: str) -> str:
     return "share"
 
 
+def download_link_filename(value: str) -> Optional[str]:
+    """Return the single file an ed2k/magnet link names, when it names one.
+
+    An offline-download link addresses exactly one file and carries its name in
+    the URI itself.  That name is the only trustworthy statement of what the
+    link delivers; the caption around it usually advertises a whole-season
+    share instead.
+    """
+
+    raw = str(value or "").strip()
+    scheme = (urlsplit(raw).scheme or "").lower()
+    if scheme == "ed2k":
+        # ed2k://|file|<name>|<size>|<hash>|/ -- the name is the third field
+        # and may itself contain spaces, apostrophes and dots.
+        parts = raw.split("|")
+        if len(parts) >= 5 and parts[1].lower() == "file":
+            return unquote(parts[2]).strip() or None
+        return None
+    if scheme == "magnet":
+        for key, item in parse_qsl(urlsplit(raw).query, keep_blank_values=True):
+            if key.lower() == "dn" and item.strip():
+                return unquote_plus(item).strip()
+    return None
+
+
 def transfer_label(transfer_type: str) -> str:
     return "115 离线下载" if transfer_type in {"ed2k", "magnet"} else "转存"
 
@@ -320,6 +347,17 @@ class ResourceStructure:
     coverage_groups: Tuple[ResourceCoverageGroup, ...]
 
 
+# An ed2k filename carries spaces and apostrophes, so it cannot be matched by
+# a whitespace-terminated pattern.  Anchor on the URI's own pipe structure:
+# name, then the mandatory size and 32-hex hash fields.  Declared here because
+# both the link extractor and the structure parser need the same boundaries.
+ED2K_LINK_PATTERN = (
+    r"ed2k://\|file\|[^|\r\n<>]+\|\d+\|[0-9A-Fa-f]{32}\|"
+    r"(?:[A-Za-z]=[^|\s<>]*\|)*/?"
+)
+MAGNET_LINK_PATTERN = r"magnet:\?[^\s<>'\"]+"
+
+
 _RESOURCE_SEASON_RE = re.compile(r"(?:\bs\s*0*(\d{1,2})\b|第\s*(\d{1,2})\s*季)", re.I)
 _RESOURCE_SEASON_RANGE_RE = re.compile(
     r"\bs\s*0*(\d{1,2})\s*[-~至到]\s*s?\s*0*(\d{1,2})\b",
@@ -337,7 +375,9 @@ _RESOURCE_UP_TO_EPISODE_RE = re.compile(
     r"(?:更|更新至|更新到|已更至|已更新至)\s*(?:第\s*)?0*(\d{1,3})\s*[集话]",
     re.I,
 )
-_RESOURCE_URL_RE = re.compile(r"https?://\S+", re.I)
+_RESOURCE_URL_RE = re.compile(
+    rf"https?://\S+|{ED2K_LINK_PATTERN}|{MAGNET_LINK_PATTERN}", re.I,
+)
 _RESOURCE_EPISODE_RE = re.compile(
     r"(?:s\s*0*(\d{1,2})\s*)?e\s*0*(\d{1,3})\b|第\s*0*(\d{1,3})\s*[集话]",
     re.I,
@@ -554,6 +594,33 @@ def parse_resource_structure(value: str) -> ResourceStructure:
         episodes=episodes,
         coverage_kind=coverage_kind, confidence=min(confidence, 100),
         coverage_groups=coverage_groups,
+    )
+
+
+def parse_download_link_structure(
+    structure: ResourceStructure, url: str,
+) -> ResourceStructure:
+    """Narrow a caption-derived structure to what one download link delivers.
+
+    An ed2k/magnet link is normally posted inside a caption that also
+    advertises a whole-season 网盘 share, so caption-level markers such as
+    ``【更184集】`` would claim 184 episodes for a single-episode file.  When
+    the link's own filename states a season/episode span, that span wins;
+    otherwise the caption stands, because a season pack names no episode.
+    """
+
+    name = download_link_filename(url)
+    if not name:
+        return structure
+    from_name = parse_resource_structure(name)
+    if not from_name.coverage_groups:
+        return structure
+    return replace(
+        structure,
+        season=from_name.season,
+        episodes=from_name.episodes,
+        coverage_kind=from_name.coverage_kind,
+        coverage_groups=from_name.coverage_groups,
     )
 
 

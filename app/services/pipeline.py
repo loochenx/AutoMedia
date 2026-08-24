@@ -34,6 +34,13 @@ from app.services.strm import atomic_write_text, build_strm_url
 
 logger = logging.getLogger("pipeline")
 
+# Confirmation polls once a minute.  Probe for an unnumbered Emby item twice
+# inside the 20-minute budget, then sync on the following poll so the repaired
+# item reaches the snapshot the poll after that.  Two probes keep a burst of
+# new episodes from turning into a refresh storm.
+_EMBY_STUB_REPAIR_ATTEMPTS = frozenset({3, 11})
+_EMBY_STUB_SYNC_ATTEMPTS = frozenset({4, 12})
+
 TRANSFER_CONFIRMATION_GRACE_SECONDS = 15 * 60
 TRANSFER_CONFIRMATION_DEADLINE_SECONDS = 90 * 60
 TRANSFER_UNCONFIRMED_MAX_CHECKS = 3
@@ -1811,10 +1818,67 @@ class PipelineEngine:
                 await self.notify.send("MediaAuto 入库完成", f"{label} 已被 Emby 识别。")
             return
         attempts = int(task.get("attempt_count") or 0) + 1
+        if attempts in _EMBY_STUB_SYNC_ATTEMPTS:
+            # A repaired item only reaches the snapshot on the next library
+            # sync, and the scheduled one is far too infrequent to unblock a
+            # waiting task.  sync_all coalesces a burst of episodes into one.
+            await self.library_sync.sync_all()
+        elif attempts in _EMBY_STUB_REPAIR_ATTEMPTS:
+            await self._repair_emby_stub(task)
         if attempts >= 20:
             self.store.fail(task["id"], "emby", "emby_timeout", "Emby 20 分钟内未识别新 STRM", True, TaskState.PENDING_EMBY)
         else:
             self.store.set_fields(task["id"], attempt_count=attempts, lease_until=None, next_run_at=iso(utcnow() + timedelta(seconds=60)))
+
+    async def _repair_emby_stub(self, task: Dict[str, Any]) -> None:
+        """Renumber an episode Emby imported without a season/episode number.
+
+        A freshly written ``.strm`` regularly lands as an Episode item whose
+        IndexNumber is empty, because Emby indexed the file before it resolved
+        the name.  ``library_sync`` drops such an item, so the task can never
+        confirm and the next reconcile files the very same episode again --
+        that is where duplicate tasks come from.  A ``FullRefresh`` aimed at
+        that one item restores the numbering in seconds; ``Default`` does not,
+        and a library-wide FullRefresh would be far too heavy.
+        """
+        local_path = str(task.get("local_strm_path") or "").strip()
+        server_id = str(task.get("media_server_id") or "").strip()
+        if not local_path or not server_id:
+            return
+        row = self.conn.execute(
+            """SELECT season_item_id FROM emby_episode_snapshot
+                WHERE tmdb_id = ? AND season = ? AND season_item_id IS NOT NULL
+                LIMIT 1""",
+            (int(task["tmdb_id"]), int(task["season"])),
+        ).fetchone()
+        if not row:
+            # Nothing of this season is in Emby yet, so there is no season to
+            # look inside; the plain retry is all that is left.
+            return
+        target = Path(local_path).name
+        try:
+            episodes = await self.library_sync.season_episodes(
+                server_id, str(row["season_item_id"])
+            )
+        except Exception:
+            logger.exception("Listing Emby season %s failed", row["season_item_id"])
+            return
+        for episode in episodes:
+            if episode.sort_meta.get("IndexNumber"):
+                continue
+            if Path(str(getattr(episode, "path", "") or "")).name != target:
+                continue
+            logger.info(
+                "Emby item %s holds %s without an episode number; refreshing it",
+                episode.id, target,
+            )
+            try:
+                await self.library_sync.refresh(
+                    server_id, episode.id, metadata_mode="FullRefresh",
+                )
+            except Exception:
+                logger.exception("Refreshing Emby item %s failed", episode.id)
+            return
 
     async def _snapshot_temp(self, client: Pan115Client, target_dir: Optional[str] = None) -> List[Dict[str, Any]]:
         root = str(target_dir or self.config.tempDir or "").strip()

@@ -1191,3 +1191,98 @@ def test_strm_generation_queues_the_folder_that_holds_it(tmp_path):
     )
     engine._enqueue_metadata_scrape({"tmdb_id": 1, "media_kind": "movie"}, root / "a.strm")
     conn.close()
+
+
+def _episode_snapshot_row(**overrides):
+    row = {
+        "server_id": "server", "library_id": "library",
+        "series_item_id": "series-1", "season_item_id": "season-1",
+        "emby_item_id": "ep-1", "tmdb_id": 902, "season": 1, "episode": 1,
+        "title": "第1集", "synced_at": iso(),
+    }
+    row.update(overrides)
+    return row
+
+
+def test_unnumbered_emby_item_is_refreshed_by_file_name(tmp_path):
+    """Emby reports host paths, so only the file name is comparable."""
+
+    conn, engine = engine_for(tmp_path)
+    engine.snapshots.replace_emby_snapshot("server", [], [_episode_snapshot_row()])
+    engine.library_sync.season_episodes = AsyncMock(return_value=[
+        SimpleNamespace(id="ep-1", sort_meta={"IndexNumber": "1"},
+                        path="/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E01.strm"),
+        SimpleNamespace(id="ep-stub", sort_meta={},
+                        path="/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E02.strm"),
+        SimpleNamespace(id="ep-other", sort_meta={},
+                        path="/vol1/1000/Media/剧集/别的剧/Season 1/别的剧.S01E02.strm"),
+    ])
+    engine.library_sync.refresh = AsyncMock()
+    asyncio.run(engine._repair_emby_stub({
+        "tmdb_id": 902, "season": 1, "episode": 2,
+        "media_server_id": "server",
+        "local_strm_path": "/media/剧集/某剧/Season 1/某剧.S01E02.strm",
+    }))
+    engine.library_sync.refresh.assert_awaited_once_with(
+        "server", "ep-stub", metadata_mode="FullRefresh",
+    )
+    conn.close()
+
+
+def test_stub_repair_skips_items_that_already_have_a_number(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    engine.snapshots.replace_emby_snapshot("server", [], [_episode_snapshot_row()])
+    engine.library_sync.season_episodes = AsyncMock(return_value=[
+        SimpleNamespace(id="ep-2", sort_meta={"IndexNumber": "2"},
+                        path="/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E02.strm"),
+    ])
+    engine.library_sync.refresh = AsyncMock()
+    asyncio.run(engine._repair_emby_stub({
+        "tmdb_id": 902, "season": 1, "episode": 2,
+        "media_server_id": "server",
+        "local_strm_path": "/media/剧集/某剧/Season 1/某剧.S01E02.strm",
+    }))
+    engine.library_sync.refresh.assert_not_awaited()
+    conn.close()
+
+
+def test_stub_repair_needs_a_known_season_item(tmp_path):
+    """Nothing of this season is in Emby yet, so there is no season to open."""
+
+    conn, engine = engine_for(tmp_path)
+    engine.library_sync.season_episodes = AsyncMock()
+    asyncio.run(engine._repair_emby_stub({
+        "tmdb_id": 902, "season": 1, "episode": 2,
+        "media_server_id": "server",
+        "local_strm_path": "/media/剧集/某剧/Season 1/某剧.S01E02.strm",
+    }))
+    engine.library_sync.season_episodes.assert_not_awaited()
+    conn.close()
+
+
+def test_confirmation_probes_for_a_stub_then_syncs_the_snapshot(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("stub-probe")
+    subscription.update({"kind": "tv", "tmdb_id": 902, "category": "剧集"})
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 1, 2)
+    engine.store.set_fields(
+        task["id"], state=TaskState.AWAITING_EMBY.value,
+        media_server_id="server", media_library_id="library",
+        local_strm_path="/media/剧集/某剧/Season 1/某剧.S01E02.strm",
+    )
+    engine._repair_emby_stub = AsyncMock()
+    engine.library_sync.sync_all = AsyncMock(return_value={})
+
+    probed = []
+    for attempt in range(0, 5):
+        engine.store.set_fields(task["id"], attempt_count=attempt)
+        asyncio.run(engine._confirm_emby(engine.store.get_task(task["id"])))
+        probed.append((
+            attempt + 1,
+            engine._repair_emby_stub.await_count,
+            engine.library_sync.sync_all.await_count,
+        ))
+    # Probe on the third poll, sync on the fourth so the repair can land.
+    assert probed == [(1, 0, 0), (2, 0, 0), (3, 1, 0), (4, 1, 1), (5, 1, 1)]
+    conn.close()
