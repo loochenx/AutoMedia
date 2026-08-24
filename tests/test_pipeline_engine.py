@@ -1286,3 +1286,40 @@ def test_confirmation_probes_for_a_stub_then_syncs_the_snapshot(tmp_path):
     # Probe on the third poll, sync on the fourth so the repair can land.
     assert probed == [(1, 0, 0), (2, 0, 0), (3, 1, 0), (4, 1, 1), (5, 1, 1)]
     conn.close()
+
+
+def _transfer(engine, identifier, url):
+    subscription = movie_subscription(identifier)
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    return engine.store.find_or_create_transfer(task["id"], url, "drive", "/target")
+
+
+def test_a_failed_transfer_stops_reporting_that_it_is_still_being_received(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    transfer = _transfer(engine, "task-phase", "ed2k://|file|x.mkv|1|AB|/")
+    assert transfer["receive_phase"] == "submitted"
+    # The failure branches pass no phase of their own.
+    updated = engine.store.update_transfer(
+        transfer["id"], state="failed", failure_code="offline_unconfirmed",
+    )
+    assert updated["receive_phase"] == "failed"
+    conn.close()
+
+
+def test_an_explicit_phase_still_wins_over_the_state(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    transfer = _transfer(engine, "task-phase-2", "ed2k://|file|y.mkv|1|AB|/")
+    updated = engine.store.update_transfer(
+        transfer["id"], state="failed", receive_phase="timed_out",
+    )
+    assert updated["receive_phase"] == "timed_out"
+    conn.close()
+
+
+def test_an_in_flight_transfer_keeps_waiting_to_be_received(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    transfer = _transfer(engine, "task-phase-3", "ed2k://|file|z.mkv|1|AB|/")
+    updated = engine.store.update_transfer(transfer["id"], state="transferring")
+    assert updated["receive_phase"] == "submitted"
+    conn.close()

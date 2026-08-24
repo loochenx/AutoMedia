@@ -11,6 +11,10 @@ from app.domain import (
     resource_url_with_access, transfer_label, transfer_type_for_url,
 )
 
+# A transfer_job in one of these states will never be polled again, so its
+# receive phase has to be terminal too.
+TERMINAL_TRANSFER_STATES = frozenset({"completed", "failed"})
+
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -1254,6 +1258,12 @@ class PipelineStore:
 
     def update_transfer(self, transfer_id: str, **fields: Any) -> Dict[str, Any]:
         values = dict(fields)
+        if values.get("state") in TERMINAL_TRANSFER_STATES and "receive_phase" not in values:
+            # A transfer that has stopped is not still waiting to be received.
+            # Six failure branches used to leave the phase reading 'submitted'
+            # forever; carrying the state across keeps the two from drifting
+            # apart again the next time a branch is added.
+            values["receive_phase"] = values["state"]
         for key in ("submit_result", "discovered_files", "provider_file_refs"):
             if key in values:
                 values[f"{key}_json"] = json.dumps(values.pop(key), ensure_ascii=False)
