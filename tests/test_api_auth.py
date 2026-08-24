@@ -522,9 +522,14 @@ def test_public_redirect_rejects_an_unsigned_or_tampered_request(monkeypatch):
     })
     monkeypatch.setattr(main, "make_drive_client", lambda *_args, **_kwargs: RecordingDrive())
     valid = sign("/a.mkv", "pc", "drive-redirect-sig")
+    # One flipped character, and it has to be a character that is not already
+    # there: the last position of a 43-char base64url digest carries 16 possible
+    # values, so a hard-coded replacement reproduces the *valid* signature one
+    # run in sixteen — and then this test asserts a redirect it just authorised.
+    tampered = valid[:-1] + ("A" if valid[-1] != "A" else "E")
     variants = [
         {"path": "/a.mkv", "pickcode": "pc", "driveId": "drive-redirect-sig"},
-        {"path": "/a.mkv", "pickcode": "pc", "driveId": "drive-redirect-sig", "sig": valid[:-1] + "0"},
+        {"path": "/a.mkv", "pickcode": "pc", "driveId": "drive-redirect-sig", "sig": tampered},
         {"path": "/secret.mkv", "pickcode": "pc", "driveId": "drive-redirect-sig", "sig": valid},
         {"path": "/a.mkv", "pickcode": "pc", "driveId": "other-drive", "sig": valid},
     ]
