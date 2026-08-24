@@ -316,6 +316,40 @@ def download_link_hash(value: str) -> Optional[str]:
     return None
 
 
+def download_link_size(value: str) -> Optional[int]:
+    """Return the byte size an offline-download link declares for its file.
+
+    115 rewrites the name of a file it downloads offline -- spaces vanish --
+    so a link whose name carried the season and episode can land as a name
+    that carries nothing.  The size the link declares survives that rename,
+    and it identifies the one file the link stands for.
+    """
+
+    raw = str(value or "").strip()
+    scheme = (urlsplit(raw).scheme or "").lower()
+    if scheme == "ed2k":
+        # ed2k://|file|<name>|<size>|<hash>|/ -- the size is the fourth field.
+        parts = raw.split("|")
+        if len(parts) >= 5 and parts[1].lower() == "file":
+            try:
+                size = int(parts[3].strip())
+            except (TypeError, ValueError):
+                return None
+            return size if size > 0 else None
+        return None
+    if scheme == "magnet":
+        for key, item in parse_qsl(urlsplit(raw).query, keep_blank_values=True):
+            if key.lower() != "xl":
+                continue
+            try:
+                size = int(item.strip())
+            except (TypeError, ValueError):
+                continue
+            if size > 0:
+                return size
+    return None
+
+
 def transfer_label(transfer_type: str) -> str:
     return "115 离线下载" if transfer_type in {"ed2k", "magnet"} else "转存"
 

@@ -7,6 +7,7 @@ from app.db import Database, SubscriptionRepo
 from app.domain import (
     TaskState,
     download_link_hash,
+    download_link_size,
     parse_resource_structure,
     resource_share_hash,
     resource_url_hash,
@@ -960,3 +961,28 @@ def test_an_offline_link_yields_the_hash_115_files_its_task_under():
     assert download_link_hash("ed2k://|file|A") is None
     assert download_link_hash("magnet:?xt=urn:ed2k:F2D57546AC43E03869C813A0A96B28B8") is None
     assert download_link_hash("") is None
+
+
+def test_an_offline_link_declares_the_size_of_the_file_it_stands_for():
+    """115 会把离线文件名里的空格吃掉，链接声明的大小是唯一没被改写的身份。
+
+    ``183 4K.mp4`` 落到 115 上变成 ``1834K.mp4``，名字里的集数就没了；
+    大小是第四个字段，重命名动不了它。
+    """
+
+    assert download_link_size(
+        "ed2k://|file|183 4K.mp4|2519122504|91D140E4951068404770151D9E7EFCCD|/"
+    ) == 2519122504
+    assert download_link_size(
+        "ed2k://|file|A Record of a Mortal's Journey.S01E184.mp4|2479018799"
+        "|0A4D8CE88316E178104F791344B7B1BC|h=abc|/"
+    ) == 2479018799
+    assert download_link_size("magnet:?xt=urn:btih:" + "a" * 40 + "&xl=1234") == 1234
+
+    # 读不出大小就不能编一个出来，0 和负数也不是大小。
+    assert download_link_size("ed2k://|file|x.mp4|0|" + "A" * 32 + "|/") is None
+    assert download_link_size("ed2k://|file|x.mp4|不是数字|" + "A" * 32 + "|/") is None
+    assert download_link_size("ed2k://|file|A") is None
+    assert download_link_size("magnet:?xt=urn:btih:" + "a" * 40) is None
+    assert download_link_size("https://mirror.invalid/file.mp4") is None
+    assert download_link_size("") is None

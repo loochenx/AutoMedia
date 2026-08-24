@@ -10,6 +10,7 @@ from app.domain import (
     EpisodeFileMatcher,
     MissingEpisodeCalculator,
     TaskState,
+    download_link_size,
     normalize_title,
     resource_access_code,
     resource_share_hash,
@@ -1641,7 +1642,9 @@ class PipelineEngine:
                 self.store.release(task["id"], utcnow() + timedelta(seconds=120))
                 return
 
-        selected = self._select_discovered_file(task, transfer.get("discovered_files") or [])
+        selected = self._select_discovered_file(
+            task, transfer.get("discovered_files") or [], transfer,
+        )
         if not selected:
             self.store.fail(
                 task["id"], "transfer", "file_not_matched",
@@ -2037,7 +2040,12 @@ class PipelineEngine:
         )
         return False
 
-    def _select_discovered_file(self, task: Dict[str, Any], files: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    def _select_discovered_file(
+        self,
+        task: Dict[str, Any],
+        files: Sequence[Dict[str, Any]],
+        transfer: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
         videos = [item for item in files if Path(item["name"]).suffix.lower() in VIDEO_EXTENSIONS]
         if task["media_kind"] == "movie":
             subscription = self._subscription(task["subscription_id"])
@@ -2060,7 +2068,31 @@ class PipelineEngine:
             winners = [item for score, item in ranked if score == best]
             if len(winners) == 1:
                 return winners[0]
-        return None
+        return self._file_the_link_declares(transfer, videos)
+
+    @staticmethod
+    def _file_the_link_declares(
+        transfer: Optional[Dict[str, Any]], videos: Sequence[Dict[str, Any]],
+    ) -> Optional[Dict[str, Any]]:
+        """Return the one file an offline link declared, found by its size.
+
+        115 strips the spaces out of a filename it downloads offline, so a link
+        named "183 4K.mp4" lands as "1834K.mp4" and the episode the name used to
+        carry is gone.  The link declares the exact byte size of the single file
+        it stands for, and the rename cannot touch that; when exactly one video
+        in the directory has that size, it is the file the task asked for.
+
+        A share is excluded: it names a whole pack rather than one file, so a
+        size read from it would not stand for this episode.
+        """
+
+        if not transfer or transfer.get("transfer_type") == "share":
+            return None
+        size = download_link_size(str(transfer.get("url") or ""))
+        if not size:
+            return None
+        matches = [item for item in videos if int(item.get("size") or 0) == size]
+        return matches[0] if len(matches) == 1 else None
 
     @staticmethod
     def _file_sizes(files: Sequence[Dict[str, Any]]) -> List[Tuple[str, int]]:

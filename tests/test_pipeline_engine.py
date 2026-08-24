@@ -1417,3 +1417,50 @@ def test_the_snapshot_remembers_which_file_each_row_stands_for(tmp_path):
         "SELECT path FROM emby_episode_snapshot WHERE emby_item_id = 'ep-1'"
     ).fetchone()[0] == "/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E01.strm"
     conn.close()
+
+
+def test_a_renamed_offline_file_is_found_by_the_size_its_link_declared(tmp_path):
+    """115 把离线文件名里的空格吃掉后，靠链接声明的大小认回这个文件。
+
+    ``183 4K.mp4`` 落到 115 上叫 ``1834K.mp4``，季集匹配无从下手；同目录
+    里还躺着别的任务的文件，所以只有大小唯一命中时才算认出来。
+    """
+
+    _, engine = engine_for(tmp_path)
+    task = {"media_kind": "tv", "season": 1, "episode": 183, "subscription_id": "x"}
+    mine = {"id": "1", "name": "1834K.mp4", "size": 2519122504}
+    neighbour = {"id": "2", "name": "ARecordofaMortalsJourney.S01E184.mp4", "size": 2479018799}
+    transfer = {
+        "transfer_type": "ed2k",
+        "url": "ed2k://|file|183 4K.mp4|2519122504|91D140E4951068404770151D9E7EFCCD|/",
+    }
+
+    assert engine._select_discovered_file(task, [mine, neighbour], transfer) is mine
+    # 没有链接可读时不猜。
+    assert engine._select_discovered_file(task, [mine, neighbour]) is None
+    # 大小对不上就不是这个文件。
+    assert engine._select_discovered_file(task, [neighbour], transfer) is None
+    # 大小撞车时也不猜。
+    twin = {"id": "3", "name": "another.mp4", "size": 2519122504}
+    assert engine._select_discovered_file(task, [mine, twin], transfer) is None
+    # 分享是一整包，从里面读出的大小不代表这一集。
+    share = {"transfer_type": "share", "url": "https://115cdn.com/s/abc?password=1"}
+    assert engine._select_discovered_file(task, [mine, neighbour], share) is None
+
+
+def test_a_name_that_still_says_the_episode_beats_a_matching_size(tmp_path):
+    """名字还认得出季集时，就不该退到按大小猜。"""
+
+    _, engine = engine_for(tmp_path)
+    task = {"media_kind": "tv", "season": 1, "episode": 184, "subscription_id": "x"}
+    named = {"id": "1", "name": "ARecordofaMortalsJourney.S01E184.mp4", "size": 111}
+    same_size_as_link = {"id": "2", "name": "unrelated.mp4", "size": 2479018799}
+    transfer = {
+        "transfer_type": "ed2k",
+        "url": "ed2k://|file|x.S01E184.mp4|2479018799|0A4D8CE88316E178104F791344B7B1BC|/",
+    }
+
+    assert engine._select_discovered_file(
+        task, [named, same_size_as_link], transfer
+    ) is named
+
