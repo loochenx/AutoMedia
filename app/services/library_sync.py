@@ -80,6 +80,7 @@ class EmbyLibrarySyncService:
                     "overview": item.overview,
                     "production_year": item.production_year,
                     "runtime_minutes": item.run_time_minutes,
+                    "path": item.path,
                     "synced_at": synced_at,
                 })
                 if kind != "tv":
@@ -108,6 +109,7 @@ class EmbyLibrarySyncService:
                             "season": season_number,
                             "episode": episode_number,
                             "title": episode.name,
+                            "path": episode.path,
                             "synced_at": synced_at,
                         })
 

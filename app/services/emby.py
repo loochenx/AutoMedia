@@ -197,7 +197,7 @@ class EmbyClient:
             "ParentId": library_id,
             "Recursive": "true",
             "IncludeItemTypes": "Series,Movie",
-            "Fields": "ProviderIds,Overview,ProductionYear,RunTimeMinutes",
+            "Fields": "ProviderIds,Overview,ProductionYear,RunTimeMinutes,Path",
             "Limit": "500"
         }
         async with self._httpx_client() as client:
@@ -214,7 +214,7 @@ class EmbyClient:
                         id=row["Id"], name=row["Name"], kind=row.get("Type", ""),
                         library_id=library_id, provider_ids=row.get("ProviderIds") or {},
                         overview=row.get("Overview"), production_year=row.get("ProductionYear"),
-                        run_time_minutes=row.get("RunTimeMinutes")
+                        run_time_minutes=row.get("RunTimeMinutes"), path=row.get("Path"),
                     ))
                 start += len(rows)
                 if not rows or start >= int(payload.get("TotalRecordCount") or start):

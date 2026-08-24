@@ -1752,7 +1752,13 @@ class PipelineEngine:
         self._enqueue_metadata_scrape(task, local_path)
         self.store.transition(
             task["id"], TaskState.PENDING_EMBY, "strm", "STRM 已安全写入 NAS",
-            {"local_strm_path": str(local_path), "attempt_count": 0}, utcnow(),
+            # Confirmation compares this against the snapshot's synced_at: a
+            # library observed before the file existed cannot vouch for it.
+            {
+                "local_strm_path": str(local_path), "strm_written_at": iso(),
+                "attempt_count": 0,
+            },
+            utcnow(),
         )
 
     def _enqueue_metadata_scrape(self, task: Dict[str, Any], local_path: Path) -> None:
@@ -1797,16 +1803,19 @@ class PipelineEngine:
         # The preceding pending_emby stage refreshes the mapped library once.
         # Confirmation must read the local snapshot only; a full sync here is
         # repeated for every waiting episode and can enqueue unrelated work.
-        found = None
         if task["media_kind"] == "movie":
-            found = self.snapshots.media_by_tmdb(int(task["tmdb_id"]), "movie")
-        elif (int(task["season"]), int(task["episode"])) in self.snapshots.present_episodes(int(task["tmdb_id"])):
-            row = self.conn.execute(
-                """SELECT emby_item_id FROM emby_episode_snapshot
-                   WHERE tmdb_id = ? AND season = ? AND episode = ? LIMIT 1""",
+            candidates = self.conn.execute(
+                """SELECT emby_item_id, path, synced_at FROM emby_media_snapshot
+                   WHERE tmdb_id = ? AND kind = 'movie'""",
+                (int(task["tmdb_id"]),),
+            ).fetchall()
+        else:
+            candidates = self.conn.execute(
+                """SELECT emby_item_id, path, synced_at FROM emby_episode_snapshot
+                   WHERE tmdb_id = ? AND season = ? AND episode = ?""",
                 (int(task["tmdb_id"]), int(task["season"]), int(task["episode"])),
-            ).fetchone()
-            found = dict(row) if row else None
+            ).fetchall()
+        found = self._snapshot_evidence(task, candidates)
         if found:
             item_id = found.get("emby_item_id")
             self.store.transition(
@@ -1829,6 +1838,46 @@ class PipelineEngine:
             self.store.fail(task["id"], "emby", "emby_timeout", "Emby 20 分钟内未识别新 STRM", True, TaskState.PENDING_EMBY)
         else:
             self.store.set_fields(task["id"], attempt_count=attempts, lease_until=None, next_run_at=iso(utcnow() + timedelta(seconds=60)))
+
+    def _snapshot_evidence(
+        self, task: Dict[str, Any], candidates: Sequence[Any],
+    ) -> Optional[Dict[str, Any]]:
+        """Pick the snapshot row that actually vouches for this task's STRM.
+
+        A row saying the episode exists is not the same as a row saying *this
+        file* exists.  Two things have to hold before it counts as proof:
+
+        * it must have been observed after the task wrote its STRM.  A row from
+          an earlier sync describes the library as it was before the file
+          existed -- that is how one E187 task completed against a snapshot
+          six hours older than its own file, naming an item Emby had since
+          deleted;
+        * it must name the file the task wrote.  Emby may already serve another
+          release of the same episode, in which case the task's STRM was never
+          read.  Only the base name is comparable: Emby reports the path as the
+          *host* sees it, and we wrote it from inside the container.
+
+        Either test is skipped when the data it needs is missing rather than
+        failing shut, so tasks that were already in flight when these columns
+        arrived still confirm the way they used to.
+        """
+
+        written_at = str(task.get("strm_written_at") or "").strip()
+        wanted = Path(str(task.get("local_strm_path") or "").strip()).name
+        fallback: Optional[Dict[str, Any]] = None
+        for row in candidates:
+            candidate = dict(row)
+            fallback = fallback or candidate
+            synced_at = str(candidate.get("synced_at") or "").strip()
+            if written_at and synced_at and synced_at < written_at:
+                continue
+            path = str(candidate.get("path") or "").strip()
+            if wanted and path and Path(path).name != wanted:
+                continue
+            return candidate
+        if written_at or wanted:
+            return None
+        return fallback
 
     async def _repair_emby_stub(self, task: Dict[str, Any]) -> None:
         """Renumber an episode Emby imported without a season/episode number.

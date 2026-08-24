@@ -1323,3 +1323,97 @@ def test_an_in_flight_transfer_keeps_waiting_to_be_received(tmp_path):
     updated = engine.store.update_transfer(transfer["id"], state="transferring")
     assert updated["receive_phase"] == "submitted"
     conn.close()
+
+
+def _emby_task(**overrides):
+    task = {
+        "id": "task-confirm", "media_kind": "tv", "tmdb_id": 902,
+        "season": 1, "episode": 1,
+        "local_strm_path": "/media/剧集/某剧/Season 1/某剧.S01E01.strm",
+        "strm_written_at": "2026-08-24T08:00:00+00:00",
+    }
+    task.update(overrides)
+    return task
+
+
+def test_a_snapshot_older_than_the_strm_cannot_confirm_it(tmp_path):
+    """The observed E187 false confirm: a row synced hours before the file."""
+
+    conn, engine = engine_for(tmp_path)
+    stale = [{"emby_item_id": "21356", "path": None,
+              "synced_at": "2026-08-24T01:30:00+00:00"}]
+    assert engine._snapshot_evidence(_emby_task(), stale) is None
+    fresh = [{"emby_item_id": "21371",
+              "path": "/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E01.strm",
+              "synced_at": "2026-08-24T08:05:00+00:00"}]
+    assert engine._snapshot_evidence(_emby_task(), fresh)["emby_item_id"] == "21371"
+    conn.close()
+
+
+def test_a_snapshot_naming_another_release_cannot_confirm_this_one(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    sibling = [{
+        "emby_item_id": "other",
+        "path": "/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E01.1080p.strm",
+        "synced_at": "2026-08-24T09:00:00+00:00",
+    }]
+    assert engine._snapshot_evidence(_emby_task(), sibling) is None
+    conn.close()
+
+
+def test_confirmation_picks_this_task_file_out_of_several_rows(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    rows = [
+        {"emby_item_id": "stale", "path": None,
+         "synced_at": "2026-08-24T01:30:00+00:00"},
+        {"emby_item_id": "sibling",
+         "path": "/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E01.1080p.strm",
+         "synced_at": "2026-08-24T09:00:00+00:00"},
+        {"emby_item_id": "mine",
+         "path": "/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E01.strm",
+         "synced_at": "2026-08-24T09:00:00+00:00"},
+    ]
+    assert engine._snapshot_evidence(_emby_task(), rows)["emby_item_id"] == "mine"
+    conn.close()
+
+
+def test_a_task_from_before_the_columns_existed_still_confirms(tmp_path):
+    """Neither judgement can run, so the old presence test has to stand."""
+
+    conn, engine = engine_for(tmp_path)
+    legacy = _emby_task(local_strm_path=None, strm_written_at=None)
+    rows = [{"emby_item_id": "21356", "path": None, "synced_at": None}]
+    assert engine._snapshot_evidence(legacy, rows)["emby_item_id"] == "21356"
+    conn.close()
+
+
+def test_a_snapshot_taken_before_the_paths_existed_still_confirms(tmp_path):
+    """Deployed but not yet re-synced: identity is unknown, not failed."""
+
+    conn, engine = engine_for(tmp_path)
+    rows = [{"emby_item_id": "21371", "path": None,
+             "synced_at": "2026-08-24T09:00:00+00:00"}]
+    assert engine._snapshot_evidence(_emby_task(), rows)["emby_item_id"] == "21371"
+    conn.close()
+
+
+def test_a_confirmed_movie_must_also_be_the_file_this_task_wrote(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    movie = _emby_task(media_kind="movie",
+                       local_strm_path="/media/电影/某片 (2026)/某片.strm")
+    rows = [{"emby_item_id": "movie-old",
+             "path": "/vol1/1000/Media/电影/某片 (2026)/某片.1080p.strm",
+             "synced_at": "2026-08-24T09:00:00+00:00"}]
+    assert engine._snapshot_evidence(movie, rows) is None
+    conn.close()
+
+
+def test_the_snapshot_remembers_which_file_each_row_stands_for(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    engine.snapshots.replace_emby_snapshot("server", [], [_episode_snapshot_row(
+        path="/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E01.strm",
+    )])
+    assert conn.execute(
+        "SELECT path FROM emby_episode_snapshot WHERE emby_item_id = 'ep-1'"
+    ).fetchone()[0] == "/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E01.strm"
+    conn.close()

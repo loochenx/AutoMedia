@@ -307,6 +307,48 @@ else:
         f"迁移校验: 修复 {repaired} 行历史转存，"
         f"{in_flight} 行在途转存未被改动"
     )
+
+# v46 carries the identity of a file into the Emby snapshot so a confirmation
+# can tell *this* task's STRM from another release of the same episode.  It is
+# pure DDL, so the check is that the columns arrived and that nothing else did:
+# an ALTER TABLE that lost rows would take the library's history with it.
+ADDED = (
+    ("emby_episode_snapshot", "path"),
+    ("emby_media_snapshot", "path"),
+    ("pipeline_task", "strm_written_at"),
+)
+
+
+def shape(path):
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    columns = {}
+    counts = {}
+    for table, _ in ADDED:
+        found = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        columns[table] = found
+        counts[table] = (
+            conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] if found else None
+        )
+    conn.close()
+    return columns, counts
+
+
+before_columns, before_counts = shape(sys.argv[1])
+after_columns, after_counts = shape(sys.argv[2])
+for table, column in ADDED:
+    if column not in after_columns[table]:
+        raise SystemExit(f"v46 未生效：{table} 缺少 {column} 列")
+    if before_counts[table] is None:
+        continue
+    if before_counts[table] != after_counts[table]:
+        raise SystemExit(
+            f"迁移改动了 {table} 的行数：{before_counts[table]} -> {after_counts[table]}"
+        )
+print(
+    "迁移校验: v46 三列已就位，"
+    + "、".join(f"{table} {after_counts[table]} 行" for table, _ in ADDED)
+    + " 未变"
+)
 MIGRATION_CHECK
 set -a
 . "$STAGING/.env"

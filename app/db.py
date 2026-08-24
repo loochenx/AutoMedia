@@ -280,6 +280,7 @@ class Database:
                         overview TEXT,
                         production_year INTEGER,
                         runtime_minutes INTEGER,
+                        path TEXT,
                         synced_at DATETIME NOT NULL,
                         UNIQUE(server_id, emby_item_id)
                     );
@@ -297,6 +298,7 @@ class Database:
                         season INTEGER NOT NULL,
                         episode INTEGER NOT NULL,
                         title TEXT,
+                        path TEXT,
                         synced_at DATETIME NOT NULL,
                         UNIQUE(server_id, emby_item_id)
                     );
@@ -345,6 +347,7 @@ class Database:
                         cloud_path TEXT,
                         pickcode TEXT,
                         local_strm_path TEXT,
+                        strm_written_at DATETIME,
                         media_server_id TEXT,
                         media_library_id TEXT,
                         emby_item_id TEXT,

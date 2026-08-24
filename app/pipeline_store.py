@@ -1295,27 +1295,30 @@ class SnapshotStore:
                     """INSERT INTO emby_media_snapshot
                        (id, server_id, library_id, library_name, emby_item_id,
                         tmdb_id, title, kind, category, poster_url, overview,
-                        production_year, runtime_minutes, synced_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        production_year, runtime_minutes, path, synced_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         item.get("id") or str(uuid.uuid4()), server_id, item["library_id"],
                         item.get("library_name"), item["emby_item_id"], item.get("tmdb_id"),
                         item["title"], item["kind"], item.get("category"), item.get("poster_url"),
                         item.get("overview"), item.get("production_year"),
-                        item.get("runtime_minutes"), item.get("synced_at") or iso(),
+                        item.get("runtime_minutes"), item.get("path"),
+                        item.get("synced_at") or iso(),
                     ),
                 )
             for item in episodes:
                 self.conn.execute(
                     """INSERT INTO emby_episode_snapshot
                        (id, server_id, library_id, series_item_id, season_item_id,
-                        emby_item_id, tmdb_id, season, episode, title, synced_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        emby_item_id, tmdb_id, season, episode, title, path,
+                        synced_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         item.get("id") or str(uuid.uuid4()), server_id, item["library_id"],
                         item["series_item_id"], item.get("season_item_id"),
                         item["emby_item_id"], item.get("tmdb_id"), int(item["season"]),
-                        int(item["episode"]), item.get("title"), item.get("synced_at") or iso(),
+                        int(item["episode"]), item.get("title"), item.get("path"),
+                        item.get("synced_at") or iso(),
                     ),
                 )
 
