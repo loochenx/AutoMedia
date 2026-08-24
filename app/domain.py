@@ -280,6 +280,42 @@ def download_link_filename(value: str) -> Optional[str]:
     return None
 
 
+_ED2K_FILE_HASH = re.compile(r"[0-9A-Fa-f]{32}")
+_MAGNET_BTIH = re.compile(r"(?:[0-9A-Fa-f]{40}|[A-Za-z2-7]{32})")
+
+
+def download_link_hash(value: str) -> Optional[str]:
+    """Return the info hash an offline-download link carries, lowercased.
+
+    115 keys a cloud-download task by this hash, not by the URL the task was
+    submitted with: two links naming the same file differently are one task to
+    115, and this is the id its status endpoint answers to.  That makes the
+    hash the only way to reach a task 115 says it already has.
+    """
+
+    raw = str(value or "").strip()
+    scheme = (urlsplit(raw).scheme or "").lower()
+    if scheme == "ed2k":
+        # ed2k://|file|<name>|<size>|<hash>|/ -- same fields as the name above,
+        # and the hash is the fifth of them.
+        parts = raw.split("|")
+        if len(parts) >= 5 and parts[1].lower() == "file":
+            if _ED2K_FILE_HASH.fullmatch(parts[4].strip()):
+                return parts[4].strip().lower()
+        return None
+    if scheme == "magnet":
+        for key, item in parse_qsl(urlsplit(raw).query, keep_blank_values=True):
+            if key.lower() != "xt":
+                continue
+            token = item.strip()
+            if not token.lower().startswith("urn:btih:"):
+                continue
+            token = token[len("urn:btih:"):]
+            if _MAGNET_BTIH.fullmatch(token):
+                return token.lower()
+    return None
+
+
 def transfer_label(transfer_type: str) -> str:
     return "115 离线下载" if transfer_type in {"ed2k", "magnet"} else "转存"
 

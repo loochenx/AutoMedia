@@ -6,6 +6,7 @@ from datetime import datetime
 from app.db import Database, SubscriptionRepo
 from app.domain import (
     TaskState,
+    download_link_hash,
     parse_resource_structure,
     resource_share_hash,
     resource_url_hash,
@@ -930,3 +931,32 @@ def test_v44_leaves_share_resources_alone(tmp_path):
     assert connection.execute(
         "SELECT share_url FROM resource_item WHERE id = ?", (resource_id,),
     ).fetchone()[0] == "https://115cdn.com/s/swzkeep"
+
+
+def test_an_offline_link_yields_the_hash_115_files_its_task_under():
+    """115 按 info hash 记离线任务，所以链接里的 hash 就是任务 id。
+
+    ed2k 的文件名可以带空格和撇号，只有竖线是分隔符；磁力的 hash 藏在
+    ``xt=urn:btih:`` 里，可能是 40 位十六进制，也可能是 32 位 base32。
+    """
+
+    assert download_link_hash(
+        "ed2k://|file|凡人修仙传.S01E185.mp4|2002086228"
+        "|F2D57546AC43E03869C813A0A96B28B8|/"
+    ) == "f2d57546ac43e03869c813a0a96b28b8"
+    assert download_link_hash(
+        "ed2k://|file|A Record of a Mortal's Journey.S01E184.mp4|123"
+        "|0A4D8CE88316E178104F791344B7B1BC|h=abc|/"
+    ) == "0a4d8ce88316e178104f791344b7b1bc"
+    assert download_link_hash(
+        "magnet:?xt=urn:btih:0A4D8CE88316E178104F791344B7B1BC0A4D8CE8&dn=x"
+    ) == "0a4d8ce88316e178104f791344b7b1bc0a4d8ce8"
+    assert download_link_hash(
+        "magnet:?xt=urn:btih:BUGZQ3UIGLQXQECPPEJUJN5RXQ&dn=x"
+    ) is None  # 26 位，既不是 40 位十六进制也不是 32 位 base32
+
+    # 没有 hash 可读的链接不能编一个出来。
+    assert download_link_hash("https://mirror.invalid/file.mp4") is None
+    assert download_link_hash("ed2k://|file|A") is None
+    assert download_link_hash("magnet:?xt=urn:ed2k:F2D57546AC43E03869C813A0A96B28B8") is None
+    assert download_link_hash("") is None

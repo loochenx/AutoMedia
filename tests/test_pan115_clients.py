@@ -873,3 +873,66 @@ def test_pan115_list_strict_rejects_an_empty_failed_listing(monkeypatch):
     assert asyncio.run(client.list("/Media")) == []
     with pytest.raises(Pan115DirectoryResponseError):
         asyncio.run(client.list("/Media", strict=True))
+
+
+ED2K_LINK = (
+    "ed2k://|file|凡人修仙传.S01E185.mp4|2002086228"
+    "|F2D57546AC43E03869C813A0A96B28B8|/"
+)
+
+
+def _offload(client, payload, url=ED2K_LINK):
+    async def request(method, endpoint, **kwargs):
+        if endpoint.endswith("/files/getid"):
+            return reply({"state": True, "id": "cid"})
+        return reply(payload)
+
+    client._request = request
+    return asyncio.run(client.offload(url, "/MediaTemp"))
+
+
+def test_a_link_115_already_holds_is_adopted_instead_of_reported_as_failed():
+    """「任务已存在」说的是任务在，不是提交失败。
+
+    115 按 info hash 认离线任务，所以同一个文件换个文件名重新提交，115 仍然答
+    10008。旧实现把它当提交失败，于是这一集永远走不出失败态：每次重试都提交同
+    一个链接，115 每次都给同一个答案。现在改成认领那个已经存在的任务——它自己
+    会报进度、文件或失败。
+    """
+
+    client = Pan115Client("drive", "115", {"cookie": "UID=test"})
+    result = _offload(client, {
+        "state": False, "errno": 10008,
+        "error_msg": "任务已存在，请勿输入重复的链接地址",
+    })
+
+    assert result["accepted"] is True
+    assert result["provider_state"] == "already_received"
+    # ed2k 的第五段就是 115 的任务 id，小写。
+    assert result["provider_receive_id"] == "f2d57546ac43e03869c813a0a96b28b8"
+
+
+def test_an_offline_task_115_actually_rejected_still_fails():
+    """只有「已存在」才是可认领的；其他拒绝仍旧是拒绝。"""
+
+    client = Pan115Client("drive", "115", {"cookie": "UID=test"})
+    with pytest.raises(Pan115ShareUncertainError) as excinfo:
+        _offload(client, {
+            "state": False, "errno": 911, "error_msg": "账号异常，请验证后重试",
+        })
+    assert "911" in str(excinfo.value)
+
+
+def test_a_duplicate_without_a_hash_is_adopted_without_an_id():
+    """普通 http 离线链接没有 hash，认领时就没有 id，靠目录比对收尾。"""
+
+    client = Pan115Client("drive", "115", {"cookie": "UID=test"})
+    result = _offload(
+        client,
+        {"state": False, "errno": 10008, "error_msg": "任务已存在"},
+        url="https://mirror.invalid/凡人修仙传.S01E185.mp4",
+    )
+
+    assert result["accepted"] is True
+    assert result["provider_state"] == "already_received"
+    assert result["provider_receive_id"] is None

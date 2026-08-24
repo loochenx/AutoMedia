@@ -8,6 +8,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable, List, Dict, Any, Optional, Sequence, Tuple
 from urllib.parse import urlparse, parse_qs
+from app.domain import download_link_hash
 from app.services import pan115_cipher
 from app.services.pan115_guard import (
     Pan115CircuitOpenError,
@@ -124,6 +125,46 @@ def safe_share_response_code(payload: Dict[str, Any]) -> Optional[str]:
         if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", value):
             return value
     return None
+
+
+# 115 answers a link it already holds with a business error rather than with
+# the task it already has.  The error is not a rejection: the account cannot
+# submit this link a second time *because the first one is still there*.
+OFFLINE_DUPLICATE_CODES = {"10008"}
+OFFLINE_DUPLICATE_TEXT = "任务已存在"
+
+
+def _adopt_existing_offline_task(
+    normalized: Dict[str, Any], url: str, code: Any, message: str,
+) -> Optional[Dict[str, Any]]:
+    """Turn "this task already exists" into the task that exists.
+
+    Reporting a failed submission here is a dead end: every retry submits the
+    same link and 115 answers the same way, so the episode can never leave the
+    failed state by any route the user has.  The existing task is reachable
+    instead -- 115 keys it by the link's info hash -- so it is adopted and
+    polled like any other, and it reports its own progress, files or failure.
+
+    A link with no hash (a plain http offline URL) is still adopted, without an
+    id: the transfer then finds its files by watching the target directory,
+    which is the same path a share with no receive id already takes.
+    """
+
+    duplicate = str(code or "").strip() in OFFLINE_DUPLICATE_CODES or (
+        OFFLINE_DUPLICATE_TEXT in str(message or "")
+    )
+    if not duplicate:
+        return None
+    return {
+        **normalized,
+        "accepted": True,
+        "state": "already_received",
+        "terminal": False,
+        "providerReceiveId": (
+            normalized.get("providerReceiveId") or download_link_hash(url)
+        ),
+        "providerMessage": message,
+    }
 
 
 def classify_share_failure(payload: Dict[str, Any]) -> str:
@@ -1352,9 +1393,12 @@ class Pan115Client:
         if normalized.get("state") == "failed" or not normalized.get("accepted"):
             code = normalized.get("providerCode") or r.get("errno")
             message = normalized.get("providerMessage") or "115 未接受离线任务"
-            raise Pan115ShareUncertainError(
-                f"115 离线任务提交失败{f'（错误码 {code}）' if code else ''}：{message}"
-            )
+            adopted = _adopt_existing_offline_task(normalized, url, code, message)
+            if adopted is None:
+                raise Pan115ShareUncertainError(
+                    f"115 离线任务提交失败{f'（错误码 {code}）' if code else ''}：{message}"
+                )
+            normalized = adopted
         return {
             "type": "offline",
             "protocol": protocol,

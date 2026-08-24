@@ -1139,7 +1139,13 @@ class PipelineEngine:
         self.store.transition(
             task["id"], TaskState.TRANSFERRING, "transfer",
             (
-                    "115 返回已转存过，正在核验原转存"
+                    (
+                        "115 返回已转存过，正在核验原转存"
+                        if completion_term == "转存"
+                        # An offline link 115 already holds was never transferred
+                        # anywhere; the task it already has is what we now watch.
+                        else "115 已有相同的离线任务，正在核验原任务"
+                    )
                 if transfer.get("provider_receive_state") in {"duplicate", "already_received"}
                 else "115 已返回完成，正在核验目标目录"
                 if transfer.get("receive_phase") == "provider_completed"
