@@ -597,30 +597,37 @@ def parse_resource_structure(value: str) -> ResourceStructure:
     )
 
 
-def parse_download_link_structure(
-    structure: ResourceStructure, url: str,
-) -> ResourceStructure:
-    """Narrow a caption-derived structure to what one download link delivers.
+def parse_download_link_structure(value: str, url: str) -> ResourceStructure:
+    """Structure of the one file an offline-download link posted in *value* holds.
 
     An ed2k/magnet link is normally posted inside a caption that also
     advertises a whole-season 网盘 share, so caption-level markers such as
-    ``【更184集】`` would claim 184 episodes for a single-episode file.  When
-    the link's own filename states a season/episode span, that span wins;
-    otherwise the caption stands, because a season pack names no episode.
+    ``【更184集】`` would claim 184 episodes for a single-episode file — and a
+    resource claiming episode 1 is a resource that will be fetched for episode
+    1.  The title still comes from the caption, which names the work far better
+    than a release filename does, but the coverage does not:
+
+    * the link's own filename wins whenever it states a season/episode span;
+    * otherwise the caption stands, minus its cumulative ``更N集`` marker.
+      That marker counts what the accompanying share has accumulated over
+      time, which a single file is never; an explicit ``第1-6集`` or ``全N集``
+      describes a bundle, which a single file may well be.
+
+    A link left with no coverage is one whose episode nobody can name.  It
+    stays in the catalog for a human to use, and is offered to no episode.
     """
 
+    base = parse_resource_structure(value)
     name = download_link_filename(url)
-    if not name:
-        return structure
-    from_name = parse_resource_structure(name)
-    if not from_name.coverage_groups:
-        return structure
+    source = parse_resource_structure(name) if name else None
+    if source is None or not source.coverage_groups:
+        source = parse_resource_structure(_RESOURCE_UP_TO_EPISODE_RE.sub(" ", value))
     return replace(
-        structure,
-        season=from_name.season,
-        episodes=from_name.episodes,
-        coverage_kind=from_name.coverage_kind,
-        coverage_groups=from_name.coverage_groups,
+        base,
+        season=source.season,
+        episodes=source.episodes,
+        coverage_kind=source.coverage_kind,
+        coverage_groups=source.coverage_groups,
     )
 
 

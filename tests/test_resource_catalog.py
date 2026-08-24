@@ -1,4 +1,5 @@
 import hashlib
+import json
 import sqlite3
 from datetime import datetime
 
@@ -796,6 +797,34 @@ def test_offline_link_without_episode_markers_keeps_the_caption_coverage(tmp_pat
     ) == [1, 2, 3, 4, 5, 6]
 
 
+def test_offline_link_drops_a_cumulative_span_it_cannot_place(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    _, origin_id = catalog.ingest(
+        "telegram", "凡人修仙传 年番4【更183集】", "ed2k://|file|183 4K.mp4|1|AB|/",
+        source_key="telegram:bare-number-ed2k", transfer_type="ed2k",
+    )
+    # 更183集 counts the accompanying share, and "183 4K.mp4" names no episode.
+    # Claiming 1-183 would offer this one file to every episode of the season.
+    assert connection.execute(
+        "SELECT COUNT(*) FROM resource_origin_coverage WHERE origin_id = ?",
+        (origin_id,),
+    ).fetchone()[0] == 0
+
+
+def test_share_keeps_the_cumulative_span_a_link_would_lose(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    _, origin_id = catalog.ingest(
+        "telegram", "凡人修仙传 年番4【更183集】", "https://115cdn.com/s/abc123#",
+        source_key="telegram:cumulative-share", transfer_type="share",
+    )
+    assert connection.execute(
+        "SELECT COUNT(*) FROM resource_origin_coverage WHERE origin_id = ?",
+        (origin_id,),
+    ).fetchone()[0] == 183
+
+
 def test_magnet_coverage_comes_from_its_display_name(tmp_path):
     connection = database(tmp_path)
     catalog = ResourceCatalog(connection)
@@ -840,12 +869,26 @@ def test_v44_repairs_truncated_ed2k_links_and_their_coverage(tmp_path):
         "telegram", caption, "ed2k://|file|A",
         source_key="telegram:truncated", transfer_type="ed2k",
     )
-    assert connection.execute(
-        "SELECT COUNT(*) FROM resource_origin_coverage WHERE origin_id = ?",
-        (origin_id,),
-    ).fetchone()[0] == 184
-
+    # Restore the coverage the old parser left behind: the caption's cumulative
+    # 【更184集】 claimed for a file that holds one episode.  Today's ingest no
+    # longer writes this, but every row already in the database does.
     with connection:
+        connection.execute(
+            "UPDATE resource_origin SET structured_season = 1,"
+            " structured_episodes_json = ?, coverage_kind = 'episodes'"
+            " WHERE id = ?",
+            (json.dumps(list(range(1, 185))), origin_id),
+        )
+        connection.executemany(
+            "INSERT INTO resource_origin_coverage"
+            "(origin_id, season, episode, coverage_kind, created_at)"
+            " VALUES(?, 1, ?, 'episode', '2026-08-24T00:00:00+00:00')",
+            [(origin_id, episode) for episode in range(1, 185)],
+        )
+        connection.execute(
+            "UPDATE resource_item SET structured_episode_count = 184 WHERE id = ?",
+            (resource_id,),
+        )
         connection.execute(
             "DELETE FROM schema_migration WHERE version = ?", (V44_VERSION,)
         )

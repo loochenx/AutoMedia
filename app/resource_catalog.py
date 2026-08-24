@@ -145,13 +145,13 @@ class ResourceCatalog:
         transfer_type = transfer_type if transfer_type in {"share", "ed2k", "magnet"} else transfer_type_for_url(share_url)
         if transfer_type != "share":
             access_code = None
-        structure = parse_resource_structure(" ".join(
-            value for value in (title, work_title) if value
-        ))
-        if transfer_type != "share":
-            # An offline-download link delivers exactly the one file it names;
-            # it must not inherit the surrounding caption's season-wide span.
-            structure = parse_download_link_structure(structure, share_url)
+        caption = " ".join(value for value in (title, work_title) if value)
+        # An offline-download link delivers exactly the one file it names; it
+        # must not inherit the surrounding caption's season-wide span.
+        structure = (
+            parse_resource_structure(caption) if transfer_type == "share"
+            else parse_download_link_structure(caption, share_url)
+        )
         share_hash = resource_share_hash(share_url)
         row = self.conn.execute(
             "SELECT id, share_url, transfer_type FROM resource_item WHERE share_hash = ?", (share_hash,)

@@ -25,7 +25,6 @@ from app.domain import (
     ED2K_LINK_PATTERN,
     MAGNET_LINK_PATTERN,
     parse_download_link_structure,
-    parse_resource_structure,
     resource_share_hash,
     resource_url_hash,
 )
@@ -121,9 +120,9 @@ def _rewrite_coverage(conn: sqlite3.Connection, now: str) -> None:
     resource_ids: Dict[str, None] = {}
     for origin in origins:
         structure = parse_download_link_structure(
-            parse_resource_structure(" ".join(
+            " ".join(
                 str(value) for value in (origin["title"], origin["work_title"]) if value
-            )),
+            ),
             str(origin["share_url"] or ""),
         )
         resource_ids[str(origin["resource_id"])] = None
