@@ -1411,10 +1411,17 @@ class PipelineEngine:
         if transfer["state"] != "completed":
             last_checked = parse_iso(transfer.get("last_checked_at"))
             phase_before = transfer.get("receive_phase") or "submitted"
+            # Only a terminal provider answer earns an immediate re-check.
+            # "reconciling" is the phase the unconfirmed branch below sets on
+            # itself, so exempting it here made the check budget feed the
+            # bypass that spends it: three checks landed inside ten seconds,
+            # the ten-minute window never opened, and every sibling episode
+            # riding the same season pack failed with it.  115 needs minutes,
+            # not seconds, to make a duplicate receive visible.
             if (
                 last_checked
                 and utcnow() - last_checked < timedelta(seconds=120)
-                and phase_before not in {"reconciling", "provider_completed"}
+                and phase_before != "provider_completed"
             ):
                 self.store.release(task["id"], last_checked + timedelta(seconds=120))
                 return

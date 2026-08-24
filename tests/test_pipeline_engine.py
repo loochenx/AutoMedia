@@ -293,6 +293,81 @@ def test_empty_share_receive_is_reconciled_and_does_not_wait_90_minutes(monkeypa
     conn.close()
 
 
+def test_unconfirmed_checks_are_spent_over_minutes_not_seconds(monkeypatch, tmp_path):
+    """The three-check budget must last the ten-minute window it was given.
+
+    A duplicate receive that 115 cannot yet confirm puts the transfer into
+    "reconciling".  When that phase also skipped the 120-second spacing, the
+    budget paid for its own bypass: three checks burned inside one worker
+    pass, so a season pack failed a dozen episodes about ten seconds after it
+    was submitted -- long before 115 had any chance to make the receive
+    visible.
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("share-history-paced")
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou",
+        "测试电影 Test Movie 2026 1080p",
+        "https://115.com/s/share-paced?password=1234",
+        source_key="pipeline:share-paced",
+        source_name="PanSou", access_code="1234",
+    )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    asyncio.run(engine._search(task))
+    candidate = engine.store.selected_candidate(task["id"])
+    monkeypatch.setattr(engine, "_pansou_check", AsyncMock(return_value={
+        resource_url_hash(candidate["transfer_url"]): {
+            "state": "ok",
+            "expires_at": iso(utcnow() + timedelta(hours=1)),
+        }
+    }))
+    drive_client = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="incoming"),
+        list=AsyncMock(return_value=[]),
+        offload=AsyncMock(return_value={
+            "type": "share", "share_code": "share-paced", "target_cid": "incoming",
+        }),
+        share_receive_status=AsyncMock(return_value={"found": False, "state": "not_found"}),
+    )
+    monkeypatch.setattr(
+        engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client),
+    )
+    monkeypatch.setattr(
+        engine, "_drive", lambda _drive_id: ({"id": "drive", "name": "115"}, drive_client),
+    )
+    asyncio.run(engine._submit_transfer(task))
+    transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
+    engine.store.update_transfer(
+        transfer_id,
+        submitted_at=iso(utcnow() - timedelta(minutes=16)),
+        last_checked_at=iso(utcnow() - timedelta(minutes=3)),
+    )
+    asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
+    transfer = engine.store.get_transfer(transfer_id)
+    assert transfer["receive_phase"] == "reconciling"
+    assert transfer["provider_unconfirmed_checks"] == 1
+
+    # Three more passes with no time on the clock: 115 is asked nothing and
+    # the budget does not move.
+    for _ in range(3):
+        asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
+    assert drive_client.share_receive_status.await_count == 1
+    transfer = engine.store.get_transfer(transfer_id)
+    assert transfer["provider_unconfirmed_checks"] == 1
+    assert engine.store.get_task(task["id"])["state"] == TaskState.TRANSFERRING.value
+
+    # Once 120 seconds really have passed, the next check is spent.
+    engine.store.update_transfer(
+        transfer_id, last_checked_at=iso(utcnow() - timedelta(minutes=3)),
+    )
+    asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
+    assert drive_client.share_receive_status.await_count == 2
+    assert engine.store.get_transfer(transfer_id)["provider_unconfirmed_checks"] == 2
+    conn.close()
+
+
 def test_pansou_check_reuses_access_code_specific_cache(monkeypatch, tmp_path):
     conn, engine = engine_for(tmp_path)
     full_url = "https://115cdn.com/s/cache-code?password=8888"
