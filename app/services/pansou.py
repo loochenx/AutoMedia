@@ -10,6 +10,12 @@ import httpx
 
 logger = logging.getLogger("pansou")
 
+# The cloud types this service can actually ingest.  A 115 share is received
+# into the drive; an ed2k or magnet link is handed to 115 as an offline
+# download.  Everything else PanSou aggregates -- quark, aliyun, baidu, 123 --
+# would be a result we could not act on.
+SEARCH_CLOUD_TYPES = ("115", "ed2k", "magnet")
+
 
 class PansouSearchError(RuntimeError):
     """PanSou is unavailable or rejected the request."""
@@ -78,10 +84,19 @@ class PansouSearchEngine:
         )
 
     async def search(self, query: str, season: Optional[int] = None) -> List[ResourceHit]:
-        full_query = f"{query} S{season}" if season else query
+        """Search PanSou for one work.  ``season`` narrows nothing and is ignored.
+
+        PanSou matches every word of the keyword against the resource caption.
+        Captions say "S01E228" or "更新至238集"; none of them contain the token
+        "S1", so appending the season to the keyword matched nothing at all --
+        it turned a search that finds hundreds of shares into one that finds
+        zero.  The season still has to be honoured, but it is honoured later,
+        where the catalog reads the episodes a resource actually covers.
+        """
+
         payload = {
-            "kw": full_query, "res": "merge", "src": "all",
-            "cloud_types": ["115"], "refresh": False,
+            "kw": query, "res": "merge", "src": "all",
+            "cloud_types": list(SEARCH_CLOUD_TYPES), "refresh": False,
         }
         async with self._client() as client:
             try:
@@ -208,21 +223,27 @@ class PansouSearchEngine:
             data = payload["data"]
             grouped = data.get("merged_by_type") or data.get("mergedByType")
             if isinstance(grouped, dict):
-                for item in grouped.get("115", []) or []:
-                    if not isinstance(item, dict) or not item.get("url"):
-                        continue
-                    raw = str(item["url"])
-                    link = raw if raw.lower().startswith(("http", "magnet", "ed2k")) else f"code115://{raw}"
-                    password = str(item.get("password") or "").strip()
-                    if password:
-                        link += ("&" if "?" in link else "?") + f"password={quote(password)}"
-                    hits.append(ResourceHit(
-                        title=str(item.get("note") or item.get("title") or "115 资源"), link=link,
-                        source=str(item.get("source") or item.get("channel") or "盘搜"),
-                        published_at=str(item.get("datetime") or "") or None,
-                        work_title=str(item.get("work_title") or item.get("workTitle") or "") or None,
-                        password=password or None,
-                    ))
+                for cloud_type in SEARCH_CLOUD_TYPES:
+                    for item in grouped.get(cloud_type, []) or []:
+                        if not isinstance(item, dict) or not item.get("url"):
+                            continue
+                        raw = str(item["url"])
+                        link = raw if raw.lower().startswith(("http", "magnet", "ed2k")) else f"code115://{raw}"
+                        password = str(item.get("password") or "").strip()
+                        # An access code belongs to a share and to nothing else.
+                        # An ed2k or magnet link carries its own fields between
+                        # pipes; a query string appended to it is not a password
+                        # but a corrupted link.
+                        share_link = link.lower().startswith(("http", "code115://"))
+                        if password and share_link:
+                            link += ("&" if "?" in link else "?") + f"password={quote(password)}"
+                        hits.append(ResourceHit(
+                            title=str(item.get("note") or item.get("title") or "115 资源"), link=link,
+                            source=str(item.get("source") or item.get("channel") or "盘搜"),
+                            published_at=str(item.get("datetime") or "") or None,
+                            work_title=str(item.get("work_title") or item.get("workTitle") or "") or None,
+                            password=password if (password and share_link) else None,
+                        ))
                 return hits
         items = payload if isinstance(payload, list) else (payload or {}).get("data", []) if isinstance(payload, dict) else []
         for item in items if isinstance(items, list) else []:

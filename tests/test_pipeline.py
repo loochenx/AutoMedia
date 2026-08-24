@@ -140,7 +140,10 @@ def test_pansou_uses_only_supported_post_contract_and_metadata():
         assert request.url.path == "/api/search"
         assert request.method == "POST"
         body = json.loads(request.content)
-        assert body == {"kw": "将夜", "res": "merge", "src": "all", "cloud_types": ["115"], "refresh": False}
+        assert body == {
+            "kw": "将夜", "res": "merge", "src": "all",
+            "cloud_types": ["115", "ed2k", "magnet"], "refresh": False,
+        }
         return httpx.Response(200, json={
             "code": 0,
             "data": {"merged_by_type": {"115": [
@@ -154,6 +157,57 @@ def test_pansou_uses_only_supported_post_contract_and_metadata():
         ("将夜 S01E01-E60", "https://115.com/s/abc")
     ]
     assert hits[0].source == "TG" and hits[0].published_at == "2026-07-01" and hits[0].work_title == "将夜"
+
+
+def test_a_season_never_enters_the_pansou_keyword():
+    """PanSou matches every keyword word against the caption.
+
+    No caption contains the token "S1" -- they say "S01E228" or "更新至238集" --
+    so a season appended to the keyword matched nothing and the whole provider
+    returned zero results for every subscription it was asked about.
+    """
+
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content)["kw"])
+        return httpx.Response(200, json={"code": 0, "data": {"merged_by_type": {}}})
+
+    engine = PansouSearchEngine("http://pansou.test", transport=httpx.MockTransport(handler))
+    asyncio.run(engine.search("吞噬星空", 1))
+    asyncio.run(engine.search("斩神之凡尘神域", 2))
+
+    assert seen == ["吞噬星空", "斩神之凡尘神域"]
+
+
+def test_pansou_reports_every_link_115_can_ingest():
+    """A share is received; an ed2k or magnet link is downloaded offline.
+
+    All three are things this service can act on, so all three must come back
+    from a search.  An access code, however, belongs to a share alone -- an
+    ed2k link carries its fields between pipes, and a query string appended to
+    it is a broken link rather than a password.
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content)["cloud_types"] == ["115", "ed2k", "magnet"]
+        return httpx.Response(200, json={"code": 0, "data": {"merged_by_type": {
+            "115": [{"url": "https://115cdn.com/s/abc", "note": "吞噬星空 S01E228", "password": "x1y2"}],
+            "ed2k": [{"url": "ed2k://|file|吞噬星空.S01E233.mkv|1525444425|5DCAFC47980F999F63A1FD684E03EB90|/",
+                      "note": "吞噬星空 (2020) S01E233", "password": "ignored"}],
+            "magnet": [{"url": "magnet:?xt=urn:btih:1234567890abcdef", "note": "吞噬星空 S01E234"}],
+            "quark": [{"url": "https://pan.quark.cn/s/abc", "note": "吞噬星空 更新至238集"}],
+        }}})
+
+    engine = PansouSearchEngine("http://pansou.test", transport=httpx.MockTransport(handler))
+    hits = asyncio.run(engine.search("吞噬星空"))
+
+    assert [hit.link for hit in hits] == [
+        "https://115cdn.com/s/abc?password=x1y2",
+        "ed2k://|file|吞噬星空.S01E233.mkv|1525444425|5DCAFC47980F999F63A1FD684E03EB90|/",
+        "magnet:?xt=urn:btih:1234567890abcdef",
+    ]
+    assert [hit.password for hit in hits] == ["x1y2", None, None]
 
 
 def test_private_pansou_endpoint_bypasses_external_proxy():
