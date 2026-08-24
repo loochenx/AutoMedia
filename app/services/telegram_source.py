@@ -701,6 +701,24 @@ class TelegramSourceService:
                 (now, now),
             ).rowcount
 
+    def recover_recent_index_channels(self) -> int:
+        """Return channel rows abandoned mid-batch by a previous process.
+
+        The picker claims only a ``pending`` row, so a row left ``running`` by
+        a restart is invisible to it while ``recent_index_status`` still reads
+        it as active.  The parent job then reschedules forever against a
+        channel nobody advances.  Resuming is safe: ``cursor_max_id`` records
+        how far the dead process actually got.
+        """
+        now = iso()
+        with self.conn:
+            return self.conn.execute(
+                """UPDATE telegram_recent_index_channel
+                   SET state = 'pending', next_run_at = NULL, updated_at = ?
+                   WHERE state = 'running'""",
+                (now,),
+            ).rowcount
+
     def requeue_sync_job(
         self, job_id: str, next_run_at: Optional[str] = None,
         error_code: Optional[str] = None,

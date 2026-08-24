@@ -1,6 +1,6 @@
 import sqlite3
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
@@ -315,6 +315,40 @@ def test_recent_index_temporary_error_uses_retry_state(tmp_path):
     job = center.store.get(job_id)
     assert job["state"] == "waiting_retry"
     assert job["failure_code"] == "telegram_temporary_error"
+
+
+def test_recent_index_never_reschedules_itself_into_the_past(tmp_path):
+    connection = database(tmp_path)
+    stale = iso(utcnow() - timedelta(minutes=20))
+
+    class Telegram:
+        def prepare_recent_index(self, *_args):
+            return {}
+
+        async def process_recent_index_chunk(self, *_args, **_kwargs):
+            return {
+                "state": "running",
+                "processedCount": 17370,
+                "resourceCount": 0,
+                "uniqueResourceCount": 0,
+                "channels": [{"id": "abandoned", "title": "LEO", "nextRunAt": stale}],
+            }
+
+    center = JobCenter(connection, SimpleNamespace(), Telegram())
+    job_id = center.enqueue_telegram_recent_index()["jobId"]
+
+    async def scenario():
+        acquired = center.store.acquire()
+        with pytest.raises(_JobDeferred):
+            await center._telegram_recent_index(acquired)
+
+    asyncio.run(scenario())
+    job = center.store.get(job_id)
+    assert job["state"] == "queued"
+    # A channel nobody can advance keeps a stale timestamp forever.  Deferring
+    # to it would make the job instantly re-leasable, and it would spin: the
+    # loop ran hundreds of times a second and starved the pipeline worker.
+    assert datetime.fromisoformat(job["next_run_at"]) > utcnow()
 
 
 def test_media_pipeline_is_adapted_without_copying(tmp_path):

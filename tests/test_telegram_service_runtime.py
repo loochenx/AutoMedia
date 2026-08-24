@@ -264,6 +264,48 @@ def test_recent_index_scans_all_messages_in_window_and_resumes_pages(monkeypatch
     conn.close()
 
 
+def test_recovery_returns_a_channel_abandoned_mid_batch(monkeypatch, tmp_path):
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    monkeypatch.setattr("app.services.telegram_source.RECENT_INDEX_PAGE_DELAY_SECONDS", 0)
+    now = datetime.now(timezone.utc)
+    messages = [
+        SimpleNamespace(
+            id=202 - index,
+            date=now - timedelta(minutes=index),
+            edit_date=None,
+            message=f"近 30 天资源 {202 - index} https://115cdn.cn/s/abandoned-{202 - index}",
+            entities=[], buttons=[], reply_to_msg_id=None,
+        )
+        for index in range(150)
+    ]
+    service.client = FakeTelegramClient(messages)
+    service.upsert_channels([service._channel_preview(service.client.entity, "available")])
+    parent_id = "recent-abandoned"
+    service.prepare_recent_index(parent_id, (now - timedelta(days=30)).isoformat())
+    assert asyncio.run(service.process_recent_index_chunk(parent_id))["processedCount"] == 100
+
+    # The process dies holding the row.  The picker claims only a pending row,
+    # so nothing advances this channel, while the status still reads it as
+    # active and the parent job keeps rescheduling against it forever.
+    with conn:
+        conn.execute(
+            """UPDATE telegram_recent_index_channel SET state = 'running',
+               next_run_at = ? WHERE parent_job_id = ?""",
+            ((now - timedelta(minutes=20)).isoformat(), parent_id),
+        )
+    stuck = asyncio.run(service.process_recent_index_chunk(parent_id))
+    assert stuck["state"] == "running"
+    assert stuck["processedCount"] == 100
+
+    assert service.recover_recent_index_channels() == 1
+    resumed = asyncio.run(service.process_recent_index_chunk(parent_id))
+    assert resumed["state"] == "completed"
+    # The saved cursor makes the resume exact: no message is read twice.
+    assert resumed["processedCount"] == 150
+    assert conn.execute("SELECT COUNT(*) FROM telegram_message").fetchone()[0] == 150
+    conn.close()
+
+
 def test_recent_index_keeps_existing_origin_when_an_edited_message_has_no_share(monkeypatch, tmp_path):
     conn, service = telegram_service(monkeypatch, tmp_path)
     now = datetime.now(timezone.utc)

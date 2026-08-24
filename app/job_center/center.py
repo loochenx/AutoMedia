@@ -44,6 +44,17 @@ from .constants import (
 from .store import JobStore
 
 
+def _as_datetime(value: Any) -> Optional[datetime]:
+    """Read a stored timestamp, treating a naive one as UTC."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
 class JobCenter:
     def __init__(self, conn: sqlite3.Connection, pipeline: Any, telegram: Any):
         self.conn = conn
@@ -64,6 +75,11 @@ class JobCenter:
             recovered_sync = recover_sync_jobs()
             if recovered_sync:
                 logger.info("Recovered %s Telegram sync child jobs", recovered_sync)
+        recover_index = getattr(self.telegram, "recover_recent_index_channels", None)
+        if callable(recover_index):
+            recovered_index = recover_index()
+            if recovered_index:
+                logger.info("Recovered %s Telegram recent-index channels", recovered_index)
         replaced = self.store.supersede_legacy_recent_indexes("v2")
         recovered = self.store.recover()
         compacted = self.store.compact_queued_automatic()
@@ -560,13 +576,20 @@ class JobCenter:
             )
             return
 
+        # A channel row nothing can claim keeps its stale next_run_at forever,
+        # and handing that past timestamp to defer makes the job instantly
+        # re-leasable: it spun roughly 370 times a second and starved the
+        # pipeline worker.  The next batch never gets scheduled into the past.
+        floor = utcnow() + timedelta(seconds=2)
         next_runs = [
-            str(channel["nextRunAt"]) for channel in result.get("channels", [])
-            if channel.get("nextRunAt")
+            parsed
+            for parsed in (
+                _as_datetime(channel.get("nextRunAt"))
+                for channel in result.get("channels", [])
+            )
+            if parsed is not None
         ]
-        next_run_at = min(next_runs) if next_runs else iso(
-            utcnow() + timedelta(seconds=2)
-        )
+        next_run_at = iso(max(min(next_runs), floor) if next_runs else floor)
         self.store.progress(
             job["id"], "index",
             f"已处理 {processed} 条消息，收集 {resources} 个 115 链接，新增 {unique} 个资源",
