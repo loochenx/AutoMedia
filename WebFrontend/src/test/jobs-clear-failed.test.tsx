@@ -66,13 +66,21 @@ describe("清除失败记录", () => {
     expect(button).toBeDisabled();
   });
 
-  it("确认之后删除失败记录并回报条数", async () => {
-    vi.stubGlobal("confirm", vi.fn(() => true));
+  it("确认对话框画在页面里，不依赖原生 confirm", async () => {
+    // 原生 confirm 在部分环境里被直接判为「取消」，点了像没反应；
+    // 这里刻意把它换成会抛的实现，确认这条路已经不再经过它。
+    vi.stubGlobal("confirm", () => { throw new Error("不应该再用原生 confirm"); });
     const fetchMock = mount([], { clearableFailedCount: 4 });
     const button = await screen.findByRole("button", { name: "清除失败记录" });
-    // 计数是异步来的，按钮先渲染成禁用；等它亮起来再点。
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
+
+    expect(await screen.findByText(/将永久删除 4 条失败的作业记录/)).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      "/api/v1/jobs/clear-failed", expect.anything(),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
     expect(await screen.findByText("已删除 4 条失败记录")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/v1/jobs/clear-failed",
@@ -80,15 +88,17 @@ describe("清除失败记录", () => {
     );
   });
 
-  it("取消确认就什么都不发", async () => {
-    vi.stubGlobal("confirm", vi.fn(() => false));
+  it("取消就什么都不发", async () => {
     const fetchMock = mount([], { clearableFailedCount: 4 });
     const button = await screen.findByRole("button", { name: "清除失败记录" });
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
+    fireEvent.click(await screen.findByRole("button", { name: "取消" }));
+
+    await waitFor(() =>
+      expect(screen.queryByText(/将永久删除/)).not.toBeInTheDocument());
     expect(fetchMock).not.toHaveBeenCalledWith(
-      "/api/v1/jobs/clear-failed",
-      expect.anything(),
+      "/api/v1/jobs/clear-failed", expect.anything(),
     );
   });
 });

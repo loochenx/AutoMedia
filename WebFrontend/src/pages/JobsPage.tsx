@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { StrmOrphanDrawer } from "../components/StrmOrphanDrawer";
-import { ActionNotice, Empty, ErrorState, Loading, MoreMenu, PageHeader, Status } from "../components/UI";
+import { ActionNotice, Dialog, Empty, ErrorState, Loading, MoreMenu, PageHeader, Status } from "../components/UI";
 import { stateLabel } from "../contexts/JobTrackerContext";
 import { useActionFeedback } from "../hooks";
 import type { CursorPage, JobSummary } from "../types";
@@ -100,10 +100,12 @@ export function JobsPage() {
   });
   // 失败记录没有任何自动清理途径：prune 只删成功与取消，「清空已完成」也绕开
   // 失败。原因修好之后，页面上最显眼的仍然是几个月前的尸体。
+  //
+  // 这里不用原生 confirm：它在部分环境里被浏览器直接判为「取消」，函数原地返回，
+  // 按钮看上去像点了没反应。删除不可撤销，确认必须真的出现在页面上。
+  const [confirmingClearFailed, setConfirmingClearFailed] = useState(false);
   const clearFailed = () => {
-    const count = summary.data?.clearableFailedCount || 0;
-    if (!count) return;
-    if (!confirm(`将永久删除 ${count} 条失败的作业记录，删除后无法再重试它们。媒体任务不受影响，继续？`)) return;
+    setConfirmingClearFailed(false);
     void action.run(async () => {
       const result = await post<{ deletedJobs: number }>("/api/v1/jobs/clear-failed");
       await Promise.all([
@@ -139,7 +141,7 @@ export function JobsPage() {
             </button>
             <button
               disabled={action.busy || !summary.data?.clearableFailedCount}
-              onClick={clearFailed}
+              onClick={() => setConfirmingClearFailed(true)}
             >
               <Trash2 size={16} />清除失败记录
             </button>
@@ -244,6 +246,19 @@ export function JobsPage() {
           );
         })}
       </div>
+      {confirmingClearFailed && (
+        <Dialog title="清除失败记录" onClose={() => setConfirmingClearFailed(false)}>
+          <p>
+            {`将永久删除 ${summary.data?.clearableFailedCount || 0} 条失败的作业记录，删除后无法再重试它们。媒体任务不受影响。`}
+          </p>
+          <div className="button-row">
+            <button onClick={() => setConfirmingClearFailed(false)}>取消</button>
+            <button className="danger" disabled={action.busy} onClick={clearFailed}>
+              <Trash2 size={16} />确认删除
+            </button>
+          </div>
+        </Dialog>
+      )}
       <ActionNotice feedback={action.feedback} />
       {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty hint="切换上方分类可以查看其他任务，定时执行在「自动化」里安排。">当前分类没有任务</Empty> : (
         <section className="job-list">
