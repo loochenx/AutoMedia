@@ -181,6 +181,48 @@ def test_clear_completed_removes_jobs_and_hides_media_history(tmp_path):
     assert store.clear_completed()["deletedJobs"] == 0
 
 
+def test_clear_failed_removes_only_failed_jobs_and_spares_media(tmp_path):
+    """失败记录没有任何自动清理途径，只能靠这个入口；媒体任务不在射程内。"""
+
+    connection = database(tmp_path)
+    subscription = {
+        "id": "clear-failed-sub", "title": "清理测试剧", "tmdb_id": 91002,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    SubscriptionRepo(connection).add(subscription)
+    pipeline_store = PipelineStore(connection)
+    media_task, _ = pipeline_store.create_task(subscription, 1, 1)
+    pipeline_store.set_fields(media_task["id"], state="failed")
+
+    store = JobStore(connection)
+    failed = enqueue(store, "failed-one")["job"]
+    store.finish(failed["id"], "failed", "readtimeout", failure_code="readtimeout")
+    also_failed = enqueue(store, "failed-two")["job"]
+    store.finish(also_failed["id"], "failed", "connecterror", failure_code="connecterror")
+    succeeded = enqueue(store, "kept-succeeded")["job"]
+    store.finish(succeeded["id"], "succeeded", "完成")
+    queued = enqueue(store, "kept-queued")["job"]
+
+    read_model = JobReadModel(connection, SimpleNamespace(store=pipeline_store), store)
+    assert read_model.summary()["clearableFailedCount"] == 2
+
+    assert read_model.clear_failed()["deletedJobs"] == 2
+
+    for job_id in (failed["id"], also_failed["id"]):
+        with pytest.raises(KeyError):
+            store.get(job_id)
+        assert connection.execute(
+            "SELECT COUNT(*) FROM job_event WHERE job_id = ?", (job_id,)
+        ).fetchone()[0] == 0
+    assert store.get(succeeded["id"])["state"] == "succeeded"
+    assert store.get(queued["id"])["state"] == "queued"
+    # 失败的那一集仍然是欠着的内容，不能被这个按钮顺手删掉。
+    assert pipeline_store.get_task(media_task["id"])["state"] == "failed"
+    assert read_model.summary()["clearableFailedCount"] == 0
+    assert read_model.clear_failed()["deletedJobs"] == 0
+
+
 def test_function_mapping_groups_pipeline_stages_and_system_jobs(tmp_path):
     connection = database(tmp_path)
     store = JobStore(connection)

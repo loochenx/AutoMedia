@@ -453,6 +453,23 @@ class JobStore:
                 (cutoff,),
             ).rowcount
 
+    def clear_failed(self) -> Dict[str, Any]:
+        """Delete failed job records the operator has finished reading.
+
+        ``prune`` only ever removes succeeded and cancelled rows and
+        ``clear_completed`` leaves failures alone, so a failed job stays on
+        the page for good unless a retry happens to succeed -- long after the
+        cause was fixed, the corpses are still the loudest thing there.
+
+        Media pipeline rows are never touched: a failed episode is still
+        content someone is owed, and it is business history besides.
+        """
+        with self.conn:
+            deleted = self.conn.execute(
+                "DELETE FROM job_run WHERE state = 'failed'"
+            ).rowcount
+        return {"deletedJobs": int(deleted)}
+
     def clear_completed(self) -> Dict[str, Any]:
         """Remove terminal unified jobs and advance the media read-model watermark.
 

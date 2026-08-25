@@ -39,6 +39,10 @@ def create_router(services: Any) -> APIRouter:
     async def clear_completed():
         return services.job_read_model.clear_completed()
 
+    @router.post("/clear-failed")
+    async def clear_failed():
+        return services.job_read_model.clear_failed()
+
     @router.get("/track")
     async def track(ids: Optional[List[str]] = Query(default=None)):
         try:

@@ -419,6 +419,16 @@ def test_unified_jobs_api_summary_dedupe_retry_and_cancel(monkeypatch):
         assert cleared.json()["deletedJobs"] >= 1
         assert client.get(f"/api/v1/jobs/job:{first['job']['id']}").status_code == 404
         assert client.get(f"/api/v1/jobs/job:{failed['id']}").status_code == 200
+
+        # 清空已完成刻意绕开失败记录，所以失败作业要另有一个出口。
+        main.services.jobs.store.finish(
+            failed["id"], "failed", "再次失败", failure_code="test"
+        )
+        assert client.post("/api/v1/jobs/clear-failed").status_code == 403
+        purged = client.post("/api/v1/jobs/clear-failed", headers=headers)
+        assert purged.status_code == 200
+        assert purged.json()["deletedJobs"] >= 1
+        assert client.get(f"/api/v1/jobs/job:{failed['id']}").status_code == 404
     finally:
         client.__exit__(None, None, None)
         with main.services.db_conn:

@@ -149,6 +149,9 @@ class JobReadModel:
                  AND COALESCE(completed_at, updated_at) > COALESCE(?, '')""",
             (media_clear_before,),
         ).fetchone()[0])
+        clearable_failed = int(self.conn.execute(
+            "SELECT COUNT(*) FROM job_run WHERE state = 'failed'"
+        ).fetchone()[0])
         return {
             "modules": result,
             "functions": functions,
@@ -158,6 +161,7 @@ class JobReadModel:
                 for values in result.values()
             ),
             "clearableCount": clearable_jobs + clearable_media,
+            "clearableFailedCount": clearable_failed,
         }
 
     def queue_summary(self) -> Dict[str, Any]:
@@ -198,6 +202,9 @@ class JobReadModel:
 
     def clear_completed(self) -> Dict[str, Any]:
         return self.store.clear_completed()
+
+    def clear_failed(self) -> Dict[str, Any]:
+        return self.store.clear_failed()
 
     def list(
         self,

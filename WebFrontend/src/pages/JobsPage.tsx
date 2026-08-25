@@ -77,6 +77,22 @@ export function JobsPage() {
       ? `已清理 ${total} 个已完成任务，媒体历史已保留`
       : "暂无已完成任务";
   });
+  // 失败记录没有任何自动清理途径：prune 只删成功与取消，「清空已完成」也绕开
+  // 失败。原因修好之后，页面上最显眼的仍然是几个月前的尸体。
+  const clearFailed = () => {
+    const count = summary.data?.clearableFailedCount || 0;
+    if (!count) return;
+    if (!confirm(`将永久删除 ${count} 条失败的作业记录，删除后无法再重试它们。媒体任务不受影响，继续？`)) return;
+    void action.run(async () => {
+      const result = await post<{ deletedJobs: number }>("/api/v1/jobs/clear-failed");
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["jobs"], refetchType: "all" }),
+        queryClient.invalidateQueries({ queryKey: ["job-summary"], refetchType: "all" }),
+        queryClient.invalidateQueries({ queryKey: ["dashboard"], refetchType: "all" }),
+      ]);
+      return result;
+    }, (result) => `已删除 ${result.deletedJobs} 条失败记录`);
+  };
   const act = async (path: string) => {
     return action.run(async () => {
       const result = await post(path);
@@ -99,6 +115,12 @@ export function JobsPage() {
           <>
             <button disabled={action.busy} onClick={clearCompleted}>
               <Trash2 size={16} />清空已完成
+            </button>
+            <button
+              disabled={action.busy || !summary.data?.clearableFailedCount}
+              onClick={clearFailed}
+            >
+              <Trash2 size={16} />清除失败记录
             </button>
             <MoreMenu
               label="维护"
