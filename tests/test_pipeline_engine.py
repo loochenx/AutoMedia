@@ -13,6 +13,7 @@ from app.pipeline_store import iso, utcnow
 from app.services.pan115 import (
     CloudFile,
     Pan115DirectoryResponseError,
+    Pan115ShareInvalidError,
     Pan115ShareReceiveRejectedError,
 )
 import app.services.pipeline as pipeline_module
@@ -291,6 +292,99 @@ def test_empty_share_receive_is_reconciled_and_does_not_wait_90_minutes(monkeypa
     assert replacement != transfer_id
     assert engine.store.get_transfer(transfer_id)["state"] == "cancelled"
     conn.close()
+
+
+def _share_health(url: str, state: str) -> dict:
+    return {
+        resource_url_hash(url): {
+            "state": state,
+            "summary": "链接失效" if state == "bad" else "链接可用",
+            "expires_at": iso(utcnow() + timedelta(hours=1)),
+        }
+    }
+
+
+def _share_refused_by_115(monkeypatch, tmp_path, slug, second_opinion, error=None):
+    """Submit one share that 115 refuses, and let PanSou answer for itself."""
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription(slug)
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou",
+        "测试电影 Test Movie 2026 1080p",
+        f"https://115.com/s/{slug}?password=1234",
+        source_key=f"pipeline:{slug}",
+        source_name="PanSou", access_code="1234",
+    )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    asyncio.run(engine._search(task))
+    candidate = engine.store.selected_candidate(task["id"])
+    url = candidate["transfer_url"]
+    # The gate before the submit sees a healthy link; the corroborating check
+    # after 115 refuses is the one that carries the second opinion.
+    monkeypatch.setattr(engine, "_pansou_check", AsyncMock(side_effect=[
+        _share_health(url, "ok"), _share_health(url, second_opinion),
+    ]))
+    drive_client = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="incoming"),
+        list=AsyncMock(return_value=[]),
+        offload=AsyncMock(side_effect=error or Pan115ShareInvalidError(
+            "115 分享链接已明确失效或取消", "share_expired",
+        )),
+    )
+    monkeypatch.setattr(
+        engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client),
+    )
+    asyncio.run(engine._submit_transfer(task))
+    row = conn.execute(
+        "SELECT permanent_state, suspected_state FROM resource_item WHERE share_hash = ?",
+        (candidate["share_hash"],),
+    ).fetchone()
+    return row, engine.store.get_task(task["id"])
+
+
+def test_115_alone_cannot_retire_a_share(monkeypatch, tmp_path):
+    """One provider's refusal is not enough to delete a share from every search.
+
+    115 answers about this account's ability to receive the share, so it says
+    "expired" for 风控, a wrong target directory, and a duplicate receive alike.
+    While that single answer was authoritative, a share the index still served
+    happily could be struck from the candidate pool for good.
+    """
+    row, _ = _share_refused_by_115(monkeypatch, tmp_path, "share-115-only", "ok")
+    assert row["permanent_state"] is None
+    assert row["suspected_state"] == "share_expired"
+
+
+def test_a_share_both_providers_call_dead_is_retired(monkeypatch, tmp_path):
+    row, _ = _share_refused_by_115(monkeypatch, tmp_path, "share-both-agree", "bad")
+    assert row["permanent_state"] == "share_expired"
+    assert row["suspected_state"] is None
+
+
+def test_a_refused_receive_retires_the_share_only_with_pansou(monkeypatch, tmp_path):
+    """A refused receive is an error about this account, not about the link.
+
+    115 answering 4200045 left the share in the pool no matter how often it
+    refused, so every retry picked the same dead season pack again.  It is
+    retired now -- but only once the index independently calls it dead.
+    """
+    row, task = _share_refused_by_115(
+        monkeypatch, tmp_path, "share-rejected-agree", "bad",
+        Pan115ShareReceiveRejectedError("115 拒绝接收", "4200045"),
+    )
+    assert row["permanent_state"] == "share_unavailable_confirmed"
+    assert task["state"] == TaskState.PENDING_SEARCH.value
+
+
+def test_a_refused_receive_alone_leaves_the_share_in_the_pool(monkeypatch, tmp_path):
+    row, task = _share_refused_by_115(
+        monkeypatch, tmp_path, "share-rejected-alone", "ok",
+        Pan115ShareReceiveRejectedError("115 拒绝接收", "4200045"),
+    )
+    assert row["permanent_state"] is None
+    assert task["failure_code"] == "share_receive_rejected"
+
 
 
 def test_unconfirmed_checks_are_spent_over_minutes_not_seconds(monkeypatch, tmp_path):

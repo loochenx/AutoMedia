@@ -20,7 +20,7 @@ from app.domain import (
 )
 from app.config import CredentialStore
 from app.pipeline_store import PipelineStore, SnapshotStore, iso, utcnow
-from app.resource_catalog import ResourceCatalog
+from app.resource_catalog import PERMANENT_SHARE_CODES, ResourceCatalog
 from app.services.pansou import PansouSearchEngine, PansouSearchError
 from app.services.library_sync import EmbyLibrarySyncService
 from app.services.organizer import AutoOrganizer, VIDEO_EXTENSIONS
@@ -1023,10 +1023,7 @@ class PipelineEngine:
                 self.store.update_transfer(
                     transfer["id"], state="failed", failure_code=exc.code
                 )
-                self.resources.mark_share_invalid(
-                    candidate.get("share_hash") or resource_share_hash(candidate["url"]),
-                    exc.code, str(exc),
-                )
+                await self._retire_share_if_corroborated(candidate, exc.code, str(exc))
                 self._schedule_invalid_share_retry(task, str(exc))
                 return
             except Pan115ShareReceiveRejectedError as exc:
@@ -1042,6 +1039,13 @@ class PipelineEngine:
                     provider_message=detail,
                     provider_terminal_at=iso(),
                 )
+                if await self._retire_share_if_corroborated(
+                    candidate, "share_receive_rejected", detail,
+                ):
+                    self._schedule_invalid_share_retry(
+                        task, f"{detail}；PanSou 复检同样判定失效",
+                    )
+                    return
                 self.store.fail(
                     task["id"], "transfer", "share_receive_rejected", detail,
                     True, TaskState.PENDING_TRANSFER,
@@ -1236,8 +1240,16 @@ class PipelineEngine:
         )
         self.store.set_fields(task["id"], transfer_job_id=transfer_id)
 
-    async def _pansou_check(self, candidates: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-        """Check uncached links once and persist only compact per-link state."""
+    async def _pansou_check(
+        self, candidates: Sequence[Dict[str, Any]], *, force: bool = False,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Check uncached links once and persist only compact per-link state.
+
+        ``force`` ignores a live cache entry.  Corroborating a 115 failure has
+        to ask PanSou again: the cached verdict is usually the ``ok`` that let
+        this transfer be submitted seconds earlier, and reading it back would
+        only make 115 agree with itself.
+        """
         now = utcnow()
         prepared = [
             (
@@ -1255,7 +1267,7 @@ class PipelineEngine:
         for item, checked_url in prepared:
             current = cached.get(resource_url_hash(checked_url))
             expires = parse_iso(current.get("expires_at")) if current else None
-            if current and (expires is None or expires > now):
+            if not force and current and (expires is None or expires > now):
                 continue
             due.append(item)
         if due:
@@ -1296,6 +1308,46 @@ class PipelineEngine:
         if run_at <= utcnow():
             run_at = utcnow() + timedelta(minutes=30)
         self.store.transition(task["id"], TaskState.PENDING_SEARCH, "link_check", "分享链接已失效，等待检测缓存过期后重新搜索", {"selected_candidate_id": None, "forced_candidate_id": None}, run_at)
+
+    async def _retire_share_if_corroborated(
+        self, candidate: Dict[str, Any], code: str, detail: str,
+    ) -> bool:
+        """Retire a share for good only when PanSou says what 115 just said.
+
+        115 answers about *this* account's ability to receive the share, so a
+        refusal there is as often 风控, a wrong target directory, or a duplicate
+        receive as it is a dead link.  One provider is not enough evidence to
+        delete a share from every future search.  It leaves the candidate pool
+        permanently only when the independent index reports the link dead too;
+        anything weaker is recorded as suspected and stays retryable.
+        """
+        share_hash = (
+            candidate.get("share_hash") or resource_share_hash(candidate["url"])
+        )
+        transfer_url = candidate.get("transfer_url") or candidate["url"]
+        health: Dict[str, Any] = {}
+        try:
+            checks = await self._pansou_check(
+                [{
+                    **candidate,
+                    "_access_code": resource_access_code(transfer_url),
+                }],
+                force=True,
+            )
+            health = checks.get(resource_url_hash(transfer_url)) or {}
+        except PansouSearchError as exc:
+            # No second opinion available is not a second opinion.
+            logger.info("PanSou 复检不可用，保留疑似状态：%s", exc)
+        if health.get("state") != "bad":
+            self.resources.mark_share_suspected(share_hash, code, detail)
+            return False
+        summary = str(health.get("summary") or "PanSou 判定链接失效")
+        self.resources.mark_share_invalid(
+            share_hash,
+            code if code in PERMANENT_SHARE_CODES else "share_unavailable_confirmed",
+            f"{detail}；PanSou 复检同样判定失效：{summary}",
+        )
+        return True
 
     def _schedule_invalid_share_retry(self, task: Dict[str, Any], detail: str) -> None:
         delay = timedelta(minutes=30)

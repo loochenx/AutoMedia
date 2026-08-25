@@ -35,6 +35,13 @@ except ImportError:  # pragma: no cover - compatibility fallback is intentional.
 
 logger = logging.getLogger("resource_catalog")
 
+# A share leaves the candidate pool for good only on an explicit verdict.
+# `share_unavailable_confirmed` is the one two sources agreed on: 115 refused
+# it and PanSou independently reported the link dead.
+PERMANENT_SHARE_CODES = frozenset(
+    {"share_expired", "share_cancelled", "share_unavailable_confirmed"}
+)
+
 
 def _query_hash(query: str, media_kind: str, season: int) -> str:
     payload = f"{normalize_title(query)}|{media_kind}|{int(season or 0)}"
@@ -1159,7 +1166,7 @@ class ResourceCatalog:
         source: str = "pan115",
         job_id: Optional[str] = None,
     ) -> None:
-        if code not in {"share_expired", "share_cancelled"}:
+        if code not in PERMANENT_SHARE_CODES:
             raise ValueError("only explicit permanent share failures may be persisted")
         row = self.conn.execute(
             "SELECT id, permanent_state FROM resource_item WHERE share_hash = ?",
