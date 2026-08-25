@@ -226,9 +226,14 @@ cleanup() {
 }
 trap cleanup EXIT
 cp -a "$BACKUP/data" "$smoke_data"
+# The worker stays off in the throwaway container.  It would lease real tasks
+# from this copy of the database and act on them for real: submit 115
+# transfers, refresh Emby, poll Telegram.  Keeping it off also means the
+# migration comparison below measures the migration and nothing else.
 docker run -d --name "$SMOKE_CONTAINER" \
     -p "$SMOKE_HTTP_PORT:1158" -p "$SMOKE_REDIRECT_PORT:11580" \
     --env-file "$STAGING/.env" \
+    -e MEDIAAUTO_DISABLE_WORKER=true \
     -v "$smoke_data:/data" \
     -v "$NAS_MEDIA_ROOT:/media:ro" \
     "$STAGING_IMAGE" >/dev/null
