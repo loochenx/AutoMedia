@@ -363,7 +363,7 @@ class Database:
                         ON pipeline_task(state, next_run_at, lease_until);
                     CREATE UNIQUE INDEX IF NOT EXISTS idx_pipeline_active_episode
                         ON pipeline_task(subscription_id, season, episode)
-                        WHERE state NOT IN ('completed', 'cancelled');
+                        WHERE state NOT IN ('adopted', 'cancelled', 'completed');
 
                     CREATE TABLE IF NOT EXISTS pipeline_event (
                         id TEXT PRIMARY KEY,

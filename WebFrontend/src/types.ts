@@ -4,6 +4,9 @@ export type JobState =
   | "waiting_user"
   | "waiting_retry"
   | "succeeded"
+  // Media pipeline rows keep their own vocabulary through the job read model.
+  | "completed"
+  | "adopted"
   | "failed"
   | "cancelled";
 

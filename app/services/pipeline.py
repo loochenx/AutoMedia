@@ -2,7 +2,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from croniter import croniter
 
 from app.domain import (
@@ -681,9 +681,13 @@ class PipelineEngine:
     async def reconcile_subscription(self, subscription: Dict[str, Any]) -> Dict[str, int]:
         tmdb_id = int(subscription["tmdb_id"])
         created = 0
+        present: Set[Tuple[int, int]] = set()
         first_air_date: Optional[str] = None
         if subscription.get("kind") == "movie":
-            if not self.snapshots.media_by_tmdb(tmdb_id, "movie"):
+            if self.snapshots.media_by_tmdb(tmdb_id, "movie"):
+                # A movie task carries season 0, episode 0.
+                present = {(0, 0)}
+            else:
                 _, was_created = self.store.create_task(subscription, 0, 0)
                 created += int(was_created)
         else:
@@ -702,15 +706,20 @@ class PipelineEngine:
                     for episode in episodes:
                         episode["fetched_at"] = fetched_at
                     self.snapshots.replace_tmdb_episodes(tmdb_id, episodes)
+            present = self.snapshots.present_episodes(tmdb_id)
             missing = MissingEpisodeCalculator.calculate(
                 self.snapshots.aired_episodes(tmdb_id),
-                self.snapshots.present_episodes(tmdb_id),
+                present,
                 seasons,
                 int(subscription.get("start_episode") or 1),
             )
             for key in missing:
                 _, was_created = self.store.create_task(subscription, key.season, key.episode)
                 created += int(was_created)
+        # Adoption runs after creation so a task created moments ago for an
+        # episode the snapshot already holds is settled in the same pass
+        # rather than surviving until the next one.
+        adopted = self.store.adopt_present_episodes(subscription["id"], present)
         with self.conn:
             # 整理 names the library folder from this date and looks nothing up
             # itself, so a subscription that arrived without one -- everything
@@ -725,7 +734,7 @@ class PipelineEngine:
         # Reconciliation only computes the local missing-media state.  Provider
         # retrieval is initiated explicitly by creation/recovery, new Emby
         # misses, a manual prewarm, or the conservative 12-hour refresh job.
-        return {"created": created, "prewarmQueued": 0}
+        return {"created": created, "adopted": adopted, "prewarmQueued": 0}
 
     async def _search(self, task: Dict[str, Any]) -> None:
         self.store.transition(task["id"], TaskState.SEARCHING, "search", "开始检索本地统一资源库")

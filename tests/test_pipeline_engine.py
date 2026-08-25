@@ -845,6 +845,128 @@ def test_missing_cloud_paths_fail_before_any_115_request(monkeypatch, tmp_path):
     conn.close()
 
 
+def _tv_for_adoption(engine, slug, episodes):
+    """A two-episode show whose TMDB answers are fixed."""
+    tv = {
+        **movie_subscription(slug), "title": "测试剧", "tmdb_id": 902,
+        "kind": "tv", "season": 1, "category": "剧集",
+    }
+    engine.subscription_repo.add(tv)
+    engine.tmdb = SimpleNamespace(
+        tv_show_details=AsyncMock(return_value=SimpleNamespace(
+            expected_episodes={1: len(episodes)}, first_air_date="2024-03-08",
+        )),
+        season_episodes=AsyncMock(return_value=episodes),
+    )
+    return tv
+
+
+def test_an_episode_that_arrived_elsewhere_stops_being_chased(tmp_path):
+    """整季包把这一集铺进库里之后，逐集任务不该还在队列里等它。"""
+
+    conn, engine = engine_for(tmp_path)
+    tv = _tv_for_adoption(engine, "tv-adopt", [
+        {"season": 1, "episode": 1, "title": "第一集", "air_date": "2026-01-01", "aired": True},
+        {"season": 1, "episode": 2, "title": "第二集", "air_date": "2026-01-02", "aired": True},
+    ])
+    assert asyncio.run(engine.reconcile_subscription(tv))["created"] == 2
+    # E1 到货了——由别的来源，不是这条任务自己转存的。
+    engine.snapshots.replace_emby_snapshot("server", [], [
+        _episode_snapshot_row(emby_item_id="ep-1", season=1, episode=1),
+    ])
+
+    result = asyncio.run(engine.reconcile_subscription(tv))
+
+    assert result["adopted"] == 1
+    assert result["created"] == 0
+    states = {
+        (row["season"], row["episode"]): row["state"]
+        for row in conn.execute(
+            "SELECT season, episode, state FROM pipeline_task WHERE subscription_id = ?",
+            (tv["id"],),
+        )
+    }
+    assert states == {(1, 1): "adopted", (1, 2): "pending_search"}
+    settled = conn.execute(
+        "SELECT completed_at FROM pipeline_task WHERE season = 1 AND episode = 1"
+    ).fetchone()[0]
+    assert settled, "被收编的任务要留下落定时间，清理水位靠它排序"
+    conn.close()
+
+
+def test_a_failure_whose_episode_turned_up_is_no_longer_a_failure(tmp_path):
+    """失败任务也要收编：它要的东西已经在库里，没人还能对它做什么。"""
+
+    conn, engine = engine_for(tmp_path)
+    tv = _tv_for_adoption(engine, "tv-adopt-failed", [
+        {"season": 1, "episode": 1, "title": "第一集", "air_date": "2026-01-01", "aired": True},
+    ])
+    asyncio.run(engine.reconcile_subscription(tv))
+    task = conn.execute(
+        "SELECT id FROM pipeline_task WHERE subscription_id = ?", (tv["id"],)
+    ).fetchone()[0]
+    engine.store.transition(task, TaskState.SEARCHING, "search", "开始检索")
+    engine.store.fail(
+        task, "search", "non_retryable_error", "已确认失效的分享链接不能转存",
+        False, TaskState.PENDING_SEARCH,
+    )
+    assert engine.store.get_task(task)["state"] == "failed"
+    engine.snapshots.replace_emby_snapshot("server", [], [
+        _episode_snapshot_row(emby_item_id="ep-1", season=1, episode=1),
+    ])
+
+    assert asyncio.run(engine.reconcile_subscription(tv))["adopted"] == 1
+
+    assert engine.store.get_task(task)["state"] == "adopted"
+    conn.close()
+
+
+def test_an_adopted_task_stops_reserving_its_episode(tmp_path):
+    """被收编不等于永久占位：这一集要是又没了，还能重新排任务。"""
+
+    conn, engine = engine_for(tmp_path)
+    tv = _tv_for_adoption(engine, "tv-adopt-slot", [
+        {"season": 1, "episode": 1, "title": "第一集", "air_date": "2026-01-01", "aired": True},
+    ])
+    asyncio.run(engine.reconcile_subscription(tv))
+    engine.snapshots.replace_emby_snapshot("server", [], [
+        _episode_snapshot_row(emby_item_id="ep-1", season=1, episode=1),
+    ])
+    asyncio.run(engine.reconcile_subscription(tv))
+    # 文件从库里消失了，快照跟着空掉。
+    engine.snapshots.replace_emby_snapshot("server", [], [])
+
+    assert asyncio.run(engine.reconcile_subscription(tv))["created"] == 1
+
+    states = sorted(
+        row[0] for row in conn.execute(
+            "SELECT state FROM pipeline_task WHERE subscription_id = ?", (tv["id"],)
+        )
+    )
+    assert states == ["adopted", "pending_search"]
+    conn.close()
+
+
+def test_a_movie_already_in_the_library_settles_its_task(tmp_path):
+    """电影任务用 (0, 0) 记座位，收编走的是同一条路。"""
+
+    conn, engine = engine_for(tmp_path)
+    movie = movie_subscription("movie-adopt")
+    engine.subscription_repo.add(movie)
+    assert asyncio.run(engine.reconcile_subscription(movie))["created"] == 1
+    engine.snapshots.replace_emby_snapshot("server", [{
+        "library_id": "library", "emby_item_id": "movie-1",
+        "tmdb_id": movie["tmdb_id"], "title": "测试电影", "kind": "movie",
+    }], [])
+
+    assert asyncio.run(engine.reconcile_subscription(movie))["adopted"] == 1
+
+    assert conn.execute(
+        "SELECT state FROM pipeline_task WHERE subscription_id = ?", (movie["id"],)
+    ).fetchone()[0] == "adopted"
+    conn.close()
+
+
 def test_pipeline_reconcile_dispatch_helpers_and_retry(monkeypatch, tmp_path):
     conn, engine = engine_for(tmp_path)
     movie = movie_subscription("movie-reconcile")

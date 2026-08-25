@@ -23,6 +23,7 @@ class TaskState(str, Enum):
     PENDING_EMBY = "pending_emby"
     AWAITING_EMBY = "awaiting_emby"
     COMPLETED = "completed"
+    ADOPTED = "adopted"
     FAILED = "failed"
     CANCELLED = "cancelled"
 
@@ -41,6 +42,7 @@ STATE_LABELS = {
     TaskState.PENDING_EMBY: "待 Emby 入库",
     TaskState.AWAITING_EMBY: "入库确认中",
     TaskState.COMPLETED: "已入库",
+    TaskState.ADOPTED: "已由其他来源入库",
     TaskState.FAILED: "失败",
     TaskState.CANCELLED: "已取消",
 }
@@ -68,8 +70,22 @@ def _coerce_known_115_url(value: str) -> str:
     return candidate if host in _115_SHARE_HOSTS else raw
 
 
+# A task is settled once it stops competing for its episode: the episode is in
+# the library however it got there, or the task was called off.  ``failed`` is
+# deliberately not settled -- a failure is still something to act on, and its
+# episode is still owed.
+SETTLED_STATES = frozenset(
+    {TaskState.COMPLETED, TaskState.ADOPTED, TaskState.CANCELLED}
+)
+SETTLED_STATE_VALUES = tuple(sorted(state.value for state in SETTLED_STATES))
+# Inlined into the partial index and the queries that must agree with it.
+# Built from the enum so a fourth settled state cannot be added in one place
+# and forgotten in the others.
+SETTLED_STATE_SQL = "(" + ", ".join(f"'{value}'" for value in SETTLED_STATE_VALUES) + ")"
+
+
 ACTIVE_STATES = tuple(
-    state.value for state in TaskState if state not in {TaskState.COMPLETED, TaskState.CANCELLED}
+    state.value for state in TaskState if state not in SETTLED_STATES
 )
 
 
@@ -111,6 +127,15 @@ TRANSITIONS = {
         TaskState.CANCELLED,
     },
 }
+
+# Reconciliation may settle a task from wherever it stands the moment the
+# episode turns up in the library by another route -- a season pack covering
+# the whole show, a manual transfer.  The task is not finishing its own work,
+# so it does not reach COMPLETED; there is nothing left for it to chase
+# either, so it must not stay in the queue.  ADOPTED is terminal: it has no
+# entry of its own here.
+for _reachable in TRANSITIONS.values():
+    _reachable.add(TaskState.ADOPTED)
 
 
 def normalize_title(value: str) -> str:

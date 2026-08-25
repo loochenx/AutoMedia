@@ -93,7 +93,7 @@ class JobReadModel:
                               LIMIT 1) AS last_event_stage
                       FROM pipeline_task task
                      WHERE NOT (
-                       task.state IN ('completed', 'cancelled')
+                       task.state IN ('adopted', 'cancelled', 'completed')
                        AND COALESCE(task.completed_at, task.updated_at) <= COALESCE(
                          (SELECT media_cleared_before FROM job_center_clear_state WHERE id = 1), ''
                        )
@@ -145,7 +145,7 @@ class JobReadModel:
         media_clear_before = clear_state["media_cleared_before"] if clear_state else None
         clearable_media = int(self.conn.execute(
             """SELECT COUNT(*) FROM pipeline_task
-               WHERE state IN ('completed', 'cancelled')
+               WHERE state IN ('adopted', 'cancelled', 'completed')
                  AND COALESCE(completed_at, updated_at) > COALESCE(?, '')""",
             (media_clear_before,),
         ).fetchone()[0])
@@ -258,7 +258,7 @@ class JobReadModel:
                                 LIMIT 1) AS last_event_stage
                         FROM pipeline_task task
                        WHERE NOT (
-                         task.state IN ('completed', 'cancelled')
+                         task.state IN ('adopted', 'cancelled', 'completed')
                          AND COALESCE(task.completed_at, task.updated_at) <= COALESCE(
                            (SELECT media_cleared_before
                               FROM job_center_clear_state WHERE id = 1), ''

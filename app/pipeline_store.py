@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from app.domain import (
-    STATE_LABELS, TRANSITIONS, TaskState, resource_share_hash,
+    SETTLED_STATE_SQL, STATE_LABELS, TRANSITIONS, TaskState, resource_share_hash,
     canonical_share_url, resource_url_hash,
     resource_url_with_access, transfer_label, transfer_type_for_url,
 )
@@ -101,7 +101,7 @@ class PipelineStore:
             row = self.conn.execute(
                 """SELECT * FROM pipeline_task
                    WHERE subscription_id = ? AND season = ? AND episode = ?
-                     AND state NOT IN ('completed', 'cancelled')
+                     AND state NOT IN ('adopted', 'cancelled', 'completed')
                    ORDER BY created_at DESC LIMIT 1""",
                 (subscription["id"], int(season), int(episode)),
             ).fetchone()
@@ -394,7 +394,9 @@ class PipelineStore:
                 "next_run_at": iso(next_run_at) if next_run_at else None,
             }
         )
-        if target == TaskState.COMPLETED:
+        if target in {TaskState.COMPLETED, TaskState.ADOPTED}:
+            # Both mean the episode is in the library; the timestamp is what
+            # the clear watermark and the media history sort on.
             values["completed_at"] = iso()
         columns = ", ".join(f"{key} = ?" for key in values)
         with self.conn:
@@ -412,6 +414,40 @@ class PipelineStore:
                 "error" if target == TaskState.FAILED else "info",
             )
         return self.get_task(task_id)
+
+    def adopt_present_episodes(
+        self, subscription_id: str, present: Set[Tuple[int, int]]
+    ) -> int:
+        """Settle open tasks whose episode is already in the library.
+
+        Reconciliation is otherwise purely additive: it creates a task for
+        every aired episode nobody has, and touches nothing else.  An episode
+        that arrived by another route -- a season pack covering the whole
+        show, a manual transfer -- therefore kept its old task forever,
+        queued against content that was already on disk.  ``failed`` rows are
+        adopted too: a failure whose episode has since turned up is not a
+        failure anyone can still act on.
+        """
+        if not present:
+            return 0
+        rows = self.conn.execute(
+            f"""SELECT id, season, episode FROM pipeline_task
+                WHERE subscription_id = ?
+                  AND state NOT IN {SETTLED_STATE_SQL}""",
+            (subscription_id,),
+        ).fetchall()
+        adopted = 0
+        for row in rows:
+            if (int(row["season"]), int(row["episode"])) not in present:
+                continue
+            self.transition(
+                row["id"],
+                TaskState.ADOPTED,
+                "reconcile",
+                "该集已由其他来源入库，任务归档",
+            )
+            adopted += 1
+        return adopted
 
     def fail(
         self,

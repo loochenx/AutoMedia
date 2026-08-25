@@ -118,7 +118,7 @@ class SubscriptionRepo:
             WITH task_counts AS (
               SELECT subscription_id, COUNT(*) AS task_count,
                      SUM(CASE WHEN state NOT IN
-                       ('completed', 'cancelled', 'failed')
+                       ('adopted', 'cancelled', 'completed', 'failed')
                        THEN 1 ELSE 0 END) AS active_count
                 FROM pipeline_task GROUP BY subscription_id
             ),

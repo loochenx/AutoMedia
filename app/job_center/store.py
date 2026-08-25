@@ -468,7 +468,7 @@ class JobStore:
             ).fetchone()[0])
             media_count = int(self.conn.execute(
                 """SELECT COUNT(*) FROM pipeline_task
-                   WHERE state IN ('completed', 'cancelled')
+                   WHERE state IN ('adopted', 'cancelled', 'completed')
                      AND COALESCE(completed_at, updated_at) <= ?""",
                 (cleared_at,),
             ).fetchone()[0])

@@ -9,12 +9,14 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel
 
 from app.api_utils import public_poster_url, tmdb_poster_path, to_camel
-from app.domain import library_snapshot_status, library_status
+from app.domain import (
+    SETTLED_STATE_VALUES, library_snapshot_status, library_status,
+)
 from app.resource_catalog import ResourceCatalog
 from app.security import redact_sensitive
 
 
-TERMINAL_TASK_STATES = {"completed", "failed", "cancelled"}
+TERMINAL_TASK_STATES = {*SETTLED_STATE_VALUES, "failed"}
 
 
 def _validate_preferences(resolution: Optional[str], quality: Optional[str]) -> None:
@@ -476,7 +478,7 @@ def create_router(services: Any) -> APIRouter:
                 "canResearch": False, "failure": None,
             }
         for task in reversed(tasks):
-            if task["state"] in {"completed", "cancelled"} or not task.get("season") or not task.get("episode"):
+            if task["state"] in SETTLED_STATE_VALUES or not task.get("season") or not task.get("episode"):
                 continue
             key = (int(task["season"]), int(task["episode"]))
             row = by_key.setdefault(key, {

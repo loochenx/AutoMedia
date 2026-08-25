@@ -72,6 +72,7 @@ PIPELINE_STAGE_INDEX = {
     "pending_emby": 10,
     "awaiting_emby": 11,
     "completed": 12,
+    "adopted": 12,
 }
 
 PIPELINE_FUNCTIONS = {
@@ -88,6 +89,7 @@ PIPELINE_FUNCTIONS = {
     "pending_emby": "emby",
     "awaiting_emby": "emby",
     "completed": "emby",
+    "adopted": "emby",
 }
 
 STAGE_FUNCTIONS = {
@@ -108,14 +110,15 @@ CASE
     'searching', 'transferring', 'organizing',
     'generating_strm', 'awaiting_emby'
   ) OR lease_until IS NOT NULL THEN 'running'
-  WHEN state IN ('completed', 'cancelled') THEN state
+  WHEN state IN ('adopted', 'cancelled', 'completed') THEN state
   ELSE 'queued'
 END
 """
 
 PIPELINE_FUNCTION_SQL = """
 CASE
-  WHEN state = 'completed' THEN 'emby'
+  -- An adopted task did reach the library, just not by its own hand.
+  WHEN state IN ('completed', 'adopted') THEN 'emby'
   WHEN state = 'failed' AND failure_stage IN ('transfer', 'transferring', 'pending_transfer') THEN 'transfer'
   WHEN state = 'failed' AND failure_stage IN ('organize', 'organizing', 'pending_organize') THEN 'organize'
   WHEN state = 'failed' AND failure_stage IN ('strm', 'generating_strm', 'pending_strm') THEN 'strm'
