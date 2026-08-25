@@ -186,6 +186,7 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .job-card-main { display: block; flex: 1; padding: 0; text-align: left; border: 0; background: transparent; }.job-card-main:hover { background: transparent; }
 .job-title { display: flex; align-items: center; gap: 9px; }.job-card p { margin: 5px 0; color: var(--muted); font-size: 11px; }
 .job-actions { display: flex; gap: 6px; }.progress-row { display: flex; align-items: center; gap: 10px; }.progress-row progress { flex: 1; height: 5px; accent-color: var(--accent); }.progress-row span { min-width: 85px; color: var(--muted); font-size: 10px; }
+.job-progress-note { color: var(--muted); font-size: 11px; margin: 2px 0 0; }
 .resource-filters { display: grid; grid-template-columns: minmax(280px, 1fr) repeat(3, minmax(128px, 180px)); }
 .resource-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); }
 .resource-data-table { width: 100%; min-width: 760px; border-collapse: collapse; table-layout: fixed; }

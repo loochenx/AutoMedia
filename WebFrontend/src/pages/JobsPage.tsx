@@ -21,6 +21,27 @@ const functions = [
   ["system", "系统作业"],
 ] as const;
 
+// 进度条的含义是「这件事正在往前走」。终态作业的条停在执行中断的位置，
+// 排队中的作业根本还没开始——两者画出来都像在跑。只给真正在跑的作业留条，
+// 半途失败的作业改说一句话：停在哪里是信息，进度条不是。
+function JobProgress({ job }: { job: JobSummary }) {
+  const total = job.progress?.total ?? null;
+  const current = job.progress?.current ?? 0;
+  const unit = job.progress?.unit || "";
+  const partial = total != null && total > 0 && current > 0 && current < total;
+  if (job.state === "running") {
+    return (
+      <div className="progress-row">
+        <progress max={100} value={total != null && total > 0 ? job.progress?.percent ?? undefined : undefined} />
+        <span>{total != null && total > 0 ? `${current}/${total} ${unit}` : "处理中"}</span>
+      </div>
+    );
+  }
+  if (!partial) return null;
+  const stopped = job.state === "cancelled" ? "取消前完成" : job.state === "failed" ? "中断于" : "已处理";
+  return <p className="job-progress-note">{stopped} {current}/{total} {unit}</p>;
+}
+
 export function JobsPage() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
@@ -238,10 +259,7 @@ export function JobsPage() {
                 {(job.error?.message || job.error?.code) && (
                   <p className="job-failure">{job.error.message || job.error.code}</p>
                 )}
-                <div className="progress-row">
-                  <progress max={100} value={job.progress?.percent ?? undefined} />
-                  <span>{job.progress?.total != null ? `${job.progress.current}/${job.progress.total} ${job.progress.unit || ""}` : job.progress?.type === "indeterminate" ? "处理中" : ""}</span>
-                </div>
+                <JobProgress job={job} />
               </button>
               <div className="job-actions">
                 {job.canRetry && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`)}><RefreshCw size={15} />重试</button>}
