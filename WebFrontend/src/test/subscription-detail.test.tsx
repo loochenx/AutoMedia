@@ -175,7 +175,6 @@ describe("订阅详情的分集定位", () => {
   it("页头收起归档，确认后才发出删除请求", async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => response(detail));
     vi.stubGlobal("fetch", fetchMock);
-    vi.stubGlobal("confirm", vi.fn(() => true));
 
     renderPage("/subscriptions/sub-1");
 
@@ -183,6 +182,10 @@ describe("订阅详情的分集定位", () => {
     expect(screen.queryByRole("button", { name: "归档" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "更多" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "归档" }));
+
+    // 菜单项只是把问题摆到页面上，请求要等确认按钮。
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
+    fireEvent.click(await screen.findByRole("button", { name: "归档" }));
 
     await screen.findByText("已归档");
     const archive = fetchMock.mock.calls.find(([, init]) => init?.method === "DELETE");

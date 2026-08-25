@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pause, RefreshCw } from "lucide-react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api, post, safeExternalUrl } from "../api";
-import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status } from "../components/UI";
+import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { stateLabel } from "../contexts/JobTrackerContext";
 import { useActionFeedback } from "../hooks";
 import { PipelineSteps, childTypeLabel, formatDuration, formatTime, subscriptionUrl } from "./jobParts";
@@ -13,6 +13,7 @@ export function JobDetailPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const action = useActionFeedback();
+  const confirmation = useConfirm();
   const detail = useQuery({
     queryKey: ["job", jobId],
     queryFn: () => api<any>(`/api/v1/jobs/${encodeURIComponent(jobId)}`),
@@ -40,6 +41,7 @@ export function JobDetailPage() {
     <>
       <BackLink />
       <PageHeader title={job.title || "任务详情"} />
+      {confirmation.element}
       <ActionNotice feedback={action.feedback} />
       <div className="detail-stack">
         <div className="detail-hero">
@@ -84,7 +86,7 @@ export function JobDetailPage() {
         </ol>
         {!!job.children?.length && <><h3>阻塞子项</h3><div className="list">{job.children.map((child: any) => <div className="list-row" key={child.id}><strong>{child.title}</strong><span>{childTypeLabel(child.type)}</span></div>)}</div></>}
         <div className="button-row">
-          {job.canRetry && <button className="primary" disabled={action.busy} onClick={() => { if (job.canResubmit && !confirm("将先检查原转存；确认没有任务和文件后，只重新提交一次共享转存。继续？")) return; void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`); }}><RefreshCw size={16} />{job.canResubmit ? "重新提交转存" : "从失败阶段重试"}</button>}
+          {job.canRetry && <button className="primary" disabled={action.busy} onClick={() => { const retry = () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`); if (!job.canResubmit) { retry(); return; } confirmation.ask({ title: "重新提交转存", message: "将先检查原转存；确认没有任务和文件后，只重新提交一次共享转存。", confirmLabel: "重新提交", danger: false, onConfirm: retry }); }}><RefreshCw size={16} />{job.canResubmit ? "重新提交转存" : "从失败阶段重试"}</button>}
           {job.canCancel && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}><Pause size={16} />安全取消</button>}
           {job.subscriptionId && job.canSelectCandidate && <button className="primary" onClick={() => navigate(subscriptionUrl(job, { candidates: true }))}>人工选源</button>}
           {job.module === "media" && job.subscriptionId && <button className="primary" onClick={() => navigate(subscriptionUrl(job))}>查看订阅</button>}

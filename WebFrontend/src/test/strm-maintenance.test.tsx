@@ -61,9 +61,9 @@ describe("STRM 维护入口", () => {
     }));
 
     // 写入档要先问一句，而且只发 apply——接管别的工具的文件界面上没有入口。
-    vi.stubGlobal("confirm", vi.fn(() => true));
     await openMaintenance();
     fireEvent.click(screen.getByRole("menuitem", { name: "全量生成 STRM（写入）" }));
+    fireEvent.click(await screen.findByRole("button", { name: "开始生成" }));
     await waitFor(() => expect(calls).toContainEqual({
       path: "/api/v1/system/strm/generate", method: "POST",
       body: JSON.stringify({ mode: "apply" }),
@@ -76,9 +76,9 @@ describe("STRM 维护入口", () => {
       path: "/api/v1/system/metadata/rebuild", method: "POST", body: null,
     }));
 
-    vi.stubGlobal("confirm", vi.fn(() => true));
     await openMaintenance();
     fireEvent.click(screen.getByRole("menuitem", { name: "强制重刮元数据" }));
+    fireEvent.click(await screen.findByRole("button", { name: "覆盖重刮" }));
     await waitFor(() => expect(calls).toContainEqual({
       path: "/api/v1/system/metadata/rebuild", method: "POST",
       body: JSON.stringify({ force: true }),
@@ -97,7 +97,6 @@ describe("STRM 维护入口", () => {
       },
       "/api/v1/system/strm/orphans/delete": { deleted: 1, rejected: [] },
     });
-    vi.stubGlobal("confirm", vi.fn(() => true));
     wrap(<JobsPage />, "/jobs");
 
     await openMaintenance();
@@ -108,6 +107,7 @@ describe("STRM 维护入口", () => {
     // 只选可安全删除的那一条：别人写的 .strm 可能指向我们管不着的目录。
     fireEvent.click(screen.getByRole("button", { name: "选中可安全删除的 1 个" }));
     fireEvent.click(screen.getByRole("button", { name: "删除所选（1）" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认删除" }));
     await waitFor(() => expect(calls).toContainEqual({
       path: "/api/v1/system/strm/orphans/delete", method: "POST",
       body: JSON.stringify({ paths: ["/media/剧集/旧集.strm"] }),

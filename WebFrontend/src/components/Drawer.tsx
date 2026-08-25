@@ -23,6 +23,10 @@ export function Drawer({
     previous.current = document.activeElement as HTMLElement | null;
     panel.current?.focus();
     const keydown = (event: KeyboardEvent) => {
+      // A confirmation opened from inside the drawer sits in the top layer and
+      // takes Escape for itself; without this the same keypress would close the
+      // drawer underneath it too.
+      if (document.querySelector("dialog[open]")) return;
       if (event.key === "Escape") onClose();
       if (event.key !== "Tab" || !panel.current) return;
       const focusable = panel.current.querySelectorAll<HTMLElement>(

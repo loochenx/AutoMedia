@@ -3,7 +3,7 @@ import { Archive, RefreshCw, Search } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
-import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, Loading, MoreMenu, PageHeader, Status } from "../components/UI";
+import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, Loading, MoreMenu, PageHeader, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import { dateTimeLabel, episodeStatusLabel, pipelineStageLabel } from "../uiLabels";
 import { CandidateCard } from "./candidateParts";
@@ -25,6 +25,7 @@ export function SubscriptionDetailPage() {
   const [params, setParams] = useSearchParams();
   const client = useQueryClient();
   const action = useActionFeedback();
+  const confirmation = useConfirm();
   const candidateTaskId = params.get("task");
   // Task links carry the episode they are about ("2x6").  Without this the
   // parameter would ride along unused and the user has to find the episode by
@@ -93,14 +94,16 @@ export function SubscriptionDetailPage() {
         <button
           className="primary"
           disabled={action.busy}
-          onClick={() => {
-            if (!confirm("将清除当前订阅的历史任务和记录，再同步 Emby 并刷新资源；不影响其他订阅、媒体库和网络资源库。继续？")) return;
-            void action.run(async () => {
+          onClick={() => confirmation.ask({
+            title: "重新执行订阅",
+            message: "将清除当前订阅的历史任务和记录，再同步 Emby 并刷新资源；不影响其他订阅、媒体库和网络资源库。",
+            confirmLabel: "重新执行",
+            onConfirm: () => void action.run(async () => {
               const result = await post(`/api/v1/subscriptions/${subscriptionId}/restart`);
               await refresh();
               return result;
-            }, "订阅流程已开始");
-          }}
+            }, "订阅流程已开始"),
+          })}
         >
           <RefreshCw size={16} />重新执行订阅
         </button>
@@ -146,14 +149,16 @@ export function SubscriptionDetailPage() {
             label: "归档",
             danger: true,
             icon: <Archive size={16} />,
-            onSelect: () => {
-              if (!confirm("归档将停止新任务，历史保留。继续？")) return;
-              void action.run(async () => {
+            onSelect: () => confirmation.ask({
+              title: "归档订阅",
+              message: "归档将停止新任务，历史保留。",
+              confirmLabel: "归档",
+              onConfirm: () => void action.run(async () => {
                 const result = await api(`/api/v1/subscriptions/${subscriptionId}`, { method: "DELETE" });
                 await refresh();
                 return result;
-              }, "已归档");
-            },
+              }, "已归档"),
+            }),
           }]}
         />
       )}
@@ -164,6 +169,7 @@ export function SubscriptionDetailPage() {
     <>
       {back}
       <PageHeader title={detail.data.title || "订阅详情"} actions={actions} />
+      {confirmation.element}
       <ActionNotice feedback={action.feedback} />
       <div className="detail-stack">
         <dl className="detail-grid">

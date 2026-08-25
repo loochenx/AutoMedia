@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { StrmOrphanDrawer } from "../components/StrmOrphanDrawer";
-import { ActionNotice, Dialog, Empty, ErrorState, Loading, MoreMenu, PageHeader, Status } from "../components/UI";
+import { ActionNotice, Empty, ErrorState, Loading, MoreMenu, PageHeader, Status, useConfirm } from "../components/UI";
 import { stateLabel } from "../contexts/JobTrackerContext";
 import { useActionFeedback } from "../hooks";
 import type { CursorPage, JobSummary } from "../types";
@@ -60,6 +60,7 @@ export function JobsPage() {
   const legacyJobId = params.get("job") || params.get("task");
   const queryClient = useQueryClient();
   const action = useActionFeedback();
+  const confirmation = useConfirm();
   const [orphansOpen, setOrphansOpen] = useState(false);
   // 库级维护动作留在任务中心：它们排的是作业，结果也只在这里看得到。
   const maintain = (path: string, message: string, body?: unknown) =>
@@ -100,12 +101,7 @@ export function JobsPage() {
   });
   // 失败记录没有任何自动清理途径：prune 只删成功与取消，「清空已完成」也绕开
   // 失败。原因修好之后，页面上最显眼的仍然是几个月前的尸体。
-  //
-  // 这里不用原生 confirm：它在部分环境里被浏览器直接判为「取消」，函数原地返回，
-  // 按钮看上去像点了没反应。删除不可撤销，确认必须真的出现在页面上。
-  const [confirmingClearFailed, setConfirmingClearFailed] = useState(false);
   const clearFailed = () => {
-    setConfirmingClearFailed(false);
     void action.run(async () => {
       const result = await post<{ deletedJobs: number }>("/api/v1/jobs/clear-failed");
       await Promise.all([
@@ -141,7 +137,12 @@ export function JobsPage() {
             </button>
             <button
               disabled={action.busy || !summary.data?.clearableFailedCount}
-              onClick={() => setConfirmingClearFailed(true)}
+              onClick={() => confirmation.ask({
+                title: "清除失败记录",
+                message: `将永久删除 ${summary.data?.clearableFailedCount || 0} 条失败的作业记录，删除后无法再重试它们。媒体任务不受影响。`,
+                confirmLabel: "确认删除",
+                onConfirm: clearFailed,
+              })}
             >
               <Trash2 size={16} />清除失败记录
             </button>
@@ -175,11 +176,16 @@ export function JobsPage() {
                   onSelect: () => {
                     // 写入只补齐缺失、修正本服务自己写过的文件；接管别的工具
                     // 写入的 STRM 是另一回事，界面上不给这个入口。
-                    if (!confirm("将按 115 媒体目录补齐缺失的 STRM 并修正地址过期的。其它工具写入的文件不会被改动，继续？")) return;
-                    maintain(
-                      "/api/v1/system/strm/generate", "已开始生成 STRM",
-                      { mode: "apply" },
-                    );
+                    confirmation.ask({
+                      title: "全量生成 STRM",
+                      message: "将按 115 媒体目录补齐缺失的 STRM 并修正地址过期的。其它工具写入的文件不会被改动。",
+                      confirmLabel: "开始生成",
+                      danger: false,
+                      onConfirm: () => maintain(
+                        "/api/v1/system/strm/generate", "已开始生成 STRM",
+                        { mode: "apply" },
+                      ),
+                    });
                   },
                 },
                 {
@@ -203,11 +209,15 @@ export function JobsPage() {
                   icon: <FileText size={16} />,
                   disabled: action.busy,
                   onSelect: () => {
-                    if (!confirm("将覆盖所有媒体目录已有的 NFO 与海报。继续？")) return;
-                    maintain(
-                      "/api/v1/system/metadata/rebuild", "已开始强制重刮元数据",
-                      { force: true },
-                    );
+                    confirmation.ask({
+                      title: "强制重刮元数据",
+                      message: "将覆盖所有媒体目录已有的 NFO 与海报。",
+                      confirmLabel: "覆盖重刮",
+                      onConfirm: () => maintain(
+                        "/api/v1/system/metadata/rebuild", "已开始强制重刮元数据",
+                        { force: true },
+                      ),
+                    });
                   },
                 },
               ]}
@@ -246,19 +256,7 @@ export function JobsPage() {
           );
         })}
       </div>
-      {confirmingClearFailed && (
-        <Dialog title="清除失败记录" onClose={() => setConfirmingClearFailed(false)}>
-          <p>
-            {`将永久删除 ${summary.data?.clearableFailedCount || 0} 条失败的作业记录，删除后无法再重试它们。媒体任务不受影响。`}
-          </p>
-          <div className="button-row">
-            <button onClick={() => setConfirmingClearFailed(false)}>取消</button>
-            <button className="danger" disabled={action.busy} onClick={clearFailed}>
-              <Trash2 size={16} />确认删除
-            </button>
-          </div>
-        </Dialog>
-      )}
+      {confirmation.element}
       <ActionNotice feedback={action.feedback} />
       {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty hint="切换上方分类可以查看其他任务，定时执行在「自动化」里安排。">当前分类没有任务</Empty> : (
         <section className="job-list">

@@ -107,6 +107,48 @@ export function Dialog({
 }
 
 /**
+ * The in-page stand-in for `window.confirm`. The native one cannot be trusted
+ * with an irreversible action: some browsers answer it `false` without ever
+ * drawing a dialog, so the handler returns at its first line and the button
+ * looks like it does nothing at all.
+ *
+ * `ask` records the pending decision, `element` is the dialog the page has to
+ * render once. Nothing runs until the user picks the confirming button, and a
+ * dismissal — button, Escape or backdrop — simply drops the request.
+ */
+export function useConfirm() {
+  const [pending, setPending] = useState<ConfirmRequest | null>(null);
+  const close = () => setPending(null);
+
+  const element = pending && (
+    <Dialog title={pending.title} onClose={close}>
+      <p>{pending.message}</p>
+      <div className="button-row">
+        <button onClick={close}>取消</button>
+        <button
+          className={pending.danger === false ? "primary" : "danger"}
+          onClick={() => { close(); pending.onConfirm(); }}
+        >
+          {pending.confirmLabel || "确认"}
+        </button>
+      </div>
+    </Dialog>
+  );
+
+  return { ask: (request: ConfirmRequest) => setPending(request), element };
+}
+
+export type ConfirmRequest = {
+  title: string;
+  message: string;
+  /** Defaults to 确认; name the actual outcome when it is destructive. */
+  confirmLabel?: string;
+  /** Destructive unless told otherwise — most decisions worth asking about are. */
+  danger?: boolean;
+  onConfirm: () => void;
+};
+
+/**
  * A filter whose options are few, short and fixed. Laid out like `.tabs`, but
  * it selects a value rather than a view, so every option stays visible and
  * choosing one costs a single click instead of opening a `<select>`.

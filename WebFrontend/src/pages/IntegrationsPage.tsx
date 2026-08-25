@@ -3,7 +3,7 @@ import { Check, LogOut, Plus, QrCode, RefreshCw } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, patch, post } from "../api";
-import { ActionNotice, Dialog, Empty, ErrorState, Loading, MoreMenu, PageHeader, Status } from "../components/UI";
+import { ActionNotice, Dialog, Empty, ErrorState, Loading, MoreMenu, PageHeader, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 
 const tabs = [
@@ -102,6 +102,7 @@ export function IntegrationsPage({ embedded = false }: { embedded?: boolean }) {
 function Drives() {
   const client = useQueryClient();
   const action = useActionFeedback();
+  const confirmation = useConfirm();
   const [adding, setAdding] = useState(false);
   const [transferFor, setTransferFor] = useState<any>(null);
   const drives = useQuery({ queryKey: ["drives"], queryFn: () => api<any[]>("/api/v1/drives") });
@@ -125,6 +126,7 @@ function Drives() {
             下面的网盘顶走；扫码要盯着看，所以放进弹窗独占注意力。 */}
         <button className="primary" onClick={() => setAdding(true)}><Plus size={16} />添加网盘</button>
       </div>
+      {confirmation.element}
       <ActionNotice feedback={action.feedback} />
       {drives.error ? <ErrorState error={drives.error} /> : !drives.data?.length ? <Empty hint="用 115 扫码登录添加一个云盘，转存与 STRM 都依赖它。">暂无网盘</Empty> : (
         <div className="list">
@@ -174,14 +176,16 @@ function Drives() {
                       label: "删除",
                       danger: true,
                       disabled: action.busy,
-                      onSelect: () => {
-                        if (!confirm(`删除「${drive.name}」不影响已生成 STRM。继续？`)) return;
-                        void action.run(async () => {
+                      onSelect: () => confirmation.ask({
+                        title: "删除网盘账号",
+                        message: `删除「${drive.name}」不影响已生成 STRM。`,
+                        confirmLabel: "确认删除",
+                        onConfirm: () => void action.run(async () => {
                           const result = await api(`/api/v1/drives/${drive.id}`, { method: "DELETE" });
                           await refresh();
                           return result;
-                        }, "网盘账号已删除");
-                      },
+                        }, "网盘账号已删除"),
+                      }),
                     },
                   ]} />
                 </div>
@@ -207,6 +211,7 @@ function Drives() {
 function Emby() {
   const client = useQueryClient();
   const action = useActionFeedback();
+  const confirmation = useConfirm();
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<any>(null);
   const servers = useQuery({ queryKey: ["servers"], queryFn: () => api<any[]>("/api/v1/servers") });
@@ -221,6 +226,7 @@ function Emby() {
           <button className="primary" onClick={() => setAdding(true)}><Plus size={16} />添加 Emby</button>
         </div>
       </div>
+      {confirmation.element}
       <ActionNotice feedback={action.feedback} />
       {servers.isLoading ? <Loading /> : servers.error ? <ErrorState error={servers.error} /> : !configured ? <Empty hint="在「运行设置 → 网络与代理」里填好 Emby 地址，媒体库页才有数据。">尚未配置 Emby</Empty> : (
         <>
@@ -240,14 +246,16 @@ function Emby() {
                   label: "删除",
                   danger: true,
                   disabled: action.busy,
-                  onSelect: () => {
-                    if (!confirm(`删除「${server.name}」会一并清除它的分类映射。继续？`)) return;
-                    void action.run(async () => {
+                  onSelect: () => confirmation.ask({
+                    title: "删除 Emby 服务器",
+                    message: `删除「${server.name}」会一并清除它的分类映射。`,
+                    confirmLabel: "确认删除",
+                    onConfirm: () => void action.run(async () => {
                       const result = await api(`/api/v1/servers/${server.id}`, { method: "DELETE" });
                       await client.invalidateQueries({ queryKey: ["servers"] });
                       return result;
-                    }, "Emby 服务器已删除");
-                  },
+                    }, "Emby 服务器已删除"),
+                  }),
                 }]} />
               </article>
             ))}
@@ -333,6 +341,7 @@ function MappingManager({ servers }: { servers: any[] }) {
 function Pansou() {
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => api<any>("/api/v1/settings") });
   const action = useActionFeedback();
+  const confirmation = useConfirm();
   const [address, setAddress] = useState("");
   const [token, setToken] = useState("");
   useEffect(() => setAddress(settings.data?.pansouAPIAddress || ""), [settings.data]);
@@ -344,8 +353,9 @@ function Pansou() {
       <form className="stack-form" onSubmit={(event) => { event.preventDefault(); void action.run(async () => { const result = await patch("/api/v1/settings", { pansouAPIAddress: address.trim(), pansouToken: token }); setToken(""); await settings.refetch(); return result; }, "已保存"); }}>
         <label>服务地址<input value={address} onChange={(event) => setAddress(event.target.value)} /></label>
         <label>Bearer Token<input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder={settings.data?.pansouTokenConfigured ? "留空保留" : "可留空"} /></label>
-        <div className="button-row"><button className="primary" disabled={action.busy}>保存 PanSou 配置</button>{settings.data?.pansouTokenConfigured && <button type="button" className="danger" disabled={action.busy} onClick={() => { if (confirm("确认清除 PanSou Token？")) void action.run(async () => { const result = await patch("/api/v1/settings", { clearPansouToken: true }); await settings.refetch(); return result; }, "PanSou Token 已清除"); }}>清除 Token</button>}</div>
+        <div className="button-row"><button className="primary" disabled={action.busy}>保存 PanSou 配置</button>{settings.data?.pansouTokenConfigured && <button type="button" className="danger" disabled={action.busy} onClick={() => confirmation.ask({ title: "清除 PanSou Token", message: "清除后检索会以匿名身份访问 PanSou，需要鉴权的实例将不再可用。", confirmLabel: "清除 Token", onConfirm: () => void action.run(async () => { const result = await patch("/api/v1/settings", { clearPansouToken: true }); await settings.refetch(); return result; }, "PanSou Token 已清除") })}>清除 Token</button>}</div>
       </form>
+      {confirmation.element}
       <ActionNotice feedback={action.feedback} />
     </section>
   );
@@ -354,6 +364,7 @@ function Pansou() {
 function TelegramSource() {
   const client = useQueryClient();
   const action = useActionFeedback();
+  const confirmation = useConfirm();
   const account = useQuery({ queryKey: ["telegram-account"], queryFn: () => api<any>("/api/v1/telegram/account"), refetchInterval: () => document.hidden ? false : 3000 });
   const authorized = ["authorized", "completed"].includes(account.data?.status);
   const channels = useQuery({ queryKey: ["telegram-channels"], queryFn: () => api<any[]>("/api/v1/telegram/channels"), enabled: authorized });
@@ -377,34 +388,44 @@ function TelegramSource() {
     await account.refetch();
     return result;
   });
-  const indexRecent = () => {
-    if (!confirm("导入已启用频道近 30 天的 115 分享，不转存。继续？")) return;
-    void action.run(async () => {
+  const indexRecent = () => confirmation.ask({
+    title: "导入近期分享",
+    message: "导入已启用频道近 30 天的 115 分享，不转存。",
+    confirmLabel: "开始导入",
+    danger: false,
+    onConfirm: () => void action.run(async () => {
       const result = await post("/api/v1/telegram/index/recent");
       await recentIndex.refetch();
       return result;
-    }, "导入已开始");
-  };
-  const backfillAccessCodes = () => {
-    if (!confirm("只回读现有缺失访问码的 Telegram 来源，不新增资源、不转存。继续？")) return;
-    void action.run(async () => {
+    }, "导入已开始"),
+  });
+  const backfillAccessCodes = () => confirmation.ask({
+    title: "回补访问码",
+    message: "只回读现有缺失访问码的 Telegram 来源，不新增资源、不转存。",
+    confirmLabel: "开始回补",
+    danger: false,
+    onConfirm: () => void action.run(async () => {
       const result = await post("/api/v1/telegram/access-codes/backfill");
       await accessCodeBackfill.refetch();
       return result;
-    }, "访问码回补已开始");
-  };
-  const reconcileAccessCodes = () => {
-    if (!confirm("复核全部 Telegram 115 来源的访问码，修正串码，不新增资源、不转存。继续？")) return;
-    void action.run(async () => {
+    }, "访问码回补已开始"),
+  });
+  const reconcileAccessCodes = () => confirmation.ask({
+    title: "复核访问码",
+    message: "复核全部 Telegram 115 来源的访问码，修正串码，不新增资源、不转存。",
+    confirmLabel: "开始复核",
+    danger: false,
+    onConfirm: () => void action.run(async () => {
       const result = await post("/api/v1/telegram/access-codes/reconcile");
       await accessCodeReconcile.refetch();
       return result;
-    }, "访问码复核已开始");
-  };
+    }, "访问码复核已开始"),
+  });
   return (
     // 账号面板只有一个状态和一个按钮，频道面板要装统计、频道列表和每行三个操作。
     // 五五分栏会把频道行挤成竖排，所以改成上下两块，宽度让给需要的一块。
     <div className="panel-stack">
+      {confirmation.element}
       <section className="panel">
         <div className="panel-head"><h2>Telegram 资源账号</h2><Status value={accountStatusValue} label={accountStatusLabel} /></div>
         {account.isLoading ? <Loading /> : account.error ? <ErrorState error={account.error} /> : authorized ? <div className="detail-stack">{channelHealth !== "ok" && <p className="form-hint">{channelHealth === "retrying" ? `${account.data?.channelRetryingCount || 0} 个频道等待自动重试${account.data?.nextRetryAt ? ` · ${new Date(account.data.nextRetryAt).toLocaleString("zh-CN")}` : ""}` : `${account.data?.channelErrorCount || 0} 个频道不可访问`}</p>}<div className="button-row"><button className="danger" disabled={action.busy} onClick={() => void action.run(async () => { const result = await post("/api/v1/telegram/auth/logout"); await Promise.all([account.refetch(), client.invalidateQueries({ queryKey: ["telegram-channels"] })]); return result; }, "已注销")}><LogOut size={16} />注销</button></div></div> : <div className="qr-login">{!account.data?.configured && <TelegramCredentials onDone={() => { void account.refetch(); }} />}<button className="primary" disabled={!account.data?.configured || action.busy} onClick={startQr}><QrCode size={16} />{action.busy ? "连接中…" : "生成二维码"}</button>{qrImageError && <ActionNotice feedback={{ tone: "error", message: qrImageError }} />}{["pending", "waiting_scan", "waiting_confirm"].includes(account.data?.status) && <img key={qrNonce} src={`/api/v1/telegram/auth/qr/image?t=${qrNonce}`} alt="Telegram 登录二维码" onError={() => setQrImageError("二维码加载失败，请重新生成") } />}{["password_required", "needs_2fa"].includes(account.data?.status) && <TwoFactor onDone={() => { void account.refetch(); }} />}</div>}
@@ -447,7 +468,7 @@ function TelegramSource() {
             </>}
           </div>
           <ActionNotice feedback={action.feedback} />
-          {!channels.data?.length ? <Empty hint="添加频道后，系统会索引里面的分享链接，作为检索资源的补充来源。">还没有频道</Empty> : <div className="list">{channels.data.map((channel) => <article className="list-row" key={channel.id}><div><strong>{channel.title || channel.username || channel.channelId}</strong><p>{channel.category || "未分类"} · 可信度 {channel.trustScore} · {channel.enabled ? "已启用" : "已停用"} · {channelStateLabels[channel.accessState] || "状态未知"}{channelRetryLabel(channel) ? ` · ${channelRetryLabel(channel)}` : ""}</p></div><div className="row-actions"><button disabled={action.busy} onClick={() => void action.run(async () => { const result = await patch(`/api/v1/telegram/channels/${channel.id}`, { enabled: !channel.enabled }); await client.invalidateQueries({ queryKey: ["telegram-channels"] }); return result; }, channel.enabled ? "已停用" : "已启用")}>{channel.enabled ? "停用" : "启用"}</button><button disabled={action.busy || !channel.enabled} onClick={() => void action.run(() => post("/api/v1/telegram/sync", { channelId: channel.id, mode: "incremental" }), "同步已开始")}>同步</button><MoreMenu items={[{ key: "remove", label: "移除", danger: true, disabled: action.busy, onSelect: () => { if (!confirm(`移除「${channel.title || channel.username || channel.channelId}」不删除已索引资源。继续？`)) return; void action.run(async () => { const result = await api(`/api/v1/telegram/channels/${channel.id}`, { method: "DELETE" }); await client.invalidateQueries({ queryKey: ["telegram-channels"] }); return result; }, "已移除"); } }]} /></div></article>)}</div>}
+          {!channels.data?.length ? <Empty hint="添加频道后，系统会索引里面的分享链接，作为检索资源的补充来源。">还没有频道</Empty> : <div className="list">{channels.data.map((channel) => <article className="list-row" key={channel.id}><div><strong>{channel.title || channel.username || channel.channelId}</strong><p>{channel.category || "未分类"} · 可信度 {channel.trustScore} · {channel.enabled ? "已启用" : "已停用"} · {channelStateLabels[channel.accessState] || "状态未知"}{channelRetryLabel(channel) ? ` · ${channelRetryLabel(channel)}` : ""}</p></div><div className="row-actions"><button disabled={action.busy} onClick={() => void action.run(async () => { const result = await patch(`/api/v1/telegram/channels/${channel.id}`, { enabled: !channel.enabled }); await client.invalidateQueries({ queryKey: ["telegram-channels"] }); return result; }, channel.enabled ? "已停用" : "已启用")}>{channel.enabled ? "停用" : "启用"}</button><button disabled={action.busy || !channel.enabled} onClick={() => void action.run(() => post("/api/v1/telegram/sync", { channelId: channel.id, mode: "incremental" }), "同步已开始")}>同步</button><MoreMenu items={[{ key: "remove", label: "移除", danger: true, disabled: action.busy, onSelect: () => confirmation.ask({ title: "移除频道", message: `移除「${channel.title || channel.username || channel.channelId}」不删除已索引资源。`, confirmLabel: "移除", onConfirm: () => void action.run(async () => { const result = await api(`/api/v1/telegram/channels/${channel.id}`, { method: "DELETE" }); await client.invalidateQueries({ queryKey: ["telegram-channels"] }); return result; }, "已移除") }) }]} /></div></article>)}</div>}
         </>}
         {addingChannel && (
           <Dialog title="添加频道" onClose={() => setAddingChannel(false)}>
@@ -645,10 +666,11 @@ function TwoFactor({ onDone }: { onDone: () => void | Promise<void> }) {
 function TelegramBot() {
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => api<any>("/api/v1/settings") });
   const action = useActionFeedback();
+  const confirmation = useConfirm();
   const [token, setToken] = useState("");
   const [chat, setChat] = useState("");
   useEffect(() => { if (settings.data) setChat(settings.data.tgChatId || ""); }, [settings.data]);
   if (settings.isLoading) return <Loading />;
   if (settings.error) return <ErrorState error={settings.error} />;
-  return <section className="panel narrow"><div className="panel-head"><h2>Telegram Bot</h2><Status value={settings.data?.tgBotTokenConfigured ? "ok" : "warning"} label={settings.data?.tgBotTokenConfigured ? "已配置" : "未配置"} /></div><form className="stack-form" onSubmit={(event) => { event.preventDefault(); void action.run(async () => { const result = await patch("/api/v1/settings", { tgBotToken: token, tgChatId: chat }); setToken(""); await settings.refetch(); return result; }, "已保存"); }}><label>Bot Token<input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder={settings.data?.tgBotTokenConfigured ? "留空保留" : "输入 Token"} /></label><label>Chat ID<input value={chat} onChange={(event) => setChat(event.target.value)} /></label><div className="button-row"><button className="primary" disabled={action.busy}>保存</button>{settings.data?.tgBotTokenConfigured && <button type="button" className="danger" disabled={action.busy} onClick={() => { if (confirm("清除 Telegram Bot Token？")) void action.run(async () => { const result = await patch("/api/v1/settings", { clearTgBotToken: true }); await settings.refetch(); return result; }, "已清除"); }}>清除 Token</button>}</div></form><ActionNotice feedback={action.feedback} /></section>;
+  return <section className="panel narrow"><div className="panel-head"><h2>Telegram Bot</h2><Status value={settings.data?.tgBotTokenConfigured ? "ok" : "warning"} label={settings.data?.tgBotTokenConfigured ? "已配置" : "未配置"} /></div><form className="stack-form" onSubmit={(event) => { event.preventDefault(); void action.run(async () => { const result = await patch("/api/v1/settings", { tgBotToken: token, tgChatId: chat }); setToken(""); await settings.refetch(); return result; }, "已保存"); }}><label>Bot Token<input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder={settings.data?.tgBotTokenConfigured ? "留空保留" : "输入 Token"} /></label><label>Chat ID<input value={chat} onChange={(event) => setChat(event.target.value)} /></label><div className="button-row"><button className="primary" disabled={action.busy}>保存</button>{settings.data?.tgBotTokenConfigured && <button type="button" className="danger" disabled={action.busy} onClick={() => confirmation.ask({ title: "清除 Bot Token", message: "清除后不再向 Telegram 推送通知，其它功能不受影响。", confirmLabel: "清除 Token", onConfirm: () => void action.run(async () => { const result = await patch("/api/v1/settings", { clearTgBotToken: true }); await settings.refetch(); return result; }, "已清除") })}>清除 Token</button>}</div></form>{confirmation.element}<ActionNotice feedback={action.feedback} /></section>;
 }

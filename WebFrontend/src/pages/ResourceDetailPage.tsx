@@ -3,7 +3,7 @@ import { CheckCircle2, Copy, ExternalLink, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api, copyText, post, safeExternalUrl } from "../api";
-import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status } from "../components/UI";
+import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import type { ResourceDetail, ResourceOrigin } from "../types";
 import { dateTimeLabel, linkStateLabel, sourceLabel, validationResultLabels } from "../uiLabels";
@@ -150,6 +150,7 @@ export function ResourceDetailPage() {
 }
 
 function ResourceInfo({ resource, busy, onCheck, onPermanentCheck }: { resource: ResourceDetail; busy: boolean; onCheck: () => void; onPermanentCheck: () => void }) {
+  const confirmation = useConfirm();
   return (
     <section className="resource-tab-panel">
       <dl className="detail-grid">
@@ -164,8 +165,9 @@ function ResourceInfo({ resource, busy, onCheck, onPermanentCheck }: { resource:
       </dl>
       <div className="button-row resource-state-actions">
         {resource.linkCheckApplicable !== false && <button disabled={busy || !resource.canCheck} onClick={onCheck}><CheckCircle2 size={16} />{resource.linkState === "unchecked" ? "检测链接" : "重新检测"}</button>}
-        {resource.canRecheckPermanent && <button className="danger" disabled={busy} onClick={() => { if (confirm("将进行一次 115 只读验证，不会转存。继续？")) onPermanentCheck(); }}><ShieldCheck size={16} />复核永久失效</button>}
+        {resource.canRecheckPermanent && <button className="danger" disabled={busy} onClick={() => confirmation.ask({ title: "复核永久失效", message: "将进行一次 115 只读验证，不会转存。", confirmLabel: "开始复核", danger: false, onConfirm: onPermanentCheck })}><ShieldCheck size={16} />复核永久失效</button>}
       </div>
+      {confirmation.element}
     </section>
   );
 }

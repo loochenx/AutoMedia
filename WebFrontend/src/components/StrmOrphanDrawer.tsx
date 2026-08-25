@@ -5,7 +5,7 @@ import { api, post } from "../api";
 import { useActionFeedback } from "../hooks";
 import { strmOrphanReasonLabel } from "../uiLabels";
 import { Drawer } from "./Drawer";
-import { ActionNotice, Empty, ErrorState, Loading } from "./UI";
+import { ActionNotice, Empty, ErrorState, Loading, useConfirm } from "./UI";
 
 type Orphan = {
   path: string;
@@ -21,6 +21,7 @@ type Orphan = {
  */
 export function StrmOrphanDrawer({ onClose }: { onClose: () => void }) {
   const action = useActionFeedback();
+  const confirmation = useConfirm();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const orphans = useQuery({
     queryKey: ["strm-orphans"],
@@ -34,10 +35,7 @@ export function StrmOrphanDrawer({ onClose }: { onClose: () => void }) {
     if (!next.delete(path)) next.add(path);
     return next;
   });
-  const remove = () => {
-    const paths = [...selected];
-    if (!paths.length) return;
-    if (!confirm(`将从 NAS 删除 ${paths.length} 个 STRM 文件，媒体文件不受影响。继续？`)) return;
+  const remove = (paths: string[]) => {
     void action.run(async () => {
       const result = await post<{ deleted: number; rejected: string[] }>(
         "/api/v1/system/strm/orphans/delete", { paths },
@@ -49,6 +47,16 @@ export function StrmOrphanDrawer({ onClose }: { onClose: () => void }) {
       ? `已删除 ${result.deleted} 个，${result.rejected.length} 个被拒绝`
       : `已删除 ${result.deleted} 个 STRM 文件`);
   };
+  const askRemove = () => {
+    const paths = [...selected];
+    if (!paths.length) return;
+    confirmation.ask({
+      title: "删除孤儿 STRM",
+      message: `将从 NAS 删除 ${paths.length} 个 STRM 文件，媒体文件不受影响。`,
+      confirmLabel: "确认删除",
+      onConfirm: () => remove(paths),
+    });
+  };
 
   return (
     <Drawer
@@ -58,12 +66,13 @@ export function StrmOrphanDrawer({ onClose }: { onClose: () => void }) {
         <button
           className="danger"
           disabled={action.busy || !selected.size}
-          onClick={remove}
+          onClick={askRemove}
         >
           <Trash2 size={16} />删除所选（{selected.size}）
         </button>
       }
     >
+      {confirmation.element}
       <ActionNotice feedback={action.feedback} />
       {orphans.isLoading && <Loading />}
       {orphans.error && <ErrorState error={orphans.error} />}
