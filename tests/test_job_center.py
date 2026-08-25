@@ -1188,14 +1188,27 @@ def _scrape_center(tmp_path, connection, *, tmdb=True):
         async def refresh(self, server_id, library_id=None, **options):
             refreshes.append((server_id, library_id, options))
 
-    pipeline = SimpleNamespace(
-        config=SimpleNamespace(localMediaRoot=str(media_root)),
-        tmdb=ScrapeTMDB() if tmdb else None,
-        snapshots=SimpleNamespace(mappings=lambda: [
+    # 测试往这两个口袋里塞 Emby 的现状：哪些条目 Emby 已经索引到了，
+    # 哪些剧集的集名还是文件名。默认都是空的，等于「Emby 还不认识它们」。
+    items: dict = {}
+    stale: list = []
+    snapshots = SimpleNamespace(
+        mappings=lambda: [
             {"server_id": "s1", "library_id": "lib-tv"},
             {"server_id": "s1", "library_id": "lib-tv"},
             {"server_id": "s1", "library_id": "lib-movie"},
-        ]),
+        ],
+        media_by_tmdb=lambda tmdb_id, kind=None: items.get((int(tmdb_id), kind)),
+        series_named_after_files=lambda ids: [
+            row for row in stale if row["tmdb_id"] in {int(value) for value in ids}
+        ],
+        items=items,
+        stale=stale,
+    )
+    pipeline = SimpleNamespace(
+        config=SimpleNamespace(localMediaRoot=str(media_root)),
+        tmdb=ScrapeTMDB() if tmdb else None,
+        snapshots=snapshots,
         library_sync=Sync(),
     )
     return media_root, JobCenter(connection, pipeline, SimpleNamespace()), refreshes
@@ -1243,8 +1256,56 @@ def test_metadata_scrape_of_one_item_resolves_its_folder_and_refreshes_only_it(t
     # 重刮一条不该把整个媒体库拖去重新联网刮一遍：重档位只打在那一个 item 上。
     assert refreshes == [(
         "s1", "21305",
-        {"metadata_mode": "FullRefresh", "image_mode": "FullRefresh", "replace_images": True},
+        {"metadata_mode": "FullRefresh", "image_mode": "FullRefresh",
+         "recursive": True, "replace_metadata": True, "replace_images": True},
     )]
+    connection.close()
+
+
+def test_metadata_scrape_makes_emby_drop_a_filename_it_used_as_the_episode_name(tmp_path):
+    connection = database(tmp_path)
+    _media_root, center, refreshes = _scrape_center(tmp_path, connection)
+    # 剑来：Emby 已经索引到了，刮削这一轮给它写了新的 sidecar。
+    center.pipeline.snapshots.items[(259537, "tv")] = {
+        "server_id": "s1", "emby_item_id": "19198",
+    }
+    # 沙丘：Emby 认识它，但集名还是文件名——上一轮刮削抢在索引前面完成了。
+    center.pipeline.snapshots.stale.append({
+        "server_id": "s1", "item_id": "14946", "tmdb_id": 438631,
+    })
+    center.pipeline.snapshots.items[(438631, "movie")] = {
+        "server_id": "s1", "emby_item_id": "14946",
+    }
+
+    job_id = center.enqueue_metadata_scrape()["jobId"]
+    asyncio.run(center._metadata_scrape(center.store.get(job_id)))
+
+    forced = [row for row in refreshes if row[2].get("replace_metadata")]
+    # 两条路子指向同一个 item 时只刷一次，且始终打在单个条目上，不打整库。
+    assert forced == [
+        ("s1", "19198", {
+            "metadata_mode": "FullRefresh", "image_mode": "Default",
+            "recursive": True, "replace_metadata": True,
+        }),
+        ("s1", "14946", {
+            "metadata_mode": "FullRefresh", "image_mode": "Default",
+            "recursive": True, "replace_metadata": True,
+        }),
+    ]
+    # 补缺失的整库那一轮仍然先跑：新文件要先被扫成条目，才有得覆盖。
+    assert [row[1] for row in refreshes[:2]] == ["lib-tv", "lib-movie"]
+    connection.close()
+
+
+def test_metadata_scrape_leaves_alone_an_item_emby_has_never_indexed(tmp_path):
+    connection = database(tmp_path)
+    _media_root, center, refreshes = _scrape_center(tmp_path, connection)
+
+    job_id = center.enqueue_metadata_scrape()["jobId"]
+    asyncio.run(center._metadata_scrape(center.store.get(job_id)))
+
+    # 快照里没有的条目没有 item id 可打，只能等整库那一轮把它扫出来。
+    assert not [row for row in refreshes if row[2].get("replace_metadata")]
     connection.close()
 
 

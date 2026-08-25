@@ -389,6 +389,7 @@ def test_scrape_many_counts_outcomes_instead_of_stopping(tmp_path):
         on_progress=lambda index, total: seen.append((index, total)),
     ))
     assert summary == {
-        "written": 1, "skipped": 0, "errors": 1, "removed": 0, "total": 2,
+        "written": 1, "changed": [targets[0]], "skipped": 0, "errors": 1,
+        "removed": 0, "total": 2,
     }
     assert seen == [(1, 2), (2, 2)]

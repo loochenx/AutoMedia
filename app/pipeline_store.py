@@ -3,6 +3,7 @@ import json
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import PurePosixPath
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from app.domain import (
@@ -1594,6 +1595,37 @@ class SnapshotStore:
                 (int(tmdb_id),),
             ).fetchone()
         return dict(row) if row else None
+
+    def series_named_after_files(self, tmdb_ids: Sequence[int]) -> List[Dict[str, Any]]:
+        """Series whose episodes Emby named after the file instead of the NFO.
+
+        Emby names an episode from its filename when it creates the item before
+        any sidecar exists, and it never revisits that name on its own: a plain
+        refresh only fills in what is *missing*, and the name is not missing.
+        An episode title that is character-for-character the file's own stem is
+        that and nothing else -- a real episode name never spells out its own
+        release tags -- so it is a safe signal to aim a forced refresh at.
+        """
+        if not tmdb_ids:
+            return []
+        marks = ",".join("?" for _ in tmdb_ids)
+        rows = self.conn.execute(
+            f"""SELECT DISTINCT server_id, series_item_id, tmdb_id, title, path
+                  FROM emby_episode_snapshot
+                 WHERE tmdb_id IN ({marks}) AND title IS NOT NULL AND path IS NOT NULL""",
+            [int(value) for value in tmdb_ids],
+        ).fetchall()
+        found: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        for row in rows:
+            stem = PurePosixPath(str(row["path"])).stem
+            if not stem or row["title"] != stem:
+                continue
+            found.setdefault((row["server_id"], row["series_item_id"]), {
+                "server_id": row["server_id"],
+                "item_id": row["series_item_id"],
+                "tmdb_id": row["tmdb_id"],
+            })
+        return list(found.values())
 
     def latest_emby_sync(self) -> Optional[str]:
         row = self.conn.execute(

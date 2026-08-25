@@ -6,7 +6,7 @@ import uuid
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from app.db import StrmOrphanRepo
 from app.pipeline_store import iso, utcnow
@@ -1474,7 +1474,9 @@ class JobCenter:
         summary = await scrape_many(
             MetadataScraper(tmdb), targets, root, force=force, on_progress=report,
         )
-        await self._refresh_after_scrape(metadata.get("embyItemId"), force=force)
+        await self._refresh_after_scrape(
+            metadata.get("embyItemId"), summary["changed"], targets, force=force,
+        )
         done = f"更新 {summary['written']} 个，跳过 {summary['skipped']} 个"
         # Say it only when it happened: a clean library would otherwise read
         # "清理 0 个" on every sweep.
@@ -1485,7 +1487,12 @@ class JobCenter:
             raise RuntimeError(f"{summary['errors']} 个条目刮削失败")
 
     async def _refresh_after_scrape(
-        self, emby_item_id: Optional[str], *, force: bool = False
+        self,
+        emby_item_id: Optional[str],
+        changed: Sequence[Dict[str, Any]] = (),
+        handled: Sequence[Dict[str, Any]] = (),
+        *,
+        force: bool = False,
     ) -> None:
         """Tell Emby to re-read the sidecars we just wrote.
 
@@ -1503,7 +1510,7 @@ class JobCenter:
             await self._refresh_library(
                 mappings[0]["server_id"], str(emby_item_id),
                 metadata_mode="FullRefresh", image_mode="FullRefresh",
-                replace_images=True,
+                recursive=True, replace_metadata=True, replace_images=True,
             )
             return
         seen = set()
@@ -1515,6 +1522,42 @@ class JobCenter:
             await self._refresh_library(
                 mapping["server_id"], mapping["library_id"],
                 metadata_mode="Default", image_mode="Default", recursive=True,
+            )
+        await self._replace_stale_emby_metadata(changed, handled)
+
+    async def _replace_stale_emby_metadata(
+        self, changed: Sequence[Dict[str, Any]], handled: Sequence[Dict[str, Any]],
+    ) -> None:
+        """Force Emby to drop what it guessed in favour of the NFO beside it.
+
+        The library pass above asks only for what is *missing*, which is the
+        right default -- but an item Emby already named after its own file has
+        nothing missing, so that pass leaves the filename showing forever.  Two
+        kinds of item need the stronger mode, and both are scoped to a single
+        series or movie so nothing else in the library is touched:
+
+        * one whose sidecars we just wrote, since the item may predate them;
+        * one whose episode titles are still verbatim copies of their filenames,
+          which is how a scrape that lost the race with Emby's own indexing
+          repairs itself on the next run.
+        """
+        targets: Dict[Tuple[str, str], None] = {}
+        for entry in changed:
+            item = self.pipeline.snapshots.media_by_tmdb(
+                int(entry["tmdbId"]), str(entry.get("kind") or "") or None,
+            )
+            if item:
+                targets[(item["server_id"], str(item["emby_item_id"]))] = None
+        stale = self.pipeline.snapshots.series_named_after_files(
+            [int(entry["tmdbId"]) for entry in handled]
+        )
+        for entry in stale:
+            targets[(entry["server_id"], str(entry["item_id"]))] = None
+        for server_id, item_id in targets:
+            await self._refresh_library(
+                server_id, item_id,
+                metadata_mode="FullRefresh", image_mode="Default",
+                recursive=True, replace_metadata=True,
             )
 
     async def _refresh_library(self, server_id: str, target_id: str, **options: Any) -> None:

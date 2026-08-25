@@ -762,3 +762,39 @@ def test_pipeline_store_edge_paths_and_snapshot_keyset_pagination(tmp_path):
     assert latest_page_tv["latestEpisodeNumber"] == 16
     assert latest_page_tv["latestEpisodeSource"] == "tmdb"
     assert snapshots.latest_episode(100) == {"season": 2, "episode": 16, "source": "tmdb"}
+
+
+def test_snapshot_spots_an_episode_emby_named_after_its_own_file(tmp_path):
+    conn = database(tmp_path)
+    snapshots = SnapshotStore(conn)
+    def episode(number, title, name):
+        return {
+            "id": f"episode-{number}", "library_id": "lib-tv",
+            "series_item_id": "emby-b", "season_item_id": "season-1",
+            "emby_item_id": f"emby-episode-{number}", "tmdb_id": 100,
+            "season": 1, "episode": number, "title": title,
+            "path": f"/vol1/Media/剧集/某剧 (2024) {{tmdb-100}}/Season 1/{name}",
+        }
+    snapshots.replace_emby_snapshot(
+        "emby-1",
+        [{
+            "id": "media-b", "library_id": "lib-tv", "library_name": "剧集",
+            "emby_item_id": "emby-b", "tmdb_id": 100, "title": "某剧", "kind": "tv",
+        }],
+        [
+            # 真集名：和文件名毫无关系。
+            episode(1, "所有妖怪都得死", "某剧.2024.S01E01.第1集.2160p.strm"),
+            # 只去掉了扩展名的文件名——Emby 从没读过我们写在旁边的 NFO。
+            episode(2, "某剧.2024.S01E02.第2集.2160p", "某剧.2024.S01E02.第2集.2160p.strm"),
+            # 集名恰好是文件名的一部分，不是全部：仍算正常。
+            episode(3, "第3集", "某剧.2024.S01E03.第3集.strm"),
+        ],
+    )
+
+    assert snapshots.series_named_after_files([100]) == [
+        {"server_id": "emby-1", "item_id": "emby-b", "tmdb_id": 100},
+    ]
+    # 同一部剧多集中招只出一条，问的是别的剧或者什么都不问时一条都不出。
+    assert snapshots.series_named_after_files([999]) == []
+    assert snapshots.series_named_after_files([]) == []
+    conn.close()

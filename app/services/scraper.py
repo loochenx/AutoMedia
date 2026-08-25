@@ -366,7 +366,11 @@ async def scrape_many(
     on_progress: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Scrape a batch, counting outcomes instead of failing on the first error."""
-    written = skipped = errors = removed = 0
+    skipped = errors = removed = 0
+    # Which entries actually gained new sidecars, not just how many.  Emby will
+    # not re-read an NFO on its own once it has named an item, so the caller
+    # needs the identities to aim a forced refresh at them.
+    changed: List[Dict[str, Any]] = []
     total = len(targets)
     for index, target in enumerate(targets, 1):
         try:
@@ -380,7 +384,7 @@ async def scrape_many(
                 season["written"] or season["removed"] for season in seasons
             )
             if result["nfo"] or result["images"] or touched:
-                written += 1
+                changed.append(target)
             else:
                 skipped += 1
         except Exception:
@@ -390,7 +394,8 @@ async def scrape_many(
             on_progress(index, total)
         await asyncio.sleep(0)
     return {
-        "written": written,
+        "written": len(changed),
+        "changed": changed,
         "skipped": skipped,
         "errors": errors,
         "removed": removed,
