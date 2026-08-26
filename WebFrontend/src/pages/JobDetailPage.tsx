@@ -46,7 +46,9 @@ export function JobDetailPage() {
       <div className="detail-stack">
         <div className="detail-hero">
           <Status value={job.state} label={stateLabel(job.state)} />
-          <strong>{pipelineStageLabel(job.stage)}</strong>
+          {/* 媒体任务下面就跟着步骤条，阶段名在那儿写得更清楚；只有没有步骤条的
+              系统作业才需要标题下面这一行来交代自己走到哪了。 */}
+          {job.kind !== "media_pipeline" && <strong>{pipelineStageLabel(job.stage)}</strong>}
           <p>{job.functionLabel || "系统作业"}</p>
         </div>
         {job.error && (
@@ -65,10 +67,12 @@ export function JobDetailPage() {
             {job.providerMessage && <><span>最近结果</span><strong>{job.providerMessage}</strong></>}
             {(job.transferUrl || job.shareUrl) && <><span>{job.transferType === "ed2k" ? "电驴地址" : job.transferType === "magnet" ? "磁力地址" : "转存地址"}</span><strong className="break-all">{job.transferUrl || job.shareUrl}</strong></>}
             {job.transferType === "share" && job.accessCode && <><span>访问码</span><strong>{job.accessCode}</strong></>}
-            <span>临时目录</span><strong>{job.targetDir || "未选择"}</strong>
-            <span>已等待</span><strong>{formatDuration(job.elapsedSeconds)}</strong>
-            <span>下次检查</span><strong>{formatTime(job.nextCheckAt)}</strong>
-            <span>共享季包</span><strong>{job.sharedTransfer ? `${job.relatedEpisodeCount || 0} 集共用一次转存` : "单集转存"}</strong>
+            {/* 这几项都可能没有值，写成「未选择 / — / 单集转存」只是把空行占满，
+                读的人还得先分辨哪几行是真的。没有就不占地方。 */}
+            {job.targetDir && <><span>临时目录</span><strong>{job.targetDir}</strong></>}
+            {job.elapsedSeconds != null && <><span>已等待</span><strong>{formatDuration(job.elapsedSeconds)}</strong></>}
+            {job.nextCheckAt && <><span>下次检查</span><strong>{formatTime(job.nextCheckAt)}</strong></>}
+            {job.sharedTransfer && <><span>共享季包</span><strong>{`${job.relatedEpisodeCount || 0} 集共用一次转存`}</strong></>}
           </div>
         </section>}
         {job.kind === "media_pipeline" && <PipelineSteps current={job.pipelineState} />}

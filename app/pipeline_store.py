@@ -7,8 +7,8 @@ from pathlib import PurePosixPath
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from app.domain import (
-    SETTLED_STATE_SQL, STATE_LABELS, TRANSITIONS, TaskState, resource_share_hash,
-    canonical_share_url, resource_url_hash,
+    SETTLED_STATE_SQL, STATE_LABELS, TRANSITIONS, TaskState, advancing_events,
+    resource_share_hash, canonical_share_url, resource_url_hash,
     resource_url_with_access, transfer_label, transfer_type_for_url,
 )
 
@@ -576,10 +576,26 @@ class PipelineStore:
         )
 
     def events(self, task_id: str) -> List[Dict[str, Any]]:
-        rows = self.conn.execute(
+        return self._render_events(task_id, self._event_rows(task_id))
+
+    def progress_events(self, task_id: str) -> List[Dict[str, Any]]:
+        """The timeline as the detail page reads it: only where the task moved.
+
+        The full log is the audit trail and stays available; this is the part
+        worth reading.  The filter runs on the raw cursor so a task that waited
+        a month never builds the rows it is about to throw away.
+        """
+        return self._render_events(
+            task_id, advancing_events(self._event_rows(task_id))
+        )
+
+    def _event_rows(self, task_id: str) -> Any:
+        return self.conn.execute(
             "SELECT * FROM pipeline_event WHERE task_id = ? ORDER BY created_at ASC",
             (task_id,),
-        ).fetchall()
+        )
+
+    def _render_events(self, task_id: str, rows: Any) -> List[Dict[str, Any]]:
         transfer = self.conn.execute(
             """SELECT transfer.url AS transfer_url,
                       candidate.url AS candidate_url,

@@ -89,6 +89,59 @@ ACTIVE_STATES = tuple(
 )
 
 
+# The enum above is declared in the order a task walks the pipeline, so its own
+# positions are the forward order.  The three states that end a task -- or take
+# it out of the pipeline entirely -- carry no position on purpose: arriving at
+# one of them is news whatever came before it.
+PIPELINE_PROGRESS: Dict[str, int] = {
+    state.value: position
+    for position, state in enumerate(TaskState)
+    if state not in {TaskState.ADOPTED, TaskState.FAILED, TaskState.CANCELLED}
+}
+
+
+def _progress_of(event: Any, key: str) -> Optional[int]:
+    """How far along the pipeline one end of a transition sits, if it sits on it."""
+    try:
+        value = event[key]
+    except (KeyError, IndexError):
+        return None
+    return PIPELINE_PROGRESS.get(str(value or ""))
+
+
+def advancing_events(events: Iterable[Any]) -> List[Any]:
+    """The events where the task actually moved, dropping the idle spin.
+
+    A task with nothing to download re-enters ``pending_search -> searching ->
+    waiting_resource -> pending_search`` on every scheduler pass, and a wait of
+    a few weeks leaves tens of thousands of rows that all say the same thing:
+    still waiting.  Adjacent-row dedup cannot see it -- the cycle never repeats
+    a row next to itself -- but a high-water mark can: a lap of the loop ends
+    where it started, so none of it clears the mark.
+
+    Kept: any step past the furthest point reached so far, anything entering or
+    leaving the pipeline (failure, cancellation, adoption, and the retry that
+    walks back out of them), and the last event, so the list always ends where
+    the task stands right now.  Leaving the pipeline resets the mark, because a
+    retry is a fresh run and its way forward is worth watching again.
+    """
+    kept: List[Any] = []
+    mark = -1
+    last: Any = None
+    for event in events:
+        last = event
+        to_position = _progress_of(event, "to_state")
+        if to_position is None or _progress_of(event, "from_state") is None:
+            kept.append(event)
+            mark = -1
+        elif to_position > mark:
+            kept.append(event)
+            mark = to_position
+    if last is not None and (not kept or kept[-1] is not last):
+        kept.append(last)
+    return kept
+
+
 TRANSITIONS = {
     TaskState.PENDING_SEARCH: {TaskState.SEARCHING, TaskState.CANCELLED},
     TaskState.SEARCHING: {

@@ -605,6 +605,57 @@ def test_completed_transfer_lookup_is_scoped_like_the_reuse_it_feeds(tmp_path):
     assert store.completed_transfer_for(url, "drive-1", "/115暂存") is None
 
 
+def test_a_long_wait_shows_only_where_the_task_moved(tmp_path):
+    conn = database(tmp_path)
+    sub = subscription()
+    SubscriptionRepo(conn).add(sub)
+    store = PipelineStore(conn)
+    task, _ = store.create_task(sub, 1, 3)
+
+    # 一集迟迟没有资源，调度器每过一轮就把它重推一遍：检索 → 等待资源 → 待检索。
+    # 等上一个月就是上万条「还在等」，而任务从头到尾没往前挪过一步。
+    for _ in range(40):
+        store.transition(task["id"], TaskState.SEARCHING, "search", "开始检索")
+        store.transition(task["id"], TaskState.WAITING_RESOURCE, "search", "暂无可用资源")
+        store.transition(task["id"], TaskState.PENDING_SEARCH, "search", "等待下一轮检索")
+
+    # 审计用的全量日志一条不少，详情页读的是另一份。
+    assert len(store.events(task["id"])) == 121
+    assert [event["to_state"] for event in store.progress_events(task["id"])] == [
+        TaskState.PENDING_SEARCH.value,     # 建任务
+        TaskState.SEARCHING.value,          # 第一圈是真的在往前走
+        TaskState.WAITING_RESOURCE.value,
+        TaskState.PENDING_SEARCH.value,     # 末条永远保留：它就是此刻的位置
+    ]
+
+
+def test_a_retry_puts_the_task_back_on_the_timeline(tmp_path):
+    conn = database(tmp_path)
+    sub = subscription()
+    SubscriptionRepo(conn).add(sub)
+    store = PipelineStore(conn)
+    task, _ = store.create_task(sub, 1, 3)
+    store.transition(task["id"], TaskState.SEARCHING, "search", "开始检索")
+    store.transition(task["id"], TaskState.PENDING_TRANSFER, "search", "已选定资源")
+    store.transition(task["id"], TaskState.TRANSFERRING, "transfer", "转存进行中")
+    store.fail(task["id"], "transfer", "provider_error", "115 拒绝了这次转存", True,
+               TaskState.PENDING_TRANSFER)
+    store.retry(task["id"])
+    store.transition(task["id"], TaskState.TRANSFERRING, "transfer", "重新转存")
+
+    # 失败和重试不在流水线的顺序上，它们本身就是要看的那几条。重试之后的转存回到
+    # 了走过的位置，但那是新的一轮——不能因为「没比上次更远」就被当成空转吃掉。
+    assert [event["to_state"] for event in store.progress_events(task["id"])] == [
+        TaskState.PENDING_SEARCH.value,
+        TaskState.SEARCHING.value,
+        TaskState.PENDING_TRANSFER.value,
+        TaskState.TRANSFERRING.value,
+        TaskState.FAILED.value,
+        TaskState.PENDING_TRANSFER.value,
+        TaskState.TRANSFERRING.value,
+    ]
+
+
 def test_domain_helpers_and_state_classification_cover_edge_cases():
     assert normalize_resource_url("HTTPS://EXAMPLE.COM/a?b=2&a=1#fragment") == (
         "https://example.com/a?a=1&b=2"

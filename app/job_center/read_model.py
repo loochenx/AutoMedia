@@ -797,7 +797,7 @@ class JobReadModel:
                     "shareHash": event.get("shareHash"),
                     "createdAt": event["created_at"],
                 }
-                for event in self.pipeline.store.events(task_id)
+                for event in self.pipeline.store.progress_events(task_id)
             ],
             "children": [],
             "relatedTasks": [],

@@ -1,6 +1,15 @@
 import { pipelineStageLabel } from "../uiLabels";
 
-const pipeline = ["pending_search", "searching", "waiting_resource", "awaiting_selection", "pending_transfer", "transferring", "pending_organize", "organizing", "pending_strm", "generating_strm", "pending_emby", "awaiting_emby", "completed"];
+// 13 个状态摊成 13 个格子，每格只剩几十像素，读出来的是「待转存」和「转存中」
+// 的区别——而这两个是同一件事。按阶段合成 5 段，一段里的「待办 / 进行中」归拢
+// 到一起，进度条才回到它该回答的问题：走到哪一步了。
+const phases: { stage: string; states: string[] }[] = [
+  { stage: "search", states: ["pending_search", "searching", "waiting_resource", "awaiting_selection"] },
+  { stage: "transfer", states: ["pending_transfer", "transferring"] },
+  { stage: "organize", states: ["pending_organize", "organizing"] },
+  { stage: "strm", states: ["pending_strm", "generating_strm"] },
+  { stage: "emby", states: ["pending_emby", "awaiting_emby", "completed"] },
+];
 
 export function childTypeLabel(type?: string) {
   return ({
@@ -32,8 +41,14 @@ export function jobDetailUrl(jobId: string) {
 }
 
 export function PipelineSteps({ current }: { current?: string }) {
-  const index = pipeline.indexOf(current || "");
-  return <ol className="stepper">{pipeline.map((step, position) => <li className={position <= index ? "done" : ""} key={step}>{pipelineStageLabel(step)}</li>)}</ol>;
+  const index = phases.findIndex((phase) => phase.states.includes(current || ""));
+  // 入库那一段的最后一个状态就是终点，走到它整条才算走完。
+  const finished = current === "completed";
+  const stepClass = (position: number) => {
+    if (finished || position < index) return "done";
+    return position === index ? "current" : "";
+  };
+  return <ol className="stepper">{phases.map((phase, position) => <li className={stepClass(position)} key={phase.stage}>{pipelineStageLabel(phase.stage)}</li>)}</ol>;
 }
 
 export function formatTime(value?: string) {
