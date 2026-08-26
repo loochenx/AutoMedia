@@ -18,6 +18,8 @@ from app.migrations.v40_transfer_phase_backfill import VERSION as VERSION_V40
 from app.migrations.v40_transfer_phase_backfill import apply as apply_v40
 from app.migrations.v42_clean_proxy_poster_paths import VERSION as VERSION_V42
 from app.migrations.v42_clean_proxy_poster_paths import apply as apply_v42
+from app.migrations.v49_auto_select_parked_tasks import VERSION as VERSION_V49
+from app.migrations.v49_auto_select_parked_tasks import apply as apply_v49
 
 
 def test_legacy_tmdb_key_is_migrated_and_files_are_private(tmp_path, monkeypatch):
@@ -216,5 +218,66 @@ def test_v42_clears_poster_paths_that_point_back_at_our_own_proxy():
     }
     assert conn.execute(
         "SELECT COUNT(*) FROM schema_migration WHERE version = ?", (VERSION_V42,)
+    ).fetchone()[0] == 1
+    conn.close()
+
+
+def test_v49_only_reruns_selection_for_tasks_that_never_chose_a_source():
+    """选源改成自动取第一名之后，之前停在待人工选源的那批要能自己动起来。
+
+    状态机没有从待人工选源退回待检索的边，所以已经停在那儿的任务享受不到新规
+    则。这里退回的只能是「从没选过、也没试过转存」的那些——带着尝试次数或已选
+    候选的是转存失败退回来的，自动重选大概率原地撞上同一个失败。
+    """
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    Database.run_migrations(conn)
+    conn.execute("DELETE FROM schema_migration WHERE version = ?", (VERSION_V49,))
+    conn.execute(
+        """INSERT INTO subscription(id, tmdb_id, kind, title, created_at)
+           VALUES('sub', 259537, 'tv', '仙逆', '2026-08-20T00:00:00+00:00')"""
+    )
+    conn.executemany(
+        """INSERT INTO pipeline_task(
+               id, subscription_id, tmdb_id, media_kind, title, season, episode,
+               state, attempt_count, selected_candidate_id, forced_candidate_id,
+               created_at, updated_at
+           ) VALUES(?, 'sub', 259537, 'tv', '仙逆', 1, ?, ?, ?, ?, ?,
+                    '2026-08-20T00:00:00+00:00', '2026-08-20T00:00:00+00:00')""",
+        [
+            ("never-chose", 151, "awaiting_selection", 0, None, None),
+            ("transfer-failed", 152, "awaiting_selection", 2, None, None),
+            ("已选过", 153, "awaiting_selection", 0, "cand-a", None),
+            ("人工指定", 154, "awaiting_selection", 0, None, "cand-b"),
+            ("等资源", 155, "waiting_resource", 0, None, None),
+        ],
+    )
+    apply_v49(conn)
+
+    states = {
+        row["id"]: row["state"]
+        for row in conn.execute("SELECT id, state FROM pipeline_task")
+    }
+    assert states == {
+        "never-chose": "pending_search",
+        "transfer-failed": "awaiting_selection",
+        "已选过": "awaiting_selection",
+        "人工指定": "awaiting_selection",
+        "等资源": "waiting_resource",
+    }
+    # 退回去的那条要能被 worker 立刻捡起来，并且在时间线上交代自己为什么动了。
+    woken = conn.execute(
+        "SELECT next_run_at, lease_until FROM pipeline_task WHERE id = 'never-chose'"
+    ).fetchone()
+    assert woken["next_run_at"] and woken["lease_until"] is None
+    events = conn.execute(
+        "SELECT task_id, from_state, to_state FROM pipeline_event"
+    ).fetchall()
+    assert [(row["task_id"], row["from_state"], row["to_state"]) for row in events] == [
+        ("never-chose", "awaiting_selection", "pending_search"),
+    ]
+    assert conn.execute(
+        "SELECT COUNT(*) FROM schema_migration WHERE version = ?", (VERSION_V49,)
     ).fetchone()[0] == 1
     conn.close()

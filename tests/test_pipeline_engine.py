@@ -75,6 +75,23 @@ def movie_subscription(identifier="movie-sub"):
     }
 
 
+def park_at_manual_selection(engine, task, subscription):
+    """把任务摆到待人工选源，带着一份完整的候选快照。
+
+    ``_search`` 现在一律自动选排序第一名，不再有停在这里的路径。人工选源这个
+    状态本身还在——转存失败会退回来，人也可以自己点刷新——所以要测它就得自己
+    把状态摆好，而不是指望检索停下来。
+    """
+
+    engine.store.replace_candidates(
+        task["id"], engine._local_catalog_candidates(task, subscription)
+    )
+    engine.store.transition(task["id"], TaskState.SEARCHING, "search", "开始检索")
+    return engine.store.transition(
+        task["id"], TaskState.AWAITING_SELECTION, "search", "等待人工确认",
+    )
+
+
 def test_selected_event_uses_current_cdn_share_url_with_access_code(tmp_path):
     conn, engine = engine_for(tmp_path)
     subscription = movie_subscription("canonical-event")
@@ -1254,7 +1271,7 @@ def test_new_structured_resource_refreshes_stale_manual_candidates_locally(tmp_p
         )
     engine.resources.classify_for_subscription(subscription)
     task, _ = engine.store.create_task(subscription, 1, 6)
-    asyncio.run(engine._search(task))
+    park_at_manual_selection(engine, task, subscription)
     assert engine.store.get_task(task["id"])["state"] == TaskState.AWAITING_SELECTION.value
     assert len(engine.store.candidates(task["id"])) == 2
 
@@ -1296,7 +1313,7 @@ def test_empty_refresh_keeps_the_candidates_the_chooser_is_showing(tmp_path):
         )
     engine.resources.classify_for_subscription(subscription)
     task, _ = engine.store.create_task(subscription, 1, 6)
-    asyncio.run(engine._search(task))
+    park_at_manual_selection(engine, task, subscription)
     assert engine.store.get_task(task["id"])["state"] == TaskState.AWAITING_SELECTION.value
     assert len(engine.store.candidates(task["id"])) == 2
 
@@ -1342,6 +1359,52 @@ def test_periodic_resource_refresh_has_twenty_outbound_query_budget(tmp_path):
     ).fetchone()[0]
     assert skipped == 5
     assert conn.execute("SELECT COUNT(*) FROM transfer_job").fetchone()[0] == 0
+    conn.close()
+
+
+def test_search_takes_the_top_ranked_candidate_instead_of_asking(tmp_path):
+    """同一集有好几个字幕组发布时，检索不再停下来等人点一下。
+
+    排序已经排出了第一名：画质在前，发布时间是平局的裁判。旧的判据是「候选恰好
+    只有一条」，于是资源越多越走不动——三条一模一样的 nyaa 磁力，人也只能凭卡
+    片上看不出差别的信息随手挑一个。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = {
+        "id": "auto-pick", "title": "仙逆", "original_title": "仙逆",
+        "tmdb_id": 259537, "season": 1, "kind": "tv", "enabled": True,
+        "start_episode": 1, "category": "剧集", "aliases": "",
+    }
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "telegram", "仙逆 S01E151 1080p", "https://115.com/s/pick-sd",
+        source_key="tg:pick-sd", source_name="频道甲",
+        published_at="2026-08-20T00:00:00+00:00",
+    )
+    engine.resources.ingest(
+        "telegram", "仙逆 S01E151 2160p", "https://115.com/s/pick-4k-old",
+        source_key="tg:pick-4k-old", source_name="频道乙",
+        published_at="2026-08-21T00:00:00+00:00",
+    )
+    engine.resources.ingest(
+        "telegram", "仙逆 S01E151 2160p", "https://115.com/s/pick-4k-new",
+        source_key="tg:pick-4k-new", source_name="频道丙",
+        published_at="2026-08-22T00:00:00+00:00",
+    )
+    engine.resources.classify_for_subscription(subscription)
+    task, _ = engine.store.create_task(subscription, 1, 151)
+
+    asyncio.run(engine._search(task))
+
+    current = engine.store.get_task(task["id"])
+    assert current["state"] == TaskState.PENDING_TRANSFER.value
+    assert len(engine.store.candidates(task["id"])) == 3
+    selected = engine.store.selected_candidate(task["id"])
+    # 4K 压过 1080p，两个 4K 之间取发布时间更新的那一版。
+    assert selected["url"] == "https://115.com/s/pick-4k-new"
+    # 界面上排第一的必须就是被选中的那一条，否则「为什么是它」讲不通。
+    assert engine.store.candidates(task["id"])[0]["id"] == selected["id"]
     conn.close()
 
 

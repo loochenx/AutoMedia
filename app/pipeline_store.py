@@ -881,8 +881,12 @@ class PipelineStore:
                LEFT JOIN resource_link_health health ON health.url_hash = candidate.url_hash
                LEFT JOIN resource_origin origin ON origin.id = candidate.origin_id
                WHERE candidate.task_id = ?
+               -- 自动选源取的就是这一列的第一条，界面上排在最前的那张卡片必须
+               -- 是同一条，否则「为什么选了它」在页面上讲不通。发布时间是排序
+               -- 里真正的平局裁判：画质和来源数相同时取最新的一版。
                ORDER BY high_confidence DESC, quality_score DESC,
-                        source_count DESC, created_at ASC""",
+                        source_count DESC, COALESCE(candidate.published_at, '') DESC,
+                        created_at ASC""",
             (task_id,),
         ).fetchall()
         result = []

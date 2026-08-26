@@ -757,15 +757,15 @@ class PipelineEngine:
                 "资源库暂无已结构化且覆盖目标季集的资源；可在订阅详情预热或在资源库完成分类",
             )
             return
-        high = [item for item in candidates if item["high_confidence"]]
-        if len(high) == 1:
-            self.store.set_fields(task["id"], attempt_count=0)
-            self.store.select_candidate(task["id"], high[0]["id"])
-        else:
-            self.store.transition(
-                task["id"], TaskState.AWAITING_SELECTION, "search",
-                "候选资源需要人工确认", {"attempt_count": 0},
-            )
+        # 名次是算出来的：画质、来源数、发布时间依次决定，可信度在
+        # structured_search 里做最后一道兜底。既然排序已经排出了第一名，就没有
+        # 再请人确认一遍的道理。
+        # 旧的 len(high) == 1 也从来不是在筛可信度——结构化候选的
+        # high_confidence 一律为真——它筛的只是「候选恰好只有一条」。于是同一集
+        # 有两个字幕组发布，反倒比只有一个源更走不动：资源在库里，任务却停在
+        # 待人工选源上等一次点击。
+        self.store.set_fields(task["id"], attempt_count=0)
+        self.store.select_candidate(task["id"], candidates[0]["id"])
 
     def _local_catalog_candidates(
         self,
