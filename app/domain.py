@@ -530,6 +530,43 @@ _RESOURCE_EPISODE_RE = re.compile(
     r"(?:s\s*0*(\d{1,2})\s*)?e\s*0*(\d{1,3})\b|第\s*0*(\d{1,3})\s*[集话]",
     re.I,
 )
+_RESOURCE_CHINESE_EPISODE_RE = re.compile(r"第\s*0*(\d{1,3})\s*[集话]")
+_RESOURCE_CHINESE_SEASON_RE = re.compile(r"第\s*([一二三四五六七八九十]{1,3})\s*季")
+_CHINESE_DIGITS = {
+    "一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+    "六": 6, "七": 7, "八": 8, "九": 9,
+}
+
+
+def _chinese_number(value: str) -> Optional[int]:
+    """Read a season number spelled out in Chinese, up to 九十九.
+
+    Seasons never run high enough to need the full numeral grammar, so this
+    covers 一..九, 十, and 十N / N十 / N十M only — anything else returns None
+    rather than a guess.
+    """
+
+    if value in _CHINESE_DIGITS:
+        return _CHINESE_DIGITS[value]
+    if "十" not in value:
+        return None
+    head, _, tail = value.partition("十")
+    if (head and head not in _CHINESE_DIGITS) or (tail and tail not in _CHINESE_DIGITS):
+        return None
+    return _CHINESE_DIGITS.get(head, 1) * 10 + _CHINESE_DIGITS.get(tail, 0)
+# 字幕组的命名习惯和网盘帖完全是两套：季号从来不写，集号跟在破折号后面
+# （``仙逆 Xian Ni - 153``）或者写成 ``EP155``。这两种写法一条都没被认出来，
+# 所以从 nyaa 抓回来的更新在选源那里是不存在的——资源躺在库里，任务却停在
+# 「等待资源」。只在常规写法一个集号都没给出时才拿它兜底。
+# 破折号前面紧挨着数字的，是 ``4K 1-49`` 这样的集数范围，不是集号——把它读成
+# 「只有第 49 集」会给一个整季包贴上单集的标签。范围写法交给上面的范围规则，
+# 它认不出来就宁可留空，也好过标错。
+_RESOURCE_ANIME_EPISODE_RE = re.compile(
+    r"\bep\s*0*(\d{1,3})\b|(?<!\d)(?<!\d\s)[-–—]\s*0*(\d{1,3})\s*(?=[\[(]|$)",
+    re.I,
+)
+# 破折号后面跟的三位数不一定是集号，画质标记也长这样。
+_RESOURCE_ANIME_EPISODE_FALSE_FRIENDS = {240, 360, 480, 576, 720}
 _RESOURCE_FULL_SEASON_RE = re.compile(r"(?:全|完结)\s*(\d{1,3})\s*[集话]", re.I)
 _RESOURCE_EXPLICIT_FULL_SEASON_RE = re.compile(
     r"(?:(?:\bs\s*0*(\d{1,2})\b)|(?:第\s*(\d{1,2})\s*季))"
@@ -584,11 +621,23 @@ def parse_resource_structure(value: str) -> ResourceStructure:
         )
         if explicit_episode_season:
             default_season = int(explicit_episode_season.group(1))
+    # 「第二季」和「第 2 季」是同一句话，只是网盘帖里前者更常见。之前只认阿拉伯
+    # 数字，於是「百年孤独 第二季 更07集」的季号整个落空，被下面的兜底当成第一
+    # 季——第二季的更新就这样记到了第一季的覆盖里。
+    if default_season is None:
+        chinese_season = _RESOURCE_CHINESE_SEASON_RE.search(raw)
+        if chinese_season:
+            default_season = _chinese_number(chinese_season.group(1))
     up_to_matches = list(_RESOURCE_UP_TO_EPISODE_RE.finditer(raw))
     # Chinese resource posts commonly use “更182集” / “更新至第182集”
     # without an explicit season.  Treat that as the first season's cumulative
     # coverage; “年番4” is an arc label, not a TMDB season marker.
     if default_season is None and up_to_matches:
+        default_season = 1
+    # 「第 19 话」和「更 182 集」是同一类中文写法，季号一样从不写出来。后者
+    # 早就兜底到第一季了，前者却连集号一起丢掉——单集帖因此在覆盖表里是空的，
+    # 而没有季号的资源在 classify 那一步会被整条跳过。
+    if default_season is None and _RESOURCE_CHINESE_EPISODE_RE.search(raw):
         default_season = 1
     grouped: dict[int, set[int]] = {}
     group_kinds: dict[int, str] = {}
@@ -651,6 +700,17 @@ def parse_resource_structure(value: str) -> ResourceStructure:
         number = english_episode or chinese_episode
         if resolved_season and number:
             grouped.setdefault(resolved_season, set()).add(int(number))
+            group_kinds.setdefault(resolved_season, "episodes")
+
+    if not any(grouped.values()):
+        for match in _RESOURCE_ANIME_EPISODE_RE.finditer(raw):
+            if overlaps_url(match.span()):
+                continue
+            number = int(match.group(1) or match.group(2))
+            if not number or number in _RESOURCE_ANIME_EPISODE_FALSE_FRIENDS:
+                continue
+            resolved_season = default_season or 1
+            grouped.setdefault(resolved_season, set()).add(number)
             group_kinds.setdefault(resolved_season, "episodes")
 
     for match in _RESOURCE_EXPLICIT_FULL_SEASON_RE.finditer(raw):

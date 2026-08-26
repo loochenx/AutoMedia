@@ -17,6 +17,7 @@ from app.migrations.v20_resource_origin_dedupe import collapse_duplicate_origins
 from app.migrations.v29_115_share_aliases import apply as apply_v29_aliases
 from app.migrations.v39_unified_resource_types import apply as apply_v39_types, _type_for_url
 from app.migrations.v44_ed2k_link_repair import VERSION as V44_VERSION, apply as apply_v44
+from app.migrations.v48_fansub_episode_backfill import apply as apply_v48
 from app.pipeline_store import PipelineStore, iso
 from app.resource_catalog import ResourceCatalog
 from app.services.pansou import ResourceHit
@@ -163,6 +164,130 @@ def test_resource_structure_supports_cumulative_chinese_episode_marker():
 
     updated = parse_resource_structure("凡人修仙传（2026）更新至第182集")
     assert updated.coverage_groups[0].episodes[-1] == 182
+
+
+def test_fansub_naming_yields_an_episode_even_without_a_season(tmp_path):
+    """字幕组从不写季号，而没有季号的资源在 classify 那一步会被整条跳过。
+
+    「更 182 集」早就兜底到第一季了，「第 19 话」却把集号一起丢掉；``EP155``
+    和 ``仙逆 Xian Ni - 153`` 更是连剧名都没认出来。结果是 nyaa 抓回来的更新
+    躺在资源库里，绑定为 0、覆盖表为空，选源看不见它——任务只能一直停在
+    「等待资源」，看上去像是没有片源。
+    """
+
+    for raw, episode in [
+        ("[Doomdos] - 将夜 - 第19话 - [4K BILIBILI COM WEB-DL]", 19),
+        ("[Shridhuu][1080p] Renegade Immortal - 仙逆 (Xian Ni) - EP155", 155),
+        ("[Shridhuu]Renegade Immortal - 仙逆 Xian NI - 153", 153),
+        ("[BonoboSubs][4k]Renegade Immortal - 仙逆 Xian Ni - 151", 151),
+    ]:
+        parsed = parse_resource_structure(raw)
+        assert parsed.season == 1, raw
+        assert parsed.episodes == (episode,), raw
+
+    # 破折号后面的三位数不一定是集号，画质标记也长这样。
+    assert parse_resource_structure("某片 1080p - 720").episodes == ()
+    # 常规写法照旧，兜底只在一个集号都没认出来时才接手。
+    assert parse_resource_structure("📺 电视剧：吞噬星空 (2020) - S01E228").episodes == (228,)
+    assert parse_resource_structure("某剧 第 2 季 全 12 集").season == 2
+
+
+def test_an_episode_range_is_not_read_as_its_last_episode(tmp_path):
+    """``4K 1-49`` 是集数范围，不是第 49 集。
+
+    破折号后面接数字的写法，字幕组用来写集号，网盘帖用来写范围。分不清就会
+    把一个整季包标成单集——那比留空更糟：选源会拿它去补一集，而真正缺的
+    四十八集在覆盖表里依旧不存在，还没人看得出标错了。破折号前面紧挨着数字
+    时一律不认，让范围规则去管。
+    """
+
+    for raw in ["沧元图 (2023) 4K 1-49", "沧元图 (2023) 第二季1-2（含第一季）"]:
+        assert parse_resource_structure(raw).episodes == (), raw
+    # 前面不是数字的，仍然是集号。
+    assert parse_resource_structure("[Shridhuu]Renegade Immortal - 仙逆 Xian NI - 153").episodes == (153,)
+
+
+def test_a_season_spelled_out_in_chinese_is_still_a_season(tmp_path):
+    """「第二季」和「第 2 季」是同一句话，网盘帖里前者更常见。
+
+    只认阿拉伯数字时，「百年孤独 第二季 更07集」的季号整个落空，被「更 N 集」
+    的兜底当成第一季——第二季的更新就这样记进了第一季的覆盖里，而第一季看上去
+    还是齐的。
+    """
+
+    parsed = parse_resource_structure("名称：百年孤独 第二季(2026)【更07集】【NF.1080p】")
+    assert parsed.season == 2
+    assert parsed.episodes == tuple(range(1, 8))
+    assert parse_resource_structure("某剧 第十季 全12集").season == 10
+    assert parse_resource_structure("某剧 第十二季 更3集").season == 12
+    # 季号只到两位数，再往上的写法宁可不认，也不猜。
+    assert parse_resource_structure("某剧 第千季 更3集").season == 1
+
+
+def test_a_fansub_release_reaches_task_selection(tmp_path):
+    """解析只是第一步；没有季号的资源连绑定都建不起来。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "nyaa", "[Doomdos] - 将夜 - 第19话 - [4K BILIBILI COM WEB-DL]",
+        "magnet:?xt=urn:btih:" + "b" * 40,
+        source_key="plugin:nyaa", source_name="plugin:nyaa",
+    )
+    subscription = {
+        "id": "sub-fansub", "tmdb_id": 9941, "kind": "tv",
+        "title": "将夜", "season": 1, "aliases": "", "enabled": True,
+    }
+    assert catalog.classify_for_subscription(subscription) == 1
+    assert [row["coverage_kind"] for row in catalog.structured_search(9941, "tv", 1, 19)]
+    assert catalog.structured_search(9941, "tv", 1, 18) == []
+
+
+def test_v48_reparses_the_titles_the_old_parser_gave_up_on(tmp_path):
+    """已经入库的那批资源存的是旧结果，新解析器不会自己回头看它们。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    fansub, _ = catalog.ingest(
+        "nyaa", "[Doomdos] - 将夜 - 第19话 - [4K]",
+        "magnet:?xt=urn:btih:" + "c" * 40, source_key="plugin:nyaa",
+    )
+    intact, _ = catalog.ingest(
+        "telegram", "📺 电视剧：吞噬星空 (2020) - S01E228",
+        "https://115.com/s/v48-intact", source_key="tg:gimy115",
+    )
+    # 回到升级前的样子：v48 没跑过，这条资源的季号和集号都是空的。
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = 'v48_fansub_episode_backfill'"
+        )
+        connection.execute(
+            """UPDATE resource_origin SET structured_season = NULL,
+               structured_episodes_json = '[]' WHERE resource_id = ?""",
+            (fansub,),
+        )
+        connection.execute(
+            "DELETE FROM resource_origin_coverage WHERE origin_id IN"
+            " (SELECT id FROM resource_origin WHERE resource_id = ?)",
+            (fansub,),
+        )
+        apply_v48(connection)
+
+    row = connection.execute(
+        """SELECT structured_season, structured_episodes_json FROM resource_origin
+           WHERE resource_id = ?""", (fansub,),
+    ).fetchone()
+    assert row["structured_season"] == 1
+    assert json.loads(row["structured_episodes_json"]) == [19]
+    assert connection.execute(
+        """SELECT season, episode FROM resource_origin_coverage WHERE origin_id IN
+           (SELECT id FROM resource_origin WHERE resource_id = ?)""", (fansub,),
+    ).fetchall()[0]["episode"] == 19
+    # 旧解析器读得懂的条目一个字都不许改。
+    assert json.loads(connection.execute(
+        "SELECT structured_episodes_json FROM resource_origin WHERE resource_id = ?",
+        (intact,),
+    ).fetchone()["structured_episodes_json"]) == [228]
 
 
 def test_resource_structure_removes_telegram_metadata_from_display_title():
