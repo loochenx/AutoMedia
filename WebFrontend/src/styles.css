@@ -130,6 +130,8 @@ p { line-height: 1.55; }
 .status { display: inline-flex; width: max-content; align-items: center; white-space: nowrap; padding: 4px 8px; border-radius: 99px; color: #b7bec8; background: #262b33; font-size: 10px; font-weight: 700; }
 .status-ok, .status-complete, .status-completed, .status-succeeded { color: #a8e0c2; background: #173127; }
 .status-failed, .status-error, .status-permanent_invalid, .status-ERROR { color: #f0afb3; background: #3b2023; }
+/* waiting_resource 故意不列在下面任何一条里：它既不是警告也不是错误，
+   就用 .status 的中性灰。等的是资源入库，不是等人来救。 */
 .status-warning, .status-waiting_user, .status-awaiting_selection, .status-partial, .status-missing, .status-WARNING { color: #f0d19c; background: #382d1c; }
 .status-running, .status-searching, .status-transferring, .status-importing, .status-subscribed { color: #aac6ff; background: #1c2c49; }
 /* Sits above the subscription list now, so it lines up with the list rather

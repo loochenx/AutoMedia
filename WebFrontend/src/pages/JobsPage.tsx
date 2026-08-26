@@ -37,7 +37,9 @@ function JobProgress({ job }: { job: JobSummary }) {
       </div>
     );
   }
-  if (!partial) return null;
+  // 等待资源停在第 2 阶段是因为它压根没开始，不是因为它走到了那里。
+  // 「已处理 2/11 阶段」在这里只是一个会被读成进度的常数。
+  if (!partial || job.state === "waiting_resource") return null;
   const stopped = job.state === "cancelled" ? "取消前完成" : job.state === "failed" ? "中断于" : "已处理";
   return <p className="job-progress-note">{stopped} {current}/{total} {unit}</p>;
 }
@@ -264,7 +266,13 @@ export function JobsPage() {
             <article className="job-card" key={job.id}>
               <button className="job-card-main" onClick={() => navigate(jobDetailUrl(job.id))}>
                 <div className="job-title"><Status value={job.state} label={stateLabel(job.state)} /><strong>{job.title}</strong></div>
-                <p>{job.functionLabel || "任务"} · {pipelineStageLabel(job.stage)} · {sourceLabel(job.source)}</p>
+                {/* 阶段名跟左边的状态徽标重复时就不再说第二遍
+                    （「等待资源」的卡片曾经写着「检索 · 等待资源」）。 */}
+                <p>{[
+                  job.functionLabel || "任务",
+                  pipelineStageLabel(job.stage) === stateLabel(job.state) ? "" : pipelineStageLabel(job.stage),
+                  sourceLabel(job.source),
+                ].filter(Boolean).join(" · ")}</p>
                 {/* Surfacing the reason here saves opening every failed job to
                     find out whether it was a timeout, a backoff or a real error.
                     Some failures carry only a code, which still says more than

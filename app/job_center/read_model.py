@@ -73,14 +73,14 @@ class JobReadModel:
         result = {
             module: {
                 "queued": 0, "running": 0, "waitingUser": 0,
-                "waitingRetry": 0, "failed": 0,
+                "waitingResource": 0, "waitingRetry": 0, "failed": 0,
             }
             for module in MODULES
         }
         functions = {
             function: {
                 "queued": 0, "running": 0, "waitingUser": 0,
-                "waitingRetry": 0, "failed": 0,
+                "waitingResource": 0, "waitingRetry": 0, "failed": 0,
             }
             for function in FUNCTIONS
         }
@@ -111,6 +111,7 @@ class JobReadModel:
         for row in pipeline_rows:
             key = {
                 "waiting_user": "waitingUser",
+                "waiting_resource": "waitingResource",
                 "waiting_retry": "waitingRetry",
             }.get(row["state_group"], row["state_group"])
             if key in result["media"]:
@@ -128,6 +129,7 @@ class JobReadModel:
                 continue
             key = {
                 "waiting_user": "waitingUser",
+                "waiting_resource": "waitingResource",
                 "waiting_retry": "waitingRetry",
             }.get(row["state"], row["state"])
             if key in result[row["module"]]:
@@ -361,8 +363,9 @@ class JobReadModel:
             f"CASE {column} "
             "WHEN 'waiting_user' THEN 0 WHEN 'failed' THEN 1 "
             "WHEN 'running' THEN 2 WHEN 'queued' THEN 3 "
-            "WHEN 'waiting_retry' THEN 4 WHEN 'succeeded' THEN 5 "
-            "WHEN 'completed' THEN 5 WHEN 'cancelled' THEN 6 ELSE 99 END"
+            "WHEN 'waiting_retry' THEN 4 WHEN 'waiting_resource' THEN 5 "
+            "WHEN 'succeeded' THEN 6 "
+            "WHEN 'completed' THEN 6 WHEN 'cancelled' THEN 7 ELSE 99 END"
         )
 
     @staticmethod
@@ -722,8 +725,12 @@ class JobReadModel:
             state = "failed"
         elif pipeline_state == "cancelled":
             state = "cancelled"
-        elif pipeline_state in {"awaiting_selection", "waiting_resource"}:
+        elif pipeline_state == "awaiting_selection":
             state = "waiting_user"
+        elif pipeline_state == "waiting_resource":
+            # 资源库一条候选都没匹配上，卡片上没有任何人能点的东西。说成
+            # 「等待人工」是在催一件人做不了的事——见 PIPELINE_STATE_SQL。
+            state = "waiting_resource"
         elif task.get("next_run_at"):
             state = "waiting_retry"
         elif task.get("lease_until") or pipeline_state in {

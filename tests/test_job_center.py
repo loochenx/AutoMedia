@@ -393,6 +393,52 @@ def test_recent_index_never_reschedules_itself_into_the_past(tmp_path):
     assert datetime.fromisoformat(job["next_run_at"]) > utcnow()
 
 
+def test_waiting_for_a_resource_is_not_waiting_for_a_person(tmp_path):
+    """「等待资源」和「待人工选源」曾经共用一个状态，界面上都叫「等待人工」。
+
+    可 ``waiting_resource`` 的意思是资源库一条候选都没匹配上，卡片能给的只有
+    取消和查看订阅——催的是一件人做不了的事。资源一旦入库并完成分类，
+    ``wake_waiting_resources`` 自己会把它叫醒，没有人需要为它做什么。
+    """
+
+    connection = database(tmp_path)
+    subscription = {
+        "id": "sub-waiting-resource", "title": "缺资源的剧", "tmdb_id": 10002,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    SubscriptionRepo(connection).add(subscription)
+    pipeline = PipelineStore(connection)
+    parked, _ = pipeline.create_task(subscription, 1, 7)
+    pipeline.transition(parked["id"], TaskState.SEARCHING, "search", "检索")
+    pipeline.transition(
+        parked["id"], TaskState.WAITING_RESOURCE, "search", "资源库暂无覆盖本集的资源",
+    )
+    chooser, _ = pipeline.create_task(subscription, 1, 8)
+    pipeline.transition(chooser["id"], TaskState.SEARCHING, "search", "检索")
+    pipeline.transition(
+        chooser["id"], TaskState.AWAITING_SELECTION, "search", "等待人工",
+    )
+    read = JobReadModel(connection, SimpleNamespace(store=pipeline), JobStore(connection))
+
+    items = {row["domainTaskId"]: row for row in read.list(module="media")["items"]}
+    assert items[parked["id"]]["state"] == "waiting_resource"
+    assert items[chooser["id"]]["state"] == "waiting_user"
+    # 两条都没有人工选源可点，但只有一条是真的在等人。
+    assert items[parked["id"]]["canSelectCandidate"] is False
+    assert read.detail(f"media:{parked['id']}")["state"] == "waiting_resource"
+
+    # 首页的「需要处理」只数真正需要人动手的：等待资源不进这个数。
+    summary = read.summary()
+    assert summary["modules"]["media"]["waitingResource"] == 1
+    assert summary["modules"]["media"]["waitingUser"] == 1
+    assert summary["attentionCount"] == 1
+
+    # 状态筛选要认得这个新值，否则「等待资源」这一档在接口上不存在。
+    only = read.list(module="media", state="waiting_resource")["items"]
+    assert [row["domainTaskId"] for row in only] == [parked["id"]]
+
+
 def test_media_pipeline_is_adapted_without_copying(tmp_path):
     connection = database(tmp_path)
     subscription = {

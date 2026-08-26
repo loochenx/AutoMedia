@@ -157,8 +157,9 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
           running: 2,
           queued: 3,
           waiting_retry: 4,
-          succeeded: 5,
-          cancelled: 6,
+          waiting_resource: 5,
+          succeeded: 6,
+          cancelled: 7,
         };
         return rank[a.state] - rank[b.state];
       }),
@@ -208,7 +209,8 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
                       value={item.progress?.percent ?? undefined}
                     />
                   </button>
-                  {["failed", "waiting_user"].includes(item.state) && (
+                  {/* 等待资源可以一等好几天，浮窗上留一个能收起来的叉。 */}
+                  {["failed", "waiting_user", "waiting_resource"].includes(item.state) && (
                     <button
                       className="icon-button"
                       aria-label="从浮窗隐藏"

@@ -26,8 +26,8 @@ def create_router(services: Any) -> APIRouter:
         }:
             raise HTTPException(400, "任务功能无效")
         if state and state not in {
-            "queued", "running", "waiting_user", "waiting_retry",
-            "succeeded", "failed", "cancelled",
+            "queued", "running", "waiting_user", "waiting_resource",
+            "waiting_retry", "succeeded", "failed", "cancelled",
         }:
             raise HTTPException(400, "任务状态无效")
         return services.job_read_model.list(

@@ -2,6 +2,7 @@ export const stateLabels: Record<string, string> = {
   queued: "排队中",
   running: "执行中",
   waiting_user: "等待人工",
+  waiting_resource: "等待资源",
   waiting_retry: "等待重试",
   succeeded: "成功",
   completed: "已完成",

@@ -2,6 +2,8 @@ export type JobState =
   | "queued"
   | "running"
   | "waiting_user"
+  // 等着资源入库，不是等着人。见 job_center/constants.py 的 PIPELINE_STATE_SQL。
+  | "waiting_resource"
   | "waiting_retry"
   | "succeeded"
   // Media pipeline rows keep their own vocabulary through the job read model.

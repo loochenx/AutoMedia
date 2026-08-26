@@ -14,7 +14,9 @@ from app.security import redact_sensitive
 
 logger = logging.getLogger("job_center")
 
-ACTIVE_STATES = {"queued", "running", "waiting_user", "waiting_retry"}
+ACTIVE_STATES = {
+    "queued", "running", "waiting_user", "waiting_resource", "waiting_retry",
+}
 TERMINAL_STATES = {"succeeded", "failed", "cancelled"}
 MODULES = ("media", "resources", "sync", "system")
 FUNCTIONS = ("search", "transfer", "organize", "strm", "emby", "sync", "system")
@@ -48,14 +50,17 @@ FUNCTION_LABELS = {
     "sync": "同步与索引",
     "system": "系统作业",
 }
+# 排在最前的是「你不动它就不会动」的两种：等人选源、已经失败。等待资源排在
+# 运行与排队之后——它会自己等到资源出现，没有人需要为它做什么。
 STATE_ORDER = {
     "waiting_user": 0,
     "failed": 1,
     "running": 2,
     "queued": 3,
     "waiting_retry": 4,
-    "succeeded": 5,
-    "cancelled": 6,
+    "waiting_resource": 5,
+    "succeeded": 6,
+    "cancelled": 7,
 }
 
 PIPELINE_STAGE_INDEX = {
@@ -104,7 +109,12 @@ STAGE_FUNCTIONS = {
 PIPELINE_STATE_SQL = """
 CASE
   WHEN state = 'failed' THEN 'failed'
-  WHEN state IN ('awaiting_selection', 'waiting_resource') THEN 'waiting_user'
+  -- 「等待资源」和「待人工选源」是两件事，此前挤在同一个状态里，界面上一律
+  -- 写成「等待人工」。可资源库里根本没有候选，卡片也只给得出取消和查看订阅
+  -- ——催的是一件人做不了的事。它等的是资源入库，资源一到 wake_waiting_resources
+  -- 自己会把它叫醒。
+  WHEN state = 'awaiting_selection' THEN 'waiting_user'
+  WHEN state = 'waiting_resource' THEN 'waiting_resource'
   WHEN next_run_at IS NOT NULL THEN 'waiting_retry'
   WHEN state IN (
     'searching', 'transferring', 'organizing',
