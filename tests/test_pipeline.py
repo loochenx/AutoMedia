@@ -96,6 +96,37 @@ def test_flat_temp_directory_file_is_read_by_its_leading_episode_number():
     assert EpisodeFileMatcher.score("/将夜/Season 02/005.mkv", 1, 5) == 0
 
 
+def test_fansub_filenames_are_read_the_way_the_resource_titles_already_are():
+    """字幕组的文件名，``parse_resource_structure`` 认得，文件匹配这一侧不认。
+
+    真实事故：11 集从 nyaa 自动选源、磁力下载全部成功，文件就躺在 /MediaTemp
+    里，任务却整批倒在「未找到与本任务季集明确匹配的视频文件」。两种写法各占
+    一半——中文集号被当成了季号，破折号后面的集号根本没有规则去读。
+    """
+
+    # ``第19话`` 是集号。旧的季号探测器读成「第 19 季」，第 1 季的任务因此被
+    # 一票否决。
+    assert EpisodeFileMatcher.score(
+        "/MediaTemp/[Doomdos] - 将夜 - 第19话 - [4K BILIBILI COM WEB-DL].mp4", 1, 19
+    ) == 65
+    assert EpisodeFileMatcher.score(
+        "/MediaTemp/[Doomdos] - 将夜 - 第19话 - [4K].mp4", 1, 18
+    ) == 0
+    # 集号跟在破折号后面，季号一个字不写。
+    assert EpisodeFileMatcher.score(
+        "/MediaTemp/[Shridhuu][4k] Renegade Immortal - 仙逆 Xian NI - 153.mkv", 1, 153
+    ) == 60
+    assert EpisodeFileMatcher.score(
+        "/MediaTemp/[BonoboSubs][4k]Renegade Immortal - 仙逆 Xian Ni - 151.mkv", 1, 152
+    ) == 0
+    # 破折号前面是数字的，是集数范围，不是集号；``720`` 这类是画质标记。
+    assert EpisodeFileMatcher.score("/MediaTemp/仙逆 4K 1-49.mkv", 1, 49) == 0
+    assert EpisodeFileMatcher.score("/MediaTemp/仙逆 4K - 720.mkv", 1, 720) == 0
+    # 写明了别的季，两种写法都照样一票否决。
+    assert EpisodeFileMatcher.score("/将夜/Season 02/[Doomdos] - 第19话.mp4", 1, 19) == 0
+    assert EpisodeFileMatcher.score("/仙逆/第2季/Xian Ni - 153.mkv", 1, 153) == 0
+
+
 def test_candidate_quality_respects_subscription_preferences():
     preferred = CandidateQuality.score(
         "测试剧集 S01E03 2160p Dolby Vision HEVC", "4K", "Dolby Vision,HEVC"

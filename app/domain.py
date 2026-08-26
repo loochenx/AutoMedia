@@ -995,6 +995,11 @@ class CandidateQuality:
         return {**metadata, "quality_score": score}
 
 
+# 破折号后面跟的数字不一定是集号，画质标记也长这样。跟
+# ``_RESOURCE_ANIME_EPISODE_FALSE_FRIENDS`` 是同一份名单，理由也是同一个。
+_ANIME_EPISODE_FALSE_FRIENDS = {240, 360, 480, 576, 720}
+
+
 class EpisodeFileMatcher:
     """Scores a single video file against a season/episode task.
 
@@ -1031,10 +1036,17 @@ class EpisodeFileMatcher:
 
         # Do not accept an episode-only marker when the path explicitly names a
         # different season.
+        # 「第19话」是集号，不是第 19 季。旧写法把 ``第`` 和 ``s``/``season`` 归
+        # 成一条分支，后面跟任意非数字就算数，于是每一个中文集号都被读成了一个
+        # 季号——``[Doomdos] - 将夜 - 第19话`` 声称自己是第 19 季，第 1 季的任务
+        # 一律在这里被判零分。``第`` 要成季号，后面必须真的写着「季」。
         seasons = {
             int(value)
-            for match in re.finditer(r"(?:season|s|第)\s*0*(\d{1,2})(?:\s*季|\D)", source, re.I)
-            for value in [match.group(1)]
+            for match in re.finditer(
+                r"\b(?:season|s)\s*0*(\d{1,2})(?:\s*季|\D)|第\s*0*(\d{1,2})\s*季",
+                source, re.I,
+            )
+            for value in [match.group(1) or match.group(2)]
         }
         if seasons and season not in seasons:
             return 0
@@ -1045,6 +1057,20 @@ class EpisodeFileMatcher:
         if any(re.search(pattern, source, re.I) for pattern in episode_only):
             return 75 if season in seasons else 65
 
+        stem = unicodedata.normalize(
+            "NFKC", value.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        ).strip().lower()
+
+        # 字幕组把集号挂在破折号后面（``仙逆 Xian Ni - 153``），季号一个字都不
+        # 写。``parse_resource_structure`` 已经学会读这种写法，文件名这一侧却没
+        # 有——于是资源进得了库、选得中源、下得回来，最后倒在「未找到匹配文件」
+        # 上。判据跟 ``_RESOURCE_ANIME_EPISODE_RE`` 保持一致：破折号前面不能是
+        # 数字（``4K 1-49`` 是集数范围），后面必须就到词尾或者一个方括号。
+        if episode not in _ANIME_EPISODE_FALSE_FRIENDS and re.search(
+            rf"(?<!\d)(?<!\d\s)[-–—]\s*0*{episode}\s*(?=[\[(]|$)", stem
+        ):
+            return 60
+
         # 115 receives a share into one flat temporary directory, so a file that
         # sat under "凡人修仙传/年番4/" inside the share arrives as "182 4K.mp4"
         # with every bit of series and season context stripped off.  Read the
@@ -1054,7 +1080,6 @@ class EpisodeFileMatcher:
         # above, so no season marker is required here.  The number has to be
         # followed by a separator or the end of the stem: "4K" and "1080p" are
         # tags, not episode labels.
-        stem = value.rsplit("/", 1)[-1].rsplit(".", 1)[0].strip()
         claimed = re.match(r"0*(\d{1,4})(?:[\s._\-\[\]()]|$)", stem)
         if claimed and int(claimed.group(1)) == episode:
             return 50
