@@ -93,7 +93,8 @@ test.beforeEach(async ({ page }) => {
 
 test("订阅详情是二级页面，可从列表进入并返回", async ({ page }) => {
   await page.goto("/subscriptions");
-  await page.getByRole("button", { name: "查看详情" }).click();
+  // 列表是海报墙，整张卡片就是入口——没有单独的「查看详情」按钮可点。
+  await page.getByRole("button", { name: "将夜" }).click();
 
   await expect(page).toHaveURL(/\/subscriptions\/sub-1$/);
   await expect(page.getByRole("heading", { level: 1, name: "将夜" })).toBeVisible();
