@@ -1186,9 +1186,32 @@ class PipelineStore:
         result.pop("_access_code", None)
         return result
 
+    def completed_transfer_for(
+        self, url: str, drive_id: str, target_dir: str,
+    ) -> Optional[Dict[str, Any]]:
+        """The finished receive this resource already has on this drive.
+
+        A season pack is received once and read many times, so a sibling
+        episode is meant to find this record and take its own file out of
+        it.  Whether the record still answers a given task is not something
+        this layer can tell -- the caller matches it against the task and
+        decides, see `find_or_create_transfer(reuse_completed=...)`.
+        """
+        row = self.conn.execute(
+            """SELECT id FROM transfer_job
+               WHERE COALESCE(share_hash, url_hash) = ? AND drive_id = ?
+                 AND target_dir = ? AND transfer_type = ? AND state = 'completed'
+               ORDER BY updated_at DESC LIMIT 1""",
+            (
+                resource_share_hash(url), drive_id, target_dir,
+                transfer_type_for_url(url),
+            ),
+        ).fetchone()
+        return self.get_transfer(row["id"]) if row else None
+
     def find_or_create_transfer(
         self, task_id: str, url: str, drive_id: str, target_dir: str,
-        *, reuse_unconfirmed_failure: bool = True,
+        *, reuse_unconfirmed_failure: bool = True, reuse_completed: bool = True,
     ) -> Dict[str, Any]:
         digest = resource_url_hash(url)
         share_digest = resource_share_hash(url)
@@ -1212,7 +1235,7 @@ class PipelineStore:
                      AND transfer.drive_id = ? AND transfer.target_dir = ?
                      AND transfer.transfer_type = ?
                      AND (
-                       transfer.state = 'completed' OR (
+                       (? = 1 AND transfer.state = 'completed') OR (
                        transfer.state = 'failed' AND (
                          EXISTS (
                              SELECT 1 FROM resource_item item
@@ -1240,7 +1263,10 @@ class PipelineStore:
                      )
                    ORDER BY CASE transfer.state WHEN 'completed' THEN 0 ELSE 1 END,
                             transfer.updated_at DESC LIMIT 1""",
-                (share_digest, drive_id, target_dir, transfer_type),
+                (
+                    share_digest, drive_id, target_dir, transfer_type,
+                    int(reuse_completed),
+                ),
             ).fetchone()
         now = iso()
         with self.conn:

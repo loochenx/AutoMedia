@@ -978,6 +978,9 @@ class PipelineEngine:
             # unresolved failure is audit history and must not be selected as
             # the replacement receive job.
             reuse_unconfirmed_failure=not bool(retry_transfer_id),
+            reuse_completed=self._completed_transfer_answers(
+                task, candidate["transfer_url"], drive["id"],
+            ),
         )
         self.store.set_fields(task["id"], retry_transfer_id=None)
         if transfer["state"] == "failed":
@@ -1153,7 +1156,13 @@ class PipelineEngine:
         self.store.transition(
             task["id"], TaskState.TRANSFERRING, "transfer",
             (
-                    (
+                # Reusing a finished season pack skips the submit block
+                # entirely, so nothing was sent to 115 just now.  Every other
+                # wording here reports on a request in flight; this one has
+                # to say that the answer was already on disk.
+                f"已复用整季{shared_action}结果，正在匹配本集文件"
+                if transfer["state"] == "completed"
+                else (
                         "115 返回已转存过，正在核验原转存"
                         if completion_term == "转存"
                         # An offline link 115 already holds was never transferred
@@ -2107,6 +2116,35 @@ class PipelineEngine:
             True, resume_state,
         )
         return False
+
+    def _completed_transfer_answers(
+        self, task: Dict[str, Any], url: str, drive_id: str,
+    ) -> bool:
+        """Whether a receive already finished still holds a file for this task.
+
+        A season pack is received once and read many times, so reusing the
+        finished record is the point: a sibling episode takes its own file
+        out of it without asking 115 for the pack again.
+
+        What must not be reused is a record whose file list was taken before
+        this episode existed.  The pack has grown since, the old snapshot has
+        nothing to offer, and the task would be told "转存进行中" -- while no
+        request was made at all -- and then fail on a search of files that
+        belong to other episodes.  Retrying lands on the same record, so the
+        loop never breaks on its own.  Answering False here sends the task
+        past the finished record to a fresh receive that really reaches 115.
+
+        Everything read here is local: the transfer row and the file list it
+        already stored.  No provider call is made to decide this.
+        """
+        transfer = self.store.completed_transfer_for(
+            url, drive_id, str(self.config.tempDir or ""),
+        )
+        if transfer is None:
+            return True
+        return bool(self._select_discovered_file(
+            task, transfer.get("discovered_files") or [], transfer,
+        ))
 
     def _select_discovered_file(
         self,

@@ -551,6 +551,60 @@ def test_manual_retry_does_not_reuse_any_older_unconfirmed_failure(tmp_path):
     assert replacement["state"] == "pending"
 
 
+def test_finished_season_pack_is_reused_by_a_sibling_episode(tmp_path):
+    conn = database(tmp_path)
+    sub = subscription()
+    SubscriptionRepo(conn).add(sub)
+    store = PipelineStore(conn)
+    first, _ = store.create_task(sub, 1, 2)
+    second, _ = store.create_task(sub, 1, 3)
+    url = "https://115.com/s/finished-pack"
+    done = store.find_or_create_transfer(first["id"], url, "drive-1", "/115暂存")
+    store.update_transfer(done["id"], state="completed")
+
+    assert store.completed_transfer_for(url, "drive-1", "/115暂存")["id"] == done["id"]
+    reused = store.find_or_create_transfer(second["id"], url, "drive-1", "/115暂存")
+    assert reused["id"] == done["id"]
+
+
+def test_a_grown_season_pack_gets_its_own_receive_instead_of_the_old_one(tmp_path):
+    """The finished record answers the episodes it holds, not the ones it never saw."""
+    conn = database(tmp_path)
+    sub = subscription()
+    SubscriptionRepo(conn).add(sub)
+    store = PipelineStore(conn)
+    first, _ = store.create_task(sub, 1, 2)
+    latecomer, _ = store.create_task(sub, 1, 9)
+    url = "https://115.com/s/growing-pack"
+    done = store.find_or_create_transfer(first["id"], url, "drive-1", "/115暂存")
+    store.update_transfer(done["id"], state="completed")
+
+    fresh = store.find_or_create_transfer(
+        latecomer["id"], url, "drive-1", "/115暂存", reuse_completed=False,
+    )
+    assert fresh["id"] != done["id"]
+    assert fresh["state"] == "pending"
+    # The pack the other episodes already rode keeps carrying them.
+    assert [item["id"] for item in store.tasks_for_transfer(done["id"])] == [first["id"]]
+
+
+def test_completed_transfer_lookup_is_scoped_like_the_reuse_it_feeds(tmp_path):
+    conn = database(tmp_path)
+    sub = subscription()
+    SubscriptionRepo(conn).add(sub)
+    store = PipelineStore(conn)
+    task, _ = store.create_task(sub, 1, 2)
+    url = "https://115.com/s/scoped-pack"
+    done = store.find_or_create_transfer(task["id"], url, "drive-1", "/115暂存")
+    store.update_transfer(done["id"], state="completed")
+
+    assert store.completed_transfer_for(url, "drive-2", "/115暂存") is None
+    assert store.completed_transfer_for(url, "drive-1", "/别的目录") is None
+    assert store.completed_transfer_for("https://115.com/s/other", "drive-1", "/115暂存") is None
+    store.update_transfer(done["id"], state="transferring")
+    assert store.completed_transfer_for(url, "drive-1", "/115暂存") is None
+
+
 def test_domain_helpers_and_state_classification_cover_edge_cases():
     assert normalize_resource_url("HTTPS://EXAMPLE.COM/a?b=2&a=1#fragment") == (
         "https://example.com/a?a=1&b=2"

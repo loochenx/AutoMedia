@@ -626,6 +626,90 @@ def test_rejected_season_share_is_submitted_once_and_reused(tmp_path, monkeypatc
     conn.close()
 
 
+def test_a_season_pack_that_grew_gets_its_own_receive_for_the_new_episode(
+    tmp_path, monkeypatch,
+):
+    """A finished pack answers the episodes it holds; the rest reach 115 again.
+
+    Production, 2026-08-24: S01E185 was selected, told 「转存分享资源进行中」and
+    failed with「未找到与本任务季集明确匹配的视频文件」in the same second.  The
+    finished receive of an earlier, shorter version of the same share had been
+    handed over without a single request being made, and every retry landed on
+    it again.
+    """
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("growing-season")
+    subscription.update({"kind": "tv", "season": 1, "tmdb_id": 903, "title": "测试剧集"})
+    engine.subscription_repo.add(subscription)
+    received, _ = engine.store.create_task(subscription, 1, 2)
+    sibling, _ = engine.store.create_task(subscription, 1, 3)
+    latecomer, _ = engine.store.create_task(subscription, 1, 9)
+    url = "https://115cdn.com/s/growing-pack?password=1234"
+    for task in (received, sibling, latecomer):
+        engine.store.replace_candidates(task["id"], [{
+            "title": "测试剧集 S01E01-",
+            "url": url,
+            "high_confidence": True,
+            "season_matched": True,
+            "episode_matched": True,
+        }])
+        engine.store.transition(task["id"], TaskState.SEARCHING, "search", "测试")
+        engine.store.select_candidate(task["id"], engine.store.candidates(task["id"])[0]["id"])
+
+    # The pack as it was received: E02 and E03, nothing beyond.
+    done = engine.store.find_or_create_transfer(received["id"], url, "drive", "/incoming")
+    engine.store.update_transfer(done["id"], state="completed", discovered_files=[
+        {"id": "f2", "name": "测试剧集.S01E02.mkv",
+         "path": "/incoming/测试剧集.S01E02.mkv", "size": 10},
+        {"id": "f3", "name": "测试剧集.S01E03.mkv",
+         "path": "/incoming/测试剧集.S01E03.mkv", "size": 10},
+    ])
+
+    monkeypatch.setattr(engine, "_pansou_check", AsyncMock(return_value={}))
+    drive_client = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="incoming"),
+        list=AsyncMock(return_value=[]),
+        offload=AsyncMock(return_value={
+            "type": "share", "provider_state": "pending",
+            "provider_receive_id": "receive-1", "target_cid": "incoming",
+            "provider_target_cid": "incoming", "provider_file_refs": [],
+        }),
+    )
+    monkeypatch.setattr(
+        engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client),
+    )
+    asyncio.run(engine._submit_transfer(engine.store.get_task(sibling["id"])))
+    asyncio.run(engine._submit_transfer(engine.store.get_task(latecomer["id"])))
+
+    # E03 is in the pack, so it rides it and nothing is sent to 115 for it.
+    sibling_after = engine.store.get_task(sibling["id"])
+    assert sibling_after["transfer_job_id"] == done["id"]
+    assert sibling_after["state"] == TaskState.TRANSFERRING.value
+    assert "已复用整季转存结果" in engine.store.events(sibling["id"])[-1]["detail"]
+
+    # E09 is not, so it gets its own receive that really reaches 115 -- rather
+    # than being told a request is in flight and failing on someone else's files.
+    late_after = engine.store.get_task(latecomer["id"])
+    assert late_after["transfer_job_id"] not in (None, done["id"])
+    assert late_after["failure_code"] is None
+    assert drive_client.offload.await_count == 1
+    assert "growing-pack" in drive_client.offload.await_args[0][0]
+    conn.close()
+
+
+def test_a_finished_pack_is_only_consulted_when_one_exists(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("pack-lookup")
+    subscription.update({"kind": "tv", "season": 1, "tmdb_id": 904, "title": "测试剧集"})
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 1, 2)
+    # No finished receive at all: the reuse gate must not stand in the way.
+    assert engine._completed_transfer_answers(
+        engine.store.get_task(task["id"]), "https://115.com/s/never-seen", "drive",
+    ) is True
+    conn.close()
+
+
 def test_directory_failure_manual_retry_resumes_only_organize(monkeypatch, tmp_path):
     conn, engine = engine_for(tmp_path)
     subscription = movie_subscription("movie-directory-retry")
