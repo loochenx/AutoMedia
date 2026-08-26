@@ -13,6 +13,7 @@ from app.services.pan115 import (
     OpenListClient,
     Pan115AccessCodeError,
     Pan115Client,
+    Pan115ShareNotReceivableError,
     Pan115ShareReceiveRejectedError,
     Pan115ShareInvalidError,
     Pan115ShareUncertainError,
@@ -936,3 +937,48 @@ def test_a_duplicate_without_a_hash_is_adopted_without_an_id():
     assert result["accepted"] is True
     assert result["provider_state"] == "already_received"
     assert result["provider_receive_id"] is None
+
+
+def test_browsable_share_that_refuses_receive_gets_its_own_error(monkeypatch):
+    """115 keeps serving the tree for a share it will not let anyone receive.
+
+    ``share/snap`` answers, ``share/receive`` comes back 4100018 for every call
+    shape.  Neither PanSou nor a read-only 115 check can see that, so the
+    receive attempt is the only place the truth is available and it has to be
+    recorded as something more specific than "we could not tell".
+    """
+
+    client = Pan115Client("drive-not-receivable", "115", {"cookie": "UID=test"})
+
+    async def request(method, url, **kwargs):
+        if url.endswith("/files/getid"):
+            return reply({"state": True, "id": "incoming"})
+        if url.endswith("/share/snap"):
+            return reply({"state": True, "data": [{"p": 0, "fid": "file-1"}]})
+        return reply({"state": False, "errno": 4100018, "error": "链接已过期"})
+
+    monkeypatch.setattr(client, "_request", request)
+    with pytest.raises(Pan115ShareNotReceivableError) as caught:
+        asyncio.run(client.offload(
+            "https://115cdn.com/s/share?password=1234", "/incoming"
+        ))
+    assert caught.value.provider_code == "4100018"
+    assert caught.value.code == "share_not_receivable"
+    # It stays recoverable: 115 never said the share was gone, so the generic
+    # handler must still catch it and nothing may retire the resource.
+    assert isinstance(caught.value, Pan115ShareUncertainError)
+    assert not isinstance(caught.value, Pan115ShareInvalidError)
+
+
+def test_validate_share_cannot_certify_a_share_it_only_browsed(monkeypatch):
+    """A snap-only check passes the very share that 4100018 refuses."""
+
+    client = Pan115Client("drive-validate-browse", "115", {"cookie": "UID=test"})
+
+    async def request(*_args, **_kwargs):
+        return reply({"state": True, "data": [{"fid": "file-1"}]})
+
+    monkeypatch.setattr(client, "_request", request)
+    assert asyncio.run(
+        client.validate_share("https://115cdn.com/s/share?password=1234")
+    )["state"] == "ok"

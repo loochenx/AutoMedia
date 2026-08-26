@@ -986,3 +986,72 @@ def test_an_offline_link_declares_the_size_of_the_file_it_stands_for():
     assert download_link_size("magnet:?xt=urn:btih:" + "a" * 40) is None
     assert download_link_size("https://mirror.invalid/file.mp4") is None
     assert download_link_size("") is None
+
+
+def test_a_share_that_refused_transfer_falls_behind_the_ones_nobody_tried(tmp_path):
+    """Suspicion has to change the running order, or it changes nothing at all.
+
+    A share that 115 browses but refuses to receive stays perfectly healthy to
+    every read-only check, so it kept its place at the head of the candidate
+    list and every task picked it again.  It sinks instead of disappearing:
+    115 never called it invalid, and an episode with a single source still
+    needs that source.
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "telegram", "沉底剧 S01E01-E12 2026 1080p",
+        "https://115.com/s/refused-pack", source_key="tg:refused",
+        source_name="先来的频道",
+    )
+    catalog.ingest(
+        "telegram", "沉底剧 S01E01-E12 2026 1080p",
+        "https://115.com/s/untried-pack", source_key="tg:untried",
+        source_name="没试过的频道",
+    )
+    subscription = {
+        "id": "sub-refused", "tmdb_id": 9931, "kind": "tv",
+        "title": "沉底剧", "season": 1, "aliases": "", "enabled": True,
+    }
+    assert catalog.classify_for_subscription(subscription) == 2
+    refused_hash = resource_share_hash("https://115.com/s/refused-pack")
+    before = [row["share_hash"] for row in catalog.structured_search(9931, "tv", 1, 3)]
+    assert len(before) == 2
+
+    catalog.mark_share_suspected(
+        refused_hash, "share_not_receivable", "115 可以浏览这个分享，但拒绝转存其中的文件",
+    )
+    after = [row["share_hash"] for row in catalog.structured_search(9931, "tv", 1, 3)]
+    assert set(after) == set(before), "疑似失效只降级，不能把来源从候选里删掉"
+    assert after[-1] == refused_hash
+
+    # 转存成功是唯一能推翻这个结论的证据；别的地方都清不掉 suspected。
+    catalog.clear_share_suspicion(refused_hash, "115 已受理转存请求")
+    assert connection.execute(
+        "SELECT suspected_state FROM resource_item WHERE share_hash = ?",
+        (refused_hash,),
+    ).fetchone()["suspected_state"] is None
+    assert connection.execute(
+        """SELECT COUNT(*) AS total FROM resource_validation_event
+           WHERE result_code = 'restored'""",
+    ).fetchone()["total"] == 1
+
+
+def test_clearing_suspicion_never_touches_a_retired_share(tmp_path):
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    resource_id, _ = catalog.ingest(
+        "telegram", "已退休剧 S01E01", "https://115.com/s/retired",
+        source_key="tg:retired",
+    )
+    catalog.mark_share_invalid(
+        resource_share_hash("https://115.com/s/retired"),
+        "share_cancelled", "分享已取消",
+    )
+    catalog.clear_share_suspicion(
+        resource_share_hash("https://115.com/s/retired"), "115 已受理转存请求",
+    )
+    assert connection.execute(
+        "SELECT permanent_state FROM resource_item WHERE id = ?", (resource_id,)
+    ).fetchone()["permanent_state"] == "share_cancelled"

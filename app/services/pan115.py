@@ -69,6 +69,22 @@ class Pan115ShareReceiveRejectedError(Pan115ShareUncertainError):
         self.provider_code = provider_code
 
 
+class Pan115ShareNotReceivableError(Pan115ShareUncertainError):
+    """115 still serves the share tree, but refuses to receive anything from it.
+
+    This is not an invalid share: ``share/snap`` keeps answering with the full
+    listing, so no read-only check can disprove it, and 115 never says the
+    share is gone.  It stays recoverable — but it is stable enough that trying
+    it again ahead of a source nobody has tried yet only spends write quota.
+    """
+
+    code = "share_not_receivable"
+
+    def __init__(self, message: str, provider_code: Optional[str] = None):
+        super().__init__(message)
+        self.provider_code = provider_code
+
+
 class Pan115DirectoryError(RuntimeError):
     """A safe, stable directory-operation error for task events and logs."""
 
@@ -115,6 +131,14 @@ PERMANENT_SHARE_MESSAGES = {
 }
 DUPLICATE_SHARE_ERRNOS = {"4100024"}
 RECEIVE_REJECTED_ERRNOS = {"4200045"}
+# 115 answers "can this be browsed" and "can this be received" from two
+# different endpoints, and they disagree: share/snap keeps serving the whole
+# tree for a share whose receive is refused with 4100018.  Observed against
+# eight different shares, every call shape — one file id, several, a folder
+# cid, with and without is_check — comes back the same, so it is a property
+# of the share and not of the request.  Give it its own name: "未明确确认失效"
+# reads as "we could not tell", and here we can.
+NOT_RECEIVABLE_ERRNOS = {"4100018"}
 
 
 def safe_share_response_code(payload: Dict[str, Any]) -> Optional[str]:
@@ -1174,6 +1198,10 @@ class Pan115Client:
                 raise Pan115ShareInvalidError("115 分享链接已明确失效或取消", failure)
             code = normalized.get("providerCode") or safe_share_response_code(r)
             suffix = f"（错误码 {code}）" if code else ""
+            if code in NOT_RECEIVABLE_ERRNOS:
+                raise Pan115ShareNotReceivableError(
+                    f"115 可以浏览这个分享，但拒绝转存其中的文件{suffix}", code
+                )
             if code in RECEIVE_REJECTED_ERRNOS:
                 raise Pan115ShareReceiveRejectedError(
                     f"115 分享接收请求被拒绝，未判定分享失效{suffix}", code
@@ -1293,7 +1321,14 @@ class Pan115Client:
         return share_code, receive_code
 
     async def validate_share(self, url: str) -> Dict[str, Any]:
-        """Read share metadata without receiving or moving any file."""
+        """Read share metadata without receiving or moving any file.
+
+        This answers "can the tree be browsed", which is a weaker question than
+        "can the files be received": 115 keeps ``share/snap`` open for shares
+        whose ``share/receive`` is refused outright.  A successful return here
+        must never be read as proof that a transfer would go through — see
+        :class:`Pan115ShareNotReceivableError`.
+        """
         share_code, receive_code = self._share_credentials(url)
         if not share_code:
             raise Pan115ShareUncertainError("无法识别 115 分享码")

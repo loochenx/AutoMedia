@@ -131,6 +131,7 @@ export const validationResultLabels: Record<string, string> = {
   share_cancelled: "分享已取消",
   share_unavailable_confirmed: "双源确认失效",
   share_receive_rejected: "115 拒绝转存",
+  share_not_receivable: "可浏览但拒绝转存",
   pansou_blocked: "预检未通过",
   access_code_invalid: "访问码无效",
   credential_invalid: "115 凭证失效",

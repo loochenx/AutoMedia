@@ -26,6 +26,7 @@ from app.services.library_sync import EmbyLibrarySyncService
 from app.services.organizer import AutoOrganizer, VIDEO_EXTENSIONS
 from app.services.pan115 import (
     CloudFile, Pan115AccessCodeError, Pan115Client, Pan115ShareInvalidError,
+    Pan115ShareNotReceivableError,
     Pan115ShareReceiveRejectedError, Pan115ShareUncertainError,
     Pan115DirectoryError,
 )
@@ -1038,6 +1039,29 @@ class PipelineEngine:
                 await self._retire_share_if_corroborated(candidate, exc.code, str(exc))
                 self._schedule_invalid_share_retry(task, str(exc))
                 return
+            except Pan115ShareNotReceivableError as exc:
+                # 分享能浏览、不能转存。PanSou 和 115 的只读检查都会说它「可用」，
+                # 所以没有任何复检能推翻它——只能把这次转存的结论记下来，让下一次
+                # 选源先去试别的来源。不判永久失效：115 没这么说过。
+                detail = str(exc)
+                self.store.update_transfer(
+                    transfer["id"], state="failed",
+                    failure_code="share_not_receivable",
+                    receive_phase="failed",
+                    provider_code=exc.provider_code,
+                    provider_message=detail,
+                    provider_terminal_at=iso(),
+                )
+                self.resources.mark_share_suspected(
+                    candidate.get("share_hash") or resource_share_hash(candidate["url"]),
+                    "share_not_receivable", detail,
+                )
+                self.store.fail(
+                    task["id"], "transfer", "share_not_receivable",
+                    f"{detail}；该来源已排到其他来源之后，重新检索时会优先换源",
+                    True, TaskState.PENDING_SEARCH,
+                )
+                return
             except Pan115ShareReceiveRejectedError as exc:
                 detail = (
                     "115 拒绝了转存请求，未判定分享失效；请确认目标目录和 Cookie 后重试"
@@ -1081,6 +1105,12 @@ class PipelineEngine:
                     True, TaskState.PENDING_SEARCH,
                 )
                 return
+            # 走到这里说明 115 受理了这次转存请求。这是唯一能证明分享可转存的
+            # 证据，之前那次失败留下的怀疑到此为止。
+            self.resources.clear_share_suspicion(
+                candidate.get("share_hash") or resource_share_hash(candidate["url"]),
+                "115 已受理转存请求",
+            )
             provider_state = str(result.get("provider_state") or "unknown")
             provider_id = str(result.get("provider_receive_id") or "").strip() or None
             provider_target = str(

@@ -14,6 +14,7 @@ from app.services.pan115 import (
     CloudFile,
     Pan115DirectoryResponseError,
     Pan115ShareInvalidError,
+    Pan115ShareNotReceivableError,
     Pan115ShareReceiveRejectedError,
 )
 import app.services.pipeline as pipeline_module
@@ -385,6 +386,66 @@ def test_a_refused_receive_alone_leaves_the_share_in_the_pool(monkeypatch, tmp_p
     assert row["permanent_state"] is None
     assert task["failure_code"] == "share_receive_rejected"
 
+
+
+def test_a_browsable_share_115_will_not_receive_is_named_and_demoted(monkeypatch, tmp_path):
+    """PanSou and 115 both say the link is fine; only the transfer knows better.
+
+    115 serves the whole tree for these shares and refuses every receive with
+    4100018, so the corroborating check would answer "ok" forever and the
+    failure was filed as "未明确确认失效" -- a message that reads as "we could
+    not tell" for a state we can tell perfectly well.  Naming it is what lets
+    the catalog put the share behind the sources nobody has tried.
+    """
+    row, task = _share_refused_by_115(
+        monkeypatch, tmp_path, "share-browse-only", "ok",
+        Pan115ShareNotReceivableError(
+            "115 可以浏览这个分享，但拒绝转存其中的文件（错误码 4100018）", "4100018",
+        ),
+    )
+    assert row["permanent_state"] is None, "115 从没说过它失效，不能永久退休"
+    assert row["suspected_state"] == "share_not_receivable"
+    assert task["failure_code"] == "share_not_receivable"
+    assert task["state"] == TaskState.FAILED.value
+    assert task["resume_state"] == TaskState.PENDING_SEARCH.value
+
+
+def test_a_share_that_transfers_again_stops_being_suspect(monkeypatch, tmp_path):
+    """Nothing else clears the demotion, so a recovered share must clear it here."""
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("share-recovers")
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou", "测试电影 Test Movie 2026 1080p",
+        "https://115.com/s/share-recovers?password=1234",
+        source_key="pipeline:share-recovers", source_name="PanSou",
+        access_code="1234",
+    )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    asyncio.run(engine._search(task))
+    candidate = engine.store.selected_candidate(task["id"])
+    engine.resources.mark_share_suspected(
+        candidate["share_hash"], "share_not_receivable", "上一次 115 拒绝转存",
+    )
+    monkeypatch.setattr(engine, "_pansou_check", AsyncMock(
+        return_value=_share_health(candidate["transfer_url"], "ok"),
+    ))
+    drive_client = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="incoming"),
+        list=AsyncMock(return_value=[]),
+        offload=AsyncMock(return_value={
+            "provider_state": "pending", "provider_receive_id": "receive-1",
+            "target_cid": "incoming", "provider_target_cid": "incoming",
+        }),
+    )
+    monkeypatch.setattr(
+        engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client),
+    )
+    asyncio.run(engine._submit_transfer(task))
+    assert conn.execute(
+        "SELECT suspected_state FROM resource_item WHERE share_hash = ?",
+        (candidate["share_hash"],),
+    ).fetchone()["suspected_state"] is None
 
 
 def test_unconfirmed_checks_are_spent_over_minutes_not_seconds(monkeypatch, tmp_path):

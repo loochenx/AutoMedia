@@ -671,6 +671,9 @@ class ResourceCatalog:
                    AND (coverage.episode = ? OR coverage.episode = 0)
             )"""
             params.extend((int(season), int(episode)))
+        # 疑似失效的资源排在最后，但仍然留在结果里：115 从来没说过它失效，
+        # 只是这一次没转存成功。沉底是为了让没试过的来源先被试到——排除掉的话，
+        # 只有单一来源的剧集会直接无源可用。
         rows = self.conn.execute(
             f"""SELECT item.*, binding.id AS binding_id, binding.match_state,
                        binding.confidence AS binding_confidence,
@@ -693,7 +696,9 @@ class ResourceCatalog:
                   AND item.permanent_state IS NULL AND origin.enabled = 1
                   AND (origin.stale_at IS NULL OR origin.stale_at > ?)
                   {coverage_clause}
-                ORDER BY binding.confidence DESC, origin.trust_score DESC,
+                ORDER BY CASE WHEN item.suspected_state IS NULL THEN 0
+                              ELSE 1 END ASC,
+                         binding.confidence DESC, origin.trust_score DESC,
                          item.last_seen_at DESC LIMIT 1000""",
             params,
         ).fetchall()
@@ -1227,6 +1232,43 @@ class ResourceCatalog:
                            ?, ?)""",
                 (
                     str(uuid.uuid4()), row["id"], code,
+                    redact_sensitive(detail)[:1000], now,
+                ),
+            )
+
+    def clear_share_suspicion(self, share_hash: str, detail: str) -> None:
+        """Retire a suspicion once the share has actually been received again.
+
+        Nothing else clears ``suspected_state``: ``restore_share`` only runs on
+        permanently retired resources.  Without this, a share demoted after one
+        refused transfer would stay demoted forever, even after 115 starts
+        accepting it again.  A completed ``share/receive`` is the only evidence
+        that settles the question, so this is the only caller.
+        """
+
+        row = self.conn.execute(
+            """SELECT id, suspected_state FROM resource_item
+               WHERE share_hash = ?""",
+            (share_hash,),
+        ).fetchone()
+        if not row or not row["suspected_state"]:
+            return
+        now = iso()
+        with self.conn:
+            self.conn.execute(
+                """UPDATE resource_item SET suspected_state = NULL,
+                   suspected_reason = NULL, suspected_at = NULL, updated_at = ?
+                   WHERE share_hash = ?""",
+                (now, share_hash),
+            )
+            self.conn.execute(
+                """INSERT INTO resource_validation_event
+                   (id, resource_id, kind, result_code, previous_state,
+                    new_state, detail, created_at)
+                   VALUES (?, ?, 'pan115_transfer', 'restored', 'suspected',
+                           NULL, ?, ?)""",
+                (
+                    str(uuid.uuid4()), row["id"],
                     redact_sensitive(detail)[:1000], now,
                 ),
             )
