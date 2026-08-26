@@ -39,7 +39,8 @@ describe("候选资源卡片", () => {
     expect(screen.getByText(/4K · 115 离线下载/)).toBeInTheDocument();
     expect(screen.getByText("已绑定 TMDB 媒体")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "原消息" })).toHaveAttribute("href", "https://t.me/vip115hot/4886");
-    expect(screen.getByText(/可信度 50/)).toBeInTheDocument();
+    // 可信度全库都是 50，摆出来只会被当成一个有含义的分数去读。
+    expect(screen.queryByText(/可信度/)).toBeNull();
 
     // The caption is present but folded away, so it cannot dominate the card.
     const details = screen.getByText("原始文案与链接").closest("details");

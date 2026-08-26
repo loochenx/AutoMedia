@@ -30,10 +30,11 @@ export function CandidateCard({ item, busy, onSelect }: { item: any; busy: boole
   const quality = [item.resolution, item.videoCodec, item.dynamicRange, item.transferLabel, coverageNote(item)]
     .filter(Boolean);
   // Channel names run long ("懒狗集中营-115/阿里/百度/迅雷/夸克 影视分享 …"), so the
-  // time and trust score are kept out of the truncated part.
+  // publish time is kept out of the truncated part.
+  // 可信度不在这里露面：全库每一条都是 50，它既没有编辑入口也不构成任何门槛，
+  // 摆在卡片上只会让人以为自己在读一个有含义的分数。后端仍拿它当排序的兜底键。
   const meta = [
     item.publishedAt ? dateTimeLabel(item.publishedAt) : "发布时间未知",
-    source.trustScore == null ? "" : `可信度 ${source.trustScore}`,
   ].filter(Boolean);
 
   return (
