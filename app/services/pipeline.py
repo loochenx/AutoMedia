@@ -2183,9 +2183,8 @@ class PipelineEngine:
         transfer: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         videos = [item for item in files if Path(item["name"]).suffix.lower() in VIDEO_EXTENSIONS]
+        titles = self._titles(self._subscription(task["subscription_id"]))
         if task["media_kind"] == "movie":
-            subscription = self._subscription(task["subscription_id"])
-            titles = self._titles(subscription)
             matched = [item for item in videos if CandidateMatcher.evaluate(
                 item.get("path") or item["name"], titles, 0, 0, "movie"
             )["high_confidence"]]
@@ -2193,8 +2192,32 @@ class PipelineEngine:
                 return max(matched, key=lambda item: int(item.get("size") or 0))
             return max(videos, key=lambda item: int(item.get("size") or 0)) if len(videos) == 1 else None
 
+        # 集号一个人当不了判据。115 把每一次离线下载都摊进同一个临时目录，两部
+        # 剧同一天更新到同一集，两个文件就会以同样的分数并列——不会选错，但会
+        # 双双出局，任务卡在「未找到匹配文件」。剧名写在文件名、上级或上上级目
+        # 录名里的那一层，先把不是这部剧的文件排掉。
+        #
+        # 只是剧名并不总在场：一份分享收下来会被摊平成 "182 4K.mp4"，剧名和季
+        # 号一个字都不剩。一个字都没提到剧名的文件仍旧只能靠集号说话——但写着
+        # 「别人」剧名的不行，那是另一部订阅的下载，集号对上也不是这一集。
+        named = [
+            item for item in videos
+            if self._path_names_series(item.get("path") or item["name"], titles)
+        ]
+        if not named:
+            others = [
+                title
+                for other in self.subscription_repo.fetch_all(include_archived=True)
+                if other["id"] != task["subscription_id"]
+                for title in self._titles(other)
+            ]
+            named = [
+                item for item in videos
+                if not self._path_names_series(item.get("path") or item["name"], others)
+            ]
+
         ranked = []
-        for item in videos:
+        for item in named:
             value = item.get("path") or item["name"]
             score = EpisodeFileMatcher.score(value, int(task["season"]), int(task["episode"]))
             if score:
@@ -2205,6 +2228,17 @@ class PipelineEngine:
             if len(winners) == 1:
                 return winners[0]
         return self._file_the_link_declares(transfer, videos)
+
+    @staticmethod
+    def _path_names_series(path: str, titles: Sequence[str]) -> bool:
+        """Whether the file name, its directory or its parent names the series.
+
+        Only those three: anything higher up is the temp root or the drive, and
+        a series name found there says nothing about this particular file.
+        """
+
+        parts = [part for part in str(path).split("/") if part][-3:]
+        return any(CandidateMatcher.title_matched(part, titles) for part in parts)
 
     @staticmethod
     def _file_the_link_declares(

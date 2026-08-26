@@ -1918,6 +1918,75 @@ def test_the_snapshot_remembers_which_file_each_row_stands_for(tmp_path):
     conn.close()
 
 
+def _mortal_journey(engine, identifier="mortal-journey"):
+    """一部剧名在这些文件名里一个字都没出现的订阅。"""
+
+    subscription = movie_subscription(identifier)
+    subscription.update({
+        "kind": "tv", "season": 1, "tmdb_id": 904, "title": "凡人修仙传",
+        "original_title": "A Record of a Mortal's Journey to Immortality",
+    })
+    engine.subscription_repo.add(subscription)
+    return identifier
+
+
+def test_a_file_naming_another_series_never_wins_on_the_episode_number(tmp_path):
+    """同一个临时目录里，剧名先说话，集号再说话。
+
+    115 把每一次离线下载都摊进同一个 ``/MediaTemp``。2026-08 的那一批里，将夜
+    更新到 14–19、仙逆更新到 151–155，集号刚好错开才各自认领成功；集号一旦撞上，
+    两个文件会以同样的分数并列、双双出局，任务卡在「未找到匹配文件」。
+    """
+
+    _, engine = engine_for(tmp_path)
+    mine = {"id": "1", "name": "[Doomdos] - 将夜 - 第19话 - [4K].mp4",
+            "path": "/MediaTemp/将夜 第19话/[Doomdos] - 将夜 - 第19话 - [4K].mp4"}
+    theirs = {"id": "2", "name": "[Shridhuu] 仙逆 Xian Ni - 19 [4k].mp4",
+              "path": "/MediaTemp/仙逆 19/[Shridhuu] 仙逆 Xian Ni - 19 [4k].mp4"}
+
+    engine.subscription_repo.add({**movie_subscription("ever-night"), "kind": "tv",
+                                  "season": 1, "tmdb_id": 905, "title": "将夜"})
+    engine.subscription_repo.add({**movie_subscription("xian-ni"), "kind": "tv",
+                                  "season": 1, "tmdb_id": 907, "title": "仙逆"})
+    task = {"media_kind": "tv", "season": 1, "episode": 19,
+            "subscription_id": "ever-night"}
+    assert engine._select_discovered_file(task, [mine, theirs]) is mine
+    # 别人的剧集号对得上也不算数：剩它一个也不选，它写着另一部订阅的剧名。
+    assert engine._select_discovered_file(task, [theirs]) is None
+
+
+def test_the_series_name_may_sit_one_or_two_directories_up(tmp_path):
+    """剧名写在上级或上上级目录名里也算数，文件名自己可以只剩集号。"""
+
+    _, engine = engine_for(tmp_path)
+    engine.subscription_repo.add({**movie_subscription("ever-night-dirs"), "kind": "tv",
+                                  "season": 1, "tmdb_id": 906, "title": "将夜"})
+    task = {"media_kind": "tv", "season": 1, "episode": 19,
+            "subscription_id": "ever-night-dirs"}
+    parent = {"id": "1", "path": "/MediaTemp/将夜/E19.mp4", "name": "E19.mp4"}
+    grandparent = {"id": "2", "path": "/将夜/Season 1/E19.mp4", "name": "E19.mp4"}
+    assert engine._select_discovered_file(task, [parent]) is parent
+    assert engine._select_discovered_file(task, [grandparent]) is grandparent
+    # 再往上就不算：那是临时根目录，说不了这个文件的事。
+    stranger = {"id": "3", "path": "/将夜/x/Season 1/E19.mp4", "name": "E19.mp4"}
+    theirs = {"id": "4", "path": "/仙逆/x/Season 1/E19.mp4", "name": "E19.mp4"}
+    assert engine._select_discovered_file(task, [stranger, theirs]) is None
+
+
+def test_a_directory_that_names_nobody_still_falls_back_to_the_episode(tmp_path):
+    """整个目录都没提剧名时，剧名筛不出信息，仍旧只能靠集号。
+
+    115 收下一份分享后会把文件摊平，剧名和季号一个字都不剩——见
+    ``test_flat_temp_directory_file_is_read_by_its_leading_episode_number``。
+    """
+
+    _, engine = engine_for(tmp_path)
+    task = {"media_kind": "tv", "season": 1, "episode": 182,
+            "subscription_id": _mortal_journey(engine, "flat-temp")}
+    stripped = {"id": "1", "path": "/MediaTemp/182 4K.mp4", "name": "182 4K.mp4"}
+    assert engine._select_discovered_file(task, [stripped]) is stripped
+
+
 def test_a_renamed_offline_file_is_found_by_the_size_its_link_declared(tmp_path):
     """115 把离线文件名里的空格吃掉后，靠链接声明的大小认回这个文件。
 
@@ -1926,7 +1995,8 @@ def test_a_renamed_offline_file_is_found_by_the_size_its_link_declared(tmp_path)
     """
 
     _, engine = engine_for(tmp_path)
-    task = {"media_kind": "tv", "season": 1, "episode": 183, "subscription_id": "x"}
+    task = {"media_kind": "tv", "season": 1, "episode": 183,
+            "subscription_id": _mortal_journey(engine)}
     mine = {"id": "1", "name": "1834K.mp4", "size": 2519122504}
     neighbour = {"id": "2", "name": "ARecordofaMortalsJourney.S01E184.mp4", "size": 2479018799}
     transfer = {
@@ -1951,7 +2021,8 @@ def test_a_name_that_still_says_the_episode_beats_a_matching_size(tmp_path):
     """名字还认得出季集时，就不该退到按大小猜。"""
 
     _, engine = engine_for(tmp_path)
-    task = {"media_kind": "tv", "season": 1, "episode": 184, "subscription_id": "x"}
+    task = {"media_kind": "tv", "season": 1, "episode": 184,
+            "subscription_id": _mortal_journey(engine)}
     named = {"id": "1", "name": "ARecordofaMortalsJourney.S01E184.mp4", "size": 111}
     same_size_as_link = {"id": "2", "name": "unrelated.mp4", "size": 2479018799}
     transfer = {

@@ -868,6 +868,20 @@ class MissingEpisodeCalculator:
 
 class CandidateMatcher:
     @staticmethod
+    def title_matched(value: str, titles: Sequence[str]) -> bool:
+        """Whether one of the subscription's titles is spelled out in ``value``.
+
+        Split out so file selection can ask the same question of a single path
+        component that candidate matching asks of a whole resource title.
+        """
+
+        normalized = normalize_title(value)
+        return any(
+            normalize_title(title) and normalize_title(title) in normalized
+            for title in titles
+        )
+
+    @staticmethod
     def evaluate(
         candidate_title: str,
         titles: Sequence[str],
@@ -875,11 +889,7 @@ class CandidateMatcher:
         episode: int,
         media_kind: str,
     ) -> Dict[str, bool]:
-        normalized_candidate = normalize_title(candidate_title)
-        title_matched = any(
-            normalize_title(title) and normalize_title(title) in normalized_candidate
-            for title in titles
-        )
+        title_matched = CandidateMatcher.title_matched(candidate_title, titles)
         if media_kind == "movie":
             return {
                 "title_matched": title_matched,
