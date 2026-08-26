@@ -17,13 +17,17 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 VERSION = "v49_auto_select_parked_tasks"
 
 
 def apply(conn: sqlite3.Connection) -> None:
-    now = datetime.now().isoformat()
+    # 库里的时间戳一律是带时区的 UTC，``next_run_at`` 更是要跟 ``acquire_next``
+    # 里的 ``iso()`` 直接做字符串比较。写成 ``datetime.now()`` 会落一个不带时区
+    # 的本地时间，容器在 UTC+8，比出来就是「八小时之后才可运行」——任务退回去
+    # 了，却整整一天不动。
+    now = datetime.now(timezone.utc).isoformat()
     rows = conn.execute(
         """SELECT id, subscription_id FROM pipeline_task
            WHERE state = 'awaiting_selection'

@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import stat
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from app.config import (
     CredentialStore,
 )
 from app.db import Database
+from app.pipeline_store import iso
 from app.migrations.v25_transfer_confirmation import apply as apply_v25
 from app.migrations.v40_transfer_phase_backfill import VERSION as VERSION_V40
 from app.migrations.v40_transfer_phase_backfill import apply as apply_v40
@@ -270,7 +272,11 @@ def test_v49_only_reruns_selection_for_tasks_that_never_chose_a_source():
     woken = conn.execute(
         "SELECT next_run_at, lease_until FROM pipeline_task WHERE id = 'never-chose'"
     ).fetchone()
-    assert woken["next_run_at"] and woken["lease_until"] is None
+    assert woken["lease_until"] is None
+    # acquire_next 拿 iso() 跟 next_run_at 做字符串比较。写成不带时区的本地时间
+    # 在 UTC+8 的容器里会大出八小时，任务退回去了却一天都轮不到它。
+    assert datetime.fromisoformat(woken["next_run_at"]).tzinfo is not None
+    assert woken["next_run_at"] <= iso()
     events = conn.execute(
         "SELECT task_id, from_state, to_state FROM pipeline_event"
     ).fetchall()
