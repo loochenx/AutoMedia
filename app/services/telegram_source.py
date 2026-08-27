@@ -755,10 +755,15 @@ class TelegramSourceService:
 
         A temporary failure leaves the job ``pending`` with a growing backoff,
         so a proxy that never comes back would keep it alive forever.  Marking
-        it failed also releases the per-channel active index: once the network
-        is fixed, syncing again starts from a clean attempt count.
+        it failed also releases the per-channel active index.
+
+        The channel itself stays ``retrying`` rather than ``error``: the point
+        is to make the outage visible in the job list, not to demand a manual
+        re-sync once the egress is back.  A fresh attempt is scheduled a full
+        backoff away, and it starts from a clean attempt count.
         """
         now = iso()
+        retry_at = iso(utcnow() + timedelta(seconds=TELEGRAM_SYNC_RETRY_DELAYS_SECONDS[-1]))
         with self.conn:
             changed = self.conn.execute(
                 """UPDATE telegram_sync_job
@@ -770,11 +775,11 @@ class TelegramSourceService:
             if changed:
                 self.conn.execute(
                     """UPDATE telegram_channel
-                       SET access_state = 'error', last_error_code = ?,
-                           last_failure_code = ?, next_retry_at = NULL,
+                       SET access_state = 'retrying', last_error_code = 'sync_retrying',
+                           last_failure_code = ?, next_retry_at = ?,
                            last_attempt_at = ?, updated_at = ?
                        WHERE id = (SELECT channel_id FROM telegram_sync_job WHERE id = ?)""",
-                    (failure_code, failure_code, now, now, job_id),
+                    (failure_code, retry_at, now, now, job_id),
                 )
         return bool(changed)
 

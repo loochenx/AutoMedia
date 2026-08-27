@@ -163,6 +163,48 @@ def test_access_code_backfill_reads_existing_origin_only(tmp_path):
     assert connection.execute("SELECT COUNT(*) FROM resource_item").fetchone()[0] == 1
 
 
+def test_abandoned_sync_leaves_the_channel_due_for_another_round(tmp_path):
+    """放弃一轮同步是为了让故障露出来，不是要人工去把频道捡回来。"""
+
+    connection = sqlite3.connect(tmp_path / "telegram.sqlite", check_same_thread=False)
+    connection.row_factory = sqlite3.Row
+    Database.run_migrations(connection)
+    now = iso()
+    with connection:
+        connection.execute(
+            """INSERT INTO telegram_channel
+               (id, channel_id, title, kind, trust_score, enabled,
+                access_state, created_at, updated_at)
+               VALUES ('channel-gone', '998877', '断线频道', 'public', 80, 1,
+                       'retrying', ?, ?)""", (now, now)
+        )
+        connection.execute(
+            """INSERT INTO telegram_sync_job
+               (id, channel_id, mode, state, priority, limit_count,
+                attempt_count, created_at, updated_at)
+               VALUES ('child-gone', 'channel-gone', 'incremental', 'pending',
+                       50, 500, 9, ?, ?)""", (now, now)
+        )
+    service = TelegramSourceService(connection, ResourceCatalog(connection))
+    assert service.abandon_sync_job("child-gone", "telegram_connection_error") is True
+    child = connection.execute(
+        "SELECT state, next_run_at FROM telegram_sync_job WHERE id = 'child-gone'"
+    ).fetchone()
+    assert child["state"] == "failed"
+    assert child["next_run_at"] is None
+    channel = connection.execute(
+        """SELECT access_state, last_failure_code, next_retry_at
+           FROM telegram_channel WHERE id = 'channel-gone'"""
+    ).fetchone()
+    # 频道留在 retrying：出口恢复后调度器自己会再排一轮，不用谁去点一下。
+    assert channel["access_state"] == "retrying"
+    assert channel["last_failure_code"] == "telegram_connection_error"
+    assert channel["next_retry_at"] > now
+    # 同一个子作业不会被放弃两次。
+    assert service.abandon_sync_job("child-gone") is False
+    connection.close()
+
+
 def test_access_code_reconcile_isolates_provider_codes_and_clears_ambiguous(tmp_path):
     connection = sqlite3.connect(tmp_path / "reconcile.sqlite", check_same_thread=False)
     connection.row_factory = sqlite3.Row

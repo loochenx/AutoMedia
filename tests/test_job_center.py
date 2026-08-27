@@ -1082,7 +1082,9 @@ def test_telegram_sync_fails_once_the_retry_budget_is_used_up(tmp_path):
                        50, 500, ?, 'telegram_connection_error', ?, ?, ?)""",
             (
                 TELEGRAM_SYNC_MAX_ATTEMPTS,
-                iso(utcnow() + timedelta(hours=6)), now, now,
+                iso(utcnow() + timedelta(hours=6)),
+                # 次数够了还不算，这一轮同步得真的卡了足够久。
+                iso(utcnow() - timedelta(hours=3)), now,
             ),
         )
 
@@ -1114,6 +1116,54 @@ def test_telegram_sync_fails_once_the_retry_budget_is_used_up(tmp_path):
         "SELECT state FROM telegram_sync_job WHERE id = 'child-dead'"
     ).fetchone()[0] == "failed"
     assert center.store.get(job_id)["state"] == "running"
+    connection.close()
+
+
+def test_telegram_sync_keeps_retrying_while_the_outage_is_still_young(tmp_path):
+    """超时重排是三十秒一轮，光数次数会把一次代理重启也判成永久故障。"""
+
+    connection = database(tmp_path)
+    now = iso()
+    with connection:
+        connection.execute(
+            """INSERT INTO telegram_channel
+               (id, channel_id, title, kind, trust_score, enabled,
+                access_state, created_at, updated_at)
+               VALUES ('channel-young', '765432', '刚断线', 'public', 50, 1,
+                       'retrying', ?, ?)""",
+            (now, now),
+        )
+        connection.execute(
+            """INSERT INTO telegram_sync_job
+               (id, channel_id, mode, state, priority, limit_count,
+                attempt_count, failure_code, next_run_at, created_at, updated_at)
+               VALUES ('child-young', 'channel-young', 'incremental', 'pending',
+                       50, 500, ?, 'telegram_connection_error', ?, ?, ?)""",
+            (
+                TELEGRAM_SYNC_MAX_ATTEMPTS + 20,
+                iso(utcnow() + timedelta(minutes=5)),
+                iso(utcnow() - timedelta(minutes=12)), now,
+            ),
+        )
+
+    abandoned = []
+
+    class Telegram:
+        def enqueue_sync(self, channel_id, mode):
+            return {"id": "child-young", "created": False}
+
+        def abandon_sync_job(self, job_id, failure_code):
+            abandoned.append(job_id)
+
+    center = JobCenter(connection, SimpleNamespace(), Telegram())
+    center.enqueue_telegram_sync("765432", "incremental")
+    acquired = center.store.acquire()
+    with pytest.raises(_JobDeferred):
+        asyncio.run(center._execute(acquired))
+    assert abandoned == []
+    assert connection.execute(
+        "SELECT state FROM telegram_sync_job WHERE id = 'child-young'"
+    ).fetchone()[0] == "pending"
     connection.close()
 
 

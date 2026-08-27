@@ -41,11 +41,15 @@ LANE_KINDS = {
 # worker; otherwise a single channel blocks Emby sync and subscription
 # reconciliation behind it.
 TELEGRAM_SYNC_TIMEOUT_SECONDS = 120
-# 连不上 Telegram 属于「暂时失败」，子作业会带着 5/15/30 分钟、1 小时、6 小时的
-# 退避一直挂着 pending，父作业跟着一路 defer——代理一旦断掉，队列里就永远躺着
-# 几个「等待中」的作业，谁也不会失败，也就没人知道索引已经停了。六次退避走完
-# 大约 14 小时，足够覆盖一次夜间抖动；再连不上就当作失败报出来。
+# 连不上 Telegram 属于「暂时失败」，子作业会带着退避一直挂着 pending，父作业跟着
+# 一路 defer——代理一旦断掉，队列里就永远躺着几个「等待中」的作业，谁也不会失败，
+# 也就没人知道索引已经停了。所以给重试记一个上限，触顶就报失败。
+#
+# 只数次数是不够的：子作业自己的退避会一路涨到六小时，但父作业每次超时都按 30 秒
+# 重排，两分钟一轮，光靠次数六轮十五分钟就触顶了——一次代理重启就要人工救。所以
+# 次数和时长要同时满足：至少试过六次，而且这一轮同步已经卡了一小时以上。
 TELEGRAM_SYNC_MAX_ATTEMPTS = 6
+TELEGRAM_SYNC_MIN_STALL_SECONDS = 3600
 FUNCTION_LABELS = {
     "search": "检索",
     "transfer": "转存",

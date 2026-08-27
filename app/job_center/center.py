@@ -35,6 +35,7 @@ from app.services.strm_plan import APPLY_SAFE, APPLY_TAKEOVER, build_plan, walk_
 
 from .constants import (
     TELEGRAM_SYNC_MAX_ATTEMPTS,
+    TELEGRAM_SYNC_MIN_STALL_SECONDS,
     TELEGRAM_SYNC_TIMEOUT_SECONDS,
     _CancelledAtCheckpoint,
     _JobDeferred,
@@ -1215,9 +1216,15 @@ class JobCenter:
         Retrying forever is the wrong answer to a broken egress: the job stays
         in the queue looking like it is merely waiting its turn, and nothing
         ever tells anyone the resource index stopped moving hours ago.
+
+        Both the count and the clock have to agree.  A timing-out sync is
+        requeued thirty seconds later, so counting alone would spend the whole
+        budget inside a quarter hour and turn a proxy restart into manual work.
         """
         attempts = int(row.get("attempt_count") or 0)
         if attempts < TELEGRAM_SYNC_MAX_ATTEMPTS:
+            return
+        if self._stalled_seconds(row) < TELEGRAM_SYNC_MIN_STALL_SECONDS:
             return
         code = str(row.get("failure_code") or "") or "telegram_unreachable"
         abandon = getattr(self.telegram, "abandon_sync_job", None)
@@ -1226,8 +1233,22 @@ class JobCenter:
         raise _JobExecutionError(
             "telegram_unreachable",
             f"连续 {attempts} 次未能连上 Telegram（{code}），已停止重试。"
-            "请检查代理到 Telegram 的出口是否可用，恢复后重新同步该频道。",
+            "请检查代理到 Telegram 的出口是否可用；出口恢复后会自动重新排期。",
         )
+
+    @staticmethod
+    def _stalled_seconds(row: Dict[str, Any]) -> float:
+        """How long this sync has been failing, measured from when it started."""
+        started = str(row.get("created_at") or "")
+        if not started:
+            return 0.0
+        try:
+            since = datetime.fromisoformat(started)
+        except ValueError:
+            return 0.0
+        if since.tzinfo is None:
+            since = since.replace(tzinfo=timezone.utc)
+        return (utcnow() - since).total_seconds()
 
     async def _index_clear(self, job: Dict[str, Any]) -> None:
         self._checkpoint(job["id"])
