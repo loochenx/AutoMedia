@@ -465,6 +465,30 @@ class JobReadModel:
         })
         return item
 
+    def pack_scan(self, job_id: str, subscription_id: str) -> Dict[str, Any]:
+        """What the pack-scan dialog is waiting on: progress, then the table.
+
+        The scan's answer lives in the job's own metadata until someone
+        confirms it, so it is read from there rather than from any resource
+        record -- a hand-pasted link never becomes one.
+        """
+
+        job = self.store.get(job_id.removeprefix("job:"))
+        if job["kind"] != "share_cherry_pick" or job["target_id"] != subscription_id:
+            raise KeyError(job_id)
+        item = self._job_item(job)
+        events = self.store.events(job["id"])
+        # 这里不回 jobId：调用方在地址里刚写过它，而前端的 api() 一见到 jobId 就把
+        # 作业塞进任务浮窗并刷新整个任务中心——每两秒一次的轮询不该带上这个副作用。
+        return {
+            "state": job["state"],
+            "progress": item["progress"],
+            # 扫描过程中界面只有这一行字可看，它就是最后一条进度事件。
+            "detail": _safe(events[-1]["detail"]) if events else None,
+            "error": item["error"],
+            "preview": json.loads(job["metadata_json"] or "{}").get("preview"),
+        }
+
     def track(self, job_ids: Iterable[str]) -> Dict[str, Any]:
         requested: List[str] = []
         for raw_id in job_ids:
@@ -788,7 +812,7 @@ class JobReadModel:
                 "pending_search", "waiting_resource", "awaiting_selection", "pending_transfer", "failed"
             },
             # 等待资源 means the catalog matched nothing at all, so there has
-            # never been anything for 人工选源 to show there.
+            # never been anything for 选源 to show there.
             "canSelectCandidate": pipeline_state == "awaiting_selection",
             "cancelRequested": False,
             "error": (

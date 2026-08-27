@@ -28,7 +28,7 @@ LANE_KINDS = {
     },
     "resources": {
         "resource_prewarm", "subscription_resource_refresh", "pansou_search",
-        "resource_link_check", "resource_permanent_recheck",
+        "resource_link_check", "resource_permanent_recheck", "share_cherry_pick",
     },
     "sync": {
         "emby_sync", "telegram_sync", "telegram_recent_index",
@@ -125,7 +125,7 @@ CASE
   -- 终态先判。走到头的任务身上常留着上一轮排期的 next_run_at，谁也不会去清它；
   -- 把 next_run_at 的分支放在前面，已入库的一集就会被报成「等待重试」。
   WHEN state IN ('adopted', 'cancelled', 'completed') THEN state
-  -- 「等待资源」和「待人工选源」是两件事，此前挤在同一个状态里，界面上一律
+  -- 「等待资源」和「待选源」是两件事，此前挤在同一个状态里，界面上一律
   -- 写成「等待人工」。可资源库里根本没有候选，卡片也只给得出取消和查看订阅
   -- ——催的是一件人做不了的事。它等的是资源入库，资源一到 wake_waiting_resources
   -- 自己会把它叫醒。

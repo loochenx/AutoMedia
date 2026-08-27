@@ -82,7 +82,7 @@ describe("订阅详情的分集定位", () => {
     expect(scrollIntoView).not.toHaveBeenCalled();
   });
 
-  it("在已定位的分集上点人工选源不再重复滚动", async () => {
+  it("在已定位的分集上点选源不再重复滚动", async () => {
     const scrollIntoView = vi.fn();
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).includes("/candidates")) return response([]);
@@ -98,7 +98,7 @@ describe("订阅详情的分集定位", () => {
 
     expect(await screen.findByText("S02E06")).toBeInTheDocument();
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: "人工选源" }));
+    fireEvent.click(screen.getByRole("button", { name: "选源" }));
     expect(await screen.findByRole("dialog", { name: "为 S02E06 选择资源" })).toBeInTheDocument();
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
   });
@@ -146,7 +146,7 @@ describe("订阅详情的分集定位", () => {
     expect(refresh?.[0]).toContain("/api/v1/tasks/task-6/candidates/refresh");
   });
 
-  it("等待资源的分集给的是重新匹配，不是打不开东西的人工选源", async () => {
+  it("等待资源的分集给的是重新匹配，不是打不开东西的选源", async () => {
     const waiting = {
       ...detail,
       episodes: [
@@ -162,8 +162,8 @@ describe("订阅详情的分集定位", () => {
     renderPage("/subscriptions/sub-1");
 
     expect(await screen.findByText("S02E08")).toBeInTheDocument();
-    // 等待资源就是「一条候选都没匹配到」，那里的人工选源只能打开一个空列表。
-    expect(screen.queryByRole("button", { name: "人工选源" })).not.toBeInTheDocument();
+    // 等待资源就是「一条候选都没匹配到」，那里的选源只能打开一个空列表。
+    expect(screen.queryByRole("button", { name: "选源" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "重新匹配" }));
 
     // 仍然没匹配到时要照直说，不能报一句「已刷新」了事。

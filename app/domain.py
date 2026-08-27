@@ -32,7 +32,7 @@ STATE_LABELS = {
     TaskState.PENDING_SEARCH: "待搜索",
     TaskState.SEARCHING: "搜索中",
     TaskState.WAITING_RESOURCE: "等待资源入库",
-    TaskState.AWAITING_SELECTION: "待人工选源",
+    TaskState.AWAITING_SELECTION: "待选源",
     TaskState.PENDING_TRANSFER: "待转存",
     TaskState.TRANSFERRING: "转存中",
     TaskState.PENDING_ORGANIZE: "待整理",

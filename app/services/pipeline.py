@@ -763,7 +763,7 @@ class PipelineEngine:
         # 旧的 len(high) == 1 也从来不是在筛可信度——结构化候选的
         # high_confidence 一律为真——它筛的只是「候选恰好只有一条」。于是同一集
         # 有两个字幕组发布，反倒比只有一个源更走不动：资源在库里，任务却停在
-        # 待人工选源上等一次点击。
+        # 待选源上等一次点击。
         self.store.set_fields(task["id"], attempt_count=0)
         self.store.select_candidate(task["id"], candidates[0]["id"])
 
@@ -820,7 +820,7 @@ class PipelineEngine:
             (item.get("share_hash"), item.get("origin_id")) for item in candidates
         }
         # A refresh that comes back empty must not wipe the snapshot the user is
-        # looking at.  待人工选源 exists precisely so a human can pick from
+        # looking at.  待选源 exists precisely so a human can pick from
         # something, the state machine has no way back to 等待资源 from there,
         # and an empty chooser is the one outcome the caller cannot act on.
         # Report the miss and leave the existing candidates alone.
@@ -1019,7 +1019,13 @@ class PipelineEngine:
                 receive_not_found_since=None, last_receive_checked_at=None, receive_check_count=0,
             )
             try:
-                result = await client.offload(candidate["transfer_url"], target_dir)
+                # 人工挑集的转存只收选中的那几个文件；空表示整个分享收下，
+                # 也就是检索流程一直以来的行为。
+                result = await client.offload(
+                    candidate["transfer_url"],
+                    target_dir,
+                    file_ids=transfer.get("selected_file_ids") or None,
+                )
             except Pan115AccessCodeError as exc:
                 if candidate.get("origin_id"):
                     self.resources.mark_origin_access_error(candidate["origin_id"], str(exc))
@@ -2336,6 +2342,88 @@ class PipelineEngine:
         except ValueError:
             return root
         return f"{root}/{identity}"
+
+    def manual_pack_gaps(self, subscription_id: str) -> List[Dict[str, Any]]:
+        """The episodes a hand-pasted pack is allowed to fill.
+
+        Only 等待资源 counts.  An episode further down the pipeline already has
+        a source and a receive of its own, and an episode the pack carries but
+        no task asks for has nowhere to land -- 115 would hand us a file the
+        organizer never looks at.
+        """
+
+        subscription = self._subscription(subscription_id)
+        titles = {
+            (int(episode["season"]), int(episode["episode"])): episode.get("title")
+            for episode in self.snapshots.cached_episodes(int(subscription["tmdb_id"]))
+        } if subscription.get("kind") == "tv" else {}
+        tasks = self.store.list_tasks(subscription_id=subscription_id, limit=1000)
+        gaps = [
+            {
+                "taskId": task["id"],
+                "season": int(task.get("season") or 0),
+                "episode": int(task.get("episode") or 0),
+                "title": titles.get(
+                    (int(task.get("season") or 0), int(task.get("episode") or 0))
+                ),
+            }
+            for task in tasks
+            if task["state"] == TaskState.WAITING_RESOURCE.value
+            and task.get("season") is not None
+            and task.get("episode") is not None
+        ]
+        gaps.sort(key=lambda item: (item["season"], item["episode"]))
+        return gaps
+
+    def commit_manual_pack(
+        self, subscription_id: str, url: str, selections: Sequence[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Queue the receive a person confirmed on the preview table.
+
+        Nothing here talks to 115.  The transfer is written in ``pending`` and
+        the episodes walk to 待转存, which is exactly the state the engine's own
+        transfer step picks up -- so the receive keeps its baseline snapshot,
+        its deadline and its failure handling instead of a second, thinner copy
+        of them living behind a request handler.
+        """
+
+        subscription = self._subscription(subscription_id)
+        wanted = {item["taskId"]: item for item in self.manual_pack_gaps(subscription_id)}
+        chosen: List[Dict[str, Any]] = []
+        for item in selections:
+            task_id = str(item.get("taskId") or "")
+            file_id = str(item.get("fileId") or "").strip()
+            if task_id not in wanted:
+                raise ValueError("这一集已经不在等待资源，请重新扫描分享链接")
+            if not file_id:
+                raise ValueError("选中的集没有对应文件")
+            chosen.append({
+                "taskId": task_id,
+                "fileId": file_id,
+                "fileName": str(item.get("fileName") or "").strip() or file_id,
+            })
+        if not chosen:
+            raise ValueError("没有选择任何一集")
+
+        drive, _ = self._default_drive()
+        first = self.store.get_task(chosen[0]["taskId"])
+        target_dir = self._transfer_target_dir(first)
+        transfer = self.store.create_manual_transfer(
+            url, drive["id"], target_dir,
+            [item["taskId"] for item in chosen],
+            [item["fileId"] for item in chosen],
+        )
+        for item in chosen:
+            self.store.attach_manual_candidate(
+                item["taskId"], url, item["fileName"],
+                work_title=subscription.get("title"),
+            )
+        return {
+            "transferId": transfer["id"],
+            "targetDir": target_dir,
+            "episodeCount": len(chosen),
+            "fileCount": len(transfer.get("selected_file_ids") or []),
+        }
 
     def _default_drive(self) -> Tuple[Dict[str, Any], Pan115Client]:
         drives = [item for item in self.drive_repo.fetch_all() if item["kind"] == "pan115"]

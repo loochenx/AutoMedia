@@ -1,0 +1,366 @@
+"""挑集：文件名怎么读，谁配得上哪一集，以及确认之后落成什么。"""
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from app.config import AppConfig, AppPaths
+from app.db import CloudDriveRepo, Database, MediaServerRepo, SubscriptionRepo
+from app.domain import TaskState
+from app.pipeline_store import TransferAlreadySubmittedError
+from app.services.pan115 import Pan115Client
+from app.services.pipeline import PipelineEngine
+from app.services.share_pick import build_preview, episode_span, names_work
+
+
+TITLES = ["吞噬星空", "Swallowed Star"]
+
+
+def wanted(*episodes, season=1):
+    return [
+        {"taskId": f"task-{episode}", "season": season, "episode": episode}
+        for episode in episodes
+    ]
+
+
+def video(name, parents=(), size=1000, file_id=None):
+    return {
+        "fileId": file_id or f"fid-{name}",
+        "name": name,
+        "size": size,
+        "parents": list(parents),
+    }
+
+
+def reply(payload):
+    return httpx.Response(
+        200, json=payload, request=httpx.Request("GET", "http://test.invalid")
+    )
+
+
+def test_episode_span_reads_the_spellings_packs_actually_use():
+    assert episode_span("吞噬星空.S01E85.2160p.mp4") == (1, 85, 85)
+    assert episode_span("吞噬星空 第086集.mp4") == (None, 86, 86)
+    assert episode_span("Swallowed.Star.EP087.mkv") == (None, 87, 87)
+    assert episode_span("吞噬星空 第088-090集.mp4") == (None, 88, 90)
+    assert episode_span("吞噬星空.S01E091-093.mp4") == (1, 91, 93)
+    # 4K 是画质，2026 是年份，都不是集号。
+    assert episode_span("吞噬星空 4K 2026 合集.mp4") is None
+
+
+def test_a_title_is_recognised_across_spacing_and_brackets():
+    assert names_work("【4K】吞噬星空 第85集.mp4", TITLES)
+    assert names_work("swallowed.star.s01e85.mkv", TITLES)
+    assert not names_work("斗破苍穹 第85集.mp4", TITLES)
+
+
+def test_a_file_that_does_not_name_the_work_is_not_offered():
+    # 同一个整包里塞着别的剧，集号照样对得上——只有剧名能把它们分开。
+    rows = build_preview(
+        [
+            video("斗破苍穹 第85集.mp4"),
+            video("其他/第85集.mp4", parents=["某某合集", "第一季"]),
+        ],
+        wanted(85),
+        TITLES,
+    )
+    assert rows[0]["status"] == "missing"
+    assert rows[0]["fileId"] is None
+
+
+def test_the_folder_can_carry_the_name_for_the_file():
+    rows = build_preview(
+        [video("第85集.mp4", parents=["动画", "吞噬星空 4K"])],
+        wanted(85),
+        TITLES,
+    )
+    assert rows[0]["status"] == "matched"
+    assert rows[0]["selected"] is True
+    # 上上级也算，但再往上就不算了。
+    far = build_preview(
+        [video("第85集.mp4", parents=["吞噬星空", "第一季", "正片"])],
+        wanted(85),
+        TITLES,
+    )
+    assert far[0]["status"] == "missing"
+
+
+def test_a_merged_file_is_offered_to_nobody_and_says_why():
+    rows = build_preview(
+        [video("吞噬星空 第085-090集.mp4", size=9_000)],
+        wanted(85, 86),
+        TITLES,
+    )
+    assert [row["status"] for row in rows] == ["merged", "merged"]
+    assert all(row["fileId"] is None for row in rows)
+    assert all("无法拆分" in row["note"] for row in rows)
+
+
+def test_the_better_release_wins_even_when_the_quality_is_on_the_folder():
+    rows = build_preview(
+        [
+            video("吞噬星空 第85集.mp4", parents=["吞噬星空 1080P"], size=9_000_000),
+            video("吞噬星空 第85集.mp4", parents=["【4K.60帧收藏版】吞噬星空"],
+                  size=3_000_000, file_id="fid-4k"),
+        ],
+        wanted(85),
+        TITLES,
+    )
+    assert rows[0]["fileId"] == "fid-4k"
+    assert "2 个版本" in rows[0]["note"]
+    assert len(rows[0]["options"]) == 2
+
+
+def test_when_quality_cannot_be_told_apart_the_bigger_file_wins():
+    rows = build_preview(
+        [
+            video("吞噬星空 第85集.mp4", size=3_000_000, file_id="fid-small"),
+            video("吞噬星空 第85集.mkv", size=9_000_000, file_id="fid-big"),
+        ],
+        wanted(85),
+        TITLES,
+    )
+    assert rows[0]["fileId"] == "fid-big"
+
+
+def test_one_season_lets_an_unnumbered_file_stand_for_that_season():
+    rows = build_preview(
+        [video("吞噬星空 第85集.mp4")], wanted(85, season=4), TITLES,
+    )
+    assert rows[0]["status"] == "matched"
+    assert rows[0]["selected"] is True
+
+
+def test_several_seasons_leave_the_season_to_a_person_and_default_to_unchecked():
+    rows = build_preview(
+        [video("吞噬星空 第85集.mp4")],
+        [
+            {"taskId": "task-a", "season": 1, "episode": 85},
+            {"taskId": "task-b", "season": 4, "episode": 85},
+        ],
+        TITLES,
+    )
+    assert [row["status"] for row in rows] == ["season_unknown", "season_unknown"]
+    assert not any(row["selected"] for row in rows)
+    assert all(row["fileId"] == "fid-吞噬星空 第85集.mp4" for row in rows)
+
+
+def test_an_episode_the_pack_does_not_carry_is_still_a_row():
+    rows = build_preview([video("吞噬星空 第85集.mp4")], wanted(85, 86), TITLES)
+    assert [row["episode"] for row in rows] == [85, 86]
+    assert rows[1]["status"] == "missing"
+    assert rows[1]["note"] == "这个包里没有这一集"
+
+
+def test_a_non_video_file_is_never_matched():
+    rows = build_preview(
+        [video("吞噬星空 第85集.ass"), video("吞噬星空 第85集.nfo")],
+        wanted(85),
+        TITLES,
+    )
+    assert rows[0]["status"] == "missing"
+
+
+def test_walk_reads_every_page_and_only_descends_folders_that_name_the_work(monkeypatch):
+    client = Pan115Client("drive-walk", "115", {"cookie": "UID=test"})
+    seen = []
+
+    async def request(method, url, **kwargs):
+        params = kwargs.get("params") or {}
+        cid, offset = params.get("cid"), int(params.get("offset") or 0)
+        seen.append((cid, offset))
+        if cid == "0":
+            return reply({"state": True, "data": [
+                {"cid": "kept", "n": "吞噬星空 4K"},
+                {"cid": "other", "n": "斗破苍穹"},
+            ]})
+        if cid == "kept" and offset == 0:
+            # 满页要继续翻，不能只读第一页。
+            return reply({"state": True, "data": [
+                {"fid": f"f{index}", "n": f"吞噬星空 第{index}集.mp4", "s": index}
+                for index in range(100)
+            ]})
+        if cid == "kept":
+            return reply({"state": True, "data": [
+                {"fid": "f100", "n": "吞噬星空 第100集.mp4", "s": 100},
+            ]})
+        return reply({"state": True, "data": []})
+
+    monkeypatch.setattr(client, "_request", request)
+    result = asyncio.run(client.walk_share(
+        "https://115.com/s/pack?password=1234",
+        names_work=lambda name: names_work(name, TITLES),
+    ))
+    assert result["truncated"] is None
+    assert len(result["files"]) == 101
+    assert result["files"][0]["parents"] == ["吞噬星空 4K"]
+    # 前两层无条件读，所以 other 也被打开了；再深就只有对上剧名的才继续。
+    assert ("kept", 100) in seen
+    assert result["directoriesVisited"] == 3
+
+
+def test_walk_stops_at_its_budget_and_says_the_result_may_be_partial(monkeypatch):
+    client = Pan115Client("drive-walk-budget", "115", {"cookie": "UID=test"})
+
+    async def request(method, url, **kwargs):
+        params = kwargs.get("params") or {}
+        return reply({"state": True, "data": [
+            {"cid": f"{params.get('cid')}-{index}", "n": "吞噬星空"}
+            for index in range(3)
+        ]})
+
+    monkeypatch.setattr(client, "_request", request)
+    result = asyncio.run(client.walk_share(
+        "https://115.com/s/pack?password=1234",
+        names_work=lambda name: names_work(name, TITLES),
+        max_directories=5,
+    ))
+    assert result["truncated"] == "directory_limit"
+    assert result["directoriesVisited"] == 5
+
+
+def engine_for(tmp_path):
+    AppPaths.ROOT = tmp_path
+    AppPaths.DB = tmp_path / "mediaauto.sqlite"
+    AppPaths.CONFIG = tmp_path / "config.json"
+    AppPaths.SECRETS = tmp_path / "secrets.json"
+    AppPaths.SESSION_KEY = tmp_path / ".session-key"
+    AppPaths.TELEGRAM_SESSION = tmp_path / "telegram.session.enc"
+    AppPaths.LOGS = tmp_path / "logs"
+    Database.close_connection()
+    Database.initialize()
+    conn = Database.connect()
+    config = AppConfig(
+        tempDir="/incoming",
+        targetDir="/Media",
+        localMediaRoot=str(tmp_path / "media"),
+        redirectBaseURL="https://media.example.com",
+        pansouAPIAddress="http://pansou.invalid",
+    )
+    engine = PipelineEngine(
+        conn, SubscriptionRepo(conn), CloudDriveRepo(conn), MediaServerRepo(conn),
+        config, None, SimpleNamespace(send=AsyncMock()),
+    )
+    # 确认这一步不碰 115，云盘只需要有个身份。
+    engine._default_drive = lambda: ({"id": "drive-1", "name": "115"}, None)
+    return conn, engine
+
+
+def waiting_subscription(engine, episodes=(85, 86, 87)):
+    subscription = {
+        "id": "sub-pack", "title": "吞噬星空", "original_title": "Swallowed Star",
+        "tmdb_id": 12345, "season": 1, "kind": "tv", "enabled": True,
+        "start_episode": 1, "category": "动漫", "aliases": "",
+        "first_air_date": "2020-12-26",
+    }
+    subscription["id"] = SubscriptionRepo(engine.conn).add(subscription)["id"]
+    tasks = []
+    for episode in episodes:
+        task, _ = engine.store.create_task(subscription, 1, episode)
+        engine.store.transition(task["id"], TaskState.SEARCHING, "search", "开始检索")
+        tasks.append(engine.store.transition(
+            task["id"], TaskState.WAITING_RESOURCE, "search", "没有找到资源",
+        ))
+    return subscription, tasks
+
+
+def test_only_waiting_episodes_can_be_filled_from_a_pack(tmp_path):
+    _, engine = engine_for(tmp_path)
+    subscription, tasks = waiting_subscription(engine)
+    engine.store.transition(
+        tasks[0]["id"], TaskState.CANCELLED, "search", "手动取消",
+    )
+    gaps = engine.manual_pack_gaps(subscription["id"])
+    assert [gap["episode"] for gap in gaps] == [86, 87]
+
+
+def test_confirming_a_pack_queues_one_receive_for_the_chosen_files_only(tmp_path):
+    _, engine = engine_for(tmp_path)
+    subscription, tasks = waiting_subscription(engine)
+    result = engine.commit_manual_pack(
+        subscription["id"], "https://115.com/s/pack?password=1234",
+        [
+            {"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"},
+            {"taskId": tasks[1]["id"], "fileId": "fid-86", "fileName": "第86集.mp4"},
+        ],
+    )
+    assert result["episodeCount"] == 2
+    # 每部作品收进自己的目录，跟检索流程走的是同一套命名。
+    assert result["targetDir"] == "/incoming/吞噬星空 (2020) {tmdb-12345}"
+
+    transfer = engine.store.get_transfer(result["transferId"])
+    # 还没有人向 115 发过请求：引擎自己的转存步骤才是唯一的发起者。
+    assert transfer["state"] == "pending"
+    assert transfer["selected_file_ids"] == ["fid-85", "fid-86"]
+
+    for task in tasks[:2]:
+        current = engine.store.get_task(task["id"])
+        assert current["state"] == TaskState.PENDING_TRANSFER.value
+        # 人看过内容才点的确认，链接健康度没有什么可再决定的。
+        assert current["forced_candidate_id"] == current["selected_candidate_id"]
+        assert current["transfer_job_id"] == result["transferId"]
+    assert engine.store.get_task(tasks[2]["id"])["state"] == (
+        TaskState.WAITING_RESOURCE.value
+    )
+    # 人工链接不进资源库。
+    assert engine.conn.execute(
+        "SELECT COUNT(*) FROM resource_item"
+    ).fetchone()[0] == 0
+
+
+def test_the_same_pack_can_fill_more_episodes_until_it_is_submitted(tmp_path):
+    _, engine = engine_for(tmp_path)
+    subscription, tasks = waiting_subscription(engine)
+    url = "https://115.com/s/pack?password=1234"
+    first = engine.commit_manual_pack(
+        subscription["id"], url,
+        [{"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"}],
+    )
+    second = engine.commit_manual_pack(
+        subscription["id"], url,
+        [{"taskId": tasks[1]["id"], "fileId": "fid-86", "fileName": "第86集.mp4"}],
+    )
+    assert second["transferId"] == first["transferId"]
+    transfer = engine.store.get_transfer(first["transferId"])
+    assert transfer["selected_file_ids"] == ["fid-85", "fid-86"]
+
+    engine.store.update_transfer(first["transferId"], state="transferring")
+    with pytest.raises(TransferAlreadySubmittedError):
+        engine.commit_manual_pack(
+            subscription["id"], url,
+            [{"taskId": tasks[2]["id"], "fileId": "fid-87", "fileName": "第87集.mp4"}],
+        )
+    assert engine.store.get_task(tasks[2]["id"])["state"] == (
+        TaskState.WAITING_RESOURCE.value
+    )
+
+
+def test_a_whole_pack_receive_in_flight_is_not_narrowed_by_a_manual_pick(tmp_path):
+    _, engine = engine_for(tmp_path)
+    subscription, tasks = waiting_subscription(engine)
+    url = "https://115.com/s/pack?password=1234"
+    # 检索流程排下的整包转存：没有选中文件，意味着整包都要。
+    engine.store.find_or_create_transfer(
+        tasks[0]["id"], url, "drive-1", engine._transfer_target_dir(tasks[0]),
+    )
+    with pytest.raises(TransferAlreadySubmittedError):
+        engine.commit_manual_pack(
+            subscription["id"], url,
+            [{"taskId": tasks[1]["id"], "fileId": "fid-86", "fileName": "第86集.mp4"}],
+        )
+
+
+def test_an_episode_that_moved_on_cannot_be_committed(tmp_path):
+    _, engine = engine_for(tmp_path)
+    subscription, tasks = waiting_subscription(engine)
+    engine.store.transition(
+        tasks[0]["id"], TaskState.CANCELLED, "search", "手动取消",
+    )
+    with pytest.raises(ValueError):
+        engine.commit_manual_pack(
+            subscription["id"], "https://115.com/s/pack?password=1234",
+            [{"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"}],
+        )

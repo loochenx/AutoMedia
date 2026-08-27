@@ -20,7 +20,7 @@ export const pipelineStageLabels: Record<string, string> = {
   pending_search: "待检索",
   searching: "检索中",
   waiting_resource: "等待资源",
-  awaiting_selection: "待人工选源",
+  awaiting_selection: "待选源",
   pending_transfer: "待转存",
   transferring: "转存中",
   pending_organize: "待整理",
@@ -47,7 +47,7 @@ export const episodeStatusLabels: Record<string, string> = {
   pending_search: "待检索",
   searching: "检索中",
   waiting_resource: "等待资源",
-  awaiting_selection: "待人工选源",
+  awaiting_selection: "待选源",
   pending_transfer: "待转存",
   transferring: "转存中",
   pending_organize: "待整理",
@@ -60,6 +60,14 @@ export const episodeStatusLabels: Record<string, string> = {
   adopted: "已由其他来源入库",
   failed: "失败",
   cancelled: "已取消",
+};
+
+// 手动补集的预览表：每一行说的是「这一集在这个包里是什么处境」。
+export const packRowStatusLabels: Record<string, string> = {
+  matched: "已对上",
+  season_unknown: "季号不明",
+  merged: "多集合并",
+  missing: "包里没有",
 };
 
 export const linkStateLabels: Record<string, string> = {
@@ -150,6 +158,22 @@ export function pipelineStageLabel(value?: string | null): string {
 
 export function episodeStatusLabel(value?: string | null): string {
   return (value && episodeStatusLabels[value]) || "状态未知";
+}
+
+export function packRowStatusLabel(value?: string | null): string {
+  return (value && packRowStatusLabels[value]) || "状态未知";
+}
+
+export function fileSizeLabel(bytes?: number | null): string {
+  if (!bytes || bytes <= 0) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
 }
 
 export function linkStateLabel(value?: string | null): string {

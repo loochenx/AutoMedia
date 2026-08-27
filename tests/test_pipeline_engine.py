@@ -613,6 +613,8 @@ def test_locked_pansou_result_with_access_code_is_verified_by_115(monkeypatch, t
     drive_client.offload.assert_awaited_once_with(
         "https://115cdn.com/s/locked-with-code?password=8888",
         "/incoming/测试电影 {tmdb-901}",
+        # 检索排下来的转存整包收下，只有人工挑集才会给出文件清单。
+        file_ids=None,
     )
     assert engine.store.get_task(task["id"])["state"] == TaskState.TRANSFERRING.value
     assert engine.store.events(task["id"])[-1]["detail"] == "115 已接受，正在核验目标目录"

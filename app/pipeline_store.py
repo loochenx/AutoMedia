@@ -17,6 +17,11 @@ from app.domain import (
 TERMINAL_TRANSFER_STATES = frozenset({"completed", "failed"})
 
 
+class TransferAlreadySubmittedError(RuntimeError):
+    """A receive request for this share is already in flight on this drive."""
+
+
+
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -1229,6 +1234,179 @@ class PipelineStore:
         ).fetchone()
         return self.get_transfer(row["id"]) if row else None
 
+    def create_manual_transfer(
+        self,
+        url: str,
+        drive_id: str,
+        target_dir: str,
+        task_ids: Sequence[str],
+        file_ids: Sequence[str],
+    ) -> Dict[str, Any]:
+        """Open a receive that will take only ``file_ids`` out of ``url``.
+
+        This is the hand-pasted pack: the person picked the episodes, so no
+        candidate ranking, link health or resource record is involved.  The
+        record is left in ``pending`` on purpose -- ``PipelineEngine`` owns
+        every request to 115, and submitting from a request handler would
+        bypass its baseline snapshot, its deadline and its error handling.
+
+        A share already being received cannot take more files: 115 was told
+        what to send before this selection existed, so saying so is better
+        than silently attaching episodes to a receive that will never carry
+        them.  A receive that is still pending but was opened by the search
+        flow is refused for the mirror-image reason -- merging into it would
+        narrow a whole-pack receive down to this selection.
+
+        The lookup key is the one the transfer's unique index uses (link,
+        drive and target directory), so the row created here is the row
+        ``find_or_create_transfer`` finds when the engine picks the task up.
+        """
+
+        digest = resource_url_hash(url)
+        share_digest = resource_share_hash(url)
+        transfer_type = transfer_type_for_url(url)
+        row = self.conn.execute(
+            """SELECT * FROM transfer_job
+               WHERE COALESCE(share_hash, url_hash) = ? AND drive_id = ?
+                 AND target_dir = ? AND transfer_type = ?
+                 AND state NOT IN ('completed', 'failed', 'cancelled')
+               LIMIT 1""",
+            (share_digest, drive_id, target_dir, transfer_type),
+        ).fetchone()
+        selected = [str(item).strip() for item in file_ids if str(item).strip()]
+        if not selected:
+            raise ValueError("没有选择任何文件")
+        now = iso()
+        with self.conn:
+            if row is None:
+                transfer_id = str(uuid.uuid4())
+                self.conn.execute(
+                    """INSERT INTO transfer_job
+                       (id, url, url_hash, share_hash, drive_id, target_dir,
+                        transfer_type, state, selected_file_ids_json,
+                        created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)""",
+                    (
+                        transfer_id, url, digest, share_digest, drive_id,
+                        target_dir, transfer_type,
+                        json.dumps(selected, ensure_ascii=False), now, now,
+                    ),
+                )
+            else:
+                if row["state"] != "pending":
+                    raise TransferAlreadySubmittedError(
+                        "这个链接的转存正在进行中，等它完成后才能再补其他集"
+                    )
+                try:
+                    existing = json.loads(row["selected_file_ids_json"] or "[]")
+                except (TypeError, json.JSONDecodeError):
+                    existing = []
+                if not existing:
+                    raise TransferAlreadySubmittedError(
+                        "这个链接已经排了一次全量转存，等它完成后再来补集"
+                    )
+                transfer_id = row["id"]
+                merged = list(dict.fromkeys([*existing, *selected]))
+                self.conn.execute(
+                    """UPDATE transfer_job SET selected_file_ids_json = ?,
+                              updated_at = ? WHERE id = ?""",
+                    (json.dumps(merged, ensure_ascii=False), now, transfer_id),
+                )
+            for task_id in task_ids:
+                self.conn.execute(
+                    "DELETE FROM transfer_job_task WHERE task_id = ? AND transfer_job_id != ?",
+                    (task_id, transfer_id),
+                )
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO transfer_job_task (transfer_job_id, task_id) VALUES (?, ?)",
+                    (transfer_id, task_id),
+                )
+                self.conn.execute(
+                    """UPDATE pipeline_task SET transfer_job_id = ?, cloud_drive_id = ?,
+                              updated_at = ? WHERE id = ?""",
+                    (transfer_id, drive_id, now, task_id),
+                )
+        return self.get_transfer(transfer_id)
+
+    def attach_manual_candidate(
+        self,
+        task_id: str,
+        url: str,
+        title: str,
+        *,
+        work_title: Optional[str] = None,
+        season_matched: bool = True,
+    ) -> Dict[str, Any]:
+        """Point one waiting episode at a hand-pasted link and queue its receive.
+
+        The candidate row exists so the rest of the transfer path -- which
+        reads the link, the access code and the transfer type off the selected
+        candidate -- keeps working unchanged.  It is task-local: no resource
+        record is written, because nothing here was discovered, ranked or
+        health-checked, and putting it in the catalog would offer it to
+        episodes nobody chose it for.
+
+        ``forced_candidate_id`` is set for the same reason it exists: a person
+        looked at the pack's contents and said yes, so the PanSou link gate has
+        nothing left to decide.
+        """
+
+        digest = resource_url_hash(url)
+        share_digest = resource_share_hash(url)
+        transfer_type = transfer_type_for_url(url)
+        row = self.conn.execute(
+            "SELECT id FROM resource_candidate WHERE task_id = ? AND url_hash = ?",
+            (task_id, digest),
+        ).fetchone()
+        candidate_id = row["id"] if row else str(uuid.uuid4())
+        now = iso()
+        with self.conn:
+            if row is None:
+                self.conn.execute(
+                    """INSERT INTO resource_candidate
+                       (id, task_id, title, url, transfer_type, url_hash,
+                        share_hash, source, title_matched, season_matched,
+                        episode_matched, high_confidence, work_title,
+                        selected, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, '人工链接', 1, ?, 1, 1, ?, 1, ?)""",
+                    (
+                        candidate_id, task_id, title[:200], url, transfer_type,
+                        digest, share_digest, int(bool(season_matched)),
+                        work_title, now,
+                    ),
+                )
+            else:
+                self.conn.execute(
+                    """UPDATE resource_candidate
+                       SET title = ?, selected = 1, season_matched = ?
+                       WHERE id = ?""",
+                    (title[:200], int(bool(season_matched)), candidate_id),
+                )
+            self.conn.execute(
+                "UPDATE resource_candidate SET selected = 0 WHERE task_id = ? AND id != ?",
+                (task_id, candidate_id),
+            )
+        task = self.get_task(task_id)
+        if TaskState(task["state"]) == TaskState.WAITING_RESOURCE:
+            # 等待资源 cannot reach 待转存 in one step, and the intermediate
+            # state is the honest description of what just happened: a source
+            # is on the table and someone picked it.
+            self.transition(
+                task_id, TaskState.AWAITING_SELECTION, "search",
+                "已收到手动提供的分享链接",
+            )
+        return self.transition(
+            task_id,
+            TaskState.PENDING_TRANSFER,
+            "search",
+            f"手动指定分享中的文件：{title}"[:200],
+            {
+                "selected_candidate_id": candidate_id,
+                "forced_candidate_id": candidate_id,
+            },
+            utcnow(),
+        )
+
     def find_or_create_transfer(
         self, task_id: str, url: str, drive_id: str, target_dir: str,
         *, reuse_unconfirmed_failure: bool = True, reuse_completed: bool = True,
@@ -1323,7 +1501,10 @@ class PipelineStore:
         if row is None:
             raise KeyError(transfer_id)
         result = dict(row)
-        for key in ("submit_result_json", "discovered_files_json", "provider_file_refs_json"):
+        for key in (
+            "submit_result_json", "discovered_files_json",
+            "provider_file_refs_json", "selected_file_ids_json",
+        ):
             try:
                 result[key.removesuffix("_json")] = json.loads(result.get(key) or "null")
             except json.JSONDecodeError:
@@ -1347,7 +1528,10 @@ class PipelineStore:
             # forever; carrying the state across keeps the two from drifting
             # apart again the next time a branch is added.
             values["receive_phase"] = values["state"]
-        for key in ("submit_result", "discovered_files", "provider_file_refs"):
+        for key in (
+            "submit_result", "discovered_files", "provider_file_refs",
+            "selected_file_ids",
+        ):
             if key in values:
                 values[f"{key}_json"] = json.dumps(values.pop(key), ensure_ascii=False)
         values["updated_at"] = iso()

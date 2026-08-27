@@ -12,6 +12,7 @@ from app.api_utils import public_poster_url, tmdb_poster_path, to_camel
 from app.domain import (
     SETTLED_STATE_VALUES, library_snapshot_status, library_status,
 )
+from app.pipeline_store import TransferAlreadySubmittedError
 from app.resource_catalog import ResourceCatalog
 from app.security import redact_sensitive
 
@@ -38,9 +39,9 @@ def _task_episode_fields(services: Any, task: Dict[str, Any]) -> Dict[str, Any]:
         "pending_search", "waiting_resource", "awaiting_selection", "pending_transfer",
         "failed",
     }
-    # 待人工选源 is the one state that is guaranteed to hold candidates: 等待资源
+    # 待选源 is the one state that is guaranteed to hold candidates: 等待资源
     # is entered precisely because the catalog matched nothing, so offering
-    # 人工选源 there only ever opened an empty chooser.  That episode gets
+    # 选源 there only ever opened an empty chooser.  That episode gets
     # 重新匹配 instead -- the action that can actually change the situation.
     can_select = state == "awaiting_selection"
     can_research = state == "waiting_resource"
@@ -229,6 +230,21 @@ class StrmOrphanCleanup(BaseModel):
 class StrmGenerate(BaseModel):
     mode: str = "preview"
     subpath: Optional[str] = None
+
+
+class PackScan(BaseModel):
+    url: str
+
+
+class PackSelection(BaseModel):
+    taskId: str
+    fileId: str
+    fileName: Optional[str] = None
+
+
+class PackCommit(BaseModel):
+    url: str
+    selections: List[PackSelection]
 
 
 def create_router(services: Any) -> APIRouter:
@@ -657,6 +673,55 @@ def create_router(services: Any) -> APIRouter:
         return services.jobs.enqueue_prewarm(
             subscription_id, "manual", "manual"
         )
+
+    @router.post("/subscriptions/{subscription_id}/pack/scan")
+    async def scan_pack(subscription_id: str, payload: PackScan, response: Response):
+        item = next(
+            (
+                value for value in services.db_subscription_repo.fetch_all()
+                if value["id"] == subscription_id
+            ),
+            None,
+        )
+        if not item:
+            raise HTTPException(404, "订阅不存在")
+        url = payload.url.strip()
+        if not url.startswith(("http://", "https://")):
+            raise HTTPException(400, "请填写 115 分享链接")
+        if not services.pipeline.manual_pack_gaps(subscription_id):
+            raise HTTPException(409, "这部作品当前没有等待资源的集，不需要补集")
+        response.status_code = 202
+        return services.jobs.enqueue_share_scan(subscription_id, url, "manual")
+
+    @router.get("/subscriptions/{subscription_id}/pack/scan/{job_id}")
+    async def pack_scan_result(subscription_id: str, job_id: str):
+        try:
+            return services.job_read_model.pack_scan(job_id, subscription_id)
+        except KeyError:
+            raise HTTPException(404, "扫描作业不存在") from None
+
+    @router.post("/subscriptions/{subscription_id}/pack/commit")
+    async def commit_pack(subscription_id: str, payload: PackCommit):
+        item = next(
+            (
+                value for value in services.db_subscription_repo.fetch_all()
+                if value["id"] == subscription_id
+            ),
+            None,
+        )
+        if not item:
+            raise HTTPException(404, "订阅不存在")
+        try:
+            return services.pipeline.commit_manual_pack(
+                subscription_id, payload.url.strip(),
+                [selection.model_dump() for selection in payload.selections],
+            )
+        except TransferAlreadySubmittedError as exc:
+            raise HTTPException(409, str(exc))
+        except KeyError:
+            raise HTTPException(404, "任务不存在")
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
 
     @router.post("/library/{item_id}/prewarm")
     async def prewarm_library(item_id: str, response: Response):

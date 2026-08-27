@@ -191,6 +191,46 @@ def _adopt_existing_offline_task(
     }
 
 
+def _share_row_id(row: Dict[str, Any]) -> str:
+    """The id a share row carries, whichever name this endpoint used for it."""
+    value = (
+        row.get("fid") or row.get("file_id") or row.get("fileId")
+        or row.get("id") or row.get("cid")
+    )
+    return "" if value in (None, "") else str(value).strip()
+
+
+def _share_row_is_directory(row: Dict[str, Any]) -> bool:
+    """Whether a share row is a folder.
+
+    ``share/snap`` marks a file by giving it a ``fid``; a folder has only its
+    ``cid``.  Reading it the other way round -- looking for a folder flag --
+    fails on the CDN host, which omits the flag entirely.
+    """
+    if row.get("fid") not in (None, ""):
+        return False
+    return row.get("cid") not in (None, "")
+
+
+def _share_row_size(row: Dict[str, Any]) -> int:
+    for key in ("s", "size", "file_size", "fileSize"):
+        value = row.get(key)
+        try:
+            if value not in (None, ""):
+                return max(0, int(float(value)))
+        except (TypeError, ValueError):
+            continue
+    return 0
+
+
+def _share_row_name(row: Dict[str, Any]) -> str:
+    for key in ("n", "name", "file_name", "fileName"):
+        value = row.get(key)
+        if value not in (None, ""):
+            return str(value).strip()
+    return ""
+
+
 def classify_share_failure(payload: Dict[str, Any]) -> str:
     """Classify only explicit 115 share states; ambiguous text stays recoverable."""
     for key in ("error_code", "errcode", "code", "errno"):
@@ -1051,6 +1091,71 @@ class Pan115Client:
             return "https://115cdn.com/webapi"
         return "https://webapi.115.com"
 
+    async def _share_snap_page(
+        self,
+        endpoint: str,
+        share_code: str,
+        receive_code: str,
+        cid: str,
+        offset: int,
+        limit: int = 100,
+    ) -> Tuple[List[Dict[str, Any]], Optional[int]]:
+        """Read one page of a share listing, or say why it cannot be read.
+
+        Both the whole-share receive and the selective walk ask 115 the same
+        question and have to read the same refusals out of the answer; keeping
+        one reader means a new failure code is understood by both.
+        """
+
+        cache_key = "share-snap:" + hashlib.sha256(
+            f"{share_code}\0{receive_code}\0{cid}\0{offset}\0{limit}".encode("utf-8")
+        ).hexdigest()
+        response = await self._request(
+            "GET",
+            f"{endpoint}/share/snap",
+            params={
+                "share_code": share_code,
+                "receive_code": receive_code,
+                "cid": str(cid),
+                "offset": str(offset),
+                "limit": str(limit),
+            },
+            headers=self._browser_headers(),
+            kind="read",
+            priority=12,
+            cache_key=f"{endpoint}:{cache_key}",
+            cache_ttl=60,
+        )
+        payload = self._safe_json(response, "分享内容")
+        if not isinstance(payload, dict) or not payload.get("state"):
+            failure = classify_share_failure(payload if isinstance(payload, dict) else {})
+            if failure == "access_code_invalid":
+                raise Pan115AccessCodeError("115 分享访问码无效")
+            if failure in {"share_expired", "share_cancelled"}:
+                raise Pan115ShareInvalidError("115 分享链接已明确失效或取消", failure)
+            raise Pan115ShareUncertainError("115 未明确确认分享内容")
+
+        total: Optional[int] = None
+        for key in ("count", "total", "total_count", "totalCount"):
+            raw_total = payload.get(key)
+            if raw_total in (None, "") and isinstance(payload.get("data"), dict):
+                raw_total = payload["data"].get(key)
+            try:
+                if raw_total not in (None, ""):
+                    total = max(0, int(raw_total))
+                    break
+            except (TypeError, ValueError):
+                continue
+
+        rows: Any = payload.get("data")
+        if isinstance(rows, dict):
+            rows = rows.get("list") or rows.get("data") or rows.get("items")
+        if not isinstance(rows, list):
+            rows = payload.get("list") or payload.get("items") or []
+        if not isinstance(rows, list):
+            rows = []
+        return [row for row in rows if isinstance(row, dict)], total
+
     async def _share_file_ids(
         self,
         share_code: str,
@@ -1065,12 +1170,7 @@ class Pan115Client:
         apparently accepted response without creating a usable receive task,
         which was the root of the previous "转存成功但目录为空" reports.
         """
-        headers = self._browser_headers()
         endpoint = (api_base or "https://webapi.115.com").rstrip("/")
-        cache_key = "share-snap:" + hashlib.sha256(
-            f"{share_code}\0{receive_code}".encode("utf-8")
-        ).hexdigest()
-        cache_key = f"{endpoint}:{cache_key}"
         file_ids: List[str] = []
         seen: set[str] = set()
         offset = 0
@@ -1079,61 +1179,13 @@ class Pan115Client:
         # this bounded (and serial) while still including every root item
         # that 115 says is part of the share.
         while offset < 1000 and (total is None or offset == 0 or len(file_ids) < min(total, 1000)):
-            page_cache_key = f"{cache_key}:{offset}"
-            response = await self._request(
-                "GET",
-                f"{endpoint}/share/snap",
-                params={
-                    "share_code": share_code,
-                    "receive_code": receive_code,
-                    "cid": "0",
-                    "offset": str(offset),
-                    "limit": "100",
-                },
-                headers=headers,
-                kind="read",
-                priority=12,
-                cache_key=page_cache_key,
-                cache_ttl=60,
+            rows, page_total = await self._share_snap_page(
+                endpoint, share_code, receive_code, "0", offset,
             )
-            payload = self._safe_json(response, "分享内容")
-            if not isinstance(payload, dict) or not payload.get("state"):
-                failure = classify_share_failure(payload if isinstance(payload, dict) else {})
-                if failure == "access_code_invalid":
-                    raise Pan115AccessCodeError("115 分享访问码无效")
-                if failure in {"share_expired", "share_cancelled"}:
-                    raise Pan115ShareInvalidError("115 分享链接已明确失效或取消", failure)
-                raise Pan115ShareUncertainError("115 未明确确认分享内容")
-
-            for key in ("count", "total", "total_count", "totalCount"):
-                raw_total = payload.get(key)
-                if raw_total in (None, "") and isinstance(payload.get("data"), dict):
-                    raw_total = payload["data"].get(key)
-                try:
-                    if raw_total not in (None, ""):
-                        total = max(0, int(raw_total))
-                        break
-                except (TypeError, ValueError):
-                    continue
-
-            rows: Any = payload.get("data")
-            if isinstance(rows, dict):
-                rows = rows.get("list") or rows.get("data") or rows.get("items")
-            if not isinstance(rows, list):
-                rows = payload.get("list") or payload.get("items") or []
-            if not isinstance(rows, list):
-                rows = []
-
+            if page_total is not None:
+                total = page_total
             for row in rows:
-                if not isinstance(row, dict):
-                    continue
-                value = (
-                    row.get("fid") or row.get("file_id") or row.get("fileId")
-                    or row.get("id") or row.get("cid")
-                )
-                if value in (None, ""):
-                    continue
-                file_id = str(value).strip()
+                file_id = _share_row_id(row)
                 if file_id and file_id not in seen:
                     seen.add(file_id)
                     file_ids.append(file_id)
@@ -1143,6 +1195,115 @@ class Pan115Client:
         if not file_ids:
             raise Pan115ShareUncertainError("115 分享未返回可转存文件")
         return file_ids[:1000]
+
+    # A 连载合集 can hold hundreds of shows.  Reading it is bounded on three
+    # axes at once, because any one of them alone still allows a walk that
+    # never ends: how many folders are opened, how long it may take, and how
+    # many files are brought back.  Hitting any bound stops the walk and is
+    # reported as such -- a partial listing that claims to be complete is the
+    # one outcome worth avoiding.
+    SHARE_WALK_MAX_DIRECTORIES = 200
+    SHARE_WALK_MAX_SECONDS = 300
+    SHARE_WALK_MAX_FILES = 5000
+    # Depth at which an unmatched folder stops being worth opening.  A pack is
+    # usually 分区/剧名/文件 or 剧名/文件, so the first two levels are read
+    # regardless; below that, only a folder on a path that already names the
+    # wanted work is opened.
+    SHARE_WALK_FREE_DEPTH = 2
+    # Even a path that names the work stops somewhere.  Four levels covers
+    # 分区/剧名/季/文件 with room to spare; deeper than that a pack is nesting
+    # extras, and every level costs a rate-limited request.
+    SHARE_WALK_MAX_DEPTH = 4
+
+    async def walk_share(
+        self,
+        url: str,
+        *,
+        names_work: Optional[Callable[[str], bool]] = None,
+        max_directories: Optional[int] = None,
+        max_seconds: Optional[float] = None,
+        on_progress: Optional[Callable[[int, int], None]] = None,
+    ) -> Dict[str, Any]:
+        """List the files inside a share, folders included.
+
+        ``_share_file_ids`` reads only the share root because that is all a
+        whole-share receive needs.  Choosing single episodes out of a pack
+        needs the names and sizes further down, which is a different and much
+        more expensive question -- every folder costs a request, and the
+        client keeps a one-second floor between reads.
+
+        ``names_work`` decides whether a folder name names the work being
+        looked for; it prunes the walk, it does not decide what is kept.  The
+        caller matches the files it gets back.
+        """
+
+        share_code, receive_code = self._share_credentials(url)
+        if not share_code:
+            raise Pan115ShareUncertainError("无法识别 115 分享码")
+        if not receive_code and "#" in url:
+            fragment = url.split("#")[-1]
+            receive_code = fragment.split("=")[-1] if "=" in fragment else fragment
+        endpoint = self._share_api_base(url)
+        directory_budget = int(max_directories or self.SHARE_WALK_MAX_DIRECTORIES)
+        deadline = time.monotonic() + float(max_seconds or self.SHARE_WALK_MAX_SECONDS)
+
+        files: List[Dict[str, Any]] = []
+        visited = 0
+        truncated: Optional[str] = None
+        # (cid, path names, whether the path already names the work, depth)
+        stack: List[Tuple[str, Tuple[str, ...], bool, int]] = [("0", (), False, 0)]
+        seen_cids: set[str] = {"0"}
+
+        while stack:
+            if visited >= directory_budget:
+                truncated = "directory_limit"
+                break
+            if time.monotonic() > deadline:
+                truncated = "time_limit"
+                break
+            cid, names, matched, depth = stack.pop()
+            visited += 1
+            offset = 0
+            while True:
+                rows, _ = await self._share_snap_page(
+                    endpoint, share_code, receive_code, cid, offset,
+                )
+                for row in rows:
+                    name = _share_row_name(row)
+                    row_id = _share_row_id(row)
+                    if not name or not row_id:
+                        continue
+                    if not _share_row_is_directory(row):
+                        files.append({
+                            "fileId": row_id,
+                            "name": name,
+                            "size": _share_row_size(row),
+                            "parents": list(names),
+                        })
+                        continue
+                    if row_id in seen_cids:
+                        continue
+                    if depth + 1 > self.SHARE_WALK_MAX_DEPTH:
+                        continue
+                    child_matched = matched or bool(names_work and names_work(name))
+                    if not child_matched and depth + 1 > self.SHARE_WALK_FREE_DEPTH:
+                        continue
+                    seen_cids.add(row_id)
+                    stack.append((row_id, (*names, name), child_matched, depth + 1))
+                if on_progress:
+                    on_progress(visited, len(stack))
+                if len(files) >= self.SHARE_WALK_MAX_FILES:
+                    truncated = truncated or "file_limit"
+                    stack.clear()
+                    break
+                if len(rows) < 100:
+                    break
+                offset += 100
+        return {
+            "files": files,
+            "directoriesVisited": visited,
+            "truncated": truncated,
+        }
 
     async def share_receive(
         self,
@@ -1362,7 +1523,14 @@ class Pan115Client:
             raise Pan115ShareInvalidError("115 分享链接已明确失效或取消", failure)
         raise Pan115ShareUncertainError("115 未明确确认分享状态，已保留原状态")
 
-    async def offload(self, url: str, remote_path: str, *, target_cid: Optional[str] = None):
+    async def offload(
+        self,
+        url: str,
+        remote_path: str,
+        *,
+        target_cid: Optional[str] = None,
+        file_ids: Optional[Sequence[str]] = None,
+    ):
         # Check if 115 share URL
         parsed = urlparse(url)
         netloc_lower = parsed.netloc.lower()
@@ -1382,7 +1550,11 @@ class Pan115Client:
 
             api_base = self._share_api_base(url)
             cid = await self.ensure_dir_id(remote_path)
-            file_ids = await self._share_file_ids(
+            # A caller that already knows which files it wants has read the
+            # share itself; asking 115 for the root listing again would only
+            # widen the request back to the whole pack.
+            selected = [str(item).strip() for item in (file_ids or []) if str(item).strip()]
+            file_ids = selected or await self._share_file_ids(
                 share_code, receive_code, api_base=api_base
             )
             receive = await self.share_receive(

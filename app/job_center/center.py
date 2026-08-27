@@ -20,6 +20,7 @@ from app.services.pan115_guard import (
     Pan115CredentialError,
 )
 from app.services.pansou import PansouSearchError
+from app.services.share_pick import SHARE_WALK_NOTES, build_preview, names_work
 from app.services.scraper import (
     MetadataScraper,
     scrape_many,
@@ -428,6 +429,36 @@ class JobCenter:
             progress_total=len(unique), progress_unit="资源",
         ))
 
+    def enqueue_share_scan(
+        self, subscription_id: str, url: str, source: str = "manual",
+    ) -> Dict[str, Any]:
+        """Read a hand-pasted pack and work out which missing episode is which.
+
+        The scan only reads.  Nothing is received, and no resource record is
+        written -- the job exists to produce the table a person confirms, and
+        its result lives in the job's own metadata until they do.
+        """
+
+        title = "手动补集扫描"
+        subscription = next(
+            (
+                item for item in self.pipeline.subscription_repo.fetch_all(True)
+                if item["id"] == subscription_id
+            ),
+            None,
+        )
+        if subscription:
+            title = f"手动补集扫描 · {subscription['title']}"
+        return self._public(self.store.enqueue(
+            module="resources", kind="share_cherry_pick", title=title,
+            source=source, target_type="subscription", target_id=subscription_id,
+            # Pasting a second link while the first is still being read is a
+            # new question, not a repeat of the old one.
+            mode=str(uuid.uuid5(uuid.NAMESPACE_URL, url)),
+            priority=10, metadata={"url": url, "subscriptionId": subscription_id},
+            progress_total=None, progress_unit="目录", indeterminate=True,
+        ))
+
     def enqueue_permanent_recheck(
         self, resource_ids: Iterable[str], source: str = "manual"
     ) -> Dict[str, Any]:
@@ -506,6 +537,7 @@ class JobCenter:
             "temp_cleanup": self._temp_cleanup,
             "resource_link_check": self._resource_link_check,
             "resource_permanent_recheck": self._resource_permanent_recheck,
+            "share_cherry_pick": self._share_cherry_pick,
         }
         handler = handlers.get(job["kind"])
         if not handler:
@@ -1699,6 +1731,90 @@ class JobCenter:
             await self.pipeline.library_sync.refresh(server_id, target_id, **options)
         except Exception as exc:
             logger.warning("Refreshing Emby target %s failed: %s", target_id, exc)
+
+    async def _share_cherry_pick(self, job: Dict[str, Any]) -> None:
+        """Read one hand-pasted pack and lay the missing episodes against it.
+
+        A 115 read is rate limited to one request a second per account, so a
+        deep pack costs minutes of wall clock; that is why this is a job with
+        progress rather than a request that blocks.  The walk stops at its own
+        limits and says so -- a partial answer someone can see the edge of is
+        better than a request that never returns.
+        """
+
+        metadata = _json(job["metadata_json"])
+        url = str(metadata.get("url") or "").strip()
+        subscription_id = str(job["target_id"] or "")
+        if not url:
+            raise _JobExecutionError("share_url_missing", "没有提供分享链接")
+        subscription = next(
+            (
+                item for item in self.pipeline.subscription_repo.fetch_all(True)
+                if item["id"] == subscription_id
+            ),
+            None,
+        )
+        if not subscription:
+            raise KeyError("订阅不存在")
+        gaps = self.pipeline.manual_pack_gaps(subscription_id)
+        if not gaps:
+            raise _JobExecutionError(
+                "no_waiting_episodes", "这部作品当前没有等待资源的集，不需要补集"
+            )
+        titles = self.pipeline._titles(subscription)
+        _, client = self.pipeline._default_drive()
+        self.store.progress(
+            job["id"], "scan", "正在读取分享目录", 0, None, indeterminate=True,
+        )
+
+        def report(visited: int, queued: int) -> None:
+            self._checkpoint(job["id"])
+            self.store.progress(
+                job["id"], "scan",
+                f"已读取 {visited} 个目录，还有 {queued} 个待读",
+                visited, None, indeterminate=True,
+            )
+
+        try:
+            walk = await client.walk_share(
+                url,
+                names_work=lambda name: names_work(name, titles),
+                on_progress=report,
+            )
+        except Pan115AccessCodeError as exc:
+            raise _JobExecutionError("access_code_invalid", str(exc)) from exc
+        except Pan115ShareInvalidError as exc:
+            raise _JobExecutionError(
+                getattr(exc, "code", "share_invalid"), str(exc)
+            ) from exc
+        except Pan115ShareUncertainError as exc:
+            raise _JobExecutionError("share_uncertain", str(exc)) from exc
+
+        rows = build_preview(walk["files"], gaps, titles)
+        matched = [row for row in rows if row["status"] == "matched"]
+        unknown = [row for row in rows if row["status"] == "season_unknown"]
+        self.store.progress(
+            job["id"], "scan",
+            f"读完 {walk['directoriesVisited']} 个目录，"
+            f"{len(gaps)} 个缺集里对上了 {len(matched)} 集",
+            walk["directoriesVisited"], walk["directoriesVisited"],
+            indeterminate=False,
+        )
+        self.store.update_metadata(job["id"], {
+            **metadata,
+            "preview": {
+                "url": url,
+                "subscriptionId": subscription_id,
+                "rows": rows,
+                "wantedCount": len(gaps),
+                "matchedCount": len(matched),
+                "seasonUnknownCount": len(unknown),
+                "fileCount": len(walk["files"]),
+                "directoriesVisited": walk["directoriesVisited"],
+                "truncated": walk["truncated"],
+                "truncatedNote": SHARE_WALK_NOTES.get(walk["truncated"] or ""),
+            },
+        })
 
     async def _resource_link_check(self, job: Dict[str, Any]) -> None:
         metadata = _json(job["metadata_json"])

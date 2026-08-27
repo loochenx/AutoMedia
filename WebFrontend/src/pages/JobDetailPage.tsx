@@ -92,7 +92,7 @@ export function JobDetailPage() {
         <div className="button-row">
           {job.canRetry && <button className="primary" disabled={action.busy} onClick={() => { const retry = () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`); if (!job.canResubmit) { retry(); return; } confirmation.ask({ title: "重新提交转存", message: "将先检查原转存；确认没有任务和文件后，只重新提交一次共享转存。", confirmLabel: "重新提交", danger: false, onConfirm: retry }); }}><RefreshCw size={16} />{job.canResubmit ? "重新提交转存" : "从失败阶段重试"}</button>}
           {job.canCancel && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}><Pause size={16} />安全取消</button>}
-          {job.subscriptionId && job.canSelectCandidate && <button className="primary" onClick={() => navigate(subscriptionUrl(job, { candidates: true }))}>人工选源</button>}
+          {job.subscriptionId && job.canSelectCandidate && <button className="primary" onClick={() => navigate(subscriptionUrl(job, { candidates: true }))}>选源</button>}
           {job.module === "media" && job.subscriptionId && <button className="primary" onClick={() => navigate(subscriptionUrl(job))}>查看订阅</button>}
         </div>
       </div>

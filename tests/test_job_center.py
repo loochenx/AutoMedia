@@ -12,7 +12,9 @@ from app.domain import TaskState, resource_share_hash
 from app.job_center import (
     JobCenter, JobReadModel, JobStore, _JobDeferred, _JobExecutionError,
 )
-from app.job_center.constants import LANE_KINDS, TELEGRAM_SYNC_MAX_ATTEMPTS
+from app.job_center.constants import (
+    LANE_KINDS, TELEGRAM_SYNC_MAX_ATTEMPTS, _json,
+)
 from app.pipeline_store import PipelineStore, iso, utcnow
 from app.resource_catalog import ResourceCatalog
 from app.services.pan115 import CloudFile
@@ -1762,4 +1764,124 @@ def test_strm_generate_rejects_an_unknown_mode(tmp_path):
     _, center = _generate_center(tmp_path, connection, {})
     with pytest.raises(ValueError, match="unsupported generate mode"):
         center.enqueue_strm_generate(mode="delete-everything")
+    connection.close()
+
+
+def _cherry_pick_center(connection, walk):
+    """A center whose only job is to read one hand-pasted pack."""
+
+    class Client:
+        def __init__(self):
+            self.calls = []
+
+        async def walk_share(self, url, **kwargs):
+            self.calls.append((url, kwargs))
+            if kwargs.get("on_progress"):
+                kwargs["on_progress"](1, 0)
+            return walk
+
+    client = Client()
+    subscription = {
+        "id": "sub-pack", "title": "吞噬星空", "original_title": "Swallowed Star",
+        "aliases": "", "kind": "tv", "season": 1, "tmdb_id": 12345,
+    }
+    pipeline = SimpleNamespace(
+        subscription_repo=SimpleNamespace(fetch_all=lambda *args: [subscription]),
+        manual_pack_gaps=lambda subscription_id: [
+            {"taskId": "task-85", "season": 1, "episode": 85, "title": None},
+            {"taskId": "task-86", "season": 1, "episode": 86, "title": None},
+        ],
+        _titles=lambda item: ["吞噬星空", "Swallowed Star"],
+        _default_drive=lambda: ({"id": "drive-1", "name": "115"}, client),
+    )
+    return JobCenter(connection, pipeline, SimpleNamespace()), client
+
+
+def test_share_cherry_pick_runs_in_the_resources_lane_and_only_reads(tmp_path):
+    connection = database(tmp_path)
+    center, client = _cherry_pick_center(connection, {
+        "files": [
+            {"fileId": "f85", "name": "吞噬星空 第85集.mp4", "size": 900,
+             "parents": ["吞噬星空 4K"]},
+        ],
+        "directoriesVisited": 3,
+        "truncated": "directory_limit",
+    })
+    assert "share_cherry_pick" in LANE_KINDS["resources"]
+
+    job = center.enqueue_share_scan("sub-pack", "https://115.com/s/pack?password=1234")
+    first = center.store.acquire_for_lane("resources")
+    assert first["kind"] == "share_cherry_pick"
+    asyncio.run(center._execute(first))
+
+    preview = _json(center.store.get(job["jobId"])["metadata_json"])["preview"]
+    assert preview["matchedCount"] == 1
+    assert [row["status"] for row in preview["rows"]] == ["matched", "missing"]
+    assert preview["rows"][0]["fileId"] == "f85"
+    # 触顶要如实说，不能让一份不全的结果看起来是完整的。
+    assert preview["truncated"] == "directory_limit"
+    assert "结果可能不全" in preview["truncatedNote"]
+    # 扫描只读不写：没有转存、没有候选、没有资源。
+    assert connection.execute("SELECT COUNT(*) FROM transfer_job").fetchone()[0] == 0
+    assert connection.execute(
+        "SELECT COUNT(*) FROM resource_candidate"
+    ).fetchone()[0] == 0
+    assert len(client.calls) == 1
+    connection.close()
+
+
+def test_the_dialog_reads_the_scan_result_off_the_job_it_started(tmp_path):
+    connection = database(tmp_path)
+    center, _ = _cherry_pick_center(connection, {
+        "files": [
+            {"fileId": "f85", "name": "吞噬星空 第85集.mp4", "size": 900,
+             "parents": ["吞噬星空 4K"]},
+        ],
+        "directoriesVisited": 2,
+        "truncated": None,
+    })
+    job = center.enqueue_share_scan("sub-pack", "https://115.com/s/pack?password=1234")
+    asyncio.run(center._execute(center.store.acquire_for_lane("resources")))
+    read_model = JobReadModel(connection, center.pipeline, center.store)
+
+    # 扫描还没收尾时，界面唯一能看的就是这行进度。
+    running = read_model.pack_scan(job["jobId"], "sub-pack")
+    assert running["state"] == "running"
+    assert "个目录" in running["detail"]
+
+    # 收尾是 worker 干的，补上它那一步，表格才算等到。
+    center.store.finish(job["jobId"], "succeeded", "作业执行完成")
+    result = read_model.pack_scan(job["jobId"], "sub-pack")
+    assert result["state"] == "succeeded"
+    assert result["preview"]["rows"][0]["fileId"] == "f85"
+    # 一次扫描只属于开它的那条订阅，别的订阅问不出来。
+    with pytest.raises(KeyError):
+        read_model.pack_scan(job["jobId"], "sub-other")
+    connection.close()
+
+
+def test_a_second_link_is_a_new_scan_but_the_same_link_deduplicates(tmp_path):
+    connection = database(tmp_path)
+    center, _ = _cherry_pick_center(connection, {
+        "files": [], "directoriesVisited": 1, "truncated": None,
+    })
+    first = center.enqueue_share_scan("sub-pack", "https://115.com/s/one?password=1")
+    again = center.enqueue_share_scan("sub-pack", "https://115.com/s/one?password=1")
+    other = center.enqueue_share_scan("sub-pack", "https://115.com/s/two?password=2")
+    assert again["jobId"] == first["jobId"]
+    assert again["deduplicated"] is True
+    assert other["jobId"] != first["jobId"]
+    connection.close()
+
+
+def test_a_pack_scan_without_missing_episodes_says_so_instead_of_reading_115(tmp_path):
+    connection = database(tmp_path)
+    center, client = _cherry_pick_center(connection, {
+        "files": [], "directoriesVisited": 0, "truncated": None,
+    })
+    center.pipeline.manual_pack_gaps = lambda subscription_id: []
+    job = center.enqueue_share_scan("sub-pack", "https://115.com/s/pack?password=1234")
+    with pytest.raises(_JobExecutionError):
+        asyncio.run(center._share_cherry_pick(center.store.get(job["jobId"])))
+    assert client.calls == []
     connection.close()

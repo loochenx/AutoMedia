@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, RefreshCw, Search } from "lucide-react";
+import { Archive, PackagePlus, RefreshCw, Search } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
@@ -7,6 +7,7 @@ import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, Loading, MoreM
 import { useActionFeedback } from "../hooks";
 import { dateTimeLabel, episodeStatusLabel, pipelineStageLabel } from "../uiLabels";
 import { CandidateCard } from "./candidateParts";
+import { PackFillDialog } from "./packParts";
 import { listUrl } from "./detailNav";
 
 const refreshResultLabels: Record<string, string> = {
@@ -48,7 +49,7 @@ export function SubscriptionDetailPage() {
   const episodesLoaded = Boolean(detail.data);
   useEffect(() => {
     if (!focusEpisode || !episodesLoaded) return;
-    // Scroll only when the target changes, so clicking 人工选源 on the focused
+    // Scroll only when the target changes, so clicking 选源 on the focused
     // episode does not yank the page while the candidate list opens below.
     if (scrolledTo.current === focusEpisode) return;
     const card = grid.current?.querySelector(`[data-episode="${CSS.escape(focusEpisode)}"]`);
@@ -83,11 +84,21 @@ export function SubscriptionDetailPage() {
     return next;
   }, { replace: true });
 
+  const openPack = () => setParams((current) => {
+    const next = new URLSearchParams(current);
+    next.set("action", "pack");
+    return next;
+  });
+
   if (detail.isLoading) return <>{back}<Loading /></>;
   if (detail.error) return <>{back}<ErrorState error={detail.error} /></>;
   if (!detail.data) return <>{back}<Empty>订阅不存在或已被清理</Empty></>;
 
   const archived = Boolean(detail.data.archivedAt);
+  // 手动补集只对「等待资源」有意义：再往后的集已经有自己的来源和转存了。
+  const waitingResource = (detail.data.episodes || []).filter(
+    (episode: any) => episode.status === "waiting_resource",
+  ).length;
   const actions = (
     <>
       {!archived && detail.data.enabled && (
@@ -128,6 +139,11 @@ export function SubscriptionDetailPage() {
           }, "预热已开始")}
         >
           <Search size={16} />强制预热资源
+        </button>
+      )}
+      {!archived && waitingResource > 0 && (
+        <button disabled={action.busy} onClick={openPack}>
+          <PackagePlus size={16} />手动补集
         </button>
       )}
       {archived ? (
@@ -204,13 +220,13 @@ export function SubscriptionDetailPage() {
                     next.set("task", episode.taskId);
                     next.set("action", "candidates");
                     return next;
-                  })}>人工选源</button>}
+                  })}>选源</button>}
                   {episode.canResearch && <button disabled={action.busy} onClick={() => void action.run(async () => {
                     const result = await post<{ candidateCount: number }>(`/api/v1/tasks/${episode.taskId}/candidates/refresh`);
                     await refresh();
                     return result;
                   }, (result) => result?.candidateCount
-                    ? `已匹配到 ${result.candidateCount} 条候选，可人工选源`
+                    ? `已匹配到 ${result.candidateCount} 条候选，可以选源了`
                     : "资源库里仍没有覆盖这一集的资源")}>重新匹配</button>}
                 </div>
               )}
@@ -218,6 +234,18 @@ export function SubscriptionDetailPage() {
           ))}
         </div>
       </div>
+      {params.get("action") === "pack" && (
+        <Dialog title={`手动补集 · 还缺 ${waitingResource} 集`} onClose={closeCandidates}>
+          <PackFillDialog
+            subscriptionId={subscriptionId}
+            onClose={() => {
+              closeCandidates();
+              action.report({ tone: "success", message: "已排入转存，进度在任务中心" });
+            }}
+            onDone={refresh}
+          />
+        </Dialog>
+      )}
       {params.get("action") === "candidates" && candidateTaskId && (
         <Dialog title={candidateDialogTitle(focusEpisode)} onClose={closeCandidates}>
           <SubscriptionCandidates

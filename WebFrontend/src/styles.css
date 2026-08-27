@@ -254,6 +254,22 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .candidate-origin a { flex: none; color: var(--accent); }
 .candidate-reasons { display: flex; flex-wrap: wrap; gap: 5px; }
 .candidate-reasons span { padding: 2px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); }
+/* 手动补集的核对表：一行一集，勾选框和状态在两端，中间是这一集将要收下的文件。
+   路径可以很长，所以只有它允许被压缩，勾选框和状态永远完整。 */
+.pack-panel { display: grid; gap: 12px; }
+.pack-rows { display: grid; gap: 6px; max-height: 46vh; overflow-y: auto; }
+.pack-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; }
+.pack-row.is-picked { border-color: var(--accent-2); background: var(--surface-2); }
+.pack-pick { display: flex; align-items: center; gap: 8px; }
+.pack-pick input { flex: none; width: 16px; height: 16px; padding: 0; accent-color: var(--accent); }
+.pack-file { display: grid; gap: 4px; min-width: 0; font-size: 11px; }
+.pack-file span { color: var(--muted); }
+.pack-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pack-meta { display: grid; justify-items: end; gap: 4px; font-size: 10px; }
+.pack-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.pack-warn { margin: 0; color: var(--warning); font-size: 12px; }
+.status-matched { color: #a8e0c2; background: #173127; }
+.status-season_unknown, .status-merged { color: #f0d19c; background: #382d1c; }
 .origin-card { display: grid; grid-template-columns: 1fr auto auto auto; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; }.origin-card p { margin: 3px 0; color: var(--muted); font-size: 10px; }.origin-card span { color: #69727f; font-size: 9px; }.origin-card a { color: var(--accent); font-size: 11px; }
 .stack-form { display: grid; gap: 10px; }.stack-form label, .settings-form label { display: grid; gap: 7px; color: #aab1bb; font-size: 11px; }
 .mapping-panel { display: grid; gap: 12px; margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
