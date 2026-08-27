@@ -10,14 +10,12 @@ from pydantic import BaseModel
 
 from app.api_utils import public_poster_url, tmdb_poster_path, to_camel
 from app.domain import (
-    SETTLED_STATE_VALUES, library_snapshot_status, library_status,
+    FINISHED_STATE_VALUES, SETTLED_STATE_VALUES, library_snapshot_status,
+    library_status,
 )
 from app.pipeline_store import TransferAlreadySubmittedError
 from app.resource_catalog import ResourceCatalog
 from app.security import redact_sensitive
-
-
-TERMINAL_TASK_STATES = {*SETTLED_STATE_VALUES, "failed"}
 
 
 def _validate_preferences(resolution: Optional[str], quality: Optional[str]) -> None:
@@ -92,7 +90,7 @@ def _library_context(services: Any, item: Dict[str, Any]) -> Dict[str, Any]:
         and int(sub.get("tmdb_id") or 0) == int(tmdb_id)
     ]
     tasks = services.pipeline.store.tasks_for_media(int(tmdb_id))
-    active = [task for task in tasks if task["state"] not in TERMINAL_TASK_STATES]
+    active = [task for task in tasks if task["state"] not in FINISHED_STATE_VALUES]
     expected: Optional[set[tuple[int, int]]] = None
     if subscriptions:
         expected = set()
@@ -107,7 +105,9 @@ def _library_context(services: Any, item: Dict[str, Any]) -> Dict[str, Any]:
     missing = set() if expected is None else expected - present
     latest = snapshots.latest_episode(int(tmdb_id))
     return {
-        "status": library_snapshot_status(item["kind"], present, expected, bool(active)),
+        "status": library_snapshot_status(
+            item["kind"], present, expected, snapshots.series_status(int(tmdb_id))
+        ),
         "presentEpisodeCount": len(present),
         "expectedEpisodeCount": 0 if expected is None else len(expected),
         "expectedEpisodeCountKnown": bool(expected),
@@ -313,7 +313,7 @@ def create_router(services: Any) -> APIRouter:
             "stats": {
                 "subscriptions": len(services.db_subscription_repo.fetch_all()),
                 "libraryItems": len(snapshots.media()),
-                "activeTasks": sum(v for k, v in counts.items() if k not in {"completed", "failed", "cancelled"}),
+                "activeTasks": sum(v for k, v in counts.items() if k not in FINISHED_STATE_VALUES),
                 "completedTasks": counts.get("completed", 0), "failedTasks": counts.get("failed", 0),
             },
             "recentImported": to_camel(store.list_tasks("completed", limit=8)),
@@ -465,7 +465,10 @@ def create_router(services: Any) -> APIRouter:
             item.update({
                 "posterURL": subscription_poster(subscription),
                 "status": library_status(
-                    subscription["kind"], present, missing, bool(active_count)
+                    subscription["kind"], present, missing,
+                    services.pipeline.snapshots.series_status(
+                        subscription.get("tmdb_id")
+                    ),
                 ),
                 "taskCount": task_count,
                 "activeTaskCount": active_count,
@@ -507,7 +510,7 @@ def create_router(services: Any) -> APIRouter:
             })
             if row["status"] != "completed":
                 row.update({"status": task["state"], **_task_episode_fields(services, task)})
-        active = [task for task in tasks if task["state"] not in TERMINAL_TASK_STATES]
+        active = [task for task in tasks if task["state"] not in FINISHED_STATE_VALUES]
         return {
             **to_camel(subscription),
             "posterURL": subscription_poster(subscription),

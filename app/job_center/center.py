@@ -325,6 +325,13 @@ class JobCenter:
             priority=20, metadata={}, progress_total=1, progress_unit="文件",
         ))
 
+    def enqueue_series_status(self, source: str = "manual") -> Dict[str, Any]:
+        return self._public(self.store.enqueue(
+            module="system", kind="series_status", title="更新剧集播出状态",
+            source=source, target_type="library", target_id="all",
+            priority=30, metadata={}, progress_total=1, progress_unit="部",
+        ))
+
     def enqueue_temp_cleanup(self, source: str = "manual") -> Dict[str, Any]:
         return self._public(self.store.enqueue(
             module="system", kind="temp_cleanup", title="清理 115 临时目录空文件夹",
@@ -535,6 +542,7 @@ class JobCenter:
             "strm_generate": self._strm_generate,
             "metadata_scrape": self._metadata_scrape,
             "temp_cleanup": self._temp_cleanup,
+            "series_status": self._series_status,
             "resource_link_check": self._resource_link_check,
             "resource_permanent_recheck": self._resource_permanent_recheck,
             "share_cherry_pick": self._share_cherry_pick,
@@ -798,6 +806,12 @@ class JobCenter:
                     job["id"], "resource_fetch", fetch_id, "related",
                     "新缺集资源预热",
                 )
+        # 播出状态跟着「库里有什么」走，所以由这次同步触发，而不是自己排一条定时。
+        # 派成独立作业而不是在这里现读：TMDB 不通时该失败的是它，不是 Emby 同步。
+        status = self.enqueue_series_status(source="emby_sync")
+        self.store.relate(
+            job["id"], "job_run", status["jobId"], "related", "更新剧集播出状态",
+        )
 
     async def _reconcile(self, job: Dict[str, Any]) -> None:
         metadata = _json(job["metadata_json"])
@@ -1582,6 +1596,56 @@ class JobCenter:
         self.store.progress(job["id"], "system", done, len(removed), total or 1)
         if state["errors"]:
             raise RuntimeError(f"{state['errors']} 个目录清理失败")
+
+    # 一天问一次够了：一部剧从连载变完结不是分钟级的事。留 12 小时而不是 24，
+    # 是为了让一次手动同步能在当天第二次真的问到 TMDB，而不是空跑一轮。
+    SERIES_STATUS_MAX_AGE = timedelta(hours=12)
+
+    async def _series_status(self, job: Dict[str, Any]) -> None:
+        """把媒体库里每部剧的 TMDB 播出状态读回来。
+
+        媒体库的完整度只对订阅中的剧算得出来——没有订阅就没人替它数集数。可货架
+        上大多数剧并没有订阅，于是它们全挤在同一个「已入库」上。「这部剧播完没
+        有」是另一个问题，TMDB 答得了，而且对订阅与否一视同仁，所以这里按 Emby
+        快照取全量剧集，不看订阅。
+
+        单部失败只记一笔继续走：一部剧在 TMDB 上查不到，不该让另外二十几部的状
+        态跟着过期。一部都没成功才算这次作业失败——那通常意味着 TMDB 根本不通。
+        """
+        tmdb = self.pipeline.tmdb
+        if not tmdb:
+            raise RuntimeError("请先在配置中心填写 TMDB API Key")
+        snapshots = self.pipeline.snapshots
+        targets = snapshots.series_status_refresh_targets(self.SERIES_STATUS_MAX_AGE)
+        total = len(targets)
+        self.store.progress(
+            job["id"], "fetch", f"{total} 部剧集待更新播出状态", 0, total or 1,
+        )
+        updated = 0
+        errors = 0
+        for index, target in enumerate(targets, 1):
+            self._checkpoint(job["id"])
+            try:
+                details = await tmdb.media_details("tv", target["tmdbId"])
+                snapshots.record_series_status(
+                    target["tmdbId"], details.get("status"),
+                )
+                updated += 1
+            except Exception:
+                logger.exception(
+                    "Reading TMDB airing status for %s failed", target["tmdbId"],
+                )
+                errors += 1
+            self.store.progress(
+                job["id"], "fetch", f"已读取 {target['title']}", index, total,
+            )
+            await asyncio.sleep(0)
+        done = f"更新 {updated} 部剧集的播出状态"
+        if errors:
+            done += f"，{errors} 部读取失败"
+        self.store.progress(job["id"], "fetch", done, total, total or 1)
+        if errors and not updated:
+            raise RuntimeError(f"{errors} 部剧集的播出状态都没读回来")
 
     async def _metadata_scrape(self, job: Dict[str, Any]) -> None:
         """Write the Emby sidecar metadata for one folder, or for every folder.

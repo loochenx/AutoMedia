@@ -35,7 +35,7 @@ export function MediaDetailPage() {
           <dt>媒体库</dt><dd>{media.libraryName || "—"}</dd>
           <dt>年份</dt><dd>{media.productionYear || "—"}</dd>
           <dt>时长</dt><dd>{media.runtimeMinutes ? `${media.runtimeMinutes} 分钟` : "—"}</dd>
-          <dt>完整度</dt><dd>{mediaStatus(media)}</dd>
+          <dt>状态</dt><dd>{mediaStatus(media)}</dd>
           {media.kind === "tv" && <><dt>进度</dt><dd>{episodeProgress(media)}</dd></>}
           {media.kind === "tv" && <><dt>追更</dt><dd>{media.subscriptionTracked ? "已订阅" : "未订阅"}</dd></>}
         </dl>

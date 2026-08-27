@@ -10,12 +10,12 @@ import { detailUrl, legacyDetailUrl } from "./detailNav";
 import { episodeSummary, mediaBadges } from "./libraryParts";
 
 const kinds: Array<[string, string]> = [["", "全部类型"], ["movie", "电影"], ["tv", "剧集"]];
-// 后端的 read_status 只有 complete（仅电影）/ importing / in_library / partial /
-// current_complete 五种。原来「当前完整」传的是 complete，筛出来全是电影；「存在缺集」
-// 和「部分入库」传的又是同一个值，两个选项结果完全一样。分段筛选器会把它们并排摆出来，
-// 所以这里按后端真实取值对齐。
-const completeness: Array<[string, string]> = [
-  ["", "全部完整度"], ["current_complete", "当前完整"], ["partial", "部分入库"], ["in_library", "未追更"],
+// 电影没有「追不追更」这一说，恒定是 complete，所以这一栏只在类型选了剧集时出现。
+// 三个档位就是后端 read_status 的三个取值，缺集优先：一部完结的剧要是还缺集，
+// 它该出现在「缺集」里，那才是要动手的那一档。
+// in_library 不做档位——它是播出状态还没取回来的退路，不是一种可筛的结论。
+const airing: Array<[string, string]> = [
+  ["", "全部"], ["partial", "缺集"], ["current_complete", "追更中"], ["ended", "完结"],
 ];
 
 export function LibraryPage() {
@@ -50,6 +50,15 @@ export function LibraryPage() {
     });
   };
 
+  // 追剧状态只对剧集成立。类型一切走就把它撤掉，否则地址里留着一个界面上已经
+  // 看不见的筛选条件，用户会看到一面空货架却找不到是谁在滤。
+  const changeKind = (value: string) => updateParams((next) => {
+    if (value) next.set("kind", value);
+    else next.delete("kind");
+    if (value !== "tv") next.delete("status");
+    next.delete("cursor");
+  });
+
   if (legacyId) return <Navigate replace to={legacyDetailUrl("/library", params)} />;
 
   return (
@@ -75,8 +84,10 @@ export function LibraryPage() {
             </option>
           ))}
         </select>
-        <SegmentedFilter label="类型" value={filters.kind} options={kinds} onChange={(value) => update("kind", value)} />
-        <SegmentedFilter label="完整度" value={filters.status} options={completeness} onChange={(value) => update("status", value)} />
+        <SegmentedFilter label="类型" value={filters.kind} options={kinds} onChange={changeKind} />
+        {filters.kind === "tv" && (
+          <SegmentedFilter label="追剧状态" value={filters.status} options={airing} onChange={(value) => update("status", value)} />
+        )}
       </div>
       {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty hint="这一页是 Emby 媒体库的镜像。订阅入库后条目会自动出现，也可以在「配置中心 → 服务连接」里手动同步一次。">暂无媒体</Empty> : (
         <section className="poster-grid">

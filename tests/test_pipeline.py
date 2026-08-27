@@ -20,6 +20,7 @@ from app.domain import (
     normalize_share_url,
     resource_access_code,
     resource_url_with_access,
+    series_ended,
 )
 from app.pipeline_store import PipelineStore, SnapshotStore, iso, utcnow
 from app.services.pansou import PansouSearchEngine, PansouSearchError
@@ -145,11 +146,17 @@ def test_candidate_quality_respects_subscription_preferences():
 
 def test_library_snapshot_status_does_not_claim_untracked_tv_is_complete():
     present = {(1, 1), (1, 2)}
-    assert library_snapshot_status("tv", present, None, False) == "in_library"
-    assert library_snapshot_status("tv", present, {(1, 1), (1, 2)}, False) == "current_complete"
-    assert library_snapshot_status("tv", present, {(1, 1), (1, 2), (1, 3)}, False) == "partial"
-    assert library_snapshot_status("tv", present, {(1, 1), (1, 2), (1, 3)}, True) == "importing"
-    assert library_snapshot_status("movie", set(), None, False) == "complete"
+    # 没有订阅就数不出缺集，但播出状态照样分得出完结与追更中；两样都不知道才是
+    # in_library。一部已完结的剧即使还缺集，缺集也要压过完结——那才是要动手的。
+    assert library_snapshot_status("tv", present, None) == "in_library"
+    assert library_snapshot_status("tv", present, None, "Returning Series") == "current_complete"
+    assert library_snapshot_status("tv", present, None, "Ended") == "ended"
+    assert library_snapshot_status("tv", set(), None, "Ended") == "not_in_library"
+    assert library_snapshot_status("tv", present, {(1, 1), (1, 2)}) == "current_complete"
+    assert library_snapshot_status("tv", present, {(1, 1), (1, 2)}, "Canceled") == "ended"
+    assert library_snapshot_status("tv", present, {(1, 1), (1, 2), (1, 3)}) == "partial"
+    assert library_snapshot_status("tv", present, {(1, 1), (1, 2), (1, 3)}, "Ended") == "partial"
+    assert library_snapshot_status("movie", set(), None) == "complete"
 
 
 def test_snapshot_exposes_all_cached_episode_metadata(tmp_path):
@@ -164,6 +171,99 @@ def test_snapshot_exposes_all_cached_episode_metadata(tmp_path):
         (1, "已播出", True),
         (2, "待播出", False),
     ]
+
+
+def test_media_page_read_status_agrees_with_library_status(tmp_path):
+    """CTE 与 ``library_status`` 是同一套判定的两份实现，用同一张表钉住。
+
+    它们分开写过一次，代价是 ``importing`` 那条分支只存在于 SQL 里：将夜卡在等
+    待资源上，媒体库说它「入库中」，而共享函数认为它「缺集」——货架上唯一一部真
+    缺集的剧，恰恰被完整度筛选漏掉了。
+    """
+
+    conn = database(tmp_path)
+    snapshots = SnapshotStore(conn)
+    repo = SubscriptionRepo(conn)
+    # 订阅只覆盖前两部：另外两部是货架上的大多数——没人替它数集数，可播出状态
+    # 照样分得出完结与追更中。
+    for index, (identifier, tmdb_id) in enumerate((("sub-1", 100), ("sub-2", 101))):
+        item = subscription(identifier)
+        item.update({"tmdb_id": tmdb_id, "start_episode": 1, "title": f"订阅剧 {index}"})
+        repo.add(item)
+    snapshots.replace_emby_snapshot("srv", [
+        {"library_id": "lib", "emby_item_id": f"e{tmdb_id}", "tmdb_id": tmdb_id,
+         "title": title, "kind": "tv"}
+        for tmdb_id, title in (
+            (100, "a 订阅缺集"), (101, "b 订阅追平"),
+            (102, "c 未订阅完结"), (103, "d 未订阅未知"),
+        )
+    ] + [
+        {"library_id": "lib", "emby_item_id": "e200", "tmdb_id": 200,
+         "title": "e 电影", "kind": "movie"},
+    ], [
+        {"library_id": "lib", "series_item_id": "e100", "emby_item_id": "ep1",
+         "tmdb_id": 100, "season": 1, "episode": 1},
+        {"library_id": "lib", "series_item_id": "e101", "emby_item_id": "ep2",
+         "tmdb_id": 101, "season": 1, "episode": 1},
+        {"library_id": "lib", "series_item_id": "e102", "emby_item_id": "ep3",
+         "tmdb_id": 102, "season": 1, "episode": 1},
+        {"library_id": "lib", "series_item_id": "e103", "emby_item_id": "ep4",
+         "tmdb_id": 103, "season": 1, "episode": 1},
+    ])
+    for tmdb_id, aired in ((100, [1, 2]), (101, [1])):
+        snapshots.replace_tmdb_episodes(tmdb_id, [
+            {"season": 1, "episode": episode, "aired": True} for episode in aired
+        ])
+    # 订阅缺集的那部已经完结了，缺集依然要压过完结。
+    snapshots.record_series_status(100, "Ended")
+    snapshots.record_series_status(101, "Returning Series")
+    snapshots.record_series_status(102, "Ended")
+
+    page = snapshots.media_page(limit=50)
+    by_title = {item["title"]: item for item in page["items"]}
+    assert by_title["a 订阅缺集"]["status"] == "partial"
+    assert by_title["b 订阅追平"]["status"] == "current_complete"
+    assert by_title["c 未订阅完结"]["status"] == "ended"
+    assert by_title["d 未订阅未知"]["status"] == "in_library"
+    assert by_title["e 电影"]["status"] == "complete"
+
+    for item in page["items"]:
+        expected = library_snapshot_status(
+            item["kind"],
+            {(1, index) for index in range(item["presentEpisodeCount"])},
+            (
+                {(1, index) for index in range(item["expectedEpisodeCount"])}
+                if item["expectedEpisodeCountKnown"] else None
+            ),
+            item["airingStatus"],
+        )
+        assert item["status"] == expected, item["title"]
+
+    ended = snapshots.media_page(status="ended", limit=50)
+    assert [item["title"] for item in ended["items"]] == ["c 未订阅完结"]
+    assert snapshots.media_page(status="partial", limit=50)["total"] == 1
+
+
+def test_series_status_refresh_targets_skip_the_fresh_and_the_unlisted(tmp_path):
+    conn = database(tmp_path)
+    snapshots = SnapshotStore(conn)
+    snapshots.replace_emby_snapshot("srv", [
+        {"library_id": "lib", "emby_item_id": "e1", "tmdb_id": 100,
+         "title": "待更新", "kind": "tv"},
+        {"library_id": "lib", "emby_item_id": "e2", "tmdb_id": 101,
+         "title": "刚更新过", "kind": "tv"},
+        {"library_id": "lib", "emby_item_id": "e3", "tmdb_id": 200,
+         "title": "电影", "kind": "movie"},
+    ], [])
+    snapshots.record_series_status(101, "Ended")
+    targets = snapshots.series_status_refresh_targets(timedelta(hours=12))
+    assert [item["tmdbId"] for item in targets] == [100]
+    # TMDB 查不到也要落一行，否则每一轮都会重新去问同一部剧。
+    snapshots.record_series_status(100, None)
+    assert snapshots.series_status_refresh_targets(timedelta(hours=12)) == []
+    assert snapshots.series_status(100) is None
+    assert snapshots.series_status(101) == "Ended"
+    assert snapshots.series_status(None) is None
 
 
 def test_pansou_uses_only_supported_post_contract_and_metadata():
@@ -725,12 +825,15 @@ def test_domain_helpers_and_state_classification_cover_edge_cases():
     }
     assert EpisodeFileMatcher.score("", 1, 1) == 0
     assert EpisodeFileMatcher.score("/测试剧集/README.txt", 1, 1) == 0
-    assert library_status("tv", 2, 0, True) == "importing"
-    assert library_status("tv", 0, 0, False) == "not_in_library"
-    assert library_status("tv", 2, 1, False) == "partial"
-    assert library_status("movie", 1, 0, False) == "complete"
-    assert library_status("tv", 2, 0, False, ended=True) == "complete"
-    assert library_status("tv", 2, 0, False) == "current_complete"
+    assert library_status("tv", 0, 0) == "not_in_library"
+    assert library_status("tv", 2, 1) == "partial"
+    assert library_status("movie", 1, 0) == "complete"
+    assert library_status("tv", 2, 0, "Ended") == "ended"
+    assert library_status("tv", 2, 0, "Canceled") == "ended"
+    assert library_status("tv", 2, 0, "Returning Series") == "current_complete"
+    assert library_status("tv", 2, 0) == "current_complete"
+    # 大小写和空白都是 TMDB 给什么算什么，映射只在 series_ended 一处做。
+    assert series_ended("  ended ") and not series_ended(None)
 
 
 def test_pipeline_store_edge_paths_and_snapshot_keyset_pagination(tmp_path):

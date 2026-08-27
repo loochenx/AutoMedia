@@ -10,17 +10,20 @@ import { MediaSearch } from "./MediaSearch";
 
 const subscriptionStatusLabels: Record<string, string> = {
   complete: "当前完整",
-  current_complete: "当前完整",
-  partial: "部分入库",
+  current_complete: "追更中",
+  ended: "完结",
+  partial: "缺集",
   missing: "存在缺集",
-  importing: "入库中",
   in_library: "已入库",
+  not_in_library: "未入库",
   queued: "等待核对",
 };
 
-// 追平了的订阅不用喊。七张卡片都挂一句「当前完整」，真正缺集或者卡在入库中的
-// 那张就沉进去了——所以理想态不挂角标，剩下的才挂。
-const quietStatuses = new Set(["complete", "current_complete", "in_library"]);
+// 追平了的订阅不用喊。七张卡片都挂一句「追更中」，真正缺集的那张就沉进去了
+// ——所以理想态不挂角标，剩下的才挂。完结也算理想态：这部剧不会再有新集了。
+const quietStatuses = new Set([
+  "complete", "current_complete", "ended", "in_library",
+]);
 
 function subscriptionBadges(item: any): Array<{ value: string; label: string }> {
   if (item.archivedAt) return [{ value: "cancelled", label: "已归档" }];

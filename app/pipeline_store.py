@@ -7,7 +7,8 @@ from pathlib import PurePosixPath
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from app.domain import (
-    SETTLED_STATE_SQL, STATE_LABELS, TRANSITIONS, TaskState, advancing_events,
+    FINISHED_STATE_SQL, SERIES_ENDED_SQL, SETTLED_STATE_SQL, STATE_LABELS,
+    TRANSITIONS, TaskState, advancing_events,
     resource_share_hash, canonical_share_url, resource_url_hash,
     resource_url_with_access, transfer_label, transfer_type_for_url,
 )
@@ -1649,7 +1650,7 @@ class SnapshotStore:
                 "complete": "complete",
                 "partial": "partial",
                 "current_complete": "current_complete",
-                "importing": "importing",
+                "ended": "ended",
                 "in_library": "in_library",
             }
             expected_status = accepted.get(status, status)
@@ -1714,7 +1715,7 @@ class SnapshotStore:
             active AS (
               SELECT tmdb_id, COUNT(*) AS n
                 FROM pipeline_task
-               WHERE state NOT IN ('completed', 'failed', 'cancelled')
+               WHERE state NOT IN {FINISHED_STATE_SQL}
                GROUP BY tmdb_id
             ),
             base AS (
@@ -1735,14 +1736,22 @@ class SnapshotStore:
                        WHEN emby_latest.tmdb_id IS NOT NULL THEN 'emby'
                        ELSE NULL
                      END AS latest_episode_source,
+                     airing.status AS airing_status,
+                     -- 一根轴，缺集优先，和 domain.library_status 同一套判定。
+                     -- 没有订阅就数不出缺集，但播出状态照样分得出完结与追更中；
+                     -- 两样都不知道时才是 in_library。
                      CASE
                        WHEN media.kind = 'movie' THEN 'complete'
-                       WHEN COALESCE(active.n, 0) > 0 THEN 'importing'
-                       WHEN COALESCE(tracked.n, 0) = 0
-                         OR COALESCE(expected.n, 0) = 0 THEN 'in_library'
-                       WHEN COALESCE(expected.n, 0) > COALESCE(present.n, 0)
+                       WHEN COALESCE(tracked.n, 0) > 0
+                        AND COALESCE(expected.n, 0) > COALESCE(present.n, 0)
                          THEN 'partial'
-                       ELSE 'current_complete'
+                       WHEN LOWER(TRIM(COALESCE(airing.status, '')))
+                            IN {SERIES_ENDED_SQL} THEN 'ended'
+                       WHEN COALESCE(tracked.n, 0) > 0
+                        AND COALESCE(expected.n, 0) > 0 THEN 'current_complete'
+                       WHEN airing.status IS NOT NULL
+                        AND TRIM(airing.status) <> '' THEN 'current_complete'
+                       ELSE 'in_library'
                      END AS read_status
                 FROM emby_media_snapshot media
                 LEFT JOIN present ON present.tmdb_id = media.tmdb_id
@@ -1751,6 +1760,8 @@ class SnapshotStore:
                 LEFT JOIN tmdb_latest ON tmdb_latest.tmdb_id = media.tmdb_id
                 LEFT JOIN emby_latest ON emby_latest.tmdb_id = media.tmdb_id
                 LEFT JOIN active ON active.tmdb_id = media.tmdb_id
+                LEFT JOIN tmdb_series_status airing
+                  ON airing.tmdb_id = media.tmdb_id
                 {where}
             )
         """
@@ -1777,6 +1788,7 @@ class SnapshotStore:
                 "missingEpisodeCount": int(item.pop("missing_episode_count")),
                 "activeTaskCount": int(item.pop("active_task_count")),
                 "subscriptionTracked": bool(item.pop("subscription_tracked")),
+                "airingStatus": item.pop("airing_status"),
                 "latestEpisodeSeason": item.pop("latest_episode_season"),
                 "latestEpisodeNumber": item.pop("latest_episode_number"),
                 "latestEpisodeSource": item.pop("latest_episode_source"),
@@ -1976,6 +1988,51 @@ class SnapshotStore:
             return datetime.fromisoformat(row["fetched_at"])
         except ValueError:
             return None
+
+    def record_series_status(self, tmdb_id: int, status: Optional[str]) -> None:
+        """记下 TMDB 对这部剧的播出状态原文，取不到就记 NULL。
+
+        取不到也要落一行：``fetched_at`` 是刷新节流的依据，不写的话一部 TMDB 上
+        查不到的剧会在每一轮刷新里重新去问一遍。
+        """
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO tmdb_series_status (tmdb_id, status, fetched_at)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(tmdb_id) DO UPDATE SET
+                     status = excluded.status,
+                     fetched_at = excluded.fetched_at""",
+                ((int(tmdb_id)), (status or None), iso()),
+            )
+
+    def series_status(self, tmdb_id: Optional[int]) -> Optional[str]:
+        if tmdb_id is None:
+            return None
+        row = self.conn.execute(
+            "SELECT status FROM tmdb_series_status WHERE tmdb_id = ?",
+            (int(tmdb_id),),
+        ).fetchone()
+        return row["status"] if row and row["status"] else None
+
+    def series_status_refresh_targets(self, max_age: timedelta) -> List[Dict[str, Any]]:
+        """媒体库里该重新问一次播出状态的剧集。
+
+        以 Emby 快照为准而不是订阅表：未订阅的剧同样要分出完结与追更中，它们才是
+        货架上的大多数。同一部剧在多个库里各有一条快照，按 tmdb_id 归一次。
+        """
+        cutoff = iso(utcnow() - max_age)
+        rows = self.conn.execute(
+            """SELECT media.tmdb_id AS tmdb_id, MIN(media.title) AS title
+                 FROM emby_media_snapshot media
+                 LEFT JOIN tmdb_series_status cached
+                   ON cached.tmdb_id = media.tmdb_id
+                WHERE media.kind = 'tv' AND media.tmdb_id IS NOT NULL
+                  AND (cached.fetched_at IS NULL OR cached.fetched_at < ?)
+                GROUP BY media.tmdb_id
+                ORDER BY MIN(media.title) COLLATE NOCASE""",
+            (cutoff,),
+        ).fetchall()
+        return [{"tmdbId": int(row["tmdb_id"]), "title": row["title"]} for row in rows]
 
     def mappings(self, server_id: Optional[str] = None) -> List[Dict[str, Any]]:
         if server_id:

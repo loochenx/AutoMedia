@@ -25,6 +25,7 @@ LANE_KINDS = {
     "system": {
         "subscription_reconcile", "subscription_restart", "batch_retry",
         "strm_rebuild", "strm_generate", "metadata_scrape", "temp_cleanup",
+        "series_status",
     },
     "resources": {
         "resource_prewarm", "subscription_resource_refresh", "pansou_search",

@@ -89,6 +89,31 @@ ACTIVE_STATES = tuple(
 )
 
 
+# 「还在跑」比「没落地」少一种：failed 不算 settled，因为重试能把它推回队列，
+# 可一个失败的任务此刻并没有在跑。数活跃任务的地方问的是后者，所以要把 failed
+# 和三个终态一起排除——同样从枚举里长出来，别再各写各的字面量。
+FINISHED_STATE_VALUES = tuple(
+    sorted(SETTLED_STATE_VALUES + (TaskState.FAILED.value,))
+)
+FINISHED_STATE_SQL = "(" + ", ".join(
+    f"'{value}'" for value in FINISHED_STATE_VALUES
+) + ")"
+
+
+# TMDB 的 status 原文照存，映射只在这里做一次。Canceled 是 TMDB 的拼法，
+# Cancelled 一并认下，免得哪天对面改拼写就把一整批剧读成还在追更。
+SERIES_ENDED_STATUSES = frozenset({"ended", "canceled", "cancelled"})
+# 媒体库列表在 SQL 里做同一个判断，从同一个集合长出来，别让两边各写一份。
+SERIES_ENDED_SQL = "(" + ", ".join(
+    f"'{value}'" for value in sorted(SERIES_ENDED_STATUSES)
+) + ")"
+
+
+def series_ended(status: Optional[str]) -> bool:
+    """这部剧是不是已经播完了。取不到状态时按「还在追」算，宁可少断言。"""
+    return status is not None and status.strip().lower() in SERIES_ENDED_STATUSES
+
+
 # The enum above is declared in the order a task walks the pipeline, so its own
 # positions are the forward order.  The three states that end a task -- or take
 # it out of the pipeline entirely -- carry no position on purpose: arriving at
@@ -1100,42 +1125,53 @@ def library_status(
     media_kind: str,
     present_count: int,
     missing_count: int,
-    has_active_tasks: bool,
-    ended: bool = False,
+    airing_status: Optional[str] = None,
 ) -> str:
-    if has_active_tasks:
-        return "importing"
+    """这部片子现在处于什么阶段——一根轴，缺集优先。
+
+    没有「入库中」这一档。有任务在跑不是一种完整度：将夜卡在等待资源上一个多
+    月，「入库中」就挂了一个多月，把它真正的处境——还缺第 20 集——盖掉了。任务
+    在跑这件事由任务中心说，这里只说货架上的实情。
+
+    走到这里的剧集都是有订阅、核对过缺集的，所以 TMDB 状态取不到时说它在追更
+    有依据：我们确实在替它盯着更新。未订阅的剧没这个依据，见
+    ``library_snapshot_status``。
+    """
     if present_count == 0:
         return "not_in_library"
     if missing_count > 0:
         return "partial"
-    if media_kind == "movie" or ended:
+    if media_kind == "movie":
         return "complete"
-    return "current_complete"
+    return "ended" if series_ended(airing_status) else "current_complete"
 
 
 def library_snapshot_status(
     media_kind: str,
     present_episodes: Iterable[Tuple[int, int]],
     expected_episodes: Optional[Iterable[Tuple[int, int]]],
-    has_active_tasks: bool,
+    airing_status: Optional[str] = None,
 ) -> str:
     """Return a truthful status for an item that already exists in Emby.
 
-    An untracked TV item has no reliable TMDB completeness boundary, so it is
-    labelled as merely present in Emby instead of claiming it is complete.
+    没有订阅就没人替这部剧数集数，缺不缺集这一问它答不了；但「播完没有」TMDB
+    答得了，所以未订阅的剧照样落到 ended / current_complete 上——那两个说的是
+    这部剧的播出状态，「我这儿齐不齐」由卡片上的订阅角标另说。
+    连播出状态都还没取到时才退回 in_library：这里没有任何依据可以替它断言。
     """
     if media_kind == "movie":
         return "complete"
     present = set(present_episodes)
-    if expected_episodes is None:
-        return "in_library"
-    expected = set(expected_episodes)
+    expected = set(expected_episodes) if expected_episodes is not None else set()
     if not expected:
-        return "in_library"
+        if not present:
+            return "not_in_library"
+        if not airing_status:
+            return "in_library"
+        return "ended" if series_ended(airing_status) else "current_complete"
     return library_status(
         media_kind,
         len(present),
         len(expected - present),
-        has_active_tasks,
+        airing_status,
     )

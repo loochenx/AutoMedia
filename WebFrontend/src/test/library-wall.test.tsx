@@ -107,20 +107,36 @@ describe("媒体库", () => {
     expect(screen.getByText("2021")).toBeInTheDocument();
   });
 
-  it("类型与完整度是分段筛选器，选中即写进地址", async () => {
+  it("追剧状态只在剧集下出现，选中即写进地址", async () => {
     renderPage();
     expect(await screen.findByText("凡人修仙传")).toBeInTheDocument();
 
     const kinds = screen.getByRole("group", { name: "类型" });
     expect(screen.getByRole("button", { name: "全部类型" })).toHaveAttribute("aria-pressed", "true");
+    // 电影没有追不追更这一说，没选剧集时这一栏根本不该在。
+    expect(screen.queryByRole("group", { name: "追剧状态" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "剧集" }));
     expect(kinds.querySelector('[aria-pressed="true"]')).toHaveTextContent("剧集");
     expect(screen.getByRole("status")).toHaveTextContent("kind=tv");
 
-    // 「当前完整」以前传的是 complete，后端只有电影是这个值，剧集一个都筛不出来。
-    fireEvent.click(screen.getByRole("button", { name: "当前完整" }));
-    expect(screen.getByRole("status")).toHaveTextContent("status=current_complete");
+    fireEvent.click(screen.getByRole("button", { name: "完结" }));
+    expect(screen.getByRole("status")).toHaveTextContent("status=ended");
+  });
+
+  it("切走剧集会把追剧状态一起撤掉，不留看不见的筛选条件", async () => {
+    renderPage();
+    expect(await screen.findByText("凡人修仙传")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "剧集" }));
+    fireEvent.click(screen.getByRole("button", { name: "缺集" }));
+    expect(screen.getByRole("status")).toHaveTextContent("status=partial");
+
+    // 筛选器从界面上消失了，地址里的 status 必须跟着走——否则用户对着一面
+    // 空货架，找不到是谁在滤。
+    fireEvent.click(screen.getByRole("button", { name: "电影" }));
+    expect(screen.queryByRole("group", { name: "追剧状态" })).toBeNull();
+    expect(screen.getByRole("status")).not.toHaveTextContent("status=partial");
   });
 
   it("Emby 媒体库选项由数据决定，保留下拉", async () => {

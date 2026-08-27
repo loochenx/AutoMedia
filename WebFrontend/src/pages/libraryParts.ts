@@ -1,12 +1,18 @@
 import { episodeStatusLabel } from "../uiLabels";
 
+// 剧集只有一根轴，缺集优先：缺集 → 完结 → 追更中。完结与追更中说的是这部剧
+// 在 TMDB 上播完没有，跟「我这儿齐不齐」是两件事——后者由订阅角标承接。
+// in_library 是连播出状态都还没取回来时的退路，不是一种结论。
 const statusLabels: Record<string, string> = {
-  complete: "电影已入库",
-  current_complete: "当前完整",
-  partial: "部分入库",
+  // 电影只有在与不在，没有第三种；详情页那一行现在叫「状态」，
+  // 写「电影已入库」等于把类型再说一遍。
+  complete: "已入库",
+  ended: "完结",
+  current_complete: "追更中",
+  partial: "缺集",
   missing: "存在缺集",
-  importing: "入库中",
-  in_library: "已入库（未追更）",
+  in_library: "已入库",
+  not_in_library: "未入库",
 };
 
 export function episodeProgress(item: any) {
@@ -53,8 +59,5 @@ export function mediaBadges(item: any): Array<{ value: string; label: string }> 
 }
 
 export function mediaStatus(item: any) {
-  if (item.kind === "tv" && item.subscriptionTracked && item.status === "in_library") {
-    return "已追更";
-  }
   return statusLabels[item.status] || (item.status ? episodeStatusLabel(item.status) : "已入库");
 }

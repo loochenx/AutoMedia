@@ -15,7 +15,7 @@ from app.job_center import (
 from app.job_center.constants import (
     LANE_KINDS, TELEGRAM_SYNC_MAX_ATTEMPTS, _json,
 )
-from app.pipeline_store import PipelineStore, iso, utcnow
+from app.pipeline_store import PipelineStore, SnapshotStore, iso, utcnow
 from app.resource_catalog import ResourceCatalog
 from app.services.pan115 import CloudFile
 from app.services.strm import build_strm_url, parse_redirect_url, verify_signature
@@ -1661,6 +1661,112 @@ def test_metadata_scrape_surfaces_per_item_failures(tmp_path):
         asyncio.run(center._metadata_scrape(center.store.get(job_id)))
     # 刷新在抛错之前发出：已经落盘的部分仍要让 Emby 看见。
     assert refreshes
+    connection.close()
+
+
+class StatusTMDB:
+    """只答播出状态的 TMDB：``statuses`` 里没有的剧就当它在对面查不到。"""
+
+    def __init__(self, statuses):
+        self.statuses = statuses
+        self.calls = []
+
+    async def media_details(self, kind, tmdb_id):
+        self.calls.append((kind, int(tmdb_id)))
+        if int(tmdb_id) not in self.statuses:
+            raise RuntimeError("TMDB 上没有这部剧")
+        return {"id": int(tmdb_id), "status": self.statuses[int(tmdb_id)]}
+
+
+def _status_center(connection, statuses):
+    snapshots = SnapshotStore(connection)
+    snapshots.replace_emby_snapshot("s1", [
+        {"library_id": "lib-tv", "emby_item_id": "e1", "tmdb_id": 100,
+         "title": "完结的", "kind": "tv"},
+        {"library_id": "lib-tv", "emby_item_id": "e2", "tmdb_id": 101,
+         "title": "还在追的", "kind": "tv"},
+        {"library_id": "lib-movie", "emby_item_id": "e3", "tmdb_id": 200,
+         "title": "电影", "kind": "movie"},
+    ], [])
+    pipeline = SimpleNamespace(tmdb=StatusTMDB(statuses), snapshots=snapshots)
+    return snapshots, JobCenter(connection, pipeline, SimpleNamespace())
+
+
+def test_series_status_asks_tmdb_about_every_show_on_the_shelf(tmp_path):
+    """播出状态对订阅与否一视同仁：货架上大多数剧本来就没有订阅。"""
+    connection = database(tmp_path)
+    snapshots, center = _status_center(
+        connection, {100: "Ended", 101: "Returning Series"},
+    )
+
+    center.enqueue_series_status()
+    # 走 lane 取件 + _execute 派发，一并守住 LANE_KINDS 与 handler 映射两处登记。
+    acquired = center.store.acquire_for_lane("system")
+    assert acquired["kind"] == "series_status"
+    asyncio.run(center._execute(acquired))
+
+    # 电影没有完结与追更中之分，不该白花一次 TMDB 请求。
+    assert center.pipeline.tmdb.calls == [("tv", 100), ("tv", 101)]
+    assert snapshots.series_status(100) == "Ended"
+    assert snapshots.series_status(101) == "Returning Series"
+    assert snapshots.series_status(200) is None
+    assert center.store.get(acquired["id"])["progress_current"] == 2
+
+    # 节流的依据是库里的 fetched_at 而不是进程内的缓存，所以重启也照样不重问。
+    center.pipeline.tmdb.calls.clear()
+    asyncio.run(center._series_status(center.store.get(acquired["id"])))
+    assert center.pipeline.tmdb.calls == []
+    connection.close()
+
+
+def test_series_status_survives_one_missing_show_but_not_a_silent_tmdb(tmp_path):
+    """一部剧查不到不该让其余的状态跟着过期，一部都没查到才是 TMDB 不通。"""
+    connection = database(tmp_path)
+    snapshots, center = _status_center(connection, {101: "Returning Series"})
+
+    job_id = center.enqueue_series_status()["jobId"]
+    asyncio.run(center._series_status(center.store.get(job_id)))
+    assert snapshots.series_status(101) == "Returning Series"
+    assert snapshots.series_status(100) is None
+    assert "1 部读取失败" in center.store.events(job_id)[-1]["detail"]
+
+    # 失败的那部没记下 fetched_at，下一轮只重试它；这回它是唯一的目标，
+    # 于是「有错且一个都没成」成立，作业该失败。
+    center.pipeline.tmdb.calls.clear()
+    with pytest.raises(RuntimeError, match="都没读回来"):
+        asyncio.run(center._series_status(center.store.get(job_id)))
+    assert center.pipeline.tmdb.calls == [("tv", 100)]
+    connection.close()
+
+
+def test_series_status_says_what_it_needs_before_it_asks_for_anything(tmp_path):
+    connection = database(tmp_path)
+    _snapshots, center = _status_center(connection, {})
+    center.pipeline.tmdb = None
+    job_id = center.enqueue_series_status()["jobId"]
+    with pytest.raises(RuntimeError, match="TMDB API Key"):
+        asyncio.run(center._series_status(center.store.get(job_id)))
+    connection.close()
+
+
+def test_an_emby_sync_leaves_the_status_refresh_behind_it(tmp_path):
+    """播出状态跟着「库里有什么」走，所以由同步派生，而不是另排一条定时。"""
+    connection = database(tmp_path)
+    pipeline = SimpleNamespace(sync_library_and_prewarm=AsyncMock(return_value={}))
+    center = JobCenter(connection, pipeline, SimpleNamespace())
+
+    job_id = center.enqueue_emby_sync()["jobId"]
+    acquired = center.store.acquire()
+    asyncio.run(center._execute(acquired))
+
+    related = center.store.relations(job_id)
+    assert [(row["item_type"], row["title"]) for row in related] == [
+        ("job_run", "更新剧集播出状态"),
+    ]
+    status = center.store.get(related[0]["item_id"])
+    # 独立作业而不是同步里现读：TMDB 不通时该失败的是它，不是 Emby 同步。
+    assert status["kind"] == "series_status" and status["source"] == "emby_sync"
+    assert center.store.get(job_id)["state"] != "failed"
     connection.close()
 
 
