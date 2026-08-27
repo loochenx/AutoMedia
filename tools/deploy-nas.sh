@@ -4,7 +4,8 @@
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-NAS_HOST="${NAS_HOST:-192.168.0.4}"
+# Tailscale 地址，在家和在外都通；局域网内也可以 NAS_HOST=192.168.0.4 覆盖。
+NAS_HOST="${NAS_HOST:-100.80.0.4}"
 NAS_USER="${NAS_USER:-luochen}"
 NAS_ROOT="${NAS_ROOT:-/vol1/1000/Docker/mediaauto}"
 NAS_MEDIA_ROOT="${NAS_MEDIA_ROOT:-/vol1/1000/Media}"

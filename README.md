@@ -88,7 +88,7 @@ export MEDIAAUTO_COOKIE_SECURE=true
 脚本会依次执行本地检查、NAS 备份、临时容器验证、正式切换和即时验收。默认目标为：
 
 ```text
-地址：192.168.0.4
+地址：100.80.0.4（Tailscale；在家可用 NAS_HOST=192.168.0.4 走局域网）
 用户：luochen
 项目目录：/vol1/1000/Docker/mediaauto
 媒体目录：/vol1/1000/Media
