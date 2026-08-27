@@ -251,9 +251,30 @@ def classify_share_failure(payload: Dict[str, Any]) -> str:
         return PERMANENT_SHARE_MESSAGES[message]
     if message in {
         "提取码错误", "访问码错误", "密码错误", "请输入正确的访问码",
+        # 缺访问码和填错访问码，对调用方是同一件事：这条链接现在用不了，
+        # 得先把码补对。115 的 4100012 说的就是这句。
+        "请输入访问码",
     }:
         return "access_code_invalid"
     return "share_unavailable_uncertain"
+
+
+def share_failure_suffix(
+    payload: Dict[str, Any], code: Optional[str] = None,
+) -> str:
+    """「（错误码 4100012：请输入访问码）」——把 115 的原话接在错误码后面。
+
+    光一个错误码，要人翻文档、比对代码、复现请求才知道是什么；115 的返回里
+    本来就带着一句中文说明，把它扔掉等于丢掉唯一能一眼定位问题的东西。响应
+    体本身不留存，只留这一句经过脱敏和截断的说明。
+    """
+
+    code = code or safe_share_response_code(payload)
+    parts = [f"错误码 {code}"] if code else []
+    detail = _provider_message([payload])
+    if detail:
+        parts.append(detail)
+    return f"（{'：'.join(parts)}）" if parts else ""
 
 
 def _parse_provider_timestamp(value: Any) -> Optional[datetime]:
@@ -1133,7 +1154,10 @@ class Pan115Client:
                 raise Pan115AccessCodeError("115 分享访问码无效")
             if failure in {"share_expired", "share_cancelled"}:
                 raise Pan115ShareInvalidError("115 分享链接已明确失效或取消", failure)
-            raise Pan115ShareUncertainError("115 未明确确认分享内容")
+            raise Pan115ShareUncertainError(
+                "115 未明确确认分享内容"
+                + share_failure_suffix(payload if isinstance(payload, dict) else {})
+            )
 
         total: Optional[int] = None
         for key in ("count", "total", "total_count", "totalCount"):
@@ -1358,7 +1382,7 @@ class Pan115Client:
                 logger.warning("115 share receive rejected because the selected share is unavailable")
                 raise Pan115ShareInvalidError("115 分享链接已明确失效或取消", failure)
             code = normalized.get("providerCode") or safe_share_response_code(r)
-            suffix = f"（错误码 {code}）" if code else ""
+            suffix = share_failure_suffix(r, code)
             if code in NOT_RECEIVABLE_ERRNOS:
                 raise Pan115ShareNotReceivableError(
                     f"115 可以浏览这个分享，但拒绝转存其中的文件{suffix}", code

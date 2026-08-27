@@ -40,6 +40,11 @@ def test_share_failure_classifier_and_file_model():
     assert classify_share_failure({"cancelled": True}) == "share_cancelled"
     assert classify_share_failure({"message": "分享已取消"}) == "share_cancelled"
     assert classify_share_failure({"message": "访问码错误"}) == "access_code_invalid"
+    # 115 用 4100012 说「请输入访问码」。缺码和错码是同一件事：这条链接现在用
+    # 不了，得先把码补对——别再当成含糊拒绝，让人去查一个不存在的分享故障。
+    assert classify_share_failure(
+        {"errno": 4100012, "error": "请输入访问码"},
+    ) == "access_code_invalid"
     assert classify_share_failure({"message": "参数异常"}) == "share_unavailable_uncertain"
 
 
@@ -99,6 +104,30 @@ def test_share_receive_uses_compatible_payload_and_marks_duplicate_for_reconcili
     duplicate = asyncio.run(client.share_receive("share-code", "1234", "target-cid"))
     assert duplicate["duplicate"] is True
     assert duplicate["accepted"] is False
+
+
+def test_share_receive_reports_115_own_words_alongside_the_error_code(monkeypatch):
+    client = Pan115Client("drive-share-detail", "115", {"cookie": "UID=test"})
+
+    # 4100012 是 115 说「请输入访问码」的方式。转存链路要能听懂这句话，否则
+    # 一条只是少了访问码的链接会被当成含糊拒绝，重试多少次都是同一个结果。
+    async def missing_code(*_args, **_kwargs):
+        return reply({"state": False, "errno": 4100012, "error": "请输入访问码"})
+
+    monkeypatch.setattr(client, "_request", missing_code)
+    with pytest.raises(Pan115AccessCodeError):
+        asyncio.run(client.share_receive("share-code", "", "target-cid"))
+
+    # 陌生错误码单独摆出来，人得翻文档、比对代码才知道是什么；115 的返回里本来
+    # 就带着一句中文说明，把它接在错误码后面，一眼就能定位。
+    async def unknown_refusal(*_args, **_kwargs):
+        return reply({"state": False, "errno": 4100099, "error": "转存文件数超出上限"})
+
+    monkeypatch.setattr(client, "_request", unknown_refusal)
+    with pytest.raises(Pan115ShareUncertainError) as raised:
+        asyncio.run(client.share_receive("share-code", "1234", "target-cid"))
+    assert "错误码 4100099" in str(raised.value)
+    assert "转存文件数超出上限" in str(raised.value)
 
 
 def test_share_receive_response_is_classified_without_treating_duplicate_as_success():

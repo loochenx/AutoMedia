@@ -9,8 +9,9 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from app.domain import (
     FINISHED_STATE_SQL, SERIES_ENDED_SQL, SETTLED_STATE_SQL, STATE_LABELS,
     TRANSITIONS, TaskState, advancing_events,
-    resource_share_hash, canonical_share_url, resource_url_hash,
-    resource_url_with_access, transfer_label, transfer_type_for_url,
+    resource_access_code, resource_share_hash, canonical_share_url,
+    resource_url_hash, resource_url_with_access, transfer_label,
+    transfer_type_for_url,
 )
 
 # A transfer_job in one of these states will never be polled again, so its
@@ -1220,7 +1221,14 @@ class PipelineStore:
         if not row:
             return None
         result = dict(row)
-        result["access_code"] = str(result.get("_access_code") or "") or None
+        # 检索出来的候选把访问码存在来源上，人工粘进来的那条没有来源，访问码
+        # 只存在于 URL 自己身上。两个地方都读，是因为转存链路只认 transfer_url
+        # ——少了访问码，115 会拿「请输入访问码」把整个转存挡回来。
+        result["access_code"] = (
+            str(result.get("_access_code") or "").strip()
+            or resource_access_code(result["url"])
+            or None
+        )
         result["transfer_url"] = resource_url_with_access(
             result["url"], result["access_code"]
         )
@@ -1484,15 +1492,24 @@ class PipelineStore:
                 ),
             ).fetchone()
         now = iso()
+        # 一次手工补集只想收分享里的那几集。替换掉失败的转存记录时若不把这份
+        # 名单带过去，重试会悄悄放大成整包转存——用户挑的那一下就白挑了。
+        inherited = self._inherited_file_selection(
+            task_id, share_digest, drive_id, target_dir, transfer_type,
+        )
         with self.conn:
             if row is None:
                 transfer_id = str(uuid.uuid4())
                 self.conn.execute(
                     """INSERT INTO transfer_job
                        (id, url, url_hash, share_hash, drive_id, target_dir,
-                        transfer_type, state, created_at, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
-                    (transfer_id, url, digest, share_digest, drive_id, target_dir, transfer_type, now, now),
+                        transfer_type, state, selected_file_ids_json,
+                        created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)""",
+                    (
+                        transfer_id, url, digest, share_digest, drive_id,
+                        target_dir, transfer_type, inherited, now, now,
+                    ),
                 )
             else:
                 transfer_id = row["id"]
@@ -1512,6 +1529,39 @@ class PipelineStore:
                 (transfer_id, drive_id, now, task_id),
             )
         return self.get_transfer(transfer_id)
+
+    def _inherited_file_selection(
+        self, task_id: str, share_digest: str, drive_id: str,
+        target_dir: str, transfer_type: str,
+    ) -> Optional[str]:
+        """这个任务上一次转存挑中的文件，前提是换的还是同一个分享。
+
+        只在同一分享、同一云盘、同一目标目录之间继承：换了任何一项，这份
+        文件 id 名单说的就不是同一批文件了。整包转存本来就没有名单，继承
+        回来的仍然是空，行为不变。
+        """
+
+        row = self.conn.execute(
+            """SELECT transfer.selected_file_ids_json AS selection
+               FROM pipeline_task task
+               JOIN transfer_job transfer ON transfer.id = task.transfer_job_id
+               WHERE task.id = ?
+                 AND COALESCE(transfer.share_hash, transfer.url_hash) = ?
+                 AND transfer.drive_id = ? AND transfer.target_dir = ?
+                 AND transfer.transfer_type = ?""",
+            (task_id, share_digest, drive_id, target_dir, transfer_type),
+        ).fetchone()
+        if not row or not row["selection"]:
+            return None
+        try:
+            selected = json.loads(row["selection"])
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(selected, list) or not selected:
+            return None
+        return json.dumps(
+            [str(item) for item in selected], ensure_ascii=False
+        )
 
     def get_transfer(self, transfer_id: str) -> Dict[str, Any]:
         row = self.conn.execute("SELECT * FROM transfer_job WHERE id = ?", (transfer_id,)).fetchone()

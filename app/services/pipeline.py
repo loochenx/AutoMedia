@@ -974,6 +974,21 @@ class PipelineEngine:
             {"attempt_count": attempts}, utcnow() + timedelta(seconds=delay),
         )
 
+    # 一个季包分享由一条转存记录承载，所以一集失败，同组其余几集都会走到
+    # 这里读它的结果。以前四种失败共用一句「115 已提示存在原转存」——只有
+    # duplicate_unresolved 真是那个意思，其余三种是替兄弟任务转述了一句 115
+    # 从没说过的话，把人引向根本不存在的原转存。
+    SHARED_TRANSFER_NOTES = {
+        "duplicate_unresolved":
+            "115 已提示存在原转存，但未找到记录或文件；请从转存阶段重新提交",
+        "share_receive_rejected":
+            "115 拒绝了同一分享的转存请求，未判定分享失效；可从转存阶段重新提交",
+        "share_unavailable_uncertain":
+            "同一分享的转存没有确认成功，未重复请求 115；可从转存阶段重新提交",
+        "provider_unconfirmed":
+            "115 未确认同一分享的转存结果，未重复请求；可从转存阶段重新提交",
+    }
+
     async def _submit_transfer(self, task: Dict[str, Any]) -> None:
         if not self._require_cloud_path(
             task, "tempDir", "transfer", TaskState.PENDING_TRANSFER
@@ -1044,13 +1059,10 @@ class PipelineEngine:
         )
         self.store.set_fields(task["id"], retry_transfer_id=None)
         if transfer["state"] == "failed":
-            if transfer.get("failure_code") in {
-                "share_receive_rejected", "share_unavailable_uncertain",
-                "provider_unconfirmed", "duplicate_unresolved",
-            }:
+            if transfer.get("failure_code") in self.SHARED_TRANSFER_NOTES:
                 self.store.fail(
                     task["id"], "transfer", transfer.get("failure_code") or "transfer_failed",
-                    "115 已提示存在原转存，但未找到记录或文件；请从转存阶段重新提交",
+                    self.SHARED_TRANSFER_NOTES[transfer["failure_code"]],
                     True, TaskState.PENDING_TRANSFER,
                 )
                 return

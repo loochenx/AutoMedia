@@ -311,6 +311,68 @@ def test_confirming_a_pack_queues_one_receive_for_the_chosen_files_only(tmp_path
     ).fetchone()[0] == 0
 
 
+def test_the_pasted_access_code_reaches_the_transfer(tmp_path):
+    _, engine = engine_for(tmp_path)
+    subscription, tasks = waiting_subscription(engine)
+    engine.commit_manual_pack(
+        subscription["id"], "https://115.com/s/pack?password=1234",
+        [{"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"}],
+    )
+    # 检索出来的候选把访问码存在来源上，人工粘的这条没有来源——访问码只写在
+    # 链接自己身上。转存链路只读 transfer_url，丢了这一段，115 会拿「请输入
+    # 访问码」把整次补集挡回来，而且看不出是访问码的问题。
+    candidate = engine.store.selected_candidate(tasks[0]["id"])
+    assert candidate["access_code"] == "1234"
+    assert "1234" in candidate["transfer_url"]
+
+
+def test_a_sibling_episode_is_told_what_115_actually_refused(tmp_path):
+    _, engine = engine_for(tmp_path)
+    subscription, tasks = waiting_subscription(engine)
+    result = engine.commit_manual_pack(
+        subscription["id"], "https://115.com/s/pack?password=1234",
+        [
+            {"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"},
+            {"taskId": tasks[1]["id"], "fileId": "fid-86", "fileName": "第86集.mp4"},
+        ],
+    )
+    engine.store.update_transfer(
+        result["transferId"], state="failed", failure_code="share_receive_rejected",
+    )
+    # 一个分享由一条转存记录承载，所以同批的其余几集都会走到这里读它的结果。
+    # 以前四种失败共用「115 已提示存在原转存」一句——只有 duplicate_unresolved
+    # 真是那个意思，其余三种是替兄弟任务转述了一句 115 从没说过的话。
+    asyncio.run(engine._submit_transfer(engine.store.get_task(tasks[1]["id"])))
+    sibling = engine.store.get_task(tasks[1]["id"])
+    assert sibling["failure_code"] == "share_receive_rejected"
+    assert "拒绝了同一分享的转存请求" in sibling["failure_detail"]
+    assert "原转存" not in sibling["failure_detail"]
+
+
+def test_replacing_a_failed_receive_keeps_the_episodes_that_were_picked(tmp_path):
+    _, engine = engine_for(tmp_path)
+    subscription, tasks = waiting_subscription(engine)
+    url = "https://115.com/s/pack?password=1234"
+    first = engine.commit_manual_pack(
+        subscription["id"], url,
+        [
+            {"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"},
+            {"taskId": tasks[1]["id"], "fileId": "fid-86", "fileName": "第86集.mp4"},
+        ],
+    )
+    engine.store.update_transfer(
+        first["transferId"], state="failed", failure_code="access_code_invalid",
+    )
+    target_dir = engine._transfer_target_dir(tasks[0])
+    replacement = engine.store.find_or_create_transfer(
+        tasks[0]["id"], url, "drive-1", target_dir,
+    )
+    # 换一条转存记录重来，人挑的那两集要跟着走。名单丢了，重试就悄悄放大成
+    # 整包转存——用户挑的那一下白挑了。
+    assert replacement["id"] != first["transferId"]
+    assert replacement["selected_file_ids"] == ["fid-85", "fid-86"]
+
+
 def test_the_same_pack_can_fill_more_episodes_until_it_is_submitted(tmp_path):
     _, engine = engine_for(tmp_path)
     subscription, tasks = waiting_subscription(engine)
