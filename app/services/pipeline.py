@@ -16,6 +16,7 @@ from app.domain import (
     resource_share_hash,
     resource_url_hash,
     resource_url_with_access,
+    series_ended,
     transfer_type_for_url,
 )
 from app.config import CredentialStore
@@ -679,7 +680,64 @@ class PipelineEngine:
             "refreshed": refreshed,
         }
 
-    async def reconcile_subscription(self, subscription: Dict[str, Any]) -> Dict[str, int]:
+    # 收工的订阅不再刷新 TMDB 剧集缓存，所以这个结论不能永久有效。一周一次
+    # 全量重算，是「几乎不再打扰 TMDB」和「不会永远错下去」之间的取舍。
+    SETTLED_RECHECK_MAX_AGE = timedelta(days=7)
+
+    def subscription_settled(self, subscription: Dict[str, Any]) -> bool:
+        """Whether this subscription has finished for good.
+
+        A show that stopped airing will not get another episode, so once every
+        aired one is on the shelf and no task is still moving, there is nothing
+        left for reconciliation to find.  Asking TMDB for the same season list
+        every half hour only produces the same answer, and the wall goes on
+        promising 「订阅中」 for work that will never happen again.
+
+        Everything here comes from local caches -- no TMDB, Emby, PanSou or 115
+        request is made -- so this is cheap enough to ask on every pass.  It is
+        also self-releasing: lose an episode in Emby and the missing set stops
+        being empty, which puts the subscription straight back to work without
+        anyone having to clear a flag.
+        """
+
+        if not subscription.get("enabled") or subscription.get("archived_at"):
+            return False
+        tmdb_id = subscription.get("tmdb_id")
+        if not tmdb_id:
+            return False
+        if self.store.has_unsettled_task(subscription["id"]):
+            return False
+        if subscription.get("kind") == "movie":
+            # A movie has no 完结 to reach; being in the library is all of it.
+            return bool(self.snapshots.media_by_tmdb(int(tmdb_id), "movie"))
+        if not series_ended(self.snapshots.series_status(int(tmdb_id))):
+            return False
+        season = int(subscription["season"]) if subscription.get("season") else None
+        # 「一集不缺」是拿本地的已播集表比出来的，表是空的或者太旧，比出来的
+        # 「不缺」就不作数。收工之后没人再刷新这张表，所以过期即失效——最坏情况
+        # 一周之内它自己会回来重新核对一次，而不是永远卡在一个错误的结论上。
+        fetched_at = self.snapshots.tmdb_episodes_fetched_at(int(tmdb_id), season)
+        if not fetched_at or utcnow() - fetched_at > self.SETTLED_RECHECK_MAX_AGE:
+            return False
+        present = self.snapshots.present_episodes(int(tmdb_id))
+        aired = self.snapshots.aired_episodes(int(tmdb_id))
+        if not present or not aired:
+            return False
+        return not MissingEpisodeCalculator.calculate(
+            aired,
+            present,
+            [season] if season else [],
+            int(subscription.get("start_episode") or 1),
+        )
+
+    async def reconcile_subscription(
+        self, subscription: Dict[str, Any], *, force: bool = False,
+    ) -> Dict[str, int]:
+        # A finished, fully collected subscription has no work left to find.
+        # force belongs to the button the user presses themselves -- 重新开始
+        # asks for the whole thing again, and that request outranks this.
+        if not force and self.subscription_settled(subscription):
+            return {"created": 0, "adopted": 0, "prewarmQueued": 0, "settled": True}
         tmdb_id = int(subscription["tmdb_id"])
         created = 0
         present: Set[Tuple[int, int]] = set()
@@ -735,7 +793,7 @@ class PipelineEngine:
         # Reconciliation only computes the local missing-media state.  Provider
         # retrieval is initiated explicitly by creation/recovery, new Emby
         # misses, a manual prewarm, or the conservative 12-hour refresh job.
-        return {"created": created, "adopted": adopted, "prewarmQueued": 0}
+        return {"created": created, "adopted": adopted, "prewarmQueued": 0, "settled": False}
 
     async def _search(self, task: Dict[str, Any]) -> None:
         self.store.transition(task["id"], TaskState.SEARCHING, "search", "开始检索本地统一资源库")

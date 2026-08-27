@@ -1114,6 +1114,110 @@ def test_an_adopted_task_stops_reserving_its_episode(tmp_path):
     conn.close()
 
 
+def _settled_show(engine, slug):
+    """A show that has stopped airing and whose only episode is on the shelf."""
+    tv = _tv_for_adoption(engine, slug, [
+        {"season": 1, "episode": 1, "title": "第一集", "air_date": "2026-01-01", "aired": True},
+    ])
+    engine.snapshots.replace_emby_snapshot("server", [], [
+        _episode_snapshot_row(emby_item_id="ep-1", season=1, episode=1),
+    ])
+    asyncio.run(engine.reconcile_subscription(tv))
+    engine.snapshots.record_series_status(902, "Ended")
+    engine.tmdb.tv_show_details.reset_mock()
+    return tv
+
+
+def test_a_finished_show_that_is_all_here_stops_being_chased(tmp_path):
+    """完结又收齐的订阅没有下文了，每半小时再问 TMDB 一遍只会得到同一个答案。"""
+
+    conn, engine = engine_for(tmp_path)
+    tv = _settled_show(engine, "tv-settled")
+
+    result = asyncio.run(engine.reconcile_subscription(tv))
+
+    assert result["settled"] is True
+    assert result["created"] == 0
+    engine.tmdb.tv_show_details.assert_not_awaited()
+    conn.close()
+
+
+def test_a_finished_show_still_missing_an_episode_keeps_working(tmp_path):
+    """完结不等于收齐。缺着的那一集才是这条订阅存在的理由。"""
+
+    conn, engine = engine_for(tmp_path)
+    tv = _tv_for_adoption(engine, "tv-ended-gap", [
+        {"season": 1, "episode": 1, "title": "第一集", "air_date": "2026-01-01", "aired": True},
+        {"season": 1, "episode": 2, "title": "第二集", "air_date": "2026-01-02", "aired": True},
+    ])
+    engine.snapshots.replace_emby_snapshot("server", [], [
+        _episode_snapshot_row(emby_item_id="ep-1", season=1, episode=1),
+    ])
+    engine.snapshots.record_series_status(902, "Ended")
+
+    result = asyncio.run(engine.reconcile_subscription(tv))
+
+    assert result["settled"] is False
+    assert result["created"] == 1, "E1 已经在库里，只有缺着的 E2 该排任务"
+    conn.close()
+
+
+def test_a_show_that_is_still_airing_is_never_settled(tmp_path):
+    """追平只是暂时的：这部剧还会更新，下一集得有人去接。"""
+
+    conn, engine = engine_for(tmp_path)
+    tv = _settled_show(engine, "tv-airing")
+    engine.snapshots.record_series_status(902, "Returning Series")
+
+    result = asyncio.run(engine.reconcile_subscription(tv))
+
+    assert result["settled"] is False
+    engine.tmdb.tv_show_details.assert_awaited()
+    conn.close()
+
+
+def test_losing_an_episode_puts_a_settled_subscription_back_to_work(tmp_path):
+    """收工是节流不是终态：Emby 少了一集，它自己就该回来接着干。"""
+
+    conn, engine = engine_for(tmp_path)
+    tv = _settled_show(engine, "tv-settled-loss")
+    assert asyncio.run(engine.reconcile_subscription(tv))["settled"] is True
+    engine.snapshots.replace_emby_snapshot("server", [], [])
+
+    assert asyncio.run(engine.reconcile_subscription(tv))["created"] == 1
+    conn.close()
+
+
+def test_a_settled_subscription_still_re_checks_once_the_cache_goes_stale(tmp_path):
+    """收工靠的是本地已播集表。表旧了，结论就不作数——一周后必须重新算一次。"""
+
+    conn, engine = engine_for(tmp_path)
+    tv = _settled_show(engine, "tv-settled-stale")
+    assert engine.subscription_settled(tv) is True
+    stale = iso(utcnow() - timedelta(days=8))
+    with conn:
+        conn.execute("UPDATE tmdb_episode_cache SET fetched_at = ?", (stale,))
+
+    assert engine.subscription_settled(tv) is False
+
+    assert asyncio.run(engine.reconcile_subscription(tv))["settled"] is False
+    engine.tmdb.tv_show_details.assert_awaited()
+    conn.close()
+
+
+def test_a_hand_pressed_restart_reconciles_a_settled_subscription_anyway(tmp_path):
+    """「重新开始」是用户亲手按的，比这层节流大。"""
+
+    conn, engine = engine_for(tmp_path)
+    tv = _settled_show(engine, "tv-settled-force")
+
+    result = asyncio.run(engine.reconcile_subscription(tv, force=True))
+
+    assert result["settled"] is False
+    engine.tmdb.tv_show_details.assert_awaited()
+    conn.close()
+
+
 def test_a_movie_already_in_the_library_settles_its_task(tmp_path):
     """电影任务用 (0, 0) 记座位，收编走的是同一条路。"""
 

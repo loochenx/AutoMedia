@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { LibraryPage } from "../pages/LibraryPage";
 
-// 四条覆盖角标的四种组合：都不挂 / 两个都挂 / 只挂订阅中 / 只挂缺集。
+// 覆盖角标的各种组合：都不挂 / 两个都挂 / 只挂订阅中 / 只挂缺集 / 订阅完成。
 const items = [
   {
     id: "m1", title: "沙丘", kind: "movie", productionYear: 2021,
@@ -30,6 +30,12 @@ const items = [
     status: "in_library", presentEpisodeCount: 8, expectedEpisodeCount: 12,
     expectedEpisodeCountKnown: true, libraryName: "动漫",
     subscriptionTracked: false, missingEpisodeCount: 4,
+  },
+  {
+    id: "t4", title: "九门", kind: "tv", productionYear: 2026,
+    status: "ended", presentEpisodeCount: 30, expectedEpisodeCount: 30,
+    expectedEpisodeCountKnown: true, libraryName: "剧集",
+    subscriptionTracked: true, missingEpisodeCount: 0,
   },
 ];
 
@@ -93,10 +99,15 @@ describe("媒体库", () => {
     expect(badges("将夜")).toEqual(["订阅中"]);
     expect(badges("遮天")).toEqual(["缺集"]);
     expect(badges("沙丘")).toEqual([]);
+    // 完结又收齐的订阅不会再有下文，「订阅中」在这张卡上是句空话。
+    expect(badges("九门")).toEqual(["订阅完成"]);
 
     // 两个角标要分得开：缺集走告警色，订阅中走进行色。
     const only = screen.getByText("遮天").closest(".poster-card")!;
     expect(only.querySelector(".poster-badges .status")).toHaveClass("status-missing");
+    // 订阅完成也要跟订阅中分色：一个是收工，一个是还在跑。
+    const done = screen.getByText("九门").closest(".poster-card")!;
+    expect(done.querySelector(".poster-badges .status")).toHaveClass("status-subscribed_done");
   });
 
   it("卡片下留年份与集数", async () => {

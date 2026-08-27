@@ -834,7 +834,7 @@ class JobCenter:
         )
         for index, subscription in enumerate(subscriptions, 1):
             self._checkpoint(job["id"])
-            await self._reconcile_subscription(job, subscription)
+            note = await self._reconcile_subscription(job, subscription)
             # Gated here rather than inside the handler so a disabled scope
             # leaves no job rows behind that exist only to do nothing.
             if metadata.get("prewarmAfterReconcile") and self.pipeline.prewarm_allowed(
@@ -850,7 +850,7 @@ class JobCenter:
                 )
             self.store.progress(
                 job["id"], "reconcile",
-                f"已核对 {subscription['title']}", index, total,
+                f"{subscription['title']} {note}", index, total,
             )
 
     async def _restart_subscription(self, job: Dict[str, Any]) -> None:
@@ -892,7 +892,8 @@ class JobCenter:
         await self.pipeline.library_sync.sync_all(force=True)
         self._checkpoint(job["id"])
         self.store.progress(job["id"], "reconcile", "核对订阅缺失内容", 3, 4)
-        await self._reconcile_subscription(job, subscription)
+        # 重新开始是用户亲手按的：哪怕这部剧已经完结收齐，也要整套重来一遍。
+        await self._reconcile_subscription(job, subscription, force=True)
         self._checkpoint(job["id"])
         self.store.progress(job["id"], "prewarm", "强制刷新 PanSou 资源", 4, 4)
         await self._run_prewarm(
@@ -903,13 +904,15 @@ class JobCenter:
         self,
         job: Dict[str, Any],
         subscription: Dict[str, Any],
-    ) -> None:
+        *,
+        force: bool = False,
+    ) -> str:
         before = {
             row["id"] for row in self.pipeline.store.list_tasks(
                 subscription_id=subscription["id"], limit=500
             )
         }
-        await self.pipeline.reconcile_subscription(subscription)
+        result = await self.pipeline.reconcile_subscription(subscription, force=force)
         after = self.pipeline.store.list_tasks(
             subscription_id=subscription["id"], limit=500
         )
@@ -919,6 +922,7 @@ class JobCenter:
                     job["id"], "pipeline_task", task["id"], "related",
                     self._pipeline_title(task),
                 )
+        return "已完结收齐，跳过" if result.get("settled") else "已核对"
 
     async def _prewarm(self, job: Dict[str, Any]) -> None:
         subscription = next(

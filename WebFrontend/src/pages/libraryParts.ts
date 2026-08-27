@@ -44,6 +44,14 @@ export function episodeSummary(item: any) {
 }
 
 /**
+ * 这条订阅还有没有下文：剧已完结且不缺集，或者电影已经进了库。两者的共同点是
+ * 往后不会再有新东西——「订阅中」在这时候是一句永远不会兑现的承诺。
+ */
+export function subscriptionDone(item: any) {
+  return item.status === "ended" || item.status === "complete";
+}
+
+/**
  * 海报墙的角标只回答两件事：这部剧还在追吗、集数齐了吗。两者互相独立——追平
  * 的订阅只剩「订阅中」，取消订阅但还缺集的只剩「缺集」——所以按各自的条件分别
  * 挂，不合成一个状态。都不成立就不挂，让缺集的那几张能从满屏海报里跳出来。
@@ -51,7 +59,11 @@ export function episodeSummary(item: any) {
  */
 export function mediaBadges(item: any): Array<{ value: string; label: string }> {
   const badges = [];
-  if (item.subscriptionTracked) badges.push({ value: "subscribed", label: "订阅中" });
+  if (item.subscriptionTracked) {
+    badges.push(subscriptionDone(item)
+      ? { value: "subscribed_done", label: "订阅完成" }
+      : { value: "subscribed", label: "订阅中" });
+  }
   if (item.kind === "tv" && Number(item.missingEpisodeCount || 0) > 0) {
     badges.push({ value: "missing", label: "缺集" });
   }

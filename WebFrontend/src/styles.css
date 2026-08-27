@@ -128,7 +128,7 @@ p { line-height: 1.55; }
 .drive-credential.scanning { flex: 1 1 100%; justify-content: flex-start; }
 .drive-credential .qr-login { flex-basis: 100%; }
 .status { display: inline-flex; width: max-content; align-items: center; white-space: nowrap; padding: 4px 8px; border-radius: 99px; color: #b7bec8; background: #262b33; font-size: 10px; font-weight: 700; }
-.status-ok, .status-complete, .status-completed, .status-succeeded, .status-ended { color: #a8e0c2; background: #173127; }
+.status-ok, .status-complete, .status-completed, .status-succeeded, .status-ended, .status-subscribed_done { color: #a8e0c2; background: #173127; }
 .status-failed, .status-error, .status-permanent_invalid, .status-ERROR { color: #f0afb3; background: #3b2023; }
 /* waiting_resource 故意不列在下面任何一条里：它既不是警告也不是错误，
    就用 .status 的中性灰。等的是资源入库，不是等人来救。 */

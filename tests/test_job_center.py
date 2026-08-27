@@ -588,7 +588,7 @@ def test_reconcile_parent_finishes_after_linking_nonblocking_media_tasks(tmp_pat
             self.subscription_repo = repo
             self.store = pipeline_store
 
-        async def reconcile_subscription(self, item):
+        async def reconcile_subscription(self, item, *, force=False):
             _, created = pipeline_store.create_task(item, 1, 1)
             return {"created": int(created), "prewarmQueued": 0}
 
@@ -639,8 +639,10 @@ def test_subscription_restart_syncs_only_target_and_forces_prewarm(tmp_path):
             self.resources = resources
             self.library_sync = SimpleNamespace(sync_all=AsyncMock(return_value={}))
             self.prewarm_calls = []
+            self.reconcile_forced = []
 
-        async def reconcile_subscription(self, item):
+        async def reconcile_subscription(self, item, *, force=False):
+            self.reconcile_forced.append(force)
             pipeline_store.create_task(item, 1, 2)
             return {"created": 1}
 
@@ -678,6 +680,8 @@ def test_subscription_restart_syncs_only_target_and_forces_prewarm(tmp_path):
     asyncio.run(scenario())
     assert pipeline.library_sync.sync_all.await_count == 1
     assert pipeline.prewarm_calls == [(subscription["id"], 20, "manual_restart", True)]
+    # 重新开始是用户亲手按的，完结收齐的那层节流不该拦住它。
+    assert pipeline.reconcile_forced == [True]
     assert [task["episode"] for task in pipeline_store.list_tasks(subscription_id=subscription["id"])] == [2]
     assert connection.execute(
         "SELECT COUNT(*) FROM resource_candidate WHERE task_id = ?", (old_task["id"],)
@@ -842,7 +846,7 @@ def test_all_job_handlers_and_read_model_variants(tmp_path):
         async def sync_library_and_prewarm(self, force=False):
             return {"force": force}
 
-        async def reconcile_subscription(self, item):
+        async def reconcile_subscription(self, item, *, force=False):
             pipeline_store.create_task(item, 1, 1)
             return {"created": 1}
 

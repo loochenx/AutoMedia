@@ -132,6 +132,22 @@ class PipelineStore:
         ).fetchone()
         return row is not None
 
+    def has_unsettled_task(self, subscription_id: str) -> bool:
+        """Whether this subscription still has a task that has not landed.
+
+        Failure counts as unsettled on purpose: a failed episode is work that
+        did not get done, and a retry -- or the adoption pass, once Emby
+        reports the file -- will move it.  Only adopted/completed/cancelled
+        mean there is nothing left to do here.
+        """
+        row = self.conn.execute(
+            f"""SELECT 1 FROM pipeline_task
+               WHERE subscription_id = ? AND state NOT IN {SETTLED_STATE_SQL}
+               LIMIT 1""",
+            (subscription_id,),
+        ).fetchone()
+        return row is not None
+
     def has_unsafe_activity(self, subscription_id: str) -> bool:
         """Return true while any task/transfer cannot safely be discarded.
 
@@ -1969,6 +1985,28 @@ class SnapshotStore:
             "SELECT MAX(fetched_at) AS fetched_at FROM tmdb_episode_cache WHERE tmdb_id = ?",
             (int(tmdb_id),),
         ).fetchone()
+        if not row or not row["fetched_at"]:
+            return None
+        try:
+            return datetime.fromisoformat(row["fetched_at"])
+        except ValueError:
+            return None
+
+    def tmdb_episodes_fetched_at(
+        self, tmdb_id: int, season: Optional[int] = None,
+    ) -> Optional[datetime]:
+        """The oldest cache timestamp behind this show's aired-episode list.
+
+        The oldest rather than the newest: the aired set is only as trustworthy
+        as its stalest season, and a caller deciding it has everything needs to
+        know how old the worst part of that answer is.
+        """
+        sql = "SELECT MIN(fetched_at) AS fetched_at FROM tmdb_episode_cache WHERE tmdb_id = ?"
+        params: List[Any] = [int(tmdb_id)]
+        if season is not None:
+            sql += " AND season = ?"
+            params.append(int(season))
+        row = self.conn.execute(sql, params).fetchone()
         if not row or not row["fetched_at"]:
             return None
         try:

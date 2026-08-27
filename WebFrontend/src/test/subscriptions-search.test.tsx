@@ -86,7 +86,7 @@ describe("订阅页的两个状态", () => {
     expect(document.querySelectorAll(".media-row")).toHaveLength(0);
   });
 
-  it("追平的订阅不挂角标，缺集和归档的才挂", async () => {
+  it("还在追的不挂角标，缺集、归档和收工的才挂", async () => {
     renderPage();
     await screen.findByText("剑来");
     const badges = (title: string) => Array.from(
@@ -109,6 +109,22 @@ describe("订阅页的两个状态", () => {
     );
     await screen.findByText("剑来");
     expect(badges("剑来")).toEqual([]);
+
+    // 完结收齐跟追更中是两种未来：一个到此为止，一个还会自己动。
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      String(input).startsWith("/api/v1/subscriptions")
+        ? response([{ ...subscriptions[0], status: "ended" }])
+        : response({}),
+    ));
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={["/subscriptions"]}><SubscriptionsPage /></MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByText("剑来");
+    expect(badges("剑来")).toEqual(["订阅完成"]);
   });
 
   it("订阅和未订阅点下去是同一个动作：进详情", async () => {
