@@ -1128,6 +1128,92 @@ def _cloud(path, *, directory=False, pickcode="pc"):
     )
 
 
+class _TempDrive:
+    """A 115 stand-in that remembers what was deleted from it."""
+
+    def __init__(self, tree, failing=()):
+        self.tree = dict(tree)
+        self.failing = set(failing)
+        self.deleted = []
+
+    async def get_dir_id(self, path):
+        return path
+
+    async def list(self, path, *, strict=False):
+        if path in self.failing:
+            raise RuntimeError("115 目录读取失败")
+        return self.tree.get(path, [])
+
+    async def delete_file_id(self, fid, parent_cid=None):
+        self.deleted.append(fid)
+        self.tree.pop(fid, None)
+        for key, items in self.tree.items():
+            self.tree[key] = [item for item in items if item.id != fid]
+
+
+def _cleanup_center(connection, drive, temp_dir="/MediaTemp"):
+    pipeline = SimpleNamespace(
+        config=SimpleNamespace(tempDir=temp_dir),
+        _default_drive=lambda: ({"id": "drive-a"}, drive),
+    )
+    return JobCenter(connection, pipeline, SimpleNamespace())
+
+
+def test_only_the_directories_that_hold_nothing_are_swept(tmp_path):
+    """整理搬走文件后剩下的空壳要删掉，还装着东西的一个都不能动。"""
+
+    connection = database(tmp_path)
+    drive = _TempDrive({
+        "/MediaTemp": [
+            _cloud("/MediaTemp/搬空了", directory=True),
+            _cloud("/MediaTemp/还在下", directory=True),
+            _cloud("/MediaTemp/只剩空目录", directory=True),
+            _cloud("/MediaTemp/散落的.mp4"),
+        ],
+        "/MediaTemp/搬空了": [],
+        "/MediaTemp/还在下": [_cloud("/MediaTemp/还在下/片子.mp4")],
+        "/MediaTemp/只剩空目录": [_cloud("/MediaTemp/只剩空目录/Season 1", directory=True)],
+        "/MediaTemp/只剩空目录/Season 1": [],
+    })
+    center = _cleanup_center(connection, drive)
+    job_id = center.enqueue_temp_cleanup()["jobId"]
+    asyncio.run(center._temp_cleanup(center.store.get(job_id)))
+
+    # 里层先空，外层才跟着空——两层一起走。
+    assert drive.deleted == [
+        "/MediaTemp/搬空了", "/MediaTemp/只剩空目录/Season 1", "/MediaTemp/只剩空目录",
+    ]
+    # 临时目录本身是配置，不是遗留物；根目录下还散着文件也不影响判断。
+    assert "/MediaTemp" not in drive.deleted
+    assert "删除 3 个空文件夹，保留 1 个" in center.store.events(job_id)[-1]["detail"]
+    connection.close()
+
+
+def test_a_directory_that_did_not_answer_is_not_taken_for_an_empty_one(tmp_path):
+    """115 没答上来不等于里面是空的——读不到就不删，并且这次作业算失败。"""
+
+    connection = database(tmp_path)
+    drive = _TempDrive(
+        {"/MediaTemp": [_cloud("/MediaTemp/读不到", directory=True)]},
+        failing={"/MediaTemp/读不到"},
+    )
+    center = _cleanup_center(connection, drive)
+    job_id = center.enqueue_temp_cleanup()["jobId"]
+    with pytest.raises(RuntimeError, match="清理失败"):
+        asyncio.run(center._temp_cleanup(center.store.get(job_id)))
+    assert drive.deleted == []
+    connection.close()
+
+
+def test_the_sweep_needs_a_temp_directory_to_sweep(tmp_path):
+    connection = database(tmp_path)
+    center = _cleanup_center(connection, _TempDrive({}), temp_dir="")
+    job_id = center.enqueue_temp_cleanup()["jobId"]
+    with pytest.raises(RuntimeError, match="115 临时目录"):
+        asyncio.run(center._temp_cleanup(center.store.get(job_id)))
+    connection.close()
+
+
 def test_strm_generate_previews_the_cloud_tree_and_records_orphans(tmp_path):
     connection = database(tmp_path)
     season_cloud = "/Media/剧集/某剧/Season 1"

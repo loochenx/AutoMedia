@@ -23,7 +23,7 @@ from app.pipeline_store import PipelineStore, SnapshotStore, iso, utcnow
 from app.resource_catalog import PERMANENT_SHARE_CODES, ResourceCatalog
 from app.services.pansou import PansouSearchEngine, PansouSearchError
 from app.services.library_sync import EmbyLibrarySyncService
-from app.services.organizer import AutoOrganizer, VIDEO_EXTENSIONS
+from app.services.organizer import AutoOrganizer, VIDEO_EXTENSIONS, identity_title
 from app.services.pan115 import (
     CloudFile, Pan115AccessCodeError, Pan115Client, Pan115ShareInvalidError,
     Pan115ShareNotReceivableError,
@@ -973,7 +973,8 @@ class PipelineEngine:
         if retry_transfer_id:
             await self._rearm_retry_transfer(task, client, str(retry_transfer_id))
         transfer = self.store.find_or_create_transfer(
-            task["id"], candidate["transfer_url"], drive["id"], self.config.tempDir,
+            task["id"], candidate["transfer_url"], drive["id"],
+            self._transfer_target_dir(task),
             # A user-authorized retry has already reconciled its saved
             # provider task above.  If that check found nothing, every older
             # unresolved failure is audit history and must not be selected as
@@ -2168,7 +2169,7 @@ class PipelineEngine:
         already stored.  No provider call is made to decide this.
         """
         transfer = self.store.completed_transfer_for(
-            url, drive_id, str(self.config.tempDir or ""),
+            url, drive_id, self._transfer_target_dir(task),
         )
         if transfer is None:
             return True
@@ -2192,17 +2193,21 @@ class PipelineEngine:
                 return max(matched, key=lambda item: int(item.get("size") or 0))
             return max(videos, key=lambda item: int(item.get("size") or 0)) if len(videos) == 1 else None
 
-        # 集号一个人当不了判据。115 把每一次离线下载都摊进同一个临时目录，两部
-        # 剧同一天更新到同一集，两个文件就会以同样的分数并列——不会选错，但会
-        # 双双出局，任务卡在「未找到匹配文件」。剧名写在文件名、上级或上上级目
-        # 录名里的那一层，先把不是这部剧的文件排掉。
+        # 集号一个人当不了判据。两部剧同一天更新到同一集，两个文件就会以同样
+        # 的分数并列——不会选错，但会双双出局，任务卡在「未找到匹配文件」。剧
+        # 名写在文件名、上级或上上级目录名、以及这次转存自己那层目录名里的，
+        # 先把不是这部剧的文件排掉。
         #
-        # 只是剧名并不总在场：一份分享收下来会被摊平成 "182 4K.mp4"，剧名和季
-        # 号一个字都不剩。一个字都没提到剧名的文件仍旧只能靠集号说话——但写着
-        # 「别人」剧名的不行，那是另一部订阅的下载，集号对上也不是这一集。
+        # 只是剧名并不总在场：老的转存收在共用临时根下，一份平铺的分享摊进去
+        # 就成了 "182 4K.mp4"，剧名和季号一个字都不剩。一个字都没提到剧名的文
+        # 件仍旧只能靠集号说话——但写着「别人」剧名的不行，那是另一部订阅的下
+        # 载，集号对上也不是这一集。
+        target_dir = str((transfer or {}).get("target_dir") or "")
         named = [
             item for item in videos
-            if self._path_names_series(item.get("path") or item["name"], titles)
+            if self._path_names_series(
+                item.get("path") or item["name"], titles, target_dir
+            )
         ]
         if not named:
             others = [
@@ -2230,14 +2235,24 @@ class PipelineEngine:
         return self._file_the_link_declares(transfer, videos)
 
     @staticmethod
-    def _path_names_series(path: str, titles: Sequence[str]) -> bool:
+    def _path_names_series(path: str, titles: Sequence[str], root: str = "") -> bool:
         """Whether the file name, its directory or its parent names the series.
 
         Only those three: anything higher up is the temp root or the drive, and
         a series name found there says nothing about this particular file.
+
+        ``root`` is the directory this receive was given.  We name that one
+        after the subscription ourselves (see ``_transfer_target_dir``), so for
+        a file that really sits inside it the name counts too -- a share's own
+        folders can otherwise bury the file deep enough to push our directory
+        out of the three above.  Files elsewhere are not covered by it.
         """
 
-        parts = [part for part in str(path).split("/") if part][-3:]
+        value = str(path)
+        parts = [part for part in value.split("/") if part][-3:]
+        base = str(root or "").rstrip("/")
+        if base and value.startswith(base + "/"):
+            parts.append(base.rsplit("/", 1)[-1])
         return any(CandidateMatcher.title_matched(part, titles) for part in parts)
 
     @staticmethod
@@ -2288,6 +2303,39 @@ class PipelineEngine:
         if category in {"电影", "剧集", "动漫", "综艺"}:
             return category
         return "电影" if subscription.get("kind") == "movie" else "剧集"
+
+    def _transfer_target_dir(self, task: Dict[str, Any]) -> str:
+        """Where this task's receive lands: one directory per series.
+
+        115 hands a flat share straight into whatever directory it was told to
+        receive into, so a single shared temp root mixes every subscription's
+        downloads together -- two shows updating to the same episode number on
+        the same day produce two files nothing can tell apart.  Receiving into
+        「标题 (年份) {tmdb-ID}」 -- the same name the media library uses -- keeps
+        each subscription's files to itself, and puts the series name on the
+        path even when the share itself carries neither title nor season.
+
+        The directory is part of the transfer record and of the key that finds
+        an existing receive, so it has to be derived the same way everywhere.
+        A title too broken to make a safe directory name falls back to the
+        shared root rather than failing the transfer.
+        """
+
+        root = str(self.config.tempDir or "").strip().rstrip("/")
+        try:
+            subscription = self._subscription(task["subscription_id"])
+        except KeyError:
+            return root
+        try:
+            identity = identity_title(task, {
+                "title": subscription.get("title"),
+                "release_date": subscription.get("release_date"),
+                "first_air_date": subscription.get("first_air_date"),
+                "tmdb_id": subscription.get("tmdb_id"),
+            })
+        except ValueError:
+            return root
+        return f"{root}/{identity}"
 
     def _default_drive(self) -> Tuple[Dict[str, Any], Pan115Client]:
         drives = [item for item in self.drive_repo.fetch_all() if item["kind"] == "pan115"]

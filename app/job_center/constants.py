@@ -24,7 +24,7 @@ LANES = ("system", "resources", "sync")
 LANE_KINDS = {
     "system": {
         "subscription_reconcile", "subscription_restart", "batch_retry",
-        "strm_rebuild", "strm_generate", "metadata_scrape",
+        "strm_rebuild", "strm_generate", "metadata_scrape", "temp_cleanup",
     },
     "resources": {
         "resource_prewarm", "subscription_resource_refresh", "pansou_search",

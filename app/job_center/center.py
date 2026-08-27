@@ -322,6 +322,13 @@ class JobCenter:
             priority=20, metadata={}, progress_total=1, progress_unit="文件",
         ))
 
+    def enqueue_temp_cleanup(self, source: str = "manual") -> Dict[str, Any]:
+        return self._public(self.store.enqueue(
+            module="system", kind="temp_cleanup", title="清理 115 临时目录空文件夹",
+            source=source, target_type="cloud_temp_dir", target_id="all",
+            priority=20, metadata={}, progress_total=1, progress_unit="目录",
+        ))
+
     GENERATE_MODES = ("preview", "apply", "takeover")
     GENERATE_TITLES = {
         "preview": "全量生成 STRM（预览）",
@@ -441,6 +448,8 @@ class JobCenter:
             return self.enqueue_reconcile(None, source, sync_emby=True)
         if automation_id == "resource.refresh":
             return self.enqueue_resource_refresh(source)
+        if automation_id == "temp.cleanup":
+            return self.enqueue_temp_cleanup(source)
         raise KeyError(automation_id)
 
     async def _worker(self, lane: Optional[str] = None) -> None:
@@ -492,6 +501,7 @@ class JobCenter:
             "strm_rebuild": self._strm_rebuild,
             "strm_generate": self._strm_generate,
             "metadata_scrape": self._metadata_scrape,
+            "temp_cleanup": self._temp_cleanup,
             "resource_link_check": self._resource_link_check,
             "resource_permanent_recheck": self._resource_permanent_recheck,
         }
@@ -1416,6 +1426,82 @@ class JobCenter:
                 "dir": str(path),
             }
         return [targets[key] for key in sorted(targets)]
+
+    # A temp root deep or wide beyond this is not the directory this sweep was
+    # written for; stopping is safer than deleting on a half-read picture.
+    TEMP_CLEANUP_MAX_DIRECTORIES = 200
+    TEMP_CLEANUP_MAX_DEPTH = 6
+
+    async def _temp_cleanup(self, job: Dict[str, Any]) -> None:
+        """Drop the 115 temp directories that 整理 emptied out.
+
+        Every receive lands in its own folder -- 115 makes one for an offline
+        download, and we make one per series for a share (see
+        ``PipelineEngine._transfer_target_dir``).  整理 moves the file into the
+        library and the folder stays behind forever; nothing ever removed them.
+        They are not merely untidy: ``_snapshot_temp`` walks at most 20
+        directories, so a temp root that keeps growing eventually stops finding
+        the files a transfer just received.
+
+        A directory goes only when its own listing is empty and every child was
+        emptied first, and only when 115 really answered -- ``strict`` makes a
+        failed listing raise instead of reading as "nothing in here".  Deletion
+        is 115's own 回收站, so a wrong call stays reversible.
+        """
+
+        root = str(getattr(self.pipeline.config, "tempDir", "") or "").strip().rstrip("/")
+        if not root:
+            raise RuntimeError("请先在配置中心填写 115 临时目录")
+        _, client = self.pipeline._default_drive()
+        root_id = await client.get_dir_id(root)
+        removed: List[str] = []
+        state = {"kept": 0, "errors": 0, "visited": 0}
+
+        async def sweep(path: str, dir_id: str, depth: int) -> bool:
+            """Whether ``path`` holds nothing once its children are handled."""
+
+            self._checkpoint(job["id"])
+            state["visited"] += 1
+            if state["visited"] > self.TEMP_CLEANUP_MAX_DIRECTORIES:
+                return False
+            if depth > self.TEMP_CLEANUP_MAX_DEPTH:
+                return False
+            empty = True
+            for item in await client.list(path, strict=True):
+                if not item.is_directory:
+                    empty = False
+                    continue
+                try:
+                    if not await sweep(item.path, item.id, depth + 1):
+                        empty = False
+                        state["kept"] += 1
+                        continue
+                    await client.delete_file_id(item.id, dir_id)
+                    removed.append(item.path)
+                    self.store.progress(
+                        job["id"], "system", f"已删除 {len(removed)} 个空文件夹",
+                        len(removed), len(removed) + state["kept"],
+                    )
+                except (Pan115CircuitOpenError, Pan115CredentialError, _CancelledAtCheckpoint):
+                    raise
+                except Exception:
+                    logger.exception("Cleaning 115 temp directory %s failed", item.path)
+                    state["errors"] += 1
+                    empty = False
+            return empty
+
+        self.store.progress(job["id"], "system", f"开始清理 {root}", 0, 1)
+        # The root itself is configuration, not leftovers -- it stays whatever
+        # it holds.  A listing failure here fails the job: a sweep that cannot
+        # read the directory it sweeps has nothing to report.
+        await sweep(root, root_id, 0)
+        done = f"删除 {len(removed)} 个空文件夹，保留 {state['kept']} 个"
+        if state["visited"] > self.TEMP_CLEANUP_MAX_DIRECTORIES:
+            done += f"（目录数超过 {self.TEMP_CLEANUP_MAX_DIRECTORIES}，本次未走完）"
+        total = len(removed) + state["kept"]
+        self.store.progress(job["id"], "system", done, len(removed), total or 1)
+        if state["errors"]:
+            raise RuntimeError(f"{state['errors']} 个目录清理失败")
 
     async def _metadata_scrape(self, job: Dict[str, Any]) -> None:
         """Write the Emby sidecar metadata for one folder, or for every folder.

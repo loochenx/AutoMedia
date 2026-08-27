@@ -611,7 +611,8 @@ def test_locked_pansou_result_with_access_code_is_verified_by_115(monkeypatch, t
 
     assert link_check.await_args.args[0][0]["_access_code"] == "8888"
     drive_client.offload.assert_awaited_once_with(
-        "https://115cdn.com/s/locked-with-code?password=8888", "/incoming"
+        "https://115cdn.com/s/locked-with-code?password=8888",
+        "/incoming/测试电影 {tmdb-901}",
     )
     assert engine.store.get_task(task["id"])["state"] == TaskState.TRANSFERRING.value
     assert engine.store.events(task["id"])[-1]["detail"] == "115 已接受，正在核验目标目录"
@@ -735,7 +736,9 @@ def test_a_season_pack_that_grew_gets_its_own_receive_for_the_new_episode(
         engine.store.select_candidate(task["id"], engine.store.candidates(task["id"])[0]["id"])
 
     # The pack as it was received: E02 and E03, nothing beyond.
-    done = engine.store.find_or_create_transfer(received["id"], url, "drive", "/incoming")
+    done = engine.store.find_or_create_transfer(
+        received["id"], url, "drive", engine._transfer_target_dir(received),
+    )
     engine.store.update_transfer(done["id"], state="completed", discovered_files=[
         {"id": "f2", "name": "测试剧集.S01E02.mkv",
          "path": "/incoming/测试剧集.S01E02.mkv", "size": 10},
@@ -1928,6 +1931,58 @@ def _mortal_journey(engine, identifier="mortal-journey"):
     })
     engine.subscription_repo.add(subscription)
     return identifier
+
+
+def test_a_receive_lands_in_a_directory_named_after_the_series(tmp_path):
+    """转存目标是「每部剧一个目录」，不是所有订阅共用一个临时根。
+
+    115 把平铺的分享原样倒进它被告知的目录里，共用一个根就等于把所有订阅的
+    下载混在一起；收进「标题 (年份) {tmdb-ID}」之后，剧名一定写在路径上。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = {**movie_subscription("named-dir"), "kind": "tv", "season": 1,
+                    "tmdb_id": 902, "title": "测试剧集"}
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 1, 1)
+    assert engine._transfer_target_dir(task) == "/incoming/测试剧集 {tmdb-902}"
+
+    # 起不出安全目录名时退回共用根，转存本身不该因为命名失败而失败。
+    assert engine._transfer_target_dir(
+        {**task, "title": "", "tmdb_id": None, "subscription_id": "不存在"}
+    ) == "/incoming"
+    conn.close()
+
+
+def test_the_directory_we_made_for_this_receive_speaks_for_its_files(tmp_path):
+    """分享自带的目录会落在我们建的那层下面，把剧名挤出文件名三段窗口。
+
+    目录是按订阅建的，里面的文件就都是这部剧的——不必再从文件名里找剧名。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = {**movie_subscription("nested-share"), "kind": "tv", "season": 1,
+                    "tmdb_id": 902, "title": "测试剧集"}
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 1, 7)
+    target = engine._transfer_target_dir(task)
+    buried = {"id": "1", "name": "07.mkv",
+              "path": f"{target}/PACK-1080P/Season 1/07.mkv"}
+
+    # 埋到第三层之后，文件名、上级、上上级三段里一个剧名都读不出来。
+    assert not engine._path_names_series(buried["path"], ["测试剧集"])
+    # 但转存目录自己就写着剧名，这一层足以说明这些文件是谁的。
+    assert engine._select_discovered_file(
+        task, [buried], {"target_dir": target},
+    ) is buried
+    # 另一部订阅的文件哪怕混进来，也仍旧要按各自的目录归属算。
+    intruder = {"id": "2", "name": "07.mkv", "path": "/incoming/别的剧 {tmdb-999}/07.mkv"}
+    engine.subscription_repo.add({**movie_subscription("other-show"), "kind": "tv",
+                                  "season": 1, "tmdb_id": 999, "title": "别的剧"})
+    assert engine._select_discovered_file(
+        task, [buried, intruder], {"target_dir": target},
+    ) is buried
+    conn.close()
 
 
 def test_a_file_naming_another_series_never_wins_on_the_episode_number(tmp_path):

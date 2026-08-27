@@ -66,7 +66,7 @@ def _year_from(metadata: Dict[str, Any]) -> str:
     return ""
 
 
-def _identity_title(task: Dict[str, Any], metadata: Dict[str, Any]) -> str:
+def identity_title(task: Dict[str, Any], metadata: Dict[str, Any]) -> str:
     title = _safe_component(metadata.get("title") or task.get("title"))
     if not title:
         raise ValueError("媒体标题无法生成安全目录名")
@@ -193,7 +193,7 @@ class MediaNaming:
     @classmethod
     def build(cls, cloud_file: CloudFile, task: Dict[str, Any], category: str, target_dir: str, metadata: Dict[str, Any] | None = None) -> Dict[str, str]:
         values = {**task, **(metadata or {})}
-        identity = _identity_title(task, values)
+        identity = identity_title(task, values)
         base = "/" + (target_dir or "/Media").strip("/")
         safe_category = category if category in {"电影", "剧集", "动漫", "综艺"} else "剧集"
         extension = os.path.splitext(cloud_file.name)[1].lower()
