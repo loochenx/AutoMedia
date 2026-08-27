@@ -9,8 +9,10 @@ import pytest
 
 from app.db import Database, StrmOrphanRepo, SubscriptionRepo
 from app.domain import TaskState, resource_share_hash
-from app.job_center import JobCenter, JobReadModel, JobStore, _JobDeferred
-from app.job_center.constants import LANE_KINDS
+from app.job_center import (
+    JobCenter, JobReadModel, JobStore, _JobDeferred, _JobExecutionError,
+)
+from app.job_center.constants import LANE_KINDS, TELEGRAM_SYNC_MAX_ATTEMPTS
 from app.pipeline_store import PipelineStore, iso, utcnow
 from app.resource_catalog import ResourceCatalog
 from app.services.pan115 import CloudFile
@@ -1055,6 +1057,129 @@ def test_telegram_parent_yields_until_child_retry_window(tmp_path):
     assert connection.execute(
         "SELECT state FROM telegram_sync_job WHERE id = 'child-retry'"
     ).fetchone()[0] == "pending"
+    connection.close()
+
+
+def test_telegram_sync_fails_once_the_retry_budget_is_used_up(tmp_path):
+    """代理断了就一直退避重试，队列里只会多出几个永远「等待中」的作业。"""
+
+    connection = database(tmp_path)
+    now = iso()
+    with connection:
+        connection.execute(
+            """INSERT INTO telegram_channel
+               (id, channel_id, title, kind, trust_score, enabled,
+                access_state, created_at, updated_at)
+               VALUES ('channel-dead', '654321', '断线频道', 'public', 50, 1,
+                       'retrying', ?, ?)""",
+            (now, now),
+        )
+        connection.execute(
+            """INSERT INTO telegram_sync_job
+               (id, channel_id, mode, state, priority, limit_count,
+                attempt_count, failure_code, next_run_at, created_at, updated_at)
+               VALUES ('child-dead', 'channel-dead', 'incremental', 'pending',
+                       50, 500, ?, 'telegram_connection_error', ?, ?, ?)""",
+            (
+                TELEGRAM_SYNC_MAX_ATTEMPTS,
+                iso(utcnow() + timedelta(hours=6)), now, now,
+            ),
+        )
+
+    abandoned = []
+
+    class Telegram:
+        def enqueue_sync(self, channel_id, mode):
+            return {"id": "child-dead", "created": False}
+
+        def abandon_sync_job(self, job_id, failure_code):
+            abandoned.append((job_id, failure_code))
+            with connection:
+                connection.execute(
+                    """UPDATE telegram_sync_job SET state = 'failed',
+                       failure_code = ?, updated_at = ? WHERE id = ?""",
+                    (failure_code, iso(), job_id),
+                )
+
+    center = JobCenter(connection, SimpleNamespace(), Telegram())
+    job_id = center.enqueue_telegram_sync("654321", "incremental")["jobId"]
+    acquired = center.store.acquire()
+    with pytest.raises(_JobExecutionError) as raised:
+        asyncio.run(center._execute(acquired))
+    assert raised.value.code == "telegram_unreachable"
+    assert "代理" in str(raised.value)
+    assert abandoned == [("child-dead", "telegram_connection_error")]
+    # 子作业退出 pending 之后，修好网络再同步一次就是全新的重试预算。
+    assert connection.execute(
+        "SELECT state FROM telegram_sync_job WHERE id = 'child-dead'"
+    ).fetchone()[0] == "failed"
+    assert center.store.get(job_id)["state"] == "running"
+    connection.close()
+
+
+def test_queue_wait_is_measured_from_the_next_run_time(tmp_path):
+    """退避中的作业没有在等，它是被约到了将来。"""
+
+    connection = database(tmp_path)
+    store = JobStore(connection)
+    read_model = JobReadModel(connection, SimpleNamespace(), store)
+    job = enqueue(store, "wait-window")["job"]
+    with connection:
+        connection.execute(
+            "UPDATE job_run SET created_at = ?, next_run_at = ? WHERE id = ?",
+            (
+                iso(utcnow() - timedelta(hours=13)),
+                iso(utcnow() + timedelta(hours=6)),
+                job["id"],
+            ),
+        )
+    assert read_model.queue_summary()["sync"]["oldestWaitSeconds"] == 0
+
+    with connection:
+        connection.execute(
+            "UPDATE job_run SET next_run_at = ? WHERE id = ?",
+            (iso(utcnow() - timedelta(minutes=30)), job["id"]),
+        )
+    assert read_model.queue_summary()["sync"]["oldestWaitSeconds"] >= 1790
+    connection.close()
+
+
+def test_state_buckets_count_and_filter_terminal_tasks(tmp_path):
+    """界面按状态分段，所以「已完成」必须算得出来，也筛得出来。"""
+
+    connection = database(tmp_path)
+    subscription = {
+        "id": "bucket-sub", "title": "分段测试剧", "tmdb_id": 91003,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    SubscriptionRepo(connection).add(subscription)
+    pipeline_store = PipelineStore(connection)
+    adopted, _ = pipeline_store.create_task(subscription, 1, 1)
+    pipeline_store.set_fields(adopted["id"], state="adopted")
+    waiting, _ = pipeline_store.create_task(subscription, 1, 2)
+    pipeline_store.set_fields(waiting["id"], state="awaiting_selection")
+
+    store = JobStore(connection)
+    failed = enqueue(store, "bucket-failed")["job"]
+    store.finish(failed["id"], "failed", "失败", failure_code="test")
+    read_model = JobReadModel(
+        connection, SimpleNamespace(store=pipeline_store), store
+    )
+
+    functions = read_model.summary()["functions"]
+    # 「已由其他来源入库」也是走到头了，不能算成排队中。
+    assert functions["emby"]["succeeded"] == 1
+    assert functions["emby"]["queued"] == 0
+    assert functions["search"]["waitingUser"] == 1
+
+    attention = read_model.list(states=["waiting_user", "failed"])["items"]
+    assert {item["id"] for item in attention} == {
+        f"media:{waiting['id']}", f"job:{failed['id']}",
+    }
+    done = read_model.list(states=["succeeded", "cancelled"])["items"]
+    assert [item["id"] for item in done] == [f"media:{adopted['id']}"]
+    assert [item["state"] for item in done] == ["succeeded"]
     connection.close()
 
 

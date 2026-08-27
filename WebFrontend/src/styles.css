@@ -176,14 +176,21 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .media-main p { margin: 3px 0 0; color: var(--muted); font-size: 11px; }
 .episode-progress { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .episode-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }.episode > p { margin: 0; color: var(--muted); }.episode-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }.episode-actions button { padding: 4px 7px; font-size: 10px; }
-.module-tabs, .tabs { display: flex; gap: 5px; margin-bottom: 16px; padding: 4px; overflow-x: auto; border: 1px solid var(--line); border-radius: 11px; background: #0e1115; }
-.module-tabs button, .tabs button { flex: 1; min-width: max-content; border: 0; background: transparent; }
+.tabs { display: flex; gap: 5px; margin-bottom: 16px; padding: 4px; overflow-x: auto; border: 1px solid var(--line); border-radius: 11px; background: #0e1115; }
+.tabs button { flex: 1; min-width: max-content; border: 0; background: transparent; }
+/* 四段固定分类，等宽铺满。以前这排按钮会横向滚动，是因为每个按钮下面那行
+   「N 运行 · N 人工 · N 失败」比标签长得多，撑着 min-width: max-content。 */
+.module-tabs { display: flex; gap: 5px; margin-bottom: 12px; padding: 4px; border: 1px solid var(--line); border-radius: 11px; background: #0e1115; }
+.module-tabs button { min-width: 0; flex: 1; gap: 7px; border: 0; background: transparent; }
 .module-tabs button.active, .tabs button.active { background: #242a33; box-shadow: 0 1px 4px #0005; }
-.module-tabs span, .module-tabs small { display: block; text-align: left; }.module-tabs small { margin-top: 2px; color: var(--muted); font-size: 9px; }
-.queue-summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: -8px 0 16px; }
-.queue-summary-item { display: grid; gap: 2px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: #11151b; }
-.queue-summary-item strong { font-size: 12px; font-weight: 600; }
-.queue-summary-item small { color: var(--muted); font-size: 11px; }
+.module-tabs b { color: var(--muted); font-size: 12px; font-weight: 600; }
+.module-tabs button.active b { color: var(--text); }
+.job-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.job-chips button { min-height: 28px; padding: 0 11px; color: var(--muted); border-radius: 999px; background: transparent; font-size: 11px; }
+.job-chips button.active { color: var(--text); border-color: #3f4857; background: #242a33; }
+/* 只在真的排不动时出现，所以可以用整行警告色——它不再是常驻装饰。 */
+.queue-alert { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; padding: 9px 12px; border: 1px solid #4a3f22; border-radius: 10px; background: #201c11; color: var(--warning); font-size: 12px; }
+.queue-alert svg { flex: none; }
 .job-card { display: flex; align-items: center; gap: 12px; padding: 13px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); }
 .job-card-main { display: block; flex: 1; padding: 0; text-align: left; border: 0; background: transparent; }.job-card-main:hover { background: transparent; }
 .job-title { display: flex; align-items: center; gap: 9px; }.job-card p { margin: 5px 0; color: var(--muted); font-size: 11px; }
@@ -321,8 +328,8 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
   .resource-filters { grid-template-columns: 1fr 1fr; }.resource-filters .filter-search { grid-column: 1 / -1; }
   .resource-table-wrap { display: none; }.resource-mobile-list { display: grid; gap: 8px; }.resource-mobile-card { display: grid; width: 100%; min-height: 88px; justify-items: stretch; gap: 7px; padding: 12px; text-align: left; }.resource-mobile-card strong { display: -webkit-box; overflow: hidden; font-size: 13px; line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }.resource-mobile-card > span { color: var(--muted); font-size: 10px; }.resource-mobile-card > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; }.resource-mobile-card time { color: var(--muted); font-size: 10px; }
   .drawer { width: 100%; border-left: 0; }.drawer-head { padding: 14px; }.drawer-head-actions > .quiet { width: 36px; overflow: hidden; padding: 0; font-size: 0; }.drawer-content { padding: 14px 14px 90px; }.resource-detail-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); top: 0; }.resource-detail-tabs button { min-width: 0; padding-inline: 5px; white-space: nowrap; }.share-panel { grid-template-columns: 1fr; }.share-panel .share-code { padding: 0; border: 0; }.resource-origin-list .origin-card { grid-template-columns: 1fr auto; }
-  .module-tabs button { min-width: 128px; }
-  .queue-summary { grid-template-columns: 1fr; }
+  .module-tabs { gap: 2px; }
+  .module-tabs button { padding: 0 6px; font-size: 12px; }
   .stat-grid.compact { grid-template-columns: repeat(2, 1fr); }
   .origin-card { grid-template-columns: 1fr auto; }.origin-card a, .origin-card button { justify-self: start; }
   .list-row { flex-wrap: wrap; align-items: center; }.list-row > div:first-child { min-width: min(100%, 220px); flex: 1 1 180px; }

@@ -1,0 +1,109 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { JobsPage } from "../pages/JobsPage";
+
+function response(payload: unknown) {
+  return new Response(JSON.stringify(payload), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function mount(summary: Record<string, unknown>, items: unknown[] = []) {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const path = String(input);
+    if (path === "/api/v1/jobs/summary") {
+      return response({
+        clearableCount: 0, clearableFailedCount: 0,
+        modules: { media: {}, resources: {}, sync: {}, system: {} },
+        functions: {}, queue: {}, ...summary,
+      });
+    }
+    if (path.startsWith("/api/v1/jobs?")) return response({ items, nextCursor: null });
+    return response({});
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={["/jobs"]}>
+        <JobsPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return fetchMock;
+}
+
+function segment(label: string) {
+  const button = screen.getByText(label).closest("button");
+  if (!button) throw new Error(`没有找到分段 ${label}`);
+  return button;
+}
+
+beforeEach(() => {
+  vi.stubGlobal("localStorage", { getItem: vi.fn(() => null), setItem: vi.fn() });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("任务中心分段", () => {
+  it("一级分类按状态分四段，终态也要算进计数", async () => {
+    mount({
+      functions: {
+        search: { waitingUser: 1, waitingResource: 11 },
+        emby: { succeeded: 21 },
+        system: { failed: 2 },
+      },
+    });
+    await waitFor(() => expect(segment("已完成").textContent).toBe("已完成21"));
+    expect(segment("需要处理").textContent).toBe("需要处理3");
+    expect(segment("进行中").textContent).toBe("进行中0");
+    expect(segment("等待中").textContent).toBe("等待中11");
+    // 七个功能标签里有五个常年是空的，它们不再占据一级位置。
+    expect(screen.queryByText("整理")).toBeNull();
+    expect(screen.queryByText("STRM")).toBeNull();
+  });
+
+  it("切换分段时按这一段的状态集合取列表", async () => {
+    const fetchMock = mount({ functions: { emby: { succeeded: 21 } } });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/jobs?states=waiting_user,failed&limit=100",
+      expect.anything(),
+    ));
+    fireEvent.click(segment("已完成"));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/jobs?states=succeeded,cancelled&limit=100",
+      expect.anything(),
+    ));
+  });
+
+  it("功能筛选只列这一段里真有任务的功能", async () => {
+    const fetchMock = mount({
+      functions: { search: { waitingUser: 1 }, system: { failed: 2 }, emby: { succeeded: 21 } },
+    });
+    const chip = await screen.findByRole("button", { name: "系统作业 2" });
+    expect(screen.getByRole("button", { name: "检索 1" })).toBeInTheDocument();
+    // 这一段里 Emby 入库一条都没有，不给它留一个点了也没结果的位置。
+    expect(screen.queryByRole("button", { name: /^Emby 入库/ })).toBeNull();
+    fireEvent.click(chip);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/jobs?states=waiting_user,failed&limit=100&function=system",
+      expect.anything(),
+    ));
+  });
+
+  it("队列只在真排不动的时候说话", async () => {
+    mount({ queue: { sync: { queued: 3, running: 0, oldestWaitSeconds: 46800 } } });
+    expect(await screen.findByText(/同步与索引：3 个作业已等待 13 小时/)).toBeInTheDocument();
+    cleanup();
+    mount({ queue: { sync: { queued: 1, running: 2, oldestWaitSeconds: 90 } } });
+    await screen.findByText("需要处理");
+    expect(screen.queryByText(/个作业已等待/)).toBeNull();
+  });
+});

@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileText, ListX, Pause, RefreshCw, Trash2, Wand2 } from "lucide-react";
+import { AlertTriangle, FileText, ListX, Pause, RefreshCw, Trash2, Wand2 } from "lucide-react";
 import { useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
@@ -20,6 +20,33 @@ const functions = [
   ["sync", "同步与索引"],
   ["system", "系统作业"],
 ] as const;
+
+// 一级分类问的是「这件事现在归谁管」：等着你处理的、机器正在跑的、在等外部
+// 条件的、已经结束的。按功能分才是原来那七个标签页，可转存、整理、STRM 都是
+// 一闪而过的中间态，七个标签里有五个常年是空的。功能降成二级筛选。
+const buckets = [
+  { key: "attention", label: "需要处理", states: "waiting_user,failed", counts: ["waitingUser", "failed"] },
+  { key: "running", label: "进行中", states: "running,queued", counts: ["running", "queued"] },
+  { key: "waiting", label: "等待中", states: "waiting_resource,waiting_retry", counts: ["waitingResource", "waitingRetry"] },
+  { key: "done", label: "已完成", states: "succeeded,cancelled", counts: ["succeeded", "cancelled"] },
+] as const;
+
+const lanes = [
+  ["system", "系统与人工"],
+  ["resources", "资源检索"],
+  ["sync", "同步与索引"],
+] as const;
+
+// 队列里排着队不是新闻，排了很久还轮不到才是。三张常驻的队列卡片写着「0 运行 ·
+// 0 排队」时占了一整行，真出事的那一行反而混在里面看不出来。
+const BACKLOG_SECONDS = 600;
+
+function waitLabel(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours} 小时` : `${Math.floor(hours / 24)} 天`;
+}
 
 // 进度条的含义是「这件事正在往前走」。终态作业的条停在执行中断的位置，
 // 排队中的作业根本还没开始——两者画出来都像在跑。只给真正在跑的作业留条，
@@ -53,10 +80,13 @@ export function JobsPage() {
     : legacyModule === "sync" || legacyModule === "system"
       ? legacyModule
       : null;
-  const active = params.get("function")
-    || legacyFunction
-    || localStorage.getItem("mediaauto.jobs.function")
-    || "search";
+  const bucket = buckets.find(
+    (item) => item.key === (
+      params.get("state") || localStorage.getItem("mediaauto.jobs.state")
+    ),
+  ) || buckets[0];
+  // 功能是分段内部的细分，不记忆：换一段之后，上次选的功能在这一段里多半是空的。
+  const activeFunction = params.get("function") || legacyFunction || "";
   // Job detail used to open in a drawer over this page. Keep the old query
   // parameters working for bookmarks and the task tracker's older links.
   const legacyJobId = params.get("job") || params.get("task");
@@ -73,14 +103,35 @@ export function JobsPage() {
     refetchInterval: () => document.hidden ? false : 3000,
   });
   const list = useQuery({
-    queryKey: ["jobs", active],
-    queryFn: () =>
-      api<CursorPage<JobSummary>>(`/api/v1/jobs?function=${encodeURIComponent(active)}&limit=100`),
+    queryKey: ["jobs", bucket.key, activeFunction],
+    queryFn: () => api<CursorPage<JobSummary>>(
+      `/api/v1/jobs?states=${bucket.states}&limit=100`
+      + (activeFunction ? `&function=${encodeURIComponent(activeFunction)}` : ""),
+    ),
     refetchInterval: () => document.hidden ? false : 3000,
   });
+  const countOf = (functionName: string, keys: readonly string[]) => {
+    const values = summary.data?.functions?.[functionName] || {};
+    return keys.reduce((total, key) => total + (values[key] || 0), 0);
+  };
+  const bucketTotal = (keys: readonly string[]) =>
+    functions.reduce((total, [name]) => total + countOf(name, keys), 0);
+  // 只列这一段里真有任务的功能。空的功能给不出任何信息，却要占一个可点的位置。
+  const chips = functions
+    .map(([name, label]) => ({ name, label, count: countOf(name, bucket.counts) }))
+    .filter((chip) => chip.count > 0 || chip.name === activeFunction);
+  const backlog = lanes
+    .map(([lane, label]) => ({ label, ...(summary.data?.queue?.[lane] || {}) }))
+    .filter((queue) => (queue.queued || 0) > 0
+      && (queue.oldestWaitSeconds || 0) >= BACKLOG_SECONDS);
+  const selectBucket = (key: string) => {
+    localStorage.setItem("mediaauto.jobs.state", key);
+    setParams({ state: key });
+  };
   const selectFunction = (functionName: string) => {
-    localStorage.setItem("mediaauto.jobs.function", functionName);
-    setParams({ function: functionName });
+    setParams(functionName
+      ? { state: bucket.key, function: functionName }
+      : { state: bucket.key });
   };
   const clearCompleted = () => void action.run(async () => {
       const result = await post<{
@@ -228,39 +279,49 @@ export function JobsPage() {
         }
       />
       {orphansOpen && <StrmOrphanDrawer onClose={() => setOrphansOpen(false)} />}
-      <div className="module-tabs">
-        {functions.map(([functionName, label]) => {
-          const counts = summary.data?.functions?.[functionName] || {};
-          return (
+      <div className="module-tabs" aria-label="按状态查看">
+        {buckets.map((item) => (
+          <button
+            key={item.key}
+            aria-pressed={bucket.key === item.key}
+            className={bucket.key === item.key ? "active" : ""}
+            onClick={() => selectBucket(item.key)}
+          >
+            <span>{item.label}</span>
+            <b>{bucketTotal(item.counts)}</b>
+          </button>
+        ))}
+      </div>
+      {chips.length > 1 && (
+        <div className="job-chips" aria-label="按功能筛选">
+          <button
+            aria-pressed={!activeFunction}
+            className={activeFunction ? "" : "active"}
+            onClick={() => selectFunction("")}
+          >
+            全部
+          </button>
+          {chips.map((chip) => (
             <button
-              key={functionName}
-              className={active === functionName ? "active" : ""}
-              onClick={() => selectFunction(functionName)}
+              key={chip.name}
+              aria-pressed={activeFunction === chip.name}
+              className={activeFunction === chip.name ? "active" : ""}
+              onClick={() => selectFunction(chip.name)}
             >
-              <span>{label}</span>
-              <small>
-                {counts.running || 0} 运行 · {counts.waitingUser || 0} 人工 ·{" "}
-                {counts.failed || 0} 失败
-              </small>
+              {chip.label} {chip.count}
             </button>
-          );
-        })}
-      </div>
-      <div className="queue-summary" aria-label="队列状态">
-        {([['system', '系统与人工'], ['resources', '资源检索'], ['sync', '同步与索引']] as const).map(([lane, label]) => {
-          const queue = summary.data?.queue?.[lane] || {};
-          return (
-            <div className="queue-summary-item" key={lane}>
-              <span>{label}</span>
-              <strong>{queue.running || 0} 运行 · {queue.queued || 0} 排队</strong>
-              {queue.oldestWaitSeconds > 0 && <small>最长等待 {Math.floor(queue.oldestWaitSeconds / 60)} 分钟</small>}
-            </div>
-          );
-        })}
-      </div>
+          ))}
+        </div>
+      )}
+      {backlog.map((queue) => (
+        <p className="queue-alert" role="status" key={queue.label}>
+          <AlertTriangle size={15} />
+          {queue.label}：{queue.queued} 个作业已等待 {waitLabel(queue.oldestWaitSeconds)}
+        </p>
+      ))}
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
-      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty hint="切换上方分类可以查看其他任务，定时执行在「自动化」里安排。">当前分类没有任务</Empty> : (
+      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty hint="上方每一段都标着数量，切过去就能看到；定时执行在「自动化」里安排。">这一段现在没有任务</Empty> : (
         <section className="job-list">
           {list.data.items.map((job) => (
             <article className="job-card" key={job.id}>

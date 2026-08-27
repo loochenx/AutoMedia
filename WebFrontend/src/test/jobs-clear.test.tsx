@@ -24,7 +24,7 @@ describe("任务中心清理", () => {
           modules: { media: {}, resources: {}, sync: {}, system: {} },
         });
       }
-      if (path === "/api/v1/jobs?function=search&limit=100") {
+      if (path.startsWith("/api/v1/jobs?")) {
         return response({ items: [], nextCursor: null });
       }
       if (path === "/api/v1/jobs/clear-completed" && init?.method === "POST") {

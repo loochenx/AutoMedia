@@ -15,6 +15,7 @@ def create_router(services: Any) -> APIRouter:
         module: Optional[str] = None,
         function: Optional[str] = None,
         state: Optional[str] = None,
+        states: Optional[str] = None,
         source: Optional[str] = None,
         cursor: Optional[str] = None,
         limit: int = Query(100, ge=1, le=200),
@@ -25,14 +26,20 @@ def create_router(services: Any) -> APIRouter:
             "search", "transfer", "organize", "strm", "emby", "sync", "system",
         }:
             raise HTTPException(400, "任务功能无效")
-        if state and state not in {
+        # 界面按「需要处理 / 进行中 / 等待中 / 已完成」分段，一段对应两三个状态。
+        # 让客户端为一段发三次请求只会把分页搅乱，所以这里收逗号分隔的一组。
+        selected = [item for item in (states or "").split(",") if item]
+        if state:
+            selected.append(state)
+        invalid = set(selected) - {
             "queued", "running", "waiting_user", "waiting_resource",
             "waiting_retry", "succeeded", "failed", "cancelled",
-        }:
+        }
+        if invalid:
             raise HTTPException(400, "任务状态无效")
         return services.job_read_model.list(
-            module=module, function=function, state=state, source=source,
-            cursor=cursor, limit=limit,
+            module=module, function=function, source=source,
+            cursor=cursor, limit=limit, states=selected,
         )
 
     @router.post("/clear-completed")

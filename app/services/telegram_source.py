@@ -748,6 +748,36 @@ class TelegramSourceService:
                 )
         return bool(changed)
 
+    def abandon_sync_job(
+        self, job_id: str, failure_code: str = "telegram_unreachable",
+    ) -> bool:
+        """Close a child sync that has used up its retry budget.
+
+        A temporary failure leaves the job ``pending`` with a growing backoff,
+        so a proxy that never comes back would keep it alive forever.  Marking
+        it failed also releases the per-channel active index: once the network
+        is fixed, syncing again starts from a clean attempt count.
+        """
+        now = iso()
+        with self.conn:
+            changed = self.conn.execute(
+                """UPDATE telegram_sync_job
+                   SET state = 'failed', lease_until = NULL, next_run_at = NULL,
+                       failure_code = ?, completed_at = ?, updated_at = ?
+                   WHERE id = ? AND state IN ('pending', 'running')""",
+                (failure_code, now, now, job_id),
+            ).rowcount
+            if changed:
+                self.conn.execute(
+                    """UPDATE telegram_channel
+                       SET access_state = 'error', last_error_code = ?,
+                           last_failure_code = ?, next_retry_at = NULL,
+                           last_attempt_at = ?, updated_at = ?
+                       WHERE id = (SELECT channel_id FROM telegram_sync_job WHERE id = ?)""",
+                    (failure_code, failure_code, now, now, job_id),
+                )
+        return bool(changed)
+
     def enqueue_due_incremental(self) -> int:
         cutoff = iso(utcnow() - timedelta(minutes=10))
         rows = self.conn.execute(

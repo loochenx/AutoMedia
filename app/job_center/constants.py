@@ -41,6 +41,11 @@ LANE_KINDS = {
 # worker; otherwise a single channel blocks Emby sync and subscription
 # reconciliation behind it.
 TELEGRAM_SYNC_TIMEOUT_SECONDS = 120
+# 连不上 Telegram 属于「暂时失败」，子作业会带着 5/15/30 分钟、1 小时、6 小时的
+# 退避一直挂着 pending，父作业跟着一路 defer——代理一旦断掉，队列里就永远躺着
+# 几个「等待中」的作业，谁也不会失败，也就没人知道索引已经停了。六次退避走完
+# 大约 14 小时，足够覆盖一次夜间抖动；再连不上就当作失败报出来。
+TELEGRAM_SYNC_MAX_ATTEMPTS = 6
 FUNCTION_LABELS = {
     "search": "检索",
     "transfer": "转存",
@@ -62,6 +67,10 @@ STATE_ORDER = {
     "succeeded": 6,
     "cancelled": 7,
 }
+
+# 一条媒体任务走到头会写成 completed（自己跑完）或 adopted（别处已经入库），
+# 界面上都是同一段「已完成」；按状态筛选时要把这两种一起带上。
+MEDIA_STATE_ALIASES = {"succeeded": ("succeeded", "completed", "adopted")}
 
 PIPELINE_STAGE_INDEX = {
     "pending_search": 0,
@@ -109,6 +118,9 @@ STAGE_FUNCTIONS = {
 PIPELINE_STATE_SQL = """
 CASE
   WHEN state = 'failed' THEN 'failed'
+  -- 终态先判。走到头的任务身上常留着上一轮排期的 next_run_at，谁也不会去清它；
+  -- 把 next_run_at 的分支放在前面，已入库的一集就会被报成「等待重试」。
+  WHEN state IN ('adopted', 'cancelled', 'completed') THEN state
   -- 「等待资源」和「待人工选源」是两件事，此前挤在同一个状态里，界面上一律
   -- 写成「等待人工」。可资源库里根本没有候选，卡片也只给得出取消和查看订阅
   -- ——催的是一件人做不了的事。它等的是资源入库，资源一到 wake_waiting_resources
@@ -120,7 +132,6 @@ CASE
     'searching', 'transferring', 'organizing',
     'generating_strm', 'awaiting_emby'
   ) OR lease_until IS NOT NULL THEN 'running'
-  WHEN state IN ('adopted', 'cancelled', 'completed') THEN state
   ELSE 'queued'
 END
 """

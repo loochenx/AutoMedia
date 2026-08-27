@@ -14,6 +14,7 @@ from .constants import (
     FUNCTIONS,
     FUNCTION_LABELS,
     LANE_KINDS,
+    MEDIA_STATE_ALIASES,
     MODULES,
     PIPELINE_FUNCTIONS,
     PIPELINE_FUNCTION_SQL,
@@ -69,20 +70,28 @@ class JobReadModel:
     def pipeline_function_label(self, task: Dict[str, Any]) -> str:
         return self._function_label(self._pipeline_function(task))
 
+    # 界面按状态分四段展示（需要处理 / 进行中 / 等待中 / 已完成），所以计数必须
+    # 把终态也算进来——只统计活跃状态会让「已完成」永远是 0，而列表里明明躺着
+    # 几十条已完成的记录。
+    STATE_KEYS = (
+        "queued", "running", "waitingUser", "waitingResource",
+        "waitingRetry", "failed", "succeeded", "cancelled",
+    )
+    STATE_KEY_ALIASES = {
+        "waiting_user": "waitingUser",
+        "waiting_resource": "waitingResource",
+        "waiting_retry": "waitingRetry",
+        # 媒体任务的「已完成」有两种写法：自己跑完的和被别处接管的。
+        "completed": "succeeded",
+        "adopted": "succeeded",
+    }
+
     def summary(self) -> Dict[str, Any]:
         result = {
-            module: {
-                "queued": 0, "running": 0, "waitingUser": 0,
-                "waitingResource": 0, "waitingRetry": 0, "failed": 0,
-            }
-            for module in MODULES
+            module: dict.fromkeys(self.STATE_KEYS, 0) for module in MODULES
         }
         functions = {
-            function: {
-                "queued": 0, "running": 0, "waitingUser": 0,
-                "waitingResource": 0, "waitingRetry": 0, "failed": 0,
-            }
-            for function in FUNCTIONS
+            function: dict.fromkeys(self.STATE_KEYS, 0) for function in FUNCTIONS
         }
         pipeline_rows = self.conn.execute(
             f"""WITH base AS (
@@ -109,11 +118,9 @@ class JobReadModel:
                  GROUP BY state_group, function_group"""
         ).fetchall()
         for row in pipeline_rows:
-            key = {
-                "waiting_user": "waitingUser",
-                "waiting_resource": "waitingResource",
-                "waiting_retry": "waitingRetry",
-            }.get(row["state_group"], row["state_group"])
+            key = self.STATE_KEY_ALIASES.get(
+                row["state_group"], row["state_group"]
+            )
             if key in result["media"]:
                 result["media"][key] += int(row["n"])
             if key in functions[row["function_group"]]:
@@ -127,11 +134,7 @@ class JobReadModel:
         for row in job_rows:
             if row["module"] not in result:
                 continue
-            key = {
-                "waiting_user": "waitingUser",
-                "waiting_resource": "waitingResource",
-                "waiting_retry": "waitingRetry",
-            }.get(row["state"], row["state"])
+            key = self.STATE_KEY_ALIASES.get(row["state"], row["state"])
             if key in result[row["module"]]:
                 result[row["module"]][key] += int(row["n"])
             function = self._job_function(row["module"])
@@ -170,8 +173,12 @@ class JobReadModel:
         summary: Dict[str, Any] = {}
         for lane, kinds in LANE_KINDS.items():
             placeholders = ",".join("?" for _ in kinds)
+            # 等待时间要从「本该开始跑的时刻」算起，不是从作业被创建那一刻。
+            # 带退避的作业创建于半天前却约在一小时后重试，按创建时间算就会报
+            # 出「已等待 13 小时」——它其实一分钟都没有被耽误。
             rows = self.conn.execute(
-                f"""SELECT state, COUNT(*) AS n, MIN(created_at) AS oldest
+                f"""SELECT state, COUNT(*) AS n,
+                           MIN(COALESCE(next_run_at, created_at)) AS due
                     FROM job_run
                    WHERE kind IN ({placeholders})
                      AND state IN ('queued','waiting_retry','running')
@@ -179,19 +186,19 @@ class JobReadModel:
                 tuple(sorted(kinds)),
             ).fetchall()
             queued = running = 0
-            oldest = None
+            due = None
             for row in rows:
                 if row["state"] == "running":
                     running += int(row["n"])
                 else:
                     queued += int(row["n"])
-                    if row["oldest"] and (oldest is None or row["oldest"] < oldest):
-                        oldest = row["oldest"]
+                    if row["due"] and (due is None or row["due"] < due):
+                        due = row["due"]
             wait_seconds = 0
-            if oldest:
+            if due:
                 try:
                     wait_seconds = max(
-                        0, int((utcnow() - datetime.fromisoformat(oldest)).total_seconds())
+                        0, int((utcnow() - datetime.fromisoformat(due)).total_seconds())
                     )
                 except ValueError:
                     pass
@@ -216,10 +223,12 @@ class JobReadModel:
         source: Optional[str] = None,
         cursor: Optional[str] = None,
         limit: int = 100,
+        states: Optional[Iterable[str]] = None,
     ) -> Dict[str, Any]:
         bounded_limit = max(1, min(int(limit), 200))
         if function and function not in FUNCTIONS:
             raise ValueError("任务功能无效")
+        selected = [state] if state else [item for item in (states or []) if item]
         cursor_rank, cursor_updated, cursor_id = self._decode_cursor(cursor)
         items: List[Dict[str, Any]] = []
         media_functions = {"search", "transfer", "organize", "strm", "emby"}
@@ -232,9 +241,17 @@ class JobReadModel:
             rank_sql = self._state_rank_sql("state_group")
             filters: List[str] = []
             values: List[Any] = []
-            if state:
-                filters.append("state_group = ?")
-                values.append(state)
+            if selected:
+                # 媒体任务的终态在库里写作 completed / adopted，界面上都叫「已完成」。
+                expanded = sorted({
+                    name
+                    for item in selected
+                    for name in MEDIA_STATE_ALIASES.get(item, (item,))
+                })
+                filters.append(
+                    f"state_group IN ({','.join('?' for _ in expanded)})"
+                )
+                values.extend(expanded)
             if function:
                 filters.append("function_group = ?")
                 values.append(function)
@@ -310,9 +327,11 @@ class JobReadModel:
                 params.append(
                     "resources" if job_function == "search" else job_function
                 )
-            if state:
-                clauses.append("state = ?")
-                params.append(state)
+            if selected:
+                clauses.append(
+                    f"state IN ({','.join('?' for _ in selected)})"
+                )
+                params.extend(selected)
             if source:
                 clauses.append("source = ?")
                 params.append(source)
@@ -365,7 +384,8 @@ class JobReadModel:
             "WHEN 'running' THEN 2 WHEN 'queued' THEN 3 "
             "WHEN 'waiting_retry' THEN 4 WHEN 'waiting_resource' THEN 5 "
             "WHEN 'succeeded' THEN 6 "
-            "WHEN 'completed' THEN 6 WHEN 'cancelled' THEN 7 ELSE 99 END"
+            "WHEN 'completed' THEN 6 WHEN 'adopted' THEN 6 "
+            "WHEN 'cancelled' THEN 7 ELSE 99 END"
         )
 
     @staticmethod
@@ -719,7 +739,9 @@ class JobReadModel:
     def _media_item(self, task: Dict[str, Any], include_transfer: bool = False) -> Dict[str, Any]:
         pipeline_state = task["state"]
         function = self._pipeline_function(task)
-        if pipeline_state == "completed":
+        # 「已由其他来源入库」也是走到头了。漏掉它，任务会因为既没有租约也没有
+        # 下次运行时间而被算成「排队中」——一条永远不会开始的排队。
+        if pipeline_state in {"completed", "adopted"}:
             state = "succeeded"
         elif pipeline_state == "failed":
             state = "failed"

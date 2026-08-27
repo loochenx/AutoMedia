@@ -34,6 +34,7 @@ from app.services.strm import (
 from app.services.strm_plan import APPLY_SAFE, APPLY_TAKEOVER, build_plan, walk_cloud
 
 from .constants import (
+    TELEGRAM_SYNC_MAX_ATTEMPTS,
     TELEGRAM_SYNC_TIMEOUT_SECONDS,
     _CancelledAtCheckpoint,
     _JobDeferred,
@@ -1154,6 +1155,7 @@ class JobCenter:
                     if next_run.tzinfo is None:
                         next_run = next_run.replace(tzinfo=timezone.utc)
                     if next_run > utcnow():
+                        self._guard_telegram_attempts(child, dict(row))
                         self.store.defer(
                             job["id"], "sync",
                             "Telegram 连接暂时失败，稍后自动重试",
@@ -1194,6 +1196,11 @@ class JobCenter:
                         iso(utcnow() + timedelta(seconds=30)),
                         "telegram_sync_timeout",
                     )
+                current = self.conn.execute(
+                    "SELECT * FROM telegram_sync_job WHERE id = ?", (child,)
+                ).fetchone()
+                if current:
+                    self._guard_telegram_attempts(child, dict(current))
                 self.store.defer(
                     job["id"], "sync",
                     "Telegram 同步暂时无响应，已释放队列，稍后继续",
@@ -1201,6 +1208,26 @@ class JobCenter:
                 )
                 raise _JobDeferred()
             await asyncio.sleep(0.2)
+
+    def _guard_telegram_attempts(self, child: str, row: Dict[str, Any]) -> None:
+        """Fail a channel that has been unreachable for a whole backoff cycle.
+
+        Retrying forever is the wrong answer to a broken egress: the job stays
+        in the queue looking like it is merely waiting its turn, and nothing
+        ever tells anyone the resource index stopped moving hours ago.
+        """
+        attempts = int(row.get("attempt_count") or 0)
+        if attempts < TELEGRAM_SYNC_MAX_ATTEMPTS:
+            return
+        code = str(row.get("failure_code") or "") or "telegram_unreachable"
+        abandon = getattr(self.telegram, "abandon_sync_job", None)
+        if callable(abandon):
+            abandon(child, code)
+        raise _JobExecutionError(
+            "telegram_unreachable",
+            f"连续 {attempts} 次未能连上 Telegram（{code}），已停止重试。"
+            "请检查代理到 Telegram 的出口是否可用，恢复后重新同步该频道。",
+        )
 
     async def _index_clear(self, job: Dict[str, Any]) -> None:
         self._checkpoint(job["id"])
