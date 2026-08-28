@@ -2306,6 +2306,22 @@ class PipelineEngine:
         if ranked:
             best = max(score for score, _ in ranked)
             winners = [item for score, item in ranked if score == best]
+            if len(winners) > 1:
+                # 目录替文件作证，是因为平铺的分享会把剧名从文件名里洗掉。可它
+                # 替目录里的每一个文件作证——混进来一集别人的、集号又刚好撞上，
+                # 两个文件就并列，谁也选不出来，任务卡在「未找到匹配文件」。
+                #
+                # 文件名自己报出剧名的那个更可信：目录只说得清「在哪」，文件名
+                # 说的是「是什么」。只用来拆并列，不参与前面的筛选——名字里一个
+                # 字都没剩的平铺分享仍旧只能靠目录和集号说话。
+                self_named = [
+                    item for item in winners
+                    if CandidateMatcher.title_matched(
+                        Path(item.get("path") or item["name"]).name, titles
+                    )
+                ]
+                if len(self_named) == 1:
+                    winners = self_named
             if len(winners) == 1:
                 return winners[0]
         return self._file_the_link_declares(transfer, videos)

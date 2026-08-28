@@ -1582,7 +1582,9 @@ class PipelineStore:
         """
 
         row = self.conn.execute(
-            """SELECT transfer.selected_file_ids_json AS selection
+            """SELECT transfer.selected_file_ids_json AS selection,
+                      (SELECT COUNT(*) FROM transfer_job_task link
+                       WHERE link.transfer_job_id = transfer.id) AS tasks
                FROM pipeline_task task
                JOIN transfer_job transfer ON transfer.id = task.transfer_job_id
                WHERE task.id = ?
@@ -1598,6 +1600,11 @@ class PipelineStore:
         except json.JSONDecodeError:
             return None
         if not isinstance(selected, list) or not selected:
+            return None
+        if len(selected) < int(row["tasks"] or 0):
+            # 名单比挂在这条转存上的任务还短，它就不可能是这一组人挑的——这个
+            # 任务只是后来并进来的，挑的是别人的文件。带着它去替换，115 会照单
+            # 收下别人那几个，本任务再在结果里找不到自己的一集。宁可不继承。
             return None
         return json.dumps(
             [str(item) for item in selected], ensure_ascii=False

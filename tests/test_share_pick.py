@@ -539,3 +539,38 @@ def test_a_finished_receive_wins_over_the_failure_that_came_before_it(tmp_path):
     # 选中它，后来的每一集都会读到一句「没有确认成功」，而现成的结果就在隔壁。
     assert picked["id"] == done["id"]
     assert picked["state"] == "completed"
+
+
+def test_a_selection_made_for_someone_else_is_not_carried_over(tmp_path):
+    """替换转存时，不继承一份显然不是这一组人挑的文件名单。
+
+    人挑的名单要跟着重试走（见上一个用例），可名单是一集一集攒起来的：先为
+    85 挑了一个文件，86、87 后来才并进同一条转存。这时候名单比挂在上面的任务
+    还短，它说的是别人。带着它去替换，115 照单只收那一个文件，86、87 再在结果
+    里找不到自己的一集——白发一次请求，还得到一个「未找到匹配文件」。
+    """
+
+    _, engine = engine_for(tmp_path)
+    subscription, tasks = waiting_subscription(engine)
+    url = "https://115.com/s/pack?password=1234"
+    narrow = engine.commit_manual_pack(
+        subscription["id"], url,
+        [{"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"}],
+    )
+    target_dir = engine._transfer_target_dir(tasks[0])
+    for task in tasks[1:]:
+        engine.store.find_or_create_transfer(task["id"], url, "drive-1", target_dir)
+    assert engine.store.get_transfer(narrow["transferId"])["selected_file_ids"] == [
+        "fid-85",
+    ]
+
+    engine.store.update_transfer(
+        narrow["transferId"], state="cancelled",
+        failure_code="superseded_by_manual_retry",
+    )
+    replacement = engine.store.find_or_create_transfer(
+        tasks[2]["id"], url, "drive-1", target_dir,
+    )
+    assert replacement["id"] != narrow["transferId"]
+    # 宁可整包收下，也好过照着别人的名单收。
+    assert not replacement["selected_file_ids"]

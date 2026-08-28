@@ -2200,3 +2200,39 @@ def test_a_name_that_still_says_the_episode_beats_a_matching_size(tmp_path):
         task, [named, same_size_as_link], transfer
     ) is named
 
+
+
+def test_a_stranger_in_our_own_directory_does_not_block_the_episode(tmp_path):
+    """收进本剧目录里的别人一集，不该把同集号的自家文件一起拖下水。
+
+    转存目录是我们按订阅命名的，所以目录本身就替里面每个文件作证「这是遮天」
+    ——平铺的分享把剧名从文件名里洗掉时，这是唯一的线索。可它是无差别作证的：
+    那份遮天整包里混进一集《一念永恆》，集号刚好也是 173，两个文件同分并列，
+    E173 就卡在「未找到匹配文件」，还去 115 白收了一次。
+    """
+
+    _, engine = engine_for(tmp_path)
+    engine.subscription_repo.add({**movie_subscription("cover-sky"), "kind": "tv",
+                                  "season": 1, "tmdb_id": 224839, "title": "遮天"})
+    target = "/MediaTemp/遮天 (2023) {tmdb-224839}"
+    transfer = {"target_dir": target}
+    task = {"media_kind": "tv", "season": 1, "episode": 173,
+            "subscription_id": "cover-sky"}
+    mine = {"id": "1", "name": "遮天.2023.S01E173.mp4",
+            "path": f"{target}/遮天.2023.S01E173.mp4"}
+    stranger = {"id": "2", "name": "一念永恆.2020.S01E173.mp4",
+                "path": f"{target}/一念永恆.2020.S01E173.mp4"}
+    # 文件名自己报出剧名的那个说了算：目录只说得清「在哪」。
+    assert engine._select_discovered_file(task, [mine, stranger], transfer) is mine
+
+    # 拆并列而已，不参与筛选——名字里只剩集号的平铺分享照旧靠目录说话。
+    flat = {"id": "3", "name": "173.mp4", "path": f"{target}/173.mp4"}
+    assert engine._select_discovered_file(task, [flat], transfer) is flat
+
+    # 并列的两个都报了剧名，或者都没报，就仍旧不猜。
+    twin = {"id": "4", "name": "遮天.S01E173.4K.mp4",
+            "path": f"{target}/遮天.S01E173.4K.mp4"}
+    assert engine._select_discovered_file(task, [mine, twin], transfer) is None
+    anonymous = [{"id": "5", "name": "S01E173.mp4", "path": f"{target}/S01E173.mp4"},
+                 {"id": "6", "name": "S01E173.4K.mp4", "path": f"{target}/S01E173.4K.mp4"}]
+    assert engine._select_discovered_file(task, anonymous, transfer) is None
