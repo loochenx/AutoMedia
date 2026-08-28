@@ -166,6 +166,23 @@ def test_resource_structure_supports_cumulative_chinese_episode_marker():
     assert updated.coverage_groups[0].episodes[-1] == 182
 
 
+def test_a_long_running_show_keeps_its_episode_list_past_two_hundred(tmp_path):
+    """「更新至第259集」写的是上界，不是「随便哪一集都有」。
+
+    枚举上限从前是 200：一超过，这条覆盖就被整条丢掉，只剩下「第 1 季」那一条，
+    于是包被当成整季通配。2026-08-28 线上：完美世界 E275–E284 十集都挑中了一个
+    写着「更新至第259集」的包，十次转存换回十句同样的拒绝——包里本来就没有那
+    几集。上限只该拦住明显不是集数的数字，而两三百集的国漫、国剧一点都不少见。
+    """
+    group = parse_resource_structure("完美世界 第一季 更新至第259集 4K").coverage_groups[0]
+    assert group.coverage_kind == "episodes"
+    assert len(group.episodes) == 259
+    assert group.episodes[-1] == 259
+    assert 275 not in group.episodes, "包里没有的集数，不能拿它去补"
+    # 离谱的数字仍然按老样子处理：宁可退回整季，也不枚举一千五百集。
+    assert parse_resource_structure("某剧 第1季 更新至第1500集").coverage_groups[0].coverage_kind == "season"
+
+
 def test_fansub_naming_yields_an_episode_even_without_a_season(tmp_path):
     """字幕组从不写季号，而没有季号的资源在 classify 那一步会被整条跳过。
 

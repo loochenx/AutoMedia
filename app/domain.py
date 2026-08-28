@@ -594,6 +594,12 @@ _RESOURCE_ANIME_EPISODE_RE = re.compile(
 )
 # 破折号后面跟的三位数不一定是集号，画质标记也长这样。
 _RESOURCE_ANIME_EPISODE_FALSE_FRIENDS = {240, 360, 480, 576, 720}
+# 「更新至第259集」「全300集」这类长篇国漫、国剧一点都不少见，而 200 这个上限
+# 一到就把整条覆盖丢掉。丢掉之后它并没有变保守：剩下的只有「第 1 季」那一条，
+# 于是包被当成整季通配，第 275 集也照样匹配得上——一个写着「更新至第259集」的
+# 包，被拿去收它根本没有的那几集。上限只该拦住明显不是集数的数字，而正则自己
+# 写的就是三位数。
+_MAX_ENUMERATED_EPISODES = 999
 _RESOURCE_FULL_SEASON_RE = re.compile(r"(?:全|完结)\s*(\d{1,3})\s*[集话]", re.I)
 _RESOURCE_EXPLICIT_FULL_SEASON_RE = re.compile(
     r"(?:(?:\bs\s*0*(\d{1,2})\b)|(?:第\s*(\d{1,2})\s*季))"
@@ -713,7 +719,7 @@ def parse_resource_structure(value: str) -> ResourceStructure:
         episode_range_spans.append(match.span())
         resolved_season = default_season or 1
         end = int(match.group(1))
-        if end <= 200:
+        if end <= _MAX_ENUMERATED_EPISODES:
             grouped.setdefault(resolved_season, set()).update(range(1, end + 1))
             group_kinds.setdefault(resolved_season, "episodes")
 
@@ -743,14 +749,14 @@ def parse_resource_structure(value: str) -> ResourceStructure:
     for match in _RESOURCE_EXPLICIT_FULL_SEASON_RE.finditer(raw):
         resolved_season = int(match.group(1) or match.group(2))
         count = int(match.group(3))
-        if count <= 200:
+        if count <= _MAX_ENUMERATED_EPISODES:
             grouped.setdefault(resolved_season, set()).update(range(1, count + 1))
             group_kinds[resolved_season] = "season_pack"
 
     full = _RESOURCE_FULL_SEASON_RE.search(raw)
     if full and default_season and default_season not in grouped:
         count = int(full.group(1))
-        if count <= 200:
+        if count <= _MAX_ENUMERATED_EPISODES:
             grouped[default_season] = set(range(1, count + 1))
             group_kinds[default_season] = "season_pack"
 
