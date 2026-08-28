@@ -423,9 +423,14 @@ class PipelineStore:
                 "next_run_at": iso(next_run_at) if next_run_at else None,
             }
         )
-        if target in {TaskState.COMPLETED, TaskState.ADOPTED}:
+        if target in {TaskState.COMPLETED, TaskState.ADOPTED} and target != current:
             # Both mean the episode is in the library; the timestamp is what
-            # the clear watermark and the media history sort on.
+            # the clear watermark and the media history sort on.  Only the
+            # move into the state sets it: a settled task that stays settled
+            # while some field is corrected -- the file it points at was
+            # replaced, say -- entered the library when it entered it, and
+            # restamping that would send an old episode to the top of the
+            # history for a reason the history cannot show.
             values["completed_at"] = iso()
         if target != TaskState.FAILED:
             # 失败信息说的是「现在卡在哪」，不是履历。任务一旦离开 failed，这

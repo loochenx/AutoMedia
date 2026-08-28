@@ -1110,7 +1110,10 @@ class Pan115Client:
         )
 
     def invalidate_directory_cache(self, cid: str) -> None:
-        self.guard.invalidate_cache(f"list:{cid}", f"folders:{cid}")
+        # 目录列表是一页一个 key（``list:{cid}:{offset}``），所以要连着页码一起
+        # 丢；末尾这个冒号不能省，不然 ``list:12`` 会把 ``list:123`` 也带走。
+        self.guard.invalidate_cache_prefix(f"list:{cid}:")
+        self.guard.invalidate_cache(f"folders:{cid}")
 
     def invalidate_directory_path_cache(self, *paths: str) -> None:
         for path in paths:

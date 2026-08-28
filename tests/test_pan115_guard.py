@@ -105,6 +105,26 @@ def test_guard_cache_can_be_invalidated_after_write(tmp_path):
     assert asyncio.run(scenario()) == (1, 1, 2)
 
 
+def test_dropping_a_directory_drops_every_page_of_it_and_only_it(tmp_path):
+    """A listing is cached one key per page, so one key is never enough.
+
+    Every write that touches a directory asks for its listing to be dropped.
+    While that only dropped ``list:{cid}``, and the pages were stored under
+    ``list:{cid}:{offset}``, nothing was ever dropped: the directory kept
+    answering with the files it held before the write, for the whole 110s the
+    pages were good for.
+    """
+
+    client = Pan115Client("drive-page-cache", "115", {"cookie": "UID=test"})
+    guard = client.guard
+    for key in ("list:42:0", "list:42:1000", "folders:42", "list:421:0", "list:4:0"):
+        guard.cache[key] = (float("inf"), key)
+
+    client.invalidate_directory_cache("42")
+
+    assert sorted(guard.cache) == ["list:421:0", "list:4:0"]
+
+
 def test_guard_does_not_cache_directory_failures_or_unparsed_success(tmp_path):
     async def scenario():
         coordinator = Pan115RequestCoordinator("drive-dir-cache", database(tmp_path))

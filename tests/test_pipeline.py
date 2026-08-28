@@ -495,6 +495,37 @@ def test_task_dedup_transition_retry_and_lease_recovery(tmp_path):
     assert retried["attempt_count"] == 1
 
 
+def test_correcting_a_settled_task_does_not_restate_when_it_landed(tmp_path):
+    """入库时间说的是这一集什么时候进的库，不是这一行什么时候被改过。
+
+    整理顶替之后要把任务改指新文件，走的是同一个状态的原地转换。若那也重
+    盖 ``completed_at``，一部半个月前入库的剧就会因为换了个文件而跳到媒体
+    历史最前面——排序说它是新的，页面上没有任何东西能解释这个「新」。
+    """
+
+    conn = database(tmp_path)
+    sub = subscription()
+    SubscriptionRepo(conn).add(sub)
+    store = PipelineStore(conn)
+    task, _ = store.create_task(sub, 1, 3)
+    conn.execute(
+        "UPDATE pipeline_task SET state = ? WHERE id = ?",
+        (TaskState.AWAITING_EMBY.value, task["id"]),
+    )
+    conn.commit()
+    store.transition(task["id"], TaskState.COMPLETED, "emby", "Emby 已确认入库")
+    landed = store.get_task(task["id"])["completed_at"]
+
+    store.transition(
+        task["id"], TaskState.COMPLETED, "organize", "同集只留画质更优的一份",
+        {"cloud_path": "/Media/剧集/某剧/Season 1/更好的那一份.mkv"},
+    )
+    corrected = store.get_task(task["id"])
+
+    assert corrected["completed_at"] == landed
+    assert corrected["cloud_path"] == "/Media/剧集/某剧/Season 1/更好的那一份.mkv"
+
+
 def test_a_task_that_moves_on_stops_carrying_its_old_failure(tmp_path):
     """失败信息说的是「现在卡在哪」，不是履历。
 

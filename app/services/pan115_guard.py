@@ -175,6 +175,19 @@ class Pan115RequestCoordinator:
         for key in keys:
             self.cache.pop(key, None)
 
+    def invalidate_cache_prefix(self, *prefixes: str) -> None:
+        """Drop a whole family of read results at once.
+
+        A directory listing is cached one key per page, so the write that
+        changed the directory has no single key to drop -- it has to drop
+        every page, or the pages left behind keep answering with the
+        directory as it stood before the write.
+        """
+
+        for prefix in prefixes:
+            for key in [item for item in self.cache if item.startswith(prefix)]:
+                self.cache.pop(key, None)
+
     def set_credential_status(self, valid: Optional[bool]) -> None:
         """Persist an explicit capability-probe result for the dashboard."""
         self.credential_valid = valid
