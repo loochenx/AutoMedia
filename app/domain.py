@@ -1053,8 +1053,11 @@ class EpisodeFileMatcher:
         if not source:
             return 0
 
+        # 一个破折号两边一带空格，就不再是集数范围，而是 Sonarr 那种
+        # ``剧名 - S01E02 - 1080p`` 的分隔符；后面跟着的是画质，不是第二个集号。
+        # 所以隔着空格的范围必须把 ``E`` 写出来，紧挨着写才允许省略。
         combined_patterns = (
-            r"s\s*0*(\d+)\s*[._ -]*e\s*0*(\d+)\s*[-~至到]\s*(?:e\s*)?0*(\d+)",
+            r"s\s*0*(\d+)\s*[._ -]*e\s*0*(\d+)(?:\s*[-~至到]\s*e\s*|[-~至到])0*(\d+)",
             r"s\s*0*(\d+)\s*[._ -]*e\s*0*(\d+)\s*e\s*0*(\d+)",
         )
         for pattern in combined_patterns:

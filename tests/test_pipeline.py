@@ -144,6 +144,8 @@ def test_a_leftover_file_can_be_asked_which_episode_it_is():
     assert EpisodeFileMatcher.identify(
         "/斩神/Slay the Gods.2024 - S02E01 - 第 1 集 - 2160p {tmdb-259231}.mp4", [1, 2]
     ) == (2, 1)
+    # Sonarr 那种用空格破折号分段的名字，破折号后面跟的是画质而不是第二个集号。
+    assert EpisodeFileMatcher.identify("/九门/九门 - S01E02 - 1080p.mp4", [1]) == (1, 2)
 
 
 def test_a_file_that_could_be_two_episodes_is_not_identified_as_either():
@@ -151,6 +153,9 @@ def test_a_file_that_could_be_two_episodes_is_not_identified_as_either():
 
     # 合并集：一个云端文件搬不进两集，``score`` 的既有护栏原样继承。
     assert EpisodeFileMatcher.identify("/将夜/S01E05-E06.mkv", [1]) is None
+    assert EpisodeFileMatcher.identify("/将夜/S01E05-06.mkv", [1]) is None
+    assert EpisodeFileMatcher.identify("/将夜/S01E05 - E06.mkv", [1]) is None
+    assert EpisodeFileMatcher.identify("/将夜/S01E05~E07.mkv", [1]) is None
     # ``480`` 是画质标记，不是集号。
     assert EpisodeFileMatcher.identify("/MediaTemp/仙逆 4K - 480.mkv", [1]) is None
     # 没写季号的文件，两季都同样像，并列即弃权。
