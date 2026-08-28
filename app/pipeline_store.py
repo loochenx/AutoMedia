@@ -18,6 +18,11 @@ from app.domain import (
 # receive phase has to be terminal too.
 TERMINAL_TRANSFER_STATES = frozenset({"completed", "failed"})
 
+# 一组共享同一次转存的任务被重试时，只有领头的那一集立刻可跑。其余各集推迟这
+# 么久再醒来，好让领头的先把旧转存作废、建出替换的那一条——worker 是串行的，
+# 抢在前面只会撞上还没被取代的失败记录。
+SHARED_RETRY_SIBLING_DELAY = timedelta(seconds=120)
+
 
 class TransferAlreadySubmittedError(RuntimeError):
     """A receive request for this share is already in flight on this drive."""
@@ -540,28 +545,39 @@ class PipelineStore:
                 # supersedes this row and creates one replacement transfer.
                 pass
             if len(retryable_group) > 1:
-                now = iso()
+                started = utcnow()
+                now = iso(started)
+                # 整组回到「待转存」，只有被点的那一集带着 retry_transfer_id ——
+                # 它是唯一去核验旧转存、并向 115 提交那一次请求的人。其余各集晚
+                # 一步醒来，`find_or_create_transfer` 会把它们挂到同一条转存上，
+                # 115 仍然只被请求一次。
+                #
+                # 从前其余各集被放去 waiting_resource，本意是「等资源回来再说」，
+                # 但人工粘进来的链接根本不在资源库里：`attach_transfer_for_covered_tasks`
+                # 一看候选没有 resource_id 就直接返回空，谁也不会再来接它们。于是
+                # 一次同链接补的十集，重试之后只有被点的那一集能走完。
+                later = iso(started + SHARED_RETRY_SIBLING_DELAY)
                 with self.conn:
                     for row in retryable_group:
-                        target = (
-                            TaskState.PENDING_TRANSFER.value
-                            if row["id"] == task_id
-                            else TaskState.WAITING_RESOURCE.value
-                        )
+                        leader = row["id"] == task_id
                         self.conn.execute(
                             """UPDATE pipeline_task SET state = ?, failure_stage = NULL,
                                failure_code = NULL, failure_detail = NULL,
                                retryable = 0, next_run_at = ?, lease_until = NULL,
                                retry_transfer_id = ?, attempt_count = ?, updated_at = ? WHERE id = ?""",
                             (
-                                target, now, transfer_id if row["id"] == task_id else None,
+                                TaskState.PENDING_TRANSFER.value,
+                                now if leader else later,
+                                transfer_id if leader else None,
                                 int(row["attempt_count"] or 0) + 1, now, row["id"],
                             ),
                         )
                         self._add_event_locked(
                             row["id"], row["subscription_id"], "retry",
-                            TaskState.FAILED.value, target,
-                            "共享季包转存组已重置，只重新提交一次115转存",
+                            TaskState.FAILED.value, TaskState.PENDING_TRANSFER.value,
+                            "共享转存组已重置，本集重新提交一次115转存"
+                            if leader else
+                            "共享转存组已重置，本集等同一次115转存的结果",
                         )
                 return self.get_task(task_id)
             if task.get("failure_code") in {

@@ -965,10 +965,15 @@ def test_shared_transfer_retry_resets_group_once(tmp_path):
     conn.commit()
 
     retried = engine.store.retry(first["id"])
+    sibling = engine.store.get_task(second["id"])
+    # 一条转存承载几集，重试要把这几集一起带回来。
     assert retried["state"] == TaskState.PENDING_TRANSFER.value
-    assert engine.store.get_task(second["id"])["state"] == TaskState.WAITING_RESOURCE.value
+    assert sibling["state"] == TaskState.PENDING_TRANSFER.value
+    # 「一起回来」不等于「一起去敲 115」：只有被点的那一集带着旧转存的编号，
+    # 由它去核验、作废、建出替换的那一条；兄弟集晚一步醒来挂上去就行。
     assert engine.store.get_task(first["id"])["retry_transfer_id"] == transfer_id
-    assert engine.store.get_task(second["id"])["retry_transfer_id"] is None
+    assert sibling["retry_transfer_id"] is None
+    assert sibling["next_run_at"] > retried["next_run_at"]
     conn.close()
 
 

@@ -426,3 +426,84 @@ def test_an_episode_that_moved_on_cannot_be_committed(tmp_path):
             subscription["id"], "https://115.com/s/pack?password=1234",
             [{"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"}],
         )
+
+
+def test_retrying_one_episode_brings_the_whole_hand_picked_group_back(tmp_path):
+    _, engine = engine_for(tmp_path)
+    subscription, tasks = waiting_subscription(engine)
+    result = engine.commit_manual_pack(
+        subscription["id"], "https://115.com/s/pack?password=1234",
+        [
+            {"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"},
+            {"taskId": tasks[1]["id"], "fileId": "fid-86", "fileName": "第86集.mp4"},
+            {"taskId": tasks[2]["id"], "fileId": "fid-87", "fileName": "第87集.mp4"},
+        ],
+    )
+    engine.store.update_transfer(
+        result["transferId"], state="failed", failure_code="share_receive_rejected",
+    )
+    for task in tasks:
+        engine.store.fail(
+            task["id"], "transfer", "share_receive_rejected",
+            "115 拒绝了转存请求", True, TaskState.PENDING_TRANSFER,
+        )
+
+    engine.store.retry(tasks[1]["id"])
+
+    # 一次补集是一条链接、一次转存，重试当然要整组一起回来。以前只有被点的
+    # 那一集回到待转存，其余各集被放去 waiting_resource 等资源库把它们接回
+    # 去——可人工粘的链接从不进资源库，没有人会来接，那几集就永远留在了外面。
+    states = [engine.store.get_task(task["id"])["state"] for task in tasks]
+    assert states == [TaskState.PENDING_TRANSFER.value] * 3
+
+    leader = engine.store.get_task(tasks[1]["id"])
+    siblings = [engine.store.get_task(tasks[index]["id"]) for index in (0, 2)]
+    # 只有被点的那一集去核验旧转存并向 115 提交；其余各集晚一步醒来，挂上它
+    # 建出来的那条转存，115 仍然只被请求一次。
+    assert leader["retry_transfer_id"] == result["transferId"]
+    assert all(sibling["retry_transfer_id"] is None for sibling in siblings)
+    assert all(sibling["next_run_at"] > leader["next_run_at"] for sibling in siblings)
+    assert all(not task["failure_code"] for task in [leader, *siblings])
+
+
+def test_a_sibling_woken_after_the_retry_joins_the_same_transfer(tmp_path):
+    _, engine = engine_for(tmp_path)
+    subscription, tasks = waiting_subscription(engine)
+    url = "https://115.com/s/pack?password=1234"
+    result = engine.commit_manual_pack(
+        subscription["id"], url,
+        [
+            {"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"},
+            {"taskId": tasks[1]["id"], "fileId": "fid-86", "fileName": "第86集.mp4"},
+        ],
+    )
+    engine.store.update_transfer(
+        result["transferId"], state="failed", failure_code="share_receive_rejected",
+    )
+    for task in tasks[:2]:
+        engine.store.fail(
+            task["id"], "transfer", "share_receive_rejected",
+            "115 拒绝了转存请求", True, TaskState.PENDING_TRANSFER,
+        )
+    engine.store.retry(tasks[0]["id"])
+
+    # 领头的那一集先跑，旧记录作废、替换的转存建出来并被 115 接受。
+    engine.store.update_transfer(
+        result["transferId"], state="cancelled", receive_phase="superseded",
+        failure_code="superseded_by_manual_retry",
+    )
+    target_dir = engine._transfer_target_dir(tasks[0])
+    replacement = engine.store.find_or_create_transfer(
+        tasks[0]["id"], url, "drive-1", target_dir,
+    )
+    engine.store.update_transfer(replacement["id"], state="transferring")
+
+    # 兄弟集这时才醒来。它不该再向 115 提交一次，也不该被挡回失败——挂上同一
+    # 条转存，等它出结果就是了。
+    asyncio.run(engine._submit_transfer(engine.store.get_task(tasks[1]["id"])))
+    sibling = engine.store.get_task(tasks[1]["id"])
+    assert sibling["state"] == TaskState.TRANSFERRING.value
+    assert sibling["transfer_job_id"] == replacement["id"]
+    assert engine.store.get_transfer(replacement["id"])["selected_file_ids"] == [
+        "fid-85", "fid-86",
+    ]
