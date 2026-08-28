@@ -871,6 +871,35 @@ def test_pan115_list_follows_pagination(monkeypatch):
     assert seen == ["list:cid:0", "list:cid:2", "list:cid:4"]
 
 
+def test_a_listing_drops_the_file_this_client_just_recycled(monkeypatch):
+    """115 回收得慢：``rb/delete`` 返回之后，目录列表还会带着那一行一小会儿。
+
+    删完立刻回读的调用方——整理去重就是——会因此以为文件还在。谁刚被本客户端
+    删掉是记得住的，记得住，那一行就不会被当成还占着位置的活文件。
+    """
+    client = Pan115Client("drive-recycled", "115", {"cookie": "UID=test"})
+
+    async def request(_method, url, **kwargs):
+        if url.endswith("/files/getid"):
+            return reply({"state": True, "id": "cid"})
+        if url == "https://webapi.115.com/rb/delete":
+            return reply({"state": True})
+        return reply({"state": True, "count": 2, "data": [
+            {"fid": "keep", "n": "留下.mkv", "s": "10", "file_type": "1", "pc": "pc1"},
+            {"fid": "gone", "n": "删掉.mkv", "s": "10", "file_type": "1", "pc": "pc2"},
+        ]})
+
+    monkeypatch.setattr(client, "_request", request)
+    assert [item.name for item in asyncio.run(client.list("/Media"))] == ["留下.mkv", "删掉.mkv"]
+
+    asyncio.run(client.delete_file_id("gone", "cid"))
+    assert [item.name for item in asyncio.run(client.list("/Media"))] == ["留下.mkv"]
+
+    # 这份记忆是有期限的：115 那边最终会一致，本地不该永久藏起一个文件。
+    monkeypatch.setattr(Pan115Client, "RECYCLED_MEMORY_SECONDS", -1)
+    assert [item.name for item in asyncio.run(client.list("/Media"))] == ["留下.mkv", "删掉.mkv"]
+
+
 def test_pan115_list_refuses_to_truncate_on_a_failed_page(monkeypatch):
     """Half a listing must raise: callers would read it as "these files are gone"."""
     client = Pan115Client("drive-paged-fail", "115", {"cookie": "UID=test"})

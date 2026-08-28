@@ -512,6 +512,45 @@ def test_movie_extras_are_not_treated_as_a_second_copy_of_the_feature():
     drive.move_file_id.assert_awaited_once()
 
 
+def test_a_replacement_that_ends_up_with_the_old_name_is_not_blocked_by_it():
+    """两份同集常常带着同样的画质标记，改名之后新旧同名。
+
+    115 的删除是异步的：负方删进回收站之后，目录列表还会带着它一小会儿。整理
+    要是把那一行读成「有人占着这个名字」，就会在改名之后中止——赢的那份留在临
+    时目录，输的那份已经删了。线上第一次跑整理，5 集正是这样没进库。
+    """
+    old = _library_copy("2160p.HDR.H.265.60fps.AAC 2.0", 3_000)
+    # 这个替身每次都返回同一份列表，恰好就是删不掉的幽灵行。
+    drive = _dedupe_drive([old])
+    incoming = CloudFile(
+        "new",
+        "凡人修仙传.2020.S01E187.第187集.2160p.WEB-DL.HDR10.H.265.10-bit.60fps.AAC 2.0.mkv",
+        "/MediaTemp/凡人修仙传.2020.S01E187.第187集.2160p.WEB-DL.HDR10.H.265.10-bit.60fps.AAC 2.0.mkv",
+        9_000, False,
+    )
+    result = _dedupe_organize(drive, incoming)
+
+    assert result["removed"] == [old.path]
+    assert result["fileName"] == old.name
+    drive.rename_file.assert_awaited_once_with("new", old.name)
+    drive.move_file_id.assert_awaited_once_with("new", "target-cid")
+
+
+def test_a_dolby_vision_release_is_recognised_by_the_name_the_packers_use():
+    """DoVi 就是杜比视界。名字里认不出它，库里的文件名会把这条信息丢掉，
+    同集比对也就少了一条判据，只能退回比体积。"""
+    old = _library_copy("2160p.HDR.H.265.60fps.AAC 2.0", 9_000)
+    drive = _dedupe_drive([old])
+    result = _dedupe_organize(drive, CloudFile(
+        "new", "凡人修仙传.2020.S01E187.2160p.WEB-DL.HQ.DoVi.HEVC.60fps.AAC 2.0.mkv",
+        "/MediaTemp/凡人修仙传.2020.S01E187.2160p.WEB-DL.HQ.DoVi.HEVC.60fps.AAC 2.0.mkv",
+        500, False,
+    ))
+
+    assert result["removed"] == [old.path]
+    assert result["fileName"] == "凡人修仙传.2020.S01E187.第187集.2160p.DV.H.265.60fps.AAC 2.0.mkv"
+
+
 def test_quality_first_keeps_the_hdr_encode_over_a_bigger_sdr_one():
     """This is the whole point of the setting: bigger is not better.
 

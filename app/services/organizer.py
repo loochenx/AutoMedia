@@ -112,7 +112,7 @@ def _quality_tokens(source_name: str) -> list[str]:
     elif re.search(r"720[pi]?|(?<!\w)hd(?!\w)", lowered):
         tokens.append("720p")
 
-    if re.search(r"dolby[ ._-]*vision|(?<!\w)dv(?!\w)", lowered):
+    if re.search(r"dolby[ ._-]*vision|(?<!\w)dovi(?!\w)|(?<!\w)dv(?!\w)", lowered):
         tokens.append("DV")
     elif re.search(r"hdr10\+?|hdr[ ._-]*vivid|(?<!\w)hdr(?!\w)", lowered):
         tokens.append("HDR")
@@ -233,6 +233,23 @@ class AutoOrganizer:
     """Task-scoped organizer. It never performs a recursive whole-drive scan."""
 
     @staticmethod
+    def _occupant(
+        items: list[CloudFile], new_name: str, recycled: set[str]
+    ) -> CloudFile | None:
+        """Return the file that really holds ``new_name`` in the destination.
+
+        A row for a file this call has already recycled does not hold anything:
+        115 keeps listing it for a moment, and reading that as an occupant
+        aborts an organize whose new name happens to equal the name of the copy
+        it just replaced -- the common case when two releases of one episode
+        carry the same attributes.
+        """
+        return next(
+            (item for item in items if item.name == new_name and item.id not in recycled),
+            None,
+        )
+
+    @staticmethod
     def _same_media(
         items: list[CloudFile], task: Dict[str, Any], source_id: str
     ) -> list[CloudFile]:
@@ -316,6 +333,10 @@ class AutoOrganizer:
 
         rivals = self._same_media(target_items, task, cloud_file.id)
         removed: list[str] = []
+        # 115 keeps showing a recycled file for a little while.  Every id this
+        # call has just deleted is remembered so a ghost row cannot be mistaken
+        # for a live file holding the destination name.
+        recycled: set[str] = set()
         if rivals:
             incoming_size = await self._incoming_size(drive_client, cloud_file, target_items)
             if incoming_size <= 0:
@@ -353,10 +374,10 @@ class AutoOrganizer:
             for loser in rivals:
                 await drive_client.delete_file_id(loser.id, target_cid)
                 removed.append(loser.path)
+                recycled.add(loser.id)
             drive_client.invalidate_directory_cache(target_cid)
-            gone = {item.id for item in rivals}
-            target_items = [item for item in target_items if item.id not in gone]
-            conflict = next((item for item in target_items if item.name == new_name), None)
+            target_items = [item for item in target_items if item.id not in recycled]
+            conflict = self._occupant(target_items, new_name, recycled)
 
         if conflict:
             raise FileExistsError(f"目标文件已存在：{target_folder}/{new_name}")
@@ -369,7 +390,7 @@ class AutoOrganizer:
         # never a recursive cloud-drive scan.
         drive_client.invalidate_directory_cache(target_cid)
         target_items = await drive_client.list(target_folder, strict=True)
-        conflict = next((item for item in target_items if item.name == new_name), None)
+        conflict = self._occupant(target_items, new_name, recycled)
         if conflict:
             if conflict.id != cloud_file.id:
                 raise FileExistsError(f"目标文件已存在：{target_folder}/{new_name}")

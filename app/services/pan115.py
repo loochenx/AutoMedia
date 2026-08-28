@@ -674,6 +674,26 @@ class Pan115Client:
         self.user_agent = str(config.get("userAgent") or "Mozilla/5.0").strip() or "Mozilla/5.0"
         self.proxy = proxy
         self.guard = Pan115GuardRegistry.get(instance_id, conn=conn)
+        self._recycled: Dict[str, float] = {}
+
+    # 115 recycles asynchronously: for a short while after `rb/delete` comes
+    # back, the directory listing still carries the row.  A caller that deletes
+    # a file and immediately reads the directory back would be told the file is
+    # still there -- which, when it is checking who owns a name, reads as "some
+    # other file holds this name" and aborts work that in fact succeeded.
+    RECYCLED_MEMORY_SECONDS = 180
+
+    def _forget_stale_recycled(self) -> None:
+        now = time.monotonic()
+        for fid, at in list(self._recycled.items()):
+            if now - at > self.RECYCLED_MEMORY_SECONDS:
+                self._recycled.pop(fid, None)
+
+    def _drop_recycled(self, files: List[CloudFile]) -> List[CloudFile]:
+        self._forget_stale_recycled()
+        if not self._recycled:
+            return files
+        return [item for item in files if item.id not in self._recycled]
 
     def _apply_cookie(self, headers: Dict[str, str]) -> Dict[str, str]:
         if self.cookie:
@@ -802,7 +822,7 @@ class Pan115Client:
             total = int(r.get("count") or 0)
             if len(rows) < self.LIST_PAGE_SIZE or offset >= total:
                 break
-        return files
+        return self._drop_recycled(files)
 
     async def folders(self, cid: str = "0") -> Dict[str, Any]:
         headers = self._browser_headers()
@@ -1699,6 +1719,8 @@ class Pan115Client:
             "POST", "https://webapi.115.com/rb/delete", data=data, headers=headers,
             kind="write", priority=30,
         )
+        self._forget_stale_recycled()
+        self._recycled[str(fid)] = time.monotonic()
         if parent_cid:
             self.invalidate_directory_cache(parent_cid)
 
