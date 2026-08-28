@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { PageHeader } from "../components/UI";
+import { episodeStatusLabels, pipelineStageLabels, stateLabels } from "../uiLabels";
 
 const visibleSource = Object.values(
   import.meta.glob<string>(
@@ -45,6 +46,14 @@ describe("界面文案", () => {
       "不会请求 PanSou、Telegram 或 115",
       "不会发起 115、PanSou 或自动转存请求",
     ].forEach((text) => expect(visibleSource).not.toContain(text));
+  });
+
+  it("入库了就叫入库，不区分是谁放进去的", () => {
+    // 收编的任务（adopted）和自己跑完的（completed）说的是同一件事：这一集
+    // 在库里。界面上分成两个名字，看的人得先学会一个词才能读懂状态。
+    expect(stateLabels.adopted).toBe(stateLabels.completed);
+    expect(pipelineStageLabels.adopted).toBe(pipelineStageLabels.completed);
+    expect(episodeStatusLabels.adopted).toBe(episodeStatusLabels.completed);
   });
 
   it("导航和状态使用统一中文显示名称", () => {

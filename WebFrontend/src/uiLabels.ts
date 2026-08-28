@@ -6,7 +6,8 @@ export const stateLabels: Record<string, string> = {
   waiting_retry: "等待重试",
   succeeded: "成功",
   completed: "已完成",
-  adopted: "已由其他来源入库",
+  // 收编的任务也是入库了，界面上跟自己跑完的不作区分。
+  adopted: "已完成",
   failed: "失败",
   cancelled: "已取消",
 };
@@ -30,7 +31,7 @@ export const pipelineStageLabels: Record<string, string> = {
   pending_emby: "待 Emby 入库",
   awaiting_emby: "确认 Emby 入库",
   completed: "已入库",
-  adopted: "已由其他来源入库",
+  adopted: "已入库",
   queued: "排队中",
   starting: "启动中",
   fetch: "检索中",
@@ -57,7 +58,7 @@ export const episodeStatusLabels: Record<string, string> = {
   pending_emby: "待 Emby 入库",
   awaiting_emby: "确认 Emby 入库",
   completed: "已入库",
-  adopted: "已由其他来源入库",
+  adopted: "已入库",
   failed: "失败",
   cancelled: "已取消",
 };

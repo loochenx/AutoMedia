@@ -42,7 +42,9 @@ STATE_LABELS = {
     TaskState.PENDING_EMBY: "待 Emby 入库",
     TaskState.AWAITING_EMBY: "入库确认中",
     TaskState.COMPLETED: "已入库",
-    TaskState.ADOPTED: "已由其他来源入库",
+    # 收编和自己跑完，看的人只关心一件事：这一集在不在库里。在，就都叫「已入
+    # 库」。是谁把它放进去的，任务时间线上写着，不必占着一个状态名去说。
+    TaskState.ADOPTED: "已入库",
     TaskState.FAILED: "失败",
     TaskState.CANCELLED: "已取消",
 }

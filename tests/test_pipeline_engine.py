@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from app.config import AppConfig, AppPaths
 from app.db import CloudDriveRepo, Database, MediaServerRepo, SubscriptionRepo
-from app.domain import TaskState, resource_url_hash
+from app.domain import STATE_LABELS, TaskState, resource_url_hash
 from app.job_center import JobCenter
 from app.pipeline_store import iso, utcnow
 from app.services.pan115 import (
@@ -1129,6 +1129,12 @@ def test_a_failure_whose_episode_turned_up_is_no_longer_a_failure(tmp_path):
 
     assert engine.store.get_task(task)["state"] == "adopted"
     conn.close()
+
+
+def test_being_adopted_reads_the_same_as_finishing():
+    """收编和自己跑完，状态名一样：看的人只关心这一集在不在库里。"""
+
+    assert STATE_LABELS[TaskState.ADOPTED] == STATE_LABELS[TaskState.COMPLETED]
 
 
 def test_an_adopted_task_stops_reserving_its_episode(tmp_path):

@@ -482,7 +482,7 @@ class PipelineStore:
                 row["id"],
                 TaskState.ADOPTED,
                 "reconcile",
-                "该集已由其他来源入库，任务归档",
+                "该集已在 Emby 中，任务归档",
             )
             adopted += 1
         return adopted
