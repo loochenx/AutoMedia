@@ -404,7 +404,6 @@ def test_a_refused_receive_alone_leaves_the_share_in_the_pool(monkeypatch, tmp_p
     assert task["failure_code"] == "share_receive_rejected"
 
 
-
 def test_a_browsable_share_115_will_not_receive_is_named_and_demoted(monkeypatch, tmp_path):
     """PanSou and 115 both say the link is fine; only the transfer knows better.
 
@@ -417,7 +416,9 @@ def test_a_browsable_share_115_will_not_receive_is_named_and_demoted(monkeypatch
     row, task = _share_refused_by_115(
         monkeypatch, tmp_path, "share-browse-only", "ok",
         Pan115ShareNotReceivableError(
-            "115 可以浏览这个分享，但拒绝转存其中的文件（错误码 4100018）", "4100018",
+            "115 拒绝转存这个分享里的文件（错误码 4100018，115 自称「链接已过期」）"
+            "；但同一时刻它仍能列出分享内容，所以链接并没有失效",
+            "4100018",
         ),
     )
     assert row["permanent_state"] is None, "115 从没说过它失效，不能永久退休"
@@ -425,6 +426,61 @@ def test_a_browsable_share_115_will_not_receive_is_named_and_demoted(monkeypatch
     assert task["failure_code"] == "share_not_receivable"
     assert task["state"] == TaskState.FAILED.value
     assert task["resume_state"] == TaskState.PENDING_SEARCH.value
+    # 卡片上读到的那句话不能把 115 的说法当成我们的结论：分享还列得出来。
+    assert "115 自称「链接已过期」" in task["failure_detail"]
+    assert "链接并没有失效" in task["failure_detail"]
+
+
+def test_one_refused_share_answers_for_the_whole_batch(tmp_path, monkeypatch):
+    """十集选中同一个包，115 只该被问一次。
+
+    2026-08-28 线上：完美世界 E275–E284 十集各自发了一次转存，各自收回同一句
+    4100018。每次转存都是一次写请求——3 秒间隔、算进风控预算、还会在暂存目录
+    里留下东西。同一个分享、同一个目标目录，第一集问出来的拒绝就是整批的答案。
+    """
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("refused-season")
+    subscription.update({"kind": "tv", "season": 1, "tmdb_id": 905, "title": "测试剧集"})
+    engine.subscription_repo.add(subscription)
+    first, _ = engine.store.create_task(subscription, 1, 1)
+    second, _ = engine.store.create_task(subscription, 1, 2)
+    url = "https://115cdn.com/s/refused-pack?password=1234"
+    for task in (first, second):
+        engine.store.replace_candidates(task["id"], [{
+            "title": "测试剧集 S01E01-E12",
+            "url": url,
+            "high_confidence": True,
+            "season_matched": True,
+            "episode_matched": True,
+        }])
+        engine.store.transition(task["id"], TaskState.SEARCHING, "search", "测试")
+        engine.store.select_candidate(task["id"], engine.store.candidates(task["id"])[0]["id"])
+
+    monkeypatch.setattr(engine, "_pansou_check", AsyncMock(return_value={}))
+    drive_client = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="incoming"),
+        list=AsyncMock(return_value=[]),
+        offload=AsyncMock(side_effect=Pan115ShareNotReceivableError(
+            "115 拒绝转存这个分享里的文件（错误码 4100018）", "4100018",
+        )),
+    )
+    monkeypatch.setattr(
+        engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client),
+    )
+    asyncio.run(engine._submit_transfer(engine.store.get_task(first["id"])))
+    asyncio.run(engine._submit_transfer(engine.store.get_task(second["id"])))
+
+    assert drive_client.offload.await_count == 1, "第二集不该再问一次 115"
+    first_after = engine.store.get_task(first["id"])
+    second_after = engine.store.get_task(second["id"])
+    assert first_after["transfer_job_id"] == second_after["transfer_job_id"]
+    assert second_after["failure_code"] == "share_not_receivable"
+    assert second_after["failure_detail"] == PipelineEngine.SHARED_TRANSFER_NOTES[
+        "share_not_receivable"
+    ]
+    # 结论是「换源」，转述它的这一集也该停在换源那一步，不是停在原地重试。
+    assert second_after["resume_state"] == TaskState.PENDING_SEARCH.value
+    conn.close()
 
 
 def test_a_share_that_transfers_again_stops_being_suspect(monkeypatch, tmp_path):
@@ -2243,7 +2299,6 @@ def test_a_name_that_still_says_the_episode_beats_a_matching_size(tmp_path):
     assert engine._select_discovered_file(
         task, [named, same_size_as_link], transfer
     ) is named
-
 
 
 def test_a_stranger_in_our_own_directory_does_not_block_the_episode(tmp_path):

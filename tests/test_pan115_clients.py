@@ -1022,6 +1022,10 @@ def test_browsable_share_that_refuses_receive_gets_its_own_error(monkeypatch):
         ))
     assert caught.value.provider_code == "4100018"
     assert caught.value.code == "share_not_receivable"
+    # 115 这句「链接已过期」和它同一刻还在列目录的行为对不上。照原样接在错误码
+    # 后面，读的人只会当成我们的判断，于是拿着一个还能浏览的分享去找哪里过期了。
+    assert "115 自称「链接已过期」" in str(caught.value)
+    assert "链接并没有失效" in str(caught.value)
     # It stays recoverable: 115 never said the share was gone, so the generic
     # handler must still catch it and nothing may retire the resource.
     assert isinstance(caught.value, Pan115ShareUncertainError)

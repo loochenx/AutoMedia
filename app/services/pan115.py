@@ -260,7 +260,8 @@ def classify_share_failure(payload: Dict[str, Any]) -> str:
 
 
 def share_failure_suffix(
-    payload: Dict[str, Any], code: Optional[str] = None,
+    payload: Dict[str, Any], code: Optional[str] = None, *,
+    quote_detail: bool = False,
 ) -> str:
     """「（错误码 4100012：请输入访问码）」——把 115 的原话接在错误码后面。
 
@@ -273,8 +274,12 @@ def share_failure_suffix(
     parts = [f"错误码 {code}"] if code else []
     detail = _provider_message([payload])
     if detail:
-        parts.append(detail)
-    return f"（{'：'.join(parts)}）" if parts else ""
+        # 这句话有时和 115 自己的行为对不上：4100018 说「链接已过期」，可同一刻
+        # 分享还能整棵目录树地浏览。带上引号和署名，读的人才知道这是 115 的说法，
+        # 不是这里的结论——照原样接在错误码后面，它读起来就成了我们的判断。
+        parts.append(f"115 自称「{detail}」" if quote_detail else detail)
+    separator = "，" if quote_detail else "："
+    return f"（{separator.join(parts)}）" if parts else ""
 
 
 def _parse_provider_timestamp(value: Any) -> Optional[datetime]:
@@ -1413,7 +1418,10 @@ class Pan115Client:
             suffix = share_failure_suffix(r, code)
             if code in NOT_RECEIVABLE_ERRNOS:
                 raise Pan115ShareNotReceivableError(
-                    f"115 可以浏览这个分享，但拒绝转存其中的文件{suffix}", code
+                    "115 拒绝转存这个分享里的文件"
+                    + share_failure_suffix(r, code, quote_detail=True)
+                    + "；但同一时刻它仍能列出分享内容，所以链接并没有失效",
+                    code,
                 )
             if code in RECEIVE_REJECTED_ERRNOS:
                 raise Pan115ShareReceiveRejectedError(

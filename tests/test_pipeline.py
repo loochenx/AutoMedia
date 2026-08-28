@@ -22,9 +22,15 @@ from app.domain import (
     resource_url_with_access,
     series_ended,
 )
-from app.pipeline_store import PipelineStore, SnapshotStore, iso, utcnow
+from app.pipeline_store import (
+    SHARED_NOT_RECEIVABLE_WINDOW,
+    PipelineStore,
+    SnapshotStore,
+    iso,
+    utcnow,
+)
 from app.services.pansou import PansouSearchEngine, PansouSearchError
-from app.services.pipeline import PipelineEngine
+from app.services.pipeline import PipelineEngine, parse_iso
 
 
 def database(tmp_path):
@@ -783,6 +789,98 @@ def test_manual_retry_does_not_reuse_any_older_unconfirmed_failure(tmp_path):
     )
     assert replacement["id"] != first["id"]
     assert replacement["state"] == "pending"
+
+
+def test_a_fresh_refusal_answers_the_batch_but_not_forever(tmp_path):
+    """115 拒绝转存这个分享，是给整批任务的答案——但只在它还新鲜的时候。
+
+    同一个分享、同一个目标目录，第二集不必再去问一遍：答案不会两样，问一次却
+    要花掉一次写请求和对应的风控预算。可这也不是永久判决，115 隔一阵子会改口,
+    所以过了窗口就让下一个任务重新问。
+    """
+    conn = database(tmp_path)
+    sub = subscription()
+    SubscriptionRepo(conn).add(sub)
+    store = PipelineStore(conn)
+    first, _ = store.create_task(sub, 1, 2)
+    sibling, _ = store.create_task(sub, 1, 3)
+    latecomer, _ = store.create_task(sub, 1, 4)
+    url = "https://115.com/s/refused-pack"
+    refused = store.find_or_create_transfer(first["id"], url, "drive-1", "/115暂存")
+    store.update_transfer(
+        refused["id"], state="failed", failure_code="share_not_receivable"
+    )
+
+    shared = store.find_or_create_transfer(sibling["id"], url, "drive-1", "/115暂存")
+    assert shared["id"] == refused["id"], "第二集读的是同一条结论，不是新的一次请求"
+
+    conn.execute(
+        "UPDATE transfer_job SET updated_at = ? WHERE id = ?",
+        (iso(utcnow() - SHARED_NOT_RECEIVABLE_WINDOW - timedelta(minutes=1)),
+         refused["id"]),
+    )
+    conn.commit()
+    again = store.find_or_create_transfer(latecomer["id"], url, "drive-1", "/115暂存")
+    assert again["id"] != refused["id"]
+    assert again["state"] == "pending"
+
+
+def test_retrying_a_refused_share_goes_back_to_picking_a_source(tmp_path):
+    """短路是替同批任务省请求的，不该把用户亲手点的那一次也一起挡掉。"""
+    conn = database(tmp_path)
+    sub = subscription()
+    SubscriptionRepo(conn).add(sub)
+    store = PipelineStore(conn)
+    task, _ = store.create_task(sub, 1, 2)
+    url = "https://115.com/s/refused-retry"
+    refused = store.find_or_create_transfer(task["id"], url, "drive-1", "/115暂存")
+    store.update_transfer(
+        refused["id"], state="failed", failure_code="share_not_receivable"
+    )
+    store.transition(task["id"], TaskState.SEARCHING, "search", "开始检索")
+    store.transition(task["id"], TaskState.PENDING_TRANSFER, "search", "已选源")
+    store.fail(
+        task["id"], "transfer", "share_not_receivable",
+        "115 拒绝转存这个分享里的文件", True, TaskState.PENDING_SEARCH,
+    )
+
+    retried = store.retry(task["id"])
+    # 卡片上写的是「重新检索时优先换源」，重试就该真的回到换源那一步。
+    assert retried["state"] == TaskState.PENDING_SEARCH.value
+    # 带上它，这一次才不会又去读那条还新鲜的拒绝记录。
+    assert retried["retry_transfer_id"] == refused["id"]
+
+
+def test_retrying_one_refused_episode_takes_the_whole_group_back_to_search(tmp_path):
+    conn = database(tmp_path)
+    sub = subscription()
+    SubscriptionRepo(conn).add(sub)
+    store = PipelineStore(conn)
+    leader, _ = store.create_task(sub, 1, 2)
+    sibling, _ = store.create_task(sub, 1, 3)
+    url = "https://115.com/s/refused-group"
+    refused = store.find_or_create_transfer(leader["id"], url, "drive-1", "/115暂存")
+    store.find_or_create_transfer(sibling["id"], url, "drive-1", "/115暂存")
+    store.update_transfer(
+        refused["id"], state="failed", failure_code="share_not_receivable"
+    )
+    for task in (leader, sibling):
+        store.transition(task["id"], TaskState.SEARCHING, "search", "开始检索")
+        store.transition(task["id"], TaskState.PENDING_TRANSFER, "search", "已选源")
+        store.fail(
+            task["id"], "transfer", "share_not_receivable",
+            "115 拒绝转存这个分享里的文件", True, TaskState.PENDING_SEARCH,
+        )
+
+    store.retry(leader["id"])
+    revived = store.get_task(leader["id"])
+    followed = store.get_task(sibling["id"])
+    assert revived["state"] == TaskState.PENDING_SEARCH.value
+    assert followed["state"] == TaskState.PENDING_SEARCH.value
+    # 只有被点的那一集去问 115，其余各集晚一步醒来读它的结果。
+    assert revived["retry_transfer_id"] == refused["id"]
+    assert followed["retry_transfer_id"] is None
+    assert parse_iso(followed["next_run_at"]) > parse_iso(revived["next_run_at"])
 
 
 def test_finished_season_pack_is_reused_by_a_sibling_episode(tmp_path):

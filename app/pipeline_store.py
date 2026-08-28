@@ -22,6 +22,9 @@ TERMINAL_TRANSFER_STATES = frozenset({"completed", "failed"})
 # 么久再醒来，好让领头的先把旧转存作废、建出替换的那一条——worker 是串行的，
 # 抢在前面只会撞上还没被取代的失败记录。
 SHARED_RETRY_SIBLING_DELAY = timedelta(seconds=120)
+# 「115 拒绝转存这个分享」这句结论能替同批任务挡多久。短了省不下几次写操作，
+# 长了就把一个后来又能收的分享一直摁在失败上。
+SHARED_NOT_RECEIVABLE_WINDOW = timedelta(hours=6)
 
 
 class TransferAlreadySubmittedError(RuntimeError):
@@ -537,6 +540,14 @@ class PipelineStore:
                 and bool(row["retryable"])
                 and row["failure_stage"] == "transfer"
             ]
+            # 「115 拒绝转存这个分享」这条失败本来就把任务送回了换源，手动重试
+            # 要接着这个意思走：回到搜索，先试别的来源。带上 retry_transfer_id
+            # 是为了让这一次别去读那条还新鲜的拒绝记录——那是给同批任务省请求
+            # 用的，不该把用户亲手点的这一次也一起挡掉。
+            refused = task.get("failure_code") == "share_not_receivable"
+            resume = (
+                TaskState.PENDING_SEARCH if refused else TaskState.PENDING_TRANSFER
+            )
             # A rejected/uncertain receive has no provider task to resume.
             # Retrying it must create one replacement transfer; otherwise the
             # failed row is reused and the retry can never submit again.
@@ -571,7 +582,7 @@ class PipelineStore:
                                retryable = 0, next_run_at = ?, lease_until = NULL,
                                retry_transfer_id = ?, attempt_count = ?, updated_at = ? WHERE id = ?""",
                             (
-                                TaskState.PENDING_TRANSFER.value,
+                                resume.value,
                                 now if leader else later,
                                 transfer_id if leader else None,
                                 int(row["attempt_count"] or 0) + 1, now, row["id"],
@@ -579,20 +590,30 @@ class PipelineStore:
                         )
                         self._add_event_locked(
                             row["id"], row["subscription_id"], "retry",
-                            TaskState.FAILED.value, TaskState.PENDING_TRANSFER.value,
-                            "共享转存组已重置，本集重新提交一次115转存"
+                            TaskState.FAILED.value, resume.value,
+                            (
+                                "共享转存组已重置，本集重新选源并再问一次115"
+                                if refused else
+                                "共享转存组已重置，本集重新提交一次115转存"
+                            )
                             if leader else
-                            "共享转存组已重置，本集等同一次115转存的结果",
+                            (
+                                "共享转存组已重置，本集稍后跟着重新选源"
+                                if refused else
+                                "共享转存组已重置，本集等同一次115转存的结果"
+                            ),
                         )
                 return self.get_task(task_id)
-            if task.get("failure_code") in {
+            if refused or task.get("failure_code") in {
                 "share_receive_rejected", "share_unavailable_uncertain",
                 "provider_unconfirmed", "duplicate_unresolved",
             }:
                 return self.transition(
                     task_id,
-                    TaskState.PENDING_TRANSFER,
+                    resume,
                     "retry",
+                    "已安排一次重试，先换源；仍是这个分享就再问一次115"
+                    if refused else
                     "已安排一次受控转存重试，先核验原转存结果",
                     {"retry_transfer_id": transfer_id},
                     utcnow(),
@@ -1489,14 +1510,24 @@ class PipelineStore:
             # 未确认的失败记录可以被重试接手——但同一分享、同一目录后来已经转存
             # 成功，就说明那次接收其实完成了，这条失败只是履历。留着它，新任务
             # 会先撞上一句「没有确认成功」，永远读不到旁边那份现成的结果。
+            #
+            # share_not_receivable 不一样：它是 115 对这个分享给过的明确答复，不是
+            # 「没问出结果」。十集任务选中同一个包，第一集问完之后剩下九集不必再
+            # 各问一遍——同样的分享、同样的目录，答案不会变。但它也不是永久判决,
+            # 115 隔一阵子会改口，所以只在这句话还新鲜的时候共享；过了窗口就让下
+            # 一个任务重新问一次。
             """SELECT * FROM transfer_job
                WHERE COALESCE(share_hash, url_hash) = ? AND drive_id = ?
                  AND target_dir = ? AND transfer_type = ?
                AND (
                  state NOT IN ('completed', 'failed', 'cancelled') OR
-                 (? = 1 AND state = 'failed' AND failure_code IN
-                   ('share_receive_rejected', 'share_unavailable_uncertain',
-                    'provider_unconfirmed', 'duplicate_unresolved')
+                 (? = 1 AND state = 'failed'
+                  AND (
+                    failure_code IN
+                      ('share_receive_rejected', 'share_unavailable_uncertain',
+                       'provider_unconfirmed', 'duplicate_unresolved')
+                    OR (failure_code = 'share_not_receivable' AND updated_at >= ?)
+                  )
                   AND NOT EXISTS (
                     SELECT 1 FROM transfer_job done
                     WHERE COALESCE(done.share_hash, done.url_hash) = ?
@@ -1507,6 +1538,7 @@ class PipelineStore:
             (
                 share_digest, drive_id, target_dir, transfer_type,
                 int(reuse_unconfirmed_failure),
+                iso(utcnow() - SHARED_NOT_RECEIVABLE_WINDOW),
                 share_digest, drive_id, target_dir, transfer_type,
             ),
         ).fetchone()

@@ -987,6 +987,16 @@ class PipelineEngine:
             "同一分享的转存没有确认成功，未重复请求 115；可从转存阶段重新提交",
         "provider_unconfirmed":
             "115 未确认同一分享的转存结果，未重复请求；可从转存阶段重新提交",
+        # 一批任务选中同一个包时，第一集问出的这句拒绝就是整批的答案。十集各问
+        # 一遍只会烧掉十次写请求和对应的风控预算，换回十句一模一样的话。
+        "share_not_receivable":
+            "115 刚拒绝转存同一分享里的文件，未重复请求；重新检索时会优先换源",
+    }
+
+    # 上面几种失败都停在「待转存」等人重新提交，只有这一种已经有了结论：
+    # 换个来源。让转述它的兄弟任务也停在换源那一步，别停在原地重试。
+    SHARED_TRANSFER_RESUME = {
+        "share_not_receivable": TaskState.PENDING_SEARCH,
     }
 
     async def _submit_transfer(self, task: Dict[str, Any]) -> None:
@@ -1062,10 +1072,14 @@ class PipelineEngine:
         self.store.set_fields(task["id"], retry_transfer_id=None)
         if transfer["state"] == "failed":
             if transfer.get("failure_code") in self.SHARED_TRANSFER_NOTES:
+                shared_code = str(transfer["failure_code"])
                 self.store.fail(
-                    task["id"], "transfer", transfer.get("failure_code") or "transfer_failed",
-                    self.SHARED_TRANSFER_NOTES[transfer["failure_code"]],
-                    True, TaskState.PENDING_TRANSFER,
+                    task["id"], "transfer", shared_code,
+                    self.SHARED_TRANSFER_NOTES[shared_code],
+                    True,
+                    self.SHARED_TRANSFER_RESUME.get(
+                        shared_code, TaskState.PENDING_TRANSFER,
+                    ),
                 )
                 return
             self._schedule_invalid_share_retry(
@@ -1137,7 +1151,7 @@ class PipelineEngine:
                 )
                 self.store.fail(
                     task["id"], "transfer", "share_not_receivable",
-                    f"{detail}；该来源已排到其他来源之后，重新检索时会优先换源",
+                    f"{detail}；已把这个来源排到最后，重新检索时优先换源",
                     True, TaskState.PENDING_SEARCH,
                 )
                 return
