@@ -22,6 +22,8 @@ from app.migrations.v42_clean_proxy_poster_paths import VERSION as VERSION_V42
 from app.migrations.v42_clean_proxy_poster_paths import apply as apply_v42
 from app.migrations.v49_auto_select_parked_tasks import VERSION as VERSION_V49
 from app.migrations.v49_auto_select_parked_tasks import apply as apply_v49
+from app.migrations.v53_clear_stale_failure_notes import VERSION as VERSION_V53
+from app.migrations.v53_clear_stale_failure_notes import apply as apply_v53
 
 
 def test_legacy_tmdb_key_is_migrated_and_files_are_private(tmp_path, monkeypatch):
@@ -285,5 +287,60 @@ def test_v49_only_reruns_selection_for_tasks_that_never_chose_a_source():
     ]
     assert conn.execute(
         "SELECT COUNT(*) FROM schema_migration WHERE version = ?", (VERSION_V49,)
+    ).fetchone()[0] == 1
+    conn.close()
+
+
+def test_v53_takes_the_old_failure_note_off_tasks_that_moved_on():
+    """一集已经入库了，卡片上不该还挂着当初转存被拒的那句话。
+
+    ``transition`` 以前不碰失败三件套，于是状态与说明各说各的，还多一个按下去
+    只会报错的「重试」。真正 failed 的那些一列都不能动——它们的失败信息正是现
+    在要看的东西。
+    """
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    Database.run_migrations(conn)
+    conn.execute("DELETE FROM schema_migration WHERE version = ?", (VERSION_V53,))
+    conn.execute(
+        """INSERT INTO subscription(id, tmdb_id, kind, title, created_at)
+           VALUES('sub', 271016, 'tv', '遮天', '2026-08-20T00:00:00+00:00')"""
+    )
+    conn.executemany(
+        """INSERT INTO pipeline_task(
+               id, subscription_id, tmdb_id, media_kind, title, season, episode,
+               state, failure_stage, failure_code, failure_detail, retryable,
+               created_at, updated_at
+           ) VALUES(?, 'sub', 271016, 'tv', '遮天', 1, ?, ?, ?, ?, ?, ?,
+                    '2026-08-20T00:00:00+00:00', '2026-08-20T00:00:00+00:00')""",
+        [
+            ("入库了", 177, "completed", "transfer",
+             "share_unavailable_uncertain", "115 未明确确认分享内容", 1),
+            ("等 Emby", 175, "awaiting_emby", "transfer",
+             "share_unavailable_uncertain", "115 未明确确认分享内容", 1),
+            ("真失败", 178, "failed", "transfer",
+             "share_unavailable_uncertain", "115 未明确确认分享内容", 1),
+            ("干净的", 179, "waiting_resource", None, None, None, 0),
+        ],
+    )
+    apply_v53(conn)
+
+    notes = {
+        row["id"]: (row["failure_stage"], row["failure_code"],
+                    row["failure_detail"], row["retryable"])
+        for row in conn.execute(
+            """SELECT id, failure_stage, failure_code, failure_detail, retryable
+               FROM pipeline_task"""
+        )
+    }
+    assert notes["入库了"] == (None, None, None, 0)
+    assert notes["等 Emby"] == (None, None, None, 0)
+    assert notes["干净的"] == (None, None, None, 0)
+    assert notes["真失败"] == (
+        "transfer", "share_unavailable_uncertain", "115 未明确确认分享内容", 1,
+    )
+    assert conn.execute(
+        "SELECT COUNT(*) FROM schema_migration WHERE version = ?", (VERSION_V53,)
     ).fetchone()[0] == 1
     conn.close()

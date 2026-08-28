@@ -455,6 +455,38 @@ def test_task_dedup_transition_retry_and_lease_recovery(tmp_path):
     assert retried["attempt_count"] == 1
 
 
+def test_a_task_that_moves_on_stops_carrying_its_old_failure(tmp_path):
+    """失败信息说的是「现在卡在哪」，不是履历。
+
+    一集在转存阶段失败、后来被推完全程之后，卡片上会同时出现「确认 Emby 入库」
+    和当初那句「115 未明确确认分享内容」——状态和说明各说各的，还多一个按下去
+    只会报错的「重试」。离开 failed，这几列就该跟着走。
+    """
+
+    conn = database(tmp_path)
+    sub = subscription()
+    SubscriptionRepo(conn).add(sub)
+    store = PipelineStore(conn)
+    task, _ = store.create_task(sub, 1, 177)
+    store.transition(task["id"], TaskState.SEARCHING, "search", "开始检索")
+    store.transition(task["id"], TaskState.PENDING_TRANSFER, "search", "已选源")
+    failed = store.fail(
+        task["id"], "transfer", "share_unavailable_uncertain",
+        "115 未明确确认分享内容", True, TaskState.PENDING_TRANSFER,
+    )
+    assert failed["failure_code"] == "share_unavailable_uncertain"
+    assert failed["retryable"] is True
+
+    store.retry(task["id"])
+    moved_on = store.transition(
+        task["id"], TaskState.TRANSFERRING, "transfer", "115 已接受",
+    )
+    assert moved_on["failure_stage"] is None
+    assert moved_on["failure_code"] is None
+    assert moved_on["failure_detail"] is None
+    assert moved_on["retryable"] is False
+
+
 def test_startup_recovers_future_leases_and_intermediate_states(tmp_path):
     conn = database(tmp_path)
     sub = subscription()

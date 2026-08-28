@@ -422,6 +422,15 @@ class PipelineStore:
             # Both mean the episode is in the library; the timestamp is what
             # the clear watermark and the media history sort on.
             values["completed_at"] = iso()
+        if target != TaskState.FAILED:
+            # 失败信息说的是「现在卡在哪」，不是履历。任务一旦离开 failed，这
+            # 几列就得跟着清掉：否则一集明明已经入库，卡片上还挂着当初转存被
+            # 拒的那句话，状态和说明互相打架；`retryable` 也一样，留着就是一个
+            # 按下去只会报错的「重试」。
+            values.setdefault("failure_stage", None)
+            values.setdefault("failure_code", None)
+            values.setdefault("failure_detail", None)
+            values.setdefault("retryable", 0)
         columns = ", ".join(f"{key} = ?" for key in values)
         with self.conn:
             self.conn.execute(
@@ -1088,6 +1097,8 @@ class PipelineStore:
                     self.conn.execute(
                         """UPDATE pipeline_task SET state = 'pending_search',
                            selected_candidate_id = NULL, lease_until = NULL,
+                           failure_stage = NULL, failure_code = NULL,
+                           failure_detail = NULL, retryable = 0,
                            next_run_at = ?, updated_at = ? WHERE id = ?""",
                         (now, now, task_id),
                     )
