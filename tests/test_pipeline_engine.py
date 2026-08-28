@@ -789,7 +789,45 @@ def test_a_finished_pack_is_only_consulted_when_one_exists(tmp_path):
     # No finished receive at all: the reuse gate must not stand in the way.
     assert engine._completed_transfer_answers(
         engine.store.get_task(task["id"]), "https://115.com/s/never-seen", "drive",
-    ) is True
+    ) == (True, None)
+    conn.close()
+
+
+def test_the_pack_that_holds_this_episode_wins_over_the_newer_narrow_one(tmp_path):
+    """同一个分享收了两次，得挑手里真有这一集的那一条。
+
+    人挑着补一集时收的是窄的一次，只有那一个文件；整包那次收得更早。只问最
+    新的，整包就白收了——任务听到「没有现成的」，转头又去敲一次 115。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("two-receives")
+    subscription.update({"kind": "tv", "season": 1, "tmdb_id": 908, "title": "遮天"})
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 1, 173)
+    task = engine.store.get_task(task["id"])
+    url = "https://115.com/s/pack"
+    target = engine._transfer_target_dir(task)
+
+    whole = engine.store.find_or_create_transfer(task["id"], url, "drive", target)
+    engine.store.update_transfer(
+        whole["id"], state="completed", discovered_files=[
+            {"id": f"fid-{episode}", "name": f"遮天.2023.S01E{episode}.mp4",
+             "path": f"{target}/遮天.2023.S01E{episode}.mp4"}
+            for episode in (173, 177)
+        ],
+    )
+    narrow = engine.store.create_manual_transfer(
+        url, "drive", target, [task["id"]], ["fid-177"],
+    )
+    engine.store.update_transfer(
+        narrow["id"], state="completed", discovered_files=[
+            {"id": "fid-177", "name": "遮天.2023.S01E177.mp4",
+             "path": f"{target}/遮天.2023.S01E177.mp4"},
+        ],
+    )
+
+    assert engine._completed_transfer_answers(task, url, "drive") == (True, whole["id"])
     conn.close()
 
 

@@ -1274,17 +1274,30 @@ class PipelineStore:
         this layer can tell -- the caller matches it against the task and
         decides, see `find_or_create_transfer(reuse_completed=...)`.
         """
-        row = self.conn.execute(
+        finished = self.completed_transfers_for(url, drive_id, target_dir)
+        return finished[0] if finished else None
+
+    def completed_transfers_for(
+        self, url: str, drive_id: str, target_dir: str,
+    ) -> List[Dict[str, Any]]:
+        """每一次收完的同分享转存，新的在前。
+
+        同一个分享可以被收进来不止一次：先按人挑的那一集收一次窄的，后来又
+        整包收一次。只看最新的那一条，窄的那次会把整包挡在后面——任务在里面
+        找不到自己的一集，就当作「没有现成的」，转头再去敲一次 115。谁手里
+        真有这一集，得让调用方一条条比过去。
+        """
+        rows = self.conn.execute(
             """SELECT id FROM transfer_job
                WHERE COALESCE(share_hash, url_hash) = ? AND drive_id = ?
                  AND target_dir = ? AND transfer_type = ? AND state = 'completed'
-               ORDER BY updated_at DESC LIMIT 1""",
+               ORDER BY updated_at DESC""",
             (
                 resource_share_hash(url), drive_id, target_dir,
                 transfer_type_for_url(url),
             ),
-        ).fetchone()
-        return self.get_transfer(row["id"]) if row else None
+        ).fetchall()
+        return [self.get_transfer(row["id"]) for row in rows]
 
     def create_manual_transfer(
         self,
@@ -1462,6 +1475,7 @@ class PipelineStore:
     def find_or_create_transfer(
         self, task_id: str, url: str, drive_id: str, target_dir: str,
         *, reuse_unconfirmed_failure: bool = True, reuse_completed: bool = True,
+        reuse_transfer_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         digest = resource_url_hash(url)
         share_digest = resource_share_hash(url)
@@ -1524,11 +1538,12 @@ class PipelineStore:
                        )
                        )
                      )
-                   ORDER BY CASE transfer.state WHEN 'completed' THEN 0 ELSE 1 END,
+                   ORDER BY CASE WHEN transfer.id = ? THEN 0 ELSE 1 END,
+                            CASE transfer.state WHEN 'completed' THEN 0 ELSE 1 END,
                             transfer.updated_at DESC LIMIT 1""",
                 (
                     share_digest, drive_id, target_dir, transfer_type,
-                    int(reuse_completed),
+                    int(reuse_completed), reuse_transfer_id or "",
                 ),
             ).fetchone()
         now = iso()

@@ -1045,6 +1045,9 @@ class PipelineEngine:
         retry_transfer_id = task.get("retry_transfer_id")
         if retry_transfer_id:
             await self._rearm_retry_transfer(task, client, str(retry_transfer_id))
+        reuse_completed, reuse_transfer_id = self._completed_transfer_answers(
+            task, candidate["transfer_url"], drive["id"],
+        )
         transfer = self.store.find_or_create_transfer(
             task["id"], candidate["transfer_url"], drive["id"],
             self._transfer_target_dir(task),
@@ -1053,9 +1056,8 @@ class PipelineEngine:
             # unresolved failure is audit history and must not be selected as
             # the replacement receive job.
             reuse_unconfirmed_failure=not bool(retry_transfer_id),
-            reuse_completed=self._completed_transfer_answers(
-                task, candidate["transfer_url"], drive["id"],
-            ),
+            reuse_completed=reuse_completed,
+            reuse_transfer_id=reuse_transfer_id,
         )
         self.store.set_fields(task["id"], retry_transfer_id=None)
         if transfer["state"] == "failed":
@@ -2226,8 +2228,9 @@ class PipelineEngine:
 
     def _completed_transfer_answers(
         self, task: Dict[str, Any], url: str, drive_id: str,
-    ) -> bool:
-        """Whether a receive already finished still holds a file for this task.
+    ) -> Tuple[bool, Optional[str]]:
+        """Whether a receive already finished still holds a file for this task,
+        and which one of them does.
 
         A season pack is received once and read many times, so reusing the
         finished record is the point: a sibling episode takes its own file
@@ -2244,14 +2247,20 @@ class PipelineEngine:
         Everything read here is local: the transfer row and the file list it
         already stored.  No provider call is made to decide this.
         """
-        transfer = self.store.completed_transfer_for(
+        finished = self.store.completed_transfers_for(
             url, drive_id, self._transfer_target_dir(task),
         )
-        if transfer is None:
-            return True
-        return bool(self._select_discovered_file(
-            task, transfer.get("discovered_files") or [], transfer,
-        ))
+        if not finished:
+            return True, None
+        # 一个分享可以被收进来不止一次，最新的那次未必是最全的：人挑着补一集
+        # 时收的是窄的一条。只问最新的，整包那次就白收了——任务听到「没有现成
+        # 的」，转头又去敲一次 115，收回来的还是别人的文件。
+        for transfer in finished:
+            if self._select_discovered_file(
+                task, transfer.get("discovered_files") or [], transfer,
+            ):
+                return True, transfer["id"]
+        return False, None
 
     def _select_discovered_file(
         self,
