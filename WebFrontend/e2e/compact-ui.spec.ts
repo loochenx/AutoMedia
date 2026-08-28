@@ -38,11 +38,11 @@ const codeOnlyFailure = {
   error: { code: "connecttimeout", message: "" },
 };
 
-// 人工选源的作业：任务详情页只给入口，候选列表在订阅页的弹窗里。
+// 选源的作业：任务详情页只给入口，候选列表在订阅页的弹窗里。
 const waitingJob = {
   ...job,
   id: "job-4",
-  title: "将夜 S01E06 人工选源",
+  title: "将夜 S01E06 选源",
   state: "waiting_user",
   stage: "awaiting_selection",
   pipelineState: "awaiting_selection",
@@ -151,11 +151,11 @@ test("任务详情的旧抽屉链接重定向到二级页面", async ({ page }) 
   await expect(page.getByRole("heading", { name: "将夜 S01E06 整理任务" })).toBeVisible();
 });
 
-test("任务详情的人工选源跳到订阅页的候选弹窗", async ({ page }) => {
+test("任务详情的选源入口跳到订阅页的候选弹窗", async ({ page }) => {
   await page.goto("/jobs/job-4");
-  await expect(page.getByRole("heading", { name: "将夜 S01E06 人工选源" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "将夜 S01E06 选源" })).toBeVisible();
 
-  await page.getByRole("button", { name: "人工选源" }).click();
+  await page.getByRole("button", { name: "选源", exact: true }).click();
 
   await expect(page).toHaveURL(/\/subscriptions\/sub-1\?episode=1x6&task=task-6&action=candidates$/);
   const dialog = page.getByRole("dialog");

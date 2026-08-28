@@ -113,12 +113,12 @@ test("任务链接带来的分集参数会定位到对应分集", async ({ page 
   await expect(focused).toHaveAttribute("data-episode", "1x6");
 });
 
-test("人工选源在弹窗里选择候选资源", async ({ page }) => {
+test("选源在弹窗里选择候选资源", async ({ page }) => {
   await page.goto("/subscriptions/sub-1");
 
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeHidden();
-  await page.getByRole("button", { name: "人工选源" }).click();
+  await page.getByRole("button", { name: "选源", exact: true }).click();
 
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("heading", { name: "为 S01E06 选择资源" })).toBeVisible();
