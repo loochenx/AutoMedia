@@ -3,7 +3,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from urllib.parse import (
     parse_qsl, unquote, unquote_plus, urlencode, urlsplit, urlunsplit,
 )
@@ -1121,6 +1121,48 @@ class EpisodeFileMatcher:
         if claimed and int(claimed.group(1)) == episode:
             return 50
         return 0
+
+    # 名字里出现的数字就那么几个，集号一定在其中。先把它们收出来，再让上面的
+    # 梯子逐个作答，比在 1..2000 上空跑一遍快两个数量级，答案完全一样。
+    # 整段数字一起取：``{tmdb-259231}`` 要么整个超出集号上限被排除，要么什么都
+    # 不是，切成 ``2592`` 和 ``31`` 反而凭空造出一个像样的集号。
+    _NUMBER_RUN_RE = re.compile(r"\d+")
+
+    @classmethod
+    def identify(
+        cls, value: str, seasons: Sequence[int], max_episode: int = 2000,
+    ) -> Optional[Tuple[int, int]]:
+        """这个文件自称是第几季第几集——说不清就回 None。
+
+        ``score`` 回答的是「它是不是第 S 季第 E 集」，临时目录里的遗留文件没人
+        替它提这个问题，方向正好反过来。所以这里不另写一套解析：把名字里出现
+        过的数字当候选集号，仍旧交给同一条梯子打分，取唯一的最高分。多集合并、
+        季号冲突、``4K``/``480`` 这些假集号的护栏因此一条不落地继承下来。
+
+        并列就是说不清——同一个名字同时像两集，认错的代价是把别人的一集当成这
+        一集删掉，宁可不认。
+        """
+
+        if not seasons:
+            return None
+        source = unicodedata.normalize("NFKC", value or "")
+        numbers: Set[int] = set()
+        for raw in cls._NUMBER_RUN_RE.findall(source):
+            number = int(raw)
+            if 1 <= number <= max_episode:
+                numbers.add(number)
+        best = 0
+        winners: List[Tuple[int, int]] = []
+        for season in sorted(set(seasons)):
+            for episode in sorted(numbers):
+                current = cls.score(value, season, episode)
+                if not current:
+                    continue
+                if current > best:
+                    best, winners = current, [(season, episode)]
+                elif current == best:
+                    winners.append((season, episode))
+        return winners[0] if len(winners) == 1 else None
 
 
 def library_status(

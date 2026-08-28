@@ -128,6 +128,41 @@ def test_fansub_filenames_are_read_the_way_the_resource_titles_already_are():
     assert EpisodeFileMatcher.score("/仙逆/第2季/Xian Ni - 153.mkv", 1, 153) == 0
 
 
+def test_a_leftover_file_can_be_asked_which_episode_it_is():
+    """整理临时目录时没人替遗留文件提问，得让文件自己报出季集。
+
+    ``identify`` 不另写一套解析，只是把名字里出现过的数字交给 ``score`` 那条
+    梯子逐个作答，所以四种写法一个不少地认得出来。
+    """
+
+    assert EpisodeFileMatcher.identify("/将夜/Season 01/S01E05.mkv", [1]) == (1, 5)
+    assert EpisodeFileMatcher.identify("/将夜/Season 01/01x05.mp4", [1]) == (1, 5)
+    assert EpisodeFileMatcher.identify("/将夜/第1季/第5集.mkv", [1]) == (1, 5)
+    # 摊平进临时目录、只剩一个编号的文件，季号由目录给出。
+    assert EpisodeFileMatcher.identify("/凡人修仙传/Season 4/182 4K.mp4", [4]) == (4, 182)
+    # 线上真实样本：季集、中文集号、tmdb 标记挤在一个名字里，两季都是候选。
+    assert EpisodeFileMatcher.identify(
+        "/斩神/Slay the Gods.2024 - S02E01 - 第 1 集 - 2160p {tmdb-259231}.mp4", [1, 2]
+    ) == (2, 1)
+
+
+def test_a_file_that_could_be_two_episodes_is_not_identified_as_either():
+    """认错的代价是把别人的一集当成这一集删掉——说不清就不认。"""
+
+    # 合并集：一个云端文件搬不进两集，``score`` 的既有护栏原样继承。
+    assert EpisodeFileMatcher.identify("/将夜/S01E05-E06.mkv", [1]) is None
+    # ``480`` 是画质标记，不是集号。
+    assert EpisodeFileMatcher.identify("/MediaTemp/仙逆 4K - 480.mkv", [1]) is None
+    # 没写季号的文件，两季都同样像，并列即弃权。
+    assert EpisodeFileMatcher.identify("/MediaTemp/E05.mkv", [1, 2]) is None
+    # 一部剧连有哪些季都不知道，就没有可问的问题。
+    assert EpisodeFileMatcher.identify("/MediaTemp/E05.mkv", []) is None
+    # 集号上限之外的数字整段排除，不切开凑出一个像样的集号。
+    assert EpisodeFileMatcher.identify(
+        "/MediaTemp/斩神 {tmdb-259231}.mp4", [1], max_episode=200
+    ) is None
+
+
 def test_candidate_quality_respects_subscription_preferences():
     preferred = CandidateQuality.score(
         "测试剧集 S01E03 2160p Dolby Vision HEVC", "4K", "Dolby Vision,HEVC"

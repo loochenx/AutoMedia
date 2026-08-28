@@ -65,22 +65,26 @@ class StrmPlan:
         return tally
 
 
-async def walk_cloud(
+async def walk_cloud_entries(
     client: Any,
     root: str,
     *,
     on_directory: Optional[Callable[[int, str], Awaitable[None]]] = None,
     max_directories: int = 5000,
 ) -> List[CloudFile]:
-    """Every video file under ``root``, found by listing one directory at a time.
+    """Every file under ``root``, found by listing one directory at a time.
 
     115's own recursive export endpoint answers 200 with an empty body, so the
     walk is the only way to get the pickcodes this plan is built from.  Listing
     runs at read priority, well behind playback in the guard's queue.
+
+    Directories are descended into but not returned; everything else comes back
+    regardless of extension, because a caller sweeping the temp directory has
+    to account for the subtitles and stray ``.txt`` files too.
     """
     pending = [root.rstrip("/") or "/"]
     seen: Set[str] = set()
-    videos: List[CloudFile] = []
+    entries: List[CloudFile] = []
     visited = 0
     while pending:
         path = pending.pop(0)
@@ -96,11 +100,25 @@ async def walk_cloud(
         for item in items:
             if item.is_directory:
                 pending.append(item.path)
-            elif Path(item.name).suffix.lower() in VIDEO_EXTENSIONS:
-                videos.append(item)
+            else:
+                entries.append(item)
         if on_directory:
             await on_directory(visited, path)
-    return videos
+    return entries
+
+
+async def walk_cloud(
+    client: Any,
+    root: str,
+    *,
+    on_directory: Optional[Callable[[int, str], Awaitable[None]]] = None,
+    max_directories: int = 5000,
+) -> List[CloudFile]:
+    """Every video file under ``root``."""
+    entries = await walk_cloud_entries(
+        client, root, on_directory=on_directory, max_directories=max_directories,
+    )
+    return [e for e in entries if Path(e.name).suffix.lower() in VIDEO_EXTENSIONS]
 
 
 def build_plan(

@@ -14,7 +14,7 @@ const automationLabels: Record<string, string> = {
   "emby.sync": "Emby 媒体库同步",
   "subscription.reconcile": "订阅缺集核对",
   "resource.refresh": "订阅资源刷新",
-  "temp.cleanup": "清理 115 临时目录",
+  "temp.organize": "整理 115 临时目录",
 };
 
 export function AutomationsPage() {

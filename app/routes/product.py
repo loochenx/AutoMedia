@@ -923,7 +923,7 @@ def create_router(services: Any) -> APIRouter:
 
     @router.put("/automations/{automation_id}")
     async def update_automation(automation_id: str, payload: AutomationUpdate):
-        if automation_id not in {"emby.sync", "subscription.reconcile", "resource.refresh", "temp.cleanup"}: raise HTTPException(404, "自动化计划不存在")
+        if automation_id not in {"emby.sync", "subscription.reconcile", "resource.refresh", "temp.organize"}: raise HTTPException(404, "自动化计划不存在")
         if not croniter.is_valid(payload.cron): raise HTTPException(400, "Cron 表达式无效")
         now = datetime.now().astimezone(); next_run = croniter(payload.cron, now).get_next(datetime).isoformat()
         with services.db_conn:
@@ -932,7 +932,7 @@ def create_router(services: Any) -> APIRouter:
 
     @router.post("/automations/{automation_id}/run")
     async def run_automation(automation_id: str, response: Response):
-        if automation_id not in {"emby.sync", "subscription.reconcile", "resource.refresh", "temp.cleanup"}:
+        if automation_id not in {"emby.sync", "subscription.reconcile", "resource.refresh", "temp.organize"}:
             raise HTTPException(404, "自动化计划不存在")
         response.status_code = 202
         result = services.jobs.enqueue_automation(automation_id, "manual")

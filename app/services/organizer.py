@@ -80,6 +80,16 @@ def identity_title(task: Dict[str, Any], metadata: Dict[str, Any]) -> str:
     return f"{title}{suffix}"
 
 
+def is_movie_extra(name: str) -> bool:
+    """Whether this filename is a trailer, sample or other bonus feature.
+
+    Emby names extras by suffix, and an extra must never be mistaken for the
+    feature itself -- neither as a rival worth deleting nor as the file that
+    fills an empty movie folder.
+    """
+    return bool(_MOVIE_EXTRA_RE.search(os.path.splitext(name or "")[0]))
+
+
 def _episode_of(name: str) -> tuple[int, int] | None:
     """Return the (season, episode) a filename claims, or None when it says nothing."""
     match = _EPISODE_RE.search(name)
@@ -240,11 +250,10 @@ class AutoOrganizer:
         for item in items:
             if item.is_directory or item.id == source_id:
                 continue
-            stem, extension = os.path.splitext(item.name)
-            if extension.lower() not in VIDEO_EXTENSIONS:
+            if os.path.splitext(item.name)[1].lower() not in VIDEO_EXTENSIONS:
                 continue
             if wanted is None:
-                if _MOVIE_EXTRA_RE.search(stem):
+                if is_movie_extra(item.name):
                     continue
                 rivals.append(item)
             elif _episode_of(item.name) == wanted:

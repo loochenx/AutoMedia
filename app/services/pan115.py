@@ -634,7 +634,7 @@ class CloudProviderUnsupportedError(Exception):
     pass
 
 class CloudFile:
-    def __init__(self, id: str, name: str, path: str, size: int, is_directory: bool, modified_at: Optional[str] = None, pickcode: Optional[str] = None):
+    def __init__(self, id: str, name: str, path: str, size: int, is_directory: bool, modified_at: Optional[str] = None, pickcode: Optional[str] = None, parent_id: Optional[str] = None):
         self.id = id
         self.name = name
         self.path = path
@@ -642,6 +642,10 @@ class CloudFile:
         self.is_directory = is_directory
         self.modified_at = modified_at
         self.pickcode = pickcode
+        # 115 deletes and moves by id and want the parent's id alongside; the
+        # listing that produced this row already knows it, so carry it rather
+        # than making every caller resolve the path back into an id.
+        self.parent_id = parent_id
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -790,7 +794,8 @@ class Pan115Client:
                     path=fpath,
                     size=fsize,
                     is_directory=is_dir,
-                    pickcode=row.get("pc", "")
+                    pickcode=row.get("pc", ""),
+                    parent_id=cid,
                 ))
 
             offset += len(rows)
