@@ -507,3 +507,35 @@ def test_a_sibling_woken_after_the_retry_joins_the_same_transfer(tmp_path):
     assert engine.store.get_transfer(replacement["id"])["selected_file_ids"] == [
         "fid-85", "fid-86",
     ]
+
+
+def test_a_finished_receive_wins_over_the_failure_that_came_before_it(tmp_path):
+    _, engine = engine_for(tmp_path)
+    subscription, tasks = waiting_subscription(engine)
+    url = "https://115.com/s/pack?password=1234"
+    first = engine.commit_manual_pack(
+        subscription["id"], url,
+        [{"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"}],
+    )
+    # 同一条链接先失败过一次，后来又转存成功了——文件已经在目标目录里。
+    engine.store.update_transfer(
+        first["transferId"], state="failed",
+        failure_code="share_unavailable_uncertain",
+    )
+    target_dir = engine._transfer_target_dir(tasks[0])
+    done = engine.store.find_or_create_transfer(
+        tasks[0]["id"], url, "drive-1", target_dir,
+        reuse_unconfirmed_failure=False,
+    )
+    engine.store.update_transfer(
+        done["id"], state="completed",
+        discovered_files=[{"id": "fid-86", "name": "第86集.mp4", "size": 100}],
+    )
+
+    picked = engine.store.find_or_create_transfer(
+        tasks[1]["id"], url, "drive-1", target_dir,
+    )
+    # 未确认的失败可以被重试接手，但旁边已经有一条成功的记录时它就只是履历。
+    # 选中它，后来的每一集都会读到一句「没有确认成功」，而现成的结果就在隔壁。
+    assert picked["id"] == done["id"]
+    assert picked["state"] == "completed"

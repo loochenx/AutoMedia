@@ -1467,6 +1467,9 @@ class PipelineStore:
         share_digest = resource_share_hash(url)
         transfer_type = transfer_type_for_url(url)
         row = self.conn.execute(
+            # 未确认的失败记录可以被重试接手——但同一分享、同一目录后来已经转存
+            # 成功，就说明那次接收其实完成了，这条失败只是履历。留着它，新任务
+            # 会先撞上一句「没有确认成功」，永远读不到旁边那份现成的结果。
             """SELECT * FROM transfer_job
                WHERE COALESCE(share_hash, url_hash) = ? AND drive_id = ?
                  AND target_dir = ? AND transfer_type = ?
@@ -1474,9 +1477,19 @@ class PipelineStore:
                  state NOT IN ('completed', 'failed', 'cancelled') OR
                  (? = 1 AND state = 'failed' AND failure_code IN
                    ('share_receive_rejected', 'share_unavailable_uncertain',
-                    'provider_unconfirmed', 'duplicate_unresolved'))
+                    'provider_unconfirmed', 'duplicate_unresolved')
+                  AND NOT EXISTS (
+                    SELECT 1 FROM transfer_job done
+                    WHERE COALESCE(done.share_hash, done.url_hash) = ?
+                      AND done.drive_id = ? AND done.target_dir = ?
+                      AND done.transfer_type = ? AND done.state = 'completed'
+                  ))
                ) LIMIT 1""",
-            (share_digest, drive_id, target_dir, transfer_type, int(reuse_unconfirmed_failure)),
+            (
+                share_digest, drive_id, target_dir, transfer_type,
+                int(reuse_unconfirmed_failure),
+                share_digest, drive_id, target_dir, transfer_type,
+            ),
         ).fetchone()
         if row is None:
             row = self.conn.execute(
