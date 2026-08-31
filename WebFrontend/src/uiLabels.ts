@@ -121,6 +121,60 @@ export const sourceLabels: Record<string, string> = {
   migration: "迁移",
 };
 
+// 可触发作业的显示名与一句话说明。后端 app/job_center/operations.py 里的
+// 目录表定义「有哪些作业」，这里定义「它们在界面上叫什么」——两边的 id
+// 必须一一对应，tests/test_frontend_security.py 守着这条。
+export const operationLabels: Record<string, { name: string; hint: string }> = {
+  "emby.sync": {
+    name: "同步 Emby 媒体库",
+    hint: "重新读一遍 Emby，更新库里已有哪些剧集。",
+  },
+  "subscription.reconcile": {
+    name: "订阅缺集核对",
+    hint: "对每个订阅比一遍 TMDB 与媒体库，缺的集排进检索。",
+  },
+  "resource.refresh": {
+    name: "订阅资源刷新",
+    hint: "按预算向 PanSou 查一轮，补充候选资源。",
+  },
+  "temp.organize": {
+    name: "整理 115 临时目录",
+    hint: "认领残留文件、和库里的同集比一比，清掉杂项与空目录。",
+  },
+  "strm.rebuild": {
+    name: "重建 STRM",
+    hint: "按任务记录重写已有的 .strm 地址，不新增文件。",
+  },
+  "strm.generate.preview": {
+    name: "全量生成 STRM（预览）",
+    hint: "比对 115 媒体目录与本地，只报告差异，不写盘。",
+  },
+  "strm.generate.apply": {
+    name: "全量生成 STRM（写入）",
+    hint: "补齐缺失的 .strm 并修正地址过期的。其它工具写入的文件不会动。",
+  },
+  "metadata.rebuild": {
+    name: "重建元数据",
+    hint: "为缺少 NFO 或海报的媒体目录补齐。",
+  },
+  "metadata.force": {
+    name: "强制重刮元数据",
+    hint: "覆盖所有媒体目录已有的 NFO 与海报。",
+  },
+  "telegram.index.recent": {
+    name: "索引最近消息",
+    hint: "把已启用频道近 30 天的 115 资源收进资源库。",
+  },
+  "telegram.accesscode.backfill": {
+    name: "访问码回填",
+    hint: "回头读一遍缺访问码的资源来源，把码补上。",
+  },
+  "telegram.accesscode.reconcile": {
+    name: "访问码对账",
+    hint: "复核多网盘来源的访问码，纠正配错的。",
+  },
+};
+
 export const logLevelLabels: Record<string, string> = {
   DEBUG: "调试",
   INFO: "信息",
@@ -187,6 +241,14 @@ export function transferStateLabel(value?: string | null): string {
 
 export function providerStateLabel(value?: string | null): string {
   return (value && providerStateLabels[value]) || "等待确认";
+}
+
+export function operationName(id: string): string {
+  return operationLabels[id]?.name || id;
+}
+
+export function operationHint(id: string): string {
+  return operationLabels[id]?.hint || "";
 }
 
 export function sourceLabel(value?: string | null): string {

@@ -15,6 +15,9 @@ from app.job_center import (
 from app.job_center.constants import (
     LANE_KINDS, TELEGRAM_SYNC_MAX_ATTEMPTS, _json,
 )
+from app.job_center.operations import (
+    GROUPS, OPERATIONS, OPERATIONS_BY_ID, SCHEDULABLE_IDS,
+)
 from app.pipeline_store import PipelineStore, SnapshotStore, iso, utcnow
 from app.services.organizer import AutoOrganizer
 from app.resource_catalog import ResourceCatalog
@@ -2301,3 +2304,128 @@ def test_a_pack_scan_without_missing_episodes_says_so_instead_of_reading_115(tmp
         asyncio.run(center._share_cherry_pick(center.store.get(job["jobId"])))
     assert client.calls == []
     connection.close()
+
+
+def test_operation_catalogue_covers_every_trigger_path_exactly_once(tmp_path):
+    """目录表、排队分发、定时表三者不能漂移。
+
+    「一个动作只有一条排队路径」这句话，靠的就是这三张表严格对齐：目录
+    表里的每一条都要有排队实现，automation_schedule 里的每一行都要在目录
+    表里标了 schedulable。任何一边先加一条，这里就红。
+    """
+    assert set(OPERATIONS_BY_ID) == set(JobCenter._OPERATION_ENQUEUE)
+    assert len(OPERATIONS) == len(OPERATIONS_BY_ID), "id 有重复"
+    for operation in OPERATIONS:
+        assert operation.group in GROUPS, operation.id
+        assert operation.kind in {
+            kind for kinds in LANE_KINDS.values() for kind in kinds
+        }, f"{operation.id} 的 kind 没有分配 lane"
+
+    connection = database(tmp_path)
+    scheduled = {
+        row["id"] for row in connection.execute("SELECT id FROM automation_schedule")
+    }
+    assert scheduled == set(SCHEDULABLE_IDS)
+
+
+def test_operation_last_run_separates_variants_of_the_same_kind(tmp_path):
+    """同一个 kind 的两个变体不能互相认领「上次执行」。
+
+    全量生成 STRM 的预览与写入都是 ``strm_generate``；重建元数据与强制重刮
+    都是 ``metadata_scrape``。页面上要能分别回答「上一次真的写盘是什么时候」，
+    所以回查得带上 mode。
+    """
+    connection = database(tmp_path)
+    store = JobStore(connection)
+    center = JobCenter(connection, SimpleNamespace(), SimpleNamespace())
+    read = JobReadModel(connection, SimpleNamespace(), store)
+
+    preview = center.enqueue_strm_generate("manual", mode="preview")
+    store.finish(preview["jobId"], "succeeded", "预览完成")
+
+    by_id = {item["id"]: item for item in read.operations()}
+    assert by_id["strm.generate.preview"]["lastRun"]["jobId"] == preview["jobId"]
+    assert by_id["strm.generate.preview"]["lastRun"]["state"] == "succeeded"
+    # 写入从来没跑过，不能被预览那次顶上。
+    assert by_id["strm.generate.apply"]["lastRun"] is None
+
+    sweep = center.enqueue_metadata_scrape(force=False, source="manual")
+    store.finish(sweep["jobId"], "failed", "刮削失败")
+    by_id = {item["id"]: item for item in read.operations()}
+    assert by_id["metadata.rebuild"]["lastRun"]["state"] == "failed"
+    assert by_id["metadata.force"]["lastRun"] is None
+
+
+def test_operation_last_run_ignores_per_title_scrapes(tmp_path):
+    """按标题排的刮削不是「全库重建元数据」跑过一次。
+
+    ``metadata_scrape`` 每入库一部剧就排一条，只有 target_id='all' 的那条
+    才是维护页上的那个动作。不看 target_id 的话，这一行永远显示「刚跑过」。
+    """
+    connection = database(tmp_path)
+    store = JobStore(connection)
+    center = JobCenter(connection, SimpleNamespace(), SimpleNamespace())
+    read = JobReadModel(connection, SimpleNamespace(), store)
+
+    single = center.enqueue_metadata_scrape(
+        tmdb_id=271016, kind="tv", media_dir="/Media/剧集/九门", source="pipeline",
+    )
+    store.finish(single["jobId"], "succeeded", "单部刮削完成")
+
+    by_id = {item["id"]: item for item in read.operations()}
+    assert by_id["metadata.rebuild"]["lastRun"] is None
+    assert by_id["metadata.force"]["lastRun"] is None
+
+
+def test_operation_reports_the_run_that_is_still_going(tmp_path):
+    connection = database(tmp_path)
+    store = JobStore(connection)
+    center = JobCenter(connection, SimpleNamespace(), SimpleNamespace())
+    read = JobReadModel(connection, SimpleNamespace(), store)
+
+    job = center.enqueue_strm_rebuild("manual")
+    by_id = {item["id"]: item for item in read.operations()}
+    assert by_id["strm.rebuild"]["active"]["jobId"] == job["jobId"]
+    assert by_id["strm.rebuild"]["lastRun"] is None
+
+    store.finish(job["jobId"], "succeeded", "重建完成")
+    by_id = {item["id"]: item for item in read.operations()}
+    assert by_id["strm.rebuild"]["active"] is None
+    assert by_id["strm.rebuild"]["lastRun"]["jobId"] == job["jobId"]
+
+    # 取消也是「人动过它」，页面上要看得见。
+    second = center.enqueue_strm_rebuild("manual")
+    store.finish(second["jobId"], "cancelled", "已取消")
+    by_id = {item["id"]: item for item in read.operations()}
+    assert by_id["strm.rebuild"]["lastRun"]["jobId"] == second["jobId"]
+    assert by_id["strm.rebuild"]["lastRun"]["state"] == "cancelled"
+
+
+def test_scheduled_and_manual_runs_of_one_operation_share_a_row(tmp_path):
+    """定时那条和手动那条是同一个动作，不能各记各的。"""
+    connection = database(tmp_path)
+    store = JobStore(connection)
+    center = JobCenter(connection, SimpleNamespace(), SimpleNamespace())
+    read = JobReadModel(connection, SimpleNamespace(), store)
+
+    scheduled = center.enqueue_automation("emby.sync", "scheduled")
+    store.finish(scheduled["jobId"], "succeeded", "同步完成")
+    by_id = {item["id"]: item for item in read.operations()}
+    assert by_id["emby.sync"]["lastRun"]["source"] == "scheduled"
+
+    manual = center.enqueue_operation("emby.sync", "manual")
+    store.finish(manual["jobId"], "succeeded", "同步完成")
+    by_id = {item["id"]: item for item in read.operations()}
+    assert by_id["emby.sync"]["lastRun"]["source"] == "manual"
+    assert by_id["emby.sync"]["schedulable"] is True
+    assert by_id["emby.sync"]["cron"]
+    assert by_id["strm.rebuild"]["schedulable"] is False
+    assert by_id["strm.rebuild"]["cron"] is None
+
+
+def test_unknown_operation_is_rejected_before_anything_is_queued(tmp_path):
+    connection = database(tmp_path)
+    center = JobCenter(connection, SimpleNamespace(), SimpleNamespace())
+    with pytest.raises(KeyError):
+        center.enqueue_operation("strm.generate.takeover", "manual")
+    assert connection.execute("SELECT COUNT(*) FROM job_run").fetchone()[0] == 0

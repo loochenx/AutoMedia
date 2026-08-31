@@ -31,6 +31,7 @@ from app.services.organizer import (
     identity_title,
     is_movie_extra,
 )
+from app.job_center.operations import OPERATIONS_BY_ID
 from app.services.pansou import PansouSearchError
 from app.services.share_pick import SHARE_WALK_NOTES, build_preview, names_work
 from app.services.scraper import (
@@ -499,16 +500,50 @@ class JobCenter:
             progress_total=len(unique), progress_unit="资源",
         ))
 
+    def enqueue_operation(self, operation_id: str, source: str) -> Dict[str, Any]:
+        """把目录表里的一条排进队列。
+
+        调度循环、页面上的「立即运行」、以及首页与配置中心保留的快捷入口，
+        走的都是这一个方法——「同一个动作只有一条排队路径」就靠它成立。
+        """
+        operation = OPERATIONS_BY_ID.get(operation_id)
+        if operation is None:
+            raise KeyError(operation_id)
+        return self._OPERATION_ENQUEUE[operation_id](self, source)
+
+    # 目录表只说「它是什么」，这里说「怎么把它排进去」。分成两处是因为
+    # 目录表要能被路由层和测试单独读，不该拖着整个 JobCenter 一起导入。
+    _OPERATION_ENQUEUE: Dict[str, Any] = {
+        "emby.sync":
+            lambda self, source: self.enqueue_emby_sync(source, force=True),
+        "subscription.reconcile":
+            lambda self, source: self.enqueue_reconcile(None, source, sync_emby=True),
+        "resource.refresh":
+            lambda self, source: self.enqueue_resource_refresh(source),
+        "temp.organize":
+            lambda self, source: self.enqueue_temp_organize(source),
+        "strm.rebuild":
+            lambda self, source: self.enqueue_strm_rebuild(source),
+        "strm.generate.preview":
+            lambda self, source: self.enqueue_strm_generate(source, mode="preview"),
+        "strm.generate.apply":
+            lambda self, source: self.enqueue_strm_generate(source, mode="apply"),
+        "metadata.rebuild":
+            lambda self, source: self.enqueue_metadata_scrape(force=False, source=source),
+        "metadata.force":
+            lambda self, source: self.enqueue_metadata_scrape(force=True, source=source),
+        "telegram.index.recent":
+            lambda self, source: self.enqueue_telegram_recent_index(source),
+        "telegram.accesscode.backfill":
+            lambda self, source: self.enqueue_telegram_access_code_backfill(source),
+        "telegram.accesscode.reconcile":
+            lambda self, source: self.enqueue_telegram_access_code_reconcile(source),
+    }
+
     def enqueue_automation(self, automation_id: str, source: str) -> Dict[str, Any]:
-        if automation_id == "emby.sync":
-            return self.enqueue_emby_sync(source, force=True)
-        if automation_id == "subscription.reconcile":
-            return self.enqueue_reconcile(None, source, sync_emby=True)
-        if automation_id == "resource.refresh":
-            return self.enqueue_resource_refresh(source)
-        if automation_id == "temp.organize":
-            return self.enqueue_temp_organize(source)
-        raise KeyError(automation_id)
+        """调度循环的入口。它按 automation_schedule.id 调用，而那张表里
+        只会有目录表中 ``schedulable`` 的那几条。"""
+        return self.enqueue_operation(automation_id, source)
 
     async def _worker(self, lane: Optional[str] = None) -> None:
         while not self.closed:

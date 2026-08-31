@@ -9,6 +9,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from app.pipeline_store import iso, utcnow
 from app.domain import transfer_label, transfer_type_for_url
 
+from .operations import OPERATIONS, Operation
 from .constants import (
     ACTIVE_STATES,
     FUNCTIONS,
@@ -208,6 +209,77 @@ class JobReadModel:
                 "oldestWaitSeconds": wait_seconds,
             }
         return summary
+
+    def operations(self) -> List[Dict[str, Any]]:
+        """目录表里每一条作业的运行态：定时设置、正在跑的那次、上一次跑完的那次。
+
+        「上次执行」从 job_run 回查，不读 automation_schedule.last_run_at——
+        后者只有 4 条定时计划有，而且只记时刻，答不出「跑成没跑成」。从
+        job_run 查得到状态与失败原因，一条路径覆盖全部 12 条。
+
+        代价是 job_run 会按 30 天清理成功记录（``JobStore.prune``），所以
+        更久以前跑过的会显示成没跑过。对一张维护页来说，「30 天内没跑过」
+        本来就是要看的那个信号。
+        """
+        schedules = {
+            row["id"]: dict(row)
+            for row in self.conn.execute("SELECT * FROM automation_schedule")
+        }
+        items: List[Dict[str, Any]] = []
+        for operation in OPERATIONS:
+            schedule = schedules.get(operation.id, {})
+            item: Dict[str, Any] = {
+                "id": operation.id,
+                "group": operation.group,
+                "schedulable": operation.schedulable,
+                "danger": operation.danger,
+                "requires": operation.requires,
+                "cron": schedule.get("cron") if operation.schedulable else None,
+                "enabled": (
+                    bool(schedule.get("enabled")) if operation.schedulable else None
+                ),
+                "nextRunAt": schedule.get("next_run_at") if operation.schedulable else None,
+                "active": self._operation_run(operation, active=True),
+                "lastRun": self._operation_run(operation, active=False),
+            }
+            items.append(item)
+        return items
+
+    def _operation_run(
+        self, operation: Operation, *, active: bool,
+    ) -> Optional[Dict[str, Any]]:
+        # 被取消的那次也算「上一次执行」——人确实动过它，页面上要看得见。
+        states = ACTIVE_STATES if active else TERMINAL_STATES
+        clauses = ["kind = ?"]
+        params: List[Any] = [operation.kind]
+        if operation.mode is not None:
+            clauses.append("mode = ?")
+            params.append(operation.mode)
+        if operation.target_id is not None:
+            clauses.append("target_id = ?")
+            params.append(operation.target_id)
+        placeholders = ",".join("?" for _ in states)
+        params.extend(sorted(states))
+        row = self.conn.execute(
+            f"""SELECT id, state, source, created_at, started_at, completed_at,
+                       failure_code, failure_detail
+                  FROM job_run
+                 WHERE {' AND '.join(clauses)} AND state IN ({placeholders})
+                 ORDER BY created_at DESC LIMIT 1""",
+            tuple(params),
+        ).fetchone()
+        if not row:
+            return None
+        return {
+            "jobId": row["id"],
+            "state": row["state"],
+            "source": row["source"],
+            "createdAt": row["created_at"],
+            "startedAt": row["started_at"],
+            "completedAt": row["completed_at"],
+            "failureCode": row["failure_code"],
+            "failureDetail": row["failure_detail"],
+        }
 
     def clear_completed(self) -> Dict[str, Any]:
         return self.store.clear_completed()

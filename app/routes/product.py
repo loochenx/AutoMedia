@@ -14,6 +14,7 @@ from app.domain import (
     library_status,
 )
 from app.pipeline_store import TransferAlreadySubmittedError
+from app.job_center.operations import OPERATIONS_BY_ID, Operation
 from app.resource_catalog import ResourceCatalog
 from app.security import redact_sensitive
 
@@ -214,7 +215,7 @@ class BatchTaskCommand(BaseModel):
     taskIds: List[str]
 
 
-class AutomationUpdate(BaseModel):
+class ScheduleUpdate(BaseModel):
     enabled: bool
     cron: str
 
@@ -909,42 +910,75 @@ def create_router(services: Any) -> APIRouter:
         except KeyError: raise HTTPException(404, "任务或候选资源不存在")
         except ValueError as exc: raise HTTPException(409, str(exc))
 
-    @router.get("/automations")
-    async def automations():
-        rows = []
-        for row in services.db_conn.execute(
-            "SELECT * FROM automation_schedule ORDER BY id"
-        ).fetchall():
-            item = dict(row)
+    def _operation_or_404(operation_id: str) -> Operation:
+        operation = OPERATIONS_BY_ID.get(operation_id)
+        if operation is None:
+            raise HTTPException(404, "作业不存在")
+        return operation
+
+    def _telegram_ready() -> bool:
+        try:
+            status = services.telegram_source.account_state().get("status")
+        except Exception:
+            return False
+        return status in ("authorized", "completed")
+
+    @router.get("/operations")
+    async def operations():
+        """所有「人能触发一次」的作业，以及各自的定时设置与上次执行。
+
+        「计划与维护」页只读这一条，触发只发 /operations/{id}/run——一个
+        动作从此只有一条 API 路径。前置条件在这里判好（Telegram 没登录时
+        那三条 available=false），页面据此置灰，而不是让人点了才失败。
+        """
+        telegram_ready = _telegram_ready()
+        items = []
+        for item in services.job_read_model.operations():
+            available, reason = True, None
+            if item["requires"] == "telegram" and not telegram_ready:
+                available, reason = False, "Telegram 未登录"
+            item = {**item, "available": available, "unavailableReason": reason}
             if item["id"] == "resource.refresh":
-                item["refresh"] = services.pipeline.resource_refresh_overview()
-            rows.append(item)
-        return to_camel(rows)
+                item["detail"] = services.pipeline.resource_refresh_overview()
+            items.append(item)
+        return {"items": items}
 
-    @router.put("/automations/{automation_id}")
-    async def update_automation(automation_id: str, payload: AutomationUpdate):
-        if automation_id not in {"emby.sync", "subscription.reconcile", "resource.refresh", "temp.organize"}: raise HTTPException(404, "自动化计划不存在")
-        if not croniter.is_valid(payload.cron): raise HTTPException(400, "Cron 表达式无效")
-        now = datetime.now().astimezone(); next_run = croniter(payload.cron, now).get_next(datetime).isoformat()
-        with services.db_conn:
-            services.db_conn.execute("UPDATE automation_schedule SET enabled = ?, cron = ?, next_run_at = ?, updated_at = ? WHERE id = ?", (int(payload.enabled), payload.cron, next_run, now.isoformat(), automation_id))
-        return {"status": "ok", "nextRunAt": next_run}
-
-    @router.post("/automations/{automation_id}/run")
-    async def run_automation(automation_id: str, response: Response):
-        if automation_id not in {"emby.sync", "subscription.reconcile", "resource.refresh", "temp.organize"}:
-            raise HTTPException(404, "自动化计划不存在")
-        response.status_code = 202
-        result = services.jobs.enqueue_automation(automation_id, "manual")
+    @router.put("/operations/{operation_id}/schedule")
+    async def update_operation_schedule(operation_id: str, payload: ScheduleUpdate):
+        operation = _operation_or_404(operation_id)
+        if not operation.schedulable:
+            raise HTTPException(409, "这个作业不能定时，只能手动触发")
+        if not croniter.is_valid(payload.cron):
+            raise HTTPException(400, "Cron 表达式无效")
+        now = datetime.now().astimezone()
+        next_run = croniter(payload.cron, now).get_next(datetime).isoformat()
         with services.db_conn:
             services.db_conn.execute(
-                "UPDATE automation_schedule SET last_run_at = ?, updated_at = ? WHERE id = ?",
-                (
-                    datetime.now().astimezone().isoformat(),
-                    datetime.now().astimezone().isoformat(),
-                    automation_id,
-                ),
+                """UPDATE automation_schedule
+                      SET enabled = ?, cron = ?, next_run_at = ?, updated_at = ?
+                    WHERE id = ?""",
+                (int(payload.enabled), payload.cron, next_run,
+                 now.isoformat(), operation_id),
             )
+        return {"status": "ok", "nextRunAt": next_run}
+
+    @router.post("/operations/{operation_id}/run")
+    async def run_operation(operation_id: str, response: Response):
+        operation = _operation_or_404(operation_id)
+        if operation.requires == "telegram" and not _telegram_ready():
+            raise HTTPException(409, "Telegram 未登录，无法执行")
+        response.status_code = 202
+        result = services.jobs.enqueue_operation(operation_id, "manual")
+        if operation.schedulable:
+            # 定时计划的 last_run_at 归调度循环用来算下一次；手动跑一次也要
+            # 记上，否则刚跑完还会被立刻按计划再排一次。
+            now = datetime.now().astimezone().isoformat()
+            with services.db_conn:
+                services.db_conn.execute(
+                    """UPDATE automation_schedule
+                          SET last_run_at = ?, updated_at = ? WHERE id = ?""",
+                    (now, now, operation_id),
+                )
         return result
 
     return router

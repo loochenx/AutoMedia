@@ -42,7 +42,7 @@ def test_management_read_models_and_validation_branches(monkeypatch):
             "/api/v1/library/options",
             "/api/v1/subscriptions",
             "/api/v1/tasks",
-            "/api/v1/automations",
+            "/api/v1/operations",
             "/api/v1/resources",
             "/api/v1/resources/stats",
             "/api/v1/jobs/summary",
@@ -700,37 +700,44 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
         ).status_code == 200
 
         assert client.put(
-            "/api/v1/automations/emby.sync",
+            "/api/v1/operations/emby.sync/schedule",
             headers=headers,
             json={"enabled": True, "cron": "*/15 * * * *"},
         ).status_code == 200
         assert client.put(
-            "/api/v1/automations/emby.sync",
+            "/api/v1/operations/emby.sync/schedule",
             headers=headers,
             json={"enabled": True, "cron": "bad"},
         ).status_code == 400
-        schedules = client.get("/api/v1/automations", headers=headers)
+        schedules = client.get("/api/v1/operations", headers=headers)
         assert schedules.status_code == 200
-        refresh = next(item for item in schedules.json() if item["id"] == "resource.refresh")
+        items = schedules.json()["items"]
+        refresh = next(item for item in items if item["id"] == "resource.refresh")
         assert refresh["cron"] == "15 */12 * * *"
         assert client.put(
-            "/api/v1/automations/resource.refresh",
+            "/api/v1/operations/resource.refresh/schedule",
             headers=headers,
             json={"enabled": True, "cron": "15 */12 * * *"},
         ).status_code == 200
         assert client.post(
-            "/api/v1/automations/resource.refresh/run", headers=headers
+            "/api/v1/operations/resource.refresh/run", headers=headers
         ).status_code == 202
         assert client.put(
-            "/api/v1/automations/missing",
+            "/api/v1/operations/missing/schedule",
             headers=headers,
             json={"enabled": True, "cron": "0 * * * *"},
         ).status_code == 404
+        # 不能定时的作业收到定时请求要说清楚为什么，而不是报「不存在」。
+        assert client.put(
+            "/api/v1/operations/strm.rebuild/schedule",
+            headers=headers,
+            json={"enabled": True, "cron": "0 * * * *"},
+        ).status_code == 409
         assert client.post(
-            "/api/v1/automations/emby.sync/run", headers=headers
+            "/api/v1/operations/emby.sync/run", headers=headers
         ).status_code == 202
         assert client.post(
-            "/api/v1/automations/missing/run", headers=headers
+            "/api/v1/operations/missing/run", headers=headers
         ).status_code == 404
     finally:
         client.__exit__(None, None, None)
@@ -1103,3 +1110,75 @@ def test_episode_actions_offer_manual_selection_only_where_candidates_exist():
         row = fields(state.value)
         assert row["canSelectCandidate"] is False
         assert row["canResearch"] is False
+
+
+def test_operations_endpoint_gates_telegram_actions_on_login(monkeypatch):
+    """没登录 Telegram 的时候，那三条要在列表里，但标成不可用。
+
+    从列表里藏掉是另一种坏：人会以为功能不存在。留着并说明原因，页面
+    才能置灰并指向登录入口——而不是让人点了才收到一个失败作业。
+    """
+    client, headers = _client(monkeypatch)
+    try:
+        payload = client.get("/api/v1/operations", headers=headers).json()
+        items = {item["id"]: item for item in payload["items"]}
+
+        assert len(items) == 12
+        telegram_ops = [
+            "telegram.index.recent",
+            "telegram.accesscode.backfill",
+            "telegram.accesscode.reconcile",
+        ]
+        for op_id in telegram_ops:
+            assert items[op_id]["available"] is False
+            assert items[op_id]["unavailableReason"] == "Telegram 未登录"
+            assert client.post(
+                f"/api/v1/operations/{op_id}/run", headers=headers
+            ).status_code == 409
+
+        # 其余九条不受影响。
+        assert items["strm.rebuild"]["available"] is True
+        assert items["emby.sync"]["available"] is True
+
+        # 会写盘的两条要自己声明，界面据此决定弹不弹二次确认。
+        assert items["strm.generate.apply"]["danger"] is True
+        assert items["metadata.force"]["danger"] is True
+        assert items["strm.generate.preview"]["danger"] is False
+
+        # 只有可定时的那四条带 cron。
+        schedulable = {k for k, v in items.items() if v["schedulable"]}
+        assert schedulable == {
+            "emby.sync", "subscription.reconcile",
+            "resource.refresh", "temp.organize",
+        }
+        assert all(items[op_id]["cron"] for op_id in schedulable)
+
+        # resource.refresh 额外带刷新概览，页面上那一行要显示队列深度。
+        assert "detail" in items["resource.refresh"]
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_running_an_operation_records_it_on_the_schedule_row(monkeypatch):
+    """手动跑一次定时作业，也要记进 last_run_at。
+
+    否则刚手动跑完，调度循环下一轮又会立刻按计划再排一次。
+    """
+    client, headers = _client(monkeypatch)
+    try:
+        assert client.post(
+            "/api/v1/operations/temp.organize/run", headers=headers
+        ).status_code == 202
+        row = main.services.db_conn.execute(
+            "SELECT last_run_at FROM automation_schedule WHERE id = 'temp.organize'"
+        ).fetchone()
+        assert row["last_run_at"]
+
+        payload = client.get("/api/v1/operations", headers=headers).json()
+        item = next(
+            i for i in payload["items"] if i["id"] == "temp.organize"
+        )
+        assert item["active"]["state"] in ("queued", "running")
+        assert item["active"]["source"] == "manual"
+    finally:
+        client.__exit__(None, None, None)
