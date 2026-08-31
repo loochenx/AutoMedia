@@ -55,6 +55,34 @@ describe("任务详情", () => {
     expect(container.querySelectorAll(".stepper li")).toHaveLength(5);
   });
 
+  it("事件流旁边给出跳去那段时间日志的路径", async () => {
+    mountDetail({
+      id: "job-1", kind: "resource_fetch", module: "resources", title: "资源检索",
+      state: "failed", stage: "search", functionLabel: "检索", events: [],
+      createdAt: "2026-08-31T12:58:00+00:00",
+      startedAt: "2026-08-31T13:00:00+00:00",
+      completedAt: "2026-08-31T13:07:00+00:00",
+    });
+
+    const link = await screen.findByRole("link", { name: "查看这段时间的日志" });
+    expect(link).toHaveAttribute(
+      "href",
+      "/jobs?view=logs&since=2026-08-31T13%3A00%3A00%2B00%3A00&until=2026-08-31T13%3A07%3A00%2B00%3A00",
+    );
+  });
+
+  it("还在跑的作业没有终点，时间窗只给起点", async () => {
+    mountDetail({
+      id: "job-1", kind: "resource_fetch", module: "resources", title: "资源检索",
+      state: "running", stage: "search", functionLabel: "检索", events: [],
+      createdAt: "2026-08-31T12:58:00+00:00",
+      startedAt: "2026-08-31T13:00:00+00:00",
+    });
+
+    const link = await screen.findByRole("link", { name: "查看这段时间的日志" });
+    expect(link.getAttribute("href")).not.toContain("until=");
+  });
+
   it("系统作业没有进度条，阶段名留在标题下面", async () => {
     const { container } = mountDetail({
       id: "job-2", kind: "resource_fetch", module: "resources", title: "资源检索",

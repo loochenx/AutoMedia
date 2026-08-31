@@ -1,5 +1,4 @@
 import {
-  Activity,
   Boxes,
   CalendarClock,
   Clapperboard,
@@ -41,7 +40,6 @@ const groups = [
     items: [
       { to: "/maintenance", label: "计划与维护", icon: CalendarClock },
       { to: "/jobs", label: "任务中心", icon: ListTodo },
-      { to: "/logs", label: "运行日志", icon: Activity },
       { to: "/resources", label: "资源检索", icon: ScanSearch },
     ],
   },

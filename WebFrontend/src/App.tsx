@@ -6,7 +6,6 @@ import { ConfigurationPage } from "./pages/ConfigurationPage";
 import { JobDetailPage } from "./pages/JobDetailPage";
 import { JobsPage } from "./pages/JobsPage";
 import { LibraryPage } from "./pages/LibraryPage";
-import { LogsPage } from "./pages/LogsPage";
 import { MaintenancePage } from "./pages/MaintenancePage";
 import { MediaDetailPage } from "./pages/MediaDetailPage";
 import { ResourceDetailPage } from "./pages/ResourceDetailPage";
@@ -40,7 +39,8 @@ export function App() {
         <Route path="/maintenance" element={<MaintenancePage />} />
         {/* 「自动化」升级成「计划与维护」后地址跟着改，旧地址还在书签里。 */}
         <Route path="/automations" element={<Navigate to="/maintenance" replace />} />
-        <Route path="/logs" element={<LogsPage />} />
+        {/* 运行日志并进任务中心成了一个页签，旧地址还在书签和历史里。 */}
+        <Route path="/logs" element={<Navigate to="/jobs?view=logs" replace />} />
         <Route path="/settings" element={<LegacyConfigurationRedirect section="runtime" defaultTab="paths" />} />
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>

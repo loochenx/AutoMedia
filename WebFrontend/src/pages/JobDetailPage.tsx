@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pause, RefreshCw } from "lucide-react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, post, safeExternalUrl } from "../api";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { stateLabel } from "../contexts/JobTrackerContext";
@@ -37,6 +37,13 @@ export function JobDetailPage() {
   if (!detail.data) return <><BackLink /><Empty>任务不存在或已被清理</Empty></>;
 
   const job = detail.data;
+  // 事件流说的是「这个作业走到哪一步」，运行日志说的是「当时机器在喊什么」。
+  // 两边过去各是一个入口，没人说得清该看哪个；现在从这里带着时间窗跳过去，
+  // 关系就写在路径上了。还在跑的作业没有终点，只给起点。
+  const logWindow = new URLSearchParams({ view: "logs" });
+  const windowStart = job.startedAt || job.createdAt;
+  if (windowStart) logWindow.set("since", windowStart);
+  if (job.completedAt) logWindow.set("until", job.completedAt);
   return (
     <>
       <BackLink />
@@ -76,7 +83,12 @@ export function JobDetailPage() {
           </div>
         </section>}
         {job.kind === "media_pipeline" && <PipelineSteps current={job.pipelineState} />}
-        <h3>执行时间线</h3>
+        <div className="timeline-head">
+          <h3>执行时间线</h3>
+          {windowStart && (
+            <Link className="button-link" to={`/jobs?${logWindow}`}>查看这段时间的日志</Link>
+          )}
+        </div>
         <ol className="timeline">
           {(job.events || []).map((event: any) => (
             <li key={event.id}>

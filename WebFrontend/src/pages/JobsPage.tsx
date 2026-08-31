@@ -8,6 +8,7 @@ import { useActionFeedback } from "../hooks";
 import type { CursorPage, JobSummary } from "../types";
 import { pipelineStageLabel, sourceLabel } from "../uiLabels";
 import { jobDetailUrl, subscriptionUrl } from "./jobParts";
+import { LogsPanel } from "./logsParts";
 
 const functions = [
   ["search", "检索"],
@@ -27,6 +28,14 @@ const buckets = [
   { key: "running", label: "进行中", states: "running,queued", counts: ["running", "queued"] },
   { key: "waiting", label: "等待中", states: "waiting_resource,waiting_retry", counts: ["waitingResource", "waitingRetry"] },
   { key: "done", label: "已完成", states: "succeeded,cancelled", counts: ["succeeded", "cancelled"] },
+] as const;
+
+// 一次失败会同时写进作业事件和运行日志，而运行日志过去是个平级的顶级入口，
+// 界面上没有一句话交代该看哪个。两者合成任务中心的两个页签：左边是「发生了
+// 什么」，右边是「当时机器在说什么」，从作业详情还能带着时间窗跳过来。
+const views = [
+  { key: "jobs", label: "作业队列" },
+  { key: "logs", label: "运行日志" },
 ] as const;
 
 // 队列里排着队不是新闻，排了很久还轮不到才是。三张常驻的队列卡片写着「0 运行 ·
@@ -66,6 +75,7 @@ function JobProgress({ job }: { job: JobSummary }) {
 export function JobsPage() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
+  const view = params.get("view") === "logs" ? "logs" : "jobs";
   const bucket = buckets.find(
     (item) => item.key === (
       params.get("state") || localStorage.getItem("mediaauto.jobs.state")
@@ -85,6 +95,8 @@ export function JobsPage() {
   const summary = useQuery({
     queryKey: ["job-summary"],
     queryFn: () => api<any>("/api/v1/jobs/summary"),
+    // 日志页签上没有一样东西用得着这两份数据，别让它们在后台每 3 秒打一次。
+    enabled: view === "jobs",
     refetchInterval: () => document.hidden ? false : 3000,
   });
   const list = useQuery({
@@ -93,6 +105,7 @@ export function JobsPage() {
       `/api/v1/jobs?states=${bucket.states}&limit=100`
       + (activeFunction ? `&function=${encodeURIComponent(activeFunction)}` : ""),
     ),
+    enabled: view === "jobs",
     refetchInterval: () => document.hidden ? false : 3000,
   });
   const countOf = (functionName: string, keys: readonly string[]) => {
@@ -170,7 +183,7 @@ export function JobsPage() {
     <>
       <PageHeader
         title="任务中心"
-        actions={
+        actions={view === "logs" ? undefined : (
           <>
             <button disabled={action.busy} onClick={clearCompleted}>
               <Trash2 size={16} />清空已完成
@@ -187,80 +200,99 @@ export function JobsPage() {
               <Trash2 size={16} />清除失败记录
             </button>
           </>
-        }
+        )}
       />
-      <div className="module-tabs" aria-label="按状态查看">
-        {buckets.map((item) => (
+      {/* 页签和下面的状态分段是两层，长得也要不一样——配置中心两层用同一种
+          分段控件，结果谁也读不出层级。 */}
+      <div className="view-tabs" role="tablist" aria-label="任务中心视图">
+        {views.map((item) => (
           <button
             key={item.key}
-            aria-pressed={bucket.key === item.key}
-            className={bucket.key === item.key ? "active" : ""}
-            onClick={() => selectBucket(item.key)}
+            role="tab"
+            aria-selected={view === item.key}
+            className={view === item.key ? "active" : ""}
+            onClick={() => setParams(item.key === "logs" ? { view: "logs" } : { state: bucket.key })}
           >
-            <span>{item.label}</span>
-            <b>{bucketTotal(item.counts)}</b>
+            {item.label}
           </button>
         ))}
       </div>
-      {chips.length > 1 && (
-        <div className="job-chips" aria-label="按功能筛选">
-          <button
-            aria-pressed={!activeFunction}
-            className={activeFunction ? "" : "active"}
-            onClick={() => selectFunction("")}
-          >
-            全部
-          </button>
-          {chips.map((chip) => (
+      {view === "logs" ? <LogsPanel /> : (
+        <>
+        <div className="module-tabs" aria-label="按状态查看">
+          {buckets.map((item) => (
             <button
-              key={chip.name}
-              aria-pressed={activeFunction === chip.name}
-              className={activeFunction === chip.name ? "active" : ""}
-              onClick={() => selectFunction(chip.name)}
+              key={item.key}
+              aria-pressed={bucket.key === item.key}
+              className={bucket.key === item.key ? "active" : ""}
+              onClick={() => selectBucket(item.key)}
             >
-              {chip.label} {chip.count}
+              <span>{item.label}</span>
+              <b>{bucketTotal(item.counts)}</b>
             </button>
           ))}
         </div>
-      )}
-      {backlog.map((queue) => (
-        <p className="queue-alert" role="status" key={queue.label}>
-          <AlertTriangle size={15} />
-          {queue.label}：{queue.queued} 个作业已等待 {waitLabel(queue.oldestWaitSeconds)}
-        </p>
-      ))}
-      {confirmation.element}
-      <ActionNotice feedback={action.feedback} />
-      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty hint="上方每一段都标着数量，切过去就能看到；定时执行在「计划与维护」里安排。">这一段现在没有任务</Empty> : (
-        <section className="job-list">
-          {list.data.items.map((job) => (
-            <article className="job-card" key={job.id}>
-              <button className="job-card-main" onClick={() => navigate(jobDetailUrl(job.id))}>
-                <div className="job-title"><Status value={job.state} label={stateLabel(job.state)} /><strong>{job.title}</strong></div>
-                {/* 阶段名跟左边的状态徽标重复时就不再说第二遍
-                    （「等待资源」的卡片曾经写着「检索 · 等待资源」）。 */}
-                <p>{[
-                  job.functionLabel || "任务",
-                  pipelineStageLabel(job.stage) === stateLabel(job.state) ? "" : pipelineStageLabel(job.stage),
-                  sourceLabel(job.source),
-                ].filter(Boolean).join(" · ")}</p>
-                {/* Surfacing the reason here saves opening every failed job to
-                    find out whether it was a timeout, a backoff or a real error.
-                    Some failures carry only a code, which still says more than
-                    an empty row. */}
-                {(job.error?.message || job.error?.code) && (
-                  <p className="job-failure">{job.error.message || job.error.code}</p>
-                )}
-                <JobProgress job={job} />
+        {chips.length > 1 && (
+          <div className="job-chips" aria-label="按功能筛选">
+            <button
+              aria-pressed={!activeFunction}
+              className={activeFunction ? "" : "active"}
+              onClick={() => selectFunction("")}
+            >
+              全部
+            </button>
+            {chips.map((chip) => (
+              <button
+                key={chip.name}
+                aria-pressed={activeFunction === chip.name}
+                className={activeFunction === chip.name ? "active" : ""}
+                onClick={() => selectFunction(chip.name)}
+              >
+                {chip.label} {chip.count}
               </button>
-              <div className="job-actions">
-                {job.canRetry && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`)}><RefreshCw size={15} />重试</button>}
-                {job.canCancel && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}><Pause size={15} />取消</button>}
-                {job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job))}>查看订阅</button>}
-              </div>
-            </article>
-          ))}
-        </section>
+            ))}
+          </div>
+        )}
+        {backlog.map((queue) => (
+          <p className="queue-alert" role="status" key={queue.label}>
+            <AlertTriangle size={15} />
+            {queue.label}：{queue.queued} 个作业已等待 {waitLabel(queue.oldestWaitSeconds)}
+          </p>
+        ))}
+        {confirmation.element}
+        <ActionNotice feedback={action.feedback} />
+        {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty hint="上方每一段都标着数量，切过去就能看到；定时执行在「计划与维护」里安排。">这一段现在没有任务</Empty> : (
+          <section className="job-list">
+            {list.data.items.map((job) => (
+              <article className="job-card" key={job.id}>
+                <button className="job-card-main" onClick={() => navigate(jobDetailUrl(job.id))}>
+                  <div className="job-title"><Status value={job.state} label={stateLabel(job.state)} /><strong>{job.title}</strong></div>
+                  {/* 阶段名跟左边的状态徽标重复时就不再说第二遍
+                      （「等待资源」的卡片曾经写着「检索 · 等待资源」）。 */}
+                  <p>{[
+                    job.functionLabel || "任务",
+                    pipelineStageLabel(job.stage) === stateLabel(job.state) ? "" : pipelineStageLabel(job.stage),
+                    sourceLabel(job.source),
+                  ].filter(Boolean).join(" · ")}</p>
+                  {/* Surfacing the reason here saves opening every failed job to
+                      find out whether it was a timeout, a backoff or a real error.
+                      Some failures carry only a code, which still says more than
+                      an empty row. */}
+                  {(job.error?.message || job.error?.code) && (
+                    <p className="job-failure">{job.error.message || job.error.code}</p>
+                  )}
+                  <JobProgress job={job} />
+                </button>
+                <div className="job-actions">
+                  {job.canRetry && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`)}><RefreshCw size={15} />重试</button>}
+                  {job.canCancel && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}><Pause size={15} />取消</button>}
+                  {job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job))}>查看订阅</button>}
+                </div>
+              </article>
+            ))}
+          </section>
+        )}
+        </>
       )}
     </>
   );

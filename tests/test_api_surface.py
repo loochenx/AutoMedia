@@ -1182,3 +1182,45 @@ def test_running_an_operation_records_it_on_the_schedule_row(monkeypatch):
         assert item["active"]["source"] == "manual"
     finally:
         client.__exit__(None, None, None)
+
+
+def test_log_time_window_compares_moments_not_strings(monkeypatch):
+    """日志记的是本地时区，时间窗从作业记录来（UTC）。
+
+    两边的 ISO 字符串直接比大小会差整整八小时——同一时刻的 `21:03+08:00`
+    在字典序上大于 `13:07+00:00`，窗口会把该留的记录全筛掉。
+    """
+
+    client, _ = _client(monkeypatch)
+    try:
+        buffer = main.log_buffer_handler.buffer
+        buffer.clear()
+        for clock, message in (("20:58", "窗口之前"), ("21:03", "窗口之内"), ("21:12", "窗口之后")):
+            buffer.append({
+                "timestamp": f"2026-08-31T{clock}:00+08:00",
+                "level": "INFO",
+                "category": "job_center",
+                "message": message,
+            })
+
+        items = client.get(
+            "/api/v1/logs",
+            params={
+                "since": "2026-08-31T13:00:00+00:00",
+                "until": "2026-08-31T13:07:00+00:00",
+            },
+        ).json()["items"]
+        assert [item["message"] for item in items] == ["窗口之内"]
+
+        # 端点单给一边也要成立：还在跑的作业只有起点。
+        items = client.get(
+            "/api/v1/logs", params={"since": "2026-08-31T13:00:00+00:00"}
+        ).json()["items"]
+        assert [item["message"] for item in items] == ["窗口之后", "窗口之内"]
+
+        # 解析不了的端点当没给，而不是把整页筛空。
+        items = client.get("/api/v1/logs", params={"since": "上周"}).json()["items"]
+        assert len(items) == 3
+    finally:
+        main.log_buffer_handler.buffer.clear()
+        client.__exit__(None, None, None)

@@ -610,11 +610,26 @@ async def version():
     return {"version": "4.0.0", "architecture": "FastAPI + SQLite WAL"}
 
 
+def _log_moment(value: Optional[str]) -> Optional[datetime]:
+    """时间窗的端点可能来自作业记录（UTC），日志自己记的是本地时区。两边的
+    字符串直接比大小会差整整八小时，所以一律解析成带时区的时刻再比。"""
+
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.astimezone()
+
+
 @app.get("/api/v1/logs")
 async def logs(
     level: Optional[str] = None,
     category: Optional[str] = None,
     cursor: Optional[str] = None,
+    since: Optional[str] = None,
+    until: Optional[str] = None,
     limit: int = 100,
 ):
     bounded = max(1, min(int(limit), 500))
@@ -625,6 +640,18 @@ async def logs(
         records = [
             item for item in records if item["category"].startswith(category)
         ]
+    window_start = _log_moment(since)
+    window_end = _log_moment(until)
+    if window_start or window_end:
+        def inside(item: dict) -> bool:
+            moment = _log_moment(item["timestamp"])
+            if moment is None:
+                return False
+            if window_start and moment < window_start:
+                return False
+            return not (window_end and moment > window_end)
+
+        records = [item for item in records if inside(item)]
     if cursor:
         records = [item for item in records if item["timestamp"] < cursor]
     page = records[:bounded]

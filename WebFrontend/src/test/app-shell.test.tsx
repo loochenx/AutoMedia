@@ -34,8 +34,8 @@ describe("页面标题", () => {
     expect(document.title).toBe("资源检索 · MediaAuto");
 
     cleanup();
-    render(<PageHeader title="运行日志" />);
-    expect(document.title).toBe("运行日志 · MediaAuto");
+    render(<PageHeader title="计划与维护" />);
+    expect(document.title).toBe("计划与维护 · MediaAuto");
   });
 });
 
