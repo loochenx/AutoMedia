@@ -4,9 +4,10 @@ import { useNavigate } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, ErrorState, Loading, PageHeader, Stat, Status } from "../components/UI";
 import { useActionFeedback } from "../hooks";
+import type {
+  DashboardDrive, DashboardResponse, JobSummaryResponse, SystemStatus,
+} from "../types";
 import { countdownLabel, dateTimeLabel, operationName } from "../uiLabels";
-
-type Dashboard = Record<string, any>;
 
 const componentLabels: Record<string, string> = {
   database: "数据库",
@@ -23,25 +24,25 @@ export function DashboardPage() {
   const action = useActionFeedback();
   const dashboard = useQuery({
     queryKey: ["dashboard"],
-    queryFn: () => api<Dashboard>("/api/v1/dashboard"),
+    queryFn: () => api<DashboardResponse>("/api/v1/dashboard"),
     refetchInterval: () => document.hidden ? false : 30_000,
   });
   const status = useQuery({
     queryKey: ["system-status"],
-    queryFn: () => api<Dashboard>("/api/v1/system/status"),
+    queryFn: () => api<SystemStatus>("/api/v1/system/status"),
     refetchInterval: () => document.hidden ? false : 15_000,
   });
   const jobs = useQuery({
     queryKey: ["job-summary"],
-    queryFn: () => api<Dashboard>("/api/v1/jobs/summary"),
+    queryFn: () => api<JobSummaryResponse>("/api/v1/jobs/summary"),
     refetchInterval: () => document.hidden ? false : 15_000,
   });
   if (dashboard.isLoading) return <Loading />;
   if (dashboard.error) return <ErrorState error={dashboard.error} />;
-  const data = dashboard.data || {};
+  const data: DashboardResponse = dashboard.data || {};
   const jobModules = jobs.data?.modules || {};
-  const task = Object.values(jobModules).reduce(
-    (result: { waitingUser: number; failed: number }, module: any) => ({
+  const task = Object.values(jobModules).reduce<{ waitingUser: number; failed: number }>(
+    (result, module) => ({
       waitingUser: result.waitingUser + Number(module?.waitingUser || 0),
       failed: result.failed + Number(module?.failed || 0),
     }),
@@ -50,16 +51,10 @@ export function DashboardPage() {
   const connections = data.connections || {};
   const pansou = connections.pansou || {};
   const refresh = pansou.resourceRefresh || {};
-  const drives = Array.isArray(connections.drives)
-    ? connections.drives
-    : Array.isArray(connections.pan115)
-      ? connections.pan115
-      : [];
-  const pan115Drives = drives.filter((drive: any) => !drive.kind || drive.kind === "pan115");
+  const drives: DashboardDrive[] = connections.drives || connections.pan115 || [];
+  const pan115Drives = drives.filter((drive) => !drive.kind || drive.kind === "pan115");
   const components = status.data?.components || {};
-  const degraded = Object.values(components).filter(
-    (item: any) => !item?.ready,
-  );
+  const degraded = Object.values(components).filter((item) => !item?.ready);
   // 115 的凭证与熔断由全站告警条说，它挂在每一页的顶上；首页再数一遍，就成了
   // 同一件事在同一屏里说两遍，还各给一个按钮。这条只留「要人去处理」的部分：
   // 任务归任务中心，内部组件异常的明细就在本页下面的「服务状态」里。
@@ -169,7 +164,7 @@ export function DashboardPage() {
           <div className="list">
             {pan115Drives.length ? (
               pan115Drives.map((drive: any) => (
-                <article className="list-row" key={drive.id || drive.driveId}>
+                <article className="list-row" key={drive.id}>
                   <div>
                     <strong>{drive.name || "115 网盘"}</strong>
                     <p>队列 {drive.queueDepth || 0}</p>
@@ -221,8 +216,8 @@ export function DashboardPage() {
             ) : (
               <>
                 {Object.entries(components)
-                  .filter(([, component]: any) => !component?.ready)
-                  .map(([name, component]: any) => (
+                  .filter(([, component]) => !component?.ready)
+                  .map(([name, component]) => (
                     <article className="list-row" key={name}>
                       <div>
                         <strong>{componentLabels[name] || "内部组件"}</strong>

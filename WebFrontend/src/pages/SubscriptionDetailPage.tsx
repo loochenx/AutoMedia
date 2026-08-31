@@ -5,6 +5,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, type HeaderAction, Loading, PageHeader, SegmentedFilter, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
+import type { SubscriptionDetail, SubscriptionEpisode } from "../types";
 import { dateTimeLabel, episodeStatusLabel, pipelineStageLabel } from "../uiLabels";
 import { CandidateCard } from "./candidateParts";
 import { PackFillDialog } from "./packParts";
@@ -20,6 +21,11 @@ const refreshResultLabels: Record<string, string> = {
   failed: "刷新失败",
   skipped: "已跳过",
 };
+
+function refreshResultLabel(value?: string | null): string {
+  if (!value) return "尚未执行";
+  return refreshResultLabels[value] || "状态未知";
+}
 
 export function SubscriptionDetailPage() {
   const { subscriptionId = "" } = useParams();
@@ -41,7 +47,7 @@ export function SubscriptionDetailPage() {
   );
   const detail = useQuery({
     queryKey: ["subscription", subscriptionId],
-    queryFn: () => api<any>(`/api/v1/subscriptions/${subscriptionId}`),
+    queryFn: () => api<SubscriptionDetail>(`/api/v1/subscriptions/${subscriptionId}`),
     enabled: Boolean(subscriptionId),
   });
   const grid = useRef<HTMLDivElement | null>(null);
@@ -97,13 +103,13 @@ export function SubscriptionDetailPage() {
   const archived = Boolean(detail.data.archivedAt);
   // 手动补集只对「等待资源」有意义：再往后的集已经有自己的来源和转存了。
   const waitingResource = (detail.data.episodes || []).filter(
-    (episode: any) => episode.status === "waiting_resource",
+    (episode) => episode.status === "waiting_resource",
   ).length;
   // 有需要处理的就默认落在那一档：排查「E275 到 E284 为什么失败」应该是一次点击，
   // 不是从头滚十五屏。带着分集参数进来的除外——那条链接指名要看某一集，不能被
   // 筛掉。选中的档位走地址，前进后退能回到当时那一屏。
   const attentionCount = (detail.data.episodes || []).filter(
-    (episode: any) => episodeBucket(episode) === "attention",
+    (episode) => episodeBucket(episode) === "attention",
   ).length;
   const bucket = params.get("ep")
     || (attentionCount > 0 && !focusEpisode ? "attention" : "all");
@@ -206,7 +212,7 @@ export function SubscriptionDetailPage() {
           <dt>质量偏好</dt><dd>{detail.data.resolution || "不限"} · {detail.data.quality || "不限"}</dd>
           <dt>起始集数</dt><dd>{detail.data.startEpisode || 1}</dd>
           <dt>任务</dt><dd>{detail.data.activeTaskCount || 0}</dd>
-          <dt>资源刷新</dt><dd>{refreshResultLabels[detail.data.resourceRefresh?.lastResult] || (detail.data.resourceRefresh?.lastResult ? "状态未知" : "尚未执行")}</dd>
+          <dt>资源刷新</dt><dd>{refreshResultLabel(detail.data.resourceRefresh?.lastResult)}</dd>
           <dt>下次可刷新</dt><dd>{dateTimeLabel(detail.data.resourceRefresh?.nextEligibleAt)}</dd>
         </dl>
         <h3>分集状态</h3>
@@ -293,7 +299,7 @@ const LIBRARY_STATES = new Set(["completed", "adopted"]);
 const ATTENTION_STATES = new Set(["failed", "awaiting_selection", "waiting_resource", "waiting_user"]);
 const IDLE_STATES = new Set(["not_aired", "not_in_library", "cancelled"]);
 
-export function episodeBucket(episode: any): string {
+export function episodeBucket(episode: SubscriptionEpisode): string {
   if (LIBRARY_STATES.has(episode.status)) return "library";
   if (ATTENTION_STATES.has(episode.status)
     || episode.canRetry || episode.canSelectCandidate || episode.canResearch) return "attention";
@@ -310,7 +316,7 @@ function EpisodeSection({
   episodes, bucket, onBucket, focusEpisode, gridRef, busy,
   onRetry, onCancel, onResearch, onSelectSource,
 }: {
-  episodes: any[];
+  episodes: SubscriptionEpisode[];
   bucket: string;
   onBucket: (value: string) => void;
   focusEpisode: string | null;
@@ -319,7 +325,7 @@ function EpisodeSection({
   onRetry: (taskId: string) => void;
   onCancel: (taskId: string) => void;
   onResearch: (taskId: string) => void;
-  onSelectSource: (episode: any) => void;
+  onSelectSource: (episode: SubscriptionEpisode) => void;
 }) {
   const visible = bucket === "all"
     ? episodes
@@ -334,7 +340,7 @@ function EpisodeSection({
   if (focusSeason) opened.add(focusSeason);
   if (!opened.size && seasons.length) opened.add(seasons[0]);
 
-  const grid = (rows: any[]) => (
+  const grid = (rows: SubscriptionEpisode[]) => (
     <div className="episode-grid">
       {rows.map((episode) => (
         <EpisodeCard
@@ -382,14 +388,15 @@ function EpisodeSection({
 function EpisodeCard({
   episode, focused, busy, onRetry, onCancel, onResearch, onSelectSource,
 }: {
-  episode: any;
+  episode: SubscriptionEpisode;
   focused: boolean;
   busy: boolean;
   onRetry: (taskId: string) => void;
   onCancel: (taskId: string) => void;
   onResearch: (taskId: string) => void;
-  onSelectSource: (episode: any) => void;
+  onSelectSource: (episode: SubscriptionEpisode) => void;
 }) {
+  const taskId = episode.taskId;
   return (
     <div
       className={`episode${focused ? " is-focused" : ""}`}
@@ -401,12 +408,13 @@ function EpisodeCard({
       </div>
       {episode.functionLabel && <p>{episode.functionLabel}{episode.failureStage ? ` · ${pipelineStageLabel(episode.failureStage)}` : ""}</p>}
       {episode.failure?.message && <EpisodeFailure message={episode.failure.message} />}
-      {(episode.canRetry || episode.canCancel || episode.canSelectCandidate || episode.canResearch) && (
+      {/* 没有任务就没有可按的东西：这四个按钮全都要拿 taskId 去发请求。 */}
+      {taskId && (episode.canRetry || episode.canCancel || episode.canSelectCandidate || episode.canResearch) && (
         <div className="episode-actions">
-          {episode.canRetry && <button disabled={busy} onClick={() => onRetry(episode.taskId)}>重试</button>}
-          {episode.canCancel && <button disabled={busy} onClick={() => onCancel(episode.taskId)}>取消</button>}
+          {episode.canRetry && <button disabled={busy} onClick={() => onRetry(taskId)}>重试</button>}
+          {episode.canCancel && <button disabled={busy} onClick={() => onCancel(taskId)}>取消</button>}
           {episode.canSelectCandidate && <button className="primary subtle" onClick={() => onSelectSource(episode)}>选源</button>}
-          {episode.canResearch && <button disabled={busy} onClick={() => onResearch(episode.taskId)}>重新匹配</button>}
+          {episode.canResearch && <button disabled={busy} onClick={() => onResearch(taskId)}>重新匹配</button>}
         </div>
       )}
     </div>

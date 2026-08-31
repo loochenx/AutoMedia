@@ -103,6 +103,117 @@ export interface SubscriptionListItem {
   activeTaskCount: number;
 }
 
+/** 一集在页面上的样子：TMDB 说它存在，加上流程任务给它的当前状态。 */
+export interface SubscriptionEpisode {
+  season: number;
+  episode: number;
+  title?: string | null;
+  airDate?: string | null;
+  aired: boolean;
+  /** 没有任务时是 completed / not_in_library / not_aired，有任务时就是任务状态。 */
+  status: string;
+  taskId?: string | null;
+  pipelineState?: string | null;
+  function?: string | null;
+  functionLabel?: string | null;
+  failureStage?: string | null;
+  retryable: boolean;
+  canRetry: boolean;
+  canCancel: boolean;
+  canSelectCandidate: boolean;
+  canResearch: boolean;
+  failure?: { code?: string | null; message?: string | null } | null;
+}
+
+export interface SubscriptionDetail extends SubscriptionListItem {
+  episodes: SubscriptionEpisode[];
+  tasks: Array<Record<string, unknown>>;
+  prewarm?: Record<string, unknown> | null;
+  /** subscription_resource_refresh 那一行；从没刷新过时后端给的是空对象。 */
+  resourceRefresh?: {
+    lastEvaluatedAt?: string | null;
+    lastStartedAt?: string | null;
+    lastCompletedAt?: string | null;
+    lastResult?: string | null;
+    lastSkipReason?: string | null;
+    nextEligibleAt?: string | null;
+    lastJobId?: string | null;
+    lastErrorCode?: string | null;
+  } | null;
+}
+
+/** /api/v1/jobs/summary 的读模型：按 module 和按功能各聚合一份。 */
+export interface JobCounts {
+  queued: number;
+  running: number;
+  waitingUser: number;
+  waitingResource: number;
+  waitingRetry: number;
+  failed: number;
+  succeeded: number;
+  cancelled: number;
+}
+
+export interface JobSummaryResponse {
+  modules?: Partial<Record<"media" | "resources" | "sync" | "system", Partial<JobCounts>>>;
+  functions?: Record<string, Partial<JobCounts>>;
+  attentionCount?: number;
+  clearableCount?: number;
+  clearableFailedCount?: number;
+}
+
+/** 首页读模型。后端比前端新一个版本时，多出来的字段这里看不见也不会坏。 */
+export interface DashboardResponse {
+  stats?: {
+    subscriptions?: number;
+    libraryItems?: number;
+    activeTasks?: number;
+    completedTasks?: number;
+    failedTasks?: number;
+    importedRecently?: number;
+    importedPreviously?: number;
+  };
+  /** 启用中的定时计划里最早的那一条；一条都没启用时是 null。 */
+  nextRun?: { id: string; at: string } | null;
+  resources?: {
+    resourceCount?: number;
+    availableCount?: number;
+    uncheckedCount?: number;
+    notCheckableCount?: number;
+  };
+  connections?: {
+    pansou?: {
+      configured?: boolean;
+      resourceRefresh?: {
+        lastCompletedAt?: string | null;
+        queueDepth?: number;
+        rateLimitedUntil?: string | null;
+      };
+    };
+    // drives 是新名字，pan115 是旧的；后端两个都可能给。
+    drives?: DashboardDrive[];
+    pan115?: DashboardDrive[];
+  };
+}
+
+export interface DashboardDrive {
+  id: string;
+  name?: string | null;
+  kind?: string | null;
+  credentialConfigured?: boolean;
+  credentialValid?: boolean | null;
+  circuitState?: string;
+  queueDepth?: number;
+}
+
+export interface SystemStatus {
+  components?: Record<string, {
+    ready?: boolean;
+    disabled?: boolean;
+    lastError?: string | null;
+  }>;
+}
+
 export interface AsyncJobResponse {
   jobId: string;
   state?: string;
