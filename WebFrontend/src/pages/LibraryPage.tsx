@@ -1,9 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { Search } from "lucide-react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { PosterImage } from "../components/PosterImage";
-import { Empty, ErrorState, ImeInput, Loading, PageHeader, SegmentedFilter, Status } from "../components/UI";
+import { Empty, ErrorState, FilterBar, Loading, PageHeader, SegmentedFilter, Status } from "../components/UI";
 import { useFilters } from "../hooks";
 import type { CursorPage } from "../types";
 import { detailUrl, legacyDetailUrl } from "./detailNav";
@@ -66,29 +65,30 @@ export function LibraryPage() {
       <PageHeader
         title="媒体库"
       />
-      <div className="filter-bar library-filters">
-        <label className="filter-search">
-          <Search size={16} />
-          <ImeInput
-            value={filters.query}
-            onChange={(event) => update("query", event.target.value)}
-            placeholder="搜索标题"
-          />
-        </label>
-        {/* Emby 媒体库随用户自己的库增减，选项还带着计数，做成分段会把筛选条撑成好几行。 */}
-        <select value={filters.libraryId} onChange={(event) => update("libraryId", event.target.value)}>
-          <option value="">全部 Emby 媒体库</option>
-          {(libraries.data || []).map((library) => (
-            <option key={library.libraryId} value={library.libraryId}>
-              {library.libraryName}（{library.itemCount}）
-            </option>
-          ))}
-        </select>
+      <FilterBar
+        search={{
+          value: filters.query,
+          placeholder: "搜索标题",
+          onChange: (value) => update("query", value),
+        }}
+        filters={[{
+          key: "libraryId",
+          // Emby 媒体库随用户自己的库增减，选项还带着计数，做成分段会把筛选条撑成好几行。
+          label: "Emby 媒体库",
+          value: filters.libraryId,
+          onChange: (value) => update("libraryId", value),
+          options: [
+            ["", "全部 Emby 媒体库"] as [string, string],
+            ...(libraries.data || []).map((library): [string, string] =>
+              [library.libraryId, `${library.libraryName}（${library.itemCount}）`]),
+          ],
+        }]}
+      >
         <SegmentedFilter label="类型" value={filters.kind} options={kinds} onChange={changeKind} />
         {filters.kind === "tv" && (
           <SegmentedFilter label="追剧状态" value={filters.status} options={airing} onChange={(value) => update("status", value)} />
         )}
-      </div>
+      </FilterBar>
       {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty hint="这一页是 Emby 媒体库的镜像。订阅入库后条目会自动出现，也可以在「配置中心 → 服务连接」里手动同步一次。">暂无媒体</Empty> : (
         <section className="poster-grid">
           {list.data.items.map((item: any) => (

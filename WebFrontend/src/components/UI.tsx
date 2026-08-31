@@ -1,4 +1,4 @@
-import { ArrowLeft, MoreHorizontal, X } from "lucide-react";
+import { ArrowLeft, MoreHorizontal, Search, SlidersHorizontal, X } from "lucide-react";
 import { type ChangeEvent, type InputHTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useCompactHeader } from "../hooks";
@@ -233,6 +233,125 @@ export function SegmentedFilter({
           {text}
         </button>
       ))}
+    </div>
+  );
+}
+
+type FilterSelect = {
+  key: string;
+  label: string;
+  value: string;
+  /** 第一项是「不筛」那一档，清空与「有没有在生效」都以它为准。 */
+  options: Array<[value: string, label: string]>;
+  onChange: (value: string) => void;
+};
+
+const FOLD_AFTER = 3;
+
+/**
+ * 筛选条。以前每个页面自己拼一遍：同一个搜索框抄了三份，四条页面专属的
+ * grid 规则各自在 1024 和 700 两个断点上再改一次，改一处就得比对另外四处。
+ *
+ * `search` 与 `children` 永远露在外面——一个页面总有一个「主要按什么筛」。
+ * `filters` 是次级筛选，超过三个就折进「更多筛选」：资源库那五格一行在平板上
+ * 本来就放不下，与其为它单开一条 grid 规则，不如让它收起来。
+ */
+export function FilterBar({
+  search,
+  filters = [],
+  children,
+}: {
+  search?: { value: string; placeholder: string; onChange: (value: string) => void };
+  filters?: FilterSelect[];
+  children?: ReactNode;
+}) {
+  return (
+    <div className="filter-bar">
+      {search && (
+        <label className="filter-search">
+          <Search size={16} />
+          <ImeInput
+            value={search.value}
+            placeholder={search.placeholder}
+            onChange={(event) => search.onChange(event.target.value)}
+          />
+        </label>
+      )}
+      {children}
+      {filters.length > FOLD_AFTER
+        ? <MoreFilters filters={filters} />
+        : filters.map((filter) => <FilterField key={filter.key} filter={filter} />)}
+    </div>
+  );
+}
+
+function FilterField({ filter }: { filter: FilterSelect }) {
+  return (
+    <select
+      aria-label={filter.label}
+      value={filter.value}
+      onChange={(event) => filter.onChange(event.target.value)}
+    >
+      {filter.options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+    </select>
+  );
+}
+
+/**
+ * 折起来的次级筛选。按钮上带一个「几条在生效」的计数：收起来的条件要是看不出
+ * 它在起作用，下一次搜不到东西时没人想得起这里还压着四个筛选。
+ */
+function MoreFilters({ filters }: { filters: FilterSelect[] }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement | null>(null);
+  const active = filters.filter((filter) => filter.value !== (filter.options[0]?.[0] ?? ""));
+
+  useEffect(() => {
+    if (!open) return;
+    const clicked = (event: MouseEvent) => {
+      if (!box.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", clicked);
+    return () => document.removeEventListener("mousedown", clicked);
+  }, [open]);
+
+  return (
+    <div
+      className="more-filters"
+      ref={box}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !open) return;
+        setOpen(false);
+        (box.current?.querySelector("button") as HTMLButtonElement | null)?.focus();
+      }}
+    >
+      <button
+        type="button"
+        className={active.length ? "subtle" : undefined}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        onClick={() => setOpen(!open)}
+      >
+        <SlidersHorizontal size={16} />
+        更多筛选{active.length ? `（${active.length}）` : ""}
+      </button>
+      {open && (
+        <div className="more-filters-panel" role="group" aria-label="更多筛选">
+          {filters.map((filter) => (
+            <label key={filter.key}>
+              <span>{filter.label}</span>
+              <FilterField filter={filter} />
+            </label>
+          ))}
+          <button
+            type="button"
+            disabled={!active.length}
+            onClick={() => active.forEach((filter) => filter.onChange(filter.options[0]?.[0] ?? ""))}
+          >
+            清空筛选
+          </button>
+        </div>
+      )}
     </div>
   );
 }

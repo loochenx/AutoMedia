@@ -222,10 +222,17 @@ p { line-height: 1.55; }
    就用 .status 的中性灰。等的是资源入库，不是等人来救。 */
 .status-warning, .status-waiting_user, .status-awaiting_selection, .status-partial, .status-missing, .status-WARNING { color: var(--warning-fg); background: var(--warning-bg); }
 .status-running, .status-searching, .status-transferring, .status-subscribed { color: var(--accent-fg-2); background: var(--accent-2); }
+/* 一条筛选条的全部布局规则就这几行。四个页面各自的 grid 修饰类没了：
+   谁的次级筛选多到排不下，谁就折进「更多筛选」，而不是再开一条断点规则。 */
 .filter-bar { display: flex; flex-wrap: wrap; gap: var(--s-3); margin-bottom: var(--s-5); }
 .filter-bar > * { width: auto; min-width: 140px; }
 .filter-search { display: flex; flex: 1; align-items: center; gap: var(--s-3); min-width: 220px; padding: 0 var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); background: var(--well); }
 .filter-search input { border: 0; padding-inline: 0; box-shadow: none; }
+.more-filters { position: relative; min-width: 0; }
+.more-filters > button { width: 100%; }
+.more-filters-panel { position: absolute; z-index: 5; top: calc(100% + 6px); right: 0; display: grid; gap: var(--s-4); width: max-content; min-width: 240px; max-width: min(320px, calc(100vw - var(--s-6) * 2)); padding: var(--s-5); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-1); box-shadow: 0 12px 28px var(--shadow-2); }
+.more-filters-panel label { display: grid; gap: var(--s-2); }
+.more-filters-panel span { color: var(--muted-2); font-size: var(--fs-1); font-weight: 600; letter-spacing: .06em; }
 /* 分段筛选器：和 .tabs 同一套外观，但尺寸对齐同排的输入框与下拉，
    而且选的是筛选值不是视图，所以状态挂在 aria-pressed 上。 */
 .segmented { display: flex; align-items: center; gap: var(--s-2); padding: var(--s-2); overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-1); background: var(--well); }
@@ -316,7 +323,6 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .progress-row progress { flex: 1; height: 5px; accent-color: var(--accent); }
 .progress-row span { min-width: 85px; color: var(--muted); font-size: var(--fs-1); }
 .job-progress-note { color: var(--muted); font-size: var(--fs-3); margin: var(--s-1) 0 0; }
-.resource-filters { display: grid; grid-template-columns: minmax(240px, 1fr) repeat(4, minmax(118px, 168px)); }
 .resource-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); }
 .resource-data-table { width: 100%; min-width: 760px; border-collapse: collapse; table-layout: fixed; }
 .resource-data-table th { position: sticky; z-index: 1; top: 0; padding: var(--s-4) var(--s-5); color: var(--muted-2); background: var(--well); border-bottom: 1px solid var(--line); font-size: var(--fs-1); font-weight: 600; text-align: left; }
@@ -383,7 +389,6 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
    器自带的那一份虚拟滚动，不用引一个虚拟列表库，也不会跟 scrollIntoView 打架。 */
 .episode { display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-1); background: var(--surface); font-size: var(--fs-1); content-visibility: auto; contain-intrinsic-size: auto 64px; }
 .episode.is-focused { border-color: var(--accent); background: var(--accent-2); }
-.episode-filters { margin-bottom: var(--s-4); }
 /* 失败说明的第一句留在卡面，全文点开才展开：一张失败卡过去有正常卡片的三倍高。 */
 .episode-failure summary { cursor: pointer; list-style: none; }
 .episode-failure summary::-webkit-details-marker { display: none; }
@@ -567,9 +572,6 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 @media (max-width: 1024px) {
   :root { --sidebar: 190px; }
   .main-content { padding-inline: var(--s-6); }
-  /* 平板宽度放不下「搜索 + 四个下拉」一整行，搜索独占一行，下拉四等分。 */
-  .resource-filters { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .resource-filters .filter-search { grid-column: 1 / -1; }
   .media-main { grid-template-columns: minmax(160px, 1fr) auto auto auto; }
 }
 @media (max-width: 700px) {
@@ -587,10 +589,10 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
   .dialog-body { max-height: calc(88vh - 58px); padding: var(--s-5) var(--s-5) var(--s-6); }
   .two-column, .form-grid { grid-template-columns: 1fr; }
   .folder-picker-current, .inline-error { align-items: stretch; flex-direction: column; }.folder-picker-current > button, .inline-error > button { width: 100%; }
-  .filter-bar { display: grid; grid-template-columns: 1fr 1fr; }.filter-search, .segmented { grid-column: 1 / -1; width: 100%; }
-  /* 分段筛选器要占满整行，剩下那个下拉再占半格就只剩一个空洞，整条改成单列。 */
-  .library-filters, .subscription-filters { grid-template-columns: 1fr; }
+  /* 手机上一行一个：两列排下来，最后总有一格是空的。 */
+  .filter-bar { display: grid; grid-template-columns: 1fr; }
   .filter-bar > * { min-width: 0; width: 100%; }
+  .more-filters-panel { right: auto; left: 0; width: 100%; }
   .poster-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-4); }
   .media-row { align-items: flex-start; }.media-main { grid-template-columns: 1fr auto; }.media-main > button { grid-column: 1 / -1; }.episode-progress { white-space: normal; }
   .job-card { align-items: stretch; flex-direction: column; }.job-actions { justify-content: flex-end; }
@@ -599,7 +601,6 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
   .config-nav-toggle { display: flex; align-items: center; justify-content: space-between; width: 100%; border: 1px solid var(--line); border-radius: var(--r-1); background: var(--raised); color: var(--text); font-weight: 600; }
   .config-nav .config-nav-list { display: none; }
   .config-nav.open .config-nav-list { display: grid; margin-top: var(--s-3); }
-  .resource-filters { grid-template-columns: 1fr 1fr; }.resource-filters .filter-search { grid-column: 1 / -1; }
   .resource-table-wrap { display: none; }
   .resource-mobile-list { display: grid; gap: var(--s-3); }
   .resource-mobile-card { display: grid; width: 100%; min-height: 88px; justify-items: stretch; gap: var(--s-3); padding: var(--s-4); text-align: left; }

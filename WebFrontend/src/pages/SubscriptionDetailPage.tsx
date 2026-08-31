@@ -3,7 +3,7 @@ import { Archive, PackagePlus, RefreshCw, RotateCcw, Search } from "lucide-react
 import { type RefObject, useEffect, useRef } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
-import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, type HeaderAction, Loading, PageHeader, SegmentedFilter, Status, useConfirm } from "../components/UI";
+import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, FilterBar, type HeaderAction, Loading, PageHeader, SegmentedFilter, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import type { SubscriptionDetail, SubscriptionEpisode } from "../types";
 import { dateTimeLabel, episodeStatusLabel, pipelineStageLabel } from "../uiLabels";
@@ -359,9 +359,9 @@ function EpisodeSection({
 
   return (
     <>
-      <div className="filter-bar episode-filters">
+      <FilterBar>
         <SegmentedFilter label="分集筛选" value={bucket} options={EPISODE_BUCKETS} onChange={onBucket} />
-      </div>
+      </FilterBar>
       <div ref={gridRef}>
         {!visible.length ? (
           <Empty hint="换一档看看，或者用「全部」看这一部的完整分集表。">

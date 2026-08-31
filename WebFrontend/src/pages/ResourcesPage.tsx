@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Ban, CircleCheck, CircleHelp, Database, Search } from "lucide-react";
+import { AlertTriangle, Ban, CircleCheck, CircleHelp, Database } from "lucide-react";
 import { useEffect } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
-import { Empty, ErrorState, ImeInput, Loading, PageHeader, Stat, Status } from "../components/UI";
+import { Empty, ErrorState, FilterBar, Loading, PageHeader, Stat, Status } from "../components/UI";
 import { useFilters } from "../hooks";
 import type { CursorPage, ResourceListItem } from "../types";
 import { linkStateLabel, sourceLabel } from "../uiLabels";
@@ -113,13 +113,19 @@ export function ResourcesPage() {
         <Stat label="待检测 / 复核" value={stats.error ? "—" : (stats.data?.uncheckedCount || 0) + (stats.data?.suspectedCount || 0)} tone="warning" icon={<CircleHelp size={16} />} />
         <Stat label="永久失效" value={stats.error ? "—" : stats.data?.permanentInvalidCount ?? 0} tone="danger" icon={<Ban size={16} />} />
       </section>
-      <div className="filter-bar resource-filters">
-        <label className="filter-search"><Search size={16} /><ImeInput value={filters.query} onChange={(event) => update("query", event.target.value)} placeholder="标题或分享链接" /></label>
-        <select aria-label="网盘类型" value={filters.cloudType} onChange={(event) => update("cloudType", event.target.value)}><option value="">全部网盘</option><option value="115">115 网盘</option></select>
-        <select aria-label="传输类型" value={filters.transferType} onChange={(event) => update("transferType", event.target.value)}><option value="">全部类型</option><option value="share">115 分享</option><option value="ed2k">电驴</option><option value="magnet">磁力</option></select>
-        <select aria-label="资源来源" value={filters.provider} onChange={(event) => update("provider", event.target.value)}><option value="">全部来源</option><option value="pansou">PanSou</option><option value="telegram">Telegram</option></select>
-        <select aria-label="链接状态" value={filters.linkState} onChange={(event) => update("linkState", event.target.value)}><option value="">全部状态</option><option value="ok">可用</option><option value="unchecked">待检测</option><option value="suspected_invalid">疑似失效</option><option value="permanent_invalid">永久失效</option></select>
-      </div>
+      <FilterBar
+        search={{
+          value: filters.query,
+          placeholder: "标题或分享链接",
+          onChange: (value) => update("query", value),
+        }}
+        filters={[
+          { key: "cloudType", label: "网盘类型", value: filters.cloudType, onChange: (value) => update("cloudType", value), options: [["", "全部网盘"], ["115", "115 网盘"]] },
+          { key: "transferType", label: "传输类型", value: filters.transferType, onChange: (value) => update("transferType", value), options: [["", "全部类型"], ["share", "115 分享"], ["ed2k", "电驴"], ["magnet", "磁力"]] },
+          { key: "provider", label: "资源来源", value: filters.provider, onChange: (value) => update("provider", value), options: [["", "全部来源"], ["pansou", "PanSou"], ["telegram", "Telegram"]] },
+          { key: "linkState", label: "链接状态", value: filters.linkState, onChange: (value) => update("linkState", value), options: [["", "全部状态"], ["ok", "可用"], ["unchecked", "待检测"], ["suspected_invalid", "疑似失效"], ["permanent_invalid", "永久失效"]] },
+        ]}
+      />
       {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty hint="资源来自 PanSou 检索与 Telegram 频道索引，换个筛选条件再看看。">没有符合条件的资源</Empty> : (
         <ResourceResults items={list.data.items} onOpen={openResource} />
       )}

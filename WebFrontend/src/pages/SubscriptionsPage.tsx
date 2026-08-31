@@ -1,9 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { Search } from "lucide-react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { PosterImage } from "../components/PosterImage";
-import { Empty, ErrorState, ImeInput, Loading, PageHeader, SegmentedFilter, Status } from "../components/UI";
+import { Empty, ErrorState, FilterBar, Loading, PageHeader, SegmentedFilter, Status } from "../components/UI";
 import { useFilters } from "../hooks";
 import type { SubscriptionListItem } from "../types";
 import { detailUrl, legacyDetailUrl } from "./detailNav";
@@ -124,15 +123,13 @@ export function SubscriptionsPage() {
           onSelect: () => updateParams((next) => next.delete("discover")),
         }] : []}
       />
-      <div className="filter-bar subscription-filters">
-        <label className="filter-search">
-          <Search size={16} />
-          <ImeInput
-            value={filters.q}
-            onChange={(event) => update("q", event.target.value)}
-            placeholder={discover ? "搜索 TMDB，添加新的订阅" : "筛选我的订阅"}
-          />
-        </label>
+      <FilterBar
+        search={{
+          value: filters.q,
+          placeholder: discover ? "搜索 TMDB，添加新的订阅" : "筛选我的订阅",
+          onChange: (value) => update("q", value),
+        }}
+      >
         {discover ? (
           <select
             aria-label="媒体类型"
@@ -150,7 +147,7 @@ export function SubscriptionsPage() {
             onChange={(value) => update("status", value)}
           />
         )}
-      </div>
+      </FilterBar>
       {discover ? <MediaSearch query={keyword} mediaType={mediaType} /> : list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : (
         <>
           {items.length ? (

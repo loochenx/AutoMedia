@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
-import { Empty, ErrorState, ImeInput, Loading, Status } from "../components/UI";
+import { Empty, ErrorState, FilterBar, ImeInput, Loading, Status } from "../components/UI";
 import { logLevelLabels } from "../uiLabels";
 
 const DAY = { month: "numeric", day: "numeric" } as const;
@@ -64,15 +64,17 @@ export function LogsPanel() {
           </button>
         </p>
       )}
-      <div className="filter-bar">
-        <select value={level} onChange={(event) => patch({ level: event.target.value })}>
-          <option value="">全部级别</option>
-          <option value="ERROR">错误</option>
-          <option value="WARNING">警告</option>
-          <option value="INFO">信息</option>
-        </select>
+      <FilterBar
+        filters={[{
+          key: "level",
+          label: "日志级别",
+          value: level,
+          onChange: (value) => patch({ level: value }),
+          options: [["", "全部级别"], ["ERROR", "错误"], ["WARNING", "警告"], ["INFO", "信息"]],
+        }]}
+      >
         <ImeInput value={category} onChange={(event) => patch({ category: event.target.value })} placeholder="分类" />
-      </div>
+      </FilterBar>
       {logs.isLoading ? <Loading /> : logs.error ? <ErrorState error={logs.error} /> : !logs.data?.items.length ? (
         <Empty hint={since || until
           ? "这段时间里没有留下日志，取消时间窗再看看。"
