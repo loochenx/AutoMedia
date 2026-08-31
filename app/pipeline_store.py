@@ -302,6 +302,27 @@ class PipelineStore:
         ).fetchall()
         return {row["state"]: int(row["count"]) for row in rows}
 
+    def import_trend(self, days: int = 7) -> Dict[str, int]:
+        """近两个等长窗口各入库了多少集。
+
+        一个孤零零的「本周 14」读不出什么；上一个同样长的窗口摆在旁边，
+        才知道是在往前走还是卡住了。
+        """
+        now = utcnow()
+        recent = iso(now - timedelta(days=days))
+        earlier = iso(now - timedelta(days=days * 2))
+        row = self.conn.execute(
+            """SELECT SUM(completed_at >= ?) AS recent,
+                      SUM(completed_at >= ? AND completed_at < ?) AS previous
+                 FROM pipeline_task
+                WHERE state = 'completed' AND completed_at IS NOT NULL""",
+            (recent, earlier, recent),
+        ).fetchone()
+        return {
+            "recent": int(row["recent"] or 0),
+            "previous": int(row["previous"] or 0),
+        }
+
     def set_fields(self, task_id: str, **fields: Any) -> Dict[str, Any]:
         if not fields:
             return self.get_task(task_id)

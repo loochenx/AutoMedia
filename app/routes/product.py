@@ -292,6 +292,17 @@ def create_router(services: Any) -> APIRouter:
                     "shareReceive": capability.get("share_receive_state", "unknown"),
                 },
             })
+        trend = store.import_trend()
+        # 首页只需要「下一件事什么时候发生」，不需要整张计划表——那张表在
+        # 「计划与维护」里，这里给一个时间和一个名字就够了。
+        upcoming = services.db_conn.execute(
+            """SELECT id, next_run_at FROM automation_schedule
+                WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at != ''
+                ORDER BY next_run_at LIMIT 1"""
+        ).fetchone()
+        next_run = (
+            {"id": upcoming["id"], "at": upcoming["next_run_at"]} if upcoming else None
+        )
         return {
             "connections": {
                 "emby": {"configured": bool(services.db_media_repo.fetch_all()), "lastSyncAt": snapshots.latest_emby_sync()},
@@ -316,7 +327,9 @@ def create_router(services: Any) -> APIRouter:
                 "libraryItems": len(snapshots.media()),
                 "activeTasks": sum(v for k, v in counts.items() if k not in FINISHED_STATE_VALUES),
                 "completedTasks": counts.get("completed", 0), "failedTasks": counts.get("failed", 0),
+                "importedRecently": trend["recent"], "importedPreviously": trend["previous"],
             },
+            "nextRun": next_run,
             "recentImported": to_camel(store.list_tasks("completed", limit=8)),
             "recentFailed": to_camel(store.list_tasks("failed", limit=8)),
             "resources": services.pipeline.resources.stats(),

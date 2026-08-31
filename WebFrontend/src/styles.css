@@ -187,12 +187,15 @@ p { line-height: 1.55; }
 .stat { position: relative; padding: var(--s-5); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); }
 .stat-label { display: block; color: var(--muted); font-size: var(--fs-2); }
 .stat strong { display: block; margin-top: var(--s-3); font-size: var(--fs-6); }
+.stat small { display: block; margin-top: var(--s-2); color: var(--muted-2); font-size: var(--fs-2); }
 /* Dim on purpose: the icon is there to make a row of four cards scannable, not
    to compete with the number. Tone stays on the number alone. */
 .stat-icon { position: absolute; top: 15px; right: 15px; display: grid; color: var(--muted); opacity: .5; }
 .stat:has(.stat-icon) .stat-label { padding-right: var(--s-6); }
 .stat.danger strong { color: var(--danger); } .stat.warning strong { color: var(--warning); } .stat.success strong { color: var(--success); }
-.two-column { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-5); }
+/* align-items: start——两块面板内容多少不一样，拉成等高只会在短的那块
+   底下留一大片空白，看着像是漏渲染了。 */
+.two-column { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--s-5); }
 .priority-strip { display: flex; align-items: center; gap: var(--s-4); margin-bottom: var(--s-5); padding: var(--s-5) var(--s-5); border: 1px solid var(--danger-line); border-radius: var(--r-2); background: var(--danger-bg); color: var(--danger-fg-2); }
 .priority-strip div { flex: 1; }.priority-strip p { margin: var(--s-1) 0 0; font-size: var(--fs-3); }
 .list { display: grid; gap: var(--s-3); }

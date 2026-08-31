@@ -1238,3 +1238,24 @@ def test_snapshot_spots_an_episode_emby_named_after_its_own_file(tmp_path):
     assert snapshots.series_named_after_files([999]) == []
     assert snapshots.series_named_after_files([]) == []
     conn.close()
+
+
+def test_import_trend_compares_two_equal_windows(tmp_path):
+    """首页的「近 7 天入库」得有个参照系，所以上一个 7 天要单独数一遍。"""
+    connection = database(tmp_path)
+    SubscriptionRepo(connection).add(subscription())
+    store = PipelineStore(connection)
+    now = utcnow()
+    ages = [1, 3, 6, 9, 11, 20]
+    for index, days in enumerate(ages):
+        task, _ = store.create_task(subscription(), season=1, episode=index + 1)
+        connection.execute(
+            "UPDATE pipeline_task SET state = 'completed', completed_at = ? WHERE id = ?",
+            (iso(now - timedelta(days=days)), task["id"]),
+        )
+    connection.commit()
+    # 还没跑完的任务不该算进来，哪怕它是今天建的。
+    store.create_task(subscription(), season=1, episode=99)
+
+    assert store.import_trend() == {"recent": 3, "previous": 2}
+    assert store.import_trend(days=14) == {"recent": 5, "previous": 1}

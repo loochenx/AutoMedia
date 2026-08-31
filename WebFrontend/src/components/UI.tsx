@@ -408,11 +408,14 @@ export function FormSection({
 export function Stat({
   label,
   value,
+  hint,
   tone,
   icon,
 }: {
   label: string;
   value: ReactNode;
+  /** 一句参照系：光看「14」读不出是多是少，得有个上一周或者总数摆着。 */
+  hint?: ReactNode;
   tone?: "danger" | "warning" | "success";
   icon?: ReactNode;
 }) {
@@ -423,6 +426,7 @@ export function Stat({
       {icon && <span className="stat-icon" aria-hidden="true">{icon}</span>}
       <span className="stat-label">{label}</span>
       <strong>{value}</strong>
+      {hint && <small>{hint}</small>}
     </article>
   );
 }

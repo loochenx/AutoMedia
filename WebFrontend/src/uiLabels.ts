@@ -311,6 +311,18 @@ export function dateTimeLabel(value?: string | null): string {
   return Number.isNaN(date.valueOf()) ? value : date.toLocaleString("zh-CN");
 }
 
+/** 「23 分钟后」比一串年月日时分好读——要回答的是「还有多久」。 */
+export function countdownLabel(value?: string | null): string {
+  if (!value) return "—";
+  const target = new Date(value).valueOf();
+  if (Number.isNaN(target)) return value;
+  const minutes = Math.round((target - Date.now()) / 60000);
+  if (minutes <= 0) return "即将执行";
+  if (minutes < 60) return `${minutes} 分钟后`;
+  if (minutes < 60 * 24) return `${Math.round(minutes / 60)} 小时后`;
+  return `${Math.round(minutes / (60 * 24))} 天后`;
+}
+
 const TMDB_HOST_LABELS: Record<string, string> = {
   "https://api.tmdb.org/3": "api.tmdb.org（官方备用域名，国内可直连）",
   "https://api.themoviedb.org/3": "api.themoviedb.org（官方主域名）",

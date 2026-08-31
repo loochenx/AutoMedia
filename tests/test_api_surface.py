@@ -1224,3 +1224,27 @@ def test_log_time_window_compares_moments_not_strings(monkeypatch):
     finally:
         main.log_buffer_handler.buffer.clear()
         client.__exit__(None, None, None)
+
+
+def test_dashboard_reports_the_next_scheduled_run(monkeypatch):
+    """首页要回答「下一件事什么时候发生」，所以取的是最早的那一条，不是整张表。"""
+    client, _ = _client(monkeypatch)
+    try:
+        conn = main.services.db_conn
+        with conn:
+            conn.execute("UPDATE automation_schedule SET enabled = 0, next_run_at = NULL")
+            conn.execute(
+                """UPDATE automation_schedule SET enabled = 1, next_run_at = ?
+                    WHERE id = 'emby.sync'""",
+                ("2026-09-02T03:00:00+00:00",),
+            )
+        assert client.get("/api/v1/dashboard").json()["nextRun"] == {
+            "id": "emby.sync", "at": "2026-09-02T03:00:00+00:00",
+        }
+
+        # 停用的计划不该冒出来当「下一次」——它根本不会跑。
+        with conn:
+            conn.execute("UPDATE automation_schedule SET enabled = 0")
+        assert client.get("/api/v1/dashboard").json()["nextRun"] is None
+    finally:
+        client.__exit__(None, None, None)
