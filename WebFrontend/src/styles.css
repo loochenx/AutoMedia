@@ -183,7 +183,7 @@ p { line-height: 1.55; }
 .panel.narrow, .settings-form { max-width: 700px; }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-5); margin-bottom: var(--s-5); }
 .panel-head h2, .panel-head h3 { margin: 0; }
-.stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s-4); margin: 0 0 var(--s-5); }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--s-4); margin: 0 0 var(--s-5); }
 .stat { position: relative; padding: var(--s-5); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); }
 .stat-label { display: block; color: var(--muted); font-size: var(--fs-2); }
 .stat strong { display: block; margin-top: var(--s-3); font-size: var(--fs-6); }
@@ -194,10 +194,10 @@ p { line-height: 1.55; }
 .stat.danger strong { color: var(--danger); } .stat.warning strong { color: var(--warning); } .stat.success strong { color: var(--success); }
 .two-column { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-5); }
 .priority-strip { display: flex; align-items: center; gap: var(--s-4); margin-bottom: var(--s-5); padding: var(--s-5) var(--s-5); border: 1px solid var(--danger-line); border-radius: var(--r-2); background: var(--danger-bg); color: var(--danger-fg-2); }
-.priority-strip div { flex: 1; }.priority-strip p { margin: var(--s-1) 0 0; font-size: var(--fs-2); }
+.priority-strip div { flex: 1; }.priority-strip p { margin: var(--s-1) 0 0; font-size: var(--fs-3); }
 .list { display: grid; gap: var(--s-3); }
 .list-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s-5); min-height: 55px; padding: var(--s-4) var(--s-4); border: 1px solid var(--line-soft); border-radius: var(--r-1); background: var(--well); }
-.list-row p { margin: var(--s-2) 0 0; color: var(--muted); font-size: var(--fs-2); }
+.list-row p { margin: var(--s-2) 0 0; color: var(--muted); font-size: var(--fs-3); }
 /* 115 卡片的操作比别处多：状态、扫码、两个检查、一个溢出菜单。挤在 .list-row 的
    单行 flex 里会被压到按不动，中文标签甚至竖排，所以身份与状态占一行、操作独占下一行。 */
 .drive-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--s-4) var(--s-5); }
@@ -255,7 +255,7 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .media-thumb, .automation-icon { display: grid; flex: 0 0 44px; width: 44px; height: 54px; overflow: hidden; place-items: center; margin-right: var(--s-4); border-radius: var(--r-1); color: var(--muted-2); background: var(--raised); font-size: var(--fs-1); }
 .automation-icon { height: 44px; border-radius: var(--r-2); }
 .media-main { display: grid; flex: 1; grid-template-columns: minmax(180px, 1fr) auto auto auto; align-items: center; gap: var(--s-5); }
-.media-main p { margin: var(--s-2) 0 0; color: var(--muted); font-size: var(--fs-2); }
+.media-main p { margin: var(--s-2) 0 0; color: var(--muted); font-size: var(--fs-3); }
 .episode-progress { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .episode-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
 .episode > p { margin: 0; color: var(--muted); }
@@ -278,23 +278,28 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .queue-alert svg { flex: none; }
 .job-card { display: flex; align-items: center; gap: var(--s-4); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); }
 .job-card-main { display: block; flex: 1; padding: 0; text-align: left; border: 0; background: transparent; }.job-card-main:hover { background: transparent; }
-.job-title { display: flex; align-items: center; gap: var(--s-3); }.job-card p { margin: var(--s-2) 0; color: var(--muted); font-size: var(--fs-2); }
+.job-title { display: flex; align-items: center; gap: var(--s-3); }.job-card p { margin: var(--s-2) 0; color: var(--muted); font-size: var(--fs-3); }
 .job-actions { display: flex; gap: var(--s-3); }
 .progress-row { display: flex; align-items: center; gap: var(--s-4); }
 .progress-row progress { flex: 1; height: 5px; accent-color: var(--accent); }
 .progress-row span { min-width: 85px; color: var(--muted); font-size: var(--fs-1); }
-.job-progress-note { color: var(--muted); font-size: var(--fs-2); margin: var(--s-1) 0 0; }
-.resource-filters { display: grid; grid-template-columns: minmax(280px, 1fr) repeat(3, minmax(128px, 180px)); }
+.job-progress-note { color: var(--muted); font-size: var(--fs-3); margin: var(--s-1) 0 0; }
+.resource-filters { display: grid; grid-template-columns: minmax(240px, 1fr) repeat(4, minmax(118px, 168px)); }
 .resource-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); }
 .resource-data-table { width: 100%; min-width: 760px; border-collapse: collapse; table-layout: fixed; }
 .resource-data-table th { position: sticky; z-index: 1; top: 0; padding: var(--s-4) var(--s-5); color: var(--muted-2); background: var(--well); border-bottom: 1px solid var(--line); font-size: var(--fs-1); font-weight: 600; text-align: left; }
-.resource-data-table th:first-child { width: 44%; }
-.resource-data-table th:nth-child(2) { width: 10%; }
-.resource-data-table th:nth-child(3) { width: 11%; }
-.resource-data-table th:nth-child(4) { width: 13%; }
-.resource-data-table th:nth-child(5) { width: 10%; }
+.resource-data-table th:first-child { width: 40%; }
+.resource-data-table th:nth-child(2) { width: 12%; }
+.resource-data-table th:nth-child(3) { width: 10%; }
+.resource-data-table th:nth-child(4) { width: 15%; }
+.resource-data-table th:nth-child(5) { width: 11%; }
 .resource-data-table th:last-child { width: 12%; }
-.resource-data-table td { height: 68px; padding: var(--s-4) var(--s-5); border-bottom: 1px solid var(--line); color: var(--text-2); font-size: var(--fs-2); vertical-align: middle; }
+.resource-data-table td { height: 68px; padding: var(--s-4) var(--s-5); border-bottom: 1px solid var(--line); color: var(--text-2); font-size: var(--fs-3); vertical-align: middle; }
+/* 传输方式只有「分享转存」「电驴」几种写法，断在词中间比溢出更难读。 */
+.resource-data-table td:nth-child(2) { white-space: nowrap; }
+/* 来源可以是好几个频道拼起来的，封到两行，行高才稳得住。夹行要落在
+   单元格里的元素上——td 一旦不是 table-cell 就会脱出表格布局。 */
+.resource-source { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .resource-data-table tr:last-child td { border-bottom: 0; }.resource-data-table tbody tr:hover { background: var(--surface-2); }
 .resource-name-button { display: -webkit-box; width: 100%; min-height: 0; padding: 0; overflow: hidden; color: var(--text); border: 0; background: transparent; font-size: var(--fs-3); font-weight: 650; line-height: 1.45; text-align: left; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .resource-name-button:hover { color: var(--accent-fg); border: 0; background: transparent; }
@@ -309,7 +314,7 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .drawer-head-actions { display: flex; flex: none; align-items: center; gap: var(--s-3); }
 .drawer-content { padding: var(--s-6); }.icon-button { width: 34px; padding: 0; }
 .detail-stack { display: grid; gap: var(--s-5); }
-.detail-grid { display: grid; grid-template-columns: 120px 1fr; gap: var(--s-4); margin: 0; font-size: var(--fs-2); }
+.detail-grid { display: grid; grid-template-columns: 120px 1fr; gap: var(--s-4); margin: 0; font-size: var(--fs-3); }
 .detail-grid dt { color: var(--muted); }
 .detail-grid dd { margin: 0; }
 .detail-hero { padding: var(--s-5); border-radius: var(--r-2); background: var(--surface-2); }.detail-hero p { margin: var(--s-3) 0 0; color: var(--muted); }
@@ -322,7 +327,7 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .resource-detail { display: grid; gap: var(--s-5); }
 .resource-detail-summary { display: grid; gap: var(--s-3); }
 .resource-detail-summary > div { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-4); }
-.resource-detail-summary span, .resource-detail-summary p { margin: 0; color: var(--muted); font-size: var(--fs-2); }
+.resource-detail-summary span, .resource-detail-summary p { margin: 0; color: var(--muted); font-size: var(--fs-3); }
 .share-panel { display: grid; grid-template-columns: minmax(0, 1fr) 92px; gap: var(--s-4); padding: var(--s-5); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface-2); }
 .share-panel > div { display: grid; min-width: 0; gap: var(--s-2); }
 .share-panel span { color: var(--muted); font-size: var(--fs-1); }
@@ -352,7 +357,7 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .timeline { position: relative; display: grid; gap: var(--s-4); margin: 0; padding: 0 0 0 var(--s-6); list-style: none; }
 .timeline::before { position: absolute; left: 4px; top: 5px; bottom: 5px; width: 1px; content: ""; background: var(--line); }
 .timeline li::before { position: absolute; left: 0; width: 9px; height: 9px; margin-top: var(--s-2); content: ""; border-radius: 50%; background: var(--accent); }
-.timeline p { margin: var(--s-2) 0; color: var(--muted); font-size: var(--fs-2); }
+.timeline p { margin: var(--s-2) 0; color: var(--muted); font-size: var(--fs-3); }
 .timeline time { color: var(--muted-2); font-size: var(--fs-1); }
 .stepper { display: flex; gap: var(--s-3); margin: 0; padding: 0; list-style: none; }
 .stepper li { flex: 1; min-width: 0; padding: var(--s-3) var(--s-1); color: var(--muted-2); border-top: 2px solid var(--line); font-size: var(--fs-2); }
@@ -503,8 +508,9 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 @media (max-width: 1024px) {
   :root { --sidebar: 190px; }
   .main-content { padding-inline: var(--s-6); }
-  .stat-grid { grid-template-columns: repeat(2, 1fr); }
-  .resource-filters { grid-template-columns: minmax(220px, 1fr) repeat(3, minmax(110px, 150px)); }
+  /* 平板宽度放不下「搜索 + 四个下拉」一整行，搜索独占一行，下拉四等分。 */
+  .resource-filters { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .resource-filters .filter-search { grid-column: 1 / -1; }
   .media-main { grid-template-columns: minmax(160px, 1fr) auto auto auto; }
 }
 @media (max-width: 700px) {
@@ -549,7 +555,7 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
   .resource-origin-list .origin-card { grid-template-columns: 1fr auto; }
   .module-tabs { gap: var(--s-1); }
   .module-tabs button { padding: 0 var(--s-3); font-size: var(--fs-2); }
-  .stat-grid.compact { grid-template-columns: repeat(2, 1fr); }
+  .stat-grid, .stat-grid.compact { grid-template-columns: repeat(2, 1fr); }
   .origin-card { grid-template-columns: 1fr auto; }.origin-card a, .origin-card button { justify-self: start; }
   .list-row { flex-wrap: wrap; align-items: center; }.list-row > div:first-child { min-width: min(100%, 220px); flex: 1 1 180px; }
   .drive-row { grid-template-columns: minmax(0, 1fr); }.drive-row > .status { justify-self: start; }.drive-actions { justify-content: flex-start; }

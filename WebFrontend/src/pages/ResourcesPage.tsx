@@ -139,7 +139,7 @@ function ResourceResults({ items, onOpen }: { items: ResourceListItem[]; onOpen:
               <td><button className="resource-name-button" onClick={() => onOpen(item.id)} title={item.displayName || item.title}>{resourceName(item)}</button></td>
               <td>{item.transferLabel || transferLabel(item.transferType)}</td>
               <td>{resourceKind(item.structuredKind)}</td>
-              <td>{sourceSummary(item)}</td>
+              <td><span className="resource-source">{sourceSummary(item)}</span></td>
               <td><Status value={item.linkState} label={linkStateLabel(item.linkState)} /></td>
               <td><time>{resourceDate(item.latestPublishedAt)}</time></td>
             </tr>
