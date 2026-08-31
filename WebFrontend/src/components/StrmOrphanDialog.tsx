@@ -4,8 +4,7 @@ import { useState } from "react";
 import { api, post } from "../api";
 import { useActionFeedback } from "../hooks";
 import { strmOrphanReasonLabel } from "../uiLabels";
-import { Drawer } from "./Drawer";
-import { ActionNotice, Empty, ErrorState, Loading, useConfirm } from "./UI";
+import { ActionNotice, Dialog, Empty, ErrorState, Loading, useConfirm } from "./UI";
 
 type Orphan = {
   path: string;
@@ -19,7 +18,7 @@ type Orphan = {
  * 所以清单要能看，也要能删——但删哪些由人决定：`foreign` 那一类可能指向
  * 我们管不着的另一个网盘目录，默认不勾。
  */
-export function StrmOrphanDrawer({ onClose }: { onClose: () => void }) {
+export function StrmOrphanDialog({ onClose }: { onClose: () => void }) {
   const action = useActionFeedback();
   const confirmation = useConfirm();
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -59,7 +58,7 @@ export function StrmOrphanDrawer({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <Drawer
+    <Dialog
       title="STRM 孤儿清单"
       onClose={onClose}
       actions={
@@ -95,20 +94,22 @@ export function StrmOrphanDrawer({ onClose }: { onClose: () => void }) {
           </div>
           <div className="list">
             {items.map((item) => (
-              <label className="list-row" key={item.path}>
+              <label className="list-row orphan-row" key={item.path}>
                 <input
                   type="checkbox"
                   checked={selected.has(item.path)}
                   onChange={() => toggle(item.path)}
                 />
-                <strong className="break-all">{item.path}</strong>
-                <span>{strmOrphanReasonLabel(item.reason)}</span>
-                {item.cloudPath && <span className="break-all">{item.cloudPath}</span>}
+                <div>
+                  <strong className="break-all">{item.path}</strong>
+                  {item.cloudPath && <p className="break-all">{item.cloudPath}</p>}
+                </div>
+                <span className="status">{strmOrphanReasonLabel(item.reason)}</span>
               </label>
             ))}
           </div>
         </>
       )}
-    </Drawer>
+    </Dialog>
   );
 }

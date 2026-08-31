@@ -98,7 +98,7 @@ test("订阅详情是二级页面，可从列表进入并返回", async ({ page 
 
   await expect(page).toHaveURL(/\/subscriptions\/sub-1$/);
   await expect(page.getByRole("heading", { level: 1, name: "将夜" })).toBeVisible();
-  await expect(page.locator(".drawer")).toHaveCount(0);
+  await expect(page.locator(".dialog")).toHaveCount(0);
   await expect(page.getByText("分集状态")).toBeVisible();
 
   await page.getByRole("link", { name: "返回我的订阅" }).click();
@@ -178,9 +178,9 @@ test("媒体详情是二级页面，返回时保留筛选条件", async ({ page 
 
   await expect(page).toHaveURL(/\/library\/media-1\?kind=tv$/);
   await expect(page.getByRole("heading", { level: 1, name: "花开锦绣" })).toBeVisible();
-  await expect(page.locator(".drawer")).toHaveCount(0);
+  await expect(page.locator(".dialog")).toHaveCount(0);
 
-  // The drawer kept the list's filters simply by never leaving it; the page
+  // The old drawer kept the list's filters simply by never leaving it; the page
   // has to carry them back itself.
   await page.getByRole("link", { name: "返回媒体库" }).click();
   await expect(page).toHaveURL(/\/library\?kind=tv$/);
@@ -192,7 +192,7 @@ test("资源详情是二级页面，分页游标不随详情返回", async ({ pa
 
   await expect(page).toHaveURL(/\/resources\/res-1$/);
   await expect(page.getByRole("heading", { level: 1, name: "花开锦绣（2026）· S01E01-E10" })).toBeVisible();
-  await expect(page.locator(".drawer")).toHaveCount(0);
+  await expect(page.locator(".dialog")).toHaveCount(0);
   await page.getByRole("button", { name: "全部来源 1" }).click();
   await expect(page.getByText("测试频道")).toBeVisible();
 

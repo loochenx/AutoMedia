@@ -120,10 +120,13 @@ export function PageHeader({
  */
 export function Dialog({
   title,
+  actions,
   onClose,
   children,
 }: {
   title: string;
+  /** 作用于整个弹窗内容的操作，跟标题同排；逐条内容自己的操作不放这儿。 */
+  actions?: ReactNode;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -146,9 +149,12 @@ export function Dialog({
     >
       <header className="dialog-head">
         <h2>{title}</h2>
-        <button className="quiet" aria-label="关闭" onClick={() => ref.current?.close()}>
-          <X size={16} />
-        </button>
+        <div className="dialog-head-actions">
+          {actions}
+          <button className="quiet" aria-label="关闭" onClick={() => ref.current?.close()}>
+            <X size={16} />
+          </button>
+        </div>
       </header>
       <div className="dialog-body">{children}</div>
     </dialog>

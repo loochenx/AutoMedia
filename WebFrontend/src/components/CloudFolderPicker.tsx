@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronRight, Folder, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { api, ApiError } from "../api";
-import { Drawer } from "./Drawer";
+import { Dialog } from "./UI";
 
 type Crumb = { cid: string; name: string };
 type FolderItem = { cid: string; name: string; pid: string };
@@ -36,7 +36,7 @@ export function CloudFolderPicker({
     : "无法读取 115 文件夹";
 
   return (
-    <Drawer title={`选择${label}`} onClose={onClose}>
+    <Dialog title={`选择${label}`} onClose={onClose}>
       <div className="folder-picker">
         <p className="muted">{folders.data?.driveName || "默认 115 云盘"}</p>
         <nav className="folder-crumbs" aria-label="当前文件夹">
@@ -53,6 +53,6 @@ export function CloudFolderPicker({
           </div>
         </>}
       </div>
-    </Drawer>
+    </Dialog>
   );
 }

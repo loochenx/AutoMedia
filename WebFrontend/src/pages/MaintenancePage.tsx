@@ -3,7 +3,7 @@ import { ListX, Play } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, post } from "../api";
-import { StrmOrphanDrawer } from "../components/StrmOrphanDrawer";
+import { StrmOrphanDialog } from "../components/StrmOrphanDialog";
 import { ActionNotice, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import {
@@ -112,7 +112,7 @@ export function MaintenancePage() {
       <PageHeader title="计划与维护" />
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
-      {orphansOpen && <StrmOrphanDrawer onClose={() => setOrphansOpen(false)} />}
+      {orphansOpen && <StrmOrphanDialog onClose={() => setOrphansOpen(false)} />}
       {operations.isLoading ? <Loading /> : operations.error ? <ErrorState error={operations.error} /> : (
         <div className="panel-stack">
           {GROUP_ORDER.map((group) => {

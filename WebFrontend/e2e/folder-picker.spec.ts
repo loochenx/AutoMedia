@@ -54,7 +54,7 @@ test("115 路径只能通过目录选择器设置", async ({ page }) => {
   await expect(page.getByText("/MediaAuto", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "选择此目录" }).click();
 
-  await expect(page.locator(".drawer")).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.locator(".cloud-path-field").first()).toContainText("/MediaAuto");
   expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
 });

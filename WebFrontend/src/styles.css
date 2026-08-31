@@ -119,6 +119,9 @@ input, select, textarea {
   border-radius: var(--r-1); outline: none; padding: var(--s-4) var(--s-4);
 }
 input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+/* 上面那条 width: 100% 是给文本框写的。复选框也吃到了它，之前全靠 flex 收缩才
+   没撑满一行——排除掉伪装成开关的那一类，其余复选框就是 16px 见方。 */
+input[type="checkbox"]:not(.switch) { flex: none; width: 16px; height: 16px; padding: 0; accent-color: var(--accent); }
 textarea { resize: vertical; min-height: 92px; }
 h1, h2, h3, p { margin-top: 0; }
 h1 { margin-bottom: var(--s-3); font-size: clamp(var(--fs-6), 3vw, var(--fs-7)); letter-spacing: -.035em; }
@@ -335,13 +338,7 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .resource-data-table time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .resource-mobile-list { display: none; }
 .pagination { display: flex; justify-content: flex-end; margin-top: var(--s-5); }
-.drawer-backdrop { position: fixed; z-index: 60; inset: 0; background: var(--scrim); backdrop-filter: blur(3px); }
-.drawer { position: absolute; inset: 0 0 0 auto; width: min(720px, 94vw); overflow: auto; outline: none; border-left: 1px solid var(--line); background: var(--well); box-shadow: -20px 0 70px var(--scrim); }
-.drawer-head { position: sticky; z-index: 2; top: 0; display: flex; align-items: center; justify-content: space-between; padding: var(--s-5) var(--s-6); border-bottom: 1px solid var(--line); background: var(--glass); backdrop-filter: blur(12px); }
-.drawer-head h2 { margin: 0; }
-.drawer-head h2 { display: -webkit-box; overflow: hidden; line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.drawer-head-actions { display: flex; flex: none; align-items: center; gap: var(--s-3); }
-.drawer-content { padding: var(--s-6); }.icon-button { width: 34px; padding: 0; }
+.icon-button { width: 34px; padding: 0; }
 .detail-stack { display: grid; gap: var(--s-5); }
 .detail-grid { display: grid; grid-template-columns: 120px 1fr; gap: var(--s-4); margin: 0; font-size: var(--fs-3); }
 .detail-grid dt { color: var(--muted); }
@@ -419,6 +416,11 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .dialog::backdrop { background: var(--scrim-strong); }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-5); padding: var(--s-5) var(--s-5); border-bottom: 1px solid var(--line); }
 .dialog-head h2 { margin: 0; font-size: var(--fs-4); }
+.dialog-head-actions { display: flex; flex: none; align-items: center; gap: var(--s-3); }
+/* 孤儿清单的行比别处多一个复选框。默认的 space-between 会把路径推到右边，中间
+   留一个洞，路径本身反倒被挤成三行——勾选框贴左，路径吃掉剩下的宽度。 */
+.orphan-row { gap: var(--s-4); cursor: pointer; }
+.orphan-row > div { flex: 1; min-width: 0; }
 .dialog-body { max-height: min(calc(80vh - 60px), 660px); overflow-y: auto; padding: var(--s-5) var(--s-5); }
 .more-menu { position: relative; flex: none; }
 .more-menu > button { padding-inline: var(--s-3); }
@@ -455,7 +457,6 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .pack-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--s-4); padding: var(--s-4) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
 .pack-row.is-picked { border-color: var(--accent-2); background: var(--surface-2); }
 .pack-pick { display: flex; align-items: center; gap: var(--s-3); }
-.pack-pick input { flex: none; width: 16px; height: 16px; padding: 0; accent-color: var(--accent); }
 .pack-file { display: grid; gap: var(--s-2); min-width: 0; font-size: var(--fs-2); }
 .pack-file span { color: var(--muted); }
 .pack-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -606,10 +607,6 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
   .resource-mobile-card > span { color: var(--muted); font-size: var(--fs-1); }
   .resource-mobile-card > div { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); }
   .resource-mobile-card time { color: var(--muted); font-size: var(--fs-1); }
-  .drawer { width: 100%; border-left: 0; }
-  .drawer-head { padding: var(--s-5); }
-  .drawer-head-actions > .quiet { width: 36px; overflow: hidden; padding: 0; font-size: 0; }
-  .drawer-content { padding: var(--s-5) var(--s-5) 90px; }
   .resource-detail-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); top: 0; }
   .resource-detail-tabs button { min-width: 0; padding-inline: var(--s-2); white-space: nowrap; }
   .share-panel { grid-template-columns: 1fr; }
