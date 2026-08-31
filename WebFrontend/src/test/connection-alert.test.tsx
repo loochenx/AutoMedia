@@ -39,7 +39,7 @@ describe("115 全局状态提醒", () => {
 
     expect(await screen.findByText("115 Cookie 已失效，自动转存与目录检查已暂停")).toBeInTheDocument();
     screen.getByRole("button", { name: "更新 Cookie" }).click();
-    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("section=services&tab=115"));
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("tab=115"));
   });
 
   it("优先显示熔断状态，其次显示未配置状态", async () => {

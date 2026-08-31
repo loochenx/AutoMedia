@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { IntegrationsPage } from "../pages/IntegrationsPage";
+import { Emby, TelegramChannels } from "../pages/configServices";
 
 function response(payload: unknown) {
   return new Response(JSON.stringify(payload), {
@@ -12,16 +13,14 @@ function response(payload: unknown) {
   });
 }
 
-function renderTab(tab: string, routes: Record<string, unknown>) {
+function renderPanel(panel: ReactNode, routes: Record<string, unknown>) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const path = String(input).split("?")[0];
     return response(path in routes ? routes[path] : {});
   }));
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={[`/integrations?tab=${tab}`]}>
-        <IntegrationsPage />
-      </MemoryRouter>
+      <MemoryRouter initialEntries={["/config"]}>{panel}</MemoryRouter>
     </QueryClientProvider>,
   );
 }
@@ -32,7 +31,7 @@ describe("Emby 面板", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
   it("添加表单收在弹窗里，不再常驻半幅页面", async () => {
-    renderTab("emby", { "/api/v1/servers": [server], "/api/v1/library-mappings": [] });
+    renderPanel(<Emby />, { "/api/v1/servers": [server], "/api/v1/library-mappings": [] });
     expect(await screen.findByText("http://192.168.0.4:8096")).toBeInTheDocument();
 
     expect(screen.queryByRole("dialog", { name: "添加 Emby" })).not.toBeInTheDocument();
@@ -45,7 +44,7 @@ describe("Emby 面板", () => {
   });
 
   it("删除收进更多菜单，同步不在配置里触发", async () => {
-    renderTab("emby", { "/api/v1/servers": [], "/api/v1/library-mappings": [] });
+    renderPanel(<Emby />, { "/api/v1/servers": [], "/api/v1/library-mappings": [] });
     expect(await screen.findByText("尚未配置 Emby")).toBeInTheDocument();
 
     // 同步是运行动作，配置中心只留个指路的链接，真正触发在「计划与维护」。
@@ -56,7 +55,7 @@ describe("Emby 面板", () => {
   });
 
   it("没读取媒体库之前也看得见已保存的分类映射", async () => {
-    renderTab("emby", {
+    renderPanel(<Emby />, {
       "/api/v1/servers": [server],
       "/api/v1/library-mappings": [
         { serverId: "s1", category: "电影", libraryId: "l1", libraryName: "电影库" },
@@ -83,7 +82,7 @@ describe("Telegram 频道面板", () => {
   };
 
   it("添加频道收在弹窗里，账号与频道不再五五分栏", async () => {
-    renderTab("telegram", authorized);
+    renderPanel(<TelegramChannels />, authorized);
     expect(await screen.findByText("资源频道")).toBeInTheDocument();
 
     expect(document.querySelectorAll(".two-column")).toHaveLength(0);
@@ -96,7 +95,7 @@ describe("Telegram 频道面板", () => {
   });
 
   it("移除收进更多菜单，索引与访问码只留统计不留触发", async () => {
-    renderTab("telegram", authorized);
+    renderPanel(<TelegramChannels />, authorized);
     expect(await screen.findByText("资源频道")).toBeInTheDocument();
 
     expect(screen.queryByRole("button", { name: "移除" })).not.toBeInTheDocument();

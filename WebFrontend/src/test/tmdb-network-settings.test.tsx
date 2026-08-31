@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { SettingsPage } from "../pages/SettingsPage";
+import { RuntimeSettings } from "../pages/configRuntime";
 
 const baseSettings = {
   tempDir: "/temp",
@@ -35,8 +35,8 @@ function renderNetworkTab(settings: Record<string, unknown>) {
   vi.stubGlobal("fetch", fetchMock);
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={["/settings?tab=network"]}>
-        <SettingsPage />
+      <MemoryRouter initialEntries={["/config?tab=network"]}>
+        <RuntimeSettings tab="network" />
       </MemoryRouter>
     </QueryClientProvider>,
   );

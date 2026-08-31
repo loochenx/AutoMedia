@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { IntegrationsPage } from "../pages/IntegrationsPage";
+import { Drives } from "../pages/configServices";
 
 const drive = {
   id: "d1",
@@ -29,8 +29,8 @@ function renderPanel(drives: unknown[]) {
   }));
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={["/integrations?tab=115"]}>
-        <IntegrationsPage />
+      <MemoryRouter initialEntries={["/config?tab=115"]}>
+        <Drives />
       </MemoryRouter>
     </QueryClientProvider>,
   );

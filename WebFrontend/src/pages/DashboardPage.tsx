@@ -110,7 +110,7 @@ export function DashboardPage() {
             <strong>需处理</strong>
             <p>{priorityItems.join(" · ")}</p>
           </div>
-          <button onClick={() => navigate(hasCredentialIssue ? "/config?section=services&tab=115" : "/jobs")}>
+          <button onClick={() => navigate(hasCredentialIssue ? "/config?tab=115" : "/jobs")}>
             {hasCredentialIssue ? "更新 Cookie" : "前往处理"}
           </button>
         </section>

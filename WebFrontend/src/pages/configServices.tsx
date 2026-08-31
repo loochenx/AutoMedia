@@ -1,19 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, LogOut, Plus, QrCode, RefreshCw } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { api, patch, post } from "../api";
-import { ActionNotice, Dialog, Empty, ErrorState, Loading, MoreMenu, PageHeader, Status, useConfirm } from "../components/UI";
+import { ActionNotice, Dialog, Empty, ErrorState, Loading, MoreMenu, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import { operationName } from "../uiLabels";
-
-const tabs = [
-  ["115", "115 网盘"],
-  ["emby", "Emby 与分类映射"],
-  ["pansou", "PanSou"],
-  ["telegram", "Telegram 资源账号与频道"],
-  ["bot", "Telegram Bot 入库通知"],
-] as const;
 
 function indexStateLabel(value?: string) {
   return ({
@@ -71,36 +63,7 @@ const qrApps = [
   ["linux", "Linux"],
 ] as const;
 
-export function IntegrationsPage({ embedded = false }: { embedded?: boolean }) {
-  const [params, setParams] = useSearchParams();
-  const active = params.get("tab") || "115";
-  const selectTab = (id: string) => {
-    setParams((current) => {
-      const next = new URLSearchParams(current);
-      next.set("tab", id);
-      return next;
-    });
-  };
-  return (
-    <>
-      {!embedded && <PageHeader title="服务连接" />}
-      <div className="tabs">
-        {tabs.map(([id, label]) => (
-          <button key={id} className={active === id ? "active" : ""} onClick={() => selectTab(id)}>
-            {label}
-          </button>
-        ))}
-      </div>
-      {active === "115" && <Drives />}
-      {active === "emby" && <Emby />}
-      {active === "pansou" && <Pansou />}
-      {active === "telegram" && <TelegramSource />}
-      {active === "bot" && <TelegramBot />}
-    </>
-  );
-}
-
-function Drives() {
+export function Drives() {
   const client = useQueryClient();
   const action = useActionFeedback();
   const confirmation = useConfirm();
@@ -215,7 +178,7 @@ function Drives() {
   );
 }
 
-function Emby() {
+export function Emby() {
   const client = useQueryClient();
   const action = useActionFeedback();
   const confirmation = useConfirm();
@@ -345,7 +308,7 @@ function MappingManager({ servers }: { servers: any[] }) {
   );
 }
 
-function Pansou() {
+export function Pansou() {
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => api<any>("/api/v1/settings") });
   const action = useActionFeedback();
   const confirmation = useConfirm();
@@ -382,49 +345,41 @@ function Pansou() {
   );
 }
 
-function TelegramSource() {
+// 登录态和频道健康度过去挤在同一个徽标里：账号明明登着，徽标却写「频道同步
+// 异常」——问的是「我登上了吗」，答的是别的事。拆成两页之后各说各的。
+const TELEGRAM_STATUS_LABELS: Record<string, string> = { logged_out: "未登录", connecting: "正在连接", pending: "等待扫码", waiting_scan: "等待扫码", waiting_confirm: "等待确认", needs_2fa: "需要两步验证", password_required: "需要两步验证", completed: "已登录", authorized: "已登录", expired: "二维码已过期", failed: "登录失败" };
+
+function useTelegramAccount() {
+  const account = useQuery({ queryKey: ["telegram-account"], queryFn: () => api<any>("/api/v1/telegram/account"), refetchInterval: () => document.hidden ? false : 3000 });
+  return { account, authorized: ["authorized", "completed"].includes(account.data?.status) };
+}
+
+export function TelegramAccount() {
   const client = useQueryClient();
   const action = useActionFeedback();
-  const confirmation = useConfirm();
-  const account = useQuery({ queryKey: ["telegram-account"], queryFn: () => api<any>("/api/v1/telegram/account"), refetchInterval: () => document.hidden ? false : 3000 });
-  const authorized = ["authorized", "completed"].includes(account.data?.status);
-  const channels = useQuery({ queryKey: ["telegram-channels"], queryFn: () => api<any[]>("/api/v1/telegram/channels"), enabled: authorized });
-  const recentIndex = useQuery({ queryKey: ["telegram-recent-index"], queryFn: () => api<any>("/api/v1/telegram/index/status"), enabled: authorized, refetchInterval: () => document.hidden ? false : 3000 });
-  const accessCodeBackfill = useQuery({ queryKey: ["telegram-access-codes"], queryFn: () => api<any>("/api/v1/telegram/access-codes/status"), enabled: authorized, refetchInterval: () => document.hidden ? false : 3000 });
-  const accessCodeReconcile = useQuery({ queryKey: ["telegram-access-code-reconcile"], queryFn: () => api<any>("/api/v1/telegram/access-codes/reconcile/status"), enabled: authorized, refetchInterval: () => document.hidden ? false : 3000 });
+  const { account, authorized } = useTelegramAccount();
   const [qrNonce, setQrNonce] = useState(0);
   const [qrImageError, setQrImageError] = useState("");
-  const [addingChannel, setAddingChannel] = useState(false);
-  const statusLabels: Record<string, string> = { logged_out: "未登录", connecting: "正在连接", pending: "等待扫码", waiting_scan: "等待扫码", waiting_confirm: "等待确认", needs_2fa: "需要两步验证", password_required: "需要两步验证", completed: "已登录", authorized: "已登录", expired: "二维码已过期", failed: "登录失败" };
-  const channelHealthLabels: Record<string, string> = { ok: "频道正常", retrying: "频道重试中", error: "频道同步异常" };
-  const channelStateLabels: Record<string, string> = { available: "正常", retrying: "重试中", error: "异常" };
-  const channelHealth = account.data?.channelHealth || "ok";
-  const hasChannelHealth = Boolean(account.data && Object.prototype.hasOwnProperty.call(account.data, "channelHealth"));
-  const accountStatusValue = !authorized ? (account.data?.status === "failed" ? "failed" : "warning") : channelHealth === "error" ? "failed" : channelHealth === "retrying" ? "warning" : "ok";
-  const accountStatusLabel = !authorized ? (statusLabels[account.data?.status] || "未知状态") : hasChannelHealth ? channelHealthLabels[channelHealth] || "频道状态未知" : statusLabels[account.data?.status] || "已登录";
-  const enabledCount = channels.data?.filter((channel) => channel.enabled).length || 0;
   const startQr = () => void action.run(async () => {
     const result = await post("/api/v1/telegram/auth/qr");
     setQrImageError(""); setQrNonce(Date.now());
     await account.refetch();
     return result;
   });
+  const statusLabels = TELEGRAM_STATUS_LABELS;
   return (
-    // 账号面板只有一个状态和一个按钮，频道面板要装统计、频道列表和每行三个操作。
-    // 五五分栏会把频道行挤成竖排，所以改成上下两块，宽度让给需要的一块。
     <div className="panel-stack">
-      {confirmation.element}
       <section className="panel">
-        <div className="panel-head"><h2>Telegram 资源账号</h2><Status value={accountStatusValue} label={accountStatusLabel} /></div>
+        <div className="panel-head">
+          <h2>Telegram 资源账号</h2>
+          <Status
+            value={authorized ? "ok" : account.data?.status === "failed" ? "failed" : "warning"}
+            label={statusLabels[account.data?.status] || (authorized ? "已登录" : "未知状态")}
+          />
+        </div>
         {account.isLoading ? <Loading /> : account.error ? <ErrorState error={account.error} /> : authorized ? (
           <div className="detail-stack">
-            {channelHealth !== "ok" && (
-              <p className="form-hint">
-                {channelHealth === "retrying"
-                  ? `${account.data?.channelRetryingCount || 0} 个频道等待自动重试${account.data?.nextRetryAt ? ` · ${new Date(account.data.nextRetryAt).toLocaleString("zh-CN")}` : ""}`
-                  : `${account.data?.channelErrorCount || 0} 个频道不可访问`}
-              </p>
-            )}
+            <p className="form-hint">这个账号只用来读频道里的分享链接，不会发消息。频道列表在「资源频道」里维护。</p>
             <div className="button-row">
               <button className="danger" disabled={action.busy} onClick={() => void action.run(async () => {
                 const result = await post("/api/v1/telegram/auth/logout");
@@ -448,15 +403,46 @@ function TelegramSource() {
         )}
         <ActionNotice feedback={action.feedback} />
       </section>
+    </div>
+  );
+}
+
+export function TelegramChannels() {
+  const client = useQueryClient();
+  const action = useActionFeedback();
+  const confirmation = useConfirm();
+  const { account, authorized } = useTelegramAccount();
+  const channels = useQuery({ queryKey: ["telegram-channels"], queryFn: () => api<any[]>("/api/v1/telegram/channels"), enabled: authorized });
+  const recentIndex = useQuery({ queryKey: ["telegram-recent-index"], queryFn: () => api<any>("/api/v1/telegram/index/status"), enabled: authorized, refetchInterval: () => document.hidden ? false : 3000 });
+  const accessCodeBackfill = useQuery({ queryKey: ["telegram-access-codes"], queryFn: () => api<any>("/api/v1/telegram/access-codes/status"), enabled: authorized, refetchInterval: () => document.hidden ? false : 3000 });
+  const accessCodeReconcile = useQuery({ queryKey: ["telegram-access-code-reconcile"], queryFn: () => api<any>("/api/v1/telegram/access-codes/reconcile/status"), enabled: authorized, refetchInterval: () => document.hidden ? false : 3000 });
+  const [addingChannel, setAddingChannel] = useState(false);
+  const channelStateLabels: Record<string, string> = { available: "正常", retrying: "重试中", error: "异常" };
+  const channelHealthLabels: Record<string, string> = { ok: "频道正常", retrying: "频道重试中", error: "频道同步异常" };
+  const channelHealth = account.data?.channelHealth || "ok";
+  const enabledCount = channels.data?.filter((channel) => channel.enabled).length || 0;
+  return (
+    <div className="panel-stack">
+      {confirmation.element}
       <section className="panel">
         <div className="panel-head">
           <h2>频道白名单</h2>
           <div className="button-row">
             <span className="muted">{enabledCount} 已启用</span>
+            <Status value={channelHealth === "error" ? "failed" : channelHealth === "retrying" ? "warning" : "ok"} label={channelHealthLabels[channelHealth] || "频道状态未知"} />
             <button className="primary" disabled={!authorized} onClick={() => setAddingChannel(true)}><Plus size={16} />添加频道</button>
           </div>
         </div>
-        {!authorized ? <Empty>请先登录</Empty> : <>
+        {channelHealth !== "ok" && (
+          <p className="form-hint">
+            {channelHealth === "retrying"
+              ? `${account.data?.channelRetryingCount || 0} 个频道等待自动重试${account.data?.nextRetryAt ? ` · ${new Date(account.data.nextRetryAt).toLocaleString("zh-CN")}` : ""}`
+              : `${account.data?.channelErrorCount || 0} 个频道不可访问`}
+          </p>
+        )}
+        {!authorized ? (
+          <Empty hint="频道要用 Telegram 账号去读，先在「Telegram 账号」里扫码登录。">请先登录</Empty>
+        ) : <>
           <div className="detail-stack">
             {/* 触发搬去了「计划与维护」，进度留在这儿：状态贴着被观察的对象
                 才有用，能触发的入口则只该有一个。名字也从那边取，免得同一件事
@@ -833,7 +819,7 @@ function TwoFactor({ onDone }: { onDone: () => void | Promise<void> }) {
   );
 }
 
-function TelegramBot() {
+export function TelegramBot() {
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => api<any>("/api/v1/settings") });
   const action = useActionFeedback();
   const confirmation = useConfirm();

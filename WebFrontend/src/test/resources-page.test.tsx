@@ -70,7 +70,7 @@ describe("资源检索读模型", () => {
     expect(screen.getByText("274")).toBeInTheDocument();
     expect(screen.getByText("3")).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("Telegram 同步异常");
-    expect(screen.getByRole("button", { name: "检查 Telegram" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "检查资源频道" })).toBeInTheDocument();
     expect(screen.getByRole("columnheader", { name: "资源" })).toBeInTheDocument();
     expect(screen.getAllByText("花开锦绣（2026）· S01E01-E10").length).toBeGreaterThan(0);
     expect(screen.queryByText("全部访问码")).not.toBeInTheDocument();

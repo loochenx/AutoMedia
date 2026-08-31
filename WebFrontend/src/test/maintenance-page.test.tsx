@@ -158,7 +158,7 @@ describe("计划与维护", () => {
     expect(telegram.getByText("Telegram 未登录")).toBeTruthy();
     expect(telegram.getByRole("button", { name: "立即运行" })).toBeDisabled();
     expect(telegram.getByRole("link", { name: "去登录" }).getAttribute("href"))
-      .toBe("/config?section=services&tab=telegram");
+      .toBe("/config?tab=telegram");
   });
 
   // 孤儿清单是报表不是作业，以前混在任务中心的作业菜单里。

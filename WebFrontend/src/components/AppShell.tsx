@@ -46,7 +46,7 @@ const groups = [
   {
     label: "配置",
     items: [
-      { to: "/config?section=services&tab=115", label: "配置中心", icon: Boxes },
+      { to: "/config?tab=115", label: "配置中心", icon: Boxes },
     ],
   },
 ];

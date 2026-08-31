@@ -260,6 +260,18 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .episode > p { margin: 0; color: var(--muted); }
 .episode-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-1); }
 .episode-actions button { padding: var(--s-2) var(--s-3); font-size: var(--fs-1); }
+/* 配置中心的目录竖着排：九个分区横着放在 390pt 上必定溢出，而横向溢出是没
+   有提示的——上一版第 4 项只露出一个「T」，第 5 项根本不存在。 */
+.config-layout { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: var(--s-6); align-items: start; }
+.config-nav-toggle { display: none; }
+.config-nav-list { display: grid; gap: var(--s-2); }
+.config-nav section { display: grid; gap: var(--s-1); }
+.config-nav section + section { margin-top: var(--s-5); }
+.config-nav p { margin: 0 0 var(--s-2); padding-left: var(--s-3); color: var(--muted-2); font-size: var(--fs-1); letter-spacing: 0.08em; }
+.config-nav button { justify-content: flex-start; width: 100%; padding: var(--s-3); border: 0; background: transparent; color: var(--muted); font-size: var(--fs-3); text-align: left; }
+.config-nav button.active { background: var(--raised); color: var(--text); font-weight: 600; }
+.config-panel { min-width: 0; }
+
 .tabs { display: flex; gap: var(--s-2); margin-bottom: var(--s-5); padding: var(--s-2); overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--well); }
 .tabs button { flex: 1; min-width: max-content; border: 0; background: transparent; }
 /* 四段固定分类，等宽铺满。以前这排按钮会横向滚动，是因为每个按钮下面那行
@@ -481,8 +493,7 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .inline-error { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); padding: var(--s-4); border: 1px solid var(--danger-line); border-radius: var(--r-2); color: var(--danger-fg); background: var(--danger-bg); }
 .inline-error p { margin: 0; }
 .inline-error button { flex: none; }
-.security-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--s-3); }
-.security-grid > div { display: flex; justify-content: space-between; padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
+.credential-state { display: flex; justify-content: space-between; gap: var(--s-4); padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); font-size: var(--fs-2); }
 .text-success { color: var(--success); }
 .text-warning { color: var(--warning); }
 .log-view { overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -554,6 +565,11 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
   .poster-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-4); }
   .media-row { align-items: flex-start; }.media-main { grid-template-columns: 1fr auto; }.media-main > button { grid-column: 1 / -1; }.episode-progress { white-space: normal; }
   .job-card { align-items: stretch; flex-direction: column; }.job-actions { justify-content: flex-end; }
+  /* 手机上目录折进标题里：展开才是一列，收起时只留当前分区那一行。 */
+  .config-layout { grid-template-columns: 1fr; gap: var(--s-5); }
+  .config-nav-toggle { display: flex; align-items: center; justify-content: space-between; width: 100%; border: 1px solid var(--line); border-radius: var(--r-1); background: var(--raised); color: var(--text); font-weight: 600; }
+  .config-nav .config-nav-list { display: none; }
+  .config-nav.open .config-nav-list { display: grid; margin-top: var(--s-3); }
   .resource-filters { grid-template-columns: 1fr 1fr; }.resource-filters .filter-search { grid-column: 1 / -1; }
   .resource-table-wrap { display: none; }
   .resource-mobile-list { display: grid; gap: var(--s-3); }

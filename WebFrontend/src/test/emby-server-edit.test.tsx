@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { IntegrationsPage } from "../pages/IntegrationsPage";
+import { Emby } from "../pages/configServices";
 
 const server = {
   id: "FnEmby",
@@ -29,8 +29,8 @@ function renderPanel() {
   vi.stubGlobal("fetch", fetchMock);
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={["/integrations?tab=emby"]}>
-        <IntegrationsPage />
+      <MemoryRouter initialEntries={["/config?tab=emby"]}>
+        <Emby />
       </MemoryRouter>
     </QueryClientProvider>,
   );

@@ -42,7 +42,7 @@ describe("刮削入口", () => {
 
   it("运行设置里不再有库级维护按钮", async () => {
     stubFetch({ "/api/v1/settings": {}, "/api/v1/drives": [] });
-    wrap(<ConfigurationPage />, "/config?section=runtime&tab=paths");
+    wrap(<ConfigurationPage />, "/config?tab=paths");
 
     await screen.findByText("115 临时目录");
     // 这两个动作排的是作业，归「计划与维护」。

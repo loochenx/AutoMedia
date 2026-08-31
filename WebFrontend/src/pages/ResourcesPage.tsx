@@ -103,7 +103,7 @@ export function ResourcesPage() {
             Telegram 同步异常
             {stats.data?.latestResourceAt ? `，资源更新停留在 ${shortDateTime(stats.data.latestResourceAt)}` : ""}
           </div>
-          <button type="button" onClick={() => navigate("/config?section=services&tab=telegram")}>检查 Telegram</button>
+          <button type="button" onClick={() => navigate("/config?tab=channels")}>检查资源频道</button>
         </aside>
       )}
       {stats.error && <ErrorState error={stats.error} />}

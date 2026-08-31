@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { SettingsPage } from "../pages/SettingsPage";
+import { RuntimeSettings } from "../pages/configRuntime";
 
 const baseSettings = {
   tempDir: "/temp",
@@ -30,8 +30,8 @@ function renderResourcesTab() {
   }));
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={["/settings?tab=resources"]}>
-        <SettingsPage />
+      <MemoryRouter initialEntries={["/config?tab=resources"]}>
+        <RuntimeSettings tab="resources" />
       </MemoryRouter>
     </QueryClientProvider>,
   );

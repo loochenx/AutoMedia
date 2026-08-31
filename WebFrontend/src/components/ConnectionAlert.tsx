@@ -84,7 +84,7 @@ export function ConnectionAlert() {
       <div>{message}</div>
       <button
         type="button"
-        onClick={() => navigate("/config?section=services&tab=115")}
+        onClick={() => navigate("/config?tab=115")}
       >
         更新 Cookie
       </button>

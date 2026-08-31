@@ -3,7 +3,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { SettingsPage } from "../pages/SettingsPage";
+import { RuntimeSettings, RuntimeTab } from "../pages/configRuntime";
 
 const baseSettings = {
   tempDir: "/temp",
@@ -24,7 +24,7 @@ function response(payload: unknown) {
   });
 }
 
-function renderTab(tab: string) {
+function renderTab(tab: RuntimeTab) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const path = String(input).split("?")[0];
     if (path === "/api/v1/settings") return response(baseSettings);
@@ -33,8 +33,8 @@ function renderTab(tab: string) {
   }));
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={[`/settings?tab=${tab}`]}>
-        <SettingsPage />
+      <MemoryRouter initialEntries={[`/config?tab=${tab}`]}>
+        <RuntimeSettings tab={tab} />
       </MemoryRouter>
     </QueryClientProvider>,
   );

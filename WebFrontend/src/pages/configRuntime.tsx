@@ -1,14 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { FolderOpen, RefreshCw, Save } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { api, patch, post } from "../api";
 import { CloudFolderPicker } from "../components/CloudFolderPicker";
-import { ActionNotice, ErrorState, FormSection, Loading, PageHeader, SwitchField } from "../components/UI";
+import { ActionNotice, ErrorState, FormSection, Loading, SwitchField } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import { tmdbHostLabel, tmdbHostOptions } from "../uiLabels";
 
-const tabs = [["paths","基础路径"],["network","网络与代理"],["resources","资源策略"],["security","安全状态"]] as const;
 // 这三档决定的是「MediaAuto 自己会不会去检索」，手动预热按钮不受它约束。
 const prewarmHints: Record<string, string> = {
   subscriptions: "Emby 同步发现新缺集、以及新建订阅之后，都会自动去 PanSou 找一遍资源。",
@@ -21,10 +20,9 @@ const editableSettings = [
   "httpProxy", "embyBaseURL", "tmdbAPIBaseURL", "tmdbUseProxy", "resourcePrewarmScope", "organizeDedupeRule",
 ];
 
-export function SettingsPage({ embedded = false }: { embedded?: boolean }) {
-  const [params, setParams] = useSearchParams();
-  const requestedTab = params.get("tab");
-  const active = tabs.some(([id]) => id === requestedTab) ? requestedTab! : "paths";
+export type RuntimeTab = "paths" | "network" | "resources";
+
+export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => api<any>("/api/v1/settings") });
   const drives = useQuery({ queryKey: ["drives"], queryFn: () => api<any[]>("/api/v1/drives") });
   const [form, setForm] = useState<Record<string, any>>({});
@@ -68,42 +66,24 @@ export function SettingsPage({ embedded = false }: { embedded?: boolean }) {
   };
   if (settings.isLoading) return <Loading />;
   if (settings.error) return <ErrorState error={settings.error} />;
-  const selectTab = (id: string) => {
-    setParams((current) => {
-      const next = new URLSearchParams(current);
-      next.set("tab", id);
-      return next;
-    });
-  };
   return (
     <>
-      {!embedded && <PageHeader title="运行设置" />}
-      <div className="tabs">
-        {tabs.map(([id, label]) => (
-          <button className={active === id ? "active" : ""} key={id} onClick={() => selectTab(id)}>{label}</button>
-        ))}
-      </div>
       <form className="panel settings-form" onSubmit={save}>
-        {active === "paths" && (
+        {tab === "paths" && (
           <PathsTab form={form} set={set} canChoose115Folder={canChoose115Folder} drivesLoading={drives.isLoading} onPick={setPicking} />
         )}
-        {active === "network" && <NetworkTab form={form} set={set} />}
-        {active === "resources" && <ResourcesTab form={form} set={set} />}
-        {active === "security" && <SecurityTab form={form} />}
-        {active !== "security" && (
-          <>
-            {addressStale && (
-              <div className="form-callout" role="status">
-                <p>已生成的 STRM 仍指向旧地址，重建之后才能播放。</p>
-                <button type="button" disabled={action.busy} onClick={rebuildStrm}><RefreshCw size={16} />立即重建 STRM</button>
-              </div>
-            )}
-            <div className="form-footer">
-              <ActionNotice feedback={action.feedback} />
-              <button className="primary" disabled={action.busy || !Object.keys(changes).length}><Save size={16} />保存设置</button>
-            </div>
-          </>
+        {tab === "network" && <NetworkTab form={form} set={set} />}
+        {tab === "resources" && <ResourcesTab form={form} set={set} />}
+        {addressStale && (
+          <div className="form-callout" role="status">
+            <p>已生成的 STRM 仍指向旧地址，重建之后才能播放。</p>
+            <button type="button" disabled={action.busy} onClick={rebuildStrm}><RefreshCw size={16} />立即重建 STRM</button>
+          </div>
         )}
+        <div className="form-footer">
+          <ActionNotice feedback={action.feedback} />
+          <button className="primary" disabled={action.busy || !Object.keys(changes).length}><Save size={16} />保存设置</button>
+        </div>
       </form>
       {picking && (
         <CloudFolderPicker
@@ -129,7 +109,7 @@ function PathsTab({ form, set, canChoose115Folder, drivesLoading, onPick }: TabP
         <CloudPathField label="115 临时目录" value={form.tempDir} disabled={!canChoose115Folder} onChoose={() => onPick("tempDir")} onClear={() => set("tempDir", "")} />
         <CloudPathField label="115 媒体目录" value={form.targetDir} disabled={!canChoose115Folder} onChoose={() => onPick("targetDir")} onClear={() => set("targetDir", "")} />
         {!canChoose115Folder && !drivesLoading && (
-          <p className="form-hint">请先在 <Link to="/config?section=services&tab=115">配置中心</Link> 配置默认 115 云盘。</p>
+          <p className="form-hint">请先在 <Link to="/config?tab=115">115 网盘</Link> 里添加默认云盘。</p>
         )}
       </FormSection>
       <FormSection title="本地与外部地址" hint="STRM 文件写在本地根目录，文件里的播放链接指向公开重定向地址。">
@@ -146,8 +126,12 @@ function NetworkTab({ form, set }: TabProps) {
       <FormSection title="出站代理" hint="供 TMDB、Telegram 等外部请求使用。">
         <Field label="HTTP 代理" value={form.httpProxy} onChange={(value) => set("httpProxy", value)} placeholder="留空不使用" />
       </FormSection>
+      {/* 凭证状态原本挤在一个「安全状态」页签里：四个只读徽章排成一排，离
+          各自的设置都很远，而其中三个在服务连接的对应页里还各有一份。TMDB
+          这一份没有别处可去，就贴在 TMDB 自己的设置上——就近显示才有用。 */}
       <FormSection title="TMDB 元数据">
         <div className="field-group">
+          <Security label="TMDB API Key" configured={form.tmdbAPIKeyConfigured} />
           <TmdbHostField
             label="TMDB 接口地址"
             value={form.tmdbAPIBaseURL}
@@ -165,7 +149,7 @@ function NetworkTab({ form, set }: TabProps) {
           <p className="form-hint">填写后，外网播放会直接连网盘 CDN，不再经 NAS 中转。容器内请填宿主机地址，例如 http://172.17.0.1:8096。</p>
         </div>
       </FormSection>
-      <p className="form-hint">PanSou 地址与 Token 在 <Link to="/config?section=services&tab=pansou">服务连接</Link> 里配置，那里可以直接测试连通性。</p>
+      <p className="form-hint">PanSou 地址与 Token 在 <Link to="/config?tab=pansou">PanSou</Link> 里配置，那里可以直接测试连通性。</p>
     </>
   );
 }
@@ -203,17 +187,6 @@ function ResourcesTab({ form, set }: TabProps) {
   );
 }
 
-function SecurityTab({ form }: { form: Record<string, any> }) {
-  return (
-    <div className="security-grid">
-      <Security label="TMDB API Key" configured={form.tmdbAPIKeyConfigured} />
-      <Security label="PanSou Token" configured={form.pansouTokenConfigured} />
-      <Security label="Telegram API" configured={form.telegramUserAPIConfigured} />
-      <Security label="Telegram Bot" configured={form.tgBotTokenConfigured} />
-    </div>
-  );
-}
-
 function Field({ label, value, onChange, placeholder }: { label: string; value?: string | null; onChange: (value: string) => void; placeholder?: string }) {
   return <label>{label}<input value={value || ""} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} /></label>;
 }
@@ -224,6 +197,8 @@ function TmdbHostField({ label, value, options, onChange }: { label: string; val
 function CloudPathField({ label, value, disabled, onChoose, onClear }: { label: string; value?: string | null; disabled: boolean; onChoose: () => void; onClear: () => void }) {
   return <div className="cloud-path-field"><span>{label}</span><strong className={value ? "" : "text-warning"}>{value || "未选择"}</strong><div><button type="button" disabled={disabled} onClick={onChoose}><FolderOpen size={16} />选择目录</button>{value && <button type="button" className="quiet" onClick={onClear}>清除</button>}</div></div>;
 }
+// 密钥本身在界面上永远不出现，能说的只有「配没配」——所以它是一行状态，
+// 不是一个输入框。
 function Security({ label, configured }: { label: string; configured: boolean }) {
-  return <div><span>{label}</span><strong className={configured ? "text-success" : "text-warning"}>{configured ? "已安全配置" : "未配置"}</strong></div>;
+  return <div className="credential-state"><span>{label}</span><strong className={configured ? "text-success" : "text-warning"}>{configured ? "已安全配置" : "未配置"}</strong></div>;
 }

@@ -142,7 +142,7 @@ export function MaintenancePage() {
                           <>
                             <Status value="failed" label={operation.unavailableReason || "暂不可用"} />
                             {operation.requires === "telegram" && (
-                              <Link className="button-link" to="/config?section=services&tab=telegram">去登录</Link>
+                              <Link className="button-link" to="/config?tab=telegram">去登录</Link>
                             )}
                           </>
                         )}

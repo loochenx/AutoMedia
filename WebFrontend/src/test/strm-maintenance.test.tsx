@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { JobsPage } from "../pages/JobsPage";
 import { MaintenancePage } from "../pages/MaintenancePage";
-import { SettingsPage } from "../pages/SettingsPage";
+import { RuntimeSettings } from "../pages/configRuntime";
 
 type Call = { path: string; method: string; body: string | null };
 
@@ -91,7 +91,7 @@ describe("STRM 维护入口", () => {
       "/api/v1/settings": { redirectBaseURL: "http://old.example.com" },
       "/api/v1/drives": [],
     });
-    wrap(<SettingsPage />, "/config?section=runtime&tab=paths");
+    wrap(<RuntimeSettings tab="paths" />, "/config?tab=paths");
 
     const field = await screen.findByLabelText("公开重定向地址");
     fireEvent.change(field, { target: { value: "https://new.example.com" } });

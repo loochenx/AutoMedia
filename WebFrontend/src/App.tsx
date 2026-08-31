@@ -2,7 +2,7 @@ import { Navigate, Route, Routes, useSearchParams } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
 import { LoginPage, useAuth } from "./contexts/AuthContext";
 import { DashboardPage } from "./pages/DashboardPage";
-import { ConfigurationPage } from "./pages/ConfigurationPage";
+import { ConfigurationPage, legacyConfigPath } from "./pages/ConfigurationPage";
 import { JobDetailPage } from "./pages/JobDetailPage";
 import { JobsPage } from "./pages/JobsPage";
 import { LibraryPage } from "./pages/LibraryPage";
@@ -35,23 +35,20 @@ export function App() {
         <Route path="/resources" element={<ResourcesPage />} />
         <Route path="/resources/:resourceId" element={<ResourceDetailPage />} />
         <Route path="/config" element={<ConfigurationPage />} />
-        <Route path="/integrations" element={<LegacyConfigurationRedirect section="services" defaultTab="115" />} />
+        <Route path="/integrations" element={<LegacyConfigurationRedirect fallback="115" />} />
         <Route path="/maintenance" element={<MaintenancePage />} />
         {/* 「自动化」升级成「计划与维护」后地址跟着改，旧地址还在书签里。 */}
         <Route path="/automations" element={<Navigate to="/maintenance" replace />} />
         {/* 运行日志并进任务中心成了一个页签，旧地址还在书签和历史里。 */}
         <Route path="/logs" element={<Navigate to="/jobs?view=logs" replace />} />
-        <Route path="/settings" element={<LegacyConfigurationRedirect section="runtime" defaultTab="paths" />} />
+        <Route path="/settings" element={<LegacyConfigurationRedirect fallback="paths" />} />
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>
     </AppShell>
   );
 }
 
-function LegacyConfigurationRedirect({ section, defaultTab }: { section: "services" | "runtime"; defaultTab: string }) {
+function LegacyConfigurationRedirect({ fallback }: { fallback: string }) {
   const [params] = useSearchParams();
-  const next = new URLSearchParams(params);
-  next.set("section", section);
-  if (!next.get("tab")) next.set("tab", defaultTab);
-  return <Navigate replace to={`/config?${next.toString()}`} />;
+  return <Navigate replace to={legacyConfigPath(params.get("tab"), fallback)} />;
 }
