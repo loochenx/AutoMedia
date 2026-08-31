@@ -1,0 +1,173 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { SubscriptionDetailPage } from "../pages/SubscriptionDetailPage";
+
+function response(payload: unknown) {
+  return new Response(JSON.stringify(payload), {
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+const episodes = [
+  { season: 1, episode: 1, status: "completed", taskId: "task-1" },
+  { season: 1, episode: 2, status: "completed", taskId: "task-2" },
+  { season: 1, episode: 3, status: "transferring", taskId: "task-3" },
+  { season: 1, episode: 4, status: "not_aired" },
+  { season: 2, episode: 1, status: "awaiting_selection", taskId: "task-21", canSelectCandidate: true },
+  { season: 2, episode: 2, status: "not_in_library" },
+];
+
+const detail = { id: "sub-1", title: "将夜", enabled: true, episodes };
+
+function Search() {
+  return <output>{useLocation().search}</output>;
+}
+
+function renderPage(entry: string, data: unknown = detail) {
+  vi.stubGlobal("fetch", vi.fn(async () => response(data)));
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    value: vi.fn(), configurable: true, writable: true,
+  });
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={[entry]}>
+        <Routes>
+          <Route path="/subscriptions/:subscriptionId" element={<SubscriptionDetailPage />} />
+        </Routes>
+        <Search />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+const shown = () => Array.from(
+  document.querySelectorAll("[data-episode]"),
+  (node) => node.getAttribute("data-episode"),
+);
+const filter = (label: string) => fireEvent.click(
+  within(screen.getByRole("group", { name: "分集筛选" })).getByRole("button", { name: label }),
+);
+
+describe("分集网格", () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  // 排查「E275 到 E284 为什么失败」应该是一次点击，不是从头滚十五屏。
+  it("有需要处理的就默认落在那一档，其余的集不铺出来", async () => {
+    renderPage("/subscriptions/sub-1");
+    expect(await screen.findByText("S02E01")).toBeInTheDocument();
+    expect(shown()).toEqual(["2x1"]);
+  });
+
+  it("没有需要处理的分集时默认摊开全部", async () => {
+    renderPage("/subscriptions/sub-1", {
+      ...detail,
+      episodes: [{ season: 1, episode: 1, status: "completed", taskId: "task-1" }],
+    });
+    expect(await screen.findByText("S01E01")).toBeInTheDocument();
+    expect(shown()).toEqual(["1x1"]);
+  });
+
+  // 任务链接指名要看某一集，不能被默认筛选挡在外面。
+  it("带着分集参数进来时不预筛，指名的那一集一定在", async () => {
+    renderPage("/subscriptions/sub-1?episode=1x1");
+    expect(await screen.findByText("S01E01")).toBeInTheDocument();
+    expect(shown()).toEqual(["1x1", "1x2", "1x3", "1x4", "2x1", "2x2"]);
+  });
+
+  it("四档各归各的，选中的那一档写进地址", async () => {
+    renderPage("/subscriptions/sub-1?ep=all");
+    expect(await screen.findByText("S01E01")).toBeInTheDocument();
+
+    filter("已入库");
+    expect(shown()).toEqual(["1x1", "1x2"]);
+    expect(screen.getByRole("status").textContent).toContain("ep=library");
+
+    filter("进行中");
+    expect(shown()).toEqual(["1x3"]);
+
+    filter("未入库");
+    expect(shown()).toEqual(["1x4", "2x2"]);
+
+    filter("需要处理");
+    expect(shown()).toEqual(["2x1"]);
+  });
+
+  it("多季时按季折叠，需要动手的那一季默认摊开", async () => {
+    renderPage("/subscriptions/sub-1?ep=all");
+    await screen.findByText("S01E01");
+
+    const seasons = Array.from(document.querySelectorAll("details.episode-season"));
+    expect(seasons.map((node) => node.querySelector("strong")?.textContent?.trim()))
+      .toEqual(["第 1 季", "第 2 季"]);
+    expect(seasons.map((node) => (node as HTMLDetailsElement).open)).toEqual([false, true]);
+    expect(seasons[1].querySelector("summary > span")?.textContent).toBe("2 集 · 需处理 1");
+  });
+
+  it("只有一季时不套折叠层——一部剧折一次没有意义", async () => {
+    renderPage("/subscriptions/sub-1", {
+      ...detail,
+      episodes: [{ season: 1, episode: 1, status: "completed", taskId: "task-1" }],
+    });
+    await screen.findByText("S01E01");
+    expect(document.querySelectorAll("details.episode-season")).toHaveLength(0);
+  });
+
+  // 一张失败卡以前有正常卡片的三倍高，一屏里就再也看不见别的集了。
+  it("失败说明卡面只留第一句，全文收进展开层", async () => {
+    const long = "转存失败：分享链接已经失效，或者提取码不对。可以先在资源库里检测这条链接，再决定要不要换一个来源重试。";
+    renderPage("/subscriptions/sub-1", {
+      ...detail,
+      episodes: [{
+        season: 1, episode: 9, status: "failed", taskId: "task-9", canRetry: true,
+        failure: { code: "transfer_failed", message: long },
+      }],
+    });
+    await screen.findByText("S01E09");
+
+    const box = document.querySelector("details.episode-failure")!;
+    expect(box.querySelector("summary")?.textContent).toBe("转存失败：分享链接已经失效，或者提取码不对。");
+    expect((box as HTMLDetailsElement).open).toBe(false);
+    expect(box.querySelector("p")?.textContent).toBe(long);
+  });
+
+  it("短的失败说明不套展开层", async () => {
+    renderPage("/subscriptions/sub-1", {
+      ...detail,
+      episodes: [{
+        season: 1, episode: 9, status: "failed", taskId: "task-9",
+        failure: { code: "x", message: "115 返回了风控" },
+      }],
+    });
+    await screen.findByText("S01E09");
+    expect(document.querySelectorAll("details.episode-failure")).toHaveLength(0);
+    expect(screen.getByText("115 返回了风控")).toBeInTheDocument();
+  });
+});
+
+describe("订阅详情的页头", () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it("页头只留缺集核对，其余三个收进更多并各带一句说明", async () => {
+    renderPage("/subscriptions/sub-1", {
+      ...detail,
+      episodes: [{ season: 1, episode: 9, status: "waiting_resource", taskId: "task-9", canResearch: true }],
+    });
+    await screen.findByRole("heading", { level: 1, name: "将夜" });
+
+    const header = screen.getByRole("banner");
+    // 页头上只剩这一个真按钮，右边那个是「更多」的开关。
+    expect(Array.from(header.querySelectorAll(".page-actions > button"), (node) => node.textContent))
+      .toEqual(["缺集核对"]);
+    expect(header.querySelector(".more-menu")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    const items = screen.getAllByRole("menuitem");
+    expect(items.map((node) => node.querySelector("span")?.firstChild?.textContent))
+      .toEqual(["资源刷新", "手动补集", "重跑整条订阅", "归档"]);
+    // 「立即核对」和「重新执行订阅」的区别过去只在术语里，界面上一个字也没写。
+    items.forEach((node) => expect(node.querySelector("small")?.textContent).toBeTruthy());
+  });
+});

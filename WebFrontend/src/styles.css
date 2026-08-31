@@ -378,8 +378,27 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .classification-form .form-hint { margin: 0; }
 .break-all { word-break: break-all; }
 .episode-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: var(--s-3); }
-.episode { display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-1); background: var(--surface); font-size: var(--fs-1); }
+/* 284 集就是 284 张卡片。content-visibility 让屏幕外的那些不参与排版与绘制，
+   contain-intrinsic-size 给它们一个占位高度，滚动条长度因此还是对的——这是浏览
+   器自带的那一份虚拟滚动，不用引一个虚拟列表库，也不会跟 scrollIntoView 打架。 */
+.episode { display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-1); background: var(--surface); font-size: var(--fs-1); content-visibility: auto; contain-intrinsic-size: auto 64px; }
 .episode.is-focused { border-color: var(--accent); background: var(--accent-2); }
+.episode-filters { margin-bottom: var(--s-4); }
+/* 失败说明的第一句留在卡面，全文点开才展开：一张失败卡过去有正常卡片的三倍高。 */
+.episode-failure summary { cursor: pointer; list-style: none; }
+.episode-failure summary::-webkit-details-marker { display: none; }
+.episode-failure summary::after { content: " 展开"; color: var(--muted-2); }
+.episode-failure[open] summary::after { content: " 收起"; }
+.episode-failure > p { margin: var(--s-2) 0 0; }
+/* 多季订阅才折叠。摘要行本身就是分季的标题，所以它长得像小节标题而不是按钮。 */
+.episode-season + .episode-season { margin-top: var(--s-4); }
+.episode-season > summary { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-3); padding: var(--s-3) 0; cursor: pointer; list-style: none; border-bottom: 1px solid var(--line); }
+.episode-season > summary::-webkit-details-marker { display: none; }
+.episode-season > summary > span { color: var(--muted-2); font-size: var(--fs-2); }
+/* 折叠标记自己画：summary 一旦 display:flex，浏览器自带的三角就没了。 */
+.episode-season > summary strong span { display: inline-block; width: 0; height: 0; margin-right: var(--s-2); border-top: 4px solid transparent; border-bottom: 4px solid transparent; border-left: 5px solid var(--muted-2); transition: transform 0.12s ease; }
+.episode-season[open] > summary strong span { transform: rotate(90deg); }
+.episode-season[open] > summary { margin-bottom: var(--s-3); }
 .timeline { position: relative; display: grid; gap: var(--s-4); margin: 0; padding: 0 0 0 var(--s-6); list-style: none; }
 .timeline::before { position: absolute; left: 4px; top: 5px; bottom: 5px; width: 1px; content: ""; background: var(--line); }
 .timeline li::before { position: absolute; left: 0; width: 9px; height: 9px; margin-top: var(--s-2); content: ""; border-radius: 50%; background: var(--accent); }
@@ -400,8 +419,14 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .dialog-body { max-height: min(calc(80vh - 60px), 660px); overflow-y: auto; padding: var(--s-5) var(--s-5); }
 .more-menu { position: relative; flex: none; }
 .more-menu > button { padding-inline: var(--s-3); }
-.more-menu-list { position: absolute; z-index: 5; top: calc(100% + 6px); right: 0; display: grid; min-width: 148px; padding: var(--s-2); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-1); box-shadow: 0 12px 28px var(--shadow-2); }
-.more-menu-list button { justify-content: flex-start; background: transparent; border: 0; }
+.more-menu-list { position: absolute; z-index: 5; top: calc(100% + 6px); right: 0; display: grid; min-width: 148px; max-width: min(320px, calc(100vw - var(--s-6) * 2)); padding: var(--s-2); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-1); box-shadow: 0 12px 28px var(--shadow-2); }
+/* 菜单项可以带一句副标题：四个术语平铺在页头上时，谁也没说「立即核对」和「重新
+   执行」差在哪、预热打的是 115 还是 PanSou。收进菜单才有地方写这一句。 */
+.more-menu-list button { justify-content: flex-start; align-items: flex-start; height: auto; min-height: 36px; padding: var(--s-3); background: transparent; border: 0; text-align: left; }
+.more-menu-list button > svg { flex: none; margin-top: 3px; }
+.more-menu-list button > span { display: grid; gap: 2px; }
+.more-menu-list.has-hints { min-width: 264px; }
+.more-menu-list small { color: var(--muted-2); font-size: var(--fs-1); font-weight: 400; line-height: 1.5; }
 .candidate-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-3); margin-bottom: var(--s-3); }
 .candidate-section { display: grid; gap: var(--s-3); }
 .candidate { display: flex; align-items: center; justify-content: space-between; gap: var(--s-5); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }

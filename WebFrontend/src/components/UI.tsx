@@ -1,5 +1,5 @@
 import { ArrowLeft, MoreHorizontal, X } from "lucide-react";
-import { type ChangeEvent, type InputHTMLAttributes, type ReactNode, useEffect, useRef, useState } from "react";
+import { type ChangeEvent, type InputHTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useCompactHeader } from "../hooks";
 
@@ -51,6 +51,8 @@ export type HeaderAction = {
   primary?: boolean;
   /** 任何宽度都收在「更多」里——归档、删除这类不该顺手点到的。 */
   overflow?: boolean;
+  /** 一句人话，只在「更多」菜单里显示。页头上的按钮没地方放，也不需要。 */
+  hint?: string;
   onSelect: () => void;
 };
 
@@ -238,11 +240,15 @@ export function MoreMenu({
   items,
 }: {
   label?: string;
-  items: Array<{ key: string; label: string; icon?: ReactNode; danger?: boolean; disabled?: boolean; onSelect: () => void }>;
+  items: Array<{ key: string; label: string; icon?: ReactNode; hint?: string; danger?: boolean; disabled?: boolean; onSelect: () => void }>;
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement | null>(null);
   const list = useRef<HTMLDivElement | null>(null);
+  // 副标题挂成 description 而不是名字的一部分：aria-hidden 把它从「这一项叫什么」
+  // 里摘出去（否则名字会变成「归档 停止派新任务，……」），aria-describedby 再把
+  // 同一段文字作为说明交回给读屏。
+  const hintId = useId();
 
   useEffect(() => {
     if (!open) return;
@@ -278,16 +284,25 @@ export function MoreMenu({
         <MoreHorizontal size={16} />
       </button>
       {open && (
-        <div className="more-menu-list" role="menu" ref={list}>
+        <div
+          className={`more-menu-list${items.some((item) => item.hint) ? " has-hints" : ""}`}
+          role="menu"
+          ref={list}
+        >
           {items.map((item) => (
             <button
               key={item.key}
               role="menuitem"
               className={item.danger ? "danger" : undefined}
               disabled={item.disabled}
+              aria-describedby={item.hint ? `${hintId}-${item.key}` : undefined}
               onClick={() => { setOpen(false); item.onSelect(); }}
             >
-              {item.icon}{item.label}
+              {item.icon}
+              <span>
+                {item.label}
+                {item.hint && <small aria-hidden="true" id={`${hintId}-${item.key}`}>{item.hint}</small>}
+              </span>
             </button>
           ))}
         </div>

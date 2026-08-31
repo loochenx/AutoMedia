@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, PackagePlus, RefreshCw, Search } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { Archive, PackagePlus, RefreshCw, RotateCcw, Search } from "lucide-react";
+import { type RefObject, useEffect, useRef } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
-import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, type HeaderAction, Loading, PageHeader, Status, useConfirm } from "../components/UI";
+import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, type HeaderAction, Loading, PageHeader, SegmentedFilter, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import { dateTimeLabel, episodeStatusLabel, pipelineStageLabel } from "../uiLabels";
 import { CandidateCard } from "./candidateParts";
@@ -32,11 +32,11 @@ export function SubscriptionDetailPage() {
   // parameter would ride along unused and the user has to find the episode by
   // hand in a grid that can hold a whole season.
   const focusEpisode = params.get("episode");
-  // 同一条订阅可以从我的订阅进来，也可以从搜索结果里点进来；返回链接说的是
-  // 回到刚才那一屏，所以按地址里还带不带关键词决定怎么称呼它。
+  // 同一条订阅可以从我的订阅进来，也可以从 TMDB 搜索结果里点进来；返回链接说的
+  // 是回到刚才那一屏，所以按地址里还在不在发现模式决定怎么称呼它。
   const back = (
     <DetailBackLink to={listUrl("/subscriptions", params)}>
-      {params.get("q") ? "返回搜索结果" : "返回我的订阅"}
+      {params.get("discover") === "1" ? "返回搜索结果" : "返回我的订阅"}
     </DetailBackLink>
   );
   const detail = useQuery({
@@ -99,28 +99,24 @@ export function SubscriptionDetailPage() {
   const waitingResource = (detail.data.episodes || []).filter(
     (episode: any) => episode.status === "waiting_resource",
   ).length;
+  // 有需要处理的就默认落在那一档：排查「E275 到 E284 为什么失败」应该是一次点击，
+  // 不是从头滚十五屏。带着分集参数进来的除外——那条链接指名要看某一集，不能被
+  // 筛掉。选中的档位走地址，前进后退能回到当时那一屏。
+  const attentionCount = (detail.data.episodes || []).filter(
+    (episode: any) => episodeBucket(episode) === "attention",
+  ).length;
+  const bucket = params.get("ep")
+    || (attentionCount > 0 && !focusEpisode ? "attention" : "all");
   const actions: HeaderAction[] = [
-    ...(!archived && detail.data.enabled ? [{
-      key: "restart",
-      label: "重新执行订阅",
-      icon: <RefreshCw size={16} />,
-      primary: true,
-      disabled: action.busy,
-      onSelect: () => confirmation.ask({
-        title: "重新执行订阅",
-        message: "将清除当前订阅的历史任务和记录，再同步 Emby 并刷新资源；不影响其他订阅、媒体库和资源库。",
-        confirmLabel: "重新执行",
-        onConfirm: () => void action.run(async () => {
-          const result = await post(`/api/v1/subscriptions/${subscriptionId}/restart`);
-          await refresh();
-          return result;
-        }, "订阅流程已开始"),
-      }),
-    }] : []),
+    // 主操作只留一个。上一版把四个内部术语平铺在标题旁，手机上换行成两行、约
+    // 140px，正文全被压到折叠线以下；而「重新执行订阅」和「立即核对」的区别、
+    // 「强制预热资源」打的是 115 还是 PanSou，页面上一个字也没写。
     {
       key: "reconcile",
-      label: "立即核对",
+      label: "缺集核对",
       icon: <RefreshCw size={16} />,
+      hint: "只比这一部：TMDB 上有、库里没有的集排进检索。",
+      primary: true,
       disabled: action.busy,
       onSelect: () => void action.run(async () => {
         const result = await post(`/api/v1/subscriptions/${subscriptionId}/reconcile`);
@@ -130,21 +126,43 @@ export function SubscriptionDetailPage() {
     },
     ...(!archived ? [{
       key: "prewarm",
-      label: "强制预热资源",
+      label: "资源刷新",
       icon: <Search size={16} />,
+      hint: "只为这一部向 PanSou 查一轮，补充候选资源；不动 115。",
+      overflow: true,
       disabled: action.busy,
       onSelect: () => void action.run(async () => {
         const result = await post(`/api/v1/subscriptions/${subscriptionId}/prewarm`);
         await refresh();
         return result;
-      }, "预热已开始"),
+      }, "刷新已开始"),
     }] : []),
     ...(!archived && waitingResource > 0 ? [{
       key: "pack-fill",
       label: "手动补集",
       icon: <PackagePlus size={16} />,
+      hint: `从一个整包分享里挑出还缺的 ${waitingResource} 集。`,
+      overflow: true,
       disabled: action.busy,
       onSelect: openPack,
+    }] : []),
+    ...(!archived && detail.data.enabled ? [{
+      key: "restart",
+      label: "重跑整条订阅",
+      icon: <RotateCcw size={16} />,
+      hint: "清掉这一部的历史任务重来一遍，其他订阅不受影响。",
+      overflow: true,
+      disabled: action.busy,
+      onSelect: () => confirmation.ask({
+        title: "重跑整条订阅",
+        message: "将清除当前订阅的历史任务和记录，再同步 Emby 并刷新资源；不影响其他订阅、媒体库和资源库。",
+        confirmLabel: "重跑",
+        onConfirm: () => void action.run(async () => {
+          const result = await post(`/api/v1/subscriptions/${subscriptionId}/restart`);
+          await refresh();
+          return result;
+        }, "订阅流程已开始"),
+      }),
     }] : []),
     ...(archived ? [{
       key: "restore",
@@ -160,6 +178,7 @@ export function SubscriptionDetailPage() {
       key: "archive",
       label: "归档",
       icon: <Archive size={16} />,
+      hint: "停止派新任务，已入库的和历史记录都留着。",
       danger: true,
       overflow: true,
       onSelect: () => confirmation.ask({
@@ -191,42 +210,42 @@ export function SubscriptionDetailPage() {
           <dt>下次可刷新</dt><dd>{dateTimeLabel(detail.data.resourceRefresh?.nextEligibleAt)}</dd>
         </dl>
         <h3>分集状态</h3>
-        <div className="episode-grid" ref={grid}>
-          {(detail.data.episodes || []).map((episode: any) => (
-            <div
-              className={`episode${focusEpisode === `${episode.season}x${episode.episode}` ? " is-focused" : ""}`}
-              data-episode={`${episode.season}x${episode.episode}`}
-              key={`${episode.season}-${episode.episode}`}
-            >
-              <div className="episode-head">
-                <strong>S{String(episode.season).padStart(2, "0")}E{String(episode.episode).padStart(2, "0")}</strong>
-                <Status value={episode.status} label={episodeStatusLabel(episode.status)} />
-              </div>
-              {episode.functionLabel && <p>{episode.functionLabel}{episode.failureStage ? ` · ${pipelineStageLabel(episode.failureStage)}` : ""}</p>}
-              {episode.failure?.message && <p className="form-error">{episode.failure.message}</p>}
-              {(episode.canRetry || episode.canCancel || episode.canSelectCandidate || episode.canResearch) && (
-                <div className="episode-actions">
-                  {episode.canRetry && <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${episode.taskId}/retry`); await refresh(); return result; }, "已重新进入队列")}>重试</button>}
-                  {episode.canCancel && <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${episode.taskId}/cancel`); await refresh(); return result; }, "已请求取消")}>取消</button>}
-                  {episode.canSelectCandidate && <button className="primary subtle" onClick={() => setParams((current) => {
-                    const next = new URLSearchParams(current);
-                    next.set("episode", `${episode.season}x${episode.episode}`);
-                    next.set("task", episode.taskId);
-                    next.set("action", "candidates");
-                    return next;
-                  })}>选源</button>}
-                  {episode.canResearch && <button disabled={action.busy} onClick={() => void action.run(async () => {
-                    const result = await post<{ candidateCount: number }>(`/api/v1/tasks/${episode.taskId}/candidates/refresh`);
-                    await refresh();
-                    return result;
-                  }, (result) => result?.candidateCount
-                    ? `已匹配到 ${result.candidateCount} 条候选，可以选源了`
-                    : "资源库里仍没有覆盖这一集的资源")}>重新匹配</button>}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
+        <EpisodeSection
+          episodes={detail.data.episodes || []}
+          bucket={bucket}
+          onBucket={(value) => setParams((current) => {
+            const next = new URLSearchParams(current);
+            next.set("ep", value);
+            return next;
+          })}
+          focusEpisode={focusEpisode}
+          gridRef={grid}
+          busy={action.busy}
+          onRetry={(taskId) => void action.run(async () => {
+            const result = await post(`/api/v1/tasks/${taskId}/retry`);
+            await refresh();
+            return result;
+          }, "已重新进入队列")}
+          onCancel={(taskId) => void action.run(async () => {
+            const result = await post(`/api/v1/tasks/${taskId}/cancel`);
+            await refresh();
+            return result;
+          }, "已请求取消")}
+          onResearch={(taskId) => void action.run(async () => {
+            const result = await post<{ candidateCount: number }>(`/api/v1/tasks/${taskId}/candidates/refresh`);
+            await refresh();
+            return result;
+          }, (result) => result?.candidateCount
+            ? `已匹配到 ${result.candidateCount} 条候选，可以选源了`
+            : "资源库里仍没有覆盖这一集的资源")}
+          onSelectSource={(episode) => setParams((current) => {
+            const next = new URLSearchParams(current);
+            next.set("episode", `${episode.season}x${episode.episode}`);
+            next.set("task", episode.taskId!);
+            next.set("action", "candidates");
+            return next;
+          })}
+        />
       </div>
       {params.get("action") === "pack" && (
         <Dialog title={`手动补集 · 还缺 ${waitingResource} 集`} onClose={closeCandidates}>
@@ -253,6 +272,161 @@ export function SubscriptionDetailPage() {
         </Dialog>
       )}
     </>
+  );
+}
+
+const EPISODE_BUCKETS: Array<[value: string, label: string]> = [
+  ["all", "全部"], ["attention", "需要处理"], ["running", "进行中"],
+  ["library", "已入库"], ["pending", "未入库"],
+];
+
+const BUCKET_EMPTY: Record<string, string> = {
+  attention: "这一部没有等着人动手的分集",
+  running: "没有正在跑的分集",
+  library: "还没有入库的分集",
+  pending: "没有还没安排的分集",
+};
+
+const LIBRARY_STATES = new Set(["completed", "adopted"]);
+// 有按钮可按的都算「需要处理」，这一档存在的理由就是它。失败要人来重试，待选源
+// 要人来挑，等待资源是资源库里压根没有——将夜就在这一档上卡了一个多月。
+const ATTENTION_STATES = new Set(["failed", "awaiting_selection", "waiting_resource", "waiting_user"]);
+const IDLE_STATES = new Set(["not_aired", "not_in_library", "cancelled"]);
+
+export function episodeBucket(episode: any): string {
+  if (LIBRARY_STATES.has(episode.status)) return "library";
+  if (ATTENTION_STATES.has(episode.status)
+    || episode.canRetry || episode.canSelectCandidate || episode.canResearch) return "attention";
+  if (IDLE_STATES.has(episode.status) || !episode.taskId) return "pending";
+  return "running";
+}
+
+/**
+ * 分集网格。上一版是一次性铺开的全量列表：《将夜》30 集在 iPhone 上就有 5829px，
+ * 《完美世界》284 集按同样密度约 5.5 万 px，中间没有任何筛选或折叠。现在先按状态
+ * 分档，再按季分节；卡片本身交给 content-visibility，屏幕外的不参与排版与绘制。
+ */
+function EpisodeSection({
+  episodes, bucket, onBucket, focusEpisode, gridRef, busy,
+  onRetry, onCancel, onResearch, onSelectSource,
+}: {
+  episodes: any[];
+  bucket: string;
+  onBucket: (value: string) => void;
+  focusEpisode: string | null;
+  gridRef: RefObject<HTMLDivElement | null>;
+  busy: boolean;
+  onRetry: (taskId: string) => void;
+  onCancel: (taskId: string) => void;
+  onResearch: (taskId: string) => void;
+  onSelectSource: (episode: any) => void;
+}) {
+  const visible = bucket === "all"
+    ? episodes
+    : episodes.filter((episode) => episodeBucket(episode) === bucket);
+  const seasons = [...new Set(visible.map((episode) => Number(episode.season)))].sort((a, b) => a - b);
+  const focusSeason = Number((focusEpisode || "").split("x")[0]);
+  // 折叠只在真有多季时才有意义。默认摊开需要动手的那几季，其次是链接指名的那一
+  // 季；都没有就摊开第一季，而不是给人一屏全是折叠条。
+  const opened = new Set(seasons.filter((season) => visible.some(
+    (episode) => Number(episode.season) === season && episodeBucket(episode) === "attention",
+  )));
+  if (focusSeason) opened.add(focusSeason);
+  if (!opened.size && seasons.length) opened.add(seasons[0]);
+
+  const grid = (rows: any[]) => (
+    <div className="episode-grid">
+      {rows.map((episode) => (
+        <EpisodeCard
+          key={`${episode.season}-${episode.episode}`}
+          episode={episode}
+          focused={focusEpisode === `${episode.season}x${episode.episode}`}
+          busy={busy}
+          onRetry={onRetry}
+          onCancel={onCancel}
+          onResearch={onResearch}
+          onSelectSource={onSelectSource}
+        />
+      ))}
+    </div>
+  );
+
+  return (
+    <>
+      <div className="filter-bar episode-filters">
+        <SegmentedFilter label="分集筛选" value={bucket} options={EPISODE_BUCKETS} onChange={onBucket} />
+      </div>
+      <div ref={gridRef}>
+        {!visible.length ? (
+          <Empty hint="换一档看看，或者用「全部」看这一部的完整分集表。">
+            {BUCKET_EMPTY[bucket] || "还没有分集记录"}
+          </Empty>
+        ) : seasons.length < 2 ? grid(visible) : seasons.map((season) => {
+          const rows = visible.filter((episode) => Number(episode.season) === season);
+          const attention = rows.filter((episode) => episodeBucket(episode) === "attention").length;
+          return (
+            <details className="episode-season" key={season} open={opened.has(season)}>
+              <summary>
+                <strong><span aria-hidden="true" /> 第 {season} 季</strong>
+                <span>{rows.length} 集{attention ? ` · 需处理 ${attention}` : ""}</span>
+              </summary>
+              {grid(rows)}
+            </details>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+function EpisodeCard({
+  episode, focused, busy, onRetry, onCancel, onResearch, onSelectSource,
+}: {
+  episode: any;
+  focused: boolean;
+  busy: boolean;
+  onRetry: (taskId: string) => void;
+  onCancel: (taskId: string) => void;
+  onResearch: (taskId: string) => void;
+  onSelectSource: (episode: any) => void;
+}) {
+  return (
+    <div
+      className={`episode${focused ? " is-focused" : ""}`}
+      data-episode={`${episode.season}x${episode.episode}`}
+    >
+      <div className="episode-head">
+        <strong>S{String(episode.season).padStart(2, "0")}E{String(episode.episode).padStart(2, "0")}</strong>
+        <Status value={episode.status} label={episodeStatusLabel(episode.status)} />
+      </div>
+      {episode.functionLabel && <p>{episode.functionLabel}{episode.failureStage ? ` · ${pipelineStageLabel(episode.failureStage)}` : ""}</p>}
+      {episode.failure?.message && <EpisodeFailure message={episode.failure.message} />}
+      {(episode.canRetry || episode.canCancel || episode.canSelectCandidate || episode.canResearch) && (
+        <div className="episode-actions">
+          {episode.canRetry && <button disabled={busy} onClick={() => onRetry(episode.taskId)}>重试</button>}
+          {episode.canCancel && <button disabled={busy} onClick={() => onCancel(episode.taskId)}>取消</button>}
+          {episode.canSelectCandidate && <button className="primary subtle" onClick={() => onSelectSource(episode)}>选源</button>}
+          {episode.canResearch && <button disabled={busy} onClick={() => onResearch(episode.taskId)}>重新匹配</button>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// 一条失败说明能有一百来字，铺在卡面上就是正常卡片的三倍高，一屏里再也看不见
+// 别的集。卡面只留第一句，全文收进展开层。
+const FAILURE_SUMMARY = 30;
+
+function EpisodeFailure({ message }: { message: string }) {
+  if (message.length <= FAILURE_SUMMARY) return <p className="form-error">{message}</p>;
+  const head = message.split("\n")[0];
+  const stop = head.search(/[。！？；]/);
+  const summary = stop > 0 && stop < FAILURE_SUMMARY ? head.slice(0, stop + 1) : `${head.slice(0, FAILURE_SUMMARY)}…`;
+  return (
+    <details className="episode-failure">
+      <summary className="form-error">{summary}</summary>
+      <p className="form-error">{message}</p>
+    </details>
   );
 }
 

@@ -147,28 +147,27 @@ test("弹窗点击遮罩关闭，点击内容不关闭", async ({ page }) => {
   await expect(dialog).toBeHidden();
 });
 
-test("页头承接订阅操作，归档收在更多菜单里", async ({ page }, info) => {
+test("页头只留缺集核对，其余订阅操作收进更多菜单", async ({ page }) => {
   await page.goto("/subscriptions/sub-1");
 
   // The page header sits inside <main>, so it carries no banner role.
   const header = page.locator(".page-header");
-  const narrow = (info.project.use.viewport?.width || 1440) <= 700;
-  // 归档任何宽度下都不摆在页头上。
-  await expect(page.getByRole("button", { name: "归档" })).toHaveCount(0);
-
-  if (narrow) {
-    // 手机上只留主操作：四个按钮平分 390pt，每个都读不完自己的名字。
-    await expect(header.getByRole("button", { name: "重新执行订阅" })).toBeVisible();
-    await expect(header.getByRole("button", { name: "立即核对" })).toHaveCount(0);
-  } else {
-    for (const label of ["重新执行订阅", "立即核对", "强制预热资源"]) {
-      await expect(header.getByRole("button", { name: label })).toBeVisible();
-    }
+  // 一部剧只有一件事常做——核对缺集。其余四件事都不该占着页头，任何宽度下都一样。
+  await expect(header.getByRole("button", { name: "缺集核对" })).toBeVisible();
+  for (const label of ["资源刷新", "重跑整条订阅", "归档"]) {
+    await expect(header.getByRole("button", { name: label })).toHaveCount(0);
   }
 
   await header.getByRole("button", { name: "更多" }).click();
-  await expect(page.getByRole("menuitem", { name: "归档" })).toBeVisible();
-  if (narrow) await expect(page.getByRole("menuitem", { name: "立即核对" })).toBeVisible();
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("menuitem")).toHaveText([
+    /^资源刷新/,
+    /^重跑整条订阅/,
+    /^归档/,
+  ]);
+  // 菜单项各带一句人话，说清楚这一下动的是哪一部、动到哪一步。
+  await expect(menu.getByText("只为这一部向 PanSou 查一轮，补充候选资源；不动 115。")).toBeVisible();
+
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
 });

@@ -99,7 +99,8 @@ describe("手动补集", () => {
     renderPage("/subscriptions/sub-1");
 
     expect(await screen.findByText("S01E84")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "手动补集" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    expect(screen.queryByRole("menuitem", { name: "手动补集" })).not.toBeInTheDocument();
   });
 
   it("贴链接扫描后按预览表提交，季号不明的一集默认不收", async () => {
@@ -124,7 +125,9 @@ describe("手动补集", () => {
 
     renderPage("/subscriptions/sub-1");
 
-    fireEvent.click(await screen.findByRole("button", { name: "手动补集" }));
+    // 补集收进了页头的「更多」——它只在还缺集的时候出现，不该常年占着页头。
+    fireEvent.click(await screen.findByRole("button", { name: "更多" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "手动补集" }));
     const dialog = await screen.findByRole("dialog", { name: "手动补集 · 还缺 2 集" });
     expect(dialog).toBeInTheDocument();
 
