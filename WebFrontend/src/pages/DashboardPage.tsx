@@ -24,17 +24,17 @@ export function DashboardPage() {
   const dashboard = useQuery({
     queryKey: ["dashboard"],
     queryFn: () => api<Dashboard>("/api/v1/dashboard"),
-    refetchInterval: 30_000,
+    refetchInterval: () => document.hidden ? false : 30_000,
   });
   const status = useQuery({
     queryKey: ["system-status"],
     queryFn: () => api<Dashboard>("/api/v1/system/status"),
-    refetchInterval: 15_000,
+    refetchInterval: () => document.hidden ? false : 15_000,
   });
   const jobs = useQuery({
     queryKey: ["job-summary"],
     queryFn: () => api<Dashboard>("/api/v1/jobs/summary"),
-    refetchInterval: 15_000,
+    refetchInterval: () => document.hidden ? false : 15_000,
   });
   if (dashboard.isLoading) return <Loading />;
   if (dashboard.error) return <ErrorState error={dashboard.error} />;

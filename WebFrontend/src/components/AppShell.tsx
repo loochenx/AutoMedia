@@ -72,7 +72,7 @@ function writeCollapsed(value: boolean): void {
 
 const mobileMain = [
   { to: "/dashboard", label: "首页", icon: House },
-  { to: "/library", label: "媒体", icon: Clapperboard },
+  { to: "/library", label: "媒体库", icon: Library },
   { to: "/jobs", label: "任务", icon: ListTodo },
 ];
 
