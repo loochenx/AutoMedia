@@ -13,7 +13,7 @@ from app.job_center import (
     JobCenter, JobReadModel, JobStore, _JobDeferred, _JobExecutionError,
 )
 from app.job_center.constants import (
-    LANE_KINDS, TELEGRAM_SYNC_MAX_ATTEMPTS, _json,
+    FUNCTIONS, LANE_KINDS, TELEGRAM_SYNC_MAX_ATTEMPTS, _json,
 )
 from app.job_center.operations import (
     GROUPS, OPERATIONS, OPERATIONS_BY_ID, SCHEDULABLE_IDS,
@@ -1202,6 +1202,30 @@ def test_queue_wait_is_measured_from_the_next_run_time(tmp_path):
             (iso(utcnow() - timedelta(minutes=30)), job["id"]),
         )
     assert read_model.queue_summary()["sync"]["oldestWaitSeconds"] >= 1790
+    connection.close()
+
+
+def test_queue_backlog_is_grouped_by_function_not_lane(tmp_path):
+    """积压是报给人看的，用的必须是界面上那套功能名，不是调度用的 lane。"""
+
+    connection = database(tmp_path)
+    store = JobStore(connection)
+    read_model = JobReadModel(connection, SimpleNamespace(), store)
+    store.enqueue(
+        module="resources", kind="pansou_search", title="检索",
+        source="manual", target_type="task", target_id="t-1",
+    )
+    store.enqueue(
+        module="system", kind="strm_rebuild", title="重建 STRM",
+        source="manual", target_type="library", target_id="all",
+    )
+
+    summary = read_model.queue_summary()
+    assert set(summary) == set(FUNCTIONS)
+    # resources 这条 lane 在界面上叫「检索」，和筛选条里那一格同名。
+    assert summary["search"]["queued"] == 1
+    assert summary["system"]["queued"] == 1
+    assert summary["sync"]["queued"] == 0
     connection.close()
 
 

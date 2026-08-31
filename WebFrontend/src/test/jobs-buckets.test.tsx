@@ -12,7 +12,7 @@ function response(payload: unknown) {
   });
 }
 
-function mount(summary: Record<string, unknown>, items: unknown[] = []) {
+function mount(summary: Record<string, unknown>, items: unknown[] = [], entry = "/jobs") {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const path = String(input);
     if (path === "/api/v1/jobs/summary") {
@@ -29,7 +29,7 @@ function mount(summary: Record<string, unknown>, items: unknown[] = []) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={["/jobs"]}>
+      <MemoryRouter initialEntries={[entry]}>
         <JobsPage />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -105,5 +105,28 @@ describe("任务中心分段", () => {
     mount({ queue: { sync: { queued: 1, running: 2, oldestWaitSeconds: 90 } } });
     await screen.findByText("需要处理");
     expect(screen.queryByText(/个作业已等待/)).toBeNull();
+  });
+
+  it("积压告警报的是功能名，和下面的筛选条对得上", async () => {
+    // 告警曾经按 lane 命名（「系统与人工」「资源检索」），筛选条按功能命名
+    // （「系统作业」「检索」）——同一批作业在同一页里有两个名字。
+    mount({
+      functions: { search: { waitingUser: 2 } },
+      queue: { search: { queued: 2, running: 0, oldestWaitSeconds: 3600 } },
+    });
+
+    expect(await screen.findByText(/^检索：2 个作业已等待 1 小时$/)).toBeInTheDocument();
+    expect(screen.queryByText(/资源检索：/)).toBeNull();
+  });
+
+  it("旧的 ?module= 不再折成筛选，直接落到默认视图", async () => {
+    // 4 个模块和 7 个功能对不上：module=media 一个就横跨转存、整理、STRM，
+    // 原先一律折成 function=search，筛出来的是一份骗人的子集。
+    const fetchMock = mount({}, [], "/jobs?module=media");
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/jobs?states=waiting_user,failed&limit=100",
+      expect.anything(),
+    ));
   });
 });

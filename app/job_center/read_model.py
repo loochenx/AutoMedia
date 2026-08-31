@@ -14,7 +14,6 @@ from .constants import (
     ACTIVE_STATES,
     FUNCTIONS,
     FUNCTION_LABELS,
-    LANE_KINDS,
     MEDIA_STATE_ALIASES,
     MODULES,
     PIPELINE_FUNCTIONS,
@@ -170,44 +169,42 @@ class JobReadModel:
             "clearableFailedCount": clearable_failed,
         }
 
+    # 积压是报给人看的，所以按界面上的「功能」聚合，不按调度用的 lane。两者
+    # 其实是同一个划分（一条 lane 就是一个 module），但界面上只该有一套名字：
+    # 告警里写的「检索」，正是筛选条里那个「检索」。按 module 分组还顺带治了
+    # 原先按 kind 白名单查询的漏洞——新增的作业种类忘了登记就统计不到。
     def queue_summary(self) -> Dict[str, Any]:
-        summary: Dict[str, Any] = {}
-        for lane, kinds in LANE_KINDS.items():
-            placeholders = ",".join("?" for _ in kinds)
-            # 等待时间要从「本该开始跑的时刻」算起，不是从作业被创建那一刻。
-            # 带退避的作业创建于半天前却约在一小时后重试，按创建时间算就会报
-            # 出「已等待 13 小时」——它其实一分钟都没有被耽误。
-            rows = self.conn.execute(
-                f"""SELECT state, COUNT(*) AS n,
-                           MIN(COALESCE(next_run_at, created_at)) AS due
-                    FROM job_run
-                   WHERE kind IN ({placeholders})
-                     AND state IN ('queued','waiting_retry','running')
-                   GROUP BY state""",
-                tuple(sorted(kinds)),
-            ).fetchall()
-            queued = running = 0
-            due = None
-            for row in rows:
-                if row["state"] == "running":
-                    running += int(row["n"])
-                else:
-                    queued += int(row["n"])
-                    if row["due"] and (due is None or row["due"] < due):
-                        due = row["due"]
-            wait_seconds = 0
-            if due:
-                try:
-                    wait_seconds = max(
-                        0, int((utcnow() - datetime.fromisoformat(due)).total_seconds())
-                    )
-                except ValueError:
-                    pass
-            summary[lane] = {
-                "queued": queued,
-                "running": running,
-                "oldestWaitSeconds": wait_seconds,
-            }
+        # 等待时间要从「本该开始跑的时刻」算起，不是从作业被创建那一刻。
+        # 带退避的作业创建于半天前却约在一小时后重试，按创建时间算就会报出
+        # 「已等待 13 小时」——它其实一分钟都没有被耽误。
+        rows = self.conn.execute(
+            """SELECT module, state, COUNT(*) AS n,
+                      MIN(COALESCE(next_run_at, created_at)) AS due
+                 FROM job_run
+                WHERE state IN ('queued','waiting_retry','running')
+                GROUP BY module, state"""
+        ).fetchall()
+        summary: Dict[str, Any] = {
+            function: {"queued": 0, "running": 0, "oldestWaitSeconds": 0}
+            for function in FUNCTIONS
+        }
+        due: Dict[str, str] = {}
+        for row in rows:
+            function = self._job_function(str(row["module"] or "system"))
+            bucket = summary[function]
+            if row["state"] == "running":
+                bucket["running"] += int(row["n"])
+                continue
+            bucket["queued"] += int(row["n"])
+            if row["due"] and (function not in due or row["due"] < due[function]):
+                due[function] = row["due"]
+        for function, oldest in due.items():
+            try:
+                summary[function]["oldestWaitSeconds"] = max(
+                    0, int((utcnow() - datetime.fromisoformat(oldest)).total_seconds())
+                )
+            except ValueError:
+                pass
         return summary
 
     def operations(self) -> List[Dict[str, Any]]:

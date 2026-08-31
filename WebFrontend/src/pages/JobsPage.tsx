@@ -29,12 +29,6 @@ const buckets = [
   { key: "done", label: "已完成", states: "succeeded,cancelled", counts: ["succeeded", "cancelled"] },
 ] as const;
 
-const lanes = [
-  ["system", "系统与人工"],
-  ["resources", "资源检索"],
-  ["sync", "同步与索引"],
-] as const;
-
 // 队列里排着队不是新闻，排了很久还轮不到才是。三张常驻的队列卡片写着「0 运行 ·
 // 0 排队」时占了一整行，真出事的那一行反而混在里面看不出来。
 const BACKLOG_SECONDS = 600;
@@ -72,19 +66,16 @@ function JobProgress({ job }: { job: JobSummary }) {
 export function JobsPage() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
-  const legacyModule = params.get("module");
-  const legacyFunction = legacyModule === "resources" || legacyModule === "media"
-    ? "search"
-    : legacyModule === "sync" || legacyModule === "system"
-      ? legacyModule
-      : null;
   const bucket = buckets.find(
     (item) => item.key === (
       params.get("state") || localStorage.getItem("mediaauto.jobs.state")
     ),
   ) || buckets[0];
   // 功能是分段内部的细分，不记忆：换一段之后，上次选的功能在这一段里多半是空的。
-  const activeFunction = params.get("function") || legacyFunction || "";
+  // 旧的 ?module= 不再翻译：它那套 4 个模块和这里的 7 个功能对不上（media 一个
+  // 就横跨转存、整理、STRM），硬折出来的筛选比不筛更容易骗人。旧链接直接落到
+  // 默认视图。
+  const activeFunction = params.get("function") || "";
   // Job detail used to open in a drawer over this page. Keep the old query
   // parameters working for bookmarks and the task tracker's older links.
   const legacyJobId = params.get("job") || params.get("task");
@@ -114,8 +105,10 @@ export function JobsPage() {
   const chips = functions
     .map(([name, label]) => ({ name, label, count: countOf(name, bucket.counts) }))
     .filter((chip) => chip.count > 0 || chip.name === activeFunction);
-  const backlog = lanes
-    .map(([lane, label]) => ({ label, ...(summary.data?.queue?.[lane] || {}) }))
+  // 积压告警和下面的筛选条用同一套功能名：告警里写的「检索」，点一下就能在
+  // 筛选条里找到同名的那一格。lane 是后端调度的实现细节，界面上不该出现。
+  const backlog = functions
+    .map(([name, label]) => ({ label, ...(summary.data?.queue?.[name] || {}) }))
     .filter((queue) => (queue.queued || 0) > 0
       && (queue.oldestWaitSeconds || 0) >= BACKLOG_SECONDS);
   const selectBucket = (key: string) => {
@@ -238,7 +231,7 @@ export function JobsPage() {
       ))}
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
-      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty hint="上方每一段都标着数量，切过去就能看到；定时执行在「自动化」里安排。">这一段现在没有任务</Empty> : (
+      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty hint="上方每一段都标着数量，切过去就能看到；定时执行在「计划与维护」里安排。">这一段现在没有任务</Empty> : (
         <section className="job-list">
           {list.data.items.map((job) => (
             <article className="job-card" key={job.id}>
