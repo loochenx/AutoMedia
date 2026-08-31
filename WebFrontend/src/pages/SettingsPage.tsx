@@ -75,7 +75,143 @@ export function SettingsPage({ embedded = false }: { embedded?: boolean }) {
       return next;
     });
   };
-  return <>{!embedded && <PageHeader title="运行设置" />}<div className="tabs">{tabs.map(([id,label]) => <button className={active === id ? "active" : ""} key={id} onClick={() => selectTab(id)}>{label}</button>)}</div><form className="panel settings-form" onSubmit={save}>{active === "paths" && <><FormSection title="115 网盘目录" hint="转存先落到临时目录，整理完再移进媒体目录。"><CloudPathField label="115 临时目录" value={form.tempDir} disabled={!canChoose115Folder} onChoose={() => setPicking("tempDir")} onClear={() => set("tempDir", "")} /><CloudPathField label="115 媒体目录" value={form.targetDir} disabled={!canChoose115Folder} onChoose={() => setPicking("targetDir")} onClear={() => set("targetDir", "")} />{!canChoose115Folder && !drives.isLoading && <p className="form-hint">请先在 <Link to="/config?section=services&tab=115">配置中心</Link> 配置默认 115 云盘。</p>}</FormSection><FormSection title="本地与外部地址" hint="STRM 文件写在本地根目录，文件里的播放链接指向公开重定向地址。"><Field label="NAS 本地根目录" value={form.localMediaRoot} onChange={(value) => set("localMediaRoot", value)} /><Field label="公开重定向地址" value={form.redirectBaseURL} onChange={(value) => set("redirectBaseURL", value)} /></FormSection></>}{active === "network" && <><FormSection title="出站代理" hint="供 TMDB、Telegram 等外部请求使用。"><Field label="HTTP 代理" value={form.httpProxy} onChange={(value) => set("httpProxy", value)} placeholder="留空不使用" /></FormSection><FormSection title="TMDB 元数据"><div className="field-group"><TmdbHostField label="TMDB 接口地址" value={form.tmdbAPIBaseURL} options={tmdbHostOptions(form.tmdbAPIBaseURLChoices, form.tmdbAPIBaseURL)} onChange={(value) => set("tmdbAPIBaseURL", value)} /><p className="form-hint">TMDB 只有这两个官方域名，api.themoviedb.org 在国内通常不可达。</p><SwitchField label="TMDB 请求走 HTTP 代理" checked={Boolean(form.tmdbUseProxy)} disabled={!form.httpProxy} onChange={(value) => set("tmdbUseProxy", value)} /><p className="form-hint">{form.httpProxy ? "api.tmdb.org 一般可以直连；关掉后代理机器离线也不影响刮削。" : "上面没填 HTTP 代理，TMDB 一律直连。"}</p></div></FormSection><FormSection title="Emby 媒体服务器"><div className="field-group"><Field label="Emby 地址" value={form.embyBaseURL} onChange={(value) => set("embyBaseURL", value)} placeholder="留空不启用" /><p className="form-hint">填写后，外网播放会直接连网盘 CDN，不再经 NAS 中转。容器内请填宿主机地址，例如 http://172.17.0.1:8096。</p></div></FormSection><p className="form-hint">PanSou 地址与 Token 在 <Link to="/config?section=services&tab=pansou">服务连接</Link> 里配置，那里可以直接测试连通性。</p></>}{active === "resources" && <><FormSection title="自动检索"><div className="field-group"><label>资源预热范围<select value={form.resourcePrewarmScope || "subscriptions"} onChange={(event) => set("resourcePrewarmScope", event.target.value)}><option value="subscriptions">订阅媒体</option><option value="missing">仅新缺集</option><option value="disabled">停用</option></select></label><p className="form-hint">{prewarmHints[form.resourcePrewarmScope || "subscriptions"]}</p></div></FormSection><FormSection title="整理入库"><div className="field-group"><label>整理去重规则<select value={form.organizeDedupeRule || "quality"} onChange={(event) => set("organizeDedupeRule", event.target.value)}><option value="quality">画质优先</option><option value="size">文件大小优先</option></select></label><p className="form-hint">{form.organizeDedupeRule === "size" ? "整理时若媒体库已有同集，保留体积大的那个。" : "整理时若媒体库已有同集，按分辨率、动态范围、位深依次比较，都相同再比体积。"}输掉的文件会删进 115 回收站，对应的 STRM 一并清理。</p></div></FormSection></>}{active === "security" && <div className="security-grid"><Security label="TMDB API Key" configured={form.tmdbAPIKeyConfigured} /><Security label="PanSou Token" configured={form.pansouTokenConfigured} /><Security label="Telegram API" configured={form.telegramUserAPIConfigured} /><Security label="Telegram Bot" configured={form.tgBotTokenConfigured} /></div>}{active !== "security" && <>{addressStale && <div className="form-callout" role="status"><p>已生成的 STRM 仍指向旧地址，重建之后才能播放。</p><button type="button" disabled={action.busy} onClick={rebuildStrm}><RefreshCw size={16} />立即重建 STRM</button></div>}<div className="form-footer"><ActionNotice feedback={action.feedback} /><button className="primary" disabled={action.busy || !Object.keys(changes).length}><Save size={16} />保存设置</button></div></>}</form>{picking && <CloudFolderPicker label={picking === "tempDir" ? "115 临时目录" : "115 媒体目录"} onSelect={(path) => set(picking, path)} onClose={() => setPicking(null)} />}</>;
+  return (
+    <>
+      {!embedded && <PageHeader title="运行设置" />}
+      <div className="tabs">
+        {tabs.map(([id, label]) => (
+          <button className={active === id ? "active" : ""} key={id} onClick={() => selectTab(id)}>{label}</button>
+        ))}
+      </div>
+      <form className="panel settings-form" onSubmit={save}>
+        {active === "paths" && (
+          <PathsTab form={form} set={set} canChoose115Folder={canChoose115Folder} drivesLoading={drives.isLoading} onPick={setPicking} />
+        )}
+        {active === "network" && <NetworkTab form={form} set={set} />}
+        {active === "resources" && <ResourcesTab form={form} set={set} />}
+        {active === "security" && <SecurityTab form={form} />}
+        {active !== "security" && (
+          <>
+            {addressStale && (
+              <div className="form-callout" role="status">
+                <p>已生成的 STRM 仍指向旧地址，重建之后才能播放。</p>
+                <button type="button" disabled={action.busy} onClick={rebuildStrm}><RefreshCw size={16} />立即重建 STRM</button>
+              </div>
+            )}
+            <div className="form-footer">
+              <ActionNotice feedback={action.feedback} />
+              <button className="primary" disabled={action.busy || !Object.keys(changes).length}><Save size={16} />保存设置</button>
+            </div>
+          </>
+        )}
+      </form>
+      {picking && (
+        <CloudFolderPicker
+          label={picking === "tempDir" ? "115 临时目录" : "115 媒体目录"}
+          onSelect={(path) => set(picking, path)}
+          onClose={() => setPicking(null)}
+        />
+      )}
+    </>
+  );
+}
+
+type TabProps = { form: Record<string, any>; set: (key: string, value: any) => void };
+
+function PathsTab({ form, set, canChoose115Folder, drivesLoading, onPick }: TabProps & {
+  canChoose115Folder: boolean;
+  drivesLoading: boolean;
+  onPick: (field: "tempDir" | "targetDir") => void;
+}) {
+  return (
+    <>
+      <FormSection title="115 网盘目录" hint="转存先落到临时目录，整理完再移进媒体目录。">
+        <CloudPathField label="115 临时目录" value={form.tempDir} disabled={!canChoose115Folder} onChoose={() => onPick("tempDir")} onClear={() => set("tempDir", "")} />
+        <CloudPathField label="115 媒体目录" value={form.targetDir} disabled={!canChoose115Folder} onChoose={() => onPick("targetDir")} onClear={() => set("targetDir", "")} />
+        {!canChoose115Folder && !drivesLoading && (
+          <p className="form-hint">请先在 <Link to="/config?section=services&tab=115">配置中心</Link> 配置默认 115 云盘。</p>
+        )}
+      </FormSection>
+      <FormSection title="本地与外部地址" hint="STRM 文件写在本地根目录，文件里的播放链接指向公开重定向地址。">
+        <Field label="NAS 本地根目录" value={form.localMediaRoot} onChange={(value) => set("localMediaRoot", value)} />
+        <Field label="公开重定向地址" value={form.redirectBaseURL} onChange={(value) => set("redirectBaseURL", value)} />
+      </FormSection>
+    </>
+  );
+}
+
+function NetworkTab({ form, set }: TabProps) {
+  return (
+    <>
+      <FormSection title="出站代理" hint="供 TMDB、Telegram 等外部请求使用。">
+        <Field label="HTTP 代理" value={form.httpProxy} onChange={(value) => set("httpProxy", value)} placeholder="留空不使用" />
+      </FormSection>
+      <FormSection title="TMDB 元数据">
+        <div className="field-group">
+          <TmdbHostField
+            label="TMDB 接口地址"
+            value={form.tmdbAPIBaseURL}
+            options={tmdbHostOptions(form.tmdbAPIBaseURLChoices, form.tmdbAPIBaseURL)}
+            onChange={(value) => set("tmdbAPIBaseURL", value)}
+          />
+          <p className="form-hint">TMDB 只有这两个官方域名，api.themoviedb.org 在国内通常不可达。</p>
+          <SwitchField label="TMDB 请求走 HTTP 代理" checked={Boolean(form.tmdbUseProxy)} disabled={!form.httpProxy} onChange={(value) => set("tmdbUseProxy", value)} />
+          <p className="form-hint">{form.httpProxy ? "api.tmdb.org 一般可以直连；关掉后代理机器离线也不影响刮削。" : "上面没填 HTTP 代理，TMDB 一律直连。"}</p>
+        </div>
+      </FormSection>
+      <FormSection title="Emby 媒体服务器">
+        <div className="field-group">
+          <Field label="Emby 地址" value={form.embyBaseURL} onChange={(value) => set("embyBaseURL", value)} placeholder="留空不启用" />
+          <p className="form-hint">填写后，外网播放会直接连网盘 CDN，不再经 NAS 中转。容器内请填宿主机地址，例如 http://172.17.0.1:8096。</p>
+        </div>
+      </FormSection>
+      <p className="form-hint">PanSou 地址与 Token 在 <Link to="/config?section=services&tab=pansou">服务连接</Link> 里配置，那里可以直接测试连通性。</p>
+    </>
+  );
+}
+
+function ResourcesTab({ form, set }: TabProps) {
+  return (
+    <>
+      <FormSection title="自动检索">
+        <div className="field-group">
+          <label>资源预热范围
+            <select value={form.resourcePrewarmScope || "subscriptions"} onChange={(event) => set("resourcePrewarmScope", event.target.value)}>
+              <option value="subscriptions">订阅媒体</option>
+              <option value="missing">仅新缺集</option>
+              <option value="disabled">停用</option>
+            </select>
+          </label>
+          <p className="form-hint">{prewarmHints[form.resourcePrewarmScope || "subscriptions"]}</p>
+        </div>
+      </FormSection>
+      <FormSection title="整理入库">
+        <div className="field-group">
+          <label>整理去重规则
+            <select value={form.organizeDedupeRule || "quality"} onChange={(event) => set("organizeDedupeRule", event.target.value)}>
+              <option value="quality">画质优先</option>
+              <option value="size">文件大小优先</option>
+            </select>
+          </label>
+          <p className="form-hint">
+            {form.organizeDedupeRule === "size" ? "整理时若媒体库已有同集，保留体积大的那个。" : "整理时若媒体库已有同集，按分辨率、动态范围、位深依次比较，都相同再比体积。"}
+            输掉的文件会删进 115 回收站，对应的 STRM 一并清理。
+          </p>
+        </div>
+      </FormSection>
+    </>
+  );
+}
+
+function SecurityTab({ form }: { form: Record<string, any> }) {
+  return (
+    <div className="security-grid">
+      <Security label="TMDB API Key" configured={form.tmdbAPIKeyConfigured} />
+      <Security label="PanSou Token" configured={form.pansouTokenConfigured} />
+      <Security label="Telegram API" configured={form.telegramUserAPIConfigured} />
+      <Security label="Telegram Bot" configured={form.tgBotTokenConfigured} />
+    </div>
+  );
 }
 
 function Field({ label, value, onChange, placeholder }: { label: string; value?: string | null; onChange: (value: string) => void; placeholder?: string }) {

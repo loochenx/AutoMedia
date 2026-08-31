@@ -140,7 +140,25 @@ export function ResourceDetailPage() {
         )}
         {activeTab === "history" && (
           <section className="resource-tab-panel">
-            {!events.length ? <Empty hint="每次校验分享链接是否仍然有效，都会在这里留下一条记录。">暂无验证记录</Empty> : <ol className="timeline">{events.map((event) => <li key={String(event.id)}><strong>{validationResultLabels[String(event.resultCode)] || "状态更新"}</strong>{event.detail && <p>{String(event.detail)}</p>}{event.accessCode && <p>访问码 {String(event.accessCode)}</p>}{safeExternalUrl(String(event.shareUrl || "")) && <p className="break-all"><a href={safeExternalUrl(String(event.shareUrl))!} target="_blank" rel="noreferrer">{String(event.shareUrl)}</a></p>}<time>{dateTimeLabel(String(event.createdAt))}</time></li>)}</ol>}
+            {!events.length ? (
+              <Empty hint="每次校验分享链接是否仍然有效，都会在这里留下一条记录。">暂无验证记录</Empty>
+            ) : (
+              <ol className="timeline">
+                {events.map((event) => (
+                  <li key={String(event.id)}>
+                    <strong>{validationResultLabels[String(event.resultCode)] || "状态更新"}</strong>
+                    {event.detail && <p>{String(event.detail)}</p>}
+                    {event.accessCode && <p>访问码 {String(event.accessCode)}</p>}
+                    {safeExternalUrl(String(event.shareUrl || "")) && (
+                      <p className="break-all">
+                        <a href={safeExternalUrl(String(event.shareUrl))!} target="_blank" rel="noreferrer">{String(event.shareUrl)}</a>
+                      </p>
+                    )}
+                    <time>{dateTimeLabel(String(event.createdAt))}</time>
+                  </li>
+                ))}
+              </ol>
+            )}
             {!showAllEvents && resource.validationEvents.length > 10 && <button className="quiet" onClick={() => setShowAllEvents(true)}>查看全部</button>}
           </section>
         )}
@@ -177,7 +195,22 @@ function ResourceSources({ origins, busy }: { origins: ResourceOrigin[]; busy: b
     <section className="resource-tab-panel resource-origin-list">
       {!origins.length ? <Empty>暂无来源</Empty> : origins.map((origin) => (
         <article className="origin-card" key={origin.id}>
-          <div><strong>{origin.sourceName || sourceLabel(origin.provider)}</strong><span> · {origin.transferLabel || transferLabel(origin.transferType)}</span><p className="origin-title">{origin.title}</p><span>{origin.transferType === "share" && origin.accessCode ? `访问码 ${origin.accessCode} · ` : ""}{origin.transferType === "share" && (origin.accessCodeState === "needs_review" ? "访问码待确认 · " : origin.accessCodeState === "source_unavailable" ? "原消息待复核 · " : origin.accessCodeState === "configured" ? "访问码已确认 · " : "")}{origin.coverageLabel || "覆盖范围待识别"} · {origin.publishedAt ? dateTimeLabel(origin.publishedAt) : "时间未知"}{origin.provider === "telegram" && (origin.messageCount || 0) > 1 ? ` · ${origin.messageCount} 条消息` : ""}</span></div>
+          <div>
+            <strong>{origin.sourceName || sourceLabel(origin.provider)}</strong>
+            <span> · {origin.transferLabel || transferLabel(origin.transferType)}</span>
+            <p className="origin-title">{origin.title}</p>
+            <span>
+              {origin.transferType === "share" && origin.accessCode ? `访问码 ${origin.accessCode} · ` : ""}
+              {origin.transferType === "share" && (
+                origin.accessCodeState === "needs_review" ? "访问码待确认 · "
+                : origin.accessCodeState === "source_unavailable" ? "原消息待复核 · "
+                : origin.accessCodeState === "configured" ? "访问码已确认 · "
+                : ""
+              )}
+              {origin.coverageLabel || "覆盖范围待识别"} · {origin.publishedAt ? dateTimeLabel(origin.publishedAt) : "时间未知"}
+              {origin.provider === "telegram" && (origin.messageCount || 0) > 1 ? ` · ${origin.messageCount} 条消息` : ""}
+            </span>
+          </div>
           <Status value={origin.linkState || "unchecked"} label={linkStateLabel(origin.linkState)} />
           {safeExternalUrl(origin.sourceURL) && <a href={safeExternalUrl(origin.sourceURL)!} target="_blank" rel="noreferrer">原消息</a>}
           <button disabled={busy} onClick={() => void copyText(origin.shareURL)}>复制链接</button>
@@ -214,7 +247,24 @@ function ClassificationPanel(props: {
       {props.editing && (
         <div className="classification-form">
           <label>关联媒体<select value={props.mediaId} onChange={(event) => props.setMediaId(event.target.value)}><option value="">选择已有订阅媒体</option>{props.mediaOptions.map((media) => <option key={media.id} value={media.id}>{media.title} · {media.mediaKind === "tv" ? "剧集" : "电影"}</option>)}</select></label>
-          <div className="form-grid"><label>季度<input type="number" min="1" value={props.season} onChange={(event) => props.setSeason(event.target.value)} placeholder={props.resource.coverageGroups?.[0] ? `S${String(props.resource.coverageGroups[0].season).padStart(2, "0")}` : "剧集请填季度"} /></label><label>覆盖类型<select value={props.coverageKind} onChange={(event) => props.setCoverageKind(event.target.value)}><option value="">按结构自动判断</option><option value="season_pack">整季资源</option><option value="episode">指定集数</option></select></label></div>
+          <div className="form-grid">
+            <label>季度
+              <input
+                type="number"
+                min="1"
+                value={props.season}
+                onChange={(event) => props.setSeason(event.target.value)}
+                placeholder={props.resource.coverageGroups?.[0] ? `S${String(props.resource.coverageGroups[0].season).padStart(2, "0")}` : "剧集请填季度"}
+              />
+            </label>
+            <label>覆盖类型
+              <select value={props.coverageKind} onChange={(event) => props.setCoverageKind(event.target.value)}>
+                <option value="">按结构自动判断</option>
+                <option value="season_pack">整季资源</option>
+                <option value="episode">指定集数</option>
+              </select>
+            </label>
+          </div>
           <label>覆盖集数<input value={props.episodes} onChange={(event) => props.setEpisodes(event.target.value)} placeholder="例如 1-12,15" /></label>
           <p className="form-hint">保存前请确认季度和覆盖集数，避免资源关联到错误分集。</p>
           <div className="button-row"><button className="quiet" onClick={() => props.setEditing(false)}>取消</button><button disabled={props.busy || !props.mediaId} onClick={props.onBind}>确认归类</button></div>
