@@ -62,9 +62,8 @@ describe("列表底边", () => {
     expect(await screen.findByText("已加载 2 / 共 5 条")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
 
-    // 桌面表格和手机卡片是同一份数据的两份 DOM，各出现一次。
-    expect(await screen.findAllByText("资源 3")).toHaveLength(2);
-    expect(screen.getAllByText("资源 1")).toHaveLength(2);
+    expect(await screen.findByText("资源 3")).toBeInTheDocument();
+    expect(screen.getByText("资源 1")).toBeInTheDocument();
     expect(calls).toEqual(["", "c1"]);
   });
 

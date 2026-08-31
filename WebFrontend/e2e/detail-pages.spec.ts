@@ -188,7 +188,7 @@ test("媒体详情是二级页面，返回时保留筛选条件", async ({ page 
 
 test("资源详情是二级页面，分页游标不随详情返回", async ({ page }) => {
   await page.goto("/resources");
-  await page.getByRole("button", { name: "花开锦绣（2026）· S01E01-E10" }).first().click();
+  await page.getByRole("button", { name: /^花开锦绣（2026）· S01E01-E10/ }).click();
 
   await expect(page).toHaveURL(/\/resources\/res-1$/);
   await expect(page.getByRole("heading", { level: 1, name: "花开锦绣（2026）· S01E01-E10" })).toBeVisible();

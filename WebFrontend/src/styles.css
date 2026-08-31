@@ -323,26 +323,21 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .progress-row progress { flex: 1; height: 5px; accent-color: var(--accent); }
 .progress-row span { min-width: 85px; color: var(--muted); font-size: var(--fs-1); }
 .job-progress-note { color: var(--muted); font-size: var(--fs-3); margin: var(--s-1) 0 0; }
-.resource-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); }
-.resource-data-table { width: 100%; min-width: 760px; border-collapse: collapse; table-layout: fixed; }
-.resource-data-table th { position: sticky; z-index: 1; top: 0; padding: var(--s-4) var(--s-5); color: var(--muted-2); background: var(--well); border-bottom: 1px solid var(--line); font-size: var(--fs-1); font-weight: 600; text-align: left; }
-.resource-data-table th:first-child { width: 40%; }
-.resource-data-table th:nth-child(2) { width: 12%; }
-.resource-data-table th:nth-child(3) { width: 10%; }
-.resource-data-table th:nth-child(4) { width: 15%; }
-.resource-data-table th:nth-child(5) { width: 11%; }
-.resource-data-table th:last-child { width: 12%; }
-.resource-data-table td { height: 68px; padding: var(--s-4) var(--s-5); border-bottom: 1px solid var(--line); color: var(--text-2); font-size: var(--fs-3); vertical-align: middle; }
-/* 传输方式只有「分享转存」「电驴」几种写法，断在词中间比溢出更难读。 */
-.resource-data-table td:nth-child(2) { white-space: nowrap; }
-/* 来源可以是好几个频道拼起来的，封到两行，行高才稳得住。夹行要落在
-   单元格里的元素上——td 一旦不是 table-cell 就会脱出表格布局。 */
+/* 一份 DOM。以前是一张桌面表格加一份手机卡片列表，同一条资源在页面上存在
+   两次，加一列要改两处，两处还各有一套字号——列宽换成一个变量，手机上把它
+   改成堆叠，行本身只写一遍。整行可点也是顺带修好的：桌面上以前只有标题是。 */
+.resource-list { --resource-row: 36fr 12fr 10fr 18fr 11fr 13fr; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); }
+.resource-head, .resource-row { display: grid; grid-template-columns: var(--resource-row); align-items: center; gap: var(--s-5); padding: var(--s-4) var(--s-5); }
+.resource-head { color: var(--muted-2); background: var(--well); border-bottom: 1px solid var(--line); font-size: var(--fs-1); font-weight: 600; }
+.resource-row { width: 100%; min-height: 68px; color: var(--text-2); background: transparent; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; font-size: var(--fs-3); text-align: left; }
+.resource-row:last-child { border-bottom: 0; }
+.resource-row:hover { background: var(--surface-2); border-color: var(--line); }
+.resource-row > * { min-width: 0; }
+.resource-row strong { display: -webkit-box; overflow: hidden; color: var(--text); font-weight: 650; line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.resource-row .status { justify-self: start; }
+.resource-transfer { white-space: nowrap; }
 .resource-source { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.resource-data-table tr:last-child td { border-bottom: 0; }.resource-data-table tbody tr:hover { background: var(--surface-2); }
-.resource-name-button { display: -webkit-box; width: 100%; min-height: 0; padding: 0; overflow: hidden; color: var(--text); border: 0; background: transparent; font-size: var(--fs-3); font-weight: 650; line-height: 1.45; text-align: left; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.resource-name-button:hover { color: var(--accent-fg); border: 0; background: transparent; }
-.resource-data-table time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.resource-mobile-list { display: none; }
+.resource-row time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .load-more { display: flex; align-items: center; justify-content: center; gap: var(--s-4); margin-top: var(--s-5); }
 .load-more span { color: var(--muted-2); font-size: var(--fs-2); font-variant-numeric: tabular-nums; }
 .icon-button { width: 34px; padding: 0; }
@@ -602,13 +597,22 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
   .config-nav-toggle { display: flex; align-items: center; justify-content: space-between; width: 100%; border: 1px solid var(--line); border-radius: var(--r-1); background: var(--raised); color: var(--text); font-weight: 600; }
   .config-nav .config-nav-list { display: none; }
   .config-nav.open .config-nav-list { display: grid; margin-top: var(--s-3); }
-  .resource-table-wrap { display: none; }
-  .resource-mobile-list { display: grid; gap: var(--s-3); }
-  .resource-mobile-card { display: grid; width: 100%; min-height: 88px; justify-items: stretch; gap: var(--s-3); padding: var(--s-4); text-align: left; }
-  .resource-mobile-card strong { display: -webkit-box; overflow: hidden; font-size: var(--fs-3); line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-  .resource-mobile-card > span { color: var(--muted); font-size: var(--fs-1); }
-  .resource-mobile-card > div { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); }
-  .resource-mobile-card time { color: var(--muted); font-size: var(--fs-1); }
+  /* 同一行改成一张卡：标题独占一行，三个属性并排，状态与日期收在底边。 */
+  .resource-list { display: grid; gap: var(--s-3); overflow: visible; border: 0; background: transparent; }
+  .resource-head { display: none; }
+  .resource-row {
+    align-items: start; gap: var(--s-2) var(--s-3); min-height: 88px; padding: var(--s-4);
+    border: 1px solid var(--line); border-radius: var(--r-1); background: var(--surface);
+    grid-template-columns: auto auto 1fr;
+    grid-template-areas: "name name name" "transfer kind source" "state state date";
+  }
+  .resource-row strong { grid-area: name; }
+  .resource-row .resource-transfer { grid-area: transfer; }
+  .resource-row .resource-kind { grid-area: kind; }
+  .resource-row .resource-source { grid-area: source; }
+  .resource-row .status { grid-area: state; align-self: center; }
+  .resource-row time { grid-area: date; align-self: center; justify-self: end; }
+  .resource-row > span, .resource-row time { color: var(--muted); font-size: var(--fs-1); }
   .resource-detail-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); top: 0; }
   .resource-detail-tabs button { min-width: 0; padding-inline: var(--s-2); white-space: nowrap; }
   .share-panel { grid-template-columns: 1fr; }

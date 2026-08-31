@@ -71,8 +71,9 @@ describe("资源检索读模型", () => {
     expect(screen.getByText("3")).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("Telegram 同步异常");
     expect(screen.getByRole("button", { name: "检查资源频道" })).toBeInTheDocument();
-    expect(screen.getByRole("columnheader", { name: "资源" })).toBeInTheDocument();
-    expect(screen.getAllByText("花开锦绣（2026）· S01E01-E10").length).toBeGreaterThan(0);
+    // 列头只剩一份 DOM，而且对读屏隐藏，所以按文字断言而不是表格角色。
+    expect(screen.getByText("传输方式")).toBeInTheDocument();
+    expect(screen.getByText("花开锦绣（2026）· S01E01-E10")).toBeInTheDocument();
     expect(screen.queryByText("全部访问码")).not.toBeInTheDocument();
     expect(screen.queryByText("来源过期")).not.toBeInTheDocument();
     expect(screen.queryByText("最近发布")).not.toBeInTheDocument();
@@ -126,7 +127,8 @@ describe("资源检索读模型", () => {
     }));
 
     renderPage();
-    fireEvent.click((await screen.findAllByRole("button", { name: "花开锦绣（2026）· S01E01-E10" }))[0]);
+    // 整行都是入口，读屏念到的是这一行的全部内容，标题只是开头那一段。
+    fireEvent.click(await screen.findByRole("button", { name: /^花开锦绣（2026）· S01E01-E10/ }));
     expect(await screen.findByRole("heading", { level: 1, name: "花开锦绣（2026）· S01E01-E10" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "返回资源检索" })).toBeInTheDocument();
     expect(screen.getByText("转存地址")).toBeInTheDocument();

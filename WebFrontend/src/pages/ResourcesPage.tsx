@@ -145,30 +145,33 @@ export function ResourcesPage() {
 
 function ResourceResults({ items, onOpen }: { items: ResourceListItem[]; onOpen: (id: string) => void }) {
   return (
-    <>
-      <div className="resource-table-wrap">
-        <table className="resource-data-table">
-          <thead><tr><th>资源</th><th>传输方式</th><th>媒体类型</th><th>来源</th><th>状态</th><th>发布时间</th></tr></thead>
-          <tbody>{items.map((item) => (
-            <tr key={item.id}>
-              <td><button className="resource-name-button" onClick={() => onOpen(item.id)} title={item.displayName || item.title}>{resourceName(item)}</button></td>
-              <td>{item.transferLabel || transferLabel(item.transferType)}</td>
-              <td>{resourceKind(item.structuredKind)}</td>
-              <td><span className="resource-source">{sourceSummary(item)}</span></td>
-              <td><Status value={item.linkState} label={linkStateLabel(item.linkState)} /></td>
-              <td><time>{resourceDate(item.latestPublishedAt)}</time></td>
-            </tr>
-          ))}</tbody>
-        </table>
+    <div className="resource-list">
+      {/* 列头只对看得见的人有意义。每一行的内容自己会说话——转存、剧集、可用、
+          一个日期——读屏再把列名念一遍，每行就多出六个词。 */}
+      <div className="resource-head" aria-hidden="true">
+        <span>资源</span>
+        <span>传输方式</span>
+        <span>媒体类型</span>
+        <span>来源</span>
+        <span>状态</span>
+        <span>发布时间</span>
       </div>
-      <section className="resource-mobile-list">{items.map((item) => (
-        <button className="resource-mobile-card" key={item.id} onClick={() => onOpen(item.id)}>
+      {items.map((item) => (
+        <button
+          className="resource-row"
+          key={item.id}
+          title={item.displayName || item.title}
+          onClick={() => onOpen(item.id)}
+        >
           <strong>{resourceName(item)}</strong>
-          <span>{item.transferLabel || transferLabel(item.transferType)} · {resourceKind(item.structuredKind)} · {sourceSummary(item)}</span>
-          <div><Status value={item.linkState} label={linkStateLabel(item.linkState)} /><time>{resourceDate(item.latestPublishedAt)}</time></div>
+          <span className="resource-transfer">{item.transferLabel || transferLabel(item.transferType)}</span>
+          <span className="resource-kind">{resourceKind(item.structuredKind)}</span>
+          <span className="resource-source">{sourceSummary(item)}</span>
+          <Status value={item.linkState} label={linkStateLabel(item.linkState)} />
+          <time>{resourceDate(item.latestPublishedAt)}</time>
         </button>
-      ))}</section>
-    </>
+      ))}
+    </div>
   );
 }
 
