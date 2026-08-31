@@ -1,8 +1,9 @@
 /**
  * Detail views live at a child route of their list ("/library/:id"). The list's
- * filters, cursor and toggles ride along in the query string so returning to
- * the list restores the exact view the user left — what the drawer used to get
- * for free by never leaving the page.
+ * filters and toggles ride along in the query string so returning to the list
+ * restores the exact view the user left — what the drawer used to get for free
+ * by never leaving the page. How far the list was scrolled through is not in
+ * the URL: the loaded pages sit in the query cache and come back with it.
  */
 
 // Parameters that only mean something on a detail view. They must not follow

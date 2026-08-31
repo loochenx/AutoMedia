@@ -343,7 +343,8 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .resource-name-button:hover { color: var(--accent-fg); border: 0; background: transparent; }
 .resource-data-table time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .resource-mobile-list { display: none; }
-.pagination { display: flex; justify-content: flex-end; margin-top: var(--s-5); }
+.load-more { display: flex; align-items: center; justify-content: center; gap: var(--s-4); margin-top: var(--s-5); }
+.load-more span { color: var(--muted-2); font-size: var(--fs-2); font-variant-numeric: tabular-nums; }
 .icon-button { width: 34px; padding: 0; }
 .detail-stack { display: grid; gap: var(--s-5); }
 .detail-grid { display: grid; grid-template-columns: 120px 1fr; gap: var(--s-4); margin: 0; font-size: var(--fs-3); }

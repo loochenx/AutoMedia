@@ -436,6 +436,42 @@ export function MoreMenu({
   );
 }
 
+/**
+ * 列表的底边。以前是一个「下一页」，点了就把当前这 50 条换掉——想回上一页只能
+ * 按浏览器后退，而且屏幕上从来没有一个数字告诉你这一共有多少条。
+ *
+ * 现在是累加的：点一次多一页，行数与总数一直摆在旁边。全部加载完就只剩那行
+ * 数字——筛完之后「共 37 条」是这一页别处答不上来的问题，而「已全部加载」不是。
+ */
+export function LoadMore({
+  loaded,
+  total,
+  loading,
+  onMore,
+}: {
+  loaded: number;
+  total?: number;
+  loading?: boolean;
+  /** 没有下一页时不传，底边只剩计数。 */
+  onMore?: () => void;
+}) {
+  if (!loaded) return null;
+  return (
+    <div className="load-more">
+      {onMore && (
+        <button type="button" disabled={loading} onClick={onMore}>
+          {loading ? "加载中…" : "加载更多"}
+        </button>
+      )}
+      <span>
+        {onMore && total !== undefined ? `已加载 ${loaded} / 共 ${total} 条`
+          : onMore ? `已加载 ${loaded} 条`
+            : `共 ${total ?? loaded} 条`}
+      </span>
+    </div>
+  );
+}
+
 export function DetailBackLink({ to, children }: { to: string; children: ReactNode }) {
   return (
     <Link className="detail-back" to={to}>

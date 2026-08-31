@@ -1,8 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { PosterImage } from "../components/PosterImage";
-import { Empty, ErrorState, FilterBar, Loading, PageHeader, SegmentedFilter, Status } from "../components/UI";
+import { Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, SegmentedFilter, Status } from "../components/UI";
 import { useFilters } from "../hooks";
 import type { CursorPage } from "../types";
 import { detailUrl, legacyDetailUrl } from "./detailNav";
@@ -26,17 +26,23 @@ export function LibraryPage() {
     libraryId: "",
     status: "",
   });
-  const cursor = params.get("cursor") || "";
   // Detail used to open in a drawer over this page. Keep the old query
   // parameter working for bookmarks and older links.
   const legacyId = params.get("id");
   const search = new URLSearchParams({ ...filters, limit: "50" });
-  if (cursor) search.set("cursor", cursor);
-  const list = useQuery({
+  // 加载过的页留在 react-query 的缓存里，所以进详情再返回时整张列表还在，
+  // 不用像以前那样把游标写进地址栏再原样带回来。
+  const list = useInfiniteQuery({
     queryKey: ["library", search.toString()],
-    queryFn: () =>
-      api<CursorPage<any>>(`/api/v1/library?${search.toString()}`),
+    initialPageParam: "",
+    queryFn: ({ pageParam }) => {
+      const page = new URLSearchParams(search);
+      if (pageParam) page.set("cursor", String(pageParam));
+      return api<CursorPage<any>>(`/api/v1/library?${page.toString()}`);
+    },
+    getNextPageParam: (last) => last.nextCursor || undefined,
   });
+  const items = list.data?.pages.flatMap((page) => page.items) || [];
   const libraries = useQuery({
     queryKey: ["library-options"],
     queryFn: () => api<any[]>("/api/v1/library/options"),
@@ -89,9 +95,9 @@ export function LibraryPage() {
           <SegmentedFilter label="追剧状态" value={filters.status} options={airing} onChange={(value) => update("status", value)} />
         )}
       </FilterBar>
-      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty hint="这一页是 Emby 媒体库的镜像。订阅入库后条目会自动出现，也可以在「配置中心 → 服务连接」里手动同步一次。">暂无媒体</Empty> : (
+      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty hint="这一页是 Emby 媒体库的镜像。订阅入库后条目会自动出现，也可以在「配置中心 → 服务连接」里手动同步一次。">暂无媒体</Empty> : (
         <section className="poster-grid">
-          {list.data.items.map((item: any) => (
+          {items.map((item: any) => (
             <button className="poster-card" key={item.id} onClick={() => navigate(detailUrl("/library", item.id, params))}>
               <div className="poster">
                 <PosterImage src={item.posterURL} title={item.title} variant="card" />
@@ -107,9 +113,12 @@ export function LibraryPage() {
           ))}
         </section>
       )}
-      <div className="pagination">
-        {list.data?.nextCursor && <button onClick={() => updateParams((next) => next.set("cursor", list.data!.nextCursor!))}>下一页</button>}
-      </div>
+      <LoadMore
+        loaded={items.length}
+        total={list.data?.pages[0]?.total}
+        loading={list.isFetchingNextPage}
+        onMore={list.hasNextPage ? () => void list.fetchNextPage() : undefined}
+      />
     </>
   );
 }

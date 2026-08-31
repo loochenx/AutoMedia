@@ -1,9 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, Ban, CircleCheck, CircleHelp, Database } from "lucide-react";
 import { useEffect } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
-import { Empty, ErrorState, FilterBar, Loading, PageHeader, Stat, Status } from "../components/UI";
+import { Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, Stat, Status } from "../components/UI";
 import { useFilters } from "../hooks";
 import type { CursorPage, ResourceListItem } from "../types";
 import { linkStateLabel, sourceLabel } from "../uiLabels";
@@ -33,12 +33,10 @@ export function ResourcesPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const [filters, update] = useFilters({ query: "", cloudType: "", transferType: "", provider: "", linkState: "" });
-  const cursor = params.get("cursor") || "";
   // Detail used to open in a drawer over this page. Keep the old query
   // parameter working for bookmarks and older links.
   const legacyId = params.get("id");
   const qs = new URLSearchParams({ ...filters, sort: "latest_published", limit: "50" });
-  if (cursor) qs.set("cursor", cursor);
   const stats = useQuery({
     queryKey: ["resource-stats"],
     queryFn: () => api<ResourceStats>("/api/v1/resources/stats"),
@@ -49,11 +47,24 @@ export function ResourcesPage() {
     queryFn: () => api<TelegramStats>("/api/v1/telegram/stats"),
     refetchInterval: () => document.hidden ? false : 30_000,
   });
-  const list = useQuery({
+  // 加载过的页留在 react-query 的缓存里，所以进详情再返回时整张列表还在，
+  // 不用像以前那样把游标写进地址栏再原样带回来。
+  const list = useInfiniteQuery({
     queryKey: ["resources", qs.toString()],
-    queryFn: () => api<CursorPage<ResourceListItem>>(`/api/v1/resources?${qs}`),
-    refetchInterval: () => document.hidden || Boolean(cursor) ? false : 30_000,
+    initialPageParam: "",
+    queryFn: ({ pageParam }) => {
+      const page = new URLSearchParams(qs);
+      if (pageParam) page.set("cursor", String(pageParam));
+      return api<CursorPage<ResourceListItem>>(`/api/v1/resources?${page}`);
+    },
+    getNextPageParam: (last) => last.nextCursor || undefined,
+    // 轮询会把已加载的每一页都重拉一遍。翻过一次之后就停掉：多出来的那几页
+    // 不值得每 30 秒重来一次，何况列表还会在脚下重排。
+    refetchInterval: (query) => document.hidden || (query.state.data?.pages.length || 0) > 1
+      ? false
+      : 30_000,
   });
+  const items = list.data?.pages.flatMap((page) => page.items) || [];
 
   useEffect(() => {
     // setSearchParams navigates even when it returns the params unchanged, so
@@ -80,13 +91,6 @@ export function ResourcesPage() {
   const telegramUnhealthy = telegram.data?.channelHealth === "error"
     || telegram.data?.channelHealth === "retrying"
     || telegramStale;
-  const updateParams = (mutate: (next: URLSearchParams) => void) => {
-    setParams((current) => {
-      const next = new URLSearchParams(current);
-      mutate(next);
-      return next;
-    });
-  };
   const openResource = (resourceId: string) => {
     navigate(detailUrl("/resources", resourceId, params));
   };
@@ -126,10 +130,15 @@ export function ResourcesPage() {
           { key: "linkState", label: "链接状态", value: filters.linkState, onChange: (value) => update("linkState", value), options: [["", "全部状态"], ["ok", "可用"], ["unchecked", "待检测"], ["suspected_invalid", "疑似失效"], ["permanent_invalid", "永久失效"]] },
         ]}
       />
-      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty hint="资源来自 PanSou 检索与 Telegram 频道索引，换个筛选条件再看看。">没有符合条件的资源</Empty> : (
-        <ResourceResults items={list.data.items} onOpen={openResource} />
+      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty hint="资源来自 PanSou 检索与 Telegram 频道索引，换个筛选条件再看看。">没有符合条件的资源</Empty> : (
+        <ResourceResults items={items} onOpen={openResource} />
       )}
-      {list.data?.nextCursor && <div className="pagination"><button onClick={() => updateParams((next) => next.set("cursor", list.data!.nextCursor!))}>下一页</button></div>}
+      <LoadMore
+        loaded={items.length}
+        total={list.data?.pages[0]?.total}
+        loading={list.isFetchingNextPage}
+        onMore={list.hasNextPage ? () => void list.fetchNextPage() : undefined}
+      />
     </>
   );
 }
