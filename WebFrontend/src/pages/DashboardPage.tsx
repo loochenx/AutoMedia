@@ -56,22 +56,19 @@ export function DashboardPage() {
       ? connections.pan115
       : [];
   const pan115Drives = drives.filter((drive: any) => !drive.kind || drive.kind === "pan115");
-  const invalidDriveCount = pan115Drives.filter((drive: any) => drive.credentialValid === false).length;
-  const circuitDriveCount = pan115Drives.filter((drive: any) => drive.circuitState && drive.circuitState !== "closed").length;
-  const missingDriveCount = pan115Drives.filter((drive: any) => !drive.credentialConfigured).length;
   const components = status.data?.components || {};
   const degraded = Object.values(components).filter(
     (item: any) => !item?.ready,
   );
+  // 115 的凭证与熔断由全站告警条说，它挂在每一页的顶上；首页再数一遍，就成了
+  // 同一件事在同一屏里说两遍，还各给一个按钮。这条只留「要人去处理」的部分：
+  // 任务归任务中心，内部组件异常的明细就在本页下面的「服务状态」里。
   const priorityItems = [
-    invalidDriveCount ? `${invalidDriveCount} 个 115 Cookie 失效` : "",
-    circuitDriveCount ? `${circuitDriveCount} 个 115 请求暂停` : "",
-    missingDriveCount ? `${missingDriveCount} 个 115 未配置 Cookie` : "",
-    degraded.length ? `${degraded.length} 个内部组件异常` : "",
     task.waitingUser ? `${task.waitingUser} 个任务等待人工` : "",
     task.failed ? `${task.failed} 个任务失败` : "",
+    degraded.length ? `${degraded.length} 个内部组件异常` : "",
   ].filter(Boolean);
-  const hasCredentialIssue = invalidDriveCount > 0 || missingDriveCount > 0;
+  const hasTaskIssue = Boolean(task.waitingUser || task.failed);
   return (
     <>
       <PageHeader
@@ -110,9 +107,9 @@ export function DashboardPage() {
             <strong>需处理</strong>
             <p>{priorityItems.join(" · ")}</p>
           </div>
-          <button onClick={() => navigate(hasCredentialIssue ? "/config?tab=115" : "/jobs")}>
-            {hasCredentialIssue ? "更新 Cookie" : "前往处理"}
-          </button>
+          {hasTaskIssue && (
+            <button onClick={() => navigate("/jobs")}>前往任务中心</button>
+          )}
         </section>
       )}
       <ActionNotice feedback={action.feedback} />
