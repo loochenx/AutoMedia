@@ -44,11 +44,13 @@ describe("Emby 面板", () => {
     expect(screen.getByRole("button", { name: "验证并添加" })).toBeInTheDocument();
   });
 
-  it("删除收进更多菜单，没有服务器时不给同步", async () => {
+  it("删除收进更多菜单，同步不在配置里触发", async () => {
     renderTab("emby", { "/api/v1/servers": [], "/api/v1/library-mappings": [] });
     expect(await screen.findByText("尚未配置 Emby")).toBeInTheDocument();
 
-    expect(screen.getByRole("button", { name: "同步媒体库" })).toBeDisabled();
+    // 同步是运行动作，配置中心只留个指路的链接，真正触发在「计划与维护」。
+    expect(screen.queryByRole("button", { name: "同步媒体库" })).toBeNull();
+    expect(screen.getByRole("link", { name: "同步媒体库" }).getAttribute("href")).toBe("/maintenance");
     expect(screen.getByRole("button", { name: "添加 Emby" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "删除" })).not.toBeInTheDocument();
   });
@@ -93,7 +95,7 @@ describe("Telegram 频道面板", () => {
     expect(screen.getByRole("button", { name: "解析频道" })).toBeDisabled();
   });
 
-  it("移除收进更多菜单，每个批量动作带着自己的统计", async () => {
+  it("移除收进更多菜单，索引与访问码只留统计不留触发", async () => {
     renderTab("telegram", authorized);
     expect(await screen.findByText("资源频道")).toBeInTheDocument();
 
@@ -101,11 +103,16 @@ describe("Telegram 频道面板", () => {
     fireEvent.click(screen.getByRole("button", { name: "更多" }));
     expect(screen.getByRole("menuitem", { name: "移除" })).toBeInTheDocument();
 
+    // 触发搬去了「计划与维护」，统计留在这儿——状态贴着被观察的对象才有用。
+    // 名字也从 operationLabels 取，同一件事不该在两个页面上叫两个名。
     const tiles = document.querySelectorAll(".action-tiles > div");
     expect(tiles).toHaveLength(3);
     tiles.forEach((tile) => {
-      expect(tile.querySelector("button")).toBeTruthy();
+      expect(tile.querySelector("button")).toBeNull();
+      expect(tile.querySelector("strong")).toBeTruthy();
       expect(tile.querySelector("span.muted")).toBeTruthy();
     });
+    expect(screen.getByText("索引最近消息")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "计划与维护" }).getAttribute("href")).toBe("/maintenance");
   });
 });

@@ -146,12 +146,12 @@ describe("移动端更多抽屉", () => {
 });
 
 describe("侧栏分组", () => {
-  it("自动化归到运行组，配置组只剩配置中心", () => {
+  it("计划与维护归到运行组，配置组只剩配置中心", () => {
     renderShell();
 
     const run = screen.getByText("运行").closest("section");
     const config = screen.getByText("配置").closest("section");
-    expect(run?.textContent).toContain("自动化");
+    expect(run?.textContent).toContain("计划与维护");
     expect(run?.textContent).toContain("任务中心");
     expect(config?.textContent).toBe("配置配置中心");
   });

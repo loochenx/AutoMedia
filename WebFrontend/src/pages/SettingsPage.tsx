@@ -49,7 +49,7 @@ export function SettingsPage({ embedded = false }: { embedded?: boolean }) {
   const [addressStale, setAddressStale] = useState(false);
   const rebuildStrm = async () => {
     const done = await action.run(
-      () => post<any>("/api/v1/system/strm/rebuild"),
+      () => post<any>("/api/v1/operations/strm.rebuild/run"),
       "已开始重建 STRM 文件",
     );
     if (done) setAddressStale(false);

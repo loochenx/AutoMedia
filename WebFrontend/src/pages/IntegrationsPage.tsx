@@ -1,10 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, LogOut, Plus, QrCode, RefreshCw } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, patch, post } from "../api";
 import { ActionNotice, Dialog, Empty, ErrorState, Loading, MoreMenu, PageHeader, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
+import { operationName } from "../uiLabels";
 
 const tabs = [
   ["115", "115 网盘"],
@@ -227,8 +228,8 @@ function Emby() {
       <div className="panel-head">
         <h2>Emby</h2>
         <div className="button-row">
-          {/* 同步是运维动作，主操作是把服务器配起来；没有服务器时同步无处可发。 */}
-          <button disabled={action.busy || !configured} onClick={() => void action.run(() => post("/api/v1/library/sync"), "同步已开始")}><RefreshCw size={16} />同步媒体库</button>
+          {/* 同步是运行动作，不是配置。全站只有「计划与维护」能触发它。 */}
+          <Link className="button-link" to="/maintenance"><RefreshCw size={16} />同步媒体库</Link>
           <button className="primary" onClick={() => setAdding(true)}><Plus size={16} />添加 Emby</button>
         </div>
       </div>
@@ -408,39 +409,6 @@ function TelegramSource() {
     await account.refetch();
     return result;
   });
-  const indexRecent = () => confirmation.ask({
-    title: "导入近期分享",
-    message: "导入已启用频道近 30 天的 115 分享，不转存。",
-    confirmLabel: "开始导入",
-    danger: false,
-    onConfirm: () => void action.run(async () => {
-      const result = await post("/api/v1/telegram/index/recent");
-      await recentIndex.refetch();
-      return result;
-    }, "导入已开始"),
-  });
-  const backfillAccessCodes = () => confirmation.ask({
-    title: "回补访问码",
-    message: "只回读现有缺失访问码的 Telegram 来源，不新增资源、不转存。",
-    confirmLabel: "开始回补",
-    danger: false,
-    onConfirm: () => void action.run(async () => {
-      const result = await post("/api/v1/telegram/access-codes/backfill");
-      await accessCodeBackfill.refetch();
-      return result;
-    }, "访问码回补已开始"),
-  });
-  const reconcileAccessCodes = () => confirmation.ask({
-    title: "复核访问码",
-    message: "复核全部 Telegram 115 来源的访问码，修正串码，不新增资源、不转存。",
-    confirmLabel: "开始复核",
-    danger: false,
-    onConfirm: () => void action.run(async () => {
-      const result = await post("/api/v1/telegram/access-codes/reconcile");
-      await accessCodeReconcile.refetch();
-      return result;
-    }, "访问码复核已开始"),
-  });
   return (
     // 账号面板只有一个状态和一个按钮，频道面板要装统计、频道列表和每行三个操作。
     // 五五分栏会把频道行挤成竖排，所以改成上下两块，宽度让给需要的一块。
@@ -490,22 +458,24 @@ function TelegramSource() {
         </div>
         {!authorized ? <Empty>请先登录</Empty> : <>
           <div className="detail-stack">
-            {/* 三个按钮各有各的一组数字，原先摊在同一行里数字和按钮交错，
-                看不出哪个数字属于哪个动作，所以一个动作配一块。 */}
+            {/* 触发搬去了「计划与维护」，进度留在这儿：状态贴着被观察的对象
+                才有用，能触发的入口则只该有一个。名字也从那边取，免得同一件事
+                在两个页面上叫两个名。 */}
             <div className="action-tiles">
               <div>
-                <button className="primary" disabled={action.busy || !enabledCount} onClick={indexRecent}>导入近 30 天全部 115 资源</button>
+                <strong>{operationName("telegram.index.recent")}</strong>
                 <span className="muted">{recentIndex.data?.jobId ? `${indexStateLabel(recentIndex.data.state)} · ${recentIndex.data.processedCount || 0} 条 · ${recentIndex.data.resourceCount || 0} 链接 · 新增 ${recentIndex.data.uniqueResourceCount || 0}` : "尚未导入"}</span>
               </div>
               <div>
-                <button disabled={action.busy || !(accessCodeBackfill.data?.recoverableMessages > 0)} onClick={backfillAccessCodes}>回补缺失访问码</button>
+                <strong>{operationName("telegram.accesscode.backfill")}</strong>
                 <span className="muted">缺失 {accessCodeBackfill.data?.missingOrigins ?? "—"} · 已恢复 {accessCodeBackfill.data?.recovered ?? 0}</span>
               </div>
               <div>
-                <button disabled={action.busy || !(accessCodeReconcile.data?.messageCount > 0)} onClick={reconcileAccessCodes}>复核多网盘访问码</button>
+                <strong>{operationName("telegram.accesscode.reconcile")}</strong>
                 <span className="muted">复核 {accessCodeReconcile.data?.processed ?? 0}/{accessCodeReconcile.data?.messageCount ?? 0} · 修正 {accessCodeReconcile.data?.corrected ?? 0} · 待确认 {accessCodeReconcile.data?.review ?? 0}</span>
               </div>
             </div>
+            <p className="form-hint">这三件事在<Link to="/maintenance">计划与维护</Link>里触发。</p>
             {recentIndex.data?.jobId && <>
               <div className="stat-grid compact">
                 <div><span>正文命中</span><strong>{recentIndex.data.bodyLinkCount || 0}</strong></div>

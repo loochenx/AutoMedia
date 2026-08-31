@@ -1,13 +1,13 @@
 import { Navigate, Route, Routes, useSearchParams } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
 import { LoginPage, useAuth } from "./contexts/AuthContext";
-import { AutomationsPage } from "./pages/AutomationsPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { ConfigurationPage } from "./pages/ConfigurationPage";
 import { JobDetailPage } from "./pages/JobDetailPage";
 import { JobsPage } from "./pages/JobsPage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { LogsPage } from "./pages/LogsPage";
+import { MaintenancePage } from "./pages/MaintenancePage";
 import { MediaDetailPage } from "./pages/MediaDetailPage";
 import { ResourceDetailPage } from "./pages/ResourceDetailPage";
 import { ResourcesPage } from "./pages/ResourcesPage";
@@ -37,7 +37,9 @@ export function App() {
         <Route path="/resources/:resourceId" element={<ResourceDetailPage />} />
         <Route path="/config" element={<ConfigurationPage />} />
         <Route path="/integrations" element={<LegacyConfigurationRedirect section="services" defaultTab="115" />} />
-        <Route path="/automations" element={<AutomationsPage />} />
+        <Route path="/maintenance" element={<MaintenancePage />} />
+        {/* 「自动化」升级成「计划与维护」后地址跟着改，旧地址还在书签里。 */}
+        <Route path="/automations" element={<Navigate to="/maintenance" replace />} />
         <Route path="/logs" element={<LogsPage />} />
         <Route path="/settings" element={<LegacyConfigurationRedirect section="runtime" defaultTab="paths" />} />
         <Route path="*" element={<Navigate to="/dashboard" replace />} />

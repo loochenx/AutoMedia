@@ -1,10 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, FileText, ListX, Pause, RefreshCw, Trash2, Wand2 } from "lucide-react";
-import { useState } from "react";
+import { AlertTriangle, Pause, RefreshCw, Trash2 } from "lucide-react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
-import { StrmOrphanDrawer } from "../components/StrmOrphanDrawer";
-import { ActionNotice, Empty, ErrorState, Loading, MoreMenu, PageHeader, Status, useConfirm } from "../components/UI";
+import { ActionNotice, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { stateLabel } from "../contexts/JobTrackerContext";
 import { useActionFeedback } from "../hooks";
 import type { CursorPage, JobSummary } from "../types";
@@ -93,10 +91,6 @@ export function JobsPage() {
   const queryClient = useQueryClient();
   const action = useActionFeedback();
   const confirmation = useConfirm();
-  const [orphansOpen, setOrphansOpen] = useState(false);
-  // 库级维护动作留在任务中心：它们排的是作业，结果也只在这里看得到。
-  const maintain = (path: string, message: string, body?: unknown) =>
-    void action.run(() => post<any>(path, body), message);
   const summary = useQuery({
     queryKey: ["job-summary"],
     queryFn: () => api<any>("/api/v1/jobs/summary"),
@@ -199,86 +193,9 @@ export function JobsPage() {
             >
               <Trash2 size={16} />清除失败记录
             </button>
-            <MoreMenu
-              label="维护"
-              items={[
-                {
-                  key: "strm-rebuild",
-                  label: "重建 STRM",
-                  icon: <RefreshCw size={16} />,
-                  disabled: action.busy,
-                  onSelect: () => maintain(
-                    "/api/v1/system/strm/rebuild", "已开始重建 STRM 文件",
-                  ),
-                },
-                {
-                  key: "strm-generate",
-                  label: "全量生成 STRM（预览）",
-                  icon: <Wand2 size={16} />,
-                  disabled: action.busy,
-                  onSelect: () => maintain(
-                    "/api/v1/system/strm/generate", "已开始比对 115 媒体目录",
-                    { mode: "preview" },
-                  ),
-                },
-                {
-                  key: "strm-generate-apply",
-                  label: "全量生成 STRM（写入）",
-                  icon: <Wand2 size={16} />,
-                  disabled: action.busy,
-                  onSelect: () => {
-                    // 写入只补齐缺失、修正本服务自己写过的文件；接管别的工具
-                    // 写入的 STRM 是另一回事，界面上不给这个入口。
-                    confirmation.ask({
-                      title: "全量生成 STRM",
-                      message: "将按 115 媒体目录补齐缺失的 STRM 并修正地址过期的。其它工具写入的文件不会被改动。",
-                      confirmLabel: "开始生成",
-                      danger: false,
-                      onConfirm: () => maintain(
-                        "/api/v1/system/strm/generate", "已开始生成 STRM",
-                        { mode: "apply" },
-                      ),
-                    });
-                  },
-                },
-                {
-                  key: "strm-orphans",
-                  label: "STRM 孤儿清单",
-                  icon: <ListX size={16} />,
-                  onSelect: () => setOrphansOpen(true),
-                },
-                {
-                  key: "metadata-rebuild",
-                  label: "重建元数据",
-                  icon: <FileText size={16} />,
-                  disabled: action.busy,
-                  onSelect: () => maintain(
-                    "/api/v1/system/metadata/rebuild", "已开始重建媒体元数据",
-                  ),
-                },
-                {
-                  key: "metadata-force",
-                  label: "强制重刮元数据",
-                  icon: <FileText size={16} />,
-                  disabled: action.busy,
-                  onSelect: () => {
-                    confirmation.ask({
-                      title: "强制重刮元数据",
-                      message: "将覆盖所有媒体目录已有的 NFO 与海报。",
-                      confirmLabel: "覆盖重刮",
-                      onConfirm: () => maintain(
-                        "/api/v1/system/metadata/rebuild", "已开始强制重刮元数据",
-                        { force: true },
-                      ),
-                    });
-                  },
-                },
-              ]}
-            />
           </>
         }
       />
-      {orphansOpen && <StrmOrphanDrawer onClose={() => setOrphansOpen(false)} />}
       <div className="module-tabs" aria-label="按状态查看">
         {buckets.map((item) => (
           <button

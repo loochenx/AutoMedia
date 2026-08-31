@@ -252,8 +252,7 @@ p { line-height: 1.55; }
 .media-list, .job-list { display: grid; gap: var(--s-3); }
 .media-row { display: flex; align-items: center; min-height: 72px; padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); }
 button.media-row { width: 100%; color: inherit; text-align: left; }
-.media-thumb, .automation-icon { display: grid; flex: 0 0 44px; width: 44px; height: 54px; overflow: hidden; place-items: center; margin-right: var(--s-4); border-radius: var(--r-1); color: var(--muted-2); background: var(--raised); font-size: var(--fs-1); }
-.automation-icon { height: 44px; border-radius: var(--r-2); }
+.media-thumb { display: grid; flex: 0 0 44px; width: 44px; height: 54px; overflow: hidden; place-items: center; margin-right: var(--s-4); border-radius: var(--r-1); color: var(--muted-2); background: var(--raised); font-size: var(--fs-1); }
 .media-main { display: grid; flex: 1; grid-template-columns: minmax(180px, 1fr) auto auto auto; align-items: center; gap: var(--s-5); }
 .media-main p { margin: var(--s-2) 0 0; color: var(--muted); font-size: var(--fs-3); }
 .episode-progress { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -418,6 +417,11 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .mapping-panel { display: grid; gap: var(--s-4); margin-top: var(--s-6); padding-top: var(--s-5); border-top: 1px solid var(--line); }
 .panel-stack { display: grid; gap: var(--s-5); }
 .button-row select, .button-row input { flex: 1 1 150px; width: auto; }
+/* 计划与维护：一行就是一件能触发的事——名称、说明、这次跑成什么样在左，
+   状态与动作在右。说明得能换行，所以左半边要显式允许收缩。 */
+.op-main { min-width: 0; }
+.op-row .op-meta { margin-top: var(--s-2); color: var(--muted-2); font-size: var(--fs-2); }
+.op-failed { color: var(--danger-fg-2); font-weight: 700; }
 /* .list-row 是 space-between，多个按钮直接摆进去会被推得东一个西一个。 */
 .row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
 .action-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: var(--s-4) var(--s-5); }
@@ -557,6 +561,8 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
   .module-tabs button { padding: 0 var(--s-3); font-size: var(--fs-2); }
   .stat-grid, .stat-grid.compact { grid-template-columns: repeat(2, 1fr); }
   .origin-card { grid-template-columns: 1fr auto; }.origin-card a, .origin-card button { justify-self: start; }
+  /* 段标题与它那句说明在 390pt 上并排会把「文件与元数据」折成两行。 */
+  .op-panel .panel-head { align-items: flex-start; flex-direction: column; gap: var(--s-2); }
   .list-row { flex-wrap: wrap; align-items: center; }.list-row > div:first-child { min-width: min(100%, 220px); flex: 1 1 180px; }
   .drive-row { grid-template-columns: minmax(0, 1fr); }.drive-row > .status { justify-self: start; }.drive-actions { justify-content: flex-start; }
   .episode-grid { grid-template-columns: repeat(2, 1fr); }

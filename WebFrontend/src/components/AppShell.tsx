@@ -34,10 +34,10 @@ const groups = [
   },
   {
     // Plan, then run, then read the result: the order is the order things
-    // happen in, which is why 自动化 sits here rather than under 配置.
+    // happen in, which is why 计划与维护 sits here rather than under 配置.
     label: "运行",
     items: [
-      { to: "/automations", label: "自动化", icon: CalendarClock },
+      { to: "/maintenance", label: "计划与维护", icon: CalendarClock },
       { to: "/jobs", label: "任务中心", icon: ListTodo },
       { to: "/logs", label: "运行日志", icon: Activity },
     ],

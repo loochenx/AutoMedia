@@ -45,7 +45,7 @@ describe("刮削入口", () => {
     wrap(<ConfigurationPage />, "/config?section=runtime&tab=paths");
 
     await screen.findByText("115 临时目录");
-    // 这两个动作排的是作业，归任务中心的「维护」菜单。
+    // 这两个动作排的是作业，归「计划与维护」。
     expect(screen.queryByRole("button", { name: "重建元数据" })).toBeNull();
     expect(screen.queryByRole("button", { name: "重建 STRM" })).toBeNull();
   });

@@ -124,6 +124,14 @@ export const sourceLabels: Record<string, string> = {
 // 可触发作业的显示名与一句话说明。后端 app/job_center/operations.py 里的
 // 目录表定义「有哪些作业」，这里定义「它们在界面上叫什么」——两边的 id
 // 必须一一对应，tests/test_frontend_security.py 守着这条。
+// 「计划与维护」分三段，问的是「这件事动的是什么」：先把三边对上，再补料，
+// 最后才是会真的改文件的那些。危险动作排在最后一段不是巧合。
+export const operationGroupLabels: Record<string, { name: string; hint: string }> = {
+  media: { name: "媒体库", hint: "让订阅、TMDB 与 Emby 三边对上。" },
+  resources: { name: "资源", hint: "往资源库里补料，供检索时挑选。" },
+  maintenance: { name: "文件与元数据", hint: "动 115 与本地媒体盘上的文件、STRM 和刮削结果。" },
+};
+
 export const operationLabels: Record<string, { name: string; hint: string }> = {
   "emby.sync": {
     name: "同步 Emby 媒体库",
@@ -249,6 +257,33 @@ export function operationName(id: string): string {
 
 export function operationHint(id: string): string {
   return operationLabels[id]?.hint || "";
+}
+
+const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+/**
+ * Cron 表达式给人看。只翻译我们自己排得出来的那几种式子——「每天 04:40」
+ * 「每 30 分钟」——别的原样显示：猜错一个周期比不翻译更糟。
+ */
+export function cronLabel(value?: string | null): string {
+  if (!value) return "未设定";
+  const parts = value.trim().split(/\s+/);
+  if (parts.length !== 5) return value;
+  const [minute, hour, day, month, weekday] = parts;
+  if (day !== "*" || month !== "*") return value;
+  const numeric = (text: string) => /^\d+$/.test(text);
+  const clock = `${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`;
+  if (numeric(minute) && numeric(hour)) {
+    if (weekday === "*") return `每天 ${clock}`;
+    if (numeric(weekday) && Number(weekday) <= 7) return `每${WEEKDAYS[Number(weekday) % 7]} ${clock}`;
+    return value;
+  }
+  if (weekday !== "*") return value;
+  const everyHours = /^\*\/(\d+)$/.exec(hour);
+  if (everyHours && numeric(minute)) return `每 ${everyHours[1]} 小时（第 ${Number(minute)} 分）`;
+  const everyMinutes = /^\*\/(\d+)$/.exec(minute);
+  if (everyMinutes && hour === "*") return `每 ${everyMinutes[1]} 分钟`;
+  return value;
 }
 
 export function sourceLabel(value?: string | null): string {

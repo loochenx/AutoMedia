@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { JobsPage } from "../pages/JobsPage";
+import { MaintenancePage } from "../pages/MaintenancePage";
 import { SettingsPage } from "../pages/SettingsPage";
 
 type Call = { path: string; method: string; body: string | null };
@@ -42,53 +43,24 @@ function wrap(children: React.ReactNode, entry: string) {
   );
 }
 
-async function openMaintenance() {
-  fireEvent.click(await screen.findByRole("button", { name: "维护" }));
-}
-
 describe("STRM 维护入口", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-  it("任务中心的维护菜单排出全量生成与重建作业", async () => {
-    const calls = stubFetch({ "/api/v1/jobs/summary": {}, "/api/v1/jobs": { items: [] } });
+  // 「全量生成 STRM（写入）」会真的写本地媒体盘，却曾经和「清空已完成」并排
+  // 挂在任务中心的页头里。队列页只该有属于队列的动作。
+  it("任务中心页头只剩队列自己的动作", async () => {
+    stubFetch({ "/api/v1/jobs/summary": {}, "/api/v1/jobs": { items: [] } });
     wrap(<JobsPage />, "/jobs");
 
-    await openMaintenance();
-    fireEvent.click(screen.getByRole("menuitem", { name: "全量生成 STRM（预览）" }));
-    await waitFor(() => expect(calls).toContainEqual({
-      path: "/api/v1/system/strm/generate", method: "POST",
-      body: JSON.stringify({ mode: "preview" }),
-    }));
-
-    // 写入档要先问一句，而且只发 apply——接管别的工具的文件界面上没有入口。
-    await openMaintenance();
-    fireEvent.click(screen.getByRole("menuitem", { name: "全量生成 STRM（写入）" }));
-    fireEvent.click(await screen.findByRole("button", { name: "开始生成" }));
-    await waitFor(() => expect(calls).toContainEqual({
-      path: "/api/v1/system/strm/generate", method: "POST",
-      body: JSON.stringify({ mode: "apply" }),
-    }));
-    expect(calls.every((call) => !String(call.body).includes("takeover"))).toBe(true);
-
-    await openMaintenance();
-    fireEvent.click(screen.getByRole("menuitem", { name: "重建元数据" }));
-    await waitFor(() => expect(calls).toContainEqual({
-      path: "/api/v1/system/metadata/rebuild", method: "POST", body: null,
-    }));
-
-    await openMaintenance();
-    fireEvent.click(screen.getByRole("menuitem", { name: "强制重刮元数据" }));
-    fireEvent.click(await screen.findByRole("button", { name: "覆盖重刮" }));
-    await waitFor(() => expect(calls).toContainEqual({
-      path: "/api/v1/system/metadata/rebuild", method: "POST",
-      body: JSON.stringify({ force: true }),
-    }));
+    expect(await screen.findByRole("button", { name: "清空已完成" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "维护" })).toBeNull();
+    expect(screen.queryByText("重建 STRM")).toBeNull();
+    expect(screen.queryByText("STRM 孤儿清单")).toBeNull();
   });
 
   it("孤儿清单默认不勾非本服务写入的文件", async () => {
     const calls = stubFetch({
-      "/api/v1/jobs/summary": {},
-      "/api/v1/jobs": { items: [] },
+      "/api/v1/operations": { items: [] },
       "/api/v1/system/strm/orphans": {
         items: [
           { path: "/media/剧集/旧集.strm", cloudPath: "/Media/a.mkv", reason: "missing_cloud_file", detectedAt: "" },
@@ -97,10 +69,9 @@ describe("STRM 维护入口", () => {
       },
       "/api/v1/system/strm/orphans/delete": { deleted: 1, rejected: [] },
     });
-    wrap(<JobsPage />, "/jobs");
+    wrap(<MaintenancePage />, "/maintenance");
 
-    await openMaintenance();
-    fireEvent.click(screen.getByRole("menuitem", { name: "STRM 孤儿清单" }));
+    fireEvent.click(await screen.findByRole("button", { name: "查看清单" }));
     expect(await screen.findByText("/media/剧集/别人的.strm")).toBeInTheDocument();
     expect(screen.getByText("非本服务写入")).toBeInTheDocument();
 
@@ -128,8 +99,9 @@ describe("STRM 维护入口", () => {
 
     const rebuild = await screen.findByRole("button", { name: "立即重建 STRM" });
     fireEvent.click(rebuild);
+    // 就近的快捷入口，走的仍是「计划与维护」那条统一路径。
     await waitFor(() => expect(calls).toContainEqual({
-      path: "/api/v1/system/strm/rebuild", method: "POST", body: null,
+      path: "/api/v1/operations/strm.rebuild/run", method: "POST", body: null,
     }));
     // 重建排上了，提示就该消失，否则会一直挂在那儿。
     await waitFor(() => expect(

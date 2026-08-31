@@ -1,0 +1,171 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { MaintenancePage } from "../pages/MaintenancePage";
+
+const operations = {
+  items: [
+    {
+      id: "emby.sync", group: "media", schedulable: true, danger: false, available: true,
+      requires: null, cron: "0 5 * * *", enabled: true, nextRunAt: "2026-08-29T05:00:00+08:00",
+      active: null,
+      lastRun: { jobId: "job-1", state: "succeeded", source: "scheduled", completedAt: "2026-08-29T05:02:00+08:00" },
+    },
+    {
+      id: "temp.organize", group: "maintenance", schedulable: true, danger: false, available: true,
+      requires: null, cron: "40 4 * * *", enabled: false, nextRunAt: "2026-08-29T04:40:00+08:00",
+      active: null, lastRun: null,
+    },
+    {
+      id: "metadata.rebuild", group: "maintenance", schedulable: false, danger: false,
+      available: true, requires: null, cron: null, enabled: null, nextRunAt: null,
+      active: null, lastRun: null,
+    },
+    {
+      id: "strm.generate.apply", group: "maintenance", schedulable: false, danger: true,
+      available: true, requires: null, cron: null, enabled: null, nextRunAt: null,
+      active: null,
+      lastRun: { jobId: "job-2", state: "failed", source: "manual", completedAt: "2026-08-30T21:14:00+08:00" },
+    },
+    {
+      id: "telegram.index.recent", group: "resources", schedulable: false, danger: false,
+      available: false, unavailableReason: "Telegram 未登录", requires: "telegram",
+      cron: null, enabled: null, nextRunAt: null, active: null, lastRun: null,
+    },
+  ],
+};
+
+function response(payload: unknown) {
+  return new Response(JSON.stringify(payload), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function renderPage() {
+  const calls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    calls.push(`${init?.method || "GET"} ${path}`);
+    if (path === "/api/v1/operations") return response(operations);
+    if (path === "/api/v1/system/strm/orphans") return response({ items: [] });
+    return response({ status: "ok" });
+  }));
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <MaintenancePage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return calls;
+}
+
+function row(name: string) {
+  return screen.getByText(name).closest(".op-row") as HTMLElement;
+}
+
+describe("计划与维护", () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  // 这条自动化从「只删空文件夹」扩成了「认领、去重、补库」，名字必须跟着变，
+  // 否则用户按名字判断它会做什么，判断的是上一个版本。
+  it("临时目录那条叫「整理」，不再叫「清理」", async () => {
+    renderPage();
+    expect(await screen.findByText("整理 115 临时目录")).toBeTruthy();
+    expect(screen.queryByText(/清理 115/)).toBeNull();
+  });
+
+  // 这一页收的是「能触发的动作」，能不能定时只是行上的一个属性。上一版按
+  // schedulable 过滤，于是另外八个作业在界面上根本没有归宿。
+  it("能定时的和只能手动的排在同一张表里", async () => {
+    renderPage();
+    await screen.findByText("整理 115 临时目录");
+    expect(screen.getByText("同步 Emby 媒体库")).toBeTruthy();
+    expect(screen.getByText("全量生成 STRM（写入）")).toBeTruthy();
+    expect(screen.getByText("重建元数据")).toBeTruthy();
+    // 不能定时的行没有排期可说；「只能手动触发」写满八行只是噪声。
+    expect(screen.queryByText(/只能手动触发/)).toBeNull();
+  });
+
+  it("上次执行跑成什么样要看得见，没跑过也要说清楚", async () => {
+    renderPage();
+    await screen.findByText("整理 115 临时目录");
+    expect(row("同步 Emby 媒体库").textContent).toMatch(/上次.*成功.*定时触发/);
+    expect(within(row("重建元数据")).getByText(/30 天内没跑过/)).toBeTruthy();
+  });
+
+  // 这行字存在的理由就是「失败了要看得出来」。和「成功」长得一模一样的话，
+  // 写它等于没写。
+  it("上一次失败了，比「成功」显眼", async () => {
+    renderPage();
+    await screen.findByText("整理 115 临时目录");
+    const failed = within(row("全量生成 STRM（写入）")).getByText("失败");
+    expect(failed.className).toContain("op-failed");
+    expect(within(row("同步 Emby 媒体库")).getByText("成功").className).toBe("");
+  });
+
+  // 「40 4 * * *」看不出是几点，而这一页除了启用停用并没有 cron 编辑器——
+  // 原样显示只是把实现细节推给人读。
+  it("排期说人话，不认识的式子才原样显示", async () => {
+    renderPage();
+    await screen.findByText("整理 115 临时目录");
+    expect(row("同步 Emby 媒体库").textContent).toContain("每天 05:00");
+    expect(row("整理 115 临时目录").textContent).toContain("定时已停用（每天 04:40）");
+  });
+
+  // 停用之后「下次 8/29 04:40」还挂在那儿，是上一次算出来的残值，读起来像是
+  // 它照样会跑。
+  it("定时停用了就不再报「下次」", async () => {
+    renderPage();
+    await screen.findByText("整理 115 临时目录");
+    const target = row("整理 115 临时目录");
+    expect(target.textContent).toContain("定时已停用");
+    expect(target.textContent).not.toContain("下次");
+    expect(within(target).getByRole("button", { name: "启用定时" })).toBeTruthy();
+  });
+
+  it("「立即运行」按 id 打到后端，手动和定时走同一条路", async () => {
+    const calls = renderPage();
+    await screen.findByText("整理 115 临时目录");
+    fireEvent.click(within(row("整理 115 临时目录")).getByRole("button", { name: "立即运行" }));
+    await waitFor(() => expect(calls).toContain("POST /api/v1/operations/temp.organize/run"));
+  });
+
+  it("会写媒体盘的动作先问一句，不写盘的直接跑", async () => {
+    const calls = renderPage();
+    await screen.findByText("整理 115 临时目录");
+
+    fireEvent.click(within(row("重建元数据")).getByRole("button", { name: "立即运行" }));
+    await waitFor(() => expect(calls).toContain("POST /api/v1/operations/metadata.rebuild/run"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    const apply = row("全量生成 STRM（写入）");
+    expect(within(apply).getByText("会写媒体盘")).toBeTruthy();
+    fireEvent.click(within(apply).getByRole("button", { name: "立即运行" }));
+    expect(calls).not.toContain("POST /api/v1/operations/strm.generate.apply/run");
+    fireEvent.click(await screen.findByRole("button", { name: "确认执行" }));
+    await waitFor(() => expect(calls).toContain("POST /api/v1/operations/strm.generate.apply/run"));
+  });
+
+  // 前置条件不满足时点了才失败，等于让人替系统试错。置灰之外还要给出路。
+  it("Telegram 没登录时那几条置灰，并指向登录的地方", async () => {
+    renderPage();
+    await screen.findByText("整理 115 临时目录");
+    const telegram = within(row("索引最近消息"));
+    expect(telegram.getByText("Telegram 未登录")).toBeTruthy();
+    expect(telegram.getByRole("button", { name: "立即运行" })).toBeDisabled();
+    expect(telegram.getByRole("link", { name: "去登录" }).getAttribute("href"))
+      .toBe("/config?section=services&tab=telegram");
+  });
+
+  // 孤儿清单是报表不是作业，以前混在任务中心的作业菜单里。
+  it("STRM 孤儿清单归在报告区", async () => {
+    renderPage();
+    await screen.findByText("整理 115 临时目录");
+    fireEvent.click(screen.getByRole("button", { name: "查看清单" }));
+    expect(await screen.findByText(/没有孤儿文件/)).toBeTruthy();
+  });
+});

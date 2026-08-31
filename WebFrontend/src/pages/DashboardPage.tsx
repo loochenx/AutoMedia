@@ -86,7 +86,9 @@ export function DashboardPage() {
               disabled={action.busy}
               onClick={() =>
                 void action.run(async () => {
-                  const result = await post("/api/v1/library/sync");
+                  // 同步 Emby 在首页、配置中心、计划与维护三处都能进；三处发的
+                  // 是同一条 operations 路径，名字也从同一张表来。
+                  const result = await post("/api/v1/operations/emby.sync/run");
                   await Promise.all([
                     dashboard.refetch(),
                     jobs.refetch(),
