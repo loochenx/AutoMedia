@@ -88,7 +88,7 @@ export function PackFillDialog({
           />
         </label>
         <p className="form-hint">
-          只读这个分享里的文件名，对上还在等待资源的集；确认之前不会转存，也不会写进网络资源库。
+          只读这个分享里的文件名，对上还在等待资源的集；确认之前不会转存，也不会写进资源库。
         </p>
         <div className="pack-foot">
           <button

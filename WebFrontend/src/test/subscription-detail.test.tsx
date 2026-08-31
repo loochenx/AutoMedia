@@ -122,7 +122,7 @@ describe("订阅详情的分集定位", () => {
     expect(container.querySelectorAll(".episode.is-focused")).toHaveLength(1);
   });
 
-  it("候选为空时仍可从网络资源库刷新", async () => {
+  it("候选为空时仍可从资源库刷新", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
       if (String(input).includes("/candidates")) return response([]);
       return response(detail);
@@ -139,7 +139,7 @@ describe("订阅详情的分集定位", () => {
     // 空列表恰恰是最需要刷新的时候，所以这个按钮不跟着「检测分享链接」一起隐藏。
     expect(await screen.findByText("暂无候选资源")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "检测分享链接" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "从网络资源库刷新" }));
+    fireEvent.click(screen.getByRole("button", { name: "从资源库刷新" }));
 
     await screen.findByText("候选已刷新");
     const refresh = fetchMock.mock.calls.find(([input]) => String(input).includes("/candidates/refresh"));

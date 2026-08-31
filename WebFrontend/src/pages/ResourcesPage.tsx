@@ -95,7 +95,7 @@ export function ResourcesPage() {
 
   return (
     <>
-      <PageHeader title="网络资源库" />
+      <PageHeader title="资源检索" />
       {telegramUnhealthy && (
         <aside className="global-alert warning" role="alert">
           <AlertTriangle size={18} aria-hidden="true" />

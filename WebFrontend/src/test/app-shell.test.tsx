@@ -30,8 +30,8 @@ afterEach(cleanup);
 
 describe("页面标题", () => {
   it("页头把标题同步到浏览器标签", () => {
-    render(<PageHeader title="网络资源库" />);
-    expect(document.title).toBe("网络资源库 · MediaAuto");
+    render(<PageHeader title="资源检索" />);
+    expect(document.title).toBe("资源检索 · MediaAuto");
 
     cleanup();
     render(<PageHeader title="运行日志" />);
@@ -100,9 +100,9 @@ describe("侧栏折叠", () => {
     renderShell();
     // The collapsed rail hides the label with CSS, so the accessible name has
     // to come from the title attribute rather than the text node.
-    expect(screen.getByRole("link", { name: "网络资源库" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "资源检索" })).toHaveAttribute(
       "title",
-      "网络资源库",
+      "资源检索",
     );
   });
 });
@@ -145,6 +145,26 @@ describe("移动端更多抽屉", () => {
   });
 });
 
+describe("移动端底栏", () => {
+  it("底栏 5 格，标签与侧栏同一份", () => {
+    const { container } = renderShell();
+    const bar = container.querySelector(".mobile-nav") as HTMLElement;
+
+    expect([...bar.children].map((cell) => cell.textContent)).toEqual([
+      "首页", "订阅", "媒体库", "任务中心", "更多",
+    ]);
+
+    // 底栏曾经自己抄一份标签，于是同一个页面在两处不同名。现在它只写路径，
+    // 名字从侧栏取——这条断言盯的就是那份派生关系：底栏每一格的名字，必须
+    // 能在侧栏里按同一个 href 原样找到。
+    const sidebar = container.querySelector(".sidebar nav") as HTMLElement;
+    for (const link of [...bar.querySelectorAll("a")]) {
+      const href = link.getAttribute("href");
+      expect(sidebar.querySelector(`a[href="${href}"]`)?.textContent).toBe(link.textContent);
+    }
+  });
+});
+
 describe("侧栏分组", () => {
   it("计划与维护归到运行组，配置组只剩配置中心", () => {
     renderShell();
@@ -154,5 +174,14 @@ describe("侧栏分组", () => {
     expect(run?.textContent).toContain("计划与维护");
     expect(run?.textContent).toContain("任务中心");
     expect(config?.textContent).toBe("配置配置中心");
+  });
+
+  it("资源检索是排障工具，跟着运行组走而不是摆在媒体库旁边", () => {
+    renderShell();
+
+    const media = screen.getByText("媒体").closest("section");
+    const run = screen.getByText("运行").closest("section");
+    expect(media?.textContent).toBe("媒体订阅媒体库");
+    expect(run?.textContent).toContain("资源检索");
   });
 });

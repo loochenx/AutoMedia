@@ -57,7 +57,7 @@ describe("界面文案", () => {
   });
 
   it("导航和状态使用统一中文显示名称", () => {
-    expect(visibleSource).toContain("网络资源库");
+    expect(visibleSource).toContain("资源检索");
     expect(visibleSource).toContain("配置中心");
     expect(visibleSource).toContain("运行日志");
     expect(visibleSource).not.toContain('title="集成管理"');

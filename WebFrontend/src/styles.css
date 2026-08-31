@@ -567,8 +567,10 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
   .drive-row { grid-template-columns: minmax(0, 1fr); }.drive-row > .status { justify-self: start; }.drive-actions { justify-content: flex-start; }
   .episode-grid { grid-template-columns: repeat(2, 1fr); }
   .log-view article { grid-template-columns: 1fr auto; }.log-view code, .log-view p { grid-column: 1 / -1; }
-  .mobile-nav { position: fixed; z-index: 40; inset: auto 0 0; display: grid; grid-template-columns: repeat(4, 1fr); padding: var(--s-3) var(--s-3) calc(var(--s-3) + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--glass); backdrop-filter: blur(16px); }
-  .mobile-nav a, .mobile-nav button { display: flex; min-height: 48px; align-items: center; flex-direction: column; gap: var(--s-2); padding: var(--s-2); color: var(--muted); border: 0; background: transparent; font-size: var(--fs-1); text-decoration: none; }
+  /* 5 格：首页 / 订阅 / 媒体库 / 任务中心 / 更多。390pt 下每格约 75px，
+     10px 的四字标签放得下，不必为了塞进去把名字改短。 */
+  .mobile-nav { position: fixed; z-index: 40; inset: auto 0 0; display: grid; grid-template-columns: repeat(5, 1fr); padding: var(--s-3) var(--s-3) calc(var(--s-3) + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--glass); backdrop-filter: blur(16px); }
+  .mobile-nav a, .mobile-nav button { display: flex; min-height: 48px; align-items: center; flex-direction: column; gap: var(--s-2); padding: var(--s-2); color: var(--muted); border: 0; background: transparent; font-size: var(--fs-1); white-space: nowrap; text-decoration: none; }
   .mobile-nav a.active, .mobile-nav button.active { color: var(--accent-fg); }
   .mobile-more { position: fixed; z-index: 35; inset: 0; display: flex; align-items: flex-end; padding: var(--s-5) var(--s-5) 74px; background: var(--scrim); }
   .mobile-more-card { width: 100%; max-height: 60vh; overflow: auto; padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-3); background: var(--surface); outline: none; }

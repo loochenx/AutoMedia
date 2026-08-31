@@ -29,7 +29,7 @@ function renderPage() {
   );
 }
 
-describe("网络资源库读模型", () => {
+describe("资源检索读模型", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("读取规范统计字段并提示 Telegram 停更", async () => {
@@ -128,7 +128,7 @@ describe("网络资源库读模型", () => {
     renderPage();
     fireEvent.click((await screen.findAllByRole("button", { name: "花开锦绣（2026）· S01E01-E10" }))[0]);
     expect(await screen.findByRole("heading", { level: 1, name: "花开锦绣（2026）· S01E01-E10" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "返回网络资源库" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "返回资源检索" })).toBeInTheDocument();
     expect(screen.getByText("转存地址")).toBeInTheDocument();
     expect(screen.getByText("访问码")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "资源信息" })).toBeInTheDocument();

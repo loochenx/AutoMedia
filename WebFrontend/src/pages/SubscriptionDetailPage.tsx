@@ -107,7 +107,7 @@ export function SubscriptionDetailPage() {
           disabled={action.busy}
           onClick={() => confirmation.ask({
             title: "重新执行订阅",
-            message: "将清除当前订阅的历史任务和记录，再同步 Emby 并刷新资源；不影响其他订阅、媒体库和网络资源库。",
+            message: "将清除当前订阅的历史任务和记录，再同步 Emby 并刷新资源；不影响其他订阅、媒体库和资源库。",
             confirmLabel: "重新执行",
             onConfirm: () => void action.run(async () => {
               const result = await post(`/api/v1/subscriptions/${subscriptionId}/restart`);
@@ -291,7 +291,7 @@ function SubscriptionCandidates({
       <div className="candidate-tools">
         {/* Refreshing is what an empty list needs most, so it stays regardless
             of whether there is anything here to check. */}
-        <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/refresh`); await candidates.refetch(); await onDone(); return result; }, "候选已刷新")}><RefreshCw size={15} />从网络资源库刷新</button>
+        <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/refresh`); await candidates.refetch(); await onDone(); return result; }, "候选已刷新")}><RefreshCw size={15} />从资源库刷新</button>
         {hasCheckable && <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测分享链接</button>}
       </div>
       {!candidates.data?.length ? <Empty hint="还没有检索到可用资源，可以手动触发一次检索。">暂无候选资源</Empty> : candidates.data.map((item: any) => (

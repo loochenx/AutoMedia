@@ -3,7 +3,6 @@ import {
   Boxes,
   CalendarClock,
   Clapperboard,
-  Database,
   House,
   Library,
   ListTodo,
@@ -11,6 +10,7 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
+  ScanSearch,
   X,
 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -29,17 +29,20 @@ const groups = [
     items: [
       { to: "/subscriptions", label: "订阅", icon: Clapperboard },
       { to: "/library", label: "媒体库", icon: Library },
-      { to: "/resources", label: "网络资源库", icon: Database },
     ],
   },
   {
     // Plan, then run, then read the result: the order is the order things
     // happen in, which is why 计划与维护 sits here rather than under 配置.
+    // 资源检索排在最后，因为它是出事之后才会点开的东西：它装的不是成品，是
+    // PanSou 与 Telegram 索引到的分享链接原料。摆在「媒体」组里叫「网络资源
+    // 库」，和「媒体库」并排，暗示的是一个可以浏览的仓库。
     label: "运行",
     items: [
       { to: "/maintenance", label: "计划与维护", icon: CalendarClock },
       { to: "/jobs", label: "任务中心", icon: ListTodo },
       { to: "/logs", label: "运行日志", icon: Activity },
+      { to: "/resources", label: "资源检索", icon: ScanSearch },
     ],
   },
   {
@@ -70,11 +73,20 @@ function writeCollapsed(value: boolean): void {
   }
 }
 
-const mobileMain = [
-  { to: "/dashboard", label: "首页", icon: House },
-  { to: "/library", label: "媒体库", icon: Library },
-  { to: "/jobs", label: "任务", icon: ListTodo },
-];
+// 底栏曾经自己抄一份标签和图标，于是同一个页面在侧栏叫「媒体库」、在底栏叫
+// 「媒体」，用的还是「订阅」的图标。现在只写路径，标签与图标从 groups 里取，
+// 两处不一致在物理上就不成立了。订阅也补进来，不必再点「更多」才进得去。
+const MOBILE_PATHS = ["/dashboard", "/subscriptions", "/library", "/jobs"];
+
+const navItemsByPath = new Map(
+  groups.flatMap((group) => group.items).map((item) => [item.to, item]),
+);
+
+const mobileMain = MOBILE_PATHS.map((path) => {
+  const item = navItemsByPath.get(path);
+  if (!item) throw new Error(`底栏引用了侧栏里没有的入口：${path}`);
+  return item;
+});
 
 function NavItems({ close }: { close?: () => void }) {
   return (

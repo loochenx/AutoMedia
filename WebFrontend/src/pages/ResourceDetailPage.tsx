@@ -24,7 +24,7 @@ export function ResourceDetailPage() {
   const [season, setSeason] = useState("");
   const [episodes, setEpisodes] = useState("");
   const [coverageKind, setCoverageKind] = useState("");
-  const back = <DetailBackLink to={listUrl("/resources", params)}>返回网络资源库</DetailBackLink>;
+  const back = <DetailBackLink to={listUrl("/resources", params)}>返回资源检索</DetailBackLink>;
   const detail = useQuery({
     queryKey: ["resource", resourceId],
     queryFn: () => api<ResourceDetail>(`/api/v1/resources/${resourceId}`),

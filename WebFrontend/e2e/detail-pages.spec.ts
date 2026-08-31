@@ -187,7 +187,7 @@ test("资源详情是二级页面，分页游标不随详情返回", async ({ pa
   await page.getByRole("button", { name: "全部来源 1" }).click();
   await expect(page.getByText("测试频道")).toBeVisible();
 
-  await page.getByRole("link", { name: "返回网络资源库" }).click();
+  await page.getByRole("link", { name: "返回资源检索" }).click();
   await expect(page).toHaveURL(/\/resources$/);
 });
 
