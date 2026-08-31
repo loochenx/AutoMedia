@@ -76,32 +76,32 @@ export function DashboardPage() {
     <>
       <PageHeader
         title="首页"
-        actions={
-          <>
-            <button onClick={() => navigate("/subscriptions")}>
-              <Search size={16} />发现媒体
-            </button>
-            <button
-              className="primary"
-              disabled={action.busy}
-              onClick={() =>
-                void action.run(async () => {
-                  // 同步 Emby 在首页、配置中心、计划与维护三处都能进；三处发的
-                  // 是同一条 operations 路径，名字也从同一张表来。
-                  const result = await post("/api/v1/operations/emby.sync/run");
-                  await Promise.all([
-                    dashboard.refetch(),
-                    jobs.refetch(),
-                    status.refetch(),
-                  ]);
-                  return result;
-                }, "同步已开始")
-              }
-            >
-              <RefreshCw size={16} />同步 Emby
-            </button>
-          </>
-        }
+        actions={[
+          {
+            key: "discover",
+            label: "发现媒体",
+            icon: <Search size={16} />,
+            onSelect: () => navigate("/subscriptions"),
+          },
+          {
+            key: "emby-sync",
+            label: "同步 Emby",
+            icon: <RefreshCw size={16} />,
+            primary: true,
+            disabled: action.busy,
+            onSelect: () => void action.run(async () => {
+              // 同步 Emby 在首页、配置中心、计划与维护三处都能进；三处发的
+              // 是同一条 operations 路径，名字也从同一张表来。
+              const result = await post("/api/v1/operations/emby.sync/run");
+              await Promise.all([
+                dashboard.refetch(),
+                jobs.refetch(),
+                status.refetch(),
+              ]);
+              return result;
+            }, "同步已开始"),
+          },
+        ]}
       />
       {priorityItems.length > 0 && (
         <section className="priority-strip">

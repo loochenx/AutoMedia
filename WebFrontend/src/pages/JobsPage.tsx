@@ -183,24 +183,27 @@ export function JobsPage() {
     <>
       <PageHeader
         title="任务中心"
-        actions={view === "logs" ? undefined : (
-          <>
-            <button disabled={action.busy} onClick={clearCompleted}>
-              <Trash2 size={16} />清空已完成
-            </button>
-            <button
-              disabled={action.busy || !summary.data?.clearableFailedCount}
-              onClick={() => confirmation.ask({
-                title: "清除失败记录",
-                message: `将永久删除 ${summary.data?.clearableFailedCount || 0} 条失败的作业记录，删除后无法再重试它们。媒体任务不受影响。`,
-                confirmLabel: "确认删除",
-                onConfirm: clearFailed,
-              })}
-            >
-              <Trash2 size={16} />清除失败记录
-            </button>
-          </>
-        )}
+        actions={view === "logs" ? [] : [
+          {
+            key: "clear-completed",
+            label: "清空已完成",
+            icon: <Trash2 size={16} />,
+            disabled: action.busy,
+            onSelect: clearCompleted,
+          },
+          {
+            key: "clear-failed",
+            label: "清除失败记录",
+            icon: <Trash2 size={16} />,
+            disabled: action.busy || !summary.data?.clearableFailedCount,
+            onSelect: () => confirmation.ask({
+              title: "清除失败记录",
+              message: `将永久删除 ${summary.data?.clearableFailedCount || 0} 条失败的作业记录，删除后无法再重试它们。媒体任务不受影响。`,
+              confirmLabel: "确认删除",
+              onConfirm: clearFailed,
+            }),
+          },
+        ]}
       />
       {/* 页签和下面的状态分段是两层，长得也要不一样——配置中心两层用同一种
           分段控件，结果谁也读不出层级。 */}

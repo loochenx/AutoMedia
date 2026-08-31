@@ -147,18 +147,28 @@ test("弹窗点击遮罩关闭，点击内容不关闭", async ({ page }) => {
   await expect(dialog).toBeHidden();
 });
 
-test("页头承接订阅操作，归档收在更多菜单里", async ({ page }) => {
+test("页头承接订阅操作，归档收在更多菜单里", async ({ page }, info) => {
   await page.goto("/subscriptions/sub-1");
 
   // The page header sits inside <main>, so it carries no banner role.
   const header = page.locator(".page-header");
-  await expect(header.getByRole("button", { name: "重新执行订阅" })).toBeVisible();
-  await expect(header.getByRole("button", { name: "立即核对" })).toBeVisible();
-  await expect(header.getByRole("button", { name: "强制预热资源" })).toBeVisible();
+  const narrow = (info.project.use.viewport?.width || 1440) <= 700;
+  // 归档任何宽度下都不摆在页头上。
   await expect(page.getByRole("button", { name: "归档" })).toHaveCount(0);
+
+  if (narrow) {
+    // 手机上只留主操作：四个按钮平分 390pt，每个都读不完自己的名字。
+    await expect(header.getByRole("button", { name: "重新执行订阅" })).toBeVisible();
+    await expect(header.getByRole("button", { name: "立即核对" })).toHaveCount(0);
+  } else {
+    for (const label of ["重新执行订阅", "立即核对", "强制预热资源"]) {
+      await expect(header.getByRole("button", { name: label })).toBeVisible();
+    }
+  }
 
   await header.getByRole("button", { name: "更多" }).click();
   await expect(page.getByRole("menuitem", { name: "归档" })).toBeVisible();
+  if (narrow) await expect(page.getByRole("menuitem", { name: "立即核对" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
 });

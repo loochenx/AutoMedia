@@ -24,7 +24,7 @@ describe("界面文案", () => {
     render(
       createElement(PageHeader, {
         title: "媒体库",
-        actions: createElement("button", null, "同步"),
+        actions: [{ key: "sync", label: "同步", onSelect: () => {} }],
       }),
     );
 

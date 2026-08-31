@@ -3,7 +3,7 @@ import { Archive, PackagePlus, RefreshCw, Search } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
-import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, Loading, MoreMenu, PageHeader, Status, useConfirm } from "../components/UI";
+import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, type HeaderAction, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import { dateTimeLabel, episodeStatusLabel, pipelineStageLabel } from "../uiLabels";
 import { CandidateCard } from "./candidateParts";
@@ -99,87 +99,81 @@ export function SubscriptionDetailPage() {
   const waitingResource = (detail.data.episodes || []).filter(
     (episode: any) => episode.status === "waiting_resource",
   ).length;
-  const actions = (
-    <>
-      {!archived && detail.data.enabled && (
-        <button
-          className="primary"
-          disabled={action.busy}
-          onClick={() => confirmation.ask({
-            title: "重新执行订阅",
-            message: "将清除当前订阅的历史任务和记录，再同步 Emby 并刷新资源；不影响其他订阅、媒体库和资源库。",
-            confirmLabel: "重新执行",
-            onConfirm: () => void action.run(async () => {
-              const result = await post(`/api/v1/subscriptions/${subscriptionId}/restart`);
-              await refresh();
-              return result;
-            }, "订阅流程已开始"),
-          })}
-        >
-          <RefreshCw size={16} />重新执行订阅
-        </button>
-      )}
-      <button
-        disabled={action.busy}
-        onClick={() => void action.run(async () => {
-          const result = await post(`/api/v1/subscriptions/${subscriptionId}/reconcile`);
+  const actions: HeaderAction[] = [
+    ...(!archived && detail.data.enabled ? [{
+      key: "restart",
+      label: "重新执行订阅",
+      icon: <RefreshCw size={16} />,
+      primary: true,
+      disabled: action.busy,
+      onSelect: () => confirmation.ask({
+        title: "重新执行订阅",
+        message: "将清除当前订阅的历史任务和记录，再同步 Emby 并刷新资源；不影响其他订阅、媒体库和资源库。",
+        confirmLabel: "重新执行",
+        onConfirm: () => void action.run(async () => {
+          const result = await post(`/api/v1/subscriptions/${subscriptionId}/restart`);
           await refresh();
           return result;
-        }, "核对已开始")}
-      >
-        <RefreshCw size={16} />立即核对
-      </button>
-      {!archived && (
-        <button
-          disabled={action.busy}
-          onClick={() => void action.run(async () => {
-            const result = await post(`/api/v1/subscriptions/${subscriptionId}/prewarm`);
-            await refresh();
-            return result;
-          }, "预热已开始")}
-        >
-          <Search size={16} />强制预热资源
-        </button>
-      )}
-      {!archived && waitingResource > 0 && (
-        <button disabled={action.busy} onClick={openPack}>
-          <PackagePlus size={16} />手动补集
-        </button>
-      )}
-      {archived ? (
-        <button
-          className="primary"
-          disabled={action.busy}
-          onClick={() => void action.run(async () => {
-            const result = await post(`/api/v1/subscriptions/${subscriptionId}/restore`);
-            await refresh();
-            return result;
-          }, "订阅已恢复")}
-        >
-          恢复订阅
-        </button>
-      ) : (
-        <MoreMenu
-          items={[{
-            key: "archive",
-            label: "归档",
-            danger: true,
-            icon: <Archive size={16} />,
-            onSelect: () => confirmation.ask({
-              title: "归档订阅",
-              message: "归档将停止新任务，历史保留。",
-              confirmLabel: "归档",
-              onConfirm: () => void action.run(async () => {
-                const result = await api(`/api/v1/subscriptions/${subscriptionId}`, { method: "DELETE" });
-                await refresh();
-                return result;
-              }, "已归档"),
-            }),
-          }]}
-        />
-      )}
-    </>
-  );
+        }, "订阅流程已开始"),
+      }),
+    }] : []),
+    {
+      key: "reconcile",
+      label: "立即核对",
+      icon: <RefreshCw size={16} />,
+      disabled: action.busy,
+      onSelect: () => void action.run(async () => {
+        const result = await post(`/api/v1/subscriptions/${subscriptionId}/reconcile`);
+        await refresh();
+        return result;
+      }, "核对已开始"),
+    },
+    ...(!archived ? [{
+      key: "prewarm",
+      label: "强制预热资源",
+      icon: <Search size={16} />,
+      disabled: action.busy,
+      onSelect: () => void action.run(async () => {
+        const result = await post(`/api/v1/subscriptions/${subscriptionId}/prewarm`);
+        await refresh();
+        return result;
+      }, "预热已开始"),
+    }] : []),
+    ...(!archived && waitingResource > 0 ? [{
+      key: "pack-fill",
+      label: "手动补集",
+      icon: <PackagePlus size={16} />,
+      disabled: action.busy,
+      onSelect: openPack,
+    }] : []),
+    ...(archived ? [{
+      key: "restore",
+      label: "恢复订阅",
+      primary: true,
+      disabled: action.busy,
+      onSelect: () => void action.run(async () => {
+        const result = await post(`/api/v1/subscriptions/${subscriptionId}/restore`);
+        await refresh();
+        return result;
+      }, "订阅已恢复"),
+    }] : [{
+      key: "archive",
+      label: "归档",
+      icon: <Archive size={16} />,
+      danger: true,
+      overflow: true,
+      onSelect: () => confirmation.ask({
+        title: "归档订阅",
+        message: "归档将停止新任务，历史保留。",
+        confirmLabel: "归档",
+        onConfirm: () => void action.run(async () => {
+          const result = await api(`/api/v1/subscriptions/${subscriptionId}`, { method: "DELETE" });
+          await refresh();
+          return result;
+        }, "已归档"),
+      }),
+    }]),
+  ];
 
   return (
     <>

@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
-import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader } from "../components/UI";
+import { ActionNotice, DetailBackLink, Empty, ErrorState, type HeaderAction, Loading, PageHeader } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import { mediaTypeLabel } from "../uiLabels";
 import { detailUrl, listUrl } from "./detailNav";
@@ -37,40 +37,36 @@ export function TmdbDetailPage() {
 
   const media = detail.data;
   const subscribed = Boolean(media.subscribed);
-  const actions = subscribed ? (
-    media.subscriptionId && (
-      <button
-        className="primary"
-        onClick={() => navigate(detailUrl("/subscriptions", media.subscriptionId, params))}
-      >
-        查看订阅
-      </button>
-    )
-  ) : (
-    <button
-      className="primary"
-      disabled={action.busy}
-      onClick={() => void action.run(async () => {
-        const result = await post<any>("/api/v1/subscriptions", {
-          title: media.title || media.name,
-          originalTitle: media.originalTitle,
-          tmdbId: Number(media.tmdbId || tmdbId),
-          kind,
-          season: media.season || 1,
-          posterPath: media.posterPath,
-          releaseDate: media.releaseDate,
-          firstAirDate: media.firstAirDate,
-        });
-        await client.invalidateQueries({ queryKey: ["subscriptions"] });
-        await client.invalidateQueries({ queryKey: ["discover"] });
-        // 订完就该看这条订阅在做什么，而不是退回结果墙再找一遍。
-        if (result?.id) navigate(detailUrl("/subscriptions", result.id, params), { replace: true });
-        return result;
-      }, "订阅已创建")}
-    >
-      创建订阅
-    </button>
-  );
+  const actions: HeaderAction[] = subscribed ? (
+    media.subscriptionId ? [{
+      key: "open-subscription",
+      label: "查看订阅",
+      primary: true,
+      onSelect: () => navigate(detailUrl("/subscriptions", media.subscriptionId, params)),
+    }] : []
+  ) : [{
+    key: "subscribe",
+    label: "创建订阅",
+    primary: true,
+    disabled: action.busy,
+    onSelect: () => void action.run(async () => {
+      const result = await post<any>("/api/v1/subscriptions", {
+        title: media.title || media.name,
+        originalTitle: media.originalTitle,
+        tmdbId: Number(media.tmdbId || tmdbId),
+        kind,
+        season: media.season || 1,
+        posterPath: media.posterPath,
+        releaseDate: media.releaseDate,
+        firstAirDate: media.firstAirDate,
+      });
+      await client.invalidateQueries({ queryKey: ["subscriptions"] });
+      await client.invalidateQueries({ queryKey: ["discover"] });
+      // 订完就该看这条订阅在做什么，而不是退回结果墙再找一遍。
+      if (result?.id) navigate(detailUrl("/subscriptions", result.id, params), { replace: true });
+      return result;
+    }, "订阅已创建"),
+  }];
 
   return (
     <>

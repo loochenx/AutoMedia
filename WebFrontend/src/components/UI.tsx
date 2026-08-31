@@ -1,6 +1,7 @@
 import { ArrowLeft, MoreHorizontal, X } from "lucide-react";
 import { type ChangeEvent, type InputHTMLAttributes, type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { useCompactHeader } from "../hooks";
 
 /**
  * Keeps the locally composed value while an IME is active. URL-backed filters
@@ -40,12 +41,33 @@ export function ImeInput({
   );
 }
 
+export type HeaderAction = {
+  key: string;
+  label: string;
+  icon?: ReactNode;
+  disabled?: boolean;
+  danger?: boolean;
+  /** 页头上唯一保留下来的那个。不指定就取最后一个可见的。 */
+  primary?: boolean;
+  /** 任何宽度都收在「更多」里——归档、删除这类不该顺手点到的。 */
+  overflow?: boolean;
+  onSelect: () => void;
+};
+
+/**
+ * 页头。标题之外只放操作，而「手机上留几个」这条规则写在这里，不写在各页里：
+ * 订阅详情曾经一口气挂出五个按钮，390pt 上它们平分一行，每个都读不完自己的
+ * 名字。现在窄屏一律「1 个主操作 + 更多」，宽屏按各页给的顺序摊开。
+ */
 export function PageHeader({
   title,
-  actions,
+  actions = [],
+  extra,
 }: {
   title: string;
-  actions?: ReactNode;
+  actions?: HeaderAction[];
+  /** 不是「操作」的页头控件，比如一个筛选开关；它不参与折叠。 */
+  extra?: ReactNode;
 }) {
   // The browser tab strip is the only place several open MediaAuto tabs can be
   // told apart, and every page routes its heading through here -- so this is
@@ -54,12 +76,37 @@ export function PageHeader({
     document.title = `${title} · MediaAuto`;
   }, [title]);
 
+  const compact = useCompactHeader();
+  const open = actions.filter((action) => !action.overflow);
+  // 没有哪个自称主操作时，留下最后一个：页头的按钮本来就是从左到右由轻到重排的。
+  const keep = open.find((action) => action.primary) || open[open.length - 1];
+  // 折叠时保留原有的先后顺序，只是把留下的那个抽走——菜单里的次序和宽屏上一致，
+  // 换个屏幕不该重新找一遍。
+  const inline = compact ? open.filter((action) => action === keep) : open;
+  const folded = actions.filter((action) => !inline.includes(action));
+
   return (
     <header className="page-header">
       <div>
         <h1>{title}</h1>
       </div>
-      {actions && <div className="page-actions">{actions}</div>}
+      {(extra || actions.length > 0) && (
+        <div className="page-actions">
+          {extra}
+          {inline.map((action) => (
+            <button
+              key={action.key}
+              type="button"
+              className={action.danger ? "danger" : action.primary ? "primary" : undefined}
+              disabled={action.disabled}
+              onClick={action.onSelect}
+            >
+              {action.icon}{action.label}
+            </button>
+          ))}
+          {folded.length > 0 && <MoreMenu items={folded} />}
+        </div>
+      )}
     </header>
   );
 }

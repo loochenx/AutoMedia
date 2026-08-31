@@ -1,5 +1,34 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+
+// 和 styles.css 里那道手机断点是同一个数：页头折不折叠，得和侧栏换成底栏在同
+// 一刻发生，不能各有各的宽度。
+const COMPACT = "(max-width: 700px)";
+
+/**
+ * 手机上页头只放得下一个操作。四个按钮平分 390pt 之后，每个都不够宽到读完自己
+ * 的名字，于是只留主操作，其余折进「更多」。
+ *
+ * jsdom 不实现 matchMedia，那里一律当桌面——组件测试断言的正是展开的那一面。
+ */
+export function useCompactHeader(): boolean {
+  const query = () =>
+    typeof window !== "undefined"
+    && typeof window.matchMedia === "function"
+    && window.matchMedia(COMPACT).matches;
+  const [compact, setCompact] = useState(query);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia(COMPACT);
+    const sync = () => setCompact(media.matches);
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
+
+  return compact;
+}
 
 export type ActionFeedback = {
   tone: "success" | "error";

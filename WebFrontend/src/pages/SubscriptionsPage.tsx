@@ -97,11 +97,12 @@ export function SubscriptionsPage() {
     <>
       <PageHeader
         title="订阅"
-        actions={query ? (
-          <button onClick={() => updateParams((next) => { next.delete("q"); next.delete("kind"); })}>
-            返回我的订阅
-          </button>
-        ) : (
+        actions={query ? [{
+          key: "back-to-mine",
+          label: "返回我的订阅",
+          onSelect: () => updateParams((next) => { next.delete("q"); next.delete("kind"); }),
+        }] : []}
+        extra={query ? undefined : (
           <label className="toggle">
             <input
               type="checkbox"

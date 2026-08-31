@@ -97,7 +97,13 @@ export function ResourceDetailPage() {
       {back}
       <PageHeader
         title={resource.displayName || "资源详情"}
-        actions={<button className="quiet" disabled={action.busy} onClick={copyCurrent}><Copy size={16} />复制链接</button>}
+        actions={[{
+          key: "copy",
+          label: "复制链接",
+          icon: <Copy size={16} />,
+          disabled: action.busy,
+          onSelect: copyCurrent,
+        }]}
       />
       <div className="resource-detail">
         <section className="resource-detail-summary">
