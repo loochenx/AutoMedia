@@ -216,10 +216,6 @@ p { line-height: 1.55; }
    就用 .status 的中性灰。等的是资源入库，不是等人来救。 */
 .status-warning, .status-waiting_user, .status-awaiting_selection, .status-partial, .status-missing, .status-WARNING { color: var(--warning-fg); background: var(--warning-bg); }
 .status-running, .status-searching, .status-transferring, .status-subscribed { color: var(--accent-fg-2); background: var(--accent-2); }
-/* Sits above the subscription list now, so it lines up with the list rather
-   than floating centred the way a search-only page wanted. */
-.search-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) 88px auto; align-items: center; gap: var(--s-4); margin: 0 0 var(--s-6); padding: var(--s-3) var(--s-3) var(--s-3) var(--s-5); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); }
-.search-bar input { padding: var(--s-3); border: 0; background: transparent; box-shadow: none; }
 .filter-bar { display: flex; flex-wrap: wrap; gap: var(--s-3); margin-bottom: var(--s-5); }
 .filter-bar > * { width: auto; min-width: 140px; }
 .filter-search { display: flex; flex: 1; align-items: center; gap: var(--s-3); min-width: 220px; padding: 0 var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); background: var(--well); }
@@ -230,6 +226,11 @@ p { line-height: 1.55; }
 .segmented button { flex: 1; min-width: max-content; min-height: 33px; padding: 0 var(--s-4); color: var(--muted); border: 0; border-radius: var(--r-1); background: transparent; font-size: var(--fs-2); }
 .segmented button:hover { color: var(--text); background: var(--surface-2); }
 .segmented button[aria-pressed="true"] { color: var(--text); background: var(--raised); box-shadow: 0 1px 4px var(--shadow-1); }
+/* 结果区下面那条通往 TMDB 的出口。它是一句话里的一个词而不是一颗按钮——这一页
+   的主角是我已经订的那些，去找新的只是句尾的转折。 */
+.discover-hint { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-2); margin: var(--s-6) 0 0; color: var(--muted-2); font-size: var(--fs-2); }
+.discover-hint button { min-height: 0; padding: 0; color: var(--accent-fg); border: 0; background: transparent; font-size: var(--fs-2); text-decoration: underline; text-underline-offset: 3px; }
+.discover-hint button:hover { color: var(--text); border: 0; background: transparent; }
 .poster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: var(--s-5); }
 .poster-card { display: block; height: auto; padding: 0; text-align: left; border: 0; background: transparent; }
 .poster-card:hover { background: transparent; }
@@ -559,9 +560,8 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
   .folder-picker-current, .inline-error { align-items: stretch; flex-direction: column; }.folder-picker-current > button, .inline-error > button { width: 100%; }
   .filter-bar { display: grid; grid-template-columns: 1fr 1fr; }.filter-search, .segmented { grid-column: 1 / -1; width: 100%; }
   /* 分段筛选器要占满整行，剩下那个下拉再占半格就只剩一个空洞，整条改成单列。 */
-  .library-filters { grid-template-columns: 1fr; }
+  .library-filters, .subscription-filters { grid-template-columns: 1fr; }
   .filter-bar > * { min-width: 0; width: 100%; }
-  .search-bar { grid-template-columns: auto minmax(0, 1fr); }.search-bar select, .search-bar button { width: 100%; }
   .poster-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-4); }
   .media-row { align-items: flex-start; }.media-main { grid-template-columns: 1fr auto; }.media-main > button { grid-column: 1 / -1; }.episode-progress { white-space: normal; }
   .job-card { align-items: stretch; flex-direction: column; }.job-actions { justify-content: flex-end; }

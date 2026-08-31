@@ -71,6 +71,38 @@ export interface JobSummary {
   transferLabel?: string;
 }
 
+/**
+ * 一条订阅在列表里的样子。后端 /api/v1/subscriptions 把 subscription 表整行
+ * to_camel 之后再补四个算出来的字段，所以这里是「表里的列 + 四个统计」，不是
+ * 详情页那份（详情另带 tasks / episodes）。
+ */
+export interface SubscriptionListItem {
+  id: string;
+  title: string;
+  tmdbId: number;
+  kind: "movie" | "tv";
+  season?: number | null;
+  enabled: boolean;
+  createdAt: string;
+  archivedAt?: string | null;
+  originalTitle?: string | null;
+  aliases?: string | null;
+  category?: string | null;
+  quality?: string | null;
+  resolution?: string | null;
+  bestVersion?: boolean;
+  startEpisode?: number | null;
+  posterPath?: string | null;
+  posterURL?: string | null;
+  releaseDate?: string | null;
+  firstAirDate?: string | null;
+  lastReconciledAt?: string | null;
+  // library_status 的取值，见 app/domain.py。
+  status?: "not_in_library" | "partial" | "complete" | "ended" | "current_complete" | string;
+  taskCount: number;
+  activeTaskCount: number;
+}
+
 export interface AsyncJobResponse {
   jobId: string;
   state?: string;

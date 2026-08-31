@@ -30,7 +30,7 @@ function renderPage(detail: Record<string, unknown>) {
   }));
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={["/subscriptions/tmdb/tv/271016?q=%E4%B9%9D%E9%97%A8&kind=tv"]}>
+      <MemoryRouter initialEntries={["/subscriptions/tmdb/tv/271016?q=%E4%B9%9D%E9%97%A8&discover=1"]}>
         <Routes>
           <Route path="/subscriptions/tmdb/:mediaType/:tmdbId" element={<TmdbDetailPage />} />
           <Route path="/subscriptions/:subscriptionId" element={<p>订阅详情</p>} />
@@ -53,9 +53,10 @@ describe("未订阅条目的详情", () => {
   it("和订阅详情长一个样：返回链接、页头动作、字段表", async () => {
     renderPage({ ...base, subscribed: false });
     expect(await screen.findByRole("heading", { name: "九门" })).toBeInTheDocument();
-    // 从搜索结果进来的，退回去要回到那一屏结果，地址里的关键词得留着。
+    // 从搜索结果进来的，退回去要回到那一屏结果——关键词和「在发现模式里」这两件
+    // 事都得留着，少一个就落回我的订阅列表了。
     expect(screen.getByRole("link", { name: "返回搜索结果" }))
-      .toHaveAttribute("href", "/subscriptions?q=%E4%B9%9D%E9%97%A8&kind=tv");
+      .toHaveAttribute("href", "/subscriptions?q=%E4%B9%9D%E9%97%A8&discover=1");
     expect(screen.getByText("简介在这里")).toBeInTheDocument();
     expect(screen.getByText("未订阅")).toBeInTheDocument();
   });

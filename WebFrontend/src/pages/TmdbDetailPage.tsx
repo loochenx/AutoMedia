@@ -19,10 +19,10 @@ export function TmdbDetailPage() {
   const action = useActionFeedback();
   const kind = mediaType === "movie" ? "movie" : "tv";
   // 从搜索结果进来的占绝大多数，退回去要回到那一屏结果而不是列表；地址里的
-  // "q" 已经带着关键词，说清楚回哪儿就行。
+  // "discover" 和 "q" 一起带着当时那一屏，说清楚回哪儿就行。
   const back = (
     <DetailBackLink to={listUrl("/subscriptions", params)}>
-      {params.get("q") ? "返回搜索结果" : "返回订阅"}
+      {params.get("discover") === "1" ? "返回搜索结果" : "返回订阅"}
     </DetailBackLink>
   );
   const detail = useQuery({
