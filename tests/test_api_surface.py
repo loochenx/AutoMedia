@@ -1123,7 +1123,7 @@ def test_operations_endpoint_gates_telegram_actions_on_login(monkeypatch):
         payload = client.get("/api/v1/operations", headers=headers).json()
         items = {item["id"]: item for item in payload["items"]}
 
-        assert len(items) == 12
+        assert len(items) == 13
         telegram_ops = [
             "telegram.index.recent",
             "telegram.accesscode.backfill",
@@ -1136,7 +1136,7 @@ def test_operations_endpoint_gates_telegram_actions_on_login(monkeypatch):
                 f"/api/v1/operations/{op_id}/run", headers=headers
             ).status_code == 409
 
-        # 其余九条不受影响。
+        # 其余十条不受影响。
         assert items["strm.rebuild"]["available"] is True
         assert items["emby.sync"]["available"] is True
 

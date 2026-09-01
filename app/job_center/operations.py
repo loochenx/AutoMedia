@@ -54,6 +54,12 @@ OPERATIONS: Tuple[Operation, ...] = (
         target_id="eligible",
     ),
     Operation(
+        id="temp.organize.preview", group="maintenance",
+        kind="temp_organize", mode="preview", target_id="all",
+    ),
+    # 执行这一条不带 mode：它已经在 automation_schedule 里定时跑着，历史的
+    # job_run 也都是这个三元组。给它补一个 mode 会把「上次执行」断在今天。
+    Operation(
         id="temp.organize", group="maintenance", schedulable=True,
         kind="temp_organize", target_id="all",
     ),

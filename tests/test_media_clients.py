@@ -370,6 +370,7 @@ def test_a_frame_rate_after_a_source_tag_keeps_its_place_in_the_name():
 def _dedupe_drive(existing):
     return SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="target-cid"),
+        get_dir_id=AsyncMock(return_value="target-cid"),
         list=AsyncMock(return_value=existing),
         delete_file_id=AsyncMock(),
         rename_file=AsyncMock(),
@@ -379,7 +380,7 @@ def _dedupe_drive(existing):
     )
 
 
-def _dedupe_organize(drive, incoming, rule="quality"):
+def _dedupe_organize(drive, incoming, rule="quality", dry_run=False):
     return asyncio.run(AutoOrganizer().organize_task_file(
         drive,
         incoming,
@@ -388,6 +389,7 @@ def _dedupe_organize(drive, incoming, rule="quality"):
         "/Media",
         {"first_air_date": "2020-07-25", "tmdb_id": 106449},
         rule=rule,
+        dry_run=dry_run,
     ))
 
 
@@ -511,6 +513,52 @@ def test_a_file_with_no_rival_leaves_no_decision_to_explain():
     )
     assert result["decision"] is None
     assert decision_lines(result["decision"]) == []
+
+
+def test_a_dry_run_answers_the_same_thing_without_touching_a_single_file():
+    """预演和执行必须是同一段判定，否则「先看一眼」就是在看另一件事。
+
+    这里跑两遍同一个局面：一遍预演、一遍真做，比对它们说的删除清单、判定
+    依据和落点。预演那一遍连 ensure_dir_id 都不许调——它会把整条目标路径
+    建出来，那已经是写了。
+    """
+    old = _library_copy("1080p.SDR.H.264.25fps.AAC 2.0", 1_500_000_000)
+    incoming = CloudFile(
+        "new", "凡人修仙传.S01E187.2160p.HDR.10bit.mp4",
+        "/MediaTemp/凡人修仙传.S01E187.2160p.HDR.10bit.mp4", 5_600_000_000, False,
+    )
+
+    rehearsal = _dedupe_drive([old])
+    planned = _dedupe_organize(rehearsal, incoming, dry_run=True)
+    real = _dedupe_organize(_dedupe_drive([old]), incoming)
+
+    assert planned["dryRun"] is True
+    assert planned["removed"] == real["removed"] == [old.path]
+    assert planned["decision"] == real["decision"]
+    assert planned["cloudPath"] == real["cloudPath"]
+    for method in ("ensure_dir_id", "delete_file_id", "rename_file", "move_file_id"):
+        getattr(rehearsal, method).assert_not_awaited()
+
+
+def test_a_dry_run_on_a_library_folder_that_does_not_exist_yet_creates_nothing():
+    """目录不存在本身就是答案：库里没有这一集。
+
+    ensure_dir_id 遇到 FileNotFoundError 会把整条路径建出来——预演走
+    get_dir_id，让那个异常留在原地。
+    """
+    drive = _dedupe_drive([])
+    drive.get_dir_id = AsyncMock(side_effect=FileNotFoundError("目录不存在"))
+    planned = _dedupe_organize(
+        drive,
+        CloudFile("new", "raw.S01E187.mp4", "/MediaTemp/raw.S01E187.mp4", 2_000, False),
+        dry_run=True,
+    )
+
+    assert planned["decision"] is None and planned["removed"] == []
+    assert planned["cloudPath"].endswith("/Season 1/凡人修仙传.2020.S01E187.第187集.mp4")
+    drive.ensure_dir_id.assert_not_awaited()
+    # 目录都没有，就没有什么可列的。
+    drive.list.assert_not_awaited()
 
 
 def test_a_different_episode_in_the_same_season_is_never_a_rival():

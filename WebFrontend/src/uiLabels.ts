@@ -145,6 +145,10 @@ export const operationLabels: Record<string, { name: string; hint: string }> = {
     name: "订阅资源刷新",
     hint: "按预算向 PanSou 查一轮，补充候选资源。",
   },
+  "temp.organize.preview": {
+    name: "整理 115 临时目录（预演）",
+    hint: "把这次会搬走、会删掉、会跳过的文件逐个列出来，不动任何文件。",
+  },
   "temp.organize": {
     name: "整理 115 临时目录",
     hint: "认领残留文件、和库里的同集比一比，清掉杂项与空目录。",

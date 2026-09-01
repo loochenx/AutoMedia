@@ -354,10 +354,20 @@ class JobCenter:
             priority=30, metadata={}, progress_total=1, progress_unit="部",
         ))
 
-    def enqueue_temp_organize(self, source: str = "manual") -> Dict[str, Any]:
+    def enqueue_temp_organize(
+        self, source: str = "manual", *, preview: bool = False
+    ) -> Dict[str, Any]:
+        """整理 115 临时目录，或者先只把要做的事说一遍。
+
+        ``preview`` 一个字节都不写：认领、集号、去重判定全跑，删除、改名、
+        搬运、改任务、排后续作业一概不做。它会删文件，所以「先看一眼」这条
+        路必须存在。
+        """
         return self._public(self.store.enqueue(
-            module="system", kind="temp_organize", title="整理 115 临时目录",
+            module="system", kind="temp_organize",
+            title="整理 115 临时目录（预演）" if preview else "整理 115 临时目录",
             source=source, target_type="cloud_temp_dir", target_id="all",
+            mode="preview" if preview else None,
             priority=20, metadata={}, progress_total=1, progress_unit="文件",
         ))
 
@@ -523,6 +533,8 @@ class JobCenter:
             lambda self, source: self.enqueue_reconcile(None, source, sync_emby=True),
         "resource.refresh":
             lambda self, source: self.enqueue_resource_refresh(source),
+        "temp.organize.preview":
+            lambda self, source: self.enqueue_temp_organize(source, preview=True),
         "temp.organize":
             lambda self, source: self.enqueue_temp_organize(source),
         "strm.rebuild":
@@ -1682,6 +1694,8 @@ class JobCenter:
         winner_file_id: Optional[str],
         winner_pickcode: Optional[str],
         detail: str,
+        *,
+        dry_run: bool = False,
     ) -> int:
         """把指着已删文件的任务改指到留下来的那一份。
 
@@ -1712,9 +1726,10 @@ class JobCenter:
         for task in self.pipeline.store.tasks_for_media(tmdb_id):
             if str(task.get("cloud_path") or "") not in gone:
                 continue
-            self.pipeline.store.transition(
-                task["id"], TaskState(task["state"]), "organize", detail, dict(fields),
-            )
+            if not dry_run:
+                self.pipeline.store.transition(
+                    task["id"], TaskState(task["state"]), "organize", detail, dict(fields),
+                )
             repointed += 1
         return repointed
 
@@ -1730,9 +1745,16 @@ class JobCenter:
         出的视频和字幕留下并报告，其余杂项进回收站；最后扫掉空目录。
 
         删除走的是 115 自己的回收站，判断错了还能整体还原。
+
+        ``mode == "preview"`` 是预演：认领、集号、去重判定原样跑一遍，但一个
+        字节都不写——不删、不改名、不搬、不建目录、不改任务、不排后续作业。
+        判定用的是同一段代码（``organize_task_file(dry_run=True)``），所以预演
+        报的和执行做的不会是两回事。
         """
 
         config = self.pipeline.config
+        # 预览与执行共用一个 kind，靠 mode 分开——和 strm_generate 一样。
+        preview = str(job.get("mode") or "") == "preview"
         root = str(getattr(config, "tempDir", "") or "").strip().rstrip("/")
         if not root:
             raise RuntimeError("请先在配置中心填写 115 临时目录")
@@ -1798,15 +1820,17 @@ class JobCenter:
                 if suffix in self.TEMP_SIDECAR_EXTENSIONS:
                     sidecars.append(path)
                     continue
-                try:
-                    await client.delete_file_id(entry.id, entry.parent_id)
-                except (Pan115CircuitOpenError, Pan115CredentialError, _CancelledAtCheckpoint):
-                    raise
-                except Exception:
-                    logger.exception("Dropping temp file %s failed", path)
-                    errors += 1
-                    continue
-                writes += 1
+                if not preview:
+                    try:
+                        await client.delete_file_id(entry.id, entry.parent_id)
+                    except (Pan115CircuitOpenError, Pan115CredentialError,
+                            _CancelledAtCheckpoint):
+                        raise
+                    except Exception:
+                        logger.exception("Dropping temp file %s failed", path)
+                        errors += 1
+                        continue
+                    writes += 1
                 tally["dropped"] += 1
                 continue
 
@@ -1858,6 +1882,7 @@ class JobCenter:
                 result = await self.pipeline.organizer.organize_task_file(
                     client, entry, task, category, target_dir,
                     metadata=metadata, rule=config.organizeDedupeRule,
+                    dry_run=preview,
                 )
             except (Pan115CircuitOpenError, Pan115CredentialError, _CancelledAtCheckpoint):
                 raise
@@ -1867,11 +1892,13 @@ class JobCenter:
                 continue
 
             removed = [str(item) for item in (result.get("removed") or [])]
-            # 删掉的可能不止本次这一份：库里同集的其他副本也在里面，它们的 STRM
-            # 和 NFO 一起失效。
-            self.pipeline._remove_local_strm(removed)
+            if not preview:
+                # 删掉的可能不止本次这一份：库里同集的其他副本也在里面，它们的
+                # STRM 和 NFO 一起失效。
+                self.pipeline._remove_local_strm(removed)
             kept_existing = bool(result.get("keptExisting"))
-            writes += len(removed) + (0 if kept_existing else 2)
+            if not preview:
+                writes += len(removed) + (0 if kept_existing else 2)
             if kept_existing:
                 tally["deduped"] += 1
             else:
@@ -1891,6 +1918,7 @@ class JobCenter:
                     f"整理临时目录：同集只留{basis}更优的一份，任务已改指该文件",
                     *lines,
                 ]),
+                dry_run=preview,
             )
             if lines:
                 # 每一次去重都单独记一条，不只是累加计数：这一步删了文件，而删
@@ -1898,7 +1926,9 @@ class JobCenter:
                 # 不写在这里就再也拼不回来。
                 self.store.progress(
                     job["id"], "organize",
-                    "\n".join([f"同集去重 {identity}", *lines]),
+                    "\n".join([
+                        f"{'预演 · ' if preview else ''}同集去重 {identity}", *lines,
+                    ]),
                     index, len(entries),
                 )
             elif index % 5 == 0 or not kept_existing:
@@ -1909,8 +1939,12 @@ class JobCenter:
                 )
 
         # ---- 空目录清扫 ----
-        swept, sweep_errors = await self._temp_sweep(job, client, root, root_id)
-        errors += sweep_errors
+        # 预演不扫：目录是在文件搬走之后才变空的，这会儿去数只会数出 0，
+        # 报一个「将删除 0 个空文件夹」比不报更容易让人误会。
+        swept = 0
+        if not preview:
+            swept, sweep_errors = await self._temp_sweep(job, client, root, root_id)
+            errors += sweep_errors
 
         # ---- 报告 ----
         if unknown:
@@ -1941,7 +1975,10 @@ class JobCenter:
         })
 
         # ---- 后续作业 ----
-        for subpath, info in sorted(touched.items()):
+        # 预演不排：补 STRM、刮削、同步 Emby 都是真写盘，而预演里那些文件
+        # 一个也没搬进去。
+        follow_ups = [] if preview else sorted(touched.items())
+        for subpath, info in follow_ups:
             follow = self.enqueue_strm_generate(
                 source="temp_organize", mode="apply", subpath=subpath,
             )
@@ -1955,25 +1992,38 @@ class JobCenter:
             self.store.relate(
                 job["id"], "job_run", scrape["jobId"], "related", f"刮削 {subpath}",
             )
-        if touched:
+        if touched and not preview:
             sync = self.enqueue_emby_sync("temp_organize", force=True)
             self.store.relate(
                 job["id"], "job_run", sync["jobId"], "related", "同步 Emby 媒体库",
             )
 
-        summary = (
-            f"入库 {tally['organized']} 个，"
-            f"库里已有同集删除 {tally['deduped']} 个，"
-            f"杂项删除 {tally['dropped']} 个，"
-            f"保留 {len(unknown)} 个认不出的视频、{len(sidecars)} 个字幕，"
-            f"删除 {swept} 个空文件夹"
-        )
-        if tally["reserved"]:
-            summary += f"；{tally['reserved']} 个文件仍有任务在用，已跳过"
-        if tally["repointed"]:
-            summary += f"；{tally['repointed']} 个任务已改指新文件"
-        if budget_reached:
-            summary += f"（写操作达到 {self.TEMP_ORGANIZE_MAX_WRITES} 次上限，本次未走完）"
+        if preview:
+            summary = (
+                f"预演：将入库 {tally['organized']} 个，"
+                f"库里已有同集将删除 {tally['deduped']} 个，"
+                f"杂项将删除 {tally['dropped']} 个，"
+                f"保留 {len(unknown)} 个认不出的视频、{len(sidecars)} 个字幕"
+            )
+            if tally["reserved"]:
+                summary += f"；{tally['reserved']} 个文件仍有任务在用，会跳过"
+            if tally["repointed"]:
+                summary += f"；{tally['repointed']} 个任务的指向会跟着改"
+            summary += "。本次没有动过任何文件，空文件夹要等文件真的搬走之后才数得出来"
+        else:
+            summary = (
+                f"入库 {tally['organized']} 个，"
+                f"库里已有同集删除 {tally['deduped']} 个，"
+                f"杂项删除 {tally['dropped']} 个，"
+                f"保留 {len(unknown)} 个认不出的视频、{len(sidecars)} 个字幕，"
+                f"删除 {swept} 个空文件夹"
+            )
+            if tally["reserved"]:
+                summary += f"；{tally['reserved']} 个文件仍有任务在用，已跳过"
+            if tally["repointed"]:
+                summary += f"；{tally['repointed']} 个任务已改指新文件"
+            if budget_reached:
+                summary += f"（写操作达到 {self.TEMP_ORGANIZE_MAX_WRITES} 次上限，本次未走完）"
         self.store.progress(
             job["id"], "organize", summary, len(entries), len(entries) or 1,
         )

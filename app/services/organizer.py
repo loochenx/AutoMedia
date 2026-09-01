@@ -379,20 +379,33 @@ class AutoOrganizer:
         target_dir: str = "/Media",
         metadata: Dict[str, Any] | None = None,
         rule: str = DEFAULT_ORGANIZE_DEDUPE_RULE,
+        *,
+        dry_run: bool = False,
     ) -> Dict[str, Any]:
         naming = MediaNaming.build(cloud_file, task, category, target_dir, metadata)
         target_folder = naming["targetFolder"]
         new_name = naming["fileName"]
 
-        target_cid = await drive_client.ensure_dir_id(target_folder)
-        # The directory client only creates a path after an explicit
-        # not-found response.  A malformed or unconfirmed lookup propagates
-        # here and can never be mistaken for a missing directory.  `strict`
-        # matters more here than anywhere else in this module: a listing that
-        # silently came back empty would read as "no existing copy" and let a
-        # duplicate through, and an empty one after a deletion decision would
-        # be worse still.
-        target_items = await drive_client.list(target_folder, strict=True)
+        if dry_run:
+            # 预演一个字节都不许写，而 ensure_dir_id 会把整条目标路径建出来。
+            # 目录不存在本身就是答案：库里没有这一集，正式跑的时候才去建。
+            try:
+                target_cid = await drive_client.get_dir_id(target_folder)
+            except FileNotFoundError:
+                target_cid = ""
+            target_items = (
+                await drive_client.list(target_folder, strict=True) if target_cid else []
+            )
+        else:
+            target_cid = await drive_client.ensure_dir_id(target_folder)
+            # The directory client only creates a path after an explicit
+            # not-found response.  A malformed or unconfirmed lookup propagates
+            # here and can never be mistaken for a missing directory.  `strict`
+            # matters more here than anywhere else in this module: a listing
+            # that silently came back empty would read as "no existing copy"
+            # and let a duplicate through, and an empty one after a deletion
+            # decision would be worse still.
+            target_items = await drive_client.list(target_folder, strict=True)
         conflict = next((item for item in target_items if item.name == new_name), None)
         if conflict and conflict.id == cloud_file.id:
             # A previous attempt already completed both rename and move.
@@ -406,6 +419,10 @@ class AutoOrganizer:
         rivals = self._same_media(target_items, task, cloud_file.id)
         removed: list[str] = []
         decision: Dict[str, Any] | None = None
+        losers: list[CloudFile] = []
+        best: CloudFile | None = None
+        # 没有对手就没有比较，一路走到搬运——所以默认是「本次文件进库」。
+        takes_over = True
         # 115 keeps showing a recycled file for a little while.  Every id this
         # call has just deleted is remembered so a ghost row cannot be mistaken
         # for a live file holding the destination name.
@@ -427,6 +444,13 @@ class AutoOrganizer:
                 if _wins(rule, (rival.name, rival.size), (best.name, best.size)):
                     best = rival
             takes_over, axis = _verdict(rule, incoming, (best.name, best.size))
+            # 判定和删除分成两步：先算完，再动手。预演正是在这两步之间返回，
+            # 走的是同一段判定，所以「预演说会删这个」和「执行真的删了这个」
+            # 不会分岔。
+            #
+            # A tie keeps the copy already in the library: it is the one Emby
+            # has scanned and the one the .strm files point at.
+            losers = rivals if takes_over else [item for item in rivals if item.id != best.id]
             # Everything the caller needs to write a reviewable event: both
             # sides by name and size, and the axis that decided.  It is
             # assembled here because this is the only place that still has the
@@ -435,41 +459,55 @@ class AutoOrganizer:
             decision = {
                 "rule": rule,
                 "axis": axis,
-                "kept": _decision_entry(cloud_file.name, incoming_size, "incoming"),
-                "removed": [],
-            }
-            if not takes_over:
-                # A tie keeps the copy already in the library: it is the one
-                # Emby has scanned and the one the .strm files point at.
-                decision["kept"] = _decision_entry(best.name, best.size, "library")
-                for loser in [item for item in rivals if item.id != best.id]:
-                    await drive_client.delete_file_id(loser.id, target_cid)
-                    removed.append(loser.path)
-                    decision["removed"].append(
-                        _decision_entry(loser.name, loser.size, "library")
-                    )
-                await drive_client.delete_file_id(cloud_file.id)
-                removed.append(cloud_file.path)
-                decision["removed"].append(
+                "kept": (
                     _decision_entry(cloud_file.name, incoming_size, "incoming")
-                )
-                drive_client.invalidate_directory_cache(target_cid)
-                return {
-                    "cloudPath": best.path,
-                    "fileName": best.name,
-                    "targetFolder": target_folder,
-                    "cloudFileId": best.id,
-                    "pickcode": best.pickcode,
-                    "keptExisting": True,
-                    "removed": removed,
-                    "decision": decision,
-                }
-            for loser in rivals:
+                    if takes_over
+                    else _decision_entry(best.name, best.size, "library")
+                ),
+                "removed": [
+                    _decision_entry(item.name, item.size, "library") for item in losers
+                ] + ([] if takes_over else [
+                    _decision_entry(cloud_file.name, incoming_size, "incoming")
+                ]),
+            }
+            removed = [item.path for item in losers]
+            if not takes_over:
+                removed.append(cloud_file.path)
+
+        if dry_run:
+            # 预演到此为止。上面全是读操作，下面第一行就开始删。
+            plan: Dict[str, Any] = {
+                "dryRun": True,
+                "cloudPath": f"{target_folder}/{new_name}",
+                "fileName": new_name,
+                "targetFolder": target_folder,
+                "removed": removed,
+                "decision": decision,
+            }
+            if not takes_over and best is not None:
+                plan["cloudPath"] = best.path
+                plan["fileName"] = best.name
+                plan["keptExisting"] = True
+            return plan
+
+        if not takes_over and best is not None:
+            for loser in losers:
                 await drive_client.delete_file_id(loser.id, target_cid)
-                removed.append(loser.path)
-                decision["removed"].append(
-                    _decision_entry(loser.name, loser.size, "library")
-                )
+            await drive_client.delete_file_id(cloud_file.id)
+            drive_client.invalidate_directory_cache(target_cid)
+            return {
+                "cloudPath": best.path,
+                "fileName": best.name,
+                "targetFolder": target_folder,
+                "cloudFileId": best.id,
+                "pickcode": best.pickcode,
+                "keptExisting": True,
+                "removed": removed,
+                "decision": decision,
+            }
+        if rivals:
+            for loser in losers:
+                await drive_client.delete_file_id(loser.id, target_cid)
                 recycled.add(loser.id)
             drive_client.invalidate_directory_cache(target_cid)
             target_items = [item for item in target_items if item.id not in recycled]

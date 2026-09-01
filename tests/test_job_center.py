@@ -1472,8 +1472,8 @@ def _cleanup_center(
     )
 
 
-def _run_temp_organize(center):
-    job_id = center.enqueue_temp_organize()["jobId"]
+def _run_temp_organize(center, preview=False):
+    job_id = center.enqueue_temp_organize(preview=preview)["jobId"]
     asyncio.run(center._temp_organize(center.store.get(job_id)))
     return job_id
 
@@ -1676,6 +1676,63 @@ def test_the_dedupe_event_names_both_files_so_the_deletion_can_be_checked(tmp_pa
         "整理临时目录：同集只留画质更优的一份，任务已改指该文件",
         *audit,
     ]
+    connection.close()
+
+
+def test_a_preview_says_what_it_would_do_and_then_does_none_of_it(tmp_path):
+    """这条作业会删文件，所以「先看一眼」得是一条真的路。
+
+    预演跑完整的认领、集号和去重判定，但一个字节都不写。判定用的是同一段
+    代码，所以它报的和真跑一遍做的必须对得上——这里就跑两遍来验。
+    """
+
+    connection = database(tmp_path)
+    leftover = "/MediaTemp/九门 (2026)/九门.2026.S01E01.第1集.2160p.10bit.mkv"
+    stray = "/MediaTemp/九门 (2026)/更多资源.txt"
+    media_root, tree, task_id = _nine_gates_library(
+        tmp_path, connection,
+        {
+            "/MediaTemp": [_cloud("/MediaTemp/九门 (2026)", directory=True)],
+            "/MediaTemp/九门 (2026)": [
+                _cloud(leftover, pickcode="new-pc", size=200),
+                _cloud(stray),
+            ],
+        },
+        library_file={"name": "九门.2026.S01E01.第1集.1080p.mp4", "size": 100},
+    )
+    drive = _TempDrive(tree)
+    center = _cleanup_center(connection, drive, media_root=media_root)
+    store = PipelineStore(connection)
+    season = media_root / "剧集" / "九门 (2026) {tmdb-271016}" / "Season 1"
+    library = f"{NINE_GATES_SEASON}/九门.2026.S01E01.第1集.1080p.mp4"
+
+    job_id = _run_temp_organize(center, preview=True)
+
+    # 云端、媒体盘、任务表、作业队列——一处都不许动。
+    assert drive.deleted == []
+    assert [item.path for item in drive.tree[NINE_GATES_SEASON]] == [library]
+    assert store.get_task(task_id)["cloud_path"] == library
+    assert (season / "九门.2026.S01E01.第1集.1080p.strm").exists()
+    assert connection.execute(
+        "SELECT COUNT(*) FROM job_run WHERE id != ?", (job_id,)
+    ).fetchone()[0] == 0
+
+    summary = center.store.events(job_id)[-1]["detail"]
+    assert summary.startswith(
+        "预演：将入库 1 个，库里已有同集将删除 0 个，杂项将删除 1 个"
+    )
+    assert "1 个任务的指向会跟着改" in summary
+    assert "本次没有动过任何文件" in summary
+    # 去重的凭据照样写下来，只是标明这是预演。
+    assert any(
+        detail.startswith("预演 · 同集去重 九门 (2026) {tmdb-271016}")
+        for detail in (event["detail"] for event in center.store.events(job_id))
+    )
+
+    # 说完就照做：同一个局面真跑一遍，预演点到的三件事一件不少。
+    _run_temp_organize(center)
+    assert library in drive.deleted and stray in drive.deleted
+    assert store.get_task(task_id)["cloud_path"].endswith("2160p.mkv")
     connection.close()
 
 
