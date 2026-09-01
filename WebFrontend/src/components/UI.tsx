@@ -121,12 +121,21 @@ export function PageHeader({
 export function Dialog({
   title,
   actions,
+  initialFocus,
   onClose,
   children,
 }: {
   title: string;
   /** 作用于整个弹窗内容的操作，跟标题同排；逐条内容自己的操作不放这儿。 */
   actions?: ReactNode;
+  /**
+   * 打开后焦点落在哪儿，写成一个选择器；匹配不到就不管，交给浏览器。
+   *
+   * 不能用 React 的 autoFocus：它在挂载时就调 focus()，而那之后 showModal()
+   * 会把焦点重新收走，落到头部那个关闭按钮上——打开一个「贴链接」的弹窗，
+   * 焦点却在 ✕ 上。
+   */
+  initialFocus?: string;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -134,8 +143,10 @@ export function Dialog({
 
   useEffect(() => {
     const node = ref.current;
-    if (node && !node.open) node.showModal();
-  }, []);
+    if (!node || node.open) return;
+    node.showModal();
+    if (initialFocus) node.querySelector<HTMLElement>(initialFocus)?.focus();
+  }, [initialFocus]);
 
   return (
     <dialog

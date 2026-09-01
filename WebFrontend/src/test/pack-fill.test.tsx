@@ -184,7 +184,7 @@ describe("手动补集", () => {
     const dialog = await screen.findByRole("dialog", { name: "手动补集 · 还缺 2 集" });
     expect(dialog).toBeInTheDocument();
 
-    fireEvent.change(screen.getByPlaceholderText("https://115.com/s/..."), {
+    fireEvent.change(screen.getByLabelText("分享链接"), {
       target: { value: "https://115.com/s/pack" },
     });
     fireEvent.click(screen.getByRole("button", { name: "开始扫描" }));
@@ -220,7 +220,7 @@ describe("手动补集", () => {
 
     renderPage("/subscriptions/sub-1?action=pack");
 
-    fireEvent.change(await screen.findByPlaceholderText("https://115.com/s/..."), {
+    fireEvent.change(await screen.findByLabelText("分享链接"), {
       target: { value: "https://115.com/s/pack" },
     });
     fireEvent.click(screen.getByRole("button", { name: "开始扫描" }));
@@ -252,14 +252,14 @@ describe("手动补集", () => {
 
     renderPage("/subscriptions/sub-1?action=pack");
 
-    fireEvent.change(await screen.findByPlaceholderText("https://115.com/s/..."), {
+    fireEvent.change(await screen.findByLabelText("分享链接"), {
       target: { value: "https://115.com/s/pack" },
     });
     fireEvent.click(screen.getByRole("button", { name: "开始扫描" }));
 
     expect(await screen.findByText("分享需要访问码")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "换个链接" }));
-    expect(screen.getByPlaceholderText("https://115.com/s/...")).toBeInTheDocument();
+    expect(screen.getByLabelText("分享链接")).toBeInTheDocument();
   });
   // 扫描是分钟级的 115 目录读取，还占着账号速率预算。它以前活在组件 state 里，
   // 关掉弹窗就没了，而任务中心并不渲染这张核对表——那次扫描只能重来一遍。
@@ -275,7 +275,7 @@ describe("手动补集", () => {
 
     renderPage("/subscriptions/sub-1?action=pack");
 
-    fireEvent.change(await screen.findByPlaceholderText("https://115.com/s/..."), {
+    fireEvent.change(await screen.findByLabelText("分享链接"), {
       target: { value: "https://115.com/s/pack" },
     });
     fireEvent.click(screen.getByRole("button", { name: "开始扫描" }));
@@ -306,7 +306,7 @@ describe("手动补集", () => {
 
     renderPage("/subscriptions/sub-1?action=pack");
 
-    fireEvent.change(await screen.findByPlaceholderText("https://115.com/s/..."), {
+    fireEvent.change(await screen.findByLabelText("分享链接"), {
       target: { value: "https://115.com/s/pack" },
     });
     fireEvent.click(screen.getByRole("button", { name: "开始扫描" }));
@@ -337,7 +337,7 @@ describe("手动补集", () => {
 
     renderPage("/subscriptions/sub-1?action=pack");
 
-    fireEvent.change(await screen.findByPlaceholderText("https://115.com/s/..."), {
+    fireEvent.change(await screen.findByLabelText("分享链接"), {
       target: { value: "https://115.com/s/pack" },
     });
     fireEvent.click(screen.getByRole("button", { name: "开始扫描" }));
@@ -363,7 +363,18 @@ describe("手动补集", () => {
     renderPage("/subscriptions/sub-1?action=pack&scan=job%3Agone");
 
     fireEvent.click(await screen.findByRole("button", { name: "换个链接" }));
-    expect(screen.getByPlaceholderText("https://115.com/s/...")).toBeInTheDocument();
+    expect(screen.getByLabelText("分享链接")).toBeInTheDocument();
+  });
+
+  // showModal() 会在 React 的 autoFocus 之后把焦点重新收走，落到头部的 ✕ 上——
+  // 打开一个「贴链接」的弹窗，焦点却在关闭按钮上。
+  it("打开就能直接贴链接，焦点不落在关闭按钮上", async () => {
+    vi.stubGlobal("fetch", scanning(preview));
+
+    renderPage("/subscriptions/sub-1?action=pack");
+
+    const field = await screen.findByLabelText("分享链接");
+    await waitFor(() => expect(field).toHaveFocus());
   });
 
   // 候选之间共有的目录前缀区分不了任何东西，写进下拉只会把差别挤出可视区。
@@ -384,7 +395,7 @@ describe("手动补集", () => {
 
     renderPage("/subscriptions/sub-1?action=pack");
 
-    fireEvent.change(await screen.findByPlaceholderText("https://115.com/s/..."), {
+    fireEvent.change(await screen.findByLabelText("分享链接"), {
       target: { value: "https://115.com/s/pack" },
     });
     fireEvent.click(screen.getByRole("button", { name: "开始扫描" }));
@@ -405,7 +416,7 @@ describe("手动补集", () => {
 
     renderPage("/subscriptions/sub-1?action=pack");
 
-    fireEvent.change(await screen.findByPlaceholderText("https://115.com/s/..."), {
+    fireEvent.change(await screen.findByLabelText("分享链接"), {
       target: { value: "https://115.com/s/pack" },
     });
     fireEvent.click(screen.getByRole("button", { name: "开始扫描" }));
@@ -425,7 +436,7 @@ describe("手动补集", () => {
 
     renderPage("/subscriptions/sub-1?action=pack");
 
-    fireEvent.change(await screen.findByPlaceholderText("https://115.com/s/..."), {
+    fireEvent.change(await screen.findByLabelText("分享链接"), {
       target: { value: "https://115.com/s/pack" },
     });
     fireEvent.click(screen.getByRole("button", { name: "开始扫描" }));

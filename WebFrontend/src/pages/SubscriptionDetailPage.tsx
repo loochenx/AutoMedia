@@ -264,7 +264,13 @@ export function SubscriptionDetailPage() {
         />
       </div>
       {params.get("action") === "pack" && (
-        <Dialog title={`手动补集 · 还缺 ${waitingResource} 集`} onClose={closeCandidates}>
+        <Dialog
+          title={`手动补集 · 还缺 ${waitingResource} 集`}
+          // 第一屏只有一件事要做：把链接贴进去。接着上一次扫描打开时这个框不
+          // 存在，选择器匹配不到，焦点交回浏览器。
+          initialFocus="#pack-url"
+          onClose={closeCandidates}
+        >
           <PackFillDialog
             subscriptionId={subscriptionId}
             onClose={() => {

@@ -545,8 +545,16 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .switch:disabled { opacity: .5; }
 .login-shell { display: grid; min-height: 100vh; place-items: center; padding: var(--s-6); background: radial-gradient(circle at 50% 25%, var(--login-bg) 0, var(--bg) 45%); }
 .login-card { display: grid; width: min(390px, 100%); gap: var(--s-6); padding: var(--s-7); border: 1px solid var(--line); border-radius: var(--r-3); background: var(--glass-soft); box-shadow: 0 24px 80px var(--scrim); }
-.login-card label { display: grid; gap: var(--s-3); color: var(--muted); font-size: var(--fs-2); }
-.login-card h1 { margin-bottom: var(--s-2); }
+.login-card .login-field { display: grid; gap: var(--s-3); color: var(--muted); font-size: var(--fs-2); }
+.login-card h1 { margin: 0; }
+/* 报错那一行常驻，只是平时空着——不给它留位置的话，一出错整张卡就往上跳一格，
+   而卡是垂直居中的，跳的正好是刚打错密码的那个输入框。 */
+.login-card .form-error { min-height: 1.4em; margin: 0; line-height: 1.4; }
+.login-password { position: relative; display: grid; }
+.login-password input { padding-right: var(--s-7); }
+/* 眼睛是输入框里的一个动作，不是贴在框上的另一个按钮——平时不给它自己的底和边。 */
+.login-password button { position: absolute; top: 50%; right: var(--s-2); translate: 0 -50%; padding: var(--s-2); border-color: transparent; background: transparent; color: var(--muted); }
+.login-password button:hover { background: var(--raised); color: var(--text); }
 .job-float { position: fixed; z-index: 50; right: 20px; bottom: 20px; width: min(380px, calc(100vw - 40px)); overflow: hidden; border: 1px solid var(--line-2); border-radius: var(--r-2); background: var(--glass); box-shadow: 0 18px 60px var(--scrim); backdrop-filter: blur(18px); }
 .job-float-head { justify-content: space-between; width: 100%; border: 0; border-radius: 0; background: var(--surface-2); }.job-float.collapsed { width: auto; }.pill { color: var(--muted); font-size: var(--fs-1); }
 .job-float-body { display: grid; gap: var(--s-2); padding: var(--s-3); }

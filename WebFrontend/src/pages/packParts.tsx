@@ -129,13 +129,17 @@ export function PackFillDialog({
         <label className="field-group">
           <span>分享链接</span>
           <input
+            id="pack-url"
             value={url}
-            placeholder="https://115.com/s/..."
+            placeholder="https://115.com/s/xxxxx?password=1234"
             onChange={(event) => setUrl(event.target.value)}
           />
         </label>
+        {/* 访问码本来就能从链接里解出来（password / pwd / code / receive_code / p
+            五个参数和 #password= 片段都认），但没人说过，于是看着像得先手工拆开。 */}
         <p className="form-hint">
-          只读这个分享里的文件名，对上还在等待资源的集；确认之前不会转存，也不会写进资源库。
+          带访问码的链接整条贴进来就行。只读这个分享里的文件名，对上还在等待资源的集；
+          确认之前不会转存，也不会写进资源库。
         </p>
         <div className="pack-foot">
           <button

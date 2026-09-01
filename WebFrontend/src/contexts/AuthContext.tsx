@@ -1,3 +1,4 @@
+import { Eye, EyeOff } from "lucide-react";
 import {
   createContext,
   type FormEvent,
@@ -73,11 +74,18 @@ export function useAuth() {
 export function LoginPage() {
   const { login } = useAuth();
   const [password, setPassword] = useState("");
+  const [reveal, setReveal] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    // 空密码以前是把按钮置灰。深色底上的暗蓝按钮看起来像坏了，而不像「还差点
+    // 什么」——让它一直可按，按下去用同一条报错线路说清楚缺的是什么。
+    if (!password) {
+      setError("请输入管理员密码");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -93,21 +101,36 @@ export function LoginPage() {
     <main className="login-shell">
       <form className="login-card" onSubmit={submit}>
         <div className="brand-mark">M</div>
-        <div>
-          <h1>MediaAuto</h1>
+        <h1>MediaAuto</h1>
+        <div className="login-field">
+          <label htmlFor="login-password">管理员密码</label>
+          <div className="login-password">
+            <input
+              autoFocus
+              id="login-password"
+              type={reveal ? "text" : "password"}
+              autoComplete="current-password"
+              aria-invalid={error ? true : undefined}
+              aria-describedby="login-error"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+            />
+            {/* 长密码里错一个字符，密码框自己说不出来；看得见才好排查。 */}
+            <button
+              type="button"
+              className="quiet"
+              aria-label={reveal ? "隐藏密码" : "显示密码"}
+              aria-pressed={reveal}
+              onClick={() => setReveal((current) => !current)}
+            >
+              {reveal ? <EyeOff size={16} /> : <Eye size={16} />}
+            </button>
+          </div>
+          {/* 这一行常驻，平时是空的：live region 要先在 DOM 里、后填内容，读屏才
+              播得出来；顺带它占的位置不会随着报错出现把整张卡往上顶一格。 */}
+          <span className="form-error" id="login-error" role="alert">{error}</span>
         </div>
-        <label>
-          管理员密码
-          <input
-            autoFocus
-            type="password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-          />
-        </label>
-        {error && <p className="form-error">{error}</p>}
-        <button className="button primary" disabled={busy || !password}>
+        <button className="button primary" disabled={busy}>
           {busy ? "正在登录…" : "登录"}
         </button>
       </form>
