@@ -430,7 +430,10 @@ export function TelegramChannels() {
   // 索引快照过去自己列一遍频道，于是同一批频道在一屏里出现两次：一次带进度、
   // 一次带按钮，名字一样数字不一样，看的人得先分清哪个是哪个。改成把进度回填
   // 到白名单行上——一个频道一行，说它是什么，也说它读到哪了。
-  // 两份数据的主键不是同一个：白名单行用自己的 id，索引快照用 Telegram 的频道号。
+  // 对表的键是白名单行的 id，不是 Telegram 频道号：快照里的 id 来自
+  // telegram_recent_index_channel.channel_id，那一列 FK 指向 telegram_channel(id)，
+  // 存的是这一行自己的 UUID。telegram_channel 另有一列 channel_id 才是频道号，
+  // 两者永不相等，拿 channel.channelId 去查会一条都对不上。
   const indexByChannel = new Map<string, any>(
     ((recentIndex.data?.channels || []) as any[]).map((row) => [String(row.id), row]),
   );
@@ -461,7 +464,7 @@ export function TelegramChannels() {
         ) : (
           <div className="list">
             {channels.data.map((channel) => {
-              const progress = indexByChannel.get(String(channel.channelId ?? channel.id));
+              const progress = indexByChannel.get(String(channel.id));
               const name = channel.title || channel.username || channel.channelId;
               return (
                 <article className="list-row" key={channel.id}>

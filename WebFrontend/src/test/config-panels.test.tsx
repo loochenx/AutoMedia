@@ -87,8 +87,11 @@ describe("Telegram 频道面板", () => {
       jobId: "j1", state: "completed", processedCount: 92748, resourceCount: 575,
       uniqueResourceCount: 1, bodyLinkCount: 263, entityLinkCount: 445,
       buttonLinkCount: 0, unresolved115Count: 674,
+      // 快照里的 id 是白名单行的 id（c1），不是 Telegram 频道号（-100111）：后端
+      // 取的是 telegram_recent_index_channel.channel_id，那一列 FK 指向
+      // telegram_channel(id)。这两个值写反过一次，回填就整段不显示。
       channels: [
-        { id: "-100111", title: "资源频道", state: "completed", processedCount: 89371, resourceCount: 333 },
+        { id: "c1", title: "资源频道", state: "completed", processedCount: 89371, resourceCount: 333 },
       ],
     },
   };
@@ -131,6 +134,8 @@ describe("Telegram 频道面板", () => {
     renderPanel(<TelegramChannels />, indexed);
     // 索引快照过去自己再列一遍频道，同一个名字在一屏里出现两次。现在只剩白名单
     // 这一份，进度回填到它自己的行上。
+    // fixture 里 id 和 channelId 是两个不同的值，所以这几条断言同时守着对表的键：
+    // 拿 channelId 去查快照会一条都对不上，下面的数字就会整段消失。
     expect(await screen.findAllByText("资源频道")).toHaveLength(1);
     expect(screen.queryByText("各频道进度")).not.toBeInTheDocument();
     const row = screen.getByText("资源频道").closest("article");
