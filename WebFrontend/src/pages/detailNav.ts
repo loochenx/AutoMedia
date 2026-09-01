@@ -8,7 +8,7 @@
 
 // Parameters that only mean something on a detail view. They must not follow
 // the user back to the list, or the next detail link would inherit them.
-const DETAIL_ONLY = ["id", "job", "task", "action", "episode", "ep"];
+const DETAIL_ONLY = ["id", "job", "task", "action", "episode", "ep", "scan"];
 
 function listSearch(search: URLSearchParams) {
   const next = new URLSearchParams(search);

@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SubscriptionDetailPage } from "../pages/SubscriptionDetailPage";
@@ -69,6 +69,11 @@ const preview = {
   ],
 };
 
+// 这一批断言的对象就是地址本身，所以把它渲染出来读。
+function Address() {
+  return <output data-testid="address">{useLocation().search}</output>;
+}
+
 function renderPage(entry: string) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -77,7 +82,7 @@ function renderPage(entry: string) {
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[entry]}>
         <Routes>
-          <Route path="/subscriptions/:subscriptionId" element={<SubscriptionDetailPage />} />
+          <Route path="/subscriptions/:subscriptionId" element={<><SubscriptionDetailPage /><Address /></>} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -206,6 +211,110 @@ describe("手动补集", () => {
 
     expect(await screen.findByText("分享需要访问码")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "换个链接" }));
+    expect(screen.getByPlaceholderText("https://115.com/s/...")).toBeInTheDocument();
+  });
+  // 扫描是分钟级的 115 目录读取，还占着账号速率预算。它以前活在组件 state 里，
+  // 关掉弹窗就没了，而任务中心并不渲染这张核对表——那次扫描只能重来一遍。
+  it("扫描号写进地址，关掉弹窗再打开还是那一次的结果", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/pack/scan/")) {
+        return response({ state: "succeeded", progress: {}, detail: "", error: null, preview });
+      }
+      if (url.includes("/pack/scan")) return response({ jobId: "job:scan-1" }, 202);
+      return response(waitingDetail);
+    }));
+
+    renderPage("/subscriptions/sub-1?action=pack");
+
+    fireEvent.change(await screen.findByPlaceholderText("https://115.com/s/..."), {
+      target: { value: "https://115.com/s/pack" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "开始扫描" }));
+    await screen.findByRole("button", { name: "转存选中的 1 集" });
+    expect(screen.getByTestId("address")).toHaveTextContent("scan=job%3Ascan-1");
+
+    // 关掉弹窗只丢 action，scan 留着。
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByTestId("address")).toHaveTextContent("scan=job%3Ascan-1");
+
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "手动补集" }));
+    // 不再回到「填链接」那一屏。
+    expect(await screen.findByRole("button", { name: "转存选中的 1 集" })).toBeInTheDocument();
+  });
+
+  it("转存成功后扫描号从地址里消失", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/pack/scan/")) {
+        return response({ state: "succeeded", progress: {}, detail: "", error: null, preview });
+      }
+      if (url.includes("/pack/scan")) return response({ jobId: "job:scan-1" }, 202);
+      if (url.includes("/pack/commit")) return response({ episodeCount: 1, fileCount: 1 });
+      return response(waitingDetail);
+    }));
+
+    renderPage("/subscriptions/sub-1?action=pack");
+
+    fireEvent.change(await screen.findByPlaceholderText("https://115.com/s/..."), {
+      target: { value: "https://115.com/s/pack" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "开始扫描" }));
+    fireEvent.click(await screen.findByRole("button", { name: "转存选中的 1 集" }));
+
+    await screen.findByText("已排入转存，进度在任务中心");
+    expect(screen.getByTestId("address")).not.toHaveTextContent("scan=");
+  });
+
+  it("等着的时候显示真进度，并且能取消", async () => {
+    let cancelled = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/cancel")) { cancelled = true; return response({ id: "scan-1", state: "cancelled" }); }
+      if (url.includes("/pack/scan/")) {
+        return cancelled
+          ? response({ state: "cancelled", progress: {}, detail: null, error: null, preview: null })
+          : response({
+            state: "running", progress: {},
+            detail: "正在读取分享目录（已看过 18 个目录 / 312 个文件）",
+            error: null, preview: null,
+          });
+      }
+      if (url.includes("/pack/scan")) return response({ jobId: "job:scan-1" }, 202);
+      return response(waitingDetail);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderPage("/subscriptions/sub-1?action=pack");
+
+    fireEvent.change(await screen.findByPlaceholderText("https://115.com/s/..."), {
+      target: { value: "https://115.com/s/pack" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "开始扫描" }));
+
+    // 进度那句话本身就是这一屏的主文案，不再是「正在加载…」下面的一行小字。
+    expect(await screen.findByText("正在读取分享目录（已看过 18 个目录 / 312 个文件）")).toBeInTheDocument();
+    expect(screen.queryByText("正在加载…")).not.toBeInTheDocument();
+    expect(screen.getByText(/关掉这个窗口不会打断它/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "取消扫描" }));
+
+    expect(await screen.findByText("扫描已取消")).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/api/v1/jobs/job%3Ascan-1/cancel"))).toBe(true);
+  });
+
+  it("地址里的扫描号已经失效时留一个出口", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/pack/scan/")) return response({ detail: "扫描作业不存在" }, 404);
+      return response(waitingDetail);
+    }));
+
+    renderPage("/subscriptions/sub-1?action=pack&scan=job%3Agone");
+
+    fireEvent.click(await screen.findByRole("button", { name: "换个链接" }));
     expect(screen.getByPlaceholderText("https://115.com/s/...")).toBeInTheDocument();
   });
 });

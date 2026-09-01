@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading, Status } from "../components/UI";
 import { useActionFeedback } from "../hooks";
@@ -31,6 +32,10 @@ export function episodeCode(season: number, episode: number) {
  *
  * 三屏：填链接 → 等扫描 → 核对表格。扫描只读不写，确认之前 115 上什么都不会变，
  * 所以中途关掉对话框没有任何后果。
+ *
+ * 作业号存在地址里而不是组件里。扫描是分钟级的 115 目录读取，还占着账号的速率
+ * 预算；它以前活在 useState 里，弹窗一关就没了，而任务中心并不渲染这张核对表，
+ * 于是那次扫描只能重来一遍。放进 `?scan=` 之后，关窗口、刷新、后退都能接回去。
  */
 export function PackFillDialog({
   subscriptionId,
@@ -41,10 +46,18 @@ export function PackFillDialog({
   onClose: () => void;
   onDone: () => Promise<void>;
 }) {
+  const [params, setParams] = useSearchParams();
+  const jobId = params.get("scan") || "";
   const [url, setUrl] = useState("");
-  const [jobId, setJobId] = useState<string | null>(null);
   const [choices, setChoices] = useState<Record<string, Choice>>({});
   const action = useActionFeedback();
+
+  const setScan = (next: string | null) => setParams((current) => {
+    const value = new URLSearchParams(current);
+    if (next) value.set("scan", next);
+    else value.delete("scan");
+    return value;
+  }, { replace: true });
 
   const scan = useQuery({
     queryKey: ["pack-scan", subscriptionId, jobId],
@@ -62,6 +75,7 @@ export function PackFillDialog({
 
   const preview = scan.data?.preview;
   const rows: PackRow[] = preview?.rows || [];
+  const restart = () => { setScan(null); setChoices({}); };
 
   useEffect(() => {
     if (!rows.length) return;
@@ -99,7 +113,7 @@ export function PackFillDialog({
                 `/api/v1/subscriptions/${subscriptionId}/pack/scan`,
                 { url: url.trim() },
               );
-              setJobId(result.jobId);
+              setScan(result.jobId);
               return result;
             })}
           >
@@ -111,14 +125,28 @@ export function PackFillDialog({
     );
   }
 
-  if (scan.isLoading) return <Loading />;
-  if (scan.error) return <ErrorState error={scan.error} />;
-  if (scan.data?.state === "failed") {
+  if (scan.isLoading) return <Loading>正在读取这次扫描的进度</Loading>;
+  // 地址里的作业号可能已经过期或对不上这条订阅，那时接口回 404。这一屏以前是
+  // 死路：既然扫描号现在能从地址带进来，它就必须留一个出口。
+  if (scan.error) {
     return (
       <section className="pack-panel">
-        <Empty hint={scan.data.error?.message || "扫描没有完成"}>这个分享没有读出来</Empty>
+        <ErrorState error={scan.error} />
         <div className="pack-foot">
-          <button onClick={() => { setJobId(null); setChoices({}); }}>换个链接</button>
+          <button onClick={restart}>换个链接</button>
+        </div>
+      </section>
+    );
+  }
+  const state = scan.data?.state;
+  if (state === "failed" || state === "cancelled") {
+    return (
+      <section className="pack-panel">
+        <Empty hint={state === "cancelled" ? "换个链接可以重新扫一次。" : scan.data?.error?.message || "扫描没有完成"}>
+          {state === "cancelled" ? "扫描已取消" : "这个分享没有读出来"}
+        </Empty>
+        <div className="pack-foot">
+          <button onClick={restart}>换个链接</button>
         </div>
       </section>
     );
@@ -126,8 +154,23 @@ export function PackFillDialog({
   if (!preview) {
     return (
       <section className="pack-panel">
-        <Loading />
-        <p className="muted">{scan.data?.detail || "正在读取分享目录"}</p>
+        <Loading>{scan.data?.detail || "正在读取分享目录"}</Loading>
+        <p className="form-hint">
+          扫描在后台跑，关掉这个窗口不会打断它；下次打开「手动补集」还是这一次的进度。
+        </p>
+        <div className="pack-foot">
+          <button
+            disabled={action.busy}
+            onClick={() => void action.run(async () => {
+              const result = await post(`/api/v1/jobs/${encodeURIComponent(jobId)}/cancel`);
+              await scan.refetch();
+              return result;
+            })}
+          >
+            取消扫描
+          </button>
+        </div>
+        <ActionNotice feedback={action.feedback} />
       </section>
     );
   }
@@ -195,7 +238,7 @@ export function PackFillDialog({
         })}
       </div>
       <div className="pack-foot">
-        <button disabled={action.busy} onClick={() => { setJobId(null); setChoices({}); }}>换个链接</button>
+        <button disabled={action.busy} onClick={restart}>换个链接</button>
         <button
           className="primary"
           disabled={action.busy || !selected.length}

@@ -90,11 +90,21 @@ export function SubscriptionDetailPage() {
     return next;
   }, { replace: true });
 
+  // 不碰 scan：上一次扫描还挂在地址里的话，重新打开就接着看那一次的结果。
   const openPack = () => setParams((current) => {
     const next = new URLSearchParams(current);
     next.set("action", "pack");
     return next;
   });
+
+  // 转存成功才把 scan 丢掉——那次扫描的结果已经用掉了。关窗口不算用掉，所以
+  // closeCandidates 不动它。
+  const finishPack = () => setParams((current) => {
+    const next = new URLSearchParams(current);
+    next.delete("action");
+    next.delete("scan");
+    return next;
+  }, { replace: true });
 
   if (detail.isLoading) return <>{back}<Loading /></>;
   if (detail.error) return <>{back}<ErrorState error={detail.error} /></>;
@@ -258,7 +268,7 @@ export function SubscriptionDetailPage() {
           <PackFillDialog
             subscriptionId={subscriptionId}
             onClose={() => {
-              closeCandidates();
+              finishPack();
               action.report({ tone: "success", message: "已排入转存，进度在任务中心" });
             }}
             onDone={refresh}
