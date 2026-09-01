@@ -74,11 +74,23 @@ describe("Telegram 频道面板", () => {
   const authorized = {
     "/api/v1/telegram/account": { configured: true, status: "authorized" },
     "/api/v1/telegram/channels": [
-      { id: "c1", title: "资源频道", trustScore: 50, enabled: true, accessState: "available" },
+      { id: "c1", channelId: "-100111", title: "资源频道", trustScore: 50, enabled: true, accessState: "available" },
     ],
     "/api/v1/telegram/index/status": {},
     "/api/v1/telegram/access-codes/status": {},
     "/api/v1/telegram/access-codes/reconcile/status": {},
+  };
+
+  const indexed = {
+    ...authorized,
+    "/api/v1/telegram/index/status": {
+      jobId: "j1", state: "completed", processedCount: 92748, resourceCount: 575,
+      uniqueResourceCount: 1, bodyLinkCount: 263, entityLinkCount: 445,
+      buttonLinkCount: 0, unresolved115Count: 674,
+      channels: [
+        { id: "-100111", title: "资源频道", state: "completed", processedCount: 89371, resourceCount: 333 },
+      ],
+    },
   };
 
   it("添加频道收在弹窗里，账号与频道不再五五分栏", async () => {
@@ -113,5 +125,41 @@ describe("Telegram 频道面板", () => {
     });
     expect(screen.getByText("索引最近消息")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "计划与维护" }).getAttribute("href")).toBe("/maintenance");
+  });
+
+  it("一个频道只列一行，进度贴在这一行上", async () => {
+    renderPanel(<TelegramChannels />, indexed);
+    // 索引快照过去自己再列一遍频道，同一个名字在一屏里出现两次。现在只剩白名单
+    // 这一份，进度回填到它自己的行上。
+    expect(await screen.findAllByText("资源频道")).toHaveLength(1);
+    expect(screen.queryByText("各频道进度")).not.toBeInTheDocument();
+    const row = screen.getByText("资源频道").closest("article");
+    expect(row).toHaveTextContent("已读 89,371 条消息");
+    expect(row).toHaveTextContent("找到 333 个链接");
+    // 按钮还在同一行，配置和进度不再各占一块。
+    expect(row?.querySelector(".row-actions")).toBeTruthy();
+  });
+
+  it("白名单和索引进度各挂一个标题，解析诊断默认收起", async () => {
+    renderPanel(<TelegramChannels />, indexed);
+    await screen.findByText("资源频道");
+    expect(screen.getByRole("heading", { name: "频道白名单" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "索引进度" })).toBeInTheDocument();
+
+    // 四个数字是解析器自检，不驱动操作；摊开摆着会被当成可以相加的一排。
+    const details = document.querySelector("details.index-diagnostics") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(screen.getByText("解析诊断")).toBeInTheDocument();
+
+    // 标签和数字是 dt/dd，不再是两个挤在一起的内联兄弟。
+    const first = details.querySelector("dl > div");
+    expect(first?.querySelector("dt")?.textContent).toBe("正文命中");
+    expect(first?.querySelector("dd")?.textContent).toBe("263");
+    expect(details).toHaveTextContent("加起来会大于链接总数");
+  });
+
+  it("六位数分位，不用一位一位数", async () => {
+    renderPanel(<TelegramChannels />, indexed);
+    expect(await screen.findByText(/92,748 条/)).toBeInTheDocument();
   });
 });

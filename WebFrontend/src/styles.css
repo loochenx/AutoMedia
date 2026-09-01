@@ -517,6 +517,19 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .action-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: var(--s-4) var(--s-5); }
 .action-tiles > div { display: grid; justify-items: start; align-content: start; gap: var(--s-3); min-width: 0; }
 .action-tiles span { font-size: var(--fs-2); }
+/* .index-diagnostics / .stat-grid.compact 里的裸 div 一直没有规则：标签和数字是
+   两个内联兄弟，渲染出来是「正文命中263」。这里给它一个自己的结构，别再借
+   .stat-grid——那个类的孩子应该是 <Stat>。 */
+.index-diagnostics { padding: var(--s-4); border: 1px solid var(--line-soft); border-radius: var(--r-1); background: var(--well); }
+.index-diagnostics > summary { cursor: pointer; color: var(--muted); font-size: var(--fs-2); }
+.index-diagnostics dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--s-4); margin: var(--s-4) 0 0; }
+.index-diagnostics dl > div { display: grid; gap: var(--s-2); min-width: 0; }
+.index-diagnostics dt { color: var(--muted); font-size: var(--fs-2); }
+.index-diagnostics dd { margin: 0; font-size: var(--fs-4); font-variant-numeric: tabular-nums; }
+.index-diagnostics .form-hint { margin: var(--s-4) 0 0; }
+/* 频道行的第二句：读到哪了。比第一句（分类/启停/可达）再退一层，一眼能分出
+   哪句是配置、哪句是进度。选择器要压过 .list-row p，否则这两句一模一样。 */
+.list-row p.channel-index { color: var(--muted-2); font-size: var(--fs-2); font-variant-numeric: tabular-nums; }
 .qr-login { display: grid; justify-items: start; gap: var(--s-5); }.qr-login img { width: 220px; max-width: 100%; border-radius: var(--r-2); background: white; }
 .form-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--s-5); }
 /* Groups inside a settings form: lifted a step off the panel so each block of

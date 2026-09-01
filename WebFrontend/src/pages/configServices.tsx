@@ -18,6 +18,12 @@ function indexStateLabel(value?: string) {
   } as Record<string, string>)[value || ""] || "索引中";
 }
 
+// 92748 直接印出来要一位一位数。索引这几个数会长到六位，分位是能不能一眼读懂
+// 的分界线。
+function countLabel(value: unknown) {
+  return typeof value === "number" ? value.toLocaleString("zh-CN") : Number(value || 0).toLocaleString("zh-CN");
+}
+
 function previewStatusLabel(value?: string, canSave?: boolean) {
   if (canSave) return "已识别";
   return ({
@@ -421,6 +427,14 @@ export function TelegramChannels() {
   const channelHealthLabels: Record<string, string> = { ok: "频道正常", retrying: "频道重试中", error: "频道同步异常" };
   const channelHealth = account.data?.channelHealth || "ok";
   const enabledCount = channels.data?.filter((channel) => channel.enabled).length || 0;
+  // 索引快照过去自己列一遍频道，于是同一批频道在一屏里出现两次：一次带进度、
+  // 一次带按钮，名字一样数字不一样，看的人得先分清哪个是哪个。改成把进度回填
+  // 到白名单行上——一个频道一行，说它是什么，也说它读到哪了。
+  // 两份数据的主键不是同一个：白名单行用自己的 id，索引快照用 Telegram 的频道号。
+  const indexByChannel = new Map<string, any>(
+    ((recentIndex.data?.channels || []) as any[]).map((row) => [String(row.id), row]),
+  );
+  const diagnostics = recentIndex.data;
   return (
     <div className="panel-stack">
       {confirmation.element}
@@ -442,64 +456,26 @@ export function TelegramChannels() {
         )}
         {!authorized ? (
           <Empty hint="频道要用 Telegram 账号去读，先在「Telegram 账号」里扫码登录。">请先登录</Empty>
-        ) : <>
-          <div className="detail-stack">
-            {/* 触发搬去了「计划与维护」，进度留在这儿：状态贴着被观察的对象
-                才有用，能触发的入口则只该有一个。名字也从那边取，免得同一件事
-                在两个页面上叫两个名。 */}
-            <div className="action-tiles">
-              <div>
-                <strong>{operationName("telegram.index.recent")}</strong>
-                <span className="muted">{recentIndex.data?.jobId ? `${indexStateLabel(recentIndex.data.state)} · ${recentIndex.data.processedCount || 0} 条 · ${recentIndex.data.resourceCount || 0} 链接 · 新增 ${recentIndex.data.uniqueResourceCount || 0}` : "尚未导入"}</span>
-              </div>
-              <div>
-                <strong>{operationName("telegram.accesscode.backfill")}</strong>
-                <span className="muted">缺失 {accessCodeBackfill.data?.missingOrigins ?? "—"} · 已恢复 {accessCodeBackfill.data?.recovered ?? 0}</span>
-              </div>
-              <div>
-                <strong>{operationName("telegram.accesscode.reconcile")}</strong>
-                <span className="muted">复核 {accessCodeReconcile.data?.processed ?? 0}/{accessCodeReconcile.data?.messageCount ?? 0} · 修正 {accessCodeReconcile.data?.corrected ?? 0} · 待确认 {accessCodeReconcile.data?.review ?? 0}</span>
-              </div>
-            </div>
-            <p className="form-hint">这三件事在<Link to="/maintenance">计划与维护</Link>里触发。</p>
-            {recentIndex.data?.jobId && <>
-              <div className="stat-grid compact">
-                <div><span>正文命中</span><strong>{recentIndex.data.bodyLinkCount || 0}</strong></div>
-                <div><span>实体命中</span><strong>{recentIndex.data.entityLinkCount || 0}</strong></div>
-                <div><span>按钮命中</span><strong>{recentIndex.data.buttonLinkCount || 0}</strong></div>
-                <div><span>未解析 115 引用</span><strong>{recentIndex.data.unresolved115Count || 0}</strong></div>
-              </div>
-              {!!recentIndex.data.channels?.length && (
-                <details className="index-diagnostics">
-                  <summary>各频道进度</summary>
-                  <div className="list">
-                    {recentIndex.data.channels.map((channel: any) => (
-                      <article className="list-row" key={channel.id}>
-                        <div>
-                          <strong>{channel.title || channel.id}</strong>
-                          <p>{indexStateLabel(channel.state)} · {channel.processedCount || 0} 条 · {channel.resourceCount || 0} 链接 · {channel.unresolved115Count || 0} 引用</p>
-                        </div>
-                        <span className="muted">正文 {channel.bodyLinkCount || 0} · 实体 {channel.entityLinkCount || 0} · 按钮 {channel.buttonLinkCount || 0}</span>
-                      </article>
-                    ))}
-                  </div>
-                </details>
-              )}
-            </>}
-          </div>
-          <ActionNotice feedback={action.feedback} />
-          {!channels.data?.length ? (
-            <Empty hint="添加频道后，系统会索引里面的分享链接，作为检索资源的补充来源。">还没有频道</Empty>
-          ) : (
-            <div className="list">
-              {channels.data.map((channel) => (
+        ) : !channels.data?.length ? (
+          <Empty hint="添加频道后，系统会索引里面的分享链接，作为检索资源的补充来源。">还没有频道</Empty>
+        ) : (
+          <div className="list">
+            {channels.data.map((channel) => {
+              const progress = indexByChannel.get(String(channel.channelId ?? channel.id));
+              const name = channel.title || channel.username || channel.channelId;
+              return (
                 <article className="list-row" key={channel.id}>
                   <div>
-                    <strong>{channel.title || channel.username || channel.channelId}</strong>
+                    <strong>{name}</strong>
                     <p>
                       {channel.category || "未分类"} · {channel.enabled ? "已启用" : "已停用"} · {channelStateLabels[channel.accessState] || "状态未知"}
                       {channelRetryLabel(channel) ? ` · ${channelRetryLabel(channel)}` : ""}
                     </p>
+                    {progress && (
+                      <p className="channel-index">
+                        {indexStateLabel(progress.state)} · 已读 {countLabel(progress.processedCount)} 条消息 · 找到 {countLabel(progress.resourceCount)} 个链接
+                      </p>
+                    )}
                   </div>
                   <div className="row-actions">
                     <button disabled={action.busy} onClick={() => void action.run(async () => {
@@ -509,7 +485,7 @@ export function TelegramChannels() {
                     }, channel.enabled ? "已停用" : "已启用")}>{channel.enabled ? "停用" : "启用"}</button>
                     <button disabled={action.busy || !channel.enabled} onClick={() => void action.run(() => post("/api/v1/telegram/sync", { channelId: channel.id, mode: "incremental" }), "同步已开始")}>同步</button>
                     <MoreMenu
-                      label={`更多操作：${channel.title || channel.username || channel.channelId}`}
+                      label={`更多操作：${name}`}
                       items={[{
                       key: "remove",
                       label: "移除",
@@ -517,7 +493,7 @@ export function TelegramChannels() {
                       disabled: action.busy,
                       onSelect: () => confirmation.ask({
                         title: "移除频道",
-                        message: `移除「${channel.title || channel.username || channel.channelId}」不删除已索引资源。`,
+                        message: `移除「${name}」不删除已索引资源。`,
                         confirmLabel: "移除",
                         onConfirm: () => void action.run(async () => {
                           const result = await api(`/api/v1/telegram/channels/${channel.id}`, { method: "DELETE" });
@@ -528,16 +504,58 @@ export function TelegramChannels() {
                     }]} />
                   </div>
                 </article>
-              ))}
-            </div>
-          )}
-        </>}
+              );
+            })}
+          </div>
+        )}
+        <ActionNotice feedback={action.feedback} />
         {addingChannel && (
           <Dialog title="添加频道" onClose={() => setAddingChannel(false)}>
             <ChannelForm onDone={() => { setAddingChannel(false); void client.invalidateQueries({ queryKey: ["telegram-channels"] }); }} />
           </Dialog>
         )}
       </section>
+      {/* 触发搬去了「计划与维护」，进度留在这儿：状态贴着被观察的对象才有用，
+          能触发的入口则只该有一个。名字也从那边取，免得同一件事在两个页面上
+          叫两个名。单独成块是因为它讲的不是白名单——白名单是「读哪些频道」，
+          这里是「读到哪了」，挤在一个标题下面谁也说不清自己。 */}
+      {authorized && (
+        <section className="panel">
+          <div className="panel-head"><h2>索引进度</h2></div>
+          <div className="detail-stack">
+            <div className="action-tiles">
+              <div>
+                <strong>{operationName("telegram.index.recent")}</strong>
+                <span className="muted">{recentIndex.data?.jobId ? `${indexStateLabel(recentIndex.data.state)} · ${countLabel(recentIndex.data.processedCount)} 条 · ${countLabel(recentIndex.data.resourceCount)} 链接 · 新增 ${countLabel(recentIndex.data.uniqueResourceCount)}` : "尚未导入"}</span>
+              </div>
+              <div>
+                <strong>{operationName("telegram.accesscode.backfill")}</strong>
+                <span className="muted">缺失 {accessCodeBackfill.data?.missingOrigins ?? "—"} · 已恢复 {countLabel(accessCodeBackfill.data?.recovered)}</span>
+              </div>
+              <div>
+                <strong>{operationName("telegram.accesscode.reconcile")}</strong>
+                <span className="muted">复核 {countLabel(accessCodeReconcile.data?.processed)}/{countLabel(accessCodeReconcile.data?.messageCount)} · 修正 {countLabel(accessCodeReconcile.data?.corrected)} · 待确认 {countLabel(accessCodeReconcile.data?.review)}</span>
+              </div>
+            </div>
+            <p className="form-hint">这三件事在<Link to="/maintenance">计划与维护</Link>里触发。</p>
+            {/* 这四个数是解析器的自检，不驱动任何操作，所以默认收起来。摊开摆成
+                一排四格的问题是：正文、实体、按钮是去重之前的计数，同一条链接
+                可能三处都算一次，加起来会大于链接总数——并排放着，人一定会去加。 */}
+            {diagnostics?.jobId && (
+              <details className="index-diagnostics">
+                <summary>解析诊断</summary>
+                <dl>
+                  <div><dt>正文命中</dt><dd>{countLabel(diagnostics.bodyLinkCount)}</dd></div>
+                  <div><dt>实体命中</dt><dd>{countLabel(diagnostics.entityLinkCount)}</dd></div>
+                  <div><dt>按钮命中</dt><dd>{countLabel(diagnostics.buttonLinkCount)}</dd></div>
+                  <div><dt>未解析 115 引用</dt><dd>{countLabel(diagnostics.unresolved115Count)}</dd></div>
+                </dl>
+                <p className="form-hint">前三项是链接在消息里的出处，去重之前分别计数，同一条链接可能被算进多项，加起来会大于链接总数。末项是提到了 115 但取不出分享链接的地址。</p>
+              </details>
+            )}
+          </div>
+        </section>
+      )}
     </div>
   );
 }
