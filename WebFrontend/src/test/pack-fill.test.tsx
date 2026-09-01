@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SubscriptionDetailPage } from "../pages/SubscriptionDetailPage";
+import { optionLabels } from "../pages/packParts";
 
 function response(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -87,6 +88,53 @@ function renderPage(entry: string) {
       </MemoryRouter>
     </QueryClientProvider>,
   );
+}
+
+// 同一集在包里有两个版本时才需要下拉。它不进公共 preview——那会打乱各用例的计数。
+const multiPreview = {
+  ...preview,
+  rows: [
+    ...preview.rows,
+    {
+      taskId: "task-87",
+      season: 1,
+      episode: 87,
+      title: null,
+      status: "matched",
+      fileId: "fid-87-4k",
+      fileName: "吞噬星空.S01E87.2160p.60fps.mp4",
+      path: "吞噬星空/4K 60帧/吞噬星空.S01E87.2160p.60fps.mp4",
+      size: 5368709120,
+      note: null,
+      selected: false,
+      options: [
+        {
+          fileId: "fid-87-4k",
+          name: "吞噬星空.S01E87.2160p.60fps.mp4",
+          size: 5368709120,
+          path: "吞噬星空/4K 60帧/吞噬星空.S01E87.2160p.60fps.mp4",
+        },
+        {
+          fileId: "fid-87-1080",
+          name: "吞噬星空.S01E87.1080p.mp4",
+          size: 1073741824,
+          path: "吞噬星空/1080P/吞噬星空.S01E87.1080p.mp4",
+        },
+      ],
+    },
+  ],
+};
+
+function scanning(payload: unknown) {
+  return vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/pack/scan/")) {
+      return response({ state: "succeeded", progress: {}, detail: "", error: null, preview: payload });
+    }
+    if (url.includes("/pack/scan")) return response({ jobId: "job:scan-1" }, 202);
+    if (url.includes("/pack/commit")) return response({ episodeCount: 1, fileCount: 1 });
+    return response(waitingDetail);
+  });
 }
 
 describe("手动补集", () => {
@@ -316,5 +364,73 @@ describe("手动补集", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "换个链接" }));
     expect(screen.getByPlaceholderText("https://115.com/s/...")).toBeInTheDocument();
+  });
+
+  // 候选之间共有的目录前缀区分不了任何东西，写进下拉只会把差别挤出可视区。
+  it("下拉里只留候选之间真正不一样的那一段", () => {
+    expect(optionLabels([
+      { fileId: "a", name: "a.mp4", size: 1, path: "吞噬星空/4K 60帧/S01E87.2160p.mp4" },
+      { fileId: "b", name: "b.mp4", size: 1, path: "吞噬星空/1080P/S01E87.1080p.mp4" },
+    ])).toEqual(["4K 60帧/S01E87.2160p.mp4", "1080P/S01E87.1080p.mp4"]);
+    // 同一个目录里的两个版本，剩下的正好是文件名。
+    expect(optionLabels([
+      { fileId: "a", name: "a.mp4", size: 1, path: "吞噬星空/Season 1/S01E87.2160p.mp4" },
+      { fileId: "b", name: "b.mp4", size: 1, path: "吞噬星空/Season 1/S01E87.1080p.mp4" },
+    ])).toEqual(["S01E87.2160p.mp4", "S01E87.1080p.mp4"]);
+  });
+
+  it("主显文件名，完整路径退到 title 上", async () => {
+    vi.stubGlobal("fetch", scanning(multiPreview));
+
+    renderPage("/subscriptions/sub-1?action=pack");
+
+    fireEvent.change(await screen.findByPlaceholderText("https://115.com/s/..."), {
+      target: { value: "https://115.com/s/pack" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "开始扫描" }));
+
+    const name = await screen.findByText("吞噬星空 S01E85 4K.mp4");
+    expect(name).toHaveAttribute("title", "吞噬星空/S01E85 4K.mp4");
+
+    // 有两个版本的那一集给下拉，选项文本是版本差异而不是整条路径。
+    const picker = screen.getByLabelText("S01E87 的版本");
+    expect(picker).toHaveValue("fid-87-4k");
+    expect(within(picker).getByText("5.0 GB · 4K 60帧/吞噬星空.S01E87.2160p.60fps.mp4")).toBeInTheDocument();
+    expect(within(picker).getByText("1.0 GB · 1080P/吞噬星空.S01E87.1080p.mp4")).toBeInTheDocument();
+  });
+
+  // 一次对上十几集时，一集一集点过去太笨。
+  it("能一次全选和一次清空", async () => {
+    vi.stubGlobal("fetch", scanning(multiPreview));
+
+    renderPage("/subscriptions/sub-1?action=pack");
+
+    fireEvent.change(await screen.findByPlaceholderText("https://115.com/s/..."), {
+      target: { value: "https://115.com/s/pack" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "开始扫描" }));
+
+    await screen.findByRole("button", { name: "转存选中的 1 集" });
+    fireEvent.click(screen.getByRole("button", { name: "全选可选的 3 集" }));
+    expect(await screen.findByRole("button", { name: "转存选中的 3 集" })).toBeInTheDocument();
+    expect(screen.getByLabelText("选中 S01E86")).toBeChecked();
+
+    fireEvent.click(screen.getByRole("button", { name: "取消选择" }));
+    expect(await screen.findByRole("button", { name: "转存选中的 0 集" })).toBeDisabled();
+  });
+
+  // 十行里九行都写「已对上」，那个徽章就不再是信息了。
+  it("状态徽章只留给例外行", async () => {
+    vi.stubGlobal("fetch", scanning(multiPreview));
+
+    renderPage("/subscriptions/sub-1?action=pack");
+
+    fireEvent.change(await screen.findByPlaceholderText("https://115.com/s/..."), {
+      target: { value: "https://115.com/s/pack" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "开始扫描" }));
+
+    expect(await screen.findByText("季号不明")).toBeInTheDocument();
+    expect(screen.queryByText("已对上")).not.toBeInTheDocument();
   });
 });

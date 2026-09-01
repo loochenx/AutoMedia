@@ -452,9 +452,12 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .candidate-reasons { display: flex; flex-wrap: wrap; gap: var(--s-2); }
 .candidate-reasons span { padding: var(--s-1) var(--s-3); border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface-2); }
 /* 手动补集的核对表：一行一集，勾选框和状态在两端，中间是这一集将要收下的文件。
-   路径可以很长，所以只有它允许被压缩，勾选框和状态永远完整。 */
+   文件名可以很长，所以只有它允许被压缩，勾选框和状态永远完整。 */
 .pack-panel { display: grid; gap: var(--s-4); }
-.pack-rows { display: grid; gap: var(--s-3); max-height: 46vh; overflow-y: auto; }
+/* 写死 46vh 的时候，屏幕再高也只显示 5 行，第 6 行从中间被切断、且没有任何边界
+   提示它下面还有内容。改成从弹窗自己的高度里扣掉标题栏、摘要、批量按钮和底部
+   按钮，剩下的都给行列表；再给它一圈边和一点内距，让「这是个能滚的框」看得见。 */
+.pack-rows { display: grid; gap: var(--s-3); max-height: max(200px, calc(min(80vh, 720px) - 280px)); overflow-y: auto; scrollbar-gutter: stable; padding: var(--s-3); border: 1px solid var(--line-soft); border-radius: var(--r-1); }
 .pack-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--s-4); padding: var(--s-4) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
 .pack-row.is-picked { border-color: var(--accent-2); background: var(--surface-2); }
 .pack-pick { display: flex; align-items: center; gap: var(--s-3); }
@@ -597,6 +600,13 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
   .config-nav-toggle { display: flex; align-items: center; justify-content: space-between; width: 100%; border: 1px solid var(--line); border-radius: var(--r-1); background: var(--raised); color: var(--text); font-weight: 600; }
   .config-nav .config-nav-list { display: none; }
   .config-nav.open .config-nav-list { display: grid; margin-top: var(--s-3); }
+  /* 390px 宽里三列并排，只给文件名剩下一百多像素——而它正是核对时唯一要看的
+     东西。集号与状态并成一行，文件独占下面一整行。 */
+  .pack-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "pick meta" "file file"; gap: var(--s-3); }
+  .pack-pick { grid-area: pick; }
+  .pack-meta { grid-area: meta; grid-auto-flow: column; align-items: center; }
+  .pack-file { grid-area: file; }
+  .pack-rows { max-height: max(200px, calc(88vh - 260px)); }
   /* 同一行改成一张卡：标题独占一行，三个属性并排，状态与日期收在底边。 */
   .resource-list { display: grid; gap: var(--s-3); overflow: visible; border: 0; background: transparent; }
   .resource-head { display: none; }

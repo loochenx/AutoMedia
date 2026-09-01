@@ -28,6 +28,31 @@ export function episodeCode(season: number, episode: number) {
 }
 
 /**
+ * 一集有多个候选文件时，路径里共有的那一段区分不了任何东西。去掉全部候选共有的
+ * 目录前缀，剩下的正好是它们的差别——通常就是文件名，同名不同目录时会带上目录。
+ */
+export function optionLabels(options: PackRow["options"]): string[] {
+  const parts = options.map((option) => (option.path || option.name || "").split("/"));
+  const first = parts[0] || [];
+  let shared = 0;
+  while (shared < first.length - 1 && parts.every((value) => value[shared] === first[shared])) {
+    shared += 1;
+  }
+  return parts.map((value) => value.slice(shared).join("/"));
+}
+
+// 要核对的是文件名——省略号从尾巴上砍，砍掉的正好是版本号那一段，留下的是各行
+// 都一样的目录前缀。改成主显文件名，完整路径挂在 title 上备查。
+function fileLabel(row: PackRow): string {
+  return row.fileName || row.path?.split("/").pop() || "—";
+}
+
+// 服务端没挑出默认文件时退到第一个候选，否则这一行勾上了也提交不了。
+function defaultFileId(row: PackRow): string {
+  return row.fileId || row.options[0]?.fileId || "";
+}
+
+/**
  * 手动补集：贴一个分享链接，把它读成「哪一集对应哪个文件」，人工确认后再转存。
  *
  * 三屏：填链接 → 等扫描 → 核对表格。扫描只读不写，确认之前 115 上什么都不会变，
@@ -83,12 +108,20 @@ export function PackFillDialog({
       if (Object.keys(current).length) return current;
       return Object.fromEntries(rows.map((row) => [
         row.taskId,
-        { fileId: row.fileId || "", checked: row.selected },
+        { fileId: defaultFileId(row), checked: row.selected },
       ]));
     });
   }, [rows]);
 
   const selected = rows.filter((row) => choices[row.taskId]?.checked && choices[row.taskId]?.fileId);
+  const pickableRows = rows.filter((row) => row.options.length > 0);
+  const setAll = (checked: boolean) => setChoices((current) => Object.fromEntries(rows.map((row) => [
+    row.taskId,
+    {
+      fileId: current[row.taskId]?.fileId || defaultFileId(row),
+      checked: checked && row.options.length > 0,
+    },
+  ])));
 
   if (!jobId) {
     return (
@@ -182,10 +215,24 @@ export function PackFillDialog({
         {preview.seasonUnknownCount ? `，另有 ${preview.seasonUnknownCount} 集季号不明` : ""}
       </p>
       {preview.truncatedNote && <p className="pack-warn">{preview.truncatedNote}</p>}
+      {/* 一个整包分享常常一次对上十几集，一集一集点过去太笨——照搬孤儿清单那对按钮。 */}
+      <div className="button-row">
+        <button
+          type="button"
+          disabled={selected.length === pickableRows.length}
+          onClick={() => setAll(true)}
+        >
+          全选可选的 {pickableRows.length} 集
+        </button>
+        <button type="button" disabled={!selected.length} onClick={() => setAll(false)}>
+          取消选择
+        </button>
+      </div>
       <div className="pack-rows">
         {rows.map((row) => {
           const choice = choices[row.taskId];
           const pickable = row.options.length > 0;
+          const labels = row.options.length > 1 ? optionLabels(row.options) : [];
           return (
             <div className={`pack-row${choice?.checked ? " is-picked" : ""}`} key={row.taskId}>
               <label className="pack-pick">
@@ -197,7 +244,7 @@ export function PackFillDialog({
                   onChange={(event) => setChoices((current) => ({
                     ...current,
                     [row.taskId]: {
-                      fileId: current[row.taskId]?.fileId || row.fileId || "",
+                      fileId: current[row.taskId]?.fileId || defaultFileId(row),
                       checked: event.target.checked,
                     },
                   }))}
@@ -208,7 +255,7 @@ export function PackFillDialog({
                 {row.title && <span className="muted">{row.title}</span>}
                 {row.options.length > 1 ? (
                   <select
-                    value={choice?.fileId || row.fileId || ""}
+                    value={choice?.fileId || defaultFileId(row)}
                     aria-label={`${episodeCode(row.season, row.episode)} 的版本`}
                     onChange={(event) => setChoices((current) => ({
                       ...current,
@@ -218,19 +265,23 @@ export function PackFillDialog({
                       },
                     }))}
                   >
-                    {row.options.map((option) => (
-                      <option key={option.fileId} value={option.fileId}>
-                        {option.path}（{fileSizeLabel(option.size)}）
+                    {/* 大小放最前面：下拉在手机上装不下整行，被省略号吃掉的应该是最
+                        不重要的那一头，而挑版本时先看的就是这个数。 */}
+                    {row.options.map((option, index) => (
+                      <option key={option.fileId} value={option.fileId} title={option.path}>
+                        {fileSizeLabel(option.size)} · {labels[index]}
                       </option>
                     ))}
                   </select>
                 ) : (
-                  <span className="pack-path">{row.path || "—"}</span>
+                  <span className="pack-path" title={row.path || undefined}>{fileLabel(row)}</span>
                 )}
                 {row.note && <span className="muted">{row.note}</span>}
               </div>
               <div className="pack-meta">
-                <Status value={row.status} label={packRowStatusLabel(row.status)} />
+                {/* 十行里九行都写「已对上」，那个徽章就不再是信息了。只标出例外。 */}
+                {row.status !== "matched"
+                  && <Status value={row.status} label={packRowStatusLabel(row.status)} />}
                 <span className="muted">{fileSizeLabel(row.size)}</span>
               </div>
             </div>
