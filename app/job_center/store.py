@@ -6,6 +6,7 @@ import uuid
 from datetime import timedelta
 from typing import Any, Dict, Iterable, List, Optional
 
+from app.config import DEFAULT_JOB_RETENTION_DAYS
 from app.pipeline_store import iso, utcnow
 
 from .constants import (
@@ -444,8 +445,15 @@ class JobStore:
                     compacted += changed.rowcount
         return compacted
 
-    def prune(self) -> int:
-        cutoff = iso(utcnow() - timedelta(days=30))
+    def prune(self, days: int = DEFAULT_JOB_RETENTION_DAYS) -> int:
+        """删掉过了保留期的作业记录。``days == 0`` 表示永久保留，一行不删。
+
+        只碰 succeeded / cancelled：失败的作业是还没人处理完的事，由
+        ``clear_failed`` 在人读过之后单独清。
+        """
+        if days <= 0:
+            return 0
+        cutoff = iso(utcnow() - timedelta(days=days))
         with self.conn:
             return self.conn.execute(
                 """DELETE FROM job_run WHERE state IN ('succeeded', 'cancelled')

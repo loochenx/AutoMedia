@@ -3,6 +3,7 @@
 import asyncio
 import re
 import sqlite3
+import time
 import uuid
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
@@ -87,6 +88,7 @@ class JobCenter:
         self.worker_tasks: Dict[str, List[asyncio.Task]] = {}
         self._pansou_lock = asyncio.Lock()
         self._telegram_lock = asyncio.Lock()
+        self._pruned_at: float = 0.0
         self.closed = False
 
     def start(self) -> None:
@@ -545,11 +547,27 @@ class JobCenter:
         只会有目录表中 ``schedulable`` 的那几条。"""
         return self.enqueue_operation(automation_id, source)
 
+    PRUNE_INTERVAL_SECONDS = 300
+
+    def _prune_if_due(self) -> None:
+        """空闲时清一次过期作业记录，但不是每秒一次。
+
+        这段挂在 worker 的空闲分支上，而三条 lane 同时空闲是常态——原来等于
+        每秒开三个写事务去 DELETE 零行。保留期还能被调到 1 年，那条全表扫描
+        只会更贵。三条 lane 共用同一个时间戳，所以五分钟里总共只跑一次。
+        """
+        now = time.monotonic()
+        if now - self._pruned_at < self.PRUNE_INTERVAL_SECONDS:
+            return
+        self._pruned_at = now
+        days = int(getattr(self.pipeline.config, "jobRetentionDays", 30))
+        self.store.prune(days)
+
     async def _worker(self, lane: Optional[str] = None) -> None:
         while not self.closed:
             job = self.store.acquire_for_lane(lane)
             if not job:
-                self.store.prune()
+                self._prune_if_due()
                 await asyncio.sleep(1)
                 continue
             try:

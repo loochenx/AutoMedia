@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from app.config import AppConfig
 from app.db import Database, StrmOrphanRepo, SubscriptionRepo
 from app.domain import TaskState, resource_share_hash
 from app.job_center import (
@@ -133,6 +134,44 @@ def test_job_lease_recovery_safe_cancel_retry_and_retention(tmp_path):
     assert store.prune() == 1
     with pytest.raises(KeyError):
         store.get(old["id"])
+
+
+def test_job_retention_is_configurable_and_pruning_is_throttled(tmp_path):
+    connection = database(tmp_path)
+    store = JobStore(connection)
+
+    def aged(name, days):
+        job = enqueue(store, name)["job"]
+        store.finish(job["id"], "succeeded", "完成")
+        with connection:
+            connection.execute(
+                "UPDATE job_run SET completed_at = ? WHERE id = ?",
+                (iso(utcnow() - timedelta(days=days)), job["id"]),
+            )
+        return job["id"]
+
+    old_job, fresh, ancient = aged("十一天前", 11), aged("九天前", 9), aged("一年前", 400)
+    # 「永久保留」存的是 0，它必须什么都不删——包括早就过了默认 30 天的那条。
+    assert store.prune(0) == 0
+    store.get(ancient)
+
+    assert store.prune(10) == 2
+    store.get(fresh)
+    for job_id in (old_job, ancient):
+        with pytest.raises(KeyError):
+            store.get(job_id)
+
+    # 这段挂在 worker 的空闲分支上，三条 lane 同时空闲是常态——不节流就是每秒
+    # 三个写事务去删零行。三条 lane 共用一个时间戳，五分钟里只跑一次。
+    center = _cleanup_center(connection, None)
+    calls = []
+    center.store = SimpleNamespace(prune=lambda days: calls.append(days))
+    center._prune_if_due()
+    center._prune_if_due()
+    assert calls == [30]
+    center._pruned_at -= center.PRUNE_INTERVAL_SECONDS
+    center._prune_if_due()
+    assert calls == [30, 30]
 
 
 def test_clear_completed_removes_jobs_and_hides_media_history(tmp_path):
@@ -532,6 +571,8 @@ def test_job_worker_runs_to_terminal_and_honors_safe_cancel(tmp_path):
         def __init__(self):
             self.store = PipelineStore(connection)
             self.subscription_repo = SimpleNamespace(fetch_all=lambda: [])
+            # worker 空闲时会读保留期去清过期作业记录。
+            self.config = AppConfig()
 
         async def sync_library_and_prewarm(self, force=False):
             await asyncio.sleep(0.03)
@@ -592,6 +633,7 @@ def test_reconcile_parent_finishes_after_linking_nonblocking_media_tasks(tmp_pat
         def __init__(self):
             self.subscription_repo = repo
             self.store = pipeline_store
+            self.config = AppConfig()
 
         async def reconcile_subscription(self, item, *, force=False):
             _, created = pipeline_store.create_task(item, 1, 1)
@@ -641,6 +683,7 @@ def test_subscription_restart_syncs_only_target_and_forces_prewarm(tmp_path):
         def __init__(self):
             self.subscription_repo = repo
             self.store = pipeline_store
+            self.config = AppConfig()
             self.resources = resources
             self.library_sync = SimpleNamespace(sync_all=AsyncMock(return_value={}))
             self.prewarm_calls = []
@@ -780,6 +823,7 @@ def test_resource_link_check_and_permanent_recheck_restore_share(tmp_path):
             self.resources = resources
             self.store = pipeline_store
             self.subscription_repo = SimpleNamespace(fetch_all=lambda: [])
+            self.config = AppConfig()
 
         async def _pansou_check(self, candidates):
             checks = [

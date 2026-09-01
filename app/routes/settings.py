@@ -36,6 +36,9 @@ class SettingsSave(BaseModel):
     clearTelegramAPICredentials: bool = False
     resourcePrewarmScope: Optional[str] = None
     organizeDedupeRule: Optional[str] = None
+    jobRetentionDays: Optional[int] = None
+    taskEventRetentionDays: Optional[int] = None
+    logBufferSize: Optional[int] = None
 
 
 class TMDBTest(BaseModel):

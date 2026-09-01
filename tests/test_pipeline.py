@@ -447,6 +447,35 @@ def test_link_health_cache_and_bad_candidate_cannot_be_selected(tmp_path):
         store.select_candidate(task["id"], candidate["id"], force=True)
 
 
+def test_task_event_pruning_spares_running_tasks_and_keeps_the_task_row(tmp_path):
+    conn = database(tmp_path)
+    sub = subscription()
+    SubscriptionRepo(conn).add(sub)
+    store = PipelineStore(conn)
+
+    settled, _ = store.create_task(sub, 1, 3)
+    store.transition(settled["id"], TaskState.CANCELLED, "cancel", "不追了")
+    running, _ = store.create_task(sub, 1, 4)
+    store.transition(running["id"], TaskState.SEARCHING, "search", "搜索中")
+    with conn:
+        conn.execute(
+            "UPDATE pipeline_event SET created_at = ?",
+            (iso(utcnow() - timedelta(days=400)),),
+        )
+
+    # 0 是「永久保留」，一行不删。
+    assert store.prune_task_events(0) == 0
+    assert len(store.events(settled["id"])) == 2
+
+    assert store.prune_task_events(90) == 2
+    assert store.events(settled["id"]) == []
+    # 还在跑的那个一个字都不能少：它的时间线就是排查现场，按时间一刀切会把
+    # 「它为什么卡住」的那几条先删掉。
+    assert len(store.events(running["id"])) == 2
+    # 任务行本身是媒体履历，删的只是过程。
+    assert store.get_task(settled["id"])["state"] == "cancelled"
+
+
 def test_pansou_network_failure_is_distinct_from_empty_results():
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("offline", request=request)

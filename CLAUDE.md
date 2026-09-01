@@ -90,7 +90,7 @@ React Router + TanStack Query。`src/api.ts` 集中处理 CSRF header、401 回�
 
 状态与阶段的中文显示名集中在 `src/uiLabels.ts`，不要在页面里现写。
 
-配置中心是 `/config?section=services|runtime`；旧的 `/integrations` 和 `/settings` 只保留重定向。
+配置中心是 `/config?tab=<页签>`（`115`/`emby`/`pansou`/`telegram`/`channels`/`bot`/`paths`/`network`/`resources`/`retention`）；旧的 `?section=` 与 `/integrations`、`/settings` 只保留重定向。
 
 ## 上线原则
 

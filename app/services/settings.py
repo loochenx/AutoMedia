@@ -2,7 +2,10 @@ from pathlib import PurePosixPath
 from typing import Any, Dict, Optional, Tuple
 
 from app.config import (
+    JOB_RETENTION_CHOICES,
+    LOG_BUFFER_SIZE_CHOICES,
     ORGANIZE_DEDUPE_RULES,
+    TASK_EVENT_RETENTION_CHOICES,
     AppConfig,
     CredentialStore,
     save_config_and_secrets,
@@ -27,6 +30,9 @@ CONFIG_FIELDS = {
     "enableTgNotify",
     "resourcePrewarmScope",
     "organizeDedupeRule",
+    "jobRetentionDays",
+    "taskEventRetentionDays",
+    "logBufferSize",
 }
 
 
@@ -105,6 +111,9 @@ class SettingsApplicationService:
             enableTgNotify=config_values["enableTgNotify"],
             resourcePrewarmScope=config_values["resourcePrewarmScope"],
             organizeDedupeRule=config_values["organizeDedupeRule"],
+            jobRetentionDays=config_values["jobRetentionDays"],
+            taskEventRetentionDays=config_values["taskEventRetentionDays"],
+            logBufferSize=config_values["logBufferSize"],
             cloudPathPickerResetVersion=config_values.get(
                 "cloudPathPickerResetVersion", 1
             ),
@@ -195,6 +204,22 @@ class SettingsApplicationService:
             raise ValueError("不支持的资源预热范围")
         if values.get("organizeDedupeRule") not in ORGANIZE_DEDUPE_RULES:
             raise ValueError("不支持的整理去重规则")
+        for field, choices, name in (
+            ("jobRetentionDays", JOB_RETENTION_CHOICES, "作业记录保留期"),
+            ("taskEventRetentionDays", TASK_EVENT_RETENTION_CHOICES, "任务时间线保留期"),
+            ("logBufferSize", LOG_BUFFER_SIZE_CHOICES, "运行日志缓冲条数"),
+        ):
+            # 档位是一份固定清单而不是一个区间：写进 SQL cutoff 和 deque maxlen
+            # 的值必须是我们测过的那几个，「保留 100000 天」和「缓冲 200 万条」
+            # 都能存下来，然后在离这里很远的地方出问题。
+            raw = values.get(field)
+            try:
+                parsed = int(raw)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                raise ValueError(f"不支持的{name}") from None
+            if parsed not in choices:
+                raise ValueError(f"不支持的{name}")
+            values[field] = parsed
         for field in ("tempDir", "targetDir"):
             path = str(values.get(field) or "")
             if path and not path.startswith("/"):

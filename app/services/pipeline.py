@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -108,6 +109,7 @@ class PipelineEngine:
         self.scheduler_task: Optional[asyncio.Task] = None
         self.closed = False
         self._last_pansou_fetch_at: Optional[datetime] = None
+        self._pruned_events_at: float = 0.0
         self.telegram_source: Any = None
         self.job_center: Any = None
 
@@ -202,6 +204,22 @@ class PipelineEngine:
                 except Exception:
                     logger.exception("Could not persist failure for task %s", task["id"])
 
+    EVENT_PRUNE_INTERVAL_SECONDS = 300
+
+    def _prune_task_events_if_due(self) -> None:
+        """调度循环每 30 秒转一圈，但这一条不必跟着转。
+
+        它比旁边两条缓存清理贵得多——要拿 pipeline_event 去连 pipeline_task
+        筛已终结的任务。而且默认是「永久保留」，那种情况下连库都不碰。
+        """
+        now = time.monotonic()
+        if now - self._pruned_events_at < self.EVENT_PRUNE_INTERVAL_SECONDS:
+            return
+        self._pruned_events_at = now
+        self.store.prune_task_events(
+            int(getattr(self.config, "taskEventRetentionDays", 0))
+        )
+
     async def _scheduler_loop(self) -> None:
         # Let the HTTP service become ready before migration-triggered external work starts.
         await asyncio.sleep(2)
@@ -230,6 +248,7 @@ class PipelineEngine:
             await self._refresh_pansou_health_if_due(now)
             self.store.prune_link_health()
             self.resources.prune()
+            self._prune_task_events_if_due()
             if self.telegram_source:
                 try:
                     if self.job_center:

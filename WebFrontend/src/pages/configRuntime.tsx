@@ -18,9 +18,16 @@ const prewarmHints: Record<string, string> = {
 const editableSettings = [
   "tempDir", "targetDir", "localMediaRoot", "redirectBaseURL",
   "httpProxy", "embyBaseURL", "tmdbAPIBaseURL", "tmdbUseProxy", "resourcePrewarmScope", "organizeDedupeRule",
+  "jobRetentionDays", "taskEventRetentionDays", "logBufferSize",
 ];
 
-export type RuntimeTab = "paths" | "network" | "resources";
+// 保留期一律以天计，0 就是永久——所以「永久」和「10 天」是同一个下拉里的同类
+// 选项，不必再配一个开关。
+const retentionLabel = (days: number) => (
+  days === 0 ? "永久保留" : days === 365 ? "1 年" : `${days} 天`
+);
+
+export type RuntimeTab = "paths" | "network" | "resources" | "retention";
 
 export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => api<any>("/api/v1/settings") });
@@ -74,6 +81,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
         )}
         {tab === "network" && <NetworkTab form={form} set={set} />}
         {tab === "resources" && <ResourcesTab form={form} set={set} />}
+        {tab === "retention" && <RetentionTab form={form} set={set} />}
         {addressStale && (
           <div className="form-callout" role="status">
             <p>已生成的 STRM 仍指向旧地址，重建之后才能播放。</p>
@@ -184,6 +192,76 @@ function ResourcesTab({ form, set }: TabProps) {
         </div>
       </FormSection>
     </>
+  );
+}
+
+function RetentionTab({ form, set }: TabProps) {
+  return (
+    <>
+      <FormSection title="作业记录">
+        <div className="field-group">
+          <NumberSelect
+            label="作业记录保留期"
+            value={form.jobRetentionDays ?? 30}
+            options={[10, 30, 90, 365, 0]}
+            format={retentionLabel}
+            onChange={(value) => set("jobRetentionDays", value)}
+          />
+          {/* 中文文案不断行：JSX 的换行会当成一个空格渲染出来。 */}
+          <p className="form-hint">
+            检索、同步、整理这些作业跑完之后，记录在任务中心里留多久。只清成功和已取消的；失败的作业一直留着，要在任务中心里手动清。
+          </p>
+        </div>
+      </FormSection>
+      <FormSection title="媒体任务">
+        <div className="field-group">
+          <NumberSelect
+            label="任务时间线保留期"
+            value={form.taskEventRetentionDays ?? 0}
+            options={[30, 90, 365, 0]}
+            format={retentionLabel}
+            onChange={(value) => set("taskEventRetentionDays", value)}
+          />
+          {/* 这一档此前根本不存在（时间线从不清理），所以默认是永久：升级那天
+              不该有人的历史被悄悄删掉。要开由这里开。 */}
+          <p className="form-hint">
+            每一集从检索到入库的分步记录。只清已入库或已取消的任务，还在跑的一律不动——它的时间线正是排查现场。任务本身的状态、云端路径和入库时间一直留着，这里丢掉的只是过程。
+          </p>
+        </div>
+      </FormSection>
+      <FormSection title="运行日志">
+        <div className="field-group">
+          <NumberSelect
+            label="日志缓冲条数"
+            value={form.logBufferSize ?? 2000}
+            options={[500, 2000, 5000, 10000]}
+            format={(size) => `${size} 条`}
+            onChange={(value) => set("logBufferSize", value)}
+          />
+          <p className="form-hint">
+            运行日志存在内存里，重启一律清空——这里调的是同时能往回翻多少条，不是留多久。
+          </p>
+        </div>
+      </FormSection>
+    </>
+  );
+}
+
+// 值是数字，而 <select> 的 value 只能是字符串；转换收在这里，页面上就不会有
+// 一个字符串 "30" 混进 changes 里、把「保存设置」按钮点亮成假的有改动。
+function NumberSelect({ label, value, options, format, onChange }: {
+  label: string;
+  value: number;
+  options: number[];
+  format: (value: number) => string;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <label>{label}
+      <select value={String(value)} onChange={(event) => onChange(Number(event.target.value))}>
+        {options.map((option) => <option key={option} value={option}>{format(option)}</option>)}
+      </select>
+    </label>
   );
 }
 

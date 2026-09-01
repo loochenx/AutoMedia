@@ -14,6 +14,7 @@ from app.config import (
     save_config_and_secrets,
 )
 from app.domain import TaskState
+from app.log_buffer import LogBufferHandler, log_buffer_handler
 from app.runtime import AppServices
 from app.services.settings import SettingsApplicationService
 
@@ -215,6 +216,32 @@ def test_settings_file_publish_failure_restores_both_documents(monkeypatch):
     assert AppPaths.SECRETS.read_bytes() == secrets_before
 
 
+def test_log_buffer_resize_keeps_the_newest_entries_and_follows_config(monkeypatch):
+    handler = LogBufferHandler(maxlen=3)
+    for index in range(3):
+        handler.buffer.append({"message": str(index)})
+
+    # 调小时从最旧的一头丢——正好是 deque 自己的语义，不用另写取舍。
+    handler.resize(2)
+    assert [item["message"] for item in handler.buffer] == ["1", "2"]
+    assert handler.buffer.maxlen == 2
+    # 0 在保留期里表示「永久」，但条数没有这个含义，当成非法值忽略。
+    handler.resize(0)
+    assert handler.buffer.maxlen == 2
+    handler.resize(5)
+    assert [item["message"] for item in handler.buffer] == ["1", "2"]
+
+    # 改完设置要当场生效，不能等到下次重启——重启本来就会把缓冲清空。
+    monkeypatch.setattr(
+        "app.runtime.AppConfig.load", lambda: AppConfig(logBufferSize=500)
+    )
+    main.services.reload_config()
+    assert log_buffer_handler.buffer.maxlen == 500
+    monkeypatch.undo()
+    main.services.reload_config()
+    assert log_buffer_handler.buffer.maxlen == 2000
+
+
 def test_settings_service_secret_merge_clear_and_validation(monkeypatch):
     runtime = SimpleNamespace(config=AppConfig(), reload_config=lambda: None)
     service = SettingsApplicationService(runtime)
@@ -286,6 +313,13 @@ def test_settings_service_secret_merge_clear_and_validation(monkeypatch):
         {"targetDir": "/"},
         {"localMediaRoot": "relative"},
         {"telegramAPIId": "bad", "telegramAPIHash": "short"},
+        # 保留期是一份固定档位清单，不是区间：一个没测过的值会一路走进 SQL 的
+        # cutoff 或者 deque 的 maxlen，然后在离配置很远的地方出问题。
+        {"jobRetentionDays": 7},
+        {"jobRetentionDays": -1},
+        {"jobRetentionDays": "forever"},
+        {"taskEventRetentionDays": 10},
+        {"logBufferSize": 999999},
     ]
     for values in invalid_values:
         with pytest.raises(ValueError):
@@ -293,6 +327,18 @@ def test_settings_service_secret_merge_clear_and_validation(monkeypatch):
 
     target, _ = asyncio.run(service.update({"tempDir": "", "targetDir": ""}))
     assert target.tempDir == ""
+
+    target, _ = asyncio.run(service.update({
+        "jobRetentionDays": 365,
+        "taskEventRetentionDays": 90,
+        "logBufferSize": 500,
+    }))
+    assert target.jobRetentionDays == 365
+    assert target.taskEventRetentionDays == 90
+    assert target.logBufferSize == 500
+    # 0 是「永久保留」，不是「立刻删光」，所以它必须是合法档位。
+    target, _ = asyncio.run(service.update({"jobRetentionDays": 0}))
+    assert target.jobRetentionDays == 0
 
     # Blank is how the Emby interception is turned off, so it has to survive
     # the same validation that rejects a malformed address.

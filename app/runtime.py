@@ -4,6 +4,7 @@ from contextvars import ContextVar, Token
 from typing import Optional
 
 from app.config import AppConfig, CredentialStore, env_setting
+from app.log_buffer import log_buffer_handler
 from app.db import (
     CloudDriveRepo,
     Database,
@@ -69,6 +70,7 @@ class AppServices:
         pipeline_media = MediaServerRepo(self.pipeline_conn)
         self.config = AppConfig.load()
         self.http_proxy = self.config.httpProxy
+        log_buffer_handler.resize(self.config.logBufferSize)
         self.tmdb_client: Optional[TMDBClient] = self._make_tmdb()
         self.notify_router = NotifyRouter(self.http_proxy)
         self.pipeline = PipelineEngine(
@@ -114,6 +116,7 @@ class AppServices:
     def reload_config(self) -> None:
         self.config = AppConfig.load()
         self.http_proxy = self.config.httpProxy
+        log_buffer_handler.resize(self.config.logBufferSize)
         self.tmdb_client = self._make_tmdb()
         self.notify_router.proxy = self.http_proxy
         self.pipeline.reload(self.config, self.tmdb_client)

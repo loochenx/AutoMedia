@@ -23,26 +23,13 @@ from app.routes.resources import create_router as resources_router
 from app.routes.settings import create_router as settings_router
 from app.routes.telegram import create_router as telegram_router
 from app.config import AppPaths, env_setting
+from app.log_buffer import log_buffer_handler
 from app.runtime import ServiceProxy
 from app.security import SAFE_METHODS, SecurityManager, apply_security_headers, redact_sensitive
 from app.services import emby_direct, playback_proxy
 from app.services.pan115 import make_drive_client
 from app.services.pan115_guard import Pan115CircuitOpenError, Pan115GuardRegistry
 from app.services.strm import parse_signed_redirect_url, verify_signature
-
-
-class LogBufferHandler(logging.Handler):
-    def __init__(self, maxlen: int = 300):
-        super().__init__()
-        self.buffer: collections.deque[dict] = collections.deque(maxlen=maxlen)
-
-    def emit(self, record: logging.LogRecord) -> None:
-        self.buffer.append({
-            "timestamp": datetime.now().astimezone().isoformat(),
-            "level": record.levelname,
-            "category": record.name,
-            "message": redact_sensitive(self.format(record)),
-        })
 
 
 class SensitiveDataFilter(logging.Filter):
@@ -53,7 +40,6 @@ class SensitiveDataFilter(logging.Filter):
 
 
 logging.basicConfig(level=logging.INFO)
-log_buffer_handler = LogBufferHandler(maxlen=2000)
 log_buffer_handler.setFormatter(logging.Formatter("%(message)s"))
 log_buffer_handler.addFilter(SensitiveDataFilter())
 root_logger = logging.getLogger()

@@ -1080,6 +1080,31 @@ class PipelineStore:
         ).fetchone()
         return dict(row) if row else None
 
+    def prune_task_events(self, days: int) -> int:
+        """删掉过了保留期的任务时间线。``days <= 0`` 表示永久保留。
+
+        两条限制缺一不可：
+
+        * 只删**已终结**任务（入库 / 收编 / 取消）的事件。一个还在跑的任务，
+          它的时间线就是排查现场——按时间一刀切会把卡了 40 天的任务的头 10 天
+          删掉，而那 10 天正是它卡住的原因。
+        * 任务行本身一行不动。它是媒体履历（状态、云端路径、入库时间），
+          这里丢掉的只是它的分步过程。
+        """
+        if days <= 0:
+            return 0
+        cutoff = iso(utcnow() - timedelta(days=days))
+        with self.conn:
+            return self.conn.execute(
+                f"""DELETE FROM pipeline_event
+                     WHERE created_at < ?
+                       AND task_id IN (
+                           SELECT id FROM pipeline_task
+                            WHERE state IN {SETTLED_STATE_SQL}
+                       )""",
+                (cutoff,),
+            ).rowcount
+
     def prune_link_health(self) -> int:
         cutoff = iso(utcnow() - timedelta(days=30))
         with self.conn:

@@ -32,6 +32,7 @@ const groups = [
       { tab: "paths", label: "基础路径", panel: <RuntimeSettings tab="paths" /> },
       { tab: "network", label: "网络与代理", panel: <RuntimeSettings tab="network" /> },
       { tab: "resources", label: "资源策略", panel: <RuntimeSettings tab="resources" /> },
+      { tab: "retention", label: "数据保留", panel: <RuntimeSettings tab="retention" /> },
     ],
   },
 ];

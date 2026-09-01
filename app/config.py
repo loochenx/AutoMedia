@@ -2,7 +2,7 @@ import os
 import json
 import logging
 import tempfile
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 from pathlib import Path
 
 # All files created by the service are owner-only by default, including SQLite
@@ -56,6 +56,36 @@ TMDB_API_BASE_URL_CHOICES = (
 # it beats -- so the ordered comparison is the default.
 ORGANIZE_DEDUPE_RULES = ("quality", "size")
 DEFAULT_ORGANIZE_DEDUPE_RULE = "quality"
+
+
+# 保留期一律以「天」计，0 表示永久。用 0 而不是 None：config.json 里一个缺失的
+# 键和一个显式写着 null 的键读回来都是 None，分不出「没配过」和「选了永久」。
+#
+# 三档管的是三种不同的东西，所以默认值也不同：
+#   * 作业记录是执行履历，人会回头翻，30 天是它一直以来的行为；
+#   * 任务时间线（pipeline_event）此前从不清理，默认给「永久」才不会在升级那天
+#     悄悄删掉谁的历史——要不要开由用户决定；
+#   * 日志缓冲是内存里的环形队列，条数不是保留期，重启一律清空。
+JOB_RETENTION_CHOICES = (10, 30, 90, 365, 0)
+DEFAULT_JOB_RETENTION_DAYS = 30
+TASK_EVENT_RETENTION_CHOICES = (30, 90, 365, 0)
+DEFAULT_TASK_EVENT_RETENTION_DAYS = 0
+LOG_BUFFER_SIZE_CHOICES = (500, 2000, 5000, 10000)
+DEFAULT_LOG_BUFFER_SIZE = 2000
+
+
+def _one_of(value: Any, choices: Tuple[int, ...], fallback: int) -> int:
+    """挡住 config.json 里被手改成任意值的档位。
+
+    校验在 SettingsApplicationService 里，进不来非法值——但磁盘上的文件是可以
+    被人直接编辑的，而这三个值一个进 SQL 的 cutoff、一个进 deque 的 maxlen，
+    读到一个负数或者字符串都会在离配置很远的地方炸。
+    """
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return fallback
+    return parsed if parsed in choices else fallback
 
 
 ENV_PREFIX = "MEDIAAUTO_"
@@ -161,6 +191,9 @@ class AppConfig:
                  enableTgNotify: bool = True,
                  resourcePrewarmScope: str = "subscriptions",
                  organizeDedupeRule: str = DEFAULT_ORGANIZE_DEDUPE_RULE,
+                 jobRetentionDays: int = DEFAULT_JOB_RETENTION_DAYS,
+                 taskEventRetentionDays: int = DEFAULT_TASK_EVENT_RETENTION_DAYS,
+                 logBufferSize: int = DEFAULT_LOG_BUFFER_SIZE,
                  cloudPathPickerResetVersion: int = CLOUD_PATH_PICKER_RESET_VERSION):
         self.redirectBaseURL = redirectBaseURL
         self.embyBaseURL = embyBaseURL
@@ -182,6 +215,17 @@ class AppConfig:
             if organizeDedupeRule in ORGANIZE_DEDUPE_RULES
             else DEFAULT_ORGANIZE_DEDUPE_RULE
         )
+        self.jobRetentionDays = _one_of(
+            jobRetentionDays, JOB_RETENTION_CHOICES, DEFAULT_JOB_RETENTION_DAYS
+        )
+        self.taskEventRetentionDays = _one_of(
+            taskEventRetentionDays,
+            TASK_EVENT_RETENTION_CHOICES,
+            DEFAULT_TASK_EVENT_RETENTION_DAYS,
+        )
+        self.logBufferSize = _one_of(
+            logBufferSize, LOG_BUFFER_SIZE_CHOICES, DEFAULT_LOG_BUFFER_SIZE
+        )
         self.cloudPathPickerResetVersion = cloudPathPickerResetVersion
 
     def to_dict(self) -> Dict[str, Any]:
@@ -201,6 +245,9 @@ class AppConfig:
             "enableTgNotify": self.enableTgNotify,
             "resourcePrewarmScope": self.resourcePrewarmScope,
             "organizeDedupeRule": self.organizeDedupeRule,
+            "jobRetentionDays": self.jobRetentionDays,
+            "taskEventRetentionDays": self.taskEventRetentionDays,
+            "logBufferSize": self.logBufferSize,
             "cloudPathPickerResetVersion": self.cloudPathPickerResetVersion,
         }
 
@@ -263,6 +310,13 @@ class AppConfig:
                 organizeDedupeRule=data.get(
                     "organizeDedupeRule", DEFAULT_ORGANIZE_DEDUPE_RULE
                 ),
+                jobRetentionDays=data.get(
+                    "jobRetentionDays", DEFAULT_JOB_RETENTION_DAYS
+                ),
+                taskEventRetentionDays=data.get(
+                    "taskEventRetentionDays", DEFAULT_TASK_EVENT_RETENTION_DAYS
+                ),
+                logBufferSize=data.get("logBufferSize", DEFAULT_LOG_BUFFER_SIZE),
                 cloudPathPickerResetVersion=max(
                     reset_version, CLOUD_PATH_PICKER_RESET_VERSION
                 ),
