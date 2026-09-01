@@ -403,7 +403,11 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .timeline { position: relative; display: grid; gap: var(--s-4); margin: 0; padding: 0 0 0 var(--s-6); list-style: none; }
 .timeline::before { position: absolute; left: 4px; top: 5px; bottom: 5px; width: 1px; content: ""; background: var(--line); }
 .timeline li::before { position: absolute; left: 0; width: 9px; height: 9px; margin-top: var(--s-2); content: ""; border-radius: 50%; background: var(--accent); }
-.timeline p { margin: var(--s-2) 0; color: var(--muted); font-size: var(--fs-3); }
+/* 文件名不带空格，窄屏上不给它断行的余地就会把整条时间线撑出去。 */
+.timeline p { margin: var(--s-2) 0; color: var(--muted); font-size: var(--fs-3); overflow-wrap: break-word; }
+/* 整理去重的事件带着一份凭据：留了谁、删了谁、凭哪一条判的。它们从属于上面
+   那句结论，压一号字并收掉行距，才不会读成四句并列的话。 */
+.timeline p.sub { margin: 0; color: var(--muted-2); font-size: var(--fs-2); }
 .timeline time { color: var(--muted-2); font-size: var(--fs-1); }
 .stepper { display: flex; gap: var(--s-3); margin: 0; padding: 0; list-style: none; }
 .stepper li { flex: 1; min-width: 0; padding: var(--s-3) var(--s-1); color: var(--muted-2); border-top: 2px solid var(--line); font-size: var(--fs-2); }

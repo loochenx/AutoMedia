@@ -45,6 +45,8 @@ _MOVIE_EXTRA_RE = re.compile(
 _BIT_DEPTH_RE = re.compile(r"(?<!\d)(8|10|12)\s*bits?(?![a-z0-9])", re.I)
 _RESOLUTION_RANK = {"720p": 1, "1080p": 2, "2160p": 3}
 _DYNAMIC_RANK = {"SDR": 1, "HDR": 2, "DV": 3}
+_QUALITY_AXIS_NAMES = ("分辨率", "动态范围", "位深")
+_SIZE_UNITS = ("B", "KB", "MB", "GB", "TB")
 
 
 def _safe_component(value: Any) -> str:
@@ -167,34 +169,104 @@ def _quality_axes(name: str) -> tuple[int | None, ...]:
     )
 
 
-def _quality_delta(challenger: str, holder: str) -> int:
-    """Return >0 when ``challenger`` is the better release, <0 when ``holder`` is.
+def _quality_verdict(challenger: str, holder: str) -> tuple[int, str]:
+    """Return the sign of the comparison and the axis that produced it.
 
     The axes are ordered rather than summed, because two releases usually
     differ on several at once and only the leading one should decide: 2160p
     SDR beats 1080p HDR, but 2160p HDR beats 2160p SDR.  Codec is deliberately
     not an axis -- H.265 only beats H.264 at the same bitrate, and file size
     already stands in for bitrate.
+
+    The axis名 comes back with the sign because the event that reports a
+    deletion has to say which attribute decided it; recomputing the ladder at
+    the call site would be a second copy of the rule.
     """
-    for mine, theirs in zip(_quality_axes(challenger), _quality_axes(holder)):
+    axes = zip(_QUALITY_AXIS_NAMES, _quality_axes(challenger), _quality_axes(holder))
+    for name, mine, theirs in axes:
         if mine is None or theirs is None or mine == theirs:
             continue
-        return 1 if mine > theirs else -1
-    return 0
+        return (1 if mine > theirs else -1), name
+    return 0, ""
 
 
-def _wins(rule: str, challenger: tuple[str, int], holder: tuple[str, int]) -> bool:
-    """Return whether ``challenger`` (name, size) should displace ``holder``.
+def _verdict(rule: str, challenger: tuple[str, int], holder: tuple[str, int]) -> tuple[bool, str]:
+    """Return whether ``challenger`` (name, size) displaces ``holder``, and why.
 
     A tie always goes to the holder.  Under the size rule that keeps the copy
     Emby has already scanned and every .strm points at; under the quality rule
-    it does the same once the attributes come out even.
+    it does the same once the attributes come out even.  ``"并列"`` is that
+    last case: nothing separated the two files and the holder kept the spot by
+    rule rather than by merit, which is worth saying out loud in the event.
     """
     if rule == "quality":
-        delta = _quality_delta(challenger[0], holder[0])
+        delta, axis = _quality_verdict(challenger[0], holder[0])
         if delta:
-            return delta > 0
-    return challenger[1] > holder[1]
+            return delta > 0, axis
+    if challenger[1] != holder[1]:
+        return challenger[1] > holder[1], "体积"
+    return False, "并列"
+
+
+def _wins(rule: str, challenger: tuple[str, int], holder: tuple[str, int]) -> bool:
+    return _verdict(rule, challenger, holder)[0]
+
+
+def quality_summary(name: str) -> str:
+    """Spell out what a filename claims on the quality axes, for the event text.
+
+    Silence on an axis is dropped rather than guessed at -- the comparison
+    treats it the same way, and a summary that invented "SDR" for every name
+    that never said so would make two files look further apart than the rule
+    considered them.
+    """
+    resolution, dynamic, depth = _quality_axes(name)
+    parts = [
+        next((token for token, rank in _RESOLUTION_RANK.items() if rank == resolution), ""),
+        next((token for token, rank in _DYNAMIC_RANK.items() if rank == dynamic), ""),
+        f"{depth}bit" if depth else "",
+    ]
+    return " · ".join(part for part in parts if part)
+
+
+def size_label(size: int | None) -> str:
+    """Same rounding the web UI uses, so one file never reads two sizes."""
+    if not size or size <= 0:
+        return "大小未知"
+    value = float(size)
+    unit = 0
+    while value >= 1024 and unit < len(_SIZE_UNITS) - 1:
+        value /= 1024
+        unit += 1
+    rendered = f"{value:.0f}" if value >= 10 or unit == 0 else f"{value:.1f}"
+    return f"{rendered} {_SIZE_UNITS[unit]}"
+
+
+def _decision_entry(name: str, size: int, origin: str) -> Dict[str, Any]:
+    return {"name": name, "size": size, "origin": origin}
+
+
+def decision_lines(decision: Dict[str, Any] | None) -> list[str]:
+    """Turn one dedupe decision into the lines that go under the event headline.
+
+    整理 deletes files, and the headline alone ("本次文件画质更好，已替换…")
+    tells the person nothing they could check afterwards.  These lines name
+    both sides, where each one sat, what it claimed, and which axis decided.
+    """
+    if not decision:
+        return []
+    lines = []
+    for role, entry in (("留下", decision["kept"]), *(("删除", item) for item in decision["removed"])):
+        origin = "媒体库" if entry["origin"] == "library" else "本次"
+        quality = quality_summary(entry["name"])
+        facts = " · ".join(part for part in (quality, size_label(entry["size"])) if part)
+        lines.append(f"{role} {entry['name']}（{origin}）：{facts}")
+    axis = decision.get("axis")
+    if axis == "并列":
+        lines.append("判定依据 两边分不出高下，按规则保留媒体库中已有的那份")
+    elif axis:
+        lines.append(f"判定依据 {axis}")
+    return lines
 
 
 class MediaNaming:
@@ -333,6 +405,7 @@ class AutoOrganizer:
 
         rivals = self._same_media(target_items, task, cloud_file.id)
         removed: list[str] = []
+        decision: Dict[str, Any] | None = None
         # 115 keeps showing a recycled file for a little while.  Every id this
         # call has just deleted is remembered so a ghost row cannot be mistaken
         # for a live file holding the destination name.
@@ -353,14 +426,33 @@ class AutoOrganizer:
             for rival in rivals[1:]:
                 if _wins(rule, (rival.name, rival.size), (best.name, best.size)):
                     best = rival
-            if not _wins(rule, incoming, (best.name, best.size)):
+            takes_over, axis = _verdict(rule, incoming, (best.name, best.size))
+            # Everything the caller needs to write a reviewable event: both
+            # sides by name and size, and the axis that decided.  It is
+            # assembled here because this is the only place that still has the
+            # losing files -- a moment later they are in the recycle bin and
+            # nothing but this record says how big they were.
+            decision = {
+                "rule": rule,
+                "axis": axis,
+                "kept": _decision_entry(cloud_file.name, incoming_size, "incoming"),
+                "removed": [],
+            }
+            if not takes_over:
                 # A tie keeps the copy already in the library: it is the one
                 # Emby has scanned and the one the .strm files point at.
+                decision["kept"] = _decision_entry(best.name, best.size, "library")
                 for loser in [item for item in rivals if item.id != best.id]:
                     await drive_client.delete_file_id(loser.id, target_cid)
                     removed.append(loser.path)
+                    decision["removed"].append(
+                        _decision_entry(loser.name, loser.size, "library")
+                    )
                 await drive_client.delete_file_id(cloud_file.id)
                 removed.append(cloud_file.path)
+                decision["removed"].append(
+                    _decision_entry(cloud_file.name, incoming_size, "incoming")
+                )
                 drive_client.invalidate_directory_cache(target_cid)
                 return {
                     "cloudPath": best.path,
@@ -370,10 +462,14 @@ class AutoOrganizer:
                     "pickcode": best.pickcode,
                     "keptExisting": True,
                     "removed": removed,
+                    "decision": decision,
                 }
             for loser in rivals:
                 await drive_client.delete_file_id(loser.id, target_cid)
                 removed.append(loser.path)
+                decision["removed"].append(
+                    _decision_entry(loser.name, loser.size, "library")
+                )
                 recycled.add(loser.id)
             drive_client.invalidate_directory_cache(target_cid)
             target_items = [item for item in target_items if item.id not in recycled]
@@ -399,6 +495,7 @@ class AutoOrganizer:
                 "fileName": new_name,
                 "targetFolder": target_folder,
                 "removed": removed,
+                "decision": decision,
             }
 
         await drive_client.move_file_id(cloud_file.id, target_cid)
@@ -412,4 +509,5 @@ class AutoOrganizer:
             "fileName": new_name,
             "targetFolder": target_folder,
             "removed": removed,
+            "decision": decision,
         }

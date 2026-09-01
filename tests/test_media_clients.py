@@ -11,7 +11,7 @@ from app.pipeline_store import SnapshotStore
 from app.services.emby import EmbyClient, MediaItem, MediaLibrary, MediaUser
 from app.services.library_sync import EmbyLibrarySyncService
 from app.services.notify import NotifyRouter
-from app.services.organizer import AutoOrganizer, MediaNaming
+from app.services.organizer import AutoOrganizer, MediaNaming, decision_lines
 from app.services.pan115 import CloudFile
 from app.services.tmdb import TMDBClient
 
@@ -457,6 +457,60 @@ def test_an_equal_sized_file_keeps_the_copy_the_library_already_scanned():
     )
     assert result["keptExisting"] is True
     drive.delete_file_id.assert_awaited_once_with("new")
+
+
+def test_the_dedupe_decision_records_both_sides_and_the_axis_that_settled_it():
+    """删除只在整理的那一瞬间可见，事后能查的只有这条记录。
+
+    输掉的文件已经进了回收站，再也问不出它多大、标着什么画质。所以名字、
+    画质轴、体积和决定胜负的那一条，必须在删之前就记下来。
+    """
+    old = _library_copy("1080p.SDR.H.264.25fps.AAC 2.0", 1_500_000_000)
+    drive = _dedupe_drive([old])
+    incoming = CloudFile(
+        "new", "凡人修仙传.S01E187.2160p.HDR.10bit.mp4",
+        "/MediaTemp/凡人修仙传.S01E187.2160p.HDR.10bit.mp4", 5_600_000_000, False,
+    )
+    result = _dedupe_organize(drive, incoming)
+
+    assert decision_lines(result["decision"]) == [
+        "留下 凡人修仙传.S01E187.2160p.HDR.10bit.mp4（本次）：2160p · HDR · 10bit · 5.2 GB",
+        "删除 凡人修仙传.2020.S01E187.第187集.1080p.SDR.H.264.25fps.AAC 2.0.mkv"
+        "（媒体库）：1080p · SDR · 1.4 GB",
+        # 两边体积差着 4GB，但赢在分辨率——写「体积」就把判定说反了。
+        "判定依据 分辨率",
+    ]
+
+
+def test_a_file_that_lost_on_a_tie_says_so_instead_of_naming_an_axis():
+    """打平是一种判定，不是「没有判定」。
+
+    输的那份画质一个字没标、体积也一样，赢家赢在「它已经在库里」。这条规则
+    不写出来，人看到的就是一次没有理由的删除。
+    """
+    old = _library_copy("2160p.SDR.H.264.25fps.AAC 2.0", 2_000)
+    drive = _dedupe_drive([old])
+    result = _dedupe_organize(
+        drive, CloudFile("new", "raw.S01E187.mp4", "/MediaTemp/raw.S01E187.mp4", 2_000, False)
+    )
+
+    assert result["keptExisting"] is True
+    assert decision_lines(result["decision"]) == [
+        "留下 凡人修仙传.2020.S01E187.第187集.2160p.SDR.H.264.25fps.AAC 2.0.mkv"
+        "（媒体库）：2160p · SDR · 2.0 KB",
+        "删除 raw.S01E187.mp4（本次）：2.0 KB",
+        "判定依据 两边分不出高下，按规则保留媒体库中已有的那份",
+    ]
+
+
+def test_a_file_with_no_rival_leaves_no_decision_to_explain():
+    """没有比较就没有删除，也就没有什么要交代的。"""
+    drive = _dedupe_drive([])
+    result = _dedupe_organize(
+        drive, CloudFile("new", "raw.S01E187.mp4", "/MediaTemp/raw.S01E187.mp4", 2_000, False)
+    )
+    assert result["decision"] is None
+    assert decision_lines(result["decision"]) == []
 
 
 def test_a_different_episode_in_the_same_season_is_never_a_rival():

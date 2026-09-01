@@ -25,7 +25,12 @@ from app.pipeline_store import PipelineStore, SnapshotStore, iso, utcnow
 from app.resource_catalog import PERMANENT_SHARE_CODES, ResourceCatalog
 from app.services.pansou import PansouSearchEngine, PansouSearchError
 from app.services.library_sync import EmbyLibrarySyncService
-from app.services.organizer import AutoOrganizer, VIDEO_EXTENSIONS, identity_title
+from app.services.organizer import (
+    AutoOrganizer,
+    VIDEO_EXTENSIONS,
+    decision_lines,
+    identity_title,
+)
 from app.services.pan115 import (
     CloudFile, Pan115AccessCodeError, Pan115Client, Pan115ShareInvalidError,
     Pan115ShareNotReceivableError,
@@ -1919,15 +1924,17 @@ class PipelineEngine:
             payload["cloud_file_id"] = result["cloudFileId"]
         if result.get("pickcode"):
             payload["pickcode"] = result["pickcode"]
-        # The event has to name the rule that decided, or a user looking at a
-        # deleted file has no way to tell why it lost.
+        # 去重是不可见的删除：等人看到这条事件时，输掉的文件已经在回收站里了。
+        # 所以事件不能只说「谁赢了」，还要把两边的文件名、画质轴、体积和决定
+        # 胜负的那一条都写下来——事后复盘只有这一份材料。
         basis = "画质" if self.config.organizeDedupeRule == "quality" else "体积"
         if result.get("keptExisting"):
-            message = f"媒体库已有同集的{basis}不低于本次文件，已保留原文件、删除本次转存件"
+            headline = f"媒体库已有同集的{basis}不低于本次文件，已保留原文件、删除本次转存件"
         elif removed:
-            message = f"本次文件{basis}更好，已替换媒体库中的同集文件（{len(removed)} 个）"
+            headline = f"本次文件{basis}更好，已替换媒体库中的同集文件（{len(removed)} 个）"
         else:
-            message = "115 文件已按标准目录整理"
+            headline = "115 文件已按标准目录整理"
+        message = "\n".join([headline, *decision_lines(result.get("decision"))])
         self.store.transition(
             task["id"], TaskState.PENDING_STRM, "organize", message, payload, utcnow(),
         )

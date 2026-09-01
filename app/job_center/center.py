@@ -29,6 +29,7 @@ from app.services.pan115_guard import (
 )
 from app.services.organizer import (
     VIDEO_EXTENSIONS,
+    decision_lines,
     identity_title,
     is_movie_extra,
 )
@@ -1881,13 +1882,26 @@ class JobCenter:
                     "dir": str(local_root / category / identity),
                 })
             basis = "画质" if config.organizeDedupeRule == "quality" else "体积"
+            lines = decision_lines(result.get("decision"))
             tally["repointed"] += self._temp_repoint_tasks(
                 tmdb_id, removed, str(result["cloudPath"]),
                 result.get("cloudFileId") or entry.id,
                 result.get("pickcode") or entry.pickcode,
-                f"整理临时目录：同集只留{basis}更优的一份，任务已改指该文件",
+                "\n".join([
+                    f"整理临时目录：同集只留{basis}更优的一份，任务已改指该文件",
+                    *lines,
+                ]),
             )
-            if index % 5 == 0 or not kept_existing:
+            if lines:
+                # 每一次去重都单独记一条，不只是累加计数：这一步删了文件，而删
+                # 完之后能查的只有事件——两边分别是什么、谁赢了、凭哪一条赢的，
+                # 不写在这里就再也拼不回来。
+                self.store.progress(
+                    job["id"], "organize",
+                    "\n".join([f"同集去重 {identity}", *lines]),
+                    index, len(entries),
+                )
+            elif index % 5 == 0 or not kept_existing:
                 self.store.progress(
                     job["id"], "organize",
                     f"已处理 {index}/{len(entries)} 个文件",

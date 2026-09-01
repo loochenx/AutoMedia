@@ -93,7 +93,12 @@ export function JobDetailPage() {
           {(job.events || []).map((event: any) => (
             <li key={event.id}>
               <strong>{event.stage ? pipelineStageLabel(event.stage) : stateLabel(event.toState || "")}</strong>
-              <p>{event.detail}</p>
+              {/* 整理去重会写成多行：结论一行，留下/删除/判定依据各一行。
+                  拆成一个个 <p> 而不是靠 CSS 的 pre-line——换行是内容的结构，
+                  不该由一条随时可能被改掉的样式来兜。 */}
+              {String(event.detail || "").split("\n").filter(Boolean).map((line: string, index: number) => (
+                <p key={index} className={index ? "sub" : undefined}>{line}</p>
+              ))}
               {event.accessCode && <p>访问码 {event.accessCode}</p>}
               {safeExternalUrl(event.shareUrl) && <p className="break-all"><a href={safeExternalUrl(event.shareUrl)!} target="_blank" rel="noreferrer">{event.shareUrl}</a></p>}
               <time>{formatTime(event.createdAt)}</time>

@@ -990,6 +990,52 @@ def test_organize_follows_the_surviving_copy_and_clears_its_predecessor_strm(mon
     conn.close()
 
 
+def test_the_organize_event_spells_out_what_was_deleted_and_why(monkeypatch, tmp_path):
+    """等人读到这条事件，删除已经发生了。
+
+    「本次文件画质更好，已替换媒体库中的同集文件」是一句没法核对的话：赢的和
+    输的分别是哪个文件、多大、凭哪一条判的，全都不在里面，而输的那份已经进了
+    回收站，再也问不出来。
+    """
+    conn, engine = engine_for(tmp_path)
+    monkeypatch.setattr(
+        engine, "_drive", lambda _drive_id: ({"id": "drive"}, SimpleNamespace()),
+    )
+    subscription = movie_subscription("movie-organize-audit") | {"tmdb_id": 9013}
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    engine.store.transition(task["id"], TaskState.SEARCHING, "search", "测试")
+    engine.store.transition(task["id"], TaskState.PENDING_TRANSFER, "search", "测试")
+    engine.store.transition(task["id"], TaskState.TRANSFERRING, "transfer", "测试")
+    engine.store.transition(
+        task["id"], TaskState.PENDING_ORGANIZE, "transfer", "测试",
+        {"cloud_file_id": "file-new", "pickcode": "pc-new",
+         "cloud_path": "/incoming/raw.mkv"},
+    )
+
+    engine.organizer.organize_task_file = AsyncMock(return_value={
+        "cloudPath": "/Media/电影/测试电影/测试电影.2160p.mkv",
+        "removed": ["/Media/电影/测试电影/旧版.mkv"],
+        "decision": {
+            "rule": "quality",
+            "axis": "分辨率",
+            "kept": {"name": "raw.2160p.HDR.mkv", "size": 5_600_000_000,
+                     "origin": "incoming"},
+            "removed": [{"name": "旧版.1080p.mkv", "size": 1_500_000_000,
+                         "origin": "library"}],
+        },
+    })
+    asyncio.run(engine._organize(engine.store.get_task(task["id"])))
+
+    assert engine.store.events(task["id"])[-1]["detail"].splitlines() == [
+        "本次文件画质更好，已替换媒体库中的同集文件（1 个）",
+        "留下 raw.2160p.HDR.mkv（本次）：2160p · HDR · 5.2 GB",
+        "删除 旧版.1080p.mkv（媒体库）：1080p · 1.4 GB",
+        "判定依据 分辨率",
+    ]
+    conn.close()
+
+
 def test_duplicate_receive_reconciliation_recovers_only_target_files(tmp_path):
     conn, engine = engine_for(tmp_path)
     subscription = movie_subscription("duplicate-reconcile")

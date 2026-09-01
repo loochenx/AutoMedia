@@ -55,6 +55,30 @@ describe("任务详情", () => {
     expect(container.querySelectorAll(".stepper li")).toHaveLength(5);
   });
 
+  it("整理去重的凭据一行一行摆开，结论之后压一号", async () => {
+    // 这几行是一次删除的全部凭据：留了谁、删了谁、凭哪一条判的。塌成一段连着
+    // 的话，谁对谁就完全分不出来了。
+    const lines = [
+      "本次文件画质更好，已替换媒体库中的同集文件（1 个）",
+      "留下 九门.2026.S01E01.2160p.HDR.mkv（本次）：2160p · HDR · 5.2 GB",
+      "删除 九门.2026.S01E01.1080p.mp4（媒体库）：1080p · 1.4 GB",
+      "判定依据 分辨率",
+    ];
+    const { container } = mountDetail({
+      id: "job-1", kind: "media_pipeline", module: "media", title: "九门 S01E01",
+      state: "succeeded", functionLabel: "媒体入库",
+      events: [{
+        id: 1, stage: "organize", detail: lines.join("\n"),
+        createdAt: "2026-09-01T10:00:00Z",
+      }],
+    });
+    await waitFor(() => expect(container.querySelector(".timeline p")).not.toBeNull());
+    const paragraphs = [...container.querySelectorAll(".timeline p")];
+    expect(paragraphs.map((node) => node.textContent)).toEqual(lines);
+    // 结论是结论，凭据是凭据——后三行从属于第一行，不该读成四句并列的话。
+    expect(paragraphs.map((node) => node.className)).toEqual(["", "sub", "sub", "sub"]);
+  });
+
   it("事件流旁边给出跳去那段时间日志的路径", async () => {
     mountDetail({
       id: "job-1", kind: "resource_fetch", module: "resources", title: "资源检索",

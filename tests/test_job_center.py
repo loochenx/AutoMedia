@@ -1638,6 +1638,47 @@ def test_a_better_leftover_replaces_the_library_copy_and_repoints_the_task(tmp_p
     connection.close()
 
 
+def test_the_dedupe_event_names_both_files_so_the_deletion_can_be_checked(tmp_path):
+    """整理临时目录一次能删掉几十个文件，事后只有事件可查。
+
+    作业时间线上原来只有「已处理 3/12 个文件」和一个总数，谁被删了、凭什么删
+    的一概没有。任务那一侧同样：卡片上的路径悄悄换了一个文件，事件里只说
+    「同集只留画质更优的一份」。
+    """
+
+    connection = database(tmp_path)
+    leftover = "/MediaTemp/九门 (2026)/九门.2026.S01E01.第1集.2160p.10bit.mkv"
+    media_root, tree, task_id = _nine_gates_library(
+        tmp_path, connection,
+        {
+            "/MediaTemp": [_cloud("/MediaTemp/九门 (2026)", directory=True)],
+            "/MediaTemp/九门 (2026)": [_cloud(leftover, pickcode="new-pc", size=200)],
+        },
+        library_file={"name": "九门.2026.S01E01.第1集.1080p.mp4", "size": 100},
+    )
+    drive = _TempDrive(tree)
+    center = _cleanup_center(connection, drive, media_root=media_root)
+    job_id = _run_temp_organize(center)
+
+    audit = [
+        "留下 九门.2026.S01E01.第1集.2160p.10bit.mkv（本次）：2160p · 10bit · 200 B",
+        "删除 九门.2026.S01E01.第1集.1080p.mp4（媒体库）：1080p · 100 B",
+        "判定依据 分辨率",
+    ]
+    job_details = [event["detail"] for event in center.store.events(job_id)]
+    assert ["同集去重 九门 (2026) {tmdb-271016}", *audit] in [
+        detail.splitlines() for detail in job_details
+    ]
+    # 任务被改指到了另一个文件，改指的理由要留在这个任务自己的时间线上——
+    # 从媒体卡片点进来的人看不到作业。
+    task_detail = PipelineStore(connection).events(task_id)[-1]["detail"]
+    assert task_detail.splitlines() == [
+        "整理临时目录：同集只留画质更优的一份，任务已改指该文件",
+        *audit,
+    ]
+    connection.close()
+
+
 def test_an_episode_the_library_lacks_is_organized_and_queued_for_strm(tmp_path):
     """库里缺这一集就直接补进去，STRM、刮削和 Emby 同步跟着排出来。"""
 
