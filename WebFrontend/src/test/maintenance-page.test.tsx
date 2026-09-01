@@ -14,7 +14,7 @@ const operations = {
       lastRun: { jobId: "job-1", state: "succeeded", source: "scheduled", completedAt: "2026-08-29T05:02:00+08:00" },
     },
     {
-      id: "temp.organize", group: "maintenance", schedulable: true, danger: false, available: true,
+      id: "temp.organize", group: "maintenance", schedulable: true, danger: true, available: true,
       requires: null, cron: "40 4 * * *", enabled: false, nextRunAt: "2026-08-29T04:40:00+08:00",
       active: null, lastRun: null,
     },
@@ -127,14 +127,16 @@ describe("计划与维护", () => {
     expect(within(target).getByRole("button", { name: "启用定时" })).toBeTruthy();
   });
 
+  // 这条用 emby.sync：它同样可定时，但不动文件，不会被确认框挡住——路由和
+  // 二次确认是两件事，混在一条测试里，哪一件坏了都看不出是哪一件。
   it("「立即运行」按 id 打到后端，手动和定时走同一条路", async () => {
     const calls = renderPage();
     await screen.findByText("整理 115 临时目录");
-    fireEvent.click(within(row("整理 115 临时目录")).getByRole("button", { name: "立即运行" }));
-    await waitFor(() => expect(calls).toContain("POST /api/v1/operations/temp.organize/run"));
+    fireEvent.click(within(row("同步 Emby 媒体库")).getByRole("button", { name: "立即运行" }));
+    await waitFor(() => expect(calls).toContain("POST /api/v1/operations/emby.sync/run"));
   });
 
-  it("会写媒体盘的动作先问一句，不写盘的直接跑", async () => {
+  it("会动真文件的动作先问一句，不动文件的直接跑", async () => {
     const calls = renderPage();
     await screen.findByText("整理 115 临时目录");
 
@@ -143,11 +145,25 @@ describe("计划与维护", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
 
     const apply = row("全量生成 STRM（写入）");
-    expect(within(apply).getByText("会写媒体盘")).toBeTruthy();
+    expect(within(apply).getByText("会改动文件")).toBeTruthy();
     fireEvent.click(within(apply).getByRole("button", { name: "立即运行" }));
     expect(calls).not.toContain("POST /api/v1/operations/strm.generate.apply/run");
     fireEvent.click(await screen.findByRole("button", { name: "确认执行" }));
     await waitFor(() => expect(calls).toContain("POST /api/v1/operations/strm.generate.apply/run"));
+  });
+
+  // 确认框念的是这条作业自己那句说明。整理临时目录会把文件删进回收站，
+  // 说明里没有这件事的话，弹出来的框等于什么都没问。
+  it("整理临时目录的确认框把「删进回收站」念出来", async () => {
+    const calls = renderPage();
+    await screen.findByText("整理 115 临时目录");
+
+    fireEvent.click(within(row("整理 115 临时目录")).getByRole("button", { name: "立即运行" }));
+    expect(calls).not.toContain("POST /api/v1/operations/temp.organize/run");
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText(/删进 115 回收站/)).toBeTruthy();
+    fireEvent.click(dialog.getByRole("button", { name: "确认执行" }));
+    await waitFor(() => expect(calls).toContain("POST /api/v1/operations/temp.organize/run"));
   });
 
   // 前置条件不满足时点了才失败，等于让人替系统试错。置灰之外还要给出路。

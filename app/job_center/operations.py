@@ -32,8 +32,8 @@ class Operation:
     mode: Optional[str] = None
     target_id: Optional[str] = None
     schedulable: bool = False
-    # 会写本地媒体盘或覆盖已有文件。是关于这个作业的事实，不是文案；
-    # 界面据此决定要不要弹二次确认。
+    # 会在数据库之外动真文件——写媒体盘、覆盖已有文件、把文件删进回收站。
+    # 是关于这个作业的事实，不是文案；界面据此决定要不要弹二次确认。
     danger: bool = False
     # 前置条件。目前只有 telegram：没登录的话点了也只会失败。
     requires: Optional[str] = None
@@ -59,8 +59,11 @@ OPERATIONS: Tuple[Operation, ...] = (
     ),
     # 执行这一条不带 mode：它已经在 automation_schedule 里定时跑着，历史的
     # job_run 也都是这个三元组。给它补一个 mode 会把「上次执行」断在今天。
+    # danger 是它删东西：输掉的那份进 115 回收站，被顶替的那份连本地
+    # .strm/.nfo 一起删。定时跑不问，手动点了要问一句——现在旁边就有预演，
+    # 拿不准的人有地方去，二次确认才不只是一道多余的门。
     Operation(
-        id="temp.organize", group="maintenance", schedulable=True,
+        id="temp.organize", group="maintenance", schedulable=True, danger=True,
         kind="temp_organize", target_id="all",
     ),
     Operation(

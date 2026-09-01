@@ -1209,9 +1209,13 @@ def test_operations_endpoint_gates_telegram_actions_on_login(monkeypatch):
         assert items["strm.rebuild"]["available"] is True
         assert items["emby.sync"]["available"] is True
 
-        # 会写盘的两条要自己声明，界面据此决定弹不弹二次确认。
+        # 会动真文件的自己声明，界面据此决定弹不弹二次确认。整理临时目录
+        # 算在里面：它把输掉的那份删进 115 回收站，比覆盖一个 .nfo 更难收回。
         assert items["strm.generate.apply"]["danger"] is True
         assert items["metadata.force"]["danger"] is True
+        assert items["temp.organize"]["danger"] is True
+        # 预演跟它同一个 kind，但一个文件都不动，不该跟着弹确认框。
+        assert items["temp.organize.preview"]["danger"] is False
         assert items["strm.generate.preview"]["danger"] is False
 
         # 只有可定时的那四条带 cron。

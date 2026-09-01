@@ -151,7 +151,7 @@ export const operationLabels: Record<string, { name: string; hint: string }> = {
   },
   "temp.organize": {
     name: "整理 115 临时目录",
-    hint: "认领残留文件、和库里的同集比一比，清掉杂项与空目录。",
+    hint: "认领残留文件、和库里的同集比一比，输掉的那份删进 115 回收站，再清掉杂项与空目录。",
   },
   "strm.rebuild": {
     name: "重建 STRM",
