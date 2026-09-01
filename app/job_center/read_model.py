@@ -284,6 +284,67 @@ class JobReadModel:
     def clear_failed(self) -> Dict[str, Any]:
         return self.store.clear_failed()
 
+    # 铃铛只认落了盘的失败——job_run 与 pipeline_task。运行日志是内存里的
+    # 一个 deque，进程重启就空了；让铃铛去数它，重启后「3 条未读」当场变成
+    # 0 条，这个数字被推翻一次，之后就没人再信它。
+    def notifications(self, limit: int = 20) -> Dict[str, Any]:
+        """失败的作业与任务，配一条「读到哪儿了」的水位线。"""
+        bounded = max(1, min(int(limit), 100))
+        read_before = self._notification_watermark()
+        cutoff = self._timestamp(read_before)
+        items = self.list(states=["failed"], limit=bounded)["items"]
+        for item in items:
+            item["unread"] = self._timestamp(item.get("updatedAt")) > cutoff
+        return {
+            "unread": self._unread_count(read_before),
+            "readBefore": read_before,
+            "items": items,
+        }
+
+    def mark_notifications_read(self) -> Dict[str, Any]:
+        """把水位推到当前最新的那条失败上，而不是推到 now()。
+
+        推到 now() 会把「这次请求发出之后、下一次轮询之前」新失败的那条一起
+        标掉。那条从没在任何人眼前出现过，却已经算读过了——铃铛从此对它闭嘴。
+        水位也只进不退：并发的两次标已读，晚到的那次不该把水位拉回去。
+        """
+        newest = self.conn.execute(
+            """SELECT MAX(updated_at) FROM (
+                 SELECT updated_at FROM job_run WHERE state = 'failed'
+                 UNION ALL
+                 SELECT updated_at FROM pipeline_task WHERE state = 'failed'
+               )"""
+        ).fetchone()[0]
+        current = self._notification_watermark()
+        target = max((value for value in (newest, current) if value), default=None)
+        if target and target != current:
+            with self.conn:
+                self.conn.execute(
+                    """UPDATE notification_read_state
+                       SET read_before = ?, updated_at = ? WHERE id = 1""",
+                    (target, iso()),
+                )
+        return {"unread": self._unread_count(target), "readBefore": target}
+
+    def _notification_watermark(self) -> Optional[str]:
+        row = self.conn.execute(
+            "SELECT read_before FROM notification_read_state WHERE id = 1"
+        ).fetchone()
+        return row["read_before"] if row else None
+
+    def _unread_count(self, read_before: Optional[str]) -> int:
+        # 数的是整张表，不是上面截断过的那 20 条。清单只给最近的一屏，未读数
+        # 不能跟着截断——否则第 21 条失败发生时，铃铛上的数字一动不动。
+        watermark = read_before or ""
+        return sum(
+            int(self.conn.execute(
+                f"SELECT COUNT(*) FROM {table} "
+                "WHERE state = 'failed' AND updated_at > ?",
+                (watermark,),
+            ).fetchone()[0])
+            for table in ("job_run", "pipeline_task")
+        )
+
     def list(
         self,
         module: Optional[str] = None,

@@ -271,6 +271,97 @@ def test_clear_failed_removes_only_failed_jobs_and_spares_media(tmp_path):
     assert read_model.clear_failed()["deletedJobs"] == 0
 
 
+def _notification_fixture(tmp_path):
+    connection = database(tmp_path)
+    SubscriptionRepo(connection).add({
+        "id": "bell-sub", "title": "铃铛测试剧", "tmdb_id": 91003,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    })
+    pipeline_store = PipelineStore(connection)
+    store = JobStore(connection)
+    read = JobReadModel(connection, SimpleNamespace(store=pipeline_store), store)
+    return connection, pipeline_store, store, read
+
+
+def test_the_bell_counts_what_failed_since_you_last_looked(tmp_path):
+    """未读是一条水位线，不是一个「失败总数」——看过就不该再响。"""
+
+    connection, pipeline_store, store, read = _notification_fixture(tmp_path)
+    first = enqueue(store, "bell-one")["job"]
+    store.finish(first["id"], "failed", "readtimeout", failure_code="readtimeout")
+    second = enqueue(store, "bell-two")["job"]
+    store.finish(second["id"], "failed", "connecterror", failure_code="connecterror")
+    fine = enqueue(store, "bell-fine")["job"]
+    store.finish(fine["id"], "succeeded", "完成")
+    subscription = SubscriptionRepo(connection).fetch_all()[0]
+    episode, _ = pipeline_store.create_task(subscription, 1, 7)
+    pipeline_store.set_fields(episode["id"], state="failed")
+
+    before = read.notifications()
+    assert before["unread"] == 3
+    # 成功的那条不该进来：铃铛说的是「出事了」，不是「跑过了」。
+    assert {item["id"] for item in before["items"]} == {
+        f"job:{first['id']}", f"job:{second['id']}", f"media:{episode['id']}"
+    }
+    assert all(item["unread"] for item in before["items"])
+
+    read.mark_notifications_read()
+    after = read.notifications()
+    assert after["unread"] == 0
+    # 标已读不是删除：条目还在，只是不再是新的。
+    assert len(after["items"]) == 3
+    assert not any(item["unread"] for item in after["items"])
+
+    later = enqueue(store, "bell-three")["job"]
+    store.finish(later["id"], "failed", "又坏了", failure_code="readtimeout")
+    assert read.notifications()["unread"] == 1
+
+
+def test_marking_read_stops_at_the_newest_thing_it_had_to_show(tmp_path):
+    """水位推到清单里最新那条，不是推到 now()。
+
+    两者的差别就是「点下按钮到页面收到回包」这一小段时间。推到 now()，
+    这段时间里新失败的那条从没在任何人眼前出现过，却已经算读过了。
+    """
+
+    connection, _pipeline_store, store, read = _notification_fixture(tmp_path)
+    seen = enqueue(store, "bell-seen")["job"]
+    store.finish(seen["id"], "failed", "看见了", failure_code="readtimeout")
+    newest = store.get(seen["id"])["updated_at"]
+
+    assert read.mark_notifications_read()["readBefore"] == newest
+
+    # 水位与 now() 之间的那一瞬：这条失败发生在点击之后，必须还是未读。
+    missed = enqueue(store, "bell-missed")["job"]
+    store.finish(missed["id"], "failed", "错过了", failure_code="readtimeout")
+    with connection:
+        connection.execute(
+            "UPDATE job_run SET updated_at = ? WHERE id = ?",
+            (
+                iso(datetime.fromisoformat(newest) + timedelta(milliseconds=1)),
+                missed["id"],
+            ),
+        )
+    assert read.notifications()["unread"] == 1
+
+
+def test_the_watermark_never_slides_back(tmp_path):
+    """没有新失败时再标一次已读，水位不动——也不该把它拉回到更早的时刻。"""
+
+    connection, _pipeline_store, store, read = _notification_fixture(tmp_path)
+    failed = enqueue(store, "bell-still")["job"]
+    store.finish(failed["id"], "failed", "坏了", failure_code="readtimeout")
+    settled = read.mark_notifications_read()["readBefore"]
+
+    read.clear_failed()
+    # 一条失败都不剩，MAX(updated_at) 是 NULL，水位保持在原处。
+    assert read.mark_notifications_read()["readBefore"] == settled
+    assert read.notifications() == {
+        "unread": 0, "readBefore": settled, "items": []
+    }
+
+
 def test_function_mapping_groups_pipeline_stages_and_system_jobs(tmp_path):
     connection = database(tmp_path)
     store = JobStore(connection)

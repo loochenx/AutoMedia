@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 import app.main as main
 import app.routes.integrations as integration_routes
+import app.routes.notifications as notification_routes
 import app.routes.product as product_routes
 from app.domain import TaskState
 from app.runtime import AppServices
@@ -48,6 +49,7 @@ def test_management_read_models_and_validation_branches(monkeypatch):
             "/api/v1/jobs/summary",
             "/api/v1/jobs",
             "/api/v1/jobs/track",
+            "/api/v1/notifications",
             "/api/v1/drives",
             "/api/v1/drives/115/risk-status",
             "/api/v1/servers",
@@ -110,6 +112,73 @@ def test_management_read_models_and_validation_branches(monkeypatch):
         assert client.get("/api/v1/telegram/index/status").status_code == 200
     finally:
         client.__exit__(None, None, None)
+
+
+def test_a_dead_lane_is_the_one_failure_no_page_can_show(monkeypatch):
+    """作业停了，每一页看起来都跟「闲着」一模一样，只有这里说得出来。"""
+
+    monkeypatch.setenv("MEDIAAUTO_DISABLE_WORKER", "false")
+    running = SimpleNamespace(done=lambda: False)
+    stopped = SimpleNamespace(done=lambda: True)
+    services = SimpleNamespace(
+        pipeline=SimpleNamespace(worker_task=running, scheduler_task=running),
+        jobs=SimpleNamespace(worker_tasks={
+            "system": [running], "resources": [stopped], "sync": [],
+        }),
+    )
+    assert notification_routes._halted_workers(services) == ["资源作业", "同步作业"]
+
+    services.pipeline.scheduler_task = None
+    assert "定时调度" in notification_routes._halted_workers(services)
+
+    # 显式关掉 worker 的部署（测试环境就是一个）不该天天报「执行器已停止」。
+    monkeypatch.setenv("MEDIAAUTO_DISABLE_WORKER", "true")
+    assert notification_routes._halted_workers(services) == []
+
+
+def test_notifications_separate_what_happened_from_what_is_wrong(monkeypatch):
+    """事件计未读，现状不计——否则熔断的二十分钟里红点一直亮着。"""
+
+    drive_id = f"bell-{uuid.uuid4()}"
+    main.services.db_cloud_repo.add({
+        "id": drive_id,
+        "name": "铃铛测试 115",
+        "kind": "pan115",
+        "is_default": False,
+        "configs": {"cookie": "UID=test"},
+    })
+    main.services.api_fallback_conn.execute(
+        """INSERT INTO pan115_runtime_state (drive_id, credential_valid, updated_at)
+           VALUES (?, 0, ?)
+           ON CONFLICT(drive_id) DO UPDATE SET credential_valid = 0""",
+        (drive_id, "2026-09-01T00:00:00+00:00"),
+    )
+    main.services.api_fallback_conn.commit()
+    client, headers = _client(monkeypatch)
+    try:
+        def invalid_cookie(payload):
+            return any(
+                item["id"] == f"pan115:{drive_id}:credential"
+                and item["tone"] == "danger"
+                for item in payload["conditions"]
+            )
+
+        assert invalid_cookie(client.get("/api/v1/notifications").json())
+
+        assert client.post("/api/v1/notifications/read").status_code == 403
+        marked = client.post("/api/v1/notifications/read", headers=headers)
+        assert marked.status_code == 200
+        assert marked.json()["unread"] == 0
+
+        # 标已读清掉的是「发生过的事」。Cookie 还是失效的，这条现状标不掉——
+        # 它得等 Cookie 真的换了才消失，未读数也从来没算过它。
+        after = client.get("/api/v1/notifications").json()
+        assert after["unread"] == 0
+        assert invalid_cookie(after)
+        assert client.get("/api/v1/notifications?limit=0").status_code == 422
+    finally:
+        client.__exit__(None, None, None)
+        main.services.db_cloud_repo.delete(drive_id)
 
 
 def test_pan115_multi_app_capability_probe_and_explicit_transfer_test(monkeypatch):

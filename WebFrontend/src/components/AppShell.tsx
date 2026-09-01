@@ -17,6 +17,7 @@ import { NavLink, useLocation } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import { ConnectionAlert } from "./ConnectionAlert";
 import { GlobalProgress } from "./GlobalProgress";
+import { NotificationBell, NotificationPanel, unreadLabel, useNotifications } from "./NotificationBell";
 
 const groups = [
   {
@@ -113,6 +114,10 @@ function NavItems({ close }: { close?: () => void }) {
 export function AppShell({ children }: { children: ReactNode }) {
   const { logout } = useAuth();
   const [more, setMore] = useState(false);
+  // 面板由外壳挂一次，两个铃铛按钮都只负责把它打开——见 NotificationBell
+  // 里那段注释：抽屉一关，挂在抽屉里的面板会跟着卸载。
+  const [notifications, setNotifications] = useState(false);
+  const unread = useNotifications().data?.unread || 0;
   // Collapsing is a per-machine preference -- a 13" laptop wants the 160px
   // back, a desktop does not -- so it is remembered locally rather than saved
   // with the account settings.
@@ -159,6 +164,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <strong>MediaAuto</strong>
         </div>
         <nav><NavItems /></nav>
+        <NotificationBell onOpen={() => setNotifications(true)} />
         <button
           className="sidebar-toggle"
           onClick={toggleSidebar}
@@ -190,11 +196,14 @@ export function AppShell({ children }: { children: ReactNode }) {
           ref={moreButton}
           className={more ? "active" : ""}
           aria-expanded={more}
-          aria-label="更多导航"
+          aria-label={unreadLabel("更多导航", unread)}
           onClick={() => (more ? closeMore() : setMore(true))}
         >
           {more ? <X size={19} /> : <Menu size={19} />}
           <span>更多</span>
+          {/* 手机上铃铛在抽屉里，关着的时候没有任何地方能说「有事发生了」。
+              红点打在开抽屉的这个按钮上，未读数进它的 aria-label。 */}
+          {unread > 0 && !more && <span className="bell-dot" aria-hidden="true" />}
         </button>
       </nav>
       {more && (
@@ -214,6 +223,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             aria-modal="true"
             aria-label="更多导航"
           >
+            <NotificationBell
+              onOpen={() => { closeMore(); setNotifications(true); }}
+            />
             <NavItems close={closeMore} />
             <button className="logout" onClick={() => void logout()}>
               <LogOut size={17} />
@@ -221,6 +233,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             </button>
           </div>
         </div>
+      )}
+      {notifications && (
+        <NotificationPanel onClose={() => setNotifications(false)} />
       )}
     </div>
   );

@@ -18,6 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.routes.integrations import create_router as integrations_router
 from app.routes.jobs import create_router as jobs_router
+from app.routes.notifications import create_router as notifications_router
 from app.routes.product import create_router as product_router
 from app.routes.resources import create_router as resources_router
 from app.routes.settings import create_router as settings_router
@@ -650,6 +651,7 @@ async def logs(
 app.include_router(product_router(services))
 app.include_router(resources_router(services))
 app.include_router(jobs_router(services))
+app.include_router(notifications_router(services))
 app.include_router(integrations_router(services))
 app.include_router(settings_router(services))
 app.include_router(telegram_router(services))
