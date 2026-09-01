@@ -163,7 +163,7 @@ describe("订阅详情的页头", () => {
       .toEqual(["缺集核对"]);
     expect(header.querySelector(".more-menu")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
     const items = screen.getAllByRole("menuitem");
     expect(items.map((node) => node.querySelector("span")?.firstChild?.textContent))
       .toEqual(["资源刷新", "手动补集", "重跑整条订阅", "归档"]);

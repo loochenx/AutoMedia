@@ -57,7 +57,7 @@ describe("115 网盘面板", () => {
     renderPanel([drive]);
     expect(await screen.findByText("我的115网盘")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作：我的115网盘" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "转存/离线测试" }));
 
     expect(prompt).not.toHaveBeenCalled();
@@ -87,7 +87,7 @@ describe("115 网盘面板", () => {
     expect(screen.queryByRole("button", { name: "删除" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "转存/离线测试" })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作：我的115网盘" }));
     expect(screen.getByRole("menuitem", { name: "转存/离线测试" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "删除" })).toBeInTheDocument();
   });
@@ -96,7 +96,7 @@ describe("115 网盘面板", () => {
     renderPanel([{ ...drive, cookieConfigured: false }]);
     expect(await screen.findByText("我的115网盘")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作：我的115网盘" }));
     expect(screen.getByRole("menuitem", { name: "转存/离线测试" })).toBeDisabled();
     expect(screen.getByRole("menuitem", { name: "删除" })).toBeEnabled();
   });

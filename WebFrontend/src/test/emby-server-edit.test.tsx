@@ -44,7 +44,7 @@ describe("Emby 服务器编辑", () => {
     renderPanel();
     expect((await screen.findAllByText("FnEmby")).length).toBeGreaterThan(0);
 
-    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作：FnEmby" }));
     expect(screen.getByRole("menuitem", { name: "编辑" })).toBeEnabled();
     expect(screen.getByRole("menuitem", { name: "删除" })).toBeInTheDocument();
   });
@@ -53,7 +53,7 @@ describe("Emby 服务器编辑", () => {
     const fetchMock = renderPanel();
     expect((await screen.findAllByText("FnEmby")).length).toBeGreaterThan(0);
 
-    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作：FnEmby" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
 
     const dialog = screen.getByRole("dialog", { name: "编辑 FnEmby" });

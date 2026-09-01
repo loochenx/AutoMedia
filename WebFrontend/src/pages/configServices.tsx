@@ -132,7 +132,7 @@ export function Drives() {
                     return result;
                   }, (result) => result?.credentialValid === false ? "115 Cookie 已失效" : result?.ok === false ? "115 接口不可用" : "连接正常")}>测试账号</button>
                   {/* 这两条都不是日常操作：一条会向 115 提交真实任务，一条不可逆。 */}
-                  <MoreMenu items={[
+                  <MoreMenu label={`更多操作：${drive.name}`} items={[
                     {
                       key: "transfer",
                       label: "转存/离线测试",
@@ -206,7 +206,7 @@ export function Emby() {
                 <div><strong>{server.name}</strong><p>{server.url}</p></div>
                 <Status value={server.apiKeyConfigured ? "ok" : "warning"} label={server.apiKeyConfigured ? "凭证已配置" : "缺少 API Key"} />
                 {/* 删除和 115 那边一样收进溢出菜单，别和日常按钮并排。 */}
-                <MoreMenu items={[{
+                <MoreMenu label={`更多操作：${server.name}`} items={[{
                   key: "edit",
                   label: "编辑",
                   disabled: action.busy,
@@ -508,7 +508,9 @@ export function TelegramChannels() {
                       return result;
                     }, channel.enabled ? "已停用" : "已启用")}>{channel.enabled ? "停用" : "启用"}</button>
                     <button disabled={action.busy || !channel.enabled} onClick={() => void action.run(() => post("/api/v1/telegram/sync", { channelId: channel.id, mode: "incremental" }), "同步已开始")}>同步</button>
-                    <MoreMenu items={[{
+                    <MoreMenu
+                      label={`更多操作：${channel.title || channel.username || channel.channelId}`}
+                      items={[{
                       key: "remove",
                       label: "移除",
                       danger: true,

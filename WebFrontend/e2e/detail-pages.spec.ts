@@ -158,7 +158,7 @@ test("页头只留缺集核对，其余订阅操作收进更多菜单", async ({
     await expect(header.getByRole("button", { name: label })).toHaveCount(0);
   }
 
-  await header.getByRole("button", { name: "更多" }).click();
+  await header.getByRole("button", { name: "更多操作" }).click();
   const menu = page.getByRole("menu");
   await expect(menu.getByRole("menuitem")).toHaveText([
     /^资源刷新/,

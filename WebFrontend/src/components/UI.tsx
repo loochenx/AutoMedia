@@ -372,9 +372,14 @@ function MoreFilters({ filters }: { filters: FilterSelect[] }) {
  * destructive ones sit here instead of next to the buttons people use daily.
  */
 export function MoreMenu({
-  label = "更多",
+  label = "更多操作",
   items,
 }: {
+  /**
+   * 这个按钮只有图标，`label` 就是它的全名——手机上底栏还有一个写着「更多」的
+   * 导航按钮，同屏两个「更多」读屏分不出谁是谁。列表里一行一个的溢出菜单还要
+   * 再带上是哪一行（「更多操作：将夜」），否则一页能听见五遍同一个名字。
+   */
   label?: string;
   items: Array<{ key: string; label: string; icon?: ReactNode; hint?: string; danger?: boolean; disabled?: boolean; onSelect: () => void }>;
 }) {

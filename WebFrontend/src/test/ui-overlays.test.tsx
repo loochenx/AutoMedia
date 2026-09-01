@@ -46,7 +46,7 @@ describe("MoreMenu", () => {
     render(<MoreMenu items={items} />);
 
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    const trigger = screen.getByRole("button", { name: "更多" });
+    const trigger = screen.getByRole("button", { name: "更多操作" });
     expect(trigger).toHaveAttribute("aria-expanded", "false");
 
     fireEvent.click(trigger);
@@ -58,7 +58,7 @@ describe("MoreMenu", () => {
 
   it("Escape 关闭并把焦点交还给触发按钮", () => {
     render(<MoreMenu items={items} />);
-    const trigger = screen.getByRole("button", { name: "更多" });
+    const trigger = screen.getByRole("button", { name: "更多操作" });
 
     fireEvent.click(trigger);
     expect(screen.getByRole("menuitem", { name: "归档" })).toHaveFocus();
@@ -70,7 +70,7 @@ describe("MoreMenu", () => {
 
   it("方向键在菜单项之间循环", () => {
     render(<MoreMenu items={items} />);
-    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
 
     const [first, second] = screen.getAllByRole("menuitem");
     fireEvent.keyDown(first, { key: "ArrowDown" });
@@ -88,7 +88,7 @@ describe("MoreMenu", () => {
       { key: "c", label: "删除", danger: true, onSelect: vi.fn() },
     ];
     render(<MoreMenu items={withDisabled} />);
-    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
 
     expect(screen.getByRole("menuitem", { name: "转存测试" })).toBeDisabled();
     // 打开时焦点要落在第一个可用项上，停用项拿不到焦点。
@@ -104,7 +104,7 @@ describe("MoreMenu", () => {
   it("点击菜单之外收起", () => {
     render(<><MoreMenu items={items} /><button>别处</button></>);
 
-    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
     expect(screen.getByRole("menu")).toBeInTheDocument();
 
     fireEvent.mouseDown(screen.getByRole("button", { name: "别处" }));

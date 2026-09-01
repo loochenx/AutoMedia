@@ -180,7 +180,7 @@ describe("订阅详情的分集定位", () => {
 
     expect(await screen.findByText("S02E06")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "归档" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "归档" }));
 
     // 菜单项只是把问题摆到页面上，请求要等确认按钮。

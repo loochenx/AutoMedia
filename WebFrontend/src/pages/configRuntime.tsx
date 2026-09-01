@@ -194,8 +194,11 @@ function Field({ label, value, onChange, placeholder }: { label: string; value?:
 function TmdbHostField({ label, value, options, onChange }: { label: string; value?: string | null; options: string[]; onChange: (value: string) => void }) {
   return <label>{label}<select value={value || ""} onChange={(event) => onChange(event.target.value)}>{options.map((option) => <option key={option} value={option}>{tmdbHostLabel(option)}</option>)}</select></label>;
 }
+// 临时目录和媒体目录各有一组按钮，可见文字都是「选择目录」「清除」。挨着看的
+// 时候左边那行标题说明了是哪一个，一个个 Tab 过去就只剩两个同名按钮了——所以
+// 名字里补上是哪个目录。可见文字仍在名字里，label in name 不受影响。
 function CloudPathField({ label, value, disabled, onChoose, onClear }: { label: string; value?: string | null; disabled: boolean; onChoose: () => void; onClear: () => void }) {
-  return <div className="cloud-path-field"><span>{label}</span><strong className={value ? "" : "text-warning"}>{value || "未选择"}</strong><div><button type="button" disabled={disabled} onClick={onChoose}><FolderOpen size={16} />选择目录</button>{value && <button type="button" className="quiet" onClick={onClear}>清除</button>}</div></div>;
+  return <div className="cloud-path-field"><span>{label}</span><strong className={value ? "" : "text-warning"}>{value || "未选择"}</strong><div><button type="button" disabled={disabled} aria-label={`选择目录：${label}`} onClick={onChoose}><FolderOpen size={16} />选择目录</button>{value && <button type="button" className="quiet" aria-label={`清除${label}`} onClick={onClear}>清除</button>}</div></div>;
 }
 // 密钥本身在界面上永远不出现，能说的只有「配没配」——所以它是一行状态，
 // 不是一个输入框。

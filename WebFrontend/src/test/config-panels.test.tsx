@@ -99,7 +99,7 @@ describe("Telegram 频道面板", () => {
     expect(await screen.findByText("资源频道")).toBeInTheDocument();
 
     expect(screen.queryByRole("button", { name: "移除" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作：资源频道" }));
     expect(screen.getByRole("menuitem", { name: "移除" })).toBeInTheDocument();
 
     // 触发搬去了「计划与维护」，统计留在这儿——状态贴着被观察的对象才有用。

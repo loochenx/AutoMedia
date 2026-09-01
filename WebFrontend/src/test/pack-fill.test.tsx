@@ -152,7 +152,7 @@ describe("手动补集", () => {
     renderPage("/subscriptions/sub-1");
 
     expect(await screen.findByText("S01E84")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
     expect(screen.queryByRole("menuitem", { name: "手动补集" })).not.toBeInTheDocument();
   });
 
@@ -179,7 +179,7 @@ describe("手动补集", () => {
     renderPage("/subscriptions/sub-1");
 
     // 补集收进了页头的「更多」——它只在还缺集的时候出现，不该常年占着页头。
-    fireEvent.click(await screen.findByRole("button", { name: "更多" }));
+    fireEvent.click(await screen.findByRole("button", { name: "更多操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "手动补集" }));
     const dialog = await screen.findByRole("dialog", { name: "手动补集 · 还缺 2 集" });
     expect(dialog).toBeInTheDocument();
@@ -287,7 +287,7 @@ describe("手动补集", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(screen.getByTestId("address")).toHaveTextContent("scan=job%3Ascan-1");
 
-    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "手动补集" }));
     // 不再回到「填链接」那一屏。
     expect(await screen.findByRole("button", { name: "转存选中的 1 集" })).toBeInTheDocument();

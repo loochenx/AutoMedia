@@ -109,14 +109,14 @@ describe("侧栏折叠", () => {
 
 describe("移动端更多抽屉", () => {
   function openDrawer() {
-    const trigger = screen.getByRole("button", { name: "更多" });
+    const trigger = screen.getByRole("button", { name: "更多导航" });
     fireEvent.click(trigger);
     return trigger;
   }
 
   it("触发按钮报告展开状态，抽屉是一个有名字的对话框", () => {
     renderShell();
-    const trigger = screen.getByRole("button", { name: "更多" });
+    const trigger = screen.getByRole("button", { name: "更多导航" });
     expect(trigger).toHaveAttribute("aria-expanded", "false");
 
     fireEvent.click(trigger);

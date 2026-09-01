@@ -43,9 +43,12 @@ test.beforeEach(async ({ page }) => {
 test("115 路径只能通过目录选择器设置", async ({ page }) => {
   await page.goto("/settings");
   await expect(page.getByText("未选择", { exact: true })).toHaveCount(2);
-  await expect(page.getByLabel("115 临时目录")).toHaveCount(0);
+  // 这一条要说的是「这个路径没有输入框，只能从选择器里挑」。原来写的是
+  // getByLabel("115 临时目录")，而它是子串匹配——「选择目录：115 临时目录」这个
+  // 按钮名一加上就把它撞红了。改成直说：没有叫这个名字的输入框。
+  await expect(page.getByRole("textbox", { name: "115 临时目录" })).toHaveCount(0);
 
-  await page.getByRole("button", { name: "选择目录" }).first().click();
+  await page.getByRole("button", { name: "选择目录：115 临时目录" }).click();
   await expect(page.getByRole("heading", { name: "选择115 临时目录" })).toBeVisible();
   await expect(page.getByText("家庭 115", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "选择此目录" })).toBeDisabled();

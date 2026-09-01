@@ -184,10 +184,13 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span>{label}</span>
           </NavLink>
         ))}
+        {/* 名字比看到的那两个字长：页头的溢出菜单也叫「更多」，同屏两个读屏分不
+            出谁是谁。「更多导航」含着可见的「更多」，仍满足 label in name。 */}
         <button
           ref={moreButton}
           className={more ? "active" : ""}
           aria-expanded={more}
+          aria-label="更多导航"
           onClick={() => (more ? closeMore() : setMore(true))}
         >
           {more ? <X size={19} /> : <Menu size={19} />}

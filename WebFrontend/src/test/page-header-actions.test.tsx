@@ -26,7 +26,7 @@ const actions: HeaderAction[] = [
 ];
 
 function menuLabels() {
-  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
   return screen.getAllByRole("menuitem").map((item) => item.textContent);
 }
 
@@ -73,6 +73,6 @@ describe("页头操作的折叠规则", () => {
     ]} />);
 
     expect(screen.getByRole("button", { name: "复制链接" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "更多" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "更多操作" })).toBeNull();
   });
 });
