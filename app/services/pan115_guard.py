@@ -11,6 +11,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 import httpx
 
 from app.db import Database
+from app.profiling import TIMINGS, aspan
 
 
 logger = logging.getLogger("pan115.guard")
@@ -256,6 +257,9 @@ class Pan115RequestCoordinator:
                     raise Pan115CircuitOpenError(retry_after)
                 interval = self.WRITE_INTERVAL if item.kind == "write" else self.READ_INTERVAL
                 wait_for = interval - (time.monotonic() - self.last_request_monotonic)
+                # 记 0 也有意义：队列空转时这里本来就不用等，把这些样本算进去
+                # 才知道限速真正拦下了多大比例的时间。
+                TIMINGS.record(f"pan115.wait.{item.kind}", max(0.0, wait_for))
                 if wait_for > 0:
                     await asyncio.sleep(wait_for)
 
@@ -264,7 +268,8 @@ class Pan115RequestCoordinator:
                     self.last_request_monotonic = time.monotonic()
                     self.last_request_at = utcnow()
                     try:
-                        result = await item.operation()
+                        async with aspan(f"pan115.request.{item.kind}"):
+                            result = await item.operation()
                         self._inspect_response(result)
                         self.credential_valid = True
                         break

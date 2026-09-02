@@ -1,0 +1,259 @@
+"""耗时采样的行为约束。
+
+采样本身不能改变业务：关掉时一次都不该记，开着时也不该吞掉被计时代码
+抛出的异常。剩下的用例盯的是两个容易做错的统计口径——滑窗只影响分位数
+不影响累计量，以及迟滞探针的地板值。
+"""
+
+import asyncio
+import time
+from unittest.mock import AsyncMock
+
+from fastapi.testclient import TestClient
+
+import app.main as main
+from app.profiling import (
+    TIMINGS,
+    EventLoopLagProbe,
+    MemoryProbe,
+    SummaryReporter,
+    Timings,
+    _SAMPLE_LIMIT,
+    aspan,
+    memory_probe,
+    span,
+)
+
+
+def test_timer_separates_running_totals_from_the_sliding_window():
+    """累计量看全程，分位数只看最近一段——两者不能互相污染。"""
+    timings = Timings()
+    for value in [0.001] * (_SAMPLE_LIMIT + 50):
+        timings.record("slow", value)
+    timings.record("slow", 9.0)
+
+    timer = timings.snapshot()["timers"]["slow"]
+    # count/total/max 从进程启动起累计，不受滑窗影响。
+    assert timer["count"] == _SAMPLE_LIMIT + 51
+    assert timer["maxSeconds"] == 9.0
+    assert timer["totalSeconds"] > 9.0
+    # 桶计数同理，两个量级各自落桶；空桶不进快照，省得刷屏。
+    assert timer["buckets"]["<10ms"] == _SAMPLE_LIMIT + 50
+    assert timer["buckets"]["5-30s"] == 1
+    assert ">30s" not in timer["buckets"]
+    # 分位数只认最近 _SAMPLE_LIMIT 个样本。
+    assert timer["p50Seconds"] == 0.001
+
+
+def test_snapshot_ranks_by_total_time_so_the_worst_offender_reads_first():
+    timings = Timings()
+    for _ in range(100):
+        timings.record("cheap.but.frequent", 0.001)
+    timings.record("rare.but.expensive", 30.0)
+
+    names = list(timings.snapshot()["timers"])
+    assert names[0] == "rare.but.expensive"
+
+    lines = timings.summary_lines()
+    assert lines[0].startswith("rare.but.expensive ×1")
+    assert "cheap.but.frequent ×100" in lines[1]
+
+
+def test_disabled_sampling_records_nothing_and_still_runs_the_body(monkeypatch):
+    monkeypatch.setattr(TIMINGS, "enabled", False)
+    ran = []
+    with span("ignored"):
+        ran.append("sync")
+    assert ran == ["sync"]
+    assert TIMINGS.snapshot()["timers"].get("ignored") is None
+
+
+def test_a_failing_span_is_still_timed_and_still_raises(monkeypatch):
+    """出错的调用最值得看耗时，不能因为抛异常就不记。"""
+    monkeypatch.setattr(TIMINGS, "enabled", True)
+    TIMINGS.reset()
+
+    async def scenario():
+        try:
+            async with aspan("boom"):
+                await asyncio.sleep(0)
+                raise ValueError("上游拒绝")
+        except ValueError as exc:
+            return str(exc)
+        return None
+
+    assert asyncio.run(scenario()) == "上游拒绝"
+    assert TIMINGS.snapshot()["timers"]["boom"]["count"] == 1
+    TIMINGS.reset()
+
+
+def test_lag_probe_only_reports_blocking_above_the_noise_floor(monkeypatch):
+    """空闲的循环不该产生样本，被同步代码占住的循环必须产生。"""
+    monkeypatch.setattr(TIMINGS, "enabled", True)
+    TIMINGS.reset()
+    probe = EventLoopLagProbe(interval=0.01)
+
+    async def idle():
+        probe.start()
+        await asyncio.sleep(0.1)
+        await probe.stop()
+
+    asyncio.run(idle())
+    assert "loop.lag" not in TIMINGS.snapshot()["timers"]
+
+    async def blocked():
+        probe.start()
+        await asyncio.sleep(0)
+        # 同步 sleep 就是 SQLite 慢查询对事件循环的效果：谁都插不进来。
+        time.sleep(0.08)
+        await asyncio.sleep(0.02)
+        await probe.stop()
+
+    asyncio.run(blocked())
+    lag = TIMINGS.snapshot()["timers"]["loop.lag"]
+    assert lag["count"] >= 1
+    assert lag["maxSeconds"] >= 0.05
+    TIMINGS.reset()
+
+
+def test_probes_are_inert_while_sampling_is_off(monkeypatch):
+    monkeypatch.setattr(TIMINGS, "enabled", False)
+    probe = EventLoopLagProbe(interval=0.01)
+    reporter = SummaryReporter(interval=0.01)
+
+    async def scenario():
+        probe.start()
+        reporter.start()
+        assert probe.task is None
+        assert reporter.task is None
+        # 没起来的任务也要能安全地停。
+        await probe.stop()
+        await reporter.stop()
+
+    asyncio.run(scenario())
+
+
+def test_summary_reporter_writes_the_ranking_into_the_run_log(monkeypatch):
+    monkeypatch.setattr(TIMINGS, "enabled", True)
+    TIMINGS.reset()
+    TIMINGS.record("pan115.wait.write", 3.0)
+    reporter = SummaryReporter(interval=0.01)
+    lines = []
+    monkeypatch.setattr(
+        "app.profiling.logger.info",
+        lambda message, *args: lines.append(message % args),
+    )
+
+    async def scenario():
+        reporter.start()
+        await asyncio.sleep(0.05)
+        await reporter.stop()
+
+    asyncio.run(scenario())
+    assert any("pan115.wait.write ×1" in line for line in lines)
+    TIMINGS.reset()
+
+
+def test_timings_api_is_authenticated_and_resettable(monkeypatch):
+    monkeypatch.setattr(TIMINGS, "enabled", True)
+    monkeypatch.setattr(main.services, "bootstrap", AsyncMock())
+
+    async def no_redirect_server():
+        return None
+
+    monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
+    with TestClient(main.app) as client:
+        assert client.get("/api/v1/diagnostics/timings").status_code == 401
+
+        login = client.post(
+            "/api/v1/auth/login", json={"password": "correct-horse-battery-staple"}
+        )
+        assert login.status_code == 200
+        csrf = login.json()["csrfToken"]
+
+        TIMINGS.reset()
+        TIMINGS.record("pipeline.pending_transfer", 2.5)
+        body = client.get("/api/v1/diagnostics/timings").json()
+        assert body["enabled"] is True
+        # 计时器名带点号，不能被 to_camel 之类的字段名转换动过。
+        assert body["timers"]["pipeline.pending_transfer"]["count"] == 1
+
+        cleared = client.post(
+            "/api/v1/diagnostics/timings/reset", headers={"X-CSRF-Token": csrf}
+        )
+        assert cleared.status_code == 200
+        assert cleared.json()["timers"] == {}
+        assert cleared.json()["sinceAt"] > body["sinceAt"]
+    TIMINGS.reset()
+
+
+def test_memory_probe_reports_a_trend_not_just_a_number(monkeypatch):
+    """基线是多少不难估，会不会涨才是要查的——序列和增量都得在。"""
+    monkeypatch.setattr(TIMINGS, "enabled", True)
+    probe = MemoryProbe(interval=60.0)
+    readings = iter([100.0, 104.0, 111.0])
+    monkeypatch.setattr(probe, "read_rss_mb", lambda: next(readings))
+    probe.source = "proc"
+
+    assert probe.snapshot() == {"available": False}
+    for _ in range(3):
+        probe.sample()
+
+    snapshot = probe.snapshot()
+    assert snapshot["currentMB"] == 111.0
+    assert snapshot["minMB"] == 100.0
+    assert snapshot["peakMB"] == 111.0
+    assert snapshot["growthMB"] == 11.0
+    assert snapshot["trustworthyTrend"] is True
+    assert len(snapshot["series"]) == 3
+
+
+def test_memory_series_is_bounded_and_keeps_the_newest(monkeypatch):
+    probe = MemoryProbe(interval=1.0)
+    counter = iter(range(MemoryProbe.SERIES_LIMIT + 20))
+    monkeypatch.setattr(probe, "read_rss_mb", lambda: float(next(counter)))
+    probe.source = "proc"
+    for _ in range(MemoryProbe.SERIES_LIMIT + 20):
+        probe.sample()
+
+    snapshot = probe.snapshot()
+    assert len(snapshot["series"]) == MemoryProbe.SERIES_LIMIT
+    assert snapshot["currentMB"] == float(MemoryProbe.SERIES_LIMIT + 19)
+    # 峰值跨越滑窗，不能因为样本被挤掉就忘了。
+    assert snapshot["peakMB"] == float(MemoryProbe.SERIES_LIMIT + 19)
+
+
+def test_high_water_readings_are_flagged_as_an_untrustworthy_trend(monkeypatch):
+    """ru_maxrss 只增不减，拿它当增长曲线读会误判成泄漏。"""
+    probe = MemoryProbe()
+    monkeypatch.setattr(probe, "read_rss_mb", lambda: 90.0)
+    probe.source = "maxrss"
+    probe.sample()
+    assert probe.snapshot()["trustworthyTrend"] is False
+
+
+def test_memory_probe_survives_a_platform_without_any_reading(monkeypatch):
+    probe = MemoryProbe()
+    monkeypatch.setattr(probe, "read_rss_mb", lambda: None)
+    assert probe.sample() is None
+    assert probe.snapshot() == {"available": False}
+
+
+def test_timings_api_carries_the_memory_trend(monkeypatch):
+    monkeypatch.setattr(TIMINGS, "enabled", True)
+    monkeypatch.setattr(main.services, "bootstrap", AsyncMock())
+
+    async def no_redirect_server():
+        return None
+
+    monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
+    with TestClient(main.app) as client:
+        client.post(
+            "/api/v1/auth/login", json={"password": "correct-horse-battery-staple"}
+        )
+        body = client.get("/api/v1/diagnostics/timings").json()
+        # lifespan 起了探针，第一个点在启动时就采了。
+        assert body["memory"]["available"] is True
+        assert body["memory"]["currentMB"] > 0
+    memory_probe.series.clear()
+    TIMINGS.reset()

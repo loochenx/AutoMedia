@@ -18,6 +18,7 @@ from app.domain import (
     TaskState,
 )
 from app.pipeline_store import iso, utcnow
+from app.profiling import aspan
 from app.services.pan115 import (
     Pan115AccessCodeError,
     Pan115ShareInvalidError,
@@ -641,18 +642,29 @@ class JobCenter:
             "resource_prewarm", "subscription_resource_refresh", "pansou_search",
             "resource_link_check", "resource_permanent_recheck", "subscription_restart",
         }
-        if job["kind"] in pansou_kinds:
-            async with self._pansou_lock:
+        # 计时分两层：外层是这类作业端到端花了多久，内层单独把等进程级锁
+        # 的时间摘出来。两者差得远就说明慢在跨 lane 抢锁，而不是作业本身。
+        async with aspan(f"job.{job['kind']}"):
+            if job["kind"] in pansou_kinds:
+                async with aspan("lock.pansou"):
+                    await self._pansou_lock.acquire()
+                try:
+                    await handler(job)
+                finally:
+                    self._pansou_lock.release()
+            elif job["kind"] in {
+                "telegram_sync", "telegram_recent_index", "telegram_access_code_backfill",
+                "telegram_access_code_reconcile",
+                "telegram_index_clear",
+            }:
+                async with aspan("lock.telegram"):
+                    await self._telegram_lock.acquire()
+                try:
+                    await handler(job)
+                finally:
+                    self._telegram_lock.release()
+            else:
                 await handler(job)
-        elif job["kind"] in {
-            "telegram_sync", "telegram_recent_index", "telegram_access_code_backfill",
-            "telegram_access_code_reconcile",
-            "telegram_index_clear",
-        }:
-            async with self._telegram_lock:
-                await handler(job)
-        else:
-            await handler(job)
 
     async def _telegram_recent_index(self, job: Dict[str, Any]) -> None:
         metadata = _json(job["metadata_json"])

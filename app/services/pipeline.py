@@ -22,6 +22,7 @@ from app.domain import (
 )
 from app.config import CredentialStore
 from app.pipeline_store import PipelineStore, SnapshotStore, iso, utcnow
+from app.profiling import aspan
 from app.resource_catalog import PERMANENT_SHARE_CODES, ResourceCatalog
 from app.services.pansou import PansouSearchEngine, PansouSearchError
 from app.services.library_sync import EmbyLibrarySyncService
@@ -314,22 +315,25 @@ class PipelineEngine:
 
     async def process(self, task: Dict[str, Any]) -> None:
         state = TaskState(task["state"])
-        if state == TaskState.PENDING_SEARCH:
-            await self._search(task)
-        elif state == TaskState.PENDING_TRANSFER:
-            await self._submit_transfer(task)
-        elif state == TaskState.TRANSFERRING:
-            await self._confirm_transfer(task)
-        elif state == TaskState.PENDING_ORGANIZE:
-            await self._organize(task)
-        elif state == TaskState.PENDING_STRM:
-            await self._generate_strm(task)
-        elif state == TaskState.PENDING_EMBY:
-            await self._request_emby(task)
-        elif state == TaskState.AWAITING_EMBY:
-            await self._confirm_emby(task)
-        else:
-            self.store.release(task["id"])
+        # 按进入时的状态计时，不是按推进后的状态：这里量的是「从这个状态
+        # 往前走一步要多久」，一部剧集会在各状态上分别累计。
+        async with aspan(f"pipeline.{state.value}"):
+            if state == TaskState.PENDING_SEARCH:
+                await self._search(task)
+            elif state == TaskState.PENDING_TRANSFER:
+                await self._submit_transfer(task)
+            elif state == TaskState.TRANSFERRING:
+                await self._confirm_transfer(task)
+            elif state == TaskState.PENDING_ORGANIZE:
+                await self._organize(task)
+            elif state == TaskState.PENDING_STRM:
+                await self._generate_strm(task)
+            elif state == TaskState.PENDING_EMBY:
+                await self._request_emby(task)
+            elif state == TaskState.AWAITING_EMBY:
+                await self._confirm_emby(task)
+            else:
+                self.store.release(task["id"])
 
     async def reconcile_all(self, sync_emby: bool = False) -> Dict[str, int]:
         if sync_emby:

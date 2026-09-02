@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.routes.diagnostics import create_router as diagnostics_router
 from app.routes.integrations import create_router as integrations_router
 from app.routes.jobs import create_router as jobs_router
 from app.routes.notifications import create_router as notifications_router
@@ -25,6 +26,7 @@ from app.routes.settings import create_router as settings_router
 from app.routes.telegram import create_router as telegram_router
 from app.config import AppPaths, env_setting
 from app.log_buffer import log_buffer_handler
+from app.profiling import lag_probe, memory_probe, summary_reporter
 from app.runtime import ServiceProxy
 from app.security import SAFE_METHODS, SecurityManager, apply_security_headers, redact_sensitive
 from app.services import emby_direct, playback_proxy
@@ -400,9 +402,17 @@ async def lifespan(_app: FastAPI):
     _configure_file_logging()
     await services.bootstrap()
     await redirect_supervisor.start()
+    # 迟滞探针要在所有后台循环起来之后才开始量，否则会把 bootstrap 期间
+    # 一次性的迁移和建表算成日常阻塞。
+    lag_probe.start()
+    memory_probe.start()
+    summary_reporter.start()
     try:
         yield
     finally:
+        await summary_reporter.stop()
+        await memory_probe.stop()
+        await lag_probe.stop()
         await redirect_supervisor.stop()
         await services.close()
         await Pan115GuardRegistry.close_all()
@@ -655,6 +665,7 @@ app.include_router(notifications_router(services))
 app.include_router(integrations_router(services))
 app.include_router(settings_router(services))
 app.include_router(telegram_router(services))
+app.include_router(diagnostics_router(services))
 
 frontend_root = Path(__file__).resolve().parent.parent / "WebFrontend"
 frontend = (
