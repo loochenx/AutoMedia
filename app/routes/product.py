@@ -934,7 +934,7 @@ def create_router(services: Any) -> APIRouter:
             status = services.telegram_source.account_state().get("status")
         except Exception:
             return False
-        return status in ("authorized", "completed")
+        return services.telegram_source.is_logged_in(status)
 
     @router.get("/operations")
     async def operations():

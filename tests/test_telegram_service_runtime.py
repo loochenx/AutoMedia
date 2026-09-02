@@ -687,3 +687,25 @@ def test_client_that_cannot_reconnect_is_rebuilt_from_the_session(
     # must not spend another 15s timeout retrying the same dead socket.
     assert dead.connect_calls == 1
     conn.close()
+
+
+def test_a_successful_login_reads_as_logged_in(monkeypatch, tmp_path):
+    """The predicate must accept whatever a real login actually writes.
+
+    Nothing in the codebase ever writes "authorized" — _persist_authorized
+    writes "completed". A check spelled ``status != "authorized"`` was
+    therefore true forever, and the notification bell warned
+    「Telegram 未登录，频道索引已停」 at every poll of a healthy account.
+    """
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    asyncio.run(service._persist_authorized(FakeTelegramClient()))
+
+    status = service.account_state()["status"]
+    assert status == "completed"
+    assert service.is_logged_in(status) is True
+    # The legacy value still reads as logged in; everything else does not.
+    assert service.is_logged_in("authorized") is True
+    for other in ("logged_out", "connecting", "pending", "needs_2fa",
+                  "expired", "failed", None):
+        assert service.is_logged_in(other) is False
+    conn.close()

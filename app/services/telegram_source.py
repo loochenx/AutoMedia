@@ -197,6 +197,17 @@ class TelegramSourceService:
         except (ValueError, TypeError):
             return False
 
+    #: A successful login only ever writes "completed" (see
+    #: ``_persist_authorized``); "authorized" is a legacy value kept so an
+    #: old row still reads as logged in. Nothing writes it any more, which
+    #: is why a check spelled ``status != "authorized"`` was true forever
+    #: and made the bell warn 「Telegram 未登录」 at every poll.
+    LOGGED_IN_STATUSES = frozenset({"authorized", "completed"})
+
+    @classmethod
+    def is_logged_in(cls, status: Any) -> bool:
+        return status in cls.LOGGED_IN_STATUSES
+
     def account_state(self) -> Dict[str, Any]:
         row = self.conn.execute(
             "SELECT * FROM telegram_account_state WHERE id = 1"

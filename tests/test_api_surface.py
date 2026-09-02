@@ -1321,3 +1321,33 @@ def test_dashboard_reports_the_next_scheduled_run(monkeypatch):
         assert client.get("/api/v1/dashboard").json()["nextRun"] is None
     finally:
         client.__exit__(None, None, None)
+
+
+def test_bell_does_not_call_a_logged_in_telegram_account_logged_out():
+    """现状条说的是「现在不对劲」，一条永远为真的现状就是噪音。
+
+    成功登录写的是 "completed"，代码里没有任何地方写过 "authorized"，
+    所以 ``status != "authorized"`` 恒成立——账号好好的，铃铛每次轮询
+    都在喊「Telegram 未登录，频道索引已停」。
+    """
+    from app.services.telegram_source import TelegramSourceService
+
+    def bell(status):
+        services = SimpleNamespace(
+            pipeline=SimpleNamespace(worker_task=None, scheduler_task=None),
+            jobs=SimpleNamespace(worker_tasks={}),
+            db_conn=SimpleNamespace(
+                execute=lambda _sql: SimpleNamespace(fetchall=lambda: [])
+            ),
+            db_cloud_repo=SimpleNamespace(fetch_all=lambda: []),
+            telegram_source=SimpleNamespace(
+                account_state=lambda: {"configured": True, "status": status},
+                is_logged_in=TelegramSourceService.is_logged_in,
+            ),
+        )
+        return [item["id"] for item in notification_routes._conditions(services)]
+
+    assert "telegram" not in bell("completed")
+    assert "telegram" not in bell("authorized")
+    assert "telegram" in bell("logged_out")
+    assert "telegram" in bell("failed")
