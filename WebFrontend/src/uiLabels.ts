@@ -300,6 +300,19 @@ export function sourceLabel(value?: string | null): string {
   return sourceLabels[value] || value;
 }
 
+// 一条链接是什么，和系统拿它做什么，是两句话：这里说前者（115 分享 / 电驴 /
+// 磁力），resourceParts 的 transferLabel 说后者（转存 / 115 离线下载）。贴进
+// 一段消息的时候要先认出手里是什么，才谈得上它会被怎么处理。
+const LINK_KIND_LABELS: Record<string, string> = {
+  share: "115 分享",
+  ed2k: "电驴",
+  magnet: "磁力",
+};
+
+export function linkKindLabel(value?: string | null): string {
+  return LINK_KIND_LABELS[value || ""] || "未知链接";
+}
+
 export function mediaTypeLabel(value?: string | null): string {
   return ({
     tv: "剧集",

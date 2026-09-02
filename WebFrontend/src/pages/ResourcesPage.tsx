@@ -1,13 +1,14 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Ban, CircleCheck, CircleHelp, Database } from "lucide-react";
+import { AlertTriangle, Ban, CircleCheck, CircleHelp, Database, MessageSquarePlus } from "lucide-react";
 import { useEffect } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
-import { Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, Stat, Status } from "../components/UI";
+import { Dialog, Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, Stat, Status } from "../components/UI";
 import { useFilters } from "../hooks";
 import type { CursorPage, ResourceListItem } from "../types";
 import { linkStateLabel, sourceLabel } from "../uiLabels";
 import { detailUrl, legacyDetailUrl } from "./detailNav";
+import { MessageIntakeDialog } from "./messageIntake";
 import { resourceDate, resourceKind, transferLabel } from "./resourceParts";
 
 type ResourceStats = {
@@ -95,11 +96,27 @@ export function ResourcesPage() {
     navigate(detailUrl("/resources", resourceId, params));
   };
 
+  const setAction = (next: string | null) => setParams((current) => {
+    const value = new URLSearchParams(current);
+    if (next) value.set("action", next);
+    else value.delete("action");
+    return value;
+  });
+
   if (legacyId) return <Navigate replace to={legacyDetailUrl("/resources", params)} />;
 
   return (
     <>
-      <PageHeader title="资源检索" />
+      <PageHeader
+        title="资源检索"
+        actions={[{
+          key: "message-intake",
+          label: "从消息补集",
+          icon: <MessageSquarePlus size={16} />,
+          primary: true,
+          onSelect: () => setAction("message"),
+        }]}
+      />
       {telegramUnhealthy && (
         <aside className="global-alert warning" role="alert">
           <AlertTriangle size={18} aria-hidden="true" />
@@ -139,6 +156,19 @@ export function ResourcesPage() {
         loading={list.isFetchingNextPage}
         onMore={list.hasNextPage ? () => void list.fetchNextPage() : undefined}
       />
+      {params.get("action") === "message" && (
+        <Dialog
+          title="从消息补集"
+          // 第一屏要做的就是把消息贴进来，焦点先落在那个框上。
+          initialFocus="#message-text"
+          onClose={() => setAction(null)}
+        >
+          <MessageIntakeDialog
+            onClose={() => setAction(null)}
+            onDone={async () => { await list.refetch(); }}
+          />
+        </Dialog>
+      )}
     </>
   );
 }
