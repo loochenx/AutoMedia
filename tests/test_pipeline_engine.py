@@ -1,4 +1,5 @@
 import asyncio
+import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
 from types import SimpleNamespace
@@ -2381,3 +2382,20 @@ def test_a_stranger_in_our_own_directory_does_not_block_the_episode(tmp_path):
     anonymous = [{"id": "5", "name": "S01E173.mp4", "path": f"{target}/S01E173.mp4"},
                  {"id": "6", "name": "S01E173.4K.mp4", "path": f"{target}/S01E173.4K.mp4"}]
     assert engine._select_discovered_file(task, anonymous, transfer) is None
+
+
+def test_task_event_prune_also_runs_on_a_freshly_booted_machine(
+    tmp_path, monkeypatch
+):
+    """同 JobCenter._pruned_at：0.0 在刚开机的机器上会被读成「刚跑过」。"""
+    conn, engine = engine_for(tmp_path)
+    engine.config.taskEventRetentionDays = 30
+    calls = []
+    engine.store = SimpleNamespace(prune_task_events=lambda days: calls.append(days))
+    monkeypatch.setattr(time, "monotonic", lambda: 12.0)
+
+    engine._prune_task_events_if_due()
+    assert calls == [30]
+    engine._prune_task_events_if_due()
+    assert calls == [30]
+    conn.close()

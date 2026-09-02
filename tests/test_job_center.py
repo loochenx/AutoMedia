@@ -1,5 +1,6 @@
 import sqlite3
 import asyncio
+import time
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -2686,3 +2687,25 @@ def test_unknown_operation_is_rejected_before_anything_is_queued(tmp_path):
     with pytest.raises(KeyError):
         center.enqueue_operation("strm.generate.takeover", "manual")
     assert connection.execute("SELECT COUNT(*) FROM job_run").fetchone()[0] == 0
+
+
+def test_first_prune_runs_on_a_freshly_booted_machine(tmp_path, monkeypatch):
+    """开机后头五分钟也要清理，而 CI 的机器永远处在头五分钟里。
+
+    time.monotonic() 数的是开机以来的秒数，不是纪元时间。拿 0.0 当
+    「还没清理过」的哨兵，在一台刚起来的机器上就等于说「刚清理过」，
+    第一次清理被跳过。本地跑不出来——笔记本的开机时长以天计，这个减法
+    永远够大。CI runner 是新起的虚拟机，`assert [] == [30]` 就是它。
+    """
+    connection = database(tmp_path)
+    center = _cleanup_center(connection, None)
+    calls = []
+    center.store = SimpleNamespace(prune=lambda days: calls.append(days))
+    # 开机 12 秒：一台刚拉起来的 runner。
+    monkeypatch.setattr(time, "monotonic", lambda: 12.0)
+
+    center._prune_if_due()
+    assert calls == [30]
+    # 节流本身仍然成立：紧接着的第二次不跑。
+    center._prune_if_due()
+    assert calls == [30]

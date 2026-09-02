@@ -90,7 +90,10 @@ class JobCenter:
         self.worker_tasks: Dict[str, List[asyncio.Task]] = {}
         self._pansou_lock = asyncio.Lock()
         self._telegram_lock = asyncio.Lock()
-        self._pruned_at: float = 0.0
+        # 不能用 0.0 当「还没清理过」：time.monotonic() 数的是开机以来的
+        # 秒数，一台刚起来的机器读出来就是个小数字，减 0 之后小于间隔，
+        # 于是「从没跑过」被当成「刚跑过」，开机后头五分钟一次都不清。
+        self._pruned_at: float = float("-inf")
         self.closed = False
 
     def start(self) -> None:

@@ -115,7 +115,9 @@ class PipelineEngine:
         self.scheduler_task: Optional[asyncio.Task] = None
         self.closed = False
         self._last_pansou_fetch_at: Optional[datetime] = None
-        self._pruned_events_at: float = 0.0
+        # 同 JobCenter._pruned_at：monotonic() 是开机以来的秒数，0.0 在
+        # 刚开机的机器上会被误读成「刚清理过」。
+        self._pruned_events_at: float = float("-inf")
         self.telegram_source: Any = None
         self.job_center: Any = None
 
