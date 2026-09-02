@@ -204,7 +204,7 @@ export function Emby() {
       </div>
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
-      {servers.isLoading ? <Loading /> : servers.error ? <ErrorState error={servers.error} /> : !configured ? <Empty hint="在「运行设置 → 网络与代理」里填好 Emby 地址，媒体库页才有数据。">尚未配置 Emby</Empty> : (
+      {servers.isLoading ? <Loading /> : servers.error ? <ErrorState error={servers.error} /> : !configured ? <Empty hint={<>在 <Link to="/config?tab=network">网络与代理</Link> 里填好 Emby 地址，媒体库页才有数据。</>}>尚未配置 Emby</Empty> : (
         <>
           <div className="list">
             {servers.data!.map((server) => (
@@ -458,7 +458,7 @@ export function TelegramChannels() {
           </p>
         )}
         {!authorized ? (
-          <Empty hint="频道要用 Telegram 账号去读，先在「Telegram 账号」里扫码登录。">请先登录</Empty>
+          <Empty hint={<>频道要用 Telegram 账号去读，先在 <Link to="/config?tab=telegram">Telegram 账号</Link> 里扫码登录。</>}>请先登录</Empty>
         ) : !channels.data?.length ? (
           <Empty hint="添加频道后，系统会索引里面的分享链接，作为检索资源的补充来源。">还没有频道</Empty>
         ) : (
