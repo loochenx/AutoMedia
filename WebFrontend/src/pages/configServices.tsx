@@ -171,12 +171,12 @@ export function Drives() {
         </div>
       )}
       {adding && (
-        <Dialog title="添加 115 网盘" onClose={() => setAdding(false)}>
+        <Dialog title="添加 115 网盘" initialFocus="input" onClose={() => setAdding(false)}>
           <DriveForm onDone={() => { setAdding(false); void refresh(); }} />
         </Dialog>
       )}
       {transferFor && (
-        <Dialog title={`${transferFor.name} · 转存/离线测试`} onClose={() => setTransferFor(null)}>
+        <Dialog title={`${transferFor.name} · 转存/离线测试`} initialFocus="input" onClose={() => setTransferFor(null)}>
           <TransferTestForm drive={transferFor} />
         </Dialog>
       )}
@@ -240,12 +240,12 @@ export function Emby() {
         </>
       )}
       {adding && (
-        <Dialog title="添加 Emby" onClose={() => setAdding(false)}>
+        <Dialog title="添加 Emby" initialFocus="input" onClose={() => setAdding(false)}>
           <ServerForm onDone={() => { setAdding(false); void client.invalidateQueries({ queryKey: ["servers"] }); }} />
         </Dialog>
       )}
       {editing && (
-        <Dialog title={`编辑 ${editing.name}`} onClose={() => setEditing(null)}>
+        <Dialog title={`编辑 ${editing.name}`} initialFocus="input" onClose={() => setEditing(null)}>
           <ServerForm server={editing} onDone={() => { setEditing(null); void client.invalidateQueries({ queryKey: ["servers"] }); }} />
         </Dialog>
       )}
@@ -330,7 +330,7 @@ export function Pansou() {
         <label>服务地址<input value={address} onChange={(event) => setAddress(event.target.value)} /></label>
         <label>Bearer Token<input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder={settings.data?.pansouTokenConfigured ? "留空保留" : "可留空"} /></label>
         <div className="button-row">
-          <button className="primary" disabled={action.busy}>保存 PanSou 配置</button>
+          <button className="primary" disabled={action.busy}>保存设置</button>
           {settings.data?.pansouTokenConfigured && (
             <button type="button" className="danger" disabled={action.busy} onClick={() => confirmation.ask({
               title: "清除 PanSou Token",
@@ -513,7 +513,7 @@ export function TelegramChannels() {
         )}
         <ActionNotice feedback={action.feedback} />
         {addingChannel && (
-          <Dialog title="添加频道" onClose={() => setAddingChannel(false)}>
+          <Dialog title="添加频道" initialFocus="textarea" onClose={() => setAddingChannel(false)}>
             <ChannelForm onDone={() => { setAddingChannel(false); void client.invalidateQueries({ queryKey: ["telegram-channels"] }); }} />
           </Dialog>
         )}
@@ -816,7 +816,7 @@ function TelegramCredentials({ onDone }: { onDone: () => void | Promise<void> })
     }}>
       <label>Telegram API ID<input inputMode="numeric" value={apiId} onChange={(event) => setApiId(event.target.value)} /></label>
       <label>Telegram API Hash<input type="password" value={apiHash} onChange={(event) => setApiHash(event.target.value)} /></label>
-      <button disabled={action.busy || !apiId || !apiHash}>保存凭证</button>
+      <button disabled={action.busy || !apiId || !apiHash}>保存设置</button>
       <ActionNotice feedback={action.feedback} />
     </form>
   );
@@ -869,7 +869,7 @@ export function TelegramBot() {
         <label>Bot Token<input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder={settings.data?.tgBotTokenConfigured ? "留空保留" : "输入 Token"} /></label>
         <label>Chat ID<input value={chat} onChange={(event) => setChat(event.target.value)} /></label>
         <div className="button-row">
-          <button className="primary" disabled={action.busy}>保存</button>
+          <button className="primary" disabled={action.busy}>保存设置</button>
           {settings.data?.tgBotTokenConfigured && (
             <button type="button" className="danger" disabled={action.busy} onClick={() => confirmation.ask({
               title: "清除 Bot Token",
