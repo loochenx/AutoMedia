@@ -285,7 +285,13 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 /* 配置中心的目录竖着排：九个分区横着放在 390pt 上必定溢出，而横向溢出是没
    有提示的——上一版第 4 项只露出一个「T」，第 5 项根本不存在。 */
 .config-layout { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: var(--s-6); align-items: start; }
-.config-nav-toggle { display: none; }
+/* 这条规则必须带上 .config-nav：下面那条 .config-nav button 是 (0,1,1)，
+   比裸类名高一级，而媒体查询不加权重——上一版把边框、底色和 space-between
+   写在 (0,1,0) 的 .config-nav-toggle 上，整条被通用按钮规则吃掉，手机上
+   展开目录的唯一入口就渲染成了一行灰字。 */
+.config-nav .config-nav-toggle { display: none; align-items: center; justify-content: space-between; width: 100%; min-height: 44px; padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); background: var(--raised); color: var(--text); font-size: var(--fs-3); font-weight: 600; text-align: left; }
+.config-nav .config-nav-toggle svg { flex: none; transition: transform 160ms ease; }
+.config-nav.open .config-nav-toggle svg { transform: rotate(180deg); }
 .config-nav-list { display: grid; gap: var(--s-2); }
 .config-nav section { display: grid; gap: var(--s-1); }
 .config-nav section + section { margin-top: var(--s-5); }
@@ -531,7 +537,11 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
    哪句是配置、哪句是进度。选择器要压过 .list-row p，否则这两句一模一样。 */
 .list-row p.channel-index { color: var(--muted-2); font-size: var(--fs-2); font-variant-numeric: tabular-nums; }
 .qr-login { display: grid; justify-items: start; gap: var(--s-5); }.qr-login img { width: 220px; max-width: 100%; border-radius: var(--r-2); background: white; }
-.form-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--s-5); }
+/* auto-fit 会把没有内容的轨道收掉：一个 section 里只有一个 field-group 时，
+   它拿到整幅宽度，而不是占着左半、右半恒空。两个及以上照旧并排。280px 这个
+   下限决定了并排的临界点——表单本身封顶 700px，窄到放不下两个 280 就换行，
+   于是平板上自动变成一列，不必再为它单开一条断点。 */
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: var(--s-5); }
 /* Groups inside a settings form: lifted a step off the panel so each block of
    fields reads as one subject rather than a wall of inputs. */
 .form-section { display: grid; gap: var(--s-4); padding: var(--s-5); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface-2); }
@@ -615,6 +625,7 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 @keyframes global-progress { from { transform: translateX(-100%); } to { transform: translateX(360%); } }
 @media (prefers-reduced-motion: reduce) {
   .global-progress::after { width: 100%; animation: none; background: var(--accent); }
+  .config-nav .config-nav-toggle svg { transition: none; }
 }
 
 .mobile-nav, .mobile-more { display: none; }
@@ -623,6 +634,19 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
   :root { --sidebar: 190px; }
   .main-content { padding-inline: var(--s-6); }
   .media-main { grid-template-columns: minmax(160px, 1fr) auto auto auto; }
+}
+/* 面板最窄的时候不是手机，是平板：主侧栏 190 + 配置目录 190 加上间距吃掉
+   452px，768 宽的 iPad 竖屏只给内容剩三百出头，中文按钮从词中间断开。而
+   700 以下侧栏整个隐藏，面板反而拿回全宽——响应曲线是反的。目录在这里就
+   收进标题，把宽度让给内容。 */
+@media (max-width: 1000px) {
+  /* 目录折进标题里：展开才是一列，收起时只留当前分区那一行。 */
+  .config-layout { grid-template-columns: 1fr; gap: var(--s-5); }
+  .config-nav .config-nav-toggle { display: flex; }
+  .config-nav .config-nav-list { display: none; }
+  .config-nav.open .config-nav-list { display: grid; margin-top: var(--s-3); }
+  /* 展开后是一列可点的行，触控目标向底部导航的 48px 看齐，不再是 36px。 */
+  .config-nav .config-nav-list button { min-height: 44px; }
 }
 @media (max-width: 700px) {
   .sidebar { display: none; }
@@ -637,7 +661,7 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
      into a sheet that rises from the bottom edge. */
   .dialog { width: 100%; max-height: 88vh; margin: auto 0 0; border-width: 1px 0 0; border-radius: var(--r-2) var(--r-2) 0 0; }
   .dialog-body { max-height: calc(88vh - 58px); padding: var(--s-5) var(--s-5) var(--s-6); }
-  .two-column, .form-grid { grid-template-columns: 1fr; }
+  .two-column { grid-template-columns: 1fr; }
   .folder-picker-current, .inline-error { align-items: stretch; flex-direction: column; }.folder-picker-current > button, .inline-error > button { width: 100%; }
   /* 手机上一行一个：两列排下来，最后总有一格是空的。 */
   .filter-bar { display: grid; grid-template-columns: 1fr; }
@@ -646,11 +670,6 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
   .poster-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-4); }
   .media-row { align-items: flex-start; }.media-main { grid-template-columns: 1fr auto; }.media-main > button { grid-column: 1 / -1; }.episode-progress { white-space: normal; }
   .job-card { align-items: stretch; flex-direction: column; }.job-actions { justify-content: flex-end; }
-  /* 手机上目录折进标题里：展开才是一列，收起时只留当前分区那一行。 */
-  .config-layout { grid-template-columns: 1fr; gap: var(--s-5); }
-  .config-nav-toggle { display: flex; align-items: center; justify-content: space-between; width: 100%; border: 1px solid var(--line); border-radius: var(--r-1); background: var(--raised); color: var(--text); font-weight: 600; }
-  .config-nav .config-nav-list { display: none; }
-  .config-nav.open .config-nav-list { display: grid; margin-top: var(--s-3); }
   /* 390px 宽里三列并排，只给文件名剩下一百多像素——而它正是核对时唯一要看的
      东西。集号与状态并成一行，文件独占下面一整行。 */
   .pack-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "pick meta" "file file"; gap: var(--s-3); }
