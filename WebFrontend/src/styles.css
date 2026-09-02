@@ -1,4 +1,8 @@
 :root {
+  /* 只做深色一种外观是有意的，但得说出来：不声明的话浏览器按浅色渲染原生
+     部件——768px 的截图里右边那条白色滚动条就是这么来的，而配置中心还是
+     8 个以上 <select> 的密集区，弹层同样会是浅色。 */
+  color-scheme: dark;
   font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: var(--text);
   background: var(--bg);
@@ -119,6 +123,10 @@ input, select, textarea {
   border-radius: var(--r-1); outline: none; padding: var(--s-4) var(--s-4);
 }
 input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+/* 输入框有设计过的焦点环，按钮和链接却还用浏览器默认的琥珀色——它没进
+   token 体系，而且和 --warning 是同一族颜色，键盘走到一个危险按钮上时读
+   起来像状态而不像焦点。统一到 accent。 */
+button:focus-visible, a:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* 上面那条 width: 100% 是给文本框写的。复选框也吃到了它，之前全靠 flex 收缩才
    没撑满一行——排除掉伪装成开关的那一类，其余复选框就是 16px 见方。 */
 input[type="checkbox"]:not(.switch) { flex: none; width: 16px; height: 16px; padding: 0; accent-color: var(--accent); }
@@ -298,6 +306,10 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .config-nav section + section { margin-top: var(--s-5); }
 .config-nav p { margin: 0 0 var(--s-2); padding-left: var(--s-3); color: var(--muted-2); font-size: var(--fs-1); letter-spacing: 0.08em; }
 .config-nav button { justify-content: flex-start; width: 100%; padding: var(--s-3); border: 0; background: transparent; color: var(--muted); font-size: var(--fs-3); text-align: left; }
+/* 通用的 button:hover 也是 (0,1,1)，和上面那条 .config-nav button 平级，
+   靠后的赢——于是整个目录十个条目一个都没有 hover。带上父类压回来。 */
+.config-nav button:hover { background: var(--well); color: var(--text-2); }
+.config-nav .config-nav-toggle:hover { background: var(--surface-2); }
 .config-nav button.active { background: var(--raised); color: var(--text); font-weight: 600; }
 .config-panel { min-width: 0; }
 
