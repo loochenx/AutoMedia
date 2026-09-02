@@ -1,0 +1,310 @@
+"""从一段消息补集：认出链接、只在选定的订阅里比对、确认之后落到哪里。"""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.config import AppConfig, AppPaths
+from app.db import CloudDriveRepo, Database, MediaServerRepo, SubscriptionRepo
+from app.domain import TaskState
+from app.services.pipeline import PipelineEngine
+
+
+SHARE = "https://115.com/s/swzpack?password=a1b2"
+ED2K = (
+    "ed2k://|file|凡人修仙传.S01E14.2160p.mp4|1234567890"
+    "|ABCDEF0123456789ABCDEF0123456789|/"
+)
+MAGNET = (
+    "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+    "&dn=%E5%87%A1%E4%BA%BA%E4%BF%AE%E4%BB%99%E4%BC%A0.S01E15.mp4"
+)
+MESSAGE = f"""凡人修仙传 第一季 全12集 4K 内嵌
+{SHARE}
+第14集补链 {ED2K}
+第15集补链 {MAGNET}
+"""
+
+
+@pytest.fixture()
+def engine(tmp_path):
+    AppPaths.ROOT = tmp_path
+    AppPaths.DB = tmp_path / "mediaauto.sqlite"
+    AppPaths.CONFIG = tmp_path / "config.json"
+    AppPaths.SECRETS = tmp_path / "secrets.json"
+    AppPaths.SESSION_KEY = tmp_path / ".session-key"
+    AppPaths.TELEGRAM_SESSION = tmp_path / "telegram.session.enc"
+    AppPaths.LOGS = tmp_path / "logs"
+    Database.close_connection()
+    Database.initialize()
+    conn = Database.connect()
+    config = AppConfig(
+        tempDir="/incoming",
+        targetDir="/Media",
+        localMediaRoot=str(tmp_path / "media"),
+        redirectBaseURL="https://media.example.com",
+        pansouAPIAddress="http://pansou.invalid",
+    )
+    built = PipelineEngine(
+        conn, SubscriptionRepo(conn), CloudDriveRepo(conn), MediaServerRepo(conn),
+        config, None, SimpleNamespace(send=AsyncMock()),
+    )
+    built._default_drive = lambda: ({"id": "drive-1", "name": "115"}, None)
+    return built
+
+
+def waiting(engine, *, sub_id, title, kind, season, tmdb, episodes=()):
+    subscription = {
+        "id": sub_id, "title": title, "original_title": title, "tmdb_id": tmdb,
+        "season": season, "kind": kind, "enabled": True, "start_episode": 1,
+        "category": "动漫" if kind == "tv" else "电影", "aliases": "",
+        "first_air_date": "2020-07-25", "release_date": "2023-01-22",
+    }
+    SubscriptionRepo(engine.conn).add(subscription)
+    for pair in (episodes or [(0, 0)]):
+        task, _ = engine.store.create_task(subscription, pair[0], pair[1])
+        engine.store.transition(task["id"], TaskState.SEARCHING, "search", "开始检索")
+        engine.store.transition(
+            task["id"], TaskState.WAITING_RESOURCE, "search", "没有找到资源",
+        )
+    return subscription
+
+
+def series(engine, episodes=((1, 12), (1, 14), (1, 15))):
+    return waiting(
+        engine, sub_id="sub-tv", title="凡人修仙传", kind="tv", season=1,
+        tmdb=111, episodes=episodes,
+    )
+
+
+def movie(engine):
+    return waiting(
+        engine, sub_id="sub-movie", title="流浪地球2", kind="movie", season=None,
+        tmdb=222,
+    )
+
+
+def row_of(preview, transfer_type):
+    return next(
+        row for row in preview["rows"] if row["transferType"] == transfer_type
+    )
+
+
+def test_three_kinds_of_link_in_one_message_are_each_recognised(engine):
+    show = series(engine)
+    preview = engine.preview_message_links(MESSAGE, [show["id"]])
+
+    assert [row["transferType"] for row in preview["rows"]] == [
+        "share", "ed2k", "magnet",
+    ]
+    # 离线链接自己的文件名压过正文里的「全12集」：它只送来它点名的那一集。
+    assert [
+        (fill["season"], fill["episode"])
+        for fill in row_of(preview, "ed2k")["matches"][0]["fills"]
+    ] == [(1, 14)]
+    assert [
+        (fill["season"], fill["episode"])
+        for fill in row_of(preview, "magnet")["matches"][0]["fills"]
+    ] == [(1, 15)]
+    # 分享读不到目录之前说不清哪个文件是哪一集，所以整批缺口都摆出来，
+    # 精确到集的活儿留给确认之后那次扫描。
+    assert len(row_of(preview, "share")["matches"][0]["fills"]) == 3
+
+
+def test_one_message_naming_two_works_reads_each_link_against_its_own_line(engine):
+    show = series(engine)
+    film = movie(engine)
+    mixed = f"""{MESSAGE}另外 流浪地球2 2023 4K https://115.com/s/mvzabc
+"""
+    preview = engine.preview_message_links(mixed, [show["id"], film["id"]])
+    by_url = {row["url"]: row for row in preview["rows"]}
+
+    # 每条链接读它自己那一段，而不是共用整段消息的开头——否则最后这条会自称
+    # 是《凡人修仙传》，电影那一部一个缺口都对不上。
+    movie_share = by_url["https://115.com/s/mvzabc"]
+    assert movie_share["structuredTitle"].endswith("流浪地球2")
+    agreement = {
+        match["title"]: match["titleAgrees"] for match in movie_share["matches"]
+    }
+    # 电影那一部认了它。剧集那一部也还摆着——一条分享读目录之前说不清里头是
+    # 什么，而作用域是人指定的，所以标题对不上只挂提示，不替人否掉。
+    assert agreement == {"流浪地球2": True, "凡人修仙传": False}
+
+    # 而「第14集补链」这样的一行只说了第几集，作品名在上面那行——离线链接照样
+    # 认得出是哪一部，不会平白挂一句「标题对不上」。
+    offline = by_url[ED2K]
+    assert offline["structuredTitle"] == "凡人修仙传 第一季"
+    assert offline["matches"][0]["titleAgrees"] is True
+
+
+def test_the_access_code_is_recognised_but_never_handed_back(engine):
+    show = series(engine)
+    preview = engine.preview_message_links(
+        "凡人修仙传 第一季\n https://115.com/s/swzpack 访问码：9x8y", [show["id"]],
+    )
+    share = row_of(preview, "share")
+    assert share["hasAccessCode"] is True
+    assert "9x8y" not in share["url"]
+    assert "password" not in share["url"]
+
+
+def test_the_scope_has_to_be_named_by_a_person(engine):
+    series(engine)
+    with pytest.raises(ValueError):
+        engine.preview_message_links(MESSAGE, [])
+    with pytest.raises(ValueError):
+        engine.preview_message_links(MESSAGE, ["   "])
+
+
+def test_only_the_chosen_subscriptions_are_compared(engine):
+    series(engine)
+    other = waiting(
+        engine, sub_id="sub-other", title="斗破苍穹", kind="tv", season=1,
+        tmdb=333, episodes=((1, 14),),
+    )
+    preview = engine.preview_message_links(MESSAGE, [other["id"]])
+    # 没选凡人修仙传，它的缺口就不该出现在任何一行里。
+    assert all(
+        match["subscriptionId"] == "sub-other"
+        for row in preview["rows"] for match in row["matches"]
+    )
+
+
+def test_a_title_that_disagrees_is_flagged_and_still_selectable(engine):
+    other = waiting(
+        engine, sub_id="sub-other", title="斗破苍穹", kind="tv", season=1,
+        tmdb=333, episodes=((1, 14),),
+    )
+    preview = engine.preview_message_links(MESSAGE, [other["id"]])
+    hit = row_of(preview, "ed2k")["matches"][0]
+    # 你指名了是哪一部，字符串比不过你——它只挂一句提示，仍然可勾。
+    assert hit["titleAgrees"] is False
+    assert hit["fills"]
+    assert row_of(preview, "ed2k")["state"] == "matched"
+
+
+def test_a_movie_link_finds_the_movie_and_a_season_link_does_not(engine):
+    film = movie(engine)
+    preview = engine.preview_message_links(
+        "流浪地球2 2023 4K\nhttps://115.com/s/mvzabc", [film["id"]],
+    )
+    assert [
+        (fill["season"], fill["episode"])
+        for fill in row_of(preview, "share")["matches"][0]["fills"]
+    ] == [(0, 0)]
+
+    # 同一部电影的订阅，遇到点名了季的链接：那不是它。
+    season_link = engine.preview_message_links(MESSAGE, [film["id"]])
+    assert all(row["state"] == "unmatched" for row in season_link["rows"])
+
+
+def test_a_movie_has_no_gap_once_its_task_left_waiting_resource(engine):
+    film = movie(engine)
+    task = engine.store.list_tasks(subscription_id=film["id"], limit=10)[0]
+    engine.store.transition(task["id"], TaskState.CANCELLED, "search", "手动取消")
+    assert engine.manual_movie_gap(film["id"]) is None
+    # 剧集订阅问「电影缺口」得到的是 None，不是它那一堆分集。
+    assert engine.manual_movie_gap(series(engine)["id"]) is None
+
+
+def test_previewing_writes_nothing(engine):
+    show = series(engine)
+    counts = lambda: [  # noqa: E731
+        engine.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        for table in ("resource_item", "resource_origin", "resource_candidate",
+                      "transfer_job", "job_run")
+    ]
+    before = counts()
+    engine.preview_message_links(MESSAGE, [show["id"]])
+    assert counts() == before
+
+
+def test_confirming_an_offline_link_forces_it_onto_the_chosen_episode(engine):
+    show = series(engine)
+    preview = engine.preview_message_links(MESSAGE, [show["id"]])
+    row = row_of(preview, "magnet")
+    fill = row["matches"][0]["fills"][0]
+
+    result = engine.commit_message_links(MESSAGE, [{
+        "url": row["url"], "subscriptionId": show["id"], "taskIds": [fill["taskId"]],
+    }])
+    assert result["attachedTaskCount"] == 1
+    assert result["scanJobs"] == []
+
+    task = engine.store.get_task(fill["taskId"])
+    assert task["state"] == TaskState.PENDING_TRANSFER.value
+    assert task["forced_candidate_id"]
+    candidate = engine.conn.execute(
+        "SELECT url, source FROM resource_candidate WHERE id = ?",
+        (task["forced_candidate_id"],),
+    ).fetchone()
+    assert candidate["url"] == MAGNET
+    assert candidate["source"] == "人工链接"
+    # 人工链接不进资源目录：它是给这一集选的，不该被推荐给别人。
+    assert engine.conn.execute(
+        "SELECT COUNT(*) FROM resource_item"
+    ).fetchone()[0] == 0
+
+
+def test_a_share_bound_for_a_series_is_handed_to_the_scan(engine):
+    show = series(engine)
+    enqueued = []
+    engine.job_center = SimpleNamespace(
+        enqueue_share_scan=lambda subscription_id, url, source: (
+            enqueued.append((subscription_id, url, source))
+            or {"jobId": "job-1", "state": "queued", "deduplicated": False}
+        ),
+    )
+    preview = engine.preview_message_links(MESSAGE, [show["id"]])
+    result = engine.commit_message_links(MESSAGE, [{
+        "url": row_of(preview, "share")["url"], "subscriptionId": show["id"],
+        "taskIds": [],
+    }])
+    assert result["scanJobs"] == [
+        {"subscriptionId": show["id"], "title": "凡人修仙传", "jobId": "job-1"},
+    ]
+    assert result["attachedTaskCount"] == 0
+    # 访问码从正文里补回链接上，扫描才读得开这个分享。
+    assert enqueued[0][1] == SHARE
+
+
+def test_a_movie_share_is_taken_whole_instead_of_scanned(engine):
+    film = movie(engine)
+    text = "流浪地球2 2023 4K\nhttps://115.com/s/mvzabc 访问码：9x8y"
+    preview = engine.preview_message_links(text, [film["id"]])
+    fill = row_of(preview, "share")["matches"][0]["fills"][0]
+
+    result = engine.commit_message_links(text, [{
+        "url": row_of(preview, "share")["url"], "subscriptionId": film["id"],
+        "taskIds": [fill["taskId"]],
+    }])
+    assert result["scanJobs"] == []
+    task = engine.store.get_task(fill["taskId"])
+    candidate = engine.conn.execute(
+        "SELECT url FROM resource_candidate WHERE id = ?",
+        (task["forced_candidate_id"],),
+    ).fetchone()
+    assert "password=9x8y" in candidate["url"]
+
+
+def test_a_link_that_did_not_come_from_this_message_is_refused(engine):
+    show = series(engine)
+    with pytest.raises(ValueError):
+        engine.commit_message_links(MESSAGE, [{
+            "url": "https://115.com/s/somewhere-else",
+            "subscriptionId": show["id"], "taskIds": ["task-1"],
+        }])
+
+
+def test_an_episode_that_left_waiting_resource_cannot_be_confirmed(engine):
+    show = series(engine)
+    preview = engine.preview_message_links(MESSAGE, [show["id"]])
+    row = row_of(preview, "ed2k")
+    fill = row["matches"][0]["fills"][0]
+    engine.store.transition(fill["taskId"], TaskState.CANCELLED, "search", "手动取消")
+    with pytest.raises(ValueError):
+        engine.commit_message_links(MESSAGE, [{
+            "url": row["url"], "subscriptionId": show["id"],
+            "taskIds": [fill["taskId"]],
+        }])

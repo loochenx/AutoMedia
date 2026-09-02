@@ -248,6 +248,24 @@ class PackCommit(BaseModel):
     selections: List[PackSelection]
 
 
+class MessagePreview(BaseModel):
+    text: str
+    subscriptionIds: List[str]
+
+
+class MessageSelection(BaseModel):
+    url: str
+    subscriptionId: str
+    taskIds: List[str] = []
+
+
+class MessageCommit(BaseModel):
+    # 原文跟着确认一起回来：访问码写在链接旁边的正文里，服务端重新读一遍就
+    # 能把它补回链接上，不用为了这件事把码送进浏览器再送回来。
+    text: str
+    selections: List[MessageSelection]
+
+
 def create_router(services: Any) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
 
@@ -486,6 +504,10 @@ def create_router(services: Any) -> APIRouter:
                 ),
                 "taskCount": task_count,
                 "activeTaskCount": active_count,
+                # 「还缺几集」本来只喂给 status 那个三档结论就丢了。挑订阅的时候
+                # 它才是要看的那个数：一部缺 12 集和一部缺 1 集，排在一起是两件
+                # 不同紧要的事。
+                "missingCount": missing,
             })
             result.append(item)
         return result
@@ -709,6 +731,35 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(409, "这部作品当前没有等待资源的集，不需要补集")
         response.status_code = 202
         return services.jobs.enqueue_share_scan(subscription_id, url, "manual")
+
+    @router.post("/message/preview")
+    async def preview_message(payload: MessagePreview):
+        """读一段消息，说它能补什么。只读，不碰 115，不写任何东西。"""
+
+        try:
+            return services.pipeline.preview_message_links(
+                payload.text, payload.subscriptionIds,
+            )
+        except KeyError:
+            raise HTTPException(404, "订阅不存在") from None
+        except ValueError as exc:
+            raise HTTPException(400, redact_sensitive(str(exc))) from None
+
+    @router.post("/message/commit")
+    async def commit_message(payload: MessageCommit):
+        if not payload.selections:
+            raise HTTPException(400, "没有选择任何链接")
+        try:
+            return services.pipeline.commit_message_links(
+                payload.text,
+                [selection.model_dump() for selection in payload.selections],
+            )
+        except TransferAlreadySubmittedError as exc:
+            raise HTTPException(409, redact_sensitive(str(exc))) from None
+        except KeyError:
+            raise HTTPException(404, "订阅或任务不存在") from None
+        except ValueError as exc:
+            raise HTTPException(400, redact_sensitive(str(exc))) from None
 
     @router.get("/subscriptions/{subscription_id}/pack/scan/{job_id}")
     async def pack_scan_result(subscription_id: str, job_id: str):

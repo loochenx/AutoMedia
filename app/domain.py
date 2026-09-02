@@ -639,6 +639,66 @@ def extract_share_references(
     return references
 
 
+_LINK_TOKEN_RE = re.compile(
+    r"(?:https?://|code115://|ed2k://|magnet:\?)\S+", re.I,
+)
+
+
+def _describing_text(line: str) -> str:
+    """What a line says about a resource once the machinery is taken out.
+
+    A line is left with the words a person wrote -- the title, the season, the
+    episode count.  The link itself and the access code beside it describe
+    nothing: parsed as a title they produce「https://115.com/s/swzabc 访问码:a1b2」,
+    which matches no work and agrees with no subscription.
+    """
+
+    cleaned = _LINK_TOKEN_RE.sub(" ", str(line or ""))
+    cleaned = ACCESS_CODE_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" \t·|-—:：、,，。")
+    return cleaned if len(re.sub(r"[\W_]+", "", cleaned, flags=re.UNICODE)) >= 2 else ""
+
+
+def link_captions(text: str, url: str) -> List[str]:
+    """Every part of a pasted message that might describe one link, best first.
+
+    A channel post is about one work, so the indexer hands the whole caption to
+    the structure parser and is right to.  A message pasted by hand is not
+    bound by that: 「凡人修仙传 …链接… / 另外 流浪地球2 …链接…」 is an ordinary
+    thing to paste, and one shared caption makes the second link claim to be
+    the first work.
+
+    Which candidate is right cannot be settled here -- 「第14集补链」 is the
+    link's own line and describes only the episode, while 「另外 流浪地球2
+    2023」 is also the link's own line and names the work.  So this returns all
+    of them in order of how specific they are, and the caller, which knows
+    which subscriptions the person named, picks the one that agrees.
+    """
+
+    body = str(text or "")
+    lines = body.splitlines()
+    index = next((i for i, line in enumerate(lines) if url in line), None)
+    candidates = []
+    if index is not None:
+        candidates.append(_describing_text(lines[index]))
+        above = lines[:index]
+        # 先找上面最近的一行「只有描述、没有链接」的字——那是最常见的写法：
+        # 作品名单独一行，底下挂着一串链接。再退一步，才轮到带链接的行。
+        candidates.append(next((
+            described for described in (
+                _describing_text(line) for line in reversed(above)
+                if not _LINK_TOKEN_RE.search(line)
+            ) if described
+        ), ""))
+        candidates.append(next((
+            described for described in (
+                _describing_text(line) for line in reversed(above)
+            ) if described
+        ), ""))
+    candidates.append(body[:512])
+    return list(dict.fromkeys(value for value in candidates if value))
+
+
 def extract_resource_references(
     value: Any, carrier: str = "body",
 ) -> List[ResourceLinkReference]:

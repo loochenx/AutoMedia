@@ -12,12 +12,18 @@ from app.domain import (
     MissingEpisodeCalculator,
     TaskState,
     download_link_size,
+    extract_resource_references,
+    link_captions,
+    normalize_share_url,
     normalize_title,
+    parse_download_link_structure,
+    parse_resource_structure,
     resource_access_code,
     resource_share_hash,
     resource_url_hash,
     resource_url_with_access,
     series_ended,
+    transfer_label,
     transfer_type_for_url,
 )
 from app.config import CredentialStore
@@ -2564,6 +2570,271 @@ class PipelineEngine:
             "targetDir": target_dir,
             "episodeCount": len(chosen),
             "fileCount": len(transfer.get("selected_file_ids") or []),
+        }
+
+    def manual_movie_gap(self, subscription_id: str) -> Optional[Dict[str, Any]]:
+        """The one task a hand-pasted movie link is allowed to fill.
+
+        ``manual_pack_gaps`` cannot answer this: it requires season and episode
+        to be present, and a movie task carries neither.  That is why 手动补集
+        has never worked for films -- the entry point checked a list that was
+        empty by construction.  Kept as a sibling rather than folded in, so the
+        per-episode checklist keeps its exact meaning.
+        """
+
+        subscription = self._subscription(subscription_id)
+        if subscription.get("kind") != "movie":
+            return None
+        for task in self.store.list_tasks(subscription_id=subscription_id, limit=100):
+            if task["state"] == TaskState.WAITING_RESOURCE.value:
+                return {
+                    "taskId": task["id"],
+                    "season": 0,
+                    "episode": 0,
+                    "title": subscription.get("title"),
+                }
+        return None
+
+    def _message_link_fills(
+        self,
+        subscription: Dict[str, Any],
+        structure: Any,
+        transfer_type: str,
+    ) -> List[Dict[str, Any]]:
+        """Which of this subscription's gaps one pasted link could fill.
+
+        The two link families are answered with different confidence on
+        purpose:
+
+        A 115 share's real contents are only knowable by reading its directory,
+        which is what 手动补集 already does.  So a share is judged on the season
+        alone and the per-episode question is deferred to that scan -- guessing
+        here would only produce a table the scan then contradicts.
+
+        An offline link is the opposite: it delivers exactly the one file it
+        names, ``parse_download_link_structure`` reads the episode off the
+        link's own filename, and the commit submits it straight to 115.  A file
+        whose name states no episode has nowhere to land, so it fills nothing
+        rather than being guessed into the first gap.
+        """
+
+        target_season = int(subscription.get("season") or 0)
+        if subscription.get("kind") == "movie":
+            # 一个点名了季的链接不会是这部电影。
+            if structure.kind == "tv":
+                return []
+            gap = self.manual_movie_gap(subscription["id"])
+            return [gap] if gap else []
+
+        gaps = self.manual_pack_gaps(subscription["id"])
+        if not gaps:
+            return []
+        if transfer_type == "share":
+            season = int(structure.season or 0)
+            if season and target_season and season != target_season:
+                return []
+            return gaps
+        wanted = {
+            (int(group.season or 0) or target_season, int(episode))
+            for group in structure.coverage_groups
+            for episode in group.episodes
+        }
+        if not wanted:
+            return []
+        return [
+            gap for gap in gaps
+            if (int(gap["season"]), int(gap["episode"])) in wanted
+        ]
+
+    def preview_message_links(
+        self, text: str, subscription_ids: Sequence[str],
+    ) -> Dict[str, Any]:
+        """Read a pasted message and say what it could fill. Reads only.
+
+        Nothing here talks to 115 and nothing is written -- not a resource, not
+        a candidate, not a transfer.  The scope is the subscriptions the person
+        named: matching against the whole library would make「认错作品」a
+        judgement the system makes silently, and that is the only way this
+        feature can go badly wrong.
+        """
+
+        wanted_ids = list(dict.fromkeys(str(value) for value in subscription_ids if str(value or "").strip()))
+        if not wanted_ids:
+            raise ValueError("请先选择要比对的订阅")
+        subscriptions = [self._subscription(value) for value in wanted_ids]
+        references = extract_resource_references(text)
+        rows: List[Dict[str, Any]] = []
+        for reference in references:
+            structure = self._message_link_structure(text, reference, subscriptions)
+            matches = []
+            for subscription in subscriptions:
+                fills = self._message_link_fills(
+                    subscription, structure, reference.transfer_type,
+                )
+                if not fills:
+                    continue
+                matches.append({
+                    "subscriptionId": subscription["id"],
+                    "title": subscription["title"],
+                    "kind": subscription.get("kind"),
+                    "season": int(subscription.get("season") or 0),
+                    # 每一部各自判断标题对不对得上。合成一个全局的布尔值会说
+                    # 谎：一段消息同时命中两部时，另一部对得上并不能替这一部
+                    # 作证——而「贴错了」恰恰是逐部发生的。
+                    "titleAgrees": self._title_agrees(structure, subscription),
+                    "fills": fills,
+                })
+            rows.append({
+                # 回给界面的是分享的身份，不带访问码——normalize_share_url 摘掉
+                # password 一类的参数，ed2k/magnet 原样透传。确认那一步会拿同
+                # 一段原文重新提取，把码在服务端补回去，它一次都不用过网线。
+                "url": normalize_share_url(reference.url),
+                "transferType": reference.transfer_type,
+                "transferLabel": transfer_label(reference.transfer_type),
+                # 访问码只回一个「有没有」。它不回显，和资源库里那条早就移除的
+                # reveal-access 接口是同一个决定。
+                "hasAccessCode": bool(reference.access_code),
+                "structuredTitle": structure.title,
+                "season": structure.season,
+                # 一条链接和你选的每一部都对不上名字：多半是这段消息里夹带的
+                # 别的作品。仍然让勾——是你指名的作用域，不是系统的判断。
+                "titleAgrees": any(match["titleAgrees"] for match in matches),
+                "matches": matches,
+                "state": "matched" if matches else "unmatched",
+            })
+        return {
+            "linkCount": len(rows),
+            "subscriptionCount": len(subscriptions),
+            "rows": rows,
+        }
+
+    def _message_link_structure(
+        self,
+        text: str,
+        reference: Any,
+        subscriptions: Sequence[Dict[str, Any]],
+    ) -> Any:
+        """Read one link against the piece of the message that describes it.
+
+        The channel indexer parses a link against the whole caption because a
+        channel post is about one work.  A pasted message often is not, and a
+        shared caption then makes every link claim the first work in the text.
+
+        Which slice describes a given link cannot be decided by looking at the
+        text alone -- 「第14集补链」 and 「另外 流浪地球2 2023」 are both the
+        link's own line, and only one of them names a work.  The subscriptions
+        settle it: they were named by a person, so the reading that agrees with
+        one of them is the reading that was meant.  Nothing agrees -- a link
+        for something not on the list -- and the most specific slice stands, so
+        the row still says what it saw.
+        """
+
+        parse = (
+            parse_resource_structure if reference.transfer_type == "share"
+            else lambda caption: parse_download_link_structure(caption, reference.url)
+        )
+        structures = [parse(caption) for caption in link_captions(text, reference.url)]
+        return next(
+            (
+                structure for structure in structures
+                if any(
+                    self._title_agrees(structure, subscription)
+                    for subscription in subscriptions
+                )
+            ),
+            structures[0],
+        )
+
+    @staticmethod
+    def _title_agrees(structure: Any, subscription: Dict[str, Any]) -> bool:
+        """Whether the pasted text names the work the person picked.
+
+        Only a hint.  They named the subscription explicitly, so a string
+        comparison does not get to overrule them -- but a paste that landed on
+        the wrong show is worth one line of warning before it is confirmed.
+        """
+
+        haystack = normalize_title(structure.title or "")
+        if not haystack:
+            return False
+        return any(
+            normalize_title(title) and normalize_title(title) in haystack
+            for title in PipelineEngine._titles(subscription)
+        )
+
+    def commit_message_links(
+        self, text: str, selections: Sequence[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Act on the rows a person confirmed, through the paths that exist.
+
+        Nothing new is invented here.  A 115 share bound for a series is handed
+        to the same scan 手动补集 uses, because only that scan can say which
+        file is which episode.  Everything else goes through
+        ``attach_manual_candidate``: task-local, forced past candidate ranking,
+        and deliberately not written to the catalog -- a link chosen for one
+        episode must not be offered to episodes nobody chose it for.
+
+        The original message comes back with the confirmation on purpose.  A
+        115 share is useless without its access code, and the code was written
+        beside the link in prose, not inside it -- re-reading the same text
+        here recovers it without ever having sent it to a browser.
+        """
+
+        references = {
+            normalize_share_url(item.url): item
+            for item in extract_resource_references(text)
+        }
+        scan_jobs: List[Dict[str, Any]] = []
+        attached: List[Dict[str, Any]] = []
+        for selection in selections:
+            url = str(selection.get("url") or "").strip()
+            subscription_id = str(selection.get("subscriptionId") or "").strip()
+            if not url or not subscription_id:
+                raise ValueError("缺少链接或订阅")
+            reference = references.get(normalize_share_url(url))
+            if reference is None:
+                raise ValueError("这条链接不在刚才那段消息里，请重新预览")
+            subscription = self._subscription(subscription_id)
+            transfer_type = reference.transfer_type
+            url = (
+                resource_url_with_access(reference.url, reference.access_code)
+                if transfer_type == "share" else reference.url
+            )
+            if transfer_type == "share" and subscription.get("kind") != "movie":
+                if not self.job_center:
+                    raise ValueError("作业中心未就绪，无法扫描分享链接")
+                job = self.job_center.enqueue_share_scan(subscription_id, url, "manual")
+                scan_jobs.append({
+                    "subscriptionId": subscription_id,
+                    "title": subscription["title"],
+                    "jobId": job["jobId"],
+                })
+                continue
+            task_ids = [
+                str(item) for item in (selection.get("taskIds") or [])
+                if str(item or "").strip()
+            ]
+            if not task_ids:
+                raise ValueError("这一条没有可以补的任务，请重新预览")
+            open_gaps = {
+                gap["taskId"] for gap in (
+                    [self.manual_movie_gap(subscription_id)]
+                    if subscription.get("kind") == "movie"
+                    else self.manual_pack_gaps(subscription_id)
+                ) if gap
+            }
+            for task_id in task_ids:
+                if task_id not in open_gaps:
+                    raise ValueError("这一集已经不在等待资源，请重新预览")
+                self.store.attach_manual_candidate(
+                    task_id, url, subscription["title"],
+                    work_title=subscription.get("title"),
+                )
+                attached.append({"taskId": task_id, "subscriptionId": subscription_id})
+        return {
+            "scanJobs": scan_jobs,
+            "attachedTaskCount": len(attached),
+            "attachedTasks": attached,
         }
 
     def _default_drive(self) -> Tuple[Dict[str, Any], Pan115Client]:

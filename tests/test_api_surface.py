@@ -1351,3 +1351,78 @@ def test_bell_does_not_call_a_logged_in_telegram_account_logged_out():
     assert "telegram" not in bell("authorized")
     assert "telegram" in bell("logged_out")
     assert "telegram" in bell("failed")
+
+
+def test_message_intake_api_previews_then_commits_through_the_existing_paths(monkeypatch):
+    """贴一段消息的两条接口：预览只读，确认走已有的落地路径。"""
+
+    client, headers = _client(monkeypatch)
+    tmdb_id = int(uuid.uuid4().int % 1_000_000_000)
+    magnet = (
+        "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+        "&dn=%E6%8E%A5%E5%8F%A3%E7%94%B5%E5%BD%B1.2024.2160p.mkv"
+    )
+    text = f"接口电影 2024 4K\n{magnet}"
+    try:
+        created = client.post(
+            "/api/v1/subscriptions",
+            headers=headers,
+            json={
+                "title": "接口电影", "tmdbId": tmdb_id, "kind": "movie",
+                "category": "电影",
+            },
+        )
+        subscription_id = created.json()["id"]
+        subscription = next(
+            item for item in main.services.db_subscription_repo.fetch_all()
+            if item["id"] == subscription_id
+        )
+        task, _ = main.services.pipeline.store.create_task(subscription, 0, 0)
+        store = main.services.pipeline.store
+        store.transition(task["id"], TaskState.SEARCHING, "search", "开始检索")
+        store.transition(task["id"], TaskState.WAITING_RESOURCE, "search", "没有资源")
+
+        # 作用域必须由人给出，不回退到全量。
+        assert client.post(
+            "/api/v1/message/preview", headers=headers,
+            json={"text": text, "subscriptionIds": []},
+        ).status_code == 400
+        assert client.post(
+            "/api/v1/message/preview", headers=headers,
+            json={"text": text, "subscriptionIds": ["nope"]},
+        ).status_code == 404
+
+        preview = client.post(
+            "/api/v1/message/preview", headers=headers,
+            json={"text": text, "subscriptionIds": [subscription_id]},
+        )
+        assert preview.status_code == 200
+        row = preview.json()["rows"][0]
+        assert row["transferType"] == "magnet"
+        assert row["matches"][0]["subscriptionId"] == subscription_id
+
+        assert client.post(
+            "/api/v1/message/commit", headers=headers,
+            json={"text": text, "selections": []},
+        ).status_code == 400
+        # 链接得来自刚才那段消息，否则访问码无从补起。
+        assert client.post(
+            "/api/v1/message/commit", headers=headers,
+            json={"text": text, "selections": [{
+                "url": "magnet:?xt=urn:btih:ffffffffffffffffffffffffffffffffffffffff",
+                "subscriptionId": subscription_id, "taskIds": [task["id"]],
+            }]},
+        ).status_code == 400
+
+        commit = client.post(
+            "/api/v1/message/commit", headers=headers,
+            json={"text": text, "selections": [{
+                "url": row["url"], "subscriptionId": subscription_id,
+                "taskIds": [row["matches"][0]["fills"][0]["taskId"]],
+            }]},
+        )
+        assert commit.status_code == 200
+        assert commit.json()["attachedTaskCount"] == 1
+        assert store.get_task(task["id"])["state"] == TaskState.PENDING_TRANSFER.value
+    finally:
+        client.__exit__(None, None, None)
