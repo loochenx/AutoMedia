@@ -1,13 +1,11 @@
 import asyncio
 import hashlib
-import html
 import json
 import logging
 import os
 import re
 import sqlite3
 import time
-import unicodedata
 import uuid
 from contextlib import suppress
 from dataclasses import dataclass
@@ -24,10 +22,16 @@ except ImportError:  # pragma: no cover - the production image installs it.
 
 from app.config import AppConfig, AppPaths, CredentialStore
 from app.domain import (
-    ED2K_LINK_PATTERN, MAGNET_LINK_PATTERN,
-    is_115_share, resource_access_code, resource_share_hash,
+    ACCESS_CODE_RE, URL_BOUNDARY_RE,
+    clean_link_text, extract_resource_references, extract_share_references,
+    is_115_share, resource_share_hash,
+    standalone_access_code, unresolved_115_values,
 )
-from app.domain import transfer_type_for_url
+# The reference itself says nothing about Telegram -- it is a link, a code and
+# where in the message they were found.  It lives in app.domain now so a
+# hand-pasted message reaches exactly the same parser; the old name stays
+# because every call site in this module reads better with it.
+from app.domain import ResourceLinkReference as TelegramShareReference
 from app.pipeline_store import iso, utcnow
 from app.resource_catalog import ResourceCatalog
 from app.security import redact_sensitive
@@ -51,31 +55,6 @@ TG_URL_RE = re.compile(
     r"tg://resolve\?[^\s<>'\"]+|^-100\d+$|^@\w+$",
     re.I,
 )
-SHARE_RE = re.compile(
-    r"(?:https?://)?(?:www\.)?(?:115\.com|115\.cn|115cdn\.com|115p\.com|"
-    r"115cdn\.cn|anxia\.com)/s/[A-Za-z0-9_-]+(?:\?[^\s<>'\"]*)?|code115://[A-Za-z0-9_-]+",
-    re.I,
-)
-# A whitespace-terminated match truncated every ed2k link whose filename holds
-# a space or apostrophe down to "ed2k://|file|A".  The shared patterns anchor
-# on the URI's pipe structure instead, so the same boundaries apply here and in
-# the structure parser.
-DOWNLOAD_RE = re.compile(
-    f"{ED2K_LINK_PATTERN}|{MAGNET_LINK_PATTERN}", re.I,
-)
-URL_BOUNDARY_RE = re.compile(
-    r"(?:https?://|code115://)[^\s<>'\"]+",
-    re.I,
-)
-HOSTED_115_RE = re.compile(
-    r"(?:https?://)?(?:www\.)?(?:115\.com|115\.cn|115cdn\.com|115p\.com|"
-    r"115cdn\.cn|anxia\.com)(?:/[^\s<>'\"]*)?",
-    re.I,
-)
-ACCESS_RE = re.compile(
-    r"(?:提取码|访问码|密码|口令|pwd|password)\s*[:：=]?\s*([A-Za-z0-9]{4,12})",
-    re.I,
-)
 URL_ACCESS_RE = re.compile(
     r"(?i)([?&](?:password|pwd|passcode|access[_-]?code|accesscode|p)=)[^&#\s]+"
 )
@@ -90,14 +69,6 @@ TERMINAL_CHANNEL_ERROR_CODES = {
 }
 
 
-@dataclass(frozen=True)
-class TelegramShareReference:
-    """One normalized 115 share observed in a Telegram message."""
-
-    url: str
-    access_code: Optional[str] = None
-    carrier: str = "body"
-    transfer_type: str = "share"
 
 
 @dataclass(frozen=True)
@@ -1513,100 +1484,29 @@ class TelegramSourceService:
         )
         return entity
 
+    # 这几个都只是转调 app.domain。留着壳是因为本模块内有十几处调用点读起来
+    # 更顺，而且它们曾经是这里的实现——测试和调用方都还按这个名字找。
     @staticmethod
     def _clean_link_text(value: Any) -> str:
-        """Normalize only presentation artifacts; never resolve external URLs."""
-        normalized = unicodedata.normalize("NFKC", html.unescape(str(value or "")))
-        return re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", normalized)
+        return clean_link_text(value)
 
     @classmethod
     def _share_values(cls, value: Any) -> List[str]:
-        return [item.url for item in cls._share_references(value, "body")]
-
-    @staticmethod
-    def _trim_share_url(value: str) -> str:
-        # Telegram captions frequently put a closing punctuation mark right
-        # after a hidden URL.  It is presentation text, not part of the
-        # share/password query.
-        return str(value or "").rstrip("\u3002，；、,.!?！？:：;)]}>")
-
-    @classmethod
-    def _nearby_access_code(
-        cls, clean: str, start: int, end: int, next_start: int,
-        previous_end: int = 0,
-    ) -> Optional[str]:
-        """Find an explicitly-labelled code adjacent to one share only."""
-        direct = resource_access_code(clean[start:end])
-        if direct:
-            return direct
-        after = clean[end:next_start][:96]
-        before = clean[max(previous_end, start - 96):start]
-        match = ACCESS_RE.search(after)
-        if match:
-            return match.group(1)
-        # A code before a link is only unambiguous when it is the final
-        # labelled token immediately before that link.  This prevents the
-        # code belonging to the previous URL from leaking to the next one.
-        match = re.search(
-            rf"{ACCESS_RE.pattern}\s*$", before,
-        )
-        if match:
-            return match.group(1)
-        return None
+        return [item.url for item in extract_share_references(value, "body")]
 
     @classmethod
     def _share_references(
         cls, value: Any, carrier: str,
     ) -> List[TelegramShareReference]:
-        clean = cls._clean_link_text(value)
-        matches = list(SHARE_RE.finditer(clean))
-        url_boundaries = list(URL_BOUNDARY_RE.finditer(clean))
-        references: List[TelegramShareReference] = []
-        for index, match in enumerate(matches):
-            raw = cls._trim_share_url(match.group(0))
-            url = raw if raw.lower().startswith(("http://", "https://", "code115://")) else f"https://{raw}"
-            next_start = len(clean)
-            previous_end = 0
-            for boundary in url_boundaries:
-                if boundary.start() > match.start():
-                    next_start = min(next_start, boundary.start())
-                elif boundary.end() <= match.start():
-                    previous_end = max(previous_end, boundary.end())
-            references.append(TelegramShareReference(
-                url=url,
-                access_code=(
-                    resource_access_code(url)
-                    or cls._nearby_access_code(
-                        clean, match.start(), match.end(), next_start, previous_end,
-                    )
-                ),
-                carrier=carrier,
-                transfer_type="share",
-            ))
-        return references
+        return extract_share_references(value, carrier)
 
     @classmethod
     def _resource_references(cls, value: Any, carrier: str) -> List[TelegramShareReference]:
-        """Extract 115 shares and 115 offline-download URLs together."""
-        references = cls._share_references(value, carrier)
-        clean = cls._clean_link_text(value)
-        for match in DOWNLOAD_RE.finditer(clean):
-            raw = cls._trim_share_url(match.group(0))
-            transfer_type = transfer_type_for_url(raw)
-            if transfer_type not in {"ed2k", "magnet"}:
-                continue
-            references.append(TelegramShareReference(
-                url=raw, carrier=carrier, transfer_type=transfer_type,
-            ))
-        return references
+        return extract_resource_references(value, carrier)
 
     @classmethod
     def _unresolved_115_values(cls, value: Any) -> List[str]:
-        clean = cls._clean_link_text(value)
-        return [
-            match.group(0) for match in HOSTED_115_RE.finditer(clean)
-            if not cls._share_values(match.group(0))
-        ]
+        return unresolved_115_values(value)
 
     @staticmethod
     def _entity_text(text: str, entity: Any) -> str:
@@ -1690,13 +1590,7 @@ class TelegramSourceService:
 
     @classmethod
     def _extract_access_code(cls, text: str) -> Optional[str]:
-        clean = cls._clean_link_text(text)
-        url_spans = [match.span() for match in URL_BOUNDARY_RE.finditer(clean)]
-        for match in ACCESS_RE.finditer(clean):
-            if any(start <= match.start() and match.end() <= end for start, end in url_spans):
-                continue
-            return match.group(1)
-        return None
+        return standalone_access_code(text)
 
     async def _references_with_fallback_code(
         self, client: Any, entity: Any, message: Any, text: str,
@@ -2153,7 +2047,7 @@ class TelegramSourceService:
         ).fetchone()
         record_id = row["id"] if row else str(uuid.uuid4())
         now = iso()
-        excerpt = re.sub(ACCESS_RE, lambda m: m.group(0).replace(m.group(1), "****"), text)
+        excerpt = re.sub(ACCESS_CODE_RE, lambda m: m.group(0).replace(m.group(1), "****"), text)
         excerpt = URL_ACCESS_RE.sub(r"\1[REDACTED]", excerpt)
         excerpt = redact_sensitive(excerpt)[:4096]
         message_date = getattr(message, "date", None)

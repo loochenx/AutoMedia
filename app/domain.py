@@ -1,4 +1,5 @@
 import hashlib
+import html
 import re
 import unicodedata
 from dataclasses import dataclass, replace
@@ -531,6 +532,152 @@ ED2K_LINK_PATTERN = (
     r"(?:[A-Za-z]=[^|\s<>]*\|)*/?"
 )
 MAGNET_LINK_PATTERN = r"magnet:\?[^\s<>'\"]+"
+
+
+# 一条链接从一段文字里被认出来，和这段文字是从 Telegram 抓的还是从人手里
+# 贴进来的没有关系。这几个正则和它们的边界规则原本私有在 telegram_source
+# 里，而 ED2K/MAGNET 的模式一直在这里——同一件事的正则劈成两半，谁改都得
+# 先找齐。搬到一起，Telegram 那边只留 entities / buttons / 按 carrier 去重
+# 这些真正属于它的部分。
+_SHARE_URL_RE = re.compile(
+    r"(?:https?://)?(?:www\.)?(?:115\.com|115\.cn|115cdn\.com|115p\.com|"
+    r"115cdn\.cn|anxia\.com)/s/[A-Za-z0-9_-]+(?:\?[^\s<>'\"]*)?|code115://[A-Za-z0-9_-]+",
+    re.I,
+)
+# A whitespace-terminated match truncated every ed2k link whose filename holds
+# a space or apostrophe down to "ed2k://|file|A".  The shared patterns anchor
+# on the URI's pipe structure instead, so the same boundaries apply here and in
+# the structure parser.
+_DOWNLOAD_LINK_RE = re.compile(f"{ED2K_LINK_PATTERN}|{MAGNET_LINK_PATTERN}", re.I)
+URL_BOUNDARY_RE = re.compile(r"(?:https?://|code115://)[^\s<>'\"]+", re.I)
+_HOSTED_115_RE = re.compile(
+    r"(?:https?://)?(?:www\.)?(?:115\.com|115\.cn|115cdn\.com|115p\.com|"
+    r"115cdn\.cn|anxia\.com)(?:/[^\s<>'\"]*)?",
+    re.I,
+)
+ACCESS_CODE_RE = re.compile(
+    r"(?:提取码|访问码|密码|口令|pwd|password)\s*[:：=]?\s*([A-Za-z0-9]{4,12})",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class ResourceLinkReference:
+    """One normalized resource link observed in a block of text."""
+
+    url: str
+    access_code: Optional[str] = None
+    carrier: str = "body"
+    transfer_type: str = "share"
+
+
+def clean_link_text(value: Any) -> str:
+    """Normalize only presentation artifacts; never resolve external URLs."""
+    normalized = unicodedata.normalize("NFKC", html.unescape(str(value or "")))
+    return re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", normalized)
+
+
+def _trim_link_url(value: str) -> str:
+    # Captions frequently put a closing punctuation mark right after a hidden
+    # URL.  It is presentation text, not part of the share/password query.
+    return str(value or "").rstrip("\u3002，；、,.!?！？:：;)]}>")
+
+
+def nearby_access_code(
+    clean: str, start: int, end: int, next_start: int, previous_end: int = 0,
+) -> Optional[str]:
+    """Find an explicitly-labelled code adjacent to one share only."""
+    direct = resource_access_code(clean[start:end])
+    if direct:
+        return direct
+    after = clean[end:next_start][:96]
+    before = clean[max(previous_end, start - 96):start]
+    match = ACCESS_CODE_RE.search(after)
+    if match:
+        return match.group(1)
+    # A code before a link is only unambiguous when it is the final labelled
+    # token immediately before that link.  This prevents the code belonging to
+    # the previous URL from leaking to the next one.
+    match = re.search(rf"{ACCESS_CODE_RE.pattern}\s*$", before)
+    if match:
+        return match.group(1)
+    return None
+
+
+def extract_share_references(
+    value: Any, carrier: str = "body",
+) -> List[ResourceLinkReference]:
+    """Every 115 share link in ``value``, each with the code written beside it."""
+    clean = clean_link_text(value)
+    matches = list(_SHARE_URL_RE.finditer(clean))
+    url_boundaries = list(URL_BOUNDARY_RE.finditer(clean))
+    references: List[ResourceLinkReference] = []
+    for match in matches:
+        raw = _trim_link_url(match.group(0))
+        url = (
+            raw if raw.lower().startswith(("http://", "https://", "code115://"))
+            else f"https://{raw}"
+        )
+        next_start = len(clean)
+        previous_end = 0
+        for boundary in url_boundaries:
+            if boundary.start() > match.start():
+                next_start = min(next_start, boundary.start())
+            elif boundary.end() <= match.start():
+                previous_end = max(previous_end, boundary.end())
+        references.append(ResourceLinkReference(
+            url=url,
+            access_code=(
+                resource_access_code(url)
+                or nearby_access_code(
+                    clean, match.start(), match.end(), next_start, previous_end,
+                )
+            ),
+            carrier=carrier,
+            transfer_type="share",
+        ))
+    return references
+
+
+def extract_resource_references(
+    value: Any, carrier: str = "body",
+) -> List[ResourceLinkReference]:
+    """Extract 115 shares and 115 offline-download links together.
+
+    An offline link carries no access code: 115 fetches it by hash, and any
+    code standing nearby belongs to a share, not to this.
+    """
+    references = extract_share_references(value, carrier)
+    clean = clean_link_text(value)
+    for match in _DOWNLOAD_LINK_RE.finditer(clean):
+        raw = _trim_link_url(match.group(0))
+        transfer_type = transfer_type_for_url(raw)
+        if transfer_type not in {"ed2k", "magnet"}:
+            continue
+        references.append(ResourceLinkReference(
+            url=raw, carrier=carrier, transfer_type=transfer_type,
+        ))
+    return references
+
+
+def unresolved_115_values(value: Any) -> List[str]:
+    """115 URLs that are not shares -- counted, never followed."""
+    clean = clean_link_text(value)
+    return [
+        match.group(0) for match in _HOSTED_115_RE.finditer(clean)
+        if not extract_share_references(match.group(0))
+    ]
+
+
+def standalone_access_code(value: Any) -> Optional[str]:
+    """A labelled code written in the prose rather than inside a URL."""
+    clean = clean_link_text(value)
+    url_spans = [match.span() for match in URL_BOUNDARY_RE.finditer(clean)]
+    for match in ACCESS_CODE_RE.finditer(clean):
+        if any(start <= match.start() and match.end() <= end for start, end in url_spans):
+            continue
+        return match.group(1)
+    return None
 
 
 _RESOURCE_SEASON_RE = re.compile(r"(?:\bs\s*0*(\d{1,2})\b|第\s*(\d{1,2})\s*季)", re.I)
