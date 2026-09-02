@@ -327,7 +327,7 @@ class TelegramSourceService:
                 self._save_state(status="failed", last_error_code=self.restore_error)
             return False
         async with self._lock:
-            if self.client and await self.client.is_user_authorized():
+            if await self._client_ready():
                 return True
             client = await self._make_client()
             if not await client.is_user_authorized():
@@ -495,9 +495,33 @@ class TelegramSourceService:
             await self.client.disconnect()
             self.client = None
 
+    async def _client_ready(self) -> bool:
+        """Whether ``self.client`` can actually carry a request right now.
+
+        ``is_user_authorized`` caches its verdict, so a client whose socket
+        has already died still answers True without touching the network.
+        Asking about the connection first is what stops a dead client from
+        being handed out to fail every request instantly.
+        """
+        client = self.client
+        if not client or not client.is_connected():
+            return False
+        return bool(await client.is_user_authorized())
+
     async def _authorized_client(self) -> Any:
-        if self.client and await self.client.is_user_authorized():
+        if await self._client_ready():
             return self.client
+        # Telethon stops retrying after ``connection_retries`` attempts and
+        # then stays disconnected for good, so a proxy that blinked once
+        # leaves the client dead until something reconnects it. One
+        # deliberate attempt here is that something; if it fails, fall back
+        # to rebuilding the session from disk.
+        client = self.client
+        if client and not client.is_connected():
+            with suppress(asyncio.TimeoutError, ConnectionError, OSError):
+                await asyncio.wait_for(client.connect(), timeout=15)
+            if await self._client_ready():
+                return self.client
         if await self.restore():
             return self.client
         raise ValueError("Telegram 用户账号未登录")

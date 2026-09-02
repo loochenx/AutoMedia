@@ -49,12 +49,17 @@ class FakeSession:
 
 
 class FakeTelegramClient:
-    def __init__(self, messages=None, authorized=True):
+    def __init__(self, messages=None, authorized=True, connected=True):
         self.messages = list(messages or [])
         self.authorized = authorized
         self.session = FakeSession()
         self.disconnected = False
         self.logged_out = False
+        # Telethon keeps these two facts apart, and so must the fake: a
+        # client can stay "authorized" long after its socket is gone.
+        self.connected = connected
+        self.connect_calls = 0
+        self.connect_fails = False
         self.entity = SimpleNamespace(
             id=123456, title="测试频道", username="media_channel"
         )
@@ -97,8 +102,18 @@ class FakeTelegramClient:
         for message in messages[:limit]:
             yield message
 
+    def is_connected(self):
+        return self.connected
+
+    async def connect(self):
+        self.connect_calls += 1
+        if self.connect_fails:
+            raise ConnectionError("proxy refused the connection")
+        self.connected = True
+
     async def disconnect(self):
         self.disconnected = True
+        self.connected = False
 
     async def log_out(self):
         self.logged_out = True
@@ -465,6 +480,8 @@ def test_auth_restore_two_factor_logout_and_unknown_sync_retry(monkeypatch, tmp_
     assert service.account_state()["displayName"] == "Media Vault"
     assert service.sessions.load() == "serialized-session"
     assert asyncio.run(service._authorized_client()) is client
+    # A live client is used as-is; no reconnect churn on the happy path.
+    assert client.connect_calls == 0
 
     assert asyncio.run(service.submit_2fa("correct-password"))["status"] == "completed"
     with pytest.raises(ValueError, match="两步验证密码错误"):
@@ -626,4 +643,47 @@ def test_qr_start_records_connecting_failure_and_pending_state(
     started = asyncio.run(service.start_qr())
     assert started["status"] == "pending"
     assert service.account_state()["status"] == "pending"
+    conn.close()
+
+
+def test_disconnected_client_is_reconnected_instead_of_handed_out(
+    monkeypatch, tmp_path
+):
+    """A client Telethon gave up on must be revived, not passed along.
+
+    Reproduces the 2026-09-02 outage: the proxy blinked, Telethon exhausted
+    its single reconnect attempt and disconnected, and every sync afterwards
+    failed in 200ms without a single connection attempt — because the cached
+    ``is_user_authorized`` still said True.
+    """
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    client = FakeTelegramClient(connected=False)
+    service.client = client
+    # Rebuilding the session would hide the bug behind a brand new client,
+    # so a reconnect that works must never reach _make_client.
+    rebuild = AsyncMock(side_effect=AssertionError("must not rebuild the client"))
+    monkeypatch.setattr(service, "_make_client", rebuild)
+
+    assert asyncio.run(service._authorized_client()) is client
+    assert client.connect_calls == 1
+    assert client.is_connected() is True
+    rebuild.assert_not_called()
+    conn.close()
+
+
+def test_client_that_cannot_reconnect_is_rebuilt_from_the_session(
+    monkeypatch, tmp_path
+):
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    dead = FakeTelegramClient(connected=False)
+    dead.connect_fails = True
+    service.client = dead
+    service.sessions.save("existing-session")
+    fresh = FakeTelegramClient()
+    monkeypatch.setattr(service, "_make_client", AsyncMock(return_value=fresh))
+
+    assert asyncio.run(service._authorized_client()) is fresh
+    # One attempt on the dead client, then restore() takes over — restore
+    # must not spend another 15s timeout retrying the same dead socket.
+    assert dead.connect_calls == 1
     conn.close()
