@@ -30,8 +30,10 @@ export function useCompactHeader(): boolean {
   return compact;
 }
 
+// warning 是「写成功了，但结果不全对」——TMDB Key 存下了却 ping 不通就是
+// 这一类。用 error 会说谎（东西确实保存了），用 success 也会说谎。
 export type ActionFeedback = {
-  tone: "success" | "error";
+  tone: "success" | "error" | "warning";
   message: string;
 };
 

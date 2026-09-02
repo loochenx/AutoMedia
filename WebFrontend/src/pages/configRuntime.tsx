@@ -4,7 +4,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, patch, post } from "../api";
 import { CloudFolderPicker } from "../components/CloudFolderPicker";
-import { ActionNotice, ErrorState, FormSection, Loading, SwitchField } from "../components/UI";
+import { ActionNotice, ErrorState, FormSection, Loading, SwitchField, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import { tmdbHostLabel, tmdbHostOptions } from "../uiLabels";
 
@@ -41,8 +41,12 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
   const drives = useQuery({ queryKey: ["drives"], queryFn: () => api<any[]>("/api/v1/drives") });
   const [form, setForm] = useState<Record<string, any>>({});
   const [picking, setPicking] = useState<"tempDir" | "targetDir" | null>(null);
+  // 密钥不进 form：form 是 GET 回来的设置文档，而密钥永远不在里面。它只往
+  // 外写，写完就清空。
+  const [tmdbKey, setTmdbKey] = useState("");
   const original = useRef<Record<string, any>>({});
   const action = useActionFeedback();
+  const confirmation = useConfirm();
   useEffect(() => {
     if (!settings.data) return;
     setForm(settings.data);
@@ -54,6 +58,12 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
       .filter((key) => form[key] !== original.current[key])
       .map((key) => [key, form[key]]),
   );
+  // 密钥不参与做差（没有可比的原值），但它和当前页签的改动一起提交，所以
+  // 一起决定「保存设置」亮不亮。
+  const payload = {
+    ...changes,
+    ...(tab === "network" && tmdbKey.trim() ? { tmdbAPIKey: tmdbKey.trim() } : {}),
+  };
   const default115 = drives.data?.find((item) => item.kind === "pan115" && item.isDefault) || drives.data?.find((item) => item.kind === "pan115");
   const canChoose115Folder = Boolean(default115?.cookieConfigured);
   // 改完重定向地址，磁盘上已有的 STRM 还指向旧地址，在重建之前一律播不了。
@@ -68,16 +78,33 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
   };
   const save = async (event: FormEvent) => {
     event.preventDefault();
-    if (!Object.keys(changes).length) return;
-    const changedAddress = "redirectBaseURL" in changes;
+    if (!Object.keys(payload).length) return;
+    const changedAddress = "redirectBaseURL" in payload;
     const result = await action.run(
-      () => patch<any>("/api/v1/settings", changes),
+      () => patch<any>("/api/v1/settings", payload),
       "设置已保存并已重新加载运行配置",
     );
     if (!result) return;
+    setTmdbKey("");
     if (changedAddress) setAddressStale(true);
+    // 后端存下 Key 之后会照这份配置的代理设置真的 ping 一次 TMDB。存成功但
+    // ping 不通是个真结果，不能被一句绿色的「已保存」盖过去。
+    if (result.status === "warning" && result.message) {
+      action.report({ tone: "warning", message: result.message });
+    }
     void settings.refetch();
   };
+  const clearTmdbKey = () => confirmation.ask({
+    title: "清除 TMDB API Key",
+    message: "清除后刮削会全部失败，媒体标题、简介和海报都不再更新。",
+    confirmLabel: "清除 Key",
+    onConfirm: () => void action.run(async () => {
+      const result = await patch<any>("/api/v1/settings", { clearTMDBAPIKey: true });
+      setTmdbKey("");
+      await settings.refetch();
+      return result;
+    }, "TMDB API Key 已清除"),
+  });
   if (settings.isLoading) return <Loading />;
   if (settings.error) return <ErrorState error={settings.error} />;
   return (
@@ -86,7 +113,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
         {tab === "paths" && (
           <PathsTab form={form} set={set} canChoose115Folder={canChoose115Folder} drivesLoading={drives.isLoading} onPick={setPicking} />
         )}
-        {tab === "network" && <NetworkTab form={form} set={set} />}
+        {tab === "network" && <NetworkTab form={form} set={set} tmdbKey={tmdbKey} onTmdbKey={setTmdbKey} onClearTmdbKey={clearTmdbKey} />}
         {tab === "resources" && <ResourcesTab form={form} set={set} />}
         {tab === "retention" && <RetentionTab form={form} set={set} />}
         {addressStale && tab === "paths" && (
@@ -97,9 +124,10 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
         )}
         <div className="form-footer">
           <ActionNotice feedback={action.feedback} />
-          <button className="primary" disabled={action.busy || !Object.keys(changes).length}><Save size={16} />保存设置</button>
+          <button className="primary" disabled={action.busy || !Object.keys(payload).length}><Save size={16} />保存设置</button>
         </div>
       </form>
+      {confirmation.element}
       {picking && (
         <CloudFolderPicker
           label={picking === "tempDir" ? "115 临时目录" : "115 媒体目录"}
@@ -135,7 +163,11 @@ function PathsTab({ form, set, canChoose115Folder, drivesLoading, onPick }: TabP
   );
 }
 
-function NetworkTab({ form, set }: TabProps) {
+function NetworkTab({ form, set, tmdbKey, onTmdbKey, onClearTmdbKey }: TabProps & {
+  tmdbKey: string;
+  onTmdbKey: (value: string) => void;
+  onClearTmdbKey: () => void;
+}) {
   return (
     <>
       <FormSection title="出站代理" hint="供 TMDB、Telegram 等外部请求使用。">
@@ -146,7 +178,28 @@ function NetworkTab({ form, set }: TabProps) {
           这一份没有别处可去，就贴在 TMDB 自己的设置上——就近显示才有用。 */}
       <FormSection title="TMDB 元数据">
         <div className="field-group">
-          <Security label="TMDB API Key" configured={form.tmdbAPIKeyConfigured} />
+          {/* 这里以前只有一行只读状态：界面点名了一个它不让你修的问题。后端
+              一直收 tmdbAPIKey、也一直有 clearTMDBAPIKey，缺的只是入口。密钥
+              仍然不回显——输入框是只写的，填了就换，留空就保持原样。 */}
+          <label>TMDB API Key
+            <input
+              type="password"
+              autoComplete="off"
+              value={tmdbKey}
+              onChange={(event) => onTmdbKey(event.target.value)}
+              placeholder={form.tmdbAPIKeyConfigured ? "留空保留现有 Key" : "在 themoviedb.org 账号设置里申请"}
+            />
+          </label>
+          <p className="form-hint">
+            {form.tmdbAPIKeyConfigured
+              ? "已安全配置。密钥不回显，保存时会照下面的代理设置验证一次。"
+              : "刮削标题、简介和海报都要用它。在 themoviedb.org 账号设置的 API 页里申请。"}
+          </p>
+          {form.tmdbAPIKeyConfigured && (
+            <div className="button-row">
+              <button type="button" className="danger" onClick={onClearTmdbKey}>清除 Key</button>
+            </div>
+          )}
           <TmdbHostField
             label="TMDB 接口地址"
             value={form.tmdbAPIBaseURL}
@@ -284,9 +337,4 @@ function TmdbHostField({ label, value, options, onChange }: { label: string; val
 // 名字里补上是哪个目录。可见文字仍在名字里，label in name 不受影响。
 function CloudPathField({ label, value, disabled, onChoose, onClear }: { label: string; value?: string | null; disabled: boolean; onChoose: () => void; onClear: () => void }) {
   return <div className="cloud-path-field"><span>{label}</span><strong className={value ? "" : "text-warning"}>{value || "未选择"}</strong><div><button type="button" disabled={disabled} aria-label={`选择目录：${label}`} onClick={onChoose}><FolderOpen size={16} />选择目录</button>{value && <button type="button" className="quiet" aria-label={`清除${label}`} onClick={onClear}>清除</button>}</div></div>;
-}
-// 密钥本身在界面上永远不出现，能说的只有「配没配」——所以它是一行状态，
-// 不是一个输入框。
-function Security({ label, configured }: { label: string; configured: boolean }) {
-  return <div className="credential-state"><span>{label}</span><strong className={configured ? "text-success" : "text-warning"}>{configured ? "已安全配置" : "未配置"}</strong></div>;
 }

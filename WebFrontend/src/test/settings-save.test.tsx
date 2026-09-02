@@ -107,3 +107,26 @@ describe("保存设置的范围", () => {
     expect(screen.queryByText(/已生成的 STRM 仍指向旧地址/)).toBeNull();
   });
 });
+
+// 这一项后端一直收，界面上却只有一行「未配置」的红字，没有任何地方能填。
+describe("TMDB API Key", () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it("填得进去，而且跟着这一页一起保存", async () => {
+    const { fetchMock } = renderConfig("network");
+    fireEvent.change(await screen.findByLabelText("TMDB API Key"), { target: { value: "  abc123  " } });
+    fireEvent.click(screen.getByRole("button", { name: /保存设置/ }));
+
+    await waitFor(() => expect(savedBody(fetchMock)).toEqual({ tmdbAPIKey: "abc123" }));
+  });
+
+  it("已配置时不回显密钥，只说状态并给一条清除的路", async () => {
+    renderConfig("network", { ...baseSettings, tmdbAPIKeyConfigured: true });
+    const input = await screen.findByLabelText("TMDB API Key");
+
+    expect(input).toHaveValue("");
+    expect(input).toHaveAttribute("type", "password");
+    expect(screen.getByText(/已安全配置/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "清除 Key" })).toBeTruthy();
+  });
+});

@@ -559,7 +559,7 @@ export function ErrorState({ error }: { error: unknown }) {
 export function ActionNotice({
   feedback,
 }: {
-  feedback?: { tone: "success" | "error"; message: string } | null;
+  feedback?: { tone: "success" | "error" | "warning"; message: string } | null;
 }) {
   if (!feedback) return null;
   return (
