@@ -313,7 +313,11 @@ describe("手动补集", () => {
     fireEvent.click(await screen.findByRole("button", { name: "转存选中的 1 集" }));
 
     await screen.findByText("已排入转存，进度在任务中心");
-    expect(screen.getByTestId("address")).not.toHaveTextContent("scan=");
+    // 成功提示和地址栏是两次 setState，中间还夹着一次列表刷新。断言不能假定它
+    // 们落在同一次提交里——偶尔不落，这个用例就无缘无故红一次。
+    await waitFor(() => {
+      expect(screen.getByTestId("address")).not.toHaveTextContent("scan=");
+    });
   });
 
   it("等着的时候显示真进度，并且能取消", async () => {
