@@ -15,11 +15,18 @@ const prewarmHints: Record<string, string> = {
   disabled: "不自动检索。订阅详情页和媒体详情页里的手动预热按钮仍然可用。",
 };
 
-const editableSettings = [
-  "tempDir", "targetDir", "localMediaRoot", "redirectBaseURL",
-  "httpProxy", "embyBaseURL", "tmdbAPIBaseURL", "tmdbUseProxy", "resourcePrewarmScope", "organizeDedupeRule",
-  "jobRetentionDays", "taskEventRetentionDays", "logBufferSize",
-];
+// 四个页签渲染的都是 <RuntimeSettings tab="…" />：元素类型相同、在
+// {active.panel} 同一个位置、没有 key，React 判定为同一个组件实例，只换
+// props。于是 form 里存的是四页改动之和。按字段全集做差，「保存设置」就会
+// 把你在别的页签改过、此刻屏幕上一个字段都看不见的值一并 PATCH 上去——最
+// 坏的一次是公开重定向地址，改了它磁盘上每个 .strm 都得重建才能播。
+// 所以脏检查的范围必须等于屏幕上看得见的范围。
+const settingsByTab: Record<RuntimeTab, string[]> = {
+  paths: ["tempDir", "targetDir", "localMediaRoot", "redirectBaseURL"],
+  network: ["httpProxy", "embyBaseURL", "tmdbAPIBaseURL", "tmdbUseProxy"],
+  resources: ["resourcePrewarmScope", "organizeDedupeRule"],
+  retention: ["jobRetentionDays", "taskEventRetentionDays", "logBufferSize"],
+};
 
 // 保留期一律以天计，0 就是永久——所以「永久」和「10 天」是同一个下拉里的同类
 // 选项，不必再配一个开关。
@@ -43,7 +50,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
   }, [settings.data]);
   const set = (key: string, value: any) => setForm((current) => ({ ...current, [key]: value }));
   const changes = Object.fromEntries(
-    editableSettings
+    settingsByTab[tab]
       .filter((key) => form[key] !== original.current[key])
       .map((key) => [key, form[key]]),
   );
@@ -82,7 +89,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
         {tab === "network" && <NetworkTab form={form} set={set} />}
         {tab === "resources" && <ResourcesTab form={form} set={set} />}
         {tab === "retention" && <RetentionTab form={form} set={set} />}
-        {addressStale && (
+        {addressStale && tab === "paths" && (
           <div className="form-callout" role="status">
             <p>已生成的 STRM 仍指向旧地址，重建之后才能播放。</p>
             <button type="button" disabled={action.busy} onClick={rebuildStrm}><RefreshCw size={16} />立即重建 STRM</button>
