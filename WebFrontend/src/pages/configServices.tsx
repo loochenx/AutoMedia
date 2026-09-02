@@ -425,7 +425,11 @@ export function TelegramChannels() {
   const [addingChannel, setAddingChannel] = useState(false);
   const channelStateLabels: Record<string, string> = { available: "正常", retrying: "重试中", error: "异常" };
   const channelHealthLabels: Record<string, string> = { ok: "频道正常", retrying: "频道重试中", error: "频道同步异常" };
-  const channelHealth = account.data?.channelHealth || "ok";
+  // 以前这里是 || "ok"：取不到就当正常。于是没登录、零频道的时候页头挂着
+  // 绿色的「频道正常」，正下方写着「请先登录」，旁边还是个灰掉的「添加频
+  // 道」——三个信号互相矛盾。健康度是关于「已经在读的频道」的判断，没有频
+  // 道可读时它没有内容可说，就别说。
+  const channelHealth = account.data?.channelHealth || "unknown";
   const enabledCount = channels.data?.filter((channel) => channel.enabled).length || 0;
   // 索引快照过去自己列一遍频道，于是同一批频道在一屏里出现两次：一次带进度、
   // 一次带按钮，名字一样数字不一样，看的人得先分清哪个是哪个。改成把进度回填
@@ -446,11 +450,16 @@ export function TelegramChannels() {
           <h2>频道白名单</h2>
           <div className="button-row">
             <span className="muted">{enabledCount} 已启用</span>
-            <Status value={channelHealth === "error" ? "failed" : channelHealth === "retrying" ? "warning" : "ok"} label={channelHealthLabels[channelHealth] || "频道状态未知"} />
+            {authorized && enabledCount > 0 && (
+              <Status value={channelHealth === "error" ? "failed" : channelHealth === "retrying" ? "warning" : channelHealth === "ok" ? "ok" : "unknown"} label={channelHealthLabels[channelHealth] || "频道状态未知"} />
+            )}
             <button className="primary" disabled={!authorized} onClick={() => setAddingChannel(true)}><Plus size={16} />添加频道</button>
           </div>
         </div>
-        {channelHealth !== "ok" && (
+        {/* 只有 error / retrying 两支有话可说；unknown 和 ok 落进来就会渲染出
+            一句「0 个频道不可访问」——未登录那一页上，它正好压在「请先登录」
+            头上。条件跟上面的徽标对齐：有频道在读，才谈得上读得好不好。 */}
+        {authorized && enabledCount > 0 && (channelHealth === "error" || channelHealth === "retrying") && (
           <p className="form-hint">
             {channelHealth === "retrying"
               ? `${account.data?.channelRetryingCount || 0} 个频道等待自动重试${account.data?.nextRetryAt ? ` · ${new Date(account.data.nextRetryAt).toLocaleString("zh-CN")}` : ""}`
