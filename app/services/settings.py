@@ -29,7 +29,6 @@ CONFIG_FIELDS = {
     "scrapeMode",
     "enableTgNotify",
     "enableTgIntake",
-    "adminBaseURL",
     "resourcePrewarmScope",
     "organizeDedupeRule",
     "jobRetentionDays",
@@ -112,7 +111,6 @@ class SettingsApplicationService:
             scrapeMode=config_values["scrapeMode"],
             enableTgNotify=config_values["enableTgNotify"],
             enableTgIntake=bool(config_values["enableTgIntake"]),
-            adminBaseURL=config_values["adminBaseURL"],
             resourcePrewarmScope=config_values["resourcePrewarmScope"],
             organizeDedupeRule=config_values["organizeDedupeRule"],
             jobRetentionDays=config_values["jobRetentionDays"],
@@ -200,12 +198,6 @@ class SettingsApplicationService:
             raise ValueError("TMDB 接口地址不能为空")
         if not tmdb_url.startswith(("http://", "https://")):
             raise ValueError("TMDB 接口地址必须使用 http:// 或 https://")
-        admin_url = str(values.get("adminBaseURL") or "").strip()
-        # 空表示「不给链接」，是正常状态，所以只在填了的时候管它。回环地址
-        # 这里反而是合理的：这条链接是发给你自己的手机还是浏览器，我们不
-        # 知道，而 127.0.0.1:1158 在你自己机器上确实打得开。
-        if admin_url and not admin_url.startswith(("http://", "https://")):
-            raise ValueError("网页地址必须使用 http:// 或 https://")
         if values.get("resourcePrewarmScope") not in {
             "subscriptions",
             "missing",

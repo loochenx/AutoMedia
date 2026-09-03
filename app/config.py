@@ -190,7 +190,6 @@ class AppConfig:
                  scrapeMode: str = "emby",
                  enableTgNotify: bool = True,
                  enableTgIntake: bool = False,
-                 adminBaseURL: str = "",
                  resourcePrewarmScope: str = "subscriptions",
                  organizeDedupeRule: str = DEFAULT_ORGANIZE_DEDUPE_RULE,
                  jobRetentionDays: int = DEFAULT_JOB_RETENTION_DAYS,
@@ -214,9 +213,6 @@ class AppConfig:
         # 收消息和发通知是两件事。发通知只写到你自己的聊天里；收消息意味着
         # 有一条从聊天窗口通到 115 转存的路，所以它自己一道开关，默认关。
         self.enableTgIntake = enableTgIntake
-        # 只用来给 Telegram 卡片拼「去网页挑」的链接。留空就不给链接，
-        # 不从 redirectBaseURL 猜——那是 11580 的重定向口，不是管理端。
-        self.adminBaseURL = adminBaseURL.rstrip("/")
         self.resourcePrewarmScope = resourcePrewarmScope
         self.organizeDedupeRule = (
             organizeDedupeRule
@@ -252,7 +248,6 @@ class AppConfig:
             "scrapeMode": self.scrapeMode,
             "enableTgNotify": self.enableTgNotify,
             "enableTgIntake": self.enableTgIntake,
-            "adminBaseURL": self.adminBaseURL,
             "resourcePrewarmScope": self.resourcePrewarmScope,
             "organizeDedupeRule": self.organizeDedupeRule,
             "jobRetentionDays": self.jobRetentionDays,
@@ -317,7 +312,6 @@ class AppConfig:
                 scrapeMode=data.get("scrapeMode", "emby"),
                 enableTgNotify=data.get("enableTgNotify", True),
                 enableTgIntake=bool(data.get("enableTgIntake", False)),
-                adminBaseURL=data.get("adminBaseURL", ""),
                 resourcePrewarmScope=data.get("resourcePrewarmScope", "subscriptions"),
                 organizeDedupeRule=data.get(
                     "organizeDedupeRule", DEFAULT_ORGANIZE_DEDUPE_RULE

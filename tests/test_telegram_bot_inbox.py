@@ -59,7 +59,7 @@ def inbox_for(tmp_path, monkeypatch, handler, *, enabled=True, pipeline=None):
         "telegram.bot.chat.default": "555",
     })
     services = SimpleNamespace(
-        config=AppConfig(enableTgIntake=enabled, adminBaseURL="https://nas.invalid"),
+        config=AppConfig(enableTgIntake=enabled),
         http_proxy=None,
         pipeline=pipeline or SimpleNamespace(),
     )
@@ -305,7 +305,7 @@ def test_taking_everything_the_scan_matched_queues_exactly_those(tmp_path, monke
     """「全部收下」只收 matched。
 
     merged / season_unknown / missing 从来不自动选——那三种正是需要人判断的，
-    也正是该丢回网页的。
+    卡片只报个数，交给你自己处理。
     """
 
     pipeline = fake_pipeline(
@@ -405,24 +405,23 @@ def test_a_link_that_matches_nothing_says_so():
 
 
 def test_the_pick_card_writes_runs_and_counts_what_needs_a_person():
-    body, markup = render_pick_card(
-        "凡人修仙传", _scan_preview(), "tok", "https://nas.invalid", "job:1", "sub-1",
-    )
+    body, markup = render_pick_card("凡人修仙传", _scan_preview(), "tok")
     assert "凡人修仙传 · 这个包能补 2 集" in body
     assert "S01E186–E187" in body
     assert "另有 1 集要你定：1 集是多集合并文件" in body
-    buttons = markup["inline_keyboard"][0]
-    assert buttons[0]["text"] == "全部收下 2 集"
-    assert buttons[1]["url"] == (
-        "https://nas.invalid/subscriptions/sub-1?action=pack&scan=job:1"
-    )
-
-
-def test_without_a_web_address_the_card_says_where_to_go_instead():
-    """`adminBaseURL` 留空是正常状态，不是配置错误。"""
-
-    body, markup = render_pick_card(
-        "凡人修仙传", _scan_preview(), "tok", "", "job:1", "sub-1",
-    )
-    assert "手动补集" in body
+    # 卡片只给「收下」这一个动作，不往网页指路。要人判断的那几集报个数就够
+    # 了，去哪儿处理是你自己的事。
     assert [button["text"] for button in markup["inline_keyboard"][0]] == ["全部收下 2 集"]
+
+
+def test_a_pack_with_nothing_to_take_leaves_no_buttons_at_all():
+    """一集都对不上时，卡片是纯通报，没有可点的东西。"""
+
+    preview = _scan_preview()
+    for row in preview["rows"]:
+        row["status"] = "merged"
+        row["fileId"] = None
+    preview["matchedCount"] = 0
+    body, markup = render_pick_card("凡人修仙传", preview, "tok")
+    assert "这个包里没有对得上的集" in body
+    assert markup["inline_keyboard"] == []

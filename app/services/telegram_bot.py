@@ -144,9 +144,6 @@ def render_pick_card(
     title: str,
     preview: Dict[str, Any],
     token: str,
-    admin_base_url: str,
-    job_id: str,
-    subscription_id: str,
 ) -> Tuple[str, Dict[str, Any]]:
     """扫描读完之后：这个包能补哪几集，剩下的谁需要你定。
 
@@ -188,16 +185,6 @@ def render_pick_card(
             "text": f"全部收下 {len(matched)} 集",
             "callback_data": f"p:{token}:ok",
         })
-    if admin_base_url:
-        buttons.append({
-            "text": "去网页挑",
-            "url": (
-                f"{admin_base_url}/subscriptions/{subscription_id}"
-                f"?action=pack&scan={job_id}"
-            ),
-        })
-    elif undecided or not matched:
-        lines.append("剩下的去网页的「手动补集」里挑。")
     return _clip("\n".join(lines)), {"inline_keyboard": [buttons] if buttons else []}
 
 
@@ -614,7 +601,6 @@ class TelegramBotInbox:
         self.watches.append(watch)
         body, markup = render_pick_card(
             watch.title, watch.preview, watch.token,
-            self.services.config.adminBaseURL, watch.job_id, watch.subscription_id,
         )
         await self._send(watch.chat_id, body, markup)
         if not (markup.get("inline_keyboard") or [[]])[0]:

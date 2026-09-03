@@ -858,12 +858,10 @@ export function TelegramBot() {
   const [token, setToken] = useState("");
   const [chat, setChat] = useState("");
   const [intake, setIntake] = useState(false);
-  const [site, setSite] = useState("");
   useEffect(() => {
     if (!settings.data) return;
     setChat(settings.data.tgChatId || "");
     setIntake(Boolean(settings.data.enableTgIntake));
-    setSite(settings.data.adminBaseURL || "");
   }, [settings.data]);
   if (settings.isLoading) return <Loading />;
   if (settings.error) return <ErrorState error={settings.error} />;
@@ -878,7 +876,7 @@ export function TelegramBot() {
         void action.run(async () => {
           const result = await patch("/api/v1/settings", {
             tgBotToken: token, tgChatId: chat,
-            enableTgIntake: intake, adminBaseURL: site,
+            enableTgIntake: intake,
           });
           setToken("");
           await settings.refetch();
@@ -895,9 +893,6 @@ export function TelegramBot() {
           disabled={!chat}
           onChange={setIntake}
         />
-        {/* 留空就不给链接，卡片改成一句「去网页的手动补集里挑」。不从重定向
-            地址猜——那是 11580 的口，不是管理端。 */}
-        <label>网页地址<input value={site} onChange={(event) => setSite(event.target.value)} placeholder="选填，用于消息里的链接" /></label>
         <div className="button-row">
           <button className="primary" disabled={action.busy}>保存设置</button>
           {settings.data?.tgBotTokenConfigured && (
