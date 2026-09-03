@@ -2672,6 +2672,13 @@ class PipelineEngine:
             # 一个点名了季的链接不会是这部电影。
             if structure.kind == "tv":
                 return []
+            # 名字对不上就不补。剧集那条路上还有一次目录扫描兜底——文件名的
+            # 集号对不上就自动落空；电影这条路一次外部核对都没有：确认之后直
+            # 接转存，包里是什么文件就被改名成这部电影的正式名字。所以标题在
+            # 这里不是提示，是闸门。读不出名字也算对不上：要补一部电影，消息
+            # 里说出它叫什么不算苛求，而「不知道」正是最该停下的时候。
+            if not self._title_agrees(structure, subscription):
+                return []
             gap = self.manual_movie_gap(subscription["id"])
             return [gap] if gap else []
 

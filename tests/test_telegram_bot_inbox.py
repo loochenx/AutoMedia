@@ -404,6 +404,39 @@ def test_a_link_that_matches_nothing_says_so():
     assert [button["text"] for button in markup["inline_keyboard"][0]] == ["算了"]
 
 
+def _mismatched_preview():
+    """一条链接，认出来了，但认的是另一部作品。"""
+
+    return {"rows": [{
+        "url": "https://115.com/s/swzpack", "transferType": "share",
+        "transferLabel": "转存", "hasAccessCode": False, "state": "matched",
+        "titleAgrees": False, "knownResource": None,
+        "matches": [{
+            "subscriptionId": "sub-1", "title": "八仙！", "kind": "movie",
+            "season": 1, "titleAgrees": False,
+            "fills": [{"taskId": "t1", "season": 0, "episode": 0}],
+        }],
+    }]}
+
+
+def test_a_row_whose_name_disagrees_is_not_offered_for_confirmation():
+    """名字对不上的行不能跟着「确认」一起走。
+
+    网页版是逐条勾选，看见提示还勾是人的决定；这里确认是一颗「全都要」的按
+    钮，没人对那一条单独点过头。
+    """
+
+    body, markup = render_preview_card(_mismatched_preview(), "tok")
+    assert "名字对不上，不提交" in body
+    assert [button["text"] for button in markup["inline_keyboard"][0]] == ["算了"]
+
+
+def test_confirming_never_submits_a_row_whose_name_disagrees():
+    from app.services.telegram_bot import _selections
+
+    assert _selections(_mismatched_preview()) == []
+
+
 def test_the_pick_card_writes_runs_and_counts_what_needs_a_person():
     body, markup = render_pick_card("凡人修仙传", _scan_preview(), "tok")
     assert "凡人修仙传 · 这个包能补 2 集" in body

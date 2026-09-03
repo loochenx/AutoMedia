@@ -199,6 +199,38 @@ def test_a_movie_link_finds_the_movie_and_a_season_link_does_not(engine):
     assert all(row["state"] == "unmatched" for row in season_link["rows"])
 
 
+def test_a_movie_does_not_swallow_a_link_that_names_another_work(engine):
+    """电影这条路上，标题是闸门，不是提示。
+
+    真出过一次：转发的消息里一条 115 分享，正文写的是别的作品，作用域里恰好
+    有一部缺片的电影。预览把它算成「可补 1 集（名字对不上）」，确认之后电影
+    +分享不走目录扫描，整包直接转存，里头那集《遮天》被改名成了这部电影的正
+    式名字，Emby 照单全收。
+
+    剧集那条路有目录扫描兜底——文件名的集号对不上就自动落空。电影一次外部核
+    对都没有，所以名字必须在提交之前就说了算。
+    """
+
+    film = movie(engine)
+    preview = engine.preview_message_links(
+        "遮天 2023 全集\nhttps://115.com/s/mvzabc", [film["id"]],
+    )
+    assert [row["state"] for row in preview["rows"]] == ["unmatched"]
+    assert row_of(preview, "share")["matches"] == []
+
+
+def test_a_movie_needs_the_message_to_say_which_work_it_is(engine):
+    """读不出名字也算对不上。
+
+    「不知道这是什么」正是最该停下的时候：包里是什么文件，就会被改名成这部
+    电影的正式名字。
+    """
+
+    film = movie(engine)
+    preview = engine.preview_message_links("https://115.com/s/mvzabc", [film["id"]])
+    assert [row["state"] for row in preview["rows"]] == ["unmatched"]
+
+
 def test_a_movie_has_no_gap_once_its_task_left_waiting_resource(engine):
     film = movie(engine)
     task = engine.store.list_tasks(subscription_id=film["id"], limit=10)[0]

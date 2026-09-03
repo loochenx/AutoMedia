@@ -121,9 +121,15 @@ def render_preview_card(
         else:
             for match in row["matches"]:
                 fills = len(match["fills"])
-                note = "" if match["titleAgrees"] else "（名字对不上）"
-                lines.append(f"  → {match['title']}：可补 {fills} 集{note}")
-            actionable += 1
+                if match["titleAgrees"]:
+                    lines.append(f"  → {match['title']}：可补 {fills} 集")
+                else:
+                    # 这一行不会被提交。确认是一颗「全都要」的按钮，聊天窗口
+                    # 里没有逐条否决的地方，所以标了名字对不上的就不能跟着一
+                    # 起走——否则那句提示等于没说。
+                    lines.append(f"  → {match['title']}：名字对不上，不提交")
+            if any(match["titleAgrees"] for match in row["matches"]):
+                actionable += 1
         if row.get("hasAccessCode"):
             lines.append("  带访问码，已一并读到")
         if known:
@@ -668,6 +674,9 @@ def _selections(preview: Dict[str, Any]) -> List[Dict[str, Any]]:
 
     分享+剧集只交链接和订阅号，具体哪一集要等目录扫描说了算；离线链接自己就
     写着集号，所以带上 ``taskIds``。这两种置信度不同，是预览接口有意分开的。
+
+    名字对不上的一律不交。网页版是逐条勾选，看见提示还勾就是人的决定；这里
+    确认是一颗「全都要」的按钮，混进去的那条没人点过头。
     """
 
     selections: List[Dict[str, Any]] = []
@@ -675,6 +684,8 @@ def _selections(preview: Dict[str, Any]) -> List[Dict[str, Any]]:
         if row.get("state") != "matched":
             continue
         for match in row.get("matches") or []:
+            if not match.get("titleAgrees"):
+                continue
             selection: Dict[str, Any] = {
                 "url": row["url"], "subscriptionId": match["subscriptionId"],
             }
