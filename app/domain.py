@@ -695,7 +695,11 @@ def link_captions(text: str, url: str) -> List[str]:
                 _describing_text(line) for line in reversed(above)
             ) if described
         ), ""))
-    candidates.append(body[:512])
+    # 兜底这一条以前是原文照搬，于是「整段消息只有一条链接」时，认出来的
+    # 「作品名」就是那条链接本身——它既冒充不了任何作品（对谁都对不上），又
+    # 把带访问码的地址原样带进了回给界面的字段里。和上面几条一样过一次清洗：
+    # 一句话都没写就是没写，不该硬凑出一个名字来。
+    candidates.append(_describing_text(body[:512]))
     return list(dict.fromkeys(value for value in candidates if value))
 
 

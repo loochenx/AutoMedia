@@ -2823,7 +2823,11 @@ class PipelineEngine:
             parse_resource_structure if reference.transfer_type == "share"
             else lambda caption: parse_download_link_structure(caption, reference.url)
         )
-        structures = [parse(caption) for caption in link_captions(text, reference.url)]
+        # 整段消息只有链接时一条描述都挑不出来，那就照「什么都没说」解析：
+        # 空标题在电影那条路上等于闸门关上，在剧集那条路上交给目录扫描。
+        structures = [
+            parse(caption) for caption in link_captions(text, reference.url)
+        ] or [parse("")]
         return next(
             (
                 structure for structure in structures

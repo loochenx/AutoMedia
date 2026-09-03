@@ -119,17 +119,19 @@ def render_preview_card(
         if row["state"] != "matched":
             lines.append("  和你选的这几部都对不上")
         else:
+            # 名字对不上只是一句提醒，不拦提交。电影那条路服务端已经拦掉了
+            # ——对不上就根本不算命中，压根到不了这里；剩下的分享+剧集要过一
+            # 次目录扫描，文件名的集号才是真闸门，比标题严得多。消息里压根没
+            # 写作品名时连这句提醒都不说：没说不等于说错。
+            said = row.get("structuredTitle")
             for match in row["matches"]:
                 fills = len(match["fills"])
-                if match["titleAgrees"]:
-                    lines.append(f"  → {match['title']}：可补 {fills} 集")
-                else:
-                    # 这一行不会被提交。确认是一颗「全都要」的按钮，聊天窗口
-                    # 里没有逐条否决的地方，所以标了名字对不上的就不能跟着一
-                    # 起走——否则那句提示等于没说。
-                    lines.append(f"  → {match['title']}：名字对不上，不提交")
-            if any(match["titleAgrees"] for match in row["matches"]):
-                actionable += 1
+                note = (
+                    "" if match["titleAgrees"] or not said
+                    else f"（消息里写的是《{said}》）"
+                )
+                lines.append(f"  → {match['title']}：可补 {fills} 集{note}")
+            actionable += 1
         if row.get("hasAccessCode"):
             lines.append("  带访问码，已一并读到")
         if known:
@@ -675,8 +677,9 @@ def _selections(preview: Dict[str, Any]) -> List[Dict[str, Any]]:
     分享+剧集只交链接和订阅号，具体哪一集要等目录扫描说了算；离线链接自己就
     写着集号，所以带上 ``taskIds``。这两种置信度不同，是预览接口有意分开的。
 
-    名字对不上的一律不交。网页版是逐条勾选，看见提示还勾就是人的决定；这里
-    确认是一颗「全都要」的按钮，混进去的那条没人点过头。
+    「能不能补」由服务端一处说了算，这里不再自己判一遍：电影靠标题闸门，分享
+    +剧集靠随后的目录扫描。在这儿补一道标题检查，只会把「转发一条光秃秃的链
+    接」这个最常见的用法判死——那种消息本来就没写作品名。
     """
 
     selections: List[Dict[str, Any]] = []
@@ -684,8 +687,6 @@ def _selections(preview: Dict[str, Any]) -> List[Dict[str, Any]]:
         if row.get("state") != "matched":
             continue
         for match in row.get("matches") or []:
-            if not match.get("titleAgrees"):
-                continue
             selection: Dict[str, Any] = {
                 "url": row["url"], "subscriptionId": match["subscriptionId"],
             }

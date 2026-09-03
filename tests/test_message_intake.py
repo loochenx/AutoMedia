@@ -3,6 +3,8 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import json
+
 import pytest
 
 from app.config import AppConfig, AppPaths
@@ -197,6 +199,41 @@ def test_a_movie_link_finds_the_movie_and_a_season_link_does_not(engine):
     # 同一部电影的订阅，遇到点名了季的链接：那不是它。
     season_link = engine.preview_message_links(MESSAGE, [film["id"]])
     assert all(row["state"] == "unmatched" for row in season_link["rows"])
+
+
+def test_a_bare_link_still_fills_a_series(engine):
+    """转发一条光秃秃的链接，是这个功能最常见的用法。
+
+    剧集这条路上标题从来不是闸门：分享的真实内容只有读目录才知道，文件名的
+    集号才说了算。要求消息里必须写作品名，等于把「在群里刷到就转给 Bot」这
+    件事本身判死——而那正是它存在的理由。
+    """
+
+    show = series(engine)
+    preview = engine.preview_message_links(
+        "https://115.com/s/tvzabc?password=xbb0", [show["id"]],
+    )
+    row = row_of(preview, "share")
+    assert row["state"] == "matched"
+    assert [match["subscriptionId"] for match in row["matches"]] == [show["id"]]
+
+
+def test_a_message_that_says_nothing_reports_no_title_at_all(engine):
+    """「没说」和「说错了」是两件事，回给界面的字段要分得开。
+
+    以前挑不出描述就把整段原文当标题回出去，于是一条裸链接的「作品名」是它
+    自己——既对不上任何作品，又把带访问码的地址原样带了出去，而同一行代码正
+    在用 normalize_share_url 把码摘掉。
+    """
+
+    show = series(engine)
+    preview = engine.preview_message_links(
+        "https://115.com/s/tvzabc?password=xbb0", [show["id"]],
+    )
+    row = row_of(preview, "share")
+    assert row["structuredTitle"] == ""
+    assert row["hasAccessCode"] is True
+    assert "xbb0" not in json.dumps(preview, ensure_ascii=False)
 
 
 def test_a_movie_does_not_swallow_a_link_that_names_another_work(engine):

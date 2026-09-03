@@ -404,37 +404,51 @@ def test_a_link_that_matches_nothing_says_so():
     assert [button["text"] for button in markup["inline_keyboard"][0]] == ["算了"]
 
 
-def _mismatched_preview():
-    """一条链接，认出来了，但认的是另一部作品。"""
+def _bare_link_preview(said=None):
+    """转发一条光秃秃的链接：消息里一个字都没写，只有地址。
+
+    这是这个功能最常见的用法。``structuredTitle`` 为空就是「什么都没说」，
+    ``titleAgrees`` 跟着为假——假在这里不代表贴错了，只代表无从判断。
+    """
 
     return {"rows": [{
         "url": "https://115.com/s/swzpack", "transferType": "share",
-        "transferLabel": "转存", "hasAccessCode": False, "state": "matched",
-        "titleAgrees": False, "knownResource": None,
+        "transferLabel": "转存", "hasAccessCode": True, "state": "matched",
+        "titleAgrees": False, "knownResource": None, "structuredTitle": said,
         "matches": [{
-            "subscriptionId": "sub-1", "title": "八仙！", "kind": "movie",
+            "subscriptionId": "sub-1", "title": "完美世界", "kind": "tv",
             "season": 1, "titleAgrees": False,
-            "fills": [{"taskId": "t1", "season": 0, "episode": 0}],
+            "fills": [{"taskId": "t1", "season": 1, "episode": 285}],
         }],
     }]}
 
 
-def test_a_row_whose_name_disagrees_is_not_offered_for_confirmation():
-    """名字对不上的行不能跟着「确认」一起走。
+def test_a_bare_link_is_still_offered_and_says_nothing_about_names():
+    """没写作品名不等于写错了作品名。
 
-    网页版是逐条勾选，看见提示还勾是人的决定；这里确认是一颗「全都要」的按
-    钮，没人对那一条单独点过头。
+    分享+剧集要过一次目录扫描，文件名的集号才是真闸门；在这儿按标题拦一道，
+    只会把「转发一条链接」这个最常见的用法判死。
     """
 
-    body, markup = render_preview_card(_mismatched_preview(), "tok")
-    assert "名字对不上，不提交" in body
-    assert [button["text"] for button in markup["inline_keyboard"][0]] == ["算了"]
+    body, markup = render_preview_card(_bare_link_preview(), "tok")
+    assert "完美世界：可补 1 集" in body
+    assert "名字" not in body
+    assert [button["text"] for button in markup["inline_keyboard"][0]] == ["确认", "算了"]
 
 
-def test_confirming_never_submits_a_row_whose_name_disagrees():
+def test_a_link_whose_text_names_another_work_still_says_so():
+    """消息里确实写了别的作品时，那句提醒要出现——但仍然让提交。"""
+
+    body, _ = render_preview_card(_bare_link_preview("遮天"), "tok")
+    assert "完美世界：可补 1 集（消息里写的是《遮天》）" in body
+
+
+def test_confirming_submits_a_bare_link():
     from app.services.telegram_bot import _selections
 
-    assert _selections(_mismatched_preview()) == []
+    assert _selections(_bare_link_preview()) == [
+        {"url": "https://115.com/s/swzpack", "subscriptionId": "sub-1"},
+    ]
 
 
 def test_the_pick_card_writes_runs_and_counts_what_needs_a_person():
