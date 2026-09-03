@@ -16,6 +16,7 @@ from app.job_center import JobCenter, JobReadModel
 from app.resource_catalog import ResourceCatalog
 from app.services.notify import NotifyRouter
 from app.services.pipeline import PipelineEngine
+from app.services.telegram_bot import TelegramBotInbox
 from app.services.telegram_source import TelegramSourceService
 from app.services.tmdb import TMDBClient
 from app.security import redact_sensitive
@@ -61,6 +62,7 @@ class AppServices:
         self.pipeline_conn = Database.connect()
         self.telegram_conn = Database.connect()
         self.job_conn = Database.connect()
+        self.bot_conn = Database.connect()
         self.db_cloud_repo = CloudDriveRepo(self.db_conn)
         self.db_media_repo = MediaServerRepo(self.db_conn)
         self.db_subscription_repo = SubscriptionRepo(self.db_conn)
@@ -92,6 +94,7 @@ class AppServices:
             self.db_conn, self.pipeline, self.jobs.store
         )
         self.pipeline.job_center = self.jobs
+        self.telegram_bot = TelegramBotInbox(self, self.bot_conn)
 
     def _make_tmdb(self) -> Optional[TMDBClient]:
         key = CredentialStore.get("tmdb.api_key")
@@ -112,6 +115,7 @@ class AppServices:
         if env_setting("DISABLE_WORKER").lower() not in {"1", "true", "yes"}:
             self.pipeline.start()
             self.jobs.start()
+            self.telegram_bot.start()
 
     def reload_config(self) -> None:
         self.config = AppConfig.load()
@@ -120,12 +124,15 @@ class AppServices:
         self.tmdb_client = self._make_tmdb()
         self.notify_router.proxy = self.http_proxy
         self.pipeline.reload(self.config, self.tmdb_client)
+        self.telegram_bot.reload()
 
     async def close(self) -> None:
+        await self.telegram_bot.stop()
         await self.jobs.stop()
         await self.pipeline.stop()
         await self.telegram_source.close()
         for conn in (
+            self.bot_conn,
             self.job_conn,
             self.telegram_conn,
             self.pipeline_conn,

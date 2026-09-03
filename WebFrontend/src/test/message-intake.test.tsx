@@ -235,6 +235,25 @@ describe("批量补集", () => {
     expect(preview.body).toEqual({ text: "一段消息", subscriptionIds: ["sub-tv"] });
   });
 
+  it("资源库早就收录过的那条链接，扫描之前先说一声", async () => {
+    // 深包的目录扫描每秒只发一个请求，烧的是 115 账号的限速预算。系统早就
+    // 知道的东西，值得在花掉这笔预算之前提一句。
+    const known = JSON.parse(JSON.stringify(previewBody));
+    known.rows[0].knownResource = {
+      resourceId: "res-1",
+      title: "凡人修仙传 第一季",
+      firstSeenAt: "2026-07-14T08:30:00+00:00",
+      permanentState: null,
+    };
+    stubFetch({ preview: known });
+    renderPage();
+    await toPreview();
+
+    expect(await screen.findByText("资源库已有（2026-07-14 收录）")).toBeInTheDocument();
+    // 没收录过的那条不跟着标——两条都标等于一条都没标。
+    expect(screen.getAllByText(/资源库已有/)).toHaveLength(1);
+  });
+
   it("一条链接的两个去处摆在同一张卡里", async () => {
     stubFetch({ preview: twoWayPreview });
     renderPage();

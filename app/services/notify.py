@@ -30,7 +30,7 @@ def _runs(numbers: Sequence[int]) -> List[Tuple[int, int]]:
     return spans
 
 
-def _season_line(season: int, episodes: Sequence[int]) -> str:
+def season_line(season: int, episodes: Sequence[int]) -> str:
     """One season's episodes as ``S01E05–E08、S01E10``.
 
     A batch is usually one unbroken run, but 补集 exists precisely to fill
@@ -76,7 +76,7 @@ def format_ingest_batch(rows: Sequence[Dict[str, Any]]) -> str:
     total = sum(len(set(episodes)) for episodes in seasons.values())
     lines = [f"🎬 {title} · 入库 {total} 集"]
     lines.extend(
-        _season_line(season, seasons[season]) for season in sorted(seasons)
+        season_line(season, seasons[season]) for season in sorted(seasons)
     )
     lines.append("刚刚 · Emby 已识别")
     return "\n".join(lines)[:CAPTION_LIMIT]

@@ -1,0 +1,428 @@
+"""转发一条消息给 Bot，它认出能补哪几集。
+
+这里守的两件事，一件是「不该说话的时候一个字都别发」——白名单之外的聊天、
+冷启动时 Telegram 补推的历史、过期的按钮；另一件是「说话的时候别说错」——
+访问码不回显，模糊错误不写成失效。
+"""
+
+import asyncio
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import httpx
+import pytest
+
+from app.config import AppConfig, AppPaths, CredentialStore
+from app.db import Database
+from app.services.telegram_bot import (
+    TelegramBotInbox,
+    render_pick_card,
+    render_preview_card,
+    render_scan_failure,
+    render_scope_card,
+)
+
+
+class FakeAsyncClient:
+    def __init__(self, handler):
+        self.handler = handler
+        self.requests = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        return None
+
+    async def post(self, url, **kwargs):
+        method = url.rsplit("/", 1)[-1]
+        self.requests.append((method, kwargs.get("json") or {}))
+        return self.handler(method, kwargs.get("json") or {})
+
+
+def ok(payload=None):
+    return httpx.Response(200, json={"ok": True, "result": payload})
+
+
+def inbox_for(tmp_path, monkeypatch, handler, *, enabled=True, pipeline=None):
+    AppPaths.ROOT = tmp_path
+    AppPaths.DB = tmp_path / "mediaauto.sqlite"
+    AppPaths.CONFIG = tmp_path / "config.json"
+    AppPaths.SECRETS = tmp_path / "secrets.json"
+    AppPaths.SESSION_KEY = tmp_path / ".session-key"
+    Database.close_connection()
+    Database.initialize()
+    conn = Database.connect()
+    CredentialStore.save({
+        "telegram.bot.token": "123456:fake-token",
+        "telegram.bot.chat.default": "555",
+    })
+    services = SimpleNamespace(
+        config=AppConfig(enableTgIntake=enabled, adminBaseURL="https://nas.invalid"),
+        http_proxy=None,
+        pipeline=pipeline or SimpleNamespace(),
+    )
+    bot = TelegramBotInbox(services, conn)
+    client = FakeAsyncClient(handler)
+    monkeypatch.setattr(bot, "_client", lambda: client)
+    # 冷启动的丢弃线由测试自己摆，默认让「现在」的消息进得来。
+    bot._started_at = 0.0
+    return bot, client
+
+
+def message(text, chat="555", date=None, group=None):
+    body = {"chat": {"id": int(chat)}, "date": date or time.time(), "text": text}
+    if group:
+        body["media_group_id"] = group
+    return {"update_id": 1, "message": body}
+
+
+SHARE = "https://115.com/s/swabcde?password=1234"
+
+
+def fake_pipeline(**overrides):
+    base = SimpleNamespace(
+        subscription_repo=SimpleNamespace(fetch_all=Mock(return_value=[
+            {"id": "sub-1", "title": "凡人修仙传", "kind": "tv"},
+            {"id": "sub-2", "title": "遮天", "kind": "tv"},
+        ])),
+        manual_pack_gaps=Mock(return_value=[
+            {"taskId": "t1", "season": 1, "episode": 186},
+        ]),
+        manual_movie_gap=Mock(return_value=None),
+        preview_message_links=Mock(),
+        commit_message_links=Mock(),
+        commit_manual_pack=Mock(),
+    )
+    for key, value in overrides.items():
+        setattr(base, key, value)
+    return base
+
+
+# ---------- 该闭嘴的时候 ----------
+
+
+def test_a_message_from_another_chat_produces_no_outbound_call(tmp_path, monkeypatch):
+    """白名单之外的聊天连拒绝都不回。
+
+    回一句「无权使用」等于向陌生人确认这个 Bot 是活的，那正是不该给的信息。
+    """
+
+    bot, client = inbox_for(tmp_path, monkeypatch, lambda *_: ok())
+    asyncio.run(bot._dispatch(message(f"补集 {SHARE}", chat="999")))
+    assert client.requests == []
+
+
+def test_the_history_telegram_replays_on_a_cold_start_is_dropped(tmp_path, monkeypatch):
+    """重启后 Telegram 会把最多 24 小时没确认的更新一次给过来。
+
+    照单处理的话，升级第一件事就是把昨天的转发当成新的重放一遍——和入库通知
+    迁移回填 notified_at 挡的是同一件事。
+    """
+
+    bot, client = inbox_for(tmp_path, monkeypatch, lambda *_: ok())
+    bot._started_at = time.time()
+    asyncio.run(bot._dispatch(message(f"补集 {SHARE}", date=time.time() - 3600)))
+    assert client.requests == []
+
+
+def test_a_message_without_links_is_not_answered(tmp_path, monkeypatch):
+    """闲聊不该变成回声。"""
+
+    bot, client = inbox_for(tmp_path, monkeypatch, lambda *_: ok())
+    asyncio.run(bot._dispatch(message("今晚吃什么")))
+    assert client.requests == []
+
+
+def test_the_poller_never_starts_while_the_switch_is_off(tmp_path, monkeypatch):
+    bot, _ = inbox_for(tmp_path, monkeypatch, lambda *_: ok(), enabled=False)
+
+    async def scenario():
+        bot.start()
+        return bot.task, bot.scan_task
+
+    assert asyncio.run(scenario()) == (None, None)
+
+
+def test_a_button_from_an_expired_session_asks_for_a_new_forward(tmp_path, monkeypatch):
+    """会话是内存里的，重启就没了——那就说清楚，别装作还记得。"""
+
+    bot, client = inbox_for(tmp_path, monkeypatch, lambda *_: ok({"message_id": 7}))
+    asyncio.run(bot._on_callback({
+        "id": "cb1", "data": "s:deadbeef:0",
+        "message": {"chat": {"id": 555}, "message_id": 7},
+    }))
+    sent = [payload for method, payload in client.requests if method == "sendMessage"]
+    assert "重新转发" in sent[0]["text"]
+
+
+def test_a_webhook_conflict_is_reported_not_silently_undone(tmp_path, monkeypatch):
+    """409 意味着这个 Bot 设了 webhook。替人删掉不是我们该做的决定。"""
+
+    bot, client = inbox_for(
+        tmp_path, monkeypatch, lambda *_: httpx.Response(409, json={"ok": False}),
+    )
+    with pytest.raises(Exception) as caught:
+        asyncio.run(bot._call("getUpdates", {}))
+    assert "webhook" in str(caught.value)
+    assert [method for method, _ in client.requests] == ["getUpdates"]
+
+
+# ---------- 一次转发只产一张卡 ----------
+
+
+def test_a_forwarded_album_produces_one_card_not_three(tmp_path, monkeypatch):
+    """转发图文组时 Telegram 把一组拆成多条 update，正文只挂在其中一条上。"""
+
+    bot, client = inbox_for(
+        tmp_path, monkeypatch, lambda *_: ok({"message_id": 7}),
+        pipeline=fake_pipeline(),
+    )
+
+    async def scenario():
+        for text in (f"凡人修仙传 {SHARE}", "", ""):
+            await bot._dispatch(message(text, group="g1"))
+        assert client.requests == []
+        bot._groups["g1"]["due"] = 0.0
+        await bot._flush_groups()
+
+    asyncio.run(scenario())
+    assert [method for method, _ in client.requests] == ["sendMessage"]
+
+
+def test_the_four_steps_edit_one_card_instead_of_sending_four(tmp_path, monkeypatch):
+    """四步全在一条消息里翻页，聊天记录只留一条。"""
+
+    preview = {
+        "linkCount": 1, "subscriptionCount": 1,
+        "rows": [{
+            "url": "https://115.com/s/swabcde", "transferType": "share",
+            "transferLabel": "115 分享", "hasAccessCode": True,
+            "structuredTitle": "凡人修仙传", "season": 1, "titleAgrees": True,
+            "state": "matched", "knownResource": None,
+            "matches": [{
+                "subscriptionId": "sub-1", "title": "凡人修仙传", "kind": "tv",
+                "season": 1, "titleAgrees": True,
+                "fills": [{"taskId": "t1", "season": 1, "episode": 186}],
+            }],
+        }],
+    }
+    pipeline = fake_pipeline(
+        preview_message_links=Mock(return_value=preview),
+        commit_message_links=Mock(return_value={
+            "scanJobs": [{
+                "subscriptionId": "sub-1", "title": "凡人修仙传", "jobId": "job:1",
+            }],
+            "attachedTaskCount": 0, "attachedTasks": [],
+        }),
+    )
+    bot, client = inbox_for(
+        tmp_path, monkeypatch, lambda *_: ok({"message_id": 7}), pipeline=pipeline,
+    )
+
+    async def scenario():
+        await bot._dispatch(message(f"凡人修仙传 {SHARE}"))
+        token = next(iter(bot.sessions))
+        for data in (f"s:{token}:0", f"s:{token}:go", f"c:{token}:ok"):
+            await bot._on_callback({
+                "id": "cb", "data": data,
+                "message": {"chat": {"id": 555}, "message_id": 7},
+            })
+        return token
+
+    asyncio.run(scenario())
+    methods = [method for method, _ in client.requests]
+    assert methods.count("sendMessage") == 1
+    assert methods.count("editMessageText") == 3
+    assert pipeline.commit_message_links.call_args[0][0] == f"凡人修仙传 {SHARE}"
+    # 分享 + 剧集只交链接和订阅号，具体哪一集等目录扫描说了算。
+    assert pipeline.commit_message_links.call_args[0][1] == [
+        {"url": "https://115.com/s/swabcde", "subscriptionId": "sub-1"},
+    ]
+    assert bot.watches[0].job_id == "job:1"
+    # 下一次转发默认还补这一部。
+    assert bot.last_scope == ["sub-1"]
+
+
+def test_no_card_ever_carries_the_access_code(tmp_path, monkeypatch):
+    """访问码只回一个「有没有」。卡片是会留在聊天记录里的。"""
+
+    preview = {
+        "linkCount": 1, "subscriptionCount": 1,
+        "rows": [{
+            # 预览接口回的就是摘掉码的那一版；这里守的是渲染不会把码补回去。
+            "url": "https://115.com/s/swabcde", "transferType": "share",
+            "transferLabel": "115 分享", "hasAccessCode": True,
+            "structuredTitle": "凡人修仙传", "season": 1, "titleAgrees": True,
+            "state": "matched", "knownResource": None,
+            "matches": [{
+                "subscriptionId": "sub-1", "title": "凡人修仙传", "kind": "tv",
+                "season": 1, "titleAgrees": True,
+                "fills": [{"taskId": "t1", "season": 1, "episode": 186}],
+            }],
+        }],
+    }
+    pipeline = fake_pipeline(preview_message_links=Mock(return_value=preview))
+    bot, client = inbox_for(
+        tmp_path, monkeypatch, lambda *_: ok({"message_id": 7}), pipeline=pipeline,
+    )
+
+    async def scenario():
+        await bot._dispatch(message(f"凡人修仙传 {SHARE} 访问码: 1234"))
+        token = next(iter(bot.sessions))
+        for data in (f"s:{token}:0", f"s:{token}:go"):
+            await bot._on_callback({
+                "id": "cb", "data": data,
+                "message": {"chat": {"id": 555}, "message_id": 7},
+            })
+
+    asyncio.run(scenario())
+    for _, payload in client.requests:
+        assert "1234" not in payload.get("text", "")
+
+
+# ---------- 扫描读完之后 ----------
+
+
+def _scan_preview(url=SHARE):
+    return {
+        "url": url,
+        "rows": [
+            {"taskId": "t1", "season": 1, "episode": 186, "status": "matched",
+             "fileId": "f1", "fileName": "E186.mkv", "options": [{"fileId": "f1"}]},
+            {"taskId": "t2", "season": 1, "episode": 187, "status": "matched",
+             "fileId": "f2", "fileName": "E187.mkv", "options": [{"fileId": "f2"}]},
+            {"taskId": "t3", "season": 1, "episode": 190, "status": "merged",
+             "fileId": None, "options": []},
+        ],
+        "wantedCount": 3, "matchedCount": 2, "seasonUnknownCount": 0,
+        "truncated": None, "truncatedNote": None,
+    }
+
+
+def test_taking_everything_the_scan_matched_queues_exactly_those(tmp_path, monkeypatch):
+    """「全部收下」只收 matched。
+
+    merged / season_unknown / missing 从来不自动选——那三种正是需要人判断的，
+    也正是该丢回网页的。
+    """
+
+    pipeline = fake_pipeline(
+        commit_manual_pack=Mock(return_value={"episodeCount": 2, "transferId": "tr1"}),
+    )
+    bot, client = inbox_for(
+        tmp_path, monkeypatch, lambda *_: ok({"message_id": 9}), pipeline=pipeline,
+    )
+    bot.jobs = SimpleNamespace(pack_scan=Mock(return_value={
+        "state": "succeeded", "progress": {}, "detail": None, "error": None,
+        "preview": _scan_preview(),
+    }))
+
+    async def scenario():
+        from app.services.telegram_bot import ScanWatch
+        watch = ScanWatch(
+            token="tok1", job_id="job:1", subscription_id="sub-1",
+            title="凡人修仙传", chat_id="555",
+        )
+        bot.watches.append(watch)
+        await bot._poll_scan(watch)
+        await bot._on_callback({
+            "id": "cb", "data": "p:tok1:ok",
+            "message": {"chat": {"id": 555}, "message_id": 9},
+        })
+
+    asyncio.run(scenario())
+    assert pipeline.commit_manual_pack.call_args[0][1] == SHARE
+    assert pipeline.commit_manual_pack.call_args[0][2] == [
+        {"taskId": "t1", "fileId": "f1", "fileName": "E186.mkv"},
+        {"taskId": "t2", "fileId": "f2", "fileName": "E187.mkv"},
+    ]
+    assert bot.watches == []
+
+
+def test_an_uncertain_115_answer_is_never_written_as_dead(tmp_path, monkeypatch):
+    """模糊错误不得判定为分享永久失效——文案也要守住。"""
+
+    said = render_scan_failure("凡人修仙传", {"code": "share_uncertain", "message": ""})
+    assert "失效" not in said.replace("先不当它失效", "")
+    assert "再试" in said
+    for code in ("access_code_invalid", "share_invalid", "no_waiting_episodes"):
+        assert "扫描没能完成" not in render_scan_failure("遮天", {"code": code})
+    assert "扫描没能完成" in render_scan_failure("遮天", {"code": "unknown_thing"})
+
+
+# ---------- 排版 ----------
+
+
+def test_the_scope_card_lists_nothing_when_nothing_waits():
+    body, markup = render_scope_card(2, [], set(), "tok")
+    assert "没有哪一部在等资源" in body
+    assert markup["inline_keyboard"] == []
+
+
+def test_the_scope_card_marks_what_is_already_chosen():
+    options = [{"id": "a", "title": "凡人修仙传"}, {"id": "b", "title": "遮天"}]
+    body, markup = render_scope_card(1, options, {"a"}, "tok")
+    labels = [button["text"] for row in markup["inline_keyboard"] for button in row]
+    assert "✓ 凡人修仙传" in labels
+    assert "遮天" in labels
+    assert "开始比对（1 部）" in labels
+
+
+def test_a_link_the_catalog_already_holds_is_called_out():
+    """扫一遍已收录的分享只会白花 115 的限速预算。"""
+
+    preview = {"rows": [{
+        "url": "https://115.com/s/swabcde", "transferType": "share",
+        "transferLabel": "115 分享", "hasAccessCode": False, "state": "matched",
+        "titleAgrees": True, "matches": [{
+            "subscriptionId": "sub-1", "title": "凡人修仙传", "kind": "tv",
+            "season": 1, "titleAgrees": True, "fills": [{"taskId": "t1"}],
+        }],
+        "knownResource": {
+            "resourceId": "r1", "title": "凡人修仙传",
+            "firstSeenAt": "2026-08-14T02:00:00+00:00", "permanentState": None,
+        },
+    }]}
+    body, markup = render_preview_card(preview, "tok")
+    assert "资源库已有（2026-08-14 收录）" in body
+    assert "白花 115 的限速预算" in body
+    labels = [button["text"] for button in markup["inline_keyboard"][0]]
+    # 仍然让确认——作用域是你指定的，我们只是把浪费说出来。
+    assert labels == ["仍然比对", "算了"]
+
+
+def test_a_link_that_matches_nothing_says_so():
+    preview = {"rows": [{
+        "url": "magnet:?xt=urn:btih:abc", "transferType": "magnet",
+        "transferLabel": "磁力", "hasAccessCode": False, "state": "unmatched",
+        "titleAgrees": False, "matches": [], "knownResource": None,
+    }]}
+    body, markup = render_preview_card(preview, "tok")
+    assert "都对不上" in body
+    assert [button["text"] for button in markup["inline_keyboard"][0]] == ["算了"]
+
+
+def test_the_pick_card_writes_runs_and_counts_what_needs_a_person():
+    body, markup = render_pick_card(
+        "凡人修仙传", _scan_preview(), "tok", "https://nas.invalid", "job:1", "sub-1",
+    )
+    assert "凡人修仙传 · 这个包能补 2 集" in body
+    assert "S01E186–E187" in body
+    assert "另有 1 集要你定：1 集是多集合并文件" in body
+    buttons = markup["inline_keyboard"][0]
+    assert buttons[0]["text"] == "全部收下 2 集"
+    assert buttons[1]["url"] == (
+        "https://nas.invalid/subscriptions/sub-1?action=pack&scan=job:1"
+    )
+
+
+def test_without_a_web_address_the_card_says_where_to_go_instead():
+    """`adminBaseURL` 留空是正常状态，不是配置错误。"""
+
+    body, markup = render_pick_card(
+        "凡人修仙传", _scan_preview(), "tok", "", "job:1", "sub-1",
+    )
+    assert "手动补集" in body
+    assert [button["text"] for button in markup["inline_keyboard"][0]] == ["全部收下 2 集"]

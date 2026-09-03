@@ -3,7 +3,7 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from croniter import croniter
 
 from app.domain import (
@@ -2712,6 +2712,7 @@ class PipelineEngine:
             raise ValueError("请先选择要比对的订阅")
         subscriptions = [self._subscription(value) for value in wanted_ids]
         references = extract_resource_references(text)
+        known = self._known_resources(reference.url for reference in references)
         rows: List[Dict[str, Any]] = []
         for reference in references:
             structure = self._message_link_structure(text, reference, subscriptions)
@@ -2750,11 +2751,44 @@ class PipelineEngine:
                 "titleAgrees": any(match["titleAgrees"] for match in matches),
                 "matches": matches,
                 "state": "matched" if matches else "unmatched",
+                # 这条链接资源库早就有了的话，说出来。分享的目录扫描每秒只发
+                # 一个请求，一个深包要烧掉账号几分钟的限速预算——花在系统已经
+                # 知道的东西上是纯粹的浪费。仍然让确认，是你指名的作用域。
+                "knownResource": known.get(resource_share_hash(reference.url)),
             })
         return {
             "linkCount": len(rows),
             "subscriptionCount": len(subscriptions),
             "rows": rows,
+        }
+
+    def _known_resources(
+        self, urls: Iterable[str],
+    ) -> Dict[str, Dict[str, Any]]:
+        """这些链接里，哪些资源库已经收录过了。
+
+        认的是 ``resource_share_hash``：它先摘掉访问码，再把 115.com 和
+        115cdn.com 这对别名归一。所以「同一个分享，这次带了码」不会被当成一条
+        新链接——那正是转发补集最常见的形状。
+        """
+
+        hashes = list(dict.fromkeys(resource_share_hash(url) for url in urls))
+        if not hashes:
+            return {}
+        slots = ", ".join("?" for _ in hashes)
+        return {
+            row["share_hash"]: {
+                "resourceId": row["id"],
+                "title": row["title"],
+                "firstSeenAt": row["first_seen_at"],
+                # 判过永久失效的也要说。资源库里有它，不等于它还能用。
+                "permanentState": row["permanent_state"],
+            }
+            for row in self.conn.execute(
+                f"""SELECT id, share_hash, title, first_seen_at, permanent_state
+                      FROM resource_item WHERE share_hash IN ({slots})""",
+                hashes,
+            ).fetchall()
         }
 
     def _message_link_structure(

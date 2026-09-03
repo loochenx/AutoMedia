@@ -308,3 +308,37 @@ def test_an_episode_that_left_waiting_resource_cannot_be_confirmed(engine):
             "url": row["url"], "subscriptionId": show["id"],
             "taskIds": [fill["taskId"]],
         }])
+
+
+def test_a_link_the_catalog_already_holds_is_flagged_before_the_scan(engine):
+    """扫一遍已收录的分享只会白花 115 的限速预算。
+
+    `walk_share` 每秒只发一个请求，一个深包要花掉账号几分钟的额度。预览本来
+    只问「能不能补这一部」，从不问「这条是不是早就收录了」——而那正是转发来的
+    消息最常见的形状：它来自一个已经在索引的频道。
+    """
+
+    from app.resource_catalog import ResourceCatalog
+
+    show = series(engine)
+    # 入库时带着访问码，消息里贴的那一版也带码但写法不同——认的是分享的身份，
+    # 不是这一串字符。
+    ResourceCatalog(engine.conn).ingest(
+        "telegram", "凡人修仙传 第一季 全12集",
+        "https://115.com/s/swzpack", access_code="a1b2",
+        source_key="tg:1", source_name="某频道",
+    )
+
+    preview = engine.preview_message_links(MESSAGE, [show["id"]])
+    share = row_of(preview, "share")
+    assert share["knownResource"]["title"] == "凡人修仙传 第一季 全12集"
+    assert share["knownResource"]["firstSeenAt"]
+    # 离线链接这次没入过库，不该跟着被标成已有。
+    assert row_of(preview, "ed2k")["knownResource"] is None
+    assert row_of(preview, "magnet")["knownResource"] is None
+
+
+def test_a_share_the_catalog_has_never_seen_is_not_flagged(engine):
+    show = series(engine)
+    preview = engine.preview_message_links(MESSAGE, [show["id"]])
+    assert row_of(preview, "share")["knownResource"] is None

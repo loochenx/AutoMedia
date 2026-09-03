@@ -18,11 +18,19 @@ type LinkMatch = {
   fills: Fill[];
 };
 
+type KnownResource = {
+  resourceId: string;
+  title: string;
+  firstSeenAt: string;
+  permanentState?: string | null;
+};
+
 type LinkRow = {
   url: string;
   transferType: string;
   transferLabel: string;
   hasAccessCode: boolean;
+  knownResource?: KnownResource | null;
   structuredTitle?: string | null;
   season?: number | null;
   titleAgrees: boolean;
@@ -286,6 +294,14 @@ function PreviewScreen({
                 就不用再解释一遍：你指定的那部作数，这里只是它自己怎么说。 */}
             {row.structuredTitle && (
               <span className="muted">消息里写的是《{row.structuredTitle}》</span>
+            )}
+            {/* 资源库早就收录过的链接说一声。分享的目录扫描每秒只发一个请求，
+                一个深包要烧掉 115 账号几分钟的限速预算——花在系统已经知道的
+                东西上是纯粹的浪费。仍然让勾：作用域是你指定的。 */}
+            {row.knownResource && (
+              <span className="muted">
+                资源库已有（{row.knownResource.firstSeenAt.slice(0, 10)} 收录）
+              </span>
             )}
             {row.matches.length ? row.matches.map((match) => {
               const id = key(index, match.subscriptionId);

@@ -26,6 +26,8 @@ class SettingsSave(BaseModel):
     localMediaRoot: Optional[str] = None
     scrapeMode: Optional[str] = None
     enableTgNotify: Optional[bool] = None
+    enableTgIntake: Optional[bool] = None
+    adminBaseURL: Optional[str] = None
     tgBotToken: Optional[str] = None
     tgChatId: Optional[str] = None
     clearTMDBAPIKey: bool = False
@@ -89,6 +91,8 @@ def create_router(services: Any) -> APIRouter:
             "localMediaRoot": services.config.localMediaRoot,
             "scrapeMode": services.config.scrapeMode,
             "enableTgNotify": services.config.enableTgNotify,
+            "enableTgIntake": services.config.enableTgIntake,
+            "adminBaseURL": services.config.adminBaseURL,
             "tgBotTokenConfigured": bool(CredentialStore.get("telegram.bot.token")),
             "tgChatId": CredentialStore.get("telegram.bot.chat.default") or "",
             "telegramUserAPIConfigured": bool(
