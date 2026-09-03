@@ -6,12 +6,15 @@
 """
 
 import asyncio
+import itertools
 import time
+from typing import Sequence
 from unittest.mock import AsyncMock
 
 from fastapi.testclient import TestClient
 
 import app.main as main
+import app.profiling as profiling
 from app.profiling import (
     TIMINGS,
     EventLoopLagProbe,
@@ -87,19 +90,66 @@ def test_a_failing_span_is_still_timed_and_still_raises(monkeypatch):
     TIMINGS.reset()
 
 
+class _ScriptedClock:
+    """把探针每一次唤醒的迟滞钉死，用来量地板本身。
+
+    探针一次唤醒读两回表：睡前一回，睡醒一回。这里让第二回按脚本往前跳
+    ``interval + lag``，于是 ``_run`` 算出来的迟滞就是脚本给的那个数，和
+    机器忙不忙无关。
+    """
+
+    def __init__(self, interval: float, lags: Sequence[float]) -> None:
+        self.interval = interval
+        self.lags = itertools.cycle(lags)
+        self.now = 1000.0
+        self.slept = False
+
+    def perf_counter(self) -> float:
+        if not self.slept:
+            self.slept = True
+            return self.now
+        self.slept = False
+        self.now += self.interval + next(self.lags)
+        return self.now
+
+
 def test_lag_probe_only_reports_blocking_above_the_noise_floor(monkeypatch):
-    """空闲的循环不该产生样本，被同步代码占住的循环必须产生。"""
+    """低于地板的迟滞不记，被同步代码占住的循环必须记。
+
+    地板那一半原来是让探针在真实时钟上空转 0.1 秒，再断言一个样本都没
+    有。那等于要求 10 次唤醒每一次的超时都不到 5 毫秒——同一台机器上跑
+    着前端构建的时候，单次调度抖动就顶得破，测试跟着挂。可 FLOOR 没做错
+    什么：5 毫秒对真实诊断是合理的门限，脆的是「绝对零样本」这个量法。
+
+    改成用脚本时钟把迟滞写死，一次 1 毫秒一次 20 毫秒轮着来：记下来的必
+    须全是 20 毫秒那些。这条和机器负载无关，还顺带守住了「减掉 interval」
+    那步算术——漏掉它的话，1 毫秒那次会被当成 11 毫秒记进去。
+
+    另一半仍然走真实时钟：真拿 time.sleep 把循环占住 80 毫秒，探针必须量
+    得出来。这一半和地板差着一个数量级，不怕抖动。
+    """
+
     monkeypatch.setattr(TIMINGS, "enabled", True)
     TIMINGS.reset()
-    probe = EventLoopLagProbe(interval=0.01)
+    probe = EventLoopLagProbe(interval=0.001)
+    monkeypatch.setattr(
+        profiling, "time", _ScriptedClock(probe.interval, [0.001, 0.02]),
+    )
 
-    async def idle():
+    async def scripted():
         probe.start()
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0.05)
         await probe.stop()
 
-    asyncio.run(idle())
-    assert "loop.lag" not in TIMINGS.snapshot()["timers"]
+    asyncio.run(scripted())
+    noise = TIMINGS.snapshot()["timers"].get("loop.lag")
+    assert noise, "每两次唤醒就该有一次 20 毫秒的迟滞被记下"
+    # 最大值和均值都压在 20 毫秒上，就说明 1 毫秒那些一次都没进来。
+    assert noise["maxSeconds"] == 0.02
+    assert noise["avgSeconds"] == 0.02
+
+    monkeypatch.setattr(profiling, "time", time)
+    TIMINGS.reset()
 
     async def blocked():
         probe.start()
