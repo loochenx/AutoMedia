@@ -26,10 +26,12 @@ from app.domain import (
     transfer_label,
     transfer_type_for_url,
 )
+from app.api_utils import TMDB_POSTER_BASE_URL, tmdb_poster_path
 from app.config import CredentialStore
 from app.pipeline_store import PipelineStore, SnapshotStore, iso, utcnow
 from app.profiling import aspan
 from app.resource_catalog import PERMANENT_SHARE_CODES, ResourceCatalog
+from app.services.notify import format_ingest_batch
 from app.services.pansou import PansouSearchEngine, PansouSearchError
 from app.services.library_sync import EmbyLibrarySyncService
 from app.services.organizer import (
@@ -220,6 +222,48 @@ class PipelineEngine:
 
     EVENT_PRUNE_INTERVAL_SECONDS = 300
 
+    async def _flush_ingest_notices(self) -> None:
+        """把安静下来的入库批次各发一条 Telegram 通知。
+
+        这件事原本写在 ``_confirm_emby`` 里，Emby 认出一集就发一条——一个整包
+        落地就是一分钟 16 条，每条只差两个数字。挪到调度循环之后，一部作品
+        一批只发一条；批次攒在库里而不是内存里，重启也不会把它丢掉。
+        """
+
+        try:
+            batches = self.store.ingest_notices_due()
+        except Exception:
+            logger.exception("待播报的入库批次读取失败")
+            return
+        for rows in batches:
+            subscription_id = rows[0]["subscription_id"]
+            try:
+                if self.config.enableTgNotify:
+                    await self.notify.send(
+                        format_ingest_batch(rows),
+                        photo=self._ingest_poster(subscription_id),
+                    )
+                # 开关关着也要标。不标的话，哪天打开就会把积压的历史当成新
+                # 消息一次全推出来。
+                self.store.mark_ingest_notified([row["id"] for row in rows])
+            except Exception:
+                logger.exception("入库通知处理失败：订阅 %s", subscription_id)
+
+    def _ingest_poster(self, subscription_id: str) -> Optional[str]:
+        """通知配图的地址，没有就 None。
+
+        只认 TMDB 的图：取图的是 Telegram 的服务器，不是浏览器。
+        ``public_poster_url`` 同时放行自家的 ``/api/v1/library/poster/``，那条
+        路径只在本机可达，发过去只会让 Telegram 回 400。
+        """
+
+        try:
+            subscription = self._subscription(subscription_id)
+        except KeyError:
+            return None
+        poster = tmdb_poster_path(subscription.get("poster_path"))
+        return f"{TMDB_POSTER_BASE_URL}{poster}" if poster else None
+
     def _prune_task_events_if_due(self) -> None:
         """调度循环每 30 秒转一圈，但这一条不必跟着转。
 
@@ -263,6 +307,7 @@ class PipelineEngine:
             self.store.prune_link_health()
             self.resources.prune()
             self._prune_task_events_if_due()
+            await self._flush_ingest_notices()
             if self.telegram_source:
                 try:
                     if self.job_center:
@@ -778,6 +823,7 @@ class PipelineEngine:
         created = 0
         present: Set[Tuple[int, int]] = set()
         first_air_date: Optional[str] = None
+        poster_path: Optional[str] = None
         if subscription.get("kind") == "movie":
             if self.snapshots.media_by_tmdb(tmdb_id, "movie"):
                 # A movie task carries season 0, episode 0.
@@ -790,6 +836,7 @@ class PipelineEngine:
                 raise RuntimeError("TMDB API Key 未配置，无法计算已播出缺集")
             details = await self.tmdb.tv_show_details(tmdb_id)
             first_air_date = details.first_air_date
+            poster_path = tmdb_poster_path(details.poster_path)
             seasons = [int(subscription["season"])] if subscription.get("season") else [
                 int(season) for season in details.expected_episodes if int(season) > 0
             ]
@@ -821,10 +868,15 @@ class PipelineEngine:
             # created by 追更订阅, and everything predating the column -- would
             # file the show with no year at all, which Emby then fails to match.
             # COALESCE keeps whatever the subscriber already supplied.
+            # poster_path comes along for the ride: 入库通知 puts the poster on
+            # the card, and the details call above already carries one.  Only
+            # TV reaches this branch, which is exactly where the gap was --
+            # a movie subscription stores its poster when it is created.
             self.conn.execute(
                 "UPDATE subscription SET last_reconciled_at = ?, "
-                "first_air_date = COALESCE(first_air_date, ?) WHERE id = ?",
-                (iso(), first_air_date, subscription["id"]),
+                "first_air_date = COALESCE(first_air_date, ?), "
+                "poster_path = COALESCE(poster_path, ?) WHERE id = ?",
+                (iso(), first_air_date, poster_path, subscription["id"]),
             )
         # Reconciliation only computes the local missing-media state.  Provider
         # retrieval is initiated explicitly by creation/recovery, new Emby
@@ -2069,9 +2121,6 @@ class PipelineEngine:
                 task["id"], TaskState.COMPLETED, "emby", "Emby 已确认入库",
                 {"emby_item_id": item_id},
             )
-            if self.config.enableTgNotify:
-                label = task["title"] if task["media_kind"] == "movie" else f"{task['title']} S{int(task['season']):02d}E{int(task['episode']):02d}"
-                await self.notify.send("MediaAuto 入库完成", f"{label} 已被 Emby 识别。")
             return
         attempts = int(task.get("attempt_count") or 0) + 1
         if attempts in _EMBY_STUB_SYNC_ATTEMPTS:

@@ -1167,7 +1167,7 @@ def _tv_for_adoption(engine, slug, episodes):
     engine.subscription_repo.add(tv)
     engine.tmdb = SimpleNamespace(
         tv_show_details=AsyncMock(return_value=SimpleNamespace(
-            expected_episodes={1: len(episodes)}, first_air_date="2024-03-08",
+            expected_episodes={1: len(episodes)}, first_air_date="2024-03-08", poster_path=None,
         )),
         season_episodes=AsyncMock(return_value=episodes),
     )
@@ -1411,7 +1411,7 @@ def test_pipeline_reconcile_dispatch_helpers_and_retry(monkeypatch, tmp_path):
     engine.subscription_repo.add(tv)
     engine.tmdb = SimpleNamespace(
         tv_show_details=AsyncMock(return_value=SimpleNamespace(
-            expected_episodes={1: 2}, first_air_date="2024-03-08",
+            expected_episodes={1: 2}, first_air_date="2024-03-08", poster_path=None,
         )),
         season_episodes=AsyncMock(return_value=[
             {"season": 1, "episode": 1, "title": "第一集", "air_date": "2026-01-01", "aired": True},
@@ -1887,7 +1887,7 @@ def test_reconcile_fills_in_the_air_date_the_library_folder_is_named_after(tmp_p
     engine.subscription_repo.add(tracked)
     engine.tmdb = SimpleNamespace(
         tv_show_details=AsyncMock(return_value=SimpleNamespace(
-            expected_episodes={1: 1}, first_air_date="2026-04-23",
+            expected_episodes={1: 1}, first_air_date="2026-04-23", poster_path=None,
         )),
         season_episodes=AsyncMock(return_value=[
             {"season": 1, "episode": 1, "title": "第一集",
@@ -1904,7 +1904,7 @@ def test_reconcile_fills_in_the_air_date_the_library_folder_is_named_after(tmp_p
 
     # A date the subscriber already supplied is theirs, not ours to overwrite.
     engine.tmdb.tv_show_details = AsyncMock(return_value=SimpleNamespace(
-        expected_episodes={1: 1}, first_air_date="1999-09-09",
+        expected_episodes={1: 1}, first_air_date="1999-09-09", poster_path=None,
     ))
     asyncio.run(engine.reconcile_subscription(tracked))
     assert conn.execute(
@@ -2398,4 +2398,180 @@ def test_task_event_prune_also_runs_on_a_freshly_booted_machine(
     assert calls == [30]
     engine._prune_task_events_if_due()
     assert calls == [30]
+    conn.close()
+
+
+def _landed(engine, subscription, season, episode, seconds_ago):
+    """摆一集已经入库的任务，入库时间在 ``seconds_ago`` 秒前。
+
+    直接改状态而不是走一遍状态机：这里要测的是攒批播报，不是流转白名单。
+    """
+
+    task, _ = engine.store.create_task(subscription, season, episode)
+    with engine.conn:
+        engine.conn.execute(
+            "UPDATE pipeline_task SET state = ?, updated_at = ? WHERE id = ?",
+            (
+                TaskState.COMPLETED.value,
+                iso(utcnow() - timedelta(seconds=seconds_ago)),
+                task["id"],
+            ),
+        )
+    return task
+
+
+def _tv_sub(engine, slug, title, poster=None):
+    tv = {
+        **movie_subscription(slug), "title": title, "tmdb_id": abs(hash(slug)) % 9000,
+        "kind": "tv", "season": 1, "category": "剧集", "poster_path": poster,
+    }
+    engine.subscription_repo.add(tv)
+    return tv
+
+
+def test_a_pack_landing_four_episodes_sends_one_notice_not_four(tmp_path):
+    """通知曾经写在 _confirm_emby 里，一集一条。
+
+    九门整包入库那天，一分钟内推了 16 条，每条只差两个数字。攒批的判据是
+    「这一批安静下来了」——生产库里同一部相邻两集的完成间隔有 106/112 次落在
+    60 秒内，再往上直接跳到 6 分半，所以 2 分钟的静默窗既不会切开一批，也不
+    会把两批粘在一起。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    nine = _tv_sub(engine, "tv-nine", "九门", "/bkyBY4EYv1htCkgmgVNfVrJ7qqW.jpg")
+    for episode in range(1, 5):
+        _landed(engine, nine, 1, episode, 30)
+
+    # 30 秒前还在往里掉集，这一批没完。
+    asyncio.run(engine._flush_ingest_notices())
+    engine.notify.send.assert_not_awaited()
+
+    with conn:
+        conn.execute(
+            "UPDATE pipeline_task SET updated_at = ?",
+            (iso(utcnow() - timedelta(seconds=180)),),
+        )
+    asyncio.run(engine._flush_ingest_notices())
+    assert engine.notify.send.await_count == 1
+    assert engine.notify.send.await_args.args[0] == (
+        "🎬 九门 · 入库 4 集\nS01E01–E04\n刚刚 · Emby 已识别"
+    )
+    assert engine.notify.send.await_args.kwargs["photo"] == (
+        "https://image.tmdb.org/t/p/w342/bkyBY4EYv1htCkgmgVNfVrJ7qqW.jpg"
+    )
+
+    # 发过的不再发。
+    asyncio.run(engine._flush_ingest_notices())
+    assert engine.notify.send.await_count == 1
+
+
+def test_two_works_landing_together_get_a_notice_each(tmp_path):
+    """攒批是按作品攒的，不是按时间窗攒的。
+
+    没有海报的那部照发——海报是锦上添花，不是发通知的前提。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    for slug, title, poster in (
+        ("tv-a", "将夜", "/xS1jaBgymz4Smc3IUNDwh9uYxhX.jpg"),
+        # v42 已经把这种指回自家代理的路径清过一遍；真混进来也不能当海报发，
+        # 因为去取图的是 Telegram 的服务器，那条路径它根本访问不到。
+        ("tv-b", "凡人修仙传", "/api/v1/library/poster/abc"),
+    ):
+        subscription = _tv_sub(engine, slug, title, poster)
+        for episode in (186, 188) if slug == "tv-b" else (1, 2):
+            _landed(engine, subscription, 1, episode, 300)
+
+    asyncio.run(engine._flush_ingest_notices())
+    sent = {
+        call.args[0].splitlines()[0]: call.kwargs["photo"]
+        for call in engine.notify.send.await_args_list
+    }
+    assert sent == {
+        "🎬 将夜 · 入库 2 集": "https://image.tmdb.org/t/p/w342/xS1jaBgymz4Smc3IUNDwh9uYxhX.jpg",
+        "🎬 凡人修仙传 · 入库 2 集": None,
+    }
+    assert conn.execute(
+        "SELECT COUNT(*) FROM pipeline_task WHERE notified_at IS NULL"
+    ).fetchone()[0] == 0
+
+
+def test_switching_the_bot_off_still_burns_through_the_backlog(tmp_path):
+    """关着开关也要打「已播报」。
+
+    不打的话，哪天把开关拨回来，攒了几个月的历史会当成新消息一次全推出来。
+    v57 回填要挡的是同一件事，只是那次挡的是升级。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    engine.config.enableTgNotify = False
+    subscription = _tv_sub(engine, "tv-quiet", "仙逆")
+    for episode in (1, 2, 3):
+        _landed(engine, subscription, 1, episode, 300)
+
+    asyncio.run(engine._flush_ingest_notices())
+    engine.notify.send.assert_not_awaited()
+    assert conn.execute(
+        "SELECT COUNT(*) FROM pipeline_task WHERE notified_at IS NULL"
+    ).fetchone()[0] == 0
+
+    engine.config.enableTgNotify = True
+    asyncio.run(engine._flush_ingest_notices())
+    engine.notify.send.assert_not_awaited()
+
+
+def test_a_batch_that_never_goes_quiet_is_sent_anyway(tmp_path):
+    """兜底：一直以略短于静默窗的节奏滴入，也不能永远攒下去。"""
+
+    _, engine = engine_for(tmp_path)
+    subscription = _tv_sub(engine, "tv-drip", "遮天")
+    _landed(engine, subscription, 1, 175, 900)
+    _landed(engine, subscription, 1, 177, 30)
+
+    asyncio.run(engine._flush_ingest_notices())
+    assert engine.notify.send.await_args.args[0] == (
+        "🎬 遮天 · 入库 2 集\nS01E175、S01E177\n刚刚 · Emby 已识别"
+    )
+
+
+def test_reconcile_keeps_the_poster_it_already_fetched(tmp_path):
+    """12 部订阅里只有 5 部有海报，可 reconcile 每次都取到了又扔掉。
+
+    追更订阅不经过 TMDB 搜索，海报那一列就一直空着；入库通知要拿它配图。
+    详情本来就在手上，补进那条已有的 UPDATE 即可，不多打一次 TMDB。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    tracked = {
+        **movie_subscription("no-poster"),
+        "title": "凡人修仙传", "tmdb_id": 96795, "kind": "tv", "season": 1,
+        "category": "剧集", "poster_path": None,
+    }
+    engine.subscription_repo.add(tracked)
+    engine.tmdb = SimpleNamespace(
+        tv_show_details=AsyncMock(return_value=SimpleNamespace(
+            expected_episodes={1: 1}, first_air_date="2020-07-25",
+            poster_path="/kK2mFVCoNCFaBaTsxvJLakhNZ.jpg",
+        )),
+        season_episodes=AsyncMock(return_value=[
+            {"season": 1, "episode": 1, "title": "第一集",
+             "air_date": "2020-07-25", "aired": True},
+        ]),
+    )
+
+    asyncio.run(engine.reconcile_subscription(tracked))
+    assert conn.execute(
+        "SELECT poster_path FROM subscription WHERE id = ?", (tracked["id"],)
+    ).fetchone()[0] == "/kK2mFVCoNCFaBaTsxvJLakhNZ.jpg"
+
+    # 已经有的不覆盖，而 v42 清掉的那种自家代理路径也别被重新写回去。
+    engine.tmdb.tv_show_details = AsyncMock(return_value=SimpleNamespace(
+        expected_episodes={1: 1}, first_air_date="2020-07-25",
+        poster_path="/api/v1/library/poster/abc",
+    ))
+    asyncio.run(engine.reconcile_subscription(tracked))
+    assert conn.execute(
+        "SELECT poster_path FROM subscription WHERE id = ?", (tracked["id"],)
+    ).fetchone()[0] == "/kK2mFVCoNCFaBaTsxvJLakhNZ.jpg"
     conn.close()

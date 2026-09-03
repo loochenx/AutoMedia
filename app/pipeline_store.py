@@ -1080,6 +1080,54 @@ class PipelineStore:
         ).fetchone()
         return dict(row) if row else None
 
+    def ingest_notices_due(
+        self, quiet_seconds: int = 120, max_hold_seconds: int = 600,
+    ) -> List[List[Dict[str, Any]]]:
+        """还没播报过的入库任务，按作品分组，只交出已经安静下来的那几组。
+
+        一部作品的集是成批到的——生产库里同一部作品相邻两集的完成间隔有
+        106/112 次落在 60 秒内，再往上直接跳到 6 分半，中间是空的。所以
+        「这一批到齐了」的判据就是它安静了：最后一集入库满 ``quiet_seconds``
+        才播报，还在往里掉集就再等一轮。
+
+        ``max_hold_seconds`` 是兜底。万一哪部作品一直以略短于静默窗的节奏
+        滴入，这一批不能就此永远攒下去。真实数据上它不会触发。
+        """
+        quiet = iso(utcnow() - timedelta(seconds=quiet_seconds))
+        hold = iso(utcnow() - timedelta(seconds=max_hold_seconds))
+        state = TaskState.COMPLETED.value
+        groups: Dict[str, List[Dict[str, Any]]] = {}
+        for row in self.conn.execute(
+            """SELECT * FROM pipeline_task
+                WHERE state = ? AND notified_at IS NULL
+                  AND subscription_id IN (
+                      SELECT subscription_id FROM pipeline_task
+                       WHERE state = ? AND notified_at IS NULL
+                       GROUP BY subscription_id
+                      HAVING MAX(updated_at) <= ? OR MIN(updated_at) <= ?
+                  )
+                ORDER BY subscription_id, season, episode""",
+            (state, state, quiet, hold),
+        ).fetchall():
+            groups.setdefault(row["subscription_id"], []).append(dict(row))
+        return list(groups.values())
+
+    def mark_ingest_notified(self, task_ids: Sequence[str]) -> int:
+        """把这一批标成已播报——发没发出去都要标。
+
+        通知开关关着的时候也标。否则等哪天打开，攒了几个月的历史会被当成新
+        消息一次涌出来，而那正是 v57 回填已经挡过一次的事。
+        """
+        ids = [str(value) for value in task_ids]
+        if not ids:
+            return 0
+        slots = ", ".join("?" for _ in ids)
+        with self.conn:
+            return self.conn.execute(
+                f"UPDATE pipeline_task SET notified_at = ? WHERE id IN ({slots})",
+                (iso(), *ids),
+            ).rowcount
+
     def prune_task_events(self, days: int) -> int:
         """删掉过了保留期的任务时间线。``days <= 0`` 表示永久保留。
 

@@ -10,7 +10,7 @@ from app.config import CredentialStore
 from app.pipeline_store import SnapshotStore
 from app.services.emby import EmbyClient, MediaItem, MediaLibrary, MediaUser
 from app.services.library_sync import EmbyLibrarySyncService
-from app.services.notify import NotifyRouter
+from app.services.notify import NotifyRouter, format_ingest_batch
 from app.services.organizer import AutoOrganizer, MediaNaming, decision_lines
 from app.services.pan115 import CloudFile
 from app.services.tmdb import TMDBClient
@@ -318,10 +318,10 @@ def test_library_sync_organizer_and_telegram_notification(monkeypatch, tmp_path)
     notifier = NotifyRouter()
     posted = FakeAsyncClient(lambda *_: response())
     monkeypatch.setattr(notifier, "_httpx_client", lambda: posted)
-    asyncio.run(notifier.send("完成", "已入库"))
+    asyncio.run(notifier.send("已入库"))
     assert posted.requests[0][2]["json"]["chat_id"] == "chat-id"
     CredentialStore.save({})
-    asyncio.run(notifier.send("跳过", "未配置"))
+    asyncio.run(notifier.send("未配置"))
     conn.close()
 
 
@@ -753,3 +753,89 @@ def test_emby_refresh_keeps_the_bare_scan_and_forwards_explicit_modes(monkeypatc
         "MetadataRefreshMode": "FullRefresh", "ImageRefreshMode": "FullRefresh",
         "Recursive": "true", "ReplaceAllMetadata": "true", "ReplaceAllImages": "true",
     })
+
+
+def test_one_message_per_work_says_which_episodes_landed():
+    """整包入库那天，九门在一分钟里推了 16 条，每条只差两个数字。
+
+    这三种形状都是生产库里真出现过的：一段连续的、补集打出来的洞
+    （186 和 188，中间那集不在这一批里），以及跨两季的一批——季与季之间
+    写成一个区间毫无意义，所以一季一行。
+    """
+
+    assert format_ingest_batch([
+        {"title": "将夜", "media_kind": "tv", "season": 1, "episode": episode}
+        for episode in range(1, 7)
+    ]) == "🎬 将夜 · 入库 6 集\nS01E01–E06\n刚刚 · Emby 已识别"
+
+    assert format_ingest_batch([
+        {"title": "凡人修仙传", "media_kind": "tv", "season": 1, "episode": episode}
+        for episode in (186, 188)
+    ]) == "🎬 凡人修仙传 · 入库 2 集\nS01E186、S01E188\n刚刚 · Emby 已识别"
+
+    assert format_ingest_batch([
+        {"title": "九门", "media_kind": "tv", "season": season, "episode": episode}
+        for season in (1, 2) for episode in (5, 6, 7, 8, 10, 21, 23)
+    ]) == (
+        "🎬 九门 · 入库 14 集\n"
+        "S01E05–E08、S01E10、S01E21、S01E23\n"
+        "S02E05–E08、S02E10、S02E21、S02E23\n"
+        "刚刚 · Emby 已识别"
+    )
+
+    # 电影没有集号，那一行就不该出现。
+    assert format_ingest_batch([
+        {"title": "流浪地球2", "media_kind": "movie", "season": 0, "episode": 0},
+    ]) == "🎬 流浪地球2 · 已入库\n刚刚 · Emby 已识别"
+
+    assert format_ingest_batch([]) == ""
+
+
+def test_a_wall_of_episode_codes_is_folded_and_the_caption_stays_sendable():
+    """Telegram 一条 caption 超过 1024 字符就整条拒收。
+
+    宁可让集号列表少一截，也不能因为它把整条通知弄丢。
+    """
+
+    scattered = format_ingest_batch([
+        {"title": "长剧", "media_kind": "tv", "season": 1, "episode": episode}
+        for episode in range(1, 200, 2)
+    ])
+    assert scattered.startswith("🎬 长剧 · 入库 100 集\n")
+    assert "S01E01、S01E03、S01E05、S01E07、S01E09、S01E11、S01E13、S01E15、等 92 集" in scattered
+    assert len(scattered) < 1024
+
+    flooded = format_ingest_batch([
+        {"title": "长" * 1000, "media_kind": "tv", "season": 1, "episode": 1},
+    ])
+    assert len(flooded) == 900
+
+
+def test_the_poster_rides_along_but_never_takes_the_notice_down_with_it(monkeypatch):
+    """海报是锦上添花：图挂了要退回纯文本，不能连通知一起丢。"""
+
+    CredentialStore.save({
+        "telegram.bot.token": "bot-token",
+        "telegram.bot.chat.default": "chat-id",
+    })
+    notifier = NotifyRouter()
+
+    posted = FakeAsyncClient(lambda *_: response())
+    monkeypatch.setattr(notifier, "_httpx_client", lambda: posted)
+    asyncio.run(notifier.send("已入库", photo="https://image.tmdb.org/t/p/w342/a.jpg"))
+    assert len(posted.requests) == 1
+    assert posted.requests[0][1].endswith("/sendPhoto")
+    assert posted.requests[0][2]["json"]["caption"] == "已入库"
+    # 去掉 parse_mode 之后，标题里的下划线和星号不会再把整条请求打成 400。
+    assert "parse_mode" not in posted.requests[0][2]["json"]
+
+    refused = FakeAsyncClient(
+        lambda _method, url, _kwargs: response(400 if "sendPhoto" in url else 200)
+    )
+    monkeypatch.setattr(notifier, "_httpx_client", lambda: refused)
+    asyncio.run(notifier.send("已入库", photo="https://image.tmdb.org/t/p/w342/gone.jpg"))
+    assert [url.rsplit("/", 1)[-1] for _m, url, _k in refused.requests] == [
+        "sendPhoto", "sendMessage",
+    ]
+    assert refused.requests[1][2]["json"]["text"] == "已入库"
+    CredentialStore.save({})
