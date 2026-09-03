@@ -464,23 +464,21 @@ class TelegramBotInbox:
         session.message_id = await self._send(chat_id, body, markup)
 
     def _scope_options(self) -> List[Dict[str, Any]]:
-        """现在还在等资源的订阅。
+        """现在还缺东西的订阅——口径和网页的挑选列表完全一致。
 
-        补集只对「等待资源」有意义，再往后的集已经有自己的来源和转存了。所以
-        键盘上不列没缺集的那些——今天 12 部订阅里真正在等的是少数。
+        以前这里数的是「有几条任务停在等待资源」，网页数的是「TMDB 标记已播
+        出、而媒体库里没有的集」。两个数不一样：周更的国漫常常片源比 TMDB 的
+        播出标记先到，那一集有任务在等，却不算「缺」。同一件事在两个入口列出
+        两份名单，比哪一份更准都更糟，所以这里直接用网页那个查询。
         """
 
-        pipeline = self.services.pipeline
         options: List[Dict[str, Any]] = []
-        for item in pipeline.subscription_repo.fetch_all():
-            if item.get("archived_at"):
-                continue
+        for item in self.services.pipeline.subscription_repo.fetch_with_counts():
             if item.get("kind") == "movie":
-                gap = pipeline.manual_movie_gap(item["id"])
-                waiting = 1 if gap else 0
+                waiting = 1 - int(item.get("movie_present") or 0)
             else:
-                waiting = len(pipeline.manual_pack_gaps(item["id"]))
-            if waiting:
+                waiting = int(item.get("missing_count") or 0)
+            if waiting > 0:
                 options.append({
                     "id": item["id"], "title": item["title"], "waiting": waiting,
                 })

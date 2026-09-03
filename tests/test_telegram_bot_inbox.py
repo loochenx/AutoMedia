@@ -83,9 +83,11 @@ SHARE = "https://115.com/s/swabcde?password=1234"
 
 def fake_pipeline(**overrides):
     base = SimpleNamespace(
-        subscription_repo=SimpleNamespace(fetch_all=Mock(return_value=[
-            {"id": "sub-1", "title": "凡人修仙传", "kind": "tv"},
-            {"id": "sub-2", "title": "遮天", "kind": "tv"},
+        subscription_repo=SimpleNamespace(fetch_with_counts=Mock(return_value=[
+            {"id": "sub-1", "title": "凡人修仙传", "kind": "tv",
+             "missing_count": 2, "movie_present": 0},
+            {"id": "sub-2", "title": "遮天", "kind": "tv",
+             "missing_count": 1, "movie_present": 0},
         ])),
         manual_pack_gaps=Mock(return_value=[
             {"taskId": "t1", "season": 1, "episode": 186},
@@ -353,6 +355,32 @@ def test_an_uncertain_115_answer_is_never_written_as_dead(tmp_path, monkeypatch)
 
 
 # ---------- 排版 ----------
+
+
+def test_the_scope_list_counts_what_the_web_counts(tmp_path, monkeypatch):
+    """键盘上的名单和网页的挑选列表必须是同一份。
+
+    真出过一次：网页只列两部，Bot 列三部。多出来的那部是周更番刚排的下一集
+    ——任务已经在等资源，TMDB 却还没给它播出日期。两个数各自都自洽，但同一件
+    事在两个入口给两份名单，比哪一份更准都更糟。
+    """
+
+    inbox, _ = inbox_for(tmp_path, monkeypatch, lambda *a, **k: {}, pipeline=fake_pipeline(
+        subscription_repo=SimpleNamespace(fetch_with_counts=Mock(return_value=[
+            {"id": "aired", "title": "完美世界", "kind": "tv",
+             "missing_count": 1, "movie_present": 0},
+            # TMDB 还没标记播出：任务在等，网页不算它缺，这里也不算。
+            {"id": "unaired", "title": "将夜", "kind": "tv",
+             "missing_count": 0, "movie_present": 0},
+            {"id": "film", "title": "流浪地球2", "kind": "movie",
+             "missing_count": 0, "movie_present": 0},
+            {"id": "have-it", "title": "八仙！", "kind": "movie",
+             "missing_count": 0, "movie_present": 1},
+        ])),
+    ))
+    assert [option["title"] for option in inbox._scope_options()] == [
+        "完美世界", "流浪地球2",
+    ]
 
 
 def test_the_scope_card_lists_nothing_when_nothing_waits():
