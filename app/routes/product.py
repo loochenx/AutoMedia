@@ -761,6 +761,21 @@ def create_router(services: Any) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(400, redact_sensitive(str(exc))) from None
 
+    @router.get("/subscriptions/{subscription_id}/pack/scan")
+    async def resumable_pack_scan(subscription_id: str):
+        """上一次扫描还剩下什么可挑，没有就回 null。"""
+
+        item = next(
+            (
+                value for value in services.db_subscription_repo.fetch_all()
+                if value["id"] == subscription_id
+            ),
+            None,
+        )
+        if not item:
+            raise HTTPException(404, "订阅不存在")
+        return {"scan": services.job_read_model.resumable_pack_scan(subscription_id)}
+
     @router.get("/subscriptions/{subscription_id}/pack/scan/{job_id}")
     async def pack_scan_result(subscription_id: str, job_id: str):
         try:

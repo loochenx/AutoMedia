@@ -1426,3 +1426,32 @@ def test_message_intake_api_previews_then_commits_through_the_existing_paths(mon
         assert store.get_task(task["id"])["state"] == TaskState.PENDING_TRANSFER.value
     finally:
         client.__exit__(None, None, None)
+
+
+def test_resumable_pack_scan_endpoint_answers_null_when_there_is_nothing(monkeypatch):
+    """「上次扫描还剩什么」是一次查询，没有也要明确地说没有。"""
+
+    client, headers = _client(monkeypatch)
+    tmdb_id = int(uuid.uuid4().int % 1_000_000_000)
+    try:
+        assert client.get(
+            "/api/v1/subscriptions/nope/pack/scan", headers=headers,
+        ).status_code == 404
+
+        created = client.post(
+            "/api/v1/subscriptions",
+            headers=headers,
+            json={
+                "title": "接续剧", "tmdbId": tmdb_id, "kind": "tv",
+                "season": 1, "category": "动漫",
+            },
+        )
+        subscription_id = created.json()["id"]
+        answer = client.get(
+            f"/api/v1/subscriptions/{subscription_id}/pack/scan", headers=headers,
+        )
+        assert answer.status_code == 200
+        # 从没扫过就是 null，不是空对象——界面靠它决定要不要显示「接着挑」。
+        assert answer.json() == {"scan": None}
+    finally:
+        client.__exit__(None, None, None)

@@ -293,6 +293,36 @@ describe("手动补集", () => {
     expect(await screen.findByRole("button", { name: "转存选中的 1 集" })).toBeInTheDocument();
   });
 
+  // 扫描花掉的是账号的 115 速率预算，可它以前只认自己刚写下的那个 ?scan=：走开
+  // 一次就再也回不去——作业还在跑，只是没有门。
+  it("上一次没挑完的扫描留一扇门", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/pack/scan/")) {
+        return response({ state: "succeeded", progress: {}, detail: "", error: null, preview });
+      }
+      if (url.endsWith("/pack/scan")) {
+        return response({
+          scan: {
+            jobId: "job:scan-1",
+            state: "succeeded",
+            remainingCount: 2,
+            url: "https://115.com/s/pack",
+          },
+        });
+      }
+      return response(waitingDetail);
+    }));
+
+    renderPage("/subscriptions/sub-1?action=pack");
+
+    expect(await screen.findByText("上次扫描还有 2 集没挑，不用再读一遍目录。")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "接着挑" }));
+
+    expect(await screen.findByRole("button", { name: "转存选中的 1 集" })).toBeInTheDocument();
+    expect(screen.getByTestId("address")).toHaveTextContent("scan=job%3Ascan-1");
+  });
+
   it("转存成功后扫描号从地址里消失", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);

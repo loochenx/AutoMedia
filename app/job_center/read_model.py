@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional
 
 from app.pipeline_store import iso, utcnow
-from app.domain import transfer_label, transfer_type_for_url
+from app.domain import normalize_share_url, transfer_label, transfer_type_for_url
 
 from .operations import OPERATIONS, Operation
 from .constants import (
@@ -616,8 +616,74 @@ class JobReadModel:
             # 扫描过程中界面只有这一行字可看，它就是最后一条进度事件。
             "detail": _safe(events[-1]["detail"]) if events else None,
             "error": item["error"],
-            "preview": json.loads(job["metadata_json"] or "{}").get("preview"),
+            "preview": self._open_preview(
+                json.loads(job["metadata_json"] or "{}").get("preview"),
+                subscription_id,
+            ),
         }
+
+    def _open_preview(
+        self, preview: Optional[Dict[str, Any]], subscription_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        """The scan's table, minus the episodes that stopped waiting.
+
+        A scan is a photograph of the share taken once; the gaps move on
+        without it.  Confirm five of twelve episodes and come back to the same
+        scan and the five landed ones are still sitting there, checked -- and
+        confirming again only earns a「这一集已经不在等待资源」from
+        ``commit_manual_pack``, which is the right refusal delivered far too
+        late to help.  Intersecting with the gaps as they are right now is also
+        what makes a scan resumable at all: what is left of it is exactly what
+        is still worth picking.
+        """
+
+        if not preview:
+            return preview
+        gaps = self.pipeline.manual_pack_gaps(subscription_id)
+        open_task_ids = {gap["taskId"] for gap in gaps}
+        rows = [
+            row for row in (preview.get("rows") or [])
+            if row.get("taskId") in open_task_ids
+        ]
+        return {
+            **preview,
+            "rows": rows,
+            "wantedCount": len(gaps),
+            "matchedCount": sum(1 for row in rows if row.get("status") == "matched"),
+            "seasonUnknownCount": sum(
+                1 for row in rows if row.get("status") == "season_unknown"
+            ),
+        }
+
+    def resumable_pack_scan(self, subscription_id: str) -> Optional[Dict[str, Any]]:
+        """The scan this subscription could pick up again, if there is one.
+
+        The checklist is the only surface that renders a scan's answer, and it
+        used to be reachable only through the ``?scan=`` the dialog had just
+        written.  Navigate away and the reading was stranded: the job had spent
+        minutes of the account's 115 rate budget and the door to its result was
+        gone.  Nothing marks a scan「已确认」-- what is still missing does that
+        job better, since it also survives confirming half a pack.
+        """
+
+        for job in self.store.recent_for_target("share_cherry_pick", subscription_id):
+            if job["state"] in {"failed", "cancelled"}:
+                continue
+            preview = self._open_preview(
+                json.loads(job["metadata_json"] or "{}").get("preview"),
+                subscription_id,
+            )
+            pickable = [row for row in (preview or {}).get("rows") or [] if row["options"]]
+            # 还在跑的扫描没有 preview 可数，但它正是最该接回去的那一个。
+            if job["state"] in {"queued", "running"} or pickable:
+                return {
+                    "jobId": job["id"],
+                    "state": job["state"],
+                    "remainingCount": len(pickable),
+                    # 展示用，所以给不带访问码的那一版。
+                    "url": normalize_share_url(str((preview or {}).get("url") or "")),
+                }
+        return None
 
     def track(self, job_ids: Iterable[str]) -> Dict[str, Any]:
         requested: List[str] = []

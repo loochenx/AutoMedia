@@ -65,6 +65,74 @@ const previewBody = {
   ],
 };
 
+// 一条整包分享同时对上一部剧和一部电影——摊平成两行就看不出它们是同一条链接。
+const twoWayPreview = {
+  linkCount: 1,
+  subscriptionCount: 2,
+  rows: [{
+    url: "https://115.com/s/swzboth?password=1234",
+    transferType: "share",
+    transferLabel: "转存",
+    hasAccessCode: true,
+    structuredTitle: "合集",
+    season: 1,
+    titleAgrees: false,
+    state: "matched",
+    matches: [
+      {
+        subscriptionId: "sub-tv",
+        title: "凡人修仙传",
+        kind: "tv",
+        season: 1,
+        titleAgrees: false,
+        fills: [
+          { taskId: "task-12", season: 1, episode: 12, title: null },
+          { taskId: "task-14", season: 1, episode: 14, title: null },
+        ],
+      },
+      {
+        subscriptionId: "sub-movie",
+        title: "流浪地球2",
+        kind: "movie",
+        season: 1,
+        titleAgrees: true,
+        fills: [{ taskId: "task-99", season: 1, episode: 1, title: null }],
+      },
+    ],
+  }],
+};
+
+const packScan = {
+  state: "succeeded",
+  detail: null,
+  error: null,
+  preview: {
+    url: "https://115.com/s/swzpack?password=1234",
+    wantedCount: 3,
+    matchedCount: 1,
+    seasonUnknownCount: 0,
+    rows: [{
+      taskId: "task-12",
+      season: 1,
+      episode: 12,
+      title: null,
+      status: "matched",
+      fileId: "file-12",
+      fileName: "S01E12.mkv",
+      path: "凡人修仙传/S01E12.mkv",
+      size: 1024,
+      note: null,
+      selected: true,
+      options: [{
+        fileId: "file-12",
+        name: "S01E12.mkv",
+        size: 1024,
+        path: "凡人修仙传/S01E12.mkv",
+      }],
+    }],
+  },
+};
+
 function Address() {
   const location = useLocation();
   return <span data-testid="address">{location.pathname}{location.search}</span>;
@@ -84,7 +152,7 @@ function renderPage(entry = "/resources") {
   );
 }
 
-function stubFetch(handlers: Record<string, unknown> = {}, calls: any[] = []) {
+function stubFetch(handlers: Record<string, any> = {}, calls: any[] = []) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
@@ -94,6 +162,12 @@ function stubFetch(handlers: Record<string, unknown> = {}, calls: any[] = []) {
     if (url.includes("/message/commit")) {
       return response(handlers.commit ?? { scanJobs: [], attachedTaskCount: 1 });
     }
+    // 带作业号的是那次扫描的答案，不带的是「这部还剩什么可挑」——前者更具体，
+    // 得先认。
+    const detail = /\/subscriptions\/([^/]+)\/pack\/scan\/(.+)$/.exec(url);
+    if (detail) return response(handlers.packScan ?? packScan);
+    const resume = /\/subscriptions\/([^/]+)\/pack\/scan$/.exec(url);
+    if (resume) return response({ scan: (handlers.resume || {})[resume[1]] ?? null });
     if (url.includes("/api/v1/subscriptions")) return response(subscriptions);
     if (url.includes("/resources/stats")) return response({ resourceCount: 0 });
     if (url.includes("/telegram/stats")) return response({ channelCount: 0 });
@@ -103,11 +177,18 @@ function stubFetch(handlers: Record<string, unknown> = {}, calls: any[] = []) {
 }
 
 async function openCompose() {
-  fireEvent.click(await screen.findByRole("button", { name: "从消息补集" }));
+  fireEvent.click(await screen.findByRole("button", { name: "批量补集" }));
   return screen.findByLabelText("消息原文");
 }
 
-describe("从消息补集", () => {
+async function toPreview(text = "一段消息") {
+  const textarea = await openCompose();
+  fireEvent.change(textarea, { target: { value: text } });
+  fireEvent.click(await screen.findByLabelText("比对 凡人修仙传 第 1 季"));
+  fireEvent.click(screen.getByRole("button", { name: "看看能补什么" }));
+}
+
+describe("批量补集", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
   it("没选订阅就不能往下走", async () => {
@@ -137,29 +218,56 @@ describe("从消息补集", () => {
   it("预览把两条链接和它们能补的地方摆出来", async () => {
     const calls = stubFetch();
     renderPage();
-    const textarea = await openCompose();
-    fireEvent.change(textarea, { target: { value: "一段消息" } });
-    fireEvent.click(await screen.findByLabelText("比对 凡人修仙传 第 1 季"));
-    fireEvent.click(screen.getByRole("button", { name: "看看能补什么" }));
+    await toPreview();
 
     expect(await screen.findByText("115 分享")).toBeInTheDocument();
     expect(screen.getByText("磁力")).toBeInTheDocument();
     // 分享读目录之前说不清哪个文件是哪一集，所以这里不点集。
-    expect(screen.getByText("凡人修仙传 · 扫描后逐集挑，这部还缺 3 集")).toBeInTheDocument();
+    expect(screen.getByText("先扫描目录，再从还缺的 3 集里挑")).toBeInTheDocument();
     // 离线链接自己的文件名写着是第几集，直接点名。
-    expect(screen.getByText("凡人修仙传 · S01E15")).toBeInTheDocument();
+    expect(screen.getByText("S01E15")).toBeInTheDocument();
     expect(screen.getByText("带访问码")).toBeInTheDocument();
+    // 地址原文不再整行铺开，认得出是哪一条靠尾巴那一段。
+    expect(screen.getByText("swzpack")).toBeInTheDocument();
+    expect(screen.queryByText("https://115.com/s/swzpack")).toBeNull();
 
     const preview = calls.find((call) => call.url.includes("/message/preview"));
     expect(preview.body).toEqual({ text: "一段消息", subscriptionIds: ["sub-tv"] });
   });
 
+  it("一条链接的两个去处摆在同一张卡里", async () => {
+    stubFetch({ preview: twoWayPreview });
+    renderPage();
+    await toPreview();
+
+    const tail = await screen.findByText("swzboth");
+    const card = tail.closest(".link-card");
+    expect(card).not.toBeNull();
+    // 两个勾选框，一张卡——「这两行是同一条链接」是这一屏最要说清楚的事。
+    expect(card!.querySelectorAll("input[type=checkbox]")).toHaveLength(2);
+    expect(screen.getAllByText(/^(凡人修仙传|流浪地球2)$/)).toHaveLength(2);
+    // 链接自己声称的作品挂在卡头上，不跟某一部并排。
+    expect(card!.textContent).toContain("消息里写的是《合集》");
+  });
+
+  it("页脚按后果分类报账，不混着数", async () => {
+    stubFetch({ preview: twoWayPreview });
+    renderPage();
+    await toPreview();
+
+    expect(await screen.findByText("确认后立即收下 1 部电影；1 部先扫描目录再挑集"))
+      .toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("用 115 分享 swzboth 补 流浪地球2"));
+    expect(screen.getByText("1 部先扫描目录再挑集")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("用 115 分享 swzboth 补 凡人修仙传"));
+    expect(screen.getByText("还没有勾选任何一条")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认" })).toBeDisabled();
+  });
+
   it("标题对不上只提示，仍然可以勾", async () => {
     stubFetch();
     renderPage();
-    fireEvent.change(await openCompose(), { target: { value: "一段消息" } });
-    fireEvent.click(await screen.findByLabelText("比对 凡人修仙传 第 1 季"));
-    fireEvent.click(screen.getByRole("button", { name: "看看能补什么" }));
+    await toPreview();
 
     expect(await screen.findByText("标题对不上，确认一下别贴错了")).toBeInTheDocument();
     // 提示归提示，它默认就是勾上的：作用域是你指定的，字符串比不过你。
@@ -187,23 +295,19 @@ describe("从消息补集", () => {
       },
     });
     renderPage();
-    fireEvent.change(await openCompose(), { target: { value: "一段消息" } });
-    fireEvent.click(await screen.findByLabelText("比对 凡人修仙传 第 1 季"));
-    fireEvent.click(screen.getByRole("button", { name: "看看能补什么" }));
+    await toPreview();
 
     expect(await screen.findByText("对不上你选的任何一部的缺口，这一条不会动。")).toBeInTheDocument();
-    expect(screen.queryByLabelText(/^用 /)).toBeNull();
-    expect(screen.getByLabelText("115 分享 other 没有可补的地方")).toBeDisabled();
-    expect(screen.getByRole("button", { name: /确认这 0 条/ })).toBeDisabled();
+    // 一个什么都管不着的勾选框比没有勾选框更难解释。
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.getByRole("button", { name: "确认" })).toBeDisabled();
   });
 
   it("确认时把原文一起送回去，分享不带任务号，离线链接带", async () => {
     const calls = stubFetch();
     renderPage();
-    fireEvent.change(await openCompose(), { target: { value: "一段消息" } });
-    fireEvent.click(await screen.findByLabelText("比对 凡人修仙传 第 1 季"));
-    fireEvent.click(screen.getByRole("button", { name: "看看能补什么" }));
-    fireEvent.click(await screen.findByRole("button", { name: "确认这 2 条" }));
+    await toPreview();
+    fireEvent.click(await screen.findByRole("button", { name: "确认" }));
 
     await waitFor(() => {
       expect(calls.some((call) => call.url.includes("/message/commit"))).toBe(true);
@@ -221,24 +325,41 @@ describe("从消息补集", () => {
     ]);
   });
 
-  it("分享扫起来之后给一个去挑集的出口", async () => {
+  it("分享扫起来之后就地挑集，不跳去订阅页", async () => {
     stubFetch({
       commit: {
         scanJobs: [{ subscriptionId: "sub-tv", title: "凡人修仙传", jobId: "job-1" }],
         attachedTaskCount: 0,
       },
+      resume: {
+        "sub-tv": { jobId: "job-1", state: "succeeded", remainingCount: 3, url: "https://115.com/s/swzpack" },
+      },
     });
     renderPage();
-    fireEvent.change(await openCompose(), { target: { value: "一段消息" } });
-    fireEvent.click(await screen.findByLabelText("比对 凡人修仙传 第 1 季"));
-    fireEvent.click(screen.getByRole("button", { name: "看看能补什么" }));
-    fireEvent.click(await screen.findByRole("button", { name: "确认这 2 条" }));
+    await toPreview();
+    fireEvent.click(await screen.findByRole("button", { name: "确认" }));
 
-    fireEvent.click(await screen.findByRole("button", { name: "去挑集" }));
+    // 核对表就在这一页里长出来，地址还停在资源检索上。
+    expect(await screen.findByLabelText("选中 S01E12")).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByTestId("address")).toHaveTextContent(
-        "/subscriptions/sub-tv?action=pack&scan=job-1",
+        "/resources?action=message&works=sub-tv&sub=sub-tv&scan=job-1",
       );
     });
+  });
+
+  it("带 works 直接进来就在挑集，切换条列出这一批", async () => {
+    stubFetch({
+      resume: {
+        "sub-tv": { jobId: "job-1", state: "succeeded", remainingCount: 3, url: "https://115.com/s/a" },
+        "sub-movie": { jobId: "job-2", state: "running", remainingCount: 0, url: "https://115.com/s/b" },
+      },
+    });
+    renderPage("/resources?action=message&works=sub-tv,sub-movie&sub=sub-tv&scan=job-1");
+
+    expect(await screen.findByLabelText("选中 S01E12")).toBeInTheDocument();
+    // 几个扫描不会同时读完，切换条得说清楚谁到了哪一步。
+    expect(screen.getByRole("button", { name: /凡人修仙传 · 还剩 3 集/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /流浪地球2 · 扫描中/ })).toBeInTheDocument();
   });
 });

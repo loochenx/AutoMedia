@@ -2709,3 +2709,83 @@ def test_first_prune_runs_on_a_freshly_booted_machine(tmp_path, monkeypatch):
     # 节流本身仍然成立：紧接着的第二次不跑。
     center._prune_if_due()
     assert calls == [30]
+
+
+def _scanned_pack(tmp_path):
+    """一次读完的扫描：85 集对上了文件，86 集没有。"""
+
+    connection = database(tmp_path)
+    center, _ = _cherry_pick_center(connection, {
+        "files": [
+            {"fileId": "f85", "name": "吞噬星空 第85集.mp4", "size": 900,
+             "parents": ["吞噬星空 4K"]},
+        ],
+        "directoriesVisited": 2,
+        "truncated": None,
+    })
+    job = center.enqueue_share_scan("sub-pack", "https://115.com/s/pack?password=1234")
+    asyncio.run(center._execute(center.store.acquire_for_lane("resources")))
+    center.store.finish(job["jobId"], "succeeded", "作业执行完成")
+    return connection, center, job
+
+
+def test_a_scan_stops_offering_the_episodes_that_left_waiting(tmp_path):
+    connection, center, job = _scanned_pack(tmp_path)
+    read_model = JobReadModel(connection, center.pipeline, center.store)
+    assert len(read_model.pack_scan(job["jobId"], "sub-pack")["preview"]["rows"]) == 2
+
+    # 85 被转存走了，缺口只剩 86。照片没变，缺口变了——听缺口的。
+    center.pipeline.manual_pack_gaps = lambda subscription_id: [
+        {"taskId": "task-86", "season": 1, "episode": 86, "title": None},
+    ]
+    preview = read_model.pack_scan(job["jobId"], "sub-pack")["preview"]
+    assert [row["taskId"] for row in preview["rows"]] == ["task-86"]
+    # 计数跟着剩下的行走，不然表格说一套、表头说另一套。
+    assert (preview["wantedCount"], preview["matchedCount"]) == (1, 0)
+    connection.close()
+
+
+def test_a_half_picked_scan_is_still_resumable_and_a_finished_one_is_not(tmp_path):
+    connection, center, job = _scanned_pack(tmp_path)
+    read_model = JobReadModel(connection, center.pipeline, center.store)
+
+    resumable = read_model.resumable_pack_scan("sub-pack")
+    assert resumable["jobId"] == job["jobId"]
+    assert resumable["state"] == "succeeded"
+    # 两行里只有 85 有文件可挑，86 是空手的，接回去也挑不了它。
+    assert resumable["remainingCount"] == 1
+    # 展示用的地址不带访问码。
+    assert resumable["url"] == "https://115.com/s/pack"
+
+    center.pipeline.manual_pack_gaps = lambda subscription_id: []
+    assert read_model.resumable_pack_scan("sub-pack") is None
+    connection.close()
+
+
+def test_a_scan_still_reading_is_the_one_most_worth_getting_back_to(tmp_path):
+    connection = database(tmp_path)
+    center, _ = _cherry_pick_center(connection, {
+        "files": [], "directoriesVisited": 0, "truncated": None,
+    })
+    job = center.enqueue_share_scan("sub-pack", "https://115.com/s/pack?password=1234")
+    read_model = JobReadModel(connection, center.pipeline, center.store)
+
+    # 还没有表格可数，但 115 的时间已经花出去了，这一个最不能丢。
+    resumable = read_model.resumable_pack_scan("sub-pack")
+    assert (resumable["jobId"], resumable["state"]) == (job["jobId"], "queued")
+    assert resumable["remainingCount"] == 0
+
+    center.store.finish(job["jobId"], "failed", "读不出来", failure_code="share_invalid")
+    assert read_model.resumable_pack_scan("sub-pack") is None
+    connection.close()
+
+
+def test_the_newest_usable_scan_wins_over_an_older_one(tmp_path):
+    connection, center, first = _scanned_pack(tmp_path)
+    read_model = JobReadModel(connection, center.pipeline, center.store)
+    second = center.enqueue_share_scan("sub-pack", "https://115.com/s/later?password=9")
+    center.store.finish(second["jobId"], "cancelled", "取消了")
+
+    # 最近的那次被取消了，接着往下找上一次——它还剩得下东西。
+    assert read_model.resumable_pack_scan("sub-pack")["jobId"] == first["jobId"]
+    connection.close()

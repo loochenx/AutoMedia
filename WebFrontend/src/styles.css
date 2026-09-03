@@ -514,8 +514,22 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .pack-file span { color: var(--muted); }
 .pack-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pack-meta { display: grid; justify-items: end; gap: var(--s-2); font-size: var(--fs-1); }
-.pack-foot { display: flex; justify-content: flex-end; gap: var(--s-3); }
+.pack-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-3); }
 .pack-warn { margin: 0; color: var(--warning); font-size: var(--fs-2); }
+/* 一条链接一张卡，卡内每行是它的一个去处。摊成平表也能勾，但会丢掉「这两行
+   是同一条链接」——而那正是一段消息的真实结构。卡内的行复用 .pack-row，窄屏
+   那套重排就跟着一起来了，不用为弹窗再写一遍。 */
+.link-card { display: grid; gap: var(--s-2); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
+.link-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-2) var(--s-3); min-width: 0; font-size: var(--fs-2); }
+.link-head .link-tail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-head .muted { font-size: var(--fs-1); }
+.link-card .pack-row { border: 0; padding: var(--s-2) var(--s-3); }
+/* 几个扫描不会同时读完，谁先好就先挑谁——所以是一排可切换的作品，不是队列。 */
+.work-tabs { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.work-tabs button { color: var(--muted); background: transparent; }
+.work-tabs button.is-current { color: var(--text); border-color: var(--line-strong); background: var(--raised); }
+/* 总账靠左，按钮靠右：读的是「会发生什么」，按的是「做不做」。 */
+.pack-tally { flex: 1 1 20em; margin-right: auto; align-self: center; }
 .status-matched { color: var(--success-fg); background: var(--success-bg); }
 .status-season_unknown, .status-merged { color: var(--warning-fg); background: var(--warning-bg); }
 .origin-card { display: grid; grid-template-columns: 1fr auto auto auto; align-items: center; gap: var(--s-4); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
@@ -689,6 +703,8 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
   .pack-meta { grid-area: meta; grid-auto-flow: column; align-items: center; }
   .pack-file { grid-area: file; }
   .pack-rows { max-height: max(200px, calc(88vh - 260px)); }
+  /* 总账和按钮抢同一行的话，按钮会被挤成竖排的两个字。它自己占一行。 */
+  .pack-tally { flex-basis: 100%; }
   /* 同一行改成一张卡：标题独占一行，三个属性并排，状态与日期收在底边。 */
   .resource-list { display: grid; gap: var(--s-3); overflow: visible; border: 0; background: transparent; }
   .resource-head { display: none; }

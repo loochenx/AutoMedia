@@ -1,11 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import { linkKindLabel } from "../uiLabels";
-import { episodeCode } from "./packParts";
+import { episodeCode, PackFillDialog, type Resumable } from "./packParts";
 
 type Fill = { taskId: string; season: number; episode: number; title?: string | null };
 
@@ -87,12 +87,14 @@ function gapLabel(item: PickableSubscription): string {
 
 /**
  * 一条分享在读它的目录之前说不清哪个文件是哪一集，所以剧集分享不在这张表上
- * 点集——确认之后交给「手动补集」那次扫描，它读得到目录。离线链接相反：文件
- * 名里就写着是第几集，确认即投递。
+ * 点集——确认之后交给那次扫描，它读得到目录。离线链接相反：文件名里就写着是
+ * 第几集，确认即投递。
  */
 function fillsLabel(row: LinkRow, match: LinkMatch): string {
   if (row.transferType === "share" && match.kind !== "movie") {
-    return `扫描后逐集挑，这部还缺 ${match.fills.length} 集`;
+    // 「这部还缺 12 集」摆在后果那一栏，读起来像在说这条链接能补 12 集。它数
+    // 的是缺口，不是这条链接的量——先说去处，缺口留在句尾当范围。
+    return `先扫描目录，再从还缺的 ${match.fills.length} 集里挑`;
   }
   if (match.kind === "movie") return "整条收下";
   return match.fills.map((fill) => episodeCode(fill.season, fill.episode)).join("、");
@@ -207,6 +209,13 @@ function ComposeScreen({
   );
 }
 
+/**
+ * 预览：一条链接一张卡，卡里每一行是它的一个去处。
+ *
+ * 摊成平表也能勾，但摊平之后就看不出「这两行是同一条链接」——而那正是一段消
+ * 息的真实结构：一条链接可能有几个去处。卡头说这条链接是谁（类型 + 尾巴 + 它
+ * 自己声称的作品），卡内每行说它到哪去、会怎样、有什么可疑。
+ */
 function PreviewScreen({
   preview,
   checked,
@@ -222,7 +231,6 @@ function PreviewScreen({
   onCommit: () => void;
   busy: boolean;
 }) {
-  const chosen = Object.values(checked).filter(Boolean).length;
   if (!preview.rows.length) {
     return (
       <section className="pack-panel">
@@ -236,13 +244,28 @@ function PreviewScreen({
     );
   }
 
-  // 一条链接命中两部订阅就是两个决定，摊平成两行。挤在一行里的话，勾选框和
-  // 它管的那一部之间就得靠缩进说话，而缩进说不清楚。
-  const entries = preview.rows.flatMap((row, index) => (
-    row.matches.length
-      ? row.matches.map((match) => ({ row, index, match }))
-      : [{ row, index, match: null as LinkMatch | null }]
-  ));
+  const chosen = preview.rows.flatMap((row, index) => row.matches
+    .filter((match) => checked[key(index, match.subscriptionId)])
+    .map((match) => ({ row, match })));
+  // 同一集被两条链接补是常事，报账的时候得算一次。
+  const episodes = new Set<string>();
+  let movies = 0;
+  let scans = 0;
+  for (const { row, match } of chosen) {
+    if (match.kind === "movie") movies += 1;
+    else if (row.transferType === "share") scans += 1;
+    else match.fills.forEach((fill) => episodes.add(fill.taskId));
+  }
+  // 两种后果两个单位（集 / 部），塞进一个「确认这 N 条」正是这一屏以前读不通
+  // 的地方。数字交给这句总账，按钮就不必再数一遍。
+  const landing = [
+    episodes.size ? `${episodes.size} 集` : "",
+    movies ? `${movies} 部电影` : "",
+  ].filter(Boolean).join("、");
+  const tally = [
+    landing ? `确认后立即收下 ${landing}` : "",
+    scans ? `${scans} 部先扫描目录再挑集` : "",
+  ].filter(Boolean).join("；") || "还没有勾选任何一条";
 
   return (
     <section className="pack-panel">
@@ -250,99 +273,213 @@ function PreviewScreen({
         读出 {preview.linkCount} 条链接，在你选的 {preview.subscriptionCount} 部里比对
       </p>
       <div className="pack-rows">
-        {entries.map(({ row, index, match }) => {
-          const id = key(index, match?.subscriptionId || "none");
-          return (
-            <div className={`pack-row${checked[id] ? " is-picked" : ""}`} key={id}>
-              <label className="pack-pick">
-                <input
-                  type="checkbox"
-                  checked={Boolean(checked[id])}
-                  disabled={!match}
-                  aria-label={match
-                    ? `用 ${linkKindLabel(row.transferType)} ${linkTail(row.url)} 补 ${match.title}`
-                    : `${linkKindLabel(row.transferType)} ${linkTail(row.url)} 没有可补的地方`}
-                  onChange={(event) => setChecked({ ...checked, [id]: event.target.checked })}
-                />
-                <strong>{linkKindLabel(row.transferType)}</strong>
-              </label>
-              <div className="pack-file">
-                <strong>
-                  {match
-                    ? `${match.title} · ${fillsLabel(row, match)}`
-                    : "对不上你选的任何一部的缺口，这一条不会动。"}
-                </strong>
-                {row.structuredTitle && (
-                  <span className="muted">消息里认出的是《{row.structuredTitle}》</span>
-                )}
-                <span className="pack-path" title={row.url}>{row.url}</span>
-              </div>
-              <div className="pack-meta">
-                {/* 你指名了是哪一部，标题比不过你的指定——它只说一句，不拦。 */}
-                {match && !match.titleAgrees && (
-                  <span className="pack-warn">标题对不上，确认一下别贴错了</span>
-                )}
-                {row.hasAccessCode && <span className="muted">带访问码</span>}
-              </div>
+        {preview.rows.map((row, index) => (
+          <div className="link-card" key={key(index, row.url)}>
+            <div className="link-head">
+              <strong>{linkKindLabel(row.transferType)}</strong>
+              {/* 地址原文以前整行铺开，是行里最长、最不需要读的东西。认得出是
+                  哪一条靠的是尾巴那一段，完整地址挂在 title 上备查。 */}
+              <span className="link-tail muted" title={row.url}>{linkTail(row.url)}</span>
+              {row.hasAccessCode && <span className="muted">带访问码</span>}
             </div>
-          );
-        })}
+            {/* 链接自己声称的作品挂在链接头上，不跟某一部并排——「哪个作数」
+                就不用再解释一遍：你指定的那部作数，这里只是它自己怎么说。 */}
+            {row.structuredTitle && (
+              <span className="muted">消息里写的是《{row.structuredTitle}》</span>
+            )}
+            {row.matches.length ? row.matches.map((match) => {
+              const id = key(index, match.subscriptionId);
+              return (
+                <label className={`pack-row${checked[id] ? " is-picked" : ""}`} key={id}>
+                  <span className="pack-pick">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(checked[id])}
+                      aria-label={
+                        `用 ${linkKindLabel(row.transferType)} ${linkTail(row.url)} 补 ${match.title}`
+                      }
+                      onChange={(event) => setChecked({ ...checked, [id]: event.target.checked })}
+                    />
+                    <strong>{match.title}</strong>
+                  </span>
+                  <span className="pack-file">
+                    <span>{fillsLabel(row, match)}</span>
+                  </span>
+                  <span className="pack-meta">
+                    {/* 你指名了是哪一部，标题比不过你的指定——它只说一句，不拦。
+                        贴在这一行，是因为「对不上」是这一部和这条链接之间的关
+                        系，不是这条链接的属性。 */}
+                    {!match.titleAgrees && (
+                      <span className="pack-warn">标题对不上，确认一下别贴错了</span>
+                    )}
+                  </span>
+                </label>
+              );
+            }) : (
+              <span className="muted">对不上你选的任何一部的缺口，这一条不会动。</span>
+            )}
+          </div>
+        ))}
       </div>
       <div className="pack-foot">
+        <span className="pack-tally muted">{tally}</span>
         <button disabled={busy} onClick={onBack}>改一改再试</button>
-        <button className="primary" disabled={busy || !chosen} onClick={onCommit}>
-          确认这 {chosen} 条
+        <button className="primary" disabled={busy || !chosen.length} onClick={onCommit}>
+          确认
         </button>
       </div>
     </section>
   );
 }
 
-function DoneScreen({ result, onClose }: { result: CommitResult; onClose: () => void }) {
-  const navigate = useNavigate();
+function workStatus(scan: Resumable | null): string {
+  if (!scan) return "已挑完";
+  if (scan.state !== "succeeded") return "扫描中";
+  return `还剩 ${scan.remainingCount} 集`;
+}
+
+/**
+ * 挑集：一次确认可能排出几个扫描作业，它们不会同时读完。所以这里不是一条队列，
+ * 而是一排可切换的作品——谁先读完就先挑谁，挑完一部自动落到下一部。
+ *
+ * 核对表就是订阅详情页那张（`PackFillDialog` 的订阅号是 prop 不是路由参数），
+ * 所以这一屏不用另造一张一样的表，人也不用离开资源检索页。
+ *
+ * 当前挑到哪一部写在地址里：`?works=` 是这一批，`?sub=` 是当前这部，`?scan=`
+ * 仍归 `PackFillDialog` 自己管。刷新、后退都能接回来，不只是当前那一个。
+ */
+function PickScreen({
+  works,
+  attachedTaskCount,
+  onClose,
+  onDone,
+}: {
+  works: string[];
+  attachedTaskCount: number;
+  onClose: () => void;
+  onDone: () => Promise<void>;
+}) {
+  const [params, setParams] = useSearchParams();
+  const queryClient = useQueryClient();
+  const sub = params.get("sub") || "";
+
+  const subscriptions = useQuery({
+    queryKey: ["subscriptions", "message-intake"],
+    queryFn: () => api<PickableSubscription[]>("/api/v1/subscriptions"),
+    enabled: works.length > 0,
+  });
+  const titleOf = (id: string) => (
+    (subscriptions.data || []).find((item) => item.id === id)?.title || id
+  );
+
+  const scans = useQueries({
+    queries: works.map((id) => ({
+      queryKey: ["pack-resume", id],
+      queryFn: () => api<{ scan: Resumable | null }>(
+        `/api/v1/subscriptions/${encodeURIComponent(id)}/pack/scan`,
+      ),
+      // 问的是自家 SQLite，不碰 115。只在还有扫描在读目录的时候问，读完就停。
+      refetchInterval: (query: any) => {
+        const state = query.state.data?.scan?.state;
+        return state === "queued" || state === "running" ? 3000 : false;
+      },
+    })),
+  });
+
+  const open = works
+    .map((id, index) => ({ id, scan: scans[index]?.data?.scan || null }))
+    .filter((work): work is { id: string; scan: Resumable } => Boolean(work.scan));
+  const current = open.find((work) => work.id === sub) || open[0] || null;
+  const loading = scans.some((item) => item.isLoading);
+
+  const go = (next: { id: string; scan: Resumable } | null) => setParams((value) => {
+    const query = new URLSearchParams(value);
+    if (!next) {
+      query.delete("sub");
+      query.delete("scan");
+      return query;
+    }
+    query.set("sub", next.id);
+    // 换一部就换一次扫描。作业号直接填上，省掉落在「贴一个分享链接」那一屏
+    // 再点一下「接着挑」——那一屏在这里是另一个功能的入口。
+    query.set("scan", next.scan.jobId);
+    return query;
+  }, { replace: true });
+
+  useEffect(() => {
+    if (current) {
+      if (current.id !== sub || params.get("scan") !== current.scan.jobId) go(current);
+    } else if (sub || params.get("scan")) {
+      go(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current?.id, current?.scan.jobId, sub, params]);
+
+  // 挑完一部（或从这一部退出来）就落到下一部还等着挑的；一部都不剩才是真完了。
+  const advance = () => {
+    const next = open.find((work) => work.id !== current?.id);
+    if (next) go(next);
+    else onClose();
+  };
+
   return (
     <section className="pack-panel">
-      {result.attachedTaskCount > 0 && (
+      {attachedTaskCount > 0 && (
         <p className="muted">
-          {result.attachedTaskCount} 集已排入 115 离线下载，进度在任务中心。
+          {attachedTaskCount} 集已排入 115 离线下载，进度在任务中心。
         </p>
       )}
-      {result.scanJobs.length > 0 && (
+      {works.length > 1 && (
+        <div className="work-tabs">
+          {works.map((id, index) => {
+            const scan = scans[index]?.data?.scan || null;
+            return (
+              <button
+                type="button"
+                key={id}
+                className={current?.id === id ? "is-current" : undefined}
+                disabled={!scan}
+                onClick={() => scan && go({ id, scan })}
+              >
+                {titleOf(id)}
+                <span className="muted"> · {workStatus(scan)}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {current ? (
+        <PackFillDialog
+          key={current.id}
+          subscriptionId={current.id}
+          onClose={advance}
+          onDone={async () => {
+            await queryClient.invalidateQueries({ queryKey: ["pack-resume"] });
+            await onDone();
+          }}
+          onRestart={{ label: open.length > 1 ? "挑下一部" : "知道了", run: advance }}
+        />
+      ) : loading ? (
+        <Loading>正在看这一批还有什么可挑</Loading>
+      ) : (
         <>
-          <p className="muted">
-            分享要先读一遍目录才知道哪个文件是哪一集，扫描已经开始：
-          </p>
-          <div className="pack-rows">
-            {result.scanJobs.map((job) => (
-              <div className="pack-row" key={job.jobId}>
-                <div className="pack-file"><strong>{job.title}</strong></div>
-                <div className="pack-meta">
-                  <button
-                    onClick={() => navigate(
-                      `/subscriptions/${encodeURIComponent(job.subscriptionId)}`
-                      + `?action=pack&scan=${encodeURIComponent(job.jobId)}`,
-                    )}
-                  >
-                    去挑集
-                  </button>
-                </div>
-              </div>
-            ))}
+          {works.length > 0 && (
+            <Empty hint="剩下的都在任务中心跑，不用守着。">这一批没有要挑的集了</Empty>
+          )}
+          <div className="pack-foot">
+            <button className="primary" onClick={onClose}>知道了</button>
           </div>
         </>
       )}
-      <div className="pack-foot">
-        <button className="primary" onClick={onClose}>知道了</button>
-      </div>
     </section>
   );
 }
 
 /**
- * 从消息补集：贴一段频道消息，选定要比对的订阅，把里面的链接认出来补进缺口。
+ * 批量补集：贴一段频道消息，选定要比对的订阅，把里面的链接认出来补进缺口。
  *
- * 三屏：填 → 预览 → 结果。预览完全只读——不碰 115、不写资源库、不动任何任务，
- * 所以中途关掉没有任何后果。
+ * 三屏：贴消息 → 预览 → 挑集。预览完全只读——不碰 115、不写资源库、不动任何
+ * 任务，所以中途关掉没有任何后果。第三屏是真正干活的地方，全程不离开这一页。
  *
  * 确认那一步把原文一起送回后端，是为了访问码：它常常写在链接旁边的正文里，
  * 服务端重读一遍就能补回链接上，一次都不用把码送进浏览器。
@@ -354,12 +491,17 @@ export function MessageIntakeDialog({
   onClose: () => void;
   onDone: () => Promise<void>;
 }) {
+  const [params, setParams] = useSearchParams();
   const [text, setText] = useState("");
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [preview, setPreview] = useState<Preview | null>(null);
   const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [result, setResult] = useState<CommitResult | null>(null);
   const action = useActionFeedback();
+
+  // 这一批要挑的几部写在地址里，所以刷新、后退、甚至直接贴地址进来都还在挑集
+  // 那一屏——扫描作业花掉的是账号的 115 速率预算，丢了就得重来一遍。
+  const works = (params.get("works") || "").split(",").filter(Boolean);
 
   const toggle = (id: string) => setPicked((current) => {
     const next = new Set(current);
@@ -394,6 +536,15 @@ export function MessageIntakeDialog({
           : match.fills.map((fill) => fill.taskId),
       })));
     const data = await post<CommitResult>("/api/v1/message/commit", { text, selections });
+    // 同一部订阅可能收到两条分享、排出两个作业；切换条上它只该出现一次。
+    const scanned = [...new Set(data.scanJobs.map((job) => job.subscriptionId))];
+    if (scanned.length) {
+      setParams((current) => {
+        const value = new URLSearchParams(current);
+        value.set("works", scanned.join(","));
+        return value;
+      }, { replace: true });
+    }
     setResult(data);
     await onDone();
     return data;
@@ -401,8 +552,13 @@ export function MessageIntakeDialog({
 
   return (
     <>
-      {result ? (
-        <DoneScreen result={result} onClose={onClose} />
+      {result || works.length ? (
+        <PickScreen
+          works={works}
+          attachedTaskCount={result?.attachedTaskCount || 0}
+          onClose={onClose}
+          onDone={onDone}
+        />
       ) : preview ? (
         <PreviewScreen
           preview={preview}

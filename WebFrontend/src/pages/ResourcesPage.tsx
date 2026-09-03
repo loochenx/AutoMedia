@@ -100,6 +100,9 @@ export function ResourcesPage() {
     const value = new URLSearchParams(current);
     if (next) value.set("action", next);
     else value.delete("action");
+    // 关掉弹窗就得把它在地址里存的那点位置一起带走：这一批要挑哪几部、当前
+    // 挑到哪一部、读的是哪次扫描。留着的话，下次点开会直接落回挑集那一屏。
+    if (!next) ["works", "sub", "scan"].forEach((name) => value.delete(name));
     return value;
   });
 
@@ -111,7 +114,7 @@ export function ResourcesPage() {
         title="资源检索"
         actions={[{
           key: "message-intake",
-          label: "从消息补集",
+          label: "批量补集",
           icon: <MessageSquarePlus size={16} />,
           primary: true,
           onSelect: () => setAction("message"),
@@ -158,7 +161,7 @@ export function ResourcesPage() {
       />
       {params.get("action") === "message" && (
         <Dialog
-          title="从消息补集"
+          title="批量补集"
           // 第一屏要做的就是把消息贴进来，焦点先落在那个框上。
           initialFocus="#message-text"
           onClose={() => setAction(null)}
