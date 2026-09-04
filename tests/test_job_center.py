@@ -2789,3 +2789,48 @@ def test_the_newest_usable_scan_wins_over_an_older_one(tmp_path):
     # 最近的那次被取消了，接着往下找上一次——它还剩得下东西。
     assert read_model.resumable_pack_scan("sub-pack")["jobId"] == first["jobId"]
     connection.close()
+
+
+def test_a_running_task_is_not_reported_as_waiting_for_a_retry(tmp_path):
+    """「转存中」的卡片上却挂着「等待重试」，而这条任务一次失败都没有。
+
+    对 pipeline_task 来说 next_run_at 是**排期**不是退避——store.release() 每轮
+    结束都会写它，转存阶段就是 30 或 120 秒后再来一次。它原来排在运行中那条
+    分支前面，于是所有正在跑的任务一律被投影成 waiting_retry。同一段 SQL 上面
+    的注释里已经为终态记过这个坑，运行中的状态当时漏了。
+    """
+
+    from app.job_center.constants import PIPELINE_STATE_SQL
+
+    connection = database(tmp_path)
+    subscription = {
+        "id": "retry-label-sub", "title": "标签测试剧", "tmdb_id": 91002,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    SubscriptionRepo(connection).add(subscription)
+    store = PipelineStore(connection)
+    later = iso(utcnow() + timedelta(seconds=120))
+
+    def projected(episode, **fields):
+        task, _ = store.create_task(subscription, 1, episode)
+        store.set_fields(task["id"], **fields)
+        return connection.execute(
+            f"SELECT {PIPELINE_STATE_SQL} FROM pipeline_task WHERE id = ?",
+            (task["id"],),
+        ).fetchone()[0]
+
+    # 正在跑的每一个阶段都带着下一轮的排期，一个都不该报成等待重试。
+    for index, state in enumerate((
+        "searching", "transferring", "organizing", "generating_strm", "awaiting_emby",
+    )):
+        assert projected(10 + index, state=state, next_run_at=later) == "running"
+
+    # 真正的退避仍旧是等待重试：pending_transfer 上那条「PanSou 链接检测暂时
+    # 不可用，将在缓存过期后重试」就是这一档。
+    assert projected(20, state="pending_transfer", next_run_at=later) == "waiting_retry"
+    # 租约在手同样算在跑。
+    assert projected(21, state="pending_organize",
+                     lease_until=iso(utcnow() + timedelta(seconds=60))) == "running"
+    # 终态原来就修好了，别改回去。
+    assert projected(22, state="completed", next_run_at=later) == "completed"

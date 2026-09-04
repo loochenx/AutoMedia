@@ -31,7 +31,7 @@ from app.config import CredentialStore
 from app.pipeline_store import PipelineStore, SnapshotStore, iso, utcnow
 from app.profiling import aspan
 from app.resource_catalog import PERMANENT_SHARE_CODES, ResourceCatalog
-from app.services.notify import format_ingest_batch
+from app.services.notify import format_ingest_batch, season_line
 from app.services.pansou import PansouSearchEngine, PansouSearchError
 from app.services.library_sync import EmbyLibrarySyncService
 from app.services.organizer import (
@@ -52,12 +52,25 @@ from app.services.strm import atomic_write_text, build_strm_url
 
 logger = logging.getLogger("pipeline")
 
-# Confirmation polls once a minute.  Probe for an unnumbered Emby item twice
-# inside the 20-minute budget, then sync on the following poll so the repaired
-# item reaches the snapshot the poll after that.  Two probes keep a burst of
-# new episodes from turning into a refresh storm.
-_EMBY_STUB_REPAIR_ATTEMPTS = frozenset({3, 11})
+# 确认走「直接问 Emby 那一季」，读不到才回落到快照。正式环境量过：STRM 写下去
+# 2.2 秒 Emby 就报出了那一集，而任务等了 241.4 秒才确认——因为确认只读本地快照，
+# 快照又只有 sync_all 才刷新，而 sync_all 只在第 4、12 轮跑。240 秒是结构性下限，
+# 不是 Emby 慢。直查一季是 1 次请求 / 24ms，sync_all 是 74 次 / 1.4s。
+#
+# 回落仍留在第 4、12 轮：电影没有季，全新剧集的快照里还没有 season_item_id，
+# 这两种情况直查无从下手。
 _EMBY_STUB_SYNC_ATTEMPTS = frozenset({4, 12})
+# 直查没找到自己那个文件，多半是合并后的那次扫描早于 STRM 落盘。补发一次扫描，
+# 它自己也是合并的，所以一批里只会真发一次。
+_EMBY_RESCAN_ATTEMPTS = frozenset({2, 6})
+# 同一季的列表在这个窗口内共用一次请求：整季转存的 16 集因此只问 Emby 一次。
+_EMBY_PROBE_CACHE_SECONDS = 10.0
+# Emby 首次报出新文件只要两三秒，60 秒的首轮纯属空等。
+_EMBY_FIRST_POLL_SECONDS = 15
+_EMBY_POLL_SECONDS = 60
+# 残件的 FullRefresh 几秒就回来，不必等满一轮。
+_EMBY_REPAIR_POLL_SECONDS = 15
+_EMBY_MAX_ATTEMPTS = 20
 
 TRANSFER_CONFIRMATION_GRACE_SECONDS = 15 * 60
 TRANSFER_CONFIRMATION_DEADLINE_SECONDS = 90 * 60
@@ -75,6 +88,9 @@ TRANSFER_RECEIVE_MAX_CHECKS = 45
 # 秒一轮远在预算内。
 TRANSFER_DISCOVERY_POLL_SECONDS = 120
 TRANSFER_STABILITY_POLL_SECONDS = 30
+# 一集也对不上时，回头问问包里的文件自己是第几季。上界给到 20 是因为
+# EpisodeFileMatcher.identify 要逐季打分，而没有哪个发布组切到第 20 季往上。
+_OBSERVED_SEASON_SCAN = 20
 
 
 def parse_iso(value: Optional[str]) -> Optional[datetime]:
@@ -134,6 +150,9 @@ class PipelineEngine:
         # 同 JobCenter._pruned_at：monotonic() 是开机以来的秒数，0.0 在
         # 刚开机的机器上会被误读成「刚清理过」。
         self._pruned_events_at: float = float("-inf")
+        # (server_id, season_item_id) -> (读到的时刻, 这一季的 Emby item)。整季
+        # 转存的一批集共用同一次列季请求，别一集问一遍。
+        self._season_probe_cache: Dict[Tuple[str, str], Tuple[float, List[Any]]] = {}
         self.telegram_source: Any = None
         self.job_center: Any = None
 
@@ -1970,11 +1989,7 @@ class PipelineEngine:
             task, transfer.get("discovered_files") or [], transfer,
         )
         if not selected:
-            self.store.fail(
-                task["id"], "transfer", "file_not_matched",
-                f"{completion_term}完成后，未找到与本任务季集明确匹配的视频文件",
-                True, TaskState.PENDING_TRANSFER,
-            )
+            self._fail_unmatched_transfer(task, transfer, completion_term)
             return
         self.store.transition(
             task["id"], TaskState.PENDING_ORGANIZE, "transfer",
@@ -2131,7 +2146,7 @@ class PipelineEngine:
         self.store.transition(
             task["id"], TaskState.AWAITING_EMBY, "emby", "已刷新 Emby 媒体库，等待识别",
             {"media_server_id": mapping["server_id"], "media_library_id": mapping["library_id"], "attempt_count": 0},
-            utcnow() + timedelta(seconds=60),
+            utcnow() + timedelta(seconds=_EMBY_FIRST_POLL_SECONDS),
         )
 
     def _emby_snapshot_candidates(self, task: Dict[str, Any]) -> Sequence[Any]:
@@ -2158,28 +2173,150 @@ class PipelineEngine:
         return True
 
     async def _confirm_emby(self, task: Dict[str, Any]) -> None:
-        # The preceding pending_emby stage refreshes the mapped library once.
-        # Confirmation must read the local snapshot only; a full sync here is
-        # repeated for every waiting episode and can enqueue unrelated work.
-        if self._confirmed_by_snapshot(task):
+        # 先问 Emby 本人。快照是缓存，只有 sync_all 才会变，而 sync_all 一轮
+        # 要 74 次请求，所以它排得很稀——确认因此被压在 240 秒的地板上，哪怕
+        # Emby 两秒前就把这一集索引好了。直查一季只要 1 次请求。
+        outcome = await self._confirm_by_emby_probe(task)
+        if outcome == "confirmed":
             return
         attempts = int(task.get("attempt_count") or 0) + 1
-        if attempts in _EMBY_STUB_SYNC_ATTEMPTS:
-            # A repaired item only reaches the snapshot on the next library
-            # sync, and the scheduled one is far too infrequent to unblock a
-            # waiting task.  sync_all coalesces a burst of episodes into one.
-            await self.library_sync.sync_all()
-            # 同步刚把快照写新，当场再看一眼。少了这一句，这一轮取回来的新数据
-            # 要白放 60 秒才有人读：正式环境上量过一次，快照 11:10:51 就已经写
-            # 进了那一集，任务却等到 11:11:52 的下一轮才确认。
+        if outcome is None:
+            # 直查不可用（电影，或这一季在快照里还没有 season_item_id），只能
+            # 走快照那条老路。
             if self._confirmed_by_snapshot(task):
                 return
-        elif attempts in _EMBY_STUB_REPAIR_ATTEMPTS:
-            await self._repair_emby_stub(task)
-        if attempts >= 20:
+            if attempts in _EMBY_STUB_SYNC_ATTEMPTS:
+                # A repaired item only reaches the snapshot on the next library
+                # sync, and the scheduled one is far too infrequent to unblock a
+                # waiting task.  sync_all coalesces a burst of episodes into one.
+                await self.library_sync.sync_all()
+                # 同步刚把快照写新，当场再看一眼。少了这一句，这一轮取回来的新数据
+                # 要白放 60 秒才有人读：正式环境上量过一次，快照 11:10:51 就已经写
+                # 进了那一集，任务却等到 11:11:52 的下一轮才确认。
+                if self._confirmed_by_snapshot(task):
+                    return
+            elif attempts in _EMBY_RESCAN_ATTEMPTS:
+                # 一集都没看见，多半是那次被合并掉的扫描早于 STRM 落盘。补一次，
+                # 补的这次同样会被合并，所以一批里只真发一遍。
+                await self._rescan_emby_library(task)
+        if attempts >= _EMBY_MAX_ATTEMPTS:
             self.store.fail(task["id"], "emby", "emby_timeout", "Emby 20 分钟内未识别新 STRM", True, TaskState.PENDING_EMBY)
-        else:
-            self.store.set_fields(task["id"], attempt_count=attempts, lease_until=None, next_run_at=iso(utcnow() + timedelta(seconds=60)))
+            return
+        delay = (
+            _EMBY_REPAIR_POLL_SECONDS if outcome == "repaired" else _EMBY_POLL_SECONDS
+        )
+        self.store.set_fields(
+            task["id"], attempt_count=attempts, lease_until=None,
+            next_run_at=iso(utcnow() + timedelta(seconds=delay)),
+        )
+
+    async def _confirm_by_emby_probe(self, task: Dict[str, Any]) -> Optional[str]:
+        """直接问 Emby 这一集在不在，不经过快照。
+
+        回 ``"confirmed"``（当场认完）、``"repaired"``（找到了但没有集号，已经
+        要求 Emby 重读）、或 ``None``（这条路走不通，交给快照那条回落）。
+
+        判据和 ``_snapshot_evidence`` 是同一条：Emby 报的是宿主机路径，只有文
+        件名可比；集号还得真的等于本任务这一集，免得把同一季的另一集认成自己。
+        """
+
+        local_path = str(task.get("local_strm_path") or "").strip()
+        if not local_path:
+            return None
+        episodes = await self._emby_season_items(task)
+        if episodes is None:
+            return None
+        item = self._emby_item_for_strm(episodes, local_path)
+        if item is None:
+            return None
+        index = item.sort_meta.get("IndexNumber")
+        if not index:
+            await self._refresh_emby_item(task, item)
+            return "repaired"
+        try:
+            numbered = int(index)
+        except (TypeError, ValueError):
+            return None
+        if numbered != int(task["episode"]):
+            # Emby 把这个文件挂在了别的集号上。快照那条路会因为 basename 对不
+            # 上而拦住它，这里也不能认。
+            return None
+        self.store.transition(
+            task["id"], TaskState.COMPLETED, "emby", "Emby 已确认入库",
+            {"emby_item_id": item.id},
+        )
+        return "confirmed"
+
+    async def _emby_season_items(self, task: Dict[str, Any]) -> Optional[List[Any]]:
+        """列出这一季在 Emby 里的所有集；这一季无从定位时回 ``None``。
+
+        整季转存会让一批集在同一分钟里各查一次同一个季，所以结果按季记忆 10 秒。
+        """
+
+        server_id = str(task.get("media_server_id") or "").strip()
+        if not server_id or task.get("media_kind") == "movie":
+            return None
+        row = self.conn.execute(
+            """SELECT season_item_id FROM emby_episode_snapshot
+                WHERE tmdb_id = ? AND season = ? AND season_item_id IS NOT NULL
+                LIMIT 1""",
+            (int(task["tmdb_id"]), int(task["season"])),
+        ).fetchone()
+        if not row:
+            # Nothing of this season is in Emby yet, so there is no season to
+            # look inside; the snapshot path is all that is left.
+            return None
+        key = (server_id, str(row["season_item_id"]))
+        now = time.monotonic()
+        for stale, (seen_at, _) in list(self._season_probe_cache.items()):
+            if now - seen_at >= _EMBY_PROBE_CACHE_SECONDS:
+                self._season_probe_cache.pop(stale, None)
+        cached = self._season_probe_cache.get(key)
+        if cached is not None:
+            return cached[1]
+        try:
+            episodes = await self.library_sync.season_episodes(*key)
+        except Exception:
+            logger.exception("Listing Emby season %s failed", key[1])
+            return None
+        self._season_probe_cache[key] = (now, episodes)
+        return episodes
+
+    @staticmethod
+    def _emby_item_for_strm(episodes: Sequence[Any], local_path: str) -> Optional[Any]:
+        """这一季里承载本任务 STRM 的那个 item。
+
+        只有文件名可比：Emby 报的是宿主机看到的路径，我们是在容器里写的。
+        """
+
+        target = Path(local_path).name
+        for episode in episodes:
+            if Path(str(getattr(episode, "path", "") or "")).name == target:
+                return episode
+        return None
+
+    async def _refresh_emby_item(self, task: Dict[str, Any], item: Any) -> None:
+        server_id = str(task.get("media_server_id") or "").strip()
+        logger.info(
+            "Emby item %s holds %s without an episode number; refreshing it",
+            item.id, Path(str(task.get("local_strm_path") or "")).name,
+        )
+        try:
+            await self.library_sync.refresh(
+                server_id, item.id, metadata_mode="FullRefresh",
+            )
+        except Exception:
+            logger.exception("Refreshing Emby item %s failed", item.id)
+
+    async def _rescan_emby_library(self, task: Dict[str, Any]) -> None:
+        server_id = str(task.get("media_server_id") or "").strip()
+        library_id = str(task.get("media_library_id") or "").strip()
+        if not server_id or not library_id:
+            return
+        try:
+            await self.library_sync.refresh(server_id, library_id)
+        except Exception:
+            logger.exception("Rescanning Emby library %s failed", library_id)
 
     def _snapshot_evidence(
         self, task: Dict[str, Any], candidates: Sequence[Any],
@@ -2233,43 +2370,15 @@ class PipelineEngine:
         and a library-wide FullRefresh would be far too heavy.
         """
         local_path = str(task.get("local_strm_path") or "").strip()
-        server_id = str(task.get("media_server_id") or "").strip()
-        if not local_path or not server_id:
+        if not local_path or not str(task.get("media_server_id") or "").strip():
             return
-        row = self.conn.execute(
-            """SELECT season_item_id FROM emby_episode_snapshot
-                WHERE tmdb_id = ? AND season = ? AND season_item_id IS NOT NULL
-                LIMIT 1""",
-            (int(task["tmdb_id"]), int(task["season"])),
-        ).fetchone()
-        if not row:
-            # Nothing of this season is in Emby yet, so there is no season to
-            # look inside; the plain retry is all that is left.
+        episodes = await self._emby_season_items(task)
+        if episodes is None:
             return
-        target = Path(local_path).name
-        try:
-            episodes = await self.library_sync.season_episodes(
-                server_id, str(row["season_item_id"])
-            )
-        except Exception:
-            logger.exception("Listing Emby season %s failed", row["season_item_id"])
+        item = self._emby_item_for_strm(episodes, local_path)
+        if item is None or item.sort_meta.get("IndexNumber"):
             return
-        for episode in episodes:
-            if episode.sort_meta.get("IndexNumber"):
-                continue
-            if Path(str(getattr(episode, "path", "") or "")).name != target:
-                continue
-            logger.info(
-                "Emby item %s holds %s without an episode number; refreshing it",
-                episode.id, target,
-            )
-            try:
-                await self.library_sync.refresh(
-                    server_id, episode.id, metadata_mode="FullRefresh",
-                )
-            except Exception:
-                logger.exception("Refreshing Emby item %s failed", episode.id)
-            return
+        await self._refresh_emby_item(task, item)
 
     async def _snapshot_temp(self, client: Pan115Client, target_dir: Optional[str] = None) -> List[Dict[str, Any]]:
         root = str(target_dir or self.config.tempDir or "").strip()
@@ -2408,6 +2517,79 @@ class PipelineEngine:
             ):
                 return True, transfer["id"]
         return False, None
+
+    def _fail_unmatched_transfer(
+        self,
+        task: Dict[str, Any],
+        transfer: Dict[str, Any],
+        completion_term: str,
+    ) -> None:
+        """转存回来一集也对不上——说清楚为什么，并且别再选中同一份包。
+
+        原来只有一句「未找到与本任务季集明确匹配的视频文件」。真实场景里最常见
+        的原因是季号错配：发布组按自己的编号切包（第 3 季），TMDB 那边只有一季
+        200 集，标题里又不写季号，于是解析兜底记成第 1 季，第 1 季的订阅照单全
+        收。界面上看不出这一层，人只能一遍遍重试同一份错包。
+        """
+
+        detail = f"{completion_term}完成后，未找到与本任务季集明确匹配的视频文件"
+        observed = self._observed_season_pack(
+            task, transfer.get("discovered_files") or []
+        )
+        if observed:
+            season, episodes = observed
+            detail = (
+                f"{completion_term}完成后，包里是第 {season} 季"
+                f"（{season_line(season, episodes)}），"
+                f"本任务要第 {int(task['season'] or 0)} 季"
+                f"第 {int(task['episode'] or 0)} 集"
+            )
+            share_hash = transfer.get("share_hash") or (
+                resource_share_hash(transfer["url"]) if transfer.get("url") else None
+            )
+            if share_hash:
+                try:
+                    self.resources.record_observed_season(
+                        str(share_hash), {season: episodes}, detail
+                    )
+                except Exception:
+                    # 写不回去只是「下次还会再选中它」，不该把这条任务的失败
+                    # 原因换成一句资源库的报错。
+                    logger.exception("记录资源实际季号失败：%s", task["id"])
+        self.store.fail(
+            task["id"], "transfer", "file_not_matched", detail,
+            True, TaskState.PENDING_TRANSFER,
+        )
+
+    @staticmethod
+    def _observed_season_pack(
+        task: Dict[str, Any], files: Sequence[Dict[str, Any]]
+    ) -> Optional[Tuple[int, List[int]]]:
+        """包里的文件自称第几季——众口一词、且不是本任务那一季，才算数。
+
+        判据只用文件名，不用整条路径：临时目录名里带着 ``(2020)``、
+        ``{tmdb-107371}`` 这类数字，喂进去只会凭空造出季集号。
+
+        ``identify`` 对「第 174 集」这种不写季号的名字会回 None（每一季得分相
+        同，说不清），所以平铺的分享不会误报成某一季，那一档仍旧走原来的文案。
+        """
+
+        seasons: Dict[int, Set[int]] = {}
+        for item in files:
+            name = Path(item.get("path") or item["name"]).name
+            if Path(name).suffix.lower() not in VIDEO_EXTENSIONS:
+                continue
+            identified = EpisodeFileMatcher.identify(
+                name, range(1, _OBSERVED_SEASON_SCAN + 1)
+            )
+            if identified:
+                seasons.setdefault(identified[0], set()).add(identified[1])
+        if len(seasons) != 1:
+            return None
+        season, episodes = next(iter(seasons.items()))
+        if season == int(task["season"] or 0):
+            return None
+        return season, sorted(episodes)
 
     def _select_discovered_file(
         self,

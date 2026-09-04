@@ -10,6 +10,9 @@ from app.services.emby import EmbyClient
 
 logger = logging.getLogger("library.sync")
 
+# 一次整季转存会让每一集各要一次媒体库扫描；这个窗口把这一串压成一次。
+_SCAN_COALESCE_SECONDS = 30.0
+
 
 def utc_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -24,6 +27,7 @@ class EmbyLibrarySyncService:
         self._sync_lock = asyncio.Lock()
         self._last_sync_monotonic = 0.0
         self._last_sync_result: Optional[Dict[str, Any]] = None
+        self._last_scan_monotonic: Dict[tuple, float] = {}
 
     def client_for(self, server: Dict[str, Any]) -> EmbyClient:
         return EmbyClient(
@@ -126,6 +130,27 @@ class EmbyLibrarySyncService:
     async def refresh(
         self, server_id: str, library_id: Optional[str] = None, **options: Any
     ) -> None:
+        """Ask Emby to re-read something, coalescing repeated plain scans.
+
+        The ingest path asks for a plain library scan once per episode, so an
+        整季转存 of 16 episodes fired 16 scans of the same library within a
+        couple of minutes.  A scan already running picks up files that appear
+        while it runs, so collapsing a burst into one costs nothing — and the
+        confirmation poll re-issues a scan a few rounds in, which is what
+        catches a file that really did land after the last one finished.
+
+        Only the bare scan coalesces.  A refresh carrying ``metadata_mode`` or
+        ``image_mode`` targets one item on purpose (stub repair, NFO re-read),
+        and dropping one of those would silently skip the repair it was asked
+        for.
+        """
+        if not options:
+            key = (server_id, library_id)
+            now = time.monotonic()
+            last = self._last_scan_monotonic.get(key)
+            if last is not None and now - last < _SCAN_COALESCE_SECONDS:
+                return
+            self._last_scan_monotonic[key] = now
         await self.client_for(self._server(server_id)).refresh(library_id, **options)
 
     async def season_episodes(self, server_id: str, season_item_id: str) -> List[Any]:

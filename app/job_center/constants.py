@@ -132,11 +132,17 @@ CASE
   -- 自己会把它叫醒。
   WHEN state = 'awaiting_selection' THEN 'waiting_user'
   WHEN state = 'waiting_resource' THEN 'waiting_resource'
-  WHEN next_run_at IS NOT NULL THEN 'waiting_retry'
+  -- 运行中的状态同样要排在 next_run_at 前面，和上面的终态是同一个道理，只是
+  -- 当时只修了终态那一半。store.release() 每轮结束都写 next_run_at——转存阶段
+  -- 就是 30 或 120 秒后再来一次——所以它是排期，不是退避。放在后面判，正在转
+  -- 存的一集会被报成「等待重试」，界面上看起来像出了错，其实一次失败都没有。
   WHEN state IN (
     'searching', 'transferring', 'organizing',
     'generating_strm', 'awaiting_emby'
   ) OR lease_until IS NOT NULL THEN 'running'
+  -- 剩下带 next_run_at 的才是真退避：pending_transfer 上那条「PanSou 链接检测
+  -- 暂时不可用，将在缓存过期后重试」就是这一档。
+  WHEN next_run_at IS NOT NULL THEN 'waiting_retry'
   ELSE 'queued'
 END
 """

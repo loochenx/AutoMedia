@@ -2,7 +2,7 @@ import asyncio
 import re
 from datetime import date, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 
@@ -753,6 +753,36 @@ def test_emby_refresh_keeps_the_bare_scan_and_forwards_explicit_modes(monkeypatc
         "MetadataRefreshMode": "FullRefresh", "ImageRefreshMode": "FullRefresh",
         "Recursive": "true", "ReplaceAllMetadata": "true", "ReplaceAllImages": "true",
     })
+
+
+def test_a_burst_of_plain_library_scans_collapses_into_one(monkeypatch):
+    """入库收尾一集要一次扫描，整季转存的 16 集就是 16 次，全打在几分钟里。
+
+    正在跑的扫描会顺带收走跑的过程中出现的文件，所以合并不丢东西；真漏了，
+    确认轮询自己会补发一次。定点刷新（残件修复、NFO 重读）不合并——那是冲着
+    某个 item 去的，丢一次就等于跳过了它要的修复。
+    """
+
+    server = {"id": "s1", "name": "Emby", "url": "http://emby.invalid/", "api_key": "k"}
+    service = EmbyLibrarySyncService(
+        SimpleNamespace(fetch_all=lambda: [server]), Mock(),
+    )
+    client = Mock()
+    client.refresh = AsyncMock()
+    service.client_for = lambda _server: client
+
+    for _ in range(16):
+        asyncio.run(service.refresh("s1", "lib-tv"))
+    assert client.refresh.await_count == 1
+
+    # 另一个库是另一条队，不该被上一条压掉。
+    asyncio.run(service.refresh("s1", "lib-movie"))
+    assert client.refresh.await_count == 2
+
+    # 定点刷新每一次都要真发出去。
+    for _ in range(3):
+        asyncio.run(service.refresh("s1", "item-9", metadata_mode="FullRefresh"))
+    assert client.refresh.await_count == 5
 
 
 def test_one_message_per_work_says_which_episodes_landed():

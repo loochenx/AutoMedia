@@ -1197,3 +1197,76 @@ def test_clearing_suspicion_never_touches_a_retired_share(tmp_path):
     assert connection.execute(
         "SELECT permanent_state FROM resource_item WHERE id = ?", (resource_id,)
     ).fetchone()["permanent_state"] == "share_cancelled"
+
+
+def test_the_season_a_transfer_saw_replaces_the_one_the_title_implied(tmp_path):
+    """转存回来的文件名说了实话，标题的兜底季号就该让位。
+
+    「一念永恒 (2020) 更新至16集」不写季号，解析兜底记成第 1 季；包里其实是
+    ``一念永恒.S03E01.mkv``…``S03E16.mkv``。不更正的话，第 1 季的订阅每一轮
+    都会重新选中它，转存 8.5 GB 回来一集也对不上。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/eternal-pack?password=1234"
+    resource_id, _ = catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url,
+        source_key="pansou:eternal", source_name="频道 A", access_code="1234",
+    )
+    subscription = {
+        "id": "sub-eternal", "tmdb_id": 107371, "kind": "tv",
+        "title": "一念永恒", "season": 1, "aliases": "", "enabled": True,
+    }
+    # 兜底季号让第 1 季的订阅认下了这份包。
+    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.structured_search(107371, "tv", 1, 1)
+
+    observed = list(range(1, 17))
+    assert catalog.record_observed_season(
+        resource_share_hash(url), {3: observed},
+        "转存完成后，包里是第 3 季（S03E01–E16），本任务要第 1 季第 1 集",
+    ) is True
+
+    # 覆盖落到 origin 上，所以下一轮分类不会把第 1 季重新写回来。
+    catalog.classify_for_subscription(subscription)
+    assert catalog.structured_search(107371, "tv", 1, 1) == []
+    assert {
+        row["season"] for row in connection.execute(
+            "SELECT DISTINCT season FROM resource_origin_coverage"
+        ).fetchall()
+    } == {3}
+    assert {
+        row["season"] for row in connection.execute(
+            "SELECT DISTINCT season FROM resource_episode_coverage"
+        ).fetchall()
+    } == {3}
+    origin = connection.execute(
+        "SELECT structured_season, structured_episodes_json FROM resource_origin"
+    ).fetchone()
+    assert origin["structured_season"] == 3
+    assert json.loads(origin["structured_episodes_json"]) == observed
+    event = connection.execute(
+        "SELECT kind, detail FROM resource_classification_event ORDER BY created_at DESC"
+    ).fetchone()
+    assert event["kind"] == "auto"
+    assert "第 3 季" in event["detail"]
+
+
+def test_a_season_nobody_recognised_is_not_written_back(tmp_path):
+    """没有分享对得上、或者一集都没数出来时，什么都别改。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/nothing-observed?password=1234"
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url, source_key="pansou:nothing",
+    )
+
+    assert catalog.record_observed_season(
+        resource_share_hash(url), {0: [1, 2]}, "空的",
+    ) is False
+    assert catalog.record_observed_season("no-such-hash", {3: [1]}, "找不到") is False
+    assert connection.execute(
+        "SELECT structured_season FROM resource_origin"
+    ).fetchone()["structured_season"] == 1

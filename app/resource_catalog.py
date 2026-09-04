@@ -649,6 +649,103 @@ class ResourceCatalog:
         )
         return {"binding": self._binding_public(binding), "media": self._media_public(media)}
 
+    def record_observed_season(
+        self,
+        share_hash: str,
+        observed: Dict[int, Sequence[int]],
+        detail: str,
+    ) -> bool:
+        """把「包里实际是第几季」写回资源库，覆盖从标题读来的那个季号。
+
+        标题不写季号时解析会兜底记成第 1 季（``parse_resource_structure`` 的
+        「更新至 N 集」分支），发布组按自己的编号切包时这个兜底就是错的：一份
+        S03E01–E16 被记成 S01E01–E16，第 1 季的订阅照样选中它，转存 8.5 GB 回来
+        一集也对不上，16 个任务一起 ``file_not_matched``。
+
+        转存完成后的文件名是比标题硬得多的证据——那是包自己写的名字。所以这里
+        以它为准重写覆盖。**必须落到 origin 覆盖上**：``classify_for_subscription``
+        读的是 ``_origin_coverage_groups``，只改 binding 会被下一次分类按 origin
+        上那个错季号重新写回来。
+
+        binding 本身不动。资源确实是这部剧，错的只是季号；把 binding 标成人工
+        确认才是在谎报来源。
+        """
+
+        groups = {
+            int(season): sorted({int(value) for value in episodes if int(value) > 0})
+            for season, episodes in observed.items()
+            if int(season) > 0
+        }
+        if not groups:
+            return False
+        item = self.conn.execute(
+            "SELECT id FROM resource_item WHERE share_hash = ?", (share_hash,)
+        ).fetchone()
+        if not item:
+            return False
+        resource_id = str(item["id"])
+        origins = [
+            str(row["id"]) for row in self.conn.execute(
+                "SELECT id FROM resource_origin WHERE resource_id = ?", (resource_id,)
+            ).fetchall()
+        ]
+        bindings = [
+            str(row["id"]) for row in self.conn.execute(
+                "SELECT id FROM resource_media_binding WHERE resource_id = ?", (resource_id,)
+            ).fetchall()
+        ]
+        if not origins:
+            return False
+        rows = [
+            (season, episode, "episode" if numbers else "season")
+            for season, numbers in sorted(groups.items())
+            for episode in (numbers or [0])
+        ]
+        primary = min(groups)
+        now = iso()
+        with self.conn:
+            for origin_id in origins:
+                self.conn.execute(
+                    """UPDATE resource_origin
+                          SET structured_season = ?, structured_episodes_json = ?,
+                              coverage_kind = ?
+                        WHERE id = ?""",
+                    (
+                        primary, json.dumps(groups[primary]),
+                        "episode" if groups[primary] else "season", origin_id,
+                    ),
+                )
+                self.conn.execute(
+                    "DELETE FROM resource_origin_coverage WHERE origin_id = ?", (origin_id,)
+                )
+                self.conn.executemany(
+                    """INSERT INTO resource_origin_coverage
+                       (origin_id, season, episode, coverage_kind, created_at)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    [(origin_id, season, episode, kind, now) for season, episode, kind in rows],
+                )
+            for binding_id in bindings:
+                self.conn.execute(
+                    "DELETE FROM resource_episode_coverage WHERE binding_id = ?", (binding_id,)
+                )
+                self.conn.executemany(
+                    """INSERT INTO resource_episode_coverage
+                       (binding_id, season, episode, coverage_kind, created_at)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    [(binding_id, season, episode, kind, now) for season, episode, kind in rows],
+                )
+            self.conn.execute(
+                """INSERT INTO resource_classification_event
+                   (id, resource_id, binding_id, kind, detail, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    str(uuid.uuid4()), resource_id, bindings[0] if bindings else None,
+                    "auto", detail, now,
+                ),
+            )
+            self._refresh_structured_profile_locked(resource_id)
+        return True
+
     def structured_search(
         self,
         tmdb_id: int,

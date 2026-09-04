@@ -2170,31 +2170,143 @@ def test_the_sync_that_finds_the_episode_finishes_it_on_the_same_poll(tmp_path):
     conn.close()
 
 
-def test_confirmation_probes_for_a_stub_then_syncs_the_snapshot(tmp_path):
-    conn, engine = engine_for(tmp_path)
-    subscription = movie_subscription("stub-probe")
+def _awaiting_task(engine, identifier, *, episode=2, strm=None, snapshot=True):
+    """一个停在 awaiting_emby 上的剧集任务。"""
+
+    subscription = movie_subscription(identifier)
     subscription.update({"kind": "tv", "tmdb_id": 902, "category": "剧集"})
     engine.subscription_repo.add(subscription)
-    task, _ = engine.store.create_task(subscription, 1, 2)
+    task, _ = engine.store.create_task(subscription, 1, episode)
+    if snapshot:
+        engine.snapshots.replace_emby_snapshot("server", [], [_episode_snapshot_row()])
     engine.store.set_fields(
         task["id"], state=TaskState.AWAITING_EMBY.value,
         media_server_id="server", media_library_id="library",
-        local_strm_path="/media/剧集/某剧/Season 1/某剧.S01E02.strm",
+        local_strm_path=strm or f"/media/剧集/某剧/Season 1/某剧.S01E{episode:02d}.strm",
     )
-    engine._repair_emby_stub = AsyncMock()
+    return task
+
+
+def test_a_numbered_item_is_confirmed_straight_from_emby_without_a_sync(tmp_path):
+    """Emby 两秒就报出了新文件，确认不该再等快照。
+
+    正式环境量过：STRM 写下去 2.2 秒 Emby 就有了这一集，任务却等到 241.4 秒才
+    确认——确认只读快照，快照只有 sync_all 会刷新，而 sync_all 排在第 4 轮。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    task = _awaiting_task(engine, "probe-hit")
+    engine.library_sync.season_episodes = AsyncMock(return_value=[
+        SimpleNamespace(id="ep-2", sort_meta={"IndexNumber": "2"},
+                        path="/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E02.strm"),
+    ])
     engine.library_sync.sync_all = AsyncMock(return_value={})
 
-    probed = []
-    for attempt in range(0, 5):
+    asyncio.run(engine._confirm_emby(engine.store.get_task(task["id"])))
+
+    done = engine.store.get_task(task["id"])
+    assert done["state"] == TaskState.COMPLETED.value
+    assert done["emby_item_id"] == "ep-2"
+    engine.library_sync.sync_all.assert_not_awaited()
+    conn.close()
+
+
+def test_a_stub_is_repaired_on_the_first_poll_and_rechecked_soon(tmp_path):
+    """没有集号的那一版：当场修，而且下一轮排在 15 秒后，不是 60 秒。"""
+
+    conn, engine = engine_for(tmp_path)
+    task = _awaiting_task(engine, "probe-stub")
+    engine.library_sync.season_episodes = AsyncMock(return_value=[
+        SimpleNamespace(id="ep-stub", sort_meta={},
+                        path="/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E02.strm"),
+    ])
+    engine.library_sync.refresh = AsyncMock()
+    engine.library_sync.sync_all = AsyncMock(return_value={})
+
+    asyncio.run(engine._confirm_emby(engine.store.get_task(task["id"])))
+
+    engine.library_sync.refresh.assert_awaited_once_with(
+        "server", "ep-stub", metadata_mode="FullRefresh",
+    )
+    engine.library_sync.sync_all.assert_not_awaited()
+    waiting = engine.store.get_task(task["id"])
+    assert waiting["state"] == TaskState.AWAITING_EMBY.value
+    gap = datetime.fromisoformat(waiting["next_run_at"]) - utcnow()
+    assert gap.total_seconds() <= 16
+    conn.close()
+
+
+def test_an_item_emby_numbered_as_another_episode_is_not_accepted(tmp_path):
+    """同一季里别人的那一集，名字对不上就不能认——和快照那条判据一致。"""
+
+    conn, engine = engine_for(tmp_path)
+    task = _awaiting_task(engine, "probe-wrong")
+    engine.library_sync.season_episodes = AsyncMock(return_value=[
+        SimpleNamespace(id="ep-9", sort_meta={"IndexNumber": "9"},
+                        path="/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E02.strm"),
+    ])
+    engine.library_sync.sync_all = AsyncMock(return_value={})
+
+    asyncio.run(engine._confirm_emby(engine.store.get_task(task["id"])))
+
+    assert engine.store.get_task(task["id"])["state"] == TaskState.AWAITING_EMBY.value
+    conn.close()
+
+
+def test_one_season_listing_serves_a_whole_batch_of_episodes(tmp_path):
+    """整季转存的一批集共用一次列季请求，别一集问 Emby 一遍。"""
+
+    conn, engine = engine_for(tmp_path)
+    engine.library_sync.season_episodes = AsyncMock(return_value=[
+        SimpleNamespace(id=f"ep-{number}", sort_meta={"IndexNumber": str(number)},
+                        path=f"/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E{number:02d}.strm")
+        for number in range(2, 6)
+    ])
+    engine.library_sync.sync_all = AsyncMock(return_value={})
+    subscription = movie_subscription("batch")
+    subscription.update({"kind": "tv", "tmdb_id": 902, "category": "剧集"})
+    engine.subscription_repo.add(subscription)
+    engine.snapshots.replace_emby_snapshot("server", [], [_episode_snapshot_row()])
+
+    for episode in range(2, 6):
+        task, _ = engine.store.create_task(subscription, 1, episode)
+        engine.store.set_fields(
+            task["id"], state=TaskState.AWAITING_EMBY.value,
+            media_server_id="server", media_library_id="library",
+            local_strm_path=f"/media/剧集/某剧/Season 1/某剧.S01E{episode:02d}.strm",
+        )
+        asyncio.run(engine._confirm_emby(engine.store.get_task(task["id"])))
+        assert engine.store.get_task(task["id"])["state"] == TaskState.COMPLETED.value
+
+    assert engine.library_sync.season_episodes.await_count == 1
+    conn.close()
+
+
+def test_without_a_season_to_open_confirmation_falls_back_to_the_snapshot(tmp_path):
+    """电影，或这一季在快照里还没有 season_item_id——直查无从下手。
+
+    这条回落保留原来的节奏：第 2、6 轮补一次媒体库扫描，第 4、12 轮同步快照。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    task = _awaiting_task(engine, "no-season", snapshot=False)
+    engine.library_sync.season_episodes = AsyncMock()
+    engine.library_sync.sync_all = AsyncMock(return_value={})
+    engine.library_sync.refresh = AsyncMock()
+
+    ladder = []
+    for attempt in range(0, 6):
         engine.store.set_fields(task["id"], attempt_count=attempt)
         asyncio.run(engine._confirm_emby(engine.store.get_task(task["id"])))
-        probed.append((
+        ladder.append((
             attempt + 1,
-            engine._repair_emby_stub.await_count,
+            engine.library_sync.refresh.await_count,
             engine.library_sync.sync_all.await_count,
         ))
-    # Probe on the third poll, sync on the fourth so the repair can land.
-    assert probed == [(1, 0, 0), (2, 0, 0), (3, 1, 0), (4, 1, 1), (5, 1, 1)]
+
+    engine.library_sync.season_episodes.assert_not_awaited()
+    # 第 2 轮补扫描，第 4 轮同步快照，第 6 轮再补一次扫描。
+    assert ladder == [(1, 0, 0), (2, 1, 0), (3, 1, 0), (4, 1, 1), (5, 1, 1), (6, 2, 1)]
     conn.close()
 
 
@@ -2725,3 +2837,114 @@ def test_reconcile_keeps_the_poster_it_already_fetched(tmp_path):
         "SELECT poster_path FROM subscription WHERE id = ?", (tracked["id"],)
     ).fetchone()[0] == "/kK2mFVCoNCFaBaTsxvJLakhNZ.jpg"
     conn.close()
+
+
+def _wrong_season_pack(count=16, season=3):
+    return [
+        {
+            "id": f"f{number}",
+            "name": f"一念永恒.S{season:02d}E{number:02d}.1080p.mkv",
+            "path": f"/incoming/一念永恒.S{season:02d}E{number:02d}.1080p.mkv",
+            "size": 10,
+        }
+        for number in range(1, count + 1)
+    ]
+
+
+def _eternal_moment(engine, identifier="eternal-moment"):
+    subscription = movie_subscription(identifier)
+    subscription.update({
+        "kind": "tv", "season": 1, "tmdb_id": 907, "title": "一念永恒",
+        "original_title": "A Will Eternal",
+    })
+    engine.subscription_repo.add(subscription)
+    return subscription
+
+
+def _transferring_task(engine, subscription, season=1, episode=1):
+    """一条已经选好资源、正在转存的任务——失败只能从这里发生。"""
+
+    task, _ = engine.store.create_task(subscription, season, episode)
+    engine.store.replace_candidates(task["id"], [{
+        "title": "一念永恒 (2020) 更新至16集",
+        "url": "https://115cdn.com/s/eternal?password=1234",
+        "high_confidence": True, "season_matched": True, "episode_matched": True,
+    }])
+    engine.store.transition(task["id"], TaskState.SEARCHING, "search", "测试")
+    engine.store.select_candidate(
+        task["id"], engine.store.candidates(task["id"])[0]["id"],
+    )
+    engine.store.transition(task["id"], TaskState.TRANSFERRING, "transfer", "测试")
+    return engine.store.get_task(task["id"])
+
+
+def test_a_pack_from_another_season_says_which_season_it_holds(tmp_path):
+    """整包是第 3 季，任务要第 1 季第 1 集——失败原因得说出这件事。
+
+    发布组按自己的编号切包，TMDB 那边一念永恒只有一季 200 集。标题不写季号，
+    解析兜底记成第 1 季，第 1 季的订阅照单全收，转存回来 16 个文件一集也对不
+    上。原来只有一句「未找到与本任务季集明确匹配的视频文件」，看不出这一层。
+    """
+
+    _, engine = engine_for(tmp_path)
+    task = _transferring_task(engine, _eternal_moment(engine))
+    transfer = {"discovered_files": _wrong_season_pack(), "url": ""}
+
+    engine._fail_unmatched_transfer(task, transfer, "转存")
+
+    failed = engine.store.get_task(task["id"])
+    assert failed["failure_code"] == "file_not_matched"
+    assert "第 3 季" in failed["failure_detail"]
+    assert "S03E01–E16" in failed["failure_detail"]
+    assert "本任务要第 1 季第 1 集" in failed["failure_detail"]
+    assert "未找到" not in failed["failure_detail"]
+
+
+def test_a_pack_that_never_says_a_season_keeps_the_old_wording(tmp_path):
+    """平铺、只写集号的包说不清是第几季，就别替它编一个。"""
+
+    _, engine = engine_for(tmp_path)
+    task = _transferring_task(engine, _eternal_moment(engine, "flat-pack"))
+    flat = [
+        {"id": "f1", "name": "第 174 集.mp4", "path": "/incoming/第 174 集.mp4", "size": 10},
+        {"id": "f2", "name": "第 175 集.mp4", "path": "/incoming/第 175 集.mp4", "size": 10},
+    ]
+
+    engine._fail_unmatched_transfer(task, {"discovered_files": flat, "url": ""}, "转存")
+
+    failed = engine.store.get_task(task["id"])
+    assert failed["failure_detail"].endswith("未找到与本任务季集明确匹配的视频文件")
+
+
+def test_a_pack_holding_this_very_season_is_not_reported_as_a_mismatch(tmp_path):
+    """季号对得上却选不出文件，是另一码事——别扣到季号头上。"""
+
+    _, engine = engine_for(tmp_path)
+    task = _transferring_task(engine, _eternal_moment(engine, "same-season"))
+    same = _wrong_season_pack(count=2, season=1)
+
+    engine._fail_unmatched_transfer(task, {"discovered_files": same, "url": ""}, "转存")
+
+    failed = engine.store.get_task(task["id"])
+    assert failed["failure_detail"].endswith("未找到与本任务季集明确匹配的视频文件")
+
+
+def test_the_season_a_pack_turned_out_to_hold_is_written_back(tmp_path):
+    """认出错季之后要写回资源库，否则下一轮还会选中同一份包。"""
+
+    _, engine = engine_for(tmp_path)
+    task = _transferring_task(engine, _eternal_moment(engine, "written-back"))
+    recorded = Mock(return_value=True)
+    engine.resources.record_observed_season = recorded
+    transfer = {
+        "discovered_files": _wrong_season_pack(),
+        "share_hash": "hash-eternal",
+        "url": "https://115cdn.com/s/eternal?password=1234",
+    }
+
+    engine._fail_unmatched_transfer(task, transfer, "转存")
+
+    share_hash, observed, detail = recorded.call_args.args
+    assert share_hash == "hash-eternal"
+    assert observed == {3: list(range(1, 17))}
+    assert "第 3 季" in detail
