@@ -891,8 +891,19 @@ class PipelineEngine:
         # misses, a manual prewarm, or the conservative 12-hour refresh job.
         return {"created": created, "adopted": adopted, "prewarmQueued": 0, "settled": False}
 
+    # 「资源库里没有」这句话，一条任务只说一次。等一部周更番的下一集可以等上
+    # 几十天，期间每隔几分钟就被唤醒重查一遍——结论一次没变过。
+    _NO_LOCAL_RESOURCE = (
+        "资源库暂无已结构化且覆盖目标季集的资源；可在订阅详情预热或在资源库完成分类"
+    )
+
     async def _search(self, task: Dict[str, Any]) -> None:
-        self.store.transition(task["id"], TaskState.SEARCHING, "search", "开始检索本地统一资源库")
+        # 进入 searching 不记事件：它和紧随其后的结论之间只隔几十毫秒，说的还
+        # 是同一件事的上半句。真正有信息的是结论——选中了哪条，或者还是没有。
+        self.store.transition(
+            task["id"], TaskState.SEARCHING, "search", "开始检索本地统一资源库",
+            quiet=True,
+        )
         subscription = self._subscription(task["subscription_id"])
         if not subscription.get("enabled"):
             self.store.transition(
@@ -906,9 +917,12 @@ class PipelineEngine:
         ranked = self._local_catalog_candidates(task, subscription)
         candidates = self.store.replace_candidates(task["id"], ranked)
         if not candidates:
+            # 已经是时间线上最后一句了就不再说第二遍。第一次要说：那是这条任务
+            # 停在这里的原因；之后每一次都只是同一句话的复读。
             self.store.transition(
                 task["id"], TaskState.WAITING_RESOURCE, "search",
-                "资源库暂无已结构化且覆盖目标季集的资源；可在订阅详情预热或在资源库完成分类",
+                self._NO_LOCAL_RESOURCE,
+                quiet=self.store.last_event_detail(task["id"]) == self._NO_LOCAL_RESOURCE,
             )
             return
         # 名次是算出来的：画质、来源数、发布时间依次决定，可信度在

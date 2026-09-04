@@ -433,7 +433,14 @@ class PipelineStore:
         detail: str,
         fields: Optional[Dict[str, Any]] = None,
         next_run_at: Optional[datetime] = None,
+        quiet: bool = False,
     ) -> Dict[str, Any]:
+        """``quiet`` 只改状态，不往时间线里写一行。
+
+        留给「原地打转」的那几步：状态确实动了，但对着时间线的人来说什么都
+        没发生，把它记下来只是把真正的线索埋进重复里。
+        """
+
         task = self.get_task(task_id)
         current = TaskState(task["state"])
         if target != current and target not in TRANSITIONS.get(current, set()):
@@ -471,15 +478,16 @@ class PipelineStore:
                 f"UPDATE pipeline_task SET {columns} WHERE id = ?",
                 (*values.values(), task_id),
             )
-            self._add_event_locked(
-                task_id,
-                task["subscription_id"],
-                stage,
-                current.value,
-                target.value,
-                detail,
-                "error" if target == TaskState.FAILED else "info",
-            )
+            if not quiet:
+                self._add_event_locked(
+                    task_id,
+                    task["subscription_id"],
+                    stage,
+                    current.value,
+                    target.value,
+                    detail,
+                    "error" if target == TaskState.FAILED else "info",
+                )
         return self.get_task(task_id)
 
     def adopt_present_episodes(
@@ -774,6 +782,16 @@ class PipelineStore:
             )
         return detail
 
+    def last_event_detail(self, task_id: str) -> str:
+        """这条任务时间线上最后一句话。走 (task_id, created_at DESC) 索引。"""
+
+        row = self.conn.execute(
+            """SELECT detail FROM pipeline_event WHERE task_id = ?
+               ORDER BY created_at DESC LIMIT 1""",
+            (task_id,),
+        ).fetchone()
+        return str(row["detail"] or "") if row else ""
+
     def _add_event_locked(
         self,
         task_id: Optional[str],
@@ -860,10 +878,11 @@ class PipelineStore:
                        lease_until = NULL, updated_at = ? WHERE id = ?""",
                     (now, now, row["id"]),
                 )
-                self._add_event_locked(
-                    row["id"], row["subscription_id"], "search", "waiting_resource",
-                    "pending_search", "资源库已新增或完成分类，重新匹配本地资源",
-                )
+        # 这里不记事件。资源库每进一批新东西就唤醒一次，而绝大多数唤醒的结局
+        # 是「还是没有」——记下来就是每隔几分钟往时间线里塞一句「重新匹配本地
+        # 资源」。它说的是「我们又看了一眼」，不是「情况变了」，情况真变了下一
+        # 步自己会说。这一句连同它前后那两句，曾经占了 pipeline_event 全表的
+        # 99.5%（43.5 万行里的 43.4 万行）。
         return len(rows)
 
     def attach_transfer_for_covered_tasks(

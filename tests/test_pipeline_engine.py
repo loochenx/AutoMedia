@@ -128,6 +128,35 @@ def test_selected_event_uses_current_cdn_share_url_with_access_code(tmp_path):
     conn.close()
 
 
+def test_waiting_for_a_resource_says_so_once_however_long_it_waits(tmp_path):
+    """一直没资源，时间线上就只有一句「资源库暂无」。
+
+    唤醒—重查—还是没有，这一圈状态确实动了，但对着时间线的人来说什么都没发
+    生。原来每圈记 3 条，等一部周更番的下一集能等几十天：正式库里这三句话占
+    了 pipeline_event 全表的 99.5%（43.5 万行里的 43.4 万行），单个任务最多的
+    有 16713 行，光索引就吃掉 200 MB。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("patient")
+    subscription.update({"kind": "tv", "tmdb_id": 904, "category": "剧集"})
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 1, 7)
+
+    for _ in range(6):
+        asyncio.run(engine._search(engine.store.get_task(task["id"])))
+        assert engine.store.get_task(task["id"])["state"] == \
+            TaskState.WAITING_RESOURCE.value
+        # 资源库进了新东西，把等着的任务都叫起来再看一眼。
+        engine.store.wake_waiting_resources(904, "tv", 1)
+
+    details = [event["detail"] for event in engine.store.events(task["id"])]
+    assert details.count(engine._NO_LOCAL_RESOURCE) == 1
+    assert "开始检索本地统一资源库" not in details
+    assert "资源库已新增或完成分类，重新匹配本地资源" not in details
+    conn.close()
+
+
 def test_confirmation_speeds_up_once_the_file_is_actually_there(monkeypatch, tmp_path):
     """文件没出现时 120 秒一轮，出现之后 30 秒一轮。
 
