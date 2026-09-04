@@ -64,9 +64,17 @@ TRANSFER_CONFIRMATION_DEADLINE_SECONDS = 90 * 60
 TRANSFER_UNCONFIRMED_MAX_CHECKS = 3
 TRANSFER_UNCONFIRMED_WINDOW_SECONDS = 10 * 60
 # Backstop for a provider that keeps answering "pending" forever.  The
-# confirmation loop re-checks every 120 seconds, so this bounds a single
-# transfer to roughly the same wall clock as the deadline above.
+# confirmation loop re-checks every 120 seconds while it is still waiting for
+# files to appear, so this bounds a single transfer to roughly the same wall
+# clock as the deadline above.
 TRANSFER_RECEIVE_MAX_CHECKS = 45
+# 转存确认有两种节奏。文件还没出现时慢一点没关系：115 在后台写，催也催不快,
+# 而这一段要一直跑到 deadline，间隔短了只是白发请求。文件一出现，剩下的就只
+# 是「确认它不再变」——这几轮是实打实压在「这一集什么时候能看」上的，所以收
+# 紧到 30 秒。列目录走 Pan115RequestCoordinator，后台读的最小间隔是 1 秒，30
+# 秒一轮远在预算内。
+TRANSFER_DISCOVERY_POLL_SECONDS = 120
+TRANSFER_STABILITY_POLL_SECONDS = 30
 
 
 def parse_iso(value: Optional[str]) -> Optional[datetime]:
@@ -1699,12 +1707,21 @@ class PipelineEngine:
             # the ten-minute window never opened, and every sibling episode
             # riding the same season pack failed with it.  115 needs minutes,
             # not seconds, to make a duplicate receive visible.
+            # 这道下限按阶段分两档，理由和上面那段是同一件事的两面：文件还
+            # 没出现时问的是「115 那边认不认这单」，那需要分钟级才看得出来；
+            # 文件出现之后问的只是「大小还变不变」，那是本地目录快照的比对，
+            # 30 秒足够，而这几轮直接压在入库总时长上。
+            floor = timedelta(seconds=(
+                TRANSFER_STABILITY_POLL_SECONDS
+                if phase_before == "discovered"
+                else TRANSFER_DISCOVERY_POLL_SECONDS
+            ))
             if (
                 last_checked
-                and utcnow() - last_checked < timedelta(seconds=120)
+                and utcnow() - last_checked < floor
                 and phase_before != "provider_completed"
             ):
-                self.store.release(task["id"], last_checked + timedelta(seconds=120))
+                self.store.release(task["id"], last_checked + floor)
                 return
             deadline = parse_iso(transfer.get("deadline_at"))
             deadline_expired = bool(deadline and utcnow() >= deadline)
@@ -1909,7 +1926,8 @@ class PipelineEngine:
             previous = transfer.get("discovered_files") or []
             # The first poll that finds files has no previous sizes to compare
             # against, so completion needs three polls in total: one discovery
-            # plus two consecutive matches (>= 120 seconds apart each).
+            # plus two consecutive matches, the latter two a stability poll
+            # apart.
             same_sizes = bool(discovered) and self._file_sizes(discovered) == self._file_sizes(previous)
             stable = int(transfer.get("stable_observations") or 0) + 1 if same_sizes else 0
             phase = transfer.get("receive_phase") or "submitted"
@@ -1927,7 +1945,11 @@ class PipelineEngine:
                 state="completed" if stable >= 2 else "transferring",
             )
             if transfer["state"] != "completed":
-                self.store.release(task["id"], utcnow() + timedelta(seconds=120))
+                delay = (
+                    TRANSFER_STABILITY_POLL_SECONDS if discovered
+                    else TRANSFER_DISCOVERY_POLL_SECONDS
+                )
+                self.store.release(task["id"], utcnow() + timedelta(seconds=delay))
                 return
 
         selected = self._select_discovered_file(
@@ -2098,29 +2120,34 @@ class PipelineEngine:
             utcnow() + timedelta(seconds=60),
         )
 
-    async def _confirm_emby(self, task: Dict[str, Any]) -> None:
-        # The preceding pending_emby stage refreshes the mapped library once.
-        # Confirmation must read the local snapshot only; a full sync here is
-        # repeated for every waiting episode and can enqueue unrelated work.
+    def _emby_snapshot_candidates(self, task: Dict[str, Any]) -> Sequence[Any]:
         if task["media_kind"] == "movie":
-            candidates = self.conn.execute(
+            return self.conn.execute(
                 """SELECT emby_item_id, path, synced_at FROM emby_media_snapshot
                    WHERE tmdb_id = ? AND kind = 'movie'""",
                 (int(task["tmdb_id"]),),
             ).fetchall()
-        else:
-            candidates = self.conn.execute(
-                """SELECT emby_item_id, path, synced_at FROM emby_episode_snapshot
-                   WHERE tmdb_id = ? AND season = ? AND episode = ?""",
-                (int(task["tmdb_id"]), int(task["season"]), int(task["episode"])),
-            ).fetchall()
-        found = self._snapshot_evidence(task, candidates)
-        if found:
-            item_id = found.get("emby_item_id")
-            self.store.transition(
-                task["id"], TaskState.COMPLETED, "emby", "Emby 已确认入库",
-                {"emby_item_id": item_id},
-            )
+        return self.conn.execute(
+            """SELECT emby_item_id, path, synced_at FROM emby_episode_snapshot
+               WHERE tmdb_id = ? AND season = ? AND episode = ?""",
+            (int(task["tmdb_id"]), int(task["season"]), int(task["episode"])),
+        ).fetchall()
+
+    def _confirmed_by_snapshot(self, task: Dict[str, Any]) -> bool:
+        found = self._snapshot_evidence(task, self._emby_snapshot_candidates(task))
+        if not found:
+            return False
+        self.store.transition(
+            task["id"], TaskState.COMPLETED, "emby", "Emby 已确认入库",
+            {"emby_item_id": found.get("emby_item_id")},
+        )
+        return True
+
+    async def _confirm_emby(self, task: Dict[str, Any]) -> None:
+        # The preceding pending_emby stage refreshes the mapped library once.
+        # Confirmation must read the local snapshot only; a full sync here is
+        # repeated for every waiting episode and can enqueue unrelated work.
+        if self._confirmed_by_snapshot(task):
             return
         attempts = int(task.get("attempt_count") or 0) + 1
         if attempts in _EMBY_STUB_SYNC_ATTEMPTS:
@@ -2128,6 +2155,11 @@ class PipelineEngine:
             # sync, and the scheduled one is far too infrequent to unblock a
             # waiting task.  sync_all coalesces a burst of episodes into one.
             await self.library_sync.sync_all()
+            # 同步刚把快照写新，当场再看一眼。少了这一句，这一轮取回来的新数据
+            # 要白放 60 秒才有人读：正式环境上量过一次，快照 11:10:51 就已经写
+            # 进了那一集，任务却等到 11:11:52 的下一轮才确认。
+            if self._confirmed_by_snapshot(task):
+                return
         elif attempts in _EMBY_STUB_REPAIR_ATTEMPTS:
             await self._repair_emby_stub(task)
         if attempts >= 20:

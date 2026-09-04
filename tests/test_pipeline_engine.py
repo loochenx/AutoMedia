@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from app.config import AppConfig, AppPaths
 from app.db import CloudDriveRepo, Database, MediaServerRepo, SubscriptionRepo
 from app.domain import STATE_LABELS, TaskState, resource_url_hash
@@ -123,6 +125,81 @@ def test_selected_event_uses_current_cdn_share_url_with_access_code(tmp_path):
     assert event["shareUrl"] == "https://115cdn.com/s/old-share?password=8888"
     assert event["accessCode"] == "8888"
     assert "115.com/s/old-share" not in (event["detail"] or "")
+    conn.close()
+
+
+def test_confirmation_speeds_up_once_the_file_is_actually_there(monkeypatch, tmp_path):
+    """文件没出现时 120 秒一轮，出现之后 30 秒一轮。
+
+    这两轮问的不是同一件事。文件还没出现时问的是「115 认不认这单」，那要分钟
+    级才看得出来——把这一档缩短过一次，三次检查落在十秒内，十分钟的窗口根本
+    没打开，同一个季包上的每一集都跟着失败了。文件出现之后问的只是「大小还变
+    不变」，那是本地目录快照的比对，而这几轮直接压在「这一集什么时候能看」
+    上：正式环境上量过，发现文件之后还固定等了 4 分钟。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("cadence")
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou", "测试电影 Test Movie 2026 1080p",
+        "https://115.com/s/cadence-share",
+        source_key="pipeline:cadence", source_name="PanSou",
+    )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    asyncio.run(engine._search(task))
+    task = engine.store.get_task(task["id"])
+    candidate = engine.store.selected_candidate(task["id"])
+    monkeypatch.setattr(engine, "_pansou_check", AsyncMock(return_value={
+        candidate["url_hash"]: {
+            "state": "ok", "expires_at": iso(utcnow() + timedelta(hours=1)),
+        }
+    }))
+    found = CloudFile(
+        "cloud-file", "测试电影 2026.mkv", "/incoming/测试电影 2026.mkv",
+        1024, False, pickcode="pick",
+    )
+    drive_client = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="incoming"),
+        list=AsyncMock(side_effect=[[], [], [found], [found], [found]]),
+        offload=AsyncMock(return_value={"accepted": True}),
+    )
+    monkeypatch.setattr(
+        engine, "_default_drive",
+        lambda: ({"id": "drive", "name": "115"}, drive_client),
+    )
+    monkeypatch.setattr(
+        engine, "_drive",
+        lambda _drive_id: ({"id": "drive", "name": "115"}, drive_client),
+    )
+    asyncio.run(engine._submit_transfer(task))
+    transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
+
+    def poll(back_off_seconds):
+        engine.store.update_transfer(
+            transfer_id,
+            last_checked_at=iso(utcnow() - timedelta(seconds=back_off_seconds)),
+        )
+        before = utcnow()
+        asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
+        due = parse_iso(engine.store.get_task(task["id"])["next_run_at"])
+        return round((due - before).total_seconds())
+
+    # 目录还是空的：慢档。
+    assert poll(121) == pytest.approx(120, abs=2)
+    assert engine.store.get_transfer(transfer_id)["receive_phase"] != "discovered"
+
+    # 这一轮看见文件了，下一轮就该 30 秒后。
+    assert poll(121) == pytest.approx(30, abs=2)
+    assert engine.store.get_transfer(transfer_id)["receive_phase"] == "discovered"
+
+    # 只隔了 31 秒也照跑——下限跟着阶段降下来了，没有被顶回去。
+    assert poll(31) == pytest.approx(30, abs=2)
+    assert engine.store.get_transfer(transfer_id)["stable_observations"] == 1
+
+    # 第三轮凑满两次一致，转存收尾。
+    poll(31)
+    assert engine.store.get_task(task["id"])["state"] == TaskState.PENDING_ORGANIZE.value
     conn.close()
 
 
@@ -2017,6 +2094,50 @@ def test_stub_repair_needs_a_known_season_item(tmp_path):
         "local_strm_path": "/media/剧集/某剧/Season 1/某剧.S01E02.strm",
     }))
     engine.library_sync.season_episodes.assert_not_awaited()
+    conn.close()
+
+
+def test_the_sync_that_finds_the_episode_finishes_it_on_the_same_poll(tmp_path):
+    """同步刚把快照写新，就当场再看一眼，不再白等 60 秒。
+
+    确认这一步读的是本地快照，而快照只有库同步才会变。第 4 轮的顺序原来是
+    「查快照（必然落空）→ 同步 → 等下一轮」，于是同步取回来的新数据要放满一
+    分钟才有人读。正式环境上量过：快照 11:10:51 就写进了那一集，任务等到
+    11:11:52 才确认。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("sync-then-see")
+    subscription.update({"kind": "tv", "tmdb_id": 903, "category": "剧集"})
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 1, 5)
+    strm = "/media/剧集/某剧/Season 1/某剧.S01E05.strm"
+    engine.store.set_fields(
+        task["id"], state=TaskState.AWAITING_EMBY.value, attempt_count=3,
+        media_server_id="server", media_library_id="library",
+        local_strm_path=strm, strm_written_at="2026-09-04T03:06:50+00:00",
+    )
+    engine._repair_emby_stub = AsyncMock()
+
+    async def sync_all():
+        conn.execute(
+            """INSERT INTO emby_episode_snapshot
+               (id, server_id, library_id, series_item_id, emby_item_id,
+                tmdb_id, season, episode, path, synced_at)
+               VALUES ('s1','server','library','series','ep-5',903,1,5,?,?)""",
+            (strm, "2026-09-04T03:10:51+00:00"),
+        )
+        conn.commit()
+        return {}
+
+    engine.library_sync.sync_all = AsyncMock(side_effect=sync_all)
+
+    asyncio.run(engine._confirm_emby(engine.store.get_task(task["id"])))
+
+    done = engine.store.get_task(task["id"])
+    assert engine.library_sync.sync_all.await_count == 1
+    assert done["state"] == TaskState.COMPLETED.value
+    assert done["emby_item_id"] == "ep-5"
     conn.close()
 
 
