@@ -341,27 +341,47 @@ def test_the_pick_card_goes_out_once_however_long_nobody_answers(tmp_path, monke
     assert bot.jobs.pack_scan.call_count == 1
 
 
-def test_a_scan_nobody_answers_is_dropped_like_a_stale_session(tmp_path, monkeypatch):
-    """没人点的那张卡，跟进记录不能一直占着。
+def test_a_card_nobody_answers_is_deleted_when_it_expires(tmp_path, monkeypatch):
+    """过期的卡片直接从聊天里删掉，不留一颗按下去只会说「已过期」的按钮。
 
     会话有 30 分钟的 TTL，扫描跟进原来一条都不丢——连着扫描结果活到进程重启。
+    中途这几张卡是操作台不是记录：那次补集做成了什么，入库通知会另说一条。
     """
 
-    from app.services.telegram_bot import ScanWatch, SESSION_TTL_SECONDS
+    from app.services.telegram_bot import ScanWatch, Session, SESSION_TTL_SECONDS
 
-    bot, _ = inbox_for(tmp_path, monkeypatch, lambda *_: ok({"message_id": 9}))
-    fresh = ScanWatch(
-        token="new", job_id="job:2", subscription_id="sub-1",
-        title="凡人修仙传", chat_id="555",
+    deleted = []
+
+    def handler(method, payload):
+        if method == "deleteMessage":
+            deleted.append(payload["message_id"])
+        return ok({"message_id": 9})
+
+    bot, _ = inbox_for(tmp_path, monkeypatch, handler)
+    old = time.monotonic() - SESSION_TTL_SECONDS - 1
+    bot.watches.extend([
+        ScanWatch(
+            token="stale-watch", job_id="job:1", subscription_id="sub-1",
+            title="凡人修仙传", chat_id="555", card_message_id=31, created=old,
+        ),
+        ScanWatch(
+            token="fresh-watch", job_id="job:2", subscription_id="sub-1",
+            title="凡人修仙传", chat_id="555", card_message_id=32,
+        ),
+    ])
+    bot.sessions["stale-sess"] = Session(
+        token="stale-sess", chat_id="555", text=SHARE, created=old, message_id=33,
     )
-    stale = ScanWatch(
-        token="old", job_id="job:1", subscription_id="sub-1",
-        title="凡人修仙传", chat_id="555",
-        created=time.monotonic() - SESSION_TTL_SECONDS - 1,
+    bot.sessions["fresh-sess"] = Session(
+        token="fresh-sess", chat_id="555", text=SHARE,
+        created=time.monotonic(), message_id=34,
     )
-    bot.watches.extend([stale, fresh])
-    bot._expire()
-    assert [watch.token for watch in bot.watches] == ["new"]
+
+    asyncio.run(bot._sweep())
+
+    assert sorted(deleted) == [31, 33]
+    assert [watch.token for watch in bot.watches] == ["fresh-watch"]
+    assert list(bot.sessions) == ["fresh-sess"]
 
 
 def test_taking_everything_the_scan_matched_queues_exactly_those(tmp_path, monkeypatch):

@@ -400,7 +400,7 @@ class TelegramBotInbox:
     async def _scan_loop(self) -> None:
         while True:
             await asyncio.sleep(5)
-            self._expire()
+            await self._sweep()
             for watch in list(self.watches):
                 try:
                     await self._poll_scan(watch)
@@ -456,6 +456,7 @@ class TelegramBotInbox:
         if not extract_resource_references(text):
             # 一条链接都没有就不回复：把闲聊变成回声没有意义。
             return
+        await self._sweep()
         session = self._new_session(chat_id, text)
         session.options = self._scope_options()
         session.chosen = {
@@ -503,7 +504,7 @@ class TelegramBotInbox:
         if len(parts) != 3:
             return
         kind, token, arg = parts
-        self._expire()
+        await self._sweep()
         session = self.sessions.get(token)
         watch = next((item for item in self.watches if item.token == token), None)
         if session is None and watch is None:
@@ -660,7 +661,6 @@ class TelegramBotInbox:
     # ---------- 会话 ----------
 
     def _new_session(self, chat_id: str, text: str) -> Session:
-        self._expire()
         if len(self.sessions) >= MAX_SESSIONS:
             oldest = min(self.sessions.values(), key=lambda item: item.created)
             self.sessions.pop(oldest.token, None)
@@ -671,21 +671,39 @@ class TelegramBotInbox:
         self.sessions[session.token] = session
         return session
 
-    def _expire(self) -> None:
-        """会话和扫描跟进都只留 30 分钟。
+    def _expire(self) -> List[Tuple[str, int]]:
+        """会话和扫描跟进都只留 30 分钟，并说出哪几条卡片该跟着走。
 
         扫描跟进原来一条都不丢：没人点的那张卡，它的 watch 会跟着进程活到重
-        启，连着扫描结果一起占在内存里。按钮过了期回一句「重新转发一次」，和
-        会话是同一个待遇。
+        启，连着扫描结果一起占在内存里。现在和会话同一个待遇。
         """
 
         cutoff = time.monotonic() - SESSION_TTL_SECONDS
+        doomed: List[Tuple[str, int]] = []
         for token, session in list(self.sessions.items()):
             if session.created < cutoff:
                 del self.sessions[token]
+                if session.message_id:
+                    doomed.append((session.chat_id, session.message_id))
         for watch in list(self.watches):
             if watch.created < cutoff:
                 self.watches.remove(watch)
+                if watch.card_message_id:
+                    doomed.append((watch.chat_id, watch.card_message_id))
+        return doomed
+
+    async def _sweep(self) -> None:
+        """过期的卡片直接从聊天里删掉，不留一颗按下去只会说「已过期」的按钮。
+
+        中途这几张卡是操作台，不是记录：真正做成了什么由入库通知另说一条，翻
+        聊天记录时看那条就够了。删不掉也不要紧（Telegram 只让删 48 小时内自己
+        发的），_call 记一笔就过。
+        """
+
+        for chat_id, message_id in self._expire():
+            await self._call(
+                "deleteMessage", {"chat_id": chat_id, "message_id": message_id},
+            )
 
 
 def _selections(preview: Dict[str, Any]) -> List[Dict[str, Any]]:
