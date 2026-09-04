@@ -303,6 +303,67 @@ def _scan_preview(url=SHARE):
     }
 
 
+def test_the_pick_card_goes_out_once_however_long_nobody_answers(tmp_path, monkeypatch):
+    """扫描读完的那张卡只发一次。
+
+    真出过一次：同一张「这个包能补 1 集」在聊天里连着来了两遍。卡片发出去之
+    后 watch 要留在队列里——按钮按下时得靠它找回这次扫描——但跟进循环每 5 秒
+    还会把它当成「还没读完」再跑一遍，于是每 5 秒重发一张，直到有人去点。
+    """
+
+    sent = []
+
+    def handler(method, payload):
+        if method == "sendMessage":
+            sent.append(payload["text"])
+        return ok({"message_id": 9 + len(sent)})
+
+    bot, _ = inbox_for(tmp_path, monkeypatch, handler)
+    bot.jobs = SimpleNamespace(pack_scan=Mock(return_value={
+        "state": "succeeded", "progress": {}, "detail": None, "error": None,
+        "preview": _scan_preview(),
+    }))
+
+    async def scenario():
+        from app.services.telegram_bot import ScanWatch
+        watch = ScanWatch(
+            token="tok1", job_id="job:1", subscription_id="sub-1",
+            title="凡人修仙传", chat_id="555",
+        )
+        bot.watches.append(watch)
+        for _ in range(5):
+            await bot._poll_scan(watch)
+
+    asyncio.run(scenario())
+    assert len(sent) == 1, sent
+    # 卡片发完 watch 仍然在队列里，否则按钮就找不回这次扫描了。
+    assert len(bot.watches) == 1
+    assert bot.jobs.pack_scan.call_count == 1
+
+
+def test_a_scan_nobody_answers_is_dropped_like_a_stale_session(tmp_path, monkeypatch):
+    """没人点的那张卡，跟进记录不能一直占着。
+
+    会话有 30 分钟的 TTL，扫描跟进原来一条都不丢——连着扫描结果活到进程重启。
+    """
+
+    from app.services.telegram_bot import ScanWatch, SESSION_TTL_SECONDS
+
+    bot, _ = inbox_for(tmp_path, monkeypatch, lambda *_: ok({"message_id": 9}))
+    fresh = ScanWatch(
+        token="new", job_id="job:2", subscription_id="sub-1",
+        title="凡人修仙传", chat_id="555",
+    )
+    stale = ScanWatch(
+        token="old", job_id="job:1", subscription_id="sub-1",
+        title="凡人修仙传", chat_id="555",
+        created=time.monotonic() - SESSION_TTL_SECONDS - 1,
+    )
+    bot.watches.extend([stale, fresh])
+    bot._expire()
+    assert [watch.token for watch in bot.watches] == ["new"]
+
+
 def test_taking_everything_the_scan_matched_queues_exactly_those(tmp_path, monkeypatch):
     """「全部收下」只收 matched。
 

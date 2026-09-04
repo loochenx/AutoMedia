@@ -235,6 +235,10 @@ class ScanWatch:
     title: str
     chat_id: str
     preview: Optional[Dict[str, Any]] = None
+    # 卡片发出去之后 watch 还留在队列里，为的是按钮按下时能找回这次扫描——不
+    # 是等着再读一遍。这个字段就是「已经发过了」的记号。
+    card_message_id: Optional[int] = None
+    created: float = field(default_factory=time.monotonic)
 
 
 class TelegramBotInbox:
@@ -396,6 +400,7 @@ class TelegramBotInbox:
     async def _scan_loop(self) -> None:
         while True:
             await asyncio.sleep(5)
+            self._expire()
             for watch in list(self.watches):
                 try:
                     await self._poll_scan(watch)
@@ -592,6 +597,10 @@ class TelegramBotInbox:
     # ---------- 扫描读完之后 ----------
 
     async def _poll_scan(self, watch: ScanWatch) -> None:
+        if watch.card_message_id is not None:
+            # 卡片已经发出去了，剩下的只等按钮。少了这一句，每 5 秒就重发一张
+            # 一模一样的卡片，直到有人去点它为止——真发生过一次。
+            return
         scan = self.jobs.pack_scan(watch.job_id, watch.subscription_id)
         state = str(scan.get("state") or "")
         if state in {"queued", "running"}:
@@ -608,7 +617,7 @@ class TelegramBotInbox:
         body, markup = render_pick_card(
             watch.title, watch.preview, watch.token,
         )
-        await self._send(watch.chat_id, body, markup)
+        watch.card_message_id = await self._send(watch.chat_id, body, markup)
         if not (markup.get("inline_keyboard") or [[]])[0]:
             self.watches.remove(watch)
 
@@ -663,10 +672,20 @@ class TelegramBotInbox:
         return session
 
     def _expire(self) -> None:
+        """会话和扫描跟进都只留 30 分钟。
+
+        扫描跟进原来一条都不丢：没人点的那张卡，它的 watch 会跟着进程活到重
+        启，连着扫描结果一起占在内存里。按钮过了期回一句「重新转发一次」，和
+        会话是同一个待遇。
+        """
+
         cutoff = time.monotonic() - SESSION_TTL_SECONDS
         for token, session in list(self.sessions.items()):
             if session.created < cutoff:
                 del self.sessions[token]
+        for watch in list(self.watches):
+            if watch.created < cutoff:
+                self.watches.remove(watch)
 
 
 def _selections(preview: Dict[str, Any]) -> List[Dict[str, Any]]:
