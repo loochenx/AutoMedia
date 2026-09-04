@@ -696,14 +696,24 @@ class TelegramBotInbox:
         """过期的卡片直接从聊天里删掉，不留一颗按下去只会说「已过期」的按钮。
 
         中途这几张卡是操作台，不是记录：真正做成了什么由入库通知另说一条，翻
-        聊天记录时看那条就够了。删不掉也不要紧（Telegram 只让删 48 小时内自己
-        发的），_call 记一笔就过。
+        聊天记录时看那条就够了。
+
+        删不掉是常事：Telegram 只让删 48 小时内自己发的，人手先删过的也会回
+        「message to delete not found」。所以一条删不掉既不能影响后面几条，更
+        不能往上抛——`_scan_loop` 里调这个方法的那一句在 try 外面，抛上去整条
+        扫描跟进循环就没了，要重启才回来。
         """
 
         for chat_id, message_id in self._expire():
-            await self._call(
-                "deleteMessage", {"chat_id": chat_id, "message_id": message_id},
-            )
+            try:
+                await self._call(
+                    "deleteMessage",
+                    {"chat_id": chat_id, "message_id": message_id},
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.info("过期卡片删不掉：%s", redact_sensitive(str(exc)))
 
 
 def _selections(preview: Dict[str, Any]) -> List[Dict[str, Any]]:

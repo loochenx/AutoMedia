@@ -384,6 +384,51 @@ def test_a_card_nobody_answers_is_deleted_when_it_expires(tmp_path, monkeypatch)
     assert list(bot.sessions) == ["fresh-sess"]
 
 
+def test_one_card_that_cannot_be_deleted_does_not_take_the_rest_with_it(
+    tmp_path, monkeypatch,
+):
+    """删不掉一条，后面几条照删，而且不许往上抛。
+
+    Telegram 只让删 48 小时内自己发的，人手先删过的还会回「message to delete
+    not found」——删不掉是常事，不是异常。而 `_scan_loop` 里调 `_sweep` 的那
+    一句在 try 外面：抛上去整条扫描跟进循环就没了，要重启才回来。正式环境上
+    真复现过一次，这条测试守住。
+    """
+
+    from app.services.telegram_bot import ScanWatch, SESSION_TTL_SECONDS
+
+    tried = []
+
+    def handler(method, payload):
+        if method == "deleteMessage":
+            tried.append(payload["message_id"])
+            if payload["message_id"] == 41:
+                return httpx.Response(
+                    200,
+                    json={"ok": False, "description": "Bad Request: message to "
+                          "delete not found"},
+                )
+        return ok({"message_id": 9})
+
+    bot, _ = inbox_for(tmp_path, monkeypatch, handler)
+    old = time.monotonic() - SESSION_TTL_SECONDS - 1
+    bot.watches.extend([
+        ScanWatch(
+            token="doomed", job_id="job:1", subscription_id="sub-1",
+            title="凡人修仙传", chat_id="555", card_message_id=41, created=old,
+        ),
+        ScanWatch(
+            token="behind-it", job_id="job:2", subscription_id="sub-1",
+            title="凡人修仙传", chat_id="555", card_message_id=42, created=old,
+        ),
+    ])
+
+    asyncio.run(bot._sweep())
+
+    assert sorted(tried) == [41, 42]
+    assert bot.watches == []
+
+
 def test_taking_everything_the_scan_matched_queues_exactly_those(tmp_path, monkeypatch):
     """「全部收下」只收 matched。
 
