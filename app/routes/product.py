@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -17,6 +18,7 @@ from app.pipeline_store import TransferAlreadySubmittedError
 from app.job_center.operations import OPERATIONS_BY_ID, Operation
 from app.resource_catalog import ResourceCatalog
 from app.security import redact_sensitive
+from app.services.season_alias import SeasonAliasStore
 
 
 def _validate_preferences(resolution: Optional[str], quality: Optional[str]) -> None:
@@ -723,6 +725,102 @@ def create_router(services: Any) -> APIRouter:
         return services.jobs.enqueue_prewarm(
             subscription_id, "manual", "manual"
         )
+
+    def _subscription_or_404(subscription_id: str) -> Dict[str, Any]:
+        item = next(
+            (
+                value for value in services.db_subscription_repo.fetch_all(True)
+                if value["id"] == subscription_id
+            ),
+            None,
+        )
+        if not item:
+            raise HTTPException(404, "订阅不存在")
+        return item
+
+    def _alias_view(row: Dict[str, Any]) -> Dict[str, Any]:
+        """一条对照在界面上要说的话：翻成什么，凭什么，现在算不算数。"""
+
+        try:
+            evidence = json.loads(row.get("evidence_json") or "{}")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            evidence = {}
+        offset = int(row["episode_offset"])
+        span = row["episode_span"]
+        return {
+            "id": row["id"],
+            "publisherSeason": int(row["publisher_season"]),
+            "tmdbSeason": int(row["tmdb_season"]),
+            "episodeOffset": offset,
+            "episodeSpan": int(span) if span else None,
+            "state": row["state"],
+            "applied": bool(row["applied_at"]),
+            "source": row["source"],
+            "summary": (
+                f"发布组第 {int(row['publisher_season'])} 季 → TMDB 第 "
+                f"{int(row['tmdb_season'])} 季第 {offset + 1} 集起"
+                + (f"（{int(span)} 集）" if span else "")
+            ),
+            "reason": evidence.get("reason"),
+            "basis": evidence.get("label"),
+            "matches": evidence.get("matches") or [],
+            "alternatives": evidence.get("alternatives") or [],
+        }
+
+    @router.get("/subscriptions/{subscription_id}/season-aliases")
+    async def season_aliases(subscription_id: str):
+        """发布组季号 → TMDB 坐标的对照，连同判它的证据一起给出来。"""
+
+        item = _subscription_or_404(subscription_id)
+        aliases = SeasonAliasStore(services.db_conn).list_for(int(item["tmdb_id"]))
+        return {"aliases": [_alias_view(row) for row in aliases]}
+
+    @router.post("/subscriptions/{subscription_id}/season-aliases/probe")
+    async def probe_season_aliases(subscription_id: str, response: Response):
+        _subscription_or_404(subscription_id)
+        response.status_code = 202
+        return services.jobs.enqueue_season_alias_probe(subscription_id, "manual")
+
+    @router.post("/subscriptions/{subscription_id}/season-aliases/{alias_id}/apply")
+    async def apply_season_alias(subscription_id: str, alias_id: str):
+        """应用即放行：覆盖一改，等资源的任务下一轮调度就选得到源。"""
+
+        item = _subscription_or_404(subscription_id)
+        store = SeasonAliasStore(services.db_conn)
+        alias = next(
+            (
+                row for row in store.list_for(int(item["tmdb_id"]))
+                if str(row["id"]) == alias_id
+            ),
+            None,
+        )
+        if not alias:
+            raise HTTPException(404, "季号对照不存在")
+        if alias["state"] == "rejected":
+            raise HTTPException(409, "这条对照已被标记为错误，请先重新探测")
+        updated = store.set_applied(alias_id, True)
+        ResourceCatalog(services.db_conn).classify_for_subscription(item)
+        return {"alias": _alias_view(updated) if updated else None}
+
+    @router.post("/subscriptions/{subscription_id}/season-aliases/{alias_id}/reject")
+    async def reject_season_alias(subscription_id: str, alias_id: str):
+        item = _subscription_or_404(subscription_id)
+        store = SeasonAliasStore(services.db_conn)
+        alias = next(
+            (
+                row for row in store.list_for(int(item["tmdb_id"]))
+                if str(row["id"]) == alias_id
+            ),
+            None,
+        )
+        if not alias:
+            raise HTTPException(404, "季号对照不存在")
+        was_applied = bool(alias["applied_at"])
+        updated = store.reject(alias_id)
+        if was_applied:
+            # 应用过又被推翻，覆盖得跟着退回去。
+            ResourceCatalog(services.db_conn).classify_for_subscription(item)
+        return {"alias": _alias_view(updated) if updated else None}
 
     @router.post("/subscriptions/{subscription_id}/pack/scan")
     async def scan_pack(subscription_id: str, payload: PackScan, response: Response):

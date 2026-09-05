@@ -30,6 +30,7 @@ LANE_KINDS = {
     "resources": {
         "resource_prewarm", "subscription_resource_refresh", "pansou_search",
         "resource_link_check", "resource_permanent_recheck", "share_cherry_pick",
+        "season_alias_probe",
     },
     "sync": {
         "emby_sync", "telegram_sync", "telegram_recent_index",

@@ -491,6 +491,8 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
    per line. */
 .candidate > div { display: grid; gap: var(--s-2); min-width: 0; overflow-wrap: anywhere; }
 .candidate > button { flex: none; }
+/* 季号对照一行有两个动作：应用和推翻。窄屏上让它们竖着排，别把摘要挤没。 */
+.candidate-actions { display: flex; flex: none; flex-wrap: wrap; gap: var(--s-3); }
 .candidate-quality { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
 /* Only the channel name may be shortened; the time and trust score wrap to a
    second line rather than disappear behind the ellipsis. */

@@ -26,6 +26,7 @@ from app.domain import (
     transfer_label,
     transfer_type_for_url,
 )
+from app.services.season_alias import SeasonAliasStore, translate_groups
 from app.pipeline_store import iso, utcnow
 from app.security import redact_sensitive
 
@@ -487,6 +488,127 @@ class ResourceCatalog:
             raise KeyError(f"tmdb:{tmdb_id}:{media_kind}")
         return dict(row)
 
+    def declared_seasons(self, subscription: Dict[str, Any]) -> Dict[int, int]:
+        """这部剧的资源都声称自己是第几季，各有几份。
+
+        TMDB 只有一季而资源写着 S02、S03，就是两套编号并存的特征——探测发布组
+        季号映射的触发条件正是它。
+        """
+
+        counted: Dict[int, int] = {}
+        for row in self._alias_sources(subscription):
+            counted[row["season"]] = counted.get(row["season"], 0) + 1
+        return counted
+
+    def unmapped_publisher_seasons(self, subscription: Dict[str, Any]) -> List[int]:
+        """资源写着第二季往上、而这部剧还没有任何对照记录的那些季号。
+
+        只是一个本地信号：``classify_for_subscription`` 在分类循环里跑，一次要
+        过几百条资源，绝不能在里面打 TMDB。真正的判定由 ``season_alias_probe``
+        作业做，这里只负责说「有东西要查」。
+        """
+
+        declared = self.declared_seasons(subscription)
+        if not declared:
+            return []
+        known = {
+            int(row["publisher_season"]) for row in self.conn.execute(
+                "SELECT publisher_season FROM season_alias WHERE tmdb_id = ?",
+                (int(subscription.get("tmdb_id") or 0),),
+            ).fetchall()
+        }
+        return sorted(
+            season for season in declared
+            if season > 1 and season not in known
+        )
+
+    def alias_evidence(
+        self, subscription: Dict[str, Any], publisher_season: int
+    ) -> List[Dict[str, Any]]:
+        """声称自己是发布组第 N 季、并且带着发布日期和集号的资源。
+
+        日期对齐要的就是这几条：把最大的那个集号按候选偏移翻成 TMDB 集号，
+        看播出日期和发布日期差几天。
+        """
+
+        return [
+            row for row in self._alias_sources(subscription)
+            if row["season"] == int(publisher_season) and row["published_at"]
+        ]
+
+    def _alias_sources(self, subscription: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """这部剧的资源各自声称的季集，口径与 ``classify_for_subscription`` 一致。
+
+        混合包只取写着这部剧名字的那几段——整串的 ``structured_season`` 是首段
+        那一份，拿它当证据就是拿别人的季号替这部剧作证。
+        """
+
+        titles = self._subscription_titles(subscription)
+        patterns = [f"%{normalize_title(title)}%" for title in titles if normalize_title(title)]
+        if not patterns:
+            return []
+        title_clause = " OR ".join("item.normalized_title LIKE ?" for _ in patterns)
+        rows = self.conn.execute(
+            f"""SELECT origin.id AS origin_id, origin.title, origin.work_title,
+                       origin.structured_title, origin.structured_season,
+                       origin.structured_episodes_json, origin.structured_works_json,
+                       origin.published_at
+                  FROM resource_item item
+                  JOIN resource_origin origin ON origin.resource_id = item.id
+                 WHERE item.permanent_state IS NULL AND origin.enabled = 1
+                   AND origin.structured_kind = 'tv'
+                   AND ({title_clause})
+                 ORDER BY origin.published_at DESC LIMIT 500""",
+            patterns,
+        ).fetchall()
+        kept = []
+        for row in rows:
+            source = dict(row)
+            works = origin_works(source.get("structured_works_json"))
+            if works:
+                segments = [
+                    work for work in works if self._title_matches(work["title"], titles)
+                ]
+                if not segments:
+                    continue
+                groups = [group for work in segments for group in work["coverage"]]
+            else:
+                searchable = " ".join(
+                    value for value in (
+                        source.get("structured_title"), source.get("title"),
+                        source.get("work_title"),
+                    ) if value
+                )
+                if not self._title_matches(searchable, titles):
+                    continue
+                try:
+                    legacy = [
+                        int(value) for value in json.loads(
+                            source.get("structured_episodes_json") or "[]"
+                        ) if int(value) > 0
+                    ]
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    legacy = []
+                groups = [{
+                    "season": int(source.get("structured_season") or 0),
+                    "episodes": legacy,
+                }]
+            for group in groups:
+                season = int(group.get("season") or 0)
+                episodes = sorted(
+                    {int(value) for value in group.get("episodes") or [] if int(value) > 0}
+                )
+                if season <= 0 or not episodes:
+                    continue
+                kept.append({
+                    "origin_id": source["origin_id"],
+                    "title": source["title"],
+                    "published_at": source["published_at"],
+                    "season": season,
+                    "episodes": episodes,
+                })
+        return kept
+
     def classify_for_subscription(self, subscription: Dict[str, Any]) -> int:
         """Bind only locally collected, high-confidence resources to a subscription.
 
@@ -525,6 +647,12 @@ class ResourceCatalog:
         coverage_by_origin = self._origin_coverage_groups(
             [str(row["origin_id"]) for row in rows]
         )
+        # 发布组的季号和 TMDB 的不是一套编号。已经被人应用过的对照在这里生效：
+        # 资源写着 S03E01，翻成 TMDB 的 S01E107 再往下比，订阅要的那一集才找得到
+        # 源。没有对照就原样放行——翻译不了就保持现状。
+        aliases = SeasonAliasStore(self.conn).applied_map(
+            int(media["tmdb_id"]), media_kind,
+        ) if media_kind == "tv" else {}
         bound = 0
         for row in rows:
             source = dict(row)
@@ -577,6 +705,7 @@ class ResourceCatalog:
                                 "episodes": legacy_episodes,
                                 "coverageKind": source.get("coverage_kind") or "episode",
                             }]
+                groups = translate_groups(groups, aliases)
                 selected_groups = [
                     group for group in groups
                     if not target_season or int(group["season"]) == target_season
@@ -606,6 +735,15 @@ class ResourceCatalog:
                     **(
                         {"matchedWorks": [work["title"] for work in segments]}
                         if segments is not None else {}
+                    ),
+                    **(
+                        {"aliasedSeasons": sorted({
+                            int(group["aliasedFrom"]) for group in selected_groups
+                            if group.get("aliasedFrom")
+                        })}
+                        if media_kind != "movie" and any(
+                            group.get("aliasedFrom") for group in selected_groups
+                        ) else {}
                     ),
                 },
                 coverage,

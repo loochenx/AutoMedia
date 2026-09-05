@@ -48,6 +48,7 @@ from app.services.pan115 import (
     Pan115DirectoryError,
 )
 from app.services.pan115_guard import Pan115CircuitOpenError, Pan115CredentialError
+from app.services.season_alias import SeasonAliasStore, untranslate
 from app.services.strm import atomic_write_text, build_strm_url
 
 
@@ -139,6 +140,7 @@ class PipelineEngine:
         self.store = PipelineStore(conn)
         self.snapshots = SnapshotStore(conn)
         self.resources = ResourceCatalog(conn)
+        self.season_aliases = SeasonAliasStore(conn)
         self.library_sync = EmbyLibrarySyncService(media_repo, self.snapshots)
         self.organizer = AutoOrganizer()
         self.worker_task: Optional[asyncio.Task] = None
@@ -757,6 +759,7 @@ class PipelineEngine:
 
         target = normalize_title(query or "")
         bound = woken = refreshed = checked = 0
+        needs_alias: List[str] = []
         for subscription in self.subscription_repo.fetch_all():
             if not subscription.get("enabled"):
                 continue
@@ -768,6 +771,11 @@ class PipelineEngine:
                 continue
             checked += 1
             added = self.resources.classify_for_subscription(subscription)
+            if (
+                subscription.get("kind") == "tv"
+                and self.resources.unmapped_publisher_seasons(subscription)
+            ):
+                needs_alias.append(str(subscription["id"]))
             if not added:
                 continue
             bound += added
@@ -779,12 +787,39 @@ class PipelineEngine:
                 subscription,
                 season=int(subscription.get("season") or 0) or None,
             )
+        # 分类循环走完了才排队：``classify_for_subscription`` 里绝不能打 TMDB。
+        self._enqueue_season_alias_probes(needs_alias)
         return {
             "subscriptions": checked,
             "bindings": bound,
             "woken": woken,
             "refreshed": refreshed,
         }
+
+    def _enqueue_season_alias_probes(self, subscription_ids: Sequence[str]) -> None:
+        """给还没对照过的剧排一个探测作业，一天最多一次。
+
+        探不出结果的剧（证据不够，比如资源都没有发布日期）不会留下任何一行
+        ``season_alias``——没有节流的话，每一轮分类都会替它再打一遍 TMDB。
+        """
+
+        if not subscription_ids or not self.job_center:
+            return
+        cutoff = (utcnow() - timedelta(days=1)).isoformat()
+        for subscription_id in dict.fromkeys(subscription_ids):
+            recent = self.conn.execute(
+                """SELECT 1 FROM job_run
+                    WHERE kind = 'season_alias_probe' AND target_id = ?
+                      AND COALESCE(completed_at, created_at) > ?
+                    LIMIT 1""",
+                (subscription_id, cutoff),
+            ).fetchone()
+            if recent:
+                continue
+            try:
+                self.job_center.enqueue_season_alias_probe(subscription_id, "auto")
+            except Exception:
+                logger.exception("排队发布组季号对照失败：%s", subscription_id)
 
     # 收工的订阅不再刷新 TMDB 剧集缓存，所以这个结论不能永久有效。一周一次
     # 全量重算，是「几乎不再打扰 TMDB」和「不会永远错下去」之间的取舍。
@@ -2531,7 +2566,7 @@ class PipelineEngine:
         """
 
         detail = f"{completion_term}完成后，未找到与本任务季集明确匹配的视频文件"
-        observed = self._observed_season_pack(
+        observed = self._observed_wrong_season(
             task, transfer.get("discovered_files") or []
         )
         if observed:
@@ -2574,6 +2609,33 @@ class PipelineEngine:
         """
 
         return observed_season_from_files(files, int(task["season"] or 0))
+
+    def _alias_coordinates(self, task: Dict[str, Any]) -> List[Tuple[int, int]]:
+        """这一集在发布组那边可能写成什么样——没有已应用的对照时是空的。"""
+
+        tmdb_id = task.get("tmdb_id")
+        if not tmdb_id:
+            return []
+        return untranslate(
+            self.season_aliases.applied_map(int(tmdb_id)),
+            int(task["season"] or 0), int(task["episode"] or 0),
+        )
+
+    def _observed_wrong_season(
+        self, task: Dict[str, Any], files: Sequence[Dict[str, Any]]
+    ) -> Optional[Tuple[int, List[int]]]:
+        """包里是第 3 季、任务要第 1 季——这不一定是错季。
+
+        发布组的第 3 季就是 TMDB 第 1 季的第 107 集起。已经被人应用过的对照在
+        这里挡一道：说得通的季号差别不该被写回资源库，那是把好资源改坏。
+        """
+
+        observed = self._observed_season_pack(task, files)
+        if not observed:
+            return None
+        if any(season == observed[0] for season, _ in self._alias_coordinates(task)):
+            return None
+        return observed
 
     def _select_discovered_file(
         self,
@@ -2623,10 +2685,19 @@ class PipelineEngine:
                 if not self._path_names_series(item.get("path") or item["name"], others)
             ]
 
+        # 发布组按自己的编号命名：任务要的是 TMDB 的 S01E107，包里写的是
+        # ``一念永恒.S03E01.mkv``。已经被人应用过的对照在这里反着用一次，把任务
+        # 的坐标翻回发布组可能写成的样子，逐个打分取最高。没有对照就只有原坐标
+        # 一个，跟以前一模一样。
+        coordinates = [(int(task["season"]), int(task["episode"]))]
+        coordinates.extend(self._alias_coordinates(task))
         ranked = []
         for item in named:
             value = item.get("path") or item["name"]
-            score = EpisodeFileMatcher.score(value, int(task["season"]), int(task["episode"]))
+            score = max(
+                EpisodeFileMatcher.score(value, season, episode)
+                for season, episode in coordinates
+            )
             if score:
                 ranked.append((score, item))
         if ranked:

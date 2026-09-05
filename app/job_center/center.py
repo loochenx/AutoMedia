@@ -37,6 +37,12 @@ from app.services.organizer import (
 from app.job_center.operations import OPERATIONS_BY_ID
 from app.services.pansou import PansouSearchError
 from app.services.share_pick import SHARE_WALK_NOTES, build_preview, names_work
+from app.services.season_alias import (
+    SeasonAliasStore,
+    candidate_offsets,
+    decide,
+    score_candidates,
+)
 from app.services.scraper import (
     MetadataScraper,
     scrape_many,
@@ -502,6 +508,33 @@ class JobCenter:
             progress_total=None, progress_unit="目录", indeterminate=True,
         ))
 
+    def enqueue_season_alias_probe(
+        self, subscription_id: str, source: str = "auto"
+    ) -> Dict[str, Any]:
+        """去查一部剧的发布组季号该怎么翻译成 TMDB 的坐标。
+
+        ``classify_for_subscription`` 里绝不能直接打 TMDB——它在分类循环里跑，
+        一次要过几百条资源。缺映射时那边只记一个标记，由这个作业收尾。
+        """
+
+        title = "发布组季号对照"
+        subscription = next(
+            (
+                item for item in self.pipeline.subscription_repo.fetch_all(True)
+                if item["id"] == subscription_id
+            ),
+            None,
+        )
+        if subscription:
+            title = f"发布组季号对照 · {subscription['title']}"
+        return self._public(self.store.enqueue(
+            module="resources", kind="season_alias_probe", title=title,
+            source=source, target_type="subscription", target_id=subscription_id,
+            mode="tmdb_group", priority=30,
+            metadata={"subscriptionId": subscription_id},
+            progress_total=None, progress_unit="季", indeterminate=True,
+        ))
+
     def enqueue_permanent_recheck(
         self, resource_ids: Iterable[str], source: str = "manual"
     ) -> Dict[str, Any]:
@@ -634,6 +667,7 @@ class JobCenter:
             "resource_link_check": self._resource_link_check,
             "resource_permanent_recheck": self._resource_permanent_recheck,
             "share_cherry_pick": self._share_cherry_pick,
+            "season_alias_probe": self._season_alias_probe,
         }
         handler = handlers.get(job["kind"])
         if not handler:
@@ -2497,6 +2531,83 @@ class JobCenter:
             self.store.relate(
                 job["id"], "resource_item", resource_id, "related", "资源链接"
             )
+
+    async def _season_alias_probe(self, job: Dict[str, Any]) -> None:
+        """发布组说的「第 3 季」，在 TMDB 上是第几季第几集起。
+
+        候选偏移来自 TMDB 剧集组，**判据是日期**：把资源里最大的那个集号按候选
+        翻成 TMDB 集号，看播出日期与资源发布日期差几天。剧集组本身不能盲信——
+        沧元图有两组是空的，遮天的「年番」组停在 E157 而文件已经到 E179。
+
+        算出来只是判定。``applied_at`` 仍是空的，资源库覆盖一个字节都不动，
+        等人在订阅详情页点「应用到资源库」。
+        """
+
+        tmdb = self.pipeline.tmdb
+        if not tmdb:
+            raise RuntimeError("请先在配置中心填写 TMDB API Key")
+        subscription_id = str(_json(job["metadata_json"]).get("subscriptionId") or "")
+        subscription = next(
+            (
+                item for item in self.pipeline.subscription_repo.fetch_all(True)
+                if item["id"] == subscription_id
+            ),
+            None,
+        )
+        if not subscription or str(subscription.get("kind") or "tv") != "tv":
+            self.store.finish(job["id"], "succeeded", "订阅不存在或不是剧集，未做对照")
+            return
+        tmdb_id = int(subscription["tmdb_id"])
+        aliases = SeasonAliasStore(self.conn)
+        settled = {
+            int(row["publisher_season"]) for row in aliases.list_for(tmdb_id)
+            if row["applied_at"] or row["state"] == "rejected"
+        }
+        declared = self.pipeline.resources.declared_seasons(subscription)
+        details = await tmdb.media_details("tv", tmdb_id)
+        tmdb_seasons = {int(item["season"]) for item in details.get("seasons") or []}
+        # 只有「TMDB 只有一季、而资源写着第二季往上」才是两套编号并存的特征。
+        # TMDB 真有那么多季的剧，季号本来就对得上，没什么可翻译的。
+        targets = sorted(
+            season for season in declared
+            if season > 1 and season not in tmdb_seasons and season not in settled
+        )
+        if not targets:
+            self.store.finish(job["id"], "succeeded", "没有需要对照的发布组季号")
+            return
+        self.store.progress(
+            job["id"], "tmdb", f"{len(targets)} 个发布组季号待对照", 0, len(targets),
+        )
+        groups: List[Dict[str, Any]] = []
+        for record in await tmdb.episode_groups(tmdb_id):
+            if record["groupCount"] <= 0:
+                continue
+            groups.extend(await tmdb.episode_group(record["id"]))
+        air_dates: Dict[Tuple[int, int], str] = {}
+        for season in sorted({int(item["season"]) for item in details.get("seasons") or []} or {1}):
+            for episode in await tmdb.season_episodes(tmdb_id, season):
+                if episode.get("air_date"):
+                    air_dates[(int(episode["season"]), int(episode["episode"]))] = str(
+                        episode["air_date"]
+                    )
+        decided = 0
+        for index, season in enumerate(targets, 1):
+            self._checkpoint(job["id"])
+            evidence = self.pipeline.resources.alias_evidence(subscription, season)
+            decision = decide(
+                score_candidates(candidate_offsets(groups, season), evidence, air_dates)
+            )
+            if decision:
+                aliases.record(tmdb_id, season, decision)
+                decided += 1
+            self.store.progress(
+                job["id"], "tmdb", f"已对照发布组第 {season} 季", index, len(targets),
+            )
+            await asyncio.sleep(0)
+        self.store.finish(
+            job["id"], "succeeded",
+            f"{decided}/{len(targets)} 个发布组季号得出对照方案，等待应用",
+        )
 
     async def _resource_permanent_recheck(self, job: Dict[str, Any]) -> None:
         resource_ids = list(_json(job["metadata_json"]).get("resourceIds") or [])

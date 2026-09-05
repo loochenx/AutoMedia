@@ -769,6 +769,19 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
         assert client.get(
             "/api/v1/tasks/missing/transfer-files"
         ).status_code == 404
+        # 发布组季号对照：没有任何对照时是空的，不存在的那一条要回 404。
+        aliases = client.get(f"/api/v1/subscriptions/{subscription_id}/season-aliases")
+        assert aliases.status_code == 200
+        assert aliases.json()["aliases"] == []
+        assert client.get("/api/v1/subscriptions/missing/season-aliases").status_code == 404
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/season-aliases/missing/apply",
+            headers=headers,
+        ).status_code == 404
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/season-aliases/probe",
+            headers=headers,
+        ).status_code == 202
         assert client.post(
             f"/api/v1/tasks/{task['id']}/retry", headers=headers
         ).status_code == 409

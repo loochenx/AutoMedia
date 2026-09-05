@@ -25,6 +25,7 @@ from app.services.organizer import AutoOrganizer
 from app.resource_catalog import ResourceCatalog
 from app.services.pan115 import CloudFile
 from app.services.pipeline import PipelineEngine
+from app.services.season_alias import SeasonAliasStore
 from app.services.strm import build_strm_url, parse_redirect_url, verify_signature
 
 
@@ -2834,3 +2835,73 @@ def test_a_running_task_is_not_reported_as_waiting_for_a_retry(tmp_path):
                      lease_until=iso(utcnow() + timedelta(seconds=60))) == "running"
     # 终态原来就修好了，别改回去。
     assert projected(22, state="completed", next_run_at=later) == "completed"
+
+
+def test_the_season_alias_probe_lets_the_dates_pick_the_offset(tmp_path):
+    """发布组的「第 3 季」是 TMDB 的第 107 集起——候选来自剧集组，判据是日期。
+
+    算出来只是判定：``applied_at`` 仍是空的，资源库覆盖一个字节都不动，等人
+    在订阅详情页点「应用到资源库」。
+    """
+
+    connection = database(tmp_path)
+    subscription = {
+        "id": "sub-alias-probe", "title": "一念永恒", "tmdb_id": 107371,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    repo = SubscriptionRepo(connection)
+    repo.add(subscription)
+    resources = ResourceCatalog(connection)
+    air = {
+        number: (datetime(2024, 9, 10) + timedelta(days=7 * (number - 107))).date().isoformat()
+        for number in range(1, 201)
+    }
+    for episode, published in ((16, air[122]), (49, air[155]), (59, air[165])):
+        resources.ingest(
+            "pansou", f"一念永恒 S03E{episode:02d}",
+            f"https://115cdn.com/s/eternal-{episode}",
+            source_key=f"pansou:eternal-{episode}", published_at=f"{published}T10:00:00",
+        )
+
+    tmdb = SimpleNamespace(
+        media_details=AsyncMock(return_value={"seasons": [{"season": 1, "episodeCount": 200}]}),
+        episode_groups=AsyncMock(return_value=[
+            {"id": "grp-1", "name": "分季（Seasons）", "type": 6,
+             "groupCount": 4, "episodeCount": 200},
+            # 空组要被跳过：沧元图有两组集数为 0。
+            {"id": "grp-empty", "name": "人物篇", "type": 2,
+             "groupCount": 0, "episodeCount": 0},
+        ]),
+        episode_group=AsyncMock(return_value=[
+            {"order": order, "name": name, "episodes": [
+                {"season": 1, "episode": number} for number in range(start, stop)
+            ]}
+            for order, name, start, stop in (
+                (1, "磨砺篇", 1, 53), (2, "传承篇", 53, 107),
+                (3, "质子篇", 107, 166), (4, "最终篇", 166, 201),
+            )
+        ]),
+        season_episodes=AsyncMock(return_value=[
+            {"season": 1, "episode": number, "air_date": air[number], "aired": True}
+            for number in range(1, 201)
+        ]),
+    )
+    pipeline = SimpleNamespace(
+        subscription_repo=repo, resources=resources, tmdb=tmdb, config=AppConfig(),
+    )
+    center = JobCenter(connection, pipeline, SimpleNamespace())
+    job = center.enqueue_season_alias_probe(subscription["id"], "manual")
+    asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
+
+    aliases = SeasonAliasStore(connection).list_for(107371)
+    assert len(aliases) == 1
+    assert aliases[0]["publisher_season"] == 3
+    assert aliases[0]["episode_offset"] == 106
+    assert aliases[0]["episode_span"] == 59
+    assert aliases[0]["state"] == "active"
+    # 判定不等于应用：没人点过，覆盖就不动。
+    assert aliases[0]["applied_at"] is None
+    assert SeasonAliasStore(connection).applied_map(107371) == {}
+    assert center.store.get(job["jobId"])["state"] == "succeeded"
+    assert "season_alias_probe" in LANE_KINDS["resources"]

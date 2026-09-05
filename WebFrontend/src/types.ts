@@ -127,6 +127,32 @@ export interface SubscriptionEpisode {
   failure?: { code?: string | null; message?: string | null } | null;
 }
 
+export interface SeasonAliasMatch {
+  title?: string | null;
+  publisherEpisode: number;
+  tmdbSeason: number;
+  tmdbEpisode: number;
+  publishedAt: string;
+  airDate: string;
+  days: number;
+}
+
+export interface SeasonAlias {
+  id: string;
+  publisherSeason: number;
+  tmdbSeason: number;
+  episodeOffset: number;
+  episodeSpan?: number | null;
+  state: "active" | "pending" | "rejected";
+  applied: boolean;
+  source: string;
+  summary: string;
+  reason?: string | null;
+  basis?: string | null;
+  matches: SeasonAliasMatch[];
+  alternatives: Array<{ label: string; episodeOffset: number; best?: number | null }>;
+}
+
 export interface TransferFile {
   fileId: string;
   name: string;

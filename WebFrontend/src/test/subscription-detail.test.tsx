@@ -209,6 +209,44 @@ describe("订阅详情的分集定位", () => {
     expect(JSON.parse(String(confirmed?.[1]?.body))).toEqual({ fileId: "f2" });
   });
 
+  it("发布组季号对照要摆出依据，应用之前先说清楚它会放行什么", async () => {
+    const alias = {
+      id: "alias-1",
+      publisherSeason: 3,
+      tmdbSeason: 1,
+      episodeOffset: 106,
+      episodeSpan: 59,
+      state: "active",
+      applied: false,
+      source: "tmdb_group",
+      summary: "发布组第 3 季 → TMDB 第 1 季第 107 集起（59 集）",
+      reason: "发布日期与播出日期逐条对上，且没有第二个说得通的方案",
+      basis: "剧集组第 3 段「质子篇」",
+      matches: [{ days: 2 }, { days: 1 }, { days: 1 }],
+      alternatives: [],
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (String(input).includes("/season-aliases")) return response({ aliases: [alias] });
+      return response(detail);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderPage("/subscriptions/sub-1");
+
+    expect(
+      await screen.findByText("发布组第 3 季 → TMDB 第 1 季第 107 集起（59 集）"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("依据：剧集组第 3 段「质子篇」")).toBeInTheDocument();
+    expect(screen.getByText("3 份资源的发布日期与播出日期分别差 2 / 1 / 1 天")).toBeInTheDocument();
+    // 判定归判定：还没点之前说的是「待应用」，不是「已生效」。
+    expect(screen.getByText("证据充分，待应用")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "应用到资源库" }));
+    await screen.findByText("已应用，等资源的任务下一轮就能选到源");
+    const applied = fetchMock.mock.calls.find(([input]) => String(input).includes("/apply"));
+    expect(applied?.[0]).toContain("/api/v1/subscriptions/sub-1/season-aliases/alias-1/apply");
+  });
+
   it("页头收起归档，确认后才发出删除请求", async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => response(detail));
     vi.stubGlobal("fetch", fetchMock);

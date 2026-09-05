@@ -5,7 +5,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, FilterBar, type HeaderAction, Loading, PageHeader, SegmentedFilter, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
-import type { SubscriptionDetail, SubscriptionEpisode, TransferFile } from "../types";
+import type { SeasonAlias, SubscriptionDetail, SubscriptionEpisode, TransferFile } from "../types";
 import { dateTimeLabel, episodeStatusLabel, fileSizeLabel, pipelineStageLabel } from "../uiLabels";
 import { CandidateCard } from "./candidateParts";
 import { PackFillDialog } from "./packParts";
@@ -225,6 +225,7 @@ export function SubscriptionDetailPage() {
           <dt>资源刷新</dt><dd>{refreshResultLabel(detail.data.resourceRefresh?.lastResult)}</dd>
           <dt>下次可刷新</dt><dd>{dateTimeLabel(detail.data.resourceRefresh?.nextEligibleAt)}</dd>
         </dl>
+        <SeasonAliasSection subscriptionId={subscriptionId} onApplied={refresh} />
         <h3>分集状态</h3>
         <EpisodeSection
           episodes={detail.data.episodes || []}
@@ -484,6 +485,91 @@ function candidateDialogTitle(episode: string | null) {
   const [season, number] = (episode || "").split("x");
   if (!season || !number) return "选择资源";
   return `为 S${season.padStart(2, "0")}E${number.padStart(2, "0")} 选择资源`;
+}
+
+/**
+ * 发布组的季号和 TMDB 的季号是两套编号，这里把对照摆出来让人过目。
+ *
+ * 判定是系统做的——偏移由 TMDB 剧集组出候选、发布日期与播出日期对齐挑出来的
+ * 那个。什么时候真的改资源库覆盖由人点：应用即放行，等资源的任务下一轮调度
+ * 就选得到源。
+ */
+function SeasonAliasSection({
+  subscriptionId,
+  onApplied,
+}: {
+  subscriptionId: string;
+  onApplied: () => Promise<void>;
+}) {
+  const aliases = useQuery({
+    queryKey: ["season-aliases", subscriptionId],
+    queryFn: () => api<{ aliases: SeasonAlias[] }>(
+      `/api/v1/subscriptions/${subscriptionId}/season-aliases`,
+    ),
+    enabled: Boolean(subscriptionId),
+  });
+  const action = useActionFeedback();
+  const rows = aliases.data?.aliases || [];
+  if (!rows.length) return null;
+  const act = (alias: SeasonAlias, verb: "apply" | "reject") => void action.run(async () => {
+    const result = await post(
+      `/api/v1/subscriptions/${subscriptionId}/season-aliases/${alias.id}/${verb}`,
+    );
+    await aliases.refetch();
+    await onApplied();
+    return result;
+  }, verb === "apply" ? "已应用，等资源的任务下一轮就能选到源" : "已标记为错误");
+  return (
+    <>
+      <h3>发布组季号对照</h3>
+      <section className="candidate-section">
+        {rows.map((alias) => (
+          <article className="candidate" key={alias.id}>
+            <div>
+              <strong>{alias.summary}</strong>
+              {alias.basis && <p>依据：{alias.basis}</p>}
+              {alias.matches.length > 0 && (
+                <p>
+                  {alias.matches.length} 份资源的发布日期与播出日期分别差{" "}
+                  {alias.matches.map((match) => `${match.days}`).join(" / ")} 天
+                </p>
+              )}
+              {alias.reason && <p>{alias.reason}</p>}
+              <p>
+                <Status
+                  value={
+                    alias.applied ? "ok" : alias.state === "rejected" ? "failed" : "warning"
+                  }
+                  label={
+                    alias.applied
+                      ? "已应用到资源库"
+                      : alias.state === "rejected"
+                        ? "已标记为错误"
+                        : alias.state === "active"
+                          ? "证据充分，待应用"
+                          : "证据不足，待确认"
+                  }
+                />
+              </p>
+            </div>
+            <div className="candidate-actions">
+              {!alias.applied && alias.state !== "rejected" && (
+                <button className="primary" disabled={action.busy} onClick={() => act(alias, "apply")}>
+                  应用到资源库
+                </button>
+              )}
+              {alias.state !== "rejected" && (
+                <button disabled={action.busy} onClick={() => act(alias, "reject")}>
+                  这是错的
+                </button>
+              )}
+            </div>
+          </article>
+        ))}
+        <ActionNotice feedback={action.feedback} />
+      </section>
+    </>
+  );
 }
 
 function filesDialogTitle(episode: string | null) {

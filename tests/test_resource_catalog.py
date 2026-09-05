@@ -29,6 +29,7 @@ from app.migrations.v59_observed_season_backfill import (
 )
 from app.pipeline_store import PipelineStore, iso
 from app.resource_catalog import ResourceCatalog
+from app.services.season_alias import AliasCandidate, SeasonAliasStore
 from app.services.pansou import ResourceHit
 
 
@@ -1561,3 +1562,69 @@ def test_v59_leaves_alone_the_packs_that_never_said_which_season(tmp_path):
     assert connection.execute(
         "SELECT COUNT(*) AS total FROM resource_classification_event"
     ).fetchone()["total"] == 0
+
+
+def test_an_applied_alias_lets_the_subscription_find_the_season_it_asked_for(tmp_path):
+    """发布组的 S03E01 就是 TMDB 的 S01E107，翻译之后订阅才找得到源。
+
+    这是 158 条 waiting_resource 的出口：它们等的是一份早就躺在库里的资源，
+    只是双方用的不是一套编号。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/alias-eternal?password=1234"
+    catalog.ingest(
+        "pansou", "一念永恒 S03E01-E16", url, source_key="pansou:alias", access_code="1234",
+    )
+    subscription = {
+        "id": "sub-alias", "tmdb_id": 107371, "kind": "tv",
+        "title": "一念永恒", "season": 1, "aliases": "", "enabled": True,
+    }
+    # 没有对照时，第 3 季的资源和第 1 季的订阅碰不到一起。
+    assert catalog.classify_for_subscription(subscription) == 0
+    assert catalog.structured_search(107371, "tv", 1, 107) == []
+    assert catalog.unmapped_publisher_seasons(subscription) == [3]
+
+    store = SeasonAliasStore(connection)
+    alias = store.record(107371, 3, {
+        "candidate": AliasCandidate(1, 106, 59, "剧集组第 3 段「质子篇」"),
+        "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
+    })
+    # 判定归判定：还没点「应用」之前，覆盖一个字节都不动。
+    assert catalog.classify_for_subscription(subscription) == 0
+    assert catalog.unmapped_publisher_seasons(subscription) == []
+
+    store.set_applied(alias["id"], True)
+    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.structured_search(107371, "tv", 1, 107)
+    assert catalog.structured_search(107371, "tv", 1, 122)
+    # 出了这一段的集不该被认领：E16 是磨砺篇的，这份包里没有。
+    assert catalog.structured_search(107371, "tv", 1, 16) == []
+    assert {row["season"] for row in connection.execute(
+        "SELECT DISTINCT season FROM resource_episode_coverage"
+    ).fetchall()} == {1}
+    reasons = json.loads(connection.execute(
+        "SELECT evidence_json FROM resource_media_binding"
+    ).fetchone()["evidence_json"])
+    assert reasons["aliasedSeasons"] == [3]
+
+
+def test_the_evidence_for_an_alias_only_counts_this_show_s_own_segment(tmp_path):
+    """混合包里别人的集号不能替这部剧作证。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "telegram", "一念永恒S03E59+遮天119",
+        "https://115.com/s/alias-mixed", source_key="tg:alias-mixed",
+        published_at="2025-07-22T10:00:00",
+    )
+    subscription = {
+        "id": "sub-alias-mixed", "tmdb_id": 107371, "kind": "tv",
+        "title": "一念永恒", "season": 1, "aliases": "", "enabled": True,
+    }
+    evidence = catalog.alias_evidence(subscription, 3)
+    assert [row["episodes"] for row in evidence] == [[59]]
+    # 遮天那 119 集属于遮天，不属于一念永恒的第 3 季。
+    assert catalog.declared_seasons(subscription) == {3: 1}

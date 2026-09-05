@@ -17,6 +17,7 @@ from app.domain import (
     resource_url_hash,
 )
 from app.job_center import JobCenter
+from app.services.season_alias import AliasCandidate
 from app.pipeline_store import iso, utcnow
 from app.services.pan115 import (
     CloudFile,
@@ -3137,3 +3138,55 @@ def test_a_file_from_somewhere_else_cannot_be_pointed_at(tmp_path):
     healthy = _transferring_task(engine, subscription, episode=2)
     with pytest.raises(ValueError):
         engine.confirm_transfer_file(healthy["id"], "f1")
+
+
+def _applied_alias(engine, tmdb_id=907, publisher_season=3, offset=106, span=59):
+    """一条已经被人应用的对照：发布组第 3 季 = TMDB 第 1 季第 107 集起。"""
+
+    alias = engine.season_aliases.record(tmdb_id, publisher_season, {
+        "candidate": AliasCandidate(1, offset, span, "剧集组第 3 段「质子篇」"),
+        "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
+    })
+    engine.season_aliases.set_applied(alias["id"], True)
+    return alias
+
+
+def test_a_file_named_the_publisher_way_is_claimed_by_the_tmdb_task(tmp_path):
+    """任务要 TMDB 的 S01E107，包里写的是 ``一念永恒.S03E01.mkv``。
+
+    对照应用之后，任务的坐标反着翻一次就认得出它——这一步不做的话，转存回来
+    的文件永远对不上，任务卡在「未找到匹配文件」。
+    """
+
+    _, engine = engine_for(tmp_path)
+    subscription = _eternal_moment(engine, "alias-claim")
+    task = _transferring_task(engine, subscription, season=1, episode=107)
+    item = {
+        "id": "f1", "name": "一念永恒.S03E01.1080p.mkv",
+        "path": "/incoming/一念永恒.S03E01.1080p.mkv", "size": 10,
+    }
+
+    # 没有对照时它不是这一集：S03E01 和 S01E107 是两个坐标。
+    assert engine._select_discovered_file(task, [item]) is None
+
+    _applied_alias(engine)
+    assert engine._select_discovered_file(task, [item]) is item
+
+
+def test_a_pack_the_alias_explains_is_not_reported_as_the_wrong_season(tmp_path):
+    """包里是第 3 季、任务要第 1 季，对照说得通就不是错季。
+
+    不挡这一道的话，一份好资源会被「更正」成第 3 季写回资源库——那是把对的
+    改坏。
+    """
+
+    _, engine = engine_for(tmp_path)
+    subscription = _eternal_moment(engine, "alias-observed")
+    task = _transferring_task(engine, subscription, season=1, episode=107)
+    files = _wrong_season_pack(count=16, season=3)
+
+    # 判据本身照旧认出「包里是第 3 季」。
+    assert engine._observed_season_pack(task, files) == (3, list(range(1, 17)))
+    # 但对照解释得了这件事，就不往资源库里写更正。
+    _applied_alias(engine)
+    assert engine._observed_wrong_season(task, files) is None
