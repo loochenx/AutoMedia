@@ -2913,7 +2913,7 @@ def test_a_pack_that_never_says_a_season_keeps_the_old_wording(tmp_path):
     engine._fail_unmatched_transfer(task, {"discovered_files": flat, "url": ""}, "转存")
 
     failed = engine.store.get_task(task["id"])
-    assert failed["failure_detail"].endswith("未找到与本任务季集明确匹配的视频文件")
+    assert "未找到与本任务季集明确匹配的视频文件" in failed["failure_detail"]
 
 
 def test_a_pack_holding_this_very_season_is_not_reported_as_a_mismatch(tmp_path):
@@ -2926,7 +2926,7 @@ def test_a_pack_holding_this_very_season_is_not_reported_as_a_mismatch(tmp_path)
     engine._fail_unmatched_transfer(task, {"discovered_files": same, "url": ""}, "转存")
 
     failed = engine.store.get_task(task["id"])
-    assert failed["failure_detail"].endswith("未找到与本任务季集明确匹配的视频文件")
+    assert "未找到与本任务季集明确匹配的视频文件" in failed["failure_detail"]
 
 
 def test_the_season_a_pack_turned_out_to_hold_is_written_back(tmp_path):
@@ -2948,3 +2948,156 @@ def test_the_season_a_pack_turned_out_to_hold_is_written_back(tmp_path):
     assert share_hash == "hash-eternal"
     assert observed == {3: list(range(1, 17))}
     assert "第 3 季" in detail
+
+
+def test_the_directory_we_built_does_not_vouch_for_a_movie(tmp_path):
+    """电影分支不能拿我们自己造的那层目录当片名证据。
+
+    转存把分享收进 ``/MediaTemp/八仙！ (2026) {tmdb-1633056}/``，这层目录是
+    ``_transfer_target_dir`` 按订阅拼出来的。原来整条路径被喂给
+    ``CandidateMatcher``，片名于是永远匹配——里面装的是《遮天》和《一念永恆》
+    的剧集，照样一路绿灯当电影入库。
+    """
+
+    _, engine = engine_for(tmp_path)
+    engine.subscription_repo.add({
+        **movie_subscription("eight-immortals"), "tmdb_id": 1633056,
+        "title": "八仙！", "original_title": "The Eight Immortals",
+    })
+    target = "/MediaTemp/八仙！ (2026) {tmdb-1633056}"
+    task = {"media_kind": "movie", "season": None, "episode": None,
+            "subscription_id": "eight-immortals"}
+    transfer = {"target_dir": target}
+    strangers = [
+        {"id": "1", "name": "遮天.2023.S01E179.mp4", "size": 900,
+         "path": f"{target}/遮天.2023.S01E179.mp4"},
+        {"id": "2", "name": "一念永恆.2020.S01E174.mp4", "size": 800,
+         "path": f"{target}/一念永恆.2020.S01E174.mp4"},
+    ]
+    assert engine._select_discovered_file(task, strangers, transfer) is None
+
+    # 片名写在文件名上的那个仍然照收。
+    mine = {"id": "3", "name": "八仙！.2026.2160p.mp4", "size": 10,
+            "path": f"{target}/八仙！.2026.2160p.mp4"}
+    assert engine._select_discovered_file(task, [*strangers, mine], transfer) is mine
+
+    # 分享自带的目录名是别人写的，作数。
+    inner = {"id": "4", "name": "movie.mp4", "size": 10,
+             "path": f"{target}/八仙！ 2026 4K/movie.mp4"}
+    assert engine._select_discovered_file(task, [inner], transfer) is inner
+
+    # 只有一个视频的老兜底不受影响：分享把文件名洗成 1080P.mp4 是常态。
+    lone = {"id": "5", "name": "1080P.mp4", "size": 10, "path": f"{target}/1080P.mp4"}
+    assert engine._select_discovered_file(task, [lone], transfer) is lone
+
+
+def _unmatched_pack(engine, subscription, files, target="/MediaTemp/一念永恒"):
+    """把一条任务摆到「转存回来一个文件也对不上」的失败上。"""
+
+    task = _transferring_task(engine, subscription)
+    transfer = engine.store.find_or_create_transfer(
+        task["id"], "https://115cdn.com/s/eternal", "drive-1", target,
+    )
+    engine.store.update_transfer(transfer["id"], discovered_files=files)
+    engine._fail_unmatched_transfer(
+        engine.store.get_task(task["id"]),
+        engine.store.get_transfer(transfer["id"]),
+        "转存",
+    )
+    return engine.store.get_task(task["id"]), transfer
+
+
+def test_an_unmatched_pack_offers_two_ways_out(tmp_path):
+    """对不上时给两条出路：重试换个源，或者由人指认包里的文件。
+
+    重收同一份包收到的还是同样几个文件，所以重试要回到换源；而人往往看一眼
+    文件名就知道哪个是这一集，指认比换源快得多。
+    """
+
+    _, engine = engine_for(tmp_path)
+    files = [
+        {"id": "f1", "name": "一念永恒.S03E01.mkv", "size": 300,
+         "path": "/MediaTemp/一念永恒/一念永恒.S03E01.mkv"},
+        {"id": "f2", "name": "一念永恒.S03E02.mkv", "size": 900,
+         "path": "/MediaTemp/一念永恒/一念永恒.S03E02.mkv"},
+        {"id": "f3", "name": "说明.txt", "size": 10,
+         "path": "/MediaTemp/一念永恒/说明.txt"},
+    ]
+    failed, _ = _unmatched_pack(engine, _eternal_moment(engine, "two-ways"), files)
+
+    assert failed["failure_code"] == "file_not_matched"
+    assert "指认" in failed["failure_detail"]
+    # 重试是第一条出路，落点是换源，不是把同一份包再收一遍。
+    assert engine.store.retry(failed["id"])["state"] == TaskState.PENDING_SEARCH.value
+
+
+def test_only_the_videos_of_this_very_receive_can_be_pointed_at(tmp_path):
+    """给人挑的清单只有这一单转存回来的视频，大的排前面。"""
+
+    _, engine = engine_for(tmp_path)
+    files = [
+        {"id": "f1", "name": "一念永恒.S03E01.mkv", "size": 300,
+         "path": "/MediaTemp/一念永恒/一念永恒.S03E01.mkv"},
+        {"id": "f2", "name": "一念永恒.S03E02.mkv", "size": 900,
+         "path": "/MediaTemp/一念永恒/一念永恒.S03E02.mkv"},
+        {"id": "f3", "name": "说明.txt", "size": 10,
+         "path": "/MediaTemp/一念永恒/说明.txt"},
+    ]
+    failed, _ = _unmatched_pack(engine, _eternal_moment(engine, "pick-list"), files)
+
+    listed = engine.unmatched_transfer_files(failed["id"])
+    assert [item["fileId"] for item in listed] == ["f2", "f1"]
+    assert [item["name"] for item in listed] == [
+        "一念永恒.S03E02.mkv", "一念永恒.S03E01.mkv",
+    ]
+
+
+def test_pointing_at_a_file_sends_the_episode_on_to_organizing(tmp_path):
+    """人指认之后从整理接着走，命名仍按任务的季集，不看原文件名。"""
+
+    _, engine = engine_for(tmp_path)
+    files = [
+        {"id": "f1", "name": "一念永恒.S03E01.mkv", "size": 300, "pickcode": "pc-1",
+         "path": "/MediaTemp/一念永恒/一念永恒.S03E01.mkv"},
+        {"id": "f2", "name": "一念永恒.S03E02.mkv", "size": 900, "pickcode": "pc-2",
+         "path": "/MediaTemp/一念永恒/一念永恒.S03E02.mkv"},
+    ]
+    failed, _ = _unmatched_pack(engine, _eternal_moment(engine, "confirmed"), files)
+
+    task = engine.confirm_transfer_file(failed["id"], "f1")
+
+    assert task["state"] == TaskState.PENDING_ORGANIZE.value
+    assert task["cloud_file_id"] == "f1"
+    assert task["cloud_path"] == "/MediaTemp/一念永恒/一念永恒.S03E01.mkv"
+    assert task["pickcode"] == "pc-1"
+    # 失败痕迹要一起收干净，否则界面上还挂着「等待重试」。
+    assert task["failure_code"] is None
+    assert task["failure_detail"] is None
+    assert int(task["attempt_count"] or 0) == 0
+
+
+def test_a_file_from_somewhere_else_cannot_be_pointed_at(tmp_path):
+    """指认是这次转存回来的文件里挑一个，不是随便填个 ID 就放行。"""
+
+    _, engine = engine_for(tmp_path)
+    files = [
+        {"id": "f1", "name": "一念永恒.S03E01.mkv", "size": 300,
+         "path": "/MediaTemp/一念永恒/一念永恒.S03E01.mkv"},
+        {"id": "f2", "name": "一念永恒.S03E02.mkv", "size": 900,
+         "path": "/MediaTemp/一念永恒/一念永恒.S03E02.mkv"},
+        {"id": "f3", "name": "说明.txt", "size": 10,
+         "path": "/MediaTemp/一念永恒/说明.txt"},
+    ]
+    subscription = _eternal_moment(engine, "outsider")
+    failed, _ = _unmatched_pack(engine, subscription, files)
+
+    with pytest.raises(ValueError):
+        engine.confirm_transfer_file(failed["id"], "别处的文件")
+    # 非视频也不行——指认的是「哪一个是这一集」，不是「随便收哪个文件」。
+    with pytest.raises(ValueError):
+        engine.confirm_transfer_file(failed["id"], "f3")
+
+    # 没被拦下的任务本来就不需要指认。
+    healthy = _transferring_task(engine, subscription, episode=2)
+    with pytest.raises(ValueError):
+        engine.confirm_transfer_file(healthy["id"], "f1")

@@ -574,3 +574,52 @@ def test_a_selection_made_for_someone_else_is_not_carried_over(tmp_path):
     assert replacement["id"] != narrow["transferId"]
     # 宁可整包收下，也好过照着别人的名单收。
     assert not replacement["selected_file_ids"]
+
+
+def test_a_hand_picked_file_gets_compared_not_rubber_stamped(tmp_path):
+    """人工链接的四个匹配标志从前是硬写的 1，现在照实比对。
+
+    标志描述的是「自动比对得出了什么」。硬写 1 等于替一次没发生的比对签字，
+    界面上一排勾——八仙那次正是这么一路绿灯，转存回来一部《遮天》。
+    """
+
+    _, engine = engine_for(tmp_path)
+    subscription, tasks = waiting_subscription(engine)
+    engine.commit_manual_pack(
+        subscription["id"], "https://115.com/s/pack?password=1234",
+        [
+            {"taskId": tasks[0]["id"], "fileId": "fid-85",
+             "fileName": "吞噬星空.S01E85.2160p.mp4"},
+            {"taskId": tasks[1]["id"], "fileId": "fid-86",
+             "fileName": "遮天.2023.S01E179.mp4"},
+        ],
+    )
+
+    named = engine.store.selected_candidate(tasks[0]["id"])
+    assert (named["title_matched"], named["episode_matched"]) == (1, 1)
+    assert named["high_confidence"] == 1
+
+    # 名字明说是另一部剧的第 179 集：剧名和集号都对不上，高可信自然也没有。
+    # 季号那一栏照实记 1——文件名确实写着 S01，标志说的是比对结果，不是结论。
+    stranger = engine.store.selected_candidate(tasks[1]["id"])
+    assert (stranger["title_matched"], stranger["episode_matched"]) == (0, 0)
+    assert stranger["high_confidence"] == 0
+    # 拦不住转存——是人指定的——但记录里不再谎称比对过。
+    assert engine.store.get_task(tasks[1]["id"])["state"] == (
+        TaskState.PENDING_TRANSFER.value
+    )
+
+
+def test_a_whole_share_with_no_file_names_claims_no_match(tmp_path):
+    """整条链接补集时手上没有任何文件名，没有证据就四个都记 0。"""
+
+    _, engine = engine_for(tmp_path)
+    subscription, tasks = waiting_subscription(engine)
+    engine.store.attach_manual_candidate(
+        tasks[0]["id"], "https://115.com/s/whole?password=1234",
+        subscription["title"], work_title=subscription["title"],
+    )
+
+    candidate = engine.store.selected_candidate(tasks[0]["id"])
+    assert (candidate["title_matched"], candidate["season_matched"]) == (0, 0)
+    assert (candidate["episode_matched"], candidate["high_confidence"]) == (0, 0)

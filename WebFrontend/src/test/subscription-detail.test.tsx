@@ -172,6 +172,43 @@ describe("订阅详情的分集定位", () => {
     expect(refresh?.[0]).toContain("/api/v1/tasks/task-8/candidates/refresh");
   });
 
+  it("对不上文件的那一集可以指认包里的文件", async () => {
+    const blocked = {
+      ...detail,
+      episodes: [{
+        season: 2, episode: 9, status: "failed", taskId: "task-9",
+        canRetry: true, canConfirmFile: true,
+      }],
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (String(input).includes("/transfer-files")) {
+        return response({ files: [
+          { fileId: "f2", name: "一念永恒.S03E02.mkv", size: 900 },
+          { fileId: "f1", name: "一念永恒.S03E01.mkv", size: 300 },
+        ] });
+      }
+      return response(blocked);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      value: vi.fn(), configurable: true, writable: true,
+    });
+
+    renderPage("/subscriptions/sub-1");
+
+    expect(await screen.findByText("S02E09")).toBeInTheDocument();
+    // 指认排在重试前面：包已经收回来了，看一眼文件名往往当场就能定夺。
+    fireEvent.click(screen.getByRole("button", { name: "指认文件" }));
+    expect(await screen.findByRole("dialog", { name: "为 S02E09 指认文件" })).toBeInTheDocument();
+    expect(await screen.findByText("一念永恒.S03E02.mkv")).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "就是这个" })[0]);
+    await screen.findByText("已指认文件，正在整理入库");
+    const confirmed = fetchMock.mock.calls.find(([input]) => String(input).includes("/confirm-file"));
+    expect(confirmed?.[0]).toContain("/api/v1/tasks/task-9/confirm-file");
+    expect(JSON.parse(String(confirmed?.[1]?.body))).toEqual({ fileId: "f2" });
+  });
+
   it("页头收起归档，确认后才发出删除请求", async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => response(detail));
     vi.stubGlobal("fetch", fetchMock);

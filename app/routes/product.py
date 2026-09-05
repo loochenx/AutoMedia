@@ -44,6 +44,11 @@ def _task_episode_fields(services: Any, task: Dict[str, Any]) -> Dict[str, Any]:
     # 重新匹配 instead -- the action that can actually change the situation.
     can_select = state == "awaiting_selection"
     can_research = state == "waiting_resource"
+    # 「一个文件也对不上」是唯一一条能靠人指认文件走出去的失败：包已经完整收在
+    # 手里，缺的只是「哪一个是这一集」这个答案。
+    can_confirm_file = (
+        state == "failed" and task.get("failure_code") == "file_not_matched"
+    )
     failure = None
     if task.get("failure_code") or task.get("failure_detail"):
         failure = {
@@ -61,6 +66,7 @@ def _task_episode_fields(services: Any, task: Dict[str, Any]) -> Dict[str, Any]:
         "canCancel": can_cancel,
         "canSelectCandidate": can_select,
         "canResearch": can_research,
+        "canConfirmFile": can_confirm_file,
         "failure": failure,
     }
 
@@ -209,6 +215,10 @@ class SubscriptionUpdate(BaseModel):
 class SelectCandidate(BaseModel):
     candidateId: str
     force: bool = False
+
+
+class ConfirmTransferFile(BaseModel):
+    fileId: str
 
 
 class BatchTaskCommand(BaseModel):
@@ -530,7 +540,7 @@ def create_router(services: Any) -> APIRouter:
                 "taskId": None, "pipelineState": None, "function": None,
                 "functionLabel": None, "failureStage": None, "retryable": False,
                 "canRetry": False, "canCancel": False, "canSelectCandidate": False,
-                "canResearch": False, "failure": None,
+                "canResearch": False, "canConfirmFile": False, "failure": None,
             }
         for task in reversed(tasks):
             if task["state"] in SETTLED_STATE_VALUES or not task.get("season") or not task.get("episode"):
@@ -542,7 +552,8 @@ def create_router(services: Any) -> APIRouter:
                 "taskId": None, "pipelineState": None, "function": None,
                 "functionLabel": None, "failureStage": None, "retryable": False,
                 "canRetry": False, "canCancel": False,
-                "canSelectCandidate": False, "canResearch": False, "failure": None,
+                "canSelectCandidate": False, "canResearch": False,
+                "canConfirmFile": False, "failure": None,
             })
             if row["status"] != "completed":
                 row.update({"status": task["state"], **_task_episode_fields(services, task)})
@@ -980,6 +991,31 @@ def create_router(services: Any) -> APIRouter:
             "skippedTransferTypes": sorted({item.get("transfer_type") for item in skipped}),
             "candidates": to_camel(services.pipeline.store.candidates(task_id)),
         }
+
+    @router.get("/tasks/{task_id}/transfer-files")
+    async def transfer_files(task_id: str):
+        """本次转存回来的视频文件，供人指认哪一个是这一集。"""
+        try:
+            return {"files": services.pipeline.unmatched_transfer_files(task_id)}
+        except KeyError:
+            raise HTTPException(404, "任务不存在") from None
+
+    @router.post("/tasks/{task_id}/confirm-file")
+    async def confirm_transfer_file(task_id: str, payload: ConfirmTransferFile):
+        """自动比对拦下之后的唯一放行口：由人指认包里的某个文件。
+
+        文件必须出现在这次转存自己记下的清单里，所以这里放行的只是「选哪一个」，
+        改不了「转存收到了什么」。
+        """
+        try:
+            task = to_camel(
+                services.pipeline.confirm_transfer_file(task_id, payload.fileId)
+            )
+            return {**task, "jobId": f"media:{task_id}"}
+        except KeyError:
+            raise HTTPException(404, "任务不存在") from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
 
     @router.post("/tasks/{task_id}/select-candidate")
     async def choose_candidate(task_id: str, payload: SelectCandidate):

@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from app.domain import (
+    CandidateMatcher,
     FINISHED_STATE_SQL, SERIES_ENDED_SQL, SETTLED_STATE_SQL, STATE_LABELS,
     TRANSITIONS, TaskState, advancing_events,
     resource_access_code, resource_share_hash, canonical_share_url,
@@ -25,6 +26,10 @@ SHARED_RETRY_SIBLING_DELAY = timedelta(seconds=120)
 # 「115 拒绝转存这个分享」这句结论能替同批任务挡多久。短了省不下几次写操作，
 # 长了就把一个后来又能收的分享一直摁在失败上。
 SHARED_NOT_RECEIVABLE_WINDOW = timedelta(hours=6)
+# 重试这两类失败时，要回到「换个源」而不是「把同一份包再收一次」：115 拒收过的
+# 分享再问一遍多半还是拒收；已经完整收在手里、一个文件也对不上的包，再收一次收到
+# 的还是同样几个文件。
+_RETRY_FROM_SEARCH_CODES = {"share_not_receivable", "file_not_matched"}
 
 
 class TransferAlreadySubmittedError(RuntimeError):
@@ -573,7 +578,11 @@ class PipelineStore:
             # 要接着这个意思走：回到搜索，先试别的来源。带上 retry_transfer_id
             # 是为了让这一次别去读那条还新鲜的拒绝记录——那是给同批任务省请求
             # 用的，不该把用户亲手点的这一次也一起挡掉。
-            refused = task.get("failure_code") == "share_not_receivable"
+            #
+            # 「转存回来一个文件也对不上」是同一类：那份包已经完整收在手里了，
+            # 再收一次收到的还是同样几个文件，对不上的仍旧对不上。要么换个源，
+            # 要么由人指认包里的哪个文件就是这一集（confirm-file）——重转不是出路。
+            refused = task.get("failure_code") in _RETRY_FROM_SEARCH_CODES
             resume = (
                 TaskState.PENDING_SEARCH if refused else TaskState.PENDING_TRANSFER
             )
@@ -1539,7 +1548,7 @@ class PipelineStore:
         title: str,
         *,
         work_title: Optional[str] = None,
-        season_matched: bool = True,
+        evidence_title: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Point one waiting episode at a hand-pasted link and queue its receive.
 
@@ -1553,6 +1562,13 @@ class PipelineStore:
         ``forced_candidate_id`` is set for the same reason it exists: a person
         looked at the pack's contents and said yes, so the PanSou link gate has
         nothing left to decide.
+
+        四个匹配标志从前是硬写的 1。它们描述的是「自动比对得出了什么」，人工
+        链接上没有比对过任何东西，写 1 就是替一次没发生的比对签字——界面上一
+        排勾，八仙那次正是这么一路绿灯转存回一部《遮天》的。现在只认
+        ``evidence_title``：那是**外面**给的名字（手动补集里人挑中的那个文件
+        名），拿它跟订阅标题和本集季集实打实比一次。没有外部证据就四个都记 0，
+        这不挡任何事——候选是被指定选中的——只是不再谎称比对过。
         """
 
         digest = resource_url_hash(url)
@@ -1563,6 +1579,25 @@ class PipelineStore:
             (task_id, digest),
         ).fetchone()
         candidate_id = row["id"] if row else str(uuid.uuid4())
+        task_row = self.get_task(task_id)
+        titles = [value for value in (work_title, task_row.get("title")) if value]
+        verdict = (
+            CandidateMatcher.evaluate(
+                evidence_title, titles,
+                int(task_row.get("season") or 0), int(task_row.get("episode") or 0),
+                str(task_row.get("media_kind") or "tv"),
+            )
+            if evidence_title and titles
+            else {
+                "title_matched": False, "season_matched": False,
+                "episode_matched": False, "high_confidence": False,
+            }
+        )
+        flags = tuple(
+            int(bool(verdict[key])) for key in (
+                "title_matched", "season_matched", "episode_matched", "high_confidence",
+            )
+        )
         now = iso()
         with self.conn:
             if row is None:
@@ -1572,26 +1607,26 @@ class PipelineStore:
                         share_hash, source, title_matched, season_matched,
                         episode_matched, high_confidence, work_title,
                         selected, created_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, '人工链接', 1, ?, 1, 1, ?, 1, ?)""",
+                       VALUES (?, ?, ?, ?, ?, ?, ?, '人工链接', ?, ?, ?, ?, ?, 1, ?)""",
                     (
                         candidate_id, task_id, title[:200], url, transfer_type,
-                        digest, share_digest, int(bool(season_matched)),
-                        work_title, now,
+                        digest, share_digest, *flags, work_title, now,
                     ),
                 )
             else:
                 self.conn.execute(
                     """UPDATE resource_candidate
-                       SET title = ?, selected = 1, season_matched = ?
+                       SET title = ?, selected = 1, title_matched = ?,
+                           season_matched = ?, episode_matched = ?,
+                           high_confidence = ?
                        WHERE id = ?""",
-                    (title[:200], int(bool(season_matched)), candidate_id),
+                    (title[:200], *flags, candidate_id),
                 )
             self.conn.execute(
                 "UPDATE resource_candidate SET selected = 0 WHERE task_id = ? AND id != ?",
                 (task_id, candidate_id),
             )
-        task = self.get_task(task_id)
-        if TaskState(task["state"]) == TaskState.WAITING_RESOURCE:
+        if TaskState(task_row["state"]) == TaskState.WAITING_RESOURCE:
             # 等待资源 cannot reach 待转存 in one step, and the intermediate
             # state is the honest description of what just happened: a source
             # is on the table and someone picked it.

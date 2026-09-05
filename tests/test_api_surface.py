@@ -756,6 +756,19 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
         assert episode["canRetry"] is False
         assert episode["canCancel"] is True
         assert episode["canSelectCandidate"] is False
+        assert episode["canConfirmFile"] is False
+        # 没被「一个文件也对不上」拦下的任务没什么可指认，清单是空的，
+        # 指认本身要被回绝。
+        files = client.get(f"/api/v1/tasks/{task['id']}/transfer-files")
+        assert files.status_code == 200
+        assert files.json()["files"] == []
+        assert client.post(
+            f"/api/v1/tasks/{task['id']}/confirm-file",
+            headers=headers, json={"fileId": "whatever"},
+        ).status_code == 409
+        assert client.get(
+            "/api/v1/tasks/missing/transfer-files"
+        ).status_code == 404
         assert client.post(
             f"/api/v1/tasks/{task['id']}/retry", headers=headers
         ).status_code == 409

@@ -2556,9 +2556,13 @@ class PipelineEngine:
                     # 写不回去只是「下次还会再选中它」，不该把这条任务的失败
                     # 原因换成一句资源库的报错。
                     logger.exception("记录资源实际季号失败：%s", task["id"])
+        # 出路有两条，都写在失败里：包已经完整收在手里了，重收一次收到的还是同样
+        # 几个文件，所以重试走的是换源（见 pipeline_store._RETRY_FROM_SEARCH_CODES），
+        # 而人如果看得出包里哪个文件就是这一集，直接指认它。
         self.store.fail(
-            task["id"], "transfer", "file_not_matched", detail,
-            True, TaskState.PENDING_TRANSFER,
+            task["id"], "transfer", "file_not_matched",
+            f"{detail}。可在这一集里指认包中的文件，或重试换个源",
+            True, TaskState.PENDING_SEARCH,
         )
 
     @staticmethod
@@ -2600,9 +2604,13 @@ class PipelineEngine:
         videos = [item for item in files if Path(item["name"]).suffix.lower() in VIDEO_EXTENSIONS]
         titles = self._titles(self._subscription(task["subscription_id"]))
         if task["media_kind"] == "movie":
-            matched = [item for item in videos if CandidateMatcher.evaluate(
-                item.get("path") or item["name"], titles, 0, 0, "movie"
-            )["high_confidence"]]
+            matched = [
+                item for item in videos
+                if self._names_the_movie(
+                    item.get("path") or item["name"], titles,
+                    str((transfer or {}).get("target_dir") or ""),
+                )
+            ]
             if matched:
                 return max(matched, key=lambda item: int(item.get("size") or 0))
             return max(videos, key=lambda item: int(item.get("size") or 0)) if len(videos) == 1 else None
@@ -2663,6 +2671,29 @@ class PipelineEngine:
             if len(winners) == 1:
                 return winners[0]
         return self._file_the_link_declares(transfer, videos)
+
+    @staticmethod
+    def _names_the_movie(path: str, titles: Sequence[str], root: str = "") -> bool:
+        """片名有没有写在文件名、或分享自己的目录名里——我们造的那层不算数。
+
+        剧集那边的 ``_path_names_series`` 特意把本次转存的根目录也算作证据，
+        因为平铺的分享会把剧名从文件名里洗光。电影这边的毛病恰恰相反：转存收进
+        ``/MediaTemp/八仙！ (2026) {tmdb-1633056}/``，而这层目录是我们自己按订阅
+        拼出来的（见 ``_transfer_target_dir``）。把整条路径喂给
+        ``CandidateMatcher.evaluate``，片名于是永远匹配——分享里装的是
+        ``遮天.2023.S01E179.mp4`` 也照样算「高可信」，转存回来直接当电影入库。
+
+        所以先把根目录那一层整个剔掉，再从剩下的路径里取文件名和它上面两层。
+        分享自带的目录名仍旧作数：那是别人写的，不是我们写的。
+        """
+
+        value = str(path)
+        base = str(root or "").rstrip("/")
+        relative = (
+            value[len(base) + 1:] if base and value.startswith(base + "/") else value
+        )
+        parts = [part for part in relative.split("/") if part][-3:]
+        return any(CandidateMatcher.title_matched(part, titles) for part in parts)
 
     @staticmethod
     def _path_names_series(path: str, titles: Sequence[str], root: str = "") -> bool:
@@ -2767,6 +2798,85 @@ class PipelineEngine:
             return root
         return f"{root}/{identity}"
 
+    def unmatched_transfer_files(self, task_id: str) -> List[Dict[str, Any]]:
+        """这次转存回来的视频文件，给人指认用。
+
+        自动比对已经说过「一个也对不上」了，所以这里不再筛：整包的视频文件原样
+        列出来，人看得见文件名和体积才判断得了。按体积从大到小排——正片通常是
+        最大的那个，花絮和预告排在后面。
+        """
+
+        task = self.store.get_task(task_id)
+        transfer_id = task.get("transfer_job_id")
+        if not transfer_id:
+            return []
+        transfer = self.store.get_transfer(transfer_id)
+        files: List[Dict[str, Any]] = [
+            {
+                "fileId": str(item.get("id") or ""),
+                "name": Path(item.get("path") or item.get("name") or "").name,
+                "size": int(item.get("size") or 0),
+            }
+            for item in (transfer.get("discovered_files") or [])
+            if str(item.get("id") or "")
+            and Path(item.get("name") or "").suffix.lower() in VIDEO_EXTENSIONS
+        ]
+        files.sort(key=lambda item: int(item["size"]), reverse=True)
+        return files
+
+    def confirm_transfer_file(self, task_id: str, file_id: str) -> Dict[str, Any]:
+        """人指认包里的哪个文件就是这一集，任务从这里接着走整理。
+
+        比对拦下来的东西只能由人放行，而放行必须落到**具体某个文件**上——
+        「这个包是对的」不是一个能执行的答案，整理要的是一个 115 文件 ID。
+        文件必须出现在本次转存自己记下的清单里：那份清单是 115 回给我们的，
+        不是请求里带来的，所以指认改不了「转存收到了什么」，只能在其中挑一个。
+
+        入库的名字不受这次指认影响——``organize_task_file`` 一直按**任务**的
+        季集重命名，发布组把文件叫 ``S03E01`` 也照样落成 ``S01E107``。
+        """
+
+        task = self.store.get_task(task_id)
+        if (
+            task["state"] != TaskState.FAILED.value
+            or task.get("failure_code") != "file_not_matched"
+        ):
+            raise ValueError("这一集现在不需要指认文件")
+        transfer_id = task.get("transfer_job_id")
+        if not transfer_id:
+            raise ValueError("这一集没有转存记录可以指认")
+        transfer = self.store.get_transfer(transfer_id)
+        chosen = next(
+            (
+                item for item in (transfer.get("discovered_files") or [])
+                if str(item.get("id") or "") == str(file_id)
+                and Path(item.get("name") or "").suffix.lower() in VIDEO_EXTENSIONS
+            ),
+            None,
+        )
+        if chosen is None:
+            raise ValueError("这个文件不在本次转存回来的视频文件里")
+        name = Path(chosen.get("path") or chosen["name"]).name
+        target = (
+            season_line(int(task["season"] or 0), [int(task["episode"] or 0)])
+            if task["media_kind"] == "tv" else "影片"
+        )
+        return self.store.transition(
+            task["id"], TaskState.PENDING_ORGANIZE, "transfer",
+            f"人工指认「{name}」就是本集，按 {target} 入库"[:200],
+            {
+                "cloud_file_id": chosen["id"],
+                "pickcode": chosen.get("pickcode"),
+                "cloud_path": chosen["path"],
+                "attempt_count": 0,
+                "failure_stage": None,
+                "failure_code": None,
+                "failure_detail": None,
+                "retryable": 0,
+            },
+            utcnow(),
+        )
+
     def manual_pack_gaps(self, subscription_id: str) -> List[Dict[str, Any]]:
         """The episodes a hand-pasted pack is allowed to fill.
 
@@ -2841,6 +2951,8 @@ class PipelineEngine:
             self.store.attach_manual_candidate(
                 item["taskId"], url, item["fileName"],
                 work_title=subscription.get("title"),
+                # 人在预览表上挑中的那个文件名是外面给的，可以拿来实打实比一次。
+                evidence_title=item["fileName"],
             )
         return {
             "transferId": transfer["id"],

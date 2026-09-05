@@ -122,7 +122,15 @@ export interface SubscriptionEpisode {
   canCancel: boolean;
   canSelectCandidate: boolean;
   canResearch: boolean;
+  /** 转存回来一个文件也对不上时，由人指认包里的哪个文件是这一集。 */
+  canConfirmFile: boolean;
   failure?: { code?: string | null; message?: string | null } | null;
+}
+
+export interface TransferFile {
+  fileId: string;
+  name: string;
+  size: number;
 }
 
 export interface SubscriptionDetail extends SubscriptionListItem {

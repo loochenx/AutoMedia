@@ -5,8 +5,8 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, FilterBar, type HeaderAction, Loading, PageHeader, SegmentedFilter, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
-import type { SubscriptionDetail, SubscriptionEpisode } from "../types";
-import { dateTimeLabel, episodeStatusLabel, pipelineStageLabel } from "../uiLabels";
+import type { SubscriptionDetail, SubscriptionEpisode, TransferFile } from "../types";
+import { dateTimeLabel, episodeStatusLabel, fileSizeLabel, pipelineStageLabel } from "../uiLabels";
 import { CandidateCard } from "./candidateParts";
 import { PackFillDialog } from "./packParts";
 import { listUrl } from "./detailNav";
@@ -261,6 +261,13 @@ export function SubscriptionDetailPage() {
             next.set("action", "candidates");
             return next;
           })}
+          onConfirmFile={(episode) => setParams((current) => {
+            const next = new URLSearchParams(current);
+            next.set("episode", `${episode.season}x${episode.episode}`);
+            next.set("task", episode.taskId!);
+            next.set("action", "files");
+            return next;
+          })}
         />
       </div>
       {params.get("action") === "pack" && (
@@ -278,6 +285,18 @@ export function SubscriptionDetailPage() {
               action.report({ tone: "success", message: "已排入转存，进度在任务中心" });
             }}
             onDone={refresh}
+          />
+        </Dialog>
+      )}
+      {params.get("action") === "files" && candidateTaskId && (
+        <Dialog title={filesDialogTitle(focusEpisode)} onClose={closeCandidates}>
+          <TransferFilePicker
+            taskId={candidateTaskId}
+            onDone={refresh}
+            onConfirmed={() => {
+              closeCandidates();
+              action.report({ tone: "success", message: "已指认文件，正在整理入库" });
+            }}
           />
         </Dialog>
       )}
@@ -330,7 +349,7 @@ export function episodeBucket(episode: SubscriptionEpisode): string {
  */
 function EpisodeSection({
   episodes, bucket, onBucket, focusEpisode, gridRef, busy,
-  onRetry, onCancel, onResearch, onSelectSource,
+  onRetry, onCancel, onResearch, onSelectSource, onConfirmFile,
 }: {
   episodes: SubscriptionEpisode[];
   bucket: string;
@@ -342,6 +361,7 @@ function EpisodeSection({
   onCancel: (taskId: string) => void;
   onResearch: (taskId: string) => void;
   onSelectSource: (episode: SubscriptionEpisode) => void;
+  onConfirmFile: (episode: SubscriptionEpisode) => void;
 }) {
   const visible = bucket === "all"
     ? episodes
@@ -368,6 +388,7 @@ function EpisodeSection({
           onCancel={onCancel}
           onResearch={onResearch}
           onSelectSource={onSelectSource}
+          onConfirmFile={onConfirmFile}
         />
       ))}
     </div>
@@ -402,7 +423,7 @@ function EpisodeSection({
 }
 
 function EpisodeCard({
-  episode, focused, busy, onRetry, onCancel, onResearch, onSelectSource,
+  episode, focused, busy, onRetry, onCancel, onResearch, onSelectSource, onConfirmFile,
 }: {
   episode: SubscriptionEpisode;
   focused: boolean;
@@ -411,6 +432,7 @@ function EpisodeCard({
   onCancel: (taskId: string) => void;
   onResearch: (taskId: string) => void;
   onSelectSource: (episode: SubscriptionEpisode) => void;
+  onConfirmFile: (episode: SubscriptionEpisode) => void;
 }) {
   const taskId = episode.taskId;
   return (
@@ -425,8 +447,11 @@ function EpisodeCard({
       {episode.functionLabel && <p>{episode.functionLabel}{episode.failureStage ? ` · ${pipelineStageLabel(episode.failureStage)}` : ""}</p>}
       {episode.failure?.message && <EpisodeFailure message={episode.failure.message} />}
       {/* 没有任务就没有可按的东西：这四个按钮全都要拿 taskId 去发请求。 */}
-      {taskId && (episode.canRetry || episode.canCancel || episode.canSelectCandidate || episode.canResearch) && (
+      {taskId && (episode.canRetry || episode.canCancel || episode.canSelectCandidate || episode.canResearch || episode.canConfirmFile) && (
         <div className="episode-actions">
+          {/* 指认排在重试前面：转存已经把包收回来了，看一眼文件名往往当场就能
+              定夺，比换个源重收一遍快得多。 */}
+          {episode.canConfirmFile && <button className="primary subtle" onClick={() => onConfirmFile(episode)}>指认文件</button>}
           {episode.canRetry && <button disabled={busy} onClick={() => onRetry(taskId)}>重试</button>}
           {episode.canCancel && <button disabled={busy} onClick={() => onCancel(taskId)}>取消</button>}
           {episode.canSelectCandidate && <button className="primary subtle" onClick={() => onSelectSource(episode)}>选源</button>}
@@ -459,6 +484,70 @@ function candidateDialogTitle(episode: string | null) {
   const [season, number] = (episode || "").split("x");
   if (!season || !number) return "选择资源";
   return `为 S${season.padStart(2, "0")}E${number.padStart(2, "0")} 选择资源`;
+}
+
+function filesDialogTitle(episode: string | null) {
+  const [season, number] = (episode || "").split("x");
+  if (!season || !number) return "指认转存回来的文件";
+  return `为 S${season.padStart(2, "0")}E${number.padStart(2, "0")} 指认文件`;
+}
+
+/**
+ * 自动比对说「一个文件也对不上」之后，这里是唯一的放行口。
+ *
+ * 列的是这次转存自己记下的清单，所以指认改不了「115 给了我们什么」，只能在
+ * 其中挑一个。挑中之后按这一集的季集重命名入库——发布组把文件叫 S03E01，落进
+ * 媒体库仍然是这一集自己的编号。
+ */
+function TransferFilePicker({
+  taskId,
+  onDone,
+  onConfirmed,
+}: {
+  taskId: string;
+  onDone: () => Promise<void>;
+  onConfirmed: () => void;
+}) {
+  const files = useQuery({
+    queryKey: ["transfer-files", taskId],
+    queryFn: () => api<{ files: TransferFile[] }>(`/api/v1/tasks/${taskId}/transfer-files`),
+  });
+  const action = useActionFeedback();
+  if (files.isLoading) return <Loading />;
+  if (files.error) return <ErrorState error={files.error} />;
+  const rows = files.data?.files || [];
+  if (!rows.length) {
+    return <Empty hint="重试会换个源再找一次。">这次转存没有收到视频文件</Empty>;
+  }
+  return (
+    <section className="candidate-section">
+      <p>指认后按这一集的季集重命名入库，原文件名不参与命名。</p>
+      {rows.map((file) => (
+        <article className="candidate" key={file.fileId}>
+          <div>
+            <strong>{file.name}</strong>
+            <p>{fileSizeLabel(file.size)}</p>
+          </div>
+          <button
+            className="primary"
+            disabled={action.busy}
+            onClick={() => void (async () => {
+              // 成功提示会随对话框一起消失，所以这里只报失败；成功由页面来说。
+              const outcome = await action.run(async () => {
+                await post(`/api/v1/tasks/${taskId}/confirm-file`, { fileId: file.fileId });
+                await onDone();
+                return true;
+              });
+              if (outcome) onConfirmed();
+            })()}
+          >
+            就是这个
+          </button>
+        </article>
+      ))}
+      <ActionNotice feedback={action.feedback} />
+    </section>
+  );
 }
 
 function SubscriptionCandidates({
