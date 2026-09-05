@@ -1,5 +1,6 @@
 import hashlib
 import html
+import json
 import re
 import unicodedata
 from dataclasses import dataclass, replace
@@ -505,6 +506,19 @@ class ResourceCoverageGroup:
 
 
 @dataclass(frozen=True)
+class ResourceWorkCoverage:
+    """标题里的一段：这一段自己的作品名，和这一段自己的季集覆盖。
+
+    一个分享装两部剧是常事——``沧元图S02E63+灵笼S02E09``。整串标题一起解析
+    时，作品名只取最前面那一段，集号却把整串的正则命中合并成一份，于是灵笼的
+    第 9 集被算进了沧元图的覆盖里。两个口径必须一致：谁的名字，就只带谁的集号。
+    """
+
+    title: str
+    coverage_groups: Tuple[ResourceCoverageGroup, ...]
+
+
+@dataclass(frozen=True)
 class ResourceStructure:
     """Conservative structural facts extracted from a collected share title.
 
@@ -521,6 +535,9 @@ class ResourceStructure:
     coverage_kind: str
     confidence: int
     coverage_groups: Tuple[ResourceCoverageGroup, ...]
+    # 分段结果。单作品资源只有一段（= 整串），分类时走的还是原来的路径；
+    # 认定为多作品时每段一条，分类按段各归各家。
+    works: Tuple[ResourceWorkCoverage, ...] = ()
 
 
 # An ed2k filename carries spaces and apostrophes, so it cannot be matched by
@@ -845,13 +862,98 @@ _RESOURCE_NOISE_RE = re.compile(
 )
 
 
+# 一条标题里并排放两部作品时，中间总有一个分隔符。逗号不在里面：中文标题的
+# 逗号是正文（《你好，之华》），切开它只会把一个名字劈成两半。
+_RESOURCE_WORK_SPLIT_RE = re.compile(r"[+&|丨、]")
+# ``遮天119``：作品名后面直接跟集号，中间什么都不写。这种写法只在分段之后才敢
+# 认——中文字紧挨着数字，把 ``HDR10``、``x265``、``2.6G`` 这些技术标记挡在外面
+# （它们的数字前面是拉丁字母），而整串标题上「名字后面的数字」还可能是季号或者
+# 年番编号，猜错就把集号写进资源库了。
+_RESOURCE_TRAILING_EPISODE_RE = re.compile(r"(?<=[\u3400-\u9fff])\s?0*(\d{1,3})$")
+
+
+def _work_segments(raw: str) -> List[str]:
+    """标题第一行按分隔符切成段。
+
+    只切第一行：网盘帖的正文里 ``、`` 是顿号（「仙、妖、魔三族」）、``&`` 出现在
+    ``Sci-Fi & Fantasy`` 这类 TMDB 类型名里，而并排的两部作品一定写在开头那行。
+    链接内部的分隔符也不切——ed2k 的 ``|`` 是它自己的字段边界。
+    """
+
+    head = raw.split("\n", 1)[0]
+    url_spans = [match.span() for match in _RESOURCE_URL_RE.finditer(head)]
+    parts: List[str] = []
+    start = 0
+    for match in _RESOURCE_WORK_SPLIT_RE.finditer(head):
+        if any(begin <= match.start() < end for begin, end in url_spans):
+            continue
+        parts.append(head[start:match.start()])
+        start = match.end()
+    parts.append(head[start:])
+    return [part.strip() for part in parts if part.strip()]
+
+
 def parse_resource_structure(value: str) -> ResourceStructure:
     """Extract season/episode coverage without guessing a media identity.
 
     A declared ``全 N 集`` pack retains both its ``season_pack`` marker and the
     explicit 1..N coverage bound, so it can be shared safely without claiming
     later specials or episodes that were not present in the title.
+
+    一条标题里并排装着两部作品时，按段分别解析，每段只带自己的季集——判定刻意
+    保守：至少两段各自解析出「叫得出名字 + 数得出集号」才算多作品，否则整串仍
+    按一部作品处理，单作品资源的解析结果一个字节都不变。
     """
+
+    segments = _work_segments(unicodedata.normalize("NFKC", value or "").strip())
+    if len(segments) < 2:
+        whole = _parse_one_work(value)
+        return replace(
+            whole,
+            works=(ResourceWorkCoverage(whole.title, whole.coverage_groups),),
+        )
+    parsed = [_read_work_segment(segment) for segment in segments]
+    named = [
+        structure for structure in parsed
+        if normalize_title(structure.title)
+        and any(group.episodes for group in structure.coverage_groups)
+    ]
+    if len(named) < 2:
+        whole = _parse_one_work(value)
+        return replace(
+            whole,
+            works=(ResourceWorkCoverage(whole.title, whole.coverage_groups),),
+        )
+    # 顶层各列描述的是「第一部作品」——第一段若连集号都没有（``4K+沧元图S02E63
+    # +灵笼S02E09``），就退到第一段说得出集号的，免得整条资源的覆盖凭空消失。
+    head = named[0]
+    return replace(
+        head,
+        works=tuple(
+            ResourceWorkCoverage(structure.title, structure.coverage_groups)
+            for structure in parsed
+        ),
+    )
+
+
+def _read_work_segment(segment: str) -> ResourceStructure:
+    """多作品标题里的一段。集号一个都没读出来时，再看看名字后面那串数字。"""
+
+    structure = _parse_one_work(segment)
+    if any(group.episodes for group in structure.coverage_groups):
+        return structure
+    trailing = _RESOURCE_TRAILING_EPISODE_RE.search(segment)
+    if not trailing:
+        return structure
+    # 写成中文集号而不是 ``E119``：季号没人写出来，而「第 N 集」这种写法在
+    # ``_parse_one_work`` 里本来就兜底到第 1 季，和 ``更 N 集`` 是同一条规矩。
+    return _parse_one_work(
+        _RESOURCE_TRAILING_EPISODE_RE.sub(f" 第{trailing.group(1)}集", segment)
+    )
+
+
+def _parse_one_work(value: str) -> ResourceStructure:
+    """一部作品的解析。整串标题、或多作品标题里的一段，走的都是这里。"""
 
     raw = unicodedata.normalize("NFKC", value or "").strip()
     season_match = _RESOURCE_SEASON_RE.search(raw)
@@ -1049,6 +1151,66 @@ def parse_resource_structure(value: str) -> ResourceStructure:
     )
 
 
+def origin_works_json(structure: ResourceStructure) -> Optional[str]:
+    """多作品资源的分段结果，写进 ``resource_origin.structured_works_json``。
+
+    单作品资源写 NULL——这一列的意思就是「这条资源装了不止一部作品」，分类看见
+    NULL 就照原来那条路走，2618 条现存资源一个字节都不动。
+    """
+
+    if len(structure.works) < 2:
+        return None
+    return json.dumps(
+        [
+            {
+                "title": work.title,
+                "coverage": [
+                    {
+                        "season": int(group.season),
+                        "episodes": [int(value) for value in group.episodes],
+                        "coverageKind": (
+                            "season_pack" if group.coverage_kind == "season_pack"
+                            else ("episode" if group.episodes else "season")
+                        ),
+                    }
+                    for group in work.coverage_groups
+                ],
+            }
+            for work in structure.works
+        ],
+        ensure_ascii=False,
+    )
+
+
+def origin_works(value: Optional[str]) -> List[Dict[str, Any]]:
+    """读回分段结果。写坏了就当没有，退回单作品那条路，不要让分类整个停下来。"""
+
+    try:
+        parsed = json.loads(value or "null")
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list) or len(parsed) < 2:
+        return []
+    works: List[Dict[str, Any]] = []
+    for entry in parsed:
+        if not isinstance(entry, dict):
+            return []
+        groups = entry.get("coverage")
+        works.append({
+            "title": str(entry.get("title") or ""),
+            "coverage": [
+                {
+                    "season": int(group.get("season") or 0),
+                    "episodes": [int(number) for number in group.get("episodes") or []],
+                    "coverageKind": str(group.get("coverageKind") or "episode"),
+                }
+                for group in (groups if isinstance(groups, list) else [])
+                if isinstance(group, dict) and int(group.get("season") or 0) > 0
+            ],
+        })
+    return works
+
+
 def parse_download_link_structure(value: str, url: str) -> ResourceStructure:
     """Structure of the one file an offline-download link posted in *value* holds.
 
@@ -1080,6 +1242,9 @@ def parse_download_link_structure(value: str, url: str) -> ResourceStructure:
         episodes=source.episodes,
         coverage_kind=source.coverage_kind,
         coverage_groups=source.coverage_groups,
+        # 一条离线链接就是一个文件，一个文件只属于一部作品——caption 里并排提到
+        # 的另一部跟它没有关系。
+        works=(ResourceWorkCoverage(base.title, source.coverage_groups),),
     )
 
 

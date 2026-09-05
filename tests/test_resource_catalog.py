@@ -8,6 +8,7 @@ from app.domain import (
     TaskState,
     download_link_hash,
     download_link_size,
+    origin_works_json,
     parse_resource_structure,
     resource_share_hash,
     resource_url_hash,
@@ -18,6 +19,10 @@ from app.migrations.v29_115_share_aliases import apply as apply_v29_aliases
 from app.migrations.v39_unified_resource_types import apply as apply_v39_types, _type_for_url
 from app.migrations.v44_ed2k_link_repair import VERSION as V44_VERSION, apply as apply_v44
 from app.migrations.v48_fansub_episode_backfill import apply as apply_v48
+from app.migrations.v58_resource_origin_works import (
+    VERSION as V58_VERSION,
+    apply as apply_v58,
+)
 from app.pipeline_store import PipelineStore, iso
 from app.resource_catalog import ResourceCatalog
 from app.services.pansou import ResourceHit
@@ -1270,3 +1275,179 @@ def test_a_season_nobody_recognised_is_not_written_back(tmp_path):
     assert connection.execute(
         "SELECT structured_season FROM resource_origin"
     ).fetchone()["structured_season"] == 1
+
+
+MIXED_PACKS = [
+    (
+        "名称: 沧元图S02E63+灵笼S02E09｜高码2.6G无台标",
+        [("沧元图", [(2, (63,))]), ("灵笼", [(2, (9,))]), ("高码2.6G无台标", [])],
+    ),
+    (
+        "名称: 灵笼S02E11+龙族S02E04+沧元图S02E65+苍兰诀S02E04",
+        [("灵笼", [(2, (11,))]), ("龙族", [(2, (4,))]),
+         ("沧元图", [(2, (65,))]), ("苍兰诀", [(2, (4,))])],
+    ),
+    (
+        "名称: 灵笼 S02E12+沧元图S03E66+龙族S02E05",
+        [("灵笼", [(2, (12,))]), ("沧元图", [(3, (66,))]), ("龙族", [(2, (5,))])],
+    ),
+    (
+        "名称: 灵笼S02E10+沧元图S03E64+龙族+苍兰诀最新",
+        [("灵笼", [(2, (10,))]), ("沧元图", [(3, (64,))]),
+         ("龙族", []), ("苍兰诀最新", [])],
+    ),
+    (
+        "名称: 一念永恒S03E59+遮天119",
+        [("一念永恒", [(3, (59,))]), ("遮天", [(1, (119,))])],
+    ),
+    (
+        "名称: 遮天 EP121+紫川S02E04｜老太婆姬慧终于下线了",
+        [("遮天 EP121", [(1, (121,))]), ("紫川", [(2, (4,))]),
+         ("老太婆姬慧终于下线了", [])],
+    ),
+    ("名称: 遮天128+紫川11", [("遮天", [(1, (128,))]), ("紫川", [(1, (11,))])]),
+]
+
+
+def test_a_share_holding_two_shows_gives_each_its_own_episodes():
+    """资源库里真实存在的七条混合包，逐条断言谁拿到了哪几集。
+
+    从前作品名只取最前面那一段，集号却把整串的正则命中合并成一份：
+    ``灵笼S02E11+龙族S02E04+沧元图S02E65`` 记成灵笼的第 4、11、65 集，于是资源
+    库相信灵笼的第 4 集有源可用——那个文件其实是龙族的。
+    """
+
+    for title, expected in MIXED_PACKS:
+        structure = parse_resource_structure(title)
+        assert [
+            (work.title, [(group.season, group.episodes) for group in work.coverage_groups])
+            for work in structure.works
+        ] == expected, title
+
+
+def test_a_single_work_title_is_never_carved_up():
+    """分隔符两边说不出作品和集号的，就不是两部作品——一个字都不许切。"""
+
+    for title in (
+        "云秀行(2026)全36集 4K SDR 60帧 高码率(DTS环绕声+杜比环绕声)",
+        "名称:揭秘日(2026)【4K.DV&HDR10+ 双版本】【高码率】【内封简繁英】",
+        "凡人修仙传 年番4 慕兰之战(2026)【更190集】【4K.高码率】【内嵌简中】",
+        "沧元图 S02E54.4K|群战新歌上线,燃起来!",
+        "4K+HDR10",
+        "国语+粤语",
+    ):
+        structure = parse_resource_structure(title)
+        assert len(structure.works) == 1, title
+        # 单作品资源的顶层结果就是整串的解析结果，分类走的还是原来那条路。
+        assert structure.works[0].coverage_groups == structure.coverage_groups
+        assert origin_works_json(structure) is None
+
+
+def test_a_mixed_pack_only_offers_each_show_its_own_segment(tmp_path):
+    """分类按段各归各家：沧元图只拿到第 65 集，第 4、11 集是别人的。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    resource_id, _ = catalog.ingest(
+        "telegram", "名称: 灵笼S02E11+龙族S02E04+沧元图S02E65+苍兰诀S02E04",
+        "https://115.com/s/mixed-pack", source_key="tg:mixed",
+    )
+    canyuan = {
+        "id": "sub-canyuan", "tmdb_id": 9911, "kind": "tv", "title": "沧元图",
+        "season": 2, "aliases": "", "enabled": True,
+    }
+    linglong = {
+        "id": "sub-linglong", "tmdb_id": 9912, "kind": "tv", "title": "灵笼",
+        "season": 2, "aliases": "", "enabled": True,
+    }
+    assert catalog.classify_for_subscription(canyuan) == 1
+    assert catalog.classify_for_subscription(linglong) == 1
+
+    assert [row["episode"] for row in connection.execute(
+        """SELECT coverage.episode FROM resource_episode_coverage coverage
+             JOIN resource_media_binding binding ON binding.id = coverage.binding_id
+             JOIN catalog_media media ON media.id = binding.media_id
+            WHERE media.tmdb_id = 9911 ORDER BY coverage.episode""",
+    ).fetchall()] == [65]
+    assert [row["episode"] for row in connection.execute(
+        """SELECT coverage.episode FROM resource_episode_coverage coverage
+             JOIN resource_media_binding binding ON binding.id = coverage.binding_id
+             JOIN catalog_media media ON media.id = binding.media_id
+            WHERE media.tmdb_id = 9912 ORDER BY coverage.episode""",
+    ).fetchall()] == [11]
+    # 选源那一步也只看得见自己的那一集。
+    assert catalog.structured_search(9911, "tv", 2, 65)
+    assert catalog.structured_search(9911, "tv", 2, 11) == []
+    assert catalog.structured_search(9911, "tv", 2, 4) == []
+    assert resource_id
+
+
+def test_a_show_the_pack_only_names_gets_no_episodes(tmp_path):
+    """段里只有名字、没有集号，就是「这包里有它，但说不清哪几集」。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "telegram", "名称: 灵笼S02E10+沧元图S03E64+龙族+苍兰诀最新",
+        "https://115.com/s/named-only", source_key="tg:named-only",
+    )
+    dragon = {
+        "id": "sub-dragon", "tmdb_id": 9913, "kind": "tv", "title": "龙族",
+        "season": 2, "aliases": "", "enabled": True,
+    }
+    catalog.ensure_media_for_subscription(dragon)
+    assert catalog.classify_for_subscription(dragon) == 0
+    assert catalog.structured_search(9913, "tv", 2, 10) == []
+
+
+def test_v58_splits_the_mixed_packs_already_in_the_library(tmp_path):
+    """存量的混合包按段重写，单作品资源一个字节都不动。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    mixed, _ = catalog.ingest(
+        "telegram", "名称: 沧元图S02E63+灵笼S02E09｜高码2.6G无台标",
+        "https://115.com/s/v58-mixed", source_key="tg:v58-mixed",
+    )
+    plain, _ = catalog.ingest(
+        "telegram", "📺 电视剧：吞噬星空 (2020) - S01E228",
+        "https://115.com/s/v58-plain", source_key="tg:v58-plain",
+    )
+    # 回到升级前的样子：整串合并成一份覆盖，分段结果还不存在。
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V58_VERSION,)
+        )
+        connection.execute(
+            """UPDATE resource_origin SET structured_works_json = NULL,
+                   structured_episodes_json = '[9, 63]'
+               WHERE resource_id = ?""",
+            (mixed,),
+        )
+        connection.executemany(
+            """INSERT OR REPLACE INTO resource_origin_coverage
+               (origin_id, season, episode, coverage_kind, created_at)
+               SELECT id, 2, ?, 'episode', ? FROM resource_origin WHERE resource_id = ?""",
+            [(9, iso(), mixed), (63, iso(), mixed)],
+        )
+        apply_v58(connection)
+
+    row = connection.execute(
+        """SELECT structured_works_json, structured_episodes_json
+             FROM resource_origin WHERE resource_id = ?""", (mixed,),
+    ).fetchone()
+    assert json.loads(row["structured_episodes_json"]) == [63]
+    assert [work["title"] for work in json.loads(row["structured_works_json"])] == [
+        "沧元图", "灵笼", "高码2.6G无台标",
+    ]
+    assert [dict(row)["episode"] for row in connection.execute(
+        """SELECT episode FROM resource_origin_coverage WHERE origin_id IN
+           (SELECT id FROM resource_origin WHERE resource_id = ?)""", (mixed,),
+    ).fetchall()] == [63]
+    # 单作品资源不写这一列，覆盖也原样留着。
+    plain_row = connection.execute(
+        """SELECT structured_works_json, structured_episodes_json
+             FROM resource_origin WHERE resource_id = ?""", (plain,),
+    ).fetchone()
+    assert plain_row["structured_works_json"] is None
+    assert json.loads(plain_row["structured_episodes_json"]) == [228]

@@ -14,6 +14,8 @@ from app.domain import (
     has_auto_exclusion,
     normalize_share_url,
     normalize_title,
+    origin_works,
+    origin_works_json,
     parse_download_link_structure,
     parse_resource_structure,
     preferred_share_url,
@@ -254,8 +256,9 @@ class ResourceCatalog:
                     enabled, metadata_json, first_seen_at, last_seen_at, stale_at,
                     health_url_hash, structured_kind, structured_title,
                     structured_year, structured_season, structured_episodes_json,
-                    coverage_kind, structure_confidence, classified_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    structured_works_json, coverage_kind, structure_confidence,
+                    classified_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(provider, source_key) DO UPDATE SET
                      resource_id=excluded.resource_id,
                      source_name=COALESCE(NULLIF(excluded.source_name, ''), resource_origin.source_name),
@@ -280,6 +283,7 @@ class ResourceCatalog:
                      structured_year=excluded.structured_year,
                      structured_season=excluded.structured_season,
                      structured_episodes_json=excluded.structured_episodes_json,
+                     structured_works_json=excluded.structured_works_json,
                      coverage_kind=excluded.coverage_kind,
                      structure_confidence=excluded.structure_confidence,
                      classified_at=excluded.classified_at,
@@ -299,6 +303,7 @@ class ResourceCatalog:
                     ),
                     structure.kind, structure.title, structure.year,
                     structure.season, json.dumps(structure.episodes),
+                    origin_works_json(structure),
                     structure.coverage_kind, structure.confidence, now,
                 ),
             )
@@ -507,8 +512,8 @@ class ResourceCatalog:
                        origin.id AS origin_id, origin.title, origin.work_title,
                        origin.structured_kind, origin.structured_title,
                        origin.structured_year, origin.structured_season,
-                       origin.structured_episodes_json, origin.coverage_kind,
-                       origin.structure_confidence
+                       origin.structured_episodes_json, origin.structured_works_json,
+                       origin.coverage_kind, origin.structure_confidence
                 FROM resource_item item
                 JOIN resource_origin origin ON origin.resource_id = item.id
                 WHERE item.permanent_state IS NULL AND origin.enabled = 1
@@ -523,36 +528,55 @@ class ResourceCatalog:
         bound = 0
         for row in rows:
             source = dict(row)
-            searchable = " ".join(
-                value for value in (
-                    source.get("structured_title"), source.get("title"), source.get("work_title"),
-                ) if value
+            # 一个分享装两部剧时，标题里每一段各说各的作品和集号。整串一起比对
+            # 就等于说「标题里提到了沧元图」——灵笼的第 9 集也因此算进了沧元图
+            # 的覆盖。多作品资源改成逐段比，只认写着自己名字的那几段。
+            works = origin_works(source.get("structured_works_json"))
+            segments = (
+                [work for work in works if self._title_matches(work["title"], titles)]
+                if works else None
             )
-            if not self._title_matches(searchable, titles):
-                continue
+            if segments is not None:
+                if not segments:
+                    continue
+            else:
+                searchable = " ".join(
+                    value for value in (
+                        source.get("structured_title"), source.get("title"),
+                        source.get("work_title"),
+                    ) if value
+                )
+                if not self._title_matches(searchable, titles):
+                    continue
             structured_kind = source.get("structured_kind")
             if media_kind == "movie":
                 if structured_kind == "tv":
                     continue
                 coverage = [(0, 0, "movie")]
             else:
-                groups = coverage_by_origin.get(str(source["origin_id"]), [])
-                if not groups:
-                    season = int(source.get("structured_season") or 0)
-                    try:
-                        legacy_episodes = [
-                            int(value) for value in json.loads(
-                                source.get("structured_episodes_json") or "[]"
-                            ) if int(value) > 0
-                        ]
-                    except (TypeError, ValueError, json.JSONDecodeError):
-                        legacy_episodes = []
-                    if season:
-                        groups = [{
-                            "season": season,
-                            "episodes": legacy_episodes,
-                            "coverageKind": source.get("coverage_kind") or "episode",
-                        }]
+                if segments is not None:
+                    # 同一个作品名可能出现在不止一段里（``work_title`` 会被接在
+                    # 标题后面一起解析），这几段的覆盖并起来才是这部作品在这个包
+                    # 里拿到的集。覆盖表存的是整串合并后的那一份，不能读。
+                    groups = [group for work in segments for group in work["coverage"]]
+                else:
+                    groups = coverage_by_origin.get(str(source["origin_id"]), [])
+                    if not groups:
+                        season = int(source.get("structured_season") or 0)
+                        try:
+                            legacy_episodes = [
+                                int(value) for value in json.loads(
+                                    source.get("structured_episodes_json") or "[]"
+                                ) if int(value) > 0
+                            ]
+                        except (TypeError, ValueError, json.JSONDecodeError):
+                            legacy_episodes = []
+                        if season:
+                            groups = [{
+                                "season": season,
+                                "episodes": legacy_episodes,
+                                "coverageKind": source.get("coverage_kind") or "episode",
+                            }]
                 selected_groups = [
                     group for group in groups
                     if not target_season or int(group["season"]) == target_season
@@ -579,6 +603,10 @@ class ResourceCatalog:
                     "matchedTitles": titles,
                     "structuredTitle": source.get("structured_title"),
                     "structuredSeason": source.get("structured_season"),
+                    **(
+                        {"matchedWorks": [work["title"] for work in segments]}
+                        if segments is not None else {}
+                    ),
                 },
                 coverage,
             )
