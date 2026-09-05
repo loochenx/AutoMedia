@@ -10,7 +10,12 @@ import pytest
 
 from app.config import AppConfig, AppPaths
 from app.db import CloudDriveRepo, Database, MediaServerRepo, SubscriptionRepo
-from app.domain import STATE_LABELS, TaskState, resource_url_hash
+from app.domain import (
+    STATE_LABELS,
+    TaskState,
+    observed_season_from_files,
+    resource_url_hash,
+)
 from app.job_center import JobCenter
 from app.pipeline_store import iso, utcnow
 from app.services.pan115 import (
@@ -2948,6 +2953,37 @@ def test_the_season_a_pack_turned_out_to_hold_is_written_back(tmp_path):
     assert share_hash == "hash-eternal"
     assert observed == {3: list(range(1, 17))}
     assert "第 3 季" in detail
+
+
+def test_a_pack_speaks_with_one_voice_or_it_says_nothing(tmp_path):
+    """判据本身：众口一词才算数，含糊的一律不判。
+
+    引擎在转存收尾时用它，v59 迁移在存量的失败任务上也用它——所以它得是一个
+    不碰数据库的纯函数。
+    """
+
+    assert observed_season_from_files(_wrong_season_pack(), 1) == (3, list(range(1, 17)))
+    # 两种季号各说各的，说不清就不说。
+    assert observed_season_from_files(
+        _wrong_season_pack(count=2, season=3) + _wrong_season_pack(count=2, season=4), 1
+    ) is None
+    # 就是本任务这一季，没什么可更正的。
+    assert observed_season_from_files(_wrong_season_pack(count=2, season=1), 1) is None
+    # 平铺的分享把季号洗光了，``identify`` 说不清是第几季，这里也不猜。
+    assert observed_season_from_files(
+        [{"name": "179 4K.mp4"}, {"name": "180 4K.mp4"}], 1
+    ) is None
+    # 目录名里的 (2020) 和 {tmdb-107371} 不是季集号，只读文件名这一段。
+    assert observed_season_from_files(
+        [{
+            "name": "一念永恒.S03E01.mkv",
+            "path": "/MediaTemp/一念永恒 (2020) {tmdb-107371}/一念永恒.S03E01.mkv",
+        }], 1,
+    ) == (3, [1])
+    # 非视频文件不参与表决。
+    assert observed_season_from_files(
+        _wrong_season_pack(count=1, season=3) + [{"name": "一念永恒.S05E01.txt"}], 1
+    ) == (3, [1])
 
 
 def test_the_directory_we_built_does_not_vouch_for_a_movie(tmp_path):

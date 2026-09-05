@@ -23,6 +23,10 @@ from app.migrations.v58_resource_origin_works import (
     VERSION as V58_VERSION,
     apply as apply_v58,
 )
+from app.migrations.v59_observed_season_backfill import (
+    VERSION as V59_VERSION,
+    apply as apply_v59,
+)
 from app.pipeline_store import PipelineStore, iso
 from app.resource_catalog import ResourceCatalog
 from app.services.pansou import ResourceHit
@@ -1451,3 +1455,109 @@ def test_v58_splits_the_mixed_packs_already_in_the_library(tmp_path):
     ).fetchone()
     assert plain_row["structured_works_json"] is None
     assert json.loads(plain_row["structured_episodes_json"]) == [228]
+
+
+def _failed_unmatched_task(connection, url, season, files):
+    """一条早就停在「未找到匹配文件」上的任务，连着它那次转存的清单。
+
+    v59 上线之前失败的任务就是这个样子：转存把整包收回来了，文件名写着
+    第 3 季，任务要第 1 季，于是失败——但没人把这件事写回资源库。
+    """
+
+    store = PipelineStore(connection)
+    subscription = {
+        "id": "sub-backfill", "title": "一念永恒", "tmdb_id": 107371,
+        "kind": "tv", "season": season,
+    }
+    SubscriptionRepo(connection).add(dict(subscription))
+    task, _ = store.create_task(subscription, season, 1)
+    transfer = store.find_or_create_transfer(task["id"], url, "drive-1", "/MediaTemp/一念永恒")
+    store.update_transfer(transfer["id"], discovered_files=files)
+    for state in (
+        TaskState.SEARCHING, TaskState.PENDING_TRANSFER, TaskState.TRANSFERRING,
+    ):
+        store.transition(task["id"], state, "transfer", "走到转存")
+    store.fail(
+        task["id"], "transfer", "file_not_matched", "未找到与本任务季集明确匹配的视频文件",
+        True, TaskState.PENDING_SEARCH,
+    )
+    return task
+
+
+def test_v59_corrects_the_season_of_packs_that_already_failed(tmp_path):
+    """存量的失败任务把包里的季号补记回资源库，任务本身一个字不动。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/v59-eternal?password=1234"
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url,
+        source_key="pansou:v59", access_code="1234",
+    )
+    subscription = {
+        "id": "sub-backfill", "tmdb_id": 107371, "kind": "tv",
+        "title": "一念永恒", "season": 1, "aliases": "", "enabled": True,
+    }
+    # 标题不写季号，解析兜底记成第 1 季，第 1 季的订阅就认下了它。
+    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.structured_search(107371, "tv", 1, 1)
+
+    task = _failed_unmatched_task(connection, url, 1, [
+        {"name": f"一念永恒.S03E{number:02d}.1080p.mp4", "id": f"f{number}"}
+        for number in range(1, 17)
+    ])
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V59_VERSION,)
+        )
+        apply_v59(connection)
+
+    origin = connection.execute(
+        "SELECT structured_season, structured_episodes_json FROM resource_origin"
+    ).fetchone()
+    assert origin["structured_season"] == 3
+    assert json.loads(origin["structured_episodes_json"]) == list(range(1, 17))
+    assert {row["season"] for row in connection.execute(
+        "SELECT DISTINCT season FROM resource_origin_coverage"
+    ).fetchall()} == {3}
+    # 更正在资源库界面上看得见。
+    event = connection.execute(
+        "SELECT kind, detail FROM resource_classification_event ORDER BY created_at DESC"
+    ).fetchone()
+    assert event["kind"] == "auto"
+    assert "S03E01–E16" in event["detail"]
+    # 覆盖既然改了，第 1 季就再也选不中它。
+    catalog.classify_for_subscription(subscription)
+    assert catalog.structured_search(107371, "tv", 1, 1) == []
+    # 任务留在原地：重试只会把同一份 8.5 GB 的包再转一遍。
+    after = connection.execute(
+        "SELECT state, failure_code FROM pipeline_task WHERE id = ?", (task["id"],)
+    ).fetchone()
+    assert after["state"] == "failed"
+    assert after["failure_code"] == "file_not_matched"
+
+
+def test_v59_leaves_alone_the_packs_that_never_said_which_season(tmp_path):
+    """平铺的分享一个季号都不写，就不该被凭空判成某一季。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/v59-flat?password=1234"
+    catalog.ingest("pansou", "遮天 (2023) 更新至179集", url, source_key="pansou:v59-flat")
+    _failed_unmatched_task(connection, url, 1, [
+        {"name": "179 4K.mp4", "id": "f1"}, {"name": "180 4K.mp4", "id": "f2"},
+    ])
+    before = connection.execute(
+        "SELECT structured_season FROM resource_origin"
+    ).fetchone()["structured_season"]
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V59_VERSION,)
+        )
+        apply_v59(connection)
+    assert connection.execute(
+        "SELECT structured_season FROM resource_origin"
+    ).fetchone()["structured_season"] == before
+    assert connection.execute(
+        "SELECT COUNT(*) AS total FROM resource_classification_event"
+    ).fetchone()["total"] == 0

@@ -4,10 +4,11 @@ import unicodedata
 from typing import Any, Dict
 
 from app.config import DEFAULT_ORGANIZE_DEDUPE_RULE
+from app.domain import VIDEO_EXTENSIONS
 from app.services.pan115 import CloudFile, Pan115Client
 
 
-VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".flv", ".wmv", ".m2ts", ".ts", ".rmvb"}
+__all__ = ["VIDEO_EXTENSIONS"]
 
 
 _INVALID_COMPONENT_RE = re.compile(r"[\\/:*?\"<>|\x00-\x1f]+")

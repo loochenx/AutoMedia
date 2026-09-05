@@ -699,6 +699,21 @@ class ResourceCatalog:
         确认才是在谎报来源。
         """
 
+        with self.conn:
+            return self._record_observed_season_locked(share_hash, observed, detail)
+
+    def _record_observed_season_locked(
+        self,
+        share_hash: str,
+        observed: Dict[int, Sequence[int]],
+        detail: str,
+    ) -> bool:
+        """``record_observed_season`` 的正文，自己不开事务。
+
+        迁移的事务由 ``Database.run_migrations`` 持有（``apply()`` 里不能再写
+        ``with conn``），存量更正要走的是这一个入口。
+        """
+
         groups = {
             int(season): sorted({int(value) for value in episodes if int(value) > 0})
             for season, episodes in observed.items()
@@ -731,47 +746,46 @@ class ResourceCatalog:
         ]
         primary = min(groups)
         now = iso()
-        with self.conn:
-            for origin_id in origins:
-                self.conn.execute(
-                    """UPDATE resource_origin
-                          SET structured_season = ?, structured_episodes_json = ?,
-                              coverage_kind = ?
-                        WHERE id = ?""",
-                    (
-                        primary, json.dumps(groups[primary]),
-                        "episode" if groups[primary] else "season", origin_id,
-                    ),
-                )
-                self.conn.execute(
-                    "DELETE FROM resource_origin_coverage WHERE origin_id = ?", (origin_id,)
-                )
-                self.conn.executemany(
-                    """INSERT INTO resource_origin_coverage
-                       (origin_id, season, episode, coverage_kind, created_at)
-                       VALUES (?, ?, ?, ?, ?)""",
-                    [(origin_id, season, episode, kind, now) for season, episode, kind in rows],
-                )
-            for binding_id in bindings:
-                self.conn.execute(
-                    "DELETE FROM resource_episode_coverage WHERE binding_id = ?", (binding_id,)
-                )
-                self.conn.executemany(
-                    """INSERT INTO resource_episode_coverage
-                       (binding_id, season, episode, coverage_kind, created_at)
-                       VALUES (?, ?, ?, ?, ?)""",
-                    [(binding_id, season, episode, kind, now) for season, episode, kind in rows],
-                )
+        for origin_id in origins:
             self.conn.execute(
-                """INSERT INTO resource_classification_event
-                   (id, resource_id, binding_id, kind, detail, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
+                """UPDATE resource_origin
+                      SET structured_season = ?, structured_episodes_json = ?,
+                          coverage_kind = ?
+                    WHERE id = ?""",
                 (
-                    str(uuid.uuid4()), resource_id, bindings[0] if bindings else None,
-                    "auto", detail, now,
+                    primary, json.dumps(groups[primary]),
+                    "episode" if groups[primary] else "season", origin_id,
                 ),
             )
-            self._refresh_structured_profile_locked(resource_id)
+            self.conn.execute(
+                "DELETE FROM resource_origin_coverage WHERE origin_id = ?", (origin_id,)
+            )
+            self.conn.executemany(
+                """INSERT INTO resource_origin_coverage
+                   (origin_id, season, episode, coverage_kind, created_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                [(origin_id, season, episode, kind, now) for season, episode, kind in rows],
+            )
+        for binding_id in bindings:
+            self.conn.execute(
+                "DELETE FROM resource_episode_coverage WHERE binding_id = ?", (binding_id,)
+            )
+            self.conn.executemany(
+                """INSERT INTO resource_episode_coverage
+                   (binding_id, season, episode, coverage_kind, created_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                [(binding_id, season, episode, kind, now) for season, episode, kind in rows],
+            )
+        self.conn.execute(
+            """INSERT INTO resource_classification_event
+               (id, resource_id, binding_id, kind, detail, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (
+                str(uuid.uuid4()), resource_id, bindings[0] if bindings else None,
+                "auto", detail, now,
+            ),
+        )
+        self._refresh_structured_profile_locked(resource_id)
         return True
 
     def structured_search(

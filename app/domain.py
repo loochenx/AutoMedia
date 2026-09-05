@@ -5,6 +5,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, replace
 from enum import Enum
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from urllib.parse import (
     parse_qsl, unquote, unquote_plus, urlencode, urlsplit, urlunsplit,
@@ -1548,6 +1549,46 @@ class EpisodeFileMatcher:
                 elif current == best:
                     winners.append((season, episode))
         return winners[0] if len(winners) == 1 else None
+
+
+# 视频扩展名原本住在 ``app/services/organizer.py``，那个模块要 import
+# ``pan115``，而 ``pan115`` 又 import 本模块——判据要给引擎和迁移共用，只能
+# 落到最底下这一层。``organizer`` 仍旧导出同名常量，调用方一处不用改。
+VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".flv", ".wmv", ".m2ts", ".ts", ".rmvb"}
+
+OBSERVED_SEASON_SCAN = 20
+
+
+def observed_season_from_files(
+    files: Sequence[Dict[str, Any]], exclude_season: int
+) -> Optional[Tuple[int, List[int]]]:
+    """包里的文件自称第几季——众口一词、且不是 ``exclude_season``，才算数。
+
+    判据只用文件名，不用整条路径：临时目录名里带着 ``(2020)``、
+    ``{tmdb-107371}`` 这类数字，喂进去只会凭空造出季集号。
+
+    ``EpisodeFileMatcher.identify`` 对「第 174 集」这种不写季号的名字会回
+    None（每一季得分相同，说不清），所以平铺的分享不会误报成某一季。
+
+    引擎在转存收尾时调它，v59 迁移在存量的失败任务上也调它——同一份判据，
+    不能有两套。
+    """
+
+    seasons: Dict[int, Set[int]] = {}
+    for item in files:
+        name = Path(item.get("path") or item.get("name") or "").name
+        if Path(name).suffix.lower() not in VIDEO_EXTENSIONS:
+            continue
+        identified = EpisodeFileMatcher.identify(name, range(1, OBSERVED_SEASON_SCAN + 1))
+        if identified:
+            seasons.setdefault(identified[0], set()).add(identified[1])
+    if len(seasons) != 1:
+        return None
+    season, episodes = next(iter(seasons.items()))
+    if season == int(exclude_season or 0):
+        return None
+    return season, sorted(episodes)
+
 
 
 def library_status(

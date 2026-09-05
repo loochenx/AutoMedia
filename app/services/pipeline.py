@@ -16,6 +16,7 @@ from app.domain import (
     link_captions,
     normalize_share_url,
     normalize_title,
+    observed_season_from_files,
     parse_download_link_structure,
     parse_resource_structure,
     resource_access_code,
@@ -88,9 +89,6 @@ TRANSFER_RECEIVE_MAX_CHECKS = 45
 # 秒一轮远在预算内。
 TRANSFER_DISCOVERY_POLL_SECONDS = 120
 TRANSFER_STABILITY_POLL_SECONDS = 30
-# 一集也对不上时，回头问问包里的文件自己是第几季。上界给到 20 是因为
-# EpisodeFileMatcher.identify 要逐季打分，而没有哪个发布组切到第 20 季往上。
-_OBSERVED_SEASON_SCAN = 20
 
 
 def parse_iso(value: Optional[str]) -> Optional[datetime]:
@@ -2571,29 +2569,11 @@ class PipelineEngine:
     ) -> Optional[Tuple[int, List[int]]]:
         """包里的文件自称第几季——众口一词、且不是本任务那一季，才算数。
 
-        判据只用文件名，不用整条路径：临时目录名里带着 ``(2020)``、
-        ``{tmdb-107371}`` 这类数字，喂进去只会凭空造出季集号。
-
-        ``identify`` 对「第 174 集」这种不写季号的名字会回 None（每一季得分相
-        同，说不清），所以平铺的分享不会误报成某一季，那一档仍旧走原来的文案。
+        判据本身在 ``domain.observed_season_from_files``：存量那批已经失败的
+        任务要靠迁移补记同一件事，两边不能各判各的。
         """
 
-        seasons: Dict[int, Set[int]] = {}
-        for item in files:
-            name = Path(item.get("path") or item["name"]).name
-            if Path(name).suffix.lower() not in VIDEO_EXTENSIONS:
-                continue
-            identified = EpisodeFileMatcher.identify(
-                name, range(1, _OBSERVED_SEASON_SCAN + 1)
-            )
-            if identified:
-                seasons.setdefault(identified[0], set()).add(identified[1])
-        if len(seasons) != 1:
-            return None
-        season, episodes = next(iter(seasons.items()))
-        if season == int(task["season"] or 0):
-            return None
-        return season, sorted(episodes)
+        return observed_season_from_files(files, int(task["season"] or 0))
 
     def _select_discovered_file(
         self,
