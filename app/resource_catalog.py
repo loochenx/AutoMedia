@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 import uuid
 from datetime import datetime, timedelta
@@ -44,6 +45,31 @@ logger = logging.getLogger("resource_catalog")
 PERMANENT_SHARE_CODES = frozenset(
     {"share_expired", "share_cancelled", "share_unavailable_confirmed"}
 )
+
+
+EVIDENCE_LABEL_PREFIX_RE = re.compile(r"^\s*(?:名称|資源名稱|资源名称)\s*[:：]\s*")
+EVIDENCE_LABEL_LIMIT = 48
+
+
+def evidence_label(title: Optional[str]) -> str:
+    """季号对照的证据卡上给人看的那一行。
+
+    ``resource_origin.title`` 存的是整条 TG 原文——往下翻是简介、几家网盘的
+    分享链接和提取码。证据要写进 ``season_alias.evidence_json`` 再渲染到订阅
+    详情页，把原文照搬过去等于给分享码开了第二个落点。这里只留第一行、砍掉
+    链接起点之后的一切，够认出是哪份资源就行。
+    """
+
+    first_line = str(title or "").splitlines()[0] if title else ""
+    first_line = EVIDENCE_LABEL_PREFIX_RE.sub("", first_line)
+    for marker in ("http://", "https://", "magnet:", "ed2k:"):
+        index = first_line.lower().find(marker)
+        if index >= 0:
+            first_line = first_line[:index]
+    first_line = first_line.strip()
+    if len(first_line) > EVIDENCE_LABEL_LIMIT:
+        first_line = first_line[:EVIDENCE_LABEL_LIMIT].rstrip() + "…"
+    return first_line
 
 
 def _query_hash(query: str, media_kind: str, season: int) -> str:
@@ -602,7 +628,7 @@ class ResourceCatalog:
                     continue
                 kept.append({
                     "origin_id": source["origin_id"],
-                    "title": source["title"],
+                    "title": evidence_label(source["title"]),
                     "published_at": source["published_at"],
                     "season": season,
                     "episodes": episodes,

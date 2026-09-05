@@ -27,8 +27,12 @@ from app.migrations.v59_observed_season_backfill import (
     VERSION as V59_VERSION,
     apply as apply_v59,
 )
+from app.migrations.v61_season_alias_evidence_label import (
+    VERSION as V61_VERSION,
+    apply as apply_v61,
+)
 from app.pipeline_store import PipelineStore, iso
-from app.resource_catalog import ResourceCatalog
+from app.resource_catalog import ResourceCatalog, evidence_label
 from app.services.season_alias import AliasCandidate, SeasonAliasStore
 from app.services.pansou import ResourceHit
 
@@ -1628,3 +1632,66 @@ def test_the_evidence_for_an_alias_only_counts_this_show_s_own_segment(tmp_path)
     assert [row["episodes"] for row in evidence] == [[59]]
     # 遮天那 119 集属于遮天，不属于一念永恒的第 3 季。
     assert catalog.declared_seasons(subscription) == {3: 1}
+
+
+def test_the_evidence_label_stops_at_the_first_share_link(tmp_path):
+    """证据要写进 season_alias 再渲染到页面上，原文里的分享链接不能跟过去。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "telegram",
+        "名称：一念永恒 S03E49\n\n描述：轰动皇城\n夸克：https://pan.quark.cn/s/abcdef\n"
+        "百度：https://pan.baidu.com/s/1ISJ?pwd=Yu66",
+        "https://115.com/s/alias-label", source_key="tg:alias-label",
+        published_at="2025-05-13T10:00:00",
+    )
+    subscription = {
+        "id": "sub-alias-label", "tmdb_id": 107371, "kind": "tv",
+        "title": "一念永恒", "season": 1, "aliases": "", "enabled": True,
+    }
+    evidence = catalog.alias_evidence(subscription, 3)
+    assert [row["title"] for row in evidence] == ["一念永恒 S03E49"]
+
+
+def test_an_evidence_label_keeps_a_plain_title_whole():
+    """没有链接、也不算长的标题原样留着，别把能认人的信息也砍掉。"""
+
+    assert evidence_label("一念永恒S03E59+遮天119") == "一念永恒S03E59+遮天119"
+    assert evidence_label(None) == ""
+    assert evidence_label("名称: 遮天 EP121+紫川S02E04") == "遮天 EP121+紫川S02E04"
+
+
+def test_v61_scrubs_the_share_links_already_written_into_the_evidence(tmp_path):
+    """v60 之后写下的那几行证据，链接得跟着一起收窄。"""
+
+    connection = database(tmp_path)
+    aliases = SeasonAliasStore(connection)
+    aliases.record(107371, 3, {
+        "candidate": AliasCandidate(1, 106, 59, "剧集组第 3 段"),
+        "state": "active",
+        "reason": "对上了",
+        "alternatives": [],
+        "matches": [
+            {"title": "名称：一念永恒 S03E49\n\n夸克：https://pan.quark.cn/s/abcdef",
+             "publisherEpisode": 49, "days": 1},
+            {"title": "一念永恒S03E59+遮天119", "publisherEpisode": 59, "days": 1},
+        ],
+    })
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V61_VERSION,)
+        )
+        apply_v61(connection)
+
+    evidence = json.loads(connection.execute(
+        "SELECT evidence_json FROM season_alias"
+    ).fetchone()["evidence_json"])
+    assert [match["title"] for match in evidence["matches"]] == [
+        "一念永恒 S03E49", "一念永恒S03E59+遮天119",
+    ]
+    # 判定本身一个字不动。
+    row = connection.execute(
+        "SELECT state, episode_offset, applied_at FROM season_alias"
+    ).fetchone()
+    assert (row["state"], row["episode_offset"], row["applied_at"]) == ("active", 106, None)
