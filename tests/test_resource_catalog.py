@@ -35,6 +35,10 @@ from app.migrations.v62_drop_pending_aliases_from_loose_evidence import (
     VERSION as V62_VERSION,
     apply as apply_v62,
 )
+from app.migrations.v64_origin_observed_coverage import (
+    VERSION as V64_VERSION,
+    apply as apply_v64,
+)
 from app.pipeline_store import PipelineStore, iso
 from app.resource_catalog import ResourceCatalog, evidence_label
 from app.services.season_alias import AliasCandidate, AliasSegment, SeasonAliasStore
@@ -1567,6 +1571,268 @@ def test_v59_leaves_alone_the_packs_that_never_said_which_season(tmp_path):
     assert connection.execute(
         "SELECT structured_season FROM resource_origin"
     ).fetchone()["structured_season"] == before
+    assert connection.execute(
+        "SELECT COUNT(*) AS total FROM resource_classification_event"
+    ).fetchone()["total"] == 0
+
+
+def _eternal_subscription(identifier="sub-observed"):
+    return {
+        "id": identifier, "tmdb_id": 107371, "kind": "tv",
+        "title": "一念永恒", "season": 1, "aliases": "", "enabled": True,
+    }
+
+
+def test_a_reingest_no_longer_wipes_what_the_files_said(tmp_path):
+    """同一份分享再被发现一次，观测结论不能跟着标题解析一起被重置。
+
+    生产现场：止血把《一念永恒 (2020) 更新至16集》更正成第 3 季，PanSou 隔天又
+    发现同一个分享，``ingest`` 的 upsert 把 ``structured_season`` 整列按标题重写，
+    第 3 季被碾回兜底的第 1 季，16 条任务把同一份 8.5 GB 又转了一遍。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/observed-sticks?password=1234"
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url,
+        source_key="pansou:sticks", access_code="1234",
+    )
+    subscription = _eternal_subscription()
+    assert catalog.classify_for_subscription(subscription) == 1
+
+    assert catalog.record_observed_season(
+        resource_share_hash(url), {3: list(range(1, 17))},
+        "转存完成后，包里是第 3 季（S03E01–E16），本任务要第 1 季第 1 集",
+    ) is True
+
+    # 标题一个字都没变，解析照旧兜底到第 1 季——但观测压在它上面。
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url,
+        source_key="pansou:sticks", access_code="1234",
+    )
+    origin = connection.execute(
+        """SELECT structured_season, observed_source, observed_coverage_json
+             FROM resource_origin"""
+    ).fetchone()
+    assert origin["structured_season"] == 3
+    assert origin["observed_source"] == "transfer_files"
+    assert json.loads(origin["observed_coverage_json"]) == [
+        {"season": 3, "episodes": list(range(1, 17))}
+    ]
+    assert {row["season"] for row in connection.execute(
+        "SELECT DISTINCT season FROM resource_origin_coverage"
+    ).fetchall()} == {3}
+    catalog.classify_for_subscription(subscription)
+    assert catalog.structured_search(107371, "tv", 1, 1) == []
+
+
+def test_another_channel_posting_the_same_share_inherits_the_correction(tmp_path):
+    """换个频道再发一次同一份分享，新 origin 不能带着错季号重新上岗。
+
+    生产库里 ``tg:QukanMovie`` 就是这样加进来的：新 origin 天生带着标题解析的
+    第 1 季，第 1 季的订阅立刻又认下了这份包。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/observed-second-channel?password=1234"
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url,
+        source_key="pansou:chan-a", source_name="频道 A", access_code="1234",
+    )
+    assert catalog.record_observed_season(
+        resource_share_hash(url), {3: list(range(1, 17))}, "包里是第 3 季",
+    ) is True
+
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url,
+        source_key="pansou:chan-b", source_name="频道 B", access_code="1234",
+    )
+    seasons = [
+        row["structured_season"] for row in connection.execute(
+            "SELECT structured_season FROM resource_origin ORDER BY source_key"
+        ).fetchall()
+    ]
+    assert seasons == [3, 3]
+    assert {row["season"] for row in connection.execute(
+        "SELECT DISTINCT season FROM resource_origin_coverage"
+    ).fetchall()} == {3}
+    assert catalog.classify_for_subscription(_eternal_subscription()) == 0
+
+
+def test_a_mixed_pack_keeps_its_own_segments_when_a_transfer_disagrees(tmp_path):
+    """带分段的混合包不压观测——观测的是整包，压上去就是替别人认领集号。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115.com/s/observed-mixed"
+    catalog.ingest(
+        "telegram", "灵笼S02E11+龙族S02E04+沧元图S02E65", url,
+        source_key="tg:observed-mixed",
+    )
+    before = connection.execute(
+        "SELECT structured_season, structured_works_json FROM resource_origin"
+    ).fetchone()
+
+    assert catalog.record_observed_season(
+        resource_share_hash(url), {2: [4, 11, 65]}, "包里是第 2 季",
+    ) is False
+
+    after = connection.execute(
+        "SELECT structured_season, structured_works_json FROM resource_origin"
+    ).fetchone()
+    assert after["structured_season"] == before["structured_season"]
+    assert after["structured_works_json"] == before["structured_works_json"]
+
+
+def test_the_same_correction_is_only_written_down_once(tmp_path):
+    """一份包失败几条任务就报几次，同一句话记一次就够了。
+
+    生产库里这句话攒了 32 行——两轮各 16 条任务，一字不差。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/observed-once?password=1234"
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url, source_key="pansou:once",
+    )
+    detail = "转存完成后，包里是第 3 季（S03E01–E16），本任务要第 1 季第 1 集"
+    for _ in range(3):
+        assert catalog.record_observed_season(
+            resource_share_hash(url), {3: list(range(1, 17))}, detail,
+        ) is True
+    assert connection.execute(
+        """SELECT COUNT(*) AS total FROM resource_classification_event
+            WHERE detail = ?""", (detail,),
+    ).fetchone()["total"] == 1
+
+
+def test_an_observed_season_reaches_the_subscription_through_the_mapping(tmp_path):
+    """包里写着 S03E01，对照说 S03 就是 TMDB S01 第 107 集起——两件事要连起来。
+
+    标题只写「更新至16集」，季号得靠转存回来的文件名才说得清；说清之后还要过一遍
+    发布组季号对照，订阅要的 TMDB 第 107 集才找得到源。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/observed-alias?password=1234"
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url,
+        source_key="pansou:observed-alias", access_code="1234",
+    )
+    subscription = _eternal_subscription("sub-observed-alias")
+    store = SeasonAliasStore(connection)
+    store.record(107371, 3, {
+        "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段「质子篇」"),
+        "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
+    })
+    store.set_applied(107371, 3, True)
+
+    # 还没观测之前，这份包自称第 1 季，对照根本轮不到它头上。
+    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.structured_search(107371, "tv", 1, 107) == []
+
+    assert catalog.record_observed_season(
+        resource_share_hash(url), {3: list(range(1, 17))}, "包里是第 3 季",
+    ) is True
+    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.structured_search(107371, "tv", 1, 107)
+    assert catalog.structured_search(107371, "tv", 1, 122)
+    assert catalog.structured_search(107371, "tv", 1, 1) == []
+
+    # 再被发现一次也还在——这才是这次修的东西。
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url,
+        source_key="pansou:observed-alias", access_code="1234",
+    )
+    catalog.classify_for_subscription(subscription)
+    assert catalog.structured_search(107371, "tv", 1, 107)
+
+
+def test_v64_puts_back_the_correction_that_reingest_had_wiped(tmp_path):
+    """v59 的更正被碾掉了，v64 直接从转存清单重算，这次存得住。
+
+    那 16 条任务后来被重试过，``transfer_job_id`` 换成了新的空单，v59 那条
+    「失败任务 join 转存单」的查询因此一条都找不到。v64 改成直接扫
+    ``transfer_job`` 自己的清单。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/v64-eternal?password=1234"
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url,
+        source_key="pansou:v64", access_code="1234",
+    )
+    subscription = _eternal_subscription("sub-backfill")
+    assert catalog.classify_for_subscription(subscription) == 1
+    task = _failed_unmatched_task(connection, url, 1, [
+        {"name": f"一念永恒.S03E{number:02d}.1080p.mp4", "id": f"f{number}"}
+        for number in range(1, 17)
+    ])
+    with connection:
+        connection.execute(
+            """UPDATE pipeline_task SET transfer_job_id = NULL,
+                   failure_code = 'share_receive_rejected'"""
+        )
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V59_VERSION,)
+        )
+        apply_v59(connection)
+    assert connection.execute(
+        "SELECT structured_season FROM resource_origin"
+    ).fetchone()["structured_season"] == 1
+
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V64_VERSION,)
+        )
+        apply_v64(connection)
+
+    origin = connection.execute(
+        "SELECT structured_season, observed_coverage_json FROM resource_origin"
+    ).fetchone()
+    assert origin["structured_season"] == 3
+    assert json.loads(origin["observed_coverage_json"]) == [
+        {"season": 3, "episodes": list(range(1, 17))}
+    ]
+    catalog.classify_for_subscription(subscription)
+    assert catalog.structured_search(107371, "tv", 1, 1) == []
+    # 任务留在原地：重试只会把同一份 8.5 GB 的包再转一遍。
+    after = connection.execute(
+        "SELECT state, failure_code FROM pipeline_task WHERE id = ?", (task["id"],)
+    ).fetchone()
+    assert after["state"] == "failed"
+    assert after["failure_code"] == "share_receive_rejected"
+
+
+def test_v64_leaves_alone_the_packs_whose_files_agree_with_the_title(tmp_path):
+    """文件名和资源库记的是同一季，就什么都别动。
+
+    生产库上 71 份有转存清单的分享里，只有一念永恒这一份对不上。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/v64-agree?password=1234"
+    catalog.ingest("pansou", "测试剧 S02E01-E03", url, source_key="pansou:v64-agree")
+    _failed_unmatched_task(connection, url, 2, [
+        {"name": f"测试剧.S02E{number:02d}.mp4", "id": f"f{number}"}
+        for number in range(1, 4)
+    ])
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V64_VERSION,)
+        )
+        apply_v64(connection)
+    origin = connection.execute(
+        "SELECT structured_season, observed_coverage_json FROM resource_origin"
+    ).fetchone()
+    assert origin["structured_season"] == 2
+    assert origin["observed_coverage_json"] is None
     assert connection.execute(
         "SELECT COUNT(*) AS total FROM resource_classification_event"
     ).fetchone()["total"] == 0

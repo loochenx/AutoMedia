@@ -15,6 +15,8 @@ from app.domain import (
     has_auto_exclusion,
     normalize_share_url,
     normalize_title,
+    observed_coverage,
+    observed_coverage_json,
     origin_works,
     origin_works_json,
     parse_download_link_structure,
@@ -335,6 +337,9 @@ class ResourceCatalog:
                 ),
             )
             self._replace_origin_coverage_locked(origin_id, structure)
+            # 解析刚刚又跑了一遍。这份分享要是已经被转存回来的文件打过脸，观测
+            # 结论必须重新压上去，否则同一个包每被 PanSou 发现一次就复活一次。
+            self._apply_observed_coverage_locked(resource_id)
             self._refresh_structured_profile_locked(resource_id)
         return resource_id, origin_id
 
@@ -894,9 +899,8 @@ class ResourceCatalog:
         一集也对不上，16 个任务一起 ``file_not_matched``。
 
         转存完成后的文件名是比标题硬得多的证据——那是包自己写的名字。所以这里
-        以它为准重写覆盖。**必须落到 origin 覆盖上**：``classify_for_subscription``
-        读的是 ``_origin_coverage_groups``，只改 binding 会被下一次分类按 origin
-        上那个错季号重新写回来。
+        以它为准，先存进 ``observed_coverage_json``，再由
+        ``_apply_observed_coverage_locked`` 压到解析结果上。
 
         binding 本身不动。资源确实是这部剧，错的只是季号；把 binding 标成人工
         确认才是在谎报来源。
@@ -910,6 +914,8 @@ class ResourceCatalog:
         share_hash: str,
         observed: Dict[int, Sequence[int]],
         detail: str,
+        *,
+        source: str = "transfer_files",
     ) -> bool:
         """``record_observed_season`` 的正文，自己不开事务。
 
@@ -930,18 +936,82 @@ class ResourceCatalog:
         if not item:
             return False
         resource_id = str(item["id"])
+        now = iso()
+        self.conn.execute(
+            """UPDATE resource_origin
+                  SET observed_coverage_json = ?, observed_at = ?, observed_source = ?
+                WHERE resource_id = ?""",
+            (observed_coverage_json(groups), now, source, resource_id),
+        )
+        if not self._apply_observed_coverage_locked(resource_id):
+            return False
+        # 同一份包每失败一条任务就报一次，16 条任务写 16 行一模一样的话，重来一轮
+        # 再写 16 行。生产库里已经攒了 32 行同样的话。同一句记一次就够了。
+        seen = self.conn.execute(
+            """SELECT 1 FROM resource_classification_event
+                WHERE resource_id = ? AND kind = 'auto' AND detail = ? LIMIT 1""",
+            (resource_id, detail),
+        ).fetchone()
+        if not seen:
+            binding = self.conn.execute(
+                "SELECT id FROM resource_media_binding WHERE resource_id = ? LIMIT 1",
+                (resource_id,),
+            ).fetchone()
+            self.conn.execute(
+                """INSERT INTO resource_classification_event
+                   (id, resource_id, binding_id, kind, detail, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    str(uuid.uuid4()), resource_id,
+                    str(binding["id"]) if binding else None, "auto", detail, now,
+                ),
+            )
+        self._refresh_structured_profile_locked(resource_id)
+        return True
+
+    def _apply_observed_coverage_locked(self, resource_id: str) -> bool:
+        """把观测到的季集压回标题解析的结果上。
+
+        解析每次重新入库都会重跑，观测一份分享只发生一次。原先两边共用
+        ``structured_season`` 这一组列，于是 PanSou 再发现一次同一个分享，
+        ``ingest`` 的 upsert 就把观测碾回标题里那个兜底的第 1 季——生产库里
+        一念永恒的更正被碾掉两次，同一份 8.5 GB 转了三轮，第三轮才被 115 挡下。
+        另一个频道转发同一个分享时更直接：新 origin 天生就带着错的季号。
+
+        所以观测另存一列，入库收尾时再压回去，顺带补给同一份分享后来新增的
+        origin。**必须落到 origin 覆盖上**：``classify_for_subscription`` 读的是
+        ``_origin_coverage_groups``，只改 binding 会被下一次分类按 origin 上那个
+        错季号重新写回来。
+
+        带分段的混合包不压：观测的是整包，压回去等于把别的作品的集号又算到这部
+        剧头上，正是分段要修掉的那件事。
+        """
+
+        stored = self.conn.execute(
+            """SELECT observed_coverage_json FROM resource_origin
+                WHERE resource_id = ? AND observed_coverage_json IS NOT NULL
+                ORDER BY observed_at DESC LIMIT 1""",
+            (resource_id,),
+        ).fetchone()
+        if not stored:
+            return False
+        groups = observed_coverage(stored["observed_coverage_json"])
+        if not groups:
+            return False
         origins = [
             str(row["id"]) for row in self.conn.execute(
-                "SELECT id FROM resource_origin WHERE resource_id = ?", (resource_id,)
+                """SELECT id FROM resource_origin
+                    WHERE resource_id = ? AND COALESCE(structured_works_json, '') = ''""",
+                (resource_id,),
             ).fetchall()
         ]
+        if not origins:
+            return False
         bindings = [
             str(row["id"]) for row in self.conn.execute(
                 "SELECT id FROM resource_media_binding WHERE resource_id = ?", (resource_id,)
             ).fetchall()
         ]
-        if not origins:
-            return False
         rows = [
             (season, episode, "episode" if numbers else "season")
             for season, numbers in sorted(groups.items())
@@ -979,16 +1049,6 @@ class ResourceCatalog:
                    VALUES (?, ?, ?, ?, ?)""",
                 [(binding_id, season, episode, kind, now) for season, episode, kind in rows],
             )
-        self.conn.execute(
-            """INSERT INTO resource_classification_event
-               (id, resource_id, binding_id, kind, detail, created_at)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (
-                str(uuid.uuid4()), resource_id, bindings[0] if bindings else None,
-                "auto", detail, now,
-            ),
-        )
-        self._refresh_structured_profile_locked(resource_id)
         return True
 
     def structured_search(

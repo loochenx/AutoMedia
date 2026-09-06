@@ -1212,6 +1212,52 @@ def origin_works(value: Optional[str]) -> List[Dict[str, Any]]:
     return works
 
 
+def observed_coverage_json(groups: Dict[int, Sequence[int]]) -> str:
+    """转存回来的文件写着的季集，存进 ``resource_origin.observed_coverage_json``。
+
+    单独存一列，而不是就地改 ``structured_season``：解析每次重新入库都重跑，
+    观测一份分享只发生一次，挤在同一组列里抢，观测必然被碾掉。
+    """
+
+    return json.dumps(
+        [
+            {
+                "season": int(season),
+                "episodes": sorted({int(number) for number in episodes if int(number) > 0}),
+            }
+            for season, episodes in sorted(groups.items())
+            if int(season) > 0
+        ],
+        ensure_ascii=False,
+    )
+
+
+def observed_coverage(value: Optional[str]) -> Dict[int, List[int]]:
+    """读回观测结果。写坏了就当没观测过，退回解析那条路，别让入库整个停下来。"""
+
+    try:
+        parsed = json.loads(value or "null")
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(parsed, list):
+        return {}
+    groups: Dict[int, List[int]] = {}
+    for entry in parsed:
+        if not isinstance(entry, dict):
+            return {}
+        try:
+            season = int(entry.get("season") or 0)
+            episodes = sorted({
+                int(number) for number in entry.get("episodes") or []
+                if int(number) > 0
+            })
+        except (TypeError, ValueError):
+            return {}
+        if season > 0:
+            groups[season] = episodes
+    return groups
+
+
 def parse_download_link_structure(value: str, url: str) -> ResourceStructure:
     """Structure of the one file an offline-download link posted in *value* holds.
 
