@@ -79,6 +79,12 @@ root_logger.addHandler(log_buffer_handler)
 # but never persist routine URLs that may contain API keys.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
+# MTProto 的长连接本来就会被对端定期掐掉再重连，Telethon 每次都记一条 WARNING
+# 「Server closed the connection」。这一个 logger 占了落盘 WARNING 的 97%
+# （4768/4927），运行日志翻十屏都是它，真出事的那几条根本看不见。压到 ERROR：
+# 掉线本身不是故障，真连不上会以同步作业的失败码和堆栈的形式浮上来，
+# ``telethon.network.mtprotosender`` 也留在 WARNING 上没动。
+logging.getLogger("telethon.network.connection.connection").setLevel(logging.ERROR)
 logger = logging.getLogger("main")
 
 
