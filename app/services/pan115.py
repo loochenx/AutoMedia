@@ -7,8 +7,8 @@ import hashlib
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable, List, Dict, Any, Optional, Sequence, Tuple
-from urllib.parse import urlparse, parse_qs
-from app.domain import download_link_hash
+from urllib.parse import parse_qs
+from app.domain import download_link_hash, safe_urlsplit
 from app.services import pan115_cipher
 from app.services.pan115_guard import (
     Pan115CircuitOpenError,
@@ -1140,7 +1140,7 @@ class Pan115Client:
     @staticmethod
     def _share_api_base(url: str = "") -> str:
         """Use the same API host as a CDN share page when possible."""
-        host = urlparse(url or "").netloc.lower()
+        host = safe_urlsplit(url or "").netloc.lower()
         if host == "115cdn.com" or host.endswith(".115cdn.com"):
             return "https://115cdn.com/webapi"
         return "https://webapi.115.com"
@@ -1525,7 +1525,7 @@ class Pan115Client:
 
     @staticmethod
     def _share_credentials(url: str) -> tuple[str, str]:
-        parsed = urlparse(url)
+        parsed = safe_urlsplit(url)
         if parsed.scheme.lower() == "code115":
             share_code = (parsed.netloc or parsed.path).strip("/")
         else:
@@ -1592,7 +1592,7 @@ class Pan115Client:
         file_ids: Optional[Sequence[str]] = None,
     ):
         # Check if 115 share URL
-        parsed = urlparse(url)
+        parsed = safe_urlsplit(url)
         netloc_lower = parsed.netloc.lower()
         is_code_link = parsed.scheme.lower() == "code115"
         is_115_share = is_code_link or (

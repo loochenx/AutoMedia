@@ -8,7 +8,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from urllib.parse import (
-    parse_qsl, unquote, unquote_plus, urlencode, urlsplit, urlunsplit,
+    SplitResult, parse_qsl, unquote, unquote_plus, urlencode, urlsplit,
+    urlunsplit,
 )
 
 
@@ -60,6 +61,43 @@ _115_SHARE_HOSTS = {
 }
 
 
+def safe_urlsplit(value: Any) -> SplitResult:
+    """``urlsplit`` 不会抛异常的那一版。
+
+    我们喂给它的「URL」几乎全是从别人的帖子里正则抠出来的，本来就不保证合法。
+    而 ``urlsplit`` 见到 netloc 里有方括号就当 IPv6 地址校验，不合格直接抛
+    ``ValueError``——偏偏中文资源圈的 ed2k 链接几乎都长成
+    ``ed2k://|file|[某某字幕组]片名.mkv|...|/``，字幕组名就写在方括号里，而
+    ``//`` 后面到第一个 ``/`` 之间的东西全被当成 netloc。
+
+    2026-09-06 为这件事付出的代价：LEO 频道的增量同步撞上这样一条消息，异常
+    一路冒到 ``_sync_channel`` 外面，整个频道的索引被钉在同一条消息上二十小时，
+    重试六次全败。解析不出来的链接就是解析不出来，返回空的各段，调用方现有的
+    「这不是我要的链接」分支自然会接住它。
+    """
+
+    try:
+        return urlsplit(str(value or ""))
+    except ValueError:
+        return SplitResult("", "", "", "", "")
+
+
+_URL_SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*):")
+
+
+def url_scheme(value: Any) -> str:
+    """链接的协议名。
+
+    协议写在第一个冒号之前，读它不需要整条 URL 合法——而 ed2k 链接偏偏经常不
+    合法（见 :func:`safe_urlsplit`）。走 ``safe_urlsplit`` 的话，一条
+    ``ed2k://|file|[字幕组]…`` 会因为解析失败被当成 115 分享去转存，那是比
+    抛异常更糟的结局。
+    """
+
+    match = _URL_SCHEME_RE.match(str(value or "").strip())
+    return match.group(1).lower() if match else ""
+
+
 def _coerce_known_115_url(value: str) -> str:
     raw = (value or "").strip()
     if raw.startswith("//"):
@@ -68,10 +106,7 @@ def _coerce_known_115_url(value: str) -> str:
         candidate = "https://" + raw
     else:
         return raw
-    try:
-        host = (urlsplit(candidate).hostname or "").lower()
-    except ValueError:
-        return raw
+    host = (safe_urlsplit(candidate).hostname or "").lower()
     return candidate if host in _115_SHARE_HOSTS else raw
 
 
@@ -229,7 +264,7 @@ def normalize_title(value: str) -> str:
 def normalize_resource_url(value: str) -> str:
     raw = _coerce_known_115_url(value)
     try:
-        parts = urlsplit(raw)
+        parts = safe_urlsplit(raw)
         if not parts.scheme:
             return raw
         if parts.scheme.lower() in {"ed2k", "magnet"}:
@@ -251,7 +286,7 @@ def normalize_share_url(value: str) -> str:
     """Return the stable identity of a cloud share, excluding its access code."""
     raw = _coerce_known_115_url(value)
     try:
-        parts = urlsplit(raw)
+        parts = safe_urlsplit(raw)
         if not parts.scheme:
             return raw
         if parts.scheme.lower() in {"ed2k", "magnet"}:
@@ -282,7 +317,7 @@ def is_115_share(value: str, *, allow_code115: bool = False) -> bool:
     accept the ``code115:`` deep link pass ``allow_code115=True``.
     """
     try:
-        parts = urlsplit((value or "").strip())
+        parts = safe_urlsplit((value or "").strip())
     except ValueError:
         return False
     if allow_code115 and parts.scheme.lower() == "code115":
@@ -305,8 +340,8 @@ def preferred_share_url(current: str, incoming: str) -> str:
     current_clean = normalize_share_url(current)
     incoming_clean = normalize_share_url(incoming)
     try:
-        current_host = (urlsplit(current_clean).hostname or "").lower()
-        incoming_host = (urlsplit(incoming_clean).hostname or "").lower()
+        current_host = (safe_urlsplit(current_clean).hostname or "").lower()
+        incoming_host = (safe_urlsplit(incoming_clean).hostname or "").lower()
     except ValueError:
         return current_clean or incoming_clean
     if not current_clean:
@@ -319,8 +354,8 @@ def preferred_share_url(current: str, incoming: str) -> str:
         "115p.com", "www.115p.com", "anxia.com", "www.anxia.com",
     }
     if current_host in legacy_hosts and current_host != "115cdn.com":
-        return urlunsplit(("https", "115cdn.com", urlsplit(current_clean).path,
-                           urlsplit(current_clean).query, ""))
+        return urlunsplit(("https", "115cdn.com", safe_urlsplit(current_clean).path,
+                           safe_urlsplit(current_clean).query, ""))
     if incoming_host in {"115cdn.com", "www.115cdn.com", "115cdn.cn", "www.115cdn.cn"}:
         if current_host not in {"115cdn.com", "www.115cdn.com", "115cdn.cn", "www.115cdn.cn"}:
             return incoming_clean
@@ -333,29 +368,28 @@ def resource_share_hash(value: str) -> str:
         # 115.com and 115cdn.com are aliases for one share.  Keeping the
         # hostname in the identity created duplicate resources and made an
         # otherwise valid CDN share appear as a different candidate.
-        parts = urlsplit(clean)
+        parts = safe_urlsplit(clean)
         query = urlencode(sorted(parse_qsl(parts.query, keep_blank_values=True)))
         identity = f"115:{parts.path.rstrip('/')}?{query}"
         return hashlib.sha256(identity.encode("utf-8")).hexdigest()
-    if (urlsplit(clean).scheme or "").lower() == "code115":
-        parts = urlsplit(clean)
+    if (safe_urlsplit(clean).scheme or "").lower() == "code115":
+        parts = safe_urlsplit(clean)
         identity = f"115:{(parts.netloc or parts.path).strip('/')}"
         return hashlib.sha256(identity.encode("utf-8")).hexdigest()
     return hashlib.sha256(clean.encode("utf-8")).hexdigest()
 
 
 def resource_access_code(value: str) -> Optional[str]:
-    try:
-        pairs = parse_qsl(urlsplit(_coerce_known_115_url(value)).query, keep_blank_values=True)
-    except ValueError:
-        return None
+    pairs = parse_qsl(
+        safe_urlsplit(_coerce_known_115_url(value)).query, keep_blank_values=True
+    )
     keys = {"password", "pwd", "passcode", "code", "access_code", "accesscode", "p"}
     return next((item.strip() for key, item in pairs if key.lower() in keys and item.strip()), None)
 
 
 def transfer_type_for_url(value: str) -> str:
     """Return the safe 115 ingestion mode for a resource URL."""
-    scheme = (urlsplit(str(value or "")).scheme or "").lower()
+    scheme = url_scheme(value)
     if scheme == "ed2k":
         return "ed2k"
     if scheme == "magnet":
@@ -373,7 +407,7 @@ def download_link_filename(value: str) -> Optional[str]:
     """
 
     raw = str(value or "").strip()
-    scheme = (urlsplit(raw).scheme or "").lower()
+    scheme = url_scheme(raw)
     if scheme == "ed2k":
         # ed2k://|file|<name>|<size>|<hash>|/ -- the name is the third field
         # and may itself contain spaces, apostrophes and dots.
@@ -382,7 +416,7 @@ def download_link_filename(value: str) -> Optional[str]:
             return unquote(parts[2]).strip() or None
         return None
     if scheme == "magnet":
-        for key, item in parse_qsl(urlsplit(raw).query, keep_blank_values=True):
+        for key, item in parse_qsl(safe_urlsplit(raw).query, keep_blank_values=True):
             if key.lower() == "dn" and item.strip():
                 return unquote_plus(item).strip()
     return None
@@ -402,7 +436,7 @@ def download_link_hash(value: str) -> Optional[str]:
     """
 
     raw = str(value or "").strip()
-    scheme = (urlsplit(raw).scheme or "").lower()
+    scheme = url_scheme(raw)
     if scheme == "ed2k":
         # ed2k://|file|<name>|<size>|<hash>|/ -- same fields as the name above,
         # and the hash is the fifth of them.
@@ -412,7 +446,7 @@ def download_link_hash(value: str) -> Optional[str]:
                 return parts[4].strip().lower()
         return None
     if scheme == "magnet":
-        for key, item in parse_qsl(urlsplit(raw).query, keep_blank_values=True):
+        for key, item in parse_qsl(safe_urlsplit(raw).query, keep_blank_values=True):
             if key.lower() != "xt":
                 continue
             token = item.strip()
@@ -434,7 +468,7 @@ def download_link_size(value: str) -> Optional[int]:
     """
 
     raw = str(value or "").strip()
-    scheme = (urlsplit(raw).scheme or "").lower()
+    scheme = url_scheme(raw)
     if scheme == "ed2k":
         # ed2k://|file|<name>|<size>|<hash>|/ -- the size is the fourth field.
         parts = raw.split("|")
@@ -446,7 +480,7 @@ def download_link_size(value: str) -> Optional[int]:
             return size if size > 0 else None
         return None
     if scheme == "magnet":
-        for key, item in parse_qsl(urlsplit(raw).query, keep_blank_values=True):
+        for key, item in parse_qsl(safe_urlsplit(raw).query, keep_blank_values=True):
             if key.lower() != "xl":
                 continue
             try:
@@ -466,7 +500,7 @@ def resource_url_with_access(value: str, access_code: Optional[str]) -> str:
     clean = normalize_share_url(value)
     if not access_code:
         return clean
-    parts = urlsplit(clean)
+    parts = safe_urlsplit(clean)
     query = parse_qsl(parts.query, keep_blank_values=True)
     query.append(("password", access_code))
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ""))

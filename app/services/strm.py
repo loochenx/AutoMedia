@@ -18,9 +18,10 @@ import tempfile
 import secrets
 from typing import Optional, Tuple
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote
 
 from app.config import AppPaths
+from app.domain import safe_urlsplit
 
 logger = logging.getLogger("strm")
 
@@ -35,7 +36,7 @@ def is_loopback_base_url(base_url: str) -> bool:
     A player is rarely the machine that runs this service, so a loopback
     redirect address produces .strm files that nothing else can open.
     """
-    host = (urlsplit(base_url.strip()).hostname or "").strip().lower()
+    host = (safe_urlsplit(base_url.strip()).hostname or "").strip().lower()
     return host in LOOPBACK_HOSTS
 
 
@@ -112,7 +113,7 @@ def parse_redirect_url(content: str) -> Optional[Tuple[str, str, str]]:
     media tree — do not match and are reported as ``None`` so a rebuild leaves
     them alone.
     """
-    parts = urlsplit(content.strip())
+    parts = safe_urlsplit(content.strip())
     if parts.path.rstrip("/") != "/redirect":
         return None
     query = parse_qs(parts.query)
@@ -135,7 +136,7 @@ def parse_signed_redirect_url(content: str) -> Optional[Tuple[str, str, str]]:
     if parsed is None:
         return None
     cloud_path, pickcode, drive_id = parsed
-    signature = (parse_qs(urlsplit(content.strip()).query).get("sig") or [""])[0]
+    signature = (parse_qs(safe_urlsplit(content.strip()).query).get("sig") or [""])[0]
     if not verify_signature(cloud_path, pickcode, drive_id, signature):
         return None
     return parsed

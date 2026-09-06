@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 
 try:
     from cryptography.fernet import Fernet, InvalidToken
@@ -24,7 +24,7 @@ from app.config import AppConfig, AppPaths, CredentialStore
 from app.domain import (
     ACCESS_CODE_RE, URL_BOUNDARY_RE,
     clean_link_text, extract_resource_references, extract_share_references,
-    is_115_share, resource_share_hash,
+    is_115_share, resource_share_hash, safe_urlsplit,
     standalone_access_code, unresolved_115_values,
 )
 # The reference itself says nothing about Telegram -- it is a link, a code and
@@ -276,7 +276,7 @@ class TelegramSourceService:
         raw = (raw_url or "").strip()
         if not raw:
             return None
-        parsed = urlsplit(raw)
+        parsed = safe_urlsplit(raw)
         scheme = parsed.scheme.lower()
         proxy_type = {
             "http": "http",
@@ -521,12 +521,12 @@ class TelegramSourceService:
         if raw.startswith("@"):
             return {"kind": "username", "value": raw[1:]}
         if raw.lower().startswith("tg://resolve"):
-            query = urlsplit(raw).query
+            query = safe_urlsplit(raw).query
             match = re.search(r"(?:^|&)domain=([^&]+)", query)
             if match:
                 return {"kind": "username", "value": match.group(1)}
         prepared = raw if "://" in raw else f"https://{raw}"
-        parts = urlsplit(prepared)
+        parts = safe_urlsplit(prepared)
         if parts.netloc.lower() in {"t.me", "www.t.me", "telegram.me", "www.telegram.me"}:
             bits = [bit for bit in parts.path.split("/") if bit]
             if not bits:
@@ -1749,7 +1749,7 @@ class TelegramSourceService:
             # share hash or query Telegram for a search.
             if not message and row["source_url"]:
                 try:
-                    bits = [part for part in urlsplit(row["source_url"]).path.split("/") if part]
+                    bits = [part for part in safe_urlsplit(row["source_url"]).path.split("/") if part]
                     message_id = int(bits[-1]) if bits and bits[-1].isdigit() else 0
                     channel_hint = bits[-2] if len(bits) > 1 else ""
                 except (TypeError, ValueError):
@@ -1817,7 +1817,7 @@ class TelegramSourceService:
                     (message_row_id,),
                 ).fetchone()
             if not message and row["source_url"]:
-                parts = [part for part in urlsplit(row["source_url"]).path.split("/") if part]
+                parts = [part for part in safe_urlsplit(row["source_url"]).path.split("/") if part]
                 message_id = int(parts[-1]) if parts and parts[-1].isdigit() else 0
                 hint = parts[-2] if len(parts) > 1 else ""
                 if message_id:

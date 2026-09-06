@@ -3,7 +3,9 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlunsplit
+
+from app.domain import safe_urlsplit
 
 import httpx
 
@@ -62,7 +64,7 @@ class PansouSearchEngine:
 
     @staticmethod
     def _is_private_endpoint(base_url: str) -> bool:
-        host = (urlsplit(base_url).hostname or "").lower()
+        host = (safe_urlsplit(base_url).hostname or "").lower()
         if host in {"localhost", "host.docker.internal"} or host.endswith(".local"):
             return True
         try:
@@ -209,7 +211,7 @@ class PansouSearchEngine:
     @staticmethod
     def split_share_link(link: str) -> Dict[str, str]:
         """Turn the legacy URL-with-password storage shape into PanSou input."""
-        parts = urlsplit(link)
+        parts = safe_urlsplit(link)
         pairs = parse_qsl(parts.query, keep_blank_values=True)
         password = next((value for key, value in pairs if key.lower() == "password"), "")
         clean = [(key, value) for key, value in pairs if key.lower() != "password"]

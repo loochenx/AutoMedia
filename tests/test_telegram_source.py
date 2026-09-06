@@ -5,6 +5,10 @@ from types import SimpleNamespace
 import pytest
 
 from app.db import Database
+from app.domain import (
+    download_link_filename, download_link_hash, download_link_size,
+    safe_urlsplit, transfer_type_for_url, url_scheme,
+)
 from app.pipeline_store import iso
 from app.resource_catalog import ResourceCatalog
 from app.services.telegram_source import TelegramSourceService
@@ -421,3 +425,57 @@ def test_malformed_ed2k_without_size_and_hash_is_not_collected():
         message, "ed2k://|file|只有名字.mkv|/",
     )
     assert extracted.references == []
+
+
+def test_an_ed2k_link_carrying_a_fansub_tag_is_read_not_crashed():
+    """字幕组名写在方括号里，是中文资源圈最常见的 ed2k 写法。
+
+    ``urlsplit`` 把 ``//`` 到第一个 ``/`` 之间的东西当 netloc，里面出现方括号
+    就按 IPv6 地址校验，不合格直接抛 ``ValueError``。2026-09-06 这条异常一路
+    冒到 ``_sync_channel`` 外面，把 LEO 频道的索引钉在同一条消息上二十小时。
+    """
+
+    message = SimpleNamespace(entities=[], buttons=[])
+    link = (
+        "ed2k://|file|[诸神字幕组]某剧集_01[1080P][简繁内封].mkv|1234567"
+        "|0123456789ABCDEF0123456789ABCDEF|/"
+    )
+    extracted = TelegramSourceService._extract_links(message, f"第一集来了\n{link}")
+
+    assert [item.url for item in extracted.references] == [link]
+    assert transfer_type_for_url(link) == "ed2k"
+    # 认出协议之后，链接自己申报的那三样也得读得出来——它们决定这条链接顶替
+    # 的是哪一集。
+    assert download_link_filename(link) == "[诸神字幕组]某剧集_01[1080P][简繁内封].mkv"
+    assert download_link_hash(link) == "0123456789abcdef0123456789abcdef"
+    assert download_link_size(link) == 1234567
+
+
+def test_a_share_url_with_a_stray_bracket_still_yields_the_share():
+    """分享这一路本来就会先洗一遍链接，方括号在洗的时候就掉了。
+
+    留这条是为了守住「洗过之后不该再有异常」——它和上面那条 ed2k 走的是
+    ``_extract_links`` 里两个不同的分支。
+    """
+
+    message = SimpleNamespace(entities=[], buttons=[])
+    extracted = TelegramSourceService._extract_links(
+        message, "网盘 https://[115.com/s/swzabc 访问码：a1b2",
+    )
+    assert [(item.url, item.access_code) for item in extracted.references] == [
+        ("https://115.com/s/swzabc", "a1b2"),
+    ]
+
+
+def test_the_url_shapes_urlsplit_refuses_come_back_empty():
+    for raw in (
+        "https://[115.com/s/swzabc",
+        "https://a]b.com/s/swzabc",
+        "ed2k://|file|[字幕组]片名.mkv|1|0123456789ABCDEF0123456789ABCDEF|/",
+    ):
+        parts = safe_urlsplit(raw)
+        assert (parts.scheme, parts.netloc, parts.path) == ("", "", "")
+    # 协议名在第一个冒号之前，读它从来不需要整条 URL 合法。
+    assert url_scheme("ed2k://|file|[字幕组]片名.mkv|1|A|/") == "ed2k"
+    assert url_scheme("https://[115.com/s/swzabc") == "https"
+    assert url_scheme("没有协议") == ""
