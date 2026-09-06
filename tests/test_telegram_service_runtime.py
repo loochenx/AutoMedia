@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -480,6 +481,35 @@ def test_recent_index_distinguishes_pagination_from_temporary_retry(monkeypatch,
     status = service.recent_index_status("retry-parent")
     assert status["state"] == "waiting_retry"
     assert status["nextRunAt"]
+    conn.close()
+
+
+def test_a_failed_recent_index_chunk_says_why_in_the_log(monkeypatch, tmp_path, caplog):
+    """最近索引这条路上的失败从前一个字都不写日志。
+
+    出错只往表里记一个 ``last_error_code``，频道于是安安静静停在「重试中」，
+    运行日志里翻不到任何线索——``process_one_sync`` 那边的同款失败早就带堆栈了，
+    两条路得一样。
+    """
+
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    service.client = FakeTelegramClient()
+    service.upsert_channels([service._channel_preview(service.client.entity, "available")])
+    service.prepare_recent_index("crash-parent", datetime.now(timezone.utc).isoformat())
+    monkeypatch.setattr(
+        service, "_channel_entity", AsyncMock(side_effect=RuntimeError("boom")),
+    )
+
+    with caplog.at_level(logging.ERROR, logger="telegram.source"):
+        asyncio.run(service.process_recent_index_chunk("crash-parent"))
+
+    line = next(r for r in caplog.records if "最近索引分块失败" in r.getMessage())
+    assert "RuntimeError" in line.getMessage()
+    assert line.exc_info is not None
+    # 认不出来的异常仍按暂时失败退避重试，这一条不变。
+    assert conn.execute(
+        "SELECT access_state, last_error_code FROM telegram_channel"
+    ).fetchone()["last_error_code"] == "sync_retrying"
     conn.close()
 
 

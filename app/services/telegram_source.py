@@ -1161,6 +1161,13 @@ class TelegramSourceService:
         except ValueError:
             raise
         except Exception as exc:
+            # 这条分支从前只往表里写一个 last_error_code 就完事，日志里一个字都
+            # 没有。频道于是安安静静地停在「重试中」，而运行日志翻遍也说不出它
+            # 为什么停——``process_one_sync`` 那边的同款失败是有堆栈的，两条路
+            # 得一样。文件日志的 formatter 会脱敏。
+            logger.exception(
+                "Telegram 最近索引分块失败：%s", type(exc).__name__,
+            )
             failure_kind, failure_code = self._classify_sync_error(exc)
             failures = int(run.get("channel_failures") or 0) + 1
             delay = TELEGRAM_SYNC_RETRY_DELAYS_SECONDS[

@@ -68,6 +68,7 @@ from app.services.strm_plan import (
 )
 
 from .constants import (
+    TELEGRAM_EGRESS_FAILURE_CODES,
     TELEGRAM_SYNC_MAX_ATTEMPTS,
     TELEGRAM_SYNC_MIN_STALL_SECONDS,
     TELEGRAM_SYNC_TIMEOUT_SECONDS,
@@ -1399,7 +1400,7 @@ class JobCenter:
             await asyncio.sleep(0.2)
 
     def _guard_telegram_attempts(self, child: str, row: Dict[str, Any]) -> None:
-        """Fail a channel that has been unreachable for a whole backoff cycle.
+        """Fail a channel whose sync has been failing for a whole backoff cycle.
 
         Retrying forever is the wrong answer to a broken egress: the job stays
         in the queue looking like it is merely waiting its turn, and nothing
@@ -1418,10 +1419,17 @@ class JobCenter:
         abandon = getattr(self.telegram, "abandon_sync_job", None)
         if callable(abandon):
             abandon(child, code)
+        if code in TELEGRAM_EGRESS_FAILURE_CODES:
+            raise _JobExecutionError(
+                "telegram_unreachable",
+                f"连续 {attempts} 次未能连上 Telegram（{code}），已停止重试。"
+                "请检查代理到 Telegram 的出口是否可用；出口恢复后会自动重新排期。",
+            )
         raise _JobExecutionError(
-            "telegram_unreachable",
-            f"连续 {attempts} 次未能连上 Telegram（{code}），已停止重试。"
-            "请检查代理到 Telegram 的出口是否可用；出口恢复后会自动重新排期。",
+            "telegram_sync_failed",
+            f"连续 {attempts} 次同步都出错（{code}），已停止重试。"
+            "连得上 Telegram，是同步过程本身失败了——错误码里的类型名就是抛出的"
+            "异常，去运行日志里查它；修好之后会自动重新排期。",
         )
 
     @staticmethod

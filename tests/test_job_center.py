@@ -1269,6 +1269,46 @@ def test_telegram_sync_fails_once_the_retry_budget_is_used_up(tmp_path):
     connection.close()
 
 
+def test_a_sync_that_crashed_in_our_own_code_does_not_blame_the_proxy(tmp_path):
+    """认不出来的异常照样会攒满重试预算，但它不是「连不上」。
+
+    ``_classify_sync_error`` 的兜底是 ``telegram_<类名>``，按暂时失败重试——对未知
+    错误这是对的。可触顶那条消息从前一律写「请检查代理到 Telegram 的出口」，于是
+    生产上两条 ``telegram_valueerror``（解析分享链接时抛的）把人指去查一条根本没坏
+    的代理。错误码里已经带着异常类型名了，把它交给日志比甩给网络有用。
+    """
+
+    connection = database(tmp_path)
+    abandoned = []
+
+    class Telegram:
+        def abandon_sync_job(self, job_id, failure_code):
+            abandoned.append((job_id, failure_code))
+
+    center = JobCenter(connection, SimpleNamespace(), Telegram())
+    # 次数和时长都得满足，否则守卫直接返回。
+    row = {
+        "attempt_count": TELEGRAM_SYNC_MAX_ATTEMPTS,
+        "created_at": iso(utcnow() - timedelta(hours=3)),
+        "failure_code": "telegram_valueerror",
+    }
+
+    with pytest.raises(_JobExecutionError) as raised:
+        center._guard_telegram_attempts("child-crash", row)
+    assert raised.value.code == "telegram_sync_failed"
+    assert "代理" not in str(raised.value)
+    assert "telegram_valueerror" in str(raised.value)
+    # 不论哪种原因，子作业都要退出 pending，否则它会永远挂在队列里。
+    assert abandoned == [("child-crash", "telegram_valueerror")]
+
+    row["failure_code"] = "telegram_connection_error"
+    with pytest.raises(_JobExecutionError) as raised:
+        center._guard_telegram_attempts("child-offline", row)
+    assert raised.value.code == "telegram_unreachable"
+    assert "代理" in str(raised.value)
+    connection.close()
+
+
 def test_telegram_sync_keeps_retrying_while_the_outage_is_still_young(tmp_path):
     """超时重排是三十秒一轮，光数次数会把一次代理重启也判成永久故障。"""
 
