@@ -32,6 +32,10 @@ from app.services.notify import season_line
 
 logger = logging.getLogger("telegram.bot")
 
+# 长轮询失败后的起步退避。同时当「这是一串失败里的头一条」的判据：
+# 只要还是这个值，上一次取更新就是成功的。
+_POLL_BACKOFF_MIN = 5.0
+
 
 class ConflictError(RuntimeError):
     """Telegram 说这个 Bot 已经设了 webhook，长轮询和它不能共存。"""
@@ -334,9 +338,21 @@ class TelegramBotInbox:
                 "Telegram 说这个 Bot 已经设了 webhook，长轮询收不到消息。"
                 "请先在 Telegram 侧删掉 webhook。"
             )
-        body = response.json()
+        try:
+            body = response.json()
+        except ValueError:
+            # 代理或网关插进来的错误页不是 JSON。带上状态码，别让调用方只拿到
+            # 一句「Expecting value: line 1 column 1」。
+            raise RuntimeError(f"{method} 返回了非 JSON 响应（HTTP {response.status_code}）")
         if not body.get("ok"):
-            raise RuntimeError(redact_sensitive(str(body.get("description") or "")))
+            # ``description`` 缺席时从前抛的是 ``RuntimeError("")``，轮询循环把它
+            # 原样打进日志，于是留下 95 条「Telegram 收消息轮询失败：」——后面
+            # 什么都没有，谁也说不出发生了什么。错误码至少能查。
+            reason = redact_sensitive(str(body.get("description") or "")).strip()
+            code = body.get("error_code")
+            raise RuntimeError(
+                reason or f"{method} 被 Telegram 回绝（error_code={code or response.status_code}）"
+            )
         return body.get("result")
 
     async def _send(self, chat_id: str, text: str, markup: Any = None) -> Optional[int]:
@@ -365,7 +381,7 @@ class TelegramBotInbox:
 
     async def _update_loop(self) -> None:
         offset: Optional[int] = None
-        backoff = 5.0
+        backoff = _POLL_BACKOFF_MIN
         while True:
             try:
                 # 有图文组在等齐的时候把长轮询缩短，别让一组消息卡满 30 秒。
@@ -375,7 +391,7 @@ class TelegramBotInbox:
                     {"offset": offset, "timeout": timeout, "allowed_updates":
                         ["message", "callback_query"]},
                 ) or []
-                backoff = 5.0
+                backoff = _POLL_BACKOFF_MIN
             except asyncio.CancelledError:
                 raise
             except ConflictError as exc:
@@ -383,7 +399,16 @@ class TelegramBotInbox:
                 await asyncio.sleep(60)
                 continue
             except Exception as exc:
-                logger.warning("Telegram 收消息轮询失败：%s", redact_sensitive(str(exc)))
+                # 类型名一定要有：``str(exc)`` 在 httpx 的超时类异常上本来就是
+                # 空的，只打它等于什么都没记。堆栈只给一串失败里的头一条——
+                # 这个循环失败时每 5–120 秒重试一次，每次都摊一份堆栈会把日志
+                # 淹掉，而同一串里后面那些和第一条是同一个原因。
+                detail = redact_sensitive(str(exc)).strip()
+                logger.warning(
+                    "Telegram 收消息轮询失败：%s",
+                    f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__,
+                    exc_info=backoff == _POLL_BACKOFF_MIN,
+                )
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 120)
                 continue

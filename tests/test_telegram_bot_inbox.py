@@ -626,3 +626,73 @@ def test_a_pack_with_nothing_to_take_leaves_no_buttons_at_all():
     body, markup = render_pick_card("凡人修仙传", preview, "tok")
     assert "这个包里没有对得上的集" in body
     assert markup["inline_keyboard"] == []
+
+
+def test_telegram_saying_no_without_a_reason_still_says_something(tmp_path, monkeypatch):
+    """从前抛的是 ``RuntimeError("")``，日志里只剩一句「失败：」。
+
+    生产日志里 95 条「Telegram 收消息轮询失败：」后面什么都没有，就是这么来的：
+    Telegram 回了 ``{"ok": false}`` 但没给 ``description``。错误码至少能查。
+    """
+    bot, _ = inbox_for(
+        tmp_path, monkeypatch,
+        lambda method, payload: httpx.Response(200, json={"ok": False, "error_code": 420}),
+    )
+    with pytest.raises(RuntimeError) as caught:
+        asyncio.run(bot._call("getUpdates", {}))
+    assert "420" in str(caught.value)
+    assert "getUpdates" in str(caught.value)
+
+
+def test_a_gateway_error_page_is_not_a_json_decode_error(tmp_path, monkeypatch):
+    """代理插进来的 502 不是 JSON，别让调用方只拿到一句 Expecting value。"""
+    bot, _ = inbox_for(
+        tmp_path, monkeypatch,
+        lambda method, payload: httpx.Response(502, text="<html>Bad Gateway</html>"),
+    )
+    with pytest.raises(RuntimeError) as caught:
+        asyncio.run(bot._call("getUpdates", {}))
+    assert "502" in str(caught.value)
+
+
+def test_the_description_is_kept_when_telegram_gives_one(tmp_path, monkeypatch):
+    bot, _ = inbox_for(
+        tmp_path, monkeypatch,
+        lambda method, payload: httpx.Response(
+            200, json={"ok": False, "error_code": 400, "description": "chat not found"},
+        ),
+    )
+    with pytest.raises(RuntimeError) as caught:
+        asyncio.run(bot._call("getUpdates", {}))
+    assert str(caught.value) == "chat not found"
+
+
+def test_a_poll_failure_without_a_message_still_names_the_exception(
+    tmp_path, monkeypatch, caplog,
+):
+    """``str(exc)`` 是空的时候，日志里至少要有类型名。"""
+
+    class Silent(Exception):
+        pass
+
+    bot, _ = inbox_for(tmp_path, monkeypatch, lambda method, payload: ok([]))
+    calls = {"n": 0}
+
+    async def explode(method, payload):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise asyncio.CancelledError
+        raise Silent()
+
+    async def instant(*_args):
+        return None
+
+    monkeypatch.setattr(bot, "_call", explode)
+    monkeypatch.setattr(asyncio, "sleep", instant)
+    with caplog.at_level("WARNING", logger="telegram.bot"):
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(bot._update_loop())
+    line = next(r for r in caplog.records if "收消息轮询失败" in r.getMessage())
+    assert line.getMessage().rstrip().endswith("Silent")
+    # 一串失败里的头一条带堆栈，好让人查得下去。
+    assert line.exc_info is not None
