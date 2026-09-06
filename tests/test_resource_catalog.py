@@ -39,6 +39,10 @@ from app.migrations.v64_origin_observed_coverage import (
     VERSION as V64_VERSION,
     apply as apply_v64,
 )
+from app.migrations.v65_binding_titles_from_parsed_names import (
+    VERSION as V65_VERSION,
+    apply as apply_v65,
+)
 from app.pipeline_store import PipelineStore, iso
 from app.resource_catalog import ResourceCatalog, evidence_label
 from app.services.season_alias import AliasCandidate, AliasSegment, SeasonAliasStore
@@ -1323,6 +1327,11 @@ MIXED_PACKS = [
          ("老太婆姬慧终于下线了", [])],
     ),
     ("名称: 遮天128+紫川11", [("遮天", [(1, (128,))]), ("紫川", [(1, (11,))])]),
+    (
+        "名称: 凡人修仙传 EP150，诡秘之主S01E03，云深不知梦S01E01-02｜均为高码版本，115链接可跳转",
+        [("凡人修仙传 EP150", [(1, (150,))]), ("诡秘之主", [(1, (3,))]),
+         ("云深不知梦", [(1, (1, 2))]), ("均为高码版本", []), ("115链接可跳转", [])],
+    ),
 ]
 
 
@@ -1352,6 +1361,10 @@ def test_a_single_work_title_is_never_carved_up():
         "沧元图 S02E54.4K|群战新歌上线,燃起来!",
         "4K+HDR10",
         "国语+粤语",
+        # 逗号现在也切，但拦得住的是那道两段闸：「有你」「你好」这半截数不出集号。
+        "📺 电视剧：有你，我不怕 (2026) - S01E01-E06(完结)",
+        "📺 电视剧：说了不打算爱我的公爵继承人，不知为何对我宠爱有加 (2026) 更新至2集",
+        "你好，之华 (2018) 1080P",
     ):
         structure = parse_resource_structure(title)
         assert len(structure.works) == 1, title
@@ -1836,6 +1849,162 @@ def test_v64_leaves_alone_the_packs_whose_files_agree_with_the_title(tmp_path):
     assert connection.execute(
         "SELECT COUNT(*) AS total FROM resource_classification_event"
     ).fetchone()["total"] == 0
+
+
+# 生产库里那条真的：简介第 240 个字符撞上了订阅名。
+_LIFE_AFTER_LIFE = (
+    "名称：人生复本 1-2季(2026)【更01集】【4K.HDR10+】【高码率】【内封简繁英】\n\n"
+    "描述：在第二季中，Dessen 一家终于在一个看似安全的世界里安顿下来。"
+    "而在另一条时间线上，一心想阻止自己的 Blair，"
+    "Leighton 执着地追逐着创造完美世界的宏伟愿景。"
+)
+
+
+def test_a_plot_summary_that_names_another_show_does_not_bind_it(tmp_path):
+    """整条 TG 原文不能替资源作证。
+
+    《人生复本》的简介里有一句「执着地追逐着创造完美世界的宏伟愿景」，从前这就
+    足以让它被绑到《完美世界》名下，还声明《完美世界》S02E01 有源可用。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "telegram", _LIFE_AFTER_LIFE, "https://115.com/s/dark-matter",
+        source_key="tg:dark-matter",
+    )
+    perfect_world = {
+        "id": "sub-perfect", "tmdb_id": 124003, "kind": "tv",
+        "title": "完美世界", "season": 2, "aliases": "", "enabled": True,
+    }
+    assert catalog.classify_for_subscription(perfect_world) == 0
+    assert catalog.structured_search(124003, "tv", 2, 1) == []
+
+
+def test_a_resource_whose_own_name_matches_still_binds(tmp_path):
+    """收紧的是「谁能作证」，不是「还认不认」——名字自己对得上的照旧绑得上。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "telegram", "🐾 动漫｜仙逆 (2023) 更新至114集 4K【161.57GB】",
+        "https://115.com/s/xianni", source_key="tg:xianni",
+    )
+    subscription = {
+        "id": "sub-xianni", "tmdb_id": 223911, "kind": "tv",
+        "title": "仙逆", "season": 1, "aliases": "", "enabled": True,
+    }
+    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.structured_search(223911, "tv", 1, 114)
+
+
+def test_v65_drops_the_binding_that_only_the_caption_supported(tmp_path):
+    """存量的错绑要靠迁移清——分类只 upsert，不会自己把绑定收回去。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    resource_id, _ = catalog.ingest(
+        "telegram", _LIFE_AFTER_LIFE, "https://115.com/s/v65-dark-matter",
+        source_key="tg:v65-dark-matter",
+    )
+    media = catalog.ensure_media_for_subscription({
+        "tmdb_id": 124003, "kind": "tv", "title": "完美世界",
+    })
+    # 老口径下建立的绑定：整条原文里撞上了「完美世界」才成立的。
+    catalog._upsert_binding(
+        resource_id, media["id"], "auto", 100, "subscription_match",
+        {"matchedTitles": ["完美世界"], "structuredTitle": "人生复本 1-2季"},
+        [(2, 1, "episode")],
+    )
+    # 人点过的那条不许碰，哪怕名字一样对不上。
+    keeper = catalog.ensure_media_for_subscription({
+        "tmdb_id": 999001, "kind": "tv", "title": "另一部剧",
+    })
+    catalog._upsert_binding(
+        resource_id, keeper["id"], "confirmed", 100, "manual", {"manual": True},
+        [(1, 1, "episode")],
+    )
+    assert connection.execute(
+        "SELECT COUNT(*) AS n FROM resource_media_binding"
+    ).fetchone()["n"] == 2
+
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V65_VERSION,)
+        )
+        apply_v65(connection)
+
+    remaining = connection.execute(
+        """SELECT m.tmdb_id, b.match_state FROM resource_media_binding b
+             JOIN catalog_media m ON m.id = b.media_id"""
+    ).fetchall()
+    assert [(r["tmdb_id"], r["match_state"]) for r in remaining] == [(999001, "confirmed")]
+    assert connection.execute(
+        """SELECT COUNT(*) AS n FROM resource_episode_coverage
+            WHERE season = 2 AND episode = 1"""
+    ).fetchone()["n"] == 0
+    event = connection.execute(
+        """SELECT resource_id, binding_id, detail FROM resource_classification_event
+            WHERE detail LIKE '解除%'"""
+    ).fetchone()
+    assert event["resource_id"] == resource_id
+    assert event["binding_id"] is None
+    assert "完美世界" in event["detail"]
+
+
+def test_v65_splits_the_pack_that_used_a_comma_between_shows(tmp_path):
+    """逗号分隔的混合包，集号各归各家；凡人修仙传拿回自己的 EP150。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    title = "名称: 凡人修仙传 EP150，诡秘之主S01E03，云深不知梦S01E01-02｜均为高码版本"
+    resource_id, origin_id = catalog.ingest(
+        "telegram", title, "https://115.com/s/v65-comma", source_key="tg:v65-comma",
+    )
+    subscription = {
+        "id": "sub-fanren", "tmdb_id": 106449, "kind": "tv",
+        "title": "凡人修仙传", "season": 1, "aliases": "", "enabled": True,
+    }
+    # 老口径：整串当一部作品，别人的集号全记在凡人修仙传名下。
+    with connection:
+        connection.execute(
+            """UPDATE resource_origin SET structured_works_json = NULL,
+                   structured_title = '凡人修仙传 EP150,诡秘之主',
+                   structured_season = 1, structured_episodes_json = '[1, 2, 3]'
+                WHERE id = ?""", (origin_id,),
+        )
+        connection.execute(
+            "DELETE FROM resource_origin_coverage WHERE origin_id = ?", (origin_id,)
+        )
+        connection.executemany(
+            """INSERT INTO resource_origin_coverage
+               (origin_id, season, episode, coverage_kind, created_at)
+               VALUES (?, 1, ?, 'episode', ?)""",
+            [(origin_id, episode, iso()) for episode in (1, 2, 3)],
+        )
+    catalog.classify_for_subscription(subscription)
+    assert catalog.structured_search(106449, "tv", 1, 1)
+
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V65_VERSION,)
+        )
+        apply_v65(connection)
+    catalog.classify_for_subscription(subscription)
+
+    assert catalog.structured_search(106449, "tv", 1, 1) == []
+    assert catalog.structured_search(106449, "tv", 1, 2) == []
+    assert catalog.structured_search(106449, "tv", 1, 3) == []
+    assert catalog.structured_search(106449, "tv", 1, 150)
+    works = json.loads(connection.execute(
+        "SELECT structured_works_json FROM resource_origin WHERE id = ?", (origin_id,)
+    ).fetchone()["structured_works_json"])
+    assert [work["title"] for work in works][:3] == [
+        "凡人修仙传 EP150", "诡秘之主", "云深不知梦",
+    ]
+    assert connection.execute(
+        "SELECT id FROM resource_item WHERE id = ?", (resource_id,)
+    ).fetchone() is not None
 
 
 def test_an_applied_alias_lets_the_subscription_find_the_season_it_asked_for(tmp_path):

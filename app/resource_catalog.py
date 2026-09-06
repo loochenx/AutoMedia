@@ -738,10 +738,13 @@ class ResourceCatalog:
                 if not segments:
                     continue
             else:
+                # 只认解析出来的作品名，口径和 ``_alias_sources`` 一致。
+                # ``origin.title`` 是整条 TG 原文，最长 512 字，简介里随口一句
+                # 「执着地追逐着创造完美世界的宏伟愿景」就足以让《人生复本》被
+                # 绑到《完美世界》名下——生产库里真的绑上了。
                 searchable = " ".join(
                     value for value in (
-                        source.get("structured_title"), source.get("title"),
-                        source.get("work_title"),
+                        source.get("structured_title"), source.get("work_title"),
                     ) if value
                 )
                 if not self._title_matches(searchable, titles):
