@@ -29,6 +29,28 @@ def _client(monkeypatch):
     return client, {"X-CSRF-Token": login.json()["csrfToken"]}
 
 
+# 发布名解析器会把标题里任何一处 ``e`` 加数字当成集号，这是它的本分——
+# ``EP12``、``E12`` 都得认。麻烦的是 ``uuid4().hex`` 迟早会自己拼出这个形状。
+_TOKEN_ALPHABET = "abcdfghijkmnpqrtuvwxyz"
+
+
+def unique_token(length: int = 10) -> str:
+    """随机后缀，但不会被发布名解析器读成别的意思。
+
+    ``候选刷新剧319cdfe550 S01E06`` 里的 ``e550`` 就被读成了第二个集号，资源的
+    覆盖从 ``{6}`` 变成 ``{6, 550}``，人工刷新于是选不出第 6 集的候选。600 次
+    抽样里中了 42 次——CI 上就是每十几趟无缘无故挂一次，本地还很难重现。
+    数字和 ``e``/``s`` 全避开，唯一性由 uuid 的熵保证。
+    """
+
+    value = uuid.uuid4().int
+    token = []
+    for _ in range(length):
+        value, index = divmod(value, len(_TOKEN_ALPHABET))
+        token.append(_TOKEN_ALPHABET[index])
+    return "".join(token)
+
+
 def test_management_read_models_and_validation_branches(monkeypatch):
     monkeypatch.setattr(
         integration_routes.Pan115Client,
@@ -858,7 +880,7 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
 
 def test_manual_candidate_refresh_api_reads_only_the_structured_catalog(monkeypatch):
     client, headers = _client(monkeypatch)
-    unique = uuid.uuid4().hex[:10]
+    unique = unique_token()
     subscription = {
         "id": f"candidate-refresh-{unique}", "title": f"候选刷新剧{unique}",
         "original_title": f"Candidate Refresh {unique}", "tmdb_id": 700000000,
