@@ -1,3 +1,4 @@
+import io
 import json
 import logging
 import sys
@@ -122,3 +123,62 @@ def test_a_giant_traceback_is_trimmed_from_the_front():
     assert trace.startswith("…（前略）")
     assert len(trace) <= JsonLogFormatter.TRACEBACK_LIMIT + len("…（前略）\n")
     assert trace.rstrip().endswith("x")
+
+
+def test_a_traceback_is_redacted_before_it_reaches_stdout():
+    """``docker logs`` 那一份也得脱敏——json-file 驱动把 stdout 一样写进磁盘。
+
+    落盘的 ``mediaauto.jsonl`` 早就脱敏了，但那是 ``JsonLogFormatter`` 自己做的。
+    普通 ``Formatter``（root 上 basicConfig 装的那个 StreamHandler 就是）把回溯
+    单独格式化后拼在消息末尾，从前一个字都不换。
+    """
+    from app.main import SensitiveDataFilter
+
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    handler.addFilter(SensitiveDataFilter())
+    logger = logging.getLogger("redaction-through-a-plain-formatter")
+    logger.handlers = [handler]
+    logger.propagate = False
+
+    try:
+        raise RuntimeError(
+            "115 拒绝了 https://115.com/s/swsecret?receive_code=RC1234 "
+            "https://api.themoviedb.org/3/tv/1?api_key=leakedkey"
+        )
+    except RuntimeError:
+        logger.error("转存失败", exc_info=True)
+
+    output = stream.getvalue()
+    assert "RuntimeError" in output
+    assert "swsecret" not in output
+    assert "RC1234" not in output
+    assert "leakedkey" not in output
+
+
+def test_the_same_record_survives_a_second_handler():
+    """两个 handler 各跑一次 filter，第二次不该把已经打过的码再当明文处理。"""
+    from app.main import SensitiveDataFilter
+
+    filt = SensitiveDataFilter()
+    try:
+        raise RuntimeError("api_key=leakedkey")
+    except RuntimeError:
+        record = logging.LogRecord(
+            "main", logging.ERROR, __file__, 1, "炸了", (), sys.exc_info(),
+        )
+    filt.filter(record)
+    once = record.exc_text
+    filt.filter(record)
+    assert record.exc_text == once
+    assert "leakedkey" not in (once or "")
+
+
+def test_a_stack_dump_is_redacted_too():
+    from app.main import SensitiveDataFilter
+
+    record = logging.LogRecord("main", logging.ERROR, __file__, 1, "看栈", (), None)
+    record.stack_info = 'File "x.py", line 1\n    fetch("...?api_key=leakedkey")'
+    SensitiveDataFilter().filter(record)
+    assert "leakedkey" not in record.stack_info

@@ -35,10 +35,36 @@ from app.services.pan115_guard import Pan115CircuitOpenError, Pan115GuardRegistr
 from app.services.strm import parse_signed_redirect_url, verify_signature
 
 
+# ``formatException`` 是实例方法，但它不看任何实例状态。留一个常驻的省得每条
+# 日志新建一个 Formatter。
+_TRACEBACK_FORMATTER = logging.Formatter()
+
+
 class SensitiveDataFilter(logging.Filter):
+    """日志出门之前统一脱敏，**连异常回溯一起**。
+
+    回溯的最后一行是 ``str(exc)``，而外部库最爱把整条 URL 塞进去：httpx 的
+    ``HTTPStatusError`` 带 ``api_key=``，115 的报错带分享码和 pickcode，而
+    ``logger.exception`` 在 115、STRM、Telegram 补集这些路径上有三十来处。
+
+    只换 ``record.getMessage()`` 拦不住它：``Formatter`` 是把回溯**单独格式化后
+    拼在消息后面**的，压根不经过消息那一路。``JsonLogFormatter`` 当初就是因此
+    自己又过了一遍 ``redact_sensitive``——但那只保住了落盘的那一份，stdout 拿到的
+    仍是原文，而 Docker 的 json-file 驱动把 stdout 一样写进磁盘。
+
+    在 filter 里做能一次盖住所有 handler：filter 跑在 formatter 之前，把脱敏后的
+    结果写进 ``record.exc_text``，之后每个 ``Formatter`` 见到它就不再自己算一遍。
+    """
+
     def filter(self, record: logging.LogRecord) -> bool:
         record.msg = redact_sensitive(record.getMessage())
         record.args = ()
+        if record.exc_info and not record.exc_text:
+            record.exc_text = _TRACEBACK_FORMATTER.formatException(record.exc_info)
+        if record.exc_text:
+            record.exc_text = redact_sensitive(record.exc_text)
+        if record.stack_info:
+            record.stack_info = redact_sensitive(record.stack_info)
         return True
 
 
@@ -372,8 +398,9 @@ class JsonLogFormatter(logging.Formatter):
     一行抛的。堆栈当时只进过 ``docker logs``，容器一重建就没了。
 
     但堆栈的最后一行是 ``str(exc)``，外部返回的整条 URL 常常就在里面，所以落盘
-    前必须脱敏。``SensitiveDataFilter`` 只换 ``record.getMessage()``，够不着
-    ``exc_info``——这里自己过一遍 ``redact_sensitive``。
+    前必须脱敏。``SensitiveDataFilter`` 现在已经把回溯一起脱了，这里再过一遍是
+    因为本类不该假设自己一定挂着那个 filter——``redact_sensitive`` 幂等，白跑
+    一趟的代价只有一次正则。
     """
 
     # 一条日志不该把整个文件挤满。留尾不留头：异常本身和最靠近它的那几帧在末尾。

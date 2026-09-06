@@ -1,4 +1,5 @@
 import json
+import logging
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -24,6 +25,8 @@ from app.services.season_alias import (
     counts_the_same_episodes,
     family_marker,
 )
+
+logger = logging.getLogger("product")
 
 
 def _validate_preferences(resolution: Optional[str], quality: Optional[str]) -> None:
@@ -932,7 +935,15 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(400, "这就是订阅自己的 TMDB ID")
         if not services.tmdb_client:
             raise HTTPException(400, "TMDB API Key 未配置")
-        detail = await services.tmdb_client.media_details("tv", int(payload.tmdbId))
+        try:
+            detail = await services.tmdb_client.media_details("tv", int(payload.tmdbId))
+        except Exception as error:  # noqa: BLE001 - 打错一个数字不该是 500
+            # ``media_details`` 一路 ``raise_for_status``，查不到就是 404 异常。而这
+            # 是整个功能的主路——换了主名的兄弟（《斩神 第2季》之于《斩神之凡尘
+            # 神域》）搜不出来，只能手工粘号，粘错一位是常事。顺带这条异常的
+            # ``str()`` 里带着完整请求 URL（含 ``api_key=``），**绝不能原样回给前端**。
+            logger.warning("同族条目 %s 查不到", int(payload.tmdbId), exc_info=True)
+            raise HTTPException(400, "TMDB 上查不到这个剧集 ID") from error
         store = SiblingStore(services.db_conn)
         store.upsert_many(tmdb_id, [{
             "sibling_tmdb_id": int(payload.tmdbId),

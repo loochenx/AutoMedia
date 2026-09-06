@@ -1539,3 +1539,48 @@ def test_a_mapping_that_spans_two_tmdb_seasons_says_so_in_one_line():
         [row(1, 1, 1, 0, 15), row(1, 16, 2, -15, 15), row(3, 1, 1, 106, 59)]
     )
     assert [len(rows) for rows in grouped] == [2, 1]
+
+
+def test_a_tmdb_id_that_does_not_exist_is_a_400_not_a_500(monkeypatch):
+    """手工粘号是这功能的主路，粘错一位得给句人话。
+
+    换了主名的兄弟（《斩神 第2季》之于《斩神之凡尘神域》）按订阅标题搜不出来，
+    只能人工粘 TMDB ID。``media_details`` 一路 ``raise_for_status``，从前查不到
+    就直接 500，而它抛的 ``HTTPStatusError`` 字符串里带着完整请求 URL——
+    ``api_key=`` 就在里面，**绝不能原样回给前端**。
+    """
+    unique = int(uuid.uuid4().int % 1_000_000_000)
+    request = httpx.Request(
+        "GET", f"https://api.themoviedb.org/3/tv/{unique + 1}?api_key=leakedkey"
+    )
+    monkeypatch.setattr(main.services, "tmdb_client", SimpleNamespace(
+        search_tv=AsyncMock(return_value=[]),
+        search_movie=AsyncMock(return_value=[]),
+        media_details=AsyncMock(side_effect=httpx.HTTPStatusError(
+            f"Client error '404 Not Found' for url '{request.url}'",
+            request=request,
+            response=httpx.Response(404, request=request),
+        )),
+    ))
+    client, headers = _client(monkeypatch)
+    try:
+        created = client.post(
+            "/api/v1/subscriptions",
+            headers=headers,
+            json={"title": "粘错号的订阅", "tmdbId": unique, "season": 1, "kind": "tv"},
+        )
+        assert created.status_code == 200
+        subscription_id = created.json()["id"]
+
+        refused = client.post(
+            f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings",
+            headers=headers, json={"tmdbId": unique + 1},
+        )
+        assert refused.status_code == 400
+        assert refused.json()["detail"] == "TMDB 上查不到这个剧集 ID"
+        assert "leakedkey" not in refused.text
+        # 名单没被写进一条空壳。
+        listed = client.get(f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings")
+        assert listed.json()["siblings"] == []
+    finally:
+        client.__exit__(None, None, None)
