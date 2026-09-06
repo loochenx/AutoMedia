@@ -31,6 +31,10 @@ from app.migrations.v61_season_alias_evidence_label import (
     VERSION as V61_VERSION,
     apply as apply_v61,
 )
+from app.migrations.v62_drop_pending_aliases_from_loose_evidence import (
+    VERSION as V62_VERSION,
+    apply as apply_v62,
+)
 from app.pipeline_store import PipelineStore, iso
 from app.resource_catalog import ResourceCatalog, evidence_label
 from app.services.season_alias import AliasCandidate, SeasonAliasStore
@@ -1652,6 +1656,59 @@ def test_the_evidence_label_stops_at_the_first_share_link(tmp_path):
     }
     evidence = catalog.alias_evidence(subscription, 3)
     assert [row["title"] for row in evidence] == ["一念永恒 S03E49"]
+
+
+def test_a_word_in_the_synopsis_does_not_make_a_show_testify_for_another(tmp_path):
+    """《人生复本》的简介里提了一句「完美世界」，它就不能替《完美世界》作证。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "telegram",
+        "人生复本 S02E01\n\n描述：Leighton 执着地追逐着创造完美世界的宏伟愿景。",
+        "https://115.com/s/alias-synopsis", source_key="tg:alias-synopsis",
+        published_at="2026-09-03T10:00:00",
+    )
+    subscription = {
+        "id": "sub-perfect-world", "tmdb_id": 124003, "kind": "tv",
+        "title": "完美世界", "season": 1, "aliases": "", "enabled": True,
+    }
+    assert catalog.alias_evidence(subscription, 2) == []
+    assert catalog.declared_seasons(subscription) == {}
+    # 它自己那部剧照样作得了证。
+    own = {
+        "id": "sub-dark-matter", "tmdb_id": 999001, "kind": "tv",
+        "title": "人生复本", "season": 1, "aliases": "", "enabled": True,
+    }
+    assert [row["episodes"] for row in catalog.alias_evidence(own, 2)] == [[1]]
+
+
+def test_v62_drops_the_undecided_aliases_but_keeps_what_a_person_touched(tmp_path):
+    """按老口径算的待确认对照重来，判定成立的和人点过的都留着。"""
+
+    connection = database(tmp_path)
+    aliases = SeasonAliasStore(connection)
+    settled = {"candidate": AliasCandidate(1, 106, 59, "质子篇"), "state": "active",
+               "reason": "对上了", "alternatives": [], "matches": []}
+    thin = {"candidate": AliasCandidate(1, 283, 4, "柳暗花明"), "state": "pending",
+            "reason": "只有 1 份资源能对上日期", "alternatives": [], "matches": []}
+    aliases.record(107371, 3, settled)
+    aliases.record(124003, 2, thin)
+    aliases.record(229192, 2, thin)
+    aliases.reject(aliases.list_for(229192)[0]["id"])
+
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V62_VERSION,)
+        )
+        apply_v62(connection)
+
+    remaining = connection.execute(
+        "SELECT tmdb_id, state FROM season_alias ORDER BY tmdb_id"
+    ).fetchall()
+    assert [(row["tmdb_id"], row["state"]) for row in remaining] == [
+        (107371, "active"), (229192, "rejected"),
+    ]
 
 
 def test_an_evidence_label_keeps_a_plain_title_whole():

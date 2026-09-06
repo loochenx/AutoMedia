@@ -599,10 +599,13 @@ class ResourceCatalog:
                     continue
                 groups = [group for work in segments for group in work["coverage"]]
             else:
+                # 只认解析出来的作品名。``origin.title`` 是整条 TG 原文，简介里
+                # 随口一句「创造完美世界的宏伟愿景」就足以让《人生复本》替
+                # 《完美世界》的季号作证——证据要喂给一条自动判定，宁可漏也
+                # 不能错。
                 searchable = " ".join(
                     value for value in (
-                        source.get("structured_title"), source.get("title"),
-                        source.get("work_title"),
+                        source.get("structured_title"), source.get("work_title"),
                     ) if value
                 )
                 if not self._title_matches(searchable, titles):
