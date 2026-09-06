@@ -483,6 +483,9 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .more-menu-list.has-hints { min-width: 264px; }
 .more-menu-list small { color: var(--muted-2); font-size: var(--fs-1); font-weight: 400; line-height: 1.5; }
 .candidate-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-3); margin-bottom: var(--s-3); }
+/* 输入框默认 width:100%，会把同排的按钮顶到下一行去——「粘一个 ID」和「加进去」
+   是一件事的两半，不该分两行站。 */
+.candidate-tools input { flex: 1 1 200px; width: auto; }
 .candidate-section { display: grid; gap: var(--s-3); }
 .candidate { display: flex; align-items: center; justify-content: space-between; gap: var(--s-5); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
 .candidate p { margin: var(--s-2) 0; color: var(--muted); font-size: var(--fs-1); }

@@ -81,8 +81,12 @@ export function mappingEntries(
  * 和挡不挡资源无关。写成一句 `usedForDates ? A : B`，「已放行」的条目底下就会
  * 跟着一句「只用来挡资源」，自相矛盾。所以两条轴各占一个分句，谁也不替谁说话。
  */
-export function entryHint(entry: MappingEntry): string {
-  if (entry.role === "self") return "";
+export function entryHint(entry: MappingEntry, probed: boolean): string {
+  // 本剧自己不用说「归不归本订阅」。它只在一种情况下有话讲：探过了，没算出任何
+  // 映射——那不是「没数据」，是一条结论：发布组的编号跟 TMDB 本来就对得上。
+  if (entry.role === "self") {
+    return entry.aliases.length || !probed ? "" : "编号与 TMDB 一致，不需要翻译";
+  }
   const landing = entry.role === "duplicate"
     ? "同一部剧，同一套集号"
     : entry.role === "allowed"
@@ -173,6 +177,7 @@ export function EpisodeMappingDialog({
 }) {
   const [draft, setDraft] = useState("");
   const entries = mappingEntries(data, tmdbId, title);
+  const probed = Boolean(data?.probe?.lastRunAt);
   const empty = entries.length === 1 && !entries[0].aliases.length;
 
   const act = (alias: SeasonAlias, verb: "apply" | "reject") => void action.run(async () => {
@@ -225,7 +230,7 @@ export function EpisodeMappingDialog({
                 <div>
                   <strong>{entry.title}{entry.role === "self" ? " · 本剧" : ""}</strong>
                   <p>{entryMeta(entry)}</p>
-                  {entry.role !== "self" && <p>{entryHint(entry)}</p>}
+                  {entryHint(entry, probed) && <p>{entryHint(entry, probed)}</p>}
                 </div>
                 {(entry.role === "blocked" || entry.role === "allowed") && (
                   <div className="candidate-actions">

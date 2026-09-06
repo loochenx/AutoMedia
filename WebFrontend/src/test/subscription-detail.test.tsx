@@ -387,6 +387,37 @@ describe("订阅详情的分集定位", () => {
     expect(JSON.parse(String(allowed?.[1]?.body))).toEqual({ state: "allowed" });
   });
 
+  it("本剧那一行探过之后要给个结论，不能空着", async () => {
+    // 有同族、没映射时本剧那张卡只剩一个 TMDB 号。空着看不出是「没算出来」还是
+    // 「算了没差异」——后者是结论，得说出口。没探过就还是不能说。
+    const siblings = [{
+      tmdbId: 292312, title: "完美世界合集篇", firstAirDate: "2026-03-01",
+      marker: "合集篇", state: "blocked", source: "tmdb_search", usedForDates: false,
+    }];
+    const overview = (probe: unknown) => vi.fn(
+      async (input: RequestInfo | URL, _init?: RequestInit) => {
+        if (String(input).includes("/season-aliases")) {
+          return response({ aliases: [], siblings, probe });
+        }
+        return response(detail);
+      },
+    );
+
+    vi.stubGlobal("fetch", overview({ state: "succeeded", lastRunAt: "2026-09-06T10:00:00Z" }));
+    const probed = renderPage("/subscriptions/sub-1");
+    await screen.findByText("S02E06");
+    await openMapping();
+    expect(await screen.findByText("编号与 TMDB 一致，不需要翻译")).toBeInTheDocument();
+    probed.unmount();
+
+    vi.stubGlobal("fetch", overview({ state: null, jobId: null, lastRunAt: null }));
+    renderPage("/subscriptions/sub-1");
+    await screen.findByText("S02E06");
+    await openMapping();
+    expect(await screen.findByText("完美世界合集篇")).toBeInTheDocument();
+    expect(screen.queryByText("编号与 TMDB 一致，不需要翻译")).toBeNull();
+  });
+
   it("放行过的条目不该再被说成「只用来挡资源」", async () => {
     // 挡资源和配日期表是两条独立的轴。放行掉一个没有同族标记的条目之后，它谁也
     // 不挡了，可从前那句提示只看 usedForDates，于是「已放行」底下跟着一句
