@@ -568,6 +568,10 @@ def test_only_the_entries_that_say_what_they_are_get_asked_for_dates(tmp_path):
     assert [row["sibling_tmdb_id"] for row in store.date_sources(224839, 8)] == [225373, 303820]
     # 配额有限时，人手工粘进来的那条排在启发式前面。
     assert [row["sibling_tmdb_id"] for row in store.date_sources(224839, 1)] == [225373]
+    # 粘一个已经在名单里的 ID，是人在推翻「它够不够格当日期表」的判断。
+    store.upsert_many(224839, [{"sibling_tmdb_id": 292317, "title": "遮天合集篇"}], source="manual")
+    assert 292317 in [row["sibling_tmdb_id"] for row in store.date_sources(224839, 8)]
+    assert store.list_for(224839)[0]["state"] != "allowed"
     # 番外和前传是真兄弟，但讲的是另一个故事，集号对不进来。
     assert counts_the_same_episodes("第2季") and counts_the_same_episodes("Ⅱ")
     assert not counts_the_same_episodes("番外") and not counts_the_same_episodes("前传")

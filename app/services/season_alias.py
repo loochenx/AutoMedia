@@ -681,7 +681,12 @@ class SiblingStore:
         media_kind: str = "tv",
         source: str = "tmdb_search",
     ) -> int:
-        """写下这一轮搜到的同族条目。已经在名单里的只刷新名字，状态归人管。"""
+        """写下这一轮搜到的同族条目。已经在名单里的只刷新名字，状态归人管。
+
+        唯一会被改写的是 ``source``，而且只朝一个方向：人手工粘过的条目从此算
+        ``manual``，重探不会把它降回 ``tmdb_search``。粘一个已经在名单里的 ID 是
+        有意义的动作——那是人在推翻启发式对它够不够格当日期表的判断。
+        """
 
         now = datetime.now().isoformat()
         added = 0
@@ -693,11 +698,12 @@ class SiblingStore:
                 changed = self.conn.execute(
                     """UPDATE tmdb_sibling
                           SET title = ?, original_title = ?, first_air_date = ?,
-                              marker = ?, updated_at = ?
+                              marker = ?, updated_at = ?,
+                              source = CASE WHEN ? = 'manual' THEN 'manual' ELSE source END
                         WHERE tmdb_id = ? AND media_kind = ? AND sibling_tmdb_id = ?""",
                     (
                         str(row.get("title") or ""), row.get("original_title"),
-                        row.get("first_air_date"), row.get("marker") or "", now,
+                        row.get("first_air_date"), row.get("marker") or "", now, source,
                         int(tmdb_id), media_kind, sibling_id,
                     ),
                 ).rowcount
