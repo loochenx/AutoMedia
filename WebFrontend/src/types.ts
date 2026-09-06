@@ -176,6 +176,24 @@ export interface SeasonAlias {
   alternatives: Array<{ label: string; best?: number | null }>;
 }
 
+/**
+ * 剧集映射的整个读模型：一次请求给全。
+ *
+ * 对照和同族名单是同一件事的两半——``sourceTmdbId`` 就是「这条映射由哪个 TMDB
+ * 条目算出来」，界面按条目分组摆。分两个请求还有个更实际的毛病：探测跑起来时要
+ * 轮询，两个 query 各自轮询会互相打架。
+ */
+export interface EpisodeMappingOverview {
+  aliases: SeasonAlias[];
+  siblings: TmdbSibling[];
+  /** 上一次探测的下落。``lastRunAt`` 只认成功的那一次，失败不算「探过了」。 */
+  probe: {
+    state?: string | null;
+    jobId?: string | null;
+    lastRunAt?: string | null;
+  };
+}
+
 export interface TransferFile {
   fileId: string;
   name: string;

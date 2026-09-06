@@ -791,19 +791,34 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
         assert client.get(
             "/api/v1/tasks/missing/transfer-files"
         ).status_code == 404
-        # 发布组季号对照：没有任何对照时是空的，没记过的那个季号要回 404。
+        # 剧集映射：对照、同族名单和探测下落是一个读模型——界面按 TMDB 条目分组
+        # 摆，而且探测跑起来时要轮询，拆成两个请求会互相打架。没记过的那个季号
+        # 要回 404。
         aliases = client.get(f"/api/v1/subscriptions/{subscription_id}/season-aliases")
         assert aliases.status_code == 200
         assert aliases.json()["aliases"] == []
+        assert aliases.json()["siblings"] == []
+        # 没探过：三个字段都是空的。「探过了没差异」和「从没探过」是两件事，
+        # 界面全靠这个分。
+        assert aliases.json()["probe"] == {"state": None, "jobId": None, "lastRunAt": None}
         assert client.get("/api/v1/subscriptions/missing/season-aliases").status_code == 404
         assert client.post(
             f"/api/v1/subscriptions/{subscription_id}/season-aliases/9/apply",
             headers=headers,
         ).status_code == 404
-        assert client.post(
+        probe = client.post(
             f"/api/v1/subscriptions/{subscription_id}/season-aliases/probe",
             headers=headers,
-        ).status_code == 202
+        )
+        assert probe.status_code == 202
+        # 排进去之后读模型里立刻看得见它，前端拿这个决定还要不要接着轮询；
+        # 只排队还没跑完，``lastRunAt`` 仍然是空的。
+        queued = client.get(
+            f"/api/v1/subscriptions/{subscription_id}/season-aliases"
+        ).json()["probe"]
+        assert queued["jobId"] == probe.json()["jobId"]
+        assert queued["state"] == "queued"
+        assert queued["lastRunAt"] is None
         # 同族条目：名单由探测作业填，这会儿还是空的；状态只认那三种，
         # 不在名单里的号改不动，订阅自己的号更不能当自己的兄弟。
         siblings = client.get(f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings")

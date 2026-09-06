@@ -1243,7 +1243,7 @@ class ResourceCatalog:
             return
         detail = (
             f"标题指向同族条目《{sibling['title']}》({sibling['tmdbId']})，未绑定；"
-            f"要归入本订阅请在订阅详情页放行"
+            f"要归入本订阅请在订阅详情页的「更多 → 剧集映射」里放行"
         )
         seen = self.conn.execute(
             """SELECT 1 FROM resource_classification_event

@@ -17,6 +17,7 @@ from app.domain import (
 )
 from app.pipeline_store import TransferAlreadySubmittedError
 from app.job_center.operations import OPERATIONS_BY_ID, Operation
+from app.job_center.store import JobStore
 from app.resource_catalog import ResourceCatalog
 from app.security import redact_sensitive
 from app.services.season_alias import (
@@ -856,16 +857,49 @@ def create_router(services: Any) -> APIRouter:
             for row in SiblingStore(services.db_conn).list_for(int(tmdb_id))
         }
 
+    def _probe_view(subscription_id: str) -> Dict[str, Any]:
+        """上一次探测的下落。界面拿它分「没探过」和「探过没差异」。
+
+        ``lastRunAt`` 只认**成功**的那一次：探测炸了不等于「这部剧的编号没差异」，
+        照那么说会把一次 TMDB 超时读成一个结论。``state`` 则取最新一条——跑起来
+        之后要靠它决定还要不要轮询，排队中和失败都得看得见。
+
+        连接用请求自己的 ``db_conn``，不借 ``job_conn``；``JobStore(conn)`` 就地
+        构造在 telegram_bot 里已有先例。
+        """
+
+        rows = JobStore(services.db_conn).recent_for_target(
+            "season_alias_probe", str(subscription_id), 5,
+        )
+        succeeded = next((row for row in rows if row["state"] == "succeeded"), None)
+        head = rows[0] if rows else None
+        return {
+            "state": str(head["state"]) if head else None,
+            "jobId": str(head["id"]) if head else None,
+            "lastRunAt": (
+                str(succeeded["completed_at"]) if succeeded and succeeded["completed_at"]
+                else None
+            ),
+        }
+
     @router.get("/subscriptions/{subscription_id}/season-aliases")
     async def season_aliases(subscription_id: str):
-        """发布组季号 → TMDB 坐标的对照，连同判它的证据一起给出来。"""
+        """剧集映射：这部剧的编号落到 TMDB 的哪一套坐标上。
+
+        对照和同族名单是同一件事的两半——``source_tmdb_id`` 就是「这条映射由哪个
+        TMDB 条目算出来」，界面按条目分组摆，所以一次给全。分成两个请求还有个更实
+        际的毛病：探测跑起来时要轮询，两个 query 各自轮询会互相打架。
+        """
 
         item = _subscription_or_404(subscription_id)
         tmdb_id = int(item["tmdb_id"])
         aliases = SeasonAliasStore(services.db_conn).list_for(tmdb_id)
         names = _sibling_names(tmdb_id)
+        siblings = SiblingStore(services.db_conn).list_for(tmdb_id)
         return {
-            "aliases": [_alias_view(rows, names) for rows in _alias_groups(aliases)]
+            "aliases": [_alias_view(rows, names) for rows in _alias_groups(aliases)],
+            "siblings": [_sibling_view(row) for row in siblings],
+            "probe": _probe_view(subscription_id),
         }
 
     @router.post("/subscriptions/{subscription_id}/season-aliases/probe")

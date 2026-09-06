@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 const subscription = {
   id: "sub-1",
   title: "将夜",
+  tmdbId: 79008,
   kind: "tv",
   season: 1,
   status: "missing",
@@ -65,6 +66,28 @@ const resource = {
   }],
 };
 
+// 剧集映射：一行一个 TMDB 条目，映射挂在算出它的那一行底下。
+const mapping = {
+  aliases: [{
+    publisherSeason: 3,
+    sourceTmdbId: null,
+    segments: [{ publisherFrom: 1, publisherTo: 59, tmdbSeason: 1, tmdbEpisodeFrom: 107, episodeSpan: 59 }],
+    state: "active",
+    applied: true,
+    source: "tmdb_group",
+    summary: "发布组第 3 季 → TMDB 第 1 季第 107 集起（59 集）",
+    basis: "剧集组第 3 段「质子篇」",
+    reason: null,
+    matches: [{ days: 1 }],
+    alternatives: [],
+  }],
+  siblings: [{
+    tmdbId: 292312, title: "将夜合集篇", originalTitle: null, firstAirDate: "2026-03-01",
+    marker: "合集篇", state: "blocked", source: "tmdb_search", usedForDates: false,
+  }],
+  probe: { state: "succeeded", jobId: "job-1", lastRunAt: "2026-09-06T10:00:00Z" },
+};
+
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/v1/**", async (route) => {
     const { pathname } = new URL(route.request().url());
@@ -74,6 +97,7 @@ test.beforeEach(async ({ page }) => {
       if (pathname === "/api/v1/jobs/track") return { items: [], missingIds: [] };
       if (pathname === "/api/v1/subscriptions") return [subscription];
       if (pathname === "/api/v1/subscriptions/sub-1") return subscription;
+      if (pathname === "/api/v1/subscriptions/sub-1/season-aliases") return mapping;
       if (pathname === "/api/v1/tasks/task-6/candidates") return [candidate];
       if (pathname === "/api/v1/library") return { items: [media], nextCursor: null };
       if (pathname === "/api/v1/library/options") return [];
@@ -154,14 +178,16 @@ test("页头只留缺集核对，其余订阅操作收进更多菜单", async ({
   const header = page.locator(".page-header");
   // 一部剧只有一件事常做——核对缺集。其余四件事都不该占着页头，任何宽度下都一样。
   await expect(header.getByRole("button", { name: "缺集核对" })).toBeVisible();
-  for (const label of ["资源刷新", "重跑整条订阅", "归档"]) {
+  for (const label of ["资源刷新", "剧集映射", "重跑整条订阅", "归档"]) {
     await expect(header.getByRole("button", { name: label })).toHaveCount(0);
   }
 
   await header.getByRole("button", { name: "更多操作" }).click();
   const menu = page.getByRole("menu");
+  // 危险操作排最后，别的按「常做程度」排；剧集映射是偶尔要人定夺的一件事。
   await expect(menu.getByRole("menuitem")).toHaveText([
     /^资源刷新/,
+    /^剧集映射/,
     /^重跑整条订阅/,
     /^归档/,
   ]);
@@ -170,6 +196,33 @@ test("页头只留缺集核对，其余订阅操作收进更多菜单", async ({
 
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
+});
+
+test("剧集映射一行一个 TMDB 条目，对照挂在算出它的那一行底下", async ({ page }) => {
+  await page.goto("/subscriptions/sub-1");
+
+  // 详情页正文里只剩一行描述，两块内容整个搬进了弹窗。
+  await expect(page.getByText("已应用 1 条 · 同族 1 条")).toBeVisible();
+  await expect(page.locator(".mapping-entry")).toHaveCount(0);
+
+  await page.locator(".page-header").getByRole("button", { name: "更多操作" }).click();
+  await page.getByRole("menuitem", { name: "剧集映射" }).click();
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: "剧集映射" })).toBeVisible();
+  const entries = dialog.locator(".mapping-entry");
+  await expect(entries).toHaveCount(2);
+  // 本剧恒在第一行，它自己的剧集组算出来的那条对照就挂在它底下。
+  await expect(entries.nth(0)).toContainText("将夜 · 本剧");
+  await expect(entries.nth(0)).toContainText("发布组第 3 季 → TMDB 第 1 季第 107 集起（59 集）");
+  await expect(entries.nth(1)).toContainText("将夜合集篇");
+  await expect(entries.nth(1)).toContainText("资源不归本订阅；集号和本剧对不上，不参与推算");
+  await expect(entries.nth(1).getByRole("button", { name: "放行" })).toBeVisible();
+  // 探测在界面上点得到——它是这个功能唯一的启动方式。
+  await expect(dialog.getByRole("button", { name: "重新探测" })).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
 });
 
 test("媒体详情是二级页面，返回时保留筛选条件", async ({ page }) => {

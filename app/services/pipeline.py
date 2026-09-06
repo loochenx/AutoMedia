@@ -828,7 +828,7 @@ class PipelineEngine:
             try:
                 self.job_center.enqueue_season_alias_probe(subscription_id, "auto")
             except Exception:
-                logger.exception("排队发布组季号对照失败：%s", subscription_id)
+                logger.exception("排队剧集映射探测失败：%s", subscription_id)
 
     # 收工的订阅不再刷新 TMDB 剧集缓存，所以这个结论不能永久有效。一周一次
     # 全量重算，是「几乎不再打扰 TMDB」和「不会永远错下去」之间的取舍。

@@ -1,13 +1,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, PackagePlus, RefreshCw, RotateCcw, Search } from "lucide-react";
+import { Archive, Layers, PackagePlus, RefreshCw, RotateCcw, Search } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, FilterBar, type HeaderAction, Loading, PageHeader, SegmentedFilter, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
-import type { SeasonAlias, SubscriptionDetail, SubscriptionEpisode, TmdbSibling, TransferFile } from "../types";
+import type { EpisodeMappingOverview, SubscriptionDetail, SubscriptionEpisode, TransferFile } from "../types";
 import { dateTimeLabel, episodeStatusLabel, fileSizeLabel, pipelineStageLabel } from "../uiLabels";
 import { CandidateCard } from "./candidateParts";
+import { EpisodeMappingDialog, mappingSummary, probeRunning } from "./mappingParts";
 import { PackFillDialog } from "./packParts";
 import { listUrl } from "./detailNav";
 
@@ -50,6 +51,19 @@ export function SubscriptionDetailPage() {
     queryFn: () => api<SubscriptionDetail>(`/api/v1/subscriptions/${subscriptionId}`),
     enabled: Boolean(subscriptionId),
   });
+  // 对照和同族名单是同一件事的两半，所以是一个读模型、一个请求：探测跑起来时
+  // 要轮询，两个 query 各自轮询会互相打架。电影没有季号，这一整块都不出现。
+  const mapping = useQuery({
+    queryKey: ["season-aliases", subscriptionId],
+    queryFn: () => api<EpisodeMappingOverview>(
+      `/api/v1/subscriptions/${subscriptionId}/season-aliases`,
+    ),
+    enabled: Boolean(subscriptionId),
+    refetchInterval: (query) => (
+      probeRunning(query.state.data as EpisodeMappingOverview | undefined) ? 3000 : false
+    ),
+  });
+  const mappingAction = useActionFeedback();
   const grid = useRef<HTMLDivElement | null>(null);
   const scrolledTo = useRef<string | null>(null);
   const episodesLoaded = Boolean(detail.data);
@@ -111,6 +125,9 @@ export function SubscriptionDetailPage() {
   if (!detail.data) return <>{back}<Empty>订阅不存在或已被清理</Empty></>;
 
   const archived = Boolean(detail.data.archivedAt);
+  // 电影没有季号，也就没有映射可言。
+  const isSeries = (detail.data.kind || "tv") === "tv";
+  const mappingLine = mappingSummary(mapping.data);
   // 手动补集只对「等待资源」有意义：再往后的集已经有自己的来源和转存了。
   const waitingResource = (detail.data.episodes || []).filter(
     (episode) => episode.status === "waiting_resource",
@@ -161,6 +178,18 @@ export function SubscriptionDetailPage() {
       overflow: true,
       disabled: action.busy,
       onSelect: openPack,
+    }] : []),
+    ...(isSeries ? [{
+      key: "mapping",
+      label: "剧集映射",
+      icon: <Layers size={16} />,
+      hint: "发布组的季号和集号怎么翻成 TMDB 坐标；哪些同族条目的资源不归本订阅。",
+      overflow: true,
+      onSelect: () => setParams((current) => {
+        const next = new URLSearchParams(current);
+        next.set("action", "mapping");
+        return next;
+      }),
     }] : []),
     ...(!archived && detail.data.enabled ? [{
       key: "restart",
@@ -224,8 +253,17 @@ export function SubscriptionDetailPage() {
           <dt>任务</dt><dd>{detail.data.activeTaskCount || 0}</dd>
           <dt>资源刷新</dt><dd>{refreshResultLabel(detail.data.resourceRefresh?.lastResult)}</dd>
           <dt>下次可刷新</dt><dd>{dateTimeLabel(detail.data.resourceRefresh?.nextEligibleAt)}</dd>
+          {isSeries && (
+            <>
+              <dt>剧集映射</dt>
+              <dd>
+                {mappingLine.tone
+                  ? <Status value={mappingLine.tone} label={mappingLine.text} />
+                  : mappingLine.text}
+              </dd>
+            </>
+          )}
         </dl>
-        <SeasonAliasSection subscriptionId={subscriptionId} onApplied={refresh} />
         <h3>分集状态</h3>
         <EpisodeSection
           episodes={detail.data.episodes || []}
@@ -271,6 +309,44 @@ export function SubscriptionDetailPage() {
           })}
         />
       </div>
+      {params.get("action") === "mapping" && (
+        <Dialog
+          title="剧集映射"
+          actions={
+            // 这是这个功能唯一的启动方式：自动排队隔一天才肯再探一次，手动这条
+            // 不受节流。排进去之后 refetchInterval 自己会盯着，不用人再点一次。
+            <button
+              disabled={mappingAction.busy || probeRunning(mapping.data)}
+              onClick={() => void mappingAction.run(async () => {
+                const result = await post(
+                  `/api/v1/subscriptions/${subscriptionId}/season-aliases/probe`,
+                );
+                await mapping.refetch();
+                return result;
+              }, "探测已开始")}
+            >
+              {probeRunning(mapping.data) ? "正在探测" : "重新探测"}
+            </button>
+          }
+          onClose={closeCandidates}
+        >
+          {mapping.isLoading ? <Loading /> : mapping.error ? (
+            <ErrorState error={mapping.error} />
+          ) : (
+            <EpisodeMappingDialog
+              subscriptionId={subscriptionId}
+              tmdbId={detail.data.tmdbId}
+              title={detail.data.title}
+              data={mapping.data}
+              action={mappingAction}
+              onChanged={async () => {
+                await mapping.refetch();
+                await refresh();
+              }}
+            />
+          )}
+        </Dialog>
+      )}
       {params.get("action") === "pack" && (
         <Dialog
           title={`手动补集 · 还缺 ${waitingResource} 集`}
@@ -485,237 +561,6 @@ function candidateDialogTitle(episode: string | null) {
   const [season, number] = (episode || "").split("x");
   if (!season || !number) return "选择资源";
   return `为 S${season.padStart(2, "0")}E${number.padStart(2, "0")} 选择资源`;
-}
-
-/**
- * 发布组的季号和 TMDB 的季号是两套编号，这里把对照摆出来让人过目。
- *
- * 判定是系统做的——偏移由 TMDB 剧集组出候选、发布日期与播出日期对齐挑出来的
- * 那个。什么时候真的改资源库覆盖由人点：应用即放行，等资源的任务下一轮调度
- * 就选得到源。
- */
-function SeasonAliasSection({
-  subscriptionId,
-  onApplied,
-}: {
-  subscriptionId: string;
-  onApplied: () => Promise<void>;
-}) {
-  const aliases = useQuery({
-    queryKey: ["season-aliases", subscriptionId],
-    queryFn: () => api<{ aliases: SeasonAlias[] }>(
-      `/api/v1/subscriptions/${subscriptionId}/season-aliases`,
-    ),
-    enabled: Boolean(subscriptionId),
-  });
-  const siblings = useQuery({
-    queryKey: ["tmdb-siblings", subscriptionId],
-    queryFn: () => api<{ siblings: TmdbSibling[] }>(
-      `/api/v1/subscriptions/${subscriptionId}/tmdb-siblings`,
-    ),
-    enabled: Boolean(subscriptionId),
-  });
-  const action = useActionFeedback();
-  const rows = aliases.data?.aliases || [];
-  const siblingRows = siblings.data?.siblings || [];
-  if (!rows.length && !siblingRows.length) return null;
-  const act = (alias: SeasonAlias, verb: "apply" | "reject") => void action.run(async () => {
-    const result = await post(
-      `/api/v1/subscriptions/${subscriptionId}/season-aliases/${alias.publisherSeason}/${verb}`,
-    );
-    await aliases.refetch();
-    await onApplied();
-    return result;
-  }, verb === "apply" ? "已应用，等资源的任务下一轮就能选到源" : "已标记为错误");
-  return (
-    <>
-      {rows.length > 0 && <h3>发布组季号对照</h3>}
-      <section className="candidate-section">
-        {rows.map((alias) => (
-          <article className="candidate" key={alias.publisherSeason}>
-            <div>
-              <strong>{alias.summary}</strong>
-              {alias.basis && <p>依据：{alias.basis}</p>}
-              {alias.sourceTmdbId && (
-                <p>
-                  这条对照的日期来自同族条目
-                  {alias.sourceTitle ? `《${alias.sourceTitle}》` : ""}
-                  （TMDB {alias.sourceTmdbId}）；集号仍然记在本订阅的坐标下
-                </p>
-              )}
-              {alias.segments.length > 1 && (
-                <p>这一季在 TMDB 上跨了 {alias.segments.length} 季，应用时整季一起生效</p>
-              )}
-              {alias.matches.length > 0 && (
-                <p>
-                  {alias.matches.length} 份资源的发布日期与播出日期分别差{" "}
-                  {alias.matches.map((match) => `${match.days}`).join(" / ")} 天
-                </p>
-              )}
-              {alias.reason && <p>{alias.reason}</p>}
-              <p>
-                <Status
-                  value={
-                    alias.applied ? "ok" : alias.state === "rejected" ? "failed" : "warning"
-                  }
-                  label={
-                    alias.applied
-                      ? "已应用到资源库"
-                      : alias.state === "rejected"
-                        ? "已标记为错误"
-                        : alias.state === "active"
-                          ? "证据充分，待应用"
-                          : "证据不足，待确认"
-                  }
-                />
-              </p>
-            </div>
-            <div className="candidate-actions">
-              {!alias.applied && alias.state !== "rejected" && (
-                <button className="primary" disabled={action.busy} onClick={() => act(alias, "apply")}>
-                  应用到资源库
-                </button>
-              )}
-              {alias.state !== "rejected" && (
-                <button disabled={action.busy} onClick={() => act(alias, "reject")}>
-                  这是错的
-                </button>
-              )}
-            </div>
-          </article>
-        ))}
-        <ActionNotice feedback={action.feedback} />
-      </section>
-      <TmdbSiblingList
-        subscriptionId={subscriptionId}
-        rows={siblingRows}
-        onChanged={async () => {
-          await siblings.refetch();
-          await aliases.refetch();
-          await onApplied();
-        }}
-      />
-    </>
-  );
-}
-
-/**
- * 挡资源和配日期表是两回事，一句话要把两条轴都交代清楚。
- *
- * 放行过的条目谁也不挡；``blocked`` 的挡资源；而够不够格拿播出日期去推算季号，
- * 看的是它说不说得清自己是同一批集（合集篇把好几集压成一集，番外是另一个故事），
- * 和挡不挡资源无关。写成一句 `usedForDates ? A : B`，「已放行」的条目底下就会
- * 跟着一句「只用来挡资源」，自相矛盾。
- */
-function siblingHint(sibling: TmdbSibling): string {
-  if (sibling.usedForDates) {
-    return sibling.state === "blocked"
-      ? "既挡资源，播出日期也可以用来推算季号对照"
-      : "播出日期可以用来推算季号对照";
-  }
-  return sibling.state === "blocked"
-    ? "集号和本剧对不上，只用来挡资源"
-    : "集号和本剧对不上，不参与季号对照";
-}
-
-/**
- * TMDB 把同一部剧拆成了好几条：重剪版、年番、续作，甚至干脆是条重复。
- *
- * 这份名单有两个用处。一是**默认不绑**——「完美世界合集篇」的名字里带着
- * 《完美世界》，子串匹配照样命中，重剪版的集号会被记成正片的。二是当**日期表**，
- * 上面那些对照的偏移就是拿兄弟的播出日期对撞出来的。
- *
- * 自动搜靠的是名字，换了主名的兄弟（《斩神 第2季》之于《斩神之凡尘神域》）未必
- * 搜得出来，所以留了一个直接粘 TMDB ID 的口子。
- */
-function TmdbSiblingList({
-  subscriptionId,
-  rows,
-  onChanged,
-}: {
-  subscriptionId: string;
-  rows: TmdbSibling[];
-  onChanged: () => Promise<void>;
-}) {
-  const action = useActionFeedback();
-  const [draft, setDraft] = useState("");
-  if (!rows.length) return null;
-  const setState = (sibling: TmdbSibling, state: TmdbSibling["state"]) =>
-    void action.run(async () => {
-      const result = await post(
-        `/api/v1/subscriptions/${subscriptionId}/tmdb-siblings/${sibling.tmdbId}`,
-        { state },
-      );
-      await onChanged();
-      return result;
-    }, state === "allowed" ? "已放行，这个条目的资源可以归入本订阅" : "已改回默认不绑");
-  const add = () => void action.run(async () => {
-    const result = await post(
-      `/api/v1/subscriptions/${subscriptionId}/tmdb-siblings`,
-      { tmdbId: Number(draft) },
-    );
-    setDraft("");
-    await onChanged();
-    return result;
-  }, "已加入名单，默认不绑");
-  return (
-    <>
-      <h3>同族条目</h3>
-      <section className="candidate-section">
-        {rows.map((sibling) => (
-          <article className="candidate" key={sibling.tmdbId}>
-            <div>
-              <strong>{sibling.title}</strong>
-              <p>
-                TMDB {sibling.tmdbId}
-                {sibling.firstAirDate ? ` · 首播 ${sibling.firstAirDate.slice(0, 10)}` : ""}
-                {sibling.marker ? ` · ${sibling.marker}` : ""}
-              </p>
-              <p>
-                <Status
-                  value={sibling.state === "allowed" ? "ok" : "warning"}
-                  label={
-                    sibling.state === "allowed"
-                      ? "已放行，资源可归入本订阅"
-                      : sibling.state === "duplicate"
-                        ? "同名重复条目，不参与拦截"
-                        : "默认不绑"
-                  }
-                />
-              </p>
-              <p className="form-hint">{siblingHint(sibling)}</p>
-            </div>
-            {sibling.state !== "duplicate" && (
-              <div className="candidate-actions">
-                {sibling.state === "blocked" ? (
-                  <button disabled={action.busy} onClick={() => setState(sibling, "allowed")}>
-                    放行
-                  </button>
-                ) : (
-                  <button disabled={action.busy} onClick={() => setState(sibling, "blocked")}>
-                    改回不绑
-                  </button>
-                )}
-              </div>
-            )}
-          </article>
-        ))}
-        <div className="candidate-tools">
-          <input
-            type="number"
-            min="1"
-            value={draft}
-            placeholder="搜漏了就粘 TMDB ID"
-            onChange={(event) => setDraft(event.target.value)}
-          />
-          <button disabled={action.busy || !Number(draft)} onClick={add}>
-            加入名单
-          </button>
-        </div>
-        <ActionNotice feedback={action.feedback} />
-      </section>
-    </>
-  );
 }
 
 function filesDialogTitle(episode: string | null) {

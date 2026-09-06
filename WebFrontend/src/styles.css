@@ -493,6 +493,21 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .candidate > button { flex: none; }
 /* 季号对照一行有两个动作：应用和推翻。窄屏上让它们竖着排，别把摘要挤没。 */
 .candidate-actions { display: flex; flex: none; flex-wrap: wrap; gap: var(--s-3); }
+/* 剧集映射：一行一个 TMDB 条目，它算出来的映射缩在它底下——出处靠位置说清楚，
+   不用每条映射再写一遍「这条的日期来自谁」。 */
+.mapping-list { display: grid; gap: var(--s-3); }
+.mapping-entry { display: grid; gap: var(--s-3); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
+.mapping-entry > header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s-3) var(--s-5); }
+.mapping-entry > header > div:first-child { display: grid; flex: 1 1 240px; gap: var(--s-2); min-width: 0; overflow-wrap: anywhere; }
+.mapping-entry > header strong { font-size: var(--fs-4); }
+.mapping-entry p { margin: 0; color: var(--muted); font-size: var(--fs-2); }
+.mapping-alias { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-3) var(--s-5); padding: var(--s-3) var(--s-4); border-radius: var(--r-1); background: var(--surface-2); }
+/* 只给正文那一格；:first-child 不能省，否则连 .candidate-actions 一起变成 grid，
+   两个按钮会各占一行。240px 是「宁可让按钮换行，也不要把一句话挤成一列」的下限：
+   光 min-width:0 的话它会一直缩，手机上「发布组第 4 季：第 1–15 集 → …」被压成
+   每行三个字，两个按钮还骑在上面。 */
+.mapping-alias > div:first-child { display: grid; flex: 1 1 240px; gap: var(--s-2); min-width: 0; overflow-wrap: anywhere; }
+.mapping-alias strong { font-size: var(--fs-3); }
 .candidate-quality { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
 /* Only the channel name may be shortened; the time and trust score wrap to a
    second line rather than disappear behind the ellipsis. */

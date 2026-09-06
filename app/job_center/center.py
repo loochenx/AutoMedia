@@ -523,7 +523,7 @@ class JobCenter:
         一次要过几百条资源。缺映射时那边只记一个标记，由这个作业收尾。
         """
 
-        title = "发布组季号对照"
+        title = "剧集映射探测"
         subscription = next(
             (
                 item for item in self.pipeline.subscription_repo.fetch_all(True)
@@ -532,7 +532,7 @@ class JobCenter:
             None,
         )
         if subscription:
-            title = f"发布组季号对照 · {subscription['title']}"
+            title = f"剧集映射探测 · {subscription['title']}"
         return self._public(self.store.enqueue(
             module="resources", kind="season_alias_probe", title=title,
             source=source, target_type="subscription", target_id=subscription_id,
@@ -2554,7 +2554,7 @@ class JobCenter:
 
         TMDB 的目录本身就把这些国漫拆成了好几条，而发布组的帖子里从来不写这些号。
         搜出来的先一律 ``blocked``——发现一个兄弟不等于授权它往订阅里塞集号，
-        放行是人在订阅详情页点的。
+        放行是人在订阅详情页的「更多 → 剧集映射」里点的。
 
         搜不到换了主名的那种（《斩神 第2季》之于《斩神之凡尘神域》）也不奇怪：
         订阅的 ``aliases`` 里加个短名重探，或者在界面上直接粘 TMDB ID。
@@ -2647,7 +2647,7 @@ class JobCenter:
         排下去时，第 1–15 集在 TMDB 第 1 季，第 16 集起就是第 2 季了。
 
         算出来只是判定。``applied_at`` 仍是空的，资源库覆盖一个字节都不动，
-        等人在订阅详情页点「应用到资源库」。
+        等人在订阅详情页的「更多 → 剧集映射」里点「应用到资源库」。
         """
 
         tmdb = self.pipeline.tmdb

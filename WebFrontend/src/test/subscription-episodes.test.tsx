@@ -150,7 +150,7 @@ describe("分集网格", () => {
 describe("订阅详情的页头", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-  it("页头只留缺集核对，其余三个收进更多并各带一句说明", async () => {
+  it("页头只留缺集核对，其余的收进更多并各带一句说明", async () => {
     renderPage("/subscriptions/sub-1", {
       ...detail,
       episodes: [{ season: 1, episode: 9, status: "waiting_resource", taskId: "task-9", canResearch: true }],
@@ -166,7 +166,7 @@ describe("订阅详情的页头", () => {
     fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
     const items = screen.getAllByRole("menuitem");
     expect(items.map((node) => node.querySelector("span")?.firstChild?.textContent))
-      .toEqual(["资源刷新", "手动补集", "重跑整条订阅", "归档"]);
+      .toEqual(["资源刷新", "手动补集", "剧集映射", "重跑整条订阅", "归档"]);
     // 「立即核对」和「重新执行订阅」的区别过去只在术语里，界面上一个字也没写。
     items.forEach((node) => expect(node.querySelector("small")?.textContent).toBeTruthy());
   });
