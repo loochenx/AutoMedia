@@ -175,6 +175,123 @@ def test_channel_preview_upsert_and_queue(monkeypatch, tmp_path):
     conn.close()
 
 
+class PoisonMessage:
+    """一条会让解析炸掉的消息。
+
+    telethon 拿不到实体时抛的就是 ``ValueError``，而访问 ``entities`` 正是
+    ``_extract_links`` 的第一站。用 property 抛，比给函数打桩更接近真实。
+    """
+
+    def __init__(self, message_id, date, error):
+        self.id = message_id
+        self.date = date
+        self.edit_date = None
+        self.message = "毒消息 https://115.com/s/tg-poison"
+        self.reply_to_msg_id = None
+        self.buttons = []
+        self._error = error
+
+    @property
+    def entities(self):
+        raise self._error
+
+
+def _channel_with(service, messages):
+    client = FakeTelegramClient(messages)
+    service.client = client
+    item = service._channel_preview(client.entity, "available")
+    service.upsert_channels([item], trust_score=88)
+    channel = service.channels()[0]
+    service.enqueue_sync(channel["id"])
+    return channel
+
+
+def test_one_unparsable_message_does_not_stop_the_whole_channel(monkeypatch, tmp_path):
+    """一条消息解析不了，跳过它，别把整个频道钉在原地。"""
+
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    now = datetime.now(timezone.utc)
+    poison = PoisonMessage(11, now, ValueError("Could not find the input entity"))
+    good = SimpleNamespace(
+        id=12, date=now, edit_date=None,
+        message="测试剧 S01 资源 https://115.com/s/tg-good",
+        entities=[], buttons=[], reply_to_msg_id=None,
+    )
+    channel = _channel_with(service, [poison, good])
+
+    assert asyncio.run(service.process_one_sync()) is True
+
+    # 好消息照收，水位越过了毒消息，频道回到可用。
+    assert service.stats()["resourceCount"] == 1
+    row = conn.execute(
+        "SELECT last_message_id, access_state, consecutive_failures, last_failure_code"
+        "  FROM telegram_channel WHERE id = ?", (channel["id"],)
+    ).fetchone()
+    assert row["last_message_id"] == 12
+    assert row["access_state"] == "available"
+    assert row["consecutive_failures"] == 0
+    assert row["last_failure_code"] is None
+
+    # 跳过要留痕。
+    event = conn.execute(
+        "SELECT status, detail, message_count FROM telegram_sync_event"
+    ).fetchone()
+    assert event["status"] == "partial"
+    assert "跳过 1 条" in event["detail"]
+    assert "11" in event["detail"]
+    assert event["message_count"] == 2
+
+    # 作业正常收尾，不再排重试。
+    assert conn.execute(
+        "SELECT state FROM telegram_sync_job"
+    ).fetchone()["state"] == "completed"
+    conn.close()
+
+
+def test_a_broken_connection_still_stops_the_batch(monkeypatch, tmp_path):
+    """连不上是整条链路的问题，跳过多少条消息都换不回一个连接——照旧整轮重试。"""
+
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    now = datetime.now(timezone.utc)
+    poison = PoisonMessage(11, now, ConnectionError("proxy went away"))
+    good = SimpleNamespace(
+        id=12, date=now, edit_date=None,
+        message="测试剧 S01 资源 https://115.com/s/tg-good",
+        entities=[], buttons=[], reply_to_msg_id=None,
+    )
+    channel = _channel_with(service, [poison, good])
+
+    assert asyncio.run(service.process_one_sync()) is True
+
+    row = conn.execute(
+        "SELECT last_message_id, access_state, last_failure_code"
+        "  FROM telegram_channel WHERE id = ?", (channel["id"],)
+    ).fetchone()
+    assert row["last_message_id"] == 0        # 水位没动，下轮重来
+    assert row["access_state"] == "retrying"
+    assert row["last_failure_code"] == "telegram_connection_error"
+    assert conn.execute(
+        "SELECT state FROM telegram_sync_job"
+    ).fetchone()["state"] == "pending"
+    assert conn.execute("SELECT COUNT(*) n FROM telegram_sync_event").fetchone()["n"] == 0
+    conn.close()
+
+
+def test_which_errors_belong_to_one_message():
+    """判据本身也钉一下：只有说不清的异常才算「这条消息的问题」。"""
+
+    from telethon.errors import FloodWaitError
+
+    service = TelegramSourceService
+    assert service._is_message_level_error(ValueError("bad shape")) is True
+    assert service._is_message_level_error(KeyError("missing")) is True
+    assert service._is_message_level_error(ConnectionError("down")) is False
+    assert service._is_message_level_error(TimeoutError("slow")) is False
+    assert service._is_message_level_error(OSError("socket")) is False
+    # 限流有外面那套专门的处理，不能在这里被当成一条坏消息吞掉。
+    assert service._is_message_level_error(FloodWaitError(request=None)) is False
+
+
 def test_sync_ingests_only_resource_messages_and_clears_index(monkeypatch, tmp_path):
     conn, service = telegram_service(monkeypatch, tmp_path)
     now = datetime.now(timezone.utc)

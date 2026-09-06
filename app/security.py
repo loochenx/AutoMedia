@@ -23,13 +23,18 @@ AUTHORIZATION_PATTERN = re.compile(
     r"(?i)(authorization)\s*[:=]\s*(?:bearer\s+)?[^\s,;]+"
 )
 SENSITIVE_PATTERN = re.compile(
-    r"(?i)[\"']?(authorization|cookie|token|access[_-]?token|access[_-]?code|passcode|api[_-]?key|secret|password|uid|cid|seid|kid|sign)[\"']?\s*[:=]\s*[\"']?([^\"'\s,;&]+)"
+    r"(?i)[\"']?(authorization|cookie|token|access[_-]?token|access[_-]?code|passcode|api[_-]?key|secret|password|uid|cid|seid|kid|sign|receive[_-]?code|pick[_-]?code)[\"']?\s*[:=]\s*[\"']?([^\"'\s,;&]+)"
 )
+# 分享码写在路径里，不是 ``key=value``，上面那条正则看不见它。日志里出现整条
+# 115 链接的场合不少——外部返回、异常消息——而一个分享码落了盘，就等于把这份
+# 分享发出去了。留着 ``/s/`` 这段是为了一眼看出它是什么，码本身不留。
+SHARE_PATH_PATTERN = re.compile(r"(?i)(/s/)[^?#\s\"']+")
 
 
 def redact_sensitive(value: Any) -> str:
     redacted = AUTHORIZATION_PATTERN.sub(r"\1=[REDACTED]", str(value))
     redacted = SENSITIVE_PATTERN.sub(r"\1=[REDACTED]", redacted)
+    redacted = SHARE_PATH_PATTERN.sub(r"\1***", redacted)
     return re.sub(r"(?i)bot\d+:[^/\s]+", "bot[REDACTED]", redacted)
 
 

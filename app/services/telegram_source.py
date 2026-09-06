@@ -11,7 +11,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 from urllib.parse import unquote, urlsplit
 
 try:
@@ -1271,7 +1271,11 @@ class TelegramSourceService:
                 )
             return True
         except Exception as exc:
-            logger.warning("Telegram channel sync failed: %s", type(exc).__name__)
+            # 带上堆栈。类型名单独一行说明不了任何事——2026-09-05 那个
+            # ValueError 就是这么查不下去的。文件日志的 formatter 会脱敏。
+            logger.exception(
+                "Telegram channel sync failed: %s", type(exc).__name__,
+            )
             attempt = int(job.get("attempt_count") or 0) + 1
             failure_kind, failure_code = self._classify_sync_error(exc)
             if failure_kind == "temporary":
@@ -1382,6 +1386,7 @@ class TelegramSourceService:
         processed = resources = 0
         max_message_id = min_id
         seen_ids = set()
+        skipped: List[int] = []
         iterator_options: Dict[str, Any] = {"limit": int(job["limit_count"])}
         # Once a high-water mark exists, read oldest unseen messages first.
         # This advances safely through high-volume channels instead of setting
@@ -1397,46 +1402,18 @@ class TelegramSourceService:
             processed += 1
             seen_ids.add(int(message.id))
             max_message_id = max(max_message_id, int(message.id))
-            text = str(
-                getattr(message, "message", None)
-                or getattr(message, "raw_text", None)
-                or getattr(message, "text", None)
-                or ""
-            )
-            extracted = self._extract_links(message, text)
-            urls = extracted.share_urls
-            if not urls:
-                if processed % 100 == 0:
-                    if progress:
-                        progress(processed)
-                    if cancel_check and cancel_check():
-                        break
-                    await asyncio.sleep(2)
-                continue
-            references = await self._references_with_fallback_code(
-                client, entity, message, text, extracted,
-            )
-            message_row_id = self._save_message(job["channel_id"], message, text, len(urls))
-            for reference in references:
-                share_url = reference.url
-                source_url = (
-                    f"https://t.me/{live_username}/{message.id}"
-                    if live_username else None
+            try:
+                resources += await self._index_message(
+                    job, client, entity, message, live_title, live_username,
                 )
-                self.catalog.ingest(
-                    "telegram", text[:512] or live_title, share_url,
-                    source_key=f"{job['telegram_id']}:{message.id}:{resource_share_hash(share_url)}",
-                    source_name=live_title, source_url=source_url,
-                    access_code=reference.access_code,
-                    transfer_type=reference.transfer_type,
-                    published_at=message.date.isoformat(),
-                    trust_score=int(job.get("trust_score") or 50),
-                    metadata={
-                        "telegramMessageId": message_row_id,
-                        "multiLinkAmbiguous": len(urls) > 1,
-                    },
+            except Exception as exc:
+                if not self._is_message_level_error(exc):
+                    raise
+                skipped.append(int(message.id))
+                logger.exception(
+                    "Indexing Telegram message %s of channel %s failed",
+                    message.id, job["channel_id"],
                 )
-                resources += 1
             if processed % 100 == 0:
                 if progress:
                     progress(processed)
@@ -1466,12 +1443,95 @@ class TelegramSourceService:
                 """INSERT INTO telegram_sync_event
                    (id, channel_id, kind, status, detail, message_count,
                     resource_count, created_at)
-                   VALUES (?, ?, ?, 'success', NULL, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     str(uuid.uuid4()), job["channel_id"], job["mode"],
+                    "partial" if skipped else "success",
+                    self._skipped_detail(skipped),
                     processed, resources, iso(),
                 ),
             )
+
+    async def _index_message(
+        self,
+        job: Dict[str, Any],
+        client: Any,
+        entity: Any,
+        message: Any,
+        live_title: str,
+        live_username: Optional[str],
+    ) -> int:
+        """把一条消息里的分享收进资源库，返回收了几条。
+
+        单独拆出来，是为了让调用方能围着它写一层 try：一条消息解析不了，跳过它
+        就行，不该让整个频道的索引停在原地。
+        """
+        text = str(
+            getattr(message, "message", None)
+            or getattr(message, "raw_text", None)
+            or getattr(message, "text", None)
+            or ""
+        )
+        extracted = self._extract_links(message, text)
+        urls = extracted.share_urls
+        if not urls:
+            return 0
+        references = await self._references_with_fallback_code(
+            client, entity, message, text, extracted,
+        )
+        message_row_id = self._save_message(job["channel_id"], message, text, len(urls))
+        resources = 0
+        for reference in references:
+            share_url = reference.url
+            source_url = (
+                f"https://t.me/{live_username}/{message.id}"
+                if live_username else None
+            )
+            self.catalog.ingest(
+                "telegram", text[:512] or live_title, share_url,
+                source_key=f"{job['telegram_id']}:{message.id}:{resource_share_hash(share_url)}",
+                source_name=live_title, source_url=source_url,
+                access_code=reference.access_code,
+                transfer_type=reference.transfer_type,
+                published_at=message.date.isoformat(),
+                trust_score=int(job.get("trust_score") or 50),
+                metadata={
+                    "telegramMessageId": message_row_id,
+                    "multiLinkAmbiguous": len(urls) > 1,
+                },
+            )
+            resources += 1
+        return resources
+
+    @classmethod
+    def _is_message_level_error(cls, exc: BaseException) -> bool:
+        """这是这一条消息的问题，还是整条链路的问题？
+
+        连不上、被限流、会话失效、频道没权限——都是链路的问题，必须原样抛出去交
+        给外面那套重试和退避，跳过再多条消息也换不回一个能用的连接。剩下的都算
+        这一条消息自己的问题：解析炸了、字段不是预期的形状。跳过它，往下走。
+
+        为什么非得能跳：水位 ``last_message_id`` 只在整轮跑完之后才写，一条消息
+        抛异常就整轮作废，下次重试从同一个位置开始，再撞同一条。2026-09-05 一条
+        消息就这么把「LEO网盘搜集」钉了二十小时，退避一路涨到六小时上限，界面上
+        还写着「Telegram 连接暂时失败」——它明明连上了，还拉回来一百条。
+        """
+        if isinstance(exc, FloodWaitError):
+            return False
+        kind, code = cls._classify_sync_error(exc)
+        if kind != "temporary":
+            return False
+        return code not in {"telegram_connection_error", "telegram_server_error"}
+
+    @staticmethod
+    def _skipped_detail(skipped: Sequence[int]) -> Optional[str]:
+        """跳过要留痕，否则「少了几条」永远没人发现。"""
+        if not skipped:
+            return None
+        preview = "、".join(str(message_id) for message_id in skipped[:5])
+        if len(skipped) > 5:
+            preview += " 等"
+        return f"跳过 {len(skipped)} 条无法索引的消息（{preview}），详情见运行日志"
 
     async def _channel_entity(self, client: Any, telegram_id: str) -> Any:
         """Reuse one resolved entity per channel for bounded index chunks."""

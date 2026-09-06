@@ -364,16 +364,34 @@ class RedirectSupervisor:
 
 
 class JsonLogFormatter(logging.Formatter):
+    """写文件的那一份日志。以前把堆栈整个丢了。
+
+    2026-09-06 查一个 ValueError 时才发现：它每六小时把一个 Telegram 频道钉死
+    在同一条消息上，已经二十小时没进新资源，而落盘的日志里只有一行
+    ``Telegram channel sync failed: ValueError``——没有堆栈，谁也说不出它是哪
+    一行抛的。堆栈当时只进过 ``docker logs``，容器一重建就没了。
+
+    但堆栈的最后一行是 ``str(exc)``，外部返回的整条 URL 常常就在里面，所以落盘
+    前必须脱敏。``SensitiveDataFilter`` 只换 ``record.getMessage()``，够不着
+    ``exc_info``——这里自己过一遍 ``redact_sensitive``。
+    """
+
+    # 一条日志不该把整个文件挤满。留尾不留头：异常本身和最靠近它的那几帧在末尾。
+    TRACEBACK_LIMIT = 4000
+
     def format(self, record: logging.LogRecord) -> str:
-        return json.dumps(
-            {
-                "timestamp": datetime.now().astimezone().isoformat(),
-                "level": record.levelname,
-                "category": record.name,
-                "message": redact_sensitive(record.getMessage()),
-            },
-            ensure_ascii=False,
-        )
+        payload = {
+            "timestamp": datetime.now().astimezone().isoformat(),
+            "level": record.levelname,
+            "category": record.name,
+            "message": redact_sensitive(record.getMessage()),
+        }
+        if record.exc_info:
+            trace = redact_sensitive(self.formatException(record.exc_info))
+            if len(trace) > self.TRACEBACK_LIMIT:
+                trace = "…（前略）\n" + trace[-self.TRACEBACK_LIMIT:]
+            payload["traceback"] = trace
+        return json.dumps(payload, ensure_ascii=False)
 
 
 redirect_supervisor = RedirectSupervisor()
