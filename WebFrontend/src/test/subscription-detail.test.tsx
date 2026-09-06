@@ -338,6 +338,39 @@ describe("订阅详情的分集定位", () => {
     expect(JSON.parse(String(allowed?.[1]?.body))).toEqual({ state: "allowed" });
   });
 
+  it("放行过的条目不该再被说成「只用来挡资源」", async () => {
+    // 挡资源和配日期表是两条独立的轴。放行掉一个没有同族标记的条目之后，它谁也
+    // 不挡了，可从前那句提示只看 usedForDates，于是「已放行」底下跟着一句
+    // 「只用来挡资源」，自相矛盾。
+    const siblings = [
+      {
+        tmdbId: 288500, title: "遮天大帝", firstAirDate: "2024-01-01",
+        marker: "", state: "allowed", source: "tmdb_search", usedForDates: false,
+      },
+      {
+        tmdbId: 303820, title: "遮天 年番", firstAirDate: "2023-07-26",
+        marker: "年番", state: "blocked", source: "tmdb_search", usedForDates: true,
+      },
+    ];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (String(input).includes("/tmdb-siblings")) return response({ siblings });
+      if (String(input).includes("/season-aliases")) return response({ aliases: [] });
+      return response(detail);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderPage("/subscriptions/sub-1");
+
+    expect(await screen.findByText("遮天大帝")).toBeInTheDocument();
+    expect(screen.getByText("已放行，资源可归入本订阅")).toBeInTheDocument();
+    expect(screen.getByText("集号和本剧对不上，不参与季号对照")).toBeInTheDocument();
+    expect(screen.queryByText("集号和本剧对不上，只用来挡资源")).toBeNull();
+    // 反过来，「年番」两件事都干，一句话得都说到。
+    expect(
+      screen.getByText("既挡资源，播出日期也可以用来推算季号对照"),
+    ).toBeInTheDocument();
+  });
+
   it("季号对照说得出它的日期是从哪个同族条目来的", async () => {
     const alias = {
       publisherSeason: 2,

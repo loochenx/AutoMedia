@@ -609,6 +609,24 @@ function SeasonAliasSection({
  * 自动搜靠的是名字，换了主名的兄弟（《斩神 第2季》之于《斩神之凡尘神域》）未必
  * 搜得出来，所以留了一个直接粘 TMDB ID 的口子。
  */
+/** 挡资源和配日期表是两回事，一句话要把两条轴都交代清楚。
+
+ * 放行过的条目谁也不挡；``blocked`` 的挡资源；而够不够格拿播出日期去推算季号，
+ * 看的是它说不说得清自己是同一批集（合集篇把好几集压成一集，番外是另一个故事），
+ * 和挡不挡资源无关。写成一句 `usedForDates ? A : B` 会让「已放行」的条目底下跟着
+ * 一句「只用来挡资源」，自相矛盾。
+ */
+function siblingHint(sibling: TmdbSibling): string {
+  if (sibling.usedForDates) {
+    return sibling.state === "blocked"
+      ? "既挡资源，播出日期也可以用来推算季号对照"
+      : "播出日期可以用来推算季号对照";
+  }
+  return sibling.state === "blocked"
+    ? "集号和本剧对不上，只用来挡资源"
+    : "集号和本剧对不上，不参与季号对照";
+}
+
 function TmdbSiblingList({
   subscriptionId,
   rows,
@@ -664,11 +682,7 @@ function TmdbSiblingList({
                   }
                 />
               </p>
-              <p className="form-hint">
-                {sibling.usedForDates
-                  ? "播出日期可以用来推算季号对照"
-                  : "集号和本剧对不上，只用来挡资源"}
-              </p>
+              <p className="form-hint">{siblingHint(sibling)}</p>
             </div>
             {sibling.state !== "duplicate" && (
               <div className="candidate-actions">
