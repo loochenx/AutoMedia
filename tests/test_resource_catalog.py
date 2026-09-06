@@ -45,7 +45,12 @@ from app.migrations.v65_binding_titles_from_parsed_names import (
 )
 from app.pipeline_store import PipelineStore, iso
 from app.resource_catalog import ResourceCatalog, evidence_label
-from app.services.season_alias import AliasCandidate, AliasSegment, SeasonAliasStore
+from app.services.season_alias import (
+    AliasCandidate,
+    AliasSegment,
+    SeasonAliasStore,
+    SiblingStore,
+)
 from app.services.pansou import ResourceHit
 
 
@@ -2269,3 +2274,109 @@ def test_a_publisher_season_that_spans_two_tmdb_seasons_splits_the_coverage(tmp_
     assert catalog.structured_search(259231, "tv", 1, 14)
     assert catalog.structured_search(259231, "tv", 1, 15)
     assert catalog.structured_search(259231, "tv", 1, 13) == []
+
+
+def _perfect_world(catalog):
+    """《完美世界》和它那条重剪版《完美世界合集篇》，各发一份资源。"""
+
+    catalog.ingest(
+        "telegram", "完美世界 S01E01-E12 1080p",
+        "https://115.com/s/perfect-main", source_key="tg:perfect-main",
+    )
+    # 重剪版自己也从第 1 集数起，季号拦不住它——只有名字能。
+    catalog.ingest(
+        "telegram", "完美世界合集篇 S01E01-E06 1080p",
+        "https://115.com/s/perfect-omnibus", source_key="tg:perfect-omnibus",
+    )
+    return {
+        "id": "sub-perfect", "tmdb_id": 124003, "kind": "tv", "title": "完美世界",
+        "original_title": "Perfect World", "season": 1, "aliases": "", "enabled": True,
+    }
+
+
+def test_a_known_sibling_entry_does_not_get_absorbed_into_the_subscription(tmp_path):
+    """「完美世界合集篇」是重剪版，它的集号不该记成正片的。
+
+    ``_title_matches`` 是子串匹配，名单是空的时候两份资源都绑得上。名单一填，
+    更具体的那个名字说明标题写的是兄弟那一条，默认不绑。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    subscription = _perfect_world(catalog)
+    assert catalog.classify_for_subscription(subscription) == 2
+
+    SiblingStore(connection).upsert_many(124003, [
+        {"sibling_tmdb_id": 292312, "title": "完美世界合集篇", "marker": "合集篇"},
+    ])
+    assert catalog.classify_for_subscription(subscription) == 1
+    omnibus = connection.execute(
+        "SELECT id FROM resource_item WHERE share_hash = ?",
+        (resource_share_hash("https://115.com/s/perfect-omnibus"),),
+    ).fetchone()["id"]
+    detail = catalog.resource_detail(omnibus)
+    assert any(
+        "同族条目《完美世界合集篇》(292312)" in event["detail"]
+        for event in detail["classificationEvents"]
+    )
+
+    # 人说这一条也算，就照绑。
+    SiblingStore(connection).set_state(124003, 292312, "allowed")
+    assert catalog.classify_for_subscription(subscription) == 2
+
+
+def test_a_same_named_duplicate_entry_never_blocks_the_subscription_itself(tmp_path):
+    """331477 的名字和订阅一模一样，拿它当判别器等于把订阅自己封死。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "telegram", "一念永恒 S01E01-E12", "https://115.com/s/eternal-dup",
+        source_key="tg:eternal-dup",
+    )
+    subscription = {
+        "id": "sub-eternal", "tmdb_id": 107371, "kind": "tv", "title": "一念永恒",
+        "original_title": None, "season": 1, "aliases": "", "enabled": True,
+    }
+    SiblingStore(connection).upsert_many(107371, [
+        {"sibling_tmdb_id": 331477, "title": "一念永恒", "state": "duplicate"},
+    ])
+    assert catalog.classify_for_subscription(subscription) == 1
+
+
+def test_the_sibling_list_leaves_ordinary_titles_exactly_where_they_were(tmp_path):
+    """名单里的名字要整个出现在标题里才算数——别的写法一条都不能少绑。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    for index, title in enumerate((
+        "动漫|仙逆",
+        "Renegade Immortal - 仙逆 Xian Ni - 151",
+        "仙逆 第151集",
+    )):
+        catalog.ingest(
+            "telegram", title, f"https://115.com/s/xianni-{index}",
+            source_key=f"tg:xianni-{index}",
+        )
+    subscription = {
+        "id": "sub-xianni", "tmdb_id": 223911, "kind": "tv", "title": "仙逆",
+        "original_title": None, "season": 1, "aliases": "", "enabled": True,
+    }
+    before = catalog.classify_for_subscription(subscription)
+    SiblingStore(connection).upsert_many(223911, [
+        {"sibling_tmdb_id": 292307, "title": "仙逆合集篇", "marker": "合集篇"},
+    ])
+    assert catalog.classify_for_subscription(subscription) == before
+
+
+def test_a_sibling_release_never_gets_to_vouch_for_the_season_alias(tmp_path):
+    """重剪版的发布日期和正片的播出日期差着十万八千里，混进证据就把评分带偏。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    subscription = _perfect_world(catalog)
+    SiblingStore(connection).upsert_many(124003, [
+        {"sibling_tmdb_id": 292312, "title": "完美世界合集篇", "marker": "合集篇"},
+    ])
+    titles = [row["title"] for row in catalog._alias_sources(subscription)]
+    assert titles and all("合集篇" not in title for title in titles)

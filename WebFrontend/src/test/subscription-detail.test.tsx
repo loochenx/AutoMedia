@@ -301,4 +301,68 @@ describe("订阅详情的分集定位", () => {
     const archive = fetchMock.mock.calls.find(([, init]) => init?.method === "DELETE");
     expect(archive?.[0]).toContain("/api/v1/subscriptions/sub-1");
   });
+  it("同族条目默认不绑，放行是人点的", async () => {
+    const siblings = [
+      {
+        tmdbId: 292312, title: "完美世界合集篇", firstAirDate: "2026-03-01",
+        marker: "合集篇", state: "blocked", source: "tmdb_search",
+      },
+      {
+        tmdbId: 331477, title: "完美世界", firstAirDate: "2021-01-01",
+        marker: "", state: "duplicate", source: "tmdb_search",
+      },
+    ];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (String(input).includes("/tmdb-siblings")) return response({ siblings });
+      if (String(input).includes("/season-aliases")) return response({ aliases: [] });
+      return response(detail);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderPage("/subscriptions/sub-1");
+
+    expect(await screen.findByText("完美世界合集篇")).toBeInTheDocument();
+    expect(screen.getByText("默认不绑，只当播出日期的来源")).toBeInTheDocument();
+    // 同名重复条目不参与拦截，也就没什么可放行的。
+    expect(screen.getByText("同名重复条目，不参与拦截")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "放行" })).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "放行" }));
+    await screen.findByText("已放行，这个条目的资源可以归入本订阅");
+    const allowed = fetchMock.mock.calls.find(([input]) =>
+      String(input).includes("/tmdb-siblings/292312"));
+    expect(allowed?.[0]).toContain("/api/v1/subscriptions/sub-1/tmdb-siblings/292312");
+    expect(JSON.parse(String(allowed?.[1]?.body))).toEqual({ state: "allowed" });
+  });
+
+  it("季号对照说得出它的日期是从哪个同族条目来的", async () => {
+    const alias = {
+      publisherSeason: 2,
+      sourceTmdbId: 326935,
+      sourceTitle: "斩神 第2季",
+      segments: [
+        { publisherFrom: 1, publisherTo: 12, tmdbSeason: 1, tmdbEpisodeFrom: 16, episodeSpan: 12 },
+      ],
+      state: "active",
+      applied: false,
+      source: "tmdb_sibling",
+      summary: "发布组第 2 季 → TMDB 第 1 季第 16 集起（12 集）",
+      reason: "发布日期与播出日期逐条对上，且没有第二个说得通的方案",
+      basis: "同族条目《斩神 第2季》(326935)的第 1 集，按播出日期对到本条目 S01E16",
+      matches: [{ days: 1 }, { days: 2 }],
+      alternatives: [],
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (String(input).includes("/tmdb-siblings")) return response({ siblings: [] });
+      if (String(input).includes("/season-aliases")) return response({ aliases: [alias] });
+      return response(detail);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderPage("/subscriptions/sub-1");
+
+    expect(await screen.findByText(alias.summary)).toBeInTheDocument();
+    expect(screen.getByText(/同族条目《斩神 第2季》（TMDB 326935）/)).toBeInTheDocument();
+    expect(screen.getByText(/集号仍然记在本订阅的坐标下/)).toBeInTheDocument();
+  });
 });

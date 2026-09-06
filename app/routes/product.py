@@ -18,7 +18,7 @@ from app.pipeline_store import TransferAlreadySubmittedError
 from app.job_center.operations import OPERATIONS_BY_ID, Operation
 from app.resource_catalog import ResourceCatalog
 from app.security import redact_sensitive
-from app.services.season_alias import SeasonAliasStore
+from app.services.season_alias import SeasonAliasStore, SiblingStore, family_marker
 
 
 def _validate_preferences(resolution: Optional[str], quality: Optional[str]) -> None:
@@ -223,7 +223,9 @@ def _alias_summary(publisher_season: int, segments: List[Dict[str, Any]]) -> str
     return f"{head}：" + "；".join(parts)
 
 
-def _alias_view(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _alias_view(
+    rows: List[Dict[str, Any]], sibling_names: Optional[Dict[int, str]] = None,
+) -> Dict[str, Any]:
     """一个发布组季号的对照：翻成什么，凭什么，现在算不算数。
 
     一个季号可能占好几行（一行一段），证据和状态是整条对照共有的，所以
@@ -237,8 +239,11 @@ def _alias_view(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         evidence = {}
     publisher_season = int(head["publisher_season"])
     segments = [_segment_view(row) for row in rows]
+    source_tmdb_id = head.get("source_tmdb_id")
     return {
         "publisherSeason": publisher_season,
+        "sourceTmdbId": int(source_tmdb_id) if source_tmdb_id else None,
+        "sourceTitle": (sibling_names or {}).get(int(source_tmdb_id)) if source_tmdb_id else None,
         "segments": segments,
         "state": head["state"],
         "applied": bool(head["applied_at"]),
@@ -248,6 +253,20 @@ def _alias_view(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         "basis": evidence.get("label"),
         "matches": evidence.get("matches") or [],
         "alternatives": evidence.get("alternatives") or [],
+    }
+
+
+def _sibling_view(row: Dict[str, Any]) -> Dict[str, Any]:
+    """同一部剧在 TMDB 上的另一个条目，和它现在算不算数。"""
+
+    return {
+        "tmdbId": int(row["sibling_tmdb_id"]),
+        "title": row["title"],
+        "originalTitle": row.get("original_title"),
+        "firstAirDate": row.get("first_air_date"),
+        "marker": row.get("marker") or "",
+        "state": row["state"],
+        "source": row["source"],
     }
 
 
@@ -282,6 +301,14 @@ class SubscriptionUpdate(BaseModel):
     aliases: Optional[str] = None
     resolution: Optional[str] = None
     quality: Optional[str] = None
+
+
+class SiblingAdd(BaseModel):
+    tmdbId: int
+
+
+class SiblingState(BaseModel):
+    state: str
 
 
 class SelectCandidate(BaseModel):
@@ -808,13 +835,23 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(404, "订阅不存在")
         return item
 
+    def _sibling_names(tmdb_id: int) -> Dict[int, str]:
+        return {
+            int(row["sibling_tmdb_id"]): str(row["title"] or "")
+            for row in SiblingStore(services.db_conn).list_for(int(tmdb_id))
+        }
+
     @router.get("/subscriptions/{subscription_id}/season-aliases")
     async def season_aliases(subscription_id: str):
         """发布组季号 → TMDB 坐标的对照，连同判它的证据一起给出来。"""
 
         item = _subscription_or_404(subscription_id)
-        aliases = SeasonAliasStore(services.db_conn).list_for(int(item["tmdb_id"]))
-        return {"aliases": [_alias_view(rows) for rows in _alias_groups(aliases)]}
+        tmdb_id = int(item["tmdb_id"])
+        aliases = SeasonAliasStore(services.db_conn).list_for(tmdb_id)
+        names = _sibling_names(tmdb_id)
+        return {
+            "aliases": [_alias_view(rows, names) for rows in _alias_groups(aliases)]
+        }
 
     @router.post("/subscriptions/{subscription_id}/season-aliases/probe")
     async def probe_season_aliases(subscription_id: str, response: Response):
@@ -840,7 +877,9 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(409, "这条对照已被标记为错误，请先重新探测")
         updated = store.set_applied(tmdb_id, publisher_season, True)
         ResourceCatalog(services.db_conn).classify_for_subscription(item)
-        return {"alias": _alias_view(updated) if updated else None}
+        return {
+            "alias": _alias_view(updated, _sibling_names(tmdb_id)) if updated else None
+        }
 
     @router.post("/subscriptions/{subscription_id}/season-aliases/{publisher_season}/reject")
     async def reject_season_alias(subscription_id: str, publisher_season: int):
@@ -855,7 +894,61 @@ def create_router(services: Any) -> APIRouter:
         if was_applied:
             # 应用过又被推翻，覆盖得跟着退回去。
             ResourceCatalog(services.db_conn).classify_for_subscription(item)
-        return {"alias": _alias_view(updated) if updated else None}
+        return {
+            "alias": _alias_view(updated, _sibling_names(tmdb_id)) if updated else None
+        }
+
+    @router.get("/subscriptions/{subscription_id}/tmdb-siblings")
+    async def tmdb_siblings(subscription_id: str):
+        """TMDB 上同一部剧的其它条目。名单由探测作业搜出来，状态归人管。"""
+
+        item = _subscription_or_404(subscription_id)
+        rows = SiblingStore(services.db_conn).list_for(int(item["tmdb_id"]))
+        return {"siblings": [_sibling_view(row) for row in rows]}
+
+    @router.post("/subscriptions/{subscription_id}/tmdb-siblings")
+    async def add_tmdb_sibling(subscription_id: str, payload: SiblingAdd):
+        """手工把一个 TMDB ID 加进同族名单。
+
+        自动搜靠的是名字，而换了主名的兄弟（《斩神 第2季》之于《斩神之凡尘神域》）
+        未必搜得出来。这是那种情况唯一的入口——加进来仍然默认不绑。
+        """
+
+        item = _subscription_or_404(subscription_id)
+        tmdb_id = int(item["tmdb_id"])
+        if int(payload.tmdbId) == tmdb_id:
+            raise HTTPException(400, "这就是订阅自己的 TMDB ID")
+        if not services.tmdb_client:
+            raise HTTPException(400, "TMDB API Key 未配置")
+        detail = await services.tmdb_client.media_details("tv", int(payload.tmdbId))
+        store = SiblingStore(services.db_conn)
+        store.upsert_many(tmdb_id, [{
+            "sibling_tmdb_id": int(payload.tmdbId),
+            "title": detail.get("title") or "",
+            "original_title": detail.get("originalTitle"),
+            "first_air_date": detail.get("releaseDate"),
+            "marker": family_marker(str(detail.get("title") or "")),
+        }], source="manual")
+        rows = store.list_for(tmdb_id)
+        return {"siblings": [_sibling_view(row) for row in rows]}
+
+    @router.post("/subscriptions/{subscription_id}/tmdb-siblings/{sibling_tmdb_id}")
+    async def set_tmdb_sibling_state(
+        subscription_id: str, sibling_tmdb_id: int, payload: SiblingState,
+    ):
+        """放行或拦截一个同族条目。改完立刻重判绑定，界面上马上看得到差别。"""
+
+        if payload.state not in {"blocked", "allowed", "duplicate"}:
+            raise HTTPException(400, "不认识的状态")
+        item = _subscription_or_404(subscription_id)
+        store = SiblingStore(services.db_conn)
+        updated = store.set_state(
+            int(item["tmdb_id"]), sibling_tmdb_id, payload.state
+        )
+        if not updated:
+            raise HTTPException(404, "同族条目不在名单里")
+        ResourceCatalog(services.db_conn).classify_for_subscription(item)
+        return {"sibling": _sibling_view(updated)}
 
     @router.post("/subscriptions/{subscription_id}/pack/scan")
     async def scan_pack(subscription_id: str, payload: PackScan, response: Response):

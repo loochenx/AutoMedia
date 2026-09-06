@@ -2,15 +2,24 @@
 
 import json
 import sqlite3
+from datetime import date, timedelta
 
 from app.db import Database
+from app.migrations.v66_tmdb_siblings import (
+    VERSION as V66_VERSION,
+    apply as apply_v66,
+)
 from app.services.season_alias import (
     AliasCandidate,
     AliasSegment,
+    counts_the_same_episodes,
     SeasonAliasStore,
+    SiblingStore,
     candidate_offsets,
     decide,
     score_candidates,
+    sibling_candidates,
+    sibling_relation,
     translate,
     translate_groups,
     untranslate,
@@ -432,3 +441,179 @@ def test_v63_moves_the_old_rows_in_as_segments_that_start_at_episode_one(tmp_pat
                        'tmdb_group', 'now', 'now')"""
         )
     assert connection.execute("SELECT COUNT(*) FROM season_alias").fetchone()[0] == 2
+
+
+def air_dates(count, season=1, start=None):
+    """一季按周播，(季, 集) → 播出日。"""
+
+    first = start or date(2026, 1, 4)
+    return {
+        (season, number): (first + timedelta(days=7 * (number - 1))).isoformat()
+        for number in range(1, count + 1)
+    }
+
+
+def test_a_sibling_entry_turns_its_air_dates_into_an_offset():
+    """《斩神 第2季》是本号 S01E16 起的那 12 集——日期对撞就能算出来。
+
+    TMDB 把这部剧拆成了好几条，发布组按兄弟条目的集号写「第2季 E03」。兄弟的
+    第 1 集和本号 S01E16 同一天播，偏移就是 +15。
+    """
+
+    own = air_dates(27)
+    sibling = [
+        {"season": 1, "episode": number, "air_date": own[(1, 15 + number)]}
+        for number in range(1, 13)
+    ]
+    candidates = sibling_candidates(sibling, own, "斩神 第2季", 326935)
+    assert len(candidates) == 1
+    assert candidates[0].segments == (AliasSegment(1, 12, 1, 15),)
+    assert candidates[0].source_tmdb_id == 326935
+    assert "《斩神 第2季》(326935)" in candidates[0].label
+    assert "S01E16" in candidates[0].label
+
+
+def test_a_flat_sibling_lands_across_the_seasons_the_subscription_actually_has():
+    """兄弟条目把整部剧平铺成 179 集，本号分了两季——一条对照要跨季分段。"""
+
+    own = air_dates(100)
+    own.update(air_dates(79, season=2, start=date(2026, 1, 4) + timedelta(days=700)))
+    flat = [
+        {"season": 1, "episode": number,
+         "air_date": own[(1, number)] if number <= 100 else own[(2, number - 100)]}
+        for number in range(1, 180)
+    ]
+    candidates = sibling_candidates(flat, own, "遮天 年番", 303820)
+    assert candidates[0].segments == (
+        AliasSegment(1, 100, 1, 0), AliasSegment(101, 79, 2, -100),
+    )
+
+
+def test_a_sibling_whose_dates_land_nowhere_gives_no_candidate():
+    """兄弟条目有而本号没有的集，对不上就是对不上。
+
+    「只当翻译词典」这条边界落在这里：不硬造一个本号根本没有的坐标。
+    """
+
+    unrelated = [
+        {"season": 1, "episode": number, "air_date": f"2019-01-{number:02d}"}
+        for number in range(1, 13)
+    ]
+    assert sibling_candidates(unrelated, air_dates(27), "别的剧", 999) == []
+    # 只对上一集是巧合，两集同季同偏移才算数。
+    own = air_dates(27)
+    lone = [{"season": 1, "episode": 1, "air_date": own[(1, 16)]}]
+    assert sibling_candidates(lone, own, "斩神 第2季", 326935) == []
+
+
+def test_the_sibling_keeps_the_landing_when_an_episode_group_says_the_same_thing():
+    """落点一样时留下同族条目那一条——它的说法更能解释这条对照凭什么成立。"""
+
+    sibling = AliasCandidate.plain(1, 15, 12, "同族条目《斩神 第2季》(326935)…", 326935)
+    groups = [{
+        "order": 2, "name": "分季", "episodes": [
+            {"season": 1, "episode": number} for number in range(16, 28)
+        ],
+    }]
+    candidates = candidate_offsets(groups, 2, [(1, 27)], [sibling])
+    landings = [
+        (segment.tmdb_season, segment.episode_offset)
+        for item in candidates for segment in item.segments
+    ]
+    assert landings.count((1, 15)) == 1
+    kept = next(item for item in candidates if (1, 15) in [
+        (segment.tmdb_season, segment.episode_offset) for segment in item.segments
+    ])
+    assert kept.source_tmdb_id == 326935
+
+
+def test_a_same_named_tmdb_entry_is_a_duplicate_not_a_sibling():
+    """331477《一念永恒》和订阅同名——拿它当已知兄弟等于把订阅自己封死。"""
+
+    assert sibling_relation(["一念永恒"], "一念永恒") == "duplicate"
+    assert sibling_relation(["完美世界"], "完美世界合集篇") == "sibling"
+    assert sibling_relation(["凡人修仙传"], "凡人修仙传：虚天战纪") == "sibling"
+    # 换了主名的兄弟只剩「共享前缀 + 同族标记」这一条判据。
+    assert sibling_relation(["斩神之凡尘神域"], "斩神 第2季") == "sibling"
+    assert sibling_relation(["斩神之凡尘神域"], "斗罗大陆") is None
+    # 前缀对得上但没有同族标记的，是另一部剧，不是兄弟。
+    assert sibling_relation(["斩神之凡尘神域"], "斩神传说") is None
+
+
+def test_a_show_that_merely_ends_with_the_same_word_is_not_a_sibling():
+    """真拿「遮天」去搜 TMDB，14 条里 6 条是名字凑巧结尾相同的别的剧。"""
+
+    for decoy in ("素手遮天", "黑手遮天", "豪气遮天", "弹指遮天", "一叶遮天", "重生之医手遮天"):
+        assert sibling_relation(["遮天"], decoy) is None, decoy
+    assert sibling_relation(["完美世界"], "丈夫的完美世界") is None
+    assert sibling_relation(["九门"], "老九门") is None
+    # 同一批搜索结果里真正的兄弟，一条都不能被这条规则误伤。
+    assert sibling_relation(["遮天"], "遮天 年番") == "sibling"
+    assert sibling_relation(["遮天"], "遮天合集篇") == "sibling"
+
+
+def test_only_the_entries_that_say_what_they_are_get_asked_for_dates(tmp_path):
+    """名单当黑名单要宽，当日期表要准——「遮天大帝」「遮天合集篇」只占前一个身份。"""
+
+    connection = database(tmp_path)
+    store = SiblingStore(connection)
+    store.upsert_many(224839, [
+        {"sibling_tmdb_id": 288500, "title": "遮天大帝", "marker": ""},
+        {"sibling_tmdb_id": 292317, "title": "遮天合集篇", "marker": "合集篇"},
+        {"sibling_tmdb_id": 303820, "title": "遮天 年番", "marker": "年番"},
+    ])
+    store.upsert_many(224839, [{"sibling_tmdb_id": 225373, "title": "遮天"}], source="manual")
+    store.set_state(224839, 225373, "duplicate")
+    assert {item["tmdbId"] for item in store.blocking_titles(224839)} == {288500, 292317, 303820}
+    assert [row["sibling_tmdb_id"] for row in store.date_sources(224839, 8)] == [225373, 303820]
+    # 配额有限时，人手工粘进来的那条排在启发式前面。
+    assert [row["sibling_tmdb_id"] for row in store.date_sources(224839, 1)] == [225373]
+    # 番外和前传是真兄弟，但讲的是另一个故事，集号对不进来。
+    assert counts_the_same_episodes("第2季") and counts_the_same_episodes("Ⅱ")
+    assert not counts_the_same_episodes("番外") and not counts_the_same_episodes("前传")
+    assert not counts_the_same_episodes("剧场版") and not counts_the_same_episodes("")
+
+
+def test_the_sibling_list_is_written_blocked_and_stays_that_way(tmp_path):
+    """发现一个兄弟不等于授权它往订阅里塞集号；重探也不许把人的决定刷掉。"""
+
+    connection = database(tmp_path)
+    store = SiblingStore(connection)
+    assert store.upsert_many(124003, [
+        {"sibling_tmdb_id": 292312, "title": "完美世界合集篇", "marker": "合集篇"},
+        {"sibling_tmdb_id": 271413, "title": "完美世界剧场版", "marker": "剧场版"},
+    ]) == 2
+    assert [row["state"] for row in store.list_for(124003)] == ["blocked", "blocked"]
+    store.set_state(124003, 292312, "allowed")
+    # 重探：名字刷新，状态原样。
+    store.upsert_many(124003, [
+        {"sibling_tmdb_id": 292312, "title": "完美世界·合集篇", "marker": "合集篇"},
+    ])
+    rows = {int(row["sibling_tmdb_id"]): row for row in store.list_for(124003)}
+    assert rows[292312]["state"] == "allowed"
+    assert rows[292312]["title"] == "完美世界·合集篇"
+    # 拦截名单里只有默认不绑的那些。
+    assert [item["tmdbId"] for item in store.blocking_titles(124003)] == [271413]
+
+
+def test_v66_adds_the_two_things_and_touches_nothing_else(tmp_path):
+    """迁移是纯增量：老对照一个字不变，新列是空的，名单是空表。"""
+
+    connection = database(tmp_path)
+    store = SeasonAliasStore(connection)
+    store.record(107371, 3, {
+        "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段「质子篇」"),
+        "state": "active", "reason": "逐条对上", "matches": [], "alternatives": [],
+    })
+    before = store.list_for(107371)
+    assert before and before[0]["source_tmdb_id"] is None
+
+    # 退回 v66 之前的样子再跑一遍，看它是不是只补了那两样东西。
+    connection.execute("ALTER TABLE season_alias DROP COLUMN source_tmdb_id")
+    connection.execute("DROP TABLE tmdb_sibling")
+    connection.execute("DELETE FROM schema_migration WHERE version = ?", (V66_VERSION,))
+    apply_v66(connection)
+
+    after = store.list_for(107371)
+    assert [dict(row) for row in after] == [dict(row) for row in before]
+    assert SiblingStore(connection).list_for(107371) == []

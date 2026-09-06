@@ -38,10 +38,15 @@ from app.job_center.operations import OPERATIONS_BY_ID
 from app.services.pansou import PansouSearchError
 from app.services.share_pick import SHARE_WALK_NOTES, build_preview, names_work
 from app.services.season_alias import (
+    AliasCandidate,
     SeasonAliasStore,
+    SiblingStore,
     candidate_offsets,
     decide,
+    family_marker,
     score_candidates,
+    sibling_candidates,
+    sibling_relation,
 )
 from app.services.scraper import (
     MetadataScraper,
@@ -2532,6 +2537,97 @@ class JobCenter:
                 job["id"], "resource_item", resource_id, "related", "资源链接"
             )
 
+    _MAX_SIBLINGS = 8
+
+    async def _discover_tmdb_siblings(
+        self, job: Dict[str, Any], subscription: Dict[str, Any], tmdb_id: int
+    ) -> int:
+        """按订阅的名字搜 TMDB，把同一部剧的其它条目记进名单。
+
+        TMDB 的目录本身就把这些国漫拆成了好几条，而发布组的帖子里从来不写这些号。
+        搜出来的先一律 ``blocked``——发现一个兄弟不等于授权它往订阅里塞集号，
+        放行是人在订阅详情页点的。
+
+        搜不到换了主名的那种（《斩神 第2季》之于《斩神之凡尘神域》）也不奇怪：
+        订阅的 ``aliases`` 里加个短名重探，或者在界面上直接粘 TMDB ID。
+        """
+
+        tmdb = self.pipeline.tmdb
+        if not tmdb:
+            return 0
+        # 分类那一头判「这条资源是不是在说兄弟」用的就是这几个名字，搜的口径
+        # 必须和它一致，否则名单里的东西拦不住真正会被吸进来的标题。
+        titles = self.pipeline.resources._subscription_titles(subscription)
+        seen: Dict[int, Dict[str, Any]] = {}
+        for title in titles:
+            for candidate in await tmdb.search_tv(title):
+                sibling_id = int(candidate.id)
+                if sibling_id == tmdb_id or sibling_id in seen:
+                    continue
+                relation = sibling_relation(
+                    titles, candidate.title, candidate.original_title
+                )
+                if relation is None:
+                    continue
+                seen[sibling_id] = {
+                    "sibling_tmdb_id": sibling_id,
+                    "title": candidate.title,
+                    "original_title": candidate.original_title,
+                    "first_air_date": candidate.first_air_date,
+                    "marker": family_marker(candidate.title)
+                    or family_marker(candidate.original_title or ""),
+                    "state": "duplicate" if relation == "duplicate" else "blocked",
+                }
+            await asyncio.sleep(0)
+        if seen:
+            SiblingStore(self.conn).upsert_many(tmdb_id, list(seen.values()))
+        self.store.progress(
+            job["id"], "tmdb", f"同族条目 {len(seen)} 条", 0, len(seen) or 1,
+        )
+        return len(seen)
+
+    async def _sibling_candidates(
+        self, job: Dict[str, Any], tmdb_id: int, air_dates: Dict[Tuple[int, int], str]
+    ) -> List[AliasCandidate]:
+        """同族条目的播出日期，对撞成「发布组集号 → 本号坐标」的候选。
+
+        只挑得出来的那几条（见 :meth:`SiblingStore.date_sources`）——搜回来的名单
+        里大半是「素手遮天」这种撞名的别的剧，当黑名单有用，当日期表是噪音。
+        挑中的和它是不是 ``blocked`` 无关：「默认不绑」管的是资源标题，和这里拿
+        日期算偏移是两件事。
+        """
+
+        tmdb = self.pipeline.tmdb
+        if not tmdb or not air_dates:
+            return []
+        rows = SiblingStore(self.conn).date_sources(tmdb_id, self._MAX_SIBLINGS)
+        candidates: List[AliasCandidate] = []
+        for index, row in enumerate(rows, 1):
+            self._checkpoint(job["id"])
+            sibling_id = int(row["sibling_tmdb_id"])
+            try:
+                details = await tmdb.media_details("tv", sibling_id)
+                episodes: List[Dict[str, Any]] = []
+                for season in sorted(
+                    int(item["season"]) for item in details.get("seasons") or []
+                ) or [1]:
+                    episodes.extend(await tmdb.season_episodes(sibling_id, season))
+            except Exception as error:  # noqa: BLE001 - 一个兄弟拉不动不该拖垮整轮
+                logger.warning(
+                    "同族条目 %s 的播出日期没取到：%s", sibling_id, repr(error)
+                )
+                continue
+            candidates.extend(
+                sibling_candidates(
+                    episodes, air_dates, str(row["title"] or ""), sibling_id
+                )
+            )
+            self.store.progress(
+                job["id"], "tmdb", f"已读同族条目《{row['title']}》", index, len(rows),
+            )
+            await asyncio.sleep(0)
+        return candidates
+
     async def _season_alias_probe(self, job: Dict[str, Any]) -> None:
         """发布组说的那个季号，在 TMDB 上是第几季第几集起。
 
@@ -2566,6 +2662,9 @@ class JobCenter:
             int(row["publisher_season"]) for row in aliases.list_for(tmdb_id)
             if row["applied_at"] or row["state"] == "rejected"
         }
+        # 同族名单在没有季号错位的剧上也要建——它同时是「已知兄弟」的黑名单，
+        # 分类那一头等着用，所以放在下面的早退之前。
+        found = await self._discover_tmdb_siblings(job, subscription, tmdb_id)
         reach = self.pipeline.resources.declared_season_reach(subscription)
         details = await tmdb.media_details("tv", tmdb_id)
         season_lengths = [
@@ -2591,7 +2690,11 @@ class JobCenter:
             )
         )
         if not targets:
-            self.store.finish(job["id"], "succeeded", "没有需要对照的发布组季号")
+            self.store.finish(
+                job["id"], "succeeded",
+                f"发现 {found} 个同族条目，没有需要对照的发布组季号" if found
+                else "没有需要对照的发布组季号",
+            )
             return
         self.store.progress(
             job["id"], "tmdb", f"{len(targets)} 个发布组季号待对照", 0, len(targets),
@@ -2608,13 +2711,14 @@ class JobCenter:
                     air_dates[(int(episode["season"]), int(episode["episode"]))] = str(
                         episode["air_date"]
                     )
+        siblings = await self._sibling_candidates(job, tmdb_id, air_dates)
         decided = 0
         for index, season in enumerate(targets, 1):
             self._checkpoint(job["id"])
             evidence = self.pipeline.resources.alias_evidence(subscription, season)
             decision = decide(
                 score_candidates(
-                    candidate_offsets(groups, season, season_lengths),
+                    candidate_offsets(groups, season, season_lengths, siblings),
                     evidence, air_dates,
                 )
             )

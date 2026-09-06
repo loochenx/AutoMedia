@@ -24,11 +24,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 import uuid
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from app.domain import normalize_title
 
 logger = logging.getLogger(__name__)
 
@@ -82,10 +85,15 @@ class AliasSegment:
 
 @dataclass(frozen=True)
 class AliasCandidate:
-    """一个候选方案：发布组的第 N 季拆成这几段，各自落到哪。"""
+    """一个候选方案：发布组的第 N 季拆成这几段，各自落到哪。
+
+    ``source_tmdb_id`` 是**出处**，不是落点：候选由同族的另一个 TMDB 条目算出来
+    时记下它是谁给的，好在界面上说人话。段里的坐标从头到尾都是订阅自己那个号的。
+    """
 
     segments: Tuple[AliasSegment, ...]
     label: str
+    source_tmdb_id: Optional[int] = None
 
     @classmethod
     def plain(
@@ -94,11 +102,13 @@ class AliasCandidate:
         episode_offset: int,
         episode_span: Optional[int],
         label: str,
+        source_tmdb_id: Optional[int] = None,
     ) -> "AliasCandidate":
         """整季一段、从发布组第 1 集数起——绝大多数对照都是这个形状。"""
 
         return cls(
-            (AliasSegment(1, episode_span, tmdb_season, episode_offset),), label
+            (AliasSegment(1, episode_span, tmdb_season, episode_offset),),
+            label, source_tmdb_id,
         )
 
     def to_tmdb(self, publisher_episode: int) -> Optional[Tuple[int, int]]:
@@ -132,6 +142,225 @@ def _absolute_candidate(
     )
 
 
+# 同族条目的标记：TMDB 把一部剧拆成好几条的时候，多出来的那几条几乎都在名字里
+# 写着自己是什么——「年番」「合集篇」「Ⅱ」「第2季」。它是**换了主名的兄弟**唯一
+# 认得出来的凭据（《斩神 第2季》的名字里没有「斩神之凡尘神域」）。
+_FAMILY_MARKER_RE = re.compile(
+    r"(年番|合集篇|总集篇|剧场版|前传|后传|番外篇?|外传|特别篇|OVA"
+    r"|第\s*[0-9一二三四五六七八九十]+\s*(?:季|部|篇)"
+    r"|[ⅡⅢⅣⅤ]|\bI{2,3}\b|\bSeason\s*\d+\b)",
+    re.IGNORECASE,
+)
+_FAMILY_PREFIX_MIN = 2
+_CONTINUATION_MARKER_RE = re.compile(
+    r"(年番|第\s*[0-9一二三四五六七八九十]+\s*(?:季|部)"
+    r"|[ⅡⅢⅣⅤ]|\bI{2,3}\b|\bSeason\s*\d+\b)",
+    re.IGNORECASE,
+)
+
+
+def family_marker(title: str) -> str:
+    """标题里那个「我是外传/第二季」的记号，没有就是空串。"""
+
+    match = _FAMILY_MARKER_RE.search(str(title or ""))
+    return match.group(1) if match else ""
+
+
+def counts_the_same_episodes(marker: str) -> bool:
+    """这个记号说的是「同一批集」，还是「另编一套号」。
+
+    拿播出日期去对撞，前提是两边的「一集」指同一段片子。**合集篇、总集篇、剧场版、
+    特别篇、OVA 把好几集压成一集，前传、后传、番外、外传干脆是另一个故事**——它们的
+    集号和订阅这个号的集号没有对应关系，日期对上了也只是同一天播而已。
+
+    这不是理论顾虑。292312《完美世界合集篇》TMDB 上只有 3 集有播出日期
+    （2024-02-10 / 17 / 24），而《完美世界》本身是周更，S01E149/150/151 正好是这三个
+    周六——于是日期对撞算出「发布组 E1 = S01E149」，一个纯属两边都周更的巧合。
+    同理 326835《斩神合集篇》能算出个整整齐齐的 offset=1，也是错的。
+
+    ``年番``、``第 N 季``、``Ⅱ``、``Season N`` 不一样：它们是同一部剧的某一季被 TMDB
+    单独记了一条，一集就是一集。**只有这些（外加同名重复条目）配当日期表。**
+    """
+
+    return bool(_CONTINUATION_MARKER_RE.search(str(marker or "")))
+
+
+def sibling_relation(
+    own_titles: Sequence[str], title: str, original_title: Optional[str] = None,
+) -> Optional[str]:
+    """TMDB 搜出来的这一条，和订阅是什么关系。
+
+    返回 ``"duplicate"``（同名重复条目）、``"sibling"``（同族的另一条），或者
+    ``None``（不相干）。**重复条目必须单独认出来**：331477 一念永恒、318729
+    凡人修仙传的名字和订阅一模一样，拿它当「已知兄弟」去拦截等于把订阅自己封死。
+
+    同族的判据有两条。一条是**订阅名要落在开头**：中文剧名把系列名写在前、限定
+    词写在后（合集篇 / 年番 / Ⅱ / ：虚天战纪），所以「完美世界合集篇」算，
+    「丈夫的完美世界」不算。这里必须是前缀而不是子串——真去搜一遍就知道，
+    ``遮天`` 搜回来 14 条里有素手遮天、黑手遮天、豪气遮天、弹指遮天、一叶遮天、
+    重生之医手遮天，全是**名字凑巧结尾相同的别的剧**，子串会把它们一并收进来。
+
+    另一条是给**换了主名**的兄弟留的（《斩神 第2季》之于《斩神之凡尘神域》）：
+    共享前缀加同族标记。标记是必需的，光有两字前缀太松。
+
+    反过来，撞名的别的剧该不该拦，是另一件事——本函数不管。搜索结果本来也列不全
+    它们，拿这份名单去当撞名黑名单等于给人一个补不齐的保证。
+    """
+
+    own = [normalize_title(value) for value in own_titles]
+    own = [value for value in own if value]
+    if not own:
+        return None
+    marker = family_marker(title) or family_marker(original_title or "")
+    for candidate in (title, original_title):
+        normalized = normalize_title(str(candidate or ""))
+        if not normalized:
+            continue
+        if normalized in own:
+            return "duplicate"
+        for value in own:
+            if normalized.startswith(value) or value.startswith(normalized):
+                return "sibling"
+            if marker and len(_shared_prefix(value, normalized)) >= _FAMILY_PREFIX_MIN:
+                return "sibling"
+    return None
+
+
+def _shared_prefix(left: str, right: str) -> str:
+    length = 0
+    for a, b in zip(left, right):
+        if a != b:
+            break
+        length += 1
+    return left[:length]
+
+
+def _nearby_dates(air_date: str, tolerance: int) -> List[str]:
+    """精确日期优先，再按容差往两边各让一天：跨时区、分地区排期会差这一天。"""
+
+    try:
+        anchor = date.fromisoformat(str(air_date)[:10])
+    except ValueError:
+        return []
+    shifts = [0]
+    for step in range(1, tolerance + 1):
+        shifts.extend((-step, step))
+    return [(anchor + timedelta(days=shift)).isoformat() for shift in shifts]
+
+
+_SIBLING_DATE_TOLERANCE = 1
+
+
+def sibling_candidates(
+    sibling_episodes: Sequence[Dict[str, Any]],
+    own_air_dates: Dict[Tuple[int, int], str],
+    sibling_title: str,
+    sibling_tmdb_id: int,
+) -> List[AliasCandidate]:
+    """拿同族条目的播出日期，去和订阅这个号自己的日期表对撞。
+
+    同一天播出的两集就是同一集。发布组按兄弟条目的集号写（「斩神 第2季 E03」写的
+    是 326935 的第 3 集），所以**兄弟条目的季内集号就是发布组集号**，对撞出来的
+    就是「发布组集号 → 本号坐标」——和剧集组给的候选完全同形，直接进现有的评分。
+
+    落点始终在本号里。兄弟条目有而本号没有的集，这里对不上，也就不会造出一个本号
+    根本没有的坐标——「只当翻译词典」这条边界就落在这。
+    """
+
+    by_date: Dict[str, List[Tuple[int, int]]] = {}
+    for (season, episode), air_date in own_air_dates.items():
+        by_date.setdefault(str(air_date)[:10], []).append((season, episode))
+    for pairs in by_date.values():
+        pairs.sort()
+    by_season: Dict[int, List[Dict[str, Any]]] = {}
+    for row in sibling_episodes:
+        if not row.get("air_date") or int(row.get("episode") or 0) <= 0:
+            continue
+        by_season.setdefault(int(row.get("season") or 1), []).append(row)
+    candidates: List[AliasCandidate] = []
+    for sibling_season in sorted(by_season):
+        segments = _sibling_segments(
+            sorted(by_season[sibling_season], key=lambda row: int(row["episode"])),
+            by_date,
+            own_air_dates,
+        )
+        if not segments:
+            continue
+        head = segments[0]
+        landing = f"S{head.tmdb_season:02d}E{head.episode_offset + head.publisher_from:02d}"
+        season_note = f"第 {sibling_season} 季" if len(by_season) > 1 else ""
+        candidates.append(AliasCandidate(
+            tuple(segments),
+            f"同族条目《{sibling_title}》({sibling_tmdb_id}){season_note}"
+            f"的第 {head.publisher_from} 集，按播出日期对到本条目 {landing}",
+            sibling_tmdb_id,
+        ))
+    return candidates
+
+
+def _sibling_segments(
+    episodes: Sequence[Dict[str, Any]],
+    by_date: Dict[str, List[Tuple[int, int]]],
+    own_air_dates: Dict[Tuple[int, int], str],
+) -> List[AliasSegment]:
+    """一季兄弟条目对撞出来的分段：季号与偏移一路不变的才算同一段。
+
+    一段至少要对上 ``_MIN_EVIDENCE`` 集。日期撞上一集靠巧合还说得过去，连着两集
+    同季同偏移就不是巧合了。
+    """
+
+    runs: List[Dict[str, Any]] = []
+    current: Optional[Dict[str, Any]] = None
+    for row in episodes:
+        number = int(row["episode"])
+        options = [
+            pair
+            for shifted in _nearby_dates(str(row["air_date"]), _SIBLING_DATE_TOLERANCE)
+            for pair in by_date.get(shifted, [])
+        ]
+        if not options:
+            continue
+        # 同一天播好几集（整季一次性放出）时，先认能接上当前这一段的那个：
+        # 换一个就等于凭空断一次段。
+        picked = next(
+            (
+                pair for pair in options
+                if current
+                and pair[0] == current["season"]
+                and pair[1] - number == current["offset"]
+            ),
+            None,
+        )
+        if picked is None:
+            picked = options[0]
+            current = {
+                "season": picked[0],
+                "offset": picked[1] - number,
+                "first": number,
+                "last": number,
+                "count": 1,
+            }
+            runs.append(current)
+            continue
+        assert current is not None
+        current["last"] = number
+        current["count"] += 1
+    segments: List[AliasSegment] = []
+    for index, run in enumerate(runs):
+        if run["count"] < _MIN_EVIDENCE:
+            continue
+        first = int(run["first"])
+        if index == 0:
+            # 头几集的日期缺了不算断档——偏移一路没变，往回数得到的坐标本号里
+            # 确实存在，就把这一段接到第 1 集。
+            while first > 1 and (run["season"], run["offset"] + first - 1) in own_air_dates:
+                first -= 1
+        segments.append(
+            AliasSegment(first, int(run["last"]) - first + 1, run["season"], run["offset"])
+        )
+    return segments
+
+
 def _landing(candidate: AliasCandidate) -> Tuple[Tuple[int, int], ...]:
     """一个候选的落点：每段翻到哪一季、偏移多少。段长不算在内。"""
 
@@ -144,11 +373,15 @@ def candidate_offsets(
     groups: Sequence[Dict[str, Any]],
     publisher_season: int,
     season_lengths: Sequence[Tuple[int, int]] = (),
+    siblings: Sequence[AliasCandidate] = (),
 ) -> List[AliasCandidate]:
-    """剧集组、各季长度、外加一个「偏移 0」，一起当候选让日期去挑。
+    """剧集组、各季长度、同族条目，外加一个「偏移 0」，一起当候选让日期去挑。
 
     每一段剧集组的首集带着它在 TMDB 本体里的坐标，减一就是偏移。段序号和发布组
     的季号往往对得上（第 3 段 = 第 3 季），但不保证，所以**所有**段都当候选。
+
+    同族条目排在剧集组前面：落点一样时留下的是它，因为它的说法（「《斩神 第2季》
+    的第 1 集」）比「剧集组第 3 段」更能说明这条对照凭什么成立。
     """
 
     candidates = [
@@ -157,6 +390,11 @@ def candidate_offsets(
     # 认「落点」不认段长：偏移相同的两个候选只是同一条换算规则的宽窄写法，
     # 窄的那个只会少认几条证据，留着它反而给次优判据添噪音。
     seen = {_landing(candidates[0])}
+    for sibling in siblings:
+        if _landing(sibling) in seen:
+            continue
+        seen.add(_landing(sibling))
+        candidates.append(sibling)
     absolute = _absolute_candidate(season_lengths)
     if absolute is not None and _landing(absolute) not in seen:
         seen.add(_landing(absolute))
@@ -363,15 +601,17 @@ class SeasonAliasStore:
                     """INSERT INTO season_alias
                        (id, tmdb_id, media_kind, publisher_season,
                         publisher_episode_from, tmdb_season, episode_offset,
-                        episode_span, state, source, evidence_json,
-                        created_at, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        episode_span, state, source, source_tmdb_id,
+                        evidence_json, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         str(previous["id"]) if previous else str(uuid.uuid4()),
                         int(tmdb_id), media_kind, int(publisher_season),
                         segment.publisher_from, segment.tmdb_season,
                         segment.episode_offset, segment.episode_span,
-                        decision["state"], source, evidence,
+                        decision["state"],
+                        "tmdb_sibling" if candidate.source_tmdb_id else source,
+                        candidate.source_tmdb_id, evidence,
                         str(previous["created_at"]) if previous else now, now,
                     ),
                 )
@@ -409,6 +649,162 @@ class SeasonAliasStore:
                 (now, int(tmdb_id), media_kind, int(publisher_season)),
             )
         return self.segments_for(tmdb_id, publisher_season, media_kind)
+
+
+class SiblingStore:
+    """``tmdb_sibling`` 表：同一部剧在 TMDB 上的其它条目。
+
+    名单由探测作业按订阅标题搜出来，**默认 ``blocked``**——发现一个兄弟不等于
+    授权它往订阅里塞集号。放行是人点的，所以 :meth:`upsert_many` 重探时只刷新
+    名字和日期，一个字都不碰状态。
+    """
+
+    def __init__(self, conn: sqlite3.Connection):
+        self.conn = conn
+
+    def list_for(self, tmdb_id: int, media_kind: str = "tv") -> List[Dict[str, Any]]:
+        rows = self.conn.execute(
+            """SELECT * FROM tmdb_sibling
+                WHERE tmdb_id = ? AND media_kind = ?
+                ORDER BY state, first_air_date, sibling_tmdb_id""",
+            (int(tmdb_id), media_kind),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def upsert_many(
+        self,
+        tmdb_id: int,
+        rows: Sequence[Dict[str, Any]],
+        media_kind: str = "tv",
+        source: str = "tmdb_search",
+    ) -> int:
+        """写下这一轮搜到的同族条目。已经在名单里的只刷新名字，状态归人管。"""
+
+        now = datetime.now().isoformat()
+        added = 0
+        with self.conn:
+            for row in rows:
+                sibling_id = int(row["sibling_tmdb_id"])
+                if sibling_id == int(tmdb_id):
+                    continue
+                changed = self.conn.execute(
+                    """UPDATE tmdb_sibling
+                          SET title = ?, original_title = ?, first_air_date = ?,
+                              marker = ?, updated_at = ?
+                        WHERE tmdb_id = ? AND media_kind = ? AND sibling_tmdb_id = ?""",
+                    (
+                        str(row.get("title") or ""), row.get("original_title"),
+                        row.get("first_air_date"), row.get("marker") or "", now,
+                        int(tmdb_id), media_kind, sibling_id,
+                    ),
+                ).rowcount
+                if changed:
+                    continue
+                self.conn.execute(
+                    """INSERT INTO tmdb_sibling
+                       (id, tmdb_id, media_kind, sibling_tmdb_id, title,
+                        original_title, first_air_date, marker, state, source,
+                        created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        str(uuid.uuid4()), int(tmdb_id), media_kind, sibling_id,
+                        str(row.get("title") or ""), row.get("original_title"),
+                        row.get("first_air_date"), row.get("marker") or "",
+                        str(row.get("state") or "blocked"), source, now, now,
+                    ),
+                )
+                added += 1
+        return added
+
+    def date_sources(
+        self, tmdb_id: int, limit: int, media_kind: str = "tv"
+    ) -> List[Dict[str, Any]]:
+        """名单里**值得拉播出日期**的那几条，最像同族的排前面。
+
+        名单是按「资源该不该绑」建的，比「集号对不对得上」宽得多，而且必然如此。
+        ``遮天`` 搜回来的名单里有「遮天大帝」——不绑它是对的，拿它的播出日期去
+        对撞就纯属噪音，还会占掉配额把真正有用的「遮天 年番」挤出去。
+
+        够格当日期表的只有三种：**人手工粘进来的**（人指着说「这条就是」，比任何
+        启发式都硬）、**说明自己是同一批集的**（见
+        :func:`counts_the_same_episodes`）、以及**同名重复条目**（TMDB 里同一部剧的
+        另一条记录，季划分常常和本号不一样，正好补得上）。
+        """
+
+        rows = self.conn.execute(
+            """SELECT * FROM tmdb_sibling
+                WHERE tmdb_id = ? AND media_kind = ?
+                ORDER BY first_air_date, sibling_tmdb_id""",
+            (int(tmdb_id), media_kind),
+        ).fetchall()
+        picked: List[Dict[str, Any]] = []
+        for rank in (
+            lambda row: row["source"] == "manual",
+            lambda row: counts_the_same_episodes(row["marker"]),
+            lambda row: row["state"] == "duplicate",
+        ):
+            for row in rows:
+                item = dict(row)
+                if rank(row) and item not in picked:
+                    picked.append(item)
+        return picked[: int(limit)]
+
+    def known_owners(self, media_kind: str = "tv") -> set:
+        """已经搜过一轮同族条目、并且搜出东西来的那些号。
+
+        对账循环拿它判「这部剧要不要排一次探测」，一句 SQL 顶 76 次单查。
+        """
+
+        return {
+            int(row["tmdb_id"]) for row in self.conn.execute(
+                "SELECT DISTINCT tmdb_id FROM tmdb_sibling WHERE media_kind = ?",
+                (media_kind,),
+            ).fetchall()
+        }
+
+    def set_state(
+        self, tmdb_id: int, sibling_tmdb_id: int, state: str, media_kind: str = "tv"
+    ) -> Optional[Dict[str, Any]]:
+        now = datetime.now().isoformat()
+        with self.conn:
+            self.conn.execute(
+                """UPDATE tmdb_sibling SET state = ?, updated_at = ?
+                    WHERE tmdb_id = ? AND media_kind = ? AND sibling_tmdb_id = ?""",
+                (state, now, int(tmdb_id), media_kind, int(sibling_tmdb_id)),
+            )
+        row = self.conn.execute(
+            """SELECT * FROM tmdb_sibling
+                WHERE tmdb_id = ? AND media_kind = ? AND sibling_tmdb_id = ?""",
+            (int(tmdb_id), media_kind, int(sibling_tmdb_id)),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def blocking_titles(self, tmdb_id: int, media_kind: str = "tv") -> List[Dict[str, Any]]:
+        """默认不绑的那些名字，归一化之后交给分类去比。
+
+        **``duplicate`` 不在里面**：重复条目的名字和订阅一模一样，拿它当判别器
+        等于把订阅自己封死。放行过的（``allowed``）当然也不在。
+        """
+
+        rows = self.conn.execute(
+            """SELECT sibling_tmdb_id, title, original_title FROM tmdb_sibling
+                WHERE tmdb_id = ? AND media_kind = ? AND state = 'blocked'""",
+            (int(tmdb_id), media_kind),
+        ).fetchall()
+        blocking: List[Dict[str, Any]] = []
+        seen: set = set()
+        for row in rows:
+            for value in (row["title"], row["original_title"]):
+                normalized = normalize_title(str(value or ""))
+                if not normalized or normalized in seen:
+                    continue
+                seen.add(normalized)
+                blocking.append({
+                    "normalized": normalized,
+                    "title": str(row["title"] or ""),
+                    "tmdbId": int(row["sibling_tmdb_id"]),
+                })
+        return blocking
 
 
 def translate(

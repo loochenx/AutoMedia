@@ -48,7 +48,7 @@ from app.services.pan115 import (
     Pan115DirectoryError,
 )
 from app.services.pan115_guard import Pan115CircuitOpenError, Pan115CredentialError
-from app.services.season_alias import SeasonAliasStore, untranslate
+from app.services.season_alias import SeasonAliasStore, SiblingStore, untranslate
 from app.services.strm import atomic_write_text, build_strm_url
 
 
@@ -760,6 +760,10 @@ class PipelineEngine:
         target = normalize_title(query or "")
         bound = woken = refreshed = checked = 0
         needs_alias: List[str] = []
+        # 同族名单还没建过的剧也要探一次——季号对得上不代表 TMDB 没把它拆成
+        # 好几条，「完美世界合集篇」正是这么被吸进《完美世界》的。
+        needs_siblings: List[str] = []
+        known_siblings = SiblingStore(self.conn).known_owners()
         for subscription in self.subscription_repo.fetch_all():
             if not subscription.get("enabled"):
                 continue
@@ -771,11 +775,11 @@ class PipelineEngine:
                 continue
             checked += 1
             added = self.resources.classify_for_subscription(subscription)
-            if (
-                subscription.get("kind") == "tv"
-                and self.resources.unmapped_publisher_seasons(subscription)
-            ):
-                needs_alias.append(str(subscription["id"]))
+            if subscription.get("kind") == "tv":
+                if self.resources.unmapped_publisher_seasons(subscription):
+                    needs_alias.append(str(subscription["id"]))
+                elif int(subscription["tmdb_id"]) not in known_siblings:
+                    needs_siblings.append(str(subscription["id"]))
             if not added:
                 continue
             bound += added
@@ -789,6 +793,9 @@ class PipelineEngine:
             )
         # 分类循环走完了才排队：``classify_for_subscription`` 里绝不能打 TMDB。
         self._enqueue_season_alias_probes(needs_alias)
+        # 只为建名单的那一批放到一周一次：名单建起来就基本不变了，而季号对照
+        # 是每天都值得再试一次的事。
+        self._enqueue_season_alias_probes(needs_siblings, days=7)
         return {
             "subscriptions": checked,
             "bindings": bound,
@@ -796,8 +803,10 @@ class PipelineEngine:
             "refreshed": refreshed,
         }
 
-    def _enqueue_season_alias_probes(self, subscription_ids: Sequence[str]) -> None:
-        """给还没对照过的剧排一个探测作业，一天最多一次。
+    def _enqueue_season_alias_probes(
+        self, subscription_ids: Sequence[str], days: int = 1
+    ) -> None:
+        """给还没对照过的剧排一个探测作业，``days`` 天最多一次。
 
         探不出结果的剧（证据不够，比如资源都没有发布日期）不会留下任何一行
         ``season_alias``——没有节流的话，每一轮分类都会替它再打一遍 TMDB。
@@ -805,7 +814,7 @@ class PipelineEngine:
 
         if not subscription_ids or not self.job_center:
             return
-        cutoff = (utcnow() - timedelta(days=1)).isoformat()
+        cutoff = (utcnow() - timedelta(days=days)).isoformat()
         for subscription_id in dict.fromkeys(subscription_ids):
             recent = self.conn.execute(
                 """SELECT 1 FROM job_run

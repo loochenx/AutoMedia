@@ -29,7 +29,7 @@ from app.domain import (
     transfer_label,
     transfer_type_for_url,
 )
-from app.services.season_alias import SeasonAliasStore, translate_groups
+from app.services.season_alias import SeasonAliasStore, SiblingStore, translate_groups
 from app.pipeline_store import iso, utcnow
 from app.security import redact_sensitive
 
@@ -628,13 +628,18 @@ class ResourceCatalog:
                  ORDER BY origin.published_at DESC LIMIT 500""",
             patterns,
         ).fetchall()
+        # 同族条目的资源不能替订阅作证：《完美世界合集篇》是重剪版，它的发布
+        # 日期和正片的播出日期差着十万八千里，混进来直接把日期评分带偏。
+        blocking = SiblingStore(self.conn).blocking_titles(int(subscription["tmdb_id"]))
         kept = []
         for row in rows:
             source = dict(row)
             works = origin_works(source.get("structured_works_json"))
             if works:
                 segments = [
-                    work for work in works if self._title_matches(work["title"], titles)
+                    work for work in works
+                    if self._title_matches(work["title"], titles)
+                    and not self._sibling_blocked(work["title"], titles, blocking)
                 ]
                 if not segments:
                     continue
@@ -650,6 +655,8 @@ class ResourceCatalog:
                     ) if value
                 )
                 if not self._title_matches(searchable, titles):
+                    continue
+                if self._sibling_blocked(searchable, titles, blocking):
                     continue
                 try:
                     legacy = [
@@ -723,6 +730,10 @@ class ResourceCatalog:
         aliases = SeasonAliasStore(self.conn).applied_map(
             int(media["tmdb_id"]), media_kind,
         ) if media_kind == "tv" else {}
+        # 已知兄弟默认不绑。TMDB 把一部剧拆成好几条，而 ``_title_matches`` 是
+        # 子串匹配——「完美世界合集篇」今天会被吸到《完美世界》名下，把重剪版
+        # 的集号记成正片的。名单一次读出来，别在循环里查库。
+        blocking = SiblingStore(self.conn).blocking_titles(int(media["tmdb_id"]))
         bound = 0
         for row in rows:
             source = dict(row)
@@ -730,12 +741,23 @@ class ResourceCatalog:
             # 就等于说「标题里提到了沧元图」——灵笼的第 9 集也因此算进了沧元图
             # 的覆盖。多作品资源改成逐段比，只认写着自己名字的那几段。
             works = origin_works(source.get("structured_works_json"))
-            segments = (
-                [work for work in works if self._title_matches(work["title"], titles)]
-                if works else None
-            )
+            sibling: Optional[Dict[str, Any]] = None
+            if works:
+                segments: Optional[List[Dict[str, Any]]] = []
+                for work in works:
+                    if not self._title_matches(work["title"], titles):
+                        continue
+                    hit = self._sibling_blocked(work["title"], titles, blocking)
+                    if hit:
+                        sibling = sibling or hit
+                        continue
+                    assert segments is not None
+                    segments.append(work)
+            else:
+                segments = None
             if segments is not None:
                 if not segments:
+                    self._note_sibling_skip(str(source["resource_id"]), sibling)
                     continue
             else:
                 # 只认解析出来的作品名，口径和 ``_alias_sources`` 一致。
@@ -748,6 +770,10 @@ class ResourceCatalog:
                     ) if value
                 )
                 if not self._title_matches(searchable, titles):
+                    continue
+                sibling = self._sibling_blocked(searchable, titles, blocking)
+                if sibling:
+                    self._note_sibling_skip(str(source["resource_id"]), sibling)
                     continue
             structured_kind = source.get("structured_kind")
             if media_kind == "movie":
@@ -1202,6 +1228,71 @@ class ResourceCatalog:
         return any(
             normalize_title(title) and normalize_title(title) in normalized
             for title in titles
+        )
+
+    def _note_sibling_skip(
+        self, resource_id: str, sibling: Optional[Dict[str, Any]]
+    ) -> None:
+        """记一句「这条没绑，因为它说的是那个兄弟」，界面上看得见。
+
+        同一条资源每次对账都会重新走一遍这里，所以按 ``detail`` 去重——
+        等资源的任务曾经因为这种复读把 ``pipeline_event`` 撑到 99.5% 全是废话。
+        """
+
+        if not sibling:
+            return
+        detail = (
+            f"标题指向同族条目《{sibling['title']}》({sibling['tmdbId']})，未绑定；"
+            f"要归入本订阅请在订阅详情页放行"
+        )
+        seen = self.conn.execute(
+            """SELECT 1 FROM resource_classification_event
+                WHERE resource_id = ? AND kind = 'auto' AND detail = ? LIMIT 1""",
+            (resource_id, detail),
+        ).fetchone()
+        if seen:
+            return
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO resource_classification_event
+                   (id, resource_id, binding_id, kind, detail, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (str(uuid.uuid4()), resource_id, None, "auto", detail, iso()),
+            )
+
+    @staticmethod
+    def _sibling_blocked(
+        value: str, titles: Sequence[str], blocking: Sequence[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
+        """这条标题说的其实是同族的另一个 TMDB 条目吗。
+
+        ``_title_matches`` 是子串匹配，「完美世界合集篇」照样命中《完美世界》，
+        重剪版的集号就这么记成了正片的。判别的办法是**比谁更具体**：兄弟的名字
+        比命中的订阅名更长，说明标题写的是兄弟那一条，不是订阅这一部。
+
+        「动漫|仙逆」里没有「仙逆合集篇」，不命中，照旧绑得上——名单里的名字
+        必须整个出现在标题里才算数。
+        """
+
+        if not blocking:
+            return None
+        normalized = normalize_title(value)
+        if not normalized:
+            return None
+        own = max(
+            (
+                len(candidate)
+                for candidate in (normalize_title(title) for title in titles)
+                if candidate and candidate in normalized
+            ),
+            default=0,
+        )
+        return next(
+            (
+                item for item in blocking
+                if len(item["normalized"]) > own and item["normalized"] in normalized
+            ),
+            None,
         )
 
     def _upsert_binding(

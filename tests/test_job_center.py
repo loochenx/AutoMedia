@@ -1,5 +1,6 @@
 import sqlite3
 import asyncio
+import json
 import time
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -25,8 +26,9 @@ from app.services.organizer import AutoOrganizer
 from app.resource_catalog import ResourceCatalog
 from app.services.pan115 import CloudFile
 from app.services.pipeline import PipelineEngine
-from app.services.season_alias import SeasonAliasStore
+from app.services.season_alias import SeasonAliasStore, SiblingStore
 from app.services.strm import build_strm_url, parse_redirect_url, verify_signature
+from app.services.tmdb import TMDBCandidate
 
 
 def database(tmp_path):
@@ -2886,6 +2888,8 @@ def test_the_season_alias_probe_lets_the_dates_pick_the_offset(tmp_path):
             {"season": 1, "episode": number, "air_date": air[number], "aired": True}
             for number in range(1, 201)
         ]),
+        # 搜不到同族条目：这部剧的候选只能来自它自己的剧集组。
+        search_tv=AsyncMock(return_value=[]),
     )
     pipeline = SimpleNamespace(
         subscription_repo=repo, resources=resources, tmdb=tmdb, config=AppConfig(),
@@ -2951,6 +2955,7 @@ def test_the_season_alias_probe_also_fires_when_the_episode_number_overshoots(tm
         episode_groups=AsyncMock(return_value=[]),
         episode_group=AsyncMock(return_value=[]),
         season_episodes=season_episodes,
+        search_tv=AsyncMock(return_value=[]),
     )
     pipeline = SimpleNamespace(
         subscription_repo=repo, resources=resources, tmdb=tmdb, config=AppConfig(),
@@ -2968,3 +2973,122 @@ def test_the_season_alias_probe_also_fires_when_the_episode_number_overshoots(tm
     # 判定不等于应用：没人点过，覆盖就不动。
     assert all(row["applied_at"] is None for row in aliases)
     assert center.store.get(job["jobId"])["state"] == "succeeded"
+
+
+def _zhanshen_tmdb(air, sibling_air):
+    """本号只有一季 27 集且没有剧集组；兄弟《斩神 第2季》是 S01E16 起的那 12 集。"""
+
+    async def media_details(media_type, tmdb_id):
+        if int(tmdb_id) == 326935:
+            return {"seasons": [{"season": 1, "episodeCount": 12}]}
+        return {"seasons": [{"season": 1, "episodeCount": 27}]}
+
+    async def season_episodes(tmdb_id, season):
+        table = sibling_air if int(tmdb_id) == 326935 else air
+        return [
+            {"season": 1, "episode": number, "air_date": date, "aired": True}
+            for number, date in sorted(table.items())
+        ]
+
+    return SimpleNamespace(
+        media_details=media_details,
+        episode_groups=AsyncMock(return_value=[]),
+        episode_group=AsyncMock(return_value=[]),
+        season_episodes=season_episodes,
+        search_tv=AsyncMock(return_value=[TMDBCandidate(
+            id=326935, title="斩神 第2季", original_title="Zhan Shen 2",
+            year=2026, poster_path=None, origin_country=["CN"],
+            original_language="zh", first_air_date="2026-04-19",
+        )]),
+    )
+
+
+def _zhanshen_subscription(connection, publisher_episodes, air):
+    subscription = {
+        "id": "sub-sibling", "title": "斩神之凡尘神域", "tmdb_id": 259231,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    SubscriptionRepo(connection).add(subscription)
+    resources = ResourceCatalog(connection)
+    for episode in publisher_episodes:
+        resources.ingest(
+            "pansou", f"斩神之凡尘神域 S02E{episode:02d}",
+            f"https://115cdn.com/s/zhanshen-sib-{episode}",
+            source_key=f"pansou:zhanshen-sib-{episode}",
+            published_at=f"{air[15 + episode]}T10:00:00",
+        )
+    return subscription, resources
+
+
+def test_a_sibling_tmdb_entry_supplies_the_offset_the_episode_groups_could_not(tmp_path):
+    """本号没有剧集组，偏移只能从同族条目《斩神 第2季》的播出日期里来。
+
+    落点仍然记在本号的坐标下——兄弟号只当翻译词典，``source_tmdb_id`` 记的是
+    这条对照凭谁算出来的。
+    """
+
+    connection = database(tmp_path)
+    air = {
+        number: (datetime(2026, 1, 4) + timedelta(days=7 * (number - 1))).date().isoformat()
+        for number in range(1, 28)
+    }
+    sibling_air = {number: air[15 + number] for number in range(1, 13)}
+    subscription, resources = _zhanshen_subscription(connection, (3, 7), air)
+    pipeline = SimpleNamespace(
+        subscription_repo=SubscriptionRepo(connection), resources=resources,
+        tmdb=_zhanshen_tmdb(air, sibling_air), config=AppConfig(),
+    )
+    center = JobCenter(connection, pipeline, SimpleNamespace())
+    job = center.enqueue_season_alias_probe(subscription["id"], "manual")
+    asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
+
+    aliases = SeasonAliasStore(connection).list_for(259231)
+    assert [
+        (row["publisher_season"], row["tmdb_season"], row["episode_offset"],
+         row["episode_span"], row["state"], row["source"], row["source_tmdb_id"])
+        for row in aliases
+    ] == [(2, 1, 15, 12, "active", "tmdb_sibling", 326935)]
+    assert all(row["applied_at"] is None for row in aliases)
+    assert "《斩神 第2季》(326935)" in json.loads(aliases[0]["evidence_json"])["label"]
+
+    # 名单默认不绑：发现一个兄弟不等于授权它往订阅里塞集号。
+    siblings = SiblingStore(connection).list_for(259231)
+    assert [(row["sibling_tmdb_id"], row["state"]) for row in siblings] == [
+        (326935, "blocked")
+    ]
+
+
+def test_the_probe_builds_the_sibling_list_even_with_no_season_to_translate(tmp_path):
+    """季号本来就对得上的剧也要有名单——隔离那一头等着用它。"""
+
+    connection = database(tmp_path)
+    air = {
+        number: (datetime(2026, 1, 4) + timedelta(days=7 * (number - 1))).date().isoformat()
+        for number in range(1, 28)
+    }
+    subscription = {
+        "id": "sub-nosiblingtarget", "title": "斩神之凡尘神域", "tmdb_id": 259231,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    SubscriptionRepo(connection).add(subscription)
+    resources = ResourceCatalog(connection)
+    resources.ingest(
+        "pansou", "斩神之凡尘神域 S01E05", "https://115cdn.com/s/zhanshen-plain",
+        source_key="pansou:zhanshen-plain", published_at=f"{air[5]}T10:00:00",
+    )
+    pipeline = SimpleNamespace(
+        subscription_repo=SubscriptionRepo(connection), resources=resources,
+        tmdb=_zhanshen_tmdb(air, {}), config=AppConfig(),
+    )
+    center = JobCenter(connection, pipeline, SimpleNamespace())
+    job = center.enqueue_season_alias_probe(subscription["id"], "manual")
+    asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
+
+    assert SeasonAliasStore(connection).list_for(259231) == []
+    assert [row["sibling_tmdb_id"] for row in SiblingStore(connection).list_for(259231)] == [
+        326935
+    ]
+    assert center.store.get(job["jobId"])["state"] == "succeeded"
+    assert "1 个同族条目" in center.store.events(job["jobId"])[-1]["detail"]

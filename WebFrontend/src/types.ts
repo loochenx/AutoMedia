@@ -147,8 +147,23 @@ export interface SeasonAliasSegment {
   episodeSpan?: number | null;
 }
 
+/** TMDB 上同一部剧的另一个条目：重剪版、年番、续作，或者干脆是条重复。 */
+export interface TmdbSibling {
+  tmdbId: number;
+  title: string;
+  originalTitle?: string | null;
+  firstAirDate?: string | null;
+  marker: string;
+  /** blocked：默认不绑。allowed：人放行了。duplicate：同名重复条目，不参与拦截。 */
+  state: "blocked" | "allowed" | "duplicate";
+  source: string;
+}
+
 export interface SeasonAlias {
   publisherSeason: number;
+  /** 这条对照是按哪个同族条目的播出日期算出来的；落点仍在订阅自己的号里。 */
+  sourceTmdbId?: number | null;
+  sourceTitle?: string | null;
   segments: SeasonAliasSegment[];
   state: "active" | "pending" | "rejected";
   applied: boolean;

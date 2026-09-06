@@ -1,11 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, PackagePlus, RefreshCw, RotateCcw, Search } from "lucide-react";
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, FilterBar, type HeaderAction, Loading, PageHeader, SegmentedFilter, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
-import type { SeasonAlias, SubscriptionDetail, SubscriptionEpisode, TransferFile } from "../types";
+import type { SeasonAlias, SubscriptionDetail, SubscriptionEpisode, TmdbSibling, TransferFile } from "../types";
 import { dateTimeLabel, episodeStatusLabel, fileSizeLabel, pipelineStageLabel } from "../uiLabels";
 import { CandidateCard } from "./candidateParts";
 import { PackFillDialog } from "./packParts";
@@ -508,9 +508,17 @@ function SeasonAliasSection({
     ),
     enabled: Boolean(subscriptionId),
   });
+  const siblings = useQuery({
+    queryKey: ["tmdb-siblings", subscriptionId],
+    queryFn: () => api<{ siblings: TmdbSibling[] }>(
+      `/api/v1/subscriptions/${subscriptionId}/tmdb-siblings`,
+    ),
+    enabled: Boolean(subscriptionId),
+  });
   const action = useActionFeedback();
   const rows = aliases.data?.aliases || [];
-  if (!rows.length) return null;
+  const siblingRows = siblings.data?.siblings || [];
+  if (!rows.length && !siblingRows.length) return null;
   const act = (alias: SeasonAlias, verb: "apply" | "reject") => void action.run(async () => {
     const result = await post(
       `/api/v1/subscriptions/${subscriptionId}/season-aliases/${alias.publisherSeason}/${verb}`,
@@ -521,13 +529,20 @@ function SeasonAliasSection({
   }, verb === "apply" ? "已应用，等资源的任务下一轮就能选到源" : "已标记为错误");
   return (
     <>
-      <h3>发布组季号对照</h3>
+      {rows.length > 0 && <h3>发布组季号对照</h3>}
       <section className="candidate-section">
         {rows.map((alias) => (
           <article className="candidate" key={alias.publisherSeason}>
             <div>
               <strong>{alias.summary}</strong>
               {alias.basis && <p>依据：{alias.basis}</p>}
+              {alias.sourceTmdbId && (
+                <p>
+                  这条对照的日期来自同族条目
+                  {alias.sourceTitle ? `《${alias.sourceTitle}》` : ""}
+                  （TMDB {alias.sourceTmdbId}）；集号仍然记在本订阅的坐标下
+                </p>
+              )}
               {alias.segments.length > 1 && (
                 <p>这一季在 TMDB 上跨了 {alias.segments.length} 季，应用时整季一起生效</p>
               )}
@@ -569,6 +584,114 @@ function SeasonAliasSection({
             </div>
           </article>
         ))}
+        <ActionNotice feedback={action.feedback} />
+      </section>
+      <TmdbSiblingList
+        subscriptionId={subscriptionId}
+        rows={siblingRows}
+        onChanged={async () => {
+          await siblings.refetch();
+          await aliases.refetch();
+          await onApplied();
+        }}
+      />
+    </>
+  );
+}
+
+/**
+ * TMDB 把同一部剧拆成了好几条：重剪版、年番、续作，甚至干脆是条重复。
+ *
+ * 这份名单有两个用处。一是**默认不绑**——「完美世界合集篇」的名字里带着
+ * 《完美世界》，子串匹配照样命中，重剪版的集号会被记成正片的。二是当**日期表**，
+ * 上面那些对照的偏移就是拿兄弟的播出日期对撞出来的。
+ *
+ * 自动搜靠的是名字，换了主名的兄弟（《斩神 第2季》之于《斩神之凡尘神域》）未必
+ * 搜得出来，所以留了一个直接粘 TMDB ID 的口子。
+ */
+function TmdbSiblingList({
+  subscriptionId,
+  rows,
+  onChanged,
+}: {
+  subscriptionId: string;
+  rows: TmdbSibling[];
+  onChanged: () => Promise<void>;
+}) {
+  const action = useActionFeedback();
+  const [draft, setDraft] = useState("");
+  if (!rows.length) return null;
+  const setState = (sibling: TmdbSibling, state: TmdbSibling["state"]) =>
+    void action.run(async () => {
+      const result = await post(
+        `/api/v1/subscriptions/${subscriptionId}/tmdb-siblings/${sibling.tmdbId}`,
+        { state },
+      );
+      await onChanged();
+      return result;
+    }, state === "allowed" ? "已放行，这个条目的资源可以归入本订阅" : "已改回默认不绑");
+  const add = () => void action.run(async () => {
+    const result = await post(
+      `/api/v1/subscriptions/${subscriptionId}/tmdb-siblings`,
+      { tmdbId: Number(draft) },
+    );
+    setDraft("");
+    await onChanged();
+    return result;
+  }, "已加入名单，默认不绑");
+  return (
+    <>
+      <h3>同族条目</h3>
+      <section className="candidate-section">
+        {rows.map((sibling) => (
+          <article className="candidate" key={sibling.tmdbId}>
+            <div>
+              <strong>{sibling.title}</strong>
+              <p>
+                TMDB {sibling.tmdbId}
+                {sibling.firstAirDate ? ` · 首播 ${sibling.firstAirDate.slice(0, 10)}` : ""}
+                {sibling.marker ? ` · ${sibling.marker}` : ""}
+              </p>
+              <p>
+                <Status
+                  value={sibling.state === "allowed" ? "ok" : "warning"}
+                  label={
+                    sibling.state === "allowed"
+                      ? "已放行，资源可归入本订阅"
+                      : sibling.state === "duplicate"
+                        ? "同名重复条目，不参与拦截"
+                        : "默认不绑，只当播出日期的来源"
+                  }
+                />
+              </p>
+            </div>
+            {sibling.state !== "duplicate" && (
+              <div className="candidate-actions">
+                {sibling.state === "blocked" ? (
+                  <button disabled={action.busy} onClick={() => setState(sibling, "allowed")}>
+                    放行
+                  </button>
+                ) : (
+                  <button disabled={action.busy} onClick={() => setState(sibling, "blocked")}>
+                    改回不绑
+                  </button>
+                )}
+              </div>
+            )}
+          </article>
+        ))}
+        <div className="candidate-tools">
+          <input
+            type="number"
+            min="1"
+            value={draft}
+            placeholder="搜漏了就粘 TMDB ID"
+            onChange={(event) => setDraft(event.target.value)}
+          />
+          <button disabled={action.busy || !Number(draft)} onClick={add}>
+            加入名单
+          </button>
+        </div>
         <ActionNotice feedback={action.feedback} />
       </section>
     </>

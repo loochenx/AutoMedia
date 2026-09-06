@@ -782,6 +782,24 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
             f"/api/v1/subscriptions/{subscription_id}/season-aliases/probe",
             headers=headers,
         ).status_code == 202
+        # 同族条目：名单由探测作业填，这会儿还是空的；状态只认那三种，
+        # 不在名单里的号改不动，订阅自己的号更不能当自己的兄弟。
+        siblings = client.get(f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings")
+        assert siblings.status_code == 200
+        assert siblings.json()["siblings"] == []
+        assert client.get("/api/v1/subscriptions/missing/tmdb-siblings").status_code == 404
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings/292312",
+            headers=headers, json={"state": "allowed"},
+        ).status_code == 404
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings/292312",
+            headers=headers, json={"state": "whatever"},
+        ).status_code == 400
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings",
+            headers=headers, json={"tmdbId": unique},
+        ).status_code == 400
         assert client.post(
             f"/api/v1/tasks/{task['id']}/retry", headers=headers
         ).status_code == 409
