@@ -513,7 +513,7 @@ function SeasonAliasSection({
   if (!rows.length) return null;
   const act = (alias: SeasonAlias, verb: "apply" | "reject") => void action.run(async () => {
     const result = await post(
-      `/api/v1/subscriptions/${subscriptionId}/season-aliases/${alias.id}/${verb}`,
+      `/api/v1/subscriptions/${subscriptionId}/season-aliases/${alias.publisherSeason}/${verb}`,
     );
     await aliases.refetch();
     await onApplied();
@@ -524,10 +524,13 @@ function SeasonAliasSection({
       <h3>发布组季号对照</h3>
       <section className="candidate-section">
         {rows.map((alias) => (
-          <article className="candidate" key={alias.id}>
+          <article className="candidate" key={alias.publisherSeason}>
             <div>
               <strong>{alias.summary}</strong>
               {alias.basis && <p>依据：{alias.basis}</p>}
+              {alias.segments.length > 1 && (
+                <p>这一季在 TMDB 上跨了 {alias.segments.length} 季，应用时整季一起生效</p>
+              )}
               {alias.matches.length > 0 && (
                 <p>
                   {alias.matches.length} 份资源的发布日期与播出日期分别差{" "}

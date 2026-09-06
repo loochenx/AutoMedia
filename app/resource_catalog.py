@@ -517,8 +517,8 @@ class ResourceCatalog:
     def declared_seasons(self, subscription: Dict[str, Any]) -> Dict[int, int]:
         """这部剧的资源都声称自己是第几季，各有几份。
 
-        TMDB 只有一季而资源写着 S02、S03，就是两套编号并存的特征——探测发布组
-        季号映射的触发条件正是它。
+        判两套编号并存的两个特征之一：TMDB 只有一季而资源写着 S02、S03。另一个
+        看的是集号，在 ``declared_season_reach``。
         """
 
         counted: Dict[int, int] = {}
@@ -526,27 +526,63 @@ class ResourceCatalog:
             counted[row["season"]] = counted.get(row["season"], 0) + 1
         return counted
 
+    def declared_season_reach(self, subscription: Dict[str, Any]) -> Dict[int, int]:
+        """这部剧的资源在每个发布组季号下，集号最远排到了第几集。
+
+        「资源写着 S01E107、而 TMDB 第 1 季只有 15 集」也是两套编号并存的特征：
+        发布组把整部剧当第一季，集号一路连续排下去。这个数就是用来发现它的。
+        """
+
+        reach: Dict[int, int] = {}
+        for row in self._alias_sources(subscription):
+            season = int(row["season"])
+            top = max(row["episodes"])
+            if top > reach.get(season, 0):
+                reach[season] = top
+        return reach
+
+    def tmdb_season_lengths(self, tmdb_id: int) -> Dict[int, int]:
+        """TMDB 各季有多少集，从本地集表读——这里绝不能打 TMDB。"""
+
+        rows = self.conn.execute(
+            """SELECT season, MAX(episode) AS reach FROM tmdb_episode_cache
+                WHERE tmdb_id = ? GROUP BY season""",
+            (int(tmdb_id),),
+        ).fetchall()
+        return {int(row["season"]): int(row["reach"] or 0) for row in rows}
+
     def unmapped_publisher_seasons(self, subscription: Dict[str, Any]) -> List[int]:
-        """资源写着第二季往上、而这部剧还没有任何对照记录的那些季号。
+        """看着像两套编号、而这部剧还没有任何对照记录的那些发布组季号。
+
+        两个特征各管一种写法：**季号超出 TMDB 的季数**（发布组按篇章分季），
+        **集号超出 TMDB 该季的长度**（发布组把整部剧当第一季连续排号）。
 
         只是一个本地信号：``classify_for_subscription`` 在分类循环里跑，一次要
         过几百条资源，绝不能在里面打 TMDB。真正的判定由 ``season_alias_probe``
         作业做，这里只负责说「有东西要查」。
         """
 
-        declared = self.declared_seasons(subscription)
-        if not declared:
+        reach = self.declared_season_reach(subscription)
+        if not reach:
             return []
+        tmdb_id = int(subscription.get("tmdb_id") or 0)
         known = {
             int(row["publisher_season"]) for row in self.conn.execute(
                 "SELECT publisher_season FROM season_alias WHERE tmdb_id = ?",
-                (int(subscription.get("tmdb_id") or 0),),
+                (tmdb_id,),
             ).fetchall()
         }
-        return sorted(
-            season for season in declared
-            if season > 1 and season not in known
-        )
+        lengths = self.tmdb_season_lengths(tmdb_id)
+        targets = []
+        for season, top in reach.items():
+            if season in known:
+                continue
+            length = lengths.get(season)
+            if season > 1 and length is None:
+                targets.append(season)
+            elif length and top > length:
+                targets.append(season)
+        return sorted(targets)
 
     def alias_evidence(
         self, subscription: Dict[str, Any], publisher_season: int

@@ -2905,3 +2905,66 @@ def test_the_season_alias_probe_lets_the_dates_pick_the_offset(tmp_path):
     assert SeasonAliasStore(connection).applied_map(107371) == {}
     assert center.store.get(job["jobId"])["state"] == "succeeded"
     assert "season_alias_probe" in LANE_KINDS["resources"]
+
+
+def test_the_season_alias_probe_also_fires_when_the_episode_number_overshoots(tmp_path):
+    """发布组写着 S01E18，而 TMDB 第 1 季只有 15 集——集号才是那个特征。
+
+    季号写的就是 1，「季号超出季数」这一条根本不占。触发靠的是集号越界，
+    判出来的对照跨了两季：第 1–15 集在 TMDB 第 1 季，第 16 集起在第 2 季。
+    """
+
+    connection = database(tmp_path)
+    subscription = {
+        "id": "sub-absolute-probe", "title": "斩神之凡尘神域", "tmdb_id": 259231,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    repo = SubscriptionRepo(connection)
+    repo.add(subscription)
+    resources = ResourceCatalog(connection)
+    air = {}
+    for season, count, base in ((1, 15, 0), (2, 15, 15)):
+        for number in range(1, count + 1):
+            air[(season, number)] = (
+                datetime(2025, 1, 1) + timedelta(days=7 * (base + number - 1))
+            ).date().isoformat()
+    for episode, aired in ((18, air[(2, 3)]), (22, air[(2, 7)])):
+        resources.ingest(
+            "pansou", f"斩神之凡尘神域 S01E{episode}",
+            f"https://115cdn.com/s/zhanshen-{episode}",
+            source_key=f"pansou:zhanshen-{episode}", published_at=f"{aired}T10:00:00",
+        )
+
+    async def season_episodes(tmdb_id, season):
+        return [
+            {"season": season, "episode": number, "air_date": air[(season, number)],
+             "aired": True}
+            for number in range(1, 16)
+        ]
+
+    tmdb = SimpleNamespace(
+        media_details=AsyncMock(return_value={"seasons": [
+            {"season": 1, "episodeCount": 15}, {"season": 2, "episodeCount": 15},
+        ]}),
+        # 这部剧 TMDB 上没有剧集组，候选只能来自各季长度。
+        episode_groups=AsyncMock(return_value=[]),
+        episode_group=AsyncMock(return_value=[]),
+        season_episodes=season_episodes,
+    )
+    pipeline = SimpleNamespace(
+        subscription_repo=repo, resources=resources, tmdb=tmdb, config=AppConfig(),
+    )
+    center = JobCenter(connection, pipeline, SimpleNamespace())
+    job = center.enqueue_season_alias_probe(subscription["id"], "manual")
+    asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
+
+    aliases = SeasonAliasStore(connection).list_for(259231)
+    assert [
+        (row["publisher_season"], row["publisher_episode_from"], row["tmdb_season"],
+         row["episode_offset"], row["episode_span"], row["state"])
+        for row in aliases
+    ] == [(1, 1, 1, 0, 15, "active"), (1, 16, 2, -15, 15, "active")]
+    # 判定不等于应用：没人点过，覆盖就不动。
+    assert all(row["applied_at"] is None for row in aliases)
+    assert center.store.get(job["jobId"])["state"] == "succeeded"

@@ -2533,11 +2533,14 @@ class JobCenter:
             )
 
     async def _season_alias_probe(self, job: Dict[str, Any]) -> None:
-        """发布组说的「第 3 季」，在 TMDB 上是第几季第几集起。
+        """发布组说的那个季号，在 TMDB 上是第几季第几集起。
 
-        候选偏移来自 TMDB 剧集组，**判据是日期**：把资源里最大的那个集号按候选
-        翻成 TMDB 集号，看播出日期与资源发布日期差几天。剧集组本身不能盲信——
-        沧元图有两组是空的，遮天的「年番」组停在 E157 而文件已经到 E179。
+        候选来自 TMDB 剧集组和各季长度，**判据是日期**：把资源里最大的那个集号
+        按候选翻成 TMDB 集号，看播出日期与资源发布日期差几天。剧集组本身不能
+        盲信——沧元图有两组是空的，遮天的「年番」组停在 E157 而文件已经到 E179。
+
+        一个发布组季号算出来可能是好几段：发布组把整部剧当第一季、集号一路连续
+        排下去时，第 1–15 集在 TMDB 第 1 季，第 16 集起就是第 2 季了。
 
         算出来只是判定。``applied_at`` 仍是空的，资源库覆盖一个字节都不动，
         等人在订阅详情页点「应用到资源库」。
@@ -2563,14 +2566,29 @@ class JobCenter:
             int(row["publisher_season"]) for row in aliases.list_for(tmdb_id)
             if row["applied_at"] or row["state"] == "rejected"
         }
-        declared = self.pipeline.resources.declared_seasons(subscription)
+        reach = self.pipeline.resources.declared_season_reach(subscription)
         details = await tmdb.media_details("tv", tmdb_id)
-        tmdb_seasons = {int(item["season"]) for item in details.get("seasons") or []}
-        # 只有「TMDB 只有一季、而资源写着第二季往上」才是两套编号并存的特征。
-        # TMDB 真有那么多季的剧，季号本来就对得上，没什么可翻译的。
+        season_lengths = [
+            (int(item["season"]), int(item.get("episodeCount") or 0))
+            for item in sorted(
+                details.get("seasons") or [], key=lambda item: int(item["season"])
+            )
+        ]
+        tmdb_seasons = {season for season, _ in season_lengths}
+        length_by_season = dict(season_lengths)
+        # 两套编号并存有两个特征，各管一种写法：**季号超出 TMDB 的季数**（发布组
+        # 按篇章分季，一念永恒的「质子篇」写作 S03），**集号超出 TMDB 该季的长度**
+        # （发布组把整部剧当第一季，S01E107 一路排下去）。两者都不占的剧，季号本来
+        # 就对得上，没什么可翻译的。
         targets = sorted(
-            season for season in declared
-            if season > 1 and season not in tmdb_seasons and season not in settled
+            season for season in reach
+            if season not in settled and (
+                (season > 1 and season not in tmdb_seasons)
+                or (
+                    length_by_season.get(season)
+                    and reach[season] > length_by_season[season]
+                )
+            )
         )
         if not targets:
             self.store.finish(job["id"], "succeeded", "没有需要对照的发布组季号")
@@ -2584,7 +2602,7 @@ class JobCenter:
                 continue
             groups.extend(await tmdb.episode_group(record["id"]))
         air_dates: Dict[Tuple[int, int], str] = {}
-        for season in sorted({int(item["season"]) for item in details.get("seasons") or []} or {1}):
+        for season in sorted(tmdb_seasons or {1}):
             for episode in await tmdb.season_episodes(tmdb_id, season):
                 if episode.get("air_date"):
                     air_dates[(int(episode["season"]), int(episode["episode"]))] = str(
@@ -2595,7 +2613,10 @@ class JobCenter:
             self._checkpoint(job["id"])
             evidence = self.pipeline.resources.alias_evidence(subscription, season)
             decision = decide(
-                score_candidates(candidate_offsets(groups, season), evidence, air_dates)
+                score_candidates(
+                    candidate_offsets(groups, season, season_lengths),
+                    evidence, air_dates,
+                )
             )
             if decision:
                 aliases.record(tmdb_id, season, decision)

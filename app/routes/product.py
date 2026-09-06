@@ -188,6 +188,76 @@ def _prewarm_for_media(services: Any, item: Dict[str, Any]) -> Dict[str, Any]:
     )
 
 
+def _segment_view(row: Dict[str, Any]) -> Dict[str, Any]:
+    span = row["episode_span"]
+    start = int(row["publisher_episode_from"])
+    return {
+        "publisherFrom": start,
+        "publisherTo": start + int(span) - 1 if span else None,
+        "tmdbSeason": int(row["tmdb_season"]),
+        "tmdbEpisodeFrom": int(row["episode_offset"]) + start,
+        "episodeSpan": int(span) if span else None,
+    }
+
+
+def _alias_summary(publisher_season: int, segments: List[Dict[str, Any]]) -> str:
+    """一句话说清这一季翻成什么。跨季的对照要把分段一段段摆出来。"""
+
+    def landing(segment: Dict[str, Any]) -> str:
+        return (
+            f"TMDB 第 {segment['tmdbSeason']} 季第 {segment['tmdbEpisodeFrom']} 集起"
+        )
+
+    head = f"发布组第 {publisher_season} 季"
+    if len(segments) == 1 and segments[0]["publisherFrom"] == 1:
+        span = segments[0]["episodeSpan"]
+        return f"{head} → {landing(segments[0])}" + (f"（{span} 集）" if span else "")
+    parts = []
+    for segment in segments:
+        end = segment["publisherTo"]
+        source = (
+            f"第 {segment['publisherFrom']}–{end} 集" if end
+            else f"第 {segment['publisherFrom']} 集起"
+        )
+        parts.append(f"{source} → {landing(segment)}")
+    return f"{head}：" + "；".join(parts)
+
+
+def _alias_view(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """一个发布组季号的对照：翻成什么，凭什么，现在算不算数。
+
+    一个季号可能占好几行（一行一段），证据和状态是整条对照共有的，所以
+    取第一段的就够；``segments`` 才是逐段的落点。
+    """
+
+    head = rows[0]
+    try:
+        evidence = json.loads(head.get("evidence_json") or "{}")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        evidence = {}
+    publisher_season = int(head["publisher_season"])
+    segments = [_segment_view(row) for row in rows]
+    return {
+        "publisherSeason": publisher_season,
+        "segments": segments,
+        "state": head["state"],
+        "applied": bool(head["applied_at"]),
+        "source": head["source"],
+        "summary": _alias_summary(publisher_season, segments),
+        "reason": evidence.get("reason"),
+        "basis": evidence.get("label"),
+        "matches": evidence.get("matches") or [],
+        "alternatives": evidence.get("alternatives") or [],
+    }
+
+
+def _alias_groups(rows: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+    grouped: Dict[int, List[Dict[str, Any]]] = {}
+    for row in rows:
+        grouped.setdefault(int(row["publisher_season"]), []).append(row)
+    return [grouped[season] for season in sorted(grouped)]
+
+
 class SubscriptionCreate(BaseModel):
     title: str
     originalTitle: Optional[str] = None
@@ -738,42 +808,13 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(404, "订阅不存在")
         return item
 
-    def _alias_view(row: Dict[str, Any]) -> Dict[str, Any]:
-        """一条对照在界面上要说的话：翻成什么，凭什么，现在算不算数。"""
-
-        try:
-            evidence = json.loads(row.get("evidence_json") or "{}")
-        except (TypeError, ValueError, json.JSONDecodeError):
-            evidence = {}
-        offset = int(row["episode_offset"])
-        span = row["episode_span"]
-        return {
-            "id": row["id"],
-            "publisherSeason": int(row["publisher_season"]),
-            "tmdbSeason": int(row["tmdb_season"]),
-            "episodeOffset": offset,
-            "episodeSpan": int(span) if span else None,
-            "state": row["state"],
-            "applied": bool(row["applied_at"]),
-            "source": row["source"],
-            "summary": (
-                f"发布组第 {int(row['publisher_season'])} 季 → TMDB 第 "
-                f"{int(row['tmdb_season'])} 季第 {offset + 1} 集起"
-                + (f"（{int(span)} 集）" if span else "")
-            ),
-            "reason": evidence.get("reason"),
-            "basis": evidence.get("label"),
-            "matches": evidence.get("matches") or [],
-            "alternatives": evidence.get("alternatives") or [],
-        }
-
     @router.get("/subscriptions/{subscription_id}/season-aliases")
     async def season_aliases(subscription_id: str):
         """发布组季号 → TMDB 坐标的对照，连同判它的证据一起给出来。"""
 
         item = _subscription_or_404(subscription_id)
         aliases = SeasonAliasStore(services.db_conn).list_for(int(item["tmdb_id"]))
-        return {"aliases": [_alias_view(row) for row in aliases]}
+        return {"aliases": [_alias_view(rows) for rows in _alias_groups(aliases)]}
 
     @router.post("/subscriptions/{subscription_id}/season-aliases/probe")
     async def probe_season_aliases(subscription_id: str, response: Response):
@@ -781,42 +822,36 @@ def create_router(services: Any) -> APIRouter:
         response.status_code = 202
         return services.jobs.enqueue_season_alias_probe(subscription_id, "manual")
 
-    @router.post("/subscriptions/{subscription_id}/season-aliases/{alias_id}/apply")
-    async def apply_season_alias(subscription_id: str, alias_id: str):
-        """应用即放行：覆盖一改，等资源的任务下一轮调度就选得到源。"""
+    @router.post("/subscriptions/{subscription_id}/season-aliases/{publisher_season}/apply")
+    async def apply_season_alias(subscription_id: str, publisher_season: int):
+        """应用即放行：覆盖一改，等资源的任务下一轮调度就选得到源。
+
+        整季一起应用。一个发布组季号可能跨了好几段，只生效半截等于把覆盖写成
+        一半——剩下那半截的集号会被当成没有对照，原样落回错的坐标。
+        """
 
         item = _subscription_or_404(subscription_id)
         store = SeasonAliasStore(services.db_conn)
-        alias = next(
-            (
-                row for row in store.list_for(int(item["tmdb_id"]))
-                if str(row["id"]) == alias_id
-            ),
-            None,
-        )
+        tmdb_id = int(item["tmdb_id"])
+        alias = store.segments_for(tmdb_id, publisher_season)
         if not alias:
             raise HTTPException(404, "季号对照不存在")
-        if alias["state"] == "rejected":
+        if alias[0]["state"] == "rejected":
             raise HTTPException(409, "这条对照已被标记为错误，请先重新探测")
-        updated = store.set_applied(alias_id, True)
+        updated = store.set_applied(tmdb_id, publisher_season, True)
         ResourceCatalog(services.db_conn).classify_for_subscription(item)
         return {"alias": _alias_view(updated) if updated else None}
 
-    @router.post("/subscriptions/{subscription_id}/season-aliases/{alias_id}/reject")
-    async def reject_season_alias(subscription_id: str, alias_id: str):
+    @router.post("/subscriptions/{subscription_id}/season-aliases/{publisher_season}/reject")
+    async def reject_season_alias(subscription_id: str, publisher_season: int):
         item = _subscription_or_404(subscription_id)
         store = SeasonAliasStore(services.db_conn)
-        alias = next(
-            (
-                row for row in store.list_for(int(item["tmdb_id"]))
-                if str(row["id"]) == alias_id
-            ),
-            None,
-        )
+        tmdb_id = int(item["tmdb_id"])
+        alias = store.segments_for(tmdb_id, publisher_season)
         if not alias:
             raise HTTPException(404, "季号对照不存在")
-        was_applied = bool(alias["applied_at"])
-        updated = store.reject(alias_id)
+        was_applied = bool(alias[0]["applied_at"])
+        updated = store.reject(tmdb_id, publisher_season)
         if was_applied:
             # 应用过又被推翻，覆盖得跟着退回去。
             ResourceCatalog(services.db_conn).classify_for_subscription(item)

@@ -137,12 +137,19 @@ export interface SeasonAliasMatch {
   days: number;
 }
 
-export interface SeasonAlias {
-  id: string;
-  publisherSeason: number;
+/** 一截发布组集号落在 TMDB 的哪里。发布组把整部剧当第一季时，一季会有好几段。 */
+export interface SeasonAliasSegment {
+  publisherFrom: number;
+  /** 不封顶的分段没有终点：集号一路往上都算数。 */
+  publisherTo?: number | null;
   tmdbSeason: number;
-  episodeOffset: number;
+  tmdbEpisodeFrom: number;
   episodeSpan?: number | null;
+}
+
+export interface SeasonAlias {
+  publisherSeason: number;
+  segments: SeasonAliasSegment[];
   state: "active" | "pending" | "rejected";
   applied: boolean;
   source: string;
@@ -150,7 +157,7 @@ export interface SeasonAlias {
   reason?: string | null;
   basis?: string | null;
   matches: SeasonAliasMatch[];
-  alternatives: Array<{ label: string; episodeOffset: number; best?: number | null }>;
+  alternatives: Array<{ label: string; best?: number | null }>;
 }
 
 export interface TransferFile {

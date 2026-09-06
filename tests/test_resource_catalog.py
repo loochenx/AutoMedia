@@ -37,7 +37,7 @@ from app.migrations.v62_drop_pending_aliases_from_loose_evidence import (
 )
 from app.pipeline_store import PipelineStore, iso
 from app.resource_catalog import ResourceCatalog, evidence_label
-from app.services.season_alias import AliasCandidate, SeasonAliasStore
+from app.services.season_alias import AliasCandidate, AliasSegment, SeasonAliasStore
 from app.services.pansou import ResourceHit
 
 
@@ -1595,15 +1595,15 @@ def test_an_applied_alias_lets_the_subscription_find_the_season_it_asked_for(tmp
     assert catalog.unmapped_publisher_seasons(subscription) == [3]
 
     store = SeasonAliasStore(connection)
-    alias = store.record(107371, 3, {
-        "candidate": AliasCandidate(1, 106, 59, "剧集组第 3 段「质子篇」"),
+    store.record(107371, 3, {
+        "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段「质子篇」"),
         "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
     })
     # 判定归判定：还没点「应用」之前，覆盖一个字节都不动。
     assert catalog.classify_for_subscription(subscription) == 0
     assert catalog.unmapped_publisher_seasons(subscription) == []
 
-    store.set_applied(alias["id"], True)
+    store.set_applied(107371, 3, True)
     assert catalog.classify_for_subscription(subscription) == 1
     assert catalog.structured_search(107371, "tv", 1, 107)
     assert catalog.structured_search(107371, "tv", 1, 122)
@@ -1688,14 +1688,14 @@ def test_v62_drops_the_undecided_aliases_but_keeps_what_a_person_touched(tmp_pat
 
     connection = database(tmp_path)
     aliases = SeasonAliasStore(connection)
-    settled = {"candidate": AliasCandidate(1, 106, 59, "质子篇"), "state": "active",
+    settled = {"candidate": AliasCandidate.plain(1, 106, 59, "质子篇"), "state": "active",
                "reason": "对上了", "alternatives": [], "matches": []}
-    thin = {"candidate": AliasCandidate(1, 283, 4, "柳暗花明"), "state": "pending",
+    thin = {"candidate": AliasCandidate.plain(1, 283, 4, "柳暗花明"), "state": "pending",
             "reason": "只有 1 份资源能对上日期", "alternatives": [], "matches": []}
     aliases.record(107371, 3, settled)
     aliases.record(124003, 2, thin)
     aliases.record(229192, 2, thin)
-    aliases.reject(aliases.list_for(229192)[0]["id"])
+    aliases.reject(229192, 2)
 
     with connection:
         connection.execute(
@@ -1725,7 +1725,7 @@ def test_v61_scrubs_the_share_links_already_written_into_the_evidence(tmp_path):
     connection = database(tmp_path)
     aliases = SeasonAliasStore(connection)
     aliases.record(107371, 3, {
-        "candidate": AliasCandidate(1, 106, 59, "剧集组第 3 段"),
+        "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段"),
         "state": "active",
         "reason": "对上了",
         "alternatives": [],
@@ -1752,3 +1752,85 @@ def test_v61_scrubs_the_share_links_already_written_into_the_evidence(tmp_path):
         "SELECT state, episode_offset, applied_at FROM season_alias"
     ).fetchone()
     assert (row["state"], row["episode_offset"], row["applied_at"]) == ("active", 106, None)
+
+
+def test_an_episode_number_past_the_end_of_the_tmdb_season_asks_for_a_mapping(tmp_path):
+    """发布组写着 S01E20，TMDB 第 1 季只有 15 集——也是两套编号并存。
+
+    这一档不占「季号超出季数」那个特征：季号写的就是 1。发现它靠的是集号
+    ——发布组把整部剧当第一季，集号一路连续排了下去。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    with connection:
+        for season, count in ((1, 15), (2, 15)):
+            for number in range(1, count + 1):
+                connection.execute(
+                    """INSERT INTO tmdb_episode_cache
+                       (tmdb_id, season, episode, title, air_date, aired, fetched_at)
+                       VALUES (259231, ?, ?, '', '2025-01-01', 1, '2026-09-06')""",
+                    (season, number),
+                )
+    subscription = {
+        "id": "sub-absolute", "tmdb_id": 259231, "kind": "tv",
+        "title": "斩神之凡尘神域", "season": 1, "aliases": "", "enabled": True,
+    }
+    catalog.ingest(
+        "pansou", "斩神之凡尘神域 S01E12", "https://115cdn.com/s/zhanshen-12",
+        source_key="pansou:zhanshen-12",
+    )
+    # 还没越界：第 12 集在 TMDB 第 1 季里真的存在，没什么可翻译的。
+    assert catalog.declared_season_reach(subscription) == {1: 12}
+    assert catalog.unmapped_publisher_seasons(subscription) == []
+
+    catalog.ingest(
+        "pansou", "斩神之凡尘神域 S01E20", "https://115cdn.com/s/zhanshen-20",
+        source_key="pansou:zhanshen-20",
+    )
+    assert catalog.declared_season_reach(subscription) == {1: 20}
+    assert catalog.tmdb_season_lengths(259231) == {1: 15, 2: 15}
+    assert catalog.unmapped_publisher_seasons(subscription) == [1]
+
+
+def test_a_publisher_season_that_spans_two_tmdb_seasons_splits_the_coverage(tmp_path):
+    """一份 S01E14–E17 的包，翻完之后一半算第 1 季、一半算第 2 季。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "pansou", "斩神之凡尘神域 S01E14-E17", "https://115cdn.com/s/zhanshen-pack",
+        source_key="pansou:zhanshen-pack",
+    )
+    subscription = {
+        "id": "sub-split", "tmdb_id": 259231, "kind": "tv",
+        "title": "斩神之凡尘神域", "season": 2, "aliases": "", "enabled": True,
+    }
+    store = SeasonAliasStore(connection)
+    store.record(259231, 1, {
+        "candidate": AliasCandidate(
+            (AliasSegment(1, 15, 1, 0), AliasSegment(16, 15, 2, -15)),
+            "集号是全剧连续编号",
+        ),
+        "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
+    })
+    store.set_applied(259231, 1, True)
+
+    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.structured_search(259231, "tv", 2, 1)
+    assert catalog.structured_search(259231, "tv", 2, 2)
+    # E17 之后这份包里就没有了，别替第 3 集打包票。
+    assert catalog.structured_search(259231, "tv", 2, 3) == []
+    assert sorted(
+        (row["season"], row["episode"]) for row in connection.execute(
+            "SELECT season, episode FROM resource_episode_coverage"
+        ).fetchall()
+    ) == [(2, 1), (2, 2)]
+
+    # 另外半截归第 1 季的订阅——同一份包，两边各拿各的。
+    assert catalog.classify_for_subscription({
+        **subscription, "id": "sub-split-s1", "season": 1,
+    }) == 1
+    assert catalog.structured_search(259231, "tv", 1, 14)
+    assert catalog.structured_search(259231, "tv", 1, 15)
+    assert catalog.structured_search(259231, "tv", 1, 13) == []

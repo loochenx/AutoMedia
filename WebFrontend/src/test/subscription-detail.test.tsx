@@ -211,11 +211,10 @@ describe("订阅详情的分集定位", () => {
 
   it("发布组季号对照要摆出依据，应用之前先说清楚它会放行什么", async () => {
     const alias = {
-      id: "alias-1",
       publisherSeason: 3,
-      tmdbSeason: 1,
-      episodeOffset: 106,
-      episodeSpan: 59,
+      segments: [
+        { publisherFrom: 1, publisherTo: 59, tmdbSeason: 1, tmdbEpisodeFrom: 107, episodeSpan: 59 },
+      ],
       state: "active",
       applied: false,
       source: "tmdb_group",
@@ -244,7 +243,43 @@ describe("订阅详情的分集定位", () => {
     fireEvent.click(screen.getByRole("button", { name: "应用到资源库" }));
     await screen.findByText("已应用，等资源的任务下一轮就能选到源");
     const applied = fetchMock.mock.calls.find(([input]) => String(input).includes("/apply"));
-    expect(applied?.[0]).toContain("/api/v1/subscriptions/sub-1/season-aliases/alias-1/apply");
+    expect(applied?.[0]).toContain("/api/v1/subscriptions/sub-1/season-aliases/3/apply");
+  });
+
+  it("一个发布组季号跨了两个 TMDB 季时，说清楚应用是整季一起的", async () => {
+    const alias = {
+      publisherSeason: 1,
+      segments: [
+        { publisherFrom: 1, publisherTo: 15, tmdbSeason: 1, tmdbEpisodeFrom: 1, episodeSpan: 15 },
+        { publisherFrom: 16, publisherTo: 30, tmdbSeason: 2, tmdbEpisodeFrom: 1, episodeSpan: 15 },
+      ],
+      state: "active",
+      applied: false,
+      source: "tmdb_group",
+      summary:
+        "发布组第 1 季：第 1–15 集 → TMDB 第 1 季第 1 集起；第 16–30 集 → TMDB 第 2 季第 1 集起",
+      reason: "发布日期与播出日期逐条对上，且没有第二个说得通的方案",
+      basis: "集号是全剧连续编号，按 TMDB 2 季的长度顺着排下来",
+      matches: [{ days: 1 }, { days: 2 }],
+      alternatives: [],
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (String(input).includes("/season-aliases")) return response({ aliases: [alias] });
+      return response(detail);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderPage("/subscriptions/sub-1");
+
+    expect(await screen.findByText(alias.summary)).toBeInTheDocument();
+    expect(
+      screen.getByText("这一季在 TMDB 上跨了 2 季，应用时整季一起生效"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "应用到资源库" }));
+    await screen.findByText("已应用，等资源的任务下一轮就能选到源");
+    const applied = fetchMock.mock.calls.find(([input]) => String(input).includes("/apply"));
+    expect(applied?.[0]).toContain("/api/v1/subscriptions/sub-1/season-aliases/1/apply");
   });
 
   it("页头收起归档，确认后才发出删除请求", async () => {

@@ -769,13 +769,13 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
         assert client.get(
             "/api/v1/tasks/missing/transfer-files"
         ).status_code == 404
-        # 发布组季号对照：没有任何对照时是空的，不存在的那一条要回 404。
+        # 发布组季号对照：没有任何对照时是空的，没记过的那个季号要回 404。
         aliases = client.get(f"/api/v1/subscriptions/{subscription_id}/season-aliases")
         assert aliases.status_code == 200
         assert aliases.json()["aliases"] == []
         assert client.get("/api/v1/subscriptions/missing/season-aliases").status_code == 404
         assert client.post(
-            f"/api/v1/subscriptions/{subscription_id}/season-aliases/missing/apply",
+            f"/api/v1/subscriptions/{subscription_id}/season-aliases/9/apply",
             headers=headers,
         ).status_code == 404
         assert client.post(
@@ -1481,3 +1481,43 @@ def test_resumable_pack_scan_endpoint_answers_null_when_there_is_nothing(monkeyp
         assert answer.json() == {"scan": None}
     finally:
         client.__exit__(None, None, None)
+
+
+def test_a_mapping_that_spans_two_tmdb_seasons_says_so_in_one_line():
+    """一句话要说清「哪几集翻到哪」——跨季的对照得把分段摆出来。"""
+
+    def row(publisher_season, start, tmdb_season, offset, span):
+        return {
+            "id": f"a{start}", "publisher_season": publisher_season,
+            "publisher_episode_from": start, "tmdb_season": tmdb_season,
+            "episode_offset": offset, "episode_span": span, "state": "active",
+            "source": "tmdb_group", "applied_at": None,
+            "evidence_json": '{"reason": "对上了", "label": "剧集组第 3 段"}',
+        }
+
+    single = product_routes._alias_view([row(3, 1, 1, 106, 59)])
+    assert single["summary"] == "发布组第 3 季 → TMDB 第 1 季第 107 集起（59 集）"
+    assert single["segments"] == [{
+        "publisherFrom": 1, "publisherTo": 59, "tmdbSeason": 1,
+        "tmdbEpisodeFrom": 107, "episodeSpan": 59,
+    }]
+    assert single["basis"] == "剧集组第 3 段"
+    assert single["applied"] is False
+
+    spanning = product_routes._alias_view([row(1, 1, 1, 0, 15), row(1, 16, 2, -15, 15)])
+    assert spanning["summary"] == (
+        "发布组第 1 季：第 1–15 集 → TMDB 第 1 季第 1 集起；"
+        "第 16–30 集 → TMDB 第 2 季第 1 集起"
+    )
+    assert [segment["tmdbSeason"] for segment in spanning["segments"]] == [1, 2]
+
+    # 不封顶的那一段没有终点：集号一路往上都算数。
+    assert product_routes._alias_view([row(2, 1, 1, 0, None)])["summary"] == (
+        "发布组第 2 季 → TMDB 第 1 季第 1 集起"
+    )
+
+    # 一个季号占好几行，分组之后是一条对照，不是两条。
+    grouped = product_routes._alias_groups(
+        [row(1, 1, 1, 0, 15), row(1, 16, 2, -15, 15), row(3, 1, 1, 106, 59)]
+    )
+    assert [len(rows) for rows in grouped] == [2, 1]

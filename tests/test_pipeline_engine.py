@@ -3143,12 +3143,11 @@ def test_a_file_from_somewhere_else_cannot_be_pointed_at(tmp_path):
 def _applied_alias(engine, tmdb_id=907, publisher_season=3, offset=106, span=59):
     """一条已经被人应用的对照：发布组第 3 季 = TMDB 第 1 季第 107 集起。"""
 
-    alias = engine.season_aliases.record(tmdb_id, publisher_season, {
-        "candidate": AliasCandidate(1, offset, span, "剧集组第 3 段「质子篇」"),
+    engine.season_aliases.record(tmdb_id, publisher_season, {
+        "candidate": AliasCandidate.plain(1, offset, span, "剧集组第 3 段「质子篇」"),
         "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
     })
-    engine.season_aliases.set_applied(alias["id"], True)
-    return alias
+    return engine.season_aliases.set_applied(tmdb_id, publisher_season, True)
 
 
 def test_a_file_named_the_publisher_way_is_claimed_by_the_tmdb_task(tmp_path):
