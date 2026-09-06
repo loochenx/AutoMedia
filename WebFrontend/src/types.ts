@@ -157,6 +157,7 @@ export interface TmdbSibling {
   /** blocked：默认不绑。allowed：人放行了。duplicate：同名重复条目，不参与拦截。 */
   state: "blocked" | "allowed" | "duplicate";
   source: string;
+  usedForDates: boolean;
 }
 
 export interface SeasonAlias {

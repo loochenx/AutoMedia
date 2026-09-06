@@ -18,7 +18,12 @@ from app.pipeline_store import TransferAlreadySubmittedError
 from app.job_center.operations import OPERATIONS_BY_ID, Operation
 from app.resource_catalog import ResourceCatalog
 from app.security import redact_sensitive
-from app.services.season_alias import SeasonAliasStore, SiblingStore, family_marker
+from app.services.season_alias import (
+    SeasonAliasStore,
+    SiblingStore,
+    counts_the_same_episodes,
+    family_marker,
+)
 
 
 def _validate_preferences(resolution: Optional[str], quality: Optional[str]) -> None:
@@ -267,6 +272,13 @@ def _sibling_view(row: Dict[str, Any]) -> Dict[str, Any]:
         "marker": row.get("marker") or "",
         "state": row["state"],
         "source": row["source"],
+        # 进得了名单不等于配当日期表：合集篇把好几集压成一集，番外是另一个故事，
+        # 它们的集号和本剧对不上，只能用来挡资源。
+        "usedForDates": bool(
+            row["state"] == "duplicate"
+            or row["source"] == "manual"
+            or counts_the_same_episodes(row.get("marker") or "")
+        ),
     }
 
 

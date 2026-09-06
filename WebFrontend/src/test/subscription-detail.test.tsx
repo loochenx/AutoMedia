@@ -305,11 +305,11 @@ describe("订阅详情的分集定位", () => {
     const siblings = [
       {
         tmdbId: 292312, title: "完美世界合集篇", firstAirDate: "2026-03-01",
-        marker: "合集篇", state: "blocked", source: "tmdb_search",
+        marker: "合集篇", state: "blocked", source: "tmdb_search", usedForDates: false,
       },
       {
         tmdbId: 331477, title: "完美世界", firstAirDate: "2021-01-01",
-        marker: "", state: "duplicate", source: "tmdb_search",
+        marker: "", state: "duplicate", source: "tmdb_search", usedForDates: true,
       },
     ];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
@@ -322,9 +322,12 @@ describe("订阅详情的分集定位", () => {
     renderPage("/subscriptions/sub-1");
 
     expect(await screen.findByText("完美世界合集篇")).toBeInTheDocument();
-    expect(screen.getByText("默认不绑，只当播出日期的来源")).toBeInTheDocument();
+    expect(screen.getByText("默认不绑")).toBeInTheDocument();
+    // 合集篇把好几集压成一集，进得了名单也当不了日期表。
+    expect(screen.getByText("集号和本剧对不上，只用来挡资源")).toBeInTheDocument();
     // 同名重复条目不参与拦截，也就没什么可放行的。
     expect(screen.getByText("同名重复条目，不参与拦截")).toBeInTheDocument();
+    expect(screen.getByText("播出日期可以用来推算季号对照")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "放行" })).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: "放行" }));

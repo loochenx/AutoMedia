@@ -660,9 +660,14 @@ function TmdbSiblingList({
                       ? "已放行，资源可归入本订阅"
                       : sibling.state === "duplicate"
                         ? "同名重复条目，不参与拦截"
-                        : "默认不绑，只当播出日期的来源"
+                        : "默认不绑"
                   }
                 />
+              </p>
+              <p className="form-hint">
+                {sibling.usedForDates
+                  ? "播出日期可以用来推算季号对照"
+                  : "集号和本剧对不上，只用来挡资源"}
               </p>
             </div>
             {sibling.state !== "duplicate" && (
