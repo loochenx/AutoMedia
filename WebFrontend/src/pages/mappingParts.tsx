@@ -315,16 +315,17 @@ export function EpisodeMappingDialog({
 
   return (
     <>
+      {/* 中文句子里不留 JSX 折行留下的那个空格：整句进表达式，折行由加号接。 */}
       <p className="form-hint">
-        资源里写的季号和集号常常是另一套编号。挑一个季集结构对得上的 TMDB 条目，
-        往后就按它的编号翻译；这些条目的资源本身默认不归本订阅。
+        {"资源里写的季号和集号常常是另一套编号。挑一个季集结构对得上的 TMDB 条目，"
+          + "往后就按它的编号翻译；这些条目的资源本身默认不归本订阅。"}
       </p>
       {pendingSeasons.length > 0 && (
         <p className="form-hint" role="status">
-          资源库里有标着
-          {pendingSeasons.map((season) => `第 ${season} 季`).join("、")}
-          的资源，编号还没和 TMDB 对上，它们转存前会停下来等你确认。
-          下面挑一个季集结构对得上的条目，点「映射到订阅」。
+          {`资源库里有标着${
+            pendingSeasons.map((season) => `第 ${season} 季`).join("、")
+          }的资源，编号还没和 TMDB 对上，它们转存前会停下来等你确认。`
+            + "下面挑一个季集结构对得上的条目，点「映射到订阅」。"}
         </p>
       )}
       {empty ? (
