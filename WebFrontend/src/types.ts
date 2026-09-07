@@ -127,26 +127,6 @@ export interface SubscriptionEpisode {
   failure?: { code?: string | null; message?: string | null } | null;
 }
 
-export interface SeasonAliasMatch {
-  title?: string | null;
-  publisherEpisode: number;
-  tmdbSeason: number;
-  tmdbEpisode: number;
-  publishedAt: string;
-  airDate: string;
-  days: number;
-}
-
-/** 一截发布组集号落在 TMDB 的哪里。发布组把整部剧当第一季时，一季会有好几段。 */
-export interface SeasonAliasSegment {
-  publisherFrom: number;
-  /** 不封顶的分段没有终点：集号一路往上都算数。 */
-  publisherTo?: number | null;
-  tmdbSeason: number;
-  tmdbEpisodeFrom: number;
-  episodeSpan?: number | null;
-}
-
 /** TMDB 上同一部剧的另一个条目：重剪版、年番、续作，或者干脆是条重复。 */
 /** 一个 TMDB 条目的季集结构：共几季、每季多少集。 */
 export interface TmdbSeasonShape {
@@ -170,20 +150,19 @@ export interface TmdbSibling {
   posterURL?: string | null;
 }
 
+/**
+ * 一条对照在界面上剩下的全部内容：**它是谁算的、现在算不算数。**
+ *
+ * 「第 2 季 → TMDB 第 1 季第 53 集起（54 集）」那种落点是词典的内部结构，映射完
+ * 才产生，供翻译时查。界面上一行是一个 TMDB 条目——一个状态、一次点击。
+ */
 export interface SeasonAlias {
   publisherSeason: number;
   /** 这条对照是按哪个同族条目的播出日期算出来的；落点仍在订阅自己的号里。 */
   sourceTmdbId?: number | null;
   sourceTitle?: string | null;
-  segments: SeasonAliasSegment[];
   state: "active" | "pending" | "rejected";
   applied: boolean;
-  source: string;
-  summary: string;
-  reason?: string | null;
-  basis?: string | null;
-  matches: SeasonAliasMatch[];
-  alternatives: Array<{ label: string; best?: number | null }>;
 }
 
 /**
@@ -203,7 +182,7 @@ export interface EpisodeMappingOverview {
     seasons: TmdbSeasonShape[];
     seasonCount?: number | null;
   };
-  /** 资源声称、而这部剧现在翻不动的发布组季号。非空就该请人进来指一个条目。 */
+  /** 资源里写着、而这部剧现在翻不动的那些季号。非空就该请人进来指一个条目。 */
   pendingSeasons?: number[];
   /** 上一次探测的下落。``lastRunAt`` 只认成功的那一次，失败不算「探过了」。 */
   probe: {

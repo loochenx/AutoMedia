@@ -91,8 +91,8 @@ def test_the_candidate_offsets_come_from_the_episode_groups():
 
     candidates = candidate_offsets(ETERNAL_GROUPS, 3)
     assert _offsets(candidates) == [0, 52, 106, 165]
-    # 段序号和发布组季号对得上时说一句，但它不是判据——日期才是。
-    assert "段序号与发布组季号一致" in candidates[2].label
+    # 段序号和资源里写的季号对得上时说一句，但它不是判据——日期才是。
+    assert "段序号与资源里的季号一致" in candidates[2].label
     assert candidates[2].segments[0].episode_span == 59
 
 

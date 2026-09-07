@@ -2784,12 +2784,12 @@ class JobCenter:
         if not targets:
             self.store.finish(
                 job["id"], "succeeded",
-                f"发现 {found} 个同族条目，没有需要对照的发布组季号" if found
-                else "没有需要对照的发布组季号",
+                f"发现 {found} 个同族条目，资源里的季号不需要对照" if found
+                else "资源里的季号不需要对照",
             )
             return
         self.store.progress(
-            job["id"], "tmdb", f"{len(targets)} 个发布组季号待对照", 0, len(targets),
+            job["id"], "tmdb", f"{len(targets)} 个资源季号待对照", 0, len(targets),
         )
         groups: List[Dict[str, Any]] = []
         for record in await tmdb.episode_groups(tmdb_id):
@@ -2818,12 +2818,12 @@ class JobCenter:
                 aliases.record(tmdb_id, season, decision)
                 decided += 1
             self.store.progress(
-                job["id"], "tmdb", f"已对照发布组第 {season} 季", index, len(targets),
+                job["id"], "tmdb", f"已对照资源第 {season} 季", index, len(targets),
             )
             await asyncio.sleep(0)
         self.store.finish(
             job["id"], "succeeded",
-            f"{decided}/{len(targets)} 个发布组季号得出对照方案，等待应用",
+            f"{decided}/{len(targets)} 个资源季号得出对照方案，等待应用",
         )
 
     async def _all_episodes(self, tmdb_id: int) -> List[Dict[str, Any]]:
@@ -2915,13 +2915,13 @@ class JobCenter:
             })
             recorded += 1
             self.store.progress(
-                job["id"], "tmdb", f"已映射发布组第 {season} 季", index, len(usable),
+                job["id"], "tmdb", f"已映射资源第 {season} 季", index, len(usable),
             )
             await asyncio.sleep(0)
         skipped = len(usable) - recorded
         self.store.finish(
             job["id"], "succeeded",
-            f"按《{title}》算出 {recorded} 个发布组季号的映射，等待应用"
+            f"已按《{title}》的编号算出 {recorded} 个季号的映射，等待应用"
             + (f"；另有 {skipped} 个季号你已处理过，未覆盖" if skipped else ""),
         )
 

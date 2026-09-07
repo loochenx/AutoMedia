@@ -809,8 +809,13 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
         # 界面全靠这个分。
         assert aliases.json()["probe"] == {"state": None, "jobId": None, "lastRunAt": None}
         assert client.get("/api/v1/subscriptions/missing/season-aliases").status_code == 404
+        # 一行一个 TMDB 条目，应用按条目走：没算出过对照的条目要回 404。
         assert client.post(
-            f"/api/v1/subscriptions/{subscription_id}/season-aliases/9/apply",
+            f"/api/v1/subscriptions/{subscription_id}/episode-mapping/9/apply",
+            headers=headers,
+        ).status_code == 404
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/episode-mapping/9/reject",
             headers=headers,
         ).status_code == 404
         probe = client.post(
@@ -1554,38 +1559,35 @@ def test_resumable_pack_scan_endpoint_answers_null_when_there_is_nothing(monkeyp
         client.__exit__(None, None, None)
 
 
-def test_a_mapping_that_spans_two_tmdb_seasons_says_so_in_one_line():
-    """一句话要说清「哪几集翻到哪」——跨季的对照得把分段摆出来。"""
+def test_the_alias_read_model_only_carries_who_computed_it_and_whether_it_counts():
+    """对照在读模型里只剩两件事：谁算的、算不算数。
 
-    def row(publisher_season, start, tmdb_season, offset, span):
+    「第 2 季 → TMDB 第 1 季第 53 集起（54 集）」那种落点是词典的内部结构，映射完
+    才产生，供翻译时查。界面上一行是一个 TMDB 条目、一个状态、一次点击——落点、
+    证据、分了几段都不该传上去让人琢磨。一个季号占好几行时仍然只算一条。
+    """
+
+    def row(publisher_season, start, tmdb_season, offset, span, source=None):
         return {
             "id": f"a{start}", "publisher_season": publisher_season,
             "publisher_episode_from": start, "tmdb_season": tmdb_season,
             "episode_offset": offset, "episode_span": span, "state": "active",
-            "source": "tmdb_group", "applied_at": None,
+            "source": "tmdb_group", "applied_at": None, "source_tmdb_id": source,
             "evidence_json": '{"reason": "对上了", "label": "剧集组第 3 段"}',
         }
 
     single = product_routes._alias_view([row(3, 1, 1, 106, 59)])
-    assert single["summary"] == "发布组第 3 季 → TMDB 第 1 季第 107 集起（59 集）"
-    assert single["segments"] == [{
-        "publisherFrom": 1, "publisherTo": 59, "tmdbSeason": 1,
-        "tmdbEpisodeFrom": 107, "episodeSpan": 59,
-    }]
-    assert single["basis"] == "剧集组第 3 段"
-    assert single["applied"] is False
+    assert single == {
+        "publisherSeason": 3, "sourceTmdbId": None, "sourceTitle": None,
+        "state": "active", "applied": False,
+    }
 
-    spanning = product_routes._alias_view([row(1, 1, 1, 0, 15), row(1, 16, 2, -15, 15)])
-    assert spanning["summary"] == (
-        "发布组第 1 季：第 1–15 集 → TMDB 第 1 季第 1 集起；"
-        "第 16–30 集 → TMDB 第 2 季第 1 集起"
+    # 出处记在哪个同族条目上，界面就把它挂在哪一行底下；名字用来兜底那一行的标题。
+    borrowed = product_routes._alias_view(
+        [row(4, 1, 1, 15, 12, source=326935)], {326935: "斩神 第2季"},
     )
-    assert [segment["tmdbSeason"] for segment in spanning["segments"]] == [1, 2]
-
-    # 不封顶的那一段没有终点：集号一路往上都算数。
-    assert product_routes._alias_view([row(2, 1, 1, 0, None)])["summary"] == (
-        "发布组第 2 季 → TMDB 第 1 季第 1 集起"
-    )
+    assert borrowed["sourceTmdbId"] == 326935
+    assert borrowed["sourceTitle"] == "斩神 第2季"
 
     # 一个季号占好几行，分组之后是一条对照，不是两条。
     grouped = product_routes._alias_groups(
@@ -1595,7 +1597,11 @@ def test_a_mapping_that_spans_two_tmdb_seasons_says_so_in_one_line():
 
 
 def test_applying_an_alias_wakes_the_tasks_that_were_waiting(monkeypatch):
-    """应用之后不再干等下一轮对账——那批任务当轮就重新选源。
+    """一次点击应用整个条目，并且不再干等下一轮对账。
+
+    人说的是「按《一念永恒》(331477) 的编号来」。这句话在底下拆成几条季号对照，
+    是词典的内部结构——人不该为它点几次按钮。只生效半截等于把覆盖写成一半：
+    剩下那些季号的集号会被当成没有对照，原样落回错的坐标。
 
     ``wake_waiting_resources`` 的 WHERE 只认 ``waiting_resource``：2026-08 那 17 条
     ``failed`` 的一念永恒任务一条都不该动，重试它们会把同一份 8.5 GB 的错季包
@@ -1626,19 +1632,38 @@ def test_applying_an_alias_wakes_the_tasks_that_were_waiting(monkeypatch):
         store.transition(stuck["id"], TaskState.SEARCHING, "search", "检索")
         store.transition(stuck["id"], TaskState.FAILED, "search", "转存失败")
 
-        SeasonAliasStore(main.services.db_conn).record(unique, 3, {
-            "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段"),
-            "state": "active", "reason": "逐条对上", "matches": [], "alternatives": [],
-        })
+        alias_store = SeasonAliasStore(main.services.db_conn)
+        for publisher_season, offset, span in ((3, 106, 59), (4, 165, 35)):
+            alias_store.record(unique, publisher_season, {
+                "candidate": AliasCandidate.plain(1, offset, span, "剧集组"),
+                "state": "active", "reason": "逐条对上", "matches": [], "alternatives": [],
+            })
         applied = client.post(
-            f"/api/v1/subscriptions/{subscription_id}/season-aliases/3/apply",
+            f"/api/v1/subscriptions/{subscription_id}/episode-mapping/{unique}/apply",
             headers=headers,
         )
         assert applied.status_code == 200
+        # 一次点击，条目底下那两个季号一起生效。
+        assert applied.json()["appliedCount"] == 2
         assert applied.json()["wokenTaskCount"] == 1
+        assert all(row["applied_at"] for row in alias_store.list_for(unique))
         assert store.get_task(waiting["id"])["state"] == TaskState.PENDING_SEARCH.value
         # 失败的那条一个字都不动。
         assert store.get_task(stuck["id"])["state"] == TaskState.FAILED.value
+
+        # 已经应用过的不算「待应用」，再点一次是 404，不会把覆盖重写一遍。
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/episode-mapping/{unique}/apply",
+            headers=headers,
+        ).status_code == 404
+        # 推翻要连已应用的一起退回去，同样是整个条目一次。
+        rejected = client.post(
+            f"/api/v1/subscriptions/{subscription_id}/episode-mapping/{unique}/reject",
+            headers=headers,
+        )
+        assert rejected.status_code == 200
+        assert rejected.json()["rejectedCount"] == 2
+        assert all(row["state"] == "rejected" for row in alias_store.list_for(unique))
     finally:
         client.__exit__(None, None, None)
 
@@ -1693,9 +1718,9 @@ def test_pasting_a_sibling_keeps_its_poster_and_season_shape(monkeypatch):
         ).json()["probe"]
         assert probe["jobId"] == mapped.json()["jobId"]
 
-        # 没有对照可应用时仍是 404；有的话回的是唤醒了几个任务。
+        # 作业还没跑，这个条目底下一条对照都没有，应用是 404。
         assert client.post(
-            f"/api/v1/subscriptions/{subscription_id}/season-aliases/2/apply",
+            f"/api/v1/subscriptions/{subscription_id}/episode-mapping/{unique + 1}/apply",
             headers=headers,
         ).status_code == 404
     finally:

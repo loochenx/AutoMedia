@@ -1,4 +1,3 @@
-import json
 import logging
 import uuid
 from datetime import datetime
@@ -198,71 +197,57 @@ def _prewarm_for_media(services: Any, item: Dict[str, Any]) -> Dict[str, Any]:
     )
 
 
-def _segment_view(row: Dict[str, Any]) -> Dict[str, Any]:
-    span = row["episode_span"]
-    start = int(row["publisher_episode_from"])
-    return {
-        "publisherFrom": start,
-        "publisherTo": start + int(span) - 1 if span else None,
-        "tmdbSeason": int(row["tmdb_season"]),
-        "tmdbEpisodeFrom": int(row["episode_offset"]) + start,
-        "episodeSpan": int(span) if span else None,
-    }
+def _mapping_seasons(
+    store: "SeasonAliasStore",
+    tmdb_id: int,
+    source_tmdb_id: int,
+    applied: Optional[bool],
+) -> List[int]:
+    """这个 TMDB 条目算出了哪些季号对照。
 
+    ``source_tmdb_id`` 传本订阅自己的号，问的是本剧剧集组算出的那一批——库里
+    ``source_tmdb_id`` 对它们记的是 NULL，界面上它们挂在第一行「本订阅」底下。
 
-def _alias_summary(publisher_season: int, segments: List[Dict[str, Any]]) -> str:
-    """一句话说清这一季翻成什么。跨季的对照要把分段一段段摆出来。"""
+    ``applied`` 为 ``None`` 时不挑应用状态（推翻要连已应用的一起），为 ``False``
+    时只要还没应用的（应用按钮不该把已经生效的再写一遍）。已经标记为错误的一律
+    不在其中：那是人的结论，重新探测才能推翻。
+    """
 
-    def landing(segment: Dict[str, Any]) -> str:
-        return (
-            f"TMDB 第 {segment['tmdbSeason']} 季第 {segment['tmdbEpisodeFrom']} 集起"
+    seasons = []
+    own = source_tmdb_id == tmdb_id
+    for row in store.list_for(tmdb_id):
+        source = row["source_tmdb_id"]
+        belongs = source is None if own else (
+            source is not None and int(source) == source_tmdb_id
         )
-
-    head = f"发布组第 {publisher_season} 季"
-    if len(segments) == 1 and segments[0]["publisherFrom"] == 1:
-        span = segments[0]["episodeSpan"]
-        return f"{head} → {landing(segments[0])}" + (f"（{span} 集）" if span else "")
-    parts = []
-    for segment in segments:
-        end = segment["publisherTo"]
-        source = (
-            f"第 {segment['publisherFrom']}–{end} 集" if end
-            else f"第 {segment['publisherFrom']} 集起"
-        )
-        parts.append(f"{source} → {landing(segment)}")
-    return f"{head}：" + "；".join(parts)
+        if not belongs or row["state"] == "rejected":
+            continue
+        if applied is not None and bool(row["applied_at"]) is not applied:
+            continue
+        seasons.append(int(row["publisher_season"]))
+    return sorted(set(seasons))
 
 
 def _alias_view(
     rows: List[Dict[str, Any]], sibling_names: Optional[Dict[int, str]] = None,
 ) -> Dict[str, Any]:
-    """一个发布组季号的对照：翻成什么，凭什么，现在算不算数。
+    """一条对照在界面上剩下的全部内容：**它是谁算的、现在算不算数。**
 
-    一个季号可能占好几行（一行一段），证据和状态是整条对照共有的，所以
-    取第一段的就够；``segments`` 才是逐段的落点。
+    「第 2 季 → TMDB 第 1 季第 53 集起（54 集）」那种话是词典的内部结构，映射完
+    才产生，供翻译时查。界面上一行是一个 TMDB 条目，人说的是「按它的编号来」，
+    一个状态、一次点击——落点、证据、分了几段，一个字都不该传上去让人琢磨。
+
+    一个季号可能占好几行（一行一段），状态是整条对照共有的，取第一段的就够。
     """
 
     head = rows[0]
-    try:
-        evidence = json.loads(head.get("evidence_json") or "{}")
-    except (TypeError, ValueError, json.JSONDecodeError):
-        evidence = {}
-    publisher_season = int(head["publisher_season"])
-    segments = [_segment_view(row) for row in rows]
     source_tmdb_id = head.get("source_tmdb_id")
     return {
-        "publisherSeason": publisher_season,
+        "publisherSeason": int(head["publisher_season"]),
         "sourceTmdbId": int(source_tmdb_id) if source_tmdb_id else None,
         "sourceTitle": (sibling_names or {}).get(int(source_tmdb_id)) if source_tmdb_id else None,
-        "segments": segments,
         "state": head["state"],
         "applied": bool(head["applied_at"]),
-        "source": head["source"],
-        "summary": _alias_summary(publisher_season, segments),
-        "reason": evidence.get("reason"),
-        "basis": evidence.get("label"),
-        "matches": evidence.get("matches") or [],
-        "alternatives": evidence.get("alternatives") or [],
     }
 
 
@@ -936,53 +921,58 @@ def create_router(services: Any) -> APIRouter:
         response.status_code = 202
         return services.jobs.enqueue_season_alias_probe(subscription_id, "manual")
 
-    @router.post("/subscriptions/{subscription_id}/season-aliases/{publisher_season}/apply")
-    async def apply_season_alias(subscription_id: str, publisher_season: int):
-        """应用即放行：覆盖一改，等资源的任务下一轮调度就选得到源。
+    @router.post("/subscriptions/{subscription_id}/episode-mapping/{source_tmdb_id}/apply")
+    async def apply_episode_mapping(subscription_id: str, source_tmdb_id: int):
+        """按 TMDB 条目一次应用它算出的全部编号对照。
 
-        整季一起应用。一个发布组季号可能跨了好几段，只生效半截等于把覆盖写成
-        一半——剩下那半截的集号会被当成没有对照，原样落回错的坐标。
+        界面上一行就是一个 TMDB 条目，人说的是「按《一念永恒》(331477) 的编号来」。
+        这句话在底下拆成几条季号对照、每条又跨几段，是词典的内部结构——人不该为它
+        点几次按钮，更不该看见它。
+
+        **整个条目一起应用。**只生效半截等于把覆盖写成一半：剩下那些季号的集号会
+        被当成没有对照，原样落回错的坐标。
         """
 
         item = _subscription_or_404(subscription_id)
         store = SeasonAliasStore(services.db_conn)
         tmdb_id = int(item["tmdb_id"])
-        alias = store.segments_for(tmdb_id, publisher_season)
-        if not alias:
-            raise HTTPException(404, "季号对照不存在")
-        if alias[0]["state"] == "rejected":
-            raise HTTPException(409, "这条对照已被标记为错误，请先重新探测")
-        updated = store.set_applied(tmdb_id, publisher_season, True)
+        seasons = _mapping_seasons(store, tmdb_id, source_tmdb_id, applied=False)
+        if not seasons:
+            raise HTTPException(404, "这个条目没有待应用的编号对照")
+        for season in seasons:
+            store.set_applied(tmdb_id, season, True)
         ResourceCatalog(services.db_conn).classify_for_subscription(item)
         # 分类改完覆盖，任务却还在等下一轮对账——那批任务等的就是这一下，没有理由
-        # 让人再干等一个调度周期。``season`` 传 None：这里的 ``publisher_season``
-        # 是**发布组**的季号，和 ``pipeline_task.season``（TMDB 坐标）不是一套编号，
-        # 拿它去过滤会一条都唤不醒。WHERE 只认 ``waiting_resource``，那批 failed
-        # 的任务一条不动。
+        # 让人再干等一个调度周期。``season`` 传 None：对照里那个季号是**资源方**写
+        # 的，和 ``pipeline_task.season``（TMDB 坐标）不是一套编号，拿它去过滤会一
+        # 条都唤不醒。WHERE 只认 ``waiting_resource``，那批 failed 的任务一条不动。
         woken = PipelineStore(services.db_conn).wake_waiting_resources(tmdb_id, "tv")
         refreshed = services.pipeline.refresh_awaiting_selection_candidates(item)
         return {
-            "alias": _alias_view(updated, _sibling_names(tmdb_id)) if updated else None,
+            "appliedCount": len(seasons),
             "wokenTaskCount": woken,
             "refreshedTaskCount": refreshed,
         }
 
-    @router.post("/subscriptions/{subscription_id}/season-aliases/{publisher_season}/reject")
-    async def reject_season_alias(subscription_id: str, publisher_season: int):
+    @router.post("/subscriptions/{subscription_id}/episode-mapping/{source_tmdb_id}/reject")
+    async def reject_episode_mapping(subscription_id: str, source_tmdb_id: int):
+        """推翻整个条目的编号对照。应用过的要连覆盖一起退回去。"""
+
         item = _subscription_or_404(subscription_id)
         store = SeasonAliasStore(services.db_conn)
         tmdb_id = int(item["tmdb_id"])
-        alias = store.segments_for(tmdb_id, publisher_season)
-        if not alias:
-            raise HTTPException(404, "季号对照不存在")
-        was_applied = bool(alias[0]["applied_at"])
-        updated = store.reject(tmdb_id, publisher_season)
+        seasons = _mapping_seasons(store, tmdb_id, source_tmdb_id, applied=None)
+        if not seasons:
+            raise HTTPException(404, "这个条目没有编号对照")
+        was_applied = any(
+            row["applied_at"] for row in store.list_for(tmdb_id)
+            if int(row["publisher_season"]) in set(seasons)
+        )
+        for season in seasons:
+            store.reject(tmdb_id, season)
         if was_applied:
-            # 应用过又被推翻，覆盖得跟着退回去。
             ResourceCatalog(services.db_conn).classify_for_subscription(item)
-        return {
-            "alias": _alias_view(updated, _sibling_names(tmdb_id)) if updated else None
-        }
+        return {"rejectedCount": len(seasons)}
 
     @router.get("/subscriptions/{subscription_id}/tmdb-siblings")
     async def tmdb_siblings(subscription_id: str):

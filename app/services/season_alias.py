@@ -490,7 +490,7 @@ def candidate_offsets(
         name = str(group.get("name") or "").strip()
         label = f"剧集组第 {order} 段" + (f"「{name}」" if name else "")
         if order == publisher_season:
-            label += "（段序号与发布组季号一致）"
+            label += "（段序号与资源里的季号一致）"
         candidates.append(AliasCandidate(candidate.segments, label))
     return candidates
 

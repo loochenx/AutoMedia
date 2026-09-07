@@ -101,7 +101,7 @@ export function mappingEntries(
  */
 export function entryHint(entry: MappingEntry, probed: boolean): string {
   // 本订阅自己不用说「归不归本订阅」。它只在一种情况下有话讲：探过了，没算出任何
-  // 映射——那不是「没数据」，是一条结论：发布组的编号跟 TMDB 本来就对得上。
+  // 映射——那不是「没数据」，是一条结论：资源的编号跟 TMDB 本来就对得上。
   if (entry.role === "self") {
     return entry.aliases.length || !probed ? "" : "编号与 TMDB 一致，不需要翻译";
   }
@@ -110,12 +110,34 @@ export function entryHint(entry: MappingEntry, probed: boolean): string {
     : entry.role === "allowed"
       ? "资源可以归入本订阅"
       : "资源不归本订阅";
-  // 已经真的算出过映射的条目不用再说「可以用来推算」——它底下那条就是。
+  // 已经映射过的条目不用再说「可以用来推算」——状态那一行就是结果。
   if (entry.aliases.length) return landing;
   return `${landing}；${
     entry.usedForDates ? "播出日期用来推算映射" : "集号和本订阅对不上，不参与推算"
   }`;
 }
+
+/**
+ * 一个条目在映射这件事上的状态。**这是界面上唯一该出现的映射结构。**
+ *
+ * 底下那些「资源方第 2 季 → TMDB 第 1 季第 53 集起」是词典的内部结构：它由映射
+ * 算出来，供翻译时查，人既不需要逐条确认，也不需要知道它拆成了几条。人说的是
+ * 一句话——「按这个条目的编号来」——那就该是一行一个状态、一次点击。
+ */
+export function entryMappingState(
+  entry: MappingEntry,
+): "none" | "pending" | "applied" | "rejected" {
+  if (!entry.aliases.length) return "none";
+  if (entry.aliases.some((alias) => alias.applied)) return "applied";
+  if (entry.aliases.every((alias) => alias.state === "rejected")) return "rejected";
+  return "pending";
+}
+
+const MAPPING_STATUS: Record<string, { value: string; label: string }> = {
+  applied: { value: "ok", label: "已按它的编号翻译" },
+  pending: { value: "warning", label: "已算出映射，等你应用" },
+  rejected: { value: "failed", label: "已标记为错误" },
+};
 
 const ROLE_LABELS: Record<MappingEntry["role"], string> = {
   self: "本订阅",
@@ -170,14 +192,6 @@ export function entryMeta(entry: MappingEntry): string {
     .filter(Boolean).join(" · ");
 }
 
-function aliasStatus(alias: SeasonAlias): { value: string; label: string } {
-  if (alias.applied) return { value: "ok", label: "已应用到资源库" };
-  if (alias.state === "rejected") return { value: "failed", label: "已标记为错误" };
-  return alias.state === "active"
-    ? { value: "warning", label: "证据充分，待应用" }
-    : { value: "warning", label: "证据不足，待确认" };
-}
-
 /**
  * 详情网格那一行说什么。要人动手的排在最前，因为那是唯一需要人看见的状态。
  */
@@ -186,20 +200,27 @@ export function mappingSummary(
 ): { tone: "ok" | "warning" | null; text: string } {
   const aliases = data?.aliases || [];
   const siblings = data?.siblings || [];
-  // 「还没对上」排在「待确认」前面：前者要人进去指一个 TMDB 条目，后者只等一次
-  // 点击。库里压着一批翻不动的资源，这是唯一说得出口的理由。
-  const unmapped = data?.pendingSeasons?.length || 0;
-  if (unmapped > 0) {
-    return { tone: "warning", text: `${unmapped} 个发布组季号还没对上` };
+  // 「还没对上」排在「等应用」前面：前者要人进去指一个 TMDB 条目，后者只等一次
+  // 点击。库里压着一批翻不动的资源，这是唯一说得出口的理由。数的是条目，不是
+  // 底下那些季号对照——那是词典的内部结构，一个字都不该漏到这一行来。
+  if ((data?.pendingSeasons?.length || 0) > 0) {
+    return { tone: "warning", text: "资源编号还没和 TMDB 对上" };
   }
-  const pending = aliases.filter(
-    (alias) => !alias.applied && alias.state !== "rejected",
-  ).length;
-  if (pending > 0) return { tone: "warning", text: `${pending} 条映射待确认` };
+  const sources = new Set<number | null>();
+  const appliedSources = new Set<number | null>();
+  for (const alias of aliases) {
+    if (alias.state === "rejected") continue;
+    const owner = alias.sourceTmdbId || null;
+    (alias.applied ? appliedSources : sources).add(owner);
+  }
+  const pending = [...sources].filter((owner) => !appliedSources.has(owner)).length;
+  if (pending > 0) return { tone: "warning", text: `${pending} 个条目算出了映射，等应用` };
   const family = siblings.length ? `同族 ${siblings.length} 条` : "";
-  const applied = aliases.filter((alias) => alias.applied).length;
-  if (applied > 0) {
-    return { tone: null, text: [`已应用 ${applied} 条`, family].filter(Boolean).join(" · ") };
+  if (appliedSources.size > 0) {
+    return {
+      tone: null,
+      text: [`已按 ${appliedSources.size} 个条目翻译`, family].filter(Boolean).join(" · "),
+    };
   }
   if (family) return { tone: null, text: `编号一致 · ${family}` };
   // 「探过了没差异」和「从没探过」是两件事。前者是结论，后者只是还没问过。
@@ -246,9 +267,10 @@ export function EpisodeMappingDialog({
   const empty = entries.length === 1 && !entries[0].aliases.length;
   const pendingSeasons = data?.pendingSeasons || [];
 
-  const act = (alias: SeasonAlias, verb: "apply" | "reject") => void action.run(async () => {
+  // 一个条目一次点击。底下拆成几条季号对照是词典的事，人点的是「按它的编号来」。
+  const act = (entry: MappingEntry, verb: "apply" | "reject") => void action.run(async () => {
     const result = await post<{ wokenTaskCount?: number }>(
-      `/api/v1/subscriptions/${subscriptionId}/season-aliases/${alias.publisherSeason}/${verb}`,
+      `/api/v1/subscriptions/${subscriptionId}/episode-mapping/${entry.tmdbId}/${verb}`,
     );
     await onChanged();
     return result;
@@ -256,7 +278,9 @@ export function EpisodeMappingDialog({
     // 应用之后不再等下一轮对账——那批任务当轮就重新选源。数字要报出来，不然
     // 「应用了到底发生了什么」全靠猜。
     const woken = result?.wokenTaskCount || 0;
-    return woken ? `已应用，已唤醒 ${woken} 个等资源的任务` : "已应用到资源库";
+    return woken
+      ? `已按《${entry.title}》的编号翻译，唤醒了 ${woken} 个等资源的任务`
+      : `已按《${entry.title}》的编号翻译`;
   });
 
   // 映射走的是探测那条作业线，所以按钮点完只能说「算起来了」。真正的结论要等
@@ -292,28 +316,30 @@ export function EpisodeMappingDialog({
   return (
     <>
       <p className="form-hint">
-        发布组写的季号和集号是另一套编号，这里把它翻成 TMDB 的坐标；同一部剧在 TMDB
-        上的其它条目也在这张表里，它们的资源默认不归本订阅。
+        资源里写的季号和集号常常是另一套编号。挑一个季集结构对得上的 TMDB 条目，
+        往后就按它的编号翻译；这些条目的资源本身默认不归本订阅。
       </p>
       {pendingSeasons.length > 0 && (
         <p className="form-hint" role="status">
           资源库里有标着
           {pendingSeasons.map((season) => `第 ${season} 季`).join("、")}
-          的资源，编号还没和 TMDB 对上，这些资源转存前会停下来等你确认。
+          的资源，编号还没和 TMDB 对上，它们转存前会停下来等你确认。
           下面挑一个季集结构对得上的条目，点「映射到订阅」。
         </p>
       )}
       {empty ? (
         <Empty hint={data?.probe?.lastRunAt
           ? "同族条目和编号差异都可以手工补：粘一个 TMDB ID 加进名单，或者重新探测一次。"
-          : "探测会按剧名去 TMDB 找同族条目，再拿它们的播出日期推算发布组的季号落在哪。"}>
+          : "探测会按剧名去 TMDB 找同族条目，再拿它们的播出日期算出资源的编号落在哪。"}>
           {data?.probe?.lastRunAt
             ? "编号和 TMDB 一致，也没有同族条目"
             : "还没探测过这部剧的编号"}
         </Empty>
       ) : (
         <section className="mapping-list">
-          {entries.map((entry) => (
+          {entries.map((entry) => {
+            const mapped = entryMappingState(entry);
+            return (
             <article className="mapping-entry" key={entry.tmdbId}>
               <header>
                 <div className="mapping-poster">
@@ -324,62 +350,44 @@ export function EpisodeMappingDialog({
                   <p>{entryMeta(entry)}</p>
                   {entryHint(entry, probed) && <p>{entryHint(entry, probed)}</p>}
                 </div>
-                {entry.role !== "self" && (
-                  <div className="candidate-actions">
-                    {/* 放行说的是「它的资源归不归本订阅」，映射说的是「拿它的编号
-                        当翻译词典」——两回事，所以同名重复条目也有这个按钮。 */}
-                    <button disabled={action.busy} onClick={() => mapFrom(entry)}>
-                      映射到订阅
+                <div className="candidate-actions">
+                  {mapped !== "none" && <Status {...MAPPING_STATUS[mapped]} />}
+                  {/* 「映射到订阅」拿它的编号当翻译词典；「放行」说的是它自己的
+                      资源归不归本订阅——两回事，所以同名重复条目两个都有。
+                      本订阅那一行没有前者：它的编号就是坐标原点。 */}
+                  {mapped === "pending" && (
+                    <button
+                      className="primary"
+                      disabled={action.busy}
+                      onClick={() => act(entry, "apply")}
+                    >
+                      应用到资源库
                     </button>
-                    {entry.role === "blocked" ? (
-                      <button disabled={action.busy} onClick={() => setState(entry, "allowed")}>
-                        放行
-                      </button>
-                    ) : entry.role === "allowed" ? (
-                      <button disabled={action.busy} onClick={() => setState(entry, "blocked")}>
-                        改回不绑
-                      </button>
-                    ) : null}
-                  </div>
-                )}
-              </header>
-              {entry.aliases.map((alias) => (
-                <div className="mapping-alias" key={alias.publisherSeason}>
-                  <div>
-                    <strong>{alias.summary}</strong>
-                    {alias.basis && <p>依据：{alias.basis}</p>}
-                    {alias.segments.length > 1 && (
-                      <p>这一季在 TMDB 上跨了 {alias.segments.length} 季，应用时整季一起生效</p>
-                    )}
-                    {alias.matches.length > 0 && (
-                      <p>
-                        {alias.matches.length} 份资源的发布日期与播出日期分别差{" "}
-                        {alias.matches.map((match) => `${match.days}`).join(" / ")} 天
-                      </p>
-                    )}
-                    {alias.reason && <p>{alias.reason}</p>}
-                    <p><Status {...aliasStatus(alias)} /></p>
-                  </div>
-                  <div className="candidate-actions">
-                    {!alias.applied && alias.state !== "rejected" && (
-                      <button
-                        className="primary"
-                        disabled={action.busy}
-                        onClick={() => act(alias, "apply")}
-                      >
-                        应用到资源库
-                      </button>
-                    )}
-                    {alias.state !== "rejected" && (
-                      <button disabled={action.busy} onClick={() => act(alias, "reject")}>
-                        这是错的
-                      </button>
-                    )}
-                  </div>
+                  )}
+                  {mapped !== "none" && mapped !== "rejected" && (
+                    <button disabled={action.busy} onClick={() => act(entry, "reject")}>
+                      这是错的
+                    </button>
+                  )}
+                  {entry.role !== "self" && mapped !== "pending" && (
+                    <button disabled={action.busy} onClick={() => mapFrom(entry)}>
+                      {mapped === "none" ? "映射到订阅" : "重新映射"}
+                    </button>
+                  )}
+                  {entry.role === "blocked" ? (
+                    <button disabled={action.busy} onClick={() => setState(entry, "allowed")}>
+                      放行
+                    </button>
+                  ) : entry.role === "allowed" ? (
+                    <button disabled={action.busy} onClick={() => setState(entry, "blocked")}>
+                      改回不绑
+                    </button>
+                  ) : null}
                 </div>
-              ))}
+              </header>
             </article>
-          ))}
+            );
+          })}
         </section>
       )}
       <div className="candidate-tools">

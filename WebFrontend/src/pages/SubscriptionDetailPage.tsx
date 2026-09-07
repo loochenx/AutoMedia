@@ -183,7 +183,7 @@ export function SubscriptionDetailPage() {
       key: "mapping",
       label: "剧集映射",
       icon: <Layers size={16} />,
-      hint: "发布组的季号和集号怎么翻成 TMDB 坐标；哪些同族条目的资源不归本订阅。",
+      hint: "资源里的季号和集号怎么翻成 TMDB 坐标；哪些同族条目的资源不归本订阅。",
       overflow: true,
       onSelect: () => setParams((current) => {
         const next = new URLSearchParams(current);

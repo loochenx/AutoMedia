@@ -277,30 +277,30 @@ describe("订阅详情的分集定位", () => {
     expect(entries[0].textContent).toContain("将夜 第二季 · 本订阅");
     // 第二行是编号结构，两行并排才看得出「差在哪」。
     expect(entries[0].textContent).toContain("TMDB 79008 · 共一季 · S01E200");
-    expect(entries[0].textContent).toContain("发布组第 3 季 → TMDB 第 1 季第 107 集起（59 集）");
-    expect(entries[0].textContent).not.toContain("发布组第 4 季");
-    // 借了同族日期的那条，就挂在那个同族条目底下。
     expect(entries[1].textContent).toContain("斩神 第2季 · 首播 2026-01-01");
     expect(entries[1].textContent).toContain("TMDB 326935 · 共一季 · S01E12");
-    expect(entries[1].textContent).toContain("发布组第 4 季 → TMDB 第 1 季第 16 集起（12 集）");
     // 海报是三条同名条目之间唯一能一眼分开的东西。
     expect(
       entries[1].querySelector(".mapping-poster img")?.getAttribute("src"),
     ).toBe("https://image.tmdb.org/t/p/w200/sibling.jpg");
 
-    expect(screen.getByText("依据：剧集组第 3 段「质子篇」")).toBeInTheDocument();
-    expect(screen.getByText("3 份资源的发布日期与播出日期分别差 2 / 1 / 1 天")).toBeInTheDocument();
-    // 判定归判定：还没点之前说的是「待应用」，不是「已生效」。
-    expect(screen.getAllByText("证据充分，待应用")).toHaveLength(2);
+    // 季号对照是词典的内部结构，一个字都不该摆到人眼前：一行一个条目，
+    // 一行一个状态，一次点击。
+    expect(document.body.textContent).not.toContain("发布组第 3 季");
+    expect(document.body.textContent).not.toContain("TMDB 第 1 季第 107 集起");
+    expect(document.body.textContent).not.toContain("剧集组第 3 段");
+    expect(document.body.textContent).not.toContain("份资源的发布日期与播出日期");
+    expect(screen.getAllByText("已算出映射，等你应用")).toHaveLength(2);
 
     fireEvent.click(screen.getAllByRole("button", { name: "应用到资源库" })[0]);
     // 应用之后不再干等下一轮对账，唤醒了几个任务要报出来。
-    await screen.findByText("已应用，已唤醒 12 个等资源的任务");
+    await screen.findByText("已按《将夜 第二季》的编号翻译，唤醒了 12 个等资源的任务");
     const applied = fetchMock.mock.calls.find(([input]) => String(input).includes("/apply"));
-    expect(applied?.[0]).toContain("/api/v1/subscriptions/sub-1/season-aliases/3/apply");
+    // 按条目走，不按季号：路径上那个号是「按谁的编号来」的那个谁。
+    expect(applied?.[0]).toContain("/api/v1/subscriptions/sub-1/episode-mapping/79008/apply");
   });
 
-  it("一个发布组季号跨了两个 TMDB 季时，说清楚应用是整季一起的", async () => {
+  it("一个条目算出多少条对照，界面上都只是那一行的一个状态、一次点击", async () => {
     const alias = {
       publisherSeason: 1,
       sourceTmdbId: null,
@@ -330,16 +330,19 @@ describe("订阅详情的分集定位", () => {
     await screen.findByText("S02E06");
     await openMapping();
 
-    expect(await screen.findByText(alias.summary)).toBeInTheDocument();
-    expect(
-      screen.getByText("这一季在 TMDB 上跨了 2 季，应用时整季一起生效"),
-    ).toBeInTheDocument();
+    // 一条对照跨了两个 TMDB 季，是词典自己的事。人说的是「按本订阅的编号来」，
+    // 那就一行、一个状态、一个按钮——拆成几段不该漏到界面上来。
+    await screen.findByText("已算出映射，等你应用");
+    expect(document.body.textContent).not.toContain(alias.summary);
+    expect(document.body.textContent).not.toContain("这一季在 TMDB 上跨了 2 季");
+    expect(screen.getAllByRole("button", { name: "应用到资源库" })).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: "应用到资源库" }));
     // 一个任务都没唤醒时不报数字——「已唤醒 0 个」只会让人以为出了错。
-    await screen.findByText("已应用到资源库");
+    await screen.findByText("已按《将夜 第二季》的编号翻译");
     const applied = fetchMock.mock.calls.find(([input]) => String(input).includes("/apply"));
-    expect(applied?.[0]).toContain("/api/v1/subscriptions/sub-1/season-aliases/1/apply");
+    // 整个条目一起应用：路径上是条目号，不是它底下那些季号里的某一个。
+    expect(applied?.[0]).toContain("/api/v1/subscriptions/sub-1/episode-mapping/79008/apply");
   });
 
   it("页头收起归档，确认后才发出删除请求", async () => {
@@ -501,19 +504,20 @@ describe("订阅详情的分集定位", () => {
 
     vi.stubGlobal("fetch", overview([pending]));
     const { container } = renderPage("/subscriptions/sub-1");
-    expect(await screen.findByText("1 条映射待确认")).toHaveClass("status-warning");
+    // 数的是条目，不是它底下拆出来的季号对照——那是词典的内部结构。
+    expect(await screen.findByText("1 个条目算出了映射，等应用")).toHaveClass("status-warning");
     // 正文里不再有这两块，它们整个搬进了弹窗。
     expect(container.querySelector(".mapping-entry")).toBeNull();
 
     cleanup();
     vi.stubGlobal("fetch", overview([{ ...pending, applied: true }]));
     renderPage("/subscriptions/sub-1");
-    expect(await screen.findByText("已应用 1 条")).toBeInTheDocument();
-    expect(screen.queryByText("1 条映射待确认")).toBeNull();
+    expect(await screen.findByText("已按 1 个条目翻译")).toBeInTheDocument();
+    expect(screen.queryByText("1 个条目算出了映射，等应用")).toBeNull();
   });
 
-  it("有翻不动的发布组季号时，详情那一行先说这件事", async () => {
-    // 「还没对上」排在「待确认」前面：前者要人进弹窗指一个 TMDB 条目，后者只等
+  it("有翻不动的资源编号时，详情那一行先说这件事", async () => {
+    // 「还没对上」排在「等应用」前面：前者要人进弹窗指一个 TMDB 条目，后者只等
     // 一次点击。库里压着一批翻不动的资源，这是唯一说得出口的理由。
     const pending = {
       publisherSeason: 3, sourceTmdbId: null, segments: [], state: "pending",
@@ -543,8 +547,9 @@ describe("订阅详情的分集定位", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     renderPage("/subscriptions/sub-1");
-    expect(await screen.findByText("2 个发布组季号还没对上")).toHaveClass("status-warning");
-    expect(screen.queryByText("1 条映射待确认")).toBeNull();
+    // 季号是资源方写的那一套编号；有几个翻不动是词典内部的账，不摆到这一行上。
+    expect(await screen.findByText("资源编号还没和 TMDB 对上")).toHaveClass("status-warning");
+    expect(screen.queryByText("1 个条目算出了映射，等应用")).toBeNull();
 
     await openMapping();
     // 五季只列前四段，再多一行摆不下。
