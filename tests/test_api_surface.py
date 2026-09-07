@@ -798,6 +798,13 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
         assert aliases.status_code == 200
         assert aliases.json()["aliases"] == []
         assert aliases.json()["siblings"] == []
+        # 本订阅自己的季集结构也在这个读模型里——同族那几行要挨着它比对才有意义。
+        # 从本地集表读，这个接口每次开弹窗都会走，不能为一行说明文字打 TMDB。
+        assert aliases.json()["self"]["tmdbId"] == unique
+        assert aliases.json()["self"]["seasons"] == [{"season": 1, "episodeCount": 3}]
+        assert aliases.json()["self"]["seasonCount"] == 1
+        # 没有翻不动的发布组季号，详情页那一行就不该亮。
+        assert aliases.json()["pendingSeasons"] == []
         # 没探过：三个字段都是空的。「探过了没差异」和「从没探过」是两件事，
         # 界面全靠这个分。
         assert aliases.json()["probe"] == {"state": None, "jobId": None, "lastRunAt": None}
@@ -837,6 +844,15 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
             f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings",
             headers=headers, json={"tmdbId": unique},
         ).status_code == 400
+        # 「映射到订阅」和「重新探测」共用一个 kind，换了 mode 才不会互相顶掉；
+        # 名单里没有的号点不了。
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings/292312/map",
+            headers=headers,
+        ).status_code == 404
+        assert client.post(
+            "/api/v1/subscriptions/missing/tmdb-siblings/292312/map", headers=headers,
+        ).status_code == 404
         assert client.post(
             f"/api/v1/tasks/{task['id']}/retry", headers=headers
         ).status_code == 409
@@ -1576,6 +1592,114 @@ def test_a_mapping_that_spans_two_tmdb_seasons_says_so_in_one_line():
         [row(1, 1, 1, 0, 15), row(1, 16, 2, -15, 15), row(3, 1, 1, 106, 59)]
     )
     assert [len(rows) for rows in grouped] == [2, 1]
+
+
+def test_applying_an_alias_wakes_the_tasks_that_were_waiting(monkeypatch):
+    """应用之后不再干等下一轮对账——那批任务当轮就重新选源。
+
+    ``wake_waiting_resources`` 的 WHERE 只认 ``waiting_resource``：2026-08 那 17 条
+    ``failed`` 的一念永恒任务一条都不该动，重试它们会把同一份 8.5 GB 的错季包
+    再转一遍。
+    """
+
+    from app.pipeline_store import PipelineStore
+    from app.services.season_alias import AliasCandidate, SeasonAliasStore
+
+    unique = int(uuid.uuid4().int % 1_000_000_000)
+    client, headers = _client(monkeypatch)
+    try:
+        created = client.post(
+            "/api/v1/subscriptions",
+            headers=headers,
+            json={"title": "一念永恒", "tmdbId": unique, "season": 1, "kind": "tv"},
+        )
+        subscription_id = created.json()["id"]
+        subscription = next(
+            item for item in main.services.db_subscription_repo.fetch_all(True)
+            if item["id"] == subscription_id
+        )
+        store = PipelineStore(main.services.db_conn)
+        waiting, _ = store.create_task(dict(subscription), 1, 107)
+        store.transition(waiting["id"], TaskState.SEARCHING, "search", "检索")
+        store.transition(waiting["id"], TaskState.WAITING_RESOURCE, "search", "等资源")
+        stuck, _ = store.create_task(dict(subscription), 1, 108)
+        store.transition(stuck["id"], TaskState.SEARCHING, "search", "检索")
+        store.transition(stuck["id"], TaskState.FAILED, "search", "转存失败")
+
+        SeasonAliasStore(main.services.db_conn).record(unique, 3, {
+            "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段"),
+            "state": "active", "reason": "逐条对上", "matches": [], "alternatives": [],
+        })
+        applied = client.post(
+            f"/api/v1/subscriptions/{subscription_id}/season-aliases/3/apply",
+            headers=headers,
+        )
+        assert applied.status_code == 200
+        assert applied.json()["wokenTaskCount"] == 1
+        assert store.get_task(waiting["id"])["state"] == TaskState.PENDING_SEARCH.value
+        # 失败的那条一个字都不动。
+        assert store.get_task(stuck["id"])["state"] == TaskState.FAILED.value
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_pasting_a_sibling_keeps_its_poster_and_season_shape(monkeypatch):
+    """手工粘号这条路本来就拉了 ``media_details``，海报和季集结构白给，别丢。
+
+    「映射到订阅」接着就能点：它和「重新探测」共用一个 kind，换了 ``mode`` 才不会
+    互相顶掉。
+    """
+
+    unique = int(uuid.uuid4().int % 1_000_000_000)
+    monkeypatch.setattr(main.services, "tmdb_client", SimpleNamespace(
+        search_tv=AsyncMock(return_value=[]),
+        search_movie=AsyncMock(return_value=[]),
+        media_details=AsyncMock(return_value={
+            "id": unique + 1, "title": "一念永恒", "originalTitle": None,
+            "releaseDate": "2020-08-12", "posterPath": "/one.jpg",
+            "seasons": [
+                {"season": 1, "episodeCount": 52}, {"season": 2, "episodeCount": 54},
+            ],
+        }),
+    ))
+    client, headers = _client(monkeypatch)
+    try:
+        created = client.post(
+            "/api/v1/subscriptions",
+            headers=headers,
+            json={"title": "一念永恒", "tmdbId": unique, "season": 1, "kind": "tv"},
+        )
+        subscription_id = created.json()["id"]
+        added = client.post(
+            f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings",
+            headers=headers, json={"tmdbId": unique + 1},
+        )
+        assert added.status_code == 200
+        entry = added.json()["siblings"][0]
+        assert entry["seasons"] == [
+            {"season": 1, "episodeCount": 52}, {"season": 2, "episodeCount": 54},
+        ]
+        assert entry["seasonCount"] == 2
+        # 海报一律过 ``public_poster_url`` 的白名单。
+        assert entry["posterURL"] == "https://image.tmdb.org/t/p/w342/one.jpg"
+
+        mapped = client.post(
+            f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings/{unique + 1}/map",
+            headers=headers,
+        )
+        assert mapped.status_code == 202
+        probe = client.get(
+            f"/api/v1/subscriptions/{subscription_id}/season-aliases"
+        ).json()["probe"]
+        assert probe["jobId"] == mapped.json()["jobId"]
+
+        # 没有对照可应用时仍是 404；有的话回的是唤醒了几个任务。
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/season-aliases/2/apply",
+            headers=headers,
+        ).status_code == 404
+    finally:
+        client.__exit__(None, None, None)
 
 
 def test_a_tmdb_id_that_does_not_exist_is_a_400_not_a_500(monkeypatch):

@@ -1,8 +1,14 @@
 import { useState } from "react";
 import { post } from "../api";
+import { PosterImage } from "../components/PosterImage";
 import { ActionNotice, Empty, Status } from "../components/UI";
 import type { useActionFeedback } from "../hooks";
-import type { EpisodeMappingOverview, SeasonAlias, TmdbSibling } from "../types";
+import type {
+  EpisodeMappingOverview,
+  SeasonAlias,
+  TmdbSeasonShape,
+  TmdbSibling,
+} from "../types";
 
 type Action = ReturnType<typeof useActionFeedback>;
 
@@ -21,14 +27,19 @@ export type MappingEntry = {
   marker: string;
   firstAirDate?: string | null;
   usedForDates: boolean;
+  /** 共几季、每季多少集。空数组是「还没查过」，界面上说「季数未知」。 */
+  seasons: TmdbSeasonShape[];
+  posterURL?: string | null;
   aliases: SeasonAlias[];
 };
 
-/** 本剧恒在第一行——所有映射的坐标都记在它的号下面，它是这张表的原点。 */
+/** 本订阅恒在第一行——所有映射的坐标都记在它的号下面，它是这张表的原点。 */
 export function mappingEntries(
   data: EpisodeMappingOverview | undefined,
   tmdbId: number,
   title: string,
+  posterURL?: string | null,
+  firstAirDate?: string | null,
 ): MappingEntry[] {
   const aliases = data?.aliases || [];
   const siblings = data?.siblings || [];
@@ -40,7 +51,11 @@ export function mappingEntries(
     title,
     role: "self",
     marker: "",
+    // 本订阅的首播日期和海报都从详情那一份来，不用后端在这个接口再给一遍。
+    firstAirDate,
     usedForDates: true,
+    seasons: data?.self?.seasons || [],
+    posterURL,
     aliases: owned(null),
   }];
   for (const sibling of siblings) {
@@ -51,6 +66,8 @@ export function mappingEntries(
       marker: sibling.marker || "",
       firstAirDate: sibling.firstAirDate,
       usedForDates: sibling.usedForDates,
+      seasons: sibling.seasons || [],
+      posterURL: sibling.posterURL,
       aliases: owned(sibling.tmdbId),
     });
   }
@@ -67,6 +84,7 @@ export function mappingEntries(
       role: "blocked",
       marker: "",
       usedForDates: true,
+      seasons: [],
       aliases: owned(owner),
     });
   }
@@ -82,7 +100,7 @@ export function mappingEntries(
  * 跟着一句「只用来挡资源」，自相矛盾。所以两条轴各占一个分句，谁也不替谁说话。
  */
 export function entryHint(entry: MappingEntry, probed: boolean): string {
-  // 本剧自己不用说「归不归本订阅」。它只在一种情况下有话讲：探过了，没算出任何
+  // 本订阅自己不用说「归不归本订阅」。它只在一种情况下有话讲：探过了，没算出任何
   // 映射——那不是「没数据」，是一条结论：发布组的编号跟 TMDB 本来就对得上。
   if (entry.role === "self") {
     return entry.aliases.length || !probed ? "" : "编号与 TMDB 一致，不需要翻译";
@@ -95,24 +113,61 @@ export function entryHint(entry: MappingEntry, probed: boolean): string {
   // 已经真的算出过映射的条目不用再说「可以用来推算」——它底下那条就是。
   if (entry.aliases.length) return landing;
   return `${landing}；${
-    entry.usedForDates ? "播出日期用来推算映射" : "集号和本剧对不上，不参与推算"
+    entry.usedForDates ? "播出日期用来推算映射" : "集号和本订阅对不上，不参与推算"
   }`;
 }
 
 const ROLE_LABELS: Record<MappingEntry["role"], string> = {
-  self: "本剧",
+  self: "本订阅",
   duplicate: "同名重复条目",
   allowed: "已放行",
   blocked: "",
 };
 
-function entryMeta(entry: MappingEntry): string {
+const CHINESE_DIGITS = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
+
+/** 一行摆下去最多四段，再多只会把行挤爆；余下的用省略号交代还有。 */
+const MAX_SEASON_SEGMENTS = 4;
+
+/**
+ * 第一行：**这是哪一条**。标题、首播日期、它在这张表里的角色。
+ *
+ * 三条同名的《一念永恒》里，能把它们分开的只有首播日期和海报，所以日期跟着
+ * 标题走，第二行让给编号结构。
+ */
+export function entryTitleLine(entry: MappingEntry): string {
   const role = entry.role === "blocked" ? entry.marker : ROLE_LABELS[entry.role];
   return [
-    `TMDB ${entry.tmdbId}`,
-    entry.role === "self" ? "" : role,
+    entry.title,
     entry.firstAirDate ? `首播 ${entry.firstAirDate.slice(0, 10)}` : "",
+    role,
   ].filter(Boolean).join(" · ");
+}
+
+/**
+ * 「共四季 · S01E52/S02E54/S03E59/S04E35」。
+ *
+ * 这一句才是这次要摆出来的东西：52+54+59+35 = 200，挨着本订阅那行的
+ * 「共一季 · S01E200」，「发布组的第 3 季就是本订阅第 107 集起」自己就跳出来了。
+ * 查不到季集结构时返回空串——写「共 0 季」是在陈述一个假事实，那条剧只是还没
+ * 被探测补上这一列而已。
+ */
+export function seasonLine(seasons: TmdbSeasonShape[]): string {
+  if (!seasons.length) return "";
+  const count = seasons.length <= 10
+    ? `共${CHINESE_DIGITS[seasons.length]}季`
+    : `共 ${seasons.length} 季`;
+  const shown = seasons.slice(0, MAX_SEASON_SEGMENTS).map(
+    (item) => `S${String(item.season).padStart(2, "0")}E${item.episodeCount}`,
+  );
+  if (seasons.length > MAX_SEASON_SEGMENTS) shown.push("…");
+  return `${count} · ${shown.join("/")}`;
+}
+
+/** 第二行：**它和本订阅差在哪**。TMDB 号加编号结构。 */
+export function entryMeta(entry: MappingEntry): string {
+  return [`TMDB ${entry.tmdbId}`, seasonLine(entry.seasons)]
+    .filter(Boolean).join(" · ");
 }
 
 function aliasStatus(alias: SeasonAlias): { value: string; label: string } {
@@ -131,6 +186,12 @@ export function mappingSummary(
 ): { tone: "ok" | "warning" | null; text: string } {
   const aliases = data?.aliases || [];
   const siblings = data?.siblings || [];
+  // 「还没对上」排在「待确认」前面：前者要人进去指一个 TMDB 条目，后者只等一次
+  // 点击。库里压着一批翻不动的资源，这是唯一说得出口的理由。
+  const unmapped = data?.pendingSeasons?.length || 0;
+  if (unmapped > 0) {
+    return { tone: "warning", text: `${unmapped} 个发布组季号还没对上` };
+  }
   const pending = aliases.filter(
     (alias) => !alias.applied && alias.state !== "rejected",
   ).length;
@@ -164,6 +225,8 @@ export function EpisodeMappingDialog({
   subscriptionId,
   tmdbId,
   title,
+  posterURL,
+  firstAirDate,
   data,
   action,
   onChanged,
@@ -171,22 +234,40 @@ export function EpisodeMappingDialog({
   subscriptionId: string;
   tmdbId: number;
   title: string;
+  posterURL?: string | null;
+  firstAirDate?: string | null;
   data: EpisodeMappingOverview | undefined;
   action: Action;
   onChanged: () => Promise<void>;
 }) {
   const [draft, setDraft] = useState("");
-  const entries = mappingEntries(data, tmdbId, title);
+  const entries = mappingEntries(data, tmdbId, title, posterURL, firstAirDate);
   const probed = Boolean(data?.probe?.lastRunAt);
   const empty = entries.length === 1 && !entries[0].aliases.length;
+  const pendingSeasons = data?.pendingSeasons || [];
 
   const act = (alias: SeasonAlias, verb: "apply" | "reject") => void action.run(async () => {
-    const result = await post(
+    const result = await post<{ wokenTaskCount?: number }>(
       `/api/v1/subscriptions/${subscriptionId}/season-aliases/${alias.publisherSeason}/${verb}`,
     );
     await onChanged();
     return result;
-  }, verb === "apply" ? "已应用，等资源的任务下一轮就能选到源" : "已标记为错误");
+  }, verb === "reject" ? "已标记为错误" : (result) => {
+    // 应用之后不再等下一轮对账——那批任务当轮就重新选源。数字要报出来，不然
+    // 「应用了到底发生了什么」全靠猜。
+    const woken = result?.wokenTaskCount || 0;
+    return woken ? `已应用，已唤醒 ${woken} 个等资源的任务` : "已应用到资源库";
+  });
+
+  // 映射走的是探测那条作业线，所以按钮点完只能说「算起来了」。真正的结论要等
+  // 作业跑完、弹窗轮询刷新出那一行才看得到。
+  const mapFrom = (entry: MappingEntry) => void action.run(async () => {
+    const result = await post(
+      `/api/v1/subscriptions/${subscriptionId}/tmdb-siblings/${entry.tmdbId}/map`,
+    );
+    await onChanged();
+    return result;
+  }, `正在按《${entry.title}》的编号推算映射`);
 
   const setState = (entry: MappingEntry, state: TmdbSibling["state"]) =>
     void action.run(async () => {
@@ -214,6 +295,14 @@ export function EpisodeMappingDialog({
         发布组写的季号和集号是另一套编号，这里把它翻成 TMDB 的坐标；同一部剧在 TMDB
         上的其它条目也在这张表里，它们的资源默认不归本订阅。
       </p>
+      {pendingSeasons.length > 0 && (
+        <p className="form-hint" role="status">
+          资源库里有标着
+          {pendingSeasons.map((season) => `第 ${season} 季`).join("、")}
+          的资源，编号还没和 TMDB 对上，这些资源转存前会停下来等你确认。
+          下面挑一个季集结构对得上的条目，点「映射到订阅」。
+        </p>
+      )}
       {empty ? (
         <Empty hint={data?.probe?.lastRunAt
           ? "同族条目和编号差异都可以手工补：粘一个 TMDB ID 加进名单，或者重新探测一次。"
@@ -227,22 +316,30 @@ export function EpisodeMappingDialog({
           {entries.map((entry) => (
             <article className="mapping-entry" key={entry.tmdbId}>
               <header>
-                <div>
-                  <strong>{entry.title}{entry.role === "self" ? " · 本剧" : ""}</strong>
+                <div className="mapping-poster">
+                  <PosterImage src={entry.posterURL} title={entry.title} />
+                </div>
+                <div className="mapping-headline">
+                  <strong>{entryTitleLine(entry)}</strong>
                   <p>{entryMeta(entry)}</p>
                   {entryHint(entry, probed) && <p>{entryHint(entry, probed)}</p>}
                 </div>
-                {(entry.role === "blocked" || entry.role === "allowed") && (
+                {entry.role !== "self" && (
                   <div className="candidate-actions">
+                    {/* 放行说的是「它的资源归不归本订阅」，映射说的是「拿它的编号
+                        当翻译词典」——两回事，所以同名重复条目也有这个按钮。 */}
+                    <button disabled={action.busy} onClick={() => mapFrom(entry)}>
+                      映射到订阅
+                    </button>
                     {entry.role === "blocked" ? (
                       <button disabled={action.busy} onClick={() => setState(entry, "allowed")}>
                         放行
                       </button>
-                    ) : (
+                    ) : entry.role === "allowed" ? (
                       <button disabled={action.busy} onClick={() => setState(entry, "blocked")}>
                         改回不绑
                       </button>
-                    )}
+                    ) : null}
                   </div>
                 )}
               </header>

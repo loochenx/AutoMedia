@@ -337,6 +337,8 @@ export function SubscriptionDetailPage() {
               subscriptionId={subscriptionId}
               tmdbId={detail.data.tmdbId}
               title={detail.data.title}
+              posterURL={detail.data.posterURL}
+              firstAirDate={detail.data.firstAirDate}
               data={mapping.data}
               action={mappingAction}
               onChanged={async () => {

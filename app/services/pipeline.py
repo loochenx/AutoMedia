@@ -958,6 +958,28 @@ class PipelineEngine:
         "资源库暂无已结构化且覆盖目标季集的资源；可在订阅详情预热或在资源库完成分类"
     )
 
+    def _waiting_resource_detail(self, subscription: Dict[str, Any]) -> str:
+        """为什么等——库里真没有，还是有但翻不动。
+
+        《沧元图》那 10 条标着第 2 季的资源就在库里躺着，``structured_search`` 按
+        ``coverage.season = task.season`` 找，永远找不到它们。这时候还说「资源库
+        暂无」，是在撒谎；人看不出该去点哪里。
+        """
+
+        if subscription.get("kind") != "tv":
+            return self._NO_LOCAL_RESOURCE
+        seasons = self.resources.pending_publisher_seasons(subscription)
+        if not seasons:
+            return self._NO_LOCAL_RESOURCE
+        count = self.resources.pending_season_resource_count(subscription, seasons)
+        if not count:
+            return self._NO_LOCAL_RESOURCE
+        label = "、".join(f"第 {season} 季" for season in seasons)
+        return (
+            f"资源库有 {count} 条标着{label}的资源，编号还没和 TMDB 对上；"
+            f"去「更多 → 剧集映射」指一个 TMDB 条目"
+        )
+
     async def _search(self, task: Dict[str, Any]) -> None:
         # 进入 searching 不记事件：它和紧随其后的结论之间只隔几十毫秒，说的还
         # 是同一件事的上半句。真正有信息的是结论——选中了哪条，或者还是没有。
@@ -976,14 +998,27 @@ class PipelineEngine:
         # classification happen before this point; here we choose only from the
         # local, canonical resource catalog.
         ranked = self._local_catalog_candidates(task, subscription)
+        # 转存前那道闸。这部剧存在翻不动的发布组季号时，「季号是解析兜底猜出来的」
+        # 那几条候选就不能再自动转存了：``一念永恒 更新至59集`` 和一份真正的
+        # S01E01-59 在解析层完全同形，包里却是第 3 季——生产上正是它，8.5 GB 转回来
+        # 一集也对不上。判据两个条件缺一不可：没有翻不动的季号时，全库 285 条兜底
+        # 季号的资源照旧自动走，这道闸对它们不存在。
+        pending_seasons = (
+            self.resources.pending_publisher_seasons(subscription)
+            if subscription.get("kind") == "tv" else []
+        )
+        if pending_seasons:
+            for item in ranked:
+                if item.get("season_guessed"):
+                    item["auto_excluded"] = True
         candidates = self.store.replace_candidates(task["id"], ranked)
         if not candidates:
             # 已经是时间线上最后一句了就不再说第二遍。第一次要说：那是这条任务
             # 停在这里的原因；之后每一次都只是同一句话的复读。
+            detail = self._waiting_resource_detail(subscription)
             self.store.transition(
-                task["id"], TaskState.WAITING_RESOURCE, "search",
-                self._NO_LOCAL_RESOURCE,
-                quiet=self.store.last_event_detail(task["id"]) == self._NO_LOCAL_RESOURCE,
+                task["id"], TaskState.WAITING_RESOURCE, "search", detail,
+                quiet=self.store.last_event_detail(task["id"]) == detail,
             )
             return
         # 名次是算出来的：画质、来源数、发布时间依次决定，可信度在
@@ -993,8 +1028,20 @@ class PipelineEngine:
         # high_confidence 一律为真——它筛的只是「候选恰好只有一条」。于是同一集
         # 有两个字幕组发布，反倒比只有一个源更走不动：资源在库里，任务却停在
         # 待选源上等一次点击。
+        # 被闸挡下的不能自动选中。一条都不剩时不是「没有资源」——资源就在眼前，
+        # 只是它的季号信不过；交给人，别把 8 GB 押在猜出来的坐标上。
+        usable = [item for item in candidates if not item.get("auto_excluded")]
+        if not usable:
+            label = "、".join(f"第 {season} 季" for season in pending_seasons)
+            self.store.transition(
+                task["id"], TaskState.AWAITING_SELECTION, "search",
+                f"这部剧的{label}编号还没和 TMDB 对上，而这 {len(candidates)} 条候选"
+                f"都没写季号（解析兜底当成了第 1 季）。先去「更多 → 剧集映射」"
+                f"指一个 TMDB 条目，或在这里手动指定一条",
+            )
+            return
         self.store.set_fields(task["id"], attempt_count=0)
-        self.store.select_candidate(task["id"], candidates[0]["id"])
+        self.store.select_candidate(task["id"], usable[0]["id"])
 
     def _local_catalog_candidates(
         self,

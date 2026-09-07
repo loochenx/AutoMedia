@@ -163,6 +163,125 @@ def test_waiting_for_a_resource_says_so_once_however_long_it_waits(tmp_path):
     conn.close()
 
 
+def _guessed_season_setup(tmp_path):
+    """一部有「翻不动的发布组季号」的剧，外加一条季号靠兜底猜出来的候选。"""
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("gate")
+    subscription.update({
+        "kind": "tv", "tmdb_id": 107371, "title": "一念永恒",
+        "original_title": None, "season": 1, "category": "剧集",
+    })
+    engine.subscription_repo.add(subscription)
+    # 「更新至59集」——标题里一个季号都没写，第 1 季是解析凭空造的。生产上这
+    # 一份包里装的是第 3 季，8.5 GB 转回来一集也对不上。
+    engine.resources.ingest(
+        "pansou", "一念永恒 更新至59集",
+        "https://115cdn.com/s/gate-guessed?password=1234",
+        source_key="pipeline:gate", access_code="1234",
+    )
+    engine.resources.classify_for_subscription(
+        dict(engine.subscription_repo.fetch_all(True)[0])
+    )
+    return conn, engine, subscription
+
+
+def test_a_guessed_season_stops_before_the_transfer_when_the_show_is_unmapped(tmp_path):
+    """季号是猜的 + 这部剧有翻不动的发布组季号 = 别自动转存，交给人。
+
+    这两个条件缺一不可。8.5 GB 那种包在解析层和一份真正的 S01E01-59 完全同形，
+    标题本身分不出来——能分出来的只有「这部剧现在有没有对不上号的资源」。
+    """
+
+    conn, engine, subscription = _guessed_season_setup(tmp_path)
+    # 资源自己声称第 1 季 59 集，而 TMDB 第 1 季只有 52 集：这就是「翻不动的
+    # 发布组季号」那个信号。
+    with conn:
+        for episode in range(1, 53):
+            conn.execute(
+                """INSERT INTO tmdb_episode_cache
+                   (tmdb_id, season, episode, air_date, aired, fetched_at)
+                   VALUES (?, ?, ?, ?, 1, ?)""",
+                (107371, 1, episode, "2020-08-12", iso(utcnow())),
+            )
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    assert engine.resources.pending_publisher_seasons(stored) == [1]
+
+    task, _ = engine.store.create_task(stored, 1, 7)
+    asyncio.run(engine._search(engine.store.get_task(task["id"])))
+
+    task = engine.store.get_task(task["id"])
+    assert task["state"] == TaskState.AWAITING_SELECTION.value
+    candidates = engine.store.candidates(task["id"])
+    assert candidates and all(row["auto_excluded"] for row in candidates)
+    assert engine.store.selected_candidate(task["id"]) is None
+    detail = engine.store.events(task["id"])[-1]["detail"]
+    assert "剧集映射" in detail
+    conn.close()
+
+
+def test_a_guessed_season_transfers_as_usual_when_nothing_is_unmapped(tmp_path):
+    """没有翻不动的季号时，这道闸对兜底季号的资源根本不存在。
+
+    全库 1726 条 tv 资源里 285 条的季号是猜出来的，绝大多数完全无害。闸门要是
+    只看「季号是不是猜的」，那 285 条会一起停在待选源，等于把自动化关掉。
+    """
+
+    conn, engine, _ = _guessed_season_setup(tmp_path)
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    assert engine.resources.pending_publisher_seasons(stored) == []
+
+    task, _ = engine.store.create_task(stored, 1, 7)
+    asyncio.run(engine._search(engine.store.get_task(task["id"])))
+
+    task = engine.store.get_task(task["id"])
+    assert task["state"] == TaskState.PENDING_TRANSFER.value
+    assert engine.store.selected_candidate(task["id"]) is not None
+    conn.close()
+
+
+def test_waiting_says_the_resources_are_there_but_unmapped(tmp_path):
+    """库里明明有，只是编号对不上——这时候还说「资源库暂无」，是在撒谎。
+
+    《沧元图》那 10 条标着第 2 季的资源就躺在库里，``structured_search`` 按
+    ``coverage.season = task.season`` 找，永远找不到它们。页面上一个字不提，人
+    看不出该去点哪里。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("unmapped")
+    subscription.update({
+        "kind": "tv", "tmdb_id": 202020, "title": "沧元图",
+        "original_title": None, "season": 1, "category": "剧集",
+    })
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou", "沧元图 S02E01-E10",
+        "https://115cdn.com/s/unmapped-season?password=1234",
+        source_key="pipeline:unmapped", access_code="1234",
+    )
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    engine.resources.classify_for_subscription(stored)
+    assert engine.resources.pending_publisher_seasons(stored) == [2]
+
+    task, _ = engine.store.create_task(stored, 1, 7)
+    asyncio.run(engine._search(engine.store.get_task(task["id"])))
+
+    assert engine.store.get_task(task["id"])["state"] == \
+        TaskState.WAITING_RESOURCE.value
+    detail = engine.store.events(task["id"])[-1]["detail"]
+    assert detail != engine._NO_LOCAL_RESOURCE
+    assert "1 条标着第 2 季的资源" in detail
+    assert "剧集映射" in detail
+
+    # 这句仍走原来那条去重：一条任务只说一次，不重演 pipeline_event 被复读撑到
+    # 99.5% 那件事。
+    engine.store.wake_waiting_resources(202020, "tv", 1)
+    asyncio.run(engine._search(engine.store.get_task(task["id"])))
+    assert [event["detail"] for event in engine.store.events(task["id"])].count(detail) == 1
+    conn.close()
+
+
 def test_confirmation_speeds_up_once_the_file_is_actually_there(monkeypatch, tmp_path):
     """文件没出现时 120 秒一轮，出现之后 30 秒一轮。
 

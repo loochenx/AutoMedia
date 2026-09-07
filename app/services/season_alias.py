@@ -251,12 +251,65 @@ def _nearby_dates(air_date: str, tolerance: int) -> List[str]:
 _SIBLING_DATE_TOLERANCE = 1
 
 
+def seasons_json(seasons: Any) -> Optional[str]:
+    """同族条目的季集结构，形状照 ``media_details`` 的 ``seasons``。
+
+    拿不到就返回 None——写空列表和写 NULL 是两回事：前者说「这条剧一季都没有」，
+    后者说「还没查过」，界面上一个显示「共 0 季」一个显示「季数未知」。
+    """
+
+    rows = []
+    for item in seasons or []:
+        if not isinstance(item, dict):
+            continue
+        season = int(item.get("season") or item.get("season_number") or 0)
+        count = int(item.get("episodeCount") or item.get("episode_count") or 0)
+        if season > 0:
+            rows.append({"season": season, "episodeCount": count})
+    if not rows:
+        return None
+    rows.sort(key=lambda row: row["season"])
+    return json.dumps(rows, ensure_ascii=False)
+
+
+def sibling_seasons(value: Optional[str]) -> List[Dict[str, int]]:
+    """读回季集结构。写坏了就当没查过，别让整个弹窗为一列 JSON 打不开。"""
+
+    try:
+        rows = json.loads(value or "[]")
+    except (TypeError, ValueError):
+        return []
+    return [
+        {"season": int(row["season"]), "episodeCount": int(row.get("episodeCount") or 0)}
+        for row in rows
+        if isinstance(row, dict) and int(row.get("season") or 0) > 0
+    ]
+
+
 def sibling_candidates(
     sibling_episodes: Sequence[Dict[str, Any]],
     own_air_dates: Dict[Tuple[int, int], str],
     sibling_title: str,
     sibling_tmdb_id: int,
 ) -> List[AliasCandidate]:
+    """``sibling_season_candidates`` 的薄封装：只要候选，不要季号。
+
+    自动探测那一头把所有候选丢进 ``score_candidates`` 一起排名次，季号在那里没有
+    用处（它只编在 label 里）。人工「映射到订阅」要拿季号当 ``publisher_season``，
+    所以两个口子分开，对撞的算法只有一份。
+    """
+
+    return [candidate for _, candidate in sibling_season_candidates(
+        sibling_episodes, own_air_dates, sibling_title, sibling_tmdb_id,
+    )]
+
+
+def sibling_season_candidates(
+    sibling_episodes: Sequence[Dict[str, Any]],
+    own_air_dates: Dict[Tuple[int, int], str],
+    sibling_title: str,
+    sibling_tmdb_id: int,
+) -> List[Tuple[int, AliasCandidate]]:
     """拿同族条目的播出日期，去和订阅这个号自己的日期表对撞。
 
     同一天播出的两集就是同一集。发布组按兄弟条目的集号写（「斩神 第2季 E03」写的
@@ -277,7 +330,7 @@ def sibling_candidates(
         if not row.get("air_date") or int(row.get("episode") or 0) <= 0:
             continue
         by_season.setdefault(int(row.get("season") or 1), []).append(row)
-    candidates: List[AliasCandidate] = []
+    candidates: List[Tuple[int, AliasCandidate]] = []
     for sibling_season in sorted(by_season):
         segments = _sibling_segments(
             sorted(by_season[sibling_season], key=lambda row: int(row["episode"])),
@@ -289,12 +342,12 @@ def sibling_candidates(
         head = segments[0]
         landing = f"S{head.tmdb_season:02d}E{head.episode_offset + head.publisher_from:02d}"
         season_note = f"第 {sibling_season} 季" if len(by_season) > 1 else ""
-        candidates.append(AliasCandidate(
+        candidates.append((sibling_season, AliasCandidate(
             tuple(segments),
             f"同族条目《{sibling_title}》({sibling_tmdb_id}){season_note}"
             f"的第 {head.publisher_from} 集，按播出日期对到本条目 {landing}",
             sibling_tmdb_id,
-        ))
+        )))
     return candidates
 
 
@@ -686,6 +739,9 @@ class SiblingStore:
         唯一会被改写的是 ``source``，而且只朝一个方向：人手工粘过的条目从此算
         ``manual``，重探不会把它降回 ``tmdb_search``。粘一个已经在名单里的 ID 是
         有意义的动作——那是人在推翻启发式对它够不够格当日期表的判断。
+
+        海报和季集结构**只在这一轮真拿到值时才覆盖**：搜索那条路给得出海报给不出
+        季集结构，直接写 excluded 会把上一轮补拉的 ``seasons_json`` 冲成 NULL。
         """
 
         now = datetime.now().isoformat()
@@ -695,15 +751,20 @@ class SiblingStore:
                 sibling_id = int(row["sibling_tmdb_id"])
                 if sibling_id == int(tmdb_id):
                     continue
+                seasons = seasons_json(row.get("seasons"))
+                poster = str(row.get("poster_path") or "") or None
                 changed = self.conn.execute(
                     """UPDATE tmdb_sibling
                           SET title = ?, original_title = ?, first_air_date = ?,
                               marker = ?, updated_at = ?,
+                              seasons_json = COALESCE(?, seasons_json),
+                              poster_path = COALESCE(?, poster_path),
                               source = CASE WHEN ? = 'manual' THEN 'manual' ELSE source END
                         WHERE tmdb_id = ? AND media_kind = ? AND sibling_tmdb_id = ?""",
                     (
                         str(row.get("title") or ""), row.get("original_title"),
-                        row.get("first_air_date"), row.get("marker") or "", now, source,
+                        row.get("first_air_date"), row.get("marker") or "", now,
+                        seasons, poster, source,
                         int(tmdb_id), media_kind, sibling_id,
                     ),
                 ).rowcount
@@ -713,17 +774,43 @@ class SiblingStore:
                     """INSERT INTO tmdb_sibling
                        (id, tmdb_id, media_kind, sibling_tmdb_id, title,
                         original_title, first_air_date, marker, state, source,
-                        created_at, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        seasons_json, poster_path, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         str(uuid.uuid4()), int(tmdb_id), media_kind, sibling_id,
                         str(row.get("title") or ""), row.get("original_title"),
                         row.get("first_air_date"), row.get("marker") or "",
-                        str(row.get("state") or "blocked"), source, now, now,
+                        str(row.get("state") or "blocked"), source,
+                        seasons, poster, now, now,
                     ),
                 )
                 added += 1
         return added
+
+    def set_seasons(
+        self,
+        tmdb_id: int,
+        sibling_tmdb_id: int,
+        seasons: Sequence[Dict[str, Any]],
+        media_kind: str = "tv",
+    ) -> bool:
+        """补写季集结构这一列，别的一个不碰。
+
+        探测顺手拉过 ``media_details`` 的条目走这里把结构存下来——状态是人管的，
+        名字上一轮已经写对了，这里只把「共几季、每季多少集」补上。
+        """
+
+        payload = seasons_json(seasons)
+        if not payload:
+            return False
+        with self.conn:
+            changed = self.conn.execute(
+                """UPDATE tmdb_sibling SET seasons_json = ?, updated_at = ?
+                    WHERE tmdb_id = ? AND media_kind = ? AND sibling_tmdb_id = ?""",
+                (payload, datetime.now().isoformat(), int(tmdb_id), media_kind,
+                 int(sibling_tmdb_id)),
+            ).rowcount
+        return bool(changed)
 
     def date_sources(
         self, tmdb_id: int, limit: int, media_kind: str = "tv"

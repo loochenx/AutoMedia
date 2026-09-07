@@ -286,8 +286,8 @@ class ResourceCatalog:
                     health_url_hash, structured_kind, structured_title,
                     structured_year, structured_season, structured_episodes_json,
                     structured_works_json, coverage_kind, structure_confidence,
-                    classified_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    season_guessed, classified_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(provider, source_key) DO UPDATE SET
                      resource_id=excluded.resource_id,
                      source_name=COALESCE(NULLIF(excluded.source_name, ''), resource_origin.source_name),
@@ -315,6 +315,7 @@ class ResourceCatalog:
                      structured_works_json=excluded.structured_works_json,
                      coverage_kind=excluded.coverage_kind,
                      structure_confidence=excluded.structure_confidence,
+                     season_guessed=excluded.season_guessed,
                      classified_at=excluded.classified_at,
                      failure_code=NULL, failure_detail=NULL""",
                 (
@@ -333,7 +334,8 @@ class ResourceCatalog:
                     structure.kind, structure.title, structure.year,
                     structure.season, json.dumps(structure.episodes),
                     origin_works_json(structure),
-                    structure.coverage_kind, structure.confidence, now,
+                    structure.coverage_kind, structure.confidence,
+                    int(structure.season_guessed), now,
                 ),
             )
             self._replace_origin_coverage_locked(origin_id, structure)
@@ -588,6 +590,56 @@ class ResourceCatalog:
             elif length and top > length:
                 targets.append(season)
         return sorted(targets)
+
+    def pending_publisher_seasons(self, subscription: Dict[str, Any]) -> List[int]:
+        """资源声称、而本订阅**翻不动**的发布组季号。
+
+        和 ``unmapped_publisher_seasons`` 只差一处，但差得要紧：那个看「这一季有
+        没有 ``season_alias`` 行」，因为它的活是给探测作业排队——行一没就该被重新
+        排上，口径不能动。这个看「翻不翻得动」，因为它的活是请人来点一下：翻译走
+        的是 ``applied_map``，**算出来了没应用的对照一条都翻不动**。
+
+        《沧元图》就卡在这两个口径的缝里：2 条对照算出来摆在那儿等人点，旧口径把
+        它判成「已知，没问题」，而它第 2、3 季的资源一条都用不了。
+
+        看着像两套编号的特征照抄旧的两个：**季号超出 TMDB 的季数**（发布组按篇章
+        分季）、**集号超出 TMDB 该季的长度**（发布组把整部剧当第一季连续排号）。
+        纯本地 SQL，绝不打 TMDB。
+        """
+
+        reach = self.declared_season_reach(subscription)
+        if not reach:
+            return []
+        tmdb_id = int(subscription.get("tmdb_id") or 0)
+        applied = set(SeasonAliasStore(self.conn).applied_map(tmdb_id, "tv"))
+        lengths = self.tmdb_season_lengths(tmdb_id)
+        targets = []
+        for season, top in reach.items():
+            if season in applied:
+                continue
+            length = lengths.get(season)
+            if season > 1 and length is None:
+                targets.append(season)
+            elif length and top > length:
+                targets.append(season)
+        return sorted(targets)
+
+    def pending_season_resource_count(
+        self, subscription: Dict[str, Any], seasons: Sequence[int]
+    ) -> int:
+        """这几个还没对上的季号底下，一共压着多少条资源。
+
+        口径必须和 ``pending_publisher_seasons`` 同源——两处都数 ``_alias_sources``
+        认下的那些行，否则会出现「这里说有 10 条、那里说一条没有」。
+        """
+
+        wanted = {int(value) for value in seasons}
+        if not wanted:
+            return 0
+        return len({
+            row["origin_id"] for row in self._alias_sources(subscription)
+            if int(row["season"]) in wanted
+        })
 
     def alias_evidence(
         self, subscription: Dict[str, Any], publisher_season: int
@@ -1116,7 +1168,8 @@ class ResourceCatalog:
                        origin.transfer_type AS origin_transfer_type,
                        origin.published_at, origin.trust_score,
                        origin.coverage_kind AS origin_coverage_kind,
-                       origin.structured_season, origin.structured_episodes_json
+                       origin.structured_season, origin.structured_episodes_json,
+                       origin.season_guessed
                 FROM resource_media_binding binding
                 JOIN catalog_media media ON media.id = binding.media_id
                 JOIN resource_item item ON item.id = binding.resource_id
@@ -1151,6 +1204,9 @@ class ResourceCatalog:
                 "health_url": resource_url_with_access(row["share_url"], row.get("access_code")),
                 "trust_score": 0, "title_matched": True, "season_matched": True,
                 "episode_matched": True, "high_confidence": True,
+                # 一条资源可以有好几个来源，标题各写各的。只要**有一个**来源的季号
+                # 是解析猜出来的，这条就算存疑——转存前那道闸宁可多问一句。
+                "season_guessed": False,
                 "match_reasons": ["已绑定 TMDB 媒体", "已结构化覆盖季集"],
                 "coverage_kind": self._coverage_for_task(
                     row["binding_id"], media_kind, season, episode
@@ -1177,6 +1233,7 @@ class ResourceCatalog:
                 "transferLabel": transfer_label(row.get("origin_transfer_type") or row.get("transfer_type") or "share"),
             })
             item["source_count"] += 1
+            item["season_guessed"] = item["season_guessed"] or bool(row.get("season_guessed"))
             item["access_code_configured"] = item["access_code_configured"] or bool(row.get("access_code"))
             if row.get("access_code_state") in {"needs_review", "source_unavailable"}:
                 item["access_code_review_required"] = True

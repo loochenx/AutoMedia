@@ -43,6 +43,10 @@ from app.migrations.v65_binding_titles_from_parsed_names import (
     VERSION as V65_VERSION,
     apply as apply_v65,
 )
+from app.migrations.v68_origin_season_guessed import (
+    VERSION as V68_VERSION,
+    apply as apply_v68,
+)
 from app.pipeline_store import PipelineStore, iso
 from app.resource_catalog import ResourceCatalog, evidence_label
 from app.services.season_alias import (
@@ -195,6 +199,46 @@ def test_resource_structure_supports_cumulative_chinese_episode_marker():
 
     updated = parse_resource_structure("凡人修仙传（2026）更新至第182集")
     assert updated.coverage_groups[0].episodes[-1] == 182
+
+
+def test_a_season_number_the_title_never_wrote_is_marked_as_a_guess():
+    """「更新至59集」的第 1 季是解析凭空造的，得留下记号。
+
+    2026-08 生产上那 8.5 GB：一份写着「一念永恒 更新至59集」的包，解析出来和
+    一份真正的 S01E01-59 完全同形，可包里装的是第 3 季，转回来一集也对不上。
+    标题本身分不出这两者——唯一的区别是季号有没有被**写出来**，所以只能在解析
+    的时候记下来，转存前那道闸才有人可认。
+    """
+
+    guessed = parse_resource_structure("一念永恒 更新至59集")
+    assert guessed.season == 1 and guessed.season_guessed
+
+    # 标题真写了季号的，一个都不能算猜。
+    for raw, season in [
+        ("一念永恒 第三季 更59集", 3),
+        ("斩神之凡尘神域 S01E01-E15", 1),
+        ("完美世界 第二季 全26集", 2),
+        ("遮天 第3季全59集", 3),
+        ("将夜 S01-S03", 1),
+    ]:
+        parsed = parse_resource_structure(raw)
+        assert parsed.season == season, raw
+        assert not parsed.season_guessed, raw
+
+    # ``\b`` 在 CJK 紧邻拉丁字母处不成立，``沧元图S02E63`` 三条显式写法一条都读
+    # 不出来——季号是 ``_RESOURCE_EPISODE_RE`` 自带的显式组补上的，那是真写出来
+    # 的。只看「有没有走兜底赋值」会把它误判成猜的。
+    stuck = parse_resource_structure("沧元图S02E63")
+    assert stuck.season == 2 and not stuck.season_guessed
+
+    # 一条标题装两部剧时按段取或：后半段的季号照样是猜的，闸门要看得见。
+    mixed = parse_resource_structure("灵笼S02E09+沧元图更65集")
+    assert mixed.season == 2 and mixed.season_guessed
+    assert not parse_resource_structure("沧元图S02E63+灵笼S02E09").season_guessed
+
+    # 压根没读出季集的不算「猜错了季号」，那是两回事。
+    assert not parse_resource_structure("纯文字没有集号").season_guessed
+    assert not parse_resource_structure("凡人修仙传 E01-E20").season_guessed
 
 
 def test_a_long_running_show_keeps_its_episode_list_past_two_hundred(tmp_path):
@@ -2058,6 +2102,70 @@ def test_an_applied_alias_lets_the_subscription_find_the_season_it_asked_for(tmp
     assert reasons["aliasedSeasons"] == [3]
 
 
+def test_a_computed_but_unapplied_alias_still_counts_as_not_translated(tmp_path):
+    """算出来没人点的对照，一条资源都翻不动——那正是最该请人来看的一档。
+
+    ``unmapped_publisher_seasons`` 问的是「这一季**有没有** ``season_alias``
+    行」，它是给探测排队用的：行一没就该重新排队，口径不能动。可 2026-09 生产上
+    11 部剧照它一算全是 ``[]``——《沧元图》的两条对照算出来了没人点，于是被判成
+    「已知，没问题」，而 ``translate_groups`` 只认**已应用**的那些，它第 2/3 季的
+    资源仍旧一条都翻不动。详情页那一行照旧的信号做，等于白做。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "pansou", "沧元图 S02E01-E10",
+        "https://115cdn.com/s/pending-alias?password=1234",
+        source_key="pansou:pending", access_code="1234",
+    )
+    subscription = {
+        "id": "sub-pending", "tmdb_id": 202020, "kind": "tv",
+        "title": "沧元图", "season": 1, "aliases": "", "enabled": True,
+    }
+    assert catalog.declared_season_reach(subscription) == {2: 10}
+    assert catalog.pending_publisher_seasons(subscription) == [2]
+    assert catalog.pending_season_resource_count(subscription, [2]) == 1
+
+    store = SeasonAliasStore(connection)
+    store.record(202020, 2, {
+        "candidate": AliasCandidate.plain(1, 52, 54, "同族条目的日期对撞"),
+        "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
+    })
+    # 旧信号在这里就闭嘴了——有行就算已知。新信号还在喊，因为翻译确实没生效。
+    assert catalog.unmapped_publisher_seasons(subscription) == []
+    assert catalog.pending_publisher_seasons(subscription) == [2]
+
+    store.set_applied(202020, 2, True)
+    assert catalog.pending_publisher_seasons(subscription) == []
+    # 条数只管数，「还没对上的是哪几季」由上面那个判据说了算——两处同源，不会
+    # 出现「这里说有 10 条、那里说一条没有」。
+    assert catalog.pending_season_resource_count(subscription, []) == 0
+
+
+def test_the_ingest_writes_down_whether_the_season_was_a_guess(tmp_path):
+    """兜底季号这件事要落到 ``resource_origin`` 上，转存前那道闸才读得到。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "pansou", "一念永恒 更新至59集",
+        "https://115cdn.com/s/guessed-season?password=1234",
+        source_key="pansou:guessed", access_code="1234",
+    )
+    catalog.ingest(
+        "pansou", "一念永恒 第三季 更59集",
+        "https://115cdn.com/s/declared-season?password=1234",
+        source_key="pansou:declared", access_code="1234",
+    )
+    rows = {
+        str(row["title"]): int(row["season_guessed"]) for row in connection.execute(
+            "SELECT title, season_guessed FROM resource_origin"
+        ).fetchall()
+    }
+    assert rows == {"一念永恒 更新至59集": 1, "一念永恒 第三季 更59集": 0}
+
+
 def test_the_evidence_for_an_alias_only_counts_this_show_s_own_segment(tmp_path):
     """混合包里别人的集号不能替这部剧作证。"""
 
@@ -2380,3 +2488,62 @@ def test_a_sibling_release_never_gets_to_vouch_for_the_season_alias(tmp_path):
     ])
     titles = [row["title"] for row in catalog._alias_sources(subscription)]
     assert titles and all("合集篇" not in title for title in titles)
+
+
+def test_v68_only_marks_the_guessed_seasons_and_writes_nothing_else(tmp_path):
+    """回填是一次纯本地重读：只写 ``season_guessed`` 这一列，别的逐行未变。
+
+    v64 的教训就在这儿——迁移顺手改了别的列，事后分不出哪一笔是谁写的。这条
+    把整张 ``resource_origin`` 前后逐字段比一遍，允许变的只有那一列。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    # 「更 N 集」不写季号，解析兜底当成第 1 季——8.5 GB 那份包正是这个形状。
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集",
+        "https://115cdn.com/s/v68-guessed?password=1234",
+        source_key="pansou:v68-guessed", access_code="1234",
+    )
+    # 标题自己写着季号的，一个都不许标。
+    catalog.ingest(
+        "pansou", "测试剧 S02E01-E03", "https://115cdn.com/s/v68-explicit",
+        source_key="pansou:v68-explicit",
+    )
+    catalog.ingest(
+        "pansou", "沧元图 第二季 更65集", "https://115cdn.com/s/v68-chinese",
+        source_key="pansou:v68-chinese",
+    )
+
+    def snapshot():
+        return {
+            row["source_key"]: dict(row)
+            for row in connection.execute(
+                "SELECT * FROM resource_origin ORDER BY source_key"
+            )
+        }
+
+    before = snapshot()
+    assert before["pansou:v68-guessed"]["season_guessed"] == 1
+
+    with connection:
+        connection.execute("ALTER TABLE resource_origin DROP COLUMN season_guessed")
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V68_VERSION,)
+        )
+        apply_v68(connection)
+
+    after = snapshot()
+    assert {key: row["season_guessed"] for key, row in after.items()} == {
+        "pansou:v68-guessed": 1,
+        "pansou:v68-explicit": 0,
+        "pansou:v68-chinese": 0,
+    }
+    for key, row in after.items():
+        assert {name: value for name, value in row.items() if name != "season_guessed"} \
+            == {name: value for name, value in before[key].items()
+                if name != "season_guessed"}, key
+    # 覆盖行和分类事件都不是这条迁移的事。
+    assert connection.execute(
+        "SELECT COUNT(*) AS total FROM resource_classification_event"
+    ).fetchone()["total"] == 0

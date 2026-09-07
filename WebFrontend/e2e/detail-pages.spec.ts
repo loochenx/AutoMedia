@@ -84,7 +84,16 @@ const mapping = {
   siblings: [{
     tmdbId: 292312, title: "将夜合集篇", originalTitle: null, firstAirDate: "2026-03-01",
     marker: "合集篇", state: "blocked", source: "tmdb_search", usedForDates: false,
+    seasons: [{ season: 1, episodeCount: 26 }, { season: 2, episodeCount: 17 }],
+    // 海报走 image.tmdb.org，那个 `**/api/v1/**` 路由拦不到它。给一个必然取不到
+    // 的路径，正好把 PosterImage 的 onError 占位这条路也走一遍。
+    posterURL: "https://image.tmdb.org/t/p/w200/e2e-missing.jpg",
   }],
+  self: {
+    tmdbId: 79008, title: "将夜",
+    seasons: [{ season: 1, episodeCount: 200 }], seasonCount: 1,
+  },
+  pendingSeasons: [],
   probe: { state: "succeeded", jobId: "job-1", lastRunAt: "2026-09-06T10:00:00Z" },
 };
 
@@ -213,11 +222,18 @@ test("剧集映射一行一个 TMDB 条目，对照挂在算出它的那一行�
   const entries = dialog.locator(".mapping-entry");
   await expect(entries).toHaveCount(2);
   // 本剧恒在第一行，它自己的剧集组算出来的那条对照就挂在它底下。
-  await expect(entries.nth(0)).toContainText("将夜 · 本剧");
+  await expect(entries.nth(0)).toContainText("将夜 · 本订阅");
+  // 第一行说「这是哪一条」，第二行说「它和本订阅差在哪」。
+  await expect(entries.nth(0)).toContainText("TMDB 79008 · 共一季 · S01E200");
   await expect(entries.nth(0)).toContainText("发布组第 3 季 → TMDB 第 1 季第 107 集起（59 集）");
-  await expect(entries.nth(1)).toContainText("将夜合集篇");
-  await expect(entries.nth(1)).toContainText("资源不归本订阅；集号和本剧对不上，不参与推算");
+  await expect(entries.nth(1)).toContainText("将夜合集篇 · 首播 2026-03-01 · 合集篇");
+  await expect(entries.nth(1)).toContainText("TMDB 292312 · 共二季 · S01E26/S02E17");
+  await expect(entries.nth(1)).toContainText("资源不归本订阅；集号和本订阅对不上，不参与推算");
   await expect(entries.nth(1).getByRole("button", { name: "放行" })).toBeVisible();
+  await expect(entries.nth(1).getByRole("button", { name: "映射到订阅" })).toBeVisible();
+  // 海报取不到时不能留个破图框：PosterImage 换成占位，img 整个不渲染。
+  await expect(entries.nth(1).locator(".mapping-poster img")).toHaveCount(0);
+  await expect(entries.nth(1).locator(".mapping-poster .poster-placeholder")).toBeVisible();
   // 探测在界面上点得到——它是这个功能唯一的启动方式。
   await expect(dialog.getByRole("button", { name: "重新探测" })).toBeVisible();
 

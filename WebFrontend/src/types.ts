@@ -148,6 +148,12 @@ export interface SeasonAliasSegment {
 }
 
 /** TMDB 上同一部剧的另一个条目：重剪版、年番、续作，或者干脆是条重复。 */
+/** 一个 TMDB 条目的季集结构：共几季、每季多少集。 */
+export interface TmdbSeasonShape {
+  season: number;
+  episodeCount: number;
+}
+
 export interface TmdbSibling {
   tmdbId: number;
   title: string;
@@ -158,6 +164,10 @@ export interface TmdbSibling {
   state: "blocked" | "allowed" | "duplicate";
   source: string;
   usedForDates: boolean;
+  /** v67 之前存下的条目没有这两列，下一次探测才补得上，所以都可能是空的。 */
+  seasons?: TmdbSeasonShape[];
+  seasonCount?: number | null;
+  posterURL?: string | null;
 }
 
 export interface SeasonAlias {
@@ -186,6 +196,15 @@ export interface SeasonAlias {
 export interface EpisodeMappingOverview {
   aliases: SeasonAlias[];
   siblings: TmdbSibling[];
+  /** 本订阅自己的季集结构，摆在同族那几行旁边好比对。海报走 detail 那一份。 */
+  self?: {
+    tmdbId: number;
+    title: string;
+    seasons: TmdbSeasonShape[];
+    seasonCount?: number | null;
+  };
+  /** 资源声称、而这部剧现在翻不动的发布组季号。非空就该请人进来指一个条目。 */
+  pendingSeasons?: number[];
   /** 上一次探测的下落。``lastRunAt`` 只认成功的那一次，失败不算「探过了」。 */
   probe: {
     state?: string | null;

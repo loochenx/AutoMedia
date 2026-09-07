@@ -26,7 +26,7 @@ from app.services.organizer import AutoOrganizer
 from app.resource_catalog import ResourceCatalog
 from app.services.pan115 import CloudFile
 from app.services.pipeline import PipelineEngine
-from app.services.season_alias import SeasonAliasStore, SiblingStore
+from app.services.season_alias import AliasCandidate, SeasonAliasStore, SiblingStore
 from app.services.strm import build_strm_url, parse_redirect_url, verify_signature
 from app.services.tmdb import TMDBCandidate
 
@@ -2949,6 +2949,151 @@ def test_the_season_alias_probe_lets_the_dates_pick_the_offset(tmp_path):
     assert SeasonAliasStore(connection).applied_map(107371) == {}
     assert center.store.get(job["jobId"])["state"] == "succeeded"
     assert "season_alias_probe" in LANE_KINDS["resources"]
+
+
+def test_mapping_from_a_named_sibling_skips_the_three_judgements(tmp_path):
+    """人指着一个 TMDB 条目说「按它来」，就不必再在几个候选之间挑了。
+
+    对撞本身不需要资源证据——同一天播出的两集就是同一集，那是 TMDB 自己的两份
+    记录在互相印证。``score_candidates`` 仍跑一次，但只当摆出来的佐证。
+    """
+
+    connection = database(tmp_path)
+    subscription = {
+        "id": "sub-map-sibling", "title": "一念永恒", "tmdb_id": 107371,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    repo = SubscriptionRepo(connection)
+    repo.add(subscription)
+    air = {
+        number: (datetime(2020, 8, 12) + timedelta(days=7 * (number - 1))).date().isoformat()
+        for number in range(1, 201)
+    }
+    SiblingStore(connection).upsert_many(107371, [{
+        "sibling_tmdb_id": 331477, "title": "一念永恒", "marker": "",
+        "state": "duplicate",
+    }])
+    # 同族条目把这 200 集切成四季：52 + 54 + 59 + 35。
+    shape = [(1, 1, 52), (2, 53, 54), (3, 107, 59), (4, 166, 35)]
+
+    async def season_episodes(tmdb_id, season):
+        if int(tmdb_id) == 107371:
+            return [
+                {"season": 1, "episode": number, "air_date": air[number], "aired": True}
+                for number in range(1, 201)
+            ]
+        first, count = next((f, c) for s, f, c in shape if s == season)
+        return [
+            {"season": season, "episode": number,
+             "air_date": air[first + number - 1], "aired": True}
+            for number in range(1, count + 1)
+        ]
+
+    async def media_details(media_kind, tmdb_id):
+        if int(tmdb_id) == 107371:
+            return {"seasons": [{"season": 1, "episodeCount": 200}]}
+        return {"seasons": [
+            {"season": season, "episodeCount": count} for season, _, count in shape
+        ]}
+
+    tmdb = SimpleNamespace(
+        media_details=AsyncMock(side_effect=media_details),
+        season_episodes=AsyncMock(side_effect=season_episodes),
+    )
+    pipeline = SimpleNamespace(
+        subscription_repo=repo, resources=ResourceCatalog(connection),
+        tmdb=tmdb, config=AppConfig(),
+    )
+    center = JobCenter(connection, pipeline, SimpleNamespace())
+    job = center.enqueue_season_alias_probe(
+        subscription["id"], "manual", sibling_tmdb_id=331477,
+    )
+    # 换了 mode，才不会和正在跑的「重新探测」互相顶掉。
+    assert center.store.get(job["jobId"])["mode"] == "tmdb_sibling:331477"
+    assert "《一念永恒》" in center.store.get(job["jobId"])["title"]
+    asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
+
+    aliases = SeasonAliasStore(connection).list_for(107371)
+    # 第 1 季在两边一模一样（偏移 0、同一个季号），记下来只是添一行永远不生效的
+    # 东西，所以跳过。
+    assert [row["publisher_season"] for row in aliases] == [2, 3, 4]
+    assert [row["episode_offset"] for row in aliases] == [52, 106, 165]
+    assert {row["source"] for row in aliases} == {"tmdb_sibling"}
+    assert {row["source_tmdb_id"] for row in aliases} == {331477}
+    # 算出来仍要人点：``applied_at`` 是空的，资源库覆盖一个字节都不动。
+    assert all(row["applied_at"] is None for row in aliases)
+    assert all(row["state"] == "active" for row in aliases)
+    assert center.store.get(job["jobId"])["state"] == "succeeded"
+
+
+def test_mapping_from_a_sibling_leaves_what_a_person_already_settled(tmp_path):
+    """人应用过或否决过的季号，按钮点第二次也推不翻。"""
+
+    connection = database(tmp_path)
+    subscription = {
+        "id": "sub-map-settled", "title": "一念永恒", "tmdb_id": 107371,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    repo = SubscriptionRepo(connection)
+    repo.add(subscription)
+    aliases = SeasonAliasStore(connection)
+    aliases.record(107371, 2, {
+        "candidate": AliasCandidate.plain(1, 999, 54, "人自己定的"),
+        "state": "active", "reason": "人定的", "matches": [], "alternatives": [],
+    })
+    aliases.set_applied(107371, 2, True)
+    air = {
+        number: (datetime(2020, 8, 12) + timedelta(days=7 * (number - 1))).date().isoformat()
+        for number in range(1, 201)
+    }
+    SiblingStore(connection).upsert_many(107371, [{
+        "sibling_tmdb_id": 331477, "title": "一念永恒", "marker": "",
+        "state": "duplicate",
+    }])
+    shape = [(1, 1, 52), (2, 53, 54)]
+
+    async def season_episodes(tmdb_id, season):
+        if int(tmdb_id) == 107371:
+            return [
+                {"season": 1, "episode": number, "air_date": air[number], "aired": True}
+                for number in range(1, 108)
+            ]
+        first, count = next((f, c) for s, f, c in shape if s == season)
+        return [
+            {"season": season, "episode": number,
+             "air_date": air[first + number - 1], "aired": True}
+            for number in range(1, count + 1)
+        ]
+
+    async def media_details(media_kind, tmdb_id):
+        if int(tmdb_id) == 107371:
+            return {"seasons": [{"season": 1, "episodeCount": 107}]}
+        return {"seasons": [
+            {"season": season, "episodeCount": count} for season, _, count in shape
+        ]}
+
+    tmdb = SimpleNamespace(
+        media_details=AsyncMock(side_effect=media_details),
+        season_episodes=AsyncMock(side_effect=season_episodes),
+    )
+    pipeline = SimpleNamespace(
+        subscription_repo=repo, resources=ResourceCatalog(connection),
+        tmdb=tmdb, config=AppConfig(),
+    )
+    center = JobCenter(connection, pipeline, SimpleNamespace())
+    job = center.enqueue_season_alias_probe(
+        subscription["id"], "manual", sibling_tmdb_id=331477,
+    )
+    asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
+
+    rows = aliases.list_for(107371)
+    assert [row["publisher_season"] for row in rows] == [2]
+    assert rows[0]["episode_offset"] == 999, "人定的那条一个字都不能动"
+    assert center.store.get(job["jobId"])["state"] == "succeeded"
+    detail = center.store.events(job["jobId"])[-1]["detail"]
+    assert "你已处理过" in detail
 
 
 def test_the_season_alias_probe_also_fires_when_the_episode_number_overshoots(tmp_path):

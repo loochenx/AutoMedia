@@ -15,7 +15,7 @@ from app.domain import (
     FINISHED_STATE_VALUES, SETTLED_STATE_VALUES, library_snapshot_status,
     library_status,
 )
-from app.pipeline_store import TransferAlreadySubmittedError
+from app.pipeline_store import PipelineStore, TransferAlreadySubmittedError
 from app.job_center.operations import OPERATIONS_BY_ID, Operation
 from app.job_center.store import JobStore
 from app.resource_catalog import ResourceCatalog
@@ -25,6 +25,7 @@ from app.services.season_alias import (
     SiblingStore,
     counts_the_same_episodes,
     family_marker,
+    sibling_seasons,
 )
 
 logger = logging.getLogger("product")
@@ -266,8 +267,15 @@ def _alias_view(
 
 
 def _sibling_view(row: Dict[str, Any]) -> Dict[str, Any]:
-    """同一部剧在 TMDB 上的另一个条目，和它现在算不算数。"""
+    """同一部剧在 TMDB 上的另一个条目，和它现在算不算数。
 
+    ``seasons`` 和 ``posterURL`` 是给人看的：三条同名的《一念永恒》摆在弹窗里，
+    海报是唯一能一眼分开它们的东西，而「共四季 · S01E52/S02E54/…」挨着本订阅的
+    「共一季 · S01E200」，编号差在哪自己就跳出来了。两列都可能是空的——v67 之前
+    存下的条目没有它们，下一次探测才补得上。
+    """
+
+    seasons = sibling_seasons(row.get("seasons_json"))
     return {
         "tmdbId": int(row["sibling_tmdb_id"]),
         "title": row["title"],
@@ -276,6 +284,9 @@ def _sibling_view(row: Dict[str, Any]) -> Dict[str, Any]:
         "marker": row.get("marker") or "",
         "state": row["state"],
         "source": row["source"],
+        "seasons": seasons,
+        "seasonCount": len(seasons) or None,
+        "posterURL": public_poster_url(row.get("poster_path")),
         # 进得了名单不等于配当日期表：合集篇把好几集压成一集，番外是另一个故事，
         # 它们的集号和本剧对不上，只能用来挡资源。
         "usedForDates": bool(
@@ -895,10 +906,27 @@ def create_router(services: Any) -> APIRouter:
         tmdb_id = int(item["tmdb_id"])
         aliases = SeasonAliasStore(services.db_conn).list_for(tmdb_id)
         names = _sibling_names(tmdb_id)
+        catalog = ResourceCatalog(services.db_conn)
         siblings = SiblingStore(services.db_conn).list_for(tmdb_id)
+        # 本订阅自己的季集结构，从本地集表读，**不打 TMDB**：这是个每次开弹窗都
+        # 会走的读接口，为一行说明文字打外网请求不值当。同族那几行摆的是同一个
+        # 形状，两边挨着看才看得出差异。
+        lengths = catalog.tmdb_season_lengths(tmdb_id)
         return {
             "aliases": [_alias_view(rows, names) for rows in _alias_groups(aliases)],
             "siblings": [_sibling_view(row) for row in siblings],
+            "self": {
+                "tmdbId": tmdb_id,
+                "title": item["title"],
+                "seasons": [
+                    {"season": season, "episodeCount": lengths[season]}
+                    for season in sorted(lengths)
+                ],
+                "seasonCount": len(lengths) or None,
+            },
+            # 资源声称、而这部剧现在**翻不动**的发布组季号。它非空就说明库里压着
+            # 一批对不上号的资源，等的正是人进来指一个条目——详情页那一行照它亮。
+            "pendingSeasons": catalog.pending_publisher_seasons(item),
             "probe": _probe_view(subscription_id),
         }
 
@@ -926,8 +954,17 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(409, "这条对照已被标记为错误，请先重新探测")
         updated = store.set_applied(tmdb_id, publisher_season, True)
         ResourceCatalog(services.db_conn).classify_for_subscription(item)
+        # 分类改完覆盖，任务却还在等下一轮对账——那批任务等的就是这一下，没有理由
+        # 让人再干等一个调度周期。``season`` 传 None：这里的 ``publisher_season``
+        # 是**发布组**的季号，和 ``pipeline_task.season``（TMDB 坐标）不是一套编号，
+        # 拿它去过滤会一条都唤不醒。WHERE 只认 ``waiting_resource``，那批 failed
+        # 的任务一条不动。
+        woken = PipelineStore(services.db_conn).wake_waiting_resources(tmdb_id, "tv")
+        refreshed = services.pipeline.refresh_awaiting_selection_candidates(item)
         return {
-            "alias": _alias_view(updated, _sibling_names(tmdb_id)) if updated else None
+            "alias": _alias_view(updated, _sibling_names(tmdb_id)) if updated else None,
+            "wokenTaskCount": woken,
+            "refreshedTaskCount": refreshed,
         }
 
     @router.post("/subscriptions/{subscription_id}/season-aliases/{publisher_season}/reject")
@@ -984,10 +1021,38 @@ def create_router(services: Any) -> APIRouter:
             "title": detail.get("title") or "",
             "original_title": detail.get("originalTitle"),
             "first_air_date": detail.get("releaseDate"),
+            # 这条路本来就拉了 ``media_details``，海报和季集结构白给，别丢。
+            "poster_path": detail.get("posterPath"),
+            "seasons": detail.get("seasons") or [],
             "marker": family_marker(str(detail.get("title") or "")),
         }], source="manual")
         rows = store.list_for(tmdb_id)
         return {"siblings": [_sibling_view(row) for row in rows]}
+
+    @router.post("/subscriptions/{subscription_id}/tmdb-siblings/{sibling_tmdb_id}/map")
+    async def map_from_tmdb_sibling(
+        subscription_id: str, sibling_tmdb_id: int, response: Response,
+    ):
+        """按这个同族条目的编号，算出本订阅的映射。
+
+        和「重新探测」是两条路：探测要在剧集组、绝对编号、几个同族条目之间挑一个，
+        所以过 ``decide`` 的三道判据；这里人已经指定了出处，剩下的只是对撞。算完
+        仍要人点「应用到资源库」——``state='active'`` 而 ``applied_at`` 是空的。
+
+        每一行都有这个按钮，``duplicate`` 也有：放行说的是「它的资源归不归本订阅」，
+        映射说的是「拿它的编号当翻译词典」，两回事。
+        """
+
+        item = _subscription_or_404(subscription_id)
+        if str(item.get("kind") or "tv") != "tv":
+            raise HTTPException(400, "只有剧集需要季号映射")
+        rows = SiblingStore(services.db_conn).list_for(int(item["tmdb_id"]))
+        if not any(int(row["sibling_tmdb_id"]) == sibling_tmdb_id for row in rows):
+            raise HTTPException(404, "同族条目不在名单里")
+        response.status_code = 202
+        return services.jobs.enqueue_season_alias_probe(
+            subscription_id, "manual", sibling_tmdb_id=sibling_tmdb_id,
+        )
 
     @router.post("/subscriptions/{subscription_id}/tmdb-siblings/{sibling_tmdb_id}")
     async def set_tmdb_sibling_state(

@@ -9,6 +9,10 @@ from app.migrations.v66_tmdb_siblings import (
     VERSION as V66_VERSION,
     apply as apply_v66,
 )
+from app.migrations.v67_tmdb_sibling_artwork import (
+    VERSION as V67_VERSION,
+    apply as apply_v67,
+)
 from app.services.season_alias import (
     AliasCandidate,
     AliasSegment,
@@ -20,6 +24,9 @@ from app.services.season_alias import (
     score_candidates,
     sibling_candidates,
     sibling_relation,
+    sibling_season_candidates,
+    sibling_seasons,
+    seasons_json,
     translate,
     translate_groups,
     untranslate,
@@ -527,6 +534,71 @@ def test_the_sibling_keeps_the_landing_when_an_episode_group_says_the_same_thing
     assert kept.source_tmdb_id == 326935
 
 
+def test_the_season_number_travels_with_the_candidate(tmp_path):
+    """人工「映射到订阅」要拿同族的季号当 ``publisher_season``，得单独交出来。
+
+    自动探测把所有候选丢进 ``score_candidates`` 一起排名次，季号在那里没用（它
+    只编在 label 里）。两个口子分开，对撞的算法只有一份。
+    """
+
+    own = air_dates(120)
+    sibling = []
+    for season, (first, count) in enumerate([(1, 52), (53, 54)], start=1):
+        sibling.extend(
+            {"season": season, "episode": number,
+             "air_date": own[(1, first + number - 1)]}
+            for number in range(1, count + 1)
+        )
+    pairs = sibling_season_candidates(sibling, own, "一念永恒", 331477)
+    assert [season for season, _ in pairs] == [1, 2]
+    assert pairs[0][1].segments == (AliasSegment(1, 52, 1, 0),)
+    assert pairs[1][1].segments == (AliasSegment(1, 54, 1, 52),)
+    # 薄封装给出的还是同一批候选，只是把季号扔了。
+    assert [candidate for _, candidate in pairs] == sibling_candidates(
+        sibling, own, "一念永恒", 331477
+    )
+
+
+def test_the_seasons_shape_survives_a_round_trip(tmp_path):
+    """季集结构写进去读回来还是那个形状；写坏了当没查过，别让弹窗打不开。"""
+
+    payload = seasons_json([
+        {"season": 2, "episodeCount": 54}, {"season": 1, "episodeCount": 52},
+        {"season": 0, "episodeCount": 3},
+    ])
+    assert sibling_seasons(payload) == [
+        {"season": 1, "episodeCount": 52}, {"season": 2, "episodeCount": 54},
+    ]
+    # 拿不到就是 None，不是空列表：「一季都没有」和「还没查过」是两回事。
+    assert seasons_json([]) is None
+    assert sibling_seasons(None) == []
+    assert sibling_seasons("{不是 JSON") == []
+
+    connection = database(tmp_path)
+    store = SiblingStore(connection)
+    store.upsert_many(107371, [{
+        "sibling_tmdb_id": 331477, "title": "一念永恒",
+        "poster_path": "/one.jpg",
+        "seasons": [{"season": 1, "episodeCount": 52}],
+    }])
+    row = store.list_for(107371)[0]
+    assert row["poster_path"] == "/one.jpg"
+    assert sibling_seasons(row["seasons_json"]) == [{"season": 1, "episodeCount": 52}]
+
+    # 搜索那一路给得出海报给不出季集结构，直接写 excluded 会把上一轮补拉的
+    # seasons_json 冲成 NULL。
+    store.upsert_many(107371, [{
+        "sibling_tmdb_id": 331477, "title": "一念永恒", "poster_path": "/one.jpg",
+    }])
+    assert sibling_seasons(store.list_for(107371)[0]["seasons_json"]) == [
+        {"season": 1, "episodeCount": 52},
+    ]
+    assert store.set_seasons(107371, 331477, [
+        {"season": 1, "episodeCount": 52}, {"season": 2, "episodeCount": 54},
+    ])
+    assert len(sibling_seasons(store.list_for(107371)[0]["seasons_json"])) == 2
+
+
 def test_a_same_named_tmdb_entry_is_a_duplicate_not_a_sibling():
     """331477《一念永恒》和订阅同名——拿它当已知兄弟等于把订阅自己封死。"""
 
@@ -621,3 +693,42 @@ def test_v66_adds_the_two_things_and_touches_nothing_else(tmp_path):
     after = store.list_for(107371)
     assert [dict(row) for row in after] == [dict(row) for row in before]
     assert SiblingStore(connection).list_for(107371) == []
+
+
+def test_v67_only_hangs_two_empty_columns_on_the_sibling_list(tmp_path):
+    """海报和季集结构是纯增量：老名单一个字不变，两列是空的等探测来填。
+
+    迁移**不回填**——海报要 ``search_tv``、季集结构要 ``media_details``，都得打
+    TMDB。那是作业的事，不是迁移的事。所以这条测的就是「什么都没发生」。
+    """
+
+    connection = database(tmp_path)
+    store = SiblingStore(connection)
+    store.upsert_many(107371, [
+        {
+            "sibling_tmdb_id": 331477, "title": "一念永恒",
+            "first_air_date": "2020-08-12", "marker": "同名重复条目",
+            "seasons": [{"season": 1, "episodeCount": 52}],
+            "poster_path": "/eternal.jpg",
+        },
+    ])
+    store.set_state(107371, 331477, "allowed")
+    before = store.list_for(107371)
+    assert before[0]["poster_path"] == "/eternal.jpg"
+
+    # 退回 v67 之前的样子再跑一遍。列一掉，那两个值也跟着没了——正好看清楚
+    # 迁移自己补不回来，也不该补。
+    connection.execute("ALTER TABLE tmdb_sibling DROP COLUMN seasons_json")
+    connection.execute("ALTER TABLE tmdb_sibling DROP COLUMN poster_path")
+    connection.execute("DELETE FROM schema_migration WHERE version = ?", (V67_VERSION,))
+    apply_v67(connection)
+
+    after = store.list_for(107371)
+    assert after[0]["seasons_json"] is None
+    assert after[0]["poster_path"] is None
+    untouched = {key: value for key, value in after[0].items()
+                 if key not in {"seasons_json", "poster_path"}}
+    assert untouched == {key: value for key, value in before[0].items()
+                         if key not in {"seasons_json", "poster_path"}}
+    # 状态是人点出来的，迁移不许把它冲回默认的 blocked。
+    assert after[0]["state"] == "allowed"
