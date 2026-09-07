@@ -326,16 +326,27 @@ def sibling_season_candidates(
     for pairs in by_date.values():
         pairs.sort()
     by_season: Dict[int, List[Dict[str, Any]]] = {}
+    # 一季的集号从哪开始，得看**没被日期过滤掉**的全部集：331477 的第 2 季在 TMDB
+    # 上编的是 E53–E106（第 1 季 1–52 之后接着数），而第 3、4 季又各自从 E1 重来。
+    # 这个下界是 _sibling_segments 往回接时的止步线，缺了它，一段 offset 恰好为 0
+    # 的连续编号季会被一路接回第 1 集，把上一季的地盘也划进来。
+    season_floor: Dict[int, int] = {}
     for row in sibling_episodes:
-        if not row.get("air_date") or int(row.get("episode") or 0) <= 0:
+        episode = int(row.get("episode") or 0)
+        if episode <= 0:
             continue
-        by_season.setdefault(int(row.get("season") or 1), []).append(row)
+        season = int(row.get("season") or 1)
+        season_floor[season] = min(season_floor.get(season, episode), episode)
+        if not row.get("air_date"):
+            continue
+        by_season.setdefault(season, []).append(row)
     candidates: List[Tuple[int, AliasCandidate]] = []
     for sibling_season in sorted(by_season):
         segments = _sibling_segments(
             sorted(by_season[sibling_season], key=lambda row: int(row["episode"])),
             by_date,
             own_air_dates,
+            season_floor.get(sibling_season, 1),
         )
         if not segments:
             continue
@@ -355,11 +366,14 @@ def _sibling_segments(
     episodes: Sequence[Dict[str, Any]],
     by_date: Dict[str, List[Tuple[int, int]]],
     own_air_dates: Dict[Tuple[int, int], str],
+    season_floor: int = 1,
 ) -> List[AliasSegment]:
     """一季兄弟条目对撞出来的分段：季号与偏移一路不变的才算同一段。
 
     一段至少要对上 ``_MIN_EVIDENCE`` 集。日期撞上一集靠巧合还说得过去，连着两集
     同季同偏移就不是巧合了。
+
+    ``season_floor`` 是这一季在兄弟条目里的头一集集号——往回接不许越过它。
     """
 
     runs: List[Dict[str, Any]] = []
@@ -408,8 +422,14 @@ def _sibling_segments(
         first = int(run["first"])
         if index == 0:
             # 头几集的日期缺了不算断档——偏移一路没变，往回数得到的坐标本号里
-            # 确实存在，就把这一段接到第 1 集。
-            while first > 1 and (run["season"], run["offset"] + first - 1) in own_air_dates:
+            # 确实存在，就把这一段接到这一季的头一集。**止步线是这一季自己的起点，
+            # 不是 1**：331477 的第 2 季编号从 E53 起、偏移又恰好是 0，一路接回第 1
+            # 集就等于宣称「发布组第 2 季第 5 集 = 本订阅第 5 集」，而那明明是第 1
+            # 季的地盘。翻不动只是停下等人，翻错了是再转一次 8.5 GB。
+            while (
+                first > season_floor
+                and (run["season"], run["offset"] + first - 1) in own_air_dates
+            ):
                 first -= 1
         segments.append(
             AliasSegment(first, int(run["last"]) - first + 1, run["season"], run["offset"])

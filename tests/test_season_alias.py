@@ -559,6 +559,35 @@ def test_the_season_number_travels_with_the_candidate(tmp_path):
     )
 
 
+def test_a_continuously_numbered_season_does_not_swallow_the_one_before_it():
+    """连续编号的那一季，往回接不许越过它自己的头一集。
+
+    331477《一念永恒》在 TMDB 上就是这个形状：第 1 季 E1–E52，第 2 季**接着**编
+    E53–E106，第 3 季又从 E1 重来。第 2 季的偏移恰好是 0，「头几集日期缺了不算断
+    档」那条往回接会一路数到第 1 集，段变成 E1–E106——等于宣称「发布组第 2 季第 5
+    集 = 本订阅第 5 集」，而那是第 1 季的地盘。
+
+    翻不动只是任务停下等人；翻错了是再转一次 8.5 GB 回来。所以宁可让这一季只认
+    自己那 54 集。
+    """
+
+    own = air_dates(200)
+    sibling = [
+        {"season": 1, "episode": number, "air_date": own[(1, number)]}
+        for number in range(1, 53)
+    ] + [
+        {"season": 2, "episode": number, "air_date": own[(1, number)]}
+        for number in range(53, 107)
+    ] + [
+        {"season": 3, "episode": number, "air_date": own[(1, 106 + number)]}
+        for number in range(1, 60)
+    ]
+    pairs = dict(sibling_season_candidates(sibling, own, "一念永恒", 331477))
+    assert pairs[2].segments == (AliasSegment(53, 54, 1, 0),)
+    # 从 E1 重新编号的那些季照旧接得回第 1 集。
+    assert pairs[3].segments == (AliasSegment(1, 59, 1, 106),)
+
+
 def test_the_seasons_shape_survives_a_round_trip(tmp_path):
     """季集结构写进去读回来还是那个形状；写坏了当没查过，别让弹窗打不开。"""
 
