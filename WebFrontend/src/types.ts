@@ -163,6 +163,8 @@ export interface SeasonAlias {
   sourceTitle?: string | null;
   state: "active" | "pending" | "rejected";
   applied: boolean;
+  /** 没生效时的那句「为什么」。生效了的行不带它。 */
+  reason?: string | null;
 }
 
 /**

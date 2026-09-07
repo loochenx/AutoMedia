@@ -320,8 +320,26 @@ def test_a_season_with_no_alias_passes_through_untouched():
     assert translate_groups(groups, {3: alias_rows(AliasSegment(1, 59, 1, 106))}) == groups
 
 
-def test_what_a_person_settled_is_not_overwritten_by_the_next_probe(tmp_path):
-    """人点过的（应用或推翻）不再被自动判定覆盖——人说了算。"""
+def test_a_judgement_that_holds_up_takes_effect_on_the_spot(tmp_path):
+    """判得死就当场生效，不再等第二次点击。"""
+
+    connection = database(tmp_path)
+    store = SeasonAliasStore(connection)
+    rows = store.record(107371, 3, {
+        "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段「质子篇」"),
+        "state": "active",
+        "reason": "发布日期与播出日期逐条对上",
+        "matches": [{"days": 2}],
+        "alternatives": [],
+    })
+    assert [row["state"] for row in rows] == ["active"]
+    assert rows[0]["applied_at"] is not None
+    assert rows[0]["applied_by"] == "auto"
+    assert store.applied_map(107371)[3][0]["episode_offset"] == 106
+
+
+def test_a_judgement_that_does_not_hold_up_takes_the_coverage_back(tmp_path):
+    """算不准就是映射失败：两列都空，连上一轮自动生效的覆盖也一起撤回。"""
 
     connection = database(tmp_path)
     store = SeasonAliasStore(connection)
@@ -332,17 +350,48 @@ def test_what_a_person_settled_is_not_overwritten_by_the_next_probe(tmp_path):
         "matches": [{"days": 2}],
         "alternatives": [],
     }
-    rows = store.record(107371, 3, decision)
-    assert [row["state"] for row in rows] == ["active"]
-    # 判定归判定：还没应用之前，翻译一处都不生效。
-    assert store.applied_map(107371) == {}
+    store.record(107371, 3, decision)
+    rows = store.record(107371, 3, {
+        **decision, "state": "pending", "reason": "另一个方案也只差 3 天",
+    })
     assert rows[0]["applied_at"] is None
+    assert rows[0]["applied_by"] is None
+    assert store.applied_map(107371) == {}
 
-    store.set_applied(107371, 3, True)
-    applied = store.applied_map(107371)
-    assert applied[3][0]["episode_offset"] == 106
 
-    # 换个偏移再判一次，应用过的那条纹丝不动。
+def test_a_machine_judgement_gives_way_to_new_evidence(tmp_path):
+    """自动判的能被重判刷新——否则「重新映射」在最需要它的时候失灵。"""
+
+    connection = database(tmp_path)
+    store = SeasonAliasStore(connection)
+    decision = {
+        "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段「质子篇」"),
+        "state": "active", "reason": "对上了", "matches": [], "alternatives": [],
+    }
+    store.record(107371, 3, decision)
+    store.record(107371, 3, {
+        **decision, "candidate": AliasCandidate.plain(1, 52, 59, "改判成第 2 段"),
+    })
+    assert store.applied_map(107371)[3][0]["episode_offset"] == 52
+
+
+def test_what_a_person_settled_is_not_overwritten_by_the_next_probe(tmp_path):
+    """人指的出处、人的否决，自动判定都盖不掉——人说了算。"""
+
+    connection = database(tmp_path)
+    store = SeasonAliasStore(connection)
+    decision = {
+        "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段「质子篇」"),
+        "state": "active",
+        "reason": "发布日期与播出日期逐条对上",
+        "matches": [{"days": 2}],
+        "alternatives": [],
+    }
+    rows = store.record(107371, 3, decision, applied_by="user")
+    assert rows[0]["applied_by"] == "user"
+    assert store.applied_map(107371)[3][0]["episode_offset"] == 106
+
+    # 换个偏移再判一次，人指的那条纹丝不动。
     store.record(107371, 3, {**decision, "candidate": AliasCandidate.plain(1, 0, None, "别的")})
     assert store.applied_map(107371)[3][0]["episode_offset"] == 106
 
@@ -358,7 +407,7 @@ def test_a_reprobe_can_change_how_many_segments_a_season_has(tmp_path):
     connection = database(tmp_path)
     store = SeasonAliasStore(connection)
     base = {
-        "state": "pending", "reason": "先这样", "matches": [], "alternatives": [],
+        "state": "active", "reason": "先这样", "matches": [], "alternatives": [],
     }
     store.record(259231, 1, {**base, "candidate": AliasCandidate.plain(1, 0, None, "一段")})
     assert len(store.segments_for(259231, 1)) == 1
@@ -371,8 +420,7 @@ def test_a_reprobe_can_change_how_many_segments_a_season_has(tmp_path):
         (1, 1), (16, 2),
     ]
 
-    # 应用是整季一起的：半截生效等于把覆盖写成一半。
-    store.set_applied(259231, 1, True)
+    # 生效是整季一起的：半截生效等于把覆盖写成一半。
     assert len(store.applied_map(259231)[1]) == 2
 
 

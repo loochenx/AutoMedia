@@ -809,11 +809,7 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
         # 界面全靠这个分。
         assert aliases.json()["probe"] == {"state": None, "jobId": None, "lastRunAt": None}
         assert client.get("/api/v1/subscriptions/missing/season-aliases").status_code == 404
-        # 一行一个 TMDB 条目，应用按条目走：没算出过对照的条目要回 404。
-        assert client.post(
-            f"/api/v1/subscriptions/{subscription_id}/episode-mapping/9/apply",
-            headers=headers,
-        ).status_code == 404
+        # 一行一个 TMDB 条目，推翻按条目走：没算出过对照的条目要回 404。
         assert client.post(
             f"/api/v1/subscriptions/{subscription_id}/episode-mapping/9/reject",
             headers=headers,
@@ -1565,22 +1561,30 @@ def test_the_alias_read_model_only_carries_who_computed_it_and_whether_it_counts
     「第 2 季 → TMDB 第 1 季第 53 集起（54 集）」那种落点是词典的内部结构，映射完
     才产生，供翻译时查。界面上一行是一个 TMDB 条目、一个状态、一次点击——落点、
     证据、分了几段都不该传上去让人琢磨。一个季号占好几行时仍然只算一条。
+
+    唯一的例外是 ``reason``，而且**只在没生效时给**：那一行写的是「没能算出映射」，
+    人有权知道为什么。生效的行不带它——那又成了请人琢磨词典的内部长相。
     """
 
-    def row(publisher_season, start, tmdb_season, offset, span, source=None):
+    def row(publisher_season, start, tmdb_season, offset, span, source=None,
+            applied="2026-09-07T10:00:00"):
         return {
             "id": f"a{start}", "publisher_season": publisher_season,
             "publisher_episode_from": start, "tmdb_season": tmdb_season,
             "episode_offset": offset, "episode_span": span, "state": "active",
-            "source": "tmdb_group", "applied_at": None, "source_tmdb_id": source,
+            "source": "tmdb_group", "applied_at": applied, "source_tmdb_id": source,
             "evidence_json": '{"reason": "对上了", "label": "剧集组第 3 段"}',
         }
 
     single = product_routes._alias_view([row(3, 1, 1, 106, 59)])
     assert single == {
         "publisherSeason": 3, "sourceTmdbId": None, "sourceTitle": None,
-        "state": "active", "applied": False,
+        "state": "active", "applied": True, "reason": None,
     }
+
+    # 没生效的那一行反过来：理由是它在界面上仅有的内容。
+    unresolved = product_routes._alias_view([row(3, 1, 1, 106, 59, applied=None)])
+    assert (unresolved["applied"], unresolved["reason"]) == (False, "对上了")
 
     # 出处记在哪个同族条目上，界面就把它挂在哪一行底下；名字用来兜底那一行的标题。
     borrowed = product_routes._alias_view(
@@ -1596,16 +1600,14 @@ def test_the_alias_read_model_only_carries_who_computed_it_and_whether_it_counts
     assert [len(rows) for rows in grouped] == [2, 1]
 
 
-def test_applying_an_alias_wakes_the_tasks_that_were_waiting(monkeypatch):
-    """一次点击应用整个条目，并且不再干等下一轮对账。
+def test_a_mapping_reaches_the_catalog_without_a_second_click(monkeypatch):
+    """算完就生效，「应用到资源库」那条路由整条删掉了。
 
-    人说的是「按《一念永恒》(331477) 的编号来」。这句话在底下拆成几条季号对照，
-    是词典的内部结构——人不该为它点几次按钮。只生效半截等于把覆盖写成一半：
-    剩下那些季号的集号会被当成没有对照，原样落回错的坐标。
+    判据给出 ``active`` 的意思正是「没有第二个说得通的方案」，人点「映射到订阅」
+    说的正是「按它的编号来」——两句话都已经是结论，再要一次点击等于把它作废，
+    而且那一次点击面前根本没有可看的证据。
 
-    ``wake_waiting_resources`` 的 WHERE 只认 ``waiting_resource``：2026-08 那 17 条
-    ``failed`` 的一念永恒任务一条都不该动，重试它们会把同一份 8.5 GB 的错季包
-    再转一遍。
+    剩下的按钮只有「这是错的」，它要连已经生效的一起退回去。
     """
 
     from app.pipeline_store import PipelineStore
@@ -1638,32 +1640,46 @@ def test_applying_an_alias_wakes_the_tasks_that_were_waiting(monkeypatch):
                 "candidate": AliasCandidate.plain(1, offset, span, "剧集组"),
                 "state": "active", "reason": "逐条对上", "matches": [], "alternatives": [],
             })
-        applied = client.post(
-            f"/api/v1/subscriptions/{subscription_id}/episode-mapping/{unique}/apply",
-            headers=headers,
-        )
-        assert applied.status_code == 200
-        # 一次点击，条目底下那两个季号一起生效。
-        assert applied.json()["appliedCount"] == 2
-        assert applied.json()["wokenTaskCount"] == 1
+        # 记下来就生效了，中间没有任何一次点击。
         assert all(row["applied_at"] for row in alias_store.list_for(unique))
-        assert store.get_task(waiting["id"])["state"] == TaskState.PENDING_SEARCH.value
-        # 失败的那条一个字都不动。
-        assert store.get_task(stuck["id"])["state"] == TaskState.FAILED.value
+        # 那条路由已经不在了：整条删掉，不是留个 404 的壳。
+        assert not any(
+            "episode-mapping" in getattr(route, "path", "")
+            and route.path.endswith("/apply")
+            for route in main.app.routes
+        )
 
-        # 已经应用过的不算「待应用」，再点一次是 404，不会把覆盖重写一遍。
-        assert client.post(
-            f"/api/v1/subscriptions/{subscription_id}/episode-mapping/{unique}/apply",
-            headers=headers,
-        ).status_code == 404
-        # 推翻要连已应用的一起退回去，同样是整个条目一次。
+        # 读模型：生效的行不给理由，那又成了请人琢磨词典的内部长相。
+        rows = client.get(
+            f"/api/v1/subscriptions/{subscription_id}/season-aliases"
+        ).json()["aliases"]
+        assert [row["applied"] for row in rows] == [True, True]
+        assert [row["reason"] for row in rows] == [None, None]
+
+        # 算不准的那一行反过来：它是失败结论，人有权知道为什么。
+        alias_store.record(unique, 5, {
+            "candidate": AliasCandidate.plain(1, 200, 20, "剧集组"),
+            "state": "pending", "reason": "另一个方案也只差 3 天",
+            "matches": [], "alternatives": [],
+        })
+        unresolved = next(
+            row for row in client.get(
+                f"/api/v1/subscriptions/{subscription_id}/season-aliases"
+            ).json()["aliases"] if row["publisherSeason"] == 5
+        )
+        assert unresolved["applied"] is False
+        assert unresolved["reason"] == "另一个方案也只差 3 天"
+
+        # 推翻要连已生效的一起退回去，整个条目一次。
         rejected = client.post(
             f"/api/v1/subscriptions/{subscription_id}/episode-mapping/{unique}/reject",
             headers=headers,
         )
         assert rejected.status_code == 200
-        assert rejected.json()["rejectedCount"] == 2
+        assert rejected.json()["rejectedCount"] == 3
         assert all(row["state"] == "rejected" for row in alias_store.list_for(unique))
+        # ``waiting_resource`` 的任务照旧只由对账循环推进；``failed`` 的一条不动。
+        assert store.get_task(stuck["id"])["state"] == TaskState.FAILED.value
     finally:
         client.__exit__(None, None, None)
 
@@ -1718,9 +1734,9 @@ def test_pasting_a_sibling_keeps_its_poster_and_season_shape(monkeypatch):
         ).json()["probe"]
         assert probe["jobId"] == mapped.json()["jobId"]
 
-        # 作业还没跑，这个条目底下一条对照都没有，应用是 404。
+        # 作业还没跑，这个条目底下一条对照都没有，推翻是 404。
         assert client.post(
-            f"/api/v1/subscriptions/{subscription_id}/episode-mapping/{unique + 1}/apply",
+            f"/api/v1/subscriptions/{subscription_id}/episode-mapping/{unique + 1}/reject",
             headers=headers,
         ).status_code == 404
     finally:

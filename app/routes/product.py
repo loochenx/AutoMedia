@@ -1,3 +1,4 @@
+import json
 import logging
 import uuid
 from datetime import datetime
@@ -14,7 +15,7 @@ from app.domain import (
     FINISHED_STATE_VALUES, SETTLED_STATE_VALUES, library_snapshot_status,
     library_status,
 )
-from app.pipeline_store import PipelineStore, TransferAlreadySubmittedError
+from app.pipeline_store import TransferAlreadySubmittedError
 from app.job_center.operations import OPERATIONS_BY_ID, Operation
 from app.job_center.store import JobStore
 from app.resource_catalog import ResourceCatalog
@@ -198,19 +199,15 @@ def _prewarm_for_media(services: Any, item: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _mapping_seasons(
-    store: "SeasonAliasStore",
-    tmdb_id: int,
-    source_tmdb_id: int,
-    applied: Optional[bool],
+    store: "SeasonAliasStore", tmdb_id: int, source_tmdb_id: int,
 ) -> List[int]:
     """这个 TMDB 条目算出了哪些季号对照。
 
     ``source_tmdb_id`` 传本订阅自己的号，问的是本剧剧集组算出的那一批——库里
     ``source_tmdb_id`` 对它们记的是 NULL，界面上它们挂在第一行「本订阅」底下。
 
-    ``applied`` 为 ``None`` 时不挑应用状态（推翻要连已应用的一起），为 ``False``
-    时只要还没应用的（应用按钮不该把已经生效的再写一遍）。已经标记为错误的一律
-    不在其中：那是人的结论，重新探测才能推翻。
+    不挑应用状态：唯一的调用点是「这是错的」，推翻要连已经生效的一起。已经标记为
+    错误的一律不在其中——那是人的结论，重新映射才能推翻。
     """
 
     seasons = []
@@ -221,8 +218,6 @@ def _mapping_seasons(
             source is not None and int(source) == source_tmdb_id
         )
         if not belongs or row["state"] == "rejected":
-            continue
-        if applied is not None and bool(row["applied_at"]) is not applied:
             continue
         seasons.append(int(row["publisher_season"]))
     return sorted(set(seasons))
@@ -238,16 +233,28 @@ def _alias_view(
     一个状态、一次点击——落点、证据、分了几段，一个字都不该传上去让人琢磨。
 
     一个季号可能占好几行（一行一段），状态是整条对照共有的，取第一段的就够。
+
+    ``reason`` 只在**没生效**时给：那一行写的是「没能算出映射」，人有权知道为什么
+    ——「另一个方案也只差 3 天，两个都说得通」。已经生效的行不需要理由，那又会变成
+    请人琢磨词典的内部长相。
     """
 
     head = rows[0]
     source_tmdb_id = head.get("source_tmdb_id")
+    applied = bool(head["applied_at"])
+    reason = None
+    if not applied:
+        try:
+            reason = json.loads(head.get("evidence_json") or "{}").get("reason")
+        except (TypeError, ValueError):
+            reason = None
     return {
         "publisherSeason": int(head["publisher_season"]),
         "sourceTmdbId": int(source_tmdb_id) if source_tmdb_id else None,
         "sourceTitle": (sibling_names or {}).get(int(source_tmdb_id)) if source_tmdb_id else None,
         "state": head["state"],
-        "applied": bool(head["applied_at"]),
+        "applied": applied,
+        "reason": reason,
     }
 
 
@@ -921,39 +928,6 @@ def create_router(services: Any) -> APIRouter:
         response.status_code = 202
         return services.jobs.enqueue_season_alias_probe(subscription_id, "manual")
 
-    @router.post("/subscriptions/{subscription_id}/episode-mapping/{source_tmdb_id}/apply")
-    async def apply_episode_mapping(subscription_id: str, source_tmdb_id: int):
-        """按 TMDB 条目一次应用它算出的全部编号对照。
-
-        界面上一行就是一个 TMDB 条目，人说的是「按《一念永恒》(331477) 的编号来」。
-        这句话在底下拆成几条季号对照、每条又跨几段，是词典的内部结构——人不该为它
-        点几次按钮，更不该看见它。
-
-        **整个条目一起应用。**只生效半截等于把覆盖写成一半：剩下那些季号的集号会
-        被当成没有对照，原样落回错的坐标。
-        """
-
-        item = _subscription_or_404(subscription_id)
-        store = SeasonAliasStore(services.db_conn)
-        tmdb_id = int(item["tmdb_id"])
-        seasons = _mapping_seasons(store, tmdb_id, source_tmdb_id, applied=False)
-        if not seasons:
-            raise HTTPException(404, "这个条目没有待应用的编号对照")
-        for season in seasons:
-            store.set_applied(tmdb_id, season, True)
-        ResourceCatalog(services.db_conn).classify_for_subscription(item)
-        # 分类改完覆盖，任务却还在等下一轮对账——那批任务等的就是这一下，没有理由
-        # 让人再干等一个调度周期。``season`` 传 None：对照里那个季号是**资源方**写
-        # 的，和 ``pipeline_task.season``（TMDB 坐标）不是一套编号，拿它去过滤会一
-        # 条都唤不醒。WHERE 只认 ``waiting_resource``，那批 failed 的任务一条不动。
-        woken = PipelineStore(services.db_conn).wake_waiting_resources(tmdb_id, "tv")
-        refreshed = services.pipeline.refresh_awaiting_selection_candidates(item)
-        return {
-            "appliedCount": len(seasons),
-            "wokenTaskCount": woken,
-            "refreshedTaskCount": refreshed,
-        }
-
     @router.post("/subscriptions/{subscription_id}/episode-mapping/{source_tmdb_id}/reject")
     async def reject_episode_mapping(subscription_id: str, source_tmdb_id: int):
         """推翻整个条目的编号对照。应用过的要连覆盖一起退回去。"""
@@ -961,7 +935,7 @@ def create_router(services: Any) -> APIRouter:
         item = _subscription_or_404(subscription_id)
         store = SeasonAliasStore(services.db_conn)
         tmdb_id = int(item["tmdb_id"])
-        seasons = _mapping_seasons(store, tmdb_id, source_tmdb_id, applied=None)
+        seasons = _mapping_seasons(store, tmdb_id, source_tmdb_id)
         if not seasons:
             raise HTTPException(404, "这个条目没有编号对照")
         was_applied = any(
@@ -1026,8 +1000,9 @@ def create_router(services: Any) -> APIRouter:
         """按这个同族条目的编号，算出本订阅的映射。
 
         和「重新探测」是两条路：探测要在剧集组、绝对编号、几个同族条目之间挑一个，
-        所以过 ``decide`` 的三道判据；这里人已经指定了出处，剩下的只是对撞。算完
-        仍要人点「应用到资源库」——``state='active'`` 而 ``applied_at`` 是空的。
+        所以过 ``decide`` 的三道判据；这里人已经指定了出处，剩下的只是对撞。**算完
+        直接生效**：你点这个按钮说的就是「按它的编号来」，再问一遍是把同一个意图拆
+        成两次点击。
 
         每一行都有这个按钮，``duplicate`` 也有：放行说的是「它的资源归不归本订阅」，
         映射说的是「拿它的编号当翻译词典」，两回事。

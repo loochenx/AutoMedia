@@ -229,6 +229,9 @@ test("剧集映射一行一个 TMDB 条目，一个状态、一次点击", async
   await expect(entries.nth(0)).toContainText("已按它的编号翻译");
   await expect(dialog).not.toContainText("发布组第 3 季");
   await expect(dialog).not.toContainText("剧集组第 3 段");
+  // 判得死的算完就生效，没有第二次点击：「应用」二字在这个弹窗里搜不到。
+  await expect(dialog).not.toContainText("应用");
+  await expect(entries.nth(0).getByRole("button", { name: "这是错的" })).toBeVisible();
   await expect(entries.nth(1)).toContainText("将夜合集篇 · 首播 2026-03-01 · 合集篇");
   await expect(entries.nth(1)).toContainText("TMDB 292312 · 共二季 · S01E26/S02E17");
   await expect(entries.nth(1)).toContainText("资源不归本订阅；集号和本订阅对不上，不参与推算");

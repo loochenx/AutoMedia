@@ -123,19 +123,28 @@ export function entryHint(entry: MappingEntry, probed: boolean): string {
  * 底下那些「资源方第 2 季 → TMDB 第 1 季第 53 集起」是词典的内部结构：它由映射
  * 算出来，供翻译时查，人既不需要逐条确认，也不需要知道它拆成了几条。人说的是
  * 一句话——「按这个条目的编号来」——那就该是一行一个状态、一次点击。
+ *
+ * 四种状态里**没有一种是「等你确认」**：判得死的算完就生效，判不死的就是映射
+ * 失败（``unresolved``），出口只有重新映射。
  */
 export function entryMappingState(
   entry: MappingEntry,
-): "none" | "pending" | "applied" | "rejected" {
+): "none" | "unresolved" | "applied" | "rejected" {
   if (!entry.aliases.length) return "none";
   if (entry.aliases.some((alias) => alias.applied)) return "applied";
   if (entry.aliases.every((alias) => alias.state === "rejected")) return "rejected";
-  return "pending";
+  return "unresolved";
+}
+
+/** 没算出来时那句「为什么」。生效了的行不给理由——那又成了让人琢磨的东西。 */
+export function entryReason(entry: MappingEntry): string {
+  const hit = entry.aliases.find((alias) => !alias.applied && alias.reason);
+  return hit?.reason ? `没能算出映射：${hit.reason}` : "";
 }
 
 const MAPPING_STATUS: Record<string, { value: string; label: string }> = {
   applied: { value: "ok", label: "已按它的编号翻译" },
-  pending: { value: "warning", label: "已算出映射，等你应用" },
+  unresolved: { value: "warning", label: "没能算出映射" },
   rejected: { value: "failed", label: "已标记为错误" },
 };
 
@@ -200,9 +209,9 @@ export function mappingSummary(
 ): { tone: "ok" | "warning" | null; text: string } {
   const aliases = data?.aliases || [];
   const siblings = data?.siblings || [];
-  // 「还没对上」排在「等应用」前面：前者要人进去指一个 TMDB 条目，后者只等一次
-  // 点击。库里压着一批翻不动的资源，这是唯一说得出口的理由。数的是条目，不是
-  // 底下那些季号对照——那是词典的内部结构，一个字都不该漏到这一行来。
+  // 「还没对上」排在「没算出来」前面：前者说的是库里压着一批翻不动的资源，后者
+  // 说的是某个条目算不出映射。数的是条目，不是底下那些季号对照——那是词典的内部
+  // 结构，一个字都不该漏到这一行来。
   if ((data?.pendingSeasons?.length || 0) > 0) {
     return { tone: "warning", text: "资源编号还没和 TMDB 对上" };
   }
@@ -213,8 +222,10 @@ export function mappingSummary(
     const owner = alias.sourceTmdbId || null;
     (alias.applied ? appliedSources : sources).add(owner);
   }
-  const pending = [...sources].filter((owner) => !appliedSources.has(owner)).length;
-  if (pending > 0) return { tone: "warning", text: `${pending} 个条目算出了映射，等应用` };
+  const unresolved = [...sources].filter((owner) => !appliedSources.has(owner)).length;
+  if (unresolved > 0) {
+    return { tone: "warning", text: `${unresolved} 个条目没能算出映射` };
+  }
   const family = siblings.length ? `同族 ${siblings.length} 条` : "";
   if (appliedSources.size > 0) {
     return {
@@ -267,21 +278,15 @@ export function EpisodeMappingDialog({
   const empty = entries.length === 1 && !entries[0].aliases.length;
   const pendingSeasons = data?.pendingSeasons || [];
 
-  // 一个条目一次点击。底下拆成几条季号对照是词典的事，人点的是「按它的编号来」。
-  const act = (entry: MappingEntry, verb: "apply" | "reject") => void action.run(async () => {
-    const result = await post<{ wokenTaskCount?: number }>(
-      `/api/v1/subscriptions/${subscriptionId}/episode-mapping/${entry.tmdbId}/${verb}`,
+  // 推翻是人唯一的否决权，也是唯一能撤下一条已生效对照的东西。没有对应的「采信」
+  // ——判得死的算完就生效，判不死的就是失败，没有中间态可以让人一键采信。
+  const reject = (entry: MappingEntry) => void action.run(async () => {
+    const result = await post(
+      `/api/v1/subscriptions/${subscriptionId}/episode-mapping/${entry.tmdbId}/reject`,
     );
     await onChanged();
     return result;
-  }, verb === "reject" ? "已标记为错误" : (result) => {
-    // 应用之后不再等下一轮对账——那批任务当轮就重新选源。数字要报出来，不然
-    // 「应用了到底发生了什么」全靠猜。
-    const woken = result?.wokenTaskCount || 0;
-    return woken
-      ? `已按《${entry.title}》的编号翻译，唤醒了 ${woken} 个等资源的任务`
-      : `已按《${entry.title}》的编号翻译`;
-  });
+  }, "已标记为错误");
 
   // 映射走的是探测那条作业线，所以按钮点完只能说「算起来了」。真正的结论要等
   // 作业跑完、弹窗轮询刷新出那一行才看得到。
@@ -349,28 +354,21 @@ export function EpisodeMappingDialog({
                 <div className="mapping-headline">
                   <strong>{entryTitleLine(entry)}</strong>
                   <p>{entryMeta(entry)}</p>
+                  {entryReason(entry) && <p>{entryReason(entry)}</p>}
                   {entryHint(entry, probed) && <p>{entryHint(entry, probed)}</p>}
                 </div>
                 <div className="candidate-actions">
                   {mapped !== "none" && <Status {...MAPPING_STATUS[mapped]} />}
                   {/* 「映射到订阅」拿它的编号当翻译词典；「放行」说的是它自己的
                       资源归不归本订阅——两回事，所以同名重复条目两个都有。
-                      本订阅那一行没有前者：它的编号就是坐标原点。 */}
-                  {mapped === "pending" && (
-                    <button
-                      className="primary"
-                      disabled={action.busy}
-                      onClick={() => act(entry, "apply")}
-                    >
-                      应用到资源库
-                    </button>
-                  )}
+                      本订阅那一行没有前者：它的编号就是坐标原点，重算只能走标题
+                      旁边的「重新探测」。 */}
                   {mapped !== "none" && mapped !== "rejected" && (
-                    <button disabled={action.busy} onClick={() => act(entry, "reject")}>
+                    <button disabled={action.busy} onClick={() => reject(entry)}>
                       这是错的
                     </button>
                   )}
-                  {entry.role !== "self" && mapped !== "pending" && (
+                  {entry.role !== "self" && (
                     <button disabled={action.busy} onClick={() => mapFrom(entry)}>
                       {mapped === "none" ? "映射到订阅" : "重新映射"}
                     </button>

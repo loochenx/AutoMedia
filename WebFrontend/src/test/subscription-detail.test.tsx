@@ -227,10 +227,10 @@ describe("订阅详情的分集定位", () => {
         { publisherFrom: 1, publisherTo: 59, tmdbSeason: 1, tmdbEpisodeFrom: 107, episodeSpan: 59 },
       ],
       state: "active",
-      applied: false,
+      applied: true,
       source: "tmdb_group",
       summary: "发布组第 3 季 → TMDB 第 1 季第 107 集起（59 集）",
-      reason: "发布日期与播出日期逐条对上，且没有第二个说得通的方案",
+      reason: null,
       basis: "剧集组第 3 段「质子篇」",
       matches: [{ days: 2 }, { days: 1 }, { days: 1 }],
       alternatives: [],
@@ -252,8 +252,8 @@ describe("订阅详情的分集定位", () => {
       posterURL: "https://image.tmdb.org/t/p/w200/sibling.jpg",
     }];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
-      if (String(input).includes("/apply")) {
-        return response({ alias: null, wokenTaskCount: 12, refreshedTaskCount: 0 });
+      if (String(input).includes("/reject")) {
+        return response({ rejectedCount: 1 });
       }
       if (String(input).includes("/season-aliases")) {
         return response({
@@ -290,37 +290,50 @@ describe("订阅详情的分集定位", () => {
     expect(document.body.textContent).not.toContain("TMDB 第 1 季第 107 集起");
     expect(document.body.textContent).not.toContain("剧集组第 3 段");
     expect(document.body.textContent).not.toContain("份资源的发布日期与播出日期");
-    expect(screen.getAllByText("已算出映射，等你应用")).toHaveLength(2);
+    // 算完就生效，没有「等你应用」这一档，界面上也搜不到「应用」二字。
+    expect(screen.getAllByText("已按它的编号翻译")).toHaveLength(2);
+    expect(document.body.textContent).not.toContain("应用");
+    expect(screen.queryByRole("button", { name: "应用到资源库" })).toBeNull();
 
-    fireEvent.click(screen.getAllByRole("button", { name: "应用到资源库" })[0]);
-    // 应用之后不再干等下一轮对账，唤醒了几个任务要报出来。
-    await screen.findByText("已按《将夜 第二季》的编号翻译，唤醒了 12 个等资源的任务");
-    const applied = fetchMock.mock.calls.find(([input]) => String(input).includes("/apply"));
+    fireEvent.click(screen.getAllByRole("button", { name: "这是错的" })[0]);
+    await screen.findByText("已标记为错误");
+    const rejected = fetchMock.mock.calls.find(([input]) => String(input).includes("/reject"));
     // 按条目走，不按季号：路径上那个号是「按谁的编号来」的那个谁。
-    expect(applied?.[0]).toContain("/api/v1/subscriptions/sub-1/episode-mapping/79008/apply");
+    expect(rejected?.[0]).toContain("/api/v1/subscriptions/sub-1/episode-mapping/79008/reject");
   });
 
-  it("一个条目算出多少条对照，界面上都只是那一行的一个状态、一次点击", async () => {
+  it("算不准就是映射失败：摆一句为什么，出口是重新映射", async () => {
     const alias = {
       publisherSeason: 1,
-      sourceTmdbId: null,
+      sourceTmdbId: 326935,
       segments: [
         { publisherFrom: 1, publisherTo: 15, tmdbSeason: 1, tmdbEpisodeFrom: 1, episodeSpan: 15 },
         { publisherFrom: 16, publisherTo: 30, tmdbSeason: 2, tmdbEpisodeFrom: 1, episodeSpan: 15 },
       ],
-      state: "active",
+      state: "pending",
       applied: false,
       source: "tmdb_group",
       summary:
         "发布组第 1 季：第 1–15 集 → TMDB 第 1 季第 1 集起；第 16–30 集 → TMDB 第 2 季第 1 集起",
-      reason: "发布日期与播出日期逐条对上，且没有第二个说得通的方案",
+      reason: "另一个方案也只差 3 天，两个都说得通",
       basis: "集号是全剧连续编号，按 TMDB 2 季的长度顺着排下来",
       matches: [{ days: 1 }, { days: 2 }],
       alternatives: [],
     };
     const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (String(input).includes("/map")) {
+        return response({ jobId: "job-remap" });
+      }
       if (String(input).includes("/season-aliases")) {
-        return response({ aliases: [alias], siblings: [], probe: {} });
+        return response({
+          aliases: [alias],
+          siblings: [{
+            tmdbId: 326935, title: "斩神 第2季", firstAirDate: "2026-01-01",
+            marker: "", state: "blocked", source: "manual", usedForDates: true,
+            seasons: [{ season: 1, episodeCount: 12 }],
+          }],
+          probe: {},
+        });
       }
       return response(detail);
     });
@@ -330,19 +343,19 @@ describe("订阅详情的分集定位", () => {
     await screen.findByText("S02E06");
     await openMapping();
 
-    // 一条对照跨了两个 TMDB 季，是词典自己的事。人说的是「按本订阅的编号来」，
-    // 那就一行、一个状态、一个按钮——拆成几段不该漏到界面上来。
-    await screen.findByText("已算出映射，等你应用");
+    // 算不准是一个失败结论，不是「等你定夺」的中间态：界面上给的是为什么，
+    // 出口是重新映射，没有任何一个按钮请人把它采信下来。
+    await screen.findByText("没能算出映射");
+    await screen.findByText("没能算出映射：另一个方案也只差 3 天，两个都说得通");
+    expect(document.body.textContent).not.toContain("应用");
+    // 底下拆成几段仍旧是词典自己的事，一个字都不该漏到界面上来。
     expect(document.body.textContent).not.toContain(alias.summary);
     expect(document.body.textContent).not.toContain("这一季在 TMDB 上跨了 2 季");
-    expect(screen.getAllByRole("button", { name: "应用到资源库" })).toHaveLength(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "应用到资源库" }));
-    // 一个任务都没唤醒时不报数字——「已唤醒 0 个」只会让人以为出了错。
-    await screen.findByText("已按《将夜 第二季》的编号翻译");
-    const applied = fetchMock.mock.calls.find(([input]) => String(input).includes("/apply"));
-    // 整个条目一起应用：路径上是条目号，不是它底下那些季号里的某一个。
-    expect(applied?.[0]).toContain("/api/v1/subscriptions/sub-1/episode-mapping/79008/apply");
+    fireEvent.click(screen.getByRole("button", { name: "重新映射" }));
+    await screen.findByText("正在按《斩神 第2季》的编号推算映射");
+    const remapped = fetchMock.mock.calls.find(([input]) => String(input).includes("/map"));
+    expect(remapped?.[0]).toContain("/api/v1/subscriptions/sub-1/tmdb-siblings/326935/map");
   });
 
   it("页头收起归档，确认后才发出删除请求", async () => {
@@ -487,7 +500,7 @@ describe("订阅详情的分集定位", () => {
     expect(screen.getByRole("button", { name: "改回不绑" })).toBeInTheDocument();
   });
 
-  it("详情页只留一行描述：要人确认时才是警示色", async () => {
+  it("详情页只留一行描述：有条目没能算出映射时才是警示色", async () => {
     const pending = {
       publisherSeason: 3, sourceTmdbId: null, segments: [], state: "pending",
       applied: false, source: "tmdb_group", summary: "发布组第 3 季 → TMDB 第 1 季第 107 集起",
@@ -505,7 +518,7 @@ describe("订阅详情的分集定位", () => {
     vi.stubGlobal("fetch", overview([pending]));
     const { container } = renderPage("/subscriptions/sub-1");
     // 数的是条目，不是它底下拆出来的季号对照——那是词典的内部结构。
-    expect(await screen.findByText("1 个条目算出了映射，等应用")).toHaveClass("status-warning");
+    expect(await screen.findByText("1 个条目没能算出映射")).toHaveClass("status-warning");
     // 正文里不再有这两块，它们整个搬进了弹窗。
     expect(container.querySelector(".mapping-entry")).toBeNull();
 
@@ -513,12 +526,12 @@ describe("订阅详情的分集定位", () => {
     vi.stubGlobal("fetch", overview([{ ...pending, applied: true }]));
     renderPage("/subscriptions/sub-1");
     expect(await screen.findByText("已按 1 个条目翻译")).toBeInTheDocument();
-    expect(screen.queryByText("1 个条目算出了映射，等应用")).toBeNull();
+    expect(screen.queryByText("1 个条目没能算出映射")).toBeNull();
   });
 
   it("有翻不动的资源编号时，详情那一行先说这件事", async () => {
-    // 「还没对上」排在「等应用」前面：前者要人进弹窗指一个 TMDB 条目，后者只等
-    // 一次点击。库里压着一批翻不动的资源，这是唯一说得出口的理由。
+    // 「还没对上」排在「没算出来」前面：前者说的是库里压着一批翻不动的资源，
+    // 要人进弹窗指一个条目；后者说的是某一个条目算不出映射。
     const pending = {
       publisherSeason: 3, sourceTmdbId: null, segments: [], state: "pending",
       applied: false, source: "tmdb_group", summary: "发布组第 3 季 → TMDB 第 1 季第 107 集起",

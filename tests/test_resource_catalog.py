@@ -1791,7 +1791,6 @@ def test_an_observed_season_reaches_the_subscription_through_the_mapping(tmp_pat
         "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段「质子篇」"),
         "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
     })
-    store.set_applied(107371, 3, True)
 
     # 还没观测之前，这份包自称第 1 季，对照根本轮不到它头上。
     assert catalog.classify_for_subscription(subscription) == 1
@@ -2083,11 +2082,8 @@ def test_an_applied_alias_lets_the_subscription_find_the_season_it_asked_for(tmp
         "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段「质子篇」"),
         "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
     })
-    # 判定归判定：还没点「应用」之前，覆盖一个字节都不动。
-    assert catalog.classify_for_subscription(subscription) == 0
+    # 判得死就当场生效，没有「算出来了却翻不动」这一档。
     assert catalog.unmapped_publisher_seasons(subscription) == []
-
-    store.set_applied(107371, 3, True)
     assert catalog.classify_for_subscription(subscription) == 1
     assert catalog.structured_search(107371, "tv", 1, 107)
     assert catalog.structured_search(107371, "tv", 1, 122)
@@ -2102,14 +2098,14 @@ def test_an_applied_alias_lets_the_subscription_find_the_season_it_asked_for(tmp
     assert reasons["aliasedSeasons"] == [3]
 
 
-def test_a_computed_but_unapplied_alias_still_counts_as_not_translated(tmp_path):
-    """算出来没人点的对照，一条资源都翻不动——那正是最该请人来看的一档。
+def test_a_mapping_that_could_not_be_computed_still_counts_as_not_translated(tmp_path):
+    """算不准的对照留在库里，可一条资源都翻不动——闸不能因为「算过了」就撤。
 
     ``unmapped_publisher_seasons`` 问的是「这一季**有没有** ``season_alias``
-    行」，它是给探测排队用的：行一没就该重新排队，口径不能动。可 2026-09 生产上
-    11 部剧照它一算全是 ``[]``——《沧元图》的两条对照算出来了没人点，于是被判成
-    「已知，没问题」，而 ``translate_groups`` 只认**已应用**的那些，它第 2/3 季的
-    资源仍旧一条都翻不动。详情页那一行照旧的信号做，等于白做。
+    行」，它是给探测排队用的：行一没就该重新排队，口径不能动。算不准的那一行
+    照旧留着（否则每天白探一次 TMDB），于是它一算就是 ``[]``——而
+    ``translate_groups`` 只认生效的那些，这一季的资源仍旧一条都翻不动。
+    转存前那道闸读的必须是后一个判据。
     """
 
     connection = database(tmp_path)
@@ -2128,15 +2124,17 @@ def test_a_computed_but_unapplied_alias_still_counts_as_not_translated(tmp_path)
     assert catalog.pending_season_resource_count(subscription, [2]) == 1
 
     store = SeasonAliasStore(connection)
-    store.record(202020, 2, {
+    decision = {
         "candidate": AliasCandidate.plain(1, 52, 54, "同族条目的日期对撞"),
-        "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
-    })
-    # 旧信号在这里就闭嘴了——有行就算已知。新信号还在喊，因为翻译确实没生效。
+        "state": "pending", "reason": "另一个方案也只差 3 天", "matches": [],
+        "alternatives": [],
+    }
+    store.record(202020, 2, decision)
+    # 排队口径在这里就闭嘴了——有行就算已知。闸还举着，因为翻译确实没生效。
     assert catalog.unmapped_publisher_seasons(subscription) == []
     assert catalog.pending_publisher_seasons(subscription) == [2]
 
-    store.set_applied(202020, 2, True)
+    store.record(202020, 2, {**decision, "state": "active", "reason": "日期逐条对上"})
     assert catalog.pending_publisher_seasons(subscription) == []
     # 条数只管数，「还没对上的是哪几季」由上面那个判据说了算——两处同源，不会
     # 出现「这里说有 10 条、那里说一条没有」。
@@ -2283,6 +2281,7 @@ def test_v61_scrubs_the_share_links_already_written_into_the_evidence(tmp_path):
             {"title": "一念永恒S03E59+遮天119", "publisherEpisode": 59, "days": 1},
         ],
     })
+    before = connection.execute("SELECT applied_at FROM season_alias").fetchone()
     with connection:
         connection.execute(
             "DELETE FROM schema_migration WHERE version = ?", (V61_VERSION,)
@@ -2295,11 +2294,12 @@ def test_v61_scrubs_the_share_links_already_written_into_the_evidence(tmp_path):
     assert [match["title"] for match in evidence["matches"]] == [
         "一念永恒 S03E49", "一念永恒S03E59+遮天119",
     ]
-    # 判定本身一个字不动。
+    # 判定本身一个字不动，生效时间也不动。
     row = connection.execute(
         "SELECT state, episode_offset, applied_at FROM season_alias"
     ).fetchone()
-    assert (row["state"], row["episode_offset"], row["applied_at"]) == ("active", 106, None)
+    assert (row["state"], row["episode_offset"]) == ("active", 106)
+    assert row["applied_at"] == before["applied_at"] is not None
 
 
 def test_an_episode_number_past_the_end_of_the_tmdb_season_asks_for_a_mapping(tmp_path):
@@ -2362,7 +2362,6 @@ def test_a_publisher_season_that_spans_two_tmdb_seasons_splits_the_coverage(tmp_
         ),
         "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
     })
-    store.set_applied(259231, 1, True)
 
     assert catalog.classify_for_subscription(subscription) == 1
     assert catalog.structured_search(259231, "tv", 2, 1)

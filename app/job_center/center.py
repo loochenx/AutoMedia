@@ -2716,6 +2716,25 @@ class JobCenter:
             await asyncio.sleep(0)
         return candidates
 
+    def _alias_took_effect(self, subscription: Dict[str, Any]) -> Tuple[int, int]:
+        """对照刚生效（或刚被新证据撤回），资源库和等资源的任务当轮就跟上。
+
+        从前这个作业只写判定、不碰 ``applied_at``，所以什么都不用做。现在判得死的
+        当场生效，覆盖跟着变，那批任务等的就是这一下——没有理由让人再干等一个调度
+        周期。
+
+        ``season`` 传 ``None``：对照里那个季号是**资源方**写的，和
+        ``pipeline_task.season``（TMDB 坐标）不是一套编号，拿它去过滤一条都唤不醒。
+        WHERE 只认 ``waiting_resource``，``failed`` 的任务一条不动。
+        """
+
+        self.pipeline.resources.classify_for_subscription(subscription)
+        woken = self.pipeline.store.wake_waiting_resources(
+            int(subscription["tmdb_id"]), "tv",
+        )
+        refreshed = self.pipeline.refresh_awaiting_selection_candidates(subscription)
+        return woken, refreshed
+
     async def _season_alias_probe(self, job: Dict[str, Any]) -> None:
         """发布组说的那个季号，在 TMDB 上是第几季第几集起。
 
@@ -2726,8 +2745,9 @@ class JobCenter:
         一个发布组季号算出来可能是好几段：发布组把整部剧当第一季、集号一路连续
         排下去时，第 1–15 集在 TMDB 第 1 季，第 16 集起就是第 2 季了。
 
-        算出来只是判定。``applied_at`` 仍是空的，资源库覆盖一个字节都不动，
-        等人在订阅详情页的「更多 → 剧集映射」里点「应用到资源库」。
+        判得死的**当场生效**——那一档的定义就是「没有第二个说得通的方案」，再要人
+        点一次确认，等于把已经做出的判断作废。判不死的记成「没能算出映射」，覆盖一
+        个字节不动，出口只有重新映射。
         """
 
         tmdb = self.pipeline.tmdb
@@ -2804,6 +2824,7 @@ class JobCenter:
                         episode["air_date"]
                     )
         siblings = await self._sibling_candidates(job, tmdb_id, air_dates)
+        before = set(aliases.applied_map(tmdb_id))
         decided = 0
         for index, season in enumerate(targets, 1):
             self._checkpoint(job["id"])
@@ -2821,9 +2842,17 @@ class JobCenter:
                 job["id"], "tmdb", f"已对照资源第 {season} 季", index, len(targets),
             )
             await asyncio.sleep(0)
+        # 生效的季号变了才重新分类：这一轮可能一条都没判死，也可能把上一轮自动生效
+        # 的行按新证据撤了回来——两种都要让资源库跟着重算。
+        woken = 0
+        if set(aliases.applied_map(tmdb_id)) != before:
+            woken, _ = self._alias_took_effect(subscription)
+        unresolved = len(targets) - decided
         self.store.finish(
             job["id"], "succeeded",
-            f"{decided}/{len(targets)} 个资源季号得出对照方案，等待应用",
+            f"{decided}/{len(targets)} 个资源季号算出映射并已生效"
+            + (f"，{unresolved} 个没能算出" if unresolved else "")
+            + (f"；唤醒了 {woken} 个等资源的任务" if woken else ""),
         )
 
     async def _all_episodes(self, tmdb_id: int) -> List[Dict[str, Any]]:
@@ -2859,9 +2888,9 @@ class JobCenter:
         两集就是同一集，那是 TMDB 自己的两份记录在互相印证。``score_candidates``
         仍跑一次，但只当摆出来的佐证，不当判据。
 
-        算出来仍旧 ``state='active'`` 而 ``applied_at`` 为空：资源库覆盖一个字节
-        都不动，等人再点一次「应用到资源库」。已经被人应用或否决的季号一个不碰
-        （``record`` 自己也守着这条，这里先跳掉只是为了把话说清楚）。
+        **算完直接生效。** 你点「映射到订阅」时说的就是「按它的编号来」，算完再问
+        一遍「真要按它的编号来吗」，是把同一个意图拆成两次点击。已经被人应用或否决
+        的季号一个不碰（``record`` 自己也守着这条，这里先跳掉只是为了把话说清楚）。
         """
 
         tmdb = self.pipeline.tmdb
@@ -2912,16 +2941,20 @@ class JobCenter:
                           f"映射，播出日期逐集对撞得出",
                 "matches": scored[0]["matches"] if scored else [],
                 "alternatives": [],
-            })
+            }, applied_by="user")
             recorded += 1
             self.store.progress(
                 job["id"], "tmdb", f"已映射资源第 {season} 季", index, len(usable),
             )
             await asyncio.sleep(0)
         skipped = len(usable) - recorded
+        woken = 0
+        if recorded:
+            woken, _ = self._alias_took_effect(subscription)
         self.store.finish(
             job["id"], "succeeded",
-            f"已按《{title}》的编号算出 {recorded} 个季号的映射，等待应用"
+            f"已按《{title}》的编号翻译资源库，{recorded} 个季号的映射已生效"
+            + (f"，唤醒了 {woken} 个等资源的任务" if woken else "")
             + (f"；另有 {skipped} 个季号你已处理过，未覆盖" if skipped else ""),
         )
 

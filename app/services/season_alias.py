@@ -16,8 +16,13 @@
 剧集组本身不能盲信——沧元图有两组是空的，遮天的「年番」组停在 E157 而文件已经到
 E179。
 
-判定归判定，应用归应用：算出来的映射即使够硬也只写 ``state='active'``，
-``applied_at`` 仍是空的，资源库覆盖一个字节都不动，等人点「应用到资源库」。
+**判得死就直接生效。** ``decide`` 给出 ``active`` 的条件就是「每条证据都在 7 天内，
+且没有第二个说得通的方案」——那句话的意思正是「不需要人再判断」，所以 ``record`` 连
+``applied_at`` 一起写。判不死的记成 ``pending``：它是一个**失败结论**，不是等人点头
+的中间态，覆盖一个字节都不动，出口只有重新映射。
+
+护栏认的是**人的决定**（``applied_by='user'`` 或 ``rejected``），不是「谁先写的」。
+机器自己的判定必须能被新证据刷新，否则「重新映射」在最需要它的时候失灵。
 """
 
 from __future__ import annotations
@@ -649,8 +654,18 @@ class SeasonAliasStore:
         decision: Dict[str, Any],
         media_kind: str = "tv",
         source: str = "tmdb_group",
+        applied_by: str = "auto",
     ) -> List[Dict[str, Any]]:
-        """写下判定结果，一段一行。**已经被人处理过的不覆盖**——人说了算。"""
+        """写下判定结果，一段一行。**人处理过的不覆盖**——人说了算。
+
+        判定是 ``active`` 就连 ``applied_at`` 一起写，当场生效：那一档的定义就是
+        「没有第二个说得通的方案」，判完再问一遍人，等于把已经做出的判断作废。
+        ``pending`` 两列都留空——**包括把上一轮自动生效的行撤回**，编号又说不准了，
+        资源库的覆盖就该跟着退回去。
+
+        ``applied_by`` 记的是谁决定的：``user`` 是人指着一个 TMDB 条目说「按它来」，
+        ``auto`` 是判据自己判死的。护栏只认前者，所以机器的判定可以被新证据刷新。
+        """
 
         candidate: AliasCandidate = decision["candidate"]
         now = datetime.now().isoformat()
@@ -661,8 +676,15 @@ class SeasonAliasStore:
             "alternatives": decision["alternatives"],
         }, ensure_ascii=False)
         existing = self.segments_for(tmdb_id, publisher_season, media_kind)
-        if any(row["applied_at"] or row["state"] == "rejected" for row in existing):
+        # 护栏认人的决定，不认「谁先写的」：``rejected`` 是人的否决，
+        # ``applied_by='user'`` 是人指定的出处。自动生效的行不在其中——它得让位给
+        # 新证据，那正是「重新映射」这条出口能走通的前提。
+        if any(
+            row["state"] == "rejected" or row["applied_by"] == "user"
+            for row in existing
+        ):
             return existing
+        applied = now if decision["state"] == "active" else None
         created = {int(row["publisher_episode_from"]): row for row in existing}
         with self.conn:
             # 分段数可能变（原来一段，重判之后跨了三季），整季重写最省心。
@@ -678,8 +700,8 @@ class SeasonAliasStore:
                        (id, tmdb_id, media_kind, publisher_season,
                         publisher_episode_from, tmdb_season, episode_offset,
                         episode_span, state, source, source_tmdb_id,
-                        evidence_json, created_at, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        evidence_json, applied_at, applied_by, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         str(previous["id"]) if previous else str(uuid.uuid4()),
                         int(tmdb_id), media_kind, int(publisher_season),
@@ -688,27 +710,10 @@ class SeasonAliasStore:
                         decision["state"],
                         "tmdb_sibling" if candidate.source_tmdb_id else source,
                         candidate.source_tmdb_id, evidence,
+                        applied, applied_by if applied else None,
                         str(previous["created_at"]) if previous else now, now,
                     ),
                 )
-        return self.segments_for(tmdb_id, publisher_season, media_kind)
-
-    def set_applied(
-        self, tmdb_id: int, publisher_season: int, applied: bool, media_kind: str = "tv"
-    ) -> List[Dict[str, Any]]:
-        """整季一起应用或撤回——半截生效的对照只会把覆盖写成一半。"""
-
-        now = datetime.now().isoformat()
-        with self.conn:
-            self.conn.execute(
-                """UPDATE season_alias
-                      SET applied_at = ?, state = ?, updated_at = ?
-                    WHERE tmdb_id = ? AND media_kind = ? AND publisher_season = ?""",
-                (
-                    now if applied else None, "active" if applied else "pending", now,
-                    int(tmdb_id), media_kind, int(publisher_season),
-                ),
-            )
         return self.segments_for(tmdb_id, publisher_season, media_kind)
 
     def reject(
@@ -720,7 +725,7 @@ class SeasonAliasStore:
         with self.conn:
             self.conn.execute(
                 """UPDATE season_alias SET state = 'rejected', applied_at = NULL,
-                       updated_at = ?
+                       applied_by = NULL, updated_at = ?
                     WHERE tmdb_id = ? AND media_kind = ? AND publisher_season = ?""",
                 (now, int(tmdb_id), media_kind, int(publisher_season)),
             )

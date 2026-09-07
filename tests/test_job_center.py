@@ -2879,11 +2879,20 @@ def test_a_running_task_is_not_reported_as_waiting_for_a_retry(tmp_path):
     assert projected(22, state="completed", next_run_at=later) == "completed"
 
 
+def _alias_pipeline(connection, **fields):
+    """探测作业跑完会重新分类、唤醒等资源的任务——假 pipeline 得接得住这两下。"""
+
+    return SimpleNamespace(
+        store=PipelineStore(connection), config=AppConfig(),
+        refresh_awaiting_selection_candidates=lambda subscription, **_: 0,
+        **fields,
+    )
+
+
 def test_the_season_alias_probe_lets_the_dates_pick_the_offset(tmp_path):
     """发布组的「第 3 季」是 TMDB 的第 107 集起——候选来自剧集组，判据是日期。
 
-    算出来只是判定：``applied_at`` 仍是空的，资源库覆盖一个字节都不动，等人
-    在订阅详情页点「应用到资源库」。
+    判得死就当场生效：``applied_at`` 跟着写上，资源库的覆盖当轮就跟着重算。
     """
 
     connection = database(tmp_path)
@@ -2931,9 +2940,7 @@ def test_the_season_alias_probe_lets_the_dates_pick_the_offset(tmp_path):
         # 搜不到同族条目：这部剧的候选只能来自它自己的剧集组。
         search_tv=AsyncMock(return_value=[]),
     )
-    pipeline = SimpleNamespace(
-        subscription_repo=repo, resources=resources, tmdb=tmdb, config=AppConfig(),
-    )
+    pipeline = _alias_pipeline(connection, subscription_repo=repo, resources=resources, tmdb=tmdb)
     center = JobCenter(connection, pipeline, SimpleNamespace())
     job = center.enqueue_season_alias_probe(subscription["id"], "manual")
     asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
@@ -2944,9 +2951,10 @@ def test_the_season_alias_probe_lets_the_dates_pick_the_offset(tmp_path):
     assert aliases[0]["episode_offset"] == 106
     assert aliases[0]["episode_span"] == 59
     assert aliases[0]["state"] == "active"
-    # 判定不等于应用：没人点过，覆盖就不动。
-    assert aliases[0]["applied_at"] is None
-    assert SeasonAliasStore(connection).applied_map(107371) == {}
+    # 判得死就当场生效：``decide`` 说的「没有第二个说得通的方案」就是「不用再问人」。
+    assert aliases[0]["applied_at"] is not None
+    assert aliases[0]["applied_by"] == "auto"
+    assert SeasonAliasStore(connection).applied_map(107371)[3][0]["episode_offset"] == 106
     assert center.store.get(job["jobId"])["state"] == "succeeded"
     assert "season_alias_probe" in LANE_KINDS["resources"]
 
@@ -3001,9 +3009,8 @@ def test_mapping_from_a_named_sibling_skips_the_three_judgements(tmp_path):
         media_details=AsyncMock(side_effect=media_details),
         season_episodes=AsyncMock(side_effect=season_episodes),
     )
-    pipeline = SimpleNamespace(
-        subscription_repo=repo, resources=ResourceCatalog(connection),
-        tmdb=tmdb, config=AppConfig(),
+    pipeline = _alias_pipeline(
+        connection, subscription_repo=repo, resources=ResourceCatalog(connection), tmdb=tmdb,
     )
     center = JobCenter(connection, pipeline, SimpleNamespace())
     job = center.enqueue_season_alias_probe(
@@ -3021,8 +3028,9 @@ def test_mapping_from_a_named_sibling_skips_the_three_judgements(tmp_path):
     assert [row["episode_offset"] for row in aliases] == [52, 106, 165]
     assert {row["source"] for row in aliases} == {"tmdb_sibling"}
     assert {row["source_tmdb_id"] for row in aliases} == {331477}
-    # 算出来仍要人点：``applied_at`` 是空的，资源库覆盖一个字节都不动。
-    assert all(row["applied_at"] is None for row in aliases)
+    # 你点这个按钮说的就是「按它的编号来」，算完当场生效，不再问第二遍。
+    assert all(row["applied_at"] is not None for row in aliases)
+    assert all(row["applied_by"] == "user" for row in aliases)
     assert all(row["state"] == "active" for row in aliases)
     assert center.store.get(job["jobId"])["state"] == "succeeded"
 
@@ -3042,8 +3050,7 @@ def test_mapping_from_a_sibling_leaves_what_a_person_already_settled(tmp_path):
     aliases.record(107371, 2, {
         "candidate": AliasCandidate.plain(1, 999, 54, "人自己定的"),
         "state": "active", "reason": "人定的", "matches": [], "alternatives": [],
-    })
-    aliases.set_applied(107371, 2, True)
+    }, applied_by="user")
     air = {
         number: (datetime(2020, 8, 12) + timedelta(days=7 * (number - 1))).date().isoformat()
         for number in range(1, 201)
@@ -3078,9 +3085,8 @@ def test_mapping_from_a_sibling_leaves_what_a_person_already_settled(tmp_path):
         media_details=AsyncMock(side_effect=media_details),
         season_episodes=AsyncMock(side_effect=season_episodes),
     )
-    pipeline = SimpleNamespace(
-        subscription_repo=repo, resources=ResourceCatalog(connection),
-        tmdb=tmdb, config=AppConfig(),
+    pipeline = _alias_pipeline(
+        connection, subscription_repo=repo, resources=ResourceCatalog(connection), tmdb=tmdb,
     )
     center = JobCenter(connection, pipeline, SimpleNamespace())
     job = center.enqueue_season_alias_probe(
@@ -3142,9 +3148,7 @@ def test_the_season_alias_probe_also_fires_when_the_episode_number_overshoots(tm
         season_episodes=season_episodes,
         search_tv=AsyncMock(return_value=[]),
     )
-    pipeline = SimpleNamespace(
-        subscription_repo=repo, resources=resources, tmdb=tmdb, config=AppConfig(),
-    )
+    pipeline = _alias_pipeline(connection, subscription_repo=repo, resources=resources, tmdb=tmdb)
     center = JobCenter(connection, pipeline, SimpleNamespace())
     job = center.enqueue_season_alias_probe(subscription["id"], "manual")
     asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
@@ -3155,8 +3159,9 @@ def test_the_season_alias_probe_also_fires_when_the_episode_number_overshoots(tm
          row["episode_offset"], row["episode_span"], row["state"])
         for row in aliases
     ] == [(1, 1, 1, 0, 15, "active"), (1, 16, 2, -15, 15, "active")]
-    # 判定不等于应用：没人点过，覆盖就不动。
-    assert all(row["applied_at"] is None for row in aliases)
+    # 生效是整季一起的：半截生效等于把覆盖写成一半。
+    assert all(row["applied_at"] is not None for row in aliases)
+    assert len(SeasonAliasStore(connection).applied_map(259231)[1]) == 2
     assert center.store.get(job["jobId"])["state"] == "succeeded"
 
 
@@ -3220,9 +3225,9 @@ def test_a_sibling_tmdb_entry_supplies_the_offset_the_episode_groups_could_not(t
     }
     sibling_air = {number: air[15 + number] for number in range(1, 13)}
     subscription, resources = _zhanshen_subscription(connection, (3, 7), air)
-    pipeline = SimpleNamespace(
-        subscription_repo=SubscriptionRepo(connection), resources=resources,
-        tmdb=_zhanshen_tmdb(air, sibling_air), config=AppConfig(),
+    pipeline = _alias_pipeline(
+        connection, subscription_repo=SubscriptionRepo(connection), resources=resources,
+        tmdb=_zhanshen_tmdb(air, sibling_air),
     )
     center = JobCenter(connection, pipeline, SimpleNamespace())
     job = center.enqueue_season_alias_probe(subscription["id"], "manual")
@@ -3234,7 +3239,9 @@ def test_a_sibling_tmdb_entry_supplies_the_offset_the_episode_groups_could_not(t
          row["episode_span"], row["state"], row["source"], row["source_tmdb_id"])
         for row in aliases
     ] == [(2, 1, 15, 12, "active", "tmdb_sibling", 326935)]
-    assert all(row["applied_at"] is None for row in aliases)
+    # 自动挑中的同族候选也是机器判的，记 ``auto``——人指的那种才钉死不给覆盖。
+    assert all(row["applied_at"] is not None for row in aliases)
+    assert all(row["applied_by"] == "auto" for row in aliases)
     assert "《斩神 第2季》(326935)" in json.loads(aliases[0]["evidence_json"])["label"]
 
     # 名单默认不绑：发现一个兄弟不等于授权它往订阅里塞集号。
@@ -3263,9 +3270,9 @@ def test_the_probe_builds_the_sibling_list_even_with_no_season_to_translate(tmp_
         "pansou", "斩神之凡尘神域 S01E05", "https://115cdn.com/s/zhanshen-plain",
         source_key="pansou:zhanshen-plain", published_at=f"{air[5]}T10:00:00",
     )
-    pipeline = SimpleNamespace(
-        subscription_repo=SubscriptionRepo(connection), resources=resources,
-        tmdb=_zhanshen_tmdb(air, {}), config=AppConfig(),
+    pipeline = _alias_pipeline(
+        connection, subscription_repo=SubscriptionRepo(connection), resources=resources,
+        tmdb=_zhanshen_tmdb(air, {}),
     )
     center = JobCenter(connection, pipeline, SimpleNamespace())
     job = center.enqueue_season_alias_probe(subscription["id"], "manual")
