@@ -1,3 +1,8 @@
+# 四条线并行。它们互不依赖：后端不碰 node_modules，前端不碰 .venv，Dockerfile 是
+# 自包含的 multi-stage（自己 npm ci + build），e2e 只要一份构建产物。
+#
+# 私有仓库按每个 job 的墙钟累加计费，所以并行不多花钱——总工作量没变，只是多几次
+# checkout。省下的是**人等的时间**：串起来 7 分 18 秒，摊开只剩最长的那条线。
 name: CI
 
 on:
@@ -5,7 +10,7 @@ on:
   pull_request:
 
 jobs:
-  quality:
+  backend:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -13,19 +18,76 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      # 整个 .venv 一起缓存，不只是 pip 的下载缓存：requirements-dev.txt 是带 hash
+      # 的锁文件，内容没变就一定是同一套包，重装一遍纯属仪式。
+      - uses: actions/cache@v4
+        id: venv
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-py312-${{ hashFiles('requirements-dev.txt') }}
+      - if: steps.venv.outputs.cache-hit != 'true'
+        run: python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+      # mypy 增量缓存。key 带上源码 hash 是为了改完代码能存新的一份，restore-keys
+      # 让它退回上一次的——增量检查要的就是那份旧的。
+      - uses: actions/cache@v4
+        with:
+          path: .mypy_cache
+          key: mypy-${{ runner.os }}-${{ hashFiles('app/**/*.py') }}
+          restore-keys: mypy-${{ runner.os }}-
+      - run: bash tools/check.sh backend
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: WebFrontend/package-lock.json
-      - run: python -m venv .venv
-      - run: .venv/bin/pip install -r requirements-dev.txt
       - run: npm ci
         working-directory: WebFrontend
-      - run: bash tools/check.sh
-      - run: npx playwright install --with-deps chromium
+      - run: bash tools/check.sh frontend
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: WebFrontend/package-lock.json
+      - run: npm ci
+        working-directory: WebFrontend
+      # 浏览器二进制按 playwright 的版本缓存。命中时仍要装系统库——缓存的是
+      # ~/.cache 里的 chromium，不是 runner 上的 .so。
+      - uses: actions/cache@v4
+        id: browsers
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('WebFrontend/package-lock.json') }}
+      - if: steps.browsers.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+        working-directory: WebFrontend
+      - if: steps.browsers.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
         working-directory: WebFrontend
       - run: npm run test:e2e
         working-directory: WebFrontend
-      - run: docker build -t mediaauto:ci .
-      - run: MEDIAAUTO_ADMIN_PASSWORD=check-only-password docker compose config --quiet
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          tags: mediaauto:ci
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - run: bash tools/check.sh compose
+        env:
+          MEDIAAUTO_ADMIN_PASSWORD: check-only-password

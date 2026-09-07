@@ -10,7 +10,15 @@ MediaAuto：自托管媒体订阅与自动入库服务。FastAPI + SQLite(WAL) +
 ./tools/check.sh
 ```
 
-这是唯一的完整质量门禁（CI 也跑它）：Shell 语法 → Ruff → Mypy → Pytest(覆盖率 ≥80%) → Vitest → 前端生产构建 → Docker Compose 校验。**它要求 `.venv` 存在且必须是 Python 3.12**，否则直接退出。
+这是唯一的完整质量门禁：Shell 语法 → Ruff → Mypy → Pytest(覆盖率 ≥80%) → Vitest → 前端生产构建 → Docker Compose 校验。**它要求 `.venv` 存在且必须是 Python 3.12**，否则直接退出。
+
+它可以按段跑，CI 的四条并行线各跑一段（跑的是同一个脚本的同一段，不会和本地漂移）：
+
+```bash
+./tools/check.sh backend    # shell 语法 + ruff + mypy + pytest；frontend / compose 同理
+```
+
+Pytest 走 `-n auto --dist loadfile`（pytest-xdist）。按文件切分是必须的：`tests/conftest.py` 在**导入时**就给每个进程开了各自的临时数据目录。
 
 单项命令：
 
@@ -26,7 +34,7 @@ MediaAuto：自托管媒体订阅与自动入库服务。FastAPI + SQLite(WAL) +
 npm --prefix WebFrontend run test -- src/test/resources-page.test.tsx
 ```
 
-E2E（Playwright，只在 CI 单独跑，不在 check.sh 内）：
+E2E（Playwright，CI 上是独立一条线，不在 check.sh 内）。它跑的是**构建产物**（`vite preview`），不是 dev server——dev server 每来一个请求现编一次，多 worker 时编译自己成了瓶颈：
 
 ```bash
 npm --prefix WebFrontend run test:e2e
