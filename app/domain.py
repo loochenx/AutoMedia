@@ -551,6 +551,11 @@ class ResourceWorkCoverage:
 
     title: str
     coverage_groups: Tuple[ResourceCoverageGroup, ...]
+    # 这一段自己的季号是不是系统填出来的。顶层那一列按段取或，回答的是「整条
+    # 标题里有没有可疑的季号」；转存前要决定花不花这几个 GB 时问的是另一件事:
+    # 「我要转的这一段可不可信」——``一念永恒S03E59+遮天119`` 里遮天没写季号，
+    # 一念永恒那段却写着 S03，两段不该共担一个答案。
+    season_guessed: bool = False
 
 
 @dataclass(frozen=True)
@@ -954,7 +959,9 @@ def parse_resource_structure(value: str) -> ResourceStructure:
         whole = _parse_one_work(value)
         return replace(
             whole,
-            works=(ResourceWorkCoverage(whole.title, whole.coverage_groups),),
+            works=(ResourceWorkCoverage(
+                whole.title, whole.coverage_groups, whole.season_guessed,
+            ),),
         )
     parsed = [_read_work_segment(segment) for segment in segments]
     named = [
@@ -966,7 +973,9 @@ def parse_resource_structure(value: str) -> ResourceStructure:
         whole = _parse_one_work(value)
         return replace(
             whole,
-            works=(ResourceWorkCoverage(whole.title, whole.coverage_groups),),
+            works=(ResourceWorkCoverage(
+                whole.title, whole.coverage_groups, whole.season_guessed,
+            ),),
         )
     # 顶层各列描述的是「第一部作品」——第一段若连集号都没有（``4K+沧元图S02E63
     # +灵笼S02E09``），就退到第一段说得出集号的，免得整条资源的覆盖凭空消失。
@@ -974,7 +983,9 @@ def parse_resource_structure(value: str) -> ResourceStructure:
     return replace(
         head,
         works=tuple(
-            ResourceWorkCoverage(structure.title, structure.coverage_groups)
+            ResourceWorkCoverage(
+                structure.title, structure.coverage_groups, structure.season_guessed,
+            )
             for structure in parsed
         ),
         # 顶层这一列的意思是「这条标题里有没有凭空造出来的季号」，所以按段取或：

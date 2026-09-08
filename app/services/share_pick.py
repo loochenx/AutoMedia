@@ -14,6 +14,7 @@ without a network or a share.
 import os
 import re
 import unicodedata
+from functools import lru_cache
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.services.organizer import VIDEO_EXTENSIONS, _quality_tokens, _wins
@@ -46,10 +47,41 @@ SHARE_WALK_NOTES = {
 }
 
 
+@lru_cache(maxsize=1)
+def _simplifier() -> Any:
+    """繁体折成简体的转换器。词典加载很贵，一个进程只建一次。
+
+    装不上或建不起来就返回 ``None``，挑集照旧按原样比——认不出繁体是退步，
+    因此打不开词典而整个挑不动是更大的退步。
+    """
+
+    try:
+        from opencc import OpenCC
+    except ImportError:  # pragma: no cover - 和 resource_catalog 同一个兜底
+        return None
+    try:
+        return OpenCC("t2s")
+    except Exception:  # pragma: no cover - 词典缺失不该拖垮挑集
+        return None
+
+
+@lru_cache(maxsize=8192)
 def normalize(value: str) -> str:
-    """Fold a name down to what two spellings of the same title share."""
+    """Fold a name down to what two spellings of the same title share.
+
+    分享里的文件名写繁体、订阅标题写简体是常事——``一念永恆 S03E59.mp4`` 对
+    ``一念永恒``，差的就是一个字。两边都折成简体再比；纯简体折过之后还是自己。
+    """
+
     folded = unicodedata.normalize("NFKC", str(value or "")).casefold()
-    return _PUNCTUATION_RE.sub("", folded)
+    stripped = _PUNCTUATION_RE.sub("", folded)
+    converter = _simplifier()
+    if converter is None:
+        return stripped
+    try:
+        return str(converter.convert(stripped))
+    except Exception:  # pragma: no cover - 转换失败就按原样比
+        return stripped
 
 
 def names_work(value: str, titles: Sequence[str]) -> bool:
@@ -243,11 +275,16 @@ def coverage_from_names(
 
     seasons: Dict[int, List[int]] = {}
     unnumbered = 0
+    other_work = 0
     for value in names:
         name = str(value or "")
         if not _is_video(name):
             continue
         if titles and not names_work(name, titles):
+            # 一个分享装两部剧是常事，别人的季号不能替这部剧作证。数一笔：
+            # 「包里的视频都不是这部剧」和「名字里读不出季集」是两回事，
+            # 停下来问人的时候，人要看的正是这个区别。
+            other_work += 1
             continue
         span = episode_span(name)
         if span is None:
@@ -262,6 +299,8 @@ def coverage_from_names(
     if not seasons:
         if unnumbered:
             return None, f"包里 {unnumbered} 个文件写了集号但没写季号"
+        if other_work:
+            return None, f"包里 {other_work} 个视频文件，名字都不是这部剧"
         return None, "包里没有认得出季集的视频文件"
     if len(seasons) > 1:
         listed = "、".join(f"第 {season} 季" for season in sorted(seasons))

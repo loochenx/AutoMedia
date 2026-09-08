@@ -3462,3 +3462,42 @@ def test_a_pack_the_alias_explains_is_not_reported_as_the_wrong_season(tmp_path)
     # 但对照解释得了这件事，就不往资源库里写更正。
     _applied_alias(engine)
     assert engine._observed_wrong_season(task, files) is None
+
+
+def test_the_other_show_in_the_title_does_not_make_this_season_a_guess(tmp_path):
+    """``一念永恒S03E59+遮天119``：遮天没写季号，一念永恒那段写着 S03。
+
+    资源那一列 ``season_guessed`` 按段取或，说的是「这条标题里有没有哪一段的
+    季号是造出来的」。闸问的是另一件事——「我要转的这一段可不可信」。生产上
+    2026-09-08 拿整条的答案回答，对着一个白纸黑字的 S03 举了闸，任务停在了
+    转存前。
+    """
+
+    conn, engine, subscription = _guessed_season_setup(tmp_path)
+    task, _ = engine.store.create_task(subscription, 1, 165)
+
+    def guessed_here(title):
+        candidate = dict(_guessed_candidate(conn), title=title)
+        return engine._season_is_guessed_here(
+            engine.store.get_task(task["id"]), candidate,
+        )
+
+    # 本剧那一段写了季号——不举闸，别人那半句不算数。
+    assert not guessed_here("名称: 一念永恒S03E59+遮天119")
+    # 本剧那一段没写季号——照旧举闸。
+    assert guessed_here("一念永恒 更新至59集")
+    # 认不出哪一段是本剧，就退回整条的答案：多读一页文件名比默认可信便宜。
+    assert guessed_here("遮天119+完美世界E284")
+    assert guessed_here("")
+
+
+def test_a_candidate_whose_season_was_written_down_is_never_read_again(tmp_path):
+    """整条标题都没有可疑季号时，闸连问都不问——不该多打一次 115。"""
+
+    conn, engine, subscription = _guessed_season_setup(tmp_path)
+    task, _ = engine.store.create_task(subscription, 1, 165)
+    candidate = dict(_guessed_candidate(conn), season_guessed=0,
+                     title="名称: 一念永恒S03E59")
+    assert not engine._season_is_guessed_here(
+        engine.store.get_task(task["id"]), candidate,
+    )

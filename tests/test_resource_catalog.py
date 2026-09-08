@@ -241,6 +241,26 @@ def test_a_season_number_the_title_never_wrote_is_marked_as_a_guess():
     assert not parse_resource_structure("凡人修仙传 E01-E20").season_guessed
 
 
+def test_each_work_in_one_title_answers_for_its_own_season():
+    """顶层那一列按段取或，可每一段还得说得清自己。
+
+    生产上 2026-09-08：``一念永恒S03E59+遮天119`` 整条算季号存疑——存疑的是
+    遮天那半句，一念永恒那半句白纸黑字写着 S03。转存前那道闸拿整条的答案去问
+    「我要转的这一段可不可信」，于是对着一个写得清清楚楚的季号举了闸。
+    """
+
+    parsed = parse_resource_structure("名称: 一念永恒S03E59+遮天119")
+    assert parsed.season_guessed
+    by_title = {work.title: work.season_guessed for work in parsed.works}
+    assert by_title == {"一念永恒": False, "遮天": True}
+
+    # 单作品的那一段就是整条自己，两个口径必须对得上。
+    single = parse_resource_structure("一念永恒（第9集）")
+    assert single.season_guessed
+    assert [work.season_guessed for work in single.works] == [True]
+    assert not parse_resource_structure("沧元图S02E63").works[0].season_guessed
+
+
 def test_a_long_running_show_keeps_its_episode_list_past_two_hundred(tmp_path):
     """「更新至第259集」写的是上界，不是「随便哪一集都有」。
 

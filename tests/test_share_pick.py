@@ -674,3 +674,35 @@ def test_another_show_in_the_same_pack_does_not_answer_for_this_one():
         ["遮天 S02E119.mkv", "一念永恒 S03E09.mkv"], ["一念永恒"],
     )
     assert coverage == {"season": 3, "episodes": [9]}
+
+
+def test_a_traditional_spelling_is_the_same_show():
+    """分享里写繁体、订阅写简体，差一个字也是同一部剧。
+
+    生产上 2026-09-08：包里是 ``一念永恆 S03E59.mp4``，订阅叫「一念永恒」。
+    ``episode_span`` 把 S03E59 读得一点不差，标题这一关却判它「不是这部剧」，
+    于是整个包被当成读不出季集，任务停在了转存前。
+    """
+
+    assert names_work("一念永恆 S03E59.mp4", ["一念永恒"])
+    assert names_work("一念永恒 S03E59.mp4", ["一念永恒"])
+    # 简体订阅名折过之后还是自己，别的剧照旧不认。
+    assert not names_work("遮天 EP119.mp4", ["一念永恒"])
+    assert names_work("swallowed.star.s01e85.mkv", ["swallowed star"])
+
+
+def test_a_pack_holding_only_another_show_says_so():
+    """「包里的视频都不是这部剧」和「名字里读不出季集」是两回事。
+
+    停下来问人的时候，人要看的正是这个区别：前者说明选错了源，后者说明这个包
+    的名字不够写。
+    """
+
+    coverage, why = coverage_from_names(["遮天 EP119.mp4"], ["一念永恒"])
+    assert coverage is None
+    assert why == "包里 1 个视频文件，名字都不是这部剧"
+
+    # 混装时，本剧那个文件仍旧作数——繁体也一样。
+    assert coverage_from_names(
+        ["一念永恆 S03E59.mp4", "遮天 EP119.mp4"], ["一念永恒"],
+    )[0] == {"season": 3, "episodes": [59]}

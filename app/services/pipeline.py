@@ -49,7 +49,7 @@ from app.services.pan115 import (
 )
 from app.services.pan115_guard import Pan115CircuitOpenError, Pan115CredentialError
 from app.services.season_alias import SeasonAliasStore, SiblingStore, untranslate
-from app.services.share_pick import coverage_from_names
+from app.services.share_pick import coverage_from_names, names_work
 from app.services.strm import atomic_write_text, build_strm_url
 
 
@@ -1267,7 +1267,7 @@ class PipelineEngine:
         if (
             not forced
             and transfer_type == "share"
-            and candidate.get("season_guessed")
+            and self._season_is_guessed_here(task, candidate)
             and not await self._season_reads_right(task, candidate, client)
         ):
             return
@@ -2666,6 +2666,37 @@ class PipelineEngine:
         """
 
         return observed_season_from_files(files, int(task["season"] or 0))
+
+    def _season_is_guessed_here(
+        self, task: Dict[str, Any], candidate: Dict[str, Any],
+    ) -> bool:
+        """本任务这部剧那一段的季号，是不是系统填出来的。
+
+        资源那一列 ``season_guessed`` 按段取或，说的是「这条标题里有没有任何一段
+        的季号是造出来的」。``一念永恒S03E59+遮天119`` 因此整条存疑——可存疑的是
+        遮天，一念永恒那段白纸黑字写着 S03。闸问的是「我要转的这一段可不可信」，
+        拿整条的答案来回答，就会对着一个写得清清楚楚的季号举闸。
+
+        认不出是哪一段（标题为空、或没有一段叫得出这部剧的名字）就退回整条的
+        答案：看不清的时候多读一页文件名，比默认可信便宜得多。
+        """
+
+        if not candidate.get("season_guessed"):
+            return False
+        title = str(candidate.get("title") or "")
+        if not title:
+            return True
+        try:
+            titles = self._titles(self._subscription(task["subscription_id"]))
+        except KeyError:
+            return True
+        mine = [
+            work for work in parse_resource_structure(title).works
+            if work.title and names_work(work.title, titles)
+        ]
+        if not mine:
+            return True
+        return any(work.season_guessed for work in mine)
 
     async def _season_reads_right(
         self,
