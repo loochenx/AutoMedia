@@ -321,8 +321,9 @@ def test_a_pack_that_never_says_its_season_goes_to_a_person(tmp_path):
     task = engine.store.get_task(task["id"])
     assert task["state"] == TaskState.FAILED.value
     assert task["failure_code"] == "season_unknown"
-    # 人一点重试，落在能挑源的那一格上。
-    assert task["resume_state"] == TaskState.AWAITING_SELECTION.value
+    # 人一点重试，落在重新检索那一格——「待选源」从失败到不了，写进去只会让
+    # 重试当场抛错。真要换一条源是另一条路：在这一集里指定，直奔待转存。
+    assert task["resume_state"] == TaskState.PENDING_SEARCH.value
     detail = engine.store.events(task["id"])[-1]["detail"]
     assert "没写季号" in detail and "剧集映射" in detail
     conn.close()
@@ -3501,3 +3502,41 @@ def test_a_candidate_whose_season_was_written_down_is_never_read_again(tmp_path)
     assert not engine._season_is_guessed_here(
         engine.store.get_task(task["id"]), candidate,
     )
+
+
+def test_a_task_the_gate_stopped_can_still_be_retried(tmp_path):
+    """闸停下的任务，人点重试必须真的能重试。
+
+    生产上 2026-09-08：恢复态写的是「待选源」，可 ``TRANSITIONS[FAILED]`` 里
+    没有它——``fail`` 写进去的时候不响，等到人点重试才抛 ``ValueError``，任务
+    就此卡死在失败那一格，界面上按什么都没用。
+    """
+
+    conn, engine, subscription = _guessed_season_setup(tmp_path)
+    task, _ = engine.store.create_task(subscription, 1, 7)
+
+    assert not _reads_right(engine, conn, task, ["一念永恒 第7集.mkv"])
+    stopped = engine.store.get_task(task["id"])
+    assert stopped["state"] == TaskState.FAILED.value
+    assert stopped["failure_code"] == "season_unknown"
+
+    resumed = engine.store.retry(task["id"])
+    assert resumed["state"] == TaskState.PENDING_SEARCH.value
+
+
+def test_a_resume_state_failed_cannot_reach_is_refused_on_the_spot(tmp_path):
+    """恢复态从「失败」到不了的地方，写的时候就该被拦住。
+
+    不拦的话，``ValueError`` 会推迟到人点重试的那一刻，落在一个已经恢复不了的
+    任务上——写错的人早就走了，收到报错的是用户。
+    """
+
+    conn, engine, subscription = _guessed_season_setup(tmp_path)
+    task, _ = engine.store.create_task(subscription, 1, 7)
+    with pytest.raises(ValueError, match="failed 恢复不到 awaiting_selection"):
+        engine.store.fail(
+            task["id"], "transfer", "season_unknown", "读不出季号",
+            True, TaskState.AWAITING_SELECTION,
+        )
+    # 拦住之后任务原地没动，没有被写成一个恢复不了的失败。
+    assert engine.store.get_task(task["id"])["state"] != TaskState.FAILED.value

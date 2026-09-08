@@ -538,6 +538,14 @@ class PipelineStore:
         retryable: bool,
         resume_state: TaskState,
     ) -> Dict[str, Any]:
+        # ``retry`` 就是拿这一列去 ``transition``，所以从「失败」到不了的地方，
+        # 这里写进去也没用——只会把 ``ValueError`` 推迟到人点重试的那一刻，
+        # 落在一个恢复不了的任务上。当场拦住，让写的人立刻知道。
+        if resume_state not in TRANSITIONS[TaskState.FAILED]:
+            raise ValueError(
+                f"failed 恢复不到 {resume_state.value}，"
+                f"能去的是 {sorted(item.value for item in TRANSITIONS[TaskState.FAILED])}"
+            )
         return self.transition(
             task_id,
             TaskState.FAILED,

@@ -2777,7 +2777,7 @@ class PipelineEngine:
                 task["id"], "transfer", "season_mismatch",
                 f"{detail}。没有转存；真实季号没能记回资源库，"
                 f"请在这里指定一条，或去「更多 → 剧集映射」把编号对上",
-                True, TaskState.AWAITING_SELECTION,
+                True, TaskState.PENDING_SEARCH,
             )
         return False
 
@@ -2785,9 +2785,12 @@ class PipelineEngine:
         """季号信不过，又问不出答案——交给人，别把 8 GB 押在猜出来的坐标上。
 
         走 ``fail`` 而不是直接转去待选源：待转存只通向重搜、转存中、失败和取消
-        四个去处（``TRANSITIONS``），而重搜解决不了这件事——坐标没有任何变化，
-        下一轮还会选中同一条，转成一个圈。恢复态给「待选源」，人一点重试就落在
-        能挑源的那一格上。
+        四个去处（``TRANSITIONS``）。恢复态给「待搜索」——「待选源」从失败那一格
+        也到不了，写进去只会让人点重试时收到一个 ``ValueError``。
+
+        真正的出路不在重试上：在这一集里指定一条别的资源，从失败直接落到待转存
+        （``PipelineStore`` 手动指定那条路），不必先经过待选源。重试则是「资源库
+        后来变了没有」的那一问——别名补上了，同一条候选下一轮就读得通了。
         """
 
         self.store.fail(
@@ -2795,7 +2798,7 @@ class PipelineEngine:
             f"这条资源的标题里没写第几季，{why}，"
             f"所以没有转存——不确定是哪一季就转，换回来的很可能不是这一集。"
             f"可以在这一集里指定一条别的资源，或去「更多 → 剧集映射」把编号对上",
-            True, TaskState.AWAITING_SELECTION,
+            True, TaskState.PENDING_SEARCH,
         )
 
     def _alias_coordinates(self, task: Dict[str, Any]) -> List[Tuple[int, int]]:
