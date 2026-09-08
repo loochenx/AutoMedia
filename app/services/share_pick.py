@@ -223,3 +223,51 @@ def build_preview(
                 row["note"] = f"{len(options)} 个版本，已选清晰度更高的"
         rows.append(row)
     return rows
+
+
+def coverage_from_names(
+    names: Sequence[str], titles: Sequence[str]
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """从分享里的文件名读出这个包自称是发布组的第几季、哪几集。
+
+    标题只写「一念永恒（第9集）」的资源，解析层填不出季号，只好当成第 1 季
+    ——实测三次全错，每次都换回一个转错的包和一个没人认领的文件。而包里的
+    文件名往往写着 ``S03E09``，转存**前**就看得见：``share/snap`` 读回来的
+    行既带 id 也带名字，转存那条路只取了 id。这个函数读的就是被扔掉的那半。
+
+    返回 ``(覆盖, 一句为什么)``。覆盖是 ``None`` 表示读不出来——名字里没有
+    季号，或者几个名字各说各的。读不出来不是失败，是「不知道」：调用方该停下
+    来问人，而不是接着猜。``episode_span`` 在名字没写季号时返回 ``None``，
+    这里原样保留它那个「不知道」，一个字都不补。
+    """
+
+    seasons: Dict[int, List[int]] = {}
+    unnumbered = 0
+    for value in names:
+        name = str(value or "")
+        if not _is_video(name):
+            continue
+        if titles and not names_work(name, titles):
+            continue
+        span = episode_span(name)
+        if span is None:
+            continue
+        season, first, last = span
+        if season is None:
+            # 名字给了集号却没给季号。这正是标题解析当初编出第 1 季的地方，
+            # 这里不重蹈覆辙：数一笔，然后照样当作不知道。
+            unnumbered += 1
+            continue
+        seasons.setdefault(season, []).extend(range(first, last + 1))
+    if not seasons:
+        if unnumbered:
+            return None, f"包里 {unnumbered} 个文件写了集号但没写季号"
+        return None, "包里没有认得出季集的视频文件"
+    if len(seasons) > 1:
+        listed = "、".join(f"第 {season} 季" for season in sorted(seasons))
+        return None, f"包里的文件名各说各的（{listed}）"
+    season, episodes = next(iter(seasons.items()))
+    return (
+        {"season": season, "episodes": sorted(set(episodes))},
+        f"包里的文件名写着第 {season} 季",
+    )

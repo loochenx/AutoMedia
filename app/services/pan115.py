@@ -1362,6 +1362,35 @@ class Pan115Client:
             "truncated": truncated,
         }
 
+    async def share_root_names(self, url: str) -> List[str]:
+        """分享根目录那一页里，每个条目自己的名字。
+
+        转存本来就要读这一页去拿 file id（``_share_file_ids``），而
+        ``share/snap`` 读回来的行既带 id 也带名字——那条路只取了 id，把名字
+        扔了。这里读的是同一页、同一个缓存键，60 秒内的第二次读命中缓存，所以
+        「转存前先看一眼文件名」对根目录直接摆着文件的分享几乎不额外花钱。
+
+        只读根目录，不往下走：``walk_share`` 每开一个目录就是一次请求、一秒
+        间隔，那是「从整包里挑单集」才值得付的价钱。这里要回答的问题小得多
+        ——这个包自称是第几季——根目录的名字答不上来就算答不上来，交给人。
+        """
+
+        share_code, receive_code = self._share_credentials(url)
+        if not share_code:
+            raise Pan115ShareUncertainError("无法识别 115 分享码")
+        if not receive_code and "#" in url:
+            fragment = url.split("#")[-1]
+            receive_code = fragment.split("=")[-1] if "=" in fragment else fragment
+        rows, _ = await self._share_snap_page(
+            self._share_api_base(url), share_code, receive_code, "0", 0,
+        )
+        names = []
+        for row in rows:
+            name = _share_row_name(row)
+            if name:
+                names.append(name)
+        return names
+
     async def share_receive(
         self,
         share_code: str,

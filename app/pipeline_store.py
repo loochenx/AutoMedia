@@ -1387,7 +1387,8 @@ class PipelineStore:
 
     def selected_candidate(self, task_id: str) -> Optional[Dict[str, Any]]:
         row = self.conn.execute(
-            """SELECT candidate.*, origin.access_code AS _access_code
+            """SELECT candidate.*, origin.access_code AS _access_code,
+                      origin.season_guessed AS season_guessed
                FROM resource_candidate candidate
                LEFT JOIN resource_origin origin ON origin.id = candidate.origin_id
                WHERE candidate.task_id = ? AND candidate.selected = 1 LIMIT 1""",

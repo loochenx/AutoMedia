@@ -13,7 +13,12 @@ from app.domain import TaskState
 from app.pipeline_store import TransferAlreadySubmittedError
 from app.services.pan115 import Pan115Client
 from app.services.pipeline import PipelineEngine
-from app.services.share_pick import build_preview, episode_span, names_work
+from app.services.share_pick import (
+    build_preview,
+    coverage_from_names,
+    episode_span,
+    names_work,
+)
 
 
 TITLES = ["吞噬星空", "Swallowed Star"]
@@ -623,3 +628,49 @@ def test_a_whole_share_with_no_file_names_claims_no_match(tmp_path):
     candidate = engine.store.selected_candidate(tasks[0]["id"])
     assert (candidate["title_matched"], candidate["season_matched"]) == (0, 0)
     assert (candidate["episode_matched"], candidate["high_confidence"]) == (0, 0)
+
+
+def test_a_pack_that_writes_its_season_answers_before_the_transfer():
+    """包里的文件名写着 S03E09——转存前就问得出「这是第几季」。
+
+    生产上那 759 MB 就是这么白转的：标题只有「一念永恒（第9集）」，季号是系
+    统填的第 1 季，而包里的文件名一直写着 S03E09，转存前读得到。
+    """
+
+    coverage, why = coverage_from_names(
+        ["一念永恒.Yi.Nian.Yong.Heng.S03E09.2024.2160p.WEB-DL.H265.DDP2.0-ZeroTV.mkv"],
+        ["一念永恒"],
+    )
+    assert coverage == {"season": 3, "episodes": [9]}
+    assert "第 3 季" in why
+
+
+def test_a_name_without_a_season_stays_unknown():
+    """名字给了集号却没给季号——那就还是不知道，一个字都不补。
+
+    标题解析当初就是在这一步编出第 1 季的，实测三次全错。``episode_span``
+    返回 ``None`` 而不是 1，这里原样保留那个「不知道」。
+    """
+
+    coverage, why = coverage_from_names(["一念永恒 第9集.mkv"], ["一念永恒"])
+    assert coverage is None
+    assert "没写季号" in why
+
+
+def test_a_pack_whose_files_disagree_answers_nothing():
+    """一个包里的文件各说各的季——这种答案不能用，交给人。"""
+
+    coverage, why = coverage_from_names(
+        ["一念永恒 S01E09.mkv", "一念永恒 S03E09.mkv"], ["一念永恒"],
+    )
+    assert coverage is None
+    assert "各说各的" in why
+
+
+def test_another_show_in_the_same_pack_does_not_answer_for_this_one():
+    """一个分享装两部剧时，别人的季号不能替这部剧作证。"""
+
+    coverage, _ = coverage_from_names(
+        ["遮天 S02E119.mkv", "一念永恒 S03E09.mkv"], ["一念永恒"],
+    )
+    assert coverage == {"season": 3, "episodes": [9]}

@@ -49,6 +49,7 @@ from app.services.pan115 import (
 )
 from app.services.pan115_guard import Pan115CircuitOpenError, Pan115CredentialError
 from app.services.season_alias import SeasonAliasStore, SiblingStore, untranslate
+from app.services.share_pick import coverage_from_names
 from app.services.strm import atomic_write_text, build_strm_url
 
 
@@ -998,19 +999,12 @@ class PipelineEngine:
         # classification happen before this point; here we choose only from the
         # local, canonical resource catalog.
         ranked = self._local_catalog_candidates(task, subscription)
-        # 转存前那道闸。这部剧存在翻不动的发布组季号时，「季号是解析兜底猜出来的」
-        # 那几条候选就不能再自动转存了：``一念永恒 更新至59集`` 和一份真正的
-        # S01E01-59 在解析层完全同形，包里却是第 3 季——生产上正是它，8.5 GB 转回来
-        # 一集也对不上。判据两个条件缺一不可：没有翻不动的季号时，全库 285 条兜底
-        # 季号的资源照旧自动走，这道闸对它们不存在。
-        pending_seasons = (
-            self.resources.pending_publisher_seasons(subscription)
-            if subscription.get("kind") == "tv" else []
-        )
-        if pending_seasons:
-            for item in ranked:
-                if item.get("season_guessed"):
-                    item["auto_excluded"] = True
+        # 「季号是解析兜底猜出来的」那几条候选，这里不再排除。曾经排除过，判据
+        # 是「这部剧还有没跟 TMDB 对上号的季」——那个条件挂错了地方：一部剧的
+        # 季号刚全部对上号的那一刻，恰恰证明它两套编号不是一回事，最不该在这时
+        # 候放行；而八部一条对照都没有的剧反倒一路畅通。真正的判据在转存前
+        # （``_season_reads_right``）：那时候读一眼包里的文件名就有答案，不必在
+        # 这里猜。
         candidates = self.store.replace_candidates(task["id"], ranked)
         if not candidates:
             # 已经是时间线上最后一句了就不再说第二遍。第一次要说：那是这条任务
@@ -1028,16 +1022,14 @@ class PipelineEngine:
         # high_confidence 一律为真——它筛的只是「候选恰好只有一条」。于是同一集
         # 有两个字幕组发布，反倒比只有一个源更走不动：资源在库里，任务却停在
         # 待选源上等一次点击。
-        # 被闸挡下的不能自动选中。一条都不剩时不是「没有资源」——资源就在眼前，
-        # 只是它的季号信不过；交给人，别把 8 GB 押在猜出来的坐标上。
+        # 自动排除掉的不能拿来自动选中。一条都不剩时不是「没有资源」——资源就
+        # 在眼前，只是认不准它是不是这部剧；交给人。
         usable = [item for item in candidates if not item.get("auto_excluded")]
         if not usable:
-            label = "、".join(f"第 {season} 季" for season in pending_seasons)
             self.store.transition(
                 task["id"], TaskState.AWAITING_SELECTION, "search",
-                f"这部剧的{label}编号还没和 TMDB 对上，而这 {len(candidates)} 条候选"
-                f"都没写季号（解析兜底当成了第 1 季）。先去「更多 → 剧集映射」"
-                f"指一个 TMDB 条目，或在这里手动指定一条",
+                f"这 {len(candidates)} 条候选都被自动排除了（标题含排除词，或者"
+                f"同一条消息里有多个链接、认不准哪个是这部剧）；请在这里指定一条",
             )
             return
         self.store.set_fields(task["id"], attempt_count=0)
@@ -1270,6 +1262,15 @@ class PipelineEngine:
                 self._delay_link_recheck(task, health.get("summary") or "分享链接状态未确定", health.get("expires_at"))
                 return
         drive, client = self._default_drive()
+        # 季号是系统填出来的，就先读一眼包里的文件名再决定要不要花这 8 GB。
+        # 人工强制指定的那条除外——那是人已经替它作过证。
+        if (
+            not forced
+            and transfer_type == "share"
+            and candidate.get("season_guessed")
+            and not await self._season_reads_right(task, candidate, client)
+        ):
+            return
         retry_transfer_id = task.get("retry_transfer_id")
         if retry_transfer_id:
             await self._rearm_retry_transfer(task, client, str(retry_transfer_id))
@@ -2665,6 +2666,106 @@ class PipelineEngine:
         """
 
         return observed_season_from_files(files, int(task["season"] or 0))
+
+    async def _season_reads_right(
+        self,
+        task: Dict[str, Any],
+        candidate: Dict[str, Any],
+        client: Pan115Client,
+    ) -> bool:
+        """转存前先看一眼包里的文件名——别拿猜出来的季号去换 8 GB。
+
+        标题只写「一念永恒（第9集）」时，解析层读不出季号，兜底当成第 1 季。
+        发布组按自己的编号切包时这个兜底就是错的，而且实测**三次全错**：换回
+        来的是第 3 季的片子，任务失败，文件留在 115 上没人认领。
+
+        但包里的文件名往往写着 ``S03E09``，转存**前**就看得见——``share/snap``
+        读回来的行既带 id 也带名字，只是转存那条路只要了 id。这里把被扔掉的
+        那半捡回来，问一句「这个包自称第几季」：答得上来就按它的答案办，答不
+        上来就停下来问人。整件事的分寸在于最后半句——``episode_span`` 在名字
+        没写季号时返回 ``None`` 而不是 1，这里原样保留那个「不知道」。
+
+        返回 ``True`` 表示可以接着转；``False`` 表示这条任务已经被送去别处了，
+        调用方直接收手。
+        """
+
+        titles = self._titles(self._subscription(task["subscription_id"]))
+        try:
+            names = await client.share_root_names(candidate["transfer_url"])
+        except (
+            Pan115AccessCodeError,
+            Pan115ShareInvalidError,
+            Pan115ShareUncertainError,
+        ) as exc:
+            # 读不出来不等于「可以转」。这条资源的坐标本来就是编的，唯一能推翻
+            # 它的证据又读不到，那就没有任何理由接着往下走。
+            self._park_guessed_season(task, f"也读不到分享里的文件名（{exc}）")
+            return False
+        coverage, why = coverage_from_names(names, titles)
+        if coverage is None:
+            self._park_guessed_season(task, why)
+            return False
+        season = int(coverage["season"])
+        episodes = [int(value) for value in coverage["episodes"]]
+        # 包自称的是发布组坐标，任务要的是 TMDB 坐标。两边都摊成发布组那套再
+        # 比：``_alias_coordinates`` 给出这一集在发布组可能写成的样子，而两套
+        # 编号本来就一致的剧没有对照，那就是它自己。
+        wanted = {(int(task["season"] or 0), int(task["episode"] or 0))}
+        wanted.update(self._alias_coordinates(task))
+        if wanted & {(season, episode) for episode in episodes}:
+            return True
+        detail = (
+            f"转存前读到包里是第 {season} 季（{season_line(season, episodes)}），"
+            f"本任务要第 {int(task['season'] or 0)} 季"
+            f"第 {int(task['episode'] or 0)} 集"
+        )
+        # 这是不花钱就能拿到真实季号的唯一时机。写回资源库，② 下一轮重新分类
+        # 就会把这条资源送去它真正该去的那几集——而不是等下一个任务再撞一次。
+        share_hash = candidate.get("share_hash") or (
+            resource_share_hash(candidate["url"]) if candidate.get("url") else None
+        )
+        recorded = False
+        if share_hash:
+            try:
+                recorded = self.resources.record_observed_season(
+                    str(share_hash), {season: episodes}, detail,
+                    source="share_names",
+                )
+            except Exception:
+                logger.exception("转存前回写资源实际季号失败：%s", task["id"])
+        if recorded:
+            # 资源库已经改对了，重新检索不会再选中它。这不是失败——它正是这道
+            # 检查该有的样子：一个字节都没花就避开了一次错转存。
+            self.store.transition(
+                task["id"], TaskState.PENDING_SEARCH, "transfer",
+                f"{detail}。没有转存，已把真实季号记回资源库，重新检索会避开它",
+            )
+        else:
+            # 写不回去，重新检索就还会选中同一条——那是一个转不完的圈。停下来。
+            self.store.fail(
+                task["id"], "transfer", "season_mismatch",
+                f"{detail}。没有转存；真实季号没能记回资源库，"
+                f"请在这里指定一条，或去「更多 → 剧集映射」把编号对上",
+                True, TaskState.AWAITING_SELECTION,
+            )
+        return False
+
+    def _park_guessed_season(self, task: Dict[str, Any], why: str) -> None:
+        """季号信不过，又问不出答案——交给人，别把 8 GB 押在猜出来的坐标上。
+
+        走 ``fail`` 而不是直接转去待选源：待转存只通向重搜、转存中、失败和取消
+        四个去处（``TRANSITIONS``），而重搜解决不了这件事——坐标没有任何变化，
+        下一轮还会选中同一条，转成一个圈。恢复态给「待选源」，人一点重试就落在
+        能挑源的那一格上。
+        """
+
+        self.store.fail(
+            task["id"], "transfer", "season_unknown",
+            f"这条资源的标题里没写第几季，{why}，"
+            f"所以没有转存——不确定是哪一季就转，换回来的很可能不是这一集。"
+            f"可以在这一集里指定一条别的资源，或去「更多 → 剧集映射」把编号对上",
+            True, TaskState.AWAITING_SELECTION,
+        )
 
     def _alias_coordinates(self, task: Dict[str, Any]) -> List[Tuple[int, int]]:
         """这一集在发布组那边可能写成什么样——没有已应用的对照时是空的。"""

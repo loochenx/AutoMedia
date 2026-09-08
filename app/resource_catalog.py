@@ -971,6 +971,8 @@ class ResourceCatalog:
         share_hash: str,
         observed: Dict[int, Sequence[int]],
         detail: str,
+        *,
+        source: str = "transfer_files",
     ) -> bool:
         """把「包里实际是第几季」写回资源库，覆盖从标题读来的那个季号。
 
@@ -979,16 +981,23 @@ class ResourceCatalog:
         S03E01–E16 被记成 S01E01–E16，第 1 季的订阅照样选中它，转存 8.5 GB 回来
         一集也对不上，16 个任务一起 ``file_not_matched``。
 
-        转存完成后的文件名是比标题硬得多的证据——那是包自己写的名字。所以这里
-        以它为准，先存进 ``observed_coverage_json``，再由
+        文件名是比标题硬得多的证据——那是包自己写的名字。所以这里以它为准，
+        先存进 ``observed_coverage_json``，再由
         ``_apply_observed_coverage_locked`` 压到解析结果上。
+
+        ``source`` 说的是这个名字什么时候读到的：``transfer_files`` 是转存完
+        才看见，代价是一次白转存和一个没人认领的文件；``share_names`` 是转存
+        **前**读分享根目录就看见了，一个字节都没花。同一条证据，早看见一步，
+        省的就是那 8.5 GB。
 
         binding 本身不动。资源确实是这部剧，错的只是季号；把 binding 标成人工
         确认才是在谎报来源。
         """
 
         with self.conn:
-            return self._record_observed_season_locked(share_hash, observed, detail)
+            return self._record_observed_season_locked(
+                share_hash, observed, detail, source=source,
+            )
 
     def _record_observed_season_locked(
         self,

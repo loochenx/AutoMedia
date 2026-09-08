@@ -25,6 +25,7 @@ from app.services.pan115 import (
     Pan115ShareInvalidError,
     Pan115ShareNotReceivableError,
     Pan115ShareReceiveRejectedError,
+    Pan115ShareUncertainError,
 )
 import app.services.pipeline as pipeline_module
 from app.services.pipeline import PipelineEngine, next_local_cron, parse_iso
@@ -186,16 +187,19 @@ def _guessed_season_setup(tmp_path):
     return conn, engine, subscription
 
 
-def test_a_guessed_season_stops_before_the_transfer_when_the_show_is_unmapped(tmp_path):
-    """季号是猜的 + 这部剧有翻不动的发布组季号 = 别自动转存，交给人。
+def test_a_guessed_season_is_no_longer_stopped_at_search(tmp_path):
+    """季号是系统填的，选源阶段不再拦——判据挪到了转存前。
 
-    这两个条件缺一不可。8.5 GB 那种包在解析层和一份真正的 S01E01-59 完全同形，
-    标题本身分不出来——能分出来的只有「这部剧现在有没有对不上号的资源」。
+    这里曾经拦过一道，判据是「这部剧还有没跟 TMDB 对上号的季」。那个条件挂错
+    了地方：一部剧的季号刚全部对上号的那一刻，恰恰证明它两套编号不是一回事，
+    最不该在这时候放行——生产上正是这么塌的，一次迁移让四段对照同时生效，五
+    分钟后就转错了一个包；而八部一条对照都没有的剧反倒一路畅通。
+
+    现在选源照常选，真正的判据在转存前：那时候读一眼包里的文件名就有答案，用
+    不着在这里猜。
     """
 
     conn, engine, subscription = _guessed_season_setup(tmp_path)
-    # 资源自己声称第 1 季 59 集，而 TMDB 第 1 季只有 52 集：这就是「翻不动的
-    # 发布组季号」那个信号。
     with conn:
         for episode in range(1, 53):
             conn.execute(
@@ -205,31 +209,8 @@ def test_a_guessed_season_stops_before_the_transfer_when_the_show_is_unmapped(tm
                 (107371, 1, episode, "2020-08-12", iso(utcnow())),
             )
     stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    # 这部剧确实还有对不上号的季——曾经就是这个信号在拦人。
     assert engine.resources.pending_publisher_seasons(stored) == [1]
-
-    task, _ = engine.store.create_task(stored, 1, 7)
-    asyncio.run(engine._search(engine.store.get_task(task["id"])))
-
-    task = engine.store.get_task(task["id"])
-    assert task["state"] == TaskState.AWAITING_SELECTION.value
-    candidates = engine.store.candidates(task["id"])
-    assert candidates and all(row["auto_excluded"] for row in candidates)
-    assert engine.store.selected_candidate(task["id"]) is None
-    detail = engine.store.events(task["id"])[-1]["detail"]
-    assert "剧集映射" in detail
-    conn.close()
-
-
-def test_a_guessed_season_transfers_as_usual_when_nothing_is_unmapped(tmp_path):
-    """没有翻不动的季号时，这道闸对兜底季号的资源根本不存在。
-
-    全库 1726 条 tv 资源里 285 条的季号是猜出来的，绝大多数完全无害。闸门要是
-    只看「季号是不是猜的」，那 285 条会一起停在待选源，等于把自动化关掉。
-    """
-
-    conn, engine, _ = _guessed_season_setup(tmp_path)
-    stored = dict(engine.subscription_repo.fetch_all(True)[0])
-    assert engine.resources.pending_publisher_seasons(stored) == []
 
     task, _ = engine.store.create_task(stored, 1, 7)
     asyncio.run(engine._search(engine.store.get_task(task["id"])))
@@ -237,6 +218,180 @@ def test_a_guessed_season_transfers_as_usual_when_nothing_is_unmapped(tmp_path):
     task = engine.store.get_task(task["id"])
     assert task["state"] == TaskState.PENDING_TRANSFER.value
     assert engine.store.selected_candidate(task["id"]) is not None
+    conn.close()
+
+
+def _guessed_candidate(conn):
+    """一条季号靠系统填出来的候选，share_hash 取库里那份真的。"""
+
+    row = conn.execute("SELECT share_hash FROM resource_item").fetchone()
+    url = "https://115cdn.com/s/gate-guessed?password=1234"
+    return {
+        "url": url, "transfer_url": url,
+        "share_hash": str(row["share_hash"]), "season_guessed": 1,
+    }
+
+
+def _reads_right(engine, conn, task, names, error=None):
+    """真实路径上这一步发生在「待转存」，测试也从那一格出发。"""
+
+    engine.store.transition(task["id"], TaskState.SEARCHING, "search", "", quiet=True)
+    engine.store.transition(
+        task["id"], TaskState.PENDING_TRANSFER, "search", "", quiet=True,
+    )
+    client = SimpleNamespace(share_root_names=AsyncMock(
+        side_effect=error, return_value=list(names or []),
+    ))
+    return asyncio.run(engine._season_reads_right(
+        engine.store.get_task(task["id"]), _guessed_candidate(conn), client,
+    ))
+
+
+def test_the_pack_names_its_own_season_before_a_byte_is_spent(tmp_path):
+    """转存前读一眼文件名：包里写着第 3 季，这一集就不该由它来填。
+
+    生产上这一幕演过一遍——标题只写「一念永恒（第9集）」，系统当成第 1 季第 9
+    集转了 759 MB 回来，包里是 S03E09，任务失败，文件留在 115 上没人认领。而
+    那个 S03E09 就写在文件名里，转存**前**读得到：``share/snap`` 读回来的行既
+    带 id 也带名字，转存那条路只要了 id。
+    """
+
+    conn, engine, _ = _guessed_season_setup(tmp_path)
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    task, _ = engine.store.create_task(stored, 1, 7)
+
+    assert _reads_right(engine, conn, task, [
+        "一念永恒.Yi.Nian.Yong.Heng.S03E07.2024.2160p.WEB-DL.H265.mkv",
+    ]) is False
+
+    task = engine.store.get_task(task["id"])
+    assert task["state"] == TaskState.PENDING_SEARCH.value
+    assert "转存前读到包里是第 3 季" in engine.store.events(task["id"])[-1]["detail"]
+    # 真实季号记回了资源库，下一轮分类会把这条资源送去它真正该去的那几集——
+    # 而不是等下一个任务再撞一次。
+    origin = conn.execute(
+        "SELECT observed_source, observed_coverage_json FROM resource_origin"
+    ).fetchone()
+    assert origin["observed_source"] == "share_names"
+    assert '"season": 3' in origin["observed_coverage_json"]
+    conn.close()
+
+
+def test_a_season_the_alias_explains_is_not_a_mismatch(tmp_path):
+    """包里第 3 季第 7 集、任务要第 1 季第 113 集——对照说这是同一集，照转。
+
+    这道检查拦的是对不上的季号，不是「不一样」的季号。发布组的第 3 季就是
+    TMDB 第 1 季的第 107 集起，两个坐标说的是同一集片子。
+    """
+
+    conn, engine, _ = _guessed_season_setup(tmp_path)
+    now = iso(utcnow())
+    with conn:
+        conn.execute(
+            """INSERT INTO season_alias
+               (id, tmdb_id, media_kind, publisher_season, publisher_episode_from,
+                tmdb_season, episode_offset, episode_span, state, source,
+                applied_at, applied_by, created_at, updated_at)
+               VALUES ('alias', 107371, 'tv', 3, 1, 1, 106, 59, 'active',
+                       'tmdb_group', ?, 'auto', ?, ?)""",
+            (now, now, now),
+        )
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    task, _ = engine.store.create_task(stored, 1, 113)
+
+    assert _reads_right(engine, conn, task, [
+        "一念永恒.Yi.Nian.Yong.Heng.S03E07.2024.2160p.WEB-DL.H265.mkv",
+    ]) is True
+    conn.close()
+
+
+def test_a_pack_that_never_says_its_season_goes_to_a_person(tmp_path):
+    """文件名也没写季号——那就还是不知道，交给人，别接着猜。
+
+    ``episode_span`` 在名字没写季号时返回 ``None`` 而不是 1，这里原样保留那个
+    「不知道」。标题解析当初就是在这一步编出第 1 季的，实测三次全错。
+    """
+
+    conn, engine, _ = _guessed_season_setup(tmp_path)
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    task, _ = engine.store.create_task(stored, 1, 7)
+
+    assert _reads_right(engine, conn, task, ["一念永恒 第7集.mkv"]) is False
+
+    task = engine.store.get_task(task["id"])
+    assert task["state"] == TaskState.FAILED.value
+    assert task["failure_code"] == "season_unknown"
+    # 人一点重试，落在能挑源的那一格上。
+    assert task["resume_state"] == TaskState.AWAITING_SELECTION.value
+    detail = engine.store.events(task["id"])[-1]["detail"]
+    assert "没写季号" in detail and "剧集映射" in detail
+    conn.close()
+
+
+def test_a_share_that_cannot_be_read_is_not_a_licence_to_transfer(tmp_path):
+    """读不出分享内容，不等于「可以转」。
+
+    这条资源的坐标本来就是系统填的，唯一能推翻它的证据又读不到，那就没有任何
+    理由接着往下走。
+    """
+
+    conn, engine, _ = _guessed_season_setup(tmp_path)
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    task, _ = engine.store.create_task(stored, 1, 7)
+
+    assert _reads_right(
+        engine, conn, task, None,
+        error=Pan115ShareUncertainError("115 未明确确认分享内容"),
+    ) is False
+    assert engine.store.get_task(task["id"])["state"] == TaskState.FAILED.value
+    conn.close()
+
+
+def test_a_title_that_states_its_season_is_never_read_twice(monkeypatch, tmp_path):
+    """标题自己写了季号的资源，转存前不读分享——那笔请求没有理由花。
+
+    这道检查只对「季号是系统填的」那一类生效。全库 1726 条 tv 资源里 136 条属
+    于这一类，其余的坐标是资源自己写的，零回归。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("stated")
+    subscription.update({
+        "kind": "tv", "tmdb_id": 229192, "title": "沧元图",
+        "original_title": None, "season": 1, "category": "剧集",
+    })
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou", "沧元图 S01E07",
+        "https://115cdn.com/s/stated-season?password=1234",
+        source_key="pipeline:stated", access_code="1234",
+    )
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    engine.resources.classify_for_subscription(stored)
+    task, _ = engine.store.create_task(stored, 1, 7)
+    asyncio.run(engine._search(engine.store.get_task(task["id"])))
+    candidate = engine.store.selected_candidate(task["id"])
+    assert not candidate["season_guessed"]
+
+    monkeypatch.setattr(engine, "_pansou_check", AsyncMock(return_value={
+        candidate["url_hash"]: {
+            "state": "ok", "expires_at": iso(utcnow() + timedelta(hours=1)),
+        }
+    }))
+    client = SimpleNamespace(
+        share_root_names=AsyncMock(return_value=[]),
+        ensure_dir_id=AsyncMock(return_value="incoming"),
+        list=AsyncMock(return_value=[]),
+        offload=AsyncMock(return_value={"accepted": True}),
+    )
+    monkeypatch.setattr(
+        engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, client),
+    )
+    monkeypatch.setattr(
+        engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, client),
+    )
+    asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
+    client.share_root_names.assert_not_awaited()
     conn.close()
 
 
