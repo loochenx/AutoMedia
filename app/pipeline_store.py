@@ -1116,26 +1116,29 @@ class PipelineStore:
         ).fetchone()
         return dict(row) if row else None
 
-    def dead_link_hashes(self, urls: Sequence[str]) -> Set[str]:
+    def dead_link_verdicts(self, urls: Sequence[str]) -> Dict[str, Dict[str, Any]]:
         """这几条链接里，哪些刚被判定失效——只算判定还没过期的。
 
         ``select_candidate`` 拿这一列挡下已确认失效的分享，所以排名也不该把它们
         端上来：排出来的第一名如果正好是刚被判死的那条，自动选中当场抛错。判定
         自己会过期，过期之后这里就不再拦——这和「永久失效」是两件事，后者要
         PanSou 和 115 都说话才算。
+
+        整行返回而不只是一个名单，是因为判定什么时候过期决定了任务什么时候该再
+        醒来：等的是一个到点自己失效的结论，就该把闹钟定在那个点上。
         """
 
         hashes = list(dict.fromkeys(resource_url_hash(url) for url in urls))
         if not hashes:
-            return set()
+            return {}
         marks = ",".join("?" for _ in hashes)
         rows = self.conn.execute(
-            f"""SELECT url_hash FROM resource_link_health
+            f"""SELECT * FROM resource_link_health
                  WHERE url_hash IN ({marks}) AND state = 'bad'
                    AND (expires_at IS NULL OR expires_at > ?)""",
             (*hashes, iso()),
         ).fetchall()
-        return {row["url_hash"] for row in rows}
+        return {row["url_hash"]: dict(row) for row in rows}
 
     def ingest_notices_due(
         self, quiet_seconds: int = 120, max_hold_seconds: int = 600,

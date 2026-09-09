@@ -3615,3 +3615,65 @@ def test_a_link_verdict_stops_hiding_the_share_once_it_expires(tmp_path):
     }])
     assert len(engine._local_catalog_candidates(task, subscription)) == 1
     conn.close()
+
+
+def test_a_wait_caused_by_a_dead_link_does_not_claim_the_catalog_is_empty(tmp_path):
+    """候选一条不剩，得说清是哪种「不剩」。
+
+    「资源库暂无」和「有，只是链接刚被判失效」是两种处境：前者要人去补资源，
+    后者什么都不用做——判定会过期，到时自己再试。混成一句话，人会去找一份
+    其实早就躺在库里的资源。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("dead-link-wording")
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou", "测试电影 Test Movie 2026 1080p",
+        "https://115.com/s/wording-verdict",
+        source_key="pipeline:wording-verdict", source_name="PanSou",
+    )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    engine.store.cache_link_health([{
+        "url": "https://115.com/s/wording-verdict", "state": "bad",
+        "summary": "分享已失效",
+        "expires_at": iso(utcnow() + timedelta(hours=1)),
+    }])
+
+    asyncio.run(engine._search(task))
+
+    parked = engine.store.get_task(task["id"])
+    # 不是「等待资源」：那一格醒来要等新资源绑上来，而这里等的是判定自己过期。
+    assert parked["state"] == TaskState.PENDING_SEARCH.value
+    detail = engine.store.last_event_detail(task["id"])
+    assert detail != engine._NO_LOCAL_RESOURCE
+    assert "1 条能对上的资源" in detail and "链接刚被判定失效" in detail
+    # 闹钟定在判定过期那一刻，不用等任何人、任何新资源。
+    assert parse_iso(parked["next_run_at"]) == parse_iso(
+        engine.store.active_link_health("https://115.com/s/wording-verdict")["expires_at"]
+    )
+
+    # 判定一过期，这条资源回到排名里，话也跟着变回「选中了」。
+    engine.store.cache_link_health([{
+        "url": "https://115.com/s/wording-verdict", "state": "bad",
+        "summary": "分享已失效",
+        "expires_at": iso(utcnow() - timedelta(seconds=1)),
+    }])
+    asyncio.run(engine._search(engine.store.get_task(task["id"])))
+    assert engine.store.get_task(task["id"])["state"] == TaskState.PENDING_TRANSFER.value
+    conn.close()
+
+
+def test_an_empty_catalog_still_says_the_catalog_is_empty(tmp_path):
+    """库里是真没有的时候，别顺嘴说成「链接失效」。"""
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("empty-catalog-wording")
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 0, 0)
+
+    asyncio.run(engine._search(task))
+
+    assert engine.store.get_task(task["id"])["state"] == TaskState.WAITING_RESOURCE.value
+    assert engine.store.last_event_detail(task["id"]) == engine._NO_LOCAL_RESOURCE
+    conn.close()

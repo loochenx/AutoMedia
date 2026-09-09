@@ -965,6 +965,9 @@ class PipelineEngine:
         《沧元图》那 10 条标着第 2 季的资源就在库里躺着，``structured_search`` 按
         ``coverage.season = task.season`` 找，永远找不到它们。这时候还说「资源库
         暂无」，是在撒谎；人看不出该去点哪里。
+
+        第三种「有，只是链接刚被判失效」不走这里：那种等的不是资源，是一个到点
+        自己失效的判定，落点也不该是「等待资源」——见 ``_wait_for_link_verdicts``。
         """
 
         if subscription.get("kind") != "tv":
@@ -998,7 +1001,9 @@ class PipelineEngine:
         # A pipeline task never calls PanSou/Telegram directly.  Collection and
         # classification happen before this point; here we choose only from the
         # local, canonical resource catalog.
-        ranked = self._local_catalog_candidates(task, subscription)
+        ranked, dead_links = self._catalog_candidates_and_dead_links(
+            task, subscription,
+        )
         # 「季号是解析兜底猜出来的」那几条候选，这里不再排除。曾经排除过，判据
         # 是「这部剧还有没跟 TMDB 对上号的季」——那个条件挂错了地方：一部剧的
         # 季号刚全部对上号的那一刻，恰恰证明它两套编号不是一回事，最不该在这时
@@ -1007,6 +1012,9 @@ class PipelineEngine:
         # 这里猜。
         candidates = self.store.replace_candidates(task["id"], ranked)
         if not candidates:
+            if dead_links:
+                self._wait_for_link_verdicts(task, dead_links)
+                return
             # 已经是时间线上最后一句了就不再说第二遍。第一次要说：那是这条任务
             # 停在这里的原因；之后每一次都只是同一句话的复读。
             detail = self._waiting_resource_detail(subscription)
@@ -1049,6 +1057,24 @@ class PipelineEngine:
         snapshot from hiding resources collected or classified later.
         """
 
+        return self._catalog_candidates_and_dead_links(
+            task, subscription, classify=classify,
+        )[0]
+
+    def _catalog_candidates_and_dead_links(
+        self,
+        task: Dict[str, Any],
+        subscription: Dict[str, Any],
+        *,
+        classify: bool = True,
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """可用的候选，以及挡下了另外几条的那些失效判定。
+
+        第二份不是给挑选用的，是给交代用的：候选一条不剩时，「库里根本没有」和
+        「有，只是链接刚被判失效」是两种完全不同的处境——人要去点的地方不同，
+        任务该在什么时候再醒来也不同。判定行里带着过期时间，两件事都靠它。
+        """
+
         if classify:
             self.resources.classify_for_subscription(subscription)
         ranked = self.resources.structured_search(
@@ -1063,18 +1089,25 @@ class PipelineEngine:
         # 刚被判失效的那条也别端上来。``select_candidate`` 本来就会拒收它，端上来
         # 的下场是排序第一名一选就抛错；而这道过滤是会过期的——判定一过期它自己
         # 就回到队列里，和「永久失效」那份名单不是一回事。
-        dead_hashes = self.store.dead_link_hashes(
+        verdicts = self.store.dead_link_verdicts(
             [item.get("health_url") or item["url"] for item in shares]
         )
-        return [
-            item for item in ranked
-            if item.get("transfer_type") != "share"
-            or (
-                item["share_hash"] not in invalid_hashes
-                and resource_url_hash(item.get("health_url") or item["url"])
-                not in dead_hashes
+        usable: List[Dict[str, Any]] = []
+        dead: List[Dict[str, Any]] = []
+        for item in ranked:
+            if item.get("transfer_type") != "share":
+                usable.append(item)
+                continue
+            if item["share_hash"] in invalid_hashes:
+                continue
+            verdict = verdicts.get(
+                resource_url_hash(item.get("health_url") or item["url"])
             )
-        ]
+            if verdict is not None:
+                dead.append(verdict)
+                continue
+            usable.append(item)
+        return usable, dead
 
     def refresh_task_candidates(self, task_id: str) -> Dict[str, Any]:
         """Refresh one manual-selection snapshot from the local resource catalog.
@@ -1685,6 +1718,41 @@ class PipelineEngine:
         if run_at <= utcnow():
             run_at = utcnow() + timedelta(minutes=30)
         self.store.transition(task["id"], TaskState.PENDING_TRANSFER, "link_check", f"{detail}；将在链接检测缓存过期后重试", next_run_at=run_at)
+
+    def _wait_for_link_verdicts(
+        self, task: Dict[str, Any], verdicts: Sequence[Dict[str, Any]],
+    ) -> None:
+        """能对上的资源都在，只是链接刚被判失效——等判定过期再搜一次。
+
+        不落到「等待资源」：那一格醒来靠的是「有新资源绑上了这个订阅」
+        （``wake_waiting_resources`` 只在分类真绑上东西时才叫醒它），而这里等的
+        是一个到点自己失效的判定，没有任何新资源需要出现。挂在待搜索上、把闹钟
+        定在判定过期那一刻，才是这件事真实的样子——转存前发现分享失效时
+        （``_schedule_search_after_link_expiry``）走的也是这条路。
+
+        说清楚也同样要紧：「资源库暂无」会让人去补一份其实早就躺在库里的资源。
+        """
+
+        expiries = [
+            moment for moment in (
+                parse_iso(verdict.get("expires_at")) for verdict in verdicts
+            ) if moment is not None
+        ]
+        run_at = min(expiries) if expiries else utcnow() + timedelta(minutes=30)
+        if run_at <= utcnow():
+            run_at = utcnow() + timedelta(minutes=30)
+        detail = (
+            f"资源库有 {len(verdicts)} 条能对上的资源，链接刚被判定失效；"
+            f"等这次判定过期后会自动重试，也可以在这一集里手动指定别的来源"
+        )
+        self.store.transition(
+            task["id"], TaskState.PENDING_SEARCH, "link_check", detail,
+            {"selected_candidate_id": None, "forced_candidate_id": None},
+            run_at,
+            # 正常只说一次：闹钟一响判定就过期了。真被人提前叫醒、又撞上同一个
+            # 判定，那是同一句话的复读，不该再往时间线上摞一行。
+            quiet=self.store.last_event_detail(task["id"]) == detail,
+        )
 
     def _schedule_search_after_link_expiry(self, task: Dict[str, Any], health: Dict[str, Any]) -> None:
         run_at = parse_iso(health.get("expires_at")) or (utcnow() + timedelta(minutes=30))
