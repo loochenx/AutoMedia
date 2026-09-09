@@ -3575,6 +3575,9 @@ def test_a_dead_share_hands_the_task_back_to_search_not_to_a_person(tmp_path):
     parked = engine.store.get_task(task["id"])
     assert parked["state"] == TaskState.PENDING_SEARCH.value
     assert parked["selected_candidate_id"] is None
+    assert engine.store.last_event_detail(task["id"]) == (
+        "所选分享链接已失效，另有候选，重新检索换一条"
+    )
     # 判死的那条不会再被端上来，所以下一轮检索选的是另一条——不需要任何人点击。
     asyncio.run(engine._search(parked))
     picked = engine.store.selected_candidate(task["id"])
@@ -3676,4 +3679,54 @@ def test_an_empty_catalog_still_says_the_catalog_is_empty(tmp_path):
 
     assert engine.store.get_task(task["id"])["state"] == TaskState.WAITING_RESOURCE.value
     assert engine.store.last_event_detail(task["id"]) == engine._NO_LOCAL_RESOURCE
+    conn.close()
+
+
+def test_candidates_dying_one_after_another_still_come_to_rest(tmp_path):
+    """候选一条条被判死，任务也要停得下来。
+
+    换源是靠「回检索重挑」实现的，而检索每绕一圈都会把刚判死的那条滤掉——所以
+    每一圈至少少一条候选，绕不成死循环。这一条守的就是那个「至少」：候选耗尽
+    时任务落在待搜索上、闹钟定在判定过期那一刻，而不是接着转。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("candidates-dying")
+    engine.subscription_repo.add(subscription)
+    for index in (1, 2):
+        engine.resources.ingest(
+            "pansou", f"测试电影 Test Movie 2026 1080p 第{index}版",
+            f"https://115.com/s/dying-{index}",
+            source_key=f"pipeline:dying-{index}", source_name="PanSou",
+        )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    asyncio.run(engine._search(task))
+
+    tried = []
+    settled = False
+    for _ in range(12):
+        current = engine.store.get_task(task["id"])
+        if current["state"] == TaskState.PENDING_TRANSFER.value:
+            picked = engine.store.selected_candidate(task["id"])
+            tried.append(picked["url"])
+            # 每一条刚被选中就判死，逼它一路换下去。
+            engine.store.cache_link_health([{
+                "url": picked["transfer_url"], "state": "bad",
+                "summary": "分享已失效",
+                "expires_at": iso(utcnow() + timedelta(hours=1)),
+            }])
+            asyncio.run(engine._submit_transfer(current))
+            continue
+        assert current["state"] == TaskState.PENDING_SEARCH.value
+        run_at = parse_iso(current["next_run_at"])
+        if run_at is not None and run_at > utcnow():
+            settled = True
+            break
+        asyncio.run(engine._search(current))
+
+    assert settled, "两条候选都判死之后没有停下来"
+    # 每条只试一次：滤掉的那条不会被重新选回来。
+    assert sorted(tried) == [
+        "https://115.com/s/dying-1", "https://115.com/s/dying-2",
+    ]
     conn.close()
