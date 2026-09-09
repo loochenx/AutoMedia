@@ -89,8 +89,8 @@ def park_at_manual_selection(engine, task, subscription):
     """把任务摆到待人工选源，带着一份完整的候选快照。
 
     ``_search`` 现在一律自动选排序第一名，不再有停在这里的路径。人工选源这个
-    状态本身还在——转存失败会退回来，人也可以自己点刷新——所以要测它就得自己
-    把状态摆好，而不是指望检索停下来。
+    状态本身还在——候选全被自动排除时检索会停在这里，人也可以自己点刷新——所以
+    要测它就得自己把状态摆好，而不是指望检索停下来。
     """
 
     engine.store.replace_candidates(
@@ -3540,3 +3540,78 @@ def test_a_resume_state_failed_cannot_reach_is_refused_on_the_spot(tmp_path):
         )
     # 拦住之后任务原地没动，没有被写成一个恢复不了的失败。
     assert engine.store.get_task(task["id"])["state"] != TaskState.FAILED.value
+
+
+def test_a_dead_share_hands_the_task_back_to_search_not_to_a_person(tmp_path):
+    """所选分享被判失效、手上还有别的候选——回检索重挑，不是停在待选源。
+
+    「待转存 → 待选源」这条边 ``TRANSITIONS`` 根本不认，原来那句 ``transition``
+    一走到就抛 ``ValueError``：一条明明还有别的源可用的任务，会卡死在 worker
+    里，谁也救不回来。而排名早就排出了第二名，也没有请人再挑一次的道理——
+    「115 拒收这个分享」那条路上早就是这么处理的。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("dead-link-alternatives")
+    engine.subscription_repo.add(subscription)
+    for index in (1, 2):
+        engine.resources.ingest(
+            "pansou", f"测试电影 Test Movie 2026 1080p 第{index}版",
+            f"https://115.com/s/dead-link-{index}",
+            source_key=f"pipeline:dead-link-{index}", source_name="PanSou",
+        )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    asyncio.run(engine._search(task))
+    assert len(engine.store.candidates(task["id"], internal=True)) == 2
+    doomed = engine.store.selected_candidate(task["id"])
+    engine.store.cache_link_health([{
+        "url": doomed["transfer_url"], "state": "bad",
+        "summary": "分享已失效",
+        "expires_at": iso(utcnow() + timedelta(hours=1)),
+    }])
+
+    asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
+
+    parked = engine.store.get_task(task["id"])
+    assert parked["state"] == TaskState.PENDING_SEARCH.value
+    assert parked["selected_candidate_id"] is None
+    # 判死的那条不会再被端上来，所以下一轮检索选的是另一条——不需要任何人点击。
+    asyncio.run(engine._search(parked))
+    picked = engine.store.selected_candidate(task["id"])
+    assert picked is not None and picked["url"] != doomed["url"]
+    assert engine.store.get_task(task["id"])["state"] == TaskState.PENDING_TRANSFER.value
+    conn.close()
+
+
+def test_a_link_verdict_stops_hiding_the_share_once_it_expires(tmp_path):
+    """判死是有期限的：判定一过期，这条分享就回到排名里。
+
+    ``select_candidate`` 拒收已判失效的分享，所以排名先把它滤掉；但滤的依据是
+    一次会过期的检测结论，不是「永久失效」那份名单——后者要 PanSou 和 115 都
+    说话才算。混为一谈，就会因为一次模糊的检测把唯一的源永久埋掉。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("dead-link-expiry")
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou", "测试电影 Test Movie 2026 1080p",
+        "https://115.com/s/expiring-verdict",
+        source_key="pipeline:expiring-verdict", source_name="PanSou",
+    )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+
+    engine.store.cache_link_health([{
+        "url": "https://115.com/s/expiring-verdict", "state": "bad",
+        "summary": "分享已失效",
+        "expires_at": iso(utcnow() + timedelta(hours=1)),
+    }])
+    assert engine._local_catalog_candidates(task, subscription) == []
+
+    engine.store.cache_link_health([{
+        "url": "https://115.com/s/expiring-verdict", "state": "bad",
+        "summary": "分享已失效",
+        "expires_at": iso(utcnow() - timedelta(seconds=1)),
+    }])
+    assert len(engine._local_catalog_candidates(task, subscription)) == 1
+    conn.close()

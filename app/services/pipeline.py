@@ -1056,12 +1056,24 @@ class PipelineEngine:
             int(task.get("season") or 0), int(task.get("episode") or 0),
             subscription.get("resolution"), subscription.get("quality"), 100,
         )
+        shares = [item for item in ranked if item.get("transfer_type") == "share"]
         invalid_hashes = self.store.known_invalid_resources(
-            [item["url"] for item in ranked if item.get("transfer_type") == "share"]
+            [item["url"] for item in shares]
+        )
+        # 刚被判失效的那条也别端上来。``select_candidate`` 本来就会拒收它，端上来
+        # 的下场是排序第一名一选就抛错；而这道过滤是会过期的——判定一过期它自己
+        # 就回到队列里，和「永久失效」那份名单不是一回事。
+        dead_hashes = self.store.dead_link_hashes(
+            [item.get("health_url") or item["url"] for item in shares]
         )
         return [
             item for item in ranked
-            if item.get("transfer_type") != "share" or item["share_hash"] not in invalid_hashes
+            if item.get("transfer_type") != "share"
+            or (
+                item["share_hash"] not in invalid_hashes
+                and resource_url_hash(item.get("health_url") or item["url"])
+                not in dead_hashes
+            )
         ]
 
     def refresh_task_candidates(self, task_id: str) -> Dict[str, Any]:
@@ -1239,7 +1251,18 @@ class PipelineEngine:
                     if item["id"] != candidate["id"]
                 ]
                 if alternatives:
-                    self.store.transition(task["id"], TaskState.AWAITING_SELECTION, "link_check", "所选分享链接已失效，请选择其他候选", {"selected_candidate_id": None, "forced_candidate_id": None})
+                    # 回检索重挑，不是停在待选源：「待转存 → 待选源」这条边
+                    # ``TRANSITIONS`` 根本不认，写下去只会在这一刻抛 ``ValueError``，
+                    # 把一条本来还有别的源可用的任务卡死在 worker 里。何况排名早
+                    # 就排出了第二名——同一件事在「115 拒收这个分享」那条路上也
+                    # 是这么处理的（``SHARED_TRANSFER_RESUME``），没有请人再挑一
+                    # 次的道理。刚判死的这条已经被排名过滤掉，不会又被选回来。
+                    self.store.transition(
+                        task["id"], TaskState.PENDING_SEARCH, "link_check",
+                        "所选分享链接已失效，另有候选，重新检索换一条",
+                        {"selected_candidate_id": None, "forced_candidate_id": None},
+                        utcnow(),
+                    )
                 else:
                     self._schedule_search_after_link_expiry(task, health)
                 return
