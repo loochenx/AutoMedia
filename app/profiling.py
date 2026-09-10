@@ -136,7 +136,9 @@ class Timings:
 
     def summary_lines(
         self,
-        limit: int = 8,
+        # 一行日志能读得下十来项；限制在这里是为了别让偶发的计时器把常看的
+        # 那几个（``loop.lag``、``job.*``）挤出去，不是为了省字。
+        limit: int = 12,
         baseline: Optional[Dict[str, Tuple[int, float]]] = None,
     ) -> List[str]:
         """按本轮耗时排序的可读摘要，进运行日志用。

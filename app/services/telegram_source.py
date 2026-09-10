@@ -11,7 +11,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set
 from urllib.parse import unquote
 
 try:
@@ -33,6 +33,7 @@ from app.domain import (
 # because every call site in this module reads better with it.
 from app.domain import ResourceLinkReference as TelegramShareReference
 from app.pipeline_store import iso, utcnow
+from app.profiling import TIMINGS, span
 from app.resource_catalog import ResourceCatalog
 from app.security import redact_sensitive
 
@@ -1403,8 +1404,9 @@ class TelegramSourceService:
         progress: Optional[Callable[[int], None]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> None:
-        client = await self._authorized_client()
-        entity = await self._channel_entity(client, str(job["telegram_id"]))
+        with span("telegram.entity"):
+            client = await self._authorized_client()
+            entity = await self._channel_entity(client, str(job["telegram_id"]))
         live_title = str(getattr(entity, "title", None) or job["title"])
         live_username = str(getattr(entity, "username", None) or "").strip() or None
         with self.conn:
@@ -1428,36 +1430,74 @@ class TelegramSourceService:
         if job["mode"] == "incremental" and min_id:
             iterator_options.update({"min_id": min_id, "reverse": True})
         scanned = 0
+        # 这一轮同步拆成三段各记各的：等 telethon 送下一条、处理这一条、收尾
+        # 入库。三个数都是墙上时间，里头既有真正的 await 也可能有卡着不放的
+        # 同步块——所以单看谁大说明不了问题，要拿各自的 max 去对 ``loop.lag``
+        # 的 max，才说得清那几个半秒的大块落在哪一段。
+        handed_over_at = time.perf_counter()
         async for message in client.iter_messages(entity, **iterator_options):
+            # telethon 按批取回，同一批里的下一条是现成的；花时间的是取下一批
+            # 那次——网络往返之外还有整批的解密和解析，后半段是同步的，
+            # 而且是这个模块够不着的第三方代码。
+            TIMINGS.record("telegram.fetch", time.perf_counter() - handed_over_at)
             # 数的是扫过几条而不是处理了几条：被跳过的删除消息也要写一次库。
             scanned += 1
             await _yield_to_event_loop(scanned)
-            if self._is_deleted_message(message):
-                self._mark_explicitly_deleted_message(job["channel_id"], message)
-                continue
-            if since_at and message.date < since_at:
-                break
-            processed += 1
-            seen_ids.add(int(message.id))
-            max_message_id = max(max_message_id, int(message.id))
+            handling_started = time.perf_counter()
             try:
-                resources += await self._index_message(
-                    job, client, entity, message, live_title, live_username,
-                )
-            except Exception as exc:
-                if not self._is_message_level_error(exc):
-                    raise
-                skipped.append(int(message.id))
-                logger.exception(
-                    "Indexing Telegram message %s of channel %s failed",
-                    message.id, job["channel_id"],
-                )
+                if self._is_deleted_message(message):
+                    self._mark_explicitly_deleted_message(job["channel_id"], message)
+                    continue
+                if since_at and message.date < since_at:
+                    break
+                processed += 1
+                seen_ids.add(int(message.id))
+                max_message_id = max(max_message_id, int(message.id))
+                try:
+                    resources += await self._index_message(
+                        job, client, entity, message, live_title, live_username,
+                    )
+                except Exception as exc:
+                    if not self._is_message_level_error(exc):
+                        raise
+                    skipped.append(int(message.id))
+                    logger.exception(
+                        "Indexing Telegram message %s of channel %s failed",
+                        message.id, job["channel_id"],
+                    )
+            finally:
+                # 正常走完、continue、break 都从这里交还控制权，下一条的
+                # ``telegram.fetch`` 就从这一刻算起。
+                handed_over_at = time.perf_counter()
+                TIMINGS.record("telegram.index", handed_over_at - handling_started)
             if processed % 100 == 0:
                 if progress:
                     progress(processed)
                 if cancel_check and cancel_check():
                     break
                 await asyncio.sleep(2)
+                # 这 2 秒是给 Telegram 的限速退避，不是在等下一条，别记到
+                # ``telegram.fetch`` 头上——一条 2 秒的假样本能把 p95 彻底带偏。
+                handed_over_at = time.perf_counter()
+        with span("telegram.commit"):
+            self._commit_sync_result(
+                job, seen_ids, max_message_id, processed, resources, skipped,
+            )
+
+    def _commit_sync_result(
+        self,
+        job: Dict[str, Any],
+        seen_ids: Set[int],
+        max_message_id: int,
+        processed: int,
+        resources: int,
+        skipped: List[int],
+    ) -> None:
+        """一轮同步的收尾：补记删除、推进水位、写一条同步事件。
+
+        整段是同步 SQLite，没有一个 await——所以它的墙上时间就是它占住事件
+        循环的时间，不像上面两段那样需要再分辨。
+        """
         if seen_ids:
             lower, upper = min(seen_ids), max(seen_ids)
             present_rows = self.conn.execute(

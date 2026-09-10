@@ -8,6 +8,7 @@ import pytest
 
 from app.config import AppPaths, CredentialStore
 from app.db import Database
+from app.profiling import TIMINGS
 from app.resource_catalog import ResourceCatalog
 from app.services.telegram_source import EncryptedTelegramSession, TelegramSourceService
 
@@ -925,4 +926,63 @@ def test_message_loop_hands_the_event_loop_back_while_it_grinds(monkeypatch, tmp
     assert slept == [0, 0, 0]
     # 那句 sleep(2) 是给 Telegram 的限速退避，100 条才走一次，这里一次都不该有。
     assert 2 not in slept
+    conn.close()
+
+
+def test_a_sync_round_is_measured_in_three_separate_pieces(monkeypatch, tmp_path):
+    """一轮同步得分段计时，不然「卡了半秒」只知道发生过，不知道发生在哪。
+
+    ``loop.lag`` 量的是事件循环被同步代码占住了多久，但它只报时长不报位置。
+    上一次上线后每次 telegram_sync 仍旧带起 1.6–1.8 秒 lag、p95 落在 500ms
+    上下——按每 10 条让一次算，逐条处理已经不可能攒出这么大一块，剩下的
+    嫌疑在「等 telethon 送下一批」和「收尾入库」。三段各记各的，才能拿
+    各自的 max 去对 loop.lag 的 max。
+    """
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    base = datetime.now(timezone.utc) - timedelta(days=1)
+    deleted = type("MessageEmpty", (), {})()
+    deleted.id = 6
+    deleted.date = base + timedelta(minutes=6)
+    messages = [
+        SimpleNamespace(id=index, date=base + timedelta(minutes=index),
+                        message=f"第 {index} 条，没有链接")
+        for index in range(1, 13)
+    ]
+    messages[5] = deleted
+    client = FakeTelegramClient(messages=messages)
+    monkeypatch.setattr(service, "_authorized_client", AsyncMock(return_value=client))
+    monkeypatch.setattr(service, "_channel_entity", AsyncMock(return_value=client.entity))
+    service.upsert_channels([service._channel_preview(client.entity, "available")])
+    channel = service.channels()[0]
+
+    monkeypatch.setattr(TIMINGS, "enabled", True)
+    before = TIMINGS.counters()
+    asyncio.run(service._sync_channel({
+        "id": "job-1", "channel_id": channel["id"], "telegram_id": "123456",
+        "title": "测试频道", "mode": "backfill", "limit_count": 100,
+        "since_at": None, "last_message_id": 0,
+    }))
+    after = TIMINGS.counters()
+    counted = {
+        name: after[name][0] - before.get(name, (0, 0.0))[0]
+        for name in ("telegram.entity", "telegram.fetch",
+                     "telegram.index", "telegram.commit")
+    }
+
+    # 取客户端和解频道各一次，收尾入库一次。
+    assert counted["telegram.entity"] == 1
+    assert counted["telegram.commit"] == 1
+    # 12 条消息 = 12 次「等下一条」+ 12 次「处理这一条」。那条已删除的消息
+    # 走的是 continue，照样要记——它也写了一次库。
+    assert counted["telegram.fetch"] == 12
+    assert counted["telegram.index"] == 12
+
+    # 拆出 _commit_sync_result 之后收尾照旧：水位推到最新一条，事件写了一行。
+    event = conn.execute(
+        "SELECT message_count, status FROM telegram_sync_event"
+    ).fetchone()
+    assert (event["message_count"], event["status"]) == (11, "success")
+    assert conn.execute(
+        "SELECT last_message_id FROM telegram_channel WHERE id = ?", (channel["id"],)
+    ).fetchone()["last_message_id"] == 12
     conn.close()
