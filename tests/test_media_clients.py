@@ -869,3 +869,41 @@ def test_the_poster_rides_along_but_never_takes_the_notice_down_with_it(monkeypa
     ]
     assert refused.requests[1][2]["json"]["text"] == "已入库"
     CredentialStore.save({})
+
+
+def test_moving_a_file_in_does_not_forget_where_the_target_folder_is():
+    """把文件搬进一个目录，改不了这个目录自己的 cid。
+
+    整理的每一集开头都要 ensure_dir_id(target_folder) 拿目标目录的 cid。上一集
+    收尾时连着路径缓存一起丢掉，下一集这一步必然落空——一次 115 读，1 秒，
+    一整季 157 集就是两分半，全花在重新问同一个答案上。
+
+    目录清单（``list:{cid}:{offset}``）该丢，而且必须丢：下一集要靠它看目标
+    文件名有没有被占。丢的是清单，不是这个目录在哪。
+    """
+
+    from app.services.pan115 import Pan115Client
+
+    client = Pan115Client("drive-dir-id-keep", "115", {"cookie": "UID=test"})
+    target_folder = "/Media/剧集/测试剧 (2024) {tmdb-777}/Season 1"
+    client.guard.cache[f"dir-id:{target_folder}"] = (float("inf"), "target-cid")
+    client.guard.cache["list:target-cid:0"] = (float("inf"), [])
+
+    client.ensure_dir_id = AsyncMock(return_value="target-cid")
+    client.list = AsyncMock(return_value=[])
+    client.rename_file = AsyncMock()
+    client.move_file_id = AsyncMock()
+
+    asyncio.run(AutoOrganizer().organize_task_file(
+        client,
+        CloudFile("f1", "raw.mkv", "/incoming/raw.mkv", 10, False),
+        {"title": "测试剧", "media_kind": "tv", "season": 1, "episode": 1,
+         "tmdb_id": 777},
+        "剧集",
+        "/Media",
+        {"release_date": "2024-01-01", "tmdb_id": 777},
+    ))
+
+    client.move_file_id.assert_awaited_once()
+    assert f"dir-id:{target_folder}" in client.guard.cache
+    assert "list:target-cid:0" not in client.guard.cache

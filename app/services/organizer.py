@@ -540,9 +540,11 @@ class AutoOrganizer:
         await drive_client.move_file_id(cloud_file.id, target_cid)
         # A following task must observe this move immediately when checking
         # for target-name conflicts, rather than reusing a pre-move listing.
+        #
+        # 只丢目录清单。路径到 cid 的映射（``dir-id:{path}``）不能跟着丢：
+        # 往一个目录里搬文件改不了这个目录自己的 cid，丢了它下一集开头的
+        # ensure_dir_id 必然落空，一整季就是每集多一次 115 读（1 秒）。
         drive_client.invalidate_directory_cache(target_cid)
-        if hasattr(drive_client, "invalidate_directory_path_cache"):
-            drive_client.invalidate_directory_path_cache(target_folder)
         return {
             "cloudPath": f"{target_folder}/{new_name}",
             "fileName": new_name,
