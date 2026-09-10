@@ -171,6 +171,22 @@ class Pan115RequestCoordinator:
             "lastRequestAt": self.last_request_at.isoformat() if self.last_request_at else None,
         }
 
+    def _evict_expired_cache(self) -> None:
+        """把已经过期的条目丢掉，在写入新条目之前顺手做。
+
+        过期只让读缓存不再命中，并不会让条目消失——``invalidate_*`` 是这里
+        唯一的删除路径，而它们只删被写操作弄脏的那几个键。剩下的每一条都留着
+        一整份 API 响应：一次目录列表最多 1000 个文件。目录换一个 cid、分享换
+        一个 hash 就是一个新键，键空间跟着盘的内容一起长，只增不减。
+
+        照 ``pan115._store_direct_link`` 的做法：缓存只在事件循环线程里写，
+        写入本身不含 await，扫一遍字典不会被别的协程从中间切开。
+        """
+        now = time.monotonic()
+        for key, (expires_at, _value) in list(self.cache.items()):
+            if expires_at <= now:
+                self.cache.pop(key, None)
+
     def invalidate_cache(self, *keys: str) -> None:
         """Drop read results made stale by a successful write operation."""
         for key in keys:
@@ -286,6 +302,7 @@ class Pan115RequestCoordinator:
                     and item.cache_ttl > 0
                     and (item.cache_predicate is None or item.cache_predicate(result))
                 ):
+                    self._evict_expired_cache()
                     self.cache[item.cache_key] = (time.monotonic() + item.cache_ttl, result)
                 if not item.future.done():
                     item.future.set_result(result)

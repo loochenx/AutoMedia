@@ -3257,6 +3257,75 @@ def test_a_pack_from_another_season_says_which_season_it_holds(tmp_path):
     assert "未找到" not in failed["failure_detail"]
 
 
+def test_a_truncated_directory_walk_says_so_instead_of_just_not_finding(tmp_path):
+    """「没找到」和「没读完」是两回事，失败原因里得分得出来。
+
+    临时目录的展开有层数上限，撞上限就停。原来停下来和「这个包里就这些文件」
+    在返回值上一模一样，人看到的只有一句「未找到匹配文件」，只会当成这份包
+    不对，白换一个源。
+    """
+
+    _, engine = engine_for(tmp_path)
+    task = _transferring_task(engine, _eternal_moment(engine, "deep-pack"))
+
+    engine._fail_unmatched_transfer(
+        task,
+        {"discovered_files": [], "url": "",
+         "submit_result": {"snapshotTruncated": True}},
+        "转存",
+    )
+
+    detail = engine.store.get_task(task["id"])["failure_detail"]
+    assert f"超过 {engine.SNAPSHOT_MAX_DIRECTORIES} 层" in detail
+    assert "可能有文件没读到" in detail
+
+
+def test_a_complete_directory_walk_adds_no_caveat(tmp_path):
+    """走完了就别加那句话——每加一次都是在教人怀疑一个正确的结论。"""
+
+    _, engine = engine_for(tmp_path)
+    task = _transferring_task(engine, _eternal_moment(engine, "shallow-pack"))
+
+    engine._fail_unmatched_transfer(
+        task,
+        {"discovered_files": [], "url": "",
+         "submit_result": {"snapshotTruncated": False}},
+        "转存",
+    )
+
+    assert "没读到" not in engine.store.get_task(task["id"])["failure_detail"]
+
+
+def test_snapshot_reports_whether_the_directory_walk_ran_out_of_budget(tmp_path):
+    """一层一次 115 读，上限不动——但走没走完必须带出来。"""
+
+    _, engine = engine_for(tmp_path)
+
+    class DeepDrive:
+        """每个目录里都还有一个子目录，永远走不到头。"""
+
+        async def list(self, path, **_options):
+            return [SimpleNamespace(
+                id=f"d:{path}", name="更深一层", path=f"{path}/更深一层",
+                size=0, is_directory=True, pickcode=None,
+            )]
+
+    truncated = asyncio.run(engine._snapshot_temp(DeepDrive(), "/incoming"))
+    assert truncated.truncated is True
+    assert truncated.files == []
+
+    class ShallowDrive:
+        async def list(self, path, **_options):
+            return [SimpleNamespace(
+                id="f1", name="第 1 集.mp4", path=f"{path}/第 1 集.mp4",
+                size=10, is_directory=False, pickcode="pc1",
+            )]
+
+    complete = asyncio.run(engine._snapshot_temp(ShallowDrive(), "/incoming"))
+    assert complete.truncated is False
+    assert [item["name"] for item in complete.files] == ["第 1 集.mp4"]
+
+
 def test_a_pack_that_never_says_a_season_keeps_the_old_wording(tmp_path):
     """平铺、只写集号的包说不清是第几季，就别替它编一个。"""
 

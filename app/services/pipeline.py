@@ -3,7 +3,7 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 from croniter import croniter
 
 from app.domain import (
@@ -118,6 +118,17 @@ def next_local_cron(cron_expression: str, now: Optional[datetime] = None) -> dat
 # up episodes that are newly missing, and the first fill after a subscription is
 # created.  Everything else is somebody pressing a button.
 AUTOMATIC_PREWARM_REASONS = {"emby_new_missing", "subscription_initial"}
+
+
+class TempSnapshot(NamedTuple):
+    """一次临时目录巡查的结果。
+
+    ``truncated`` 是这个类型存在的全部理由：目录展开有上限，走到上限就停，
+    而停下来和「这个包里就这些文件」在返回值上原本一模一样。
+    """
+
+    files: List[Dict[str, Any]]
+    truncated: bool
 
 
 class PipelineEngine:
@@ -1386,7 +1397,11 @@ class PipelineEngine:
             baseline = await self._snapshot_temp(client, target_dir)
             now = utcnow()
             transfer = self.store.update_transfer(
-                transfer["id"], state="submitting", submit_result={"baselineIds": [item["id"] for item in baseline]},
+                transfer["id"], state="submitting",
+                submit_result={
+                    "baselineIds": [item["id"] for item in baseline.files],
+                    "snapshotTruncated": baseline.truncated,
+                },
                 submitted_at=iso(now), deadline_at=iso(now + timedelta(seconds=TRANSFER_CONFIRMATION_DEADLINE_SECONDS)), last_checked_at=iso(now),
                 receive_phase="submitted", provider_receive_state=None,
                 provider_receive_id=None, provider_code=None, provider_progress=None,
@@ -1550,7 +1565,11 @@ class PipelineEngine:
             )
             transfer = self.store.update_transfer(
                 transfer["id"], state="transferring",
-                submit_result={"result": result, "baselineIds": [item["id"] for item in baseline]},
+                submit_result={
+                    "result": result,
+                    "baselineIds": [item["id"] for item in baseline.files],
+                    "snapshotTruncated": baseline.truncated,
+                },
                 discovered_files=refs, stable_observations=0,
                 receive_phase=phase, deadline_at=iso(provider_deadline),
                 provider_unconfirmed_checks=0,
@@ -1636,7 +1655,7 @@ class PipelineEngine:
         )
         files = await self._snapshot_temp(client, target_dir)
         baseline = set(result.get("baselineIds") or [])
-        discovered = [item for item in files if item["id"] not in baseline]
+        discovered = [item for item in files.files if item["id"] not in baseline]
         reusable_state = status.get("state")
         if reusable_state == "duplicate" and status.get("providerReceiveId"):
             reusable_state = "pending"
@@ -1957,8 +1976,11 @@ class PipelineEngine:
             deadline_expired = bool(deadline and utcnow() >= deadline)
             snapshot = await self._snapshot_temp(client, target_dir)
             baseline_ids = set((transfer.get("submit_result") or {}).get("baselineIds") or [])
-            discovered = [item for item in snapshot if item["id"] not in baseline_ids]
+            discovered = [item for item in snapshot.files if item["id"] not in baseline_ids]
             submit_result = dict(transfer.get("submit_result") or {})
+            # 这一轮走完了就把标志抹掉：目录可能刚被整理过，上一轮的截断不该
+            # 一直挂在这条转存上。
+            submit_result["snapshotTruncated"] = snapshot.truncated
             receive_result = submit_result.get("result") or {}
             provider_id = str(
                 transfer.get("provider_receive_id")
@@ -2019,10 +2041,16 @@ class PipelineEngine:
                 # older in-memory submit result.
                 transfer = self.store.get_transfer(transfer["id"])
                 submit_result = dict(transfer.get("submit_result") or {})
+                # 重载会把这一轮刚算出来的巡查结果盖掉，标志要补回去。
+                submit_result["snapshotTruncated"] = snapshot.truncated
                 receive_result = submit_result.get("result") or receive_result
                 if recovered:
-                    snapshot = recovered
-                    discovered = [item for item in snapshot if item["id"] not in baseline_ids]
+                    # 这条补救路径自己去 115 找过文件，走的不是目录展开，
+                    # 所以它找回来的东西不受层级上限影响。
+                    submit_result["snapshotTruncated"] = False
+                    discovered = [
+                        item for item in recovered if item["id"] not in baseline_ids
+                    ]
             # A provider response is authoritative for the receive state.  A
             # history lookup is only a read-only reconciliation step when the
             # submission did not include the files or a usable task id.
@@ -2173,6 +2201,9 @@ class PipelineEngine:
                 transfer["id"], discovered_files=discovered, stable_observations=stable,
                 last_checked_at=iso(), receive_phase=phase,
                 state="completed" if stable >= 2 else "transferring",
+                # 带上这一轮的巡查是否走完。对不上文件时，失败原因要说得出
+                # 「可能是没读到」还是「包里确实没有」。
+                submit_result=submit_result,
             )
             if transfer["state"] != "completed":
                 delay = (
@@ -2577,14 +2608,20 @@ class PipelineEngine:
             return
         await self._refresh_emby_item(task, item)
 
-    async def _snapshot_temp(self, client: Pan115Client, target_dir: Optional[str] = None) -> List[Dict[str, Any]]:
+    # 走完一个临时目录最多展开这么多层子目录。每展开一层就是一次 115 读，
+    # 调高它是拿风控换深度，所以上限不动——但走没走完必须说出来。
+    SNAPSHOT_MAX_DIRECTORIES = 20
+
+    async def _snapshot_temp(
+        self, client: Pan115Client, target_dir: Optional[str] = None
+    ) -> "TempSnapshot":
         root = str(target_dir or self.config.tempDir or "").strip()
         if not root:
             raise ValueError("未选择 115 临时目录")
         queue = [root]
         files: List[Dict[str, Any]] = []
         expanded = 0
-        while queue and expanded < 20:
+        while queue and expanded < self.SNAPSHOT_MAX_DIRECTORIES:
             path = queue.pop(0)
             expanded += 1
             for item in await client.list(path):
@@ -2595,7 +2632,9 @@ class PipelineEngine:
                         "id": item.id, "name": item.name, "path": item.path,
                         "size": int(item.size), "pickcode": item.pickcode,
                     })
-        return files
+        # 队列还剩东西就是没走完。原来这里直接 return，漏掉的文件后面表现为
+        # 「未找到匹配文件」，看不出是包里真没有还是根本没读到那一层。
+        return TempSnapshot(files, bool(queue))
 
     async def _recover_duplicate_received_files(
         self,
@@ -2730,6 +2769,9 @@ class PipelineEngine:
         """
 
         detail = f"{completion_term}完成后，未找到与本任务季集明确匹配的视频文件"
+        truncated = bool(
+            (transfer.get("submit_result") or {}).get("snapshotTruncated")
+        )
         observed = self._observed_wrong_season(
             task, transfer.get("discovered_files") or []
         )
@@ -2753,6 +2795,13 @@ class PipelineEngine:
                     # 写不回去只是「下次还会再选中它」，不该把这条任务的失败
                     # 原因换成一句资源库的报错。
                     logger.exception("记录资源实际季号失败：%s", task["id"])
+        if truncated:
+            # 「没找到」和「没读完」是两回事。目录展开撞了上限，包里可能还有
+            # 没读到的一层——不说出来，人只会当成这份包不对，白换一个源。
+            detail += (
+                f"（临时目录层级超过 {self.SNAPSHOT_MAX_DIRECTORIES} 层，"
+                "只走了前面这些，可能有文件没读到）"
+            )
         # 出路有两条，都写在失败里：包已经完整收在手里了，重收一次收到的还是同样
         # 几个文件，所以重试走的是换源（见 pipeline_store._RETRY_FROM_SEARCH_CODES），
         # 而人如果看得出包里哪个文件就是这一集，直接指认它。
