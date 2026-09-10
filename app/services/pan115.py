@@ -1129,8 +1129,26 @@ class Pan115Client:
                 self.guard.invalidate_cache(f"dir-id:{clean_p}")
 
     async def move_file_id(self, fid: str, to_cid: str):
+        await self.move_file_ids([fid], to_cid)
+
+    async def move_file_ids(self, fids: Sequence[str], to_cid: str):
+        """把若干个文件搬进同一个目录，一次请求。
+
+        写请求之间要隔 3 秒（``Pan115RequestCoordinator.WRITE_INTERVAL``），
+        所以一个 157 集的整季包逐个搬就是 8 分钟纯等待。``files/move`` 收的是
+        ``fid[0]``、``fid[1]``…… 的下标形式——单文件时本来就是这么发的，
+        ``rb/delete`` 也是同一套约定。
+
+        调用方**必须**自己核对文件到没到位：批量语义没法在不发写请求的前提下
+        证实，所以这里只负责发一次，谁没搬过去由调用方逐个补。
+        """
+        ids = [str(fid) for fid in fids if str(fid)]
+        if not ids:
+            return
         headers = self._apply_cookie({"Content-Type": "application/x-www-form-urlencoded"})
-        data = {"fid[0]": fid, "pid": to_cid, "files_id": fid}
+        data: Dict[str, Any] = {"pid": to_cid, "files_id": ",".join(ids)}
+        for index, fid in enumerate(ids):
+            data[f"fid[{index}]"] = fid
         await self._request(
             "POST", "https://webapi.115.com/files/move", data=data, headers=headers,
             kind="write", priority=30,

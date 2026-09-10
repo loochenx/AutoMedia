@@ -382,7 +382,15 @@ class AutoOrganizer:
         rule: str = DEFAULT_ORGANIZE_DEDUPE_RULE,
         *,
         dry_run: bool = False,
+        defer_move: bool = False,
     ) -> Dict[str, Any]:
+        """把一个 115 文件按标准目录改名并搬进媒体库。
+
+        ``defer_move`` 只把最后那一次搬运交出去，改名、去重和冲突检查照旧在这里
+        做完。同一个目标目录的一批任务这样可以共用一次 ``files/move``——写请求
+        之间要隔 3 秒，一个整季包逐个搬就是 8 分钟纯等待。改名没法合并，115 的
+        ``files/edit`` 一次只收一个文件。
+        """
         naming = MediaNaming.build(cloud_file, task, category, target_dir, metadata)
         target_folder = naming["targetFolder"]
         new_name = naming["fileName"]
@@ -537,6 +545,27 @@ class AutoOrganizer:
                 "decision": decision,
             }
 
+        moved = {
+            "cloudPath": f"{target_folder}/{new_name}",
+            "fileName": new_name,
+            "targetFolder": target_folder,
+            "removed": removed,
+            "decision": decision,
+        }
+        if defer_move:
+            # 调用方拿一批同目标目录的任务合并搬运。到这里为止改名已经做完，
+            # 文件带着最终的名字还留在临时目录里——``cloudPath`` 说的是它
+            # **将要**在的地方，调用方必须先把 ``pendingMove`` 搬完再用它。
+            moved["pendingMove"] = {
+                "fileId": cloud_file.id,
+                "targetCid": target_cid,
+                # 改完名的文件还留在原目录里。调用方要拿这个路径把任务的
+                # cloud_path 更新掉——「改完名、还没搬」中间崩一次，重跑时
+                # 手里的旧名字就对不上盘里的文件了。
+                "currentPath": f"{os.path.dirname(cloud_file.path)}/{new_name}",
+            }
+            return moved
+
         await drive_client.move_file_id(cloud_file.id, target_cid)
         # A following task must observe this move immediately when checking
         # for target-name conflicts, rather than reusing a pre-move listing.
@@ -545,10 +574,4 @@ class AutoOrganizer:
         # 往一个目录里搬文件改不了这个目录自己的 cid，丢了它下一集开头的
         # ensure_dir_id 必然落空，一整季就是每集多一次 115 读（1 秒）。
         drive_client.invalidate_directory_cache(target_cid)
-        return {
-            "cloudPath": f"{target_folder}/{new_name}",
-            "fileName": new_name,
-            "targetFolder": target_folder,
-            "removed": removed,
-            "decision": decision,
-        }
+        return moved

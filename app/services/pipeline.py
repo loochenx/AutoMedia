@@ -37,6 +37,7 @@ from app.services.pansou import PansouSearchEngine, PansouSearchError
 from app.services.library_sync import EmbyLibrarySyncService
 from app.services.organizer import (
     AutoOrganizer,
+    MediaNaming,
     VIDEO_EXTENSIONS,
     decision_lines,
     identity_title,
@@ -247,20 +248,29 @@ class PipelineEngine:
                 self.store.release(task["id"], utcnow())
                 raise
             except Exception as exc:
-                logger.exception("Pipeline task %s failed at state %s", task["id"], task["state"])
-                try:
-                    current = self.store.get_task(task["id"])
-                    if isinstance(exc, (ValueError, FileExistsError, KeyError)):
-                        self.store.fail(
-                            task["id"], self._stage(current["state"]), "non_retryable_error",
-                            str(exc), False, self._resume_state(current["state"]),
-                        )
-                    elif isinstance(exc, Pan115DirectoryError):
-                        self._schedule_business_retry(current, str(exc), exc.code)
-                    else:
-                        self._schedule_business_retry(current, str(exc))
-                except Exception:
-                    logger.exception("Could not persist failure for task %s", task["id"])
+                self._persist_task_failure(task, exc)
+
+    def _persist_task_failure(self, task: Dict[str, Any], exc: Exception) -> None:
+        """把一次执行失败记到这条任务头上。
+
+        整理阶段会一次认领一批同目标目录的任务，其中一条出错不该拖垮整批，
+        也不该记到 worker 当时拿在手里的那条上——所以这段从 worker 循环里
+        拆出来，按任务 id 复用。
+        """
+        logger.exception("Pipeline task %s failed at state %s", task["id"], task["state"])
+        try:
+            current = self.store.get_task(task["id"])
+            if isinstance(exc, (ValueError, FileExistsError, KeyError)):
+                self.store.fail(
+                    task["id"], self._stage(current["state"]), "non_retryable_error",
+                    str(exc), False, self._resume_state(current["state"]),
+                )
+            elif isinstance(exc, Pan115DirectoryError):
+                self._schedule_business_retry(current, str(exc), exc.code)
+            else:
+                self._schedule_business_retry(current, str(exc))
+        except Exception:
+            logger.exception("Could not persist failure for task %s", task["id"])
 
     EVENT_PRUNE_INTERVAL_SECONDS = 300
 
@@ -2227,14 +2237,153 @@ class PipelineEngine:
             utcnow(),
         )
 
+    # 一轮整理最多认领这么多条同目标目录的任务。每条要 2 次读（1 秒一次）加
+    # 1 次改名（3 秒一次），批尾再加一次合并搬运和一次核对，25 条约 129 秒，
+    # 对 acquire_next 的 180 秒租约还留着余量，也不至于让一个整季包把 worker
+    # 独占十几分钟。
+    ORGANIZE_BATCH_LIMIT = 25
+
     async def _organize(self, task: Dict[str, Any]) -> None:
         if not self._require_cloud_path(
             task, "targetDir", "organize", TaskState.PENDING_ORGANIZE
         ):
             return
+        _, client = self._drive(task["cloud_drive_id"])
+        batch = [task, *self._claim_organize_siblings(task)]
+        # 攒着一起搬。同一批的任务不可能是同一集（pipeline_task 上有
+        # (subscription_id, season, episode) 唯一索引），目标文件名两两不同，
+        # 各自的去重比较互不干扰，可以对着同一份目录清单各自定案。
+        deferred: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+        unfinished = {member["id"] for member in batch[1:]}
+        wait = timedelta(0)
+        try:
+            for member in batch:
+                try:
+                    result = await self._organize_one(
+                        member, client, defer_move=len(batch) > 1,
+                    )
+                except (Pan115CircuitOpenError, Pan115CredentialError):
+                    # 账号级的问题，剩下的做不下去，整批退回去等下一轮。
+                    raise
+                except Exception as exc:
+                    if member is task:
+                        raise
+                    # 一条任务的业务失败不该拖垮整批，也不该记到 worker 当时
+                    # 拿在手里的那条头上。
+                    unfinished.discard(member["id"])
+                    self._persist_task_failure(member, exc)
+                    continue
+                deferred.append((member, result))
+            await self._flush_organize_moves(client, deferred)
+            for member, result in deferred:
+                self._finish_organize(member, result)
+                unfinished.discard(member["id"])
+        except Pan115CircuitOpenError as exc:
+            # 闸已经落下来了，兄弟任务立刻回队只会一条条撞上去。
+            wait = timedelta(seconds=exc.retry_after)
+            raise
+        finally:
+            self._return_organize_siblings(unfinished, utcnow() + wait)
+
+    def _return_organize_siblings(
+        self, task_ids: Iterable[str], next_run_at: datetime
+    ) -> None:
+        """把这一批没走完的兄弟任务交回队列。"""
+        for task_id in task_ids:
+            if self.store.get_task(task_id)["state"] == TaskState.ORGANIZING.value:
+                # 已经开工了：可能名字改完了、文件还没搬。放回待整理即可，
+                # 重跑时改名是幂等的，冲突检查照旧重做一遍。
+                self.store.transition(
+                    task_id, TaskState.PENDING_ORGANIZE, "organize",
+                    "本批整理未走完，稍后重新整理", next_run_at=next_run_at,
+                )
+            else:
+                # 还没轮到它，什么都没发生过——只把租约还回去，别往时间线里
+                # 写一行「什么都没发生」。
+                self.store.release(task_id, next_run_at)
+
+    def _claim_organize_siblings(self, task: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """租下同一个目标目录里其它等着整理的任务。
+
+        115 的写请求之间要隔 3 秒。一集要一次改名加一次搬运，157 集的整季包
+        光是这两步就是 16 分钟纯等待。改名合并不了（``files/edit`` 一次只收一个
+        文件），搬运可以——同一个目标目录的一批文件一次 ``files/move`` 就够。
+        """
+        room = self.ORGANIZE_BATCH_LIMIT - 1
+        try:
+            target_folder = self._organize_target_folder(task)
+        except Exception:
+            # 连自己的目标目录都算不出来，就别去凑一批：这条任务照旧单独跑，
+            # 真正的报错留给 organize_task_file 抛，文案和今天一模一样。
+            return []
+        siblings: List[Dict[str, Any]] = []
+        # 目标目录得靠命名规则算，SQL 里筛不掉，所以多取一些候选再逐条比对。
+        for row in self.store.pending_organize_siblings(
+            task["id"], task["cloud_drive_id"], room * 2,
+        ):
+            if len(siblings) >= room:
+                break
+            try:
+                if self._organize_target_folder(row) != target_folder:
+                    continue
+            except Exception:
+                continue
+            if self.store.claim_lease(row["id"], lease_seconds=180):
+                siblings.append(self.store.get_task(row["id"]))
+        return siblings
+
+    def _organize_target_folder(self, task: Dict[str, Any]) -> str:
+        """这条任务的文件将要落到哪个目录。纯本地计算，不碰 115。"""
+        subscription = self._subscription(task["subscription_id"])
+        source = CloudFile(
+            task["cloud_file_id"], Path(task["cloud_path"] or "").name,
+            task["cloud_path"] or "", 0, False,
+        )
+        return MediaNaming.build(
+            source, task, self._category(subscription), self.config.targetDir,
+            {
+                "title": subscription.get("title"),
+                "release_date": subscription.get("release_date"),
+                "first_air_date": subscription.get("first_air_date"),
+                "tmdb_id": subscription.get("tmdb_id"),
+            },
+        )["targetFolder"]
+
+    async def _flush_organize_moves(
+        self, client: Any, deferred: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]],
+    ) -> None:
+        """把这一批攒下的搬运合成一次请求，然后核对到底到没到位。
+
+        115 的批量语义我没法在不发一次写请求的前提下证实，所以这里不假设它
+        成功：搬完列一次目标目录，没到位的逐个用单文件 move 补上。猜错了会
+        自愈，而不是悄悄把文件丢在临时目录里。
+        """
+        pending = [
+            (result["pendingMove"], str(result["targetFolder"]))
+            for _member, result in deferred if result.get("pendingMove")
+        ]
+        if not pending:
+            return
+        target_cid = pending[0][0]["targetCid"]
+        target_folder = pending[0][1]
+        fids = [item["fileId"] for item, _folder in pending]
+        await client.move_file_ids(fids, target_cid)
+        arrived = {item.id for item in await client.list(target_folder, strict=True)}
+        stragglers = [fid for fid in fids if fid not in arrived]
+        if not stragglers:
+            return
+        logger.warning(
+            "115 批量搬运有 %d/%d 个文件没落到 %s，改为逐个搬运",
+            len(stragglers), len(fids), target_folder,
+        )
+        for fid in stragglers:
+            await client.move_file_id(fid, target_cid)
+
+    async def _organize_one(
+        self, task: Dict[str, Any], client: Any, *, defer_move: bool,
+    ) -> Dict[str, Any]:
         self.store.transition(task["id"], TaskState.ORGANIZING, "organize", "开始整理本任务文件")
         subscription = self._subscription(task["subscription_id"])
-        _, client = self._drive(task["cloud_drive_id"])
         source = CloudFile(
             task["cloud_file_id"], Path(task["cloud_path"]).name, task["cloud_path"], 0, False,
             pickcode=task.get("pickcode"),
@@ -2256,7 +2405,17 @@ class PipelineEngine:
                 "tmdb_id": subscription.get("tmdb_id"),
             },
             rule=self.config.organizeDedupeRule,
+            defer_move=defer_move,
         )
+        move = result.get("pendingMove")
+        if move:
+            # 立一条不变量：任务的 cloud_path 永远指着文件此刻真实的位置和名字。
+            # 攒批把「改完名」和「搬过去」之间的空档拉开了，中途崩一次，重跑时
+            # 手里的旧名字就对不上盘里的文件了。
+            self.store.set_fields(task["id"], cloud_path=move["currentPath"])
+        return result
+
+    def _finish_organize(self, task: Dict[str, Any], result: Dict[str, Any]) -> None:
         removed = list(result.get("removed") or [])
         self._remove_local_strm(removed)
         payload: Dict[str, Any] = {"cloud_path": result["cloudPath"], "attempt_count": 0}

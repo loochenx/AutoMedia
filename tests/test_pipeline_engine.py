@@ -3894,3 +3894,245 @@ def test_candidates_dying_one_after_another_still_come_to_rest(tmp_path):
         "https://115.com/s/dying-1", "https://115.com/s/dying-2",
     ]
     conn.close()
+
+
+def batch_subscription(identifier="batch-sub"):
+    return {
+        "id": identifier,
+        "title": "凡人修仙传",
+        "original_title": "",
+        "tmdb_id": 106449,
+        "season": 1,
+        "kind": "tv",
+        "enabled": True,
+        "start_episode": 1,
+        "category": "动漫",
+        "aliases": "",
+        "first_air_date": "2020-07-25",
+    }
+
+
+def organize_drive(landed=None, incoming=None, moves_that_land=None):
+    """一个会记账的 115 替身：谁被改了名，move 一次收到了哪几个文件。
+
+    ``moves_that_land`` 让批量 move「只搬走一部分」——115 的批量语义没法在不发
+    写请求的前提下证实，没搬到位这条路必须能测。
+    """
+
+    library = list(landed or [])
+    temp = list(incoming or [])
+    calls = {"renames": [], "batches": [], "singles": [], "deletes": []}
+
+    def arrive(fid):
+        library.append(CloudFile(fid, f"{fid}.bin", f"/Media/{fid}.bin", 1, False))
+
+    async def rename_file(fid, name):
+        calls["renames"].append((fid, name))
+
+    async def move_file_ids(fids, cid):
+        fids = list(fids)
+        calls["batches"].append((fids, cid))
+        for fid in fids if moves_that_land is None else moves_that_land(fids):
+            arrive(fid)
+
+    async def move_file_id(fid, cid):
+        calls["singles"].append((fid, cid))
+        arrive(fid)
+
+    async def delete_file_id(fid, cid=None):
+        calls["deletes"].append(fid)
+        library[:] = [item for item in library if item.id != fid]
+
+    drive = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="target-cid"),
+        get_dir_id=AsyncMock(return_value="target-cid"),
+        list=AsyncMock(side_effect=lambda path, strict=False: (
+            list(temp) if str(path).startswith("/incoming") else list(library)
+        )),
+        delete_file_id=delete_file_id,
+        rename_file=rename_file,
+        move_file_id=move_file_id,
+        move_file_ids=move_file_ids,
+        invalidate_directory_cache=lambda _cid: None,
+    )
+    return drive, calls
+
+
+def organize_batch(tmp_path, monkeypatch, episodes=3, **drive_options):
+    conn, engine = engine_for(tmp_path)
+    subscription = batch_subscription()
+    engine.subscription_repo.add(subscription)
+    names = {
+        f"file-{episode}": f"凡人修仙传.S01E{episode:02d}.2160p.mkv"
+        for episode in range(1, episodes + 1)
+    }
+    drive, calls = organize_drive(
+        incoming=[
+            # 转存件的体积，去重比较要用；任务行上不带这个字段，只能回盘里读。
+            CloudFile(fid, name, f"/incoming/{name}", 5_000, False)
+            for fid, name in names.items()
+        ],
+        **drive_options,
+    )
+    monkeypatch.setattr(
+        engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, drive)
+    )
+    tasks = []
+    for episode in range(1, episodes + 1):
+        task, _ = engine.store.create_task(subscription, 1, episode)
+        tasks.append(engine.store.set_fields(
+            task["id"],
+            state=TaskState.PENDING_ORGANIZE.value,
+            cloud_drive_id="drive",
+            cloud_file_id=f"file-{episode}",
+            cloud_path=f"/incoming/{names[f'file-{episode}']}",
+        ))
+    return engine, tasks, drive, calls
+
+
+def test_a_whole_season_shares_one_move_and_still_gets_renamed_one_by_one(
+    tmp_path, monkeypatch
+):
+    """一集一次 move 是整理阶段最贵的一笔：写请求之间要隔 3 秒。
+
+    157 集的整季包光是搬运就 8 分钟。改名合并不了（``files/edit`` 一次只收一个
+    文件），搬运可以——同一个目标目录的一批文件一次 ``files/move`` 就够。
+    """
+
+    engine, tasks, _drive, calls = organize_batch(tmp_path, monkeypatch, episodes=3)
+
+    asyncio.run(engine._organize(tasks[0]))
+
+    assert len(calls["batches"]) == 1
+    assert calls["batches"][0] == (["file-1", "file-2", "file-3"], "target-cid")
+    assert calls["singles"] == []
+    assert len(calls["renames"]) == 3
+    for task in tasks:
+        settled = engine.store.get_task(task["id"])
+        assert settled["state"] == TaskState.PENDING_STRM.value
+        assert settled["cloud_path"].startswith(
+            "/Media/动漫/凡人修仙传 (2020) {tmdb-106449}/Season 1/"
+        )
+
+
+def test_files_the_batch_move_left_behind_are_moved_one_at_a_time(tmp_path, monkeypatch):
+    """115 的批量语义我没法在不发一次写请求的前提下证实。
+
+    所以批量 move 之后要列一次目标目录核对，没到位的逐个补——猜错了会自愈，
+    而不是悄悄把文件丢在临时目录里。
+    """
+
+    engine, tasks, _drive, calls = organize_batch(
+        tmp_path, monkeypatch, episodes=3,
+        moves_that_land=lambda fids: fids[:1],
+    )
+
+    asyncio.run(engine._organize(tasks[0]))
+
+    assert len(calls["batches"]) == 1
+    assert calls["singles"] == [("file-2", "target-cid"), ("file-3", "target-cid")]
+    for task in tasks:
+        assert engine.store.get_task(task["id"])["state"] == TaskState.PENDING_STRM.value
+
+
+def test_a_dedupe_loser_inside_a_batch_costs_only_its_own_task(tmp_path, monkeypatch):
+    """去重判负的那条不参与搬运——它的文件已经进回收站了。
+
+    整批一起搬的时候这条最容易被搞错：把一个已经删掉的 id 塞进 move，
+    整次请求都可能被 115 打回。
+    """
+
+    incumbent = CloudFile(
+        "library-2", "凡人修仙传.2020.S01E02.第2集.2160p.mkv",
+        "/Media/动漫/凡人修仙传 (2020) {tmdb-106449}/Season 1/"
+        "凡人修仙传.2020.S01E02.第2集.2160p.mkv",
+        9_000, False, pickcode="pc-old",
+    )
+    engine, tasks, _drive, calls = organize_batch(
+        tmp_path, monkeypatch, episodes=3, landed=[incumbent],
+    )
+    # 体积比不过媒体库里那一份：留原文件，删本次转存件。
+    engine.config.organizeDedupeRule = "size"
+
+    asyncio.run(engine._organize(tasks[0]))
+
+    assert calls["batches"] == [(["file-1", "file-3"], "target-cid")]
+    assert calls["deletes"] == ["file-2"]
+    loser = engine.store.get_task(tasks[1]["id"])
+    assert loser["state"] == TaskState.PENDING_STRM.value
+    # 后面几步得指着留下来的那个文件，不是刚被删掉的那个。
+    assert loser["cloud_file_id"] == "library-2"
+    for task in (tasks[0], tasks[2]):
+        assert engine.store.get_task(task["id"])["state"] == TaskState.PENDING_STRM.value
+
+
+def test_a_rename_that_never_got_moved_is_not_renamed_again(tmp_path, monkeypatch):
+    """攒批把「改完名」和「搬过去」之间的空档拉开了。
+
+    任务的 ``cloud_path`` 得跟着文件走，否则中途崩一次，重跑时手里的旧名字
+    对不上盘里的文件——改名会白发一次，去重比较也会拿错名字去打分。
+    """
+
+    engine, tasks, drive, calls = organize_batch(tmp_path, monkeypatch, episodes=2)
+    original = [task["cloud_path"] for task in tasks]
+
+    async def move_died(_fids, _cid):
+        raise RuntimeError("115 断在这里了")
+
+    drive.move_file_ids = move_died
+    with pytest.raises(RuntimeError):
+        asyncio.run(engine._organize(tasks[0]))
+
+    renamed = [engine.store.get_task(task["id"])["cloud_path"] for task in tasks]
+    assert all(path.startswith("/incoming/") for path in renamed)
+    assert renamed != original
+    assert len(calls["renames"]) == 2
+
+    # 进程崩了：启动恢复把 organizing 拨回 pending_organize，然后重跑。
+    for task in tasks:
+        current = engine.store.get_task(task["id"])
+        if current["state"] == TaskState.ORGANIZING.value:
+            engine.store.transition(
+                task["id"], TaskState.PENDING_ORGANIZE, "organize", "恢复",
+            )
+    drive.move_file_ids = organize_drive()[0].move_file_ids
+    calls["renames"].clear()
+    asyncio.run(engine._organize(engine.store.get_task(tasks[0]["id"])))
+
+    assert calls["renames"] == []
+
+
+def test_a_lone_task_organizes_exactly_the_way_it_did_before(tmp_path, monkeypatch):
+    """只有一条任务时不该走批量那条路——回归保护。"""
+
+    engine, tasks, _drive, calls = organize_batch(tmp_path, monkeypatch, episodes=1)
+
+    asyncio.run(engine._organize(tasks[0]))
+
+    assert calls["batches"] == []
+    assert calls["singles"] == [("file-1", "target-cid")]
+    assert engine.store.get_task(tasks[0]["id"])["state"] == TaskState.PENDING_STRM.value
+
+
+def test_siblings_pulled_into_a_batch_that_dies_go_back_to_the_queue(
+    tmp_path, monkeypatch
+):
+    """认领了就得还回去。
+
+    兄弟任务是被这一轮租走的，不是 worker 自己那条——出错时 worker 循环
+    管不到它们，卡在 organizing 就得等下次重启才动得了。
+    """
+
+    engine, tasks, drive, _calls = organize_batch(tmp_path, monkeypatch, episodes=3)
+
+    async def rename_died(_fid, _name):
+        raise RuntimeError("改名断了")
+
+    drive.rename_file = rename_died
+    with pytest.raises(RuntimeError):
+        asyncio.run(engine._organize(tasks[0]))
+
+    for task in tasks[1:]:
+        settled = engine.store.get_task(task["id"])
+        assert settled["state"] == TaskState.PENDING_ORGANIZE.value
+        assert settled["lease_until"] is None
