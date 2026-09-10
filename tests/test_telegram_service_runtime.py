@@ -929,7 +929,7 @@ def test_message_loop_hands_the_event_loop_back_while_it_grinds(monkeypatch, tmp
     conn.close()
 
 
-def test_a_sync_round_is_measured_in_three_separate_pieces(monkeypatch, tmp_path):
+def test_a_sync_round_is_measured_piece_by_piece(monkeypatch, tmp_path):
     """一轮同步得分段计时，不然「卡了半秒」只知道发生过，不知道发生在哪。
 
     ``loop.lag`` 量的是事件循环被同步代码占住了多久，但它只报时长不报位置。
@@ -965,17 +965,20 @@ def test_a_sync_round_is_measured_in_three_separate_pieces(monkeypatch, tmp_path
     after = TIMINGS.counters()
     counted = {
         name: after[name][0] - before.get(name, (0, 0.0))[0]
-        for name in ("telegram.entity", "telegram.fetch",
-                     "telegram.index", "telegram.commit")
+        for name in ("telegram.client", "telegram.resolve", "telegram.fetch",
+                     "telegram.fetch.cpu", "telegram.index", "telegram.commit")
     }
 
     # 取客户端和解频道各一次，收尾入库一次。
-    assert counted["telegram.entity"] == 1
+    assert counted["telegram.client"] == 1
+    assert counted["telegram.resolve"] == 1
     assert counted["telegram.commit"] == 1
     # 12 条消息 = 12 次「等下一条」+ 12 次「处理这一条」。那条已删除的消息
     # 走的是 continue，照样要记——它也写了一次库。
     assert counted["telegram.fetch"] == 12
     assert counted["telegram.index"] == 12
+    # 「等」那一段还要带一份 CPU 时间，不然分不出它是在等网络还是在解密。
+    assert counted["telegram.fetch.cpu"] == 12
 
     # 拆出 _commit_sync_result 之后收尾照旧：水位推到最新一条，事件写了一行。
     event = conn.execute(

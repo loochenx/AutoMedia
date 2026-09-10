@@ -136,9 +136,10 @@ class Timings:
 
     def summary_lines(
         self,
-        # 一行日志能读得下十来项；限制在这里是为了别让偶发的计时器把常看的
-        # 那几个（``loop.lag``、``job.*``）挤出去，不是为了省字。
-        limit: int = 12,
+        # 限制在这里是为了别让偶发的计时器把常看的那几个（``loop.lag``、
+        # ``job.*``）挤出去，不是为了省字。排查期间一段会带一份 ``.cpu``
+        # 影子计时器，项数翻倍，所以留得宽。
+        limit: int = 20,
         baseline: Optional[Dict[str, Tuple[int, float]]] = None,
     ) -> List[str]:
         """按本轮耗时排序的可读摘要，进运行日志用。
@@ -196,6 +197,32 @@ def span(name: str) -> Iterator[None]:
         yield
     finally:
         TIMINGS.record(name, time.perf_counter() - started)
+
+
+@contextmanager
+def blocking_span(name: str) -> Iterator[None]:
+    """墙上时间之外再记一份 CPU 时间，用来分辨「在等」和「在算」。
+
+    ``loop.lag`` 说得出事件循环被占住了多久，说不出被谁占住；光看墙上时间也
+    答不了——同样是 400ms，等网络的那 400ms 对循环毫无影响，闷头算的那 400ms
+    把整个进程按住了。两者之差就是分界：CPU 时间贴着墙上时间走的那一段才是
+    元凶，差得远的那一段是清白的。
+
+    ``thread_time`` 是整条线程的时钟，这一段让出去的工夫里别的协程烧掉的 CPU
+    也会记到它头上。所以它是用来缩小范围的，不是精确到微秒的账本。
+
+    ``with`` 里包一个 ``await`` 是有意的：要量的就是跨越挂起点的那一整段。
+    """
+    if not TIMINGS.enabled:
+        yield
+        return
+    started = time.perf_counter()
+    cpu_started = time.thread_time()
+    try:
+        yield
+    finally:
+        TIMINGS.record(name, time.perf_counter() - started)
+        TIMINGS.record(f"{name}.cpu", time.thread_time() - cpu_started)
 
 
 @asynccontextmanager

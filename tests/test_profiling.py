@@ -23,6 +23,7 @@ from app.profiling import (
     Timings,
     _SAMPLE_LIMIT,
     aspan,
+    blocking_span,
     memory_probe,
     span,
 )
@@ -368,3 +369,46 @@ def test_timings_api_carries_the_memory_trend(monkeypatch):
         assert body["memory"]["currentMB"] > 0
     memory_probe.series.clear()
     TIMINGS.reset()
+
+
+def test_waiting_and_computing_are_told_apart_by_cpu_time(monkeypatch):
+    """墙上时间一样长的两段，一段在等、一段在算，得能分开。
+
+    ``loop.lag`` 报得出事件循环被占住了多久，报不出被谁占住。真去查的时候
+    候选段的墙上时间都是几百毫秒，可等网络的几百毫秒对循环毫无影响，闷头
+    算的几百毫秒才是把整个进程按住的那个。CPU 时间是唯一分得开的尺子。
+    """
+    monkeypatch.setattr(TIMINGS, "enabled", True)
+    TIMINGS.reset()
+
+    async def scenario():
+        with blocking_span("waited"):
+            await asyncio.sleep(0.05)
+        with blocking_span("computed"):
+            deadline = time.perf_counter() + 0.05
+            total = 0
+            while time.perf_counter() < deadline:
+                total += 1
+            return total
+
+    assert asyncio.run(scenario()) > 0
+    elapsed = {name: total for name, (_count, total) in TIMINGS.counters().items()}
+    # 两段的墙上时间都在 50ms 上下。
+    assert elapsed["waited"] >= 0.04
+    assert elapsed["computed"] >= 0.04
+    # 分界在这里：等的那段几乎不烧 CPU，算的那段烧掉的和墙上时间同量级。
+    assert elapsed["waited.cpu"] < elapsed["waited"] / 2
+    assert elapsed["computed.cpu"] > elapsed["computed"] / 2
+    TIMINGS.reset()
+
+
+def test_disabled_sampling_skips_the_cpu_shadow_too(monkeypatch):
+    """关掉采样时影子计时器也不能冒出来，否则「关掉」就不算数。"""
+    monkeypatch.setattr(TIMINGS, "enabled", False)
+    ran = []
+    with blocking_span("quiet"):
+        ran.append("sync")
+    assert ran == ["sync"]
+    timers = TIMINGS.snapshot()["timers"]
+    assert timers.get("quiet") is None
+    assert timers.get("quiet.cpu") is None

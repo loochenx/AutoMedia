@@ -33,7 +33,7 @@ from app.domain import (
 # because every call site in this module reads better with it.
 from app.domain import ResourceLinkReference as TelegramShareReference
 from app.pipeline_store import iso, utcnow
-from app.profiling import TIMINGS, span
+from app.profiling import TIMINGS, blocking_span, span
 from app.resource_catalog import ResourceCatalog
 from app.security import redact_sensitive
 
@@ -1404,8 +1404,11 @@ class TelegramSourceService:
         progress: Optional[Callable[[int], None]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> None:
-        with span("telegram.entity"):
+        # 分开记：取客户端多半是现成的，解频道实体过了 10 分钟缓存就得再问
+        # 一次 Telegram。两件事的量级和性质都不一样，合在一起看不出谁在花钱。
+        with blocking_span("telegram.client"):
             client = await self._authorized_client()
+        with blocking_span("telegram.resolve"):
             entity = await self._channel_entity(client, str(job["telegram_id"]))
         live_title = str(getattr(entity, "title", None) or job["title"])
         live_username = str(getattr(entity, "username", None) or "").strip() or None
@@ -1434,12 +1437,21 @@ class TelegramSourceService:
         # 入库。三个数都是墙上时间，里头既有真正的 await 也可能有卡着不放的
         # 同步块——所以单看谁大说明不了问题，要拿各自的 max 去对 ``loop.lag``
         # 的 max，才说得清那几个半秒的大块落在哪一段。
-        handed_over_at = time.perf_counter()
+        handed_over_at = handed_over_cpu = 0.0
+
+        def hand_over() -> None:
+            """交还控制权：下一条的「等」从这一刻起算。"""
+            nonlocal handed_over_at, handed_over_cpu
+            handed_over_at = time.perf_counter()
+            handed_over_cpu = time.thread_time()
+
+        hand_over()
         async for message in client.iter_messages(entity, **iterator_options):
             # telethon 按批取回，同一批里的下一条是现成的；花时间的是取下一批
             # 那次——网络往返之外还有整批的解密和解析，后半段是同步的，
-            # 而且是这个模块够不着的第三方代码。
+            # 而且是这个模块够不着的第三方代码。CPU 时间就是用来分辨这两半的。
             TIMINGS.record("telegram.fetch", time.perf_counter() - handed_over_at)
+            TIMINGS.record("telegram.fetch.cpu", time.thread_time() - handed_over_cpu)
             # 数的是扫过几条而不是处理了几条：被跳过的删除消息也要写一次库。
             scanned += 1
             await _yield_to_event_loop(scanned)
@@ -1466,9 +1478,8 @@ class TelegramSourceService:
                         message.id, job["channel_id"],
                     )
             finally:
-                # 正常走完、continue、break 都从这里交还控制权，下一条的
-                # ``telegram.fetch`` 就从这一刻算起。
-                handed_over_at = time.perf_counter()
+                # 正常走完、continue、break 都从这里交还控制权。
+                hand_over()
                 TIMINGS.record("telegram.index", handed_over_at - handling_started)
             if processed % 100 == 0:
                 if progress:
@@ -1478,7 +1489,7 @@ class TelegramSourceService:
                 await asyncio.sleep(2)
                 # 这 2 秒是给 Telegram 的限速退避，不是在等下一条，别记到
                 # ``telegram.fetch`` 头上——一条 2 秒的假样本能把 p95 彻底带偏。
-                handed_over_at = time.perf_counter()
+                hand_over()
         with span("telegram.commit"):
             self._commit_sync_result(
                 job, seen_ids, max_message_id, processed, resources, skipped,
