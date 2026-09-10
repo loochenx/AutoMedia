@@ -884,3 +884,45 @@ def test_a_successful_login_reads_as_logged_in(monkeypatch, tmp_path):
                   "expired", "failed", None):
         assert service.is_logged_in(other) is False
     conn.close()
+
+
+def test_message_loop_hands_the_event_loop_back_while_it_grinds(monkeypatch, tmp_path):
+    """一批消息在这个循环里是一整段同步代码，中途必须放开事件循环。
+
+    解析靠正则、落库靠同步 SQLite，取访问码那次 await 常规路径立刻返回——
+    telethon 一次送来 100 条，整批就没有一个真正的挂起点。生产采样里
+    telegram_sync 每跑一次就把 loop.lag 抬高 1.5 秒，HTTP 接口、流水线 worker
+    和 115 协调器的节流计时器在那半秒里一起停着。
+    """
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    base = datetime.now(timezone.utc) - timedelta(days=1)
+    client = FakeTelegramClient(messages=[
+        SimpleNamespace(id=index, date=base + timedelta(minutes=index),
+                        message=f"第 {index} 条，没有链接")
+        for index in range(1, 31)
+    ])
+    monkeypatch.setattr(service, "_authorized_client", AsyncMock(return_value=client))
+    monkeypatch.setattr(service, "_channel_entity", AsyncMock(return_value=client.entity))
+    service.upsert_channels([service._channel_preview(client.entity, "available")])
+    channel = service.channels()[0]
+
+    slept = []
+    real_sleep = asyncio.sleep
+
+    async def record(seconds):
+        slept.append(seconds)
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", record)
+    asyncio.run(service._sync_channel({
+        "id": "job-1", "channel_id": channel["id"], "telegram_id": "123456",
+        "title": "测试频道", "mode": "backfill", "limit_count": 100,
+        "since_at": None, "last_message_id": 0,
+    }))
+    monkeypatch.undo()
+
+    # 30 条 / 每 10 条让一次 = 3 次，睡的是 0：让出而不是降速。
+    assert slept == [0, 0, 0]
+    # 那句 sleep(2) 是给 Telegram 的限速退避，100 条才走一次，这里一次都不该有。
+    assert 2 not in slept
+    conn.close()

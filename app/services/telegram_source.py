@@ -67,6 +67,24 @@ TELEGRAM_SYNC_RETRY_DELAYS_SECONDS = (300, 900, 1800, 3600, 21600)
 TERMINAL_CHANNEL_ERROR_CODES = {
     "channel_inaccessible", "channel_invalid", "channel_removed", "channel_banned",
 }
+# 逐条处理消息的循环里一个 await 都碰不到：解析是正则，落库是同步 SQLite，
+# 取访问码那次 await 常规路径立刻就返回。telethon 一次送来 100 条，整批就是
+# 一段不间断的同步代码。生产采样能直接看出后果：有 telegram_sync 的 5 分钟窗口
+# loop.lag 涨 1.5-1.8 秒，没有的窗口涨 0.0-0.1 秒，而同期更耗时的
+# subscription_reconcile 一点不加——它是真在等 I/O。
+# 每这么多条主动让一次，最坏阻塞从半秒回到几十毫秒。
+YIELD_EVERY_MESSAGES = 10
+
+
+async def _yield_to_event_loop(scanned: int) -> None:
+    """扫过 ``YIELD_EVERY_MESSAGES`` 条就把控制权交回事件循环。
+
+    别和这些循环里原有的 ``asyncio.sleep(2)`` 混为一谈：那句是给 Telegram 的
+    限速退避，隔 100 条才走一次，是在**降速**；这句睡的是 0，不降速，只是让
+    HTTP 接口、流水线 worker 和 115 协调器的节流计时器有机会插进来跑。
+    """
+    if scanned % YIELD_EVERY_MESSAGES == 0:
+        await asyncio.sleep(0)
 
 
 
@@ -1004,9 +1022,12 @@ class TelegramSourceService:
             oldest_message_at = run.get("oldest_message_at")
             next_cursor = cursor
             reached_cutoff = False
+            scanned = 0
             async for message in client.iter_messages(
                 entity, limit=RECENT_INDEX_BATCH_SIZE, max_id=cursor or 0,
             ):
+                scanned += 1
+                await _yield_to_event_loop(scanned)
                 if self._is_deleted_message(message):
                     self._mark_explicitly_deleted_message(run["channel_id"], message)
                     continue
@@ -1406,7 +1427,11 @@ class TelegramSourceService:
         # the watermark to the newest page and silently skipping a backlog.
         if job["mode"] == "incremental" and min_id:
             iterator_options.update({"min_id": min_id, "reverse": True})
+        scanned = 0
         async for message in client.iter_messages(entity, **iterator_options):
+            # 数的是扫过几条而不是处理了几条：被跳过的删除消息也要写一次库。
+            scanned += 1
+            await _yield_to_event_loop(scanned)
             if self._is_deleted_message(message):
                 self._mark_explicitly_deleted_message(job["channel_id"], message)
                 continue
@@ -1960,7 +1985,10 @@ class TelegramSourceService:
                         int(getattr(message, "id")): message
                         for message in fetched if getattr(message, "id", None) is not None
                     }
+                    scanned = 0
                     for item in group:
+                        scanned += 1
+                        await _yield_to_event_loop(scanned)
                         message = by_id.get(int(item["messageId"]))
                         stats["processed"] += 1
                         if not message or self._is_deleted_message(message):
