@@ -2990,6 +2990,36 @@ def test_task_event_prune_also_runs_on_a_freshly_booted_machine(
     conn.close()
 
 
+def test_cache_prunes_are_throttled_instead_of_running_every_scheduler_tick(
+    tmp_path, monkeypatch
+):
+    """调度循环 30 秒一圈，这两条删的却是 30 天前的行——跟着转是白开两个写事务。"""
+    conn, engine = engine_for(tmp_path)
+    link_calls: list[int] = []
+    resource_calls: list[int] = []
+    engine.store = SimpleNamespace(prune_link_health=lambda: link_calls.append(1))
+    engine.resources = SimpleNamespace(prune=lambda: resource_calls.append(1))
+
+    now = 12.0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+
+    # 刚开机（monotonic 还很小）也要真跑一次，不能被当成「刚清理过」。
+    engine._prune_caches_if_due()
+    assert (link_calls, resource_calls) == ([1], [1])
+
+    # 一个间隔之内，调度循环转多少圈都不再开事务。
+    for _ in range(9):  # 30 秒一圈，9 圈还没到 300 秒
+        now += 30.0
+        engine._prune_caches_if_due()
+    assert (link_calls, resource_calls) == ([1], [1])
+
+    # 过了间隔才真跑第二次，而且两条一起。
+    now += 30.0
+    engine._prune_caches_if_due()
+    assert (link_calls, resource_calls) == ([1, 1], [1, 1])
+    conn.close()
+
+
 def _landed(engine, subscription, season, episode, seconds_ago):
     """摆一集已经入库的任务，入库时间在 ``seconds_ago`` 秒前。
 

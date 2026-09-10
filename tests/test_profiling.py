@@ -62,6 +62,38 @@ def test_snapshot_ranks_by_total_time_so_the_worst_offender_reads_first():
     assert "cheap.but.frequent ×100" in lines[1]
 
 
+def test_summary_lines_report_this_round_not_since_boot():
+    """日志标题写着「最近 5 分钟」，次数和累计就得真的只算这一轮。"""
+    timings = Timings()
+    for _ in range(10):
+        timings.record("steady", 1.0)
+    baseline = timings.counters()
+
+    # 第二轮只来了一次，不能再打成 ×11 / 累计 11s。
+    timings.record("steady", 1.0)
+    lines = timings.summary_lines(baseline=baseline)
+    assert len(lines) == 1
+    assert lines[0].startswith("steady ×1 累计1.0s")
+    # max 收不进这一轮，仍然是启动至今——所以它必须留在行里，由调用方标口径。
+    assert "max=1000ms" in lines[0]
+
+    # 这一轮一次都没动过的计时器不占位置。
+    assert timings.summary_lines(baseline=timings.counters()) == []
+
+
+def test_summary_lines_survive_a_reset_between_rounds():
+    """/diagnostics 可以重置计时器，基线会比现在还大——不能打出负数。"""
+    timings = Timings()
+    for _ in range(5):
+        timings.record("steady", 1.0)
+    baseline = timings.counters()
+
+    timings.reset()
+    timings.record("steady", 2.0)
+    lines = timings.summary_lines(baseline=baseline)
+    assert lines[0].startswith("steady ×1 累计2.0s")
+
+
 def test_disabled_sampling_records_nothing_and_still_runs_the_body(monkeypatch):
     monkeypatch.setattr(TIMINGS, "enabled", False)
     ran = []
@@ -201,6 +233,35 @@ def test_summary_reporter_writes_the_ranking_into_the_run_log(monkeypatch):
 
     asyncio.run(scenario())
     assert any("pan115.wait.write ×1" in line for line in lines)
+    TIMINGS.reset()
+
+
+def test_summary_reporter_labels_the_three_windows_and_carries_a_baseline(monkeypatch):
+    """一行里三个统计量三种窗口，标题不写清楚就会被当成同一段时间。"""
+    monkeypatch.setattr(TIMINGS, "enabled", True)
+    TIMINGS.reset()
+    TIMINGS.record("pan115.wait.write", 3.0)
+    reporter = SummaryReporter(interval=0.01)
+    lines = []
+    monkeypatch.setattr(
+        "app.profiling.logger.info",
+        lambda message, *args: lines.append(message % args),
+    )
+
+    async def scenario():
+        reporter.start()
+        await asyncio.sleep(0.05)
+        # 第二轮之前再来一次，看它打的是增量还是累计。
+        TIMINGS.record("pan115.wait.write", 1.0)
+        await asyncio.sleep(0.05)
+        await reporter.stop()
+
+    asyncio.run(scenario())
+    assert lines, "至少要打出一轮"
+    assert all("本轮增量" in line and "启动至今" in line for line in lines)
+    # 累计 4s 的计时器，第二轮只该报这一轮新增的那 1 秒。
+    assert any("pan115.wait.write ×1 累计1.0s" in line for line in lines)
+    assert not any("累计4.0s" in line for line in lines)
     TIMINGS.reset()
 
 

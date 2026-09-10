@@ -153,6 +153,7 @@ class PipelineEngine:
         # 同 JobCenter._pruned_at：monotonic() 是开机以来的秒数，0.0 在
         # 刚开机的机器上会被误读成「刚清理过」。
         self._pruned_events_at: float = float("-inf")
+        self._pruned_caches_at: float = float("-inf")
         # (server_id, season_item_id) -> (读到的时刻, 这一季的 Emby item)。整季
         # 转存的一批集共用同一次列季请求，别一集问一遍。
         self._season_probe_cache: Dict[Tuple[str, str], Tuple[float, List[Any]]] = {}
@@ -297,8 +298,8 @@ class PipelineEngine:
     def _prune_task_events_if_due(self) -> None:
         """调度循环每 30 秒转一圈，但这一条不必跟着转。
 
-        它比旁边两条缓存清理贵得多——要拿 pipeline_event 去连 pipeline_task
-        筛已终结的任务。而且默认是「永久保留」，那种情况下连库都不碰。
+        它是三条清理里最贵的——要拿 pipeline_event 去连 pipeline_task 筛已终结
+        的任务。而且默认是「永久保留」，那种情况下连库都不碰。
         """
         now = time.monotonic()
         if now - self._pruned_events_at < self.EVENT_PRUNE_INTERVAL_SECONDS:
@@ -307,6 +308,20 @@ class PipelineEngine:
         self.store.prune_task_events(
             int(getattr(self.config, "taskEventRetentionDays", 0))
         )
+
+    def _prune_caches_if_due(self) -> None:
+        """链接体检和资源缓存的过期清理，跟事件清理一个节奏。
+
+        两条删的都是 30 天前的行，30 秒跑一次和 5 分钟跑一次删掉的是同一批。
+        差别只在写事务：生产上这两张表分别只有几十行，常年 0 命中，却每 30 秒
+        往一个单写者的 SQLite 上压两个空事务。
+        """
+        now = time.monotonic()
+        if now - self._pruned_caches_at < self.EVENT_PRUNE_INTERVAL_SECONDS:
+            return
+        self._pruned_caches_at = now
+        self.store.prune_link_health()
+        self.resources.prune()
 
     async def _scheduler_loop(self) -> None:
         # Let the HTTP service become ready before migration-triggered external work starts.
@@ -334,8 +349,7 @@ class PipelineEngine:
                 except Exception:
                     logger.exception("Automation %s failed", row["id"])
             await self._refresh_pansou_health_if_due(now)
-            self.store.prune_link_health()
-            self.resources.prune()
+            self._prune_caches_if_due()
             self._prune_task_events_if_due()
             await self._flush_ingest_notices()
             if self.telegram_source:
