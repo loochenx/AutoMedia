@@ -87,7 +87,6 @@ class AppServices:
         self.telegram_source = TelegramSourceService(
             self.telegram_conn, ResourceCatalog(self.telegram_conn)
         )
-        self.telegram_restore_error: Optional[str] = None
         self.pipeline.telegram_source = self.telegram_source
         self.jobs = JobCenter(self.job_conn, self.pipeline, self.telegram_source)
         self.job_read_model = JobReadModel(
@@ -106,12 +105,13 @@ class AppServices:
     async def bootstrap(self) -> None:
         try:
             await self.telegram_source.restore()
-            self.telegram_restore_error = self.telegram_source.restore_error
         except Exception as exc:
             # Telegram is an optional source and must never prevent the main
             # PanSou/115 pipeline from starting.
             logger.warning("Telegram session restore failed: %s", redact_sensitive(str(exc)))
-            self.telegram_restore_error = redact_sensitive(str(exc))
+        # 这里不再抄一份给状态面板。抄下来的那份只有开机这一次会写，代理过一会儿
+        # 恢复了、后面每次同步前的 ``restore`` 都成功了，面板上还挂着开机那句红字。
+        # 面板改读 ``telegram_source.restore_error``——同步走的是同一个字段。
         if env_setting("DISABLE_WORKER").lower() not in {"1", "true", "yes"}:
             self.pipeline.start()
             self.jobs.start()

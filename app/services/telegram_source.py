@@ -311,7 +311,13 @@ class TelegramSourceService:
         async with self._lock:
             if await self._client_ready():
                 return True
-            client = await self._make_client()
+            try:
+                client = await self._make_client()
+            except Exception as exc:
+                # 连不上不是「会话坏了」，可这句话得有地方落——状态面板读的就是
+                # ``restore_error``，不记下来，代理断掉的那一段界面上是全绿的。
+                self.restore_error = redact_sensitive(str(exc))
+                raise
             if not await client.is_user_authorized():
                 await client.disconnect()
                 self.sessions.clear()

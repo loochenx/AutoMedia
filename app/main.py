@@ -589,7 +589,9 @@ def _component_status() -> dict:
             "lanes": lanes,
         }
 
-    telegram_error = services.telegram_restore_error if services.initialized else None
+    telegram_error = (
+        services.telegram_source.restore_error if services.initialized else None
+    )
     return {
         "database": {"ready": database_ready, "lastError": database_error},
         "pipeline": task_status(

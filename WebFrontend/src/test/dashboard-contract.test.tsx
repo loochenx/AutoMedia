@@ -197,6 +197,38 @@ describe("首页读模型契约", () => {
     expect(screen.getByRole("button", { name: "前往任务中心" })).toBeInTheDocument();
   });
 
+  // 生产上这一行写的是「内部组件 / 无法连接 Telegram，请检查系统设置中的代理
+  // 地址」——错误句子说的是 Telegram，标题说的是「内部组件」，因为 componentLabels
+  // 里没有这个键，走了兜底。
+  it("Telegram 那一行写的是 Telegram，不是「内部组件」", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/dashboard") return response({ stats: {}, connections: { pansou: {} } });
+      if (path === "/api/v1/jobs/summary") return response({ modules: {} });
+      if (path === "/api/v1/system/status") return response({
+        components: {
+          telegram: {
+            ready: false,
+            optional: true,
+            lastError: "无法连接 Telegram，请检查系统设置中的代理地址",
+          },
+        },
+      });
+      return response({});
+    }));
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter><DashboardPage /></MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const row = (await screen.findByText("无法连接 Telegram，请检查系统设置中的代理地址"))
+      .closest("article");
+    expect(row?.textContent).toContain("Telegram");
+    expect(row?.textContent).not.toContain("内部组件");
+  });
+
   it("只有内部组件异常时不给按钮——明细就在本页下面", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const path = String(input);

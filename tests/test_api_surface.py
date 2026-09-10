@@ -1786,3 +1786,28 @@ def test_a_tmdb_id_that_does_not_exist_is_a_400_not_a_500(monkeypatch):
         assert listed.json()["siblings"] == []
     finally:
         client.__exit__(None, None, None)
+
+
+def test_the_telegram_row_follows_the_live_service_not_the_boot_snapshot(monkeypatch):
+    """代理断一会儿又回来，这一行得跟着回来。
+
+    它以前读的是 ``AppServices`` 上一份开机时抄下的副本，全进程只在 ``bootstrap``
+    里写过一次。生产上就撞见过：容器起来时代理没通，之后每次同步前的 ``restore``
+    都成功了，面板上那句红字还挂了将近一小时——而前端每 15 秒就问了一次。
+    """
+
+    client, _ = _client(monkeypatch)
+    try:
+        source = main.services.telegram_source
+        source.restore_error = "无法连接 Telegram，请检查系统设置中的代理地址"
+        component = client.get("/api/v1/system/status").json()["components"]["telegram"]
+        assert component["ready"] is False
+        assert component["lastError"] == "无法连接 Telegram，请检查系统设置中的代理地址"
+
+        # 代理回来了：``restore`` 开头就把它清成 None，面板下一轮就该是好的。
+        source.restore_error = None
+        component = client.get("/api/v1/system/status").json()["components"]["telegram"]
+        assert component["ready"] is True
+        assert component["lastError"] is None
+    finally:
+        client.__exit__(None, None, None)

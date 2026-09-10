@@ -659,6 +659,34 @@ def test_auth_restore_two_factor_logout_and_unknown_sync_retry(monkeypatch, tmp_
     conn.close()
 
 
+def test_a_dead_proxy_is_written_down_where_the_status_panel_reads_it(
+    monkeypatch, tmp_path
+):
+    """连不上代理不是「会话坏了」，但仪表盘那一行读的就是 ``restore_error``。
+
+    ``_make_client`` 抛出来的时候 ``restore`` 早已把这个字段清成 None 了，一路
+    往上抛谁也没再写回去——面板于是显示 Telegram 一切正常。
+    """
+
+    _conn, service = telegram_service(monkeypatch, tmp_path)
+    service.sessions.save("existing-session")
+    monkeypatch.setattr(
+        service, "_make_client",
+        AsyncMock(side_effect=RuntimeError("无法连接 Telegram，请检查系统设置中的代理地址")),
+    )
+
+    with pytest.raises(RuntimeError, match="无法连接 Telegram"):
+        asyncio.run(service.restore())
+    assert service.restore_error == "无法连接 Telegram，请检查系统设置中的代理地址"
+
+    # 代理回来了：下一次 restore 开头就把它清掉，不用等重启。
+    monkeypatch.setattr(service, "_make_client", AsyncMock(return_value=FakeTelegramClient()))
+    assert asyncio.run(service.restore()) is True
+    assert service.restore_error is None
+    asyncio.run(service.close())
+    _conn.close()
+
+
 def test_explicit_channel_error_is_terminal(monkeypatch, tmp_path):
     conn, service = telegram_service(monkeypatch, tmp_path)
     service.client = FakeTelegramClient()
