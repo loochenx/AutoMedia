@@ -305,6 +305,52 @@ def test_a_season_the_alias_explains_is_not_a_mismatch(tmp_path):
     conn.close()
 
 
+def test_a_mismatch_under_an_alias_says_which_episodes_the_pack_really_holds(tmp_path):
+    """对照说得通、可包里就是没有这一集——那句话得写成人看得懂的编号。
+
+    发布组第 3 季第 20 集是本剧第 126 集，任务要第 113 集。只写「包里是第 3 季」
+    等于让人自己去算偏移；把翻过来的编号也写上，一眼就知道差在哪儿。
+    """
+
+    conn, engine, _ = _guessed_season_setup(tmp_path)
+    now = iso(utcnow())
+    with conn:
+        conn.execute(
+            """INSERT INTO season_alias
+               (id, tmdb_id, media_kind, publisher_season, publisher_episode_from,
+                tmdb_season, episode_offset, episode_span, state, source,
+                applied_at, applied_by, created_at, updated_at)
+               VALUES ('alias', 107371, 'tv', 3, 1, 1, 106, 59, 'active',
+                       'tmdb_group', ?, 'auto', ?, ?)""",
+            (now, now, now),
+        )
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    task, _ = engine.store.create_task(stored, 1, 113)
+
+    assert _reads_right(engine, conn, task, [
+        "一念永恒.Yi.Nian.Yong.Heng.S03E20.2024.2160p.WEB-DL.H265.mkv",
+    ]) is False
+
+    detail = engine.store.events(task["id"])[-1]["detail"]
+    assert "转存前读到包里是第 3 季（S03E20）" in detail
+    assert "按已生效的对照相当于 S01E126" in detail
+
+
+def test_without_an_alias_the_line_stays_as_short_as_it_was(tmp_path):
+    """没有对照就没什么可翻的，那半句话不该凭空长出来。"""
+
+    conn, engine, _ = _guessed_season_setup(tmp_path)
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    task, _ = engine.store.create_task(stored, 1, 7)
+
+    assert _reads_right(engine, conn, task, [
+        "一念永恒.Yi.Nian.Yong.Heng.S03E07.2024.2160p.WEB-DL.H265.mkv",
+    ]) is False
+
+    detail = engine.store.events(task["id"])[-1]["detail"]
+    assert "按已生效的对照" not in detail
+
+
 def test_a_pack_that_never_says_its_season_goes_to_a_person(tmp_path):
     """文件名也没写季号——那就还是不知道，交给人，别接着猜。
 
@@ -3462,6 +3508,25 @@ def test_a_pack_the_alias_explains_is_not_reported_as_the_wrong_season(tmp_path)
     assert engine._observed_season_pack(task, files) == (3, list(range(1, 17)))
     # 但对照解释得了这件事，就不往资源库里写更正。
     _applied_alias(engine)
+    assert engine._observed_wrong_season(task, files) is None
+
+
+def test_a_pack_that_simply_lacks_this_episode_is_not_the_wrong_season(tmp_path):
+    """包里是第 3 季第 1–16 集，任务要第 140 集——季号说得通，只是没装到。
+
+    这一道问的是「资源方第 3 季这个**季号**对本剧算不算说得通」，不是「包里有
+    没有我要的那一集」。所以它反着翻，不像转存前那道闸那样正向。要是改成逐集
+    正向翻，这个包会被判成错季，「第 3 季」写回一条本来正确的资源——就是上面
+    那条测试要防的事，只是换了个入口。这一条把那个入口也堵上。
+    """
+
+    _, engine = engine_for(tmp_path)
+    subscription = _eternal_moment(engine, "alias-partial")
+    task = _transferring_task(engine, subscription, season=1, episode=140)
+    files = _wrong_season_pack(count=16, season=3)
+
+    _applied_alias(engine)
+    # 第 140 集是发布组的 S03E34，这个包里没有——可这不代表它是错季。
     assert engine._observed_wrong_season(task, files) is None
 
 

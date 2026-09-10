@@ -201,6 +201,78 @@ def test_an_unnumbered_name_becomes_a_question_once_the_show_has_an_alias():
     assert all(row["fileId"] == "fid-吞噬星空 第49集.mp4" for row in rows)
 
 
+# 生产库里《沧元图》就是这个形状：两条对照都是 ``offset=0``、``episode_span``
+# 为空——发布组的季标签只是装饰，集号从头到尾连着数。不封顶的段一直有效。
+DECORATIVE_SEASONS = {
+    2: [{
+        "publisher_episode_from": 1, "episode_span": None,
+        "tmdb_season": 1, "episode_offset": 0,
+    }],
+    3: [{
+        "publisher_episode_from": 1, "episode_span": None,
+        "tmdb_season": 1, "episode_offset": 0,
+    }],
+}
+
+
+def test_a_decorative_season_label_does_not_move_the_episode_number():
+    """不封顶的段没有末集号，第 49 集和第 490 集一样翻得动。
+
+    偏移是 0，所以 ``S02E49``、``S03E49`` 和 ``第 49 集`` 说的是同一集。
+    """
+
+    rows = build_preview(
+        [video("吞噬星空 S03E490.mp4")], wanted(490), TITLES, DECORATIVE_SEASONS,
+    )
+    assert rows[0]["status"] == "matched"
+    assert rows[0]["fileName"] == "吞噬星空 S03E490.mp4"
+
+
+def test_the_same_file_reaching_one_episode_twice_is_still_one_version():
+    """一个文件挂在两个键上，行上不能写成「2 个版本」。
+
+    偏移是 0 的对照会让原坐标和翻过去的坐标落到同一处。数的是版本，不是键。
+    """
+
+    rows = build_preview(
+        [video("吞噬星空 S02E49.mp4")], wanted(49), TITLES, DECORATIVE_SEASONS,
+    )
+    assert rows[0]["status"] == "matched"
+    assert rows[0]["note"] is None
+
+
+def test_a_publisher_coordinate_keeps_its_own_reading_too():
+    """``S03E49`` 翻过去是第 155 集，可它也可能就是本剧的 S03E49。
+
+    一部 TMDB 真有第 3 季的剧，两读都得提——只翻不留，本来对得上的那一集
+    就没人认领了。
+    """
+
+    rows = build_preview(
+        [video("吞噬星空 S03E49.mp4"), video("吞噬星空 S03E50.mp4")],
+        [*wanted(155), *wanted(49, season=3)],
+        TITLES,
+        PUBLISHER_S3,
+    )
+    assert [row["status"] for row in rows] == ["matched", "matched"]
+    # 同一个文件，两套编号各认一次。
+    assert rows[0]["fileName"] == rows[1]["fileName"] == "吞噬星空 S03E49.mp4"
+
+
+def test_an_unnumbered_name_asks_once_per_publisher_season():
+    """没写季号的文件，每一条对照都是一种读法，一种一问。
+
+    ``第 49 集`` 在两条装饰性对照下都还是第 49 集，加上「就是本剧第 49 集」
+    那一读，三种读法指向同一集——问一次就够，不是三次。
+    """
+
+    rows = build_preview(
+        [video("吞噬星空 第49集.mp4")], wanted(49), TITLES, DECORATIVE_SEASONS,
+    )
+    assert [row["status"] for row in rows] == ["season_unknown"]
+    assert rows[0]["note"] == "文件名没写季号，请确认是否属于这一季"
+
+
 def test_a_whole_publisher_season_in_one_file_is_still_unsplittable():
     """整季合并包也要翻译过再判——否则它连「拆不开」都说不出来。"""
 

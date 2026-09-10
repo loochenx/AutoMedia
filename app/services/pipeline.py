@@ -48,7 +48,9 @@ from app.services.pan115 import (
     Pan115DirectoryError,
 )
 from app.services.pan115_guard import Pan115CircuitOpenError, Pan115CredentialError
-from app.services.season_alias import SeasonAliasStore, SiblingStore, untranslate
+from app.services.season_alias import (
+    SeasonAliasStore, SiblingStore, translate, untranslate,
+)
 from app.services.share_pick import coverage_from_names, names_work
 from app.services.strm import atomic_write_text, build_strm_url
 
@@ -2829,16 +2831,29 @@ class PipelineEngine:
             return False
         season = int(coverage["season"])
         episodes = [int(value) for value in coverage["episodes"]]
-        # 包自称的是发布组坐标，任务要的是 TMDB 坐标。两边都摊成发布组那套再
-        # 比：``_alias_coordinates`` 给出这一集在发布组可能写成的样子，而两套
-        # 编号本来就一致的剧没有对照，那就是它自己。
-        wanted = {(int(task["season"] or 0), int(task["episode"] or 0))}
-        wanted.update(self._alias_coordinates(task))
-        if wanted & {(season, episode) for episode in episodes}:
+        # 包自称的是发布组坐标，任务要的是 TMDB 坐标。**解析完当场翻**，往下就
+        # 只剩一套编号在比。原坐标保留成另一读——两套编号本来就一致的剧没有对照，
+        # 那就是它自己。
+        aliases = self._applied_aliases(task)
+        translated: Dict[int, List[int]] = {}
+        covered = {(season, episode) for episode in episodes}
+        for episode in episodes:
+            mapped = translate(aliases, season, episode)
+            if mapped:
+                covered.add(mapped)
+                translated.setdefault(mapped[0], []).append(mapped[1])
+        if (int(task["season"] or 0), int(task["episode"] or 0)) in covered:
             return True
+        # 翻过之后写的是本剧的坐标，人一眼看得懂「资源方第 3 季」到底是哪几集。
+        # 走到这儿说明翻出来的那几集里没有任务要的那一集，所以这句话是有用的。
+        reads_as = "、".join(
+            season_line(mapped_season, numbers)
+            for mapped_season, numbers in sorted(translated.items())
+        )
         detail = (
-            f"转存前读到包里是第 {season} 季（{season_line(season, episodes)}），"
-            f"本任务要第 {int(task['season'] or 0)} 季"
+            f"转存前读到包里是第 {season} 季（{season_line(season, episodes)}）"
+            + (f"，按已生效的对照相当于 {reads_as}" if reads_as else "")
+            + f"，本任务要第 {int(task['season'] or 0)} 季"
             f"第 {int(task['episode'] or 0)} 集"
         )
         # 这是不花钱就能拿到真实季号的唯一时机。写回资源库，② 下一轮重新分类
@@ -2892,8 +2907,28 @@ class PipelineEngine:
             True, TaskState.PENDING_SEARCH,
         )
 
+    def _applied_aliases(self, task: Dict[str, Any]) -> Dict[int, List[Dict[str, Any]]]:
+        """这部剧已生效的对照。文件名解析出发布组坐标之后，就地翻成 TMDB 那套。"""
+
+        tmdb_id = task.get("tmdb_id")
+        if not tmdb_id:
+            return {}
+        return self.season_aliases.applied_map(int(tmdb_id))
+
     def _alias_coordinates(self, task: Dict[str, Any]) -> List[Tuple[int, int]]:
-        """这一集在发布组那边可能写成什么样——没有已应用的对照时是空的。"""
+        """这一集在发布组那边可能写成什么样——没有已应用的对照时是空的。
+
+        反着翻只剩两个调用点，两个都不是「这个文件是哪一集」那类问题：
+
+        * ``_observed_wrong_season`` 问的是「资源方第 3 季这个**季号**对本剧算不算
+          一个说得通的别名」。逐集正向翻会把「标着第 3 季、只是没装到你要那一集」
+          的包判成错季写回资源库——那正是把好资源改坏。
+        * ``_select_discovered_file`` 用的是 ``EpisodeFileMatcher.score``，它是把目标
+          季集拼进正则去搜的**模糊打分器**，不是解析器。平铺分享里文件名可能只剩
+          ``182 4K.mp4``，解析器读不出来，它还能给 65 分。
+
+        其余地方（转存前那道闸、补集扫描）都已经改成解析完当场正向翻。
+        """
 
         tmdb_id = task.get("tmdb_id")
         if not tmdb_id:
@@ -2910,6 +2945,11 @@ class PipelineEngine:
 
         发布组的第 3 季就是 TMDB 第 1 季的第 107 集起。已经被人应用过的对照在
         这里挡一道：说得通的季号差别不该被写回资源库，那是把好资源改坏。
+
+        这里比的是**季号**，不比集号——所以它反着翻，不像转存前那道闸那样正向。
+        问的是「资源方第 3 季这个季号对本剧算不算说得通」，而不是「这个包里有没有
+        我要的那一集」。逐集正向翻会把「标着第 3 季、只是没装到第 155 集」的包判成
+        错季，把「第 3 季」写回一条本来正确的资源上——正是上面那句要防的事。
         """
 
         observed = self._observed_season_pack(task, files)

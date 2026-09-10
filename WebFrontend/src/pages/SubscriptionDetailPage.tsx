@@ -6,7 +6,7 @@ import { api, post } from "../api";
 import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, FilterBar, type HeaderAction, Loading, PageHeader, SegmentedFilter, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import type { EpisodeMappingOverview, SubscriptionDetail, SubscriptionEpisode, TransferFile } from "../types";
-import { dateTimeLabel, episodeStatusLabel, fileSizeLabel, pipelineStageLabel } from "../uiLabels";
+import { dateTimeLabel, episodeAliasLabel, episodeStatusLabel, fileSizeLabel, pipelineStageLabel } from "../uiLabels";
 import { CandidateCard } from "./candidateParts";
 import { EpisodeMappingDialog, mappingSummary, probeRunning } from "./mappingParts";
 import { PackFillDialog } from "./packParts";
@@ -514,6 +514,7 @@ function EpisodeCard({
   onConfirmFile: (episode: SubscriptionEpisode) => void;
 }) {
   const taskId = episode.taskId;
+  const aliasLabel = episodeAliasLabel(episode.aliases);
   return (
     <div
       className={`episode${focused ? " is-focused" : ""}`}
@@ -523,6 +524,9 @@ function EpisodeCard({
         <strong>S{String(episode.season).padStart(2, "0")}E{String(episode.episode).padStart(2, "0")}</strong>
         <Status value={episode.status} label={episodeStatusLabel(episode.status)} />
       </div>
+      {/* 这部剧的资源全按发布组的季号命名，为什么某个包能对上，只看 S01E155
+          是看不出来的。有对照才写这一行，没有就什么都不加。 */}
+      {aliasLabel && <p className="episode-alias">{aliasLabel}</p>}
       {episode.functionLabel && <p>{episode.functionLabel}{episode.failureStage ? ` · ${pipelineStageLabel(episode.failureStage)}` : ""}</p>}
       {episode.failure?.message && <EpisodeFailure message={episode.failure.message} />}
       {/* 没有任务就没有可按的东西：这四个按钮全都要拿 taskId 去发请求。 */}

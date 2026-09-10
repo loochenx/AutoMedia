@@ -26,6 +26,7 @@ from app.services.season_alias import (
     counts_the_same_episodes,
     family_marker,
     sibling_seasons,
+    untranslate,
 )
 
 logger = logging.getLogger("product")
@@ -648,11 +649,26 @@ def create_router(services: Any) -> APIRouter:
         tasks = services.pipeline.store.list_tasks(subscription_id=subscription_id, limit=500)
         present = services.pipeline.snapshots.present_episodes(int(subscription["tmdb_id"])) if subscription["kind"] == "tv" else set()
         cached = services.pipeline.snapshots.cached_episodes(int(subscription["tmdb_id"])) if subscription["kind"] == "tv" else []
+        # 卡片上只写着 S01E155，可这部剧的资源全按 S03E49 命名——为什么某个包能
+        # 对上，界面上一个字都看不出来。整部剧的对照一次读出来（5 行），下面 200
+        # 集的循环里跑的是纯算术，不再查库。
+        applied = (
+            SeasonAliasStore(services.db_conn).applied_map(int(subscription["tmdb_id"]))
+            if subscription["kind"] == "tv" else {}
+        )
+
+        def alias_rows(season: int, episode: int) -> List[Dict[str, int]]:
+            return [
+                {"season": alias_season, "episode": alias_episode}
+                for alias_season, alias_episode in untranslate(applied, season, episode)
+            ]
+
         by_key: Dict[tuple, Dict[str, Any]] = {}
         for episode in cached:
             key = (int(episode["season"]), int(episode["episode"]))
             by_key[key] = {
                 "season": key[0], "episode": key[1], "title": episode.get("title"),
+                "aliases": alias_rows(key[0], key[1]),
                 "airDate": episode.get("air_date"), "aired": bool(episode.get("aired")),
                 "status": "completed" if key in present else ("not_in_library" if episode.get("aired") else "not_aired"),
                 "taskId": None, "pipelineState": None, "function": None,
@@ -666,6 +682,7 @@ def create_router(services: Any) -> APIRouter:
             key = (int(task["season"]), int(task["episode"]))
             row = by_key.setdefault(key, {
                 "season": key[0], "episode": key[1], "title": None,
+                "aliases": alias_rows(key[0], key[1]),
                 "airDate": None, "aired": True, "status": "not_in_library",
                 "taskId": None, "pipelineState": None, "function": None,
                 "functionLabel": None, "failureStage": None, "retryable": False,

@@ -18,7 +18,7 @@ from functools import lru_cache
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.services.organizer import VIDEO_EXTENSIONS, _quality_tokens, _wins
-from app.services.season_alias import untranslate
+from app.services.season_alias import translate
 
 
 # ``S01E85``, and the ranges that name several episodes in one file.
@@ -140,6 +140,60 @@ def _display_path(parents: Sequence[str], name: str) -> str:
     return "/".join([*[str(part) for part in parents], name])
 
 
+def _dedupe(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """同一个文件只算一个版本。
+
+    一个文件可以挂在好几个键上（原坐标一个、翻过去的一个），偏移为 0 的对照
+    （沧元图那种「季标签只是装饰」）还会让两个键落到同一处。行上那句「N 个版本」
+    数的是版本，不是键。
+    """
+
+    seen: set = set()
+    unique = []
+    for entry in entries:
+        if entry["fileId"] in seen:
+            continue
+        seen.add(entry["fileId"])
+        unique.append(entry)
+    return unique
+
+
+def _tmdb_keys(
+    aliases: Dict[int, List[Dict[str, Any]]],
+    season: Optional[int],
+    episode: int,
+    assumed_season: Optional[int],
+) -> List[Tuple[Optional[int], int]]:
+    """一个文件名说的那一集，摊成 TMDB 那套编号里的几种读法。
+
+    ``一念永恒 S03E49.mp4`` 写的是发布组的坐标，而 ``wanted`` 写的是 TMDB 的。
+    翻译放在这里——解析完当场翻，往下就只剩一套编号在比。
+
+    **原坐标永远是一读。** 一部 TMDB 真有第 3 季的剧，``S03E49`` 既可能是发布组
+    第 3 季的第 49 集（TMDB 的 S01E155），也可能就是 TMDB 的 S03E49，两读都提。
+
+    季号是 ``None`` 表示名字只写了集号。有兜底季号时归给它（那是「只有一季要填、
+    这部剧又没有对照」，季号只有一个可能）；否则它可能是发布组任何一季的第 N 集，
+    逐个翻一遍，每一种读法各留一个位置，再加上「就是 TMDB 的第 N 集」那一读——
+    后者用 ``None`` 表示，比对时任何一季的同号集都拿得到它。
+    """
+
+    if season is None:
+        if assumed_season is not None:
+            return [(assumed_season, episode)]
+        keys: List[Tuple[Optional[int], int]] = [(None, episode)]
+        for publisher_season in aliases:
+            mapped = translate(aliases, publisher_season, episode)
+            if mapped:
+                keys.append(mapped)
+        return list(dict.fromkeys(keys))
+    mapped = translate(aliases, season, episode)
+    keys = [(season, episode)]
+    if mapped:
+        keys.append(mapped)
+    return list(dict.fromkeys(keys))
+
+
 def build_preview(
     files: Sequence[Dict[str, Any]],
     wanted: Sequence[Dict[str, Any]],
@@ -157,9 +211,9 @@ def build_preview(
 
     * the work's name must appear in the file's own name, its folder or its
       parent folder, so a pack holding forty shows cannot cross-assign one;
-    * 包里的文件名写的是发布组的季集，``wanted`` 写的是 TMDB 的，所以每一集
-      都拿 ``aliases`` 翻一遍再比——只认已生效的对照，和转存前那道闸读的是
-      同一份（见 ``PipelineEngine._alias_coordinates``）；
+    * 包里的文件名写的是发布组的季集，``wanted`` 写的是 TMDB 的。**翻译在读到
+      文件名的那一刻就做完**（见 ``_tmdb_keys``），建索引时用的已经是 TMDB 坐标，
+      往下就只剩一套编号在比。只认已生效的对照；
     * a file naming several episodes is offered to none of them -- the
       organizer never splits a video, so receiving it would strand the file;
     * when several files fit, the better release wins on the shared rule
@@ -167,6 +221,7 @@ def build_preview(
       its quality on the folder (``【4K.60帧收藏版】``) as often as on the file.
     """
 
+    applied = aliases or {}
     seasons_wanted = {int(item["season"]) for item in wanted}
     single_season = len(seasons_wanted) == 1
     # 「第 49 集」这种不写季号的名字归到哪一季：只有一季要填、又没有对照时，
@@ -175,7 +230,7 @@ def build_preview(
     # 集，也可能是发布组的第 49 集（TMDB 的第 155 集）。那就不归档，留成一个
     # 问题，下面按集号提给每一种可能。
     assumed_season = (
-        next(iter(seasons_wanted)) if single_season and not aliases else None
+        next(iter(seasons_wanted)) if single_season and not applied else None
     )
 
     # episode number -> the usable files that name it, and the merged ones
@@ -205,31 +260,31 @@ def build_preview(
         if not entry["fileId"]:
             continue
         if last > first:
-            for episode in range(first, last + 1):
-                merged.setdefault(episode, []).append(entry)
+            # 合并文件按集号收，季号不参与——它盖住一段区间，区间里有这个号就
+            # 算盖住了。翻译之后一个文件可能盖住两段号（原坐标一段、翻过去一段），
+            # 去重后每个号只挂一次。
+            numbers = {
+                number
+                for episode in range(first, last + 1)
+                for _, number in _tmdb_keys(applied, season, episode, assumed_season)
+            }
+            for number in sorted(numbers):
+                merged.setdefault(number, []).append(entry)
             continue
-        key = (season if season is not None else assumed_season, first)
-        usable.setdefault(key, []).append(entry)
+        for key in _tmdb_keys(applied, season, first, assumed_season):
+            usable.setdefault(key, []).append(entry)
 
     rows: List[Dict[str, Any]] = []
     for item in wanted:
         season, episode = int(item["season"]), int(item["episode"])
-        # 同一集在两套编号下是两个名字。``一念永恒 S03E49.mp4`` 就是 TMDB 的
-        # S01E155，不翻译的话这里只会说「这个包里没有这一集」——而这部剧的
-        # 资源全是按发布组季号命名的，等于整条补集的路对它永远是空的。
-        coordinates = list(dict.fromkeys(
-            [(season, episode), *untranslate(aliases or {}, season, episode)]
-        ))
-        options: List[Dict[str, Any]] = []
-        for coordinate in coordinates:
-            options.extend(usable.get(coordinate, ()))
-        if assumed_season is None:
-            # Only a name that never said which season it belongs to can be
-            # offered to an episode number in another season, and it is
-            # offered as a question rather than as an answer.  有对照时同一个
-            # 集号有两种读法，两种都提，都提成问题。
-            for _, number in coordinates:
-                options.extend(usable.get((None, number), ()))
+        # 索引已经是 TMDB 坐标了，这里直接命中，不再把要的那一集翻回去。
+        # ``(None, episode)`` 是名字只写了集号、又没有兜底季号的那些文件：
+        # 它们没说自己属于哪一季，所以任何一季的同号集都拿得到，但只能拿成
+        # 一个问题（``seasonAssumed``），不能拿成答案。
+        options = _dedupe([
+            *usable.get((season, episode), ()),
+            *usable.get((None, episode), ()),
+        ])
         options.sort(
             key=lambda entry: (entry["seasonAssumed"], -entry["size"], entry["name"])
         )
@@ -254,13 +309,7 @@ def build_preview(
             "status": "missing",
             "note": None,
         }
-        covering = next(
-            (
-                merged[number] for _, number in coordinates
-                if merged.get(number)
-            ),
-            None,
-        )
+        covering = merged.get(episode)
         if best is None and covering:
             example = covering[0]
             row.update({

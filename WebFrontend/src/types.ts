@@ -108,6 +108,8 @@ export interface SubscriptionEpisode {
   season: number;
   episode: number;
   title?: string | null;
+  /** 这一集在资源里写成什么样。一集可以落在好几条对照里，也可以一条都没有。 */
+  aliases?: { season: number; episode: number }[];
   airDate?: string | null;
   aired: boolean;
   /** 没有任务时是 completed / not_in_library / not_aired，有任务时就是任务状态。 */

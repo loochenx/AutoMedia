@@ -227,6 +227,18 @@ export function episodeStatusLabel(value?: string | null): string {
   return (value && episodeStatusLabels[value]) || "状态未知";
 }
 
+/** 这一集在资源里叫什么。没有对照就什么都不写——「无」也是一句要读的话。 */
+export function episodeAliasLabel(
+  aliases?: { season: number; episode: number }[] | null,
+): string {
+  if (!aliases?.length) return "";
+  const spelled = aliases.map(
+    ({ season, episode }) =>
+      `S${String(season).padStart(2, "0")}E${String(episode).padStart(2, "0")}`,
+  );
+  return `资源里写作 ${spelled.join(" 或 ")}`;
+}
+
 export function packRowStatusLabel(value?: string | null): string {
   return (value && packRowStatusLabels[value]) || "状态未知";
 }

@@ -1670,6 +1670,17 @@ def test_a_mapping_reaches_the_catalog_without_a_second_click(monkeypatch):
         assert unresolved["applied"] is False
         assert unresolved["reason"] == "另一个方案也只差 3 天"
 
+        # 分集卡片上只有 S01E107，可这部剧的资源全按 S03E01 命名——两个号都得
+        # 在读模型里，界面才写得出「资源里写作 S03E01」。
+        episodes = client.get(
+            f"/api/v1/subscriptions/{subscription_id}"
+        ).json()["episodes"]
+        translated = next(
+            row for row in episodes
+            if row["season"] == 1 and row["episode"] == 107
+        )
+        assert translated["aliases"] == [{"season": 3, "episode": 1}]
+
         # 推翻要连已生效的一起退回去，整个条目一次。
         rejected = client.post(
             f"/api/v1/subscriptions/{subscription_id}/episode-mapping/{unique}/reject",

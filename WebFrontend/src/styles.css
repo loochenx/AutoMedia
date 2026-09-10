@@ -289,6 +289,9 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .episode-progress { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .episode-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
 .episode > p { margin: 0; color: var(--muted); }
+/* 两套编号并排。集号是答案，「资源里写作 S03E49」是它为什么对得上，
+   轻一档摆在底下。 */
+.episode-alias { font-size: var(--fs-2); font-variant-numeric: tabular-nums; }
 .episode-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-1); }
 .episode-actions button { padding: var(--s-2) var(--s-3); font-size: var(--fs-1); }
 /* 配置中心的目录竖着排：九个分区横着放在 390pt 上必定溢出，而横向溢出是没

@@ -147,6 +147,47 @@ describe("分集网格", () => {
   });
 });
 
+describe("两套编号", () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  // 《一念永恒》的资源全按 S03E49 命名。卡片上只有 S01E155 时，为什么某个包
+  // 能对上，界面上一个字都看不出来。
+  it("有对照的那一集，把资源里的写法也写出来", async () => {
+    renderPage("/subscriptions/sub-1", {
+      ...detail,
+      episodes: [{
+        season: 1, episode: 155, status: "not_in_library",
+        aliases: [{ season: 3, episode: 49 }],
+      }],
+    });
+    expect(await screen.findByText("S01E155")).toBeInTheDocument();
+    expect(screen.getByText("资源里写作 S03E49")).toBeInTheDocument();
+  });
+
+  // 《沧元图》两条对照都是「季标签只是装饰」，每一集都落在两条里。
+  it("落在好几条对照里的，一行摆得下", async () => {
+    renderPage("/subscriptions/sub-1", {
+      ...detail,
+      episodes: [{
+        season: 1, episode: 1, status: "not_in_library",
+        aliases: [{ season: 2, episode: 1 }, { season: 3, episode: 1 }],
+      }],
+    });
+    expect(await screen.findByText("S01E01")).toBeInTheDocument();
+    expect(screen.getByText("资源里写作 S02E01 或 S03E01")).toBeInTheDocument();
+  });
+
+  // 一念永恒 E1–E52 一条对照都没有。没有就什么都不写——「无」也是一句要读的话。
+  it("没有对照的那一集，卡面上不多这一行", async () => {
+    renderPage("/subscriptions/sub-1", {
+      ...detail,
+      episodes: [{ season: 1, episode: 1, status: "not_in_library" }],
+    });
+    expect(await screen.findByText("S01E01")).toBeInTheDocument();
+    expect(document.querySelector(".episode-alias")).toBeNull();
+  });
+});
+
 describe("订阅详情的页头", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
