@@ -153,6 +153,64 @@ def test_several_seasons_leave_the_season_to_a_person_and_default_to_unchecked()
     assert all(row["fileId"] == "fid-吞噬星空 第85集.mp4" for row in rows)
 
 
+# 发布组的第 3 季从 TMDB 第 1 季的第 107 集开始——生产库里《一念永恒》就是
+# 这么一条已生效的对照，而它名下的资源全按发布组的季号命名。
+PUBLISHER_S3 = {
+    3: [{
+        "publisher_episode_from": 1, "episode_span": 59,
+        "tmdb_season": 1, "episode_offset": 106,
+    }],
+}
+
+
+def test_a_pack_named_by_the_publishers_season_still_fills_the_episode():
+    """``S03E49`` 就是 TMDB 的第 155 集，翻译一下才认得出来。
+
+    这条路原先拿任务的 TMDB 坐标直接比文件名里的发布组坐标，一部靠对照才搜得
+    到源的剧扫出来必然是「一集都没对上」——而那句话读起来像「这个包没用」。
+    """
+
+    rows = build_preview(
+        [video("吞噬星空 S03E49.mp4")], wanted(155), TITLES, PUBLISHER_S3,
+    )
+    assert rows[0]["status"] == "matched"
+    assert rows[0]["fileName"] == "吞噬星空 S03E49.mp4"
+
+
+def test_without_an_applied_alias_nothing_gets_translated():
+    """没有对照就不翻译：第 3 季的文件不能凭空算成第 1 季的某一集。"""
+
+    rows = build_preview([video("吞噬星空 S03E49.mp4")], wanted(155), TITLES)
+    assert rows[0]["status"] == "missing"
+    assert rows[0]["note"] == "这个包里没有这一集"
+
+
+def test_an_unnumbered_name_becomes_a_question_once_the_show_has_an_alias():
+    """「第 49 集」有了对照就不再只有一种读法，那就别替人决定。
+
+    只有一季要填时，不写季号的名字本来可以直接归给那一季——季号只有一个可能。
+    对照一生效，这个前提就没了：它既可能是 TMDB 的第 49 集，也可能是发布组的
+    第 49 集，也就是 TMDB 的第 155 集。两种都提，都提成问题。
+    """
+
+    rows = build_preview(
+        [video("吞噬星空 第49集.mp4")], wanted(49, 155), TITLES, PUBLISHER_S3,
+    )
+    assert [row["status"] for row in rows] == ["season_unknown", "season_unknown"]
+    assert not any(row["selected"] for row in rows)
+    assert all(row["fileId"] == "fid-吞噬星空 第49集.mp4" for row in rows)
+
+
+def test_a_whole_publisher_season_in_one_file_is_still_unsplittable():
+    """整季合并包也要翻译过再判——否则它连「拆不开」都说不出来。"""
+
+    rows = build_preview(
+        [video("吞噬星空 S03E01-E59 合集.mkv")], wanted(155), TITLES, PUBLISHER_S3,
+    )
+    assert rows[0]["status"] == "merged"
+    assert "无法拆分" in rows[0]["note"]
+
+
 def test_an_episode_the_pack_does_not_carry_is_still_a_row():
     rows = build_preview([video("吞噬星空 第85集.mp4")], wanted(85, 86), TITLES)
     assert [row["episode"] for row in rows] == [85, 86]

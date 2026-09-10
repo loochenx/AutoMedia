@@ -18,6 +18,7 @@ from functools import lru_cache
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.services.organizer import VIDEO_EXTENSIONS, _quality_tokens, _wins
+from app.services.season_alias import untranslate
 
 
 # ``S01E85``, and the ranges that name several episodes in one file.
@@ -143,6 +144,7 @@ def build_preview(
     files: Sequence[Dict[str, Any]],
     wanted: Sequence[Dict[str, Any]],
     titles: Sequence[str],
+    aliases: Optional[Dict[int, List[Dict[str, Any]]]] = None,
 ) -> List[Dict[str, Any]]:
     """Match every missing episode against the share, and say what happened.
 
@@ -151,10 +153,13 @@ def build_preview(
     entry, in the same order, so an episode the pack does not carry is as
     visible as one it does.
 
-    Three rules decide a row, and each of them is a decision someone made:
+    Four rules decide a row, and each of them is a decision someone made:
 
     * the work's name must appear in the file's own name, its folder or its
       parent folder, so a pack holding forty shows cannot cross-assign one;
+    * 包里的文件名写的是发布组的季集，``wanted`` 写的是 TMDB 的，所以每一集
+      都拿 ``aliases`` 翻一遍再比——只认已生效的对照，和转存前那道闸读的是
+      同一份（见 ``PipelineEngine._alias_coordinates``）；
     * a file naming several episodes is offered to none of them -- the
       organizer never splits a video, so receiving it would strand the file;
     * when several files fit, the better release wins on the shared rule
@@ -164,7 +169,14 @@ def build_preview(
 
     seasons_wanted = {int(item["season"]) for item in wanted}
     single_season = len(seasons_wanted) == 1
-    assumed_season = next(iter(seasons_wanted)) if single_season else None
+    # 「第 49 集」这种不写季号的名字归到哪一季：只有一季要填、又没有对照时，
+    # 季号只有一个可能，直接归给它，人不必再确认一遍。横跨几季、或者这部剧
+    # 有已生效的对照时都不行——有对照时「第 49 集」既可能是 TMDB 的第 49
+    # 集，也可能是发布组的第 49 集（TMDB 的第 155 集）。那就不归档，留成一个
+    # 问题，下面按集号提给每一种可能。
+    assumed_season = (
+        next(iter(seasons_wanted)) if single_season and not aliases else None
+    )
 
     # episode number -> the usable files that name it, and the merged ones
     # that cover it without being splittable.
@@ -188,9 +200,7 @@ def build_preview(
             "name": name,
             "size": int(item.get("size") or 0),
             "path": _display_path(parents, name),
-            # 只有当这次要填的集横跨几季时，「文件名没写季号」才是个问题：
-            # 一季的话季号只有一个可能，猜不出错，也没什么可问的。
-            "seasonAssumed": season is None and not single_season,
+            "seasonAssumed": season is None and assumed_season is None,
         }
         if not entry["fileId"]:
             continue
@@ -204,12 +214,22 @@ def build_preview(
     rows: List[Dict[str, Any]] = []
     for item in wanted:
         season, episode = int(item["season"]), int(item["episode"])
-        options = list(usable.get((season, episode), ()))
-        if not single_season:
+        # 同一集在两套编号下是两个名字。``一念永恒 S03E49.mp4`` 就是 TMDB 的
+        # S01E155，不翻译的话这里只会说「这个包里没有这一集」——而这部剧的
+        # 资源全是按发布组季号命名的，等于整条补集的路对它永远是空的。
+        coordinates = list(dict.fromkeys(
+            [(season, episode), *untranslate(aliases or {}, season, episode)]
+        ))
+        options: List[Dict[str, Any]] = []
+        for coordinate in coordinates:
+            options.extend(usable.get(coordinate, ()))
+        if assumed_season is None:
             # Only a name that never said which season it belongs to can be
             # offered to an episode number in another season, and it is
-            # offered as a question rather than as an answer.
-            options.extend(usable.get((None, episode), ()))
+            # offered as a question rather than as an answer.  有对照时同一个
+            # 集号有两种读法，两种都提，都提成问题。
+            for _, number in coordinates:
+                options.extend(usable.get((None, number), ()))
         options.sort(
             key=lambda entry: (entry["seasonAssumed"], -entry["size"], entry["name"])
         )
@@ -234,8 +254,15 @@ def build_preview(
             "status": "missing",
             "note": None,
         }
-        if best is None and merged.get(episode):
-            example = merged[episode][0]
+        covering = next(
+            (
+                merged[number] for _, number in coordinates
+                if merged.get(number)
+            ),
+            None,
+        )
+        if best is None and covering:
+            example = covering[0]
             row.update({
                 "status": "merged",
                 "path": example["path"],

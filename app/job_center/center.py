@@ -2505,7 +2505,14 @@ class JobCenter:
         except Pan115ShareUncertainError as exc:
             raise _JobExecutionError("share_uncertain", str(exc)) from exc
 
-        rows = build_preview(walk["files"], gaps, titles)
+        # 包里的文件名按发布组的季号写，缺集按 TMDB 的季号写。已生效的对照是
+        # 两者之间唯一的桥：不递进去，一部靠对照才搜得到源的剧扫出来必然是
+        # 「一集都没对上」，而那句话读起来像「这个包没用」。
+        aliases = (
+            self.pipeline.season_aliases.applied_map(int(subscription["tmdb_id"]))
+            if subscription.get("kind") == "tv" else {}
+        )
+        rows = build_preview(walk["files"], gaps, titles, aliases)
         matched = [row for row in rows if row["status"] == "matched"]
         unknown = [row for row in rows if row["status"] == "season_unknown"]
         self.store.progress(

@@ -2487,7 +2487,7 @@ def test_strm_generate_rejects_an_unknown_mode(tmp_path):
     connection.close()
 
 
-def _cherry_pick_center(connection, walk):
+def _cherry_pick_center(connection, walk, aliases=None):
     """A center whose only job is to read one hand-pasted pack."""
 
     class Client:
@@ -2513,6 +2513,9 @@ def _cherry_pick_center(connection, walk):
         ],
         _titles=lambda item: ["吞噬星空", "Swallowed Star"],
         _default_drive=lambda: ({"id": "drive-1", "name": "115"}, client),
+        season_aliases=SimpleNamespace(
+            applied_map=lambda *args, **kwargs: dict(aliases or {}),
+        ),
     )
     return JobCenter(connection, pipeline, SimpleNamespace()), client
 
@@ -2577,6 +2580,42 @@ def test_the_dialog_reads_the_scan_result_off_the_job_it_started(tmp_path):
     # 一次扫描只属于开它的那条订阅，别的订阅问不出来。
     with pytest.raises(KeyError):
         read_model.pack_scan(job["jobId"], "sub-other")
+    connection.close()
+
+
+def test_a_pack_named_by_the_publishers_season_is_translated_before_matching(tmp_path):
+    """缺集写 TMDB 坐标，包里的文件写发布组坐标，中间那道翻译得递进去。
+
+    《一念永恒》的资源全是 ``S03E49`` 这种命名，而它的对照说发布组第 3 季就是
+    TMDB 第 1 季的第 107 集起。不翻译的话这条路对它永远是「158 个缺集对上 0
+    集」——一句听起来像「这个包没用」、其实是「这把尺子读不了这个包」的话。
+    """
+
+    connection = database(tmp_path)
+    center, _ = _cherry_pick_center(
+        connection,
+        {
+            "files": [
+                {"fileId": "f155", "name": "吞噬星空 S03E49.mp4", "size": 900,
+                 "parents": ["吞噬星空 4K"]},
+            ],
+            "directoriesVisited": 1,
+            "truncated": None,
+        },
+        aliases={3: [{
+            "publisher_episode_from": 1, "episode_span": 59,
+            "tmdb_season": 1, "episode_offset": 106,
+        }]},
+    )
+    center.pipeline.manual_pack_gaps = lambda subscription_id: [
+        {"taskId": "task-155", "season": 1, "episode": 155, "title": None},
+    ]
+    job = center.enqueue_share_scan("sub-pack", "https://115.com/s/pack?password=1234")
+    asyncio.run(center._execute(center.store.acquire_for_lane("resources")))
+
+    preview = json.loads(center.store.get(job["jobId"])["metadata_json"])["preview"]
+    assert preview["matchedCount"] == 1
+    assert preview["rows"][0]["fileId"] == "f155"
     connection.close()
 
 
