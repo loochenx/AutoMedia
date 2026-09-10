@@ -17,6 +17,7 @@ from app.domain import (
     resource_url_hash,
 )
 from app.job_center import JobCenter
+from app.profiling import TIMINGS
 from app.services.season_alias import AliasCandidate
 from app.pipeline_store import iso, utcnow
 from app.services.pan115 import (
@@ -4136,3 +4137,37 @@ def test_siblings_pulled_into_a_batch_that_dies_go_back_to_the_queue(
         settled = engine.store.get_task(task["id"])
         assert settled["state"] == TaskState.PENDING_ORGANIZE.value
         assert settled["lease_until"] is None
+
+
+def test_resource_classification_is_timed_as_one_synchronous_block(tmp_path, monkeypatch):
+    """资源分类是一整段同步代码，得让采样看得见它。
+
+    生产上每个 telegram_sync 作业收尾时都无条件跑一遍这个函数，一轮三次；
+    同期 loop.lag 涨 1.5-1.8 秒，而整条 Telegram 取数路径一轮只烧 0.2 秒
+    CPU——凑不出那个数，剩下的账在这里。它是 ``def`` 不是 ``async def``，
+    函数体里不可能有 await，所以墙上时间就等于它按住事件循环的时间。
+    """
+    conn, engine = engine_for(tmp_path)
+    for index, title in enumerate(("将夜", "遮天"), start=1):
+        engine.subscription_repo.add({
+            "id": f"classify-timing-{index}", "title": title, "original_title": title,
+            "tmdb_id": 282130 + index, "season": 1, "kind": "tv", "enabled": True,
+            "start_episode": 1, "category": "剧集", "aliases": "",
+        })
+
+    monkeypatch.setattr(TIMINGS, "enabled", True)
+    before = TIMINGS.counters()
+    engine.classify_collected_resources()
+    counted = {
+        name: after_count - before.get(name, (0, 0.0))[0]
+        for name, (after_count, _total) in TIMINGS.counters().items()
+    }
+
+    # 整段一次，同族名单一次。
+    assert counted["pipeline.classify"] == 1
+    assert counted["classify.siblings"] == 1
+    # 里面两段按订阅数走：不带 query 时一个都不筛，全部订阅每轮都要过一遍。
+    # 这正是它贵的原因，采样得能看出「贵在按订阅数摊开」。
+    assert counted["classify.match"] == 2
+    assert counted["classify.seasons"] == 2
+    conn.close()

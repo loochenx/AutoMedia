@@ -30,7 +30,7 @@ from app.domain import (
 from app.api_utils import TMDB_POSTER_BASE_URL, tmdb_poster_path
 from app.config import CredentialStore
 from app.pipeline_store import PipelineStore, SnapshotStore, iso, utcnow
-from app.profiling import aspan
+from app.profiling import aspan, span
 from app.resource_catalog import PERMANENT_SHARE_CODES, ResourceCatalog
 from app.services.notify import format_ingest_batch, season_line
 from app.services.pansou import PansouSearchEngine, PansouSearchError
@@ -793,15 +793,25 @@ class PipelineEngine:
         This is a local SQLite operation.  A successful PanSou/TG collection
         wakes matching waiting tasks, but does not enqueue another provider
         request or retry any historical failure.
-        """
 
+        整段是同步的——``def`` 而不是 ``async def``，函数体里不可能有 await。
+        所以它的墙上时间就是它按住事件循环的时间，不用再拿 CPU 时间去分辨
+        「在等」还是「在算」。三个调用点都从这层壳走，埋在这里一次管全部。
+        """
+        with span("pipeline.classify"):
+            return self._classify_collected_resources(query)
+
+    def _classify_collected_resources(
+        self, query: Optional[str] = None
+    ) -> Dict[str, int]:
         target = normalize_title(query or "")
         bound = woken = refreshed = checked = 0
         needs_alias: List[str] = []
         # 同族名单还没建过的剧也要探一次——季号对得上不代表 TMDB 没把它拆成
         # 好几条，「完美世界合集篇」正是这么被吸进《完美世界》的。
         needs_siblings: List[str] = []
-        known_siblings = SiblingStore(self.conn).known_owners()
+        with span("classify.siblings"):
+            known_siblings = SiblingStore(self.conn).known_owners()
         for subscription in self.subscription_repo.fetch_all():
             if not subscription.get("enabled"):
                 continue
@@ -812,9 +822,12 @@ class PipelineEngine:
             ):
                 continue
             checked += 1
-            added = self.resources.classify_for_subscription(subscription)
+            with span("classify.match"):
+                added = self.resources.classify_for_subscription(subscription)
             if subscription.get("kind") == "tv":
-                if self.resources.unmapped_publisher_seasons(subscription):
+                with span("classify.seasons"):
+                    unmapped = self.resources.unmapped_publisher_seasons(subscription)
+                if unmapped:
                     needs_alias.append(str(subscription["id"]))
                 elif int(subscription["tmdb_id"]) not in known_siblings:
                     needs_siblings.append(str(subscription["id"]))
