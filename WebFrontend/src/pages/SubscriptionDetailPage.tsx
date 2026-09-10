@@ -656,7 +656,7 @@ function SubscriptionCandidates({
         {/* Refreshing is what an empty list needs most, so it stays regardless
             of whether there is anything here to check. */}
         <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/refresh`); await candidates.refetch(); await onDone(); return result; }, "候选已刷新")}><RefreshCw size={15} />从资源库刷新</button>
-        {hasCheckable && <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测分享链接</button>}
+        {hasCheckable && <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测链接有效性</button>}
       </div>
       {!candidates.data?.length ? <Empty hint="还没有检索到可用资源，可以手动触发一次检索。">暂无候选资源</Empty> : candidates.data.map((item: any) => (
         <CandidateCard

@@ -144,9 +144,9 @@ describe("订阅详情的分集定位", () => {
 
     renderPage("/subscriptions/sub-1?episode=2x6&task=task-6&action=candidates");
 
-    // 空列表恰恰是最需要刷新的时候，所以这个按钮不跟着「检测分享链接」一起隐藏。
+    // 空列表恰恰是最需要刷新的时候，所以这个按钮不跟着「检测链接有效性」一起隐藏。
     expect(await screen.findByText("暂无候选资源")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "检测分享链接" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "检测链接有效性" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "从资源库刷新" }));
 
     await screen.findByText("候选已刷新");
