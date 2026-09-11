@@ -157,7 +157,7 @@ describe("手动补集", () => {
   });
 
   it("贴链接扫描后按预览表提交，季号不明的一集默认不收", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/pack/scan/")) {
         return response({

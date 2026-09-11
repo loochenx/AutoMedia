@@ -61,7 +61,7 @@ export function ConnectionAlert() {
     (drive) => !(drive.credentialConfigured ?? drive.cookieConfigured),
   );
 
-  let message = "";
+  let message: string;
   let tone = "danger";
   if (invalid) {
     message = "115 Cookie 已失效，自动转存与目录检查已暂停";

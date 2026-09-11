@@ -60,15 +60,18 @@ if wants backend; then
 fi
 
 if wants frontend; then
-    echo "==> 4. React unit tests"
+    echo "==> 4. ESLint"
+    npm --prefix WebFrontend run lint
+
+    echo "==> 5. React unit tests"
     npm --prefix WebFrontend run test
 
-    echo "==> 5. React production build"
+    echo "==> 6. React production build"
     npm --prefix WebFrontend run build
 fi
 
 if wants compose; then
-    echo "==> 6. Docker Compose"
+    echo "==> 7. Docker Compose"
     if command -v docker >/dev/null 2>&1; then
         MEDIAAUTO_ADMIN_PASSWORD=check-only-password docker compose config --quiet
     else

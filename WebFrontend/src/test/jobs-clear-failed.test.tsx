@@ -12,14 +12,6 @@ function response(payload: unknown, status = 200) {
   });
 }
 
-function job(overrides: Record<string, unknown>) {
-  return {
-    id: "job:x", module: "system", title: "全部订阅缺集核对", state: "queued",
-    functionLabel: "系统作业", stage: "reconcile", source: "scheduled",
-    canRetry: false, canCancel: false, ...overrides,
-  };
-}
-
 function mount(items: unknown[], summary: Record<string, unknown> = {}) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);

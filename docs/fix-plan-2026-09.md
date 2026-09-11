@@ -49,8 +49,8 @@
 
 ## 阶段 2：静态检查收紧
 
-- [x] 2.1 Mypy 正常跟随三方库（实际修法：`notify.py` 16 个全出在 `httpx.AsyncClient(**dict)`，改具名传参；`runtime.py` 那 5 个是 `RequestConnection` 代理传给只标了 `sqlite3.Connection` 的仓储，把注解放宽成两者之一；`type: ignore` 只剩 `telegram_source.py` 可选依赖 cryptography 的兜底赋值 2 处；无 cast、无新依赖）
-  - 顺带挖出一个真 bug，单独提交修掉：访问码复核遇到原消息已删除时，调用了不存在的 `mark_origin_access_review`，抛 `AttributeError` 被当成永久错误，整个复核作业失败，重试还会卡在同一条
+- [x] 2.1 Mypy 正常跟随三方库 `ba45cae`（实际修法：`notify.py` 16 个全出在 `httpx.AsyncClient(**dict)`，改具名传参；`runtime.py` 那 5 个是 `RequestConnection` 代理传给只标了 `sqlite3.Connection` 的仓储，把注解放宽成两者之一；`type: ignore` 只剩 `telegram_source.py` 可选依赖 cryptography 的兜底赋值 2 处；无 cast、无新依赖）
+  - 顺带挖出一个真 bug，单独提交修掉 `0ed8289`：访问码复核遇到原消息已删除时，调用了不存在的 `mark_origin_access_review`，抛 `AttributeError` 被当成永久错误，整个复核作业失败，重试还会卡在同一条
   - `pyproject.toml`：`follow_imports` 改 `normal`，加 `explicit_package_bases = true`（`app/`、`app/services/` 缺 `__init__.py`，只改 follow_imports 会报「同一文件两个模块名」）
   - 修掉 31 个报错（体检时：`notify.py` 16、`telegram_source.py` 5、`runtime.py` 5、其余零散）
   - `v65_binding_titles_from_parsed_names` 的 2 个用 `[[tool.mypy.overrides]]` 按模块忽略，不改已上线迁移
@@ -60,13 +60,13 @@
   - B025 已查明：`telegram_source.py:2191` 的第二个 `except Exception` 是上一个分支的复制残留（少一行 `stats["failed"] += 1`），永远走不到，直接删，行为不变
   - B008 已查明：`integrations.py:449` 的 `Body`、`jobs.py:54` 的 `Query`，都是 FastAPI 惯用法，用 `extend-immutable-calls = ["fastapi.Body", "fastapi.Query"]` 放行
   - 依赖 1.3
-- [ ] 2.3 前端接入 ESLint
+- [x] 2.3 前端接入 ESLint（eslint 10 + typescript-eslint 8 + react-hooks 7；react-hooks 7 的 recommended 夹带 React Compiler 类规则，所以只手动开 `rules-of-hooks` 与 `exhaustive-deps` 两条。修掉 27 个 error：未使用变量 26、无用赋值 1，其中 22 个是测试里既有的 `_` 前缀占位，靠 `^_` 忽略模式认下。剩余 warning：`no-explicit-any` 79、`exhaustive-deps` 3（`JobTrackerContext.tsx` 2、`packParts.tsx` 1），后者补依赖会改 effect 触发时机，本轮不动）
   - eslint + typescript-eslint + eslint-plugin-react-hooks（flat config），只开 recommended 与 react-hooks 两条
   - `package.json` 加 `lint`；`tools/check.sh` 的 frontend 段加一步（CI 自动跟上）
   - `no-explicit-any` 先设 warn；hooks 报错当场修
   - 验收：lint 零 error，vitest 与构建全绿
-- [ ] 2.4 消掉前端 31 处 `any`
-  - 优先用 `src/types.ts` 已有类型，缺的补上；集中在 `configServices.tsx`、`libraryParts.ts`、`candidateParts.tsx`
+- [ ] 2.4 消掉前端 79 处 `any`（体检时只数了一部分，写成 31；以 ESLint 实报为准）
+  - 优先用 `src/types.ts` 已有类型，缺的补上；`configServices.tsx` 34、`configRuntime.tsx` 10、`libraryParts.ts` 5，其余散在十几个文件，测试里 4 处
   - 完成后 `no-explicit-any` 升 error
 
 ## 阶段 3：结构
