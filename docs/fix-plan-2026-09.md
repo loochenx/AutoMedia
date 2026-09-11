@@ -87,7 +87,7 @@
   - 引擎用 `cached_property` 按需创建 `transfer`，不改 `__init__`，因为测试里有用 `__new__` 造的裸引擎。`TransferStage` 只存引擎引用；`store` / `resources` / `config` 都是实时转读引擎的 property，不缓存，因为设置重载会换掉它们
   - 测试一行不动：引擎保留 9 个转发方法（测试直接调用的那些），类常量 `SHARED_TRANSFER_NOTES`、`SNAPSHOT_MAX_DIRECTORIES` 留别名，`pipeline.py` 继续导出 `TRANSFER_RECEIVE_MAX_CHECKS`；logger 沿用 `"pipeline"`，日志名不变
   - 验收：核验脚本逐个方法比语法树，只允许 `self.` 变成 `self.engine.` 这一种差别，注释原文也要一致；引擎其余方法与搬之前逐节点相同；`check.sh backend` 全绿
-- [ ] 3.3 拆 `app/routes/product.py`
+- [x] 3.3 拆 `app/routes/product.py` `e81acf4`（1431 行 → 聚合入口 26 行 + 8 个文件；路由表、OpenAPI 前后一致，测试未动）
   - 1032 行的 `create_router` 按资源拆成几个 router 文件，纯搬移
   - 验收：`tests/test_api_surface.py` 全绿，路由表（方法 + 路径）拆分前后一致
 
