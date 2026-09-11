@@ -65,10 +65,12 @@
   - `package.json` 加 `lint`；`tools/check.sh` 的 frontend 段加一步（CI 自动跟上）
   - `no-explicit-any` 先设 warn；hooks 报错当场修
   - 验收：lint 零 error，vitest 与构建全绿
-- [x] 2.4 消掉前端 79 处 `any`（体检时只数了一部分，写成 31；以 ESLint 实报为准。`types.ts` 补了约 20 个读模型类型，页面专用的就近定义；`no-explicit-any` 已升 error。只剩几处给「后端从不返回的字段」做兜底读取的死代码（`MappingManager`、`ChannelForm`、`MediaSearch`、`TmdbDetailPage`），照原样保留）
+- [x] 2.4 消掉前端 79 处 `any` `acf93be`（体检时只数了一部分，写成 31；以 ESLint 实报为准。`types.ts` 补了约 20 个读模型类型，页面专用的就近定义；`no-explicit-any` 已升 error。只剩几处给「后端从不返回的字段」做兜底读取的死代码（`MappingManager`、`ChannelForm`、`MediaSearch`、`TmdbDetailPage`），照原样保留）
   - 顺带查实一个计划外的 bug：`GET /settings` 不返回 `jobRetentionDays`、`taskEventRetentionDays`、`logBufferSize`，配置中心「保留期」页签读不到当前值。另开任务处理，不混进本轮
   - 优先用 `src/types.ts` 已有类型，缺的补上；`configServices.tsx` 34、`configRuntime.tsx` 10、`libraryParts.ts` 5，其余散在十几个文件，测试里 4 处
   - 完成后 `no-explicit-any` 升 error
+
+阶段 1+2 已部署：2026-09-11 15:12，`acf93be`，CI 全绿。部署脚本在数据副本上做了迁移彩排，smoke=ok，库仍在 v69（这两个阶段没有新迁移）。即时验收和部署前的基线一致：readyz 六项都 ready，未登录访问返回 401，前端指纹换成 `index-CWIz3ZVS.js`，媒体库 76 条、资源库 2435 条都没变，启动后日志 Traceback / ERROR / 疑似泄露都是 0。
 
 ## 阶段 3：结构
 
