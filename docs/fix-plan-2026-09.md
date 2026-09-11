@@ -38,7 +38,7 @@
   - 替换 `routes/telegram.py` 5 处、`routes/jobs.py` 3 处、`routes/product.py` 7 处 `HTTPException(..., str(exc))`（共 15 处）
   - 验收：静态测试，`app/routes` 下禁止 `HTTPException(..., str(exc))`
   - 顺带消掉落在这些位置的 Ruff B904
-- [ ] 1.4 迁移事务守卫
+- [x] 1.4 迁移事务守卫（AST 检查 + 自检用例；临时把起点改成 v16 时报出 15 个老迁移 17 条违规，已改回 v40）
   - 静态测试：v40 及以后的迁移禁止 `with conn` 与 `executescript`（v40–v69 现已全部合规，不需要白名单；v39 及之前已上线不动）
   - `CLAUDE.md` 迁移段补一句：v39 及之前有迁移会提前提交，是历史遗留
   - 验收：临时文件里故意写一次 `with conn`，测试必须变红；验证完删掉
@@ -55,8 +55,8 @@
   - 验收：mypy 零错误，`check.sh backend` 全绿
 - [ ] 2.2 Ruff 开 bugbear
   - 修掉剩余 B 类问题后 `select` 加 `"B"`（体检时：B904×14、B905×3、B008×2、B009×1、B025×1）
-  - B025（同一 try 重复捕获同一异常，后一个分支永远走不到）先弄清原意再改
-  - B008 若是 FastAPI 的 `Depends`/`Query`，用 `extend-immutable-calls` 放行
+  - B025 已查明：`telegram_source.py:2191` 的第二个 `except Exception` 是上一个分支的复制残留（少一行 `stats["failed"] += 1`），永远走不到，直接删，行为不变
+  - B008 已查明：`integrations.py:449` 的 `Body`、`jobs.py:54` 的 `Query`，都是 FastAPI 惯用法，用 `extend-immutable-calls = ["fastapi.Body", "fastapi.Query"]` 放行
   - 依赖 1.3
 - [ ] 2.3 前端接入 ESLint
   - eslint + typescript-eslint + eslint-plugin-react-hooks（flat config），只开 recommended 与 react-hooks 两条
