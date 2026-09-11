@@ -105,3 +105,35 @@ React Router + TanStack Query。`src/api.ts` 集中处理 CSRF header、401 回�
 上线前备份 `/data`、配置、密钥、Telegram Session 和当前镜像，并在数据库副本上执行迁移与 `PRAGMA integrity_check`。新容器只做登录、媒体库、资源库、任务摘要、健康状态和单个测试作业的即时验收；**不批量检测资源、不唤醒历史失败任务、不自动重新提交 115 转存**。
 
 一键部署脚本 `./tools/deploy-nas.sh`（支持 `--dry-run` / `--skip-checks`），不会覆盖 NAS 上的 `/data`、`.env`、密钥、Telegram Session 和 `/media`。
+
+## Token 与模型分工
+
+省 token 永远排在安全规则和验证之后：该跑的检查、该确认的决定、该做的验收一样不少。
+
+**子代理**：scout、runner、implementer 已获授权，符合条件就主动调用；
+其他子代理、workflows、deep-research 仍需先问我。
+
+| 活 | 交给 |
+| --- | --- |
+| 查代码在哪、谁调用谁、常量用在哪 | scout（Haiku） |
+| 跑 check.sh / pytest / npm 测试、查 CI 状态 | runner（Haiku） |
+| 方案已定、改动明确的实现与测试 | implementer（Sonnet） |
+
+留在主会话：方案设计、根因排查、需要我确认的决定；ssh 到 NAS、docker、部署、
+115 相关；git commit / push；两三次工具调用就能做完的小事。
+implementer 交回的改动，先看 `git diff --stat` 和关键片段，审过再提交。
+
+**读**：先 Grep 定位再按行号读片段，大文件不整读；编辑后不回读；已确认的事实不重查。
+
+**输出一律截断**：`check.sh 2>&1 | tail -n 30`、pytest `-q`、先 `git diff --stat`；
+NAS 日志只 grep 需要的行；容器里的脚本只打印结论。
+
+**CI**：push 后不盯，部署前查一次 `gh run list --commit <完整 sha>`；
+红了只看失败 job 的 `--log-failed`。
+
+**排查**：能一起埋的点一次埋完再部署；生产采样一次拿够窗口。
+
+**回复**：只报这一轮的结果和要我决定的事；不复述历史，不每轮重列待办；
+表格只用来对比数字；问题一次问完并给推荐项。
+
+**会话**：一个任务一个会话，察觉到话题要切换时提醒我 /clear。
