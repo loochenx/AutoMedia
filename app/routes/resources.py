@@ -3,6 +3,7 @@ from typing import Any, List, Optional
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
+from app.api_utils import redacted_http_error
 from app.pipeline_store import PipelineStore
 from app.resource_catalog import ResourceCatalog
 
@@ -159,7 +160,7 @@ def create_router(services: Any) -> APIRouter:
         except KeyError:
             raise HTTPException(404, "资源不存在") from None
         except ValueError as exc:
-            raise HTTPException(400, str(exc)) from None
+            raise redacted_http_error(400, exc) from None
         wake = PipelineStore(services.db_conn).wake_waiting_resources(
             payload.tmdbId, payload.mediaKind, payload.season
         )

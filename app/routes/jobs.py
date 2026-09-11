@@ -2,6 +2,8 @@ from typing import Any, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.api_utils import redacted_http_error
+
 
 def create_router(services: Any) -> APIRouter:
     router = APIRouter(prefix="/api/v1/jobs")
@@ -55,7 +57,7 @@ def create_router(services: Any) -> APIRouter:
         try:
             return services.job_read_model.track(ids or [])
         except ValueError as exc:
-            raise HTTPException(400, str(exc)) from None
+            raise redacted_http_error(400, exc) from None
 
     @router.get("/{job_id}")
     async def detail(job_id: str):
@@ -71,7 +73,7 @@ def create_router(services: Any) -> APIRouter:
         except KeyError:
             raise HTTPException(404, "作业不存在") from None
         except ValueError as exc:
-            raise HTTPException(409, str(exc)) from None
+            raise redacted_http_error(409, exc) from None
 
     @router.post("/{job_id}/cancel")
     async def cancel(job_id: str):
@@ -80,6 +82,6 @@ def create_router(services: Any) -> APIRouter:
         except KeyError:
             raise HTTPException(404, "作业不存在") from None
         except ValueError as exc:
-            raise HTTPException(409, str(exc)) from None
+            raise redacted_http_error(409, exc) from None
 
     return router

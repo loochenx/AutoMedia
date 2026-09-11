@@ -1,6 +1,10 @@
 import re
 from typing import Any, Optional
+
+from fastapi import HTTPException
+
 from app.domain import safe_urlsplit
+from app.security import redact_sensitive
 
 
 TMDB_POSTER_BASE_URL = "https://image.tmdb.org/t/p/w342"
@@ -65,6 +69,15 @@ def public_poster_url(value: Any) -> Optional[str]:
     ):
         return poster
     return None
+
+
+def redacted_http_error(status_code: int, exc: BaseException) -> HTTPException:
+    """Build an HTTPException whose detail has passed through redact_sensitive.
+
+    路由里把捕获到的异常原样 ``str(exc)`` 塞进 detail 会把密钥、token、分享码
+    这类敏感内容直接回给前端，统一走这里再回传。
+    """
+    return HTTPException(status_code, redact_sensitive(str(exc)))
 
 
 def to_camel(value: Any) -> Any:

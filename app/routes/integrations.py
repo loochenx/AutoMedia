@@ -6,7 +6,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Body, HTTPException, Response
 from pydantic import BaseModel
 
-from app.api_utils import to_camel
+from app.api_utils import redacted_http_error, to_camel
 from app.domain import is_115_share, transfer_label, transfer_type_for_url
 from app.services.emby import EmbyClient
 from app.services.pan115 import (
@@ -224,7 +224,7 @@ def create_router(services: Any) -> APIRouter:
             try:
                 configs["loginApp"] = Pan115QRLogin.normalize_app(payload.loginApp)
             except ValueError as exc:
-                raise HTTPException(400, str(exc)) from exc
+                raise redacted_http_error(400, exc) from exc
         if payload.credentialSource is not None:
             configs["credentialSource"] = payload.credentialSource.strip()[:32] or "manual"
         if payload.clearUserAgent:
@@ -404,7 +404,7 @@ def create_router(services: Any) -> APIRouter:
             app = Pan115QRLogin.normalize_app(app)
             return await Pan115QRLogin.get_token(app, services.http_proxy)
         except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+            raise redacted_http_error(400, exc) from exc
         except Exception as exc:
             logger.error("115 QR token request failed: %s", exc)
             raise HTTPException(500, "获取 115 扫码 Token 失败") from exc
@@ -415,9 +415,9 @@ def create_router(services: Any) -> APIRouter:
             app = Pan115QRLogin.normalize_app(app)
             return await Pan115QRLogin.poll_status_only(uid, time, sign, app, services.http_proxy)
         except Pan115QRLogin.ResponseError as exc:
-            raise HTTPException(502, str(exc)) from exc
+            raise redacted_http_error(502, exc) from exc
         except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+            raise redacted_http_error(400, exc) from exc
         except Exception as exc:
             logger.error("115 QR status request failed: %s", exc)
             raise HTTPException(502, "115 扫码状态接口暂不可用，请重新生成二维码") from exc
@@ -437,9 +437,9 @@ def create_router(services: Any) -> APIRouter:
                 headers={"Cache-Control": "no-store, max-age=0"},
             )
         except Pan115QRLogin.ResponseError as exc:
-            raise HTTPException(502, str(exc)) from exc
+            raise redacted_http_error(502, exc) from exc
         except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+            raise redacted_http_error(400, exc) from exc
         except Exception as exc:
             logger.error("115 QR image request failed: %s", type(exc).__name__)
             raise HTTPException(502, "获取 115 二维码图片失败，请重新生成") from exc
@@ -460,7 +460,7 @@ def create_router(services: Any) -> APIRouter:
         try:
             selected_app = Pan115QRLogin.normalize_app(selected_app)
         except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+            raise redacted_http_error(400, exc) from exc
         if not values.uid or values.time is None or not values.sign:
             raise HTTPException(400, "扫码凭证不完整，请重新生成二维码")
 
@@ -472,7 +472,7 @@ def create_router(services: Any) -> APIRouter:
             if not cookie:
                 raise ValueError("empty_cookie")
         except Pan115QRLogin.ResponseError as exc:
-            raise HTTPException(400, str(exc)) from exc
+            raise redacted_http_error(400, exc) from exc
         except ValueError as exc:
             if str(exc) == "empty_cookie":
                 logger.error("115 QR cookie exchange returned no credential")

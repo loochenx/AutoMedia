@@ -4,6 +4,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from app.api_utils import redacted_http_error
 from app.config import TMDB_API_BASE_URL_CHOICES, CredentialStore
 from app.services.pansou import PansouSearchEngine
 from app.services.settings import SettingsApplicationService
@@ -106,7 +107,7 @@ def create_router(services: Any) -> APIRouter:
         try:
             _, warning = await SettingsApplicationService(services).update(values)
         except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+            raise redacted_http_error(400, exc) from exc
         return {"status": "warning" if warning else "ok", "message": warning}
 
     @router.post("")

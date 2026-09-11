@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from app.api_utils import to_camel
+from app.api_utils import redacted_http_error, to_camel
 
 
 class ChannelInput(BaseModel):
@@ -46,9 +46,9 @@ def create_router(services: Any) -> APIRouter:
         try:
             return await services.telegram_source.start_qr()
         except ValueError as exc:
-            raise HTTPException(400, str(exc)) from None
+            raise redacted_http_error(400, exc) from None
         except RuntimeError as exc:
-            raise HTTPException(502, str(exc)) from None
+            raise redacted_http_error(502, exc) from None
 
     @router.get("/auth/qr/status")
     async def qr_status():
@@ -76,7 +76,7 @@ def create_router(services: Any) -> APIRouter:
         try:
             return await services.telegram_source.submit_2fa(payload.password)
         except ValueError as exc:
-            raise HTTPException(400, str(exc)) from None
+            raise redacted_http_error(400, exc) from None
 
     @router.post("/auth/logout")
     async def logout():
@@ -88,7 +88,7 @@ def create_router(services: Any) -> APIRouter:
         try:
             return await services.telegram_source.preview_channels(payload.raw)
         except ValueError as exc:
-            raise HTTPException(400, str(exc)) from None
+            raise redacted_http_error(400, exc) from None
 
     @router.post("/channels")
     async def add_channels(payload: ChannelInput):
@@ -98,7 +98,7 @@ def create_router(services: Any) -> APIRouter:
                 previews, payload.category, payload.trustScore
             )
         except ValueError as exc:
-            raise HTTPException(400, str(exc)) from None
+            raise redacted_http_error(400, exc) from None
         if not count:
             raise HTTPException(409, "没有可保存的频道，请先在官方 Telegram 客户端加入")
         return {"status": "ok", "saved": count, "channels": to_camel(services.telegram_source.channels())}

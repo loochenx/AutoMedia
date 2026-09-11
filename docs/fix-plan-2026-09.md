@@ -23,22 +23,23 @@
 
 ## 阶段 1：小修
 
-- [x] 1.1 移除 OpenList（顺带删掉只被它用的 `CloudProviderUnsupportedError`；`POST /drives` 与 `POST /drives/{id}/test` 里只有 openlist 走得到的死代码一并删除，非 pan115 一律 400）
+- [x] 1.1 移除 OpenList `9924838`（顺带删掉只被它用的 `CloudProviderUnsupportedError`；`POST /drives` 与 `POST /drives/{id}/test` 里只有 openlist 走得到的死代码一并删除，非 pan115 一律 400）
   - 删 `app/services/pan115.py` 的 `OpenListClient` 与 `make_drive_client` 的 openlist 分支
   - 删 `app/routes/integrations.py` 的 import、payload 的 `openlist` 字段、测试连接里的 openlist 分支
   - 删 `tests/test_pan115_clients.py` 的 `FakeOpenListHTTP` 与 `test_openlist_surface_and_factory`
   - 验收：`kind=openlist` 的请求返回 4xx 不是 500（补一条测试）；`grep -ri openlist app tests` 为零
   - 不写迁移
-- [x] 1.2 `update_subscription` 显式 null（新建与更新两个模型都加了范围校验：全仓没有合法流程会发 `startEpisode: 0` 或负 season）（`app/routes/product.py` 的 `PUT /subscriptions/{id}`）
+- [x] 1.2 `update_subscription` 显式 null `038963c`（新建与更新两个模型都加了范围校验：全仓没有合法流程会发 `startEpisode: 0` 或负 season）（`app/routes/product.py` 的 `PUT /subscriptions/{id}`）
   - 显式 `null` 的字段按「没传」处理
   - `season`、`startEpisode` 加范围校验，下限对齐新建订阅接口；新建接口也没有就两边一起加
   - 验收：`{"enabled": null}`、`{"season": null}` 各一条测试，返回 200 且库里值不变；越界返回 422
-- [ ] 1.3 错误回传统一脱敏
+- [x] 1.3 错误回传统一脱敏（helper 叫 `redacted_http_error`；product.py 另有 3 处手写的 `redact_sensitive(str(exc))` 一并换掉；B904 14 → 9，剩下的留给 2.2；JobCenter 的 `failure_detail` 入库前已在 `job_center/store.py` 脱敏，不用动）
   - `app/api_utils.py` 加一个 helper：内部 `redact_sensitive` 后抛 `HTTPException`，`from None`
-  - 替换 `routes/telegram.py` 5 处、`routes/jobs.py` 3 处、`routes/product.py` 7 处 `HTTPException(..., str(exc))`（共 15 处）
+  - 替换 `routes/telegram.py` 5 处、`routes/jobs.py` 3 处、`routes/product.py` 7 处、`routes/integrations.py` 8 处、`routes/resources.py` 1 处、`routes/settings.py` 1 处 `HTTPException(..., str(exc))`（共 25 处；体检时的 grep 被 `head` 截断，漏了后三个文件）
+  - `from` 子句原样保留，原来没有的补 `from None`
   - 验收：静态测试，`app/routes` 下禁止 `HTTPException(..., str(exc))`
   - 顺带消掉落在这些位置的 Ruff B904
-- [x] 1.4 迁移事务守卫（AST 检查 + 自检用例；临时把起点改成 v16 时报出 15 个老迁移 17 条违规，已改回 v40）
+- [x] 1.4 迁移事务守卫 `f9e53c1`（AST 检查 + 自检用例；临时把起点改成 v16 时报出 15 个老迁移 17 条违规，已改回 v40）
   - 静态测试：v40 及以后的迁移禁止 `with conn` 与 `executescript`（v40–v69 现已全部合规，不需要白名单；v39 及之前已上线不动）
   - `CLAUDE.md` 迁移段补一句：v39 及之前有迁移会提前提交，是历史遗留
   - 验收：临时文件里故意写一次 `with conn`，测试必须变红；验证完删掉
