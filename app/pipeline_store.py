@@ -45,6 +45,16 @@ def iso(value: Optional[datetime] = None) -> str:
     return (value or utcnow()).isoformat()
 
 
+def parse_iso(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
 def _task_dict(row: sqlite3.Row) -> Dict[str, Any]:
     result = dict(row)
     result["stateLabel"] = STATE_LABELS.get(TaskState(result["state"]), result["state"])
