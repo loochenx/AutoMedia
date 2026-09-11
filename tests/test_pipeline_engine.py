@@ -928,6 +928,56 @@ def test_rearm_retry_transfer_reuses_a_still_pending_receive_without_resubmittin
     conn.close()
 
 
+
+def _rearm_with_baseline(tmp_path, slug, listed_ids):
+    """旧转存记下了基线 ``old-1``，115 查不到接收记录，临时目录里列出 ``listed_ids``。"""
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription(slug)
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    task = engine.store.get_task(task["id"])
+    target_dir = engine._transfer_target_dir(task)
+    transfer = _rearmable_transfer(
+        engine, task, f"https://115.com/s/{slug}?password=1",
+        submit_result={
+            "result": {"type": "share", "share_code": slug, "target_cid": "incoming"},
+            "baselineIds": ["old-1"],
+        },
+        submitted_at=iso(utcnow() - timedelta(minutes=5)),
+    )
+    listing = [
+        SimpleNamespace(
+            is_directory=False, id=file_id, name=f"{file_id}.mkv",
+            path=f"{target_dir}/{file_id}.mkv", size=1024, pickcode=f"pc-{file_id}",
+        )
+        for file_id in listed_ids
+    ]
+    client = SimpleNamespace(
+        share_receive_status=AsyncMock(return_value={"state": "not_found"}),
+        list=AsyncMock(return_value=listing),
+    )
+    asyncio.run(engine._rearm_retry_transfer(task, client, transfer["id"]))
+    return conn, engine.store.get_transfer(transfer["id"])
+
+
+def test_rearm_retry_transfer_does_not_mistake_baseline_files_for_new_arrivals(tmp_path):
+    # 目录里只有提交前就在的文件：115 也查不到记录，这条旧转存该退役，
+    # 让重试另建一条，而不是把旧文件当成这次收到的续用下去。
+    conn, after = _rearm_with_baseline(tmp_path, "rearm-baseline-only", ["old-1"])
+    assert after["state"] == "cancelled"
+    assert after["receive_phase"] == "superseded"
+    assert after["failure_code"] == "superseded_by_manual_retry"
+    conn.close()
+
+
+def test_rearm_retry_transfer_counts_only_files_outside_the_baseline(tmp_path):
+    conn, after = _rearm_with_baseline(tmp_path, "rearm-baseline-mixed", ["old-1", "new-1"])
+    assert after["state"] == "transferring"
+    assert after["receive_phase"] == "discovered"
+    assert [item["id"] for item in after["discovered_files"]] == ["new-1"]
+    conn.close()
+
+
 def test_rearm_retry_transfer_treats_a_duplicate_receipt_with_an_id_as_pending(tmp_path):
     conn, engine = engine_for(tmp_path)
     subscription = movie_subscription("rearm-duplicate")
@@ -1409,6 +1459,33 @@ def test_offload_explicit_failure_is_reported_with_115s_own_message(monkeypatch,
     assert engine.store.get_transfer(transfer_id)["failure_code"] == "provider_receive_failed"
     detail = engine.store.get_task(task["id"])["failure_detail"]
     assert "分享已过期" in detail and "999" in detail
+    conn.close()
+
+
+
+def test_offload_landing_in_another_folder_fails_the_transfer_with_our_own_verdict(monkeypatch, tmp_path):
+    conn, engine = engine_for(tmp_path)
+    task, _candidate = _ready_for_submit(monkeypatch, engine, "offload-target-mismatch")
+    drive_client = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="incoming"),
+        list=AsyncMock(return_value=[]),
+        offload=AsyncMock(return_value={
+            "target_cid": "incoming", "provider_target_cid": "elsewhere",
+            "provider_state": "completed", "provider_message": "ok",
+        }),
+    )
+    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
+    drive_client.offload.assert_awaited_once()
+    transfer = engine.store.get_transfer(engine.store.get_task(task["id"])["transfer_job_id"])
+    assert transfer["state"] == "failed"
+    assert transfer["failure_code"] == "provider_target_mismatch"
+    assert transfer["provider_target_cid"] == "elsewhere"
+    assert transfer["provider_message"] == "115 返回的目标目录与本次选择不一致"
+    after = engine.store.get_task(task["id"])
+    assert after["state"] == TaskState.FAILED.value
+    assert after["failure_code"] == "provider_target_mismatch"
+    assert after["resume_state"] == TaskState.PENDING_TRANSFER.value
     conn.close()
 
 

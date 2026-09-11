@@ -1544,8 +1544,13 @@ class PipelineEngine:
                 detail = "115 返回的目标目录与本次选择不一致"
                 self.store.update_transfer(
                     transfer["id"], state="failed", failure_code="provider_target_mismatch",
-                    receive_phase="failed", provider_message=detail,
-                    **self._provider_transfer_fields(result, result.get("target_cid")),
+                    receive_phase="failed",
+                    # 115 自己没报错，这里记的是我们的判断。原来和 fields 里的同名键
+                    # 撞在一起，一进这个分支就抛 TypeError。
+                    **{
+                        **self._provider_transfer_fields(result, result.get("target_cid")),
+                        "provider_message": detail,
+                    },
                 )
                 self.store.fail(
                     task["id"], "transfer", "provider_target_mismatch", detail,
@@ -1678,7 +1683,10 @@ class PipelineEngine:
             provider_receive_id=result.get("provider_receive_id"),
         )
         files = await self._snapshot_temp(client, target_dir)
-        baseline = set(result.get("baselineIds") or [])
+        # 基线存在 submit_result 顶层（和 _confirm_transfer 读的是同一处），不在
+        # 115 回的 result 里。原来读错一层，基线恒为空，目标目录里原有的文件
+        # 全被当成这次新收到的。
+        baseline = set((transfer.get("submit_result") or {}).get("baselineIds") or [])
         discovered = [item for item in files.files if item["id"] not in baseline]
         reusable_state = status.get("state")
         if reusable_state == "duplicate" and status.get("providerReceiveId"):
