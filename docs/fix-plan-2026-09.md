@@ -74,7 +74,8 @@
 
 ## 阶段 3：结构
 
-- [ ] 3.1 `pipeline.py` 先补测试，不动实现
+- [x] 3.1 `pipeline.py` 先补测试，不动实现 `27357d2`（76% → 88%，新增 55 个用例。`_rearm_retry_transfer` 全覆盖；`_confirm_transfer` 剩 1 行；`_submit_transfer` 剩一个共享转存复用的双任务分支，构造成本不值）
+  - 顺带挖出两个真 bug，单独提交修掉 `173d546`：`_submit_transfer` 的 `provider_target_mismatch` 分支把 `provider_message` 传了两遍，一进就抛 TypeError；`_rearm_retry_transfer` 读错一层 `baselineIds`，基线恒为空，人工重试时目标目录里原有的文件会被当成新收到的
   - 目标覆盖率 76% → ≥85%（体检时 1668 语句缺 397）
   - 优先转存三件套：`_confirm_transfer` 36、`_rearm_retry_transfer` 32、`_submit_transfer` 31
   - 其次 `_scheduler_loop` 36、`_worker_loop` 20、`_process_resource_fetch` 20
