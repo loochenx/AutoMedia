@@ -5,3 +5,5 @@ ruff>=0.9.0
 mypy>=1.14.0
 pip-tools>=7.4.1
 pytest-xdist>=3.6.0
+# starlette.testclient 优先用 httpx2；只装 httpx 会报 StarletteDeprecationWarning。
+httpx2

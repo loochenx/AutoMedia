@@ -33,7 +33,7 @@
   - 显式 `null` 的字段按「没传」处理
   - `season`、`startEpisode` 加范围校验，下限对齐新建订阅接口；新建接口也没有就两边一起加
   - 验收：`{"enabled": null}`、`{"season": null}` 各一条测试，返回 200 且库里值不变；越界返回 422
-- [x] 1.3 错误回传统一脱敏（helper 叫 `redacted_http_error`；product.py 另有 3 处手写的 `redact_sensitive(str(exc))` 一并换掉；B904 14 → 9，剩下的留给 2.2；JobCenter 的 `failure_detail` 入库前已在 `job_center/store.py` 脱敏，不用动）
+- [x] 1.3 错误回传统一脱敏 `4fbf69b`（helper 叫 `redacted_http_error`；product.py 另有 3 处手写的 `redact_sensitive(str(exc))` 一并换掉；B904 14 → 9，剩下的留给 2.2；JobCenter 的 `failure_detail` 入库前已在 `job_center/store.py` 脱敏，不用动）
   - `app/api_utils.py` 加一个 helper：内部 `redact_sensitive` 后抛 `HTTPException`，`from None`
   - 替换 `routes/telegram.py` 5 处、`routes/jobs.py` 3 处、`routes/product.py` 7 处、`routes/integrations.py` 8 处、`routes/resources.py` 1 处、`routes/settings.py` 1 处 `HTTPException(..., str(exc))`（共 25 处；体检时的 grep 被 `head` 截断，漏了后三个文件）
   - `from` 子句原样保留，原来没有的补 `from None`
@@ -43,7 +43,7 @@
   - 静态测试：v40 及以后的迁移禁止 `with conn` 与 `executescript`（v40–v69 现已全部合规，不需要白名单；v39 及之前已上线不动）
   - `CLAUDE.md` 迁移段补一句：v39 及之前有迁移会提前提交，是历史遗留
   - 验收：临时文件里故意写一次 `with conn`，测试必须变红；验证完删掉
-- [ ] 1.5 Starlette 测试客户端换 httpx2
+- [x] 1.5 Starlette 测试客户端换 httpx2（锁文件多出 httpx2 / httpcore2 / truststore 三项，其余版本不变；本地 `.venv` 已装，全套 808 passed、零 warning）
   - `requirements-dev.in` 加 `httpx2`，`pip-compile --allow-unsafe --generate-hashes` 重生成 `requirements-dev.txt`；镜像不受影响
   - 验收：pytest warnings summary 里没有 `StarletteDeprecationWarning`
 
