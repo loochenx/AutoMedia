@@ -35,4 +35,9 @@ ignore_missing_imports = true
 no_implicit_optional = false
 warn_unused_ignores = true
 exclude = ["tests"]
-follow_imports = "skip"
+follow_imports = "normal"
+explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = "app.migrations.v65_binding_titles_from_parsed_names"
+ignore_errors = true

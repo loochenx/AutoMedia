@@ -274,7 +274,9 @@ class Pan115QRLogin:
             for cookie in login_resp.cookies.jar:
                 k = cookie.name.upper()
                 if k in ["UID", "CID", "SEID", "KID"]:
-                    cookie_dict[k] = cookie.value
+                    # cookie.value 理论上可能是 None；str() 与之前 f-string 拼接时
+                    # 的隐式转换结果一致，不改变行为，只是让类型显式。
+                    cookie_dict[k] = str(cookie.value)
         except Exception as e:
             logger.warning("Error reading cookie jar: %s", e)
 

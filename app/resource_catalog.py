@@ -1013,7 +1013,7 @@ class ResourceCatalog:
         ``with conn``），存量更正要走的是这一个入口。
         """
 
-        groups = {
+        groups: Dict[int, Sequence[int]] = {
             int(season): sorted({int(value) for value in episodes if int(value) > 0})
             for season, episodes in observed.items()
             if int(season) > 0

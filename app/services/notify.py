@@ -90,10 +90,8 @@ class NotifyRouter:
 
     def _httpx_client(self) -> httpx.AsyncClient:
         limits = httpx.Limits(max_keepalive_connections=2, max_connections=4)
-        options = {"limits": limits, "timeout": 10.0}
-        if self.proxy and self.proxy.strip():
-            options["proxy"] = self.proxy.strip()
-        return httpx.AsyncClient(**options)
+        proxy = self.proxy.strip() if self.proxy and self.proxy.strip() else None
+        return httpx.AsyncClient(limits=limits, timeout=10.0, proxy=proxy)
 
     async def send(
         self,

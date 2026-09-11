@@ -43,13 +43,14 @@
   - 静态测试：v40 及以后的迁移禁止 `with conn` 与 `executescript`（v40–v69 现已全部合规，不需要白名单；v39 及之前已上线不动）
   - `CLAUDE.md` 迁移段补一句：v39 及之前有迁移会提前提交，是历史遗留
   - 验收：临时文件里故意写一次 `with conn`，测试必须变红；验证完删掉
-- [x] 1.5 Starlette 测试客户端换 httpx2（锁文件多出 httpx2 / httpcore2 / truststore 三项，其余版本不变；本地 `.venv` 已装，全套 808 passed、零 warning）
+- [x] 1.5 Starlette 测试客户端换 httpx2 `2d18b9d`（锁文件多出 httpx2 / httpcore2 / truststore 三项，其余版本不变；本地 `.venv` 已装，全套 808 passed、零 warning）
   - `requirements-dev.in` 加 `httpx2`，`pip-compile --allow-unsafe --generate-hashes` 重生成 `requirements-dev.txt`；镜像不受影响
   - 验收：pytest warnings summary 里没有 `StarletteDeprecationWarning`
 
 ## 阶段 2：静态检查收紧
 
-- [ ] 2.1 Mypy 正常跟随三方库
+- [x] 2.1 Mypy 正常跟随三方库（实际修法：`notify.py` 16 个全出在 `httpx.AsyncClient(**dict)`，改具名传参；`runtime.py` 那 5 个是 `RequestConnection` 代理传给只标了 `sqlite3.Connection` 的仓储，把注解放宽成两者之一；`type: ignore` 只剩 `telegram_source.py` 可选依赖 cryptography 的兜底赋值 2 处；无 cast、无新依赖）
+  - 顺带挖出一个真 bug，单独提交修掉：访问码复核遇到原消息已删除时，调用了不存在的 `mark_origin_access_review`，抛 `AttributeError` 被当成永久错误，整个复核作业失败，重试还会卡在同一条
   - `pyproject.toml`：`follow_imports` 改 `normal`，加 `explicit_package_bases = true`（`app/`、`app/services/` 缺 `__init__.py`，只改 follow_imports 会报「同一文件两个模块名」）
   - 修掉 31 个报错（体检时：`notify.py` 16、`telegram_source.py` 5、`runtime.py` 5、其余零散）
   - `v65_binding_titles_from_parsed_names` 的 2 个用 `[[tool.mypy.overrides]]` 按模块忽略，不改已上线迁移

@@ -250,7 +250,9 @@ def build_preview(
         if span is None:
             continue
         season, first, last = span
-        entry = {
+        # 显式标注：字面量里 str/int/bool 混着写，不标注的话 mypy 会把整个字典
+        # 收窄成 dict[str, object]，连累后面所有同名循环变量 entry 的取值。
+        entry: Dict[str, Any] = {
             "fileId": str(item.get("fileId") or ""),
             "name": name,
             "size": int(item.get("size") or 0),

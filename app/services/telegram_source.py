@@ -17,8 +17,8 @@ from urllib.parse import unquote
 try:
     from cryptography.fernet import Fernet, InvalidToken
 except ImportError:  # pragma: no cover - the production image installs it.
-    Fernet = None
-    InvalidToken = ValueError
+    Fernet = None  # type: ignore[assignment, misc]  # 可选依赖缺失时的运行期兜底，非真实类型
+    InvalidToken = ValueError  # type: ignore[assignment, misc]  # 同上
 
 from app.config import AppConfig, AppPaths, CredentialStore
 from app.domain import (

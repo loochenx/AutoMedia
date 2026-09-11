@@ -7,13 +7,18 @@ only. Import paths are unchanged: db.py re-exports these names.
 import json
 import sqlite3
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from app.db import Database
 
+if TYPE_CHECKING:
+    # 只在类型检查时引入：RequestConnection 靠 __getattr__ 转发给真正的
+    # sqlite3.Connection，运行时不需要这个类，这里导入也不会产生循环导入。
+    from app.runtime import RequestConnection
+
 
 class CloudDriveRepo:
-    def __init__(self, conn: sqlite3.Connection = None):
+    def __init__(self, conn: "sqlite3.Connection | RequestConnection | None" = None):
         self.conn = conn or Database.get_connection()
 
     def fetch_all(self) -> List[Dict[str, Any]]:
@@ -59,7 +64,7 @@ class CloudDriveRepo:
 
 
 class MediaServerRepo:
-    def __init__(self, conn: sqlite3.Connection = None):
+    def __init__(self, conn: "sqlite3.Connection | RequestConnection | None" = None):
         self.conn = conn or Database.get_connection()
 
     def fetch_all(self) -> List[Dict[str, Any]]:
@@ -88,7 +93,7 @@ class MediaServerRepo:
 
 
 class SubscriptionRepo:
-    def __init__(self, conn: sqlite3.Connection = None):
+    def __init__(self, conn: "sqlite3.Connection | RequestConnection | None" = None):
         self.conn = conn or Database.get_connection()
 
     def fetch_all(self, include_archived: bool = False) -> List[Dict[str, Any]]:
@@ -257,7 +262,7 @@ class StrmOrphanRepo:
     row here always describes the most recent scan and never an older one.
     """
 
-    def __init__(self, conn: sqlite3.Connection = None):
+    def __init__(self, conn: "sqlite3.Connection | RequestConnection | None" = None):
         self.conn = conn or Database.get_connection()
 
     def replace_all(self, scan_id: str, orphans: List[Dict[str, str]]) -> None:

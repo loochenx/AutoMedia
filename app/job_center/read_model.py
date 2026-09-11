@@ -4,7 +4,7 @@ import base64
 import json
 import sqlite3
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional
 
 from app.pipeline_store import iso, utcnow
 from app.domain import normalize_share_url, transfer_label, transfer_type_for_url
@@ -28,9 +28,16 @@ from .constants import (
 from .center import JobCenter
 from .store import JobStore
 
+if TYPE_CHECKING:
+    # 只在类型检查时引入：RequestConnection 靠 __getattr__ 转发给真正的
+    # sqlite3.Connection，运行时不需要这个类，这里导入也不会产生循环导入。
+    from app.runtime import RequestConnection
+
 
 class JobReadModel:
-    def __init__(self, conn: sqlite3.Connection, pipeline: Any, store: JobStore):
+    def __init__(
+        self, conn: "sqlite3.Connection | RequestConnection", pipeline: Any, store: JobStore
+    ):
         self.conn = conn
         self.pipeline = pipeline
         self.store = store
