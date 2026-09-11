@@ -91,6 +91,8 @@
   - 1032 行的 `create_router` 按资源拆成几个 router 文件，纯搬移
   - 验收：`tests/test_api_surface.py` 全绿，路由表（方法 + 路径）拆分前后一致
 
+阶段 3 已部署：2026-09-11 22:14，`d7214a2`，CI 全绿（backend / frontend / docker / e2e）。smoke=ok，库仍在 v69（没有新迁移）。容器里确认是新代码：`pipeline.py` 2875 行、`pipeline_transfer.py` 在，`routes/product.py` 26 行。即时验收和部署前的基线一致：readyz 六项都 ready，未登录访问返回 401，前端指纹仍是 `index-CWIz3ZVS.js`（这阶段没改前端），媒体库 76 条、资源库 2440 条都没变，启动后日志 Traceback / ERROR / 疑似泄露都是 0。阶段 4 的长窗口采样等这个容器跑过 00:15 的 `resource.refresh` 和 04:40 的 `temp.organize` 再取。
+
 ## 阶段 4：事件循环（按 0.2 选档）
 
 - [ ] 档 A（>1s 桶几乎为零）：后端不改，只把 `configServices.tsx` 三个并排的 3 秒轮询放宽或合并
