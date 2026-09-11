@@ -79,9 +79,14 @@
   - 目标覆盖率 76% → ≥85%（体检时 1668 语句缺 397）
   - 优先转存三件套：`_confirm_transfer` 36、`_rearm_retry_transfer` 32、`_submit_transfer` 31
   - 其次 `_scheduler_loop` 36、`_worker_loop` 20、`_process_resource_fetch` 20
-- [ ] 3.2 抽出转存阶段
+- [ ] 3.2 抽出转存阶段（2026-09-11 定方案 A：独立的转存类，引擎只转发）
   - submit / confirm / rearm 及辅助方法搬到独立模块，`PipelineEngine` 只做委托；纯搬移，行为与 115 调用顺序不变
-  - 执行前主会话先出拆分草案确认；3.1 的测试是安全网
+  - 新模块 `app/services/pipeline_transfer.py`，类 `TransferStage`。16 个方法原样搬过去，方法名不改：提交、确认、人工重试复用三件套，加上只有它们用的链接复核、失效重排、截止时间、115 回执字段、临时目录快照、重复收件、未匹配文件等辅助方法。7 个 `TRANSFER_*` 常量和 `TempSnapshot` 一起搬
+  - 不搬：`_pansou_check`（任务中心和 `routes/product.py` 也在调，是公用的链接检测），以及目标目录、云盘、季号判断等和整理阶段共用的方法。转存阶段一律经 `self.engine.X` 调它们，所以测试替换的 `_pansou_check` / `_drive` / `_default_drive` 照样生效
+  - `parse_iso` 挪到 `app/pipeline_store.py`，和 `iso`、`utcnow` 放在一起，否则两个模块会互相导入；`pipeline.py` 从那里导回来，对外名字不变
+  - 引擎用 `cached_property` 按需创建 `transfer`，不改 `__init__`，因为测试里有用 `__new__` 造的裸引擎。`TransferStage` 只存引擎引用；`store` / `resources` / `config` 都是实时转读引擎的 property，不缓存，因为设置重载会换掉它们
+  - 测试一行不动：引擎保留 9 个转发方法（测试直接调用的那些），类常量 `SHARED_TRANSFER_NOTES`、`SNAPSHOT_MAX_DIRECTORIES` 留别名，`pipeline.py` 继续导出 `TRANSFER_RECEIVE_MAX_CHECKS`；logger 沿用 `"pipeline"`，日志名不变
+  - 验收：核验脚本逐个方法比语法树，只允许 `self.` 变成 `self.engine.` 这一种差别，注释原文也要一致；引擎其余方法与搬之前逐节点相同；`check.sh backend` 全绿
 - [ ] 3.3 拆 `app/routes/product.py`
   - 1032 行的 `create_router` 按资源拆成几个 router 文件，纯搬移
   - 验收：`tests/test_api_surface.py` 全绿，路由表（方法 + 路径）拆分前后一致
