@@ -1362,15 +1362,26 @@ class JobCenter:
             if not row:
                 raise RuntimeError("Telegram 同步记录不存在")
             if row["state"] == "completed":
-                classifier = getattr(self.pipeline, "classify_collected_resources", None)
-                classified = classifier() if callable(classifier) else {"bindings": 0}
                 event = self.conn.execute(
-                    """SELECT message_count FROM telegram_sync_event
+                    """SELECT message_count, resource_count FROM telegram_sync_event
                        WHERE channel_id = ? AND kind = ?
                        ORDER BY created_at DESC LIMIT 1""",
                     (row["channel_id"], row["mode"]),
                 ).fetchone()
                 processed = int(event["message_count"]) if event else 0
+                collected = int(event["resource_count"] or 0) if event else 0
+                classified = {"bindings": 0}
+                # 一条新分享都没收到就没有东西可分类。分类是一整段同步代码
+                # （``def`` 不是 ``async def``），一次约 0.5 秒全程按住事件
+                # 循环——生产上近 7 天 2629 次增量同步里只有 100 次真收到了
+                # 新资源，剩下 97% 是拿半秒的停顿换一个零。上面
+                # ``_telegram_recent_index`` 一直是这么守的，这里补齐。
+                if collected:
+                    classifier = getattr(
+                        self.pipeline, "classify_collected_resources", None
+                    )
+                    if callable(classifier):
+                        classified = classifier()
                 self.store.progress(
                     job["id"], "index",
                     "频道消息索引完成" + (

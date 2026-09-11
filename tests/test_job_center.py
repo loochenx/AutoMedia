@@ -3323,3 +3323,67 @@ def test_the_probe_builds_the_sibling_list_even_with_no_season_to_translate(tmp_
     ]
     assert center.store.get(job["jobId"])["state"] == "succeeded"
     assert "1 个同族条目" in center.store.events(job["jobId"])[-1]["detail"]
+
+
+@pytest.mark.parametrize(
+    "collected, should_classify", [(0, False), (3, True)],
+)
+def test_a_sync_that_collected_nothing_does_not_pay_for_classification(
+    tmp_path, collected, should_classify,
+):
+    """一条新分享都没收到，就别为它停半秒。
+
+    ``classify_collected_resources`` 是一整段同步代码（``def`` 不是
+    ``async def``），生产采样上一次约 490ms，整段按住事件循环——同期
+    ``loop.lag`` 的 max 568ms 和它的 max 570ms 是同一件事。而近 7 天
+    2629 次增量同步里只有 100 次真收到了新资源，剩下 97% 是拿半秒的停顿
+    换一个零。旁边的 telegram_recent_index 一直守着 chunkResourceCount，
+    这里守的是同一个口径的 resource_count。
+    """
+    connection = database(tmp_path)
+    now = iso()
+    with connection:
+        connection.execute(
+            """INSERT INTO telegram_channel
+               (id, channel_id, title, kind, trust_score, enabled,
+                access_state, created_at, updated_at)
+               VALUES ('channel-quiet', '123456', '测试频道', 'public', 50, 1,
+                       'available', ?, ?)""",
+            (now, now),
+        )
+        connection.execute(
+            """INSERT INTO telegram_sync_job
+               (id, channel_id, mode, state, priority, limit_count,
+                next_run_at, created_at, updated_at, completed_at)
+               VALUES ('child-quiet', 'channel-quiet', 'incremental',
+                       'completed', 50, 500, ?, ?, ?, ?)""",
+            (now, now, now, now),
+        )
+        connection.execute(
+            """INSERT INTO telegram_sync_event
+               (id, channel_id, kind, status, message_count,
+                resource_count, created_at)
+               VALUES ('event-quiet', 'channel-quiet', 'incremental',
+                       'success', 41, ?, ?)""",
+            (collected, now),
+        )
+
+    calls = []
+
+    class Pipeline:
+        def classify_collected_resources(self):
+            calls.append("classified")
+            return {"bindings": 7}
+
+    class Telegram:
+        def enqueue_sync(self, channel_id, mode):
+            return {"id": "child-quiet", "created": False}
+
+    center = JobCenter(connection, Pipeline(), Telegram())
+    job_id = center.enqueue_telegram_sync("123456", "incremental")["jobId"]
+    asyncio.run(center._execute(center.store.acquire()))
+
+    assert bool(calls) is should_classify
+    # 不管分不分类，进度照旧按扫过的消息数报——守卫挡掉的是分类，不是收尾。
+    assert center.store.get(job_id)["progress_current"] == 41
+    connection.close()
