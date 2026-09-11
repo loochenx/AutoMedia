@@ -79,7 +79,7 @@
   - 目标覆盖率 76% → ≥85%（体检时 1668 语句缺 397）
   - 优先转存三件套：`_confirm_transfer` 36、`_rearm_retry_transfer` 32、`_submit_transfer` 31
   - 其次 `_scheduler_loop` 36、`_worker_loop` 20、`_process_resource_fetch` 20
-- [ ] 3.2 抽出转存阶段（2026-09-11 定方案 A：独立的转存类，引擎只转发）
+- [x] 3.2 抽出转存阶段（2026-09-11 定方案 A：独立的转存类，引擎只转发）`9016fd9`（pipeline.py 3931 → 2875 行，新模块 pipeline_transfer.py 1168 行，测试未动）
   - submit / confirm / rearm 及辅助方法搬到独立模块，`PipelineEngine` 只做委托；纯搬移，行为与 115 调用顺序不变
   - 新模块 `app/services/pipeline_transfer.py`，类 `TransferStage`。16 个方法原样搬过去，方法名不改：提交、确认、人工重试复用三件套，加上只有它们用的链接复核、失效重排、截止时间、115 回执字段、临时目录快照、重复收件、未匹配文件等辅助方法。7 个 `TRANSFER_*` 常量和 `TempSnapshot` 一起搬
   - 不搬：`_pansou_check`（任务中心和 `routes/product.py` 也在调，是公用的链接检测），以及目标目录、云盘、季号判断等和整理阶段共用的方法。转存阶段一律经 `self.engine.X` 调它们，所以测试替换的 `_pansou_check` / `_drive` / `_default_drive` 照样生效
