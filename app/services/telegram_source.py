@@ -2125,7 +2125,7 @@ class TelegramSourceService:
                     message = fetched[0] if isinstance(fetched, (list, tuple)) and fetched else fetched
                     if not message or self._is_deleted_message(message):
                         for origin in item.get("origins") or []:
-                            self.catalog.mark_origin_access_review(
+                            self.catalog.mark_origin_access_code_review(
                                 str(origin["originId"]), "source_unavailable"
                             )
                             stats["unavailable"] += 1

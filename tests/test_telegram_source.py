@@ -289,6 +289,54 @@ def test_access_code_reconcile_isolates_provider_codes_and_clears_ambiguous(tmp_
     ).fetchone()["access_code_state"] == "missing"
 
 
+def test_access_code_reconcile_marks_origins_of_deleted_message_unavailable(tmp_path):
+    connection = sqlite3.connect(tmp_path / "reconcile-deleted.sqlite", check_same_thread=False)
+    connection.row_factory = sqlite3.Row
+    Database.run_migrations(connection)
+    now = iso()
+    with connection:
+        connection.execute(
+            """INSERT INTO telegram_channel
+               (id, channel_id, title, username, kind, trust_score, enabled,
+                access_state, created_at, updated_at)
+               VALUES ('channel-row', '2255128290', '测试频道', 'test', 'public',
+                       80, 1, 'available', ?, ?)""", (now, now)
+        )
+        connection.execute(
+            """INSERT INTO telegram_message
+               (id, channel_id, message_id, message_date, text_excerpt,
+                resource_count, deleted, created_at, updated_at)
+               VALUES ('message-row', 'channel-row', 2685688, ?, '', 1, 0, ?, ?)""",
+            (now, now, now),
+        )
+    catalog = ResourceCatalog(connection)
+    _, origin = catalog.ingest(
+        "telegram", "凡人修仙传 S01E05", "https://115cdn.com/s/first",
+        source_key="telegram:first", metadata={"telegramMessageId": "message-row"},
+        access_code="Yu66",
+    )
+    service = TelegramSourceService(connection, catalog)
+    candidates = service.access_code_reconcile_candidates()
+
+    class FakeClient:
+        async def get_messages(self, _entity, ids):
+            return []  # 原消息已经被频道删掉了
+
+    service._authorized_client = lambda: asyncio.sleep(0, result=FakeClient())
+    service._channel_entity = lambda _client, _channel: asyncio.sleep(0, result=object())
+    result = asyncio.run(service.process_access_code_reconcile(
+        candidates["items"], 0, lambda *_: None,
+    ))
+    assert result["state"] == "completed"
+    assert result["unavailable"] == 1
+    row = connection.execute(
+        "SELECT access_code, access_code_state FROM resource_origin WHERE id = ?", (origin,)
+    ).fetchone()
+    # 访问码原样保留，只是标成「源已不可用」。
+    assert (row["access_code"], row["access_code_state"]) == ("Yu66", "source_unavailable")
+    connection.close()
+
+
 def test_access_code_reconcile_handles_not_logged_in_and_temporary_error(tmp_path):
     connection = sqlite3.connect(tmp_path / "reconcile-errors.sqlite", check_same_thread=False)
     connection.row_factory = sqlite3.Row
