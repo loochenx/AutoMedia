@@ -8,9 +8,7 @@ import pytest
 import app.services.pan115 as pan_module
 from app.services.pan115 import (
     CloudFile,
-    CloudProviderUnsupportedError,
     Pan115DirectoryResponseError,
-    OpenListClient,
     Pan115AccessCodeError,
     Pan115Client,
     Pan115ShareNotReceivableError,
@@ -620,52 +618,10 @@ def test_directory_already_exists_is_re_read_before_continuing(monkeypatch):
     assert request.await_count == 4
 
 
-class FakeOpenListHTTP:
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_args):
-        return None
-
-    async def get(self, url, **kwargs):
-        if url.endswith("/fs/list"):
-            path = kwargs["params"]["path"]
-            content = (
-                [{"id": "folder", "name": "folder", "size": 0, "is_dir": True}]
-                if path == "/mapped"
-                else [{"id": "file", "name": "file.mkv", "size": 10, "is_dir": False}]
-            )
-            return reply({"data": {"content": content}})
-        if url.endswith("/fs/search"):
-            return reply({"data": [{
-                "path": "/file.mkv", "name": "file.mkv", "size": 10, "is_dir": False
-            }]})
-        if url.endswith("/fs/get"):
-            return reply({"data": {"raw": {"url": "https://raw.invalid"}}})
-        raise AssertionError(url)
-
-
-def test_openlist_surface_and_factory(monkeypatch):
-    monkeypatch.setattr(pan_module, "get_httpx_client", lambda _proxy=None: FakeOpenListHTTP())
-    client = OpenListClient(
-        "open", "OpenList",
-        {"baseURL": "http://open.invalid/", "token": "token", "pathMap": {"/Media": "/mapped"}},
-    )
-    assert client._mapped("/Media/a") == "/mapped/a"
-    assert asyncio.run(client.list("/Media"))[0].is_directory
-    assert asyncio.run(client.search("file"))[0].name == "file.mkv"
-    assert asyncio.run(client.direct_link("", "/file.mkv")) == "https://raw.invalid"
-    assert len(asyncio.run(client.export_tree("/Media"))) == 2
-    assert asyncio.run(client.ping()) is True
-    for operation, args in [
-        (client.delete_file_id, ("f1",)),
-        (client.share, ("/a",)),
-        (client.offload, ("magnet:x", "/a")),
-    ]:
-        with pytest.raises(CloudProviderUnsupportedError):
-            asyncio.run(operation(*args))
+def test_make_drive_client_factory():
+    # OpenList 支持已下线，pan115 是唯一受支持的云盘类型；未知 kind 必须
+    # 明确抛出 ValueError，交由路由层转成 4xx，而不是悄悄造出一个客户端。
     assert isinstance(make_drive_client({"id": "1", "name": "x", "kind": "pan115"}, {}), Pan115Client)
-    assert isinstance(make_drive_client({"id": "2", "name": "x", "kind": "openlist"}, {}), OpenListClient)
     with pytest.raises(ValueError):
         make_drive_client({"id": "3", "name": "x", "kind": "bad"}, {})
 

@@ -634,10 +634,6 @@ def get_httpx_client(proxy: Optional[str] = None) -> httpx.AsyncClient:
         return httpx.AsyncClient(proxy=proxy.strip(), limits=limits, timeout=30.0)
     return httpx.AsyncClient(limits=limits, timeout=30.0)
 
-class CloudProviderUnsupportedError(Exception):
-    """Raised when a cloud provider does not support a specific file operation."""
-    pass
-
 class CloudFile:
     def __init__(self, id: str, name: str, path: str, size: int, is_directory: bool, modified_at: Optional[str] = None, pickcode: Optional[str] = None, parent_id: Optional[str] = None):
         self.id = id
@@ -1917,134 +1913,10 @@ class Pan115Client:
             return False
 
 
-class OpenListClient:
-    def __init__(self, instance_id: str, name: str, config: Dict[str, Any], proxy: Optional[str] = None):
-        self.instance_id = instance_id
-        self.name = name
-        self.base_url = config.get("baseURL", "").rstrip("/")
-        self.token = config.get("token", "")
-        self.path_map = config.get("pathMap", {})
-        self.proxy = proxy
-
-    def _mapped(self, path: str) -> str:
-        for k, v in self.path_map.items():
-            if path.startswith(k):
-                return v + path[len(k):]
-        return path
-
-    async def list(self, path: str, *, strict: bool = False) -> List[CloudFile]:
-        # `strict` is accepted for signature parity with the 115 client. This
-        # one raises on any provider failure regardless, so a listing it
-        # returns is always a real one.
-        headers = {"Authorization": self.token}
-        async with get_httpx_client(self.proxy) as client:
-            resp = await client.get(
-                f"{self.base_url}/api/v1/fs/list",
-                params={"path": self._mapped(path)},
-                headers=headers
-            )
-            resp.raise_for_status()
-            r = resp.json()
-
-            files = []
-            for item in r.get("data", {}).get("content", []) or []:
-                files.append(CloudFile(
-                    id=item.get("id") or item["name"],
-                    name=item["name"],
-                    path=path.rstrip("/") + "/" + item["name"],
-                    size=item["size"],
-                    is_directory=item["is_dir"],
-                    modified_at=item.get("modified")
-                ))
-            return files
-
-    async def search(self, query: str, path: Optional[str] = None) -> List[CloudFile]:
-        headers = {"Authorization": self.token}
-        async with get_httpx_client(self.proxy) as client:
-            resp = await client.get(
-                f"{self.base_url}/api/v1/fs/search",
-                params={"keywords": query, "path": self._mapped(path or "/")},
-                headers=headers
-            )
-            resp.raise_for_status()
-            r = resp.json()
-
-            files = []
-            for item in r.get("data", []) or []:
-                files.append(CloudFile(
-                    id=item["path"],
-                    name=item["name"],
-                    path=item["path"],
-                    size=item["size"],
-                    is_directory=item["is_dir"]
-                ))
-            return files
-
-    async def direct_link(
-        self, pickcode: str, path: str, user_agent: Optional[str] = None
-    ) -> str:
-        # OpenList hands out its own unbound link, so the player's User-Agent
-        # does not take part here; the parameter only keeps both drives callable
-        # through the same redirect path.
-        headers = {"Authorization": self.token}
-        async with get_httpx_client(self.proxy) as client:
-            resp = await client.get(
-                f"{self.base_url}/api/v1/fs/get",
-                params={"path": self._mapped(path)},
-                headers=headers
-            )
-            resp.raise_for_status()
-            r = resp.json()
-            url = r.get("data", {}).get("raw", {}).get("url")
-            if not url:
-                raise Exception("OpenList direct link missing URL in response")
-            return url
-
-    async def export_tree(self, root_path: str) -> List[CloudFile]:
-        out: List[CloudFile] = []
-        await self._walk(root_path, out)
-        return out
-
-    async def _walk(self, path: str, out: List[CloudFile]):
-        items = await self.list(path)
-        for item in items:
-            out.append(item)
-            if item.is_directory:
-                await self._walk(item.path, out)
-
-    async def delete_file_id(self, fid: str, parent_cid: Optional[str] = None):
-        raise CloudProviderUnsupportedError("OpenList 云盘协议暂不支持删除 (delete) 操作")
-
-    async def share(self, path: str) -> str:
-        raise CloudProviderUnsupportedError("OpenList 云盘协议暂不支持分享 (share) 操作")
-
-    async def offload(self, url: str, remote_path: str):
-        raise CloudProviderUnsupportedError("OpenList 云盘协议暂不支持离线下载 (offload) 操作")
-
-    async def ping(self) -> bool:
-        headers = {}
-        if self.token:
-            headers["Authorization"] = self.token
-        try:
-            async with get_httpx_client(self.proxy) as client:
-                resp = await client.get(
-                    f"{self.base_url}/api/v1/fs/list",
-                    params={"path": self._mapped("/")},
-                    headers=headers,
-                    timeout=5.0
-                )
-                return resp.status_code == 200
-        except Exception as e:
-            logger.error(f"OpenList ping failed: {e}")
-            return False
-
-
 def make_drive_client(instance: Dict[str, Any], config_dict: Dict[str, Any], proxy: Optional[str] = None,
                       conn: Optional[sqlite3.Connection] = None):
     kind = instance["kind"]
     if kind == "pan115":
         return Pan115Client(instance["id"], instance["name"], config_dict, proxy, conn)
-    elif kind == "openlist":
-        return OpenListClient(instance["id"], instance["name"], config_dict, proxy)
     else:
         raise ValueError(f"Unknown drive kind: {kind}")

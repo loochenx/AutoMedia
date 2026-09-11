@@ -10,13 +10,11 @@ from app.api_utils import to_camel
 from app.domain import is_115_share, transfer_label, transfer_type_for_url
 from app.services.emby import EmbyClient
 from app.services.pan115 import (
-    OpenListClient,
     Pan115AccessCodeError,
     Pan115Client,
     Pan115ShareReceiveRejectedError,
     Pan115ShareInvalidError,
     Pan115ShareUncertainError,
-    make_drive_client,
 )
 from app.services.pan115_guard import (
     Pan115CircuitOpenError,
@@ -33,7 +31,6 @@ class DriveCreate(BaseModel):
     name: str
     kind: str
     pan115: Optional[Dict[str, Any]] = None
-    openlist: Optional[Dict[str, Any]] = None
 
 
 class DriveUpdate(BaseModel):
@@ -205,25 +202,14 @@ def create_router(services: Any) -> APIRouter:
 
     @router.post("/drives")
     async def add_drive(payload: DriveCreate):
-        drive_id = str(uuid.uuid4())
+        # 115 只能走扫码登录（见 /drives/115/qrcode/cookie），pan115 是唯一
+        # 受支持的云盘类型，这条路由现在对任何 kind 都直接拒绝。
         if payload.kind == "pan115":
             configs = dict(payload.pan115 or {})
             if configs.get("cookie"):
                 raise HTTPException(400, "115 Cookie 必须通过扫码登录获取")
             raise HTTPException(400, "请使用扫码登录添加 115 云盘")
-        elif payload.kind == "openlist":
-            configs = payload.openlist or {}
-            client = OpenListClient(drive_id, payload.name, configs, services.http_proxy)
-        else:
-            raise HTTPException(400, "不支持的云盘类型")
-        if not await client.ping(): raise HTTPException(400, "云盘连接或凭证验证失败")
-        services.db_cloud_repo.add({"id": drive_id, "name": payload.name, "kind": payload.kind, "configs": configs, "is_default": True})
-        with services.db_conn:
-            services.db_conn.execute(
-                "INSERT OR IGNORE INTO pan115_capability_probe(drive_id, login_app, credential_source, user_agent_configured, updated_at) VALUES (?, ?, ?, ?, datetime('now'))",
-                (drive_id, configs.get("loginApp", "web"), configs.get("credentialSource"), int(bool(configs.get("userAgent")))),
-            )
-        return {"id": drive_id, "name": payload.name, "kind": payload.kind, "isDefault": True, "cookieConfigured": bool(configs.get("cookie")), "tokenConfigured": bool(configs.get("token")), "loginApp": configs.get("loginApp", "web")}
+        raise HTTPException(400, "不支持的云盘类型")
 
     @router.put("/drives/{drive_id}")
     async def update_drive(drive_id: str, payload: DriveUpdate):
@@ -288,9 +274,8 @@ def create_router(services: Any) -> APIRouter:
                 "lastErrorCode": result.get("lastErrorCode"),
                 "loginApp": drive["configs"].get("loginApp", "web"),
             }
-        client = make_drive_client(drive, drive["configs"], services.http_proxy)
-        ok = await client.ping()
-        return {"ok": ok, "credentialValid": ok, "loginApp": drive["configs"].get("loginApp", "web")}
+        # pan115 是唯一受支持的类型；走到这里的只会是遗留的脏数据。
+        raise HTTPException(400, "不支持的云盘类型")
 
     @router.post("/drives/{drive_id}/capabilities/check")
     async def check_capabilities(drive_id: str):

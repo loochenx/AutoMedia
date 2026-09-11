@@ -1,0 +1,86 @@
+# 2026-09 体检修复计划
+
+来源：2026-09-11 全项目体检。范围是体检第 1–6、8 条和移除 OpenList；第 7 条（1158 登录限流键）本轮不做。
+
+按编号顺序执行，每步一个 commit。完成一步就把对应的 `[ ]` 改成 `[x]`，并在后面记下 commit。
+
+## 已定的决定
+
+- `update_subscription` 收到显式 `null`：按「没传」处理。
+- `product.py` 的 `create_router` 拆分（3.3）：本轮一起做。
+- 部署节奏：阶段 1+2 合一次部署，阶段 3、阶段 4 各自单独部署；每次都按上线原则来（部署前查 CI、备份 `/data`、新容器只做即时验收）。
+- 分工：阶段 0、3.2 的拆分草案、阶段 4 的方案、所有提交与部署留在主会话；其余步骤交 implementer，每步交回先审 diff 再提交。
+
+## 阶段 0：生产只读摸底
+
+- [x] 0.1 `cloud_drive` 里有没有 `kind='openlist'` 的行。没有，1.1 直接删；有，停下问。播放重定向（`main.py` 的 `make_drive_client` 调用）也会读这张表，残留行会让播放报 500。
+  - 2026-09-11 结果：`cloud_drive_instance` 只有 1 条 `pan115`，无残留，1.1 直接删。
+- [x] 0.2 `/api/v1/diagnostics/timings` 的 `loop.lag`：p50/p95、各档计数、进程运行时长。决定阶段 4 选哪档。
+  - 2026-09-11 结果（窗口 09:29 起约 1.5 小时，探针每 0.1s 一次、只记 >5ms 的迟滞）：82 次，累计 1.84s，p50 12ms、p95 48ms、最大 0.41s；各档 <10ms 36 / 10–50ms 42 / 50–200ms 3 / 0.2–1s 1 / >1s 0。窗口内有 telegram_sync×21、subscription_reconcile×3、emby_sync×5。
+  - 结论：暂定档 A。执行阶段 4 前再取一次更长窗口（覆盖每日作业）确认。
+
+不写库、不重启、不触发作业。
+
+## 阶段 1：小修
+
+- [x] 1.1 移除 OpenList（顺带删掉只被它用的 `CloudProviderUnsupportedError`；`POST /drives` 与 `POST /drives/{id}/test` 里只有 openlist 走得到的死代码一并删除，非 pan115 一律 400）
+  - 删 `app/services/pan115.py` 的 `OpenListClient` 与 `make_drive_client` 的 openlist 分支
+  - 删 `app/routes/integrations.py` 的 import、payload 的 `openlist` 字段、测试连接里的 openlist 分支
+  - 删 `tests/test_pan115_clients.py` 的 `FakeOpenListHTTP` 与 `test_openlist_surface_and_factory`
+  - 验收：`kind=openlist` 的请求返回 4xx 不是 500（补一条测试）；`grep -ri openlist app tests` 为零
+  - 不写迁移
+- [ ] 1.2 `update_subscription` 显式 null（`app/routes/product.py` 的 `PUT /subscriptions/{id}`）
+  - 显式 `null` 的字段按「没传」处理
+  - `season`、`startEpisode` 加范围校验，下限对齐新建订阅接口；新建接口也没有就两边一起加
+  - 验收：`{"enabled": null}`、`{"season": null}` 各一条测试，返回 200 且库里值不变；越界返回 422
+- [ ] 1.3 错误回传统一脱敏
+  - `app/api_utils.py` 加一个 helper：内部 `redact_sensitive` 后抛 `HTTPException`，`from None`
+  - 替换 `routes/telegram.py` 5 处、`routes/jobs.py` 3 处、`routes/product.py` 7 处 `HTTPException(..., str(exc))`（共 15 处）
+  - 验收：静态测试，`app/routes` 下禁止 `HTTPException(..., str(exc))`
+  - 顺带消掉落在这些位置的 Ruff B904
+- [ ] 1.4 迁移事务守卫
+  - 静态测试：v40 及以后的迁移禁止 `with conn` 与 `executescript`（v40–v69 现已全部合规，不需要白名单；v39 及之前已上线不动）
+  - `CLAUDE.md` 迁移段补一句：v39 及之前有迁移会提前提交，是历史遗留
+  - 验收：临时文件里故意写一次 `with conn`，测试必须变红；验证完删掉
+- [ ] 1.5 Starlette 测试客户端换 httpx2
+  - `requirements-dev.in` 加 `httpx2`，`pip-compile --allow-unsafe --generate-hashes` 重生成 `requirements-dev.txt`；镜像不受影响
+  - 验收：pytest warnings summary 里没有 `StarletteDeprecationWarning`
+
+## 阶段 2：静态检查收紧
+
+- [ ] 2.1 Mypy 正常跟随三方库
+  - `pyproject.toml`：`follow_imports` 改 `normal`，加 `explicit_package_bases = true`（`app/`、`app/services/` 缺 `__init__.py`，只改 follow_imports 会报「同一文件两个模块名」）
+  - 修掉 31 个报错（体检时：`notify.py` 16、`telegram_source.py` 5、`runtime.py` 5、其余零散）
+  - `v65_binding_titles_from_parsed_names` 的 2 个用 `[[tool.mypy.overrides]]` 按模块忽略，不改已上线迁移
+  - 验收：mypy 零错误，`check.sh backend` 全绿
+- [ ] 2.2 Ruff 开 bugbear
+  - 修掉剩余 B 类问题后 `select` 加 `"B"`（体检时：B904×14、B905×3、B008×2、B009×1、B025×1）
+  - B025（同一 try 重复捕获同一异常，后一个分支永远走不到）先弄清原意再改
+  - B008 若是 FastAPI 的 `Depends`/`Query`，用 `extend-immutable-calls` 放行
+  - 依赖 1.3
+- [ ] 2.3 前端接入 ESLint
+  - eslint + typescript-eslint + eslint-plugin-react-hooks（flat config），只开 recommended 与 react-hooks 两条
+  - `package.json` 加 `lint`；`tools/check.sh` 的 frontend 段加一步（CI 自动跟上）
+  - `no-explicit-any` 先设 warn；hooks 报错当场修
+  - 验收：lint 零 error，vitest 与构建全绿
+- [ ] 2.4 消掉前端 31 处 `any`
+  - 优先用 `src/types.ts` 已有类型，缺的补上；集中在 `configServices.tsx`、`libraryParts.ts`、`candidateParts.tsx`
+  - 完成后 `no-explicit-any` 升 error
+
+## 阶段 3：结构
+
+- [ ] 3.1 `pipeline.py` 先补测试，不动实现
+  - 目标覆盖率 76% → ≥85%（体检时 1668 语句缺 397）
+  - 优先转存三件套：`_confirm_transfer` 36、`_rearm_retry_transfer` 32、`_submit_transfer` 31
+  - 其次 `_scheduler_loop` 36、`_worker_loop` 20、`_process_resource_fetch` 20
+- [ ] 3.2 抽出转存阶段
+  - submit / confirm / rearm 及辅助方法搬到独立模块，`PipelineEngine` 只做委托；纯搬移，行为与 115 调用顺序不变
+  - 执行前主会话先出拆分草案确认；3.1 的测试是安全网
+- [ ] 3.3 拆 `app/routes/product.py`
+  - 1032 行的 `create_router` 按资源拆成几个 router 文件，纯搬移
+  - 验收：`tests/test_api_surface.py` 全绿，路由表（方法 + 路径）拆分前后一致
+
+## 阶段 4：事件循环（按 0.2 选档）
+
+- [ ] 档 A（>1s 桶几乎为零）：后端不改，只把 `configServices.tsx` 三个并排的 3 秒轮询放宽或合并
+- [ ] 档 B（有秒级卡顿）：先用 profiling 归因找出最慢读路径，给读模型端点包 `asyncio.to_thread`（请求连接一请求一条，ContextVar 会被 `to_thread` 复制）；worker 自己的连接不动。方案执行前确认

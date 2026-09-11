@@ -591,6 +591,31 @@ def test_drive_and_server_crud_with_mocked_connection_checks(monkeypatch):
             headers=headers,
             json={"name": "错误", "kind": "unknown"},
         ).status_code == 400
+        # OpenList 支持已下线：既不能新建，也不能靠 make_drive_client 的
+        # ValueError 一路冒成 500——路由层必须转成 4xx。
+        openlist_create = client.post(
+            "/api/v1/drives",
+            headers=headers,
+            json={"name": "错误", "kind": "openlist"},
+        )
+        assert openlist_create.status_code == 400
+        assert "不支持" in openlist_create.json()["detail"]
+        stale_drive_id = "drive-openlist-leftover"
+        main.services.db_cloud_repo.add({
+            "id": stale_drive_id,
+            "name": "遗留 OpenList",
+            "kind": "openlist",
+            "configs": {},
+            "is_default": False,
+        })
+        openlist_test = client.post(
+            f"/api/v1/drives/{stale_drive_id}/test", headers=headers
+        )
+        assert openlist_test.status_code == 400
+        assert "不支持" in openlist_test.json()["detail"]
+        assert client.delete(
+            f"/api/v1/drives/{stale_drive_id}", headers=headers
+        ).status_code == 200
 
         server = client.post(
             "/api/v1/servers",
