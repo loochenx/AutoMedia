@@ -5,7 +5,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, FilterBar, type HeaderAction, Loading, PageHeader, SegmentedFilter, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
-import type { EpisodeMappingOverview, SubscriptionDetail, SubscriptionEpisode, TransferFile } from "../types";
+import type { EpisodeMappingOverview, SubscriptionDetail, SubscriptionEpisode, TaskCandidate, TransferFile } from "../types";
 import { dateTimeLabel, episodeAliasLabel, episodeStatusLabel, fileSizeLabel, pipelineStageLabel } from "../uiLabels";
 import { CandidateCard } from "./candidateParts";
 import { EpisodeMappingDialog, mappingSummary, probeRunning } from "./mappingParts";
@@ -644,12 +644,12 @@ function SubscriptionCandidates({
 }) {
   const candidates = useQuery({
     queryKey: ["candidates", taskId],
-    queryFn: () => api<any[]>(`/api/v1/tasks/${taskId}/candidates`),
+    queryFn: () => api<TaskCandidate[]>(`/api/v1/tasks/${taskId}/candidates`),
   });
   const action = useActionFeedback();
   if (candidates.isLoading) return <Loading />;
   if (candidates.error) return <ErrorState error={candidates.error} />;
-  const hasCheckable = (candidates.data || []).some((item: any) => item.linkCheckApplicable !== false && item.transferType !== "ed2k" && item.transferType !== "magnet");
+  const hasCheckable = (candidates.data || []).some((item) => item.linkCheckApplicable !== false && item.transferType !== "ed2k" && item.transferType !== "magnet");
   return (
     <section className="candidate-section">
       <div className="candidate-tools">
@@ -658,7 +658,7 @@ function SubscriptionCandidates({
         <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/refresh`); await candidates.refetch(); await onDone(); return result; }, "候选已刷新")}><RefreshCw size={15} />从资源库刷新</button>
         {hasCheckable && <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测链接有效性</button>}
       </div>
-      {!candidates.data?.length ? <Empty hint="还没有检索到可用资源，可以手动触发一次检索。">暂无候选资源</Empty> : candidates.data.map((item: any) => (
+      {!candidates.data?.length ? <Empty hint="还没有检索到可用资源，可以手动触发一次检索。">暂无候选资源</Empty> : candidates.data.map((item) => (
         <CandidateCard
           key={item.id}
           item={item}
@@ -669,7 +669,7 @@ function SubscriptionCandidates({
             const outcome = await action.run(async () => {
               await post(`/api/v1/tasks/${taskId}/select-candidate`, {
                 candidateId: item.id,
-                force: item.transferType === "share" && ["locked", "uncertain", "unsupported"].includes(item.linkState),
+                force: item.transferType === "share" && ["locked", "uncertain", "unsupported"].includes(item.linkState || ""),
               });
               await onDone();
               return true;

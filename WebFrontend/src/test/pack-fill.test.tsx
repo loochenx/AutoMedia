@@ -230,8 +230,10 @@ describe("手动补集", () => {
 
     await screen.findByText("已排入转存，进度在任务中心");
     const request = fetchMock.mock.calls.find(([input]) => String(input).includes("/pack/commit"));
-    const body = JSON.parse(String((request?.[1] as RequestInit).body));
-    expect(body.selections.map((item: any) => item.taskId)).toEqual(["task-85", "task-86"]);
+    const body = JSON.parse(String((request?.[1] as RequestInit).body)) as {
+      selections: Array<{ taskId: string }>;
+    };
+    expect(body.selections.map((item) => item.taskId)).toEqual(["task-85", "task-86"]);
   });
 
   it("扫描失败时说明原因并允许换个链接", async () => {

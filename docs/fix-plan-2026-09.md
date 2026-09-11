@@ -55,7 +55,7 @@
   - 修掉 31 个报错（体检时：`notify.py` 16、`telegram_source.py` 5、`runtime.py` 5、其余零散）
   - `v65_binding_titles_from_parsed_names` 的 2 个用 `[[tool.mypy.overrides]]` 按模块忽略，不改已上线迁移
   - 验收：mypy 零错误，`check.sh backend` 全绿
-- [x] 2.2 Ruff 开 bugbear（B904 9：写死文案的 `HTTPException` 补 `from None`，其余补 `from exc`；B905 3 全补 `strict=False` 保持行为，其中 `season_alias.py` 求公共前缀两边本就不等长；B009、B025 各 1；实报多出一条 B017，`direct_link` 失败时抛的就是裸 `Exception`，只给测试加 `match=`，不动 115 代码）
+- [x] 2.2 Ruff 开 bugbear `af6a402`（B904 9：写死文案的 `HTTPException` 补 `from None`，其余补 `from exc`；B905 3 全补 `strict=False` 保持行为，其中 `season_alias.py` 求公共前缀两边本就不等长；B009、B025 各 1；实报多出一条 B017，`direct_link` 失败时抛的就是裸 `Exception`，只给测试加 `match=`，不动 115 代码）
   - 修掉剩余 B 类问题后 `select` 加 `"B"`（体检时：B904×14、B905×3、B008×2、B009×1、B025×1）
   - B025 已查明：`telegram_source.py:2191` 的第二个 `except Exception` 是上一个分支的复制残留（少一行 `stats["failed"] += 1`），永远走不到，直接删，行为不变
   - B008 已查明：`integrations.py:449` 的 `Body`、`jobs.py:54` 的 `Query`，都是 FastAPI 惯用法，用 `extend-immutable-calls = ["fastapi.Body", "fastapi.Query"]` 放行
@@ -65,7 +65,8 @@
   - `package.json` 加 `lint`；`tools/check.sh` 的 frontend 段加一步（CI 自动跟上）
   - `no-explicit-any` 先设 warn；hooks 报错当场修
   - 验收：lint 零 error，vitest 与构建全绿
-- [ ] 2.4 消掉前端 79 处 `any`（体检时只数了一部分，写成 31；以 ESLint 实报为准）
+- [x] 2.4 消掉前端 79 处 `any`（体检时只数了一部分，写成 31；以 ESLint 实报为准。`types.ts` 补了约 20 个读模型类型，页面专用的就近定义；`no-explicit-any` 已升 error。只剩几处给「后端从不返回的字段」做兜底读取的死代码（`MappingManager`、`ChannelForm`、`MediaSearch`、`TmdbDetailPage`），照原样保留）
+  - 顺带查实一个计划外的 bug：`GET /settings` 不返回 `jobRetentionDays`、`taskEventRetentionDays`、`logBufferSize`，配置中心「保留期」页签读不到当前值。另开任务处理，不混进本轮
   - 优先用 `src/types.ts` 已有类型，缺的补上；`configServices.tsx` 34、`configRuntime.tsx` 10、`libraryParts.ts` 5，其余散在十几个文件，测试里 4 处
   - 完成后 `no-explicit-any` 升 error
 

@@ -164,7 +164,7 @@ export function DashboardPage() {
           </div>
           <div className="list">
             {pan115Drives.length ? (
-              pan115Drives.map((drive: any) => (
+              pan115Drives.map((drive) => (
                 <article className="list-row" key={drive.id}>
                   <div>
                     <strong>{drive.name || "115 网盘"}</strong>

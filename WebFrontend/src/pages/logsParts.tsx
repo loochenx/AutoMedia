@@ -5,6 +5,14 @@ import { api } from "../api";
 import { Empty, ErrorState, FilterBar, ImeInput, Loading, Status } from "../components/UI";
 import { logLevelLabels } from "../uiLabels";
 
+/** 一条运行日志，见 app/log_buffer.py 里写入的字段。 */
+type LogEntry = {
+  timestamp: string;
+  level: string;
+  category: string;
+  message: string;
+};
+
 const DAY = { month: "numeric", day: "numeric" } as const;
 const CLOCK = { hour: "2-digit", minute: "2-digit" } as const;
 
@@ -49,7 +57,7 @@ export function LogsPanel() {
   if (until) query.set("until", until);
   const logs = useQuery({
     queryKey: ["logs", query.toString()],
-    queryFn: () => api<{ items: any[] }>(`/api/v1/logs?${query}`),
+    queryFn: () => api<{ items: LogEntry[] }>(`/api/v1/logs?${query}`),
     refetchInterval: () => document.hidden ? false : 5000,
   });
 

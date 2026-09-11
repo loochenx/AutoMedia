@@ -6,6 +6,7 @@ import { useActionFeedback } from "../hooks";
 import { episodeStatusLabel } from "../uiLabels";
 import { listUrl } from "./detailNav";
 import { episodeProgress, mediaStatus } from "./libraryParts";
+import type { LibraryDetail } from "../types";
 
 export function MediaDetailPage() {
   const { mediaId = "" } = useParams();
@@ -15,7 +16,7 @@ export function MediaDetailPage() {
   const back = <DetailBackLink to={listUrl("/library", params)}>返回媒体库</DetailBackLink>;
   const detail = useQuery({
     queryKey: ["library-item", mediaId],
-    queryFn: () => api<any>(`/api/v1/library/${mediaId}`),
+    queryFn: () => api<LibraryDetail>(`/api/v1/library/${mediaId}`),
     enabled: Boolean(mediaId),
   });
 
@@ -68,7 +69,7 @@ export function MediaDetailPage() {
         </div>
         <h3>每集状态</h3>
         <div className="episode-grid">
-          {(media.episodes || []).map((episode: any) => (
+          {(media.episodes || []).map((episode) => (
             <div className="episode" key={`${episode.season}-${episode.episode}`}>
               <strong>S{String(episode.season).padStart(2, "0")}E{String(episode.episode).padStart(2, "0")}</strong>
               <span>{episode.title || "未命名"}</span>

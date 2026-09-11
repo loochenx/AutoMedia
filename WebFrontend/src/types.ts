@@ -38,14 +38,21 @@ export interface JobSummary {
     percent?: number;
     unit?: string;
   };
+  createdAt: string;
+  startedAt?: string | null;
   updatedAt: string;
+  completedAt?: string | null;
+  nextRunAt?: string | null;
   canRetry: boolean;
   canCancel: boolean;
+  cancelRequested: boolean;
   error?: { code?: string; message?: string };
   subscriptionId?: string;
   season?: number;
   episode?: number;
   domainTaskId?: string;
+  pipelineState?: string | null;
+  canSelectCandidate?: boolean;
   transferState?: string;
   providerState?: string;
   providerCode?: string | null;
@@ -69,6 +76,39 @@ export interface JobSummary {
   resourceId?: string | null;
   transferType?: "share" | "ed2k" | "magnet" | string;
   transferLabel?: string;
+}
+
+/**
+ * 任务详情页的时间线：系统作业事件与媒体流程事件共用一套字段，各自只填自己
+ * 有的那部分（见 job_center/read_model.py 的 _event_item / _media_detail）。
+ */
+export interface JobEvent {
+  id: string;
+  stage?: string | null;
+  fromState?: string | null;
+  toState?: string | null;
+  detail?: string | null;
+  progressCurrent?: number | null;
+  progressTotal?: number | null;
+  shareUrl?: string | null;
+  accessCode?: string | null;
+  resourceId?: string | null;
+  shareHash?: string | null;
+  createdAt: string;
+}
+
+/** 任务详情页的子任务/关联任务一行：只够列出来跳转，不带各自的完整状态。 */
+export interface JobRelation {
+  type: string;
+  id: string;
+  title: string;
+  relation: string;
+}
+
+export interface JobDetail extends JobSummary {
+  events: JobEvent[];
+  children: JobRelation[];
+  relatedTasks: JobRelation[];
 }
 
 /**
@@ -231,9 +271,17 @@ export interface JobCounts {
   cancelled: number;
 }
 
+/** 一个功能队列此刻的排队情况，见 job_center/read_model.py 的 queue_summary()。 */
+export interface JobQueueBucket {
+  queued: number;
+  running: number;
+  oldestWaitSeconds: number;
+}
+
 export interface JobSummaryResponse {
   modules?: Partial<Record<"media" | "resources" | "sync" | "system", Partial<JobCounts>>>;
   functions?: Record<string, Partial<JobCounts>>;
+  queue?: Record<string, JobQueueBucket>;
   attentionCount?: number;
   clearableCount?: number;
   clearableFailedCount?: number;
@@ -359,6 +407,49 @@ export interface ResourceListItem {
   lastSeenAt?: string | null;
 }
 
+/** 一条媒体归类命中的季集范围，见 resource_catalog.py 的 _binding_public()。 */
+export interface ResourceMediaBindingCoverage {
+  season: number;
+  episode: number;
+  kind: string;
+}
+
+/** 归类绑定指向的媒体，字段来自 catalog_media，见 resource_catalog.py 的 _media_public()。 */
+export interface ResourceMediaBindingMedia {
+  id: string;
+  tmdbId: number;
+  mediaKind: string;
+  title: string;
+  originalTitle?: string | null;
+  releaseDate?: string | null;
+  firstAirDate?: string | null;
+  posterPath?: string | null;
+}
+
+export interface ResourceMediaBinding {
+  id: string;
+  matchState: string;
+  confidence: number;
+  matchSource: string;
+  coverage: ResourceMediaBindingCoverage[];
+  media: ResourceMediaBindingMedia;
+}
+
+/** 资源详情页的验证时间线，见 resource_catalog.py 的 resource_get()。 */
+export interface ResourceValidationEvent {
+  id: string;
+  originId?: string | null;
+  jobId?: string | null;
+  kind: string;
+  resultCode?: string | null;
+  previousState?: string | null;
+  newState?: string | null;
+  detail?: string | null;
+  accessCode?: string | null;
+  shareUrl?: string | null;
+  createdAt: string;
+}
+
 export interface ResourceDetail extends ResourceListItem {
   linkSummary?: string | null;
   linkCheckedAt?: string | null;
@@ -369,6 +460,231 @@ export interface ResourceDetail extends ResourceListItem {
   canCheck: boolean;
   canRecheckPermanent: boolean;
   origins: ResourceOrigin[];
-  mediaBindings: Array<Record<string, any>>;
-  validationEvents: Array<Record<string, any>>;
+  mediaBindings: ResourceMediaBinding[];
+  validationEvents: ResourceValidationEvent[];
+}
+
+/**
+ * GET /api/v1/settings 的整份读模型，见 app/routes/settings.py 的 settings()。
+ * jobRetentionDays / taskEventRetentionDays / logBufferSize 三个字段 AppConfig
+ * 里其实有，但这条路由手写返回体时没有带上——按「后端确实可能缺省」处理，标成可选。
+ */
+export interface Settings {
+  tmdbAPIKeyConfigured: boolean;
+  redirectBaseURL: string;
+  embyBaseURL: string;
+  tmdbAPIBaseURL: string;
+  tmdbAPIBaseURLChoices: string[];
+  tmdbUseProxy: boolean;
+  pansouAPIAddress: string;
+  pansouTokenConfigured: boolean;
+  monitoredTgChannels: string;
+  strReplaceRules: Array<Record<string, unknown>>;
+  httpProxy: string;
+  tempDir: string;
+  targetDir: string;
+  localMediaRoot: string;
+  scrapeMode: string;
+  enableTgNotify: boolean;
+  enableTgIntake: boolean;
+  tgBotTokenConfigured: boolean;
+  tgChatId: string;
+  telegramUserAPIConfigured: boolean;
+  resourcePrewarmScope: string;
+  organizeDedupeRule: string;
+  jobRetentionDays?: number;
+  taskEventRetentionDays?: number;
+  logBufferSize?: number;
+}
+
+/** POST/PATCH /api/v1/settings 的返回体，见 app/routes/settings.py 的 _save()。 */
+export interface SettingsSaveResult {
+  status: "ok" | "warning";
+  message?: string | null;
+}
+
+/** 115 账号能力自检的五项，见 app/routes/integrations.py 的 capability_response()。 */
+export interface Pan115Capabilities {
+  account: string;
+  files: string;
+  folders: string;
+  receiveHistory: string;
+  shareReceive: string;
+}
+
+/**
+ * 一块云盘，见 app/routes/integrations.py 的 GET /drives。pan115 特有的那几个
+ * 字段（凭证与能力自检）只在 kind === "pan115" 时才会有。
+ */
+export interface Drive {
+  id: string;
+  name: string;
+  kind: string;
+  isDefault: boolean;
+  createdAt: string;
+  cookieConfigured: boolean;
+  tokenConfigured: boolean;
+  credentialValid?: boolean | null;
+  loginApp?: string;
+  credentialSource?: string | null;
+  userAgentConfigured?: boolean;
+  capabilities?: Pan115Capabilities;
+  capabilityCheckedAt?: string | null;
+  capabilityErrorCode?: string | null;
+}
+
+/** 一台 Emby 服务器，见 app/routes/integrations.py 的 GET /servers。 */
+export interface EmbyServer {
+  id: string;
+  name: string;
+  kind: string;
+  url: string;
+  redirectPort: number;
+  isDefault: boolean;
+  createdAt: string;
+  apiKeyConfigured: boolean;
+}
+
+/** 某台 Emby 服务器下可选的媒体库，见 app/services/emby.py 的 MediaLibrary.to_dict()。 */
+export interface ServerLibraryOption {
+  id: string;
+  name: string;
+  kind: string;
+}
+
+/** 分类 → Emby 媒体库的映射，见 app/pipeline_store.py 的 mappings()。 */
+export interface LibraryMapping {
+  serverId: string;
+  category: string;
+  libraryId: string;
+  libraryName: string;
+  localRoot: string;
+}
+
+/**
+ * 媒体库一行，见 app/pipeline_store.py 的 media_page()：emby_media_snapshot 原始列
+ * 加上一批按订阅、任务、TMDB 缓存实时算出来的统计字段。
+ */
+export interface LibraryItem {
+  id: string;
+  serverId: string;
+  libraryId: string;
+  libraryName?: string | null;
+  embyItemId: string;
+  tmdbId?: number | null;
+  title: string;
+  kind: string;
+  category?: string | null;
+  posterURL?: string | null;
+  overview?: string | null;
+  productionYear?: number | null;
+  runtimeMinutes?: number | null;
+  path?: string | null;
+  syncedAt: string;
+  status: string;
+  presentEpisodeCount: number;
+  expectedEpisodeCount: number;
+  expectedEpisodeCountKnown: boolean;
+  missingEpisodeCount: number;
+  activeTaskCount: number;
+  subscriptionTracked: boolean;
+  airingStatus?: string | null;
+  latestEpisodeSeason?: number | null;
+  latestEpisodeNumber?: number | null;
+  latestEpisodeSource?: "tmdb" | "emby" | null;
+}
+
+/** 媒体库筛选栏里的 Emby 媒体库选项，见 app/pipeline_store.py 的 library_options()。 */
+export interface LibraryOption {
+  serverId: string;
+  libraryId: string;
+  libraryName: string;
+  itemCount: number;
+}
+
+/** 媒体详情页的一行剧集状态，见 app/routes/product.py 的 _episode_rows()。 */
+export interface LibraryEpisode {
+  season: number;
+  episode: number;
+  title?: string | null;
+  airDate?: string | null;
+  aired: boolean;
+  status: string;
+  embyItemId?: string | null;
+  taskId?: string | null;
+}
+
+/** 预热在这部媒体上跑到哪了，见 app/services/resource_catalog 的 prewarm_state()。 */
+export interface LibraryPrewarmState {
+  status: string;
+  lastCompletedAt: string | null;
+  resultCount: number;
+}
+
+export interface LibraryDetail extends LibraryItem {
+  episodes: LibraryEpisode[];
+  prewarm: LibraryPrewarmState;
+}
+
+/** 一条候选资源指向的某个来源，见 app/pipeline_store.py 的 candidates()。 */
+export interface TaskCandidateSource {
+  provider: string;
+  name: string;
+  sourceUrl?: string | null;
+  publishedAt?: string | null;
+  trustScore: number;
+  accessCode?: string | null;
+  accessCodeConfigured: boolean;
+  accessCodeState: string;
+  accessCodeReviewRequired: boolean;
+  transferType: string;
+  transferLabel: string;
+}
+
+/** 一条候选资源，resource_candidate 表原始列加上 candidates() 里算出来的字段。 */
+export interface TaskCandidate {
+  id: string;
+  taskId: string;
+  title: string;
+  url: string;
+  transferType: string;
+  transferLabel: string;
+  urlHash: string;
+  source: string;
+  titleMatched: boolean;
+  seasonMatched: boolean;
+  episodeMatched: boolean;
+  highConfidence: boolean;
+  publishedAt?: string | null;
+  workTitle?: string | null;
+  selected: boolean;
+  createdAt: string;
+  resolution?: string | null;
+  videoCodec?: string | null;
+  dynamicRange?: string | null;
+  qualityScore: number;
+  resourceId?: string | null;
+  originId?: string | null;
+  shareHash?: string | null;
+  sources: TaskCandidateSource[];
+  matchReasons: string[];
+  autoExcluded: boolean;
+  sourceCount: number;
+  coverageKind?: string | null;
+  coveredEpisodeCount?: number;
+  linkState?: string;
+  linkSummary?: string | null;
+  linkCheckedAt?: string | null;
+  linkExpiresAt?: string | null;
+  linkCacheHit?: boolean;
+  linkCheckApplicable: boolean;
+  accessCodeConfigured: boolean;
+  accessCode?: string | null;
+  shareURL: string;
+  transferUrl: string;
+  // 只有 catalog 里存在展示画像时才补上，见 _attach_display_names()。
+  displayName?: string;
+  displayTitle?: string;
+  coverageLabel?: string;
+  structuredKind?: string;
 }

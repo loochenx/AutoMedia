@@ -152,7 +152,15 @@ function renderPage(entry = "/resources") {
   );
 }
 
-function stubFetch(handlers: Record<string, any> = {}, calls: any[] = []) {
+type FetchHandlers = {
+  preview?: unknown;
+  commit?: unknown;
+  packScan?: unknown;
+  resume?: Record<string, unknown>;
+};
+type StubCall = { url: string; body: unknown };
+
+function stubFetch(handlers: FetchHandlers = {}, calls: StubCall[] = []) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
@@ -167,7 +175,10 @@ function stubFetch(handlers: Record<string, any> = {}, calls: any[] = []) {
     const detail = /\/subscriptions\/([^/]+)\/pack\/scan\/(.+)$/.exec(url);
     if (detail) return response(handlers.packScan ?? packScan);
     const resume = /\/subscriptions\/([^/]+)\/pack\/scan$/.exec(url);
-    if (resume) return response({ scan: (handlers.resume || {})[resume[1]] ?? null });
+    if (resume) {
+      const resumeMap: Record<string, unknown> = handlers.resume || {};
+      return response({ scan: resumeMap[resume[1]] ?? null });
+    }
     if (url.includes("/api/v1/subscriptions")) return response(subscriptions);
     if (url.includes("/resources/stats")) return response({ resourceCount: 0 });
     if (url.includes("/telegram/stats")) return response({ channelCount: 0 });
@@ -231,7 +242,7 @@ describe("批量补集", () => {
     expect(screen.getByText("swzpack")).toBeInTheDocument();
     expect(screen.queryByText("https://115.com/s/swzpack")).toBeNull();
 
-    const preview = calls.find((call) => call.url.includes("/message/preview"));
+    const preview = calls.find((call) => call.url.includes("/message/preview")) as StubCall;
     expect(preview.body).toEqual({ text: "一段消息", subscriptionIds: ["sub-tv"] });
   });
 
@@ -331,7 +342,10 @@ describe("批量补集", () => {
     await waitFor(() => {
       expect(calls.some((call) => call.url.includes("/message/commit"))).toBe(true);
     });
-    const commit = calls.find((call) => call.url.includes("/message/commit"));
+    const commit = calls.find((call) => call.url.includes("/message/commit")) as {
+      url: string;
+      body: { text: string; selections: unknown };
+    };
     // 访问码写在正文里，服务端重读原文才补得回链接上——所以原文要跟着回去。
     expect(commit.body.text).toBe("一段消息");
     expect(commit.body.selections).toEqual([

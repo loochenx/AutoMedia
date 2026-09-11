@@ -395,7 +395,7 @@ function PickScreen({
         `/api/v1/subscriptions/${encodeURIComponent(id)}/pack/scan`,
       ),
       // 问的是自家 SQLite，不碰 115。只在还有扫描在读目录的时候问，读完就停。
-      refetchInterval: (query: any) => {
+      refetchInterval: (query: { state: { data?: { scan: Resumable | null } } }) => {
         const state = query.state.data?.scan?.state;
         return state === "queued" || state === "running" ? 3000 : false;
       },

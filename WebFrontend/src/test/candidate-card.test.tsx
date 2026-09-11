@@ -2,6 +2,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CandidateCard } from "../pages/candidateParts";
+import type { TaskCandidate } from "../types";
 
 const rawTitle = [
   "名称：凡人修仙传 年番4 慕兰之战(2020)【更185集】【4K.高码率】【内嵌简中】",
@@ -10,9 +11,12 @@ const rawTitle = [
   "夸克：https://pan.quark.cn/s/24329794dfc7",
 ].join("\n");
 
-const candidate = {
+const candidate: TaskCandidate = {
   id: "cand-1",
+  taskId: "task-1",
   title: rawTitle,
+  url: "ed2k://|file|凡人修仙传.S01E185.mp4|2002086228|F2D5|/",
+  urlHash: "url-hash-1",
   displayName: "凡人修仙传（2020）· S01E185",
   displayTitle: "凡人修仙传（2020）",
   coverageLabel: "S01E185",
@@ -21,12 +25,34 @@ const candidate = {
   transferType: "ed2k",
   transferLabel: "115 离线下载",
   transferUrl: "ed2k://|file|凡人修仙传.S01E185.mp4|2002086228|F2D5|/",
+  shareURL: "ed2k://|file|凡人修仙传.S01E185.mp4|2002086228|F2D5|/",
   publishedAt: "2026-08-01T04:29:55+00:00",
   coverageKind: "episode",
   coveredEpisodeCount: 185,
   linkState: "not_applicable",
   matchReasons: ["已绑定 TMDB 媒体", "已结构化覆盖季集"],
-  sources: [{ name: "懒狗集中营", sourceUrl: "https://t.me/vip115hot/4886", trustScore: 50 }],
+  sources: [{
+    provider: "telegram",
+    name: "懒狗集中营",
+    sourceUrl: "https://t.me/vip115hot/4886",
+    trustScore: 50,
+    accessCodeConfigured: false,
+    accessCodeState: "not_required",
+    accessCodeReviewRequired: false,
+    transferType: "ed2k",
+    transferLabel: "115 离线下载",
+  }],
+  titleMatched: true,
+  seasonMatched: true,
+  episodeMatched: true,
+  highConfidence: true,
+  selected: false,
+  createdAt: "2026-08-01T04:29:55+00:00",
+  qualityScore: 0,
+  autoExcluded: false,
+  sourceCount: 1,
+  linkCheckApplicable: false,
+  accessCodeConfigured: false,
 };
 
 describe("候选资源卡片", () => {
@@ -50,7 +76,7 @@ describe("候选资源卡片", () => {
   });
 
   it("没有规范名称时回落到原始文案的首行", () => {
-    render(<CandidateCard item={{ ...candidate, displayName: null }} busy={false} onSelect={vi.fn()} />);
+    render(<CandidateCard item={{ ...candidate, displayName: undefined }} busy={false} onSelect={vi.fn()} />);
 
     expect(screen.getByText("凡人修仙传 年番4 慕兰之战(2020)【更185集】【4K.高码率】【内嵌简中】")).toBeInTheDocument();
   });

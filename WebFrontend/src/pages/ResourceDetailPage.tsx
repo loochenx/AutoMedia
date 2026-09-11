@@ -247,7 +247,7 @@ function ClassificationPanel(props: {
     <section className="resource-tab-panel classification-panel">
       <header><h3>当前归类</h3>{!props.editing && <button onClick={() => props.setEditing(true)}>修改归类</button>}</header>
       {bindings.length ? <div className="list">{bindings.map((binding) => {
-        const media = binding.media as Record<string, unknown>;
+        const media = binding.media;
         return <article className="list-row" key={String(binding.id)}><div><strong>{String(media.title || "未命名媒体")}</strong><p>TMDB {String(media.tmdbId || "—")} · {media.mediaKind === "tv" ? "剧集" : "电影"} · {binding.matchState === "confirmed" ? "人工确认" : "自动匹配"}</p></div><span>{props.resource.coverageLabel || "覆盖范围待识别"}</span></article>;
       })}</div> : <p className="muted">未关联媒体</p>}
       {props.editing && (

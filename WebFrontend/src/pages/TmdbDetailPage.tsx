@@ -6,6 +6,37 @@ import { useActionFeedback } from "../hooks";
 import { mediaTypeLabel } from "../uiLabels";
 import { detailUrl, listUrl } from "./detailNav";
 
+/** 详情页读到的 TMDB 条目，见 app/routes/product.py 的 discovery_detail()。 */
+type TmdbDiscoveryDetail = {
+  id: number;
+  mediaType: string;
+  title: string;
+  originalTitle?: string | null;
+  overview?: string | null;
+  posterPath?: string | null;
+  posterURL?: string | null;
+  releaseDate?: string | null;
+  status?: string | null;
+  rating?: number | null;
+  runtime?: number | null;
+  genres: string[];
+  subscribed: boolean;
+  subscriptionId?: string | null;
+  inLibrary: boolean;
+  // media_details() 从不返回这四个字段，是历史遗留的兜底读取；保留原样但标为可选。
+  name?: string | null;
+  tmdbId?: number | null;
+  season?: number | null;
+  firstAirDate?: string | null;
+};
+
+/** POST /api/v1/subscriptions 的返回体，见 app/routes/product.py 的 create_subscription()。 */
+type SubscriptionCreateResult = {
+  id: string;
+  jobId: string;
+  restored: boolean;
+};
+
 /**
  * 一个还没被订阅的 TMDB 条目。它和订阅详情是同一种页面——同样的返回链接、同样
  * 的页头动作、同样的字段表——区别只在页头那颗按钮是「创建订阅」而不是「重新执行
@@ -27,7 +58,7 @@ export function TmdbDetailPage() {
   );
   const detail = useQuery({
     queryKey: ["discover-detail", kind, tmdbId],
-    queryFn: () => api<any>(`/api/v1/discovery/${kind}/${tmdbId}`),
+    queryFn: () => api<TmdbDiscoveryDetail>(`/api/v1/discovery/${kind}/${tmdbId}`),
     enabled: Boolean(tmdbId),
   });
 
@@ -37,12 +68,13 @@ export function TmdbDetailPage() {
 
   const media = detail.data;
   const subscribed = Boolean(media.subscribed);
+  const subscriptionId = media.subscriptionId;
   const actions: HeaderAction[] = subscribed ? (
-    media.subscriptionId ? [{
+    subscriptionId ? [{
       key: "open-subscription",
       label: "查看订阅",
       primary: true,
-      onSelect: () => navigate(detailUrl("/subscriptions", media.subscriptionId, params)),
+      onSelect: () => navigate(detailUrl("/subscriptions", subscriptionId, params)),
     }] : []
   ) : [{
     key: "subscribe",
@@ -50,7 +82,7 @@ export function TmdbDetailPage() {
     primary: true,
     disabled: action.busy,
     onSelect: () => void action.run(async () => {
-      const result = await post<any>("/api/v1/subscriptions", {
+      const result = await post<SubscriptionCreateResult>("/api/v1/subscriptions", {
         title: media.title || media.name,
         originalTitle: media.originalTitle,
         tmdbId: Number(media.tmdbId || tmdbId),

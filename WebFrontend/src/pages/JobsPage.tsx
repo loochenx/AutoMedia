@@ -5,7 +5,7 @@ import { api, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { stateLabel } from "../contexts/JobTrackerContext";
 import { useActionFeedback } from "../hooks";
-import type { CursorPage, JobSummary } from "../types";
+import type { CursorPage, JobCounts, JobSummary, JobSummaryResponse } from "../types";
 import { pipelineStageLabel, sourceLabel } from "../uiLabels";
 import { jobDetailUrl, subscriptionUrl } from "./jobParts";
 import { LogsPanel } from "./logsParts";
@@ -94,7 +94,7 @@ export function JobsPage() {
   const confirmation = useConfirm();
   const summary = useQuery({
     queryKey: ["job-summary"],
-    queryFn: () => api<any>("/api/v1/jobs/summary"),
+    queryFn: () => api<JobSummaryResponse>("/api/v1/jobs/summary"),
     // 日志页签上没有一样东西用得着这两份数据，别让它们在后台每 3 秒打一次。
     enabled: view === "jobs",
     refetchInterval: () => document.hidden ? false : 3000,
@@ -108,11 +108,11 @@ export function JobsPage() {
     enabled: view === "jobs",
     refetchInterval: () => document.hidden ? false : 3000,
   });
-  const countOf = (functionName: string, keys: readonly string[]) => {
+  const countOf = (functionName: string, keys: readonly (keyof JobCounts)[]) => {
     const values = summary.data?.functions?.[functionName] || {};
     return keys.reduce((total, key) => total + (values[key] || 0), 0);
   };
-  const bucketTotal = (keys: readonly string[]) =>
+  const bucketTotal = (keys: readonly (keyof JobCounts)[]) =>
     functions.reduce((total, [name]) => total + countOf(name, keys), 0);
   // 只列这一段里真有任务的功能。空的功能给不出任何信息，却要占一个可点的位置。
   const chips = functions
@@ -121,7 +121,10 @@ export function JobsPage() {
   // 积压告警和下面的筛选条用同一套功能名：告警里写的「检索」，点一下就能在
   // 筛选条里找到同名的那一格。lane 是后端调度的实现细节，界面上不该出现。
   const backlog = functions
-    .map(([name, label]) => ({ label, ...(summary.data?.queue?.[name] || {}) }))
+    .map(([name, label]) => ({
+      label,
+      ...(summary.data?.queue?.[name] || { queued: 0, running: 0, oldestWaitSeconds: 0 }),
+    }))
     .filter((queue) => (queue.queued || 0) > 0
       && (queue.oldestWaitSeconds || 0) >= BACKLOG_SECONDS);
   const selectBucket = (key: string) => {

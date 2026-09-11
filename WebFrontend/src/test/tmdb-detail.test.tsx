@@ -18,7 +18,7 @@ function CurrentPath() {
 }
 
 function renderPage(detail: Record<string, unknown>) {
-  const posts: Array<[string, any]> = [];
+  const posts: Array<[string, unknown]> = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (init?.method === "POST") {

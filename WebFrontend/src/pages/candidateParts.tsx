@@ -1,5 +1,6 @@
 import { safeExternalUrl } from "../api";
 import { Status } from "../components/UI";
+import type { TaskCandidate } from "../types";
 import { dateTimeLabel, linkStateLabel, sourceLabel } from "../uiLabels";
 
 // Provider captions are whole Telegram posts: a name line, a plot summary and
@@ -9,22 +10,22 @@ function rawTitleLine(title?: string) {
   return (first || "").replace(/^名称[:：]\s*/, "").trim() || "未识别资源";
 }
 
-export function candidateTitle(item: any) {
+export function candidateTitle(item: TaskCandidate) {
   return item.displayName || item.workTitle || rawTitleLine(item.title);
 }
 
-function coverageNote(item: any) {
+function coverageNote(item: TaskCandidate) {
   const offline = ["ed2k", "magnet"].includes(
     item.transferType || (item.url || item.transferUrl || "").split(":", 1)[0].toLowerCase(),
   );
   if (item.coverageKind === "season_pack") {
     return offline ? "整季资源，离线下载完成后自动处理各集" : "整季资源，转存完成后自动处理各集";
   }
-  return item.coveredEpisodeCount > 1 ? `覆盖 ${item.coveredEpisodeCount} 集` : "";
+  return (item.coveredEpisodeCount || 0) > 1 ? `覆盖 ${item.coveredEpisodeCount} 集` : "";
 }
 
-export function CandidateCard({ item, busy, onSelect }: { item: any; busy: boolean; onSelect: () => void }) {
-  const source = (item.sources || [])[0] || {};
+export function CandidateCard({ item, busy, onSelect }: { item: TaskCandidate; busy: boolean; onSelect: () => void }) {
+  const source: Partial<TaskCandidate["sources"][number]> = (item.sources || [])[0] || {};
   const originUrl = safeExternalUrl(source.sourceUrl);
   const shareUrl = item.transferType === "share" ? safeExternalUrl(item.transferUrl || item.shareURL) : null;
   const quality = [item.resolution, item.videoCodec, item.dynamicRange, item.transferLabel, coverageNote(item)]

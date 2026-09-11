@@ -35,8 +35,8 @@ export default tseslint.config(
   {
     files: ["**/*.{ts,tsx}"],
     rules: {
-      // any 先降级成 warn，下一步 2.4 再逐个消掉并升回 error。
-      "@typescript-eslint/no-explicit-any": "warn",
+      // 2.4 已经把全部 any 换成了真实类型或 unknown，回到 error 防止再冒出来。
+      "@typescript-eslint/no-explicit-any": "error",
       // 测试代码里早就在用下划线前缀表示「故意不用」（mock 函数签名占位、
       // 解构剔除某个字段），这里只是让规则认得这套既有约定，不是为了过
       // lint 去改写测试的写法。

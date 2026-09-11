@@ -6,6 +6,7 @@ import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, S
 import { stateLabel } from "../contexts/JobTrackerContext";
 import { useActionFeedback } from "../hooks";
 import { PipelineSteps, childTypeLabel, formatDuration, formatTime, subscriptionUrl } from "./jobParts";
+import type { JobDetail } from "../types";
 import { pipelineStageLabel, providerStateLabel, transferStateLabel } from "../uiLabels";
 
 export function JobDetailPage() {
@@ -16,7 +17,7 @@ export function JobDetailPage() {
   const confirmation = useConfirm();
   const detail = useQuery({
     queryKey: ["job", jobId],
-    queryFn: () => api<any>(`/api/v1/jobs/${encodeURIComponent(jobId)}`),
+    queryFn: () => api<JobDetail>(`/api/v1/jobs/${encodeURIComponent(jobId)}`),
     enabled: Boolean(jobId),
     refetchInterval: () => document.hidden ? false : 3000,
   });
@@ -82,7 +83,7 @@ export function JobDetailPage() {
             {job.sharedTransfer && <><span>共享季包</span><strong>{`${job.relatedEpisodeCount || 0} 集共用一次转存`}</strong></>}
           </div>
         </section>}
-        {job.kind === "media_pipeline" && <PipelineSteps current={job.pipelineState} />}
+        {job.kind === "media_pipeline" && <PipelineSteps current={job.pipelineState || undefined} />}
         <div className="timeline-head">
           <h3>执行时间线</h3>
           {windowStart && (
@@ -90,7 +91,7 @@ export function JobDetailPage() {
           )}
         </div>
         <ol className="timeline">
-          {(job.events || []).map((event: any) => (
+          {(job.events || []).map((event) => (
             <li key={event.id}>
               <strong>{event.stage ? pipelineStageLabel(event.stage) : stateLabel(event.toState || "")}</strong>
               {/* 整理去重会写成多行：结论一行，留下/删除/判定依据各一行。
@@ -105,7 +106,7 @@ export function JobDetailPage() {
             </li>
           ))}
         </ol>
-        {!!job.children?.length && <><h3>阻塞子项</h3><div className="list">{job.children.map((child: any) => <div className="list-row" key={child.id}><strong>{child.title}</strong><span>{childTypeLabel(child.type)}</span></div>)}</div></>}
+        {!!job.children?.length && <><h3>阻塞子项</h3><div className="list">{job.children.map((child) => <div className="list-row" key={child.id}><strong>{child.title}</strong><span>{childTypeLabel(child.type)}</span></div>)}</div></>}
         <div className="button-row">
           {job.canRetry && (
             <button className="primary" disabled={action.busy} onClick={() => {

@@ -6,6 +6,7 @@ import { api, patch, post } from "../api";
 import { CloudFolderPicker } from "../components/CloudFolderPicker";
 import { ActionNotice, ErrorState, FormSection, Loading, SwitchField, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
+import type { Drive, Settings, SettingsSaveResult } from "../types";
 import { tmdbHostLabel, tmdbHostOptions } from "../uiLabels";
 
 // 这三档决定的是「MediaAuto 自己会不会去检索」，手动预热按钮不受它约束。
@@ -21,7 +22,7 @@ const prewarmHints: Record<string, string> = {
 // 把你在别的页签改过、此刻屏幕上一个字段都看不见的值一并 PATCH 上去——最
 // 坏的一次是公开重定向地址，改了它磁盘上每个 .strm 都得重建才能播。
 // 所以脏检查的范围必须等于屏幕上看得见的范围。
-const settingsByTab: Record<RuntimeTab, string[]> = {
+const settingsByTab: Record<RuntimeTab, Array<keyof Settings>> = {
   paths: ["tempDir", "targetDir", "localMediaRoot", "redirectBaseURL"],
   network: ["httpProxy", "embyBaseURL", "tmdbAPIBaseURL", "tmdbUseProxy"],
   resources: ["resourcePrewarmScope", "organizeDedupeRule"],
@@ -37,14 +38,14 @@ const retentionLabel = (days: number) => (
 export type RuntimeTab = "paths" | "network" | "resources" | "retention";
 
 export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
-  const settings = useQuery({ queryKey: ["settings"], queryFn: () => api<any>("/api/v1/settings") });
-  const drives = useQuery({ queryKey: ["drives"], queryFn: () => api<any[]>("/api/v1/drives") });
-  const [form, setForm] = useState<Record<string, any>>({});
+  const settings = useQuery({ queryKey: ["settings"], queryFn: () => api<Settings>("/api/v1/settings") });
+  const drives = useQuery({ queryKey: ["drives"], queryFn: () => api<Drive[]>("/api/v1/drives") });
+  const [form, setForm] = useState<Partial<Settings>>({});
   const [picking, setPicking] = useState<"tempDir" | "targetDir" | null>(null);
   // 密钥不进 form：form 是 GET 回来的设置文档，而密钥永远不在里面。它只往
   // 外写，写完就清空。
   const [tmdbKey, setTmdbKey] = useState("");
-  const original = useRef<Record<string, any>>({});
+  const original = useRef<Partial<Settings>>({});
   const action = useActionFeedback();
   const confirmation = useConfirm();
   useEffect(() => {
@@ -52,7 +53,8 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
     setForm(settings.data);
     original.current = settings.data;
   }, [settings.data]);
-  const set = (key: string, value: any) => setForm((current) => ({ ...current, [key]: value }));
+  const set = <K extends keyof Settings>(key: K, value: Settings[K]) =>
+    setForm((current) => ({ ...current, [key]: value }));
   const changes = Object.fromEntries(
     settingsByTab[tab]
       .filter((key) => form[key] !== original.current[key])
@@ -71,7 +73,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
   const [addressStale, setAddressStale] = useState(false);
   const rebuildStrm = async () => {
     const done = await action.run(
-      () => post<any>("/api/v1/operations/strm.rebuild/run"),
+      () => post("/api/v1/operations/strm.rebuild/run"),
       "已开始重建 STRM 文件",
     );
     if (done) setAddressStale(false);
@@ -81,7 +83,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
     if (!Object.keys(payload).length) return;
     const changedAddress = "redirectBaseURL" in payload;
     const result = await action.run(
-      () => patch<any>("/api/v1/settings", payload),
+      () => patch<SettingsSaveResult>("/api/v1/settings", payload),
       "设置已保存并已重新加载运行配置",
     );
     if (!result) return;
@@ -99,7 +101,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
     message: "清除后刮削会全部失败，媒体标题、简介和海报都不再更新。",
     confirmLabel: "清除 Key",
     onConfirm: () => void action.run(async () => {
-      const result = await patch<any>("/api/v1/settings", { clearTMDBAPIKey: true });
+      const result = await patch<SettingsSaveResult>("/api/v1/settings", { clearTMDBAPIKey: true });
       setTmdbKey("");
       await settings.refetch();
       return result;
@@ -139,7 +141,10 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
   );
 }
 
-type TabProps = { form: Record<string, any>; set: (key: string, value: any) => void };
+type TabProps = {
+  form: Partial<Settings>;
+  set: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
+};
 
 function PathsTab({ form, set, canChoose115Folder, drivesLoading, onPick }: TabProps & {
   canChoose115Folder: boolean;

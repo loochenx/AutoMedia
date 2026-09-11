@@ -4,7 +4,7 @@ import { api } from "../api";
 import { PosterImage } from "../components/PosterImage";
 import { Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, SegmentedFilter, Status } from "../components/UI";
 import { useFilters } from "../hooks";
-import type { CursorPage } from "../types";
+import type { CursorPage, LibraryItem, LibraryOption } from "../types";
 import { detailUrl, legacyDetailUrl } from "./detailNav";
 import { episodeSummary, mediaBadges } from "./libraryParts";
 
@@ -38,14 +38,14 @@ export function LibraryPage() {
     queryFn: ({ pageParam }) => {
       const page = new URLSearchParams(search);
       if (pageParam) page.set("cursor", String(pageParam));
-      return api<CursorPage<any>>(`/api/v1/library?${page.toString()}`);
+      return api<CursorPage<LibraryItem>>(`/api/v1/library?${page.toString()}`);
     },
     getNextPageParam: (last) => last.nextCursor || undefined,
   });
   const items = list.data?.pages.flatMap((page) => page.items) || [];
   const libraries = useQuery({
     queryKey: ["library-options"],
-    queryFn: () => api<any[]>("/api/v1/library/options"),
+    queryFn: () => api<LibraryOption[]>("/api/v1/library/options"),
   });
   const updateParams = (mutate: (next: URLSearchParams) => void) => {
     setParams((current) => {
@@ -97,7 +97,7 @@ export function LibraryPage() {
       </FilterBar>
       {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty hint={<>这一页是 Emby 媒体库的镜像。订阅入库后条目会自动出现，也可以在 <Link to="/maintenance">计划与维护</Link> 里手动同步一次。</>}>暂无媒体</Empty> : (
         <section className="poster-grid">
-          {items.map((item: any) => (
+          {items.map((item) => (
             <button className="poster-card" key={item.id} onClick={() => navigate(detailUrl("/library", item.id, params))}>
               <div className="poster">
                 <PosterImage src={item.posterURL} title={item.title} variant="card" />

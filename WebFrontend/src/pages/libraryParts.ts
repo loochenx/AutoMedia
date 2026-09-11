@@ -1,4 +1,5 @@
 import { episodeStatusLabel } from "../uiLabels";
+import type { LibraryItem } from "../types";
 
 // 剧集只有一根轴，缺集优先：缺集 → 完结 → 追更中。完结与追更中说的是这部剧
 // 在 TMDB 上播完没有，跟「我这儿齐不齐」是两件事——后者由订阅角标承接。
@@ -15,7 +16,7 @@ const statusLabels: Record<string, string> = {
   not_in_library: "未入库",
 };
 
-export function episodeProgress(item: any) {
+export function episodeProgress(item: LibraryItem) {
   const present = Number(item.presentEpisodeCount || 0);
   const expected = Number(item.expectedEpisodeCount || 0);
   if (item.expectedEpisodeCountKnown && expected > 0) {
@@ -34,7 +35,7 @@ export function episodeProgress(item: any) {
  * is ~145px wide, so the wall gets the counts and leaves the rest to the detail
  * page.
  */
-export function episodeSummary(item: any) {
+export function episodeSummary(item: LibraryItem) {
   const present = Number(item.presentEpisodeCount || 0);
   const expected = Number(item.expectedEpisodeCount || 0);
   if (item.expectedEpisodeCountKnown && expected > 0) {
@@ -47,7 +48,9 @@ export function episodeSummary(item: any) {
  * 这条订阅还有没有下文：剧已完结且不缺集，或者电影已经进了库。两者的共同点是
  * 往后不会再有新东西——「订阅中」在这时候是一句永远不会兑现的承诺。
  */
-export function subscriptionDone(item: any) {
+// 媒体库和订阅列表两种卡片共用这一句判断，两边的行只有 status 是同一个意思，
+// 所以入参只认 status，不认 LibraryItem 的其余字段。
+export function subscriptionDone(item: { status?: string }) {
   return item.status === "ended" || item.status === "complete";
 }
 
@@ -57,7 +60,7 @@ export function subscriptionDone(item: any) {
  * 挂，不合成一个状态。都不成立就不挂，让缺集的那几张能从满屏海报里跳出来。
  * 「缺集」只给剧集：电影没有集数概念，挂上去读起来是错的。
  */
-export function mediaBadges(item: any): Array<{ value: string; label: string }> {
+export function mediaBadges(item: LibraryItem): Array<{ value: string; label: string }> {
   const badges = [];
   if (item.subscriptionTracked) {
     badges.push(subscriptionDone(item)
@@ -70,6 +73,6 @@ export function mediaBadges(item: any): Array<{ value: string; label: string }> 
   return badges;
 }
 
-export function mediaStatus(item: any) {
+export function mediaStatus(item: LibraryItem) {
   return statusLabels[item.status] || (item.status ? episodeStatusLabel(item.status) : "已入库");
 }

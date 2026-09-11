@@ -5,6 +5,9 @@ import { Link } from "react-router-dom";
 import { api, patch, post } from "../api";
 import { ActionNotice, Dialog, Empty, ErrorState, Loading, MoreMenu, Status, SwitchField, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
+import type {
+  Drive, EmbyServer, LibraryMapping, Settings, ServerLibraryOption,
+} from "../types";
 import { operationName } from "../uiLabels";
 
 function indexStateLabel(value?: string) {
@@ -34,7 +37,198 @@ function previewStatusLabel(value?: string, canSave?: boolean) {
   } as Record<string, string>)[value || ""] || "需处理";
 }
 
-function channelRetryLabel(channel: any) {
+/** 一个 Telegram 频道白名单条目，见 telegram_source.py 的 channels()。 */
+type TelegramChannel = {
+  id: string;
+  channelId: string;
+  title: string;
+  username?: string | null;
+  kind: string;
+  category?: string | null;
+  trustScore: number;
+  enabled: boolean;
+  accessState: string;
+  lastSyncedAt?: string | null;
+  lastErrorCode?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  consecutiveFailures: number;
+  nextRetryAt?: string | null;
+  lastAttemptAt?: string | null;
+  lastSuccessAt?: string | null;
+  lastFailureCode?: string | null;
+  display: string;
+};
+
+/** Telegram 资源账号的登录与频道健康度，见 telegram_source.py 的 account_state()。 */
+type TelegramAccountState = {
+  configured: boolean;
+  status: string;
+  displayName?: string | null;
+  username?: string | null;
+  qrExpiresAt?: string | null;
+  floodWaitUntil?: string | null;
+  lastErrorCode?: string | null;
+  updatedAt?: string | null;
+  channelHealth: string;
+  channelCount: number;
+  channelErrorCount: number;
+  channelRetryingCount: number;
+  lastChannelErrorCode?: string | null;
+  lastSuccessAt?: string | null;
+  lastAttemptAt?: string | null;
+  nextRetryAt?: string | null;
+  consecutiveFailures: number;
+  lastFailureCode?: string | null;
+};
+
+/**
+ * 频道解析预览的一行，见 telegram_source.py 的 preview_channels() / _channel_preview()。
+ * 走不同分支时字段不全一样，能拿到的只有 status/canSave，其余按需出现。
+ */
+type TelegramChannelPreview = {
+  status: string;
+  canSave: boolean;
+  title?: string;
+  display?: string;
+  channelId?: string;
+  username?: string | null;
+  kind?: string;
+  // 后端从不返回这两个字段，是历史遗留的兜底读取，保留但标为可选。
+  reason?: string;
+  raw?: string;
+};
+
+/** 最近一轮索引里一个频道读到哪了，见 telegram_source.py 的 recent_index_status()。 */
+type TelegramRecentIndexChannelStatus = {
+  id: string;
+  title: string;
+  state: string;
+  processedCount: number;
+  resourceCount: number;
+  uniqueResourceCount: number;
+  duplicateCount: number;
+  bodyLinkCount: number;
+  entityLinkCount: number;
+  buttonLinkCount: number;
+  unresolved115Count: number;
+  oldestMessageAt?: string | null;
+  nextRunAt?: string | null;
+  lastErrorCode?: string | null;
+};
+
+/** 最近一轮索引的整体进度，闲置时只有前几个字段。 */
+type TelegramRecentIndexStatus = {
+  jobId: string | null;
+  state: string;
+  channelCount: number;
+  completedChannels: number;
+  processedCount: number;
+  resourceCount: number;
+  uniqueResourceCount: number;
+  duplicateCount: number;
+  bodyLinkCount?: number;
+  entityLinkCount?: number;
+  buttonLinkCount?: number;
+  unresolved115Count?: number;
+  sinceAt?: string | null;
+  nextRunAt?: string | null;
+  channels: TelegramRecentIndexChannelStatus[];
+};
+
+/** 访问码补录作业的进度，见 telegram_source.py 的 access_code_backfill_status()。 */
+type TelegramAccessCodeBackfillStatus = {
+  jobId: string | null;
+  state: string;
+  missingOrigins: number;
+  recoverableMessages: number;
+  processed: number;
+  recovered: number;
+  noCode?: number;
+  unavailable: number;
+  failed: number;
+};
+
+/** 访问码复核作业的进度，见 telegram_source.py 的 access_code_reconcile_status()。 */
+type TelegramAccessCodeReconcileStatus = {
+  jobId: string | null;
+  state: string;
+  originCount: number;
+  messageCount: number;
+  processed: number;
+  corrected: number;
+  cleared: number;
+  review: number;
+  unavailable: number;
+  failed: number;
+};
+
+/** 115 扫码登录发的令牌，见 app/services/pan115_qr.py 的 get_token()。 */
+type Pan115QrToken = {
+  uid: string;
+  time: number;
+  sign: string;
+  app: string;
+  qrcodeUrl: string;
+};
+
+/** 轮询扫码状态的返回，见 Pan115QRLogin.poll_status_only()。 */
+type Pan115QrStatus = {
+  status: string;
+  message: string;
+};
+
+/** 扫码确认后换取 Cookie 的返回，见 /drives/115/qrcode/cookie 路由。 */
+type Pan115QrCookieResult = {
+  status: string;
+  drive: {
+    id: string;
+    name: string;
+    kind: string;
+    cookieConfigured: boolean;
+    loginApp: string;
+    credentialSource: string;
+  };
+  message: string;
+};
+
+/** 「测试账号」的返回，见 /drives/{id}/test 路由。 */
+type Pan115TestResult = {
+  ok: boolean;
+  credentialValid: boolean | null;
+  capabilities: Record<string, string>;
+  checkedAt?: string | null;
+  lastErrorCode?: string | null;
+  loginApp: string;
+};
+
+/**
+ * 转存/离线测试的返回，见 /drives/{id}/transfer-test 路由。个别失败分支
+ * （提交被拒、状态不确定）不带 transferType/transferLabel/targetCid。
+ */
+type Pan115TransferTestResult = {
+  ok: boolean;
+  transferType?: string;
+  transferLabel?: string;
+  transferState: string;
+  providerState: string;
+  providerCode?: string | null;
+  providerReceiveId?: string | null;
+  providerProgress?: number | null;
+  providerMessage?: string | null;
+  targetCid?: string;
+  canResubmit: boolean;
+};
+
+/** 115 账号的风控状态一行，见 /drives/115/risk-status 路由。 */
+type Pan115RiskStatus = {
+  driveId: string;
+  queueDepth: number;
+  circuitState: string;
+  credentialValid: boolean | null;
+};
+
+function channelRetryLabel(channel: TelegramChannel) {
   if (channel.accessState === "retrying") {
     if (channel.nextRetryAt) {
       return `下次重试 ${new Date(channel.nextRetryAt).toLocaleString("zh-CN")}`;
@@ -74,11 +268,11 @@ export function Drives() {
   const action = useActionFeedback();
   const confirmation = useConfirm();
   const [adding, setAdding] = useState(false);
-  const [transferFor, setTransferFor] = useState<any>(null);
-  const drives = useQuery({ queryKey: ["drives"], queryFn: () => api<any[]>("/api/v1/drives") });
+  const [transferFor, setTransferFor] = useState<Drive | null>(null);
+  const drives = useQuery({ queryKey: ["drives"], queryFn: () => api<Drive[]>("/api/v1/drives") });
   const risk = useQuery({
     queryKey: ["115-risk"],
-    queryFn: () => api<any[]>("/api/v1/drives/115/risk-status"),
+    queryFn: () => api<Pan115RiskStatus[]>("/api/v1/drives/115/risk-status"),
     refetchInterval: () => document.hidden ? false : 15_000,
   });
   const refresh = async () => {
@@ -133,7 +327,7 @@ export function Drives() {
                   <DriveCredentialForm drive={drive} onDone={() => void refresh()} />
                   <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/drives/${drive.id}/capabilities/check`); await refresh(); return result; }, "能力检查完成")}>检查能力</button>
                   <button disabled={action.busy} onClick={() => void action.run(async () => {
-                    const result = await post<any>(`/api/v1/drives/${drive.id}/test`);
+                    const result = await post<Pan115TestResult>(`/api/v1/drives/${drive.id}/test`);
                     await refresh();
                     return result;
                   }, (result) => result?.credentialValid === false ? "115 Cookie 已失效" : result?.ok === false ? "115 接口不可用" : "连接正常")}>测试账号</button>
@@ -189,8 +383,8 @@ export function Emby() {
   const action = useActionFeedback();
   const confirmation = useConfirm();
   const [adding, setAdding] = useState(false);
-  const [editing, setEditing] = useState<any>(null);
-  const servers = useQuery({ queryKey: ["servers"], queryFn: () => api<any[]>("/api/v1/servers") });
+  const [editing, setEditing] = useState<EmbyServer | null>(null);
+  const servers = useQuery({ queryKey: ["servers"], queryFn: () => api<EmbyServer[]>("/api/v1/servers") });
   const configured = Boolean(servers.data?.length);
   return (
     <section className="panel">
@@ -255,7 +449,7 @@ export function Emby() {
 
 const categories = ["电影", "剧集", "动漫", "综艺"];
 
-function MappingManager({ servers }: { servers: any[] }) {
+function MappingManager({ servers }: { servers: EmbyServer[] }) {
   const action = useActionFeedback();
   const client = useQueryClient();
   const [serverId, setServerId] = useState("");
@@ -264,24 +458,26 @@ function MappingManager({ servers }: { servers: any[] }) {
   useEffect(() => {
     if (!serverId && servers[0]?.id) setServerId(servers[0].id);
   }, [serverId, servers]);
-  const mappings = useQuery({ queryKey: ["library-mappings"], queryFn: () => api<any[]>("/api/v1/library-mappings") });
+  const mappings = useQuery({ queryKey: ["library-mappings"], queryFn: () => api<LibraryMapping[]>("/api/v1/library-mappings") });
   const libraries = useQuery({
     queryKey: ["server-libraries", serverId],
-    queryFn: () => api<any[]>(`/api/v1/servers/${serverId}/libraries`),
+    queryFn: () => api<ServerLibraryOption[]>(`/api/v1/servers/${serverId}/libraries`),
     enabled: Boolean(serverId && loadLibraries),
     retry: false,
   });
   const currentMappings = (mappings.data || []).filter((mapping) => mapping.serverId === serverId);
   const save = (category: string, libraryId: string) => {
     if (!serverId) return;
-    const library = (libraries.data || []).find((item) => item.id === libraryId || item.libraryId === libraryId);
+    // libraryId 是历史遗留的兜底读取：ServerLibraryOption 只有 id，后端从不返回 libraryId。
+    const library = (libraries.data || []).find((item) => item.id === libraryId || (item as { libraryId?: string }).libraryId === libraryId);
     setDrafts((current) => ({ ...current, [category]: libraryId }));
     void action.run(async () => {
       const result = libraryId
         ? await api(`/api/v1/library-mappings/${encodeURIComponent(category)}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ serverId, libraryId, libraryName: library?.name || library?.title || library?.libraryName || libraryId }),
+          // title / libraryName 同样是历史遗留的兜底读取，ServerLibraryOption 只有 name。
+          body: JSON.stringify({ serverId, libraryId, libraryName: library?.name || (library as { title?: string; libraryName?: string } | undefined)?.title || (library as { title?: string; libraryName?: string } | undefined)?.libraryName || libraryId }),
         })
         : await api(`/api/v1/library-mappings/${encodeURIComponent(category)}?serverId=${encodeURIComponent(serverId)}`, { method: "DELETE" });
       await client.invalidateQueries({ queryKey: ["library-mappings"] });
@@ -307,7 +503,7 @@ function MappingManager({ servers }: { servers: any[] }) {
         if (!libraries.data) {
           return <div className="readonly-field" key={category}><span>{category}</span><strong className={current ? "" : "text-warning"}>{current?.libraryName || current?.libraryId || "未映射"}</strong></div>;
         }
-        return <label key={category}>{category}<select value={value} onChange={(event) => save(category, event.target.value)}><option value="">未映射</option>{libraries.data.map((library: any) => { const id = library.id || library.libraryId; return <option key={id} value={id}>{library.name || library.title || library.libraryName}</option>; })}</select></label>;
+        return <label key={category}>{category}<select value={value} onChange={(event) => save(category, event.target.value)}><option value="">未映射</option>{libraries.data.map((library) => <option key={library.id} value={library.id}>{library.name}</option>)}</select></label>;
       })}</div>
       <ActionNotice feedback={action.feedback} />
     </section>
@@ -315,7 +511,7 @@ function MappingManager({ servers }: { servers: any[] }) {
 }
 
 export function Pansou() {
-  const settings = useQuery({ queryKey: ["settings"], queryFn: () => api<any>("/api/v1/settings") });
+  const settings = useQuery({ queryKey: ["settings"], queryFn: () => api<Settings>("/api/v1/settings") });
   const action = useActionFeedback();
   const confirmation = useConfirm();
   const [address, setAddress] = useState("");
@@ -356,8 +552,8 @@ export function Pansou() {
 const TELEGRAM_STATUS_LABELS: Record<string, string> = { logged_out: "未登录", connecting: "正在连接", pending: "等待扫码", waiting_scan: "等待扫码", waiting_confirm: "等待确认", needs_2fa: "需要两步验证", password_required: "需要两步验证", completed: "已登录", authorized: "已登录", expired: "二维码已过期", failed: "登录失败" };
 
 function useTelegramAccount() {
-  const account = useQuery({ queryKey: ["telegram-account"], queryFn: () => api<any>("/api/v1/telegram/account"), refetchInterval: () => document.hidden ? false : 3000 });
-  return { account, authorized: ["authorized", "completed"].includes(account.data?.status) };
+  const account = useQuery({ queryKey: ["telegram-account"], queryFn: () => api<TelegramAccountState>("/api/v1/telegram/account"), refetchInterval: () => document.hidden ? false : 3000 });
+  return { account, authorized: ["authorized", "completed"].includes(account.data?.status || "") };
 }
 
 export function TelegramAccount() {
@@ -380,7 +576,7 @@ export function TelegramAccount() {
           <h2>Telegram 资源账号</h2>
           <Status
             value={authorized ? "ok" : account.data?.status === "failed" ? "failed" : "warning"}
-            label={statusLabels[account.data?.status] || (authorized ? "已登录" : "未知状态")}
+            label={statusLabels[account.data?.status || ""] || (authorized ? "已登录" : "未知状态")}
           />
         </div>
         {account.isLoading ? <Loading /> : account.error ? <ErrorState error={account.error} /> : authorized ? (
@@ -401,10 +597,10 @@ export function TelegramAccount() {
               <QrCode size={16} />{action.busy ? "连接中…" : "生成二维码"}
             </button>
             {qrImageError && <ActionNotice feedback={{ tone: "error", message: qrImageError }} />}
-            {["pending", "waiting_scan", "waiting_confirm"].includes(account.data?.status) && (
+            {["pending", "waiting_scan", "waiting_confirm"].includes(account.data?.status || "") && (
               <img key={qrNonce} src={`/api/v1/telegram/auth/qr/image?t=${qrNonce}`} alt="Telegram 登录二维码" onError={() => setQrImageError("二维码加载失败，请重新生成")} />
             )}
-            {["password_required", "needs_2fa"].includes(account.data?.status) && <TwoFactor onDone={() => { void account.refetch(); }} />}
+            {["password_required", "needs_2fa"].includes(account.data?.status || "") && <TwoFactor onDone={() => { void account.refetch(); }} />}
           </div>
         )}
         <ActionNotice feedback={action.feedback} />
@@ -418,10 +614,10 @@ export function TelegramChannels() {
   const action = useActionFeedback();
   const confirmation = useConfirm();
   const { account, authorized } = useTelegramAccount();
-  const channels = useQuery({ queryKey: ["telegram-channels"], queryFn: () => api<any[]>("/api/v1/telegram/channels"), enabled: authorized });
-  const recentIndex = useQuery({ queryKey: ["telegram-recent-index"], queryFn: () => api<any>("/api/v1/telegram/index/status"), enabled: authorized, refetchInterval: () => document.hidden ? false : 3000 });
-  const accessCodeBackfill = useQuery({ queryKey: ["telegram-access-codes"], queryFn: () => api<any>("/api/v1/telegram/access-codes/status"), enabled: authorized, refetchInterval: () => document.hidden ? false : 3000 });
-  const accessCodeReconcile = useQuery({ queryKey: ["telegram-access-code-reconcile"], queryFn: () => api<any>("/api/v1/telegram/access-codes/reconcile/status"), enabled: authorized, refetchInterval: () => document.hidden ? false : 3000 });
+  const channels = useQuery({ queryKey: ["telegram-channels"], queryFn: () => api<TelegramChannel[]>("/api/v1/telegram/channels"), enabled: authorized });
+  const recentIndex = useQuery({ queryKey: ["telegram-recent-index"], queryFn: () => api<TelegramRecentIndexStatus>("/api/v1/telegram/index/status"), enabled: authorized, refetchInterval: () => document.hidden ? false : 3000 });
+  const accessCodeBackfill = useQuery({ queryKey: ["telegram-access-codes"], queryFn: () => api<TelegramAccessCodeBackfillStatus>("/api/v1/telegram/access-codes/status"), enabled: authorized, refetchInterval: () => document.hidden ? false : 3000 });
+  const accessCodeReconcile = useQuery({ queryKey: ["telegram-access-code-reconcile"], queryFn: () => api<TelegramAccessCodeReconcileStatus>("/api/v1/telegram/access-codes/reconcile/status"), enabled: authorized, refetchInterval: () => document.hidden ? false : 3000 });
   const [addingChannel, setAddingChannel] = useState(false);
   const channelStateLabels: Record<string, string> = { available: "正常", retrying: "重试中", error: "异常" };
   const channelHealthLabels: Record<string, string> = { ok: "频道正常", retrying: "频道重试中", error: "频道同步异常" };
@@ -438,8 +634,8 @@ export function TelegramChannels() {
   // telegram_recent_index_channel.channel_id，那一列 FK 指向 telegram_channel(id)，
   // 存的是这一行自己的 UUID。telegram_channel 另有一列 channel_id 才是频道号，
   // 两者永不相等，拿 channel.channelId 去查会一条都对不上。
-  const indexByChannel = new Map<string, any>(
-    ((recentIndex.data?.channels || []) as any[]).map((row) => [String(row.id), row]),
+  const indexByChannel = new Map<string, TelegramRecentIndexChannelStatus>(
+    (recentIndex.data?.channels || []).map((row) => [String(row.id), row]),
   );
   const diagnostics = recentIndex.data;
   return (
@@ -575,11 +771,11 @@ export function TelegramChannels() {
 function ChannelForm({ onDone }: { onDone: () => void }) {
   const action = useActionFeedback();
   const [raw, setRaw] = useState("");
-  const [previews, setPreviews] = useState<any[]>([]);
+  const [previews, setPreviews] = useState<TelegramChannelPreview[]>([]);
   const preview = (event: FormEvent) => {
     event.preventDefault();
     void action.run(async () => {
-      const result = await post<any[]>("/api/v1/telegram/channels/preview", { raw, trustScore: 50 });
+      const result = await post<TelegramChannelPreview[]>("/api/v1/telegram/channels/preview", { raw, trustScore: 50 });
       setPreviews(result);
       return result;
     }, "频道已解析");
@@ -617,7 +813,7 @@ function DriveForm({ onDone }: { onDone: () => void }) {
   const action = useActionFeedback();
   const [name, setName] = useState("家庭 115");
   const [loginApp, setLoginApp] = useState("web");
-  const [qr, setQr] = useState<any>(null);
+  const [qr, setQr] = useState<Pan115QrToken | null>(null);
   const [status, setStatus] = useState("");
   const [qrImageError, setQrImageError] = useState("");
   useEffect(() => {
@@ -627,12 +823,12 @@ function DriveForm({ onDone }: { onDone: () => void }) {
     const poll = async () => {
       const query = `uid=${encodeURIComponent(qr.uid)}&time=${encodeURIComponent(qr.time)}&sign=${encodeURIComponent(qr.sign)}&app=${encodeURIComponent(qr.app || loginApp)}`;
       try {
-        const state = await api<any>(`/api/v1/drives/115/qrcode/status?${query}`);
+        const state = await api<Pan115QrStatus>(`/api/v1/drives/115/qrcode/status?${query}`);
         if (stopped) return;
         setStatus(state.message || qrStatusLabel(state.status));
         if (state.status === "confirmed" && !exchanged) {
           exchanged = true;
-          const result = await post<any>("/api/v1/drives/115/qrcode/cookie", {
+          const result = await post<Pan115QrCookieResult>("/api/v1/drives/115/qrcode/cookie", {
             name: name.trim() || "115 网盘",
             driveId: null,
             app: qr.app || loginApp,
@@ -655,7 +851,7 @@ function DriveForm({ onDone }: { onDone: () => void }) {
     return () => { stopped = true; window.clearInterval(timer); };
   }, [qr, loginApp, name, onDone]);
   const start = () => void action.run(async () => {
-    const token = await api<any>(`/api/v1/drives/115/qrcode/token?app=${encodeURIComponent(loginApp)}`);
+    const token = await api<Pan115QrToken>(`/api/v1/drives/115/qrcode/token?app=${encodeURIComponent(loginApp)}`);
     setQrImageError(""); setQr(token); setStatus("请使用 115 App 扫码并确认");
     return token;
   });
@@ -685,7 +881,7 @@ function DriveForm({ onDone }: { onDone: () => void }) {
   );
 }
 
-function TransferTestForm({ drive }: { drive: any }) {
+function TransferTestForm({ drive }: { drive: Drive }) {
   const action = useActionFeedback();
   const [shareUrl, setShareUrl] = useState("");
   const [targetCid, setTargetCid] = useState("");
@@ -697,7 +893,7 @@ function TransferTestForm({ drive }: { drive: any }) {
         event.preventDefault();
         if (!ready) return;
         void action.run(
-          () => post<any>(`/api/v1/drives/${drive.id}/transfer-test`, { shareUrl: shareUrl.trim(), targetCid: targetCid.trim(), confirm: true }),
+          () => post<Pan115TransferTestResult>(`/api/v1/drives/${drive.id}/transfer-test`, { shareUrl: shareUrl.trim(), targetCid: targetCid.trim(), confirm: true }),
           (result) => result?.transferType === "ed2k" || result?.transferType === "magnet" ? "115 离线下载任务已提交" : "115 转存任务已提交",
         );
       }}
@@ -711,10 +907,10 @@ function TransferTestForm({ drive }: { drive: any }) {
   );
 }
 
-function DriveCredentialForm({ drive, onDone }: { drive: any; onDone: () => void }) {
+function DriveCredentialForm({ drive, onDone }: { drive: Drive; onDone: () => void }) {
   const action = useActionFeedback();
   const [loginApp, setLoginApp] = useState(drive.loginApp || "web");
-  const [qr, setQr] = useState<any>(null);
+  const [qr, setQr] = useState<Pan115QrToken | null>(null);
   const [status, setStatus] = useState("");
   const [qrImageError, setQrImageError] = useState("");
   useEffect(() => {
@@ -724,12 +920,12 @@ function DriveCredentialForm({ drive, onDone }: { drive: any; onDone: () => void
     const poll = async () => {
       const query = `uid=${encodeURIComponent(qr.uid)}&time=${encodeURIComponent(qr.time)}&sign=${encodeURIComponent(qr.sign)}&app=${encodeURIComponent(qr.app || loginApp)}`;
       try {
-        const state = await api<any>(`/api/v1/drives/115/qrcode/status?${query}`);
+        const state = await api<Pan115QrStatus>(`/api/v1/drives/115/qrcode/status?${query}`);
         if (stopped) return;
         setStatus(state.message || qrStatusLabel(state.status));
         if (state.status === "confirmed" && !exchanged) {
           exchanged = true;
-          const result = await post<any>("/api/v1/drives/115/qrcode/cookie", {
+          const result = await post<Pan115QrCookieResult>("/api/v1/drives/115/qrcode/cookie", {
             driveId: drive.id,
             name: drive.name,
             app: qr.app || loginApp,
@@ -748,7 +944,7 @@ function DriveCredentialForm({ drive, onDone }: { drive: any; onDone: () => void
     return () => { stopped = true; window.clearInterval(timer); };
   }, [drive.id, drive.name, loginApp, onDone, qr]);
   const start = () => void action.run(async () => {
-    const token = await api<any>(`/api/v1/drives/115/qrcode/token?app=${encodeURIComponent(loginApp)}`);
+    const token = await api<Pan115QrToken>(`/api/v1/drives/115/qrcode/token?app=${encodeURIComponent(loginApp)}`);
     setQrImageError(""); setQr(token); setStatus("请使用 115 App 扫码并确认");
     return token;
   });
@@ -772,7 +968,7 @@ function DriveCredentialForm({ drive, onDone }: { drive: any; onDone: () => void
   );
 }
 
-function ServerForm({ server, onDone }: { server?: any; onDone: () => void }) {
+function ServerForm({ server, onDone }: { server?: EmbyServer; onDone: () => void }) {
   const action = useActionFeedback();
   const editing = Boolean(server);
   const [name, setName] = useState(server?.name || "家庭 Emby");
@@ -783,7 +979,7 @@ function ServerForm({ server, onDone }: { server?: any; onDone: () => void }) {
   const submit = (event: FormEvent) => {
     event.preventDefault();
     void action.run(async () => {
-      const result = editing
+      const result = server
         ? await api(`/api/v1/servers/${server.id}`, {
             method: "PUT",
             body: JSON.stringify(apiKey ? { name, url, apiKey } : { name, url }),
@@ -852,7 +1048,7 @@ function TwoFactor({ onDone }: { onDone: () => void | Promise<void> }) {
 }
 
 export function TelegramBot() {
-  const settings = useQuery({ queryKey: ["settings"], queryFn: () => api<any>("/api/v1/settings") });
+  const settings = useQuery({ queryKey: ["settings"], queryFn: () => api<Settings>("/api/v1/settings") });
   const action = useActionFeedback();
   const confirmation = useConfirm();
   const [token, setToken] = useState("");

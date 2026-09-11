@@ -4,6 +4,7 @@ import { useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading, Status } from "../components/UI";
 import { useActionFeedback } from "../hooks";
+import type { JobState, JobSummary } from "../types";
 import { fileSizeLabel, packRowStatusLabel } from "../uiLabels";
 
 type PackRow = {
@@ -28,6 +29,29 @@ export type Resumable = {
   state: string;
   remainingCount: number;
   url: string;
+};
+
+/** 补集扫描预览，见 job_center/center.py 的 _share_cherry_pick() 写入的 preview。 */
+type PackPreview = {
+  url: string;
+  subscriptionId: string;
+  rows: PackRow[];
+  wantedCount: number;
+  matchedCount: number;
+  seasonUnknownCount: number;
+  fileCount: number;
+  directoriesVisited: number;
+  truncated: string | null;
+  truncatedNote?: string | null;
+};
+
+/** 补集扫描作业的查询结果，见 job_center/read_model.py 的 pack_scan()。 */
+type PackScanResult = {
+  state: JobState;
+  progress: JobSummary["progress"];
+  detail: string | null;
+  error: JobSummary["error"];
+  preview: PackPreview | null;
 };
 
 export function episodeCode(season: number, episode: number) {
@@ -100,14 +124,14 @@ export function PackFillDialog({
 
   const scan = useQuery({
     queryKey: ["pack-scan", subscriptionId, jobId],
-    queryFn: () => api<any>(
+    queryFn: () => api<PackScanResult>(
       `/api/v1/subscriptions/${subscriptionId}/pack/scan/${encodeURIComponent(jobId || "")}`,
     ),
     enabled: Boolean(jobId),
     // 一次 115 目录读取要一秒，一个分享扫完通常在分钟级；两秒一问既跟得上进度，
     // 也不会把速率预算浪费在轮询上。
     refetchInterval: (query) => {
-      const state = (query.state.data as any)?.state;
+      const state = query.state.data?.state;
       return state && ["succeeded", "failed", "cancelled"].includes(state) ? false : 2000;
     },
   });
