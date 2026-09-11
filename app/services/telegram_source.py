@@ -2047,7 +2047,7 @@ class TelegramSourceService:
                     if not isinstance(fetched, (list, tuple)):
                         fetched = [fetched] if fetched is not None else []
                     by_id = {
-                        int(getattr(message, "id")): message
+                        int(message.id): message
                         for message in fetched if getattr(message, "id", None) is not None
                     }
                     scanned = 0
@@ -2187,23 +2187,6 @@ class TelegramSourceService:
                     "cursor": cursor, **stats,
                 }
             stats["failed"] += 1
-            raise
-        except Exception as exc:
-            kind, code = self._classify_sync_error(exc)
-            if kind == "auth":
-                return {"state": "waiting_user", "errorCode": code,
-                        "cursor": cursor, **stats}
-            if kind == "temporary":
-                delay = getattr(exc, "seconds", None)
-                try:
-                    delay_seconds = max(5, int(delay)) if delay is not None else 300
-                except (TypeError, ValueError):
-                    delay_seconds = 300
-                return {
-                    "state": "waiting_retry", "errorCode": code,
-                    "nextRunAt": iso(utcnow() + timedelta(seconds=delay_seconds)),
-                    "cursor": cursor, **stats,
-                }
             raise
 
     def _save_message(self, channel_id: str, message: Any, text: str, count: int) -> str:

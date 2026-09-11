@@ -55,12 +55,12 @@
   - 修掉 31 个报错（体检时：`notify.py` 16、`telegram_source.py` 5、`runtime.py` 5、其余零散）
   - `v65_binding_titles_from_parsed_names` 的 2 个用 `[[tool.mypy.overrides]]` 按模块忽略，不改已上线迁移
   - 验收：mypy 零错误，`check.sh backend` 全绿
-- [ ] 2.2 Ruff 开 bugbear
+- [x] 2.2 Ruff 开 bugbear（B904 9：写死文案的 `HTTPException` 补 `from None`，其余补 `from exc`；B905 3 全补 `strict=False` 保持行为，其中 `season_alias.py` 求公共前缀两边本就不等长；B009、B025 各 1；实报多出一条 B017，`direct_link` 失败时抛的就是裸 `Exception`，只给测试加 `match=`，不动 115 代码）
   - 修掉剩余 B 类问题后 `select` 加 `"B"`（体检时：B904×14、B905×3、B008×2、B009×1、B025×1）
   - B025 已查明：`telegram_source.py:2191` 的第二个 `except Exception` 是上一个分支的复制残留（少一行 `stats["failed"] += 1`），永远走不到，直接删，行为不变
   - B008 已查明：`integrations.py:449` 的 `Body`、`jobs.py:54` 的 `Query`，都是 FastAPI 惯用法，用 `extend-immutable-calls = ["fastapi.Body", "fastapi.Query"]` 放行
   - 依赖 1.3
-- [x] 2.3 前端接入 ESLint（eslint 10 + typescript-eslint 8 + react-hooks 7；react-hooks 7 的 recommended 夹带 React Compiler 类规则，所以只手动开 `rules-of-hooks` 与 `exhaustive-deps` 两条。修掉 27 个 error：未使用变量 26、无用赋值 1，其中 22 个是测试里既有的 `_` 前缀占位，靠 `^_` 忽略模式认下。剩余 warning：`no-explicit-any` 79、`exhaustive-deps` 3（`JobTrackerContext.tsx` 2、`packParts.tsx` 1），后者补依赖会改 effect 触发时机，本轮不动）
+- [x] 2.3 前端接入 ESLint `7798944`（eslint 10 + typescript-eslint 8 + react-hooks 7；react-hooks 7 的 recommended 夹带 React Compiler 类规则，所以只手动开 `rules-of-hooks` 与 `exhaustive-deps` 两条。修掉 27 个 error：未使用变量 26、无用赋值 1，其中 22 个是测试里既有的 `_` 前缀占位，靠 `^_` 忽略模式认下。剩余 warning：`no-explicit-any` 79、`exhaustive-deps` 3（`JobTrackerContext.tsx` 2、`packParts.tsx` 1），后者补依赖会改 effect 触发时机，本轮不动）
   - eslint + typescript-eslint + eslint-plugin-react-hooks（flat config），只开 recommended 与 react-hooks 两条
   - `package.json` 加 `lint`；`tools/check.sh` 的 frontend 段加一步（CI 自动跟上）
   - `no-explicit-any` 先设 warn；hooks 报错当场修

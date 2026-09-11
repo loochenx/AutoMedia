@@ -1431,7 +1431,7 @@ class JobCenter:
                     ),
                     timeout=TELEGRAM_SYNC_TIMEOUT_SECONDS,
                 )
-            except asyncio.TimeoutError:
+            except asyncio.TimeoutError as exc:
                 requeue = getattr(self.telegram, "requeue_sync_job", None)
                 if callable(requeue):
                     requeue(
@@ -1449,7 +1449,7 @@ class JobCenter:
                     "Telegram 同步暂时无响应，已释放队列，稍后继续",
                     iso(utcnow() + timedelta(seconds=30)),
                 )
-                raise _JobDeferred()
+                raise _JobDeferred() from exc
             await asyncio.sleep(0.2)
 
     def _guard_telegram_attempts(self, child: str, row: Dict[str, Any]) -> None:
@@ -3096,7 +3096,7 @@ class JobCenter:
                             utcnow() + timedelta(seconds=exc.retry_after)
                         ),
                     )
-                    raise _JobDeferred()
+                    raise _JobDeferred() from exc
                 except Pan115CredentialError:
                     self.pipeline.resources.record_recheck(
                         resource_id, "credential_invalid",

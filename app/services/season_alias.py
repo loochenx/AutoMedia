@@ -233,7 +233,7 @@ def sibling_relation(
 
 def _shared_prefix(left: str, right: str) -> str:
     length = 0
-    for a, b in zip(left, right):
+    for a, b in zip(left, right, strict=False):
         if a != b:
             break
         length += 1

@@ -575,7 +575,7 @@ def test_pan115_failure_paths_and_directory_creation(monkeypatch):
     monkeypatch.setattr(client, "_request", coded_unknown_request)
     with pytest.raises(Pan115ShareUncertainError, match="500123"):
         asyncio.run(client.share_receive("share", "", "0"))
-    with pytest.raises(Exception):
+    with pytest.raises(Exception, match="115 direct link error: 500123"):
         asyncio.run(client.direct_link("pc", "/x"))
     assert asyncio.run(client.ping()) is False
 

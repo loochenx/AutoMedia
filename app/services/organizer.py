@@ -183,7 +183,7 @@ def _quality_verdict(challenger: str, holder: str) -> tuple[int, str]:
     deletion has to say which attribute decided it; recomputing the ladder at
     the call site would be a second copy of the rule.
     """
-    axes = zip(_QUALITY_AXIS_NAMES, _quality_axes(challenger), _quality_axes(holder))
+    axes = zip(_QUALITY_AXIS_NAMES, _quality_axes(challenger), _quality_axes(holder), strict=False)
     for name, mine, theirs in axes:
         if mine is None or theirs is None or mine == theirs:
             continue

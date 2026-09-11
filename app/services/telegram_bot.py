@@ -340,10 +340,10 @@ class TelegramBotInbox:
             )
         try:
             body = response.json()
-        except ValueError:
+        except ValueError as exc:
             # 代理或网关插进来的错误页不是 JSON。带上状态码，别让调用方只拿到
             # 一句「Expecting value: line 1 column 1」。
-            raise RuntimeError(f"{method} 返回了非 JSON 响应（HTTP {response.status_code}）")
+            raise RuntimeError(f"{method} 返回了非 JSON 响应（HTTP {response.status_code}）") from exc
         if not body.get("ok"):
             # ``description`` 缺席时从前抛的是 ``RuntimeError("")``，轮询循环把它
             # 原样打进日志，于是留下 95 条「Telegram 收消息轮询失败：」——后面

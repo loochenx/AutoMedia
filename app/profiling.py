@@ -88,7 +88,7 @@ class _Timer:
             "maxSeconds": round(self.maximum, 4),
             "buckets": {
                 label: value
-                for label, value in zip(_BUCKET_LABELS, self.buckets)
+                for label, value in zip(_BUCKET_LABELS, self.buckets, strict=False)
                 if value
             },
         }

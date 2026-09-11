@@ -1145,7 +1145,7 @@ def create_router(services: Any) -> APIRouter:
         except TransferAlreadySubmittedError as exc:
             raise redacted_http_error(409, exc) from None
         except KeyError:
-            raise HTTPException(404, "任务不存在")
+            raise HTTPException(404, "任务不存在") from None
         except ValueError as exc:
             raise redacted_http_error(409, exc) from None
 
@@ -1179,7 +1179,7 @@ def create_router(services: Any) -> APIRouter:
     @router.get("/tasks/{task_id}")
     async def task_detail(task_id: str):
         try: task = services.pipeline.store.get_task(task_id)
-        except KeyError: raise HTTPException(404, "任务不存在")
+        except KeyError: raise HTTPException(404, "任务不存在") from None
         return {**to_camel(task), "events": to_camel(services.pipeline.store.events(task_id)), "candidates": to_camel(services.pipeline.store.candidates(task_id))}
 
     @router.post("/tasks/{task_id}/retry")
@@ -1187,7 +1187,7 @@ def create_router(services: Any) -> APIRouter:
         try:
             task = to_camel(services.pipeline.store.retry(task_id))
             return {**task, "jobId": f"media:{task_id}"}
-        except KeyError: raise HTTPException(404, "任务不存在")
+        except KeyError: raise HTTPException(404, "任务不存在") from None
         except ValueError as exc: raise redacted_http_error(409, exc) from None
 
     @router.post("/tasks/batch-retry")
@@ -1279,7 +1279,7 @@ def create_router(services: Any) -> APIRouter:
     @router.post("/tasks/{task_id}/cancel")
     async def cancel_task(task_id: str):
         try: return to_camel(services.pipeline.store.cancel(task_id))
-        except KeyError: raise HTTPException(404, "任务不存在")
+        except KeyError: raise HTTPException(404, "任务不存在") from None
         except ValueError as exc: raise redacted_http_error(409, exc) from None
 
     @router.get("/tasks/{task_id}/candidates")
@@ -1300,7 +1300,7 @@ def create_router(services: Any) -> APIRouter:
         try:
             services.pipeline.store.get_task(task_id)
         except KeyError:
-            raise HTTPException(404, "任务不存在")
+            raise HTTPException(404, "任务不存在") from None
         candidates = services.pipeline.store.candidates(task_id, internal=True)[:100]
         if not candidates:
             return {"checked": 0, "candidates": []}
@@ -1354,7 +1354,7 @@ def create_router(services: Any) -> APIRouter:
         try:
             task = to_camel(services.pipeline.store.select_candidate(task_id, payload.candidateId, payload.force))
             return {**task, "jobId": f"media:{task_id}"}
-        except KeyError: raise HTTPException(404, "任务或候选资源不存在")
+        except KeyError: raise HTTPException(404, "任务或候选资源不存在") from None
         except ValueError as exc: raise redacted_http_error(409, exc) from None
 
     def _operation_or_404(operation_id: str) -> Operation:
