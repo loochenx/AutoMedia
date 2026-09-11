@@ -29,7 +29,7 @@
   - 删 `tests/test_pan115_clients.py` 的 `FakeOpenListHTTP` 与 `test_openlist_surface_and_factory`
   - 验收：`kind=openlist` 的请求返回 4xx 不是 500（补一条测试）；`grep -ri openlist app tests` 为零
   - 不写迁移
-- [ ] 1.2 `update_subscription` 显式 null（`app/routes/product.py` 的 `PUT /subscriptions/{id}`）
+- [x] 1.2 `update_subscription` 显式 null（新建与更新两个模型都加了范围校验：全仓没有合法流程会发 `startEpisode: 0` 或负 season）（`app/routes/product.py` 的 `PUT /subscriptions/{id}`）
   - 显式 `null` 的字段按「没传」处理
   - `season`、`startEpisode` 加范围校验，下限对齐新建订阅接口；新建接口也没有就两边一起加
   - 验收：`{"enabled": null}`、`{"season": null}` 各一条测试，返回 200 且库里值不变；越界返回 422

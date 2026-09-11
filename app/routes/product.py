@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 from croniter import croniter
 from fastapi import APIRouter, HTTPException, Query, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.api_utils import public_poster_url, tmdb_poster_path, to_camel
 from app.domain import (
@@ -301,22 +301,23 @@ class SubscriptionCreate(BaseModel):
     title: str
     originalTitle: Optional[str] = None
     tmdbId: int
-    season: Optional[int] = None
+    # 0 是特别篇，负数没有意义。
+    season: Optional[int] = Field(default=None, ge=0)
     kind: str
     category: Optional[str] = None
     aliases: str = ""
     posterPath: Optional[str] = None
     releaseDate: Optional[str] = None
     firstAirDate: Optional[str] = None
-    startEpisode: int = 1
+    startEpisode: int = Field(default=1, ge=1)
     resolution: Optional[str] = None
     quality: Optional[str] = None
 
 
 class SubscriptionUpdate(BaseModel):
     enabled: Optional[bool] = None
-    season: Optional[int] = None
-    startEpisode: Optional[int] = None
+    season: Optional[int] = Field(default=None, ge=0)
+    startEpisode: Optional[int] = Field(default=None, ge=1)
     category: Optional[str] = None
     aliases: Optional[str] = None
     resolution: Optional[str] = None
@@ -775,7 +776,8 @@ def create_router(services: Any) -> APIRouter:
         current = next((item for item in services.db_subscription_repo.fetch_all(True) if item["id"] == subscription_id), None)
         if not current:
             raise HTTPException(404, "订阅不存在")
-        values = payload.model_dump(exclude_unset=True)
+        # 显式传 null 按「没传」处理：enabled 是 NOT NULL，其余列写 NULL 只会抹掉已有值。
+        values = payload.model_dump(exclude_unset=True, exclude_none=True)
         mapping = {"startEpisode": "start_episode"}
         _validate_preferences(values.get("resolution"), values.get("quality"))
         with services.db_conn:

@@ -434,6 +434,70 @@ def test_subscription_resource_job_and_mapping_api_lifecycle(monkeypatch):
         client.__exit__(None, None, None)
 
 
+def test_update_subscription_ignores_explicit_null_and_validates_range(monkeypatch):
+    """PUT 传显式 null 等于没传，不该把已有值抹掉，也不该把 int(None) 炸成 500。"""
+    client, headers = _client(monkeypatch)
+    tmdb_id = int(uuid.uuid4().int % 1_000_000_000)
+    try:
+        created = client.post(
+            "/api/v1/subscriptions",
+            headers=headers,
+            json={"title": "范围校验用剧集", "tmdbId": tmdb_id, "kind": "tv", "season": 2},
+        )
+        assert created.status_code == 200
+        subscription_id = created.json()["id"]
+
+        assert client.put(
+            f"/api/v1/subscriptions/{subscription_id}",
+            headers=headers,
+            json={"enabled": False},
+        ).status_code == 200
+        assert client.put(
+            f"/api/v1/subscriptions/{subscription_id}",
+            headers=headers,
+            json={"enabled": None},
+        ).status_code == 200
+        row = main.services.db_conn.execute(
+            "SELECT enabled, season FROM subscription WHERE id = ?", (subscription_id,)
+        ).fetchone()
+        assert row["enabled"] == 0
+        assert row["season"] == 2
+
+        assert client.put(
+            f"/api/v1/subscriptions/{subscription_id}",
+            headers=headers,
+            json={"season": None},
+        ).status_code == 200
+        row = main.services.db_conn.execute(
+            "SELECT season FROM subscription WHERE id = ?", (subscription_id,)
+        ).fetchone()
+        assert row["season"] == 2
+
+        assert client.put(
+            f"/api/v1/subscriptions/{subscription_id}",
+            headers=headers,
+            json={"season": -1},
+        ).status_code == 422
+        assert client.put(
+            f"/api/v1/subscriptions/{subscription_id}",
+            headers=headers,
+            json={"startEpisode": 0},
+        ).status_code == 422
+
+        assert client.post(
+            "/api/v1/subscriptions",
+            headers=headers,
+            json={
+                "title": "起始集数越界",
+                "tmdbId": tmdb_id + 1,
+                "kind": "tv",
+                "startEpisode": 0,
+            },
+        ).status_code == 422
+    finally:
+        client.__exit__(None, None, None)
+
+
 def test_library_tv_can_start_follow_subscription(monkeypatch):
     client, headers = _client(monkeypatch)
     tmdb_id = int(uuid.uuid4().int % 1_000_000_000)
