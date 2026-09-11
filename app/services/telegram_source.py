@@ -62,6 +62,20 @@ URL_ACCESS_RE = re.compile(
 RECENT_INDEX_BATCH_SIZE = 100
 RECENT_INDEX_PAGE_DELAY_SECONDS = 2
 CHANNEL_ENTITY_CACHE_SECONDS = 600
+# 增量同步多久轮一次。最初是 10 分钟，实测太密：近 7 天 2629 次增量同步里只有
+# 100 次（3%）真收到了新资源，其余每一次都照付一遍解频道实体、抢 Telegram 锁
+# 和收尾入库的开销——一天 432 轮，光 ``lock.telegram`` 就占住约 300 秒。1 小时
+# 把这笔开销砍到六分之一，同时让最忙那个频道的峰值小时刚好关在单轮里。
+INCREMENTAL_SYNC_INTERVAL = timedelta(hours=1)
+# 一轮增量同步最多读多少条。**间隔一拉长这个数就必须跟着涨**：最忙的那个频道
+# 日产 9546 条消息，500 条的老上限在 10 分钟一轮时就已经撞满过 14 次；改成一
+# 小时一轮，单轮就得独自吞下一整个小时的产量，而峰值小时是 3006 条。
+#
+# 所以 5000 按的是**峰值**不是日均——给更凶的突发留四成余量。一轮真读满 5000
+# 条约要 3 分钟，其中 100 秒是每 100 条一次的限速退避（那是在等不是在卡），
+# 对 telegram_sync_job 十分钟的租约还有余量。
+INCREMENTAL_SYNC_LIMIT = 5000
+BACKFILL_SYNC_LIMIT = 1000
 # A transient Telegram/proxy outage must not permanently disable a channel.
 # Keep retries sparse so a broken proxy does not create a request storm.
 TELEGRAM_SYNC_RETRY_DELAYS_SECONDS = (300, 900, 1800, 3600, 21600)
@@ -708,7 +722,7 @@ class TelegramSourceService:
                 (
                     job_id, row["id"], mode, 20 if mode == "backfill" else 50,
                     iso(utcnow() - timedelta(days=30)) if mode == "backfill" else None,
-                    1000 if mode == "backfill" else 500,
+                    BACKFILL_SYNC_LIMIT if mode == "backfill" else INCREMENTAL_SYNC_LIMIT,
                     now, now, now,
                 ),
             )
@@ -815,7 +829,7 @@ class TelegramSourceService:
         return bool(changed)
 
     def enqueue_due_incremental(self) -> int:
-        cutoff = iso(utcnow() - timedelta(minutes=10))
+        cutoff = iso(utcnow() - INCREMENTAL_SYNC_INTERVAL)
         rows = self.conn.execute(
             """SELECT id FROM telegram_channel
                WHERE enabled = 1 AND access_state IN ('available', 'retrying')

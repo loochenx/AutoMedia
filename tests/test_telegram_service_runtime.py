@@ -9,8 +9,13 @@ import pytest
 from app.config import AppPaths, CredentialStore
 from app.db import Database
 from app.profiling import TIMINGS
+from app.pipeline_store import iso, utcnow
 from app.resource_catalog import ResourceCatalog
-from app.services.telegram_source import EncryptedTelegramSession, TelegramSourceService
+from app.services.telegram_source import (
+    INCREMENTAL_SYNC_INTERVAL,
+    EncryptedTelegramSession,
+    TelegramSourceService,
+)
 
 
 def telegram_service(monkeypatch, tmp_path):
@@ -988,4 +993,50 @@ def test_a_sync_round_is_measured_piece_by_piece(monkeypatch, tmp_path):
     assert conn.execute(
         "SELECT last_message_id FROM telegram_channel WHERE id = ?", (channel["id"],)
     ).fetchone()["last_message_id"] == 12
+    conn.close()
+
+
+def test_a_channel_synced_within_the_interval_is_not_due_again(monkeypatch, tmp_path):
+    """一小时才轮一次，中途不该再排。
+
+    10 分钟一轮太密：近 7 天 2629 次增量同步里只有 100 次（3%）真收到了新资源，
+    其余每一次都照付一遍解频道实体、抢 Telegram 锁和收尾入库的开销。
+    """
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    client = FakeTelegramClient()
+    service.upsert_channels([service._channel_preview(client.entity, "available")])
+    channel = service.channels()[0]
+
+    def synced_ago(**delta):
+        with conn:
+            conn.execute(
+                "UPDATE telegram_channel SET last_synced_at = ? WHERE id = ?",
+                (iso(utcnow() - timedelta(**delta)), channel["id"]),
+            )
+        for row in conn.execute(
+            "SELECT id FROM telegram_sync_job WHERE state IN ('pending','running')"
+        ).fetchall():
+            with conn:
+                conn.execute(
+                    "UPDATE telegram_sync_job SET state = 'completed' WHERE id = ?",
+                    (row["id"],),
+                )
+
+    synced_ago(minutes=20)
+    assert service.enqueue_due_incremental() == 0
+    synced_ago(minutes=50)
+    assert service.enqueue_due_incremental() == 0
+    synced_ago(hours=2)
+    assert service.enqueue_due_incremental() == 1
+
+    # 间隔一拉长，一轮能读的条数就得跟着够，不然积压只增不减。最忙的频道日产约
+    # 9546 条消息、峰值小时 3006 条——一小时一轮意味着单轮要独自吞下一整个小时
+    # 的产量，所以上限按峰值算，不是按日均算。
+    limit = conn.execute(
+        """SELECT limit_count FROM telegram_sync_job
+           WHERE state = 'pending' ORDER BY created_at DESC LIMIT 1"""
+    ).fetchone()["limit_count"]
+    rounds_per_day = timedelta(days=1) / INCREMENTAL_SYNC_INTERVAL
+    assert limit > 3006
+    assert limit * rounds_per_day > 9546
     conn.close()

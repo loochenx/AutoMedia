@@ -54,6 +54,7 @@ from app.services.season_alias import (
 )
 from app.services.share_pick import coverage_from_names, names_work
 from app.services.strm import atomic_write_text, build_strm_url
+from app.services.telegram_source import INCREMENTAL_SYNC_INTERVAL
 
 
 logger = logging.getLogger("pipeline")
@@ -376,7 +377,7 @@ class PipelineEngine:
             if self.telegram_source:
                 try:
                     if self.job_center:
-                        cutoff = iso(utcnow() - timedelta(minutes=10))
+                        cutoff = iso(utcnow() - INCREMENTAL_SYNC_INTERVAL)
                         due_channels = self.conn.execute(
                             """SELECT id FROM telegram_channel
                                WHERE enabled = 1 AND access_state IN ('available', 'retrying')
