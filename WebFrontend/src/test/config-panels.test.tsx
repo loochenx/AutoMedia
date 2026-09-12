@@ -4,7 +4,7 @@ import { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { Emby, TelegramChannels } from "../pages/configServices";
+import { Emby, TelegramChannels, jobStatusInterval } from "../pages/configServices";
 
 function response(payload: unknown) {
   return new Response(JSON.stringify(payload), {
@@ -194,5 +194,42 @@ describe("Telegram 频道面板", () => {
   it("六位数分位，不用一位一位数", async () => {
     renderPanel(<TelegramChannels />, indexed);
     expect(await screen.findByText(/92,748 条/)).toBeInTheDocument();
+  });
+});
+
+// 三个进度端点闲着也每 3 秒问一次，而后端算那两个计数要重扫 resource_origin。
+// 档位判断是纯函数，单独钉住——用假时钟跑轮询本身只会得到一个会偶发的测试。
+describe("索引进度的轮询间隔", () => {
+  const visible = (hidden: boolean) =>
+    vi.spyOn(document, "hidden", "get").mockReturnValue(hidden);
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("页面藏起来就完全不问", () => {
+    visible(true);
+    expect(jobStatusInterval("running")).toBe(false);
+    expect(jobStatusInterval("idle")).toBe(false);
+  });
+
+  it("作业停着退到 30 秒", () => {
+    visible(false);
+    for (const state of ["idle", "succeeded", "failed", "cancelled", "completed"]) {
+      expect(jobStatusInterval(state)).toBe(30_000);
+    }
+  });
+
+  it("作业在跑保持 3 秒", () => {
+    visible(false);
+    for (const state of ["queued", "running", "waiting_user", "waiting_resource", "waiting_retry"]) {
+      expect(jobStatusInterval(state)).toBe(3000);
+    }
+  });
+
+  it("认不出来的状态按在跑算，不让进度停在旧数字上", () => {
+    visible(false);
+    expect(jobStatusInterval(undefined)).toBe(3000);
+    expect(jobStatusInterval("")).toBe(3000);
+    expect(jobStatusInterval("pending")).toBe(3000);
+    expect(jobStatusInterval("某个以后才加的状态")).toBe(3000);
   });
 });

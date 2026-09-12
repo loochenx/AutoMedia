@@ -10,6 +10,21 @@ import type {
 } from "../types";
 import { operationName } from "../uiLabels";
 
+// 索引、补录、复核都只在「计划与维护」里触发，这个页签纯看进度。三个作业闲着的
+// 时候仍然每 3 秒问一次，代价不止一个 HTTP 往返——两个访问码端点为了算出页面上
+// 那两个计数，每次都要重扫一遍 resource_origin，而且是逐行的子查询。跑起来了再
+// 回到 3 秒，停下来就退到 30 秒。
+const JOB_STATUS_IDLE_STATES = new Set([
+  "idle", "succeeded", "failed", "cancelled", "completed",
+]);
+
+// 认不出来的状态一律按「在跑」算。慢档下作业开始最多要等 30 秒才显出来，宁可多
+// 问几次，也不要让进度停在旧数字上——这个页面是只读的，读者没有别的办法催它。
+export function jobStatusInterval(state?: string): number | false {
+  if (document.hidden) return false;
+  return state && JOB_STATUS_IDLE_STATES.has(state) ? 30_000 : 3000;
+}
+
 function indexStateLabel(value?: string) {
   return ({
     pending: "排队中",
@@ -615,9 +630,9 @@ export function TelegramChannels() {
   const confirmation = useConfirm();
   const { account, authorized } = useTelegramAccount();
   const channels = useQuery({ queryKey: ["telegram-channels"], queryFn: () => api<TelegramChannel[]>("/api/v1/telegram/channels"), enabled: authorized });
-  const recentIndex = useQuery({ queryKey: ["telegram-recent-index"], queryFn: () => api<TelegramRecentIndexStatus>("/api/v1/telegram/index/status"), enabled: authorized, refetchInterval: () => document.hidden ? false : 3000 });
-  const accessCodeBackfill = useQuery({ queryKey: ["telegram-access-codes"], queryFn: () => api<TelegramAccessCodeBackfillStatus>("/api/v1/telegram/access-codes/status"), enabled: authorized, refetchInterval: () => document.hidden ? false : 3000 });
-  const accessCodeReconcile = useQuery({ queryKey: ["telegram-access-code-reconcile"], queryFn: () => api<TelegramAccessCodeReconcileStatus>("/api/v1/telegram/access-codes/reconcile/status"), enabled: authorized, refetchInterval: () => document.hidden ? false : 3000 });
+  const recentIndex = useQuery({ queryKey: ["telegram-recent-index"], queryFn: () => api<TelegramRecentIndexStatus>("/api/v1/telegram/index/status"), enabled: authorized, refetchInterval: (query) => jobStatusInterval(query.state.data?.state) });
+  const accessCodeBackfill = useQuery({ queryKey: ["telegram-access-codes"], queryFn: () => api<TelegramAccessCodeBackfillStatus>("/api/v1/telegram/access-codes/status"), enabled: authorized, refetchInterval: (query) => jobStatusInterval(query.state.data?.state) });
+  const accessCodeReconcile = useQuery({ queryKey: ["telegram-access-code-reconcile"], queryFn: () => api<TelegramAccessCodeReconcileStatus>("/api/v1/telegram/access-codes/reconcile/status"), enabled: authorized, refetchInterval: (query) => jobStatusInterval(query.state.data?.state) });
   const [addingChannel, setAddingChannel] = useState(false);
   const channelStateLabels: Record<string, string> = { available: "正常", retrying: "重试中", error: "异常" };
   const channelHealthLabels: Record<string, string> = { ok: "频道正常", retrying: "频道重试中", error: "频道同步异常" };
