@@ -108,10 +108,12 @@
 
 顺带看到的，都没动：`/data` 下 `mediaauto.db`、`mediavault.db`、`mediaz.db` 是 7–8 月留下的 0 字节空文件（当前库是 `mediaauto.sqlite`，见 `app/config.py:101`）；另有两个旧备份 `backup-pre-v44-20260824` 158MB 与 `pre-library-candidate-hotfix-20260723` 1.8MB。
 
-## 计划外发现：访问码两个 status 端点的 N+1
+## 计划外发现：访问码两个 status 端点的 N+1 —— 实测后决定不改
 
-档 A 查轮询成本时挖出来的，**本轮未修**，另开任务。
+档 A 查轮询成本时挖出来的。形状确实是 N+1：`access_code_backfill_status()` 与 `access_code_reconcile_status()`（`app/services/telegram_source.py:1951`、`:1987`）为了返回页面上的两个计数，每次都无条件调 `*_candidates()`——扫 `resource_origin JOIN resource_item`，再对每一行发一条子查询取 telegram 消息；`reconcile` 分组出来的 `items` 在 status 里一行都没用上。
 
-`access_code_backfill_status()` 与 `access_code_reconcile_status()`（`app/services/telegram_source.py:1951`、`:1987`）为了返回页面上的两个计数，每次都无条件调 `*_candidates()`：全表扫 `resource_origin JOIN resource_item`，再**对每一行发一条子查询**取 telegram 消息。`reconcile` 那边扫的是全部 enabled 的 telegram origin，分组出来的 `items` 在 status 里一行都没用上。
+**2026-09-12 生产实测（只读）推翻了动手的理由**：`telegram_message` 只有 2128 行，扫出 2264 条 origin，主查询 17.2ms，2264 次子查询合计 **24.5ms**（每次约 11 微秒的索引点查），全程约 42ms。小表上的点查便宜到这个程度，N 次加起来还不到主查询的一半。
 
-改法是给 status 单独走 `COUNT`，不要复用 candidates 的完整构建。档 A 把调用频率降了 10 倍，但没动这个成本本身。
+档 A 之后这条路径是每 30 秒花 42ms。改成单独 `COUNT` 能省下大部分，但两个计数的语义（metadata 缺失时的兜底值）要原样重现，`messageCount` 还牵涉 `source_url` 解析那条分支，漂移风险不抵这点收益。**结论：不改。**
+
+副产物：实测里 2264 行 **全部**经 metadata 的 `telegramMessageId` 命中，`source_url` fallback 分支命中 0 次。它是防御性兜底，留着；但真要重写这段逻辑时，别把它当成热路径去优化。
