@@ -47,7 +47,13 @@ from app.services.pan115 import (
     Pan115ShareUncertainError,
     Pan115DirectoryError,
 )
-from app.services.pan115_guard import Pan115CircuitOpenError, Pan115CredentialError
+from app.services.pan115_guard import (
+    Pan115CircuitOpenError,
+    Pan115CredentialError,
+    Pan115PermanentError,
+    Pan115TransientError,
+    safe_error_text,
+)
 from app.services.pipeline_transfer import (
     TransferStage,
     TempSnapshot,
@@ -225,6 +231,19 @@ class PipelineEngine:
                 self.store.fail(
                     task["id"], self._stage(current["state"]), "non_retryable_error",
                     str(exc), False, self._resume_state(current["state"]),
+                )
+            elif isinstance(exc, Pan115PermanentError):
+                # 115 已经把话说死了：同一个请求再发一次还是同一个回答。排一轮
+                # 5/15/60 分钟的自动重试只是把那句话推迟一小时再听一遍，中间
+                # 这条任务一直占着位子。直接落 failed，但 retryable 留着——换源
+                # 或者改完配置之后，手动重试这条路仍然是通的。
+                self.store.fail(
+                    task["id"], self._stage(current["state"]), exc.code,
+                    safe_error_text(exc), True, self._resume_state(current["state"]),
+                )
+            elif isinstance(exc, Pan115TransientError):
+                self._schedule_business_retry(
+                    current, safe_error_text(exc), "provider_unavailable",
                 )
             elif isinstance(exc, Pan115DirectoryError):
                 self._schedule_business_retry(current, str(exc), exc.code)

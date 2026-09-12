@@ -23,11 +23,13 @@ from app.services.organizer import VIDEO_EXTENSIONS
 from app.services.pan115 import (
     Pan115AccessCodeError,
     Pan115Client,
+    Pan115OfflineRejectedError,
     Pan115ShareInvalidError,
     Pan115ShareNotReceivableError,
     Pan115ShareReceiveRejectedError,
     Pan115ShareUncertainError,
 )
+from app.services.pan115_guard import Pan115PermanentError, safe_error_text
 from app.services.pansou import PansouSearchError
 
 if TYPE_CHECKING:
@@ -324,6 +326,23 @@ class TransferStage:
                     True, TaskState.PENDING_TRANSFER,
                 )
                 return
+            except Pan115OfflineRejectedError as exc:
+                # 提交那一步就被拒了，而且 115 给的码含义明确。这条不能写
+                # 「可重新提交」：同一条链接再交一次，回答一个字都不会变。
+                detail = str(exc)
+                self.store.update_transfer(
+                    transfer["id"], state="failed",
+                    failure_code="offline_link_rejected",
+                    receive_phase="failed",
+                    provider_code=exc.provider_code,
+                    provider_message=detail,
+                    provider_terminal_at=iso(),
+                )
+                self.store.fail(
+                    task["id"], "transfer", "offline_link_rejected", detail,
+                    True, TaskState.PENDING_SEARCH,
+                )
+                return
             except Pan115ShareUncertainError as exc:
                 offline = transfer_type_for_url(candidate.get("transfer_url") or candidate.get("url") or "") in {"ed2k", "magnet"}
                 self.store.update_transfer(
@@ -339,6 +358,23 @@ class TransferStage:
                     task["id"], "transfer", "offline_unconfirmed" if offline else "share_unavailable_uncertain",
                     ("115 离线任务未确认，可重新提交；" if offline else
                      "115 未明确确认分享失效，资源已标记为疑似失效，可重新检测或重试；") + f"{exc}",
+                    True, TaskState.PENDING_SEARCH,
+                )
+                return
+            except Pan115PermanentError as exc:
+                # 115 直接拒了这次请求（4xx）。转存记录必须跟着落地：留在
+                # submitting 上的话，之后每一轮确认都在等一个永远不会来的回执，
+                # 直到超时才收场。
+                detail = safe_error_text(exc)
+                self.store.update_transfer(
+                    transfer["id"], state="failed",
+                    failure_code=exc.code,
+                    receive_phase="failed",
+                    provider_message=detail,
+                    provider_terminal_at=iso(),
+                )
+                self.store.fail(
+                    task["id"], "transfer", exc.code, detail,
                     True, TaskState.PENDING_SEARCH,
                 )
                 return

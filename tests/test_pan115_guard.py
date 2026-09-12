@@ -10,7 +10,13 @@ from app.services.pan115 import (
     Pan115AccessCodeError, Pan115Client, Pan115ShareInvalidError,
     Pan115ShareUncertainError,
 )
-from app.services.pan115_guard import Pan115CircuitOpenError, Pan115RequestCoordinator
+from app.services.pan115_guard import (
+    Pan115CircuitOpenError,
+    Pan115PermanentError,
+    Pan115RequestCoordinator,
+    Pan115TransientError,
+    safe_error_text,
+)
 
 
 def database(tmp_path):
@@ -262,3 +268,168 @@ def test_read_only_share_validation_uses_guarded_snap_endpoint(monkeypatch):
     assert captured["kind"] == "read"
     assert captured["priority"] == 10
     assert captured["params"]["receive_code"] == "2468"
+
+
+def _fake_sleep_patch(monkeypatch):
+    """退避是真的会等 5 秒和 15 秒的，测试里只关心它等了没有。"""
+    slept = []
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr("app.services.pan115_guard.asyncio.sleep", fake_sleep)
+    return slept
+
+
+def test_server_errors_retry_and_never_reach_the_cache(tmp_path, monkeypatch):
+    """5xx 要重试，而且失败的那份响应绝不能留在缓存里。
+
+    改动之前 5xx 从协调器看是「成功」：它被原样写进缓存，接下来一整个 TTL 里
+    每一次重试都直接拿到那份 5xx——用户连点几次重试，看到的是同一条错误，
+    因为压根没有发出第二个请求。
+    """
+    slept = _fake_sleep_patch(monkeypatch)
+
+    async def scenario():
+        coordinator = Pan115RequestCoordinator("drive-5xx", database(tmp_path))
+        request = httpx.Request("GET", "https://webapi.115.com/files?pickcode=secret")
+        calls = {"count": 0}
+
+        async def operation():
+            calls["count"] += 1
+            return httpx.Response(503, request=request, text="server busy")
+
+        with pytest.raises(Pan115TransientError) as caught:
+            await coordinator.execute(operation, cache_key="list:9", cache_ttl=120)
+        # 三次尝试之后才放弃，而不是第一次就抛。
+        assert calls["count"] == 3
+        assert "list:9" not in coordinator.cache
+
+        # 缓存没被毒住：紧接着的一次请求是真的打出去的。
+        async def recovered():
+            calls["count"] += 1
+            return httpx.Response(200, request=request, json={"state": True})
+
+        again = await coordinator.execute(recovered, cache_key="list:9", cache_ttl=120)
+        assert again.status_code == 200
+        assert calls["count"] == 4
+        await coordinator.close()
+        return caught.value
+
+    error = asyncio.run(scenario())
+    assert error.status_code == 503
+    # 端点留了下来，query 没有——那里面有 pickcode。
+    assert error.endpoint == "webapi.115.com/files"
+    assert "pickcode" not in safe_error_text(error)
+    assert slept  # 两次退避确实等过
+
+
+def test_client_errors_fail_immediately_and_carry_no_url(tmp_path, monkeypatch):
+    """404 不该占用重试额度，也不该把整条 URL 带进错误文本。"""
+    _fake_sleep_patch(monkeypatch)
+
+    async def scenario():
+        coordinator = Pan115RequestCoordinator("drive-4xx", database(tmp_path))
+        request = httpx.Request("POST", "https://proapi.115.com/files/delete?uid=42")
+        calls = {"count": 0}
+
+        async def operation():
+            calls["count"] += 1
+            return httpx.Response(404, request=request, text="not found")
+
+        with pytest.raises(Pan115PermanentError) as caught:
+            await coordinator.execute(operation, cache_key="delete:1", cache_ttl=60)
+        assert calls["count"] == 1, "确定性错误重试多少次都是同一个回答"
+        assert "delete:1" not in coordinator.cache
+        await coordinator.close()
+        return caught.value
+
+    error = asyncio.run(scenario())
+    assert error.status_code == 404
+    assert error.code == "provider_rejected"
+    text = safe_error_text(error)
+    assert "uid=42" not in text and "http" not in text
+    assert "404" in text
+
+
+def test_circuit_duration_takes_the_longer_of_ours_and_115s(tmp_path):
+    """115 说要等更久就听它的，说可以早点回来则不听。"""
+
+    async def scenario(retry_after, drive):
+        coordinator = Pan115RequestCoordinator(drive, database(tmp_path))
+        request = httpx.Request("GET", "https://webapi.115.com/files")
+        response = httpx.Response(
+            429, request=request, text="请求频繁",
+            headers={"Retry-After": retry_after},
+        )
+        with pytest.raises(Pan115CircuitOpenError) as caught:
+            await coordinator.execute(lambda: asyncio.sleep(0, result=response))
+        await coordinator.close()
+        return caught.value.retry_after
+
+    # 115 要求 2 小时，比我们默认的 30 分钟长：按 115 的来。
+    assert asyncio.run(scenario("7200", "drive-longer")) >= 7200
+    # 115 只要求 60 秒：熔断下限是我们对账号安全的判断，不让它调低。
+    assert 1700 <= asyncio.run(scenario("60", "drive-shorter")) <= 1800
+
+
+def test_a_retry_after_on_a_5xx_is_not_a_risk_signal(tmp_path, monkeypatch):
+    """带 Retry-After 的 503 是网关在抽风，不是 115 在风控。
+
+    原来的判定是「405/429 **或者** 带 Retry-After」就算风控，于是一次网关
+    超时就能换来 30 分钟熔断，把整个账号停在那儿。
+    """
+    _fake_sleep_patch(monkeypatch)
+    connection = database(tmp_path)
+
+    async def scenario():
+        coordinator = Pan115RequestCoordinator("drive-503-hint", connection)
+        request = httpx.Request("GET", "https://webapi.115.com/files")
+
+        async def operation():
+            return httpx.Response(
+                503, request=request, text="upstream busy",
+                headers={"Retry-After": "30"},
+            )
+
+        with pytest.raises(Pan115TransientError):
+            await coordinator.execute(operation)
+        assert coordinator.retry_after() == 0, "不该熔断"
+        assert coordinator.risk_count == 0
+        await coordinator.close()
+
+    asyncio.run(scenario())
+    row = connection.execute(
+        "SELECT circuit_state FROM pan115_runtime_state WHERE drive_id = ?",
+        ("drive-503-hint",),
+    ).fetchone()
+    assert row["circuit_state"] == "closed"
+
+
+def test_business_failures_stay_out_of_the_cache(tmp_path):
+    """HTTP 200 + ``state: false`` 是失败，缓存它等于把失败钉死一整个 TTL。"""
+
+    async def scenario():
+        coordinator = Pan115RequestCoordinator("drive-business", database(tmp_path))
+        request = httpx.Request("GET", "https://webapi.115.com/files")
+        calls = {"count": 0}
+        payloads = iter([{"state": False, "error": "操作失败"}, {"state": True, "data": []}])
+
+        async def operation():
+            calls["count"] += 1
+            return httpx.Response(200, request=request, json=next(payloads))
+
+        predicate = Pan115Client._cacheable_business_response
+        first = await coordinator.execute(
+            operation, cache_key="list:7", cache_ttl=110, cache_predicate=predicate,
+        )
+        second = await coordinator.execute(
+            operation, cache_key="list:7", cache_ttl=110, cache_predicate=predicate,
+        )
+        await coordinator.close()
+        return first.json(), second.json(), calls["count"]
+
+    first, second, calls = asyncio.run(scenario())
+    assert first["state"] is False
+    assert second["state"] is True, "第二次是真的重新问了一遍"
+    assert calls == 2

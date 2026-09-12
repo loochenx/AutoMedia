@@ -30,7 +30,12 @@ from app.services.pan115 import (
     Pan115ShareReceiveRejectedError,
     Pan115ShareUncertainError,
 )
-from app.services.pan115_guard import Pan115CircuitOpenError, Pan115CredentialError
+from app.services.pan115_guard import (
+    Pan115CircuitOpenError,
+    Pan115CredentialError,
+    Pan115PermanentError,
+    Pan115TransientError,
+)
 from app.services.pansou import PansouSearchEngine, PansouSearchError, ResourceHit
 import app.services.pipeline as pipeline_module
 from app.services.pipeline import PipelineEngine, next_local_cron, parse_iso
@@ -5687,4 +5692,128 @@ def test_resource_classification_is_timed_as_one_synchronous_block(tmp_path, mon
     # 这正是它贵的原因，采样得能看出「贵在按订阅数摊开」。
     assert counted["classify.match"] == 2
     assert counted["classify.seasons"] == 2
+    conn.close()
+
+
+def test_worker_loop_fails_fast_when_115_has_already_said_no(tmp_path):
+    """115 明确拒绝过的请求，不该再排一轮 5/15/60 分钟的自动重试。
+
+    那三轮只是把同一句话推迟一小时再听一遍，中间这条任务一直占着位子，而
+    时间线上是三条「将在 N 分钟后自动重试」——看起来系统在努力，其实一次
+    都没换过做法。``retryable`` 仍然留着：换源或者改完配置之后，手动重试这
+    条路要是通的。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("worker-permanent")
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 0, 0)
+
+    async def fake_process(acquired):
+        engine.store.transition(acquired["id"], TaskState.SEARCHING, "search", "测试")
+        engine.closed = True
+        raise Pan115PermanentError(
+            "115 拒绝了这次请求（HTTP 404）",
+            status_code=404,
+            endpoint="proapi.115.com/files/delete",
+        )
+
+    engine.process = fake_process
+    asyncio.run(engine._worker_loop())
+
+    updated = engine.store.get_task(task["id"])
+    assert updated["state"] == TaskState.FAILED.value
+    assert updated["failure_code"] == "provider_rejected"
+    assert updated["retryable"] == 1, "手动重试的入口要留着"
+    assert updated["attempt_count"] == 0, "没有排过自动重试"
+    # 端点留下来了，整条 URL 没有——query 里带着 pickcode。
+    assert "proapi.115.com/files/delete" in updated["failure_detail"]
+    assert "http" not in updated["failure_detail"]
+    conn.close()
+
+
+def test_worker_loop_retries_when_115s_own_server_is_the_problem(tmp_path):
+    """5xx 是另一回事：115 那边现在不行，等一会儿再来是有意义的。"""
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("worker-transient")
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 0, 0)
+
+    async def fake_process(acquired):
+        engine.store.transition(acquired["id"], TaskState.SEARCHING, "search", "测试")
+        engine.closed = True
+        raise Pan115TransientError(
+            "115 服务端暂时不可用（HTTP 502）",
+            status_code=502,
+            endpoint="webapi.115.com/files",
+        )
+
+    engine.process = fake_process
+    asyncio.run(engine._worker_loop())
+
+    updated = engine.store.get_task(task["id"])
+    assert updated["state"] == TaskState.PENDING_SEARCH.value
+    assert updated["attempt_count"] == 1
+    assert updated["next_run_at"]
+    assert "provider_unavailable" in engine.store.last_event_detail(task["id"])
+    conn.close()
+
+
+def test_a_rejected_submission_lands_the_transfer_record_too(tmp_path, monkeypatch):
+    """115 在提交这一步拒了，转存记录不能留在 submitting 上。
+
+    留着的话，之后每一轮确认都在等一个永远不会来的回执，要一直耗到确认超时
+    才收场——而 115 早就把话说完了。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("transfer-permanent")
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou", subscription["title"],
+        "https://115cdn.com/s/rejected-submit?password=1234",
+        source_key="pipeline:rejected", access_code="1234",
+    )
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    engine.resources.classify_for_subscription(stored)
+    task, _ = engine.store.create_task(stored, 0, 0)
+    asyncio.run(engine._search(engine.store.get_task(task["id"])))
+    candidate = engine.store.selected_candidate(task["id"])
+    assert candidate
+
+    monkeypatch.setattr(engine, "_pansou_check", AsyncMock(return_value={
+        candidate["url_hash"]: {
+            "state": "ok", "expires_at": iso(utcnow() + timedelta(hours=1)),
+        }
+    }))
+
+    async def rejected(*_args, **_kwargs):
+        raise Pan115PermanentError(
+            "115 拒绝了这次请求（HTTP 403）",
+            status_code=403,
+            endpoint="webapi.115.com/share/receive",
+        )
+
+    client = SimpleNamespace(
+        share_root_names=AsyncMock(return_value=[]),
+        ensure_dir_id=AsyncMock(return_value="incoming"),
+        list=AsyncMock(return_value=[]),
+        offload=rejected,
+    )
+    monkeypatch.setattr(
+        engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, client),
+    )
+    monkeypatch.setattr(
+        engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, client),
+    )
+    asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
+
+    updated = engine.store.get_task(task["id"])
+    assert updated["state"] == TaskState.FAILED.value
+    assert updated["failure_code"] == "provider_rejected"
+    transfer = engine.store.get_transfer(updated["transfer_job_id"])
+    assert transfer["state"] == "failed"
+    assert transfer["failure_code"] == "provider_rejected"
+    assert transfer["provider_terminal_at"]
     conn.close()

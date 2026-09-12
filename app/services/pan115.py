@@ -14,6 +14,9 @@ from app.services.pan115_guard import (
     Pan115CircuitOpenError,
     Pan115CredentialError,
     Pan115GuardRegistry,
+    Pan115PermanentError,
+    Pan115TransientError,
+    safe_error_text,
 )
 
 logger = logging.getLogger("pan115")
@@ -83,6 +86,39 @@ class Pan115ShareNotReceivableError(Pan115ShareUncertainError):
     def __init__(self, message: str, provider_code: Optional[str] = None):
         super().__init__(message)
         self.provider_code = provider_code
+
+
+# 115 说「文件不存在或已删除」时用的那几种措辞。这是一句终局的话：同一个
+# pickcode 再问一百次也是同一个答案，所以它要和「暂时取不到链接」分开——
+# 前者该让播放器停下来换片源，后者值得等一会儿再点一次。
+FILE_GONE_TOKENS = ("不存在", "已删除", "已被删除", "回收站")
+
+
+def _file_is_gone(message: str) -> bool:
+    return any(token in message for token in FILE_GONE_TOKENS)
+
+
+class Pan115FileGoneError(Pan115PermanentError):
+    """115 明确说这个文件没了。"""
+
+    def __init__(self, detail: str = "文件在 115 上不存在或已被删除"):
+        super().__init__(
+            detail,
+            status_code=404,
+            endpoint="proapi.115.com/app/chrome/downurl",
+            code="file_gone",
+        )
+
+
+class Pan115DirectLinkError(Pan115TransientError):
+    """取直链这一趟没成，但 115 没说文件没了——等一会儿再来是有意义的。"""
+
+    code = "direct_link_unavailable"
+
+    def __init__(self, detail: str):
+        super().__init__(
+            detail, endpoint="proapi.115.com/app/chrome/downurl",
+        )
 
 
 class Pan115DirectoryError(RuntimeError):
@@ -156,6 +192,21 @@ def safe_share_response_code(payload: Dict[str, Any]) -> Optional[str]:
 # submit this link a second time *because the first one is still there*.
 OFFLINE_DUPLICATE_CODES = {"10008"}
 OFFLINE_DUPLICATE_TEXT = "任务已存在"
+
+# 提交这一步就判死刑的码。10004 是链接本身不合法——生产上出现过一次，当时
+# 被归进「可重新提交」，照着提示重试一轮之后 115 的回答一个字都没变。只收
+# 确实见过的码：猜一个码的含义，比不认识它更危险。
+OFFLINE_PERMANENT_CODES = {
+    "10004": "链接格式不正确，或者 115 不接受这种链接",
+}
+
+
+class Pan115OfflineRejectedError(Pan115PermanentError):
+    """115 在提交这一步就拒了这条离线链接，换多少次提交都一样。"""
+
+    def __init__(self, message: str, provider_code: Optional[str] = None):
+        super().__init__(message, status_code=400, code="offline_link_rejected")
+        self.provider_code = provider_code
 
 
 def _adopt_existing_offline_task(
@@ -747,7 +798,11 @@ class Pan115Client:
             cache_ttl=cache_ttl,
             cache_predicate=cache_predicate,
         )
-        response.raise_for_status()
+        # HTTP 状态码在协调器里就分好类了（见 ``Pan115RequestCoordinator.
+        # _inspect_response``）：4xx 是 Pan115PermanentError，5xx 是
+        # Pan115TransientError 并且已经自己退避重试过。这里不再
+        # ``raise_for_status``——它抛的是裸 httpx 异常，文本带整条 URL，上层也
+        # 认不出该不该重试，正是这两件事让「重试」变成了白等。
         try:
             self.guard.inspect_payload(response.json())
         except json.JSONDecodeError:
@@ -785,6 +840,7 @@ class Pan115Client:
                 # served page 1 out of the cache and the walk would never end.
                 cache_key=f"list:{cid}:{offset}",
                 cache_ttl=110,
+                cache_predicate=self._cacheable_business_response,
             )
             try:
                 r = resp.json()
@@ -834,6 +890,7 @@ class Pan115Client:
             headers=headers,
             cache_key=f"folders:{cid}",
             cache_ttl=120,
+            cache_predicate=self._cacheable_business_response,
         )
         try:
             payload = resp.json()
@@ -897,6 +954,7 @@ class Pan115Client:
             headers=headers,
             cache_key=f"search:{query}",
             cache_ttl=60,
+            cache_predicate=self._cacheable_business_response,
         )
         payload = resp.json()
         if not isinstance(payload, dict):
@@ -962,16 +1020,26 @@ class Pan115Client:
         )
         r = resp.json()
         if not r.get("state") or not isinstance(r.get("data"), str):
-            raise Exception(f"115 direct link error: {r.get('error') or r.get('msg') or r.get('errno')}")
+            message = str(r.get("error") or r.get("msg") or "").strip()
+            if _file_is_gone(message):
+                raise Pan115FileGoneError()
+            # 没有文案时 errno 就是仅有的线索，留着它——它不是敏感信息，
+            # 而排查一条取不到的直链，靠的就是这个数字。
+            detail = message or (
+                f"错误码 {r['errno']}" if str(r.get("errno") or "").strip() else ""
+            )
+            raise Pan115DirectLinkError(
+                "115 没有返回可用的直链" + (f"：{detail}" if detail else "")
+            )
         try:
             payload = json.loads(pan115_cipher.decode(r["data"], key))
         except (ValueError, TypeError) as exc:
-            raise Exception("115 direct link response could not be decoded") from exc
+            raise Pan115DirectLinkError("115 返回的直链无法解密") from exc
         # The response is keyed by file id and holds exactly the one file asked for.
         entry = next(iter(payload.values()), None) if isinstance(payload, dict) else None
         url = entry.get("url", {}).get("url") if isinstance(entry, dict) else None
         if not url:
-            raise Exception("115 direct link missing URL in response")
+            raise Pan115DirectLinkError("115 的响应里没有直链地址")
         _store_direct_link(self.instance_id, pickcode, agent, url)
         return url
 
@@ -991,6 +1059,26 @@ class Pan115Client:
                     if directory_id and directory_id.lower() not in {"none", "null", "undefined"}:
                         return directory_id
         return None
+
+    @staticmethod
+    def _cacheable_business_response(response: httpx.Response) -> bool:
+        """只把 115 确认办成了的响应留在缓存里。
+
+        HTTP 200 不等于这次操作成功：115 惯用 200 + ``state: false`` 报业务
+        失败。把那种响应缓存下来，接下来一整个 TTL 内的每一次重试都不会真的
+        发请求，直接拿到同一份失败——用户在界面上连点几次「重试」，看到的是
+        一模一样的错误，因为根本没有重试发生。
+        """
+        try:
+            payload = response.json()
+        except (ValueError, TypeError):
+            return False
+        if not isinstance(payload, dict):
+            return False
+        state = payload.get("state")
+        # 少数端点（离线任务列表）成功时压根不带 state。没有这个字段就没有
+        # 「失败」的证据，按可缓存处理，行为和改动之前一致。
+        return True if state is None else state in (True, 1, "true", "1")
 
     @classmethod
     def _cacheable_directory_response(cls, response: httpx.Response) -> bool:
@@ -1193,6 +1281,7 @@ class Pan115Client:
             priority=12,
             cache_key=f"{endpoint}:{cache_key}",
             cache_ttl=60,
+            cache_predicate=self._cacheable_business_response,
         )
         payload = self._safe_json(response, "分享内容")
         if not isinstance(payload, dict) or not payload.get("state"):
@@ -1503,6 +1592,7 @@ class Pan115Client:
             priority=10,
             cache_key="receive-history",
             cache_ttl=30,
+            cache_predicate=self._cacheable_business_response,
         )
         try:
             payload = response.json()
@@ -1705,6 +1795,13 @@ class Pan115Client:
             message = normalized.get("providerMessage") or "115 未接受离线任务"
             adopted = _adopt_existing_offline_task(normalized, url, code, message)
             if adopted is None:
+                reason = OFFLINE_PERMANENT_CODES.get(str(code or "").strip())
+                if reason:
+                    raise Pan115OfflineRejectedError(
+                        f"115 不接受这条离线链接（错误码 {code}）：{reason}；"
+                        "重新提交同一条链接不会有别的结果，请换一个来源",
+                        provider_code=str(code),
+                    )
                 raise Pan115ShareUncertainError(
                     f"115 离线任务提交失败{f'（错误码 {code}）' if code else ''}：{message}"
                 )
@@ -1730,6 +1827,7 @@ class Pan115Client:
             params={"ac": "task_lists", "page": "1", "page_size": "100"},
             headers=self._browser_headers(), kind="read", priority=10,
             cache_key=f"offline-task:{task_id}", cache_ttl=30,
+            cache_predicate=self._cacheable_business_response,
         )
         try:
             payload = response.json()
@@ -1823,8 +1921,13 @@ class Pan115Client:
             return "invalid", None
         except Pan115CircuitOpenError:
             return "rate_limited", None
-        except (httpx.TimeoutException, httpx.NetworkError):
+        except (httpx.TimeoutException, httpx.NetworkError, Pan115TransientError):
+            # 5xx 和「连不上」是同一件事：115 那边现在不行，跟凭证没关系。
             return "network_error", None
+        except Pan115PermanentError as exc:
+            # 端点被 115 拿掉或改名时长这样。归 unknown 而不是 invalid：
+            # 这不是凭证的问题，报成 invalid 会把用户送去重新扫码。
+            return "unknown", f"http_{exc.status_code}"
         except Exception as exc:
             # Only retain a stable class/code in the capability record.
             code = safe_share_response_code(exc.args[0]) if exc.args and isinstance(exc.args[0], dict) else None
@@ -1905,11 +2008,12 @@ class Pan115Client:
             resp = await self._request(
                 "GET", "https://webapi.115.com/files/index_info", headers=headers,
                 timeout=5.0, priority=10, cache_key="ping", cache_ttl=60,
+                cache_predicate=self._cacheable_business_response,
             )
             r = resp.json()
             return r.get("state") in (True, 1)
-        except Exception as e:
-            logger.error(f"115 ping failed: {e}")
+        except Exception as exc:
+            logger.error("115 连通性探测失败：%s", safe_error_text(exc))
             return False
 
 

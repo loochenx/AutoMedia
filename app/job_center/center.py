@@ -27,6 +27,8 @@ from app.services.pan115 import (
 from app.services.pan115_guard import (
     Pan115CircuitOpenError,
     Pan115CredentialError,
+    failure_code_for,
+    safe_error_text,
 )
 from app.services.organizer import (
     VIDEO_EXTENSIONS,
@@ -689,8 +691,10 @@ class JobCenter:
                 logger.exception("Unified job %s failed", job["id"])
                 self.store.finish(
                     job["id"], "failed", "作业执行失败",
-                    failure_code=getattr(exc, "code", type(exc).__name__.lower()),
-                    failure_detail=str(exc),
+                    failure_code=failure_code_for(exc),
+                    # 不是 ``str(exc)``：httpx 的异常文本带整条 URL，而这一行
+                    # 会原样出现在作业中心的失败详情里。
+                    failure_detail=safe_error_text(exc),
                 )
 
     async def _execute(self, job: Dict[str, Any]) -> None:

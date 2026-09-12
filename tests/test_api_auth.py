@@ -741,3 +741,87 @@ def test_emby_transcode_and_socket_routes_are_never_intercepted(monkeypatch):
     # Swallowing a transcode route turns a working transcode into a redirect
     # at a file the player asked us not to give it.
     assert resolved == []
+
+
+def test_public_redirect_answers_404_for_a_file_115_says_is_gone(monkeypatch):
+    """115 说文件没了，播放器该收到 404 而不是 502。
+
+    502 在播放器看来是临时故障：它会隔一会儿再来撞同一个 pickcode，一个已经
+    删掉的文件能把这套动作重复到用户自己发现为止。404 才是让它停下来、去刷新
+    媒体库的那个答案。同时，502 的日志行里不能出现整条 URL——query 带 pickcode。
+    """
+    monkeypatch.setattr(main.services, "bootstrap", AsyncMock())
+
+    async def no_redirect_server():
+        return None
+
+    monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
+    monkeypatch.setattr(main, "_redirect_hits", {})
+
+    class GoneDrive:
+        async def direct_link(self, pickcode, path, user_agent=None):
+            raise main.Pan115FileGoneError()
+
+    main.services.db_cloud_repo.add({
+        "id": "drive-redirect-gone", "name": "Gone Drive", "kind": "pan115",
+        "is_default": False, "configs": {},
+    })
+    monkeypatch.setattr(main, "make_drive_client", lambda *_args, **_kwargs: GoneDrive())
+
+    with TestClient(main.app) as client:
+        response = client.get(
+            "/redirect",
+            params={
+                "path": "/a.mkv", "pickcode": "pc", "driveId": "drive-redirect-gone",
+                "sig": sign("/a.mkv", "pc", "drive-redirect-gone"),
+            },
+            headers={"User-Agent": "Lavf/60.16.100"}, follow_redirects=False,
+        )
+
+    assert response.status_code == 404
+    assert "已不存在" in response.json()["detail"]
+
+
+def test_public_redirect_keeps_the_provider_url_out_of_its_error_log(monkeypatch, caplog):
+    """取链失败时落进日志的是端点，不是带 query 的整条 URL。"""
+    monkeypatch.setattr(main.services, "bootstrap", AsyncMock())
+
+    async def no_redirect_server():
+        return None
+
+    monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
+    monkeypatch.setattr(main, "_redirect_hits", {})
+
+    class FailingDrive:
+        async def direct_link(self, pickcode, path, user_agent=None):
+            request = httpx.Request(
+                "POST", "https://proapi.115.com/app/chrome/downurl?t=1&pickcode=secret"
+            )
+            raise httpx.HTTPStatusError(
+                f"Client error '404 Not Found' for url '{request.url}'",
+                request=request,
+                response=httpx.Response(404, request=request),
+            )
+
+    main.services.db_cloud_repo.add({
+        "id": "drive-redirect-log", "name": "Log Drive", "kind": "pan115",
+        "is_default": False, "configs": {},
+    })
+    monkeypatch.setattr(main, "make_drive_client", lambda *_args, **_kwargs: FailingDrive())
+
+    with caplog.at_level("ERROR"), TestClient(main.app) as client:
+        response = client.get(
+            "/redirect",
+            params={
+                "path": "/a.mkv", "pickcode": "pc", "driveId": "drive-redirect-log",
+                "sig": sign("/a.mkv", "pc", "drive-redirect-log"),
+            },
+            headers={"User-Agent": "Lavf/60.16.100"}, follow_redirects=False,
+        )
+
+    assert response.status_code == 502
+    logged = "\n".join(
+        record.getMessage() for record in caplog.records if record.levelname == "ERROR"
+    )
+    assert "播放直链解析失败" in logged
+    assert "pickcode=secret" not in logged

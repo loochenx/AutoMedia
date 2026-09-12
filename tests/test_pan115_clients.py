@@ -7,6 +7,9 @@ import pytest
 
 import app.services.pan115 as pan_module
 from app.services.pan115 import (
+    Pan115DirectLinkError,
+    Pan115FileGoneError,
+    Pan115OfflineRejectedError,
     CloudFile,
     Pan115DirectoryResponseError,
     Pan115AccessCodeError,
@@ -445,10 +448,10 @@ def test_pan115_direct_link_binds_the_player_user_agent(monkeypatch):
 
     pan_module._direct_links.clear()
     monkeypatch.setattr(pan_module.pan115_cipher, "decode", lambda _payload, _key: b'{"312":{}}')
-    with pytest.raises(Exception, match="missing URL"):
+    with pytest.raises(Pan115DirectLinkError, match="没有直链地址"):
         asyncio.run(client.direct_link(DIRECT_LINK_PICKCODE, "/x", "Lavf/60.16.100"))
     monkeypatch.setattr(pan_module.pan115_cipher, "decode", lambda _payload, _key: b"not json")
-    with pytest.raises(Exception, match="could not be decoded"):
+    with pytest.raises(Pan115DirectLinkError, match="无法解密"):
         asyncio.run(client.direct_link(OTHER_PICKCODE, "/x", "Lavf/60.16.100"))
 
 
@@ -575,7 +578,7 @@ def test_pan115_failure_paths_and_directory_creation(monkeypatch):
     monkeypatch.setattr(client, "_request", coded_unknown_request)
     with pytest.raises(Pan115ShareUncertainError, match="500123"):
         asyncio.run(client.share_receive("share", "", "0"))
-    with pytest.raises(Exception, match="115 direct link error: 500123"):
+    with pytest.raises(Pan115DirectLinkError, match="500123"):
         asyncio.run(client.direct_link("pc", "/x"))
     assert asyncio.run(client.ping()) is False
 
@@ -1043,3 +1046,43 @@ def test_moving_nothing_sends_nothing(monkeypatch):
     client = Pan115Client("drive-empty-move", "115", {"cookie": "UID=test"})
     monkeypatch.setattr(client, "_request", request)
     asyncio.run(client.move_file_ids([], "target-cid"))
+
+
+def test_direct_link_separates_a_deleted_file_from_a_bad_round_trip(monkeypatch):
+    """「文件没了」和「这一趟没取到链接」不是一回事。
+
+    前者是终局：同一个 pickcode 再问一百次也是同一个答案，播放器该收到 404
+    然后停下来。后者值得过一会儿再点一次。改动之前两者都是裸 ``Exception``，
+    播放侧一律回 502，于是播放器把一个已经删掉的文件当成临时故障反复重撞。
+    """
+    pan_module._direct_links.clear()
+    client = Pan115Client("drive-gone", "115", {"cookie": "UID=test"})
+
+    async def gone(*_args, **_kwargs):
+        return reply({"state": False, "error": "文件不存在或已删除。"})
+
+    monkeypatch.setattr(client, "_request", gone)
+    with pytest.raises(Pan115FileGoneError) as caught:
+        asyncio.run(client.direct_link(DIRECT_LINK_PICKCODE, "/x", "Lavf/60.16.100"))
+    assert caught.value.code == "file_gone"
+    assert caught.value.status_code == 404
+    assert DIRECT_LINK_PICKCODE not in str(caught.value)
+
+
+def test_offline_submission_names_the_codes_that_never_change_their_answer(monkeypatch):
+    """10004 是「这条链接本身不行」，写成「可重新提交」等于让用户白试一轮。"""
+    client = Pan115Client("drive-offline-reject", "115", {"cookie": "UID=test"})
+
+    async def cid(*_args, **_kwargs):
+        return "cid"
+
+    async def rejected(*_args, **_kwargs):
+        return reply({"state": False, "errno": 10004, "error_msg": "错误的链接"})
+
+    monkeypatch.setattr(client, "ensure_dir_id", cid)
+    monkeypatch.setattr(client, "_request", rejected)
+    with pytest.raises(Pan115OfflineRejectedError) as caught:
+        asyncio.run(client.offload("magnet:?xt=urn:btih:bad", "/tmp"))
+    assert caught.value.provider_code == "10004"
+    assert caught.value.code == "offline_link_rejected"
+    assert "换一个来源" in str(caught.value)

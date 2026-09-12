@@ -30,8 +30,12 @@ from app.profiling import lag_probe, memory_probe, summary_reporter
 from app.runtime import ServiceProxy
 from app.security import SAFE_METHODS, SecurityManager, apply_security_headers, redact_sensitive
 from app.services import emby_direct, playback_proxy
-from app.services.pan115 import make_drive_client
-from app.services.pan115_guard import Pan115CircuitOpenError, Pan115GuardRegistry
+from app.services.pan115 import Pan115FileGoneError, make_drive_client
+from app.services.pan115_guard import (
+    Pan115CircuitOpenError,
+    Pan115GuardRegistry,
+    safe_error_text,
+)
 from app.services.strm import parse_signed_redirect_url, verify_signature
 
 
@@ -181,9 +185,15 @@ async def resolve_redirect(
         response = JSONResponse({"detail": "115 风控保护已开启"}, status_code=503)
         response.headers["Retry-After"] = str(exc.retry_after)
         return response
+    except Pan115FileGoneError:
+        # 115 说这个文件没了。502 会让播放器把它当成临时故障，隔一会儿再来撞
+        # 一次同一个 pickcode；404 才是让它停下来、去刷新媒体库的那个答案。
+        logger.info("播放直链指向的文件已不在 115 上")
+        raise HTTPException(404, "该文件在 115 上已不存在，请刷新媒体库") from None
     except Exception as exc:
-        logger.error("Redirect resolution failed: %s", exc)
-        raise HTTPException(502, "播放直链解析失败") from exc
+        # 不打 ``exc`` 本身：httpx 的异常文本里是整条 URL，query 带着 pickcode。
+        logger.error("播放直链解析失败：%s", safe_error_text(exc))
+        raise HTTPException(502, "播放直链暂时取不到，请稍后重试") from exc
     if not relayed:
         return RedirectResponse(url)
     if request.method == "HEAD":
@@ -249,7 +259,7 @@ async def resolve_emby_stream(request: Request, item_id: str, route: str):
         # an unauthenticated redirect.
         return _emby_unauthorized()
     except Exception as exc:
-        logger.warning("Emby 播放信息查询失败，回退中转: %s", exc)
+        logger.warning("Emby 播放信息查询失败，回退中转：%s", safe_error_text(exc))
         return await emby_direct.passthrough(base_url, request)
 
     parsed = parse_signed_redirect_url(source_path or "")
@@ -270,7 +280,7 @@ async def resolve_emby_stream(request: Request, item_id: str, route: str):
         # breaker being open is a reason to stop minting, not to stop playing.
         return await emby_direct.passthrough(base_url, request)
     except Exception as exc:
-        logger.warning("Emby 直连换链失败，回退中转: %s", exc)
+        logger.warning("Emby 直连换链失败，回退中转：%s", safe_error_text(exc))
         return await emby_direct.passthrough(base_url, request)
     # 307, matching /redirect: a 302 lets a client turn the player's HEAD probe
     # into a GET, and 115 counts that as a download.

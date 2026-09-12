@@ -19,6 +19,9 @@ from app.services.pan115 import (
 from app.services.pan115_guard import (
     Pan115CircuitOpenError,
     Pan115CredentialError,
+    Pan115PermanentError,
+    Pan115TransientError,
+    safe_error_text,
     Pan115GuardRegistry,
 )
 from app.services.pan115_qr import Pan115QRLogin
@@ -351,6 +354,12 @@ def create_router(services: Any) -> APIRouter:
                 "providerMessage": str(exc)[:240] or "115 未返回可确认的转存状态",
                 "canResubmit": True,
             }
+        except Pan115PermanentError as exc:
+            # 115 明确拒绝了这次请求。给出它拒绝的原因，而不是一句「请查看能力
+            # 状态」——后者把排查的活原样推回给用户。
+            raise HTTPException(400, safe_error_text(exc)[:200]) from exc
+        except Pan115TransientError as exc:
+            raise HTTPException(502, "115 服务端暂时不可用，请稍后重试") from exc
         except Pan115CircuitOpenError as exc:
             raise HTTPException(
                 status_code=503,

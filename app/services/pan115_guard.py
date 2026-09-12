@@ -34,7 +34,116 @@ class Pan115CredentialError(RuntimeError):
 
 
 class Pan115RiskError(RuntimeError):
-    pass
+    def __init__(self, message: str, retry_after: Optional[float] = None):
+        super().__init__(message)
+        # 115 自己说的「等这么久」。只用来延长熔断，不用来缩短：风控保护的
+        # 下限是我们对账号安全的判断，provider 没有资格把它调低。
+        self.retry_after = retry_after
+
+
+class Pan115TransientError(RuntimeError):
+    """115 这一侧暂时坏了——5xx、连接被掐断、协议层截断。
+
+    和 :class:`Pan115PermanentError` 的区别就是「再发一次有没有意义」。
+    这一类由协调器自己退避重试，压根不用惊动上层。
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: Optional[int] = None,
+        endpoint: str = "",
+        retry_after: Optional[float] = None,
+    ):
+        super().__init__(message)
+        self.status_code = status_code
+        self.endpoint = endpoint
+        self.retry_after = retry_after
+
+
+class Pan115PermanentError(RuntimeError):
+    """115 明确拒绝了这次请求，同一个请求再发一次还是同一个结果。
+
+    404、400、403 这些都归这里。以前它们从 ``raise_for_status`` 出来是一个裸
+    的 ``httpx.HTTPStatusError``，上层认不出来，只能按「临时错误」排 5/15/60
+    分钟三轮重试——三轮之后仍然是同一个 404，中间白等一小时。
+
+    ``endpoint`` 只留 host + path：query 里有 pickcode 和时间戳，不进异常文本，
+    也就不会跟着 ``str(exc)`` 落进任务时间线。
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int,
+        endpoint: str = "",
+        code: str = "provider_rejected",
+    ):
+        super().__init__(message)
+        self.status_code = status_code
+        self.endpoint = endpoint
+        self.code = code
+
+
+def endpoint_label(response: httpx.Response) -> str:
+    """请求打到哪个端点，去掉 query。
+
+    ``response.request`` 在没有绑定请求的 ``httpx.Response`` 上会抛
+    ``RuntimeError``（测试里手搓响应就是这样），所以这里不能想当然。
+    """
+    try:
+        url = response.request.url
+    except (RuntimeError, AttributeError):
+        return ""
+    return f"{url.host}{url.path}"
+
+
+def _retry_after_seconds(response: httpx.Response) -> Optional[float]:
+    """读 ``Retry-After``，只认秒数形式。
+
+    HTTP 日期那种写法 115 没用过，真出现了就当没给——猜一个日期的时区，
+    比退回默认退避更容易错。
+    """
+    raw = (response.headers.get("Retry-After") or "").strip()
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+    except ValueError:
+        return None
+    return seconds if seconds >= 0 else None
+
+
+def safe_error_text(exc: BaseException) -> str:
+    """异常的可读原因，且不把整条 URL 带出来。
+
+    ``httpx`` 的 ``HTTPStatusError`` 文本长这样：``Client error '404 Not Found'
+    for url '<整条 URL，含 query>'``，而 115 的 query 里有 pickcode 和签名。
+    全局的 ``SensitiveDataFilter`` 认的是已知键名，不认「整条 URL 本就不该出现
+    在这里」，所以在源头换成自己的文本，日志和任务时间线一起受益。
+    """
+    endpoint = getattr(exc, "endpoint", "")
+    message = str(exc).strip() or type(exc).__name__
+    return f"{message}（{endpoint}）" if endpoint else message
+
+
+def failure_code_for(exc: BaseException) -> str:
+    """一个稳定、能读懂的失败码。
+
+    自带 ``code`` 的异常说了算；剩下的里面，连接类的两种值得有自己的名字。
+    再剩下的才退回类名——``connecterror`` 这种东西出现在界面上，等于什么也
+    没说。
+    """
+    code = getattr(exc, "code", None)
+    if isinstance(code, str) and code:
+        return code
+    if isinstance(exc, httpx.TimeoutException):
+        return "provider_timeout"
+    if isinstance(exc, (httpx.NetworkError, httpx.RemoteProtocolError)):
+        return "provider_unreachable"
+    return type(exc).__name__.lower()
 
 
 @dataclass(order=True)
@@ -289,13 +398,28 @@ class Pan115RequestCoordinator:
                         self._inspect_response(result)
                         self.credential_valid = True
                         break
-                    except (Pan115RiskError, Pan115CredentialError):
+                    except (Pan115RiskError, Pan115CredentialError, Pan115PermanentError):
+                        # 前两个要熔断/停号，第三个再发一次也是同样的回答——
+                        # 三种都不该消耗重试额度。
                         raise
-                    except (httpx.TimeoutException, httpx.NetworkError) as exc:
+                    except (
+                        httpx.TimeoutException,
+                        httpx.NetworkError,
+                        httpx.RemoteProtocolError,
+                        Pan115TransientError,
+                    ) as exc:
                         if attempt >= 2:
                             raise
                         delay = self.RETRY_DELAYS[attempt] + random.uniform(0.0, 1.0)
-                        logger.warning("115 transient request failure; retrying in %.1fs: %s", delay, exc)
+                        hinted = getattr(exc, "retry_after", None)
+                        if hinted:
+                            # 115 给了 Retry-After 就听它的，但不许它把间隔调
+                            # 得比我们自己的退避更短。
+                            delay = max(delay, float(hinted))
+                        logger.warning(
+                            "115 请求暂时失败，%.1f 秒后重试（第 %d 次）：%s",
+                            delay, attempt + 1, safe_error_text(exc),
+                        )
                         await asyncio.sleep(delay)
                 if (
                     item.cache_key
@@ -310,8 +434,8 @@ class Pan115RequestCoordinator:
                 self.credential_valid = False
                 if not item.future.done():
                     item.future.set_exception(exc)
-            except Pan115RiskError:
-                retry_after = self._trip_circuit()
+            except Pan115RiskError as exc:
+                retry_after = self._trip_circuit(getattr(exc, "retry_after", None))
                 if not item.future.done():
                     item.future.set_exception(Pan115CircuitOpenError(retry_after))
             except Exception as exc:
@@ -322,12 +446,47 @@ class Pan115RequestCoordinator:
                 self._persist_state()
 
     def _inspect_response(self, response: Any) -> None:
+        """把一个响应判成四类之一：正常、凭证没了、风控、坏了但可以再试。
+
+        HTTP 状态码的判定原本在协调器**外面**（``pan115._request`` 的
+        ``raise_for_status``），带来两个毛病，都在这里一并收掉：
+
+        * 5xx 从这里看是「成功」，于是被写进缓存，接下来一整个 TTL 里每一次
+          重试都直接吃到那份 5xx；
+        * 4xx 变成裸的 ``httpx.HTTPStatusError``，上层认不出类型，只能按临时
+          错误排队重试，而 404 重试多少次都还是 404。
+        """
         if not isinstance(response, httpx.Response):
             return
-        if response.status_code == 401:
+        status = response.status_code
+        endpoint = endpoint_label(response)
+        retry_after = _retry_after_seconds(response)
+        if status == 401:
             raise Pan115CredentialError("115 凭证已失效，请重新登录")
-        if response.status_code in {405, 429} or response.headers.get("Retry-After"):
-            raise Pan115RiskError("115 返回请求频率限制")
+        if status in {405, 429}:
+            raise Pan115RiskError("115 返回请求频率限制", retry_after)
+        if status >= 500:
+            # 5xx 配风控文案的情况没见过，但真出现了就得按风控收——退避重试
+            # 只会把限流撞得更紧。
+            if RISK_PATTERN.search(response.text[:1000]):
+                raise Pan115RiskError("115 返回风控提示", retry_after)
+            raise Pan115TransientError(
+                f"115 服务端暂时不可用（HTTP {status}）",
+                status_code=status,
+                endpoint=endpoint,
+                retry_after=retry_after,
+            )
+        if status >= 400:
+            raise Pan115PermanentError(
+                f"115 拒绝了这次请求（HTTP {status}）",
+                status_code=status,
+                endpoint=endpoint,
+            )
+        # 到这里状态码是正常的。这时候还挂着 ``Retry-After``，就只剩软限流一种
+        # 解释了。放在 5xx 判定之后是有意的：原来的写法把带 ``Retry-After`` 的
+        # 503 一律当风控，一次网关抽风就能换来 30 分钟熔断。
+        if retry_after is not None:
+            raise Pan115RiskError("115 返回请求频率限制", retry_after)
         if RISK_PATTERN.search(response.text[:1000]):
             raise Pan115RiskError("115 返回风控提示")
 
@@ -341,10 +500,14 @@ class Pan115RequestCoordinator:
             self._persist_state()
             raise Pan115CredentialError("115 凭证已失效，请重新登录")
 
-    def _trip_circuit(self) -> int:
+    def _trip_circuit(self, retry_after: Optional[float] = None) -> int:
         now = utcnow()
         repeated = bool(self.last_risk_at and now - self.last_risk_at <= timedelta(hours=24))
         duration = timedelta(hours=2) if repeated else timedelta(minutes=30)
+        if retry_after and retry_after > 0:
+            # 只许延长。115 说 60 秒而我们打算停 30 分钟时，停 30 分钟——这个
+            # 下限是我们对账号安全的判断，provider 没有资格把它调低。
+            duration = max(duration, timedelta(seconds=float(retry_after)))
         self.risk_count = self.risk_count + 1 if repeated else 1
         self.last_risk_at = now
         self.circuit_until = now + duration
