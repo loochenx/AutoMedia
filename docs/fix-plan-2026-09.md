@@ -95,5 +95,17 @@
 
 ## 阶段 4：事件循环（按 0.2 选档）
 
-- [ ] 档 A（>1s 桶几乎为零）：后端不改，只把 `configServices.tsx` 三个并排的 3 秒轮询放宽或合并
-- [ ] 档 B（有秒级卡顿）：先用 profiling 归因找出最慢读路径，给读模型端点包 `asyncio.to_thread`（请求连接一请求一条，ContextVar 会被 `to_thread` 复制）；worker 自己的连接不动。方案执行前确认
+长窗口采样（2026-09-11 22:14 阶段 3 部署起，至 09-12 10:41，12.5 小时，覆盖 00:15 的 `resource.refresh` 与 04:40 的 `temp.organize`）：`loop.lag` 851 次、累计 54.121s，各档 <10ms 338 / 10–50ms 351 / 50–200ms 18 / 0.2–1s 144 / **>1s 0**，最大 0.6944s。按判据选 **档 A**，与 0.2 的暂定结论一致。
+
+读这份快照要当心口径：`app/profiling.py` 的 `p50/p95` 只取最近 `_SAMPLE_LIMIT`(256) 次滑窗，而 `count`/`total`/`maximum`/`buckets` 是进程全量。所以快照里 `p95=46.6ms` 和 buckets 里 144 次 `0.2-1s` 不矛盾，反而说明这 144 次里至少 131 次落在窗口前段——容器刚重启的冷启动加首轮全量作业。
+
+- [x] 档 A（>1s 桶几乎为零）：后端不改，只把 `configServices.tsx` 三个并排的 3 秒轮询放宽或合并 `c275228`（改成自适应：作业在跑 3 秒，`idle`/`succeeded`/`failed`/`cancelled`/`completed` 退到 30 秒，认不出的状态按「在跑」算。档位判断抽成导出的纯函数 `jobStatusInterval`，单测钉住四种情形，不用假时钟跑轮询本身）
+- [x] 档 B（有秒级卡顿）：**不采用**。>1s 桶为零，没有秒级卡顿，`asyncio.to_thread` 这一层不做
+
+## 计划外发现：访问码两个 status 端点的 N+1
+
+档 A 查轮询成本时挖出来的，**本轮未修**，另开任务。
+
+`access_code_backfill_status()` 与 `access_code_reconcile_status()`（`app/services/telegram_source.py:1951`、`:1987`）为了返回页面上的两个计数，每次都无条件调 `*_candidates()`：全表扫 `resource_origin JOIN resource_item`，再**对每一行发一条子查询**取 telegram 消息。`reconcile` 那边扫的是全部 enabled 的 telegram origin，分组出来的 `items` 在 status 里一行都没用上。
+
+改法是给 status 单独走 `COUNT`，不要复用 candidates 的完整构建。档 A 把调用频率降了 10 倍，但没动这个成本本身。
