@@ -102,6 +102,12 @@
 - [x] 档 A（>1s 桶几乎为零）：后端不改，只把 `configServices.tsx` 三个并排的 3 秒轮询放宽或合并 `c275228`（改成自适应：作业在跑 3 秒，`idle`/`succeeded`/`failed`/`cancelled`/`completed` 退到 30 秒，认不出的状态按「在跑」算。档位判断抽成导出的纯函数 `jobStatusInterval`，单测钉住四种情形，不用假时钟跑轮询本身）
 - [x] 档 B（有秒级卡顿）：**不采用**。>1s 桶为零，没有秒级卡顿，`asyncio.to_thread` 这一层不做
 
+阶段 4 已部署：2026-09-12 10:55，`3f7b8b7`。**这次没有 push，所以没有 CI 记录**——门禁由 `deploy-nas.sh` 自己跑的本地完整 `check.sh` 承担（脚本 tar 的是本地工作区，不走 git remote，CI 跑的本来也是同一个脚本的同一段）。smoke=ok，formal=ready，备份 `/vol1/1000/Docker/backups/latest`。库仍在 v69（没有新迁移），迁移彩排按预期无事发生：0 行历史转存被改、30 行在途转存未动、v46/v67/v68 各项计数未变。
+
+即时验收：readyz 六项都 ready（三条 lane 都在跑），未登录访问返回 401，前端指纹换成 `index-Jf79lI4m.js`（与本地构建一致），媒体库 76 条、`resource_item` 2443 条（阶段 3 是 2440），`pipeline_task` 344 条且无异常堆积（completed 219 / adopted 110 / waiting_resource 7 / cancelled 5 / failed 3），启动后日志 Traceback / ERROR 为 0。那 3 条 failed 按上线原则没去唤醒。
+
+顺带看到的，都没动：`/data` 下 `mediaauto.db`、`mediavault.db`、`mediaz.db` 是 7–8 月留下的 0 字节空文件（当前库是 `mediaauto.sqlite`，见 `app/config.py:101`）；另有两个旧备份 `backup-pre-v44-20260824` 158MB 与 `pre-library-candidate-hotfix-20260723` 1.8MB。
+
 ## 计划外发现：访问码两个 status 端点的 N+1
 
 档 A 查轮询成本时挖出来的，**本轮未修**，另开任务。
