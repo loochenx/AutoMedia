@@ -981,6 +981,13 @@ def translate_groups(
             continue
         episodes = [int(value) for value in group.get("episodes") or [] if int(value) > 0]
         if not episodes:
+            if str(group.get("coverageKind") or "") != "season_pack":
+                # 「整季包」是标题自己说了「全 N 集」，摊平成那 N 集是照它说的办。
+                # 只读出一个季号、集号是空的，说明的是「不知道有哪几集」——把它
+                # 一样摊平，就等于替这一季的每一集打包票。2026-09-11 这么打过一次：
+                # 一条第 4 季的单集资源被摊成 166–195，E175 的任务照着它转存，
+                # 回来只有一个 08。本函数的规矩是宁可少认也不能虚报，这里按规矩丢掉。
+                continue
             episodes = _alias_episode_reach(alias)
             if not episodes:
                 continue

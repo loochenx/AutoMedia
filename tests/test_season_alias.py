@@ -312,6 +312,29 @@ def test_a_whole_season_pack_does_not_claim_the_episodes_it_never_held():
     ) == []
 
 
+def test_a_season_number_without_episodes_is_not_a_whole_season():
+    """只读出季号不等于「这一季都在」——2026-09-11 拿它打过一次包票。
+
+    那条资源是 ``[GM-Team][国漫][一念永恒 第4季][…][2026][08][…]``，一集而已。
+    集号当时没被读出来，覆盖成了空，翻译时被摊成第 4 季的 166–195，于是 E175
+    的任务照着它转存，回来只有一个 08。
+    """
+
+    aliases = {4: alias_rows(AliasSegment(1, 30, 1, 165))}
+    assert translate_groups(
+        [{"season": 4, "episodes": [], "coverageKind": "season"}], aliases
+    ) == []
+    # 同一份别名，标题真写了「全 30 集」的整季包照旧摊平。
+    assert translate_groups(
+        [{"season": 4, "episodes": [], "coverageKind": "season_pack"}], aliases
+    )[0]["episodes"] == list(range(166, 196))
+    # 集号读出来了就只认那一集。
+    single = translate_groups(
+        [{"season": 4, "episodes": [8], "coverageKind": "episode"}], aliases
+    )
+    assert single[0]["episodes"] == [173]
+
+
 def test_a_season_with_no_alias_passes_through_untouched():
     """翻译不了就保持现状，全程零回归。"""
 

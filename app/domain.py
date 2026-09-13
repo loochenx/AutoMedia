@@ -866,6 +866,27 @@ _RESOURCE_ANIME_EPISODE_RE = re.compile(
 )
 # 破折号后面跟的三位数不一定是集号，画质标记也长这样。
 _RESOURCE_ANIME_EPISODE_FALSE_FRIENDS = {240, 360, 480, 576, 720}
+# 字幕组把每一段都装进方括号，集号就自己占一格：
+# ``[GM-Team][国漫][一念永恒 第4季][Yi Nian Yong Heng 4th Season][2026][08][AVC][GB][1080P]``
+# 上面那条动漫正则只认 ``ep08`` 和 ``片名 - 08 [``，认不出独占一格的 ``[08]``。
+# 2026-09-11 的代价：这条单集资源只读出「第 4 季」，集号成了空，于是被当成
+# 「第 4 季都在这」摊平成 166–195，E175 的任务照着它转存，回来只有一个 08。
+# 四位数是年份、带字母的是画质和编码，都进不了这条正则；画质那几个三位数走
+# 和上面同一份 false friends。
+# 数字后面允许跟的只有完结标记，且不许跨出这一格：``[54 END]``、``[01-59 Fin]``、
+# ``[12完]`` 都是集号。放宽成「任意几个非数字字符」就会把 ``[4K]`` 读成第 4 集、
+# ``[10bit]`` 读成第 10 集、``[1-2季]`` 读成第 1 到 2 集——白名单挡的就是这些。
+_RESOURCE_BRACKET_TAIL = r"\s*(?:fin|end|完结|完|终|集|话|話)?\s*"
+_RESOURCE_BRACKET_EPISODE_RE = re.compile(
+    r"\[\s*0*(\d{1,3})" + _RESOURCE_BRACKET_TAIL + r"\]", re.I
+)
+# 同一格里也可能写一段：``[50-52]``、``[01-59 Fin]``、``[45-49]``。范围必须先试
+# ——``[01-59 Fin]`` 是货真价实的整季包，漏读成「只有季号」会被翻译层按「宁可少
+# 认」丢掉，那就把对的也丢了。
+_RESOURCE_BRACKET_EPISODE_RANGE_RE = re.compile(
+    r"\[\s*0*(\d{1,3})\s*[-~至到]\s*0*(\d{1,3})" + _RESOURCE_BRACKET_TAIL + r"\]",
+    re.I,
+)
 # 「更新至第259集」「全300集」这类长篇国漫、国剧一点都不少见，而 200 这个上限
 # 一到就把整条覆盖丢掉。丢掉之后它并没有变保守：剩下的只有「第 1 季」那一条，
 # 于是包被当成整季通配，第 275 集也照样匹配得上——一个写着「更新至第259集」的
@@ -1136,6 +1157,30 @@ def _parse_one_work(value: str) -> ResourceStructure:
                 guessed_seasons.add(resolved_season)
             grouped.setdefault(resolved_season, set()).add(number)
             group_kinds.setdefault(resolved_season, "episodes")
+
+    if not any(grouped.values()):
+        bracket_season = default_season or 1
+        for match in _RESOURCE_BRACKET_EPISODE_RANGE_RE.finditer(raw):
+            if overlaps_url(match.span()):
+                continue
+            start, end = int(match.group(1)), int(match.group(2))
+            if not end or end < start or end - start > 200:
+                continue
+            if not declared_season:
+                guessed_seasons.add(bracket_season)
+            grouped.setdefault(bracket_season, set()).update(range(start, end + 1))
+            group_kinds.setdefault(bracket_season, "episodes")
+        if not any(grouped.values()):
+            for match in _RESOURCE_BRACKET_EPISODE_RE.finditer(raw):
+                if overlaps_url(match.span()):
+                    continue
+                number = int(match.group(1))
+                if not number or number in _RESOURCE_ANIME_EPISODE_FALSE_FRIENDS:
+                    continue
+                if not declared_season:
+                    guessed_seasons.add(bracket_season)
+                grouped.setdefault(bracket_season, set()).add(number)
+                group_kinds.setdefault(bracket_season, "episodes")
 
     for match in _RESOURCE_EXPLICIT_FULL_SEASON_RE.finditer(raw):
         resolved_season = int(match.group(1) or match.group(2))

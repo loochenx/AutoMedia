@@ -998,7 +998,9 @@ class PipelineStore:
         with self.conn:
             for sibling in siblings:
                 key = (int(sibling["season"]), int(sibling["episode"]))
-                if key not in coverage and (key[0], 0) not in coverage:
+                # 整季通配只认 ``season_pack``。``season`` 只说明读出了季号，
+                # 拿它把整季的兄弟任务全挂到同一个包上，等于替没读到的集打包票。
+                if key not in coverage and coverage.get((key[0], 0)) != "season_pack":
                     continue
                 clone_id = str(uuid.uuid4())
                 self.conn.execute(

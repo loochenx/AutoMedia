@@ -1156,11 +1156,18 @@ class ResourceCatalog:
         params: List[Any] = [int(tmdb_id), media_kind, iso()]
         coverage_clause = ""
         if media_kind == "tv":
+            # ``episode = 0`` 是「整季通配」的哨兵。它只该由 ``season_pack`` 用：
+            # 那是标题写了「全 N 集」的包，说自己这一季都在。``season`` 是另一回事
+            # ——只读出了季号，有哪几集根本不知道，拿它通配就是替没读到的集打包票。
+            # 2026-09-12 的代价：一份 2025 真人剧的 S01 包（30 集）挂着 ``season``
+            # 哨兵，被动画版第 191 集的任务选中，转存 52 GB 回来一集也对不上。
             coverage_clause = """AND EXISTS (
                 SELECT 1 FROM resource_episode_coverage coverage
                  WHERE coverage.binding_id = binding.id
                    AND coverage.season = ?
-                   AND (coverage.episode = ? OR coverage.episode = 0)
+                   AND (coverage.episode = ?
+                        OR (coverage.episode = 0
+                            AND coverage.coverage_kind = 'season_pack'))
             )"""
             params.extend((int(season), int(episode)))
         # 疑似失效的资源排在最后，但仍然留在结果里：115 从来没说过它失效，

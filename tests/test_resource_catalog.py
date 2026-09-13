@@ -19,6 +19,8 @@ from app.migrations.v29_115_share_aliases import apply as apply_v29_aliases
 from app.migrations.v39_unified_resource_types import apply as apply_v39_types, _type_for_url
 from app.migrations.v44_ed2k_link_repair import VERSION as V44_VERSION, apply as apply_v44
 from app.migrations.v48_fansub_episode_backfill import apply as apply_v48
+from app.migrations.v70_bracket_episode_backfill import VERSION as VERSION_V70
+from app.migrations.v70_bracket_episode_backfill import apply as apply_v70
 from app.migrations.v58_resource_origin_works import (
     VERSION as V58_VERSION,
     apply as apply_v58,
@@ -241,6 +243,53 @@ def test_a_season_number_the_title_never_wrote_is_marked_as_a_guess():
     assert not parse_resource_structure("凡人修仙传 E01-E20").season_guessed
 
 
+def test_a_bracketed_number_is_the_episode_the_fansub_meant():
+    """字幕组把集号单独装进一格方括号，那一格就是集号。
+
+    2026-09-11 生产上的那条：``[GM-Team][国漫][一念永恒 第4季][…][2026][08][…]``
+    只读出「第 4 季」，集号是空的，于是被当成「第 4 季都在这」，E175 的任务照着
+    它转存，回来只有一个 08。
+    """
+
+    parsed = parse_resource_structure(
+        "[GM-Team][国漫][一念永恒 第4季][Yi Nian Yong Heng 4th Season]"
+        "[2026][08][AVC][GB][1080P]"
+    )
+    assert parsed.season == 4
+    assert parsed.episodes == (8,)
+    assert parsed.coverage_kind == "episodes"
+
+    # 同一格里写一段的也要读出来。``[01-59 Fin]`` 是真的整季包，读不出这 59 集
+    # 就会被翻译层按「宁可少认」丢掉，把对的一起丢了。
+    ranged = parse_resource_structure(
+        "[GM-Team][国漫][一念永恒 第3季][Yi Nian Yong Heng 3th Season]"
+        "[2024][01-59 Fin][AVC][GB][1080P]"
+    )
+    assert ranged.season == 3
+    assert ranged.episodes == tuple(range(1, 60))
+    assert parse_resource_structure(
+        "[GM-Team][国漫][一念永恒 第3季][2024][50-52][AVC][GB][1080P]"
+    ).episodes == (50, 51, 52)
+
+    # 年份是四位、画质和编码带字母，都不该被当成集号。
+    assert parse_resource_structure("[字幕组][某番][2026][1080P][AVC][GB]").episodes == ()
+    # 画质那几个三位数走和动漫兜底同一份 false friends。
+    assert parse_resource_structure("[字幕组][某番][720][AVC]").episodes == ()
+    # 已经读出集号的标题不走这条兜底，方括号里的数字不能再插一脚。
+    assert parse_resource_structure("[字幕组][某番 S01E05][1080P][12]").episodes == (5,)
+
+    # 数字后面只允许跟完结标记：``[54 END]``、``[12完]`` 是集号。
+    assert parse_resource_structure(
+        "[GM-Team][国漫][一念永恒 第2季][2022][54 END][AVC][GB][1080P]"
+    ).episodes == (54,)
+    assert parse_resource_structure("[字幕组][某番 第1季][2026][12完][1080P]").episodes == (12,)
+    # 尾巴放宽成「随便几个非数字」就会把这三格读成集号，白名单挡的就是这些。
+    assert parse_resource_structure(
+        "[字幕组][某番 第1季][2026][4K][10bit][60fps][HEVC]"
+    ).episodes == ()
+    assert parse_resource_structure("[字幕组][某番 第1季][2026][1-2季][1080P]").episodes == ()
+
+
 def test_each_work_in_one_title_answers_for_its_own_season():
     """顶层那一列按段取或，可每一段还得说得清自己。
 
@@ -355,6 +404,41 @@ def test_a_fansub_release_reaches_task_selection(tmp_path):
     assert catalog.structured_search(9941, "tv", 1, 18) == []
 
 
+def test_a_bare_season_number_does_not_stand_in_for_every_episode(tmp_path):
+    """只写了 S01 的包不是「这一季都在」，不能拿去认第 191 集。
+
+    2026-09-12 生产上的代价：一份 2025 真人剧的 ``S01`` 包（实际 30 集）被绑到
+    2020 动画版，覆盖表里只留下 ``(1, 0, season)`` 这个整季哨兵，于是动画版第
+    191 集的任务选中了它，52 GB 转存回来一集也对不上。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "clxiong", "凡人修仙传-The.Immortal.Ascension.S01.1080p.NF.WEB-DL-CHIOS[52G]",
+        "magnet:?xt=urn:btih:" + "c" * 40,
+        source_key="plugin:clxiong", source_name="plugin:clxiong",
+    )
+    subscription = {
+        "id": "sub-bare-season", "tmdb_id": 9942, "kind": "tv",
+        "title": "凡人修仙传", "season": 1, "aliases": "", "enabled": True,
+    }
+    assert catalog.classify_for_subscription(subscription) == 1
+    # 季号读出来了，集号没有——哪一集都不该认领。
+    assert catalog.structured_search(9942, "tv", 1, 191) == []
+    assert catalog.structured_search(9942, "tv", 1, 1) == []
+
+    # 标题真写了「全 30 集」的，照旧认领它说得出的那几集，也只认那几集。
+    catalog.ingest(
+        "clxiong", "凡人修仙传 S01 全30集",
+        "magnet:?xt=urn:btih:" + "d" * 40,
+        source_key="plugin:clxiong", source_name="plugin:clxiong",
+    )
+    assert catalog.classify_for_subscription(subscription) >= 1
+    assert catalog.structured_search(9942, "tv", 1, 5)
+    assert catalog.structured_search(9942, "tv", 1, 191) == []
+
+
 def test_v48_reparses_the_titles_the_old_parser_gave_up_on(tmp_path):
     """已经入库的那批资源存的是旧结果，新解析器不会自己回头看它们。"""
 
@@ -395,6 +479,94 @@ def test_v48_reparses_the_titles_the_old_parser_gave_up_on(tmp_path):
         """SELECT season, episode FROM resource_origin_coverage WHERE origin_id IN
            (SELECT id FROM resource_origin WHERE resource_id = ?)""", (fansub,),
     ).fetchall()[0]["episode"] == 19
+    # 旧解析器读得懂的条目一个字都不许改。
+    assert json.loads(connection.execute(
+        "SELECT structured_episodes_json FROM resource_origin WHERE resource_id = ?",
+        (intact,),
+    ).fetchone()["structured_episodes_json"]) == [228]
+
+
+def test_v70_takes_back_the_coverage_nobody_claimed(tmp_path):
+    """摊平出来的整季覆盖已经写进库里了，改解析器和翻译层都追不回来。
+
+    生产上 42 个绑定带着这种覆盖：一条只写着「第 4 季」的单集资源，覆盖表里却
+    记着 166–195 整整 30 集。v70 重读一遍标题，读得出集号的按集号重写，读不出
+    的把绑定覆盖收回去，等分类作业按新口径重建。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    single, _ = catalog.ingest(
+        "nyaa",
+        "[GM-Team][国漫][一念永恒 第4季][Yi Nian Yong Heng 4th Season]"
+        "[2026][08][AVC][GB][1080P]",
+        "magnet:?xt=urn:btih:" + "e" * 40, source_key="plugin:nyaa",
+    )
+    bare, _ = catalog.ingest(
+        "clxiong", "凡人修仙传-The.Immortal.Ascension.S01.1080p.NF.WEB-DL-CHIOS[52G]",
+        "magnet:?xt=urn:btih:" + "f" * 40, source_key="plugin:clxiong",
+    )
+    intact, _ = catalog.ingest(
+        "telegram", "📺 电视剧：吞噬星空 (2020) - S01E228",
+        "https://115.com/s/v70-intact", source_key="tg:gimy115",
+    )
+    # 回到升级前的样子：两条资源都只剩季号，绑定覆盖是摊平出来的。
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (VERSION_V70,)
+        )
+        for resource_id, season, spread in (
+            (single, 4, range(166, 196)), (bare, 1, [0]),
+        ):
+            connection.execute(
+                """UPDATE resource_origin SET structured_season = ?,
+                   structured_episodes_json = '[]', coverage_kind = 'season'
+                   WHERE resource_id = ?""",
+                (season, resource_id),
+            )
+            binding_id = f"binding-{resource_id}"
+            connection.execute(
+                """INSERT INTO resource_media_binding
+                   (id, resource_id, media_id, match_state, confidence,
+                    match_source, evidence_json, created_at, updated_at)
+                   VALUES (?, ?, ?, 'auto', 90, 'auto', '{}', '', '')""",
+                (binding_id, resource_id, f"media-{resource_id}"),
+            )
+            connection.executemany(
+                """INSERT INTO resource_episode_coverage
+                   (binding_id, season, episode, coverage_kind, created_at)
+                   VALUES (?, ?, ?, ?, '')""",
+                [
+                    (binding_id, 1, episode, "episode" if episode else "season")
+                    for episode in spread
+                ],
+            )
+        apply_v70(connection)
+
+    def origin_of(resource_id):
+        return connection.execute(
+            """SELECT structured_season, structured_episodes_json, coverage_kind
+                 FROM resource_origin WHERE resource_id = ?""", (resource_id,),
+        ).fetchone()
+
+    # 方括号里那一格读出来了。
+    row = origin_of(single)
+    assert row["structured_season"] == 4
+    assert json.loads(row["structured_episodes_json"]) == [8]
+    assert [
+        (row["season"], row["episode"], row["coverage_kind"])
+        for row in connection.execute(
+            """SELECT season, episode, coverage_kind FROM resource_origin_coverage
+               WHERE origin_id IN
+               (SELECT id FROM resource_origin WHERE resource_id = ?)""", (single,),
+        ).fetchall()
+    ] == [(4, 8, "episode")]
+    # 读不出集号的那条，季号和空集号都原样留着——重读不等于瞎猜。
+    assert json.loads(origin_of(bare)["structured_episodes_json"]) == []
+    # 两条的绑定覆盖都收回去了，等分类作业按新口径重建。
+    assert connection.execute(
+        "SELECT COUNT(*) AS n FROM resource_episode_coverage"
+    ).fetchone()["n"] == 0
     # 旧解析器读得懂的条目一个字都不许改。
     assert json.loads(connection.execute(
         "SELECT structured_episodes_json FROM resource_origin WHERE resource_id = ?",
