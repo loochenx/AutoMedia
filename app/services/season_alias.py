@@ -11,10 +11,20 @@
 所以一条对照由若干 ``AliasSegment`` 组成，每段管一截发布组集号。前两种写法只是
 「一段」的特例。
 
-候选由 TMDB 剧集组和各季长度给出，**判据是日期**：把资源里最大的那个集号按候选
-翻成 TMDB 集号，看它的播出日期和资源的发布日期差几天。对得上的那个候选才是真的。
-剧集组本身不能盲信——沧元图有两组是空的，遮天的「年番」组停在 E157 而文件已经到
-E179。
+**本订阅的剧集组是它自己的第二套编号，不是推算。** 剧集组是 TMDB 条目自带的分季
+方式，段序号就是那套编号的季号：《一念永恒》唯一的「分季」组里第 3 段「质子篇」
+从 S01E107 起，发布组的 S03E01 就是它。一部剧只认**一个**组、整组生效，不跨组拼
+季——TMDB 上的组是用户建的，《凡人修仙传》有 9 个，S03E01 在两个「分季」组里分别
+落在 E47 和 E73。只有一个非空组时直接用；有好几个时拿资源日期挑出唯一对得上的
+那个，挑不出来就不用。选择记在 ``season_alias_rule``，人可以换组或关掉。
+
+剧集组覆盖不到的季号走后备：「季标签只是装饰」「全剧连续编号」两种规律（也记在
+本订阅名下），加上同族条目，**判据是日期**：把资源里最大的那个集号按候选翻成
+TMDB 集号，看它的播出日期和资源的发布日期差几天。对得上的那个候选才是真的。
+
+**本订阅自己的说法优先。** 同族条目算出的落点和本订阅已生效的别名一模一样时，别名
+留在本订阅名下，那个条目记进 ``sameAs``——它不占季号，界面上说「与本订阅剧集组
+一致」。
 
 **判得死就直接生效。** ``decide`` 给出 ``active`` 的条件就是「每条证据都在 7 天内，
 且没有第二个说得通的方案」——那句话的意思正是「不需要人再判断」，所以 ``record`` 连
@@ -32,9 +42,9 @@ import logging
 import re
 import sqlite3
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from app.domain import normalize_title
 
@@ -46,6 +56,11 @@ logger = logging.getLogger(__name__)
 _MATCH_TOLERANCE_DAYS = 7
 _RUNNER_UP_MARGIN_DAYS = 30
 _MIN_EVIDENCE = 2
+
+DECORATION_LABEL = "季标签只是装饰，集号直接就是 TMDB 集号"
+DECORATION_BASIS = "季标签只是装饰"
+ABSOLUTE_BASIS = "全剧连续编号"
+GROUP_BASIS_PREFIX = "TMDB 剧集组"
 
 
 @dataclass(frozen=True)
@@ -99,6 +114,9 @@ class AliasCandidate:
     segments: Tuple[AliasSegment, ...]
     label: str
     source_tmdb_id: Optional[int] = None
+    # 本订阅名下的别名凭什么成立，一句短语（「TMDB 剧集组「分季」」「季标签只是
+    # 装饰」）。界面上本订阅那一行照它写依据；同族候选不用它，出处就是依据。
+    basis: str = field(default="", compare=False)
 
     @classmethod
     def plain(
@@ -108,12 +126,13 @@ class AliasCandidate:
         episode_span: Optional[int],
         label: str,
         source_tmdb_id: Optional[int] = None,
+        basis: str = "",
     ) -> "AliasCandidate":
         """整季一段、从发布组第 1 集数起——绝大多数对照都是这个形状。"""
 
         return cls(
             (AliasSegment(1, episode_span, tmdb_season, episode_offset),),
-            label, source_tmdb_id,
+            label, source_tmdb_id, basis,
         )
 
     def to_tmdb(self, publisher_episode: int) -> Optional[Tuple[int, int]]:
@@ -144,6 +163,7 @@ def _absolute_candidate(
     return AliasCandidate(
         tuple(segments),
         f"集号是全剧连续编号，按 TMDB {len(usable)} 季的长度顺着排下来",
+        basis=ABSOLUTE_BASIS,
     )
 
 
@@ -442,7 +462,7 @@ def _sibling_segments(
     return segments
 
 
-def _landing(candidate: AliasCandidate) -> Tuple[Tuple[int, int], ...]:
+def candidate_landing(candidate: AliasCandidate) -> Tuple[Tuple[int, int], ...]:
     """一个候选的落点：每段翻到哪一季、偏移多少。段长不算在内。"""
 
     return tuple(
@@ -456,30 +476,30 @@ def candidate_offsets(
     season_lengths: Sequence[Tuple[int, int]] = (),
     siblings: Sequence[AliasCandidate] = (),
 ) -> List[AliasCandidate]:
-    """剧集组、各季长度、同族条目，外加一个「偏移 0」，一起当候选让日期去挑。
+    """两种规律、同族条目，外加（给了的话）剧集组的各段，一起当候选让日期去挑。
 
-    每一段剧集组的首集带着它在 TMDB 本体里的坐标，减一就是偏移。段序号和发布组
-    的季号往往对得上（第 3 段 = 第 3 季），但不保证，所以**所有**段都当候选。
+    探测作业走后备这一步时 ``groups`` 传空：剧集组已经作为整组规则先用过了，再把
+    各段拆开逐季挑，就回到了跨组拼季的老路。
 
-    同族条目排在剧集组前面：落点一样时留下的是它，因为它的说法（「《斩神 第2季》
-    的第 1 集」）比「剧集组第 3 段」更能说明这条对照凭什么成立。
+    本订阅自己的两种规律排在同族条目前面：落点一样时留下的是本订阅的说法——同一套
+    编号，没必要记到别人名下。
     """
 
     candidates = [
-        AliasCandidate.plain(1, 0, None, "季标签只是装饰，集号直接就是 TMDB 集号")
+        AliasCandidate.plain(1, 0, None, DECORATION_LABEL, basis=DECORATION_BASIS)
     ]
     # 认「落点」不认段长：偏移相同的两个候选只是同一条换算规则的宽窄写法，
     # 窄的那个只会少认几条证据，留着它反而给次优判据添噪音。
-    seen = {_landing(candidates[0])}
-    for sibling in siblings:
-        if _landing(sibling) in seen:
-            continue
-        seen.add(_landing(sibling))
-        candidates.append(sibling)
+    seen = {candidate_landing(candidates[0])}
     absolute = _absolute_candidate(season_lengths)
-    if absolute is not None and _landing(absolute) not in seen:
-        seen.add(_landing(absolute))
+    if absolute is not None and candidate_landing(absolute) not in seen:
+        seen.add(candidate_landing(absolute))
         candidates.append(absolute)
+    for sibling in siblings:
+        if candidate_landing(sibling) in seen:
+            continue
+        seen.add(candidate_landing(sibling))
+        candidates.append(sibling)
     for group in groups:
         episodes = [item for item in group.get("episodes") or [] if item.get("episode")]
         if not episodes:
@@ -488,16 +508,166 @@ def candidate_offsets(
         season = int(first.get("season") or 1)
         offset = int(first.get("episode") or 1) - 1
         candidate = AliasCandidate.plain(season, offset, len(episodes), "")
-        if _landing(candidate) in seen:
+        if candidate_landing(candidate) in seen:
             continue
-        seen.add(_landing(candidate))
+        seen.add(candidate_landing(candidate))
         order = int(group.get("order") or 0)
         name = str(group.get("name") or "").strip()
         label = f"剧集组第 {order} 段" + (f"「{name}」" if name else "")
         if order == publisher_season:
             label += "（段序号与资源里的季号一致）"
-        candidates.append(AliasCandidate(candidate.segments, label))
+        candidates.append(AliasCandidate(candidate.segments, label, basis=GROUP_BASIS_PREFIX))
     return candidates
+
+
+def identity_mapping(publisher_season: int, candidate: AliasCandidate) -> bool:
+    """这条映射说的是「原样照抄」吗。
+
+    每一段都落在同名同号的季、偏移为 0，就是说发布组第 N 集就是本订阅第 N 季
+    第 N 集——两边编号本来一致，记下来只会添一行永远不改变任何坐标的东西。
+    """
+
+    return all(
+        segment.episode_offset == 0 and segment.tmdb_season == publisher_season
+        for segment in candidate.segments
+    )
+
+
+def usable_groups(groups: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """有内容的剧集组。《吞噬星空》的「七季」组七段全空，《沧元图》的「人物篇」一集
+    都没有——它们给不出任何编号，算不上一套命名。"""
+
+    return [
+        group for group in groups
+        if any(segment.get("episodes") for segment in group.get("segments") or [])
+    ]
+
+
+def group_candidate(
+    group: Dict[str, Any], publisher_season: int,
+) -> Optional[AliasCandidate]:
+    """剧集组这套编号里的第 N 季：段序号为 N 的那一段，首集在 TMDB 本体的坐标减一
+    就是偏移。没有这一段、或这一段是空的，这个组就管不到这个季号。"""
+
+    segment = next(
+        (
+            item for item in group.get("segments") or []
+            if int(item.get("order") or 0) == int(publisher_season)
+        ),
+        None,
+    )
+    if not segment:
+        return None
+    episodes = [item for item in segment.get("episodes") or [] if item.get("episode")]
+    if not episodes:
+        return None
+    first = episodes[0]
+    group_name = str(group.get("name") or "").strip()
+    segment_name = str(segment.get("name") or "").strip()
+    return AliasCandidate.plain(
+        int(first.get("season") or 1),
+        int(first.get("episode") or 1) - 1,
+        len(episodes),
+        f"剧集组「{group_name}」第 {publisher_season} 段"
+        + (f"「{segment_name}」" if segment_name else ""),
+        basis=f"{GROUP_BASIS_PREFIX}「{group_name}」",
+    )
+
+
+def choose_group(
+    groups: Sequence[Dict[str, Any]],
+    seasons: Sequence[int],
+    evidence_by_season: Mapping[int, Sequence[Dict[str, Any]]],
+    air_dates: Dict[Tuple[int, int], str],
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """这部剧该认哪个剧集组。返回（组，理由）；挑不出来组为空，理由照样给。
+
+    只有一个非空组就是它——那是这个 TMDB 条目唯一的第二套编号，没什么可挑的。
+
+    好几个时，一个组要「对得上」：它管得到的待翻译季号里，至少 ``_MIN_EVIDENCE``
+    份资源能对上日期，且每一条都在 7 天内。对得上的恰好一个才用它。两个组在这些
+    季号上翻出来一模一样时只算一个（「分季(IMDB)」和「形式分季」的 S02 都从 E22
+    起），真正分得开的两个都对得上，就是分不开——不替人猜。
+    """
+
+    usable = usable_groups(groups)
+    if not usable:
+        return None, ""
+    if len(usable) == 1:
+        return usable[0], "只有这一个剧集组"
+    fitting: List[Dict[str, Any]] = []
+    seen = set()
+    for group in usable:
+        pairs = [
+            (season, candidate) for season in seasons
+            for candidate in [group_candidate(group, season)]
+            if candidate is not None and not identity_mapping(season, candidate)
+        ]
+        if not pairs:
+            continue
+        signature = tuple((season, candidate_landing(candidate)) for season, candidate in pairs)
+        if signature in seen:
+            continue
+        seen.add(signature)
+        days = [
+            match["days"]
+            for season, candidate in pairs
+            for scored in score_candidates(
+                [candidate], evidence_by_season.get(season) or [], air_dates,
+            )
+            for match in scored["matches"]
+        ]
+        if len(days) >= _MIN_EVIDENCE and max(days) <= _MATCH_TOLERANCE_DAYS:
+            fitting.append(group)
+    names = "和".join(f"「{str(group.get('name') or '').strip()}」" for group in fitting[:2])
+    if len(fitting) == 1:
+        return fitting[0], f"资源的发布日期和剧集组{names}逐条对上"
+    if not fitting:
+        return None, "没有哪个剧集组对得上资源的发布日期"
+    return None, f"剧集组{names}都对得上资源的发布日期，分不开"
+
+
+def rows_landing(rows: Sequence[Dict[str, Any]]) -> Tuple[Tuple[int, int], ...]:
+    """库里一条对照（按段排好的几行）的落点，和 ``candidate_landing`` 同形好比较。"""
+
+    ordered = sorted(rows, key=lambda row: int(row["publisher_episode_from"]))
+    return tuple((int(row["tmdb_season"]), int(row["episode_offset"])) for row in ordered)
+
+
+def alias_evidence(row: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        data = json.loads(row.get("evidence_json") or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def alias_same_as(row: Dict[str, Any]) -> List[int]:
+    """哪些同族条目被人映射过、算出来和这条本订阅别名一模一样。"""
+
+    return [int(value) for value in alias_evidence(row).get("sameAs") or [] if value]
+
+
+def alias_basis(row: Dict[str, Any]) -> Optional[str]:
+    """本订阅名下一条别名的依据。同族条目名下的行不需要——出处就是依据。
+
+    v71 之前写下的行证据里没有 ``basis``，按 label 的开头认回来：剧集组的 label
+    从前不带组名，只能说到「TMDB 剧集组」为止，下次重新探测就补上了。
+    """
+
+    if row.get("source_tmdb_id"):
+        return None
+    evidence = alias_evidence(row)
+    if evidence.get("basis"):
+        return str(evidence["basis"])
+    label = str(evidence.get("label") or "")
+    if label.startswith("剧集组"):
+        return GROUP_BASIS_PREFIX
+    if label.startswith("季标签只是装饰"):
+        return DECORATION_BASIS
+    if label.startswith("集号是全剧连续编号"):
+        return ABSOLUTE_BASIS
+    return None
 
 
 def _days_apart(published_at: Optional[str], air_date: Optional[str]) -> Optional[int]:
@@ -665,25 +835,66 @@ class SeasonAliasStore:
 
         ``applied_by`` 记的是谁决定的：``user`` 是人指着一个 TMDB 条目说「按它来」，
         ``auto`` 是判据自己判死的。护栏只认前者，所以机器的判定可以被新证据刷新。
+
+        人自己写的时候护栏更窄：只让着人**对别的条目**做过的决定。机器判的、这个
+        条目自己被否决过或映射过的，正是这一次「映射到订阅 / 重新映射」要推翻的
+        东西——挡着它，这个按钮就成了死路。
+
+        **落点一模一样不算推翻。** 已经生效的对照和这一次算出来的翻译完全相同时：
+
+        * 本订阅自己的规则（剧集组、两种规律）接过来，原来是人映射的同族条目记进
+          ``sameAs``——同一套编号记在本订阅名下，人那次映射也没丢，``release`` 时还给它。
+        * 同族条目碰上本订阅名下的，一行不写；是人点的映射，就把这个条目记进
+          ``sameAs``，界面上它说「与本订阅剧集组一致」。
         """
 
         candidate: AliasCandidate = decision["candidate"]
         now = datetime.now().isoformat()
+        existing = self.segments_for(tmdb_id, publisher_season, media_kind)
+        own = not candidate.source_tmdb_id
+        coincide = bool(existing) and all(
+            row["state"] == "active" and row["applied_at"] for row in existing
+        ) and rows_landing(existing) == candidate_landing(candidate)
+        owner = existing[0]["source_tmdb_id"] if existing else None
+        same_as = alias_same_as(existing[0]) if existing else []
+        if coincide and not owner and not own:
+            if applied_by == "user" and int(candidate.source_tmdb_id or 0) not in same_as:
+                self._set_same_as(existing, same_as + [int(candidate.source_tmdb_id or 0)], now)
+                return self.segments_for(tmdb_id, publisher_season, media_kind)
+            return existing
+        if coincide and own:
+            # 接过来：人映射过的那个条目不能凭空消失。
+            if owner and existing[0]["applied_by"] == "user" and int(owner) not in same_as:
+                same_as = same_as + [int(owner)]
+            if not owner and existing[0]["applied_by"] == "user":
+                applied_by = "user"
+        else:
+            # 护栏认人的决定，不认「谁先写的」：``rejected`` 是人的否决，
+            # ``applied_by='user'`` 是人指定的出处，``sameAs`` 里是人映射过的同族条目。
+            # 自动生效的行不在其中——它得让位给新证据，那正是「重新探测」这条出口
+            # 能走通的前提。
+            if any(
+                (row["state"] == "rejected" or row["applied_by"] == "user")
+                and (
+                    applied_by != "user"
+                    or (row["source_tmdb_id"] or None) != (candidate.source_tmdb_id or None)
+                )
+                for row in existing
+            ) or (
+                same_as
+                and (applied_by != "user" or candidate.source_tmdb_id not in same_as)
+            ):
+                return existing
+            same_as = []
         evidence = json.dumps({
             "reason": decision["reason"],
             "label": candidate.label,
+            "basis": candidate.basis if own else "",
+            "groupId": decision.get("groupId"),
+            "sameAs": same_as,
             "matches": decision["matches"],
             "alternatives": decision["alternatives"],
         }, ensure_ascii=False)
-        existing = self.segments_for(tmdb_id, publisher_season, media_kind)
-        # 护栏认人的决定，不认「谁先写的」：``rejected`` 是人的否决，
-        # ``applied_by='user'`` 是人指定的出处。自动生效的行不在其中——它得让位给
-        # 新证据，那正是「重新映射」这条出口能走通的前提。
-        if any(
-            row["state"] == "rejected" or row["applied_by"] == "user"
-            for row in existing
-        ):
-            return existing
         applied = now if decision["state"] == "active" else None
         created = {int(row["publisher_episode_from"]): row for row in existing}
         with self.conn:
@@ -730,6 +941,135 @@ class SeasonAliasStore:
                 (now, int(tmdb_id), media_kind, int(publisher_season)),
             )
         return self.segments_for(tmdb_id, publisher_season, media_kind)
+
+    def _set_same_as(
+        self, rows: Sequence[Dict[str, Any]], same_as: Sequence[int], now: str,
+    ) -> None:
+        with self.conn:
+            for row in rows:
+                evidence = alias_evidence(row)
+                evidence["sameAs"] = list(same_as)
+                self.conn.execute(
+                    "UPDATE season_alias SET evidence_json = ?, updated_at = ? WHERE id = ?",
+                    (json.dumps(evidence, ensure_ascii=False), now, str(row["id"])),
+                )
+
+    def release(
+        self, tmdb_id: int, publisher_season: int, media_kind: str = "tv"
+    ) -> List[Dict[str, Any]]:
+        """本订阅的剧集组不再管这个季号了（换了组、关掉了），撤下它派生的那条别名。
+
+        人映射过、落点又恰好一致的同族条目（``sameAs``）当初是被本订阅接过去的，
+        这时还给头一个：出处改回它，仍算人的决定。段长沿用剧集组那一版——两边落点
+        一样，差的只是封顶在哪，人对那个条目点一次「重新映射」就按它自己的长度重算。
+        没有可还的，就整条删掉，让后备的规律和同族条目重新去判。
+        """
+
+        rows = self.segments_for(tmdb_id, publisher_season, media_kind)
+        live = [row for row in rows if row["state"] != "rejected"]
+        if not live or live[0]["source_tmdb_id"]:
+            return rows
+        same_as = alias_same_as(live[0])
+        now = datetime.now().isoformat()
+        with self.conn:
+            if not same_as:
+                self.conn.execute(
+                    """DELETE FROM season_alias
+                        WHERE tmdb_id = ? AND media_kind = ? AND publisher_season = ?""",
+                    (int(tmdb_id), media_kind, int(publisher_season)),
+                )
+            else:
+                for row in live:
+                    evidence = alias_evidence(row)
+                    evidence.update({
+                        "reason": f"人工指定按同族条目 ({same_as[0]}) 的编号映射",
+                        "label": f"同族条目 ({same_as[0]})",
+                        "basis": "",
+                        "groupId": None,
+                        "sameAs": same_as[1:],
+                    })
+                    self.conn.execute(
+                        """UPDATE season_alias
+                              SET source = 'tmdb_sibling', source_tmdb_id = ?,
+                                  applied_by = 'user', evidence_json = ?, updated_at = ?
+                            WHERE id = ?""",
+                        (same_as[0], json.dumps(evidence, ensure_ascii=False), now,
+                         str(row["id"])),
+                    )
+        return self.segments_for(tmdb_id, publisher_season, media_kind)
+
+
+class AliasRuleStore:
+    """``season_alias_rule``：这部剧认哪个剧集组当第二套编号，谁选的，为什么。
+
+    ``groups_json`` 是上一次探测看到的非空剧集组（id、名字、集数），给界面摆选项用
+    ——读接口不打 TMDB。``group_id`` 为空表示没用剧集组：挑不出来，或者人关掉了
+    （``chosen_by='user'``）。人选过的，探测只照办，不再替人挑。
+    """
+
+    def __init__(self, conn: sqlite3.Connection):
+        self.conn = conn
+
+    def get(self, tmdb_id: int, media_kind: str = "tv") -> Optional[Dict[str, Any]]:
+        row = self.conn.execute(
+            "SELECT * FROM season_alias_rule WHERE tmdb_id = ? AND media_kind = ?",
+            (int(tmdb_id), media_kind),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def groups(self, tmdb_id: int, media_kind: str = "tv") -> List[Dict[str, Any]]:
+        rule = self.get(tmdb_id, media_kind)
+        try:
+            value = json.loads((rule or {}).get("groups_json") or "[]")
+        except (TypeError, ValueError):
+            return []
+        return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+    def save_groups(
+        self, tmdb_id: int, groups: Sequence[Dict[str, Any]], media_kind: str = "tv",
+    ) -> None:
+        summary = json.dumps([
+            {
+                "id": str(group.get("id") or ""),
+                "name": str(group.get("name") or "").strip(),
+                "episodeCount": sum(
+                    len(segment.get("episodes") or []) for segment in group.get("segments") or []
+                ),
+            }
+            for group in groups
+        ], ensure_ascii=False)
+        now = datetime.now().isoformat()
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO season_alias_rule (tmdb_id, media_kind, groups_json, updated_at)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT(tmdb_id, media_kind)
+                   DO UPDATE SET groups_json = excluded.groups_json,
+                                 updated_at = excluded.updated_at""",
+                (int(tmdb_id), media_kind, summary, now),
+            )
+
+    def choose(
+        self,
+        tmdb_id: int,
+        group_id: Optional[str],
+        chosen_by: str,
+        reason: str,
+        media_kind: str = "tv",
+    ) -> None:
+        now = datetime.now().isoformat()
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO season_alias_rule
+                       (tmdb_id, media_kind, group_id, chosen_by, reason, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(tmdb_id, media_kind)
+                   DO UPDATE SET group_id = excluded.group_id,
+                                 chosen_by = excluded.chosen_by,
+                                 reason = excluded.reason,
+                                 updated_at = excluded.updated_at""",
+                (int(tmdb_id), media_kind, group_id, chosen_by, reason, now),
+            )
 
 
 class SiblingStore:

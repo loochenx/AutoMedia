@@ -15,8 +15,11 @@ from app.job_center.store import JobStore
 from app.resource_catalog import ResourceCatalog
 from app.security import redact_sensitive
 from app.services.season_alias import (
+    AliasRuleStore,
     SeasonAliasStore,
     SiblingStore,
+    alias_basis,
+    alias_same_as,
     counts_the_same_episodes,
     family_marker,
     sibling_seasons,
@@ -118,6 +121,10 @@ def _alias_view(
     ``reason`` 只在**没生效**时给：那一行写的是「没能算出映射」，人有权知道为什么
     ——「另一个方案也只差 3 天，两个都说得通」。已经生效的行不需要理由，那又会变成
     请人琢磨词典的内部长相。
+
+    本订阅名下的给 ``basis``：它是按哪条规则来的（TMDB 剧集组「分季」、季标签只是
+    装饰……）——本订阅那一行要说清这部剧的第二套编号是什么。``sameAs`` 是人映射过、
+    算出来和它一模一样的同族条目，那几行显示「与本订阅剧集组一致」。
     """
 
     head = rows[0]
@@ -136,6 +143,8 @@ def _alias_view(
         "state": head["state"],
         "applied": applied,
         "reason": reason,
+        "basis": alias_basis(head),
+        "sameAs": alias_same_as(head),
     }
 
 
@@ -210,6 +219,11 @@ class SiblingAdd(BaseModel):
 
 class SiblingState(BaseModel):
     state: str
+
+
+class AliasGroupChoice(BaseModel):
+    # 空表示「不用剧集组」。
+    groupId: Optional[str] = None
 
 
 class PackScan(BaseModel):
@@ -568,6 +582,8 @@ def create_router(services: Any) -> APIRouter:
         # 会走的读接口，为一行说明文字打外网请求不值当。同族那几行摆的是同一个
         # 形状，两边挨着看才看得出差异。
         lengths = catalog.tmdb_season_lengths(tmdb_id)
+        rules = AliasRuleStore(services.db_conn)
+        rule = rules.get(tmdb_id) or {}
         return {
             "aliases": [_alias_view(rows, names) for rows in _alias_groups(aliases)],
             "siblings": [_sibling_view(row) for row in siblings],
@@ -579,6 +595,11 @@ def create_router(services: Any) -> APIRouter:
                     for season in sorted(lengths)
                 ],
                 "seasonCount": len(lengths) or None,
+                # 剧集组选项是上一次探测存下的，读接口照样不打 TMDB。
+                "groups": rules.groups(tmdb_id),
+                "groupId": rule.get("group_id") or None,
+                "groupChosenBy": rule.get("chosen_by") or None,
+                "groupReason": rule.get("reason") or None,
             },
             # 资源声称、而这部剧现在**翻不动**的发布组季号。它非空就说明库里压着
             # 一批对不上号的资源，等的正是人进来指一个条目——详情页那一行照它亮。
@@ -589,6 +610,30 @@ def create_router(services: Any) -> APIRouter:
     @router.post("/subscriptions/{subscription_id}/season-aliases/probe")
     async def probe_season_aliases(subscription_id: str, response: Response):
         _subscription_or_404(subscription_id)
+        response.status_code = 202
+        return services.jobs.enqueue_season_alias_probe(subscription_id, "manual")
+
+    @router.post("/subscriptions/{subscription_id}/season-aliases/group")
+    async def choose_season_alias_group(
+        subscription_id: str, payload: AliasGroupChoice, response: Response,
+    ):
+        """人指定这部剧用哪个剧集组当第二套编号，或者不用。
+
+        选完排一次「重新探测」：按旧组写下的别名要撤、新组的要写，都是那个作业的
+        活。选项只认上一次探测看到的组——一个不在名单里的 id 多半是界面过期了。
+        """
+
+        item = _subscription_or_404(subscription_id)
+        if str(item.get("kind") or "tv") != "tv":
+            raise HTTPException(400, "只有剧集需要季号映射")
+        tmdb_id = int(item["tmdb_id"])
+        rules = AliasRuleStore(services.db_conn)
+        group_id = (payload.groupId or "").strip() or None
+        if group_id and group_id not in {str(group["id"]) for group in rules.groups(tmdb_id)}:
+            raise HTTPException(404, "这个剧集组不在上一次探测看到的名单里，请先重新探测")
+        rules.choose(
+            tmdb_id, group_id, "user", "你选的剧集组" if group_id else "你选了不用剧集组",
+        )
         response.status_code = 202
         return services.jobs.enqueue_season_alias_probe(subscription_id, "manual")
 

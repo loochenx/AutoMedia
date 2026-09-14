@@ -215,7 +215,7 @@ test("剧集映射一行一个 TMDB 条目，一个状态、一次点击", async
   await page.goto("/subscriptions/sub-1");
 
   // 详情页正文里只剩一行描述，两块内容整个搬进了弹窗。
-  await expect(page.getByText("1 个条目已作为别名映射 · 同族 1 条")).toBeVisible();
+  await expect(page.getByText("别名：剧集组第 3 段「质子篇」 · 同族 1 条")).toBeVisible();
   await expect(page.locator(".mapping-entry")).toHaveCount(0);
 
   await page.locator(".page-header").getByRole("button", { name: "更多操作" }).click();
@@ -231,11 +231,11 @@ test("剧集映射一行一个 TMDB 条目，一个状态、一次点击", async
   await expect(entries.nth(0).getByRole("button")).toHaveCount(0);
   // 第一行说「这是哪一条」，第二行说「它和本订阅差在哪」。
   await expect(entries.nth(0)).toContainText("TMDB 79008 · 共一季 · S01E200");
-  // 季号对照是词典的内部结构，映射完才产生，人不看也不点——一个字都不摆出来。
-  // 本订阅那一行也不摆映射状态：它是坐标原点，映射结果看详情页那一行。
+  // 季号对照拆出来的具体落点是词典的内部结构，人不看也不点——一个字都不摆出来；
+  // 但别名的依据（basis）是给人看的一句话，本订阅那一行理应显示。
   await expect(entries.nth(0)).not.toContainText("已作为别名映射");
   await expect(dialog).not.toContainText("发布组第 3 季");
-  await expect(dialog).not.toContainText("剧集组第 3 段");
+  await expect(entries.nth(0)).toContainText("别名：剧集组第 3 段「质子篇」");
   // 判得死的算完就生效，没有第二次点击：「应用」二字在这个弹窗里搜不到。
   await expect(dialog).not.toContainText("应用");
   await expect(entries.nth(1)).toContainText("将夜合集篇 · 首播 2026-03-01 · 合集篇");

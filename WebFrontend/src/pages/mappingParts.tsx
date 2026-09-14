@@ -31,6 +31,12 @@ export type MappingEntry = {
   seasons: TmdbSeasonShape[];
   posterURL?: string | null;
   aliases: SeasonAlias[];
+  /**
+   * 本订阅名下已生效的别名，恰好和这个条目算出来的落点完全一致时，是不是靠
+   * 剧集组算出来的（否则是后备规律）——不占季号，只用来选「一致」那句文案。
+   * ``undefined`` 表示这个条目和本订阅现有别名都对不上。
+   */
+  sameAsSelfViaGroup?: boolean;
 };
 
 /** 本订阅恒在第一行——所有映射的坐标都记在它的号下面，它是这张表的原点。 */
@@ -46,6 +52,16 @@ export function mappingEntries(
   const owned = (owner: number | null) => aliases.filter(
     (alias) => (alias.sourceTmdbId || null) === owner,
   );
+  const selfAliases = owned(null);
+  // 本订阅名下已生效的别名，和哪些同族条目的落点完全一致——那些条目自己不用
+  // 再占一条别名，界面上借这张表判断该显示「与本订阅剧集组一致」还是「别名
+  // 一致」。
+  const sameAsSelf = new Map<number, boolean>();
+  for (const alias of selfAliases) {
+    if (!alias.applied || !alias.sameAs?.length) continue;
+    const viaGroup = Boolean(alias.basis?.startsWith("TMDB 剧集组"));
+    for (const id of alias.sameAs) sameAsSelf.set(id, viaGroup);
+  }
   const entries: MappingEntry[] = [{
     tmdbId,
     title,
@@ -56,7 +72,7 @@ export function mappingEntries(
     usedForDates: true,
     seasons: data?.self?.seasons || [],
     posterURL,
-    aliases: owned(null),
+    aliases: selfAliases,
   }];
   for (const sibling of siblings) {
     entries.push({
@@ -69,6 +85,7 @@ export function mappingEntries(
       seasons: sibling.seasons || [],
       posterURL: sibling.posterURL,
       aliases: owned(sibling.tmdbId),
+      sameAsSelfViaGroup: sameAsSelf.get(sibling.tmdbId),
     });
   }
   // 出处不在名单里的映射不该有，真有了也不能让它凭空消失——按它自己报的名字
@@ -86,6 +103,7 @@ export function mappingEntries(
       usedForDates: true,
       seasons: [],
       aliases: owned(owner),
+      sameAsSelfViaGroup: sameAsSelf.get(owner),
     });
   }
   return entries;
@@ -99,11 +117,29 @@ export function mappingEntries(
  * 和挡不挡资源无关。写成一句 `usedForDates ? A : B`，「已放行」的条目底下就会
  * 跟着一句「只用来挡资源」，自相矛盾。所以两条轴各占一个分句，谁也不替谁说话。
  */
-export function entryHint(entry: MappingEntry, probed: boolean): string {
-  // 本订阅自己不用说「归不归本订阅」。它只在一种情况下有话讲：探过了，没算出任何
-  // 映射——那不是「没数据」，是一条结论：资源的编号跟 TMDB 本来就对得上。
+export function entryHint(
+  entry: MappingEntry,
+  probed: boolean,
+  self?: EpisodeMappingOverview["self"],
+): string {
+  // 本订阅自己不用说「归不归本订阅」，但要交代它的别名是怎么来的：已经生效的
+  // 别名就报一句依据；一条别名都没有、又确实探过了，那是一条结论——资源的
+  // 编号跟 TMDB 本来就对得上，不是「没数据」。
   if (entry.role === "self") {
-    return entry.aliases.length || !probed ? "" : "编号与 TMDB 一致，不需要别名";
+    const appliedBasis = [...new Set(
+      entry.aliases
+        .filter((alias) => alias.applied && alias.basis)
+        .map((alias) => alias.basis as string),
+    )];
+    const base = appliedBasis.length
+      ? `别名：${appliedBasis.join("、")}`
+      : entry.aliases.length || !probed ? "" : "编号与 TMDB 一致，不需要别名";
+    // 剧集组分不出来（或者人关掉了）时，那句「为什么」跟着别名一起摆出来，
+    // 不然「换个组」的入口摆在那儿，人却不知道现在为什么是这个状态。
+    const groupNote = self?.groups?.length && !self.groupId && self.groupReason
+      ? self.groupReason
+      : "";
+    return [base, groupNote].filter(Boolean).join("；");
   }
   // 同名重复条目不参与拦截，「归不归本订阅」无从说起，也不另起名目解释它是什么：
   // 在人眼里它和别的条目一样，只看映射了没有。
@@ -126,15 +162,26 @@ export function entryHint(entry: MappingEntry, probed: boolean): string {
  * 一句话——「按这个条目的编号来」——那就该是一行一个状态、一次点击。
  *
  * 四种状态里**没有一种是「等你确认」**：判得死的算完就生效，判不死的就是映射
- * 失败（``unresolved``），出口只有重新映射。
+ * 失败（``unresolved``），出口只有重新映射。第五种 ``same`` 是这个条目自己压根
+ * 没有别名，但它算出来的落点和本订阅现有别名完全一致——不用再映射一遍。
  */
 export function entryMappingState(
   entry: MappingEntry,
-): "none" | "unresolved" | "applied" | "rejected" {
-  if (!entry.aliases.length) return "none";
+): "none" | "unresolved" | "applied" | "rejected" | "same" {
+  if (!entry.aliases.length) {
+    return entry.sameAsSelfViaGroup === undefined ? "none" : "same";
+  }
   if (entry.aliases.some((alias) => alias.applied)) return "applied";
   if (entry.aliases.every((alias) => alias.state === "rejected")) return "rejected";
   return "unresolved";
+}
+
+/**
+ * 「与本订阅一致」那句话该怎么说：本订阅这条别名是靠剧集组算出来的就说剧集组，
+ * 否则是后备规律，说「别名一致」——这是按条目现算的，不能塞进下面那张静态表。
+ */
+export function sameAsSelfLabel(entry: MappingEntry): string {
+  return entry.sameAsSelfViaGroup ? "与本订阅剧集组一致" : "与本订阅别名一致";
 }
 
 /** 没算出来时那句「为什么」。生效了的行不给理由——那又成了让人琢磨的东西。 */
@@ -223,12 +270,19 @@ export function mappingSummary(
   if (unresolved > 0) {
     return { tone: "warning", text: `${unresolved} 个条目没能算出映射` };
   }
+  // 本订阅和同族是两件不同的事，分开说：前者报一句依据，后者数几个条目借了它的
+  // 编号。都数的是条目，不是底下拆出来的季号对照——那是词典的内部结构。
+  const selfBasis = [...new Set(
+    aliases
+      .filter((alias) => !alias.sourceTmdbId && alias.applied && alias.basis)
+      .map((alias) => alias.basis as string),
+  )];
+  const selfText = selfBasis.length ? `别名：${selfBasis.join("、")}` : "";
+  const appliedSiblingCount = [...appliedSources].filter((owner) => owner !== null).length;
+  const siblingText = appliedSiblingCount > 0 ? `${appliedSiblingCount} 个条目已作为别名映射` : "";
   const family = siblings.length ? `同族 ${siblings.length} 条` : "";
-  if (appliedSources.size > 0) {
-    return {
-      tone: null,
-      text: [`${appliedSources.size} 个条目已作为别名映射`, family].filter(Boolean).join(" · "),
-    };
+  if (selfText || siblingText) {
+    return { tone: null, text: [selfText, siblingText, family].filter(Boolean).join(" · ") };
   }
   if (family) return { tone: null, text: `编号一致 · ${family}` };
   // 「探过了没差异」和「从没探过」是两件事。前者是结论，后者只是还没问过。
@@ -244,11 +298,18 @@ export function probeRunning(data: EpisodeMappingOverview | undefined): boolean 
 /**
  * 剧集映射：这部剧的编号落到 TMDB 的哪一套坐标上。
  *
- * TMDB 把同一部剧拆成了好几条：重剪版、年番、续作，甚至干脆是条重复。这些条目
- * 干两件事——**默认不绑**（《完美世界合集篇》的名字里带着《完美世界》，子串匹配
- * 照样命中，重剪版的集号会被记成正片的），以及**当日期表**（映射的偏移就是拿它们
- * 的播出日期对撞出来的）。自动搜靠的是名字，换了主名的兄弟（《斩神 第2季》之于
- * 《斩神之凡尘神域》）未必搜得出来，所以留了一个直接粘 TMDB ID 的口子。
+ * 本订阅天生有两套编号：主命名是 TMDB 默认季集；别名来自它自己在 TMDB 上的
+ * 剧集组——整部剧只认一个组，探测算完就生效，弹窗里能换组或关掉。组覆盖不到
+ * 的季号，退回两种后备规律（季标签只是装饰 / 全剧连续编号），一样记在本订阅
+ * 名下。
+ *
+ * TMDB 还把同一部剧拆成了好几条：重剪版、年番、续作，甚至干脆是条重复。这些
+ * 条目干两件事——**默认不绑**（《完美世界合集篇》的名字里带着《完美世界》，
+ * 子串匹配照样命中，重剪版的集号会被记成正片的），以及**当日期表**（映射的
+ * 偏移就是拿它们的播出日期对撞出来的）。自动搜靠的是名字，换了主名的兄弟
+ * （《斩神 第2季》之于《斩神之凡尘神域》）未必搜得出来，所以留了一个直接粘
+ * TMDB ID 的口子。它算出来的落点如果和本订阅现有别名完全一致，就记在本订阅
+ * 名下，那一行只显示「与本订阅一致」，不再单占一条别名。
  */
 export function EpisodeMappingDialog({
   subscriptionId,
@@ -272,7 +333,10 @@ export function EpisodeMappingDialog({
   const [draft, setDraft] = useState("");
   const entries = mappingEntries(data, tmdbId, title, posterURL, firstAirDate);
   const probed = Boolean(data?.probe?.lastRunAt);
-  const empty = entries.length === 1 && !entries[0].aliases.length;
+  // 本订阅一条别名都没有、又没有同族条目时才真的「什么都没有」；探到了剧集组
+  // 就还有事可做——挑一个组，或者看一眼「为什么分不清」，这行不能被空态吞掉。
+  const empty = entries.length === 1 && !entries[0].aliases.length
+    && !(data?.self?.groups?.length);
   const pendingSeasons = data?.pendingSeasons || [];
 
   // 推翻是人唯一的否决权，也是唯一能撤下一条已生效对照的东西。没有对应的「采信」
@@ -315,12 +379,29 @@ export function EpisodeMappingDialog({
     return result;
   }, "已加入名单，默认不绑");
 
+  // 换剧集组或者关掉它，走的也是探测那条作业线——选完只能说「算起来了」，
+  // 结论要等作业跑完、这次请求刷新出新的 basis 才看得到。
+  const setGroup = (groupId: string | null) => {
+    const group = data?.self?.groups?.find((item) => item.id === groupId);
+    void action.run(async () => {
+      const result = await post(
+        `/api/v1/subscriptions/${subscriptionId}/season-aliases/group`,
+        { groupId },
+      );
+      await onChanged();
+      return result;
+    }, groupId
+      ? `正在按剧集组「${group?.name ?? ""}」推算别名`
+      : "已停用剧集组，正在重新推算别名");
+  };
+
   return (
     <>
       {/* 中文句子里不留 JSX 折行留下的那个空格：整句进表达式，折行由加号接。 */}
       <p className="form-hint">
-        {"资源里的季号和集号常常是另一套编号。把季集结构对得上的 TMDB 条目映射到订阅，"
-          + "它的编号就成了本订阅各集的别名；这些条目自己的资源默认不归本订阅。"}
+        {"资源里的季号和集号常常是另一套编号。本订阅在 TMDB 上的剧集组默认就是一套别名；"
+          + "剧集组覆盖不到的，把季集结构对得上的 TMDB 条目映射到订阅，它的编号也会成为"
+          + "别名。这些条目自己的资源默认不归本订阅。"}
       </p>
       {pendingSeasons.length > 0 && (
         <p className="form-hint" role="status">
@@ -352,23 +433,44 @@ export function EpisodeMappingDialog({
                   <strong>{entryTitleLine(entry)}</strong>
                   <p>{entryMeta(entry)}</p>
                   {entryReason(entry) && <p>{entryReason(entry)}</p>}
-                  {entryHint(entry, probed) && <p>{entryHint(entry, probed)}</p>}
+                  {entryHint(entry, probed, data?.self) && (
+                    <p>{entryHint(entry, probed, data?.self)}</p>
+                  )}
                 </div>
                 <div className="candidate-actions">
-                  {/* 本订阅那一行只是坐标原点，只挂一个标签：不摆映射状态，也不给
-                      任何按钮，重算走标题旁边的「重新探测」。 */}
+                  {/* 本订阅那一行挂一个标签，探到了非空剧集组就再摆一个下拉框——
+                      换组或者关掉都走它，重新探测走标题旁边的「重新探测」。 */}
                   {entry.role === "self" && <Status value="self" label="本订阅" />}
+                  {entry.role === "self" && (data?.self?.groups?.length || 0) > 0 && (
+                    <select
+                      aria-label="本订阅的剧集组"
+                      value={data?.self?.groupId ?? ""}
+                      disabled={action.busy}
+                      onChange={(event) => setGroup(event.target.value || null)}
+                    >
+                      {data?.self?.groups?.map((group) => (
+                        <option key={group.id} value={group.id}>{`剧集组「${group.name}」`}</option>
+                      ))}
+                      <option value="">不用剧集组</option>
+                    </select>
+                  )}
+                  {/* same：这个条目自己没有别名，但落点和本订阅现有别名完全一致，
+                      不用再映射一遍，也就没有「这是错的」「映射到订阅」这两个
+                      按钮——真出错了，推翻的是本订阅那条别名。 */}
                   {entry.role !== "self" && mapped !== "none" && (
-                    <Status {...MAPPING_STATUS[mapped]} />
+                    mapped === "same"
+                      ? <Status value="ok" label={sameAsSelfLabel(entry)} />
+                      : <Status {...MAPPING_STATUS[mapped]} />
                   )}
                   {/* 「映射到订阅」拿它的编号当别名；「放行」说的是它自己的资源
                       归不归本订阅——两回事，所以同名重复条目两个都有。 */}
-                  {entry.role !== "self" && mapped !== "none" && mapped !== "rejected" && (
+                  {entry.role !== "self" && mapped !== "none" && mapped !== "rejected"
+                    && mapped !== "same" && (
                     <button disabled={action.busy} onClick={() => reject(entry)}>
                       这是错的
                     </button>
                   )}
-                  {entry.role !== "self" && (
+                  {entry.role !== "self" && mapped !== "same" && (
                     <button disabled={action.busy} onClick={() => mapFrom(entry)}>
                       {mapped === "none" ? "映射到订阅" : "重新映射"}
                     </button>

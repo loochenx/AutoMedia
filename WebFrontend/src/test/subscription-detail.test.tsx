@@ -287,12 +287,12 @@ describe("订阅详情的分集定位", () => {
       entries[1].querySelector(".mapping-poster img")?.getAttribute("src"),
     ).toBe("https://image.tmdb.org/t/p/w200/sibling.jpg");
 
-    // 季号对照是词典的内部结构，一个字都不该摆到人眼前：一行一个条目，
-    // 一行一个状态，一次点击。
+    // 底下拆出来的具体落点（segments/summary）仍是词典的内部结构，一个字都不
+    // 摆到人眼前；但本订阅这行的别名依据（basis）是给人看的一句话，理应显示。
     expect(document.body.textContent).not.toContain("发布组第 3 季");
     expect(document.body.textContent).not.toContain("TMDB 第 1 季第 107 集起");
-    expect(document.body.textContent).not.toContain("剧集组第 3 段");
     expect(document.body.textContent).not.toContain("份资源的发布日期与播出日期");
+    expect(screen.getByText("别名：剧集组第 3 段「质子篇」")).toBeInTheDocument();
     // 算完就生效，没有「等你应用」这一档，界面上也搜不到「应用」二字。
     expect(screen.getAllByText("已作为别名映射")).toHaveLength(1);
     expect(document.body.textContent).not.toContain("应用");
@@ -303,6 +303,121 @@ describe("订阅详情的分集定位", () => {
     const rejected = fetchMock.mock.calls.find(([input]) => String(input).includes("/reject"));
     // 按条目走，不按季号：路径上那个号是「按谁的编号来」的那个谁。
     expect(rejected?.[0]).toContain("/api/v1/subscriptions/sub-1/episode-mapping/326935/reject");
+  });
+
+  it("本订阅靠剧集组算别名时给出依据和切换口子，同族条目落点一致只显示「一致」", async () => {
+    // sameAs 里带着 331477：它算出来的落点和本订阅这条剧集组别名完全一样，
+    // 不用再单占一条别名，那一行只显示「与本订阅剧集组一致」。
+    const own = {
+      publisherSeason: 3, sourceTmdbId: null, state: "active", applied: true,
+      basis: "TMDB 剧集组「分季（Seasons）」", sameAs: [331477],
+    };
+    const siblings = [{
+      tmdbId: 331477, title: "一念永恒", firstAirDate: "2020-08-12",
+      marker: "", state: "duplicate", source: "tmdb_search", usedForDates: true,
+    }];
+    const groups = [{ id: "group-1", name: "分季（Seasons）", episodeCount: 200 }];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (String(input).includes("/season-aliases/group")) {
+        return response({ jobId: "job-group", state: "queued", deduplicated: false });
+      }
+      if (String(input).includes("/season-aliases")) {
+        return response({
+          aliases: [own],
+          siblings,
+          self: {
+            tmdbId: 79008, title: "将夜 第二季", seasons: [],
+            groups, groupId: "group-1", groupChosenBy: "auto", groupReason: null,
+          },
+          probe: { lastRunAt: "2026-09-06T10:00:00Z" },
+        });
+      }
+      return response(detail);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderPage("/subscriptions/sub-1");
+    await screen.findByText("S02E06");
+    await openMapping();
+
+    expect(await screen.findByText("别名：TMDB 剧集组「分季（Seasons）」")).toBeInTheDocument();
+    const select = screen.getByRole("combobox", { name: "本订阅的剧集组" }) as HTMLSelectElement;
+    expect(select.value).toBe("group-1");
+
+    const entries = document.querySelectorAll(".mapping-entry");
+    expect(entries).toHaveLength(2);
+    expect(entries[1].textContent).toContain("与本订阅剧集组一致");
+    // 一致就不用再点了：既不用推翻，也不用重新映射。
+    expect(entries[1].querySelectorAll("button")).toHaveLength(0);
+
+    fireEvent.change(select, { target: { value: "" } });
+    await screen.findByText("已停用剧集组，正在重新推算别名");
+    const call = fetchMock.mock.calls.find(([input]) => String(input).includes("/season-aliases/group"));
+    expect(call?.[0]).toContain("/api/v1/subscriptions/sub-1/season-aliases/group");
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({ groupId: null });
+  });
+
+  it("剧集组分不清时，本订阅那一行说明为什么", async () => {
+    const groups = [
+      { id: "group-1", name: "分季（Seasons）", episodeCount: 200 },
+      { id: "group-2", name: "别名（Alternate）", episodeCount: 200 },
+    ];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (String(input).includes("/season-aliases")) {
+        return response({
+          aliases: [], siblings: [],
+          self: {
+            tmdbId: 79008, title: "将夜 第二季", seasons: [],
+            groups, groupId: null, groupChosenBy: null,
+            groupReason: "剧集组「分季（Seasons）」和「别名（Alternate）」都对得上资源的发布日期，分不开",
+          },
+          probe: { lastRunAt: "2026-09-06T10:00:00Z" },
+        });
+      }
+      return response(detail);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderPage("/subscriptions/sub-1");
+    await screen.findByText("S02E06");
+    await openMapping();
+
+    expect(await screen.findByText(
+      "编号与 TMDB 一致，不需要别名；"
+        + "剧集组「分季（Seasons）」和「别名（Alternate）」都对得上资源的发布日期，分不开",
+    )).toBeInTheDocument();
+    const select = screen.getByRole("combobox", { name: "本订阅的剧集组" }) as HTMLSelectElement;
+    expect(select.value).toBe("");
+  });
+
+  it("详情页摘要把本订阅别名和同族已映射的条目分开说", async () => {
+    const own = {
+      publisherSeason: 3, sourceTmdbId: null, state: "active", applied: true,
+      basis: "TMDB 剧集组「分季（Seasons）」",
+    };
+    const sibling = {
+      publisherSeason: 4, sourceTmdbId: 326935, sourceTitle: "斩神 第2季",
+      state: "active", applied: true,
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (String(input).includes("/season-aliases")) {
+        return response({
+          aliases: [own, sibling],
+          siblings: [{
+            tmdbId: 326935, title: "斩神 第2季", marker: "", state: "blocked",
+            source: "manual", usedForDates: true,
+          }],
+          probe: { lastRunAt: "2026-09-06T10:00:00Z" },
+        });
+      }
+      return response(detail);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderPage("/subscriptions/sub-1");
+    expect(await screen.findByText(
+      "别名：TMDB 剧集组「分季（Seasons）」 · 1 个条目已作为别名映射 · 同族 1 条",
+    )).toBeInTheDocument();
   });
 
   it("算不准就是映射失败：摆一句为什么，出口是重新映射", async () => {
@@ -528,9 +643,13 @@ describe("订阅详情的分集定位", () => {
     expect(container.querySelector(".mapping-entry")).toBeNull();
 
     cleanup();
-    vi.stubGlobal("fetch", overview([{ ...pending, applied: true }]));
+    // 生效之后本订阅那条别名要报一句依据，不再是「N 个条目已作为别名映射」
+    // ——那句话现在专指同族条目，本订阅名下另有说法。
+    vi.stubGlobal("fetch", overview([
+      { ...pending, applied: true, basis: "TMDB 剧集组「分季（Seasons）」" },
+    ]));
     renderPage("/subscriptions/sub-1");
-    expect(await screen.findByText("1 个条目已作为别名映射")).toBeInTheDocument();
+    expect(await screen.findByText("别名：TMDB 剧集组「分季（Seasons）」")).toBeInTheDocument();
     expect(screen.queryByText("1 个条目没能算出映射")).toBeNull();
   });
 

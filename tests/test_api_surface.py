@@ -916,6 +916,48 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
         assert queued["jobId"] == probe.json()["jobId"]
         assert queued["state"] == "queued"
         assert queued["lastRunAt"] is None
+        # 本订阅认哪个剧集组：选项是探测存下的，读接口不打 TMDB；没探过就是空的。
+        assert aliases.json()["self"]["groups"] == []
+        assert aliases.json()["self"]["groupId"] is None
+        assert aliases.json()["self"]["groupChosenBy"] is None
+        # 不在上一次探测名单里的组选不了——多半是界面过期了。
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/season-aliases/group",
+            headers=headers, json={"groupId": "grp-seasons"},
+        ).status_code == 404
+        from app.services.season_alias import AliasRuleStore
+
+        AliasRuleStore(main.services.db_conn).save_groups(unique, [{
+            "id": "grp-seasons", "name": "分季",
+            "segments": [{"order": 1, "episodes": [{"season": 1, "episode": 1}]}],
+        }])
+        chosen = client.post(
+            f"/api/v1/subscriptions/{subscription_id}/season-aliases/group",
+            headers=headers, json={"groupId": "grp-seasons"},
+        )
+        assert chosen.status_code == 202
+        own = client.get(
+            f"/api/v1/subscriptions/{subscription_id}/season-aliases"
+        ).json()["self"]
+        assert own["groups"] == [{"id": "grp-seasons", "name": "分季", "episodeCount": 1}]
+        assert (own["groupId"], own["groupChosenBy"], own["groupReason"]) == (
+            "grp-seasons", "user", "你选的剧集组",
+        )
+        # 「不用剧集组」随时可选，人选的探测只照办。
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/season-aliases/group",
+            headers=headers, json={"groupId": None},
+        ).status_code == 202
+        own = client.get(
+            f"/api/v1/subscriptions/{subscription_id}/season-aliases"
+        ).json()["self"]
+        assert (own["groupId"], own["groupChosenBy"], own["groupReason"]) == (
+            None, "user", "你选了不用剧集组",
+        )
+        assert client.post(
+            "/api/v1/subscriptions/missing/season-aliases/group",
+            headers=headers, json={"groupId": None},
+        ).status_code == 404
         # 同族条目：名单由探测作业填，这会儿还是空的；状态只认那三种，
         # 不在名单里的号改不动，订阅自己的号更不能当自己的兄弟。
         siblings = client.get(f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings")
@@ -1666,9 +1708,11 @@ def test_the_alias_read_model_only_carries_who_computed_it_and_whether_it_counts
         }
 
     single = product_routes._alias_view([row(3, 1, 1, 106, 59)])
+    # 本订阅名下的还带依据；v71 之前写的行证据里没有 basis，按 label 认回来。
     assert single == {
         "publisherSeason": 3, "sourceTmdbId": None, "sourceTitle": None,
         "state": "active", "applied": True, "reason": None,
+        "basis": "TMDB 剧集组", "sameAs": [],
     }
 
     # 没生效的那一行反过来：理由是它在界面上仅有的内容。
@@ -1681,6 +1725,16 @@ def test_the_alias_read_model_only_carries_who_computed_it_and_whether_it_counts
     )
     assert borrowed["sourceTmdbId"] == 326935
     assert borrowed["sourceTitle"] == "斩神 第2季"
+    # 同族条目名下的不带依据：出处就是依据。
+    assert borrowed["basis"] is None
+
+    # 新写的行证据里带着依据和 sameAs，原样给出去。
+    adopted = product_routes._alias_view([{
+        **row(2, 1, 1, 52, 54),
+        "evidence_json": '{"label": "剧集组「分季」第 2 段", '
+                         '"basis": "TMDB 剧集组「分季」", "sameAs": [331477]}',
+    }])
+    assert (adopted["basis"], adopted["sameAs"]) == ("TMDB 剧集组「分季」", [331477])
 
     # 一个季号占好几行，分组之后是一条对照，不是两条。
     grouped = product_routes._alias_groups(

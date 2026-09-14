@@ -19,8 +19,12 @@ from app.services.season_alias import (
     counts_the_same_episodes,
     SeasonAliasStore,
     SiblingStore,
+    alias_basis,
+    alias_same_as,
     candidate_offsets,
+    choose_group,
     decide,
+    group_candidate,
     score_candidates,
     sibling_candidates,
     sibling_relation,
@@ -422,6 +426,39 @@ def test_what_a_person_settled_is_not_overwritten_by_the_next_probe(tmp_path):
     assert store.applied_map(107371) == {}
     store.record(107371, 3, decision)
     assert store.list_for(107371)[0]["state"] == "rejected"
+
+
+def test_a_person_mapping_again_only_yields_to_their_decisions_on_other_entries(tmp_path):
+    """人点「映射到订阅 / 重新映射」：机器判的、这个条目自己被否决过的都推得翻，
+    只让着人对别的条目做过的决定。"""
+
+    connection = database(tmp_path)
+    store = SeasonAliasStore(connection)
+    base = {"state": "active", "reason": "人工指定", "matches": [], "alternatives": []}
+    group = AliasCandidate.plain(1, 100, 59, "规律算的，落点和人要的不一样")
+    sibling = AliasCandidate.plain(1, 106, 59, "同族条目《一念永恒》(331477)", 331477)
+    other = AliasCandidate.plain(1, 100, 59, "同族条目《一念永恒》(261597)", 261597)
+
+    # 生产上《一念永恒》S03 就是这样卡住的：机器先判给了本订阅，人再按 331477 映射。
+    # （落点一样的不算推翻，见下一条测试；这里机器判的落点不同。）
+    store.record(107371, 3, {**base, "candidate": group})
+    rows = store.record(107371, 3, {**base, "candidate": sibling}, applied_by="user")
+    assert [(row["source_tmdb_id"], row["applied_by"]) for row in rows] == [(331477, "user")]
+
+    # 人否决了 331477 的这一季，再点一次 331477 的「重新映射」：推得翻。
+    store.reject(107371, 3)
+    rows = store.record(107371, 3, {**base, "candidate": sibling}, applied_by="user")
+    assert (rows[0]["state"], rows[0]["applied_by"]) == ("active", "user")
+
+    # 按 261597 映射同一季：331477 那条是人对别的条目做过的决定，让着。
+    rows = store.record(107371, 3, {**base, "candidate": other}, applied_by="user")
+    assert (rows[0]["source_tmdb_id"], rows[0]["episode_offset"]) == (331477, 106)
+
+    # 别的条目上的否决同样让着；机器照旧谁的决定都推不翻。
+    store.reject(107371, 3)
+    rows = store.record(107371, 3, {**base, "candidate": other}, applied_by="user")
+    assert (rows[0]["state"], rows[0]["source_tmdb_id"]) == ("rejected", 331477)
+    assert store.record(107371, 3, {**base, "candidate": group})[0]["state"] == "rejected"
 
 
 def test_a_reprobe_can_change_how_many_segments_a_season_has(tmp_path):
@@ -832,3 +869,155 @@ def test_v67_only_hangs_two_empty_columns_on_the_sibling_list(tmp_path):
                          if key not in {"seasons_json", "poster_path"}}
     # 状态是人点出来的，迁移不许把它冲回默认的 blocked。
     assert after[0]["state"] == "allowed"
+
+
+def _eternal_evidence():
+    return [
+        {"title": "一念永恒 (2020) 更新至16集", "published_at": "2024-12-24T10:00:00",
+         "episodes": list(range(1, 17))},
+        {"title": "一念永恒 S03E49.4K", "published_at": "2025-08-19T10:00:00",
+         "episodes": [49]},
+        {"title": "一念永恒S03E59+遮天119", "published_at": "2025-10-28T10:00:00",
+         "episodes": [59]},
+    ]
+
+
+def test_a_show_uses_one_episode_group_and_the_dates_pick_it_among_several():
+    """剧集组整组用、整部剧只认一个。只有一个非空组就是它；好几个时按资源日期挑
+    那个逐条对得上的，挑不出来就不用——不替人猜。"""
+
+    seasons = {"id": "grp-seasons", "name": "分季", "segments": ETERNAL_GROUPS}
+    empty = {"id": "grp-empty", "name": "人物篇", "segments": [
+        {"order": 1, "name": "人物", "episodes": []},
+    ]}
+    far = {"id": "grp-far", "name": "形式分季", "segments": [
+        {"order": 3, "name": "第三部", "episodes": [
+            {"season": 1, "episode": number} for number in range(53, 107)
+        ]},
+    ]}
+    twin = {**seasons, "id": "grp-twin", "name": "分季（IMDB）"}
+    shifted = {"id": "grp-shift", "name": "错一集", "segments": [
+        {"order": 3, "name": "质子篇", "episodes": [
+            {"season": 1, "episode": number} for number in range(108, 167)
+        ]},
+    ]}
+    air = _air_dates()
+    evidence = {3: _eternal_evidence()}
+
+    assert choose_group([empty, seasons], [3], {}, air) == (seasons, "只有这一个剧集组")
+    assert choose_group([empty], [3], evidence, air) == (None, "")
+
+    group, reason = choose_group([far, seasons], [3], evidence, air)
+    assert group is seasons and reason == "资源的发布日期和剧集组「分季」逐条对上"
+    # 在这些季号上翻出来一模一样的两个组算一个。
+    assert choose_group([seasons, twin, far], [3], evidence, air)[0] is seasons
+    # 真正分得开、又都对得上：分不开。
+    assert choose_group([seasons, shifted], [3], evidence, air) == (
+        None, "剧集组「分季」和「错一集」都对得上资源的发布日期，分不开",
+    )
+    assert choose_group([far, seasons], [3], {}, air) == (
+        None, "没有哪个剧集组对得上资源的发布日期",
+    )
+
+    candidate = group_candidate(seasons, 3)
+    assert candidate is not None
+    assert candidate.segments == (AliasSegment(1, 59, 1, 106),)
+    assert candidate.label == "剧集组「分季」第 3 段「质子篇」"
+    assert candidate.basis == "TMDB 剧集组「分季」"
+    # 组里没有这一段，这个组就管不到这个季号。
+    assert group_candidate(seasons, 5) is None
+
+
+def test_the_same_numbering_stays_under_this_subscription_and_goes_back_on_release(tmp_path):
+    """同一套编号记在本订阅名下，人按同族条目的那次映射记进 ``sameAs``，不丢；剧集组
+    不再管这一季时还给那个条目。"""
+
+    store = SeasonAliasStore(database(tmp_path))
+    base = {"state": "active", "reason": "只有这一个剧集组", "matches": [], "alternatives": []}
+    seasons = {"id": "grp-seasons", "name": "分季", "segments": ETERNAL_GROUPS}
+    sibling = AliasCandidate.plain(1, 52, 54, "同族条目《一念永恒》(331477)", 331477)
+
+    # 人先按 331477 映射，本订阅的剧集组后算出一模一样的：接过来。
+    store.record(107371, 2, {**base, "candidate": sibling}, applied_by="user")
+    rows = store.record(107371, 2, {
+        **base, "candidate": group_candidate(seasons, 2), "groupId": "grp-seasons",
+    }, source="tmdb_group")
+    assert (rows[0]["source"], rows[0]["source_tmdb_id"]) == ("tmdb_group", None)
+    assert alias_same_as(rows[0]) == [331477]
+    assert alias_basis(rows[0]) == "TMDB 剧集组「分季」"
+
+    # 再点一次 331477 的「重新映射」：落点一样，一行不写，sameAs 也不重复记。
+    again = store.record(107371, 2, {**base, "candidate": sibling}, applied_by="user")
+    assert (again[0]["source_tmdb_id"], alias_same_as(again[0])) == (None, [331477])
+    # 机器按别的落点重判推不翻：sameAs 里是人的决定。
+    store.record(107371, 2, {
+        **base, "candidate": AliasCandidate.plain(1, 0, None, "季标签只是装饰"),
+    }, source="pattern")
+    assert store.applied_map(107371)[2][0]["episode_offset"] == 52
+
+    # 反过来，本订阅先有、人再按落点一样的同族条目映射：还是本订阅的，条目记进 sameAs。
+    store.record(107371, 4, {**base, "candidate": group_candidate(seasons, 4)},
+                 source="tmdb_group")
+    rows = store.record(107371, 4, {
+        **base, "candidate": AliasCandidate.plain(1, 165, 35, "同族条目", 331477),
+    }, applied_by="user")
+    assert (rows[0]["source_tmdb_id"], alias_same_as(rows[0])) == (None, [331477])
+
+    # 剧集组不管这一季了：还给 331477，仍算人的决定。
+    rows = store.release(107371, 2)
+    assert [(row["source"], row["source_tmdb_id"], row["applied_by"]) for row in rows] == [
+        ("tmdb_sibling", 331477, "user"),
+    ]
+    assert alias_same_as(rows[0]) == [] and alias_basis(rows[0]) is None
+    # 同族条目名下的行不归 release 管。
+    assert store.release(107371, 2)[0]["source_tmdb_id"] == 331477
+    # 没人映射过的，撤下就是删掉，让后备重新去判。
+    store.record(107371, 3, {**base, "candidate": group_candidate(seasons, 3)},
+                 source="tmdb_group")
+    assert store.release(107371, 3) == []
+
+
+def test_v71_tells_the_pattern_rows_apart_from_the_episode_group_rows(tmp_path):
+    """旧代码把规律算出的行也记成 ``tmdb_group``；按 label 改回 ``pattern``，别的不碰。"""
+
+    from app.migrations import v71_season_alias_group_rule as v71
+
+    connection = database(tmp_path)
+    store = SeasonAliasStore(connection)
+    base = {"state": "active", "reason": "对上了", "matches": [], "alternatives": []}
+    store.record(107371, 3, {**base, "candidate": AliasCandidate.plain(
+        1, 106, 59, "剧集组第 3 段「质子篇」",
+    )})
+    store.record(107371, 5, {**base, "candidate": AliasCandidate.plain(
+        1, 0, None, "季标签只是装饰，集号直接就是 TMDB 集号",
+    )})
+    store.record(107371, 6, {**base, "candidate": AliasCandidate.plain(
+        1, 0, None, "坏掉的证据",
+    )})
+    store.record(107371, 2, {**base, "candidate": AliasCandidate.plain(
+        1, 52, 54, "同族条目", 331477,
+    )}, applied_by="user")
+    with connection:
+        connection.execute(
+            "UPDATE season_alias SET source = 'tmdb_group' WHERE publisher_season IN (5, 6)"
+        )
+        connection.execute(
+            "UPDATE season_alias SET evidence_json = 'not json' WHERE publisher_season = 6"
+        )
+        connection.execute("DELETE FROM schema_migration WHERE version = ?", (v71.VERSION,))
+    before = {
+        row["publisher_season"]: (row["applied_at"], row["episode_offset"])
+        for row in store.list_for(107371)
+    }
+
+    with connection:
+        v71.apply(connection)
+
+    rows = {row["publisher_season"]: row for row in store.list_for(107371)}
+    assert {season: row["source"] for season, row in rows.items()} == {
+        2: "tmdb_sibling", 3: "tmdb_group", 5: "pattern", 6: "pattern",
+    }
+    assert {
+        season: (row["applied_at"], row["episode_offset"]) for season, row in rows.items()
+    } == before
+

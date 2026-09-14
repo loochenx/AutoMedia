@@ -41,15 +41,22 @@ from app.services.pansou import PansouSearchError
 from app.services.share_pick import SHARE_WALK_NOTES, build_preview, names_work
 from app.services.season_alias import (
     AliasCandidate,
+    AliasRuleStore,
     SeasonAliasStore,
     SiblingStore,
+    candidate_landing,
     candidate_offsets,
+    choose_group,
     decide,
     family_marker,
+    group_candidate,
+    identity_mapping,
+    rows_landing,
     score_candidates,
     sibling_candidates,
     sibling_relation,
     sibling_season_candidates,
+    usable_groups,
 )
 from app.services.scraper import (
     MetadataScraper,
@@ -82,19 +89,6 @@ from .constants import (
     logger,
 )
 from .store import JobStore
-
-
-def _identity_mapping(publisher_season: int, candidate: AliasCandidate) -> bool:
-    """这条映射说的是「原样照抄」吗。
-
-    每一段都落在同名同号的季、偏移为 0，就是说发布组第 N 集就是本订阅第 N 季
-    第 N 集——两边编号本来一致，记下来只会添一行永远不改变任何坐标的东西。
-    """
-
-    return all(
-        segment.episode_offset == 0 and segment.tmdb_season == publisher_season
-        for segment in candidate.segments
-    )
 
 
 def _as_datetime(value: Any) -> Optional[datetime]:
@@ -2758,11 +2752,17 @@ class JobCenter:
         return woken, refreshed
 
     async def _season_alias_probe(self, job: Dict[str, Any]) -> None:
-        """发布组说的那个季号，在 TMDB 上是第几季第几集起。
+        """发布组说的那个季号，在 TMDB 上是第几季第几集起。分两步。
 
-        候选来自 TMDB 剧集组和各季长度，**判据是日期**：把资源里最大的那个集号
-        按候选翻成 TMDB 集号，看播出日期与资源发布日期差几天。剧集组本身不能
-        盲信——沧元图有两组是空的，遮天的「年番」组停在 E157 而文件已经到 E179。
+        **先用本订阅的剧集组。** 剧集组是 TMDB 条目自己带的第二套编号，整部剧只认
+        一个、整组照用：《一念永恒》唯一的「分季」组把 200 集切成四篇，发布组的
+        S03 就是质子篇。只有一个非空组就直接用；好几个时按资源发布日期挑那个逐条
+        对得上的，挑不出来就不用（``choose_group``）。人可以换组或关掉。
+
+        **剧集组管不到的，再交给后备**：两种规律（季标签只是装饰、全剧连续编号）和
+        同族条目，**判据是日期**——把资源里最大的集号按候选翻成 TMDB 集号，看播出
+        日期与资源发布日期差几天。这一步不再把剧集组拆成段逐季挑，否则又会拼出
+        「第 2 季用这个组、第 3 季用那个组」。
 
         一个发布组季号算出来可能是好几段：发布组把整部剧当第一季、集号一路连续
         排下去时，第 1–15 集在 TMDB 第 1 季，第 16 集起就是第 2 季了。
@@ -2792,10 +2792,18 @@ class JobCenter:
             await self._map_from_sibling(job, subscription, tmdb_id, sibling_tmdb_id)
             return
         aliases = SeasonAliasStore(self.conn)
-        settled = {
-            int(row["publisher_season"]) for row in aliases.list_for(tmdb_id)
-            if row["applied_at"] or row["state"] == "rejected"
-        }
+        # 人点的「重新探测」只让着人的决定：机器自己生效过的季号照样重判，新证据
+        # 推翻了它就跟着改或撤回——让着它，判错的那条就再也没有出口。分类循环排
+        # 的自动探测只补还没对上的季号：它一天一轮，不该每轮都把判死的结论再掀开。
+        manual = str(job.get("source") or "") == "manual"
+
+        def settled() -> set:
+            return {
+                int(row["publisher_season"]) for row in aliases.list_for(tmdb_id)
+                if row["applied_by"] == "user" or row["state"] == "rejected"
+                or (row["applied_at"] and not manual)
+            }
+
         # 同族名单在没有季号错位的剧上也要建——它同时是「已知兄弟」的黑名单，
         # 分类那一头等着用，所以放在下面的早退之前。
         found = await self._discover_tmdb_siblings(job, subscription, tmdb_id)
@@ -2813,17 +2821,18 @@ class JobCenter:
         # 按篇章分季，一念永恒的「质子篇」写作 S03），**集号超出 TMDB 该季的长度**
         # （发布组把整部剧当第一季，S01E107 一路排下去）。两者都不占的剧，季号本来
         # 就对得上，没什么可翻译的。
-        targets = sorted(
+        needing = sorted(
             season for season in reach
-            if season not in settled and (
-                (season > 1 and season not in tmdb_seasons)
-                or (
-                    length_by_season.get(season)
-                    and reach[season] > length_by_season[season]
-                )
+            if (season > 1 and season not in tmdb_seasons)
+            or (
+                length_by_season.get(season)
+                and reach[season] > length_by_season[season]
             )
         )
-        if not targets:
+        # 自动探测只看还没人处理、也还没对上的季号；人点的重新探测连本订阅剧集组
+        # 管到的季号一起过一遍——换了组、或者人映射过的同族条目落点和剧集组一致，
+        # 都要在这一轮理顺，护栏交给 ``record``。
+        if not (needing if manual else [s for s in needing if s not in settled()]):
             self.store.finish(
                 job["id"], "succeeded",
                 f"发现 {found} 个同族条目，资源里的季号不需要对照" if found
@@ -2831,13 +2840,16 @@ class JobCenter:
             )
             return
         self.store.progress(
-            job["id"], "tmdb", f"{len(targets)} 个资源季号待对照", 0, len(targets),
+            job["id"], "tmdb", f"{len(needing)} 个资源季号待对照", 0, len(needing),
         )
         groups: List[Dict[str, Any]] = []
         for record in await tmdb.episode_groups(tmdb_id):
             if record["groupCount"] <= 0:
                 continue
-            groups.extend(await tmdb.episode_group(record["id"]))
+            groups.append({**record, "segments": await tmdb.episode_group(record["id"])})
+        groups = usable_groups(groups)
+        rules = AliasRuleStore(self.conn)
+        rules.save_groups(tmdb_id, groups)
         air_dates: Dict[Tuple[int, int], str] = {}
         for season in sorted(tmdb_seasons or {1}):
             for episode in await tmdb.season_episodes(tmdb_id, season):
@@ -2845,20 +2857,70 @@ class JobCenter:
                     air_dates[(int(episode["season"]), int(episode["episode"]))] = str(
                         episode["air_date"]
                     )
-        siblings = await self._sibling_candidates(job, tmdb_id, air_dates)
-        before = set(aliases.applied_map(tmdb_id))
+        evidence = {
+            season: self.pipeline.resources.alias_evidence(subscription, season)
+            for season in needing
+        }
+        group, reason, chosen_by = self._alias_group(
+            tmdb_id, rules, groups, needing, evidence, air_dates, manual,
+        )
+        # 比的是整张生效表，不只是季号：重判可能只改了偏移，季号集合纹丝不动。
+        before = aliases.applied_map(tmdb_id)
+        if manual:
+            # 本订阅剧集组派生的别名，和现在认的组说法不一样的先撤下：换了组、关掉
+            # 了、TMDB 改了组。人映射过又恰好一致的同族条目，``release`` 还给它。
+            for season in sorted({
+                int(row["publisher_season"]) for row in aliases.list_for(tmdb_id)
+                if row["source"] == "tmdb_group" and not row["source_tmdb_id"]
+                and row["state"] != "rejected"
+            }):
+                current = group_candidate(group, season) if group else None
+                rows = aliases.segments_for(tmdb_id, season)
+                if current is None or rows_landing(rows) != candidate_landing(current):
+                    # ``release`` 不看 applied_by：剧集组是整条规则，规则换了，按旧规则
+                    # 写的行就没有依据了——人要保留，是去选回那个组。
+                    aliases.release(tmdb_id, season)
+        # 第一步：本订阅的剧集组。它是这部剧自己的第二套编号，管得到的季号直接照它
+        # 翻，不用日期去挑——挑的那一步在选组的时候已经做过了。
+        covered: set = set()
+        translated = 0
+        for season in needing if manual else [s for s in needing if s not in settled()]:
+            candidate = group_candidate(group, season) if group else None
+            if candidate is None or identity_mapping(season, candidate):
+                continue
+            self._checkpoint(job["id"])
+            # 剧集组管得到的季号不再交给后备去判，哪怕 ``record`` 让着人的决定没写：
+            # 人否决过、或映射到了落点不同的同族条目，那就是人的答案。
+            covered.add(season)
+            scored = score_candidates([candidate], evidence[season], air_dates)
+            rows = aliases.record(tmdb_id, season, {
+                "candidate": candidate,
+                "state": "active",
+                "reason": reason,
+                "groupId": str(group["id"]) if group else None,
+                "matches": scored[0]["matches"] if scored else [],
+                "alternatives": [],
+            }, source="tmdb_group", applied_by=chosen_by)
+            if rows and not rows[0]["source_tmdb_id"] and all(
+                row["state"] == "active" and row["applied_at"] for row in rows
+            ):
+                translated += 1
+        # 第二步：剧集组管不到的，交给两种规律和同族条目，按日期判。
+        targets = [s for s in needing if s not in covered and s not in settled()]
+        siblings = (
+            await self._sibling_candidates(job, tmdb_id, air_dates) if targets else []
+        )
         decided = 0
         for index, season in enumerate(targets, 1):
             self._checkpoint(job["id"])
-            evidence = self.pipeline.resources.alias_evidence(subscription, season)
             decision = decide(
                 score_candidates(
-                    candidate_offsets(groups, season, season_lengths, siblings),
-                    evidence, air_dates,
+                    candidate_offsets([], season, season_lengths, siblings),
+                    evidence[season], air_dates,
                 )
             )
             if decision:
-                aliases.record(tmdb_id, season, decision)
+                aliases.record(tmdb_id, season, decision, source="pattern")
                 decided += 1
             self.store.progress(
                 job["id"], "tmdb", f"已对照资源第 {season} 季", index, len(targets),
@@ -2867,15 +2929,60 @@ class JobCenter:
         # 生效的季号变了才重新分类：这一轮可能一条都没判死，也可能把上一轮自动生效
         # 的行按新证据撤了回来——两种都要让资源库跟着重算。
         woken = 0
-        if set(aliases.applied_map(tmdb_id)) != before:
+        if aliases.applied_map(tmdb_id) != before:
             woken, _ = self._alias_took_effect(subscription)
         unresolved = len(targets) - decided
+        parts = []
+        if covered and group:
+            kept = len(covered) - translated
+            parts.append(
+                f"按剧集组「{str(group.get('name') or '').strip()}」翻译了 {translated} 个季号"
+                + (f"，{kept} 个季号你另有处理，未改" if kept else "")
+            )
+        elif groups and reason:
+            parts.append(f"没用剧集组：{reason}")
+        if targets:
+            parts.append(
+                f"{decided}/{len(targets)} 个资源季号算出映射并已生效"
+                + (f"，{unresolved} 个没能算出" if unresolved else "")
+            )
+        elif not covered:
+            parts.append("资源里要对照的季号都已有人处理过，未改动")
         self.store.finish(
             job["id"], "succeeded",
-            f"{decided}/{len(targets)} 个资源季号算出映射并已生效"
-            + (f"，{unresolved} 个没能算出" if unresolved else "")
-            + (f"；唤醒了 {woken} 个等资源的任务" if woken else ""),
+            "；".join(parts) + (f"；唤醒了 {woken} 个等资源的任务" if woken else ""),
         )
+
+    def _alias_group(
+        self,
+        tmdb_id: int,
+        rules: AliasRuleStore,
+        groups: List[Dict[str, Any]],
+        seasons: List[int],
+        evidence: Dict[int, List[Dict[str, Any]]],
+        air_dates: Dict[Tuple[int, int], str],
+        manual: bool,
+    ) -> Tuple[Optional[Dict[str, Any]], str, str]:
+        """这一轮认哪个剧集组：（组，理由，谁定的）。
+
+        人选过的照办，包括「不用剧集组」。机器选的，自动探测沿用上一次的——组还在
+        就不重挑，免得证据多一条就换一次组；人点重新探测才重挑。
+        """
+
+        rule = rules.get(tmdb_id) or {}
+        by_id = {str(group["id"]): group for group in groups}
+        chosen = str(rule.get("group_id") or "")
+        if rule.get("chosen_by") == "user":
+            if not chosen:
+                return None, str(rule.get("reason") or "你选了不用剧集组"), "user"
+            if chosen in by_id:
+                return by_id[chosen], str(rule.get("reason") or "你选的剧集组"), "user"
+            return None, "你选的剧集组在 TMDB 上已经没有了", "user"
+        if rule.get("chosen_by") == "auto" and not manual and chosen in by_id:
+            return by_id[chosen], str(rule.get("reason") or ""), "auto"
+        group, reason = choose_group(groups, seasons, evidence, air_dates)
+        rules.choose(tmdb_id, str(group["id"]) if group else None, "auto", reason)
+        return group, reason, "auto"
 
     async def _all_episodes(self, tmdb_id: int) -> List[Dict[str, Any]]:
         """一个 TMDB 条目的全部剧集。季号从 ``media_details`` 来，别硬猜。
@@ -2911,8 +3018,15 @@ class JobCenter:
         仍跑一次，但只当摆出来的佐证，不当判据。
 
         **算完直接生效。** 你点「映射到订阅」时说的就是「按它的编号来」，算完再问
-        一遍「真要按它的编号来吗」，是把同一个意图拆成两次点击。已经被人应用或否决
-        的季号一个不碰（``record`` 自己也守着这条，这里先跳掉只是为了把话说清楚）。
+        一遍「真要按它的编号来吗」，是把同一个意图拆成两次点击。
+
+        **只让着人对别的条目做过的决定**，护栏全在 ``record``。机器判的季号、这个
+        条目自己被否决过的季号，都是这一次点击要推翻的：《一念永恒》的 S03 先被判给
+        了本订阅，第二天人按 331477 映射，S03 被当成「你已处理过」跳掉，从此挂在谁
+        名下都改不回来。
+
+        **落点和本订阅的别名一模一样的，不抢过来**：还记在本订阅名下，这个条目记进
+        ``sameAs``，界面上说「与本订阅剧集组一致」——同一套编号，出处写本订阅自己。
         """
 
         tmdb = self.pipeline.tmdb
@@ -2935,7 +3049,7 @@ class JobCenter:
         # 弹窗里一行位置，让人以为「这里有个映射」。
         usable = [
             (season, candidate) for season, candidate in pairs
-            if not _identity_mapping(season, candidate)
+            if not identity_mapping(season, candidate)
         ]
         if not usable:
             self.store.finish(
@@ -2945,18 +3059,12 @@ class JobCenter:
             )
             return
         aliases = SeasonAliasStore(self.conn)
-        settled = {
-            int(row["publisher_season"]) for row in aliases.list_for(tmdb_id)
-            if row["applied_at"] or row["state"] == "rejected"
-        }
-        recorded = 0
+        recorded = same = 0
         for index, (season, candidate) in enumerate(usable, 1):
             self._checkpoint(job["id"])
-            if season in settled:
-                continue
             evidence = self.pipeline.resources.alias_evidence(subscription, season)
             scored = score_candidates([candidate], evidence, air_dates)
-            aliases.record(tmdb_id, season, {
+            rows = aliases.record(tmdb_id, season, {
                 "candidate": candidate,
                 "state": "active",
                 "reason": f"人工指定按同族条目《{title}》({sibling_tmdb_id}) 的编号"
@@ -2964,12 +3072,21 @@ class JobCenter:
                 "matches": scored[0]["matches"] if scored else [],
                 "alternatives": [],
             }, applied_by="user")
-            recorded += 1
+            live = bool(rows) and all(
+                row["state"] == "active" and row["applied_at"] for row in rows
+            )
+            if live and int(rows[0]["source_tmdb_id"] or 0) == sibling_tmdb_id:
+                recorded += 1
+            elif (
+                live and not rows[0]["source_tmdb_id"]
+                and rows_landing(rows) == candidate_landing(candidate)
+            ):
+                same += 1
             self.store.progress(
                 job["id"], "tmdb", f"已映射资源第 {season} 季", index, len(usable),
             )
             await asyncio.sleep(0)
-        skipped = len(usable) - recorded
+        skipped = len(usable) - recorded - same
         woken = 0
         if recorded:
             woken, _ = self._alias_took_effect(subscription)
@@ -2977,7 +3094,8 @@ class JobCenter:
             job["id"], "succeeded",
             f"已按《{title}》的编号翻译资源库，{recorded} 个季号的映射已生效"
             + (f"，唤醒了 {woken} 个等资源的任务" if woken else "")
-            + (f"；另有 {skipped} 个季号你已处理过，未覆盖" if skipped else ""),
+            + (f"；{same} 个季号与本订阅的别名一致" if same else "")
+            + (f"；另有 {skipped} 个季号你在别的条目上处理过，未覆盖" if skipped else ""),
         )
 
     async def _resource_permanent_recheck(self, job: Dict[str, Any]) -> None:

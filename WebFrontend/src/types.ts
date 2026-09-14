@@ -207,6 +207,12 @@ export interface SeasonAlias {
   applied: boolean;
   /** 没生效时的那句「为什么」。生效了的行不带它。 */
   reason?: string | null;
+  /** 这条别名是怎么来的：剧集组或者哪种后备规律。只有本订阅名下（sourceTmdbId
+   *  为空）的行才有，例如「TMDB 剧集组「分季（Seasons）」」「季标签只是装饰」。 */
+  basis?: string | null;
+  /** 本订阅名下这条别名，和哪些同族条目（TMDB ID）算出来的落点完全一致——
+   *  那些条目不用再占一条自己的别名，界面上显示「与本订阅一致」就够了。 */
+  sameAs?: number[];
 }
 
 /**
@@ -225,6 +231,13 @@ export interface EpisodeMappingOverview {
     title: string;
     seasons: TmdbSeasonShape[];
     seasonCount?: number | null;
+    /** 本订阅在 TMDB 上的非空剧集组；探测过才有，没探过是 undefined。 */
+    groups?: { id: string; name: string; episodeCount: number }[];
+    /** 当前生效的剧集组；空表示没用剧集组，后备规律接管。 */
+    groupId?: string | null;
+    groupChosenBy?: "auto" | "user" | null;
+    /** 一句完整的话：为什么是这个组，或者为什么不用组。 */
+    groupReason?: string | null;
   };
   /** 资源里写着、而这部剧现在翻不动的那些季号。非空就该请人进来指一个条目。 */
   pendingSeasons?: number[];

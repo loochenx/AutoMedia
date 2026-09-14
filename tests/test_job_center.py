@@ -26,7 +26,13 @@ from app.services.organizer import AutoOrganizer
 from app.resource_catalog import ResourceCatalog
 from app.services.pan115 import CloudFile
 from app.services.pipeline import PipelineEngine
-from app.services.season_alias import AliasCandidate, SeasonAliasStore, SiblingStore
+from app.services.season_alias import (
+    AliasCandidate,
+    AliasRuleStore,
+    SeasonAliasStore,
+    SiblingStore,
+    alias_same_as,
+)
 from app.services.strm import build_strm_url, parse_redirect_url, verify_signature
 from app.services.tmdb import TMDBCandidate
 
@@ -3075,7 +3081,7 @@ def test_mapping_from_a_named_sibling_skips_the_three_judgements(tmp_path):
 
 
 def test_mapping_from_a_sibling_leaves_what_a_person_already_settled(tmp_path):
-    """人应用过或否决过的季号，按钮点第二次也推不翻。"""
+    """人按别的出处应用过或否决过的季号，点这个条目的映射也推不翻。"""
 
     connection = database(tmp_path)
     subscription = {
@@ -3138,7 +3144,257 @@ def test_mapping_from_a_sibling_leaves_what_a_person_already_settled(tmp_path):
     assert rows[0]["episode_offset"] == 999, "人定的那条一个字都不能动"
     assert center.store.get(job["jobId"])["state"] == "succeeded"
     detail = center.store.events(job["jobId"])[-1]["detail"]
-    assert "你已处理过" in detail
+    assert "你在别的条目上处理过" in detail
+
+
+def test_mapping_from_a_sibling_takes_over_what_the_machine_or_this_entry_left(tmp_path):
+    """生产上的死路：《一念永恒》S03 先被剧集组自动判给了本订阅，第二天人按 331477
+    映射，S03 被当成「你已处理过」跳掉，从此改不回来。
+
+    机器判的季号、这个条目自己被否决过的季号，都是这一次点击要推翻的。
+    """
+
+    connection = database(tmp_path)
+    subscription = {
+        "id": "sub-map-takeover", "title": "一念永恒", "tmdb_id": 107371,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    repo = SubscriptionRepo(connection)
+    repo.add(subscription)
+    aliases = SeasonAliasStore(connection)
+    aliases.record(107371, 3, {
+        "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段「质子篇」"),
+        "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
+    })
+    aliases.record(107371, 4, {
+        "candidate": AliasCandidate.plain(1, 999, 30, "同族条目《一念永恒》", 331477),
+        "state": "active", "reason": "人定的", "matches": [], "alternatives": [],
+    }, applied_by="user")
+    aliases.reject(107371, 4)
+    air = {
+        number: (datetime(2020, 8, 12) + timedelta(days=7 * (number - 1))).date().isoformat()
+        for number in range(1, 201)
+    }
+    SiblingStore(connection).upsert_many(107371, [{
+        "sibling_tmdb_id": 331477, "title": "一念永恒", "marker": "",
+        "state": "duplicate",
+    }])
+    shape = [(1, 1, 52), (2, 53, 54), (3, 107, 59), (4, 166, 30)]
+
+    async def season_episodes(tmdb_id, season):
+        if int(tmdb_id) == 107371:
+            return [
+                {"season": 1, "episode": number, "air_date": air[number], "aired": True}
+                for number in range(1, 196)
+            ]
+        first, count = next((f, c) for s, f, c in shape if s == season)
+        return [
+            {"season": season, "episode": number,
+             "air_date": air[first + number - 1], "aired": True}
+            for number in range(1, count + 1)
+        ]
+
+    async def media_details(media_kind, tmdb_id):
+        if int(tmdb_id) == 107371:
+            return {"seasons": [{"season": 1, "episodeCount": 195}]}
+        return {"seasons": [
+            {"season": season, "episodeCount": count} for season, _, count in shape
+        ]}
+
+    tmdb = SimpleNamespace(
+        media_details=AsyncMock(side_effect=media_details),
+        season_episodes=AsyncMock(side_effect=season_episodes),
+    )
+    pipeline = _alias_pipeline(
+        connection, subscription_repo=repo, resources=ResourceCatalog(connection), tmdb=tmdb,
+    )
+    center = JobCenter(connection, pipeline, SimpleNamespace())
+    job = center.enqueue_season_alias_probe(
+        subscription["id"], "manual", sibling_tmdb_id=331477,
+    )
+    asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
+
+    rows = {row["publisher_season"]: row for row in aliases.list_for(107371)}
+    assert sorted(rows) == [2, 3, 4]
+    assert {
+        season: (row["source_tmdb_id"], row["applied_by"], row["state"])
+        for season, row in rows.items()
+    } == {
+        2: (331477, "user", "active"),
+        # 落点和本订阅已经生效的别名一模一样：还记在本订阅名下，331477 记进 sameAs。
+        3: (None, "auto", "active"),
+        # 这个条目自己被否决过的季号，这一次点击推得翻。
+        4: (331477, "user", "active"),
+    }
+    assert alias_same_as(rows[3]) == [331477]
+    assert (rows[3]["episode_offset"], rows[3]["episode_span"]) == (106, 59)
+    assert (rows[4]["episode_offset"], rows[4]["episode_span"]) == (165, 30)
+    detail = center.store.events(job["jobId"])[-1]["detail"]
+    assert "2 个季号的映射已生效" in detail and "1 个季号与本订阅的别名一致" in detail
+    assert "未覆盖" not in detail
+
+
+def test_the_only_episode_group_is_this_subscriptions_second_numbering(tmp_path):
+    """《一念永恒》只有一个「分季」组：它就是本订阅的第二套编号，整组直接用。
+
+    人早先按 331477 映射过的 S02/S04 和剧集组落点一模一样——重新探测后记在本订阅
+    名下，331477 记进 sameAs；人把剧集组关掉，它们还给 331477。
+    """
+
+    connection = database(tmp_path)
+    subscription = {
+        "id": "sub-alias-group", "title": "一念永恒", "tmdb_id": 107371,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    repo = SubscriptionRepo(connection)
+    repo.add(subscription)
+    resources = ResourceCatalog(connection)
+    air = {
+        number: (datetime(2024, 9, 10) + timedelta(days=7 * (number - 107))).date().isoformat()
+        for number in range(1, 201)
+    }
+    for season, episode, tmdb_episode in ((2, 10, 62), (3, 16, 122), (4, 5, 170)):
+        resources.ingest(
+            "pansou", f"一念永恒 S{season:02d}E{episode:02d}",
+            f"https://115cdn.com/s/group-{season}",
+            source_key=f"pansou:group-{season}",
+            published_at=f"{air[tmdb_episode]}T10:00:00",
+        )
+    aliases = SeasonAliasStore(connection)
+    base = {"state": "active", "reason": "人定的", "matches": [], "alternatives": []}
+    aliases.record(107371, 2, {
+        **base, "candidate": AliasCandidate.plain(1, 52, 54, "同族条目", 331477),
+    }, applied_by="user")
+    # 第一版探测留下的那条：出处为空、label 不带组名。
+    aliases.record(107371, 3, {
+        **base, "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段「质子篇」"),
+    })
+    aliases.record(107371, 4, {
+        **base, "candidate": AliasCandidate.plain(1, 165, 35, "同族条目", 331477),
+    }, applied_by="user")
+
+    tmdb = SimpleNamespace(
+        media_details=AsyncMock(return_value={"seasons": [{"season": 1, "episodeCount": 200}]}),
+        episode_groups=AsyncMock(return_value=[
+            {"id": "grp-1", "name": "分季（Seasons）", "type": 6,
+             "groupCount": 4, "episodeCount": 200},
+        ]),
+        episode_group=AsyncMock(return_value=[
+            {"order": order, "name": name, "episodes": [
+                {"season": 1, "episode": number} for number in range(start, stop)
+            ]}
+            for order, name, start, stop in (
+                (1, "磨砺篇", 1, 53), (2, "传承篇", 53, 107),
+                (3, "质子篇", 107, 166), (4, "最终篇", 166, 201),
+            )
+        ]),
+        season_episodes=AsyncMock(return_value=[
+            {"season": 1, "episode": number, "air_date": air[number], "aired": True}
+            for number in range(1, 201)
+        ]),
+        search_tv=AsyncMock(return_value=[]),
+    )
+    pipeline = _alias_pipeline(connection, subscription_repo=repo, resources=resources, tmdb=tmdb)
+    center = JobCenter(connection, pipeline, SimpleNamespace())
+
+    job = center.enqueue_season_alias_probe(subscription["id"], "manual")
+    asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
+    rows = {row["publisher_season"]: row for row in aliases.list_for(107371)}
+    assert {
+        season: (row["source"], row["source_tmdb_id"], row["episode_offset"], alias_same_as(row))
+        for season, row in rows.items()
+    } == {
+        2: ("tmdb_group", None, 52, [331477]),
+        3: ("tmdb_group", None, 106, []),
+        4: ("tmdb_group", None, 165, [331477]),
+    }
+    assert "分季（Seasons）" in rows[3]["evidence_json"]
+    rule = AliasRuleStore(connection).get(107371)
+    assert (rule["group_id"], rule["chosen_by"], rule["reason"]) == (
+        "grp-1", "auto", "只有这一个剧集组",
+    )
+    detail = center.store.events(job["jobId"])[-1]["detail"]
+    assert "按剧集组「分季（Seasons）」翻译了 3 个季号" in detail
+
+    # 人把剧集组关掉：S02/S04 还给 331477，S03 撤下交给后备——一份资源判不死。
+    AliasRuleStore(connection).choose(107371, None, "user", "你选了不用剧集组")
+    job = center.enqueue_season_alias_probe(subscription["id"], "manual")
+    asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
+    rows = {row["publisher_season"]: row for row in aliases.list_for(107371)}
+    assert {
+        season: (row["source_tmdb_id"], row["applied_by"])
+        for season, row in rows.items() if season != 3
+    } == {2: (331477, "user"), 4: (331477, "user")}
+    assert 3 not in aliases.applied_map(107371)
+    detail = center.store.events(job["jobId"])[-1]["detail"]
+    assert "没用剧集组：你选了不用剧集组" in detail
+
+
+def test_only_a_manual_reprobe_reopens_a_season_the_machine_applied(tmp_path):
+    """机器判死、自动生效的季号，人点「重新探测」要重判——新证据推翻了就跟着改。
+    分类循环一天一轮排的自动探测不掀它：那样每轮都在重开已经判死的结论。"""
+
+    connection = database(tmp_path)
+    subscription = {
+        "id": "sub-alias-rejudge", "title": "一念永恒", "tmdb_id": 107371,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    repo = SubscriptionRepo(connection)
+    repo.add(subscription)
+    resources = ResourceCatalog(connection)
+    air = {
+        number: (datetime(2024, 9, 10) + timedelta(days=7 * (number - 107))).date().isoformat()
+        for number in range(1, 201)
+    }
+    for episode, published in ((16, air[122]), (49, air[155]), (59, air[165])):
+        resources.ingest(
+            "pansou", f"一念永恒 S03E{episode:02d}",
+            f"https://115cdn.com/s/rejudge-{episode}",
+            source_key=f"pansou:rejudge-{episode}", published_at=f"{published}T10:00:00",
+        )
+    aliases = SeasonAliasStore(connection)
+    # 上一轮判错了：季标签当成了装饰，S03E49 被翻成 S01E49。
+    aliases.record(107371, 3, {
+        "candidate": AliasCandidate.plain(1, 0, None, "季标签只是装饰，集号直接就是 TMDB 集号"),
+        "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
+    })
+
+    tmdb = SimpleNamespace(
+        media_details=AsyncMock(return_value={"seasons": [{"season": 1, "episodeCount": 200}]}),
+        episode_groups=AsyncMock(return_value=[
+            {"id": "grp-1", "name": "分季（Seasons）", "type": 6,
+             "groupCount": 4, "episodeCount": 200},
+        ]),
+        episode_group=AsyncMock(return_value=[
+            {"order": order, "name": name, "episodes": [
+                {"season": 1, "episode": number} for number in range(start, stop)
+            ]}
+            for order, name, start, stop in (
+                (1, "磨砺篇", 1, 53), (2, "传承篇", 53, 107),
+                (3, "质子篇", 107, 166), (4, "最终篇", 166, 201),
+            )
+        ]),
+        season_episodes=AsyncMock(return_value=[
+            {"season": 1, "episode": number, "air_date": air[number], "aired": True}
+            for number in range(1, 201)
+        ]),
+        search_tv=AsyncMock(return_value=[]),
+    )
+    pipeline = _alias_pipeline(connection, subscription_repo=repo, resources=resources, tmdb=tmdb)
+    center = JobCenter(connection, pipeline, SimpleNamespace())
+
+    job = center.enqueue_season_alias_probe(subscription["id"], "auto")
+    asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
+    assert aliases.applied_map(107371)[3][0]["episode_offset"] == 0
+
+    job = center.enqueue_season_alias_probe(subscription["id"], "manual")
+    asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
+    rows = aliases.list_for(107371)
+    assert [(row["episode_offset"], row["episode_span"]) for row in rows] == [(106, 59)]
+    assert (rows[0]["state"], rows[0]["applied_by"]) == ("active", "auto")
 
 
 def test_the_season_alias_probe_also_fires_when_the_episode_number_overshoots(tmp_path):
