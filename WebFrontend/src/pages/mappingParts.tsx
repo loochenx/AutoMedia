@@ -103,18 +103,19 @@ export function entryHint(entry: MappingEntry, probed: boolean): string {
   // 本订阅自己不用说「归不归本订阅」。它只在一种情况下有话讲：探过了，没算出任何
   // 映射——那不是「没数据」，是一条结论：资源的编号跟 TMDB 本来就对得上。
   if (entry.role === "self") {
-    return entry.aliases.length || !probed ? "" : "编号与 TMDB 一致，不需要翻译";
+    return entry.aliases.length || !probed ? "" : "编号与 TMDB 一致，不需要别名";
   }
-  const landing = entry.role === "duplicate"
-    ? "同一部剧，同一套集号"
-    : entry.role === "allowed"
-      ? "资源可以归入本订阅"
-      : "资源不归本订阅";
-  // 已经映射过的条目不用再说「可以用来推算」——状态那一行就是结果。
+  // 同名重复条目不参与拦截，「归不归本订阅」无从说起，也不另起名目解释它是什么：
+  // 在人眼里它和别的条目一样，只看映射了没有。
+  const landing = entry.role === "allowed"
+    ? "资源可以归入本订阅"
+    : entry.role === "blocked" ? "资源不归本订阅" : "";
+  // 已经映射过的条目不用再说「可以用来推算」——状态标签就是结果。
   if (entry.aliases.length) return landing;
-  return `${landing}；${
-    entry.usedForDates ? "播出日期用来推算映射" : "集号和本订阅对不上，不参与推算"
-  }`;
+  return [
+    landing,
+    entry.usedForDates ? "播出日期用来推算映射" : "集号和本订阅对不上，不参与推算",
+  ].filter(Boolean).join("；");
 }
 
 /**
@@ -143,16 +144,9 @@ export function entryReason(entry: MappingEntry): string {
 }
 
 const MAPPING_STATUS: Record<string, { value: string; label: string }> = {
-  applied: { value: "ok", label: "已按它的编号翻译" },
+  applied: { value: "ok", label: "已作为别名映射" },
   unresolved: { value: "warning", label: "没能算出映射" },
   rejected: { value: "failed", label: "已标记为错误" },
-};
-
-const ROLE_LABELS: Record<MappingEntry["role"], string> = {
-  self: "本订阅",
-  duplicate: "同名重复条目",
-  allowed: "已放行",
-  blocked: "",
 };
 
 const CHINESE_DIGITS = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
@@ -161,13 +155,16 @@ const CHINESE_DIGITS = ["零", "一", "二", "三", "四", "五", "六", "七", 
 const MAX_SEASON_SEGMENTS = 4;
 
 /**
- * 第一行：**这是哪一条**。标题、首播日期、它在这张表里的角色。
+ * 第一行：**这是哪一条**。标题、首播日期，同族条目再带上它的标记或「已放行」。
  *
  * 三条同名的《一念永恒》里，能把它们分开的只有首播日期和海报，所以日期跟着
- * 标题走，第二行让给编号结构。
+ * 标题走，第二行让给编号结构。本订阅不在这里标，它在操作区是个标签；同名重复
+ * 条目哪里都不标，只按映射了没有挂状态标签。
  */
 export function entryTitleLine(entry: MappingEntry): string {
-  const role = entry.role === "blocked" ? entry.marker : ROLE_LABELS[entry.role];
+  const role = entry.role === "blocked"
+    ? entry.marker
+    : entry.role === "allowed" ? "已放行" : "";
   return [
     entry.title,
     entry.firstAirDate ? `首播 ${entry.firstAirDate.slice(0, 10)}` : "",
@@ -230,7 +227,7 @@ export function mappingSummary(
   if (appliedSources.size > 0) {
     return {
       tone: null,
-      text: [`已按 ${appliedSources.size} 个条目翻译`, family].filter(Boolean).join(" · "),
+      text: [`${appliedSources.size} 个条目已作为别名映射`, family].filter(Boolean).join(" · "),
     };
   }
   if (family) return { tone: null, text: `编号一致 · ${family}` };
@@ -296,7 +293,7 @@ export function EpisodeMappingDialog({
     );
     await onChanged();
     return result;
-  }, `正在按《${entry.title}》的编号推算映射`);
+  }, `正在按《${entry.title}》的编号推算别名`);
 
   const setState = (entry: MappingEntry, state: TmdbSibling["state"]) =>
     void action.run(async () => {
@@ -322,8 +319,8 @@ export function EpisodeMappingDialog({
     <>
       {/* 中文句子里不留 JSX 折行留下的那个空格：整句进表达式，折行由加号接。 */}
       <p className="form-hint">
-        {"资源里写的季号和集号常常是另一套编号。挑一个季集结构对得上的 TMDB 条目，"
-          + "往后就按它的编号翻译；这些条目的资源本身默认不归本订阅。"}
+        {"资源里的季号和集号常常是另一套编号。把季集结构对得上的 TMDB 条目映射到订阅，"
+          + "它的编号就成了本订阅各集的别名；这些条目自己的资源默认不归本订阅。"}
       </p>
       {pendingSeasons.length > 0 && (
         <p className="form-hint" role="status">
@@ -358,12 +355,15 @@ export function EpisodeMappingDialog({
                   {entryHint(entry, probed) && <p>{entryHint(entry, probed)}</p>}
                 </div>
                 <div className="candidate-actions">
-                  {mapped !== "none" && <Status {...MAPPING_STATUS[mapped]} />}
-                  {/* 「映射到订阅」拿它的编号当翻译词典；「放行」说的是它自己的
-                      资源归不归本订阅——两回事，所以同名重复条目两个都有。
-                      本订阅那一行没有前者：它的编号就是坐标原点，重算只能走标题
-                      旁边的「重新探测」。 */}
-                  {mapped !== "none" && mapped !== "rejected" && (
+                  {/* 本订阅那一行只是坐标原点，只挂一个标签：不摆映射状态，也不给
+                      任何按钮，重算走标题旁边的「重新探测」。 */}
+                  {entry.role === "self" && <Status value="self" label="本订阅" />}
+                  {entry.role !== "self" && mapped !== "none" && (
+                    <Status {...MAPPING_STATUS[mapped]} />
+                  )}
+                  {/* 「映射到订阅」拿它的编号当别名；「放行」说的是它自己的资源
+                      归不归本订阅——两回事，所以同名重复条目两个都有。 */}
+                  {entry.role !== "self" && mapped !== "none" && mapped !== "rejected" && (
                     <button disabled={action.busy} onClick={() => reject(entry)}>
                       这是错的
                     </button>

@@ -273,8 +273,11 @@ describe("订阅详情的分集定位", () => {
 
     const entries = document.querySelectorAll(".mapping-entry");
     expect(entries).toHaveLength(2);
-    // 本剧恒在第一行：所有映射的坐标都记在它的号下面。
-    expect(entries[0].textContent).toContain("将夜 第二季 · 本订阅");
+    // 本剧恒在第一行：所有映射的坐标都记在它的号下面。「本订阅」是个标签，
+    // 不跟在标题后面，也不摆映射状态和按钮。
+    expect(entries[0].querySelector("strong")?.textContent).toBe("将夜 第二季");
+    expect(entries[0].querySelector(".candidate-actions")?.textContent).toBe("本订阅");
+    expect(entries[0].querySelectorAll("button")).toHaveLength(0);
     // 第二行是编号结构，两行并排才看得出「差在哪」。
     expect(entries[0].textContent).toContain("TMDB 79008 · 共一季 · S01E200");
     expect(entries[1].textContent).toContain("斩神 第2季 · 首播 2026-01-01");
@@ -291,15 +294,15 @@ describe("订阅详情的分集定位", () => {
     expect(document.body.textContent).not.toContain("剧集组第 3 段");
     expect(document.body.textContent).not.toContain("份资源的发布日期与播出日期");
     // 算完就生效，没有「等你应用」这一档，界面上也搜不到「应用」二字。
-    expect(screen.getAllByText("已按它的编号翻译")).toHaveLength(2);
+    expect(screen.getAllByText("已作为别名映射")).toHaveLength(1);
     expect(document.body.textContent).not.toContain("应用");
     expect(screen.queryByRole("button", { name: "应用到资源库" })).toBeNull();
 
-    fireEvent.click(screen.getAllByRole("button", { name: "这是错的" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "这是错的" }));
     await screen.findByText("已标记为错误");
     const rejected = fetchMock.mock.calls.find(([input]) => String(input).includes("/reject"));
     // 按条目走，不按季号：路径上那个号是「按谁的编号来」的那个谁。
-    expect(rejected?.[0]).toContain("/api/v1/subscriptions/sub-1/episode-mapping/79008/reject");
+    expect(rejected?.[0]).toContain("/api/v1/subscriptions/sub-1/episode-mapping/326935/reject");
   });
 
   it("算不准就是映射失败：摆一句为什么，出口是重新映射", async () => {
@@ -353,7 +356,7 @@ describe("订阅详情的分集定位", () => {
     expect(document.body.textContent).not.toContain("这一季在 TMDB 上跨了 2 季");
 
     fireEvent.click(screen.getByRole("button", { name: "重新映射" }));
-    await screen.findByText("正在按《斩神 第2季》的编号推算映射");
+    await screen.findByText("正在按《斩神 第2季》的编号推算别名");
     const remapped = fetchMock.mock.calls.find(([input]) => String(input).includes("/map"));
     expect(remapped?.[0]).toContain("/api/v1/subscriptions/sub-1/tmdb-siblings/326935/map");
   });
@@ -377,7 +380,7 @@ describe("订阅详情的分集定位", () => {
     const archive = fetchMock.mock.calls.find(([, init]) => init?.method === "DELETE");
     expect(archive?.[0]).toContain("/api/v1/subscriptions/sub-1");
   });
-  it("同族条目默认不绑，放行是人点的；同名重复条目连按钮都没有", async () => {
+  it("同族条目默认不绑，放行是人点的；同名重复条目连放行按钮都没有", async () => {
     const siblings = [
       {
         tmdbId: 292312, title: "完美世界合集篇", firstAirDate: "2026-03-01",
@@ -407,12 +410,14 @@ describe("订阅详情的分集定位", () => {
     expect(
       screen.getByText("资源不归本订阅；集号和本订阅对不上，不参与推算"),
     ).toBeInTheDocument();
-    // 同名重复条目不参与拦截，也就没什么可放行的。
-    expect(screen.getByText("完美世界 · 首播 2021-01-01 · 同名重复条目")).toBeInTheDocument();
+    // 同名重复条目不参与拦截，也就没什么可放行的。它哪里都不标「重复」，
+    // 在人眼里和别的条目一样，只看映射了没有。
+    expect(screen.getByText("完美世界 · 首播 2021-01-01")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("同名重复条目");
     // 季集结构还没探到时不写「共 0 季」——那是在陈述一个假事实。
     expect(screen.getByText("TMDB 331477")).toBeInTheDocument();
     expect(
-      screen.getByText("同一部剧，同一套集号；播出日期用来推算映射"),
+      screen.getByText("播出日期用来推算映射"),
     ).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "放行" })).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "改回不绑" })).toBeNull();
@@ -448,7 +453,7 @@ describe("订阅详情的分集定位", () => {
     const probed = renderPage("/subscriptions/sub-1");
     await screen.findByText("S02E06");
     await openMapping();
-    expect(await screen.findByText("编号与 TMDB 一致，不需要翻译")).toBeInTheDocument();
+    expect(await screen.findByText("编号与 TMDB 一致，不需要别名")).toBeInTheDocument();
     probed.unmount();
 
     vi.stubGlobal("fetch", overview({ state: null, jobId: null, lastRunAt: null }));
@@ -458,7 +463,7 @@ describe("订阅详情的分集定位", () => {
     expect(
       await screen.findByText("完美世界合集篇 · 首播 2026-03-01 · 合集篇"),
     ).toBeInTheDocument();
-    expect(screen.queryByText("编号与 TMDB 一致，不需要翻译")).toBeNull();
+    expect(screen.queryByText("编号与 TMDB 一致，不需要别名")).toBeNull();
   });
 
   it("放行过的条目不该再被说成「只用来挡资源」", async () => {
@@ -525,7 +530,7 @@ describe("订阅详情的分集定位", () => {
     cleanup();
     vi.stubGlobal("fetch", overview([{ ...pending, applied: true }]));
     renderPage("/subscriptions/sub-1");
-    expect(await screen.findByText("已按 1 个条目翻译")).toBeInTheDocument();
+    expect(await screen.findByText("1 个条目已作为别名映射")).toBeInTheDocument();
     expect(screen.queryByText("1 个条目没能算出映射")).toBeNull();
   });
 
@@ -571,7 +576,7 @@ describe("订阅详情的分集定位", () => {
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "映射到订阅" }));
-    await screen.findByText("正在按《一念永恒》的编号推算映射");
+    await screen.findByText("正在按《一念永恒》的编号推算别名");
     const mapped = fetchMock.mock.calls.find(([input]) => String(input).includes("/map"));
     expect(mapped?.[0]).toContain("/api/v1/subscriptions/sub-1/tmdb-siblings/331477/map");
   });
