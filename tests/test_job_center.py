@@ -3332,6 +3332,44 @@ def test_the_only_episode_group_is_this_subscriptions_second_numbering(tmp_path)
     assert "没用剧集组：你选了不用剧集组" in detail
 
 
+def test_a_manual_probe_is_not_swallowed_by_a_pending_automatic_one(tmp_path):
+    """人点「重新探测」「换剧集组」时，同一部剧可能正排着一次自动探测。
+
+    并进去就按自动模式跑：旧组的别名不撤、已定的季号不重判。人点的单独排；选择
+    没变连点几下还是那一个；换了组另排——正在跑的那次可能已经读过旧选择。
+    """
+
+    connection = database(tmp_path)
+    subscription = {
+        "id": "sub-alias-dedupe", "title": "一念永恒", "tmdb_id": 107371,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    repo = SubscriptionRepo(connection)
+    repo.add(subscription)
+    pipeline = _alias_pipeline(
+        connection, subscription_repo=repo, resources=ResourceCatalog(connection),
+        tmdb=SimpleNamespace(),
+    )
+    center = JobCenter(connection, pipeline, SimpleNamespace())
+    rules = AliasRuleStore(connection)
+
+    auto = center.enqueue_season_alias_probe(subscription["id"], "auto")
+    manual = center.enqueue_season_alias_probe(subscription["id"], "manual")
+    assert (manual["jobId"] != auto["jobId"], manual["deduplicated"]) == (True, False)
+    assert center.store.get(manual["jobId"])["source"] == "manual"
+    assert center.enqueue_season_alias_probe(subscription["id"], "manual")["jobId"] == manual["jobId"]
+    assert center.enqueue_season_alias_probe(subscription["id"], "auto")["jobId"] == auto["jobId"]
+
+    seen = {auto["jobId"], manual["jobId"]}
+    for group_id, reason in (("grp-1", "你选的剧集组"), (None, "你选了不用剧集组")):
+        rules.choose(107371, group_id, "user", reason)
+        chosen = center.enqueue_season_alias_probe(subscription["id"], "manual")
+        assert chosen["jobId"] not in seen
+        assert center.enqueue_season_alias_probe(subscription["id"], "manual")["jobId"] == chosen["jobId"]
+        seen.add(chosen["jobId"])
+
+
 def test_only_a_manual_reprobe_reopens_a_season_the_machine_applied(tmp_path):
     """机器判死、自动生效的季号，人点「重新探测」要重判——新证据推翻了就跟着改。
     分类循环一天一轮排的自动探测不掀它：那样每轮都在重开已经判死的结论。"""

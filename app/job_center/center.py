@@ -539,6 +539,12 @@ class JobCenter:
         编号来」。**换个 ``mode``**——去重键是 ``kind:target_type:target_id:mode``，
         不换的话它会和正在跑的「重新探测」互相顶掉，映射两个不同条目也会串成
         一个。
+
+        人点的「重新探测」「换剧集组」（``source="manual"``）也换 ``mode``：分类
+        循环排的自动探测可能正排着或正跑着，并进去就按自动模式跑——旧组写下的
+        别名不撤、已定的季号不重判，人点了等于没点。键里再带上人选的剧集组：
+        正在跑的那次可能已经读过旧选择，换了组就得另排一次；选择没变，连点几下
+        还是同一个作业。lane 只有一个 worker，同一部剧的几次探测挨个跑。
         """
 
         title = "剧集映射探测"
@@ -557,6 +563,16 @@ class JobCenter:
             metadata["siblingTmdbId"] = int(sibling_tmdb_id)
             mode = f"tmdb_sibling:{int(sibling_tmdb_id)}"
             title = f"剧集映射 · 按《{self._sibling_title(subscription, sibling_tmdb_id)}》的编号"
+        elif source == "manual":
+            rule = (
+                AliasRuleStore(self.conn).get(int(subscription["tmdb_id"]))
+                if subscription else None
+            )
+            choice = (
+                (rule.get("group_id") or "none")
+                if rule and rule.get("chosen_by") == "user" else "machine"
+            )
+            mode = f"tmdb_group:manual:{choice}"
         return self._public(self.store.enqueue(
             module="resources", kind="season_alias_probe", title=title,
             source=source, target_type="subscription", target_id=subscription_id,
