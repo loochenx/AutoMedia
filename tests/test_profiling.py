@@ -385,20 +385,24 @@ def test_waiting_and_computing_are_told_apart_by_cpu_time(monkeypatch):
         with blocking_span("waited"):
             await asyncio.sleep(0.05)
         with blocking_span("computed"):
-            deadline = time.perf_counter() + 0.05
+            # 按 CPU 时钟烧够 50ms，而不是按墙上时间转 50ms。xdist 把每个核都占满时，
+            # 这个进程转一圈墙上时间里可能有一半在排队，CPU 时间不到墙上的一半——
+            # 那是调度器的事，不是这把尺子分不开，旧写法因此在并行下偶发红过。
+            deadline = time.thread_time() + 0.05
             total = 0
-            while time.perf_counter() < deadline:
+            while time.thread_time() < deadline:
                 total += 1
             return total
 
     assert asyncio.run(scenario()) > 0
     elapsed = {name: total for name, (_count, total) in TIMINGS.counters().items()}
-    # 两段的墙上时间都在 50ms 上下。
     assert elapsed["waited"] >= 0.04
     assert elapsed["computed"] >= 0.04
-    # 分界在这里：等的那段几乎不烧 CPU，算的那段烧掉的和墙上时间同量级。
+    # 分界在这里：等的那段几乎不烧 CPU，算的那段实打实烧掉了几十毫秒。
+    # 两条都只跟 CPU 时间比，机器再忙，排队只会拉长墙上时间，动不了这两个数。
     assert elapsed["waited.cpu"] < elapsed["waited"] / 2
-    assert elapsed["computed.cpu"] > elapsed["computed"] / 2
+    assert elapsed["computed.cpu"] >= 0.04
+    assert elapsed["computed.cpu"] > elapsed["waited.cpu"] * 4
     TIMINGS.reset()
 
 

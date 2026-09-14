@@ -208,6 +208,10 @@ test("页头只留缺集核对，其余订阅操作收进更多菜单", async ({
 });
 
 test("剧集映射一行一个 TMDB 条目，一个状态、一次点击", async ({ page }) => {
+  // 合集篇的海报指向真实的 image.tmdb.org。不拦的话，onError 什么时候触发取决于
+  // 那一刻的外网：慢到超过断言的等待窗口，img 就还在，下面的 toHaveCount(0) 拿到 1。
+  // 在这里直接掐掉，占位图这条路走得确定，也不再发外网请求。
+  await page.route("https://image.tmdb.org/**", (route) => route.abort());
   await page.goto("/subscriptions/sub-1");
 
   // 详情页正文里只剩一行描述，两块内容整个搬进了弹窗。
