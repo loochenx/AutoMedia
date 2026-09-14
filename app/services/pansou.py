@@ -1,5 +1,7 @@
 import ipaddress
 import logging
+import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
@@ -17,6 +19,24 @@ logger = logging.getLogger("pansou")
 # download.  Everything else PanSou aggregates -- quark, aliyun, baidu, 123 --
 # would be a result we could not act on.
 SEARCH_CLOUD_TYPES = ("115", "ed2k", "magnet")
+
+# 与 ``domain.normalize_title`` 同一个字符集：本地分类比标题时本来就不看这些字符。
+_KEYWORD_SEPARATORS = re.compile(r"[^\w㐀-鿿]+")
+
+
+def pansou_keyword(query: str) -> str:
+    """把作品名里的标点换成空格，再交给 PanSou。
+
+    PanSou 按空格切词，逐词去资源标题里找。标点原样发过去就粘在词上：订阅名
+    「八仙！」要求资源标题里也恰好写着全角叹号，2026-09-14 实测 0 条，而「八仙」
+    搜得到。换成空格而不是删掉，是为了「灵魂摆渡·蝴蝶梦」拆成两个词后，标题写
+    「灵魂摆渡之蝴蝶梦」的也能命中——召回宽一点无妨，认不认得由本地分类说了算。
+    整串都是标点时原样返回，空关键词不能发出去。
+    """
+
+    normalized = unicodedata.normalize("NFKC", query or "")
+    keyword = " ".join(_KEYWORD_SEPARATORS.sub(" ", normalized).split())
+    return keyword or (query or "").strip()
 
 
 class PansouSearchError(RuntimeError):
@@ -97,7 +117,7 @@ class PansouSearchEngine:
         """
 
         payload = {
-            "kw": query, "res": "merge", "src": "all",
+            "kw": pansou_keyword(query), "res": "merge", "src": "all",
             "cloud_types": list(SEARCH_CLOUD_TYPES), "refresh": False,
         }
         async with self._client() as client:

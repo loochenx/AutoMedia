@@ -357,6 +357,34 @@ def test_a_season_never_enters_the_pansou_keyword():
     assert seen == ["吞噬星空", "斩神之凡尘神域"]
 
 
+def test_punctuation_in_a_title_never_reaches_the_pansou_keyword():
+    """PanSou 按空格切词，标点会粘在词上。
+
+    订阅名「八仙！」原样发出去，PanSou 要求资源标题里也有那个全角叹号，
+    生产上这一部因此一条都搜不到；「八仙」搜得到。
+    """
+
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content)["kw"])
+        return httpx.Response(200, json={"code": 0, "data": {"merged_by_type": {}}})
+
+    engine = PansouSearchEngine("http://pansou.test", transport=httpx.MockTransport(handler))
+    for title in ("八仙！", "灵魂摆渡·蝴蝶梦", "Spider-Man: No Way Home", "  将夜  ", "！！"):
+        asyncio.run(engine.search(title))
+
+    assert seen == [
+        "八仙",
+        # 换成空格而不是删掉：拆成两个词，标题写「灵魂摆渡之蝴蝶梦」的也能命中。
+        "灵魂摆渡 蝴蝶梦",
+        "Spider Man No Way Home",
+        "将夜",
+        # 整串都是标点时原样发，空关键词不能发出去。
+        "！！",
+    ]
+
+
 def test_pansou_reports_every_link_115_can_ingest():
     """A share is received; an ed2k or magnet link is downloaded offline.
 
