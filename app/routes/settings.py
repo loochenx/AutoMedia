@@ -100,6 +100,9 @@ def create_router(services: Any) -> APIRouter:
             ),
             "resourcePrewarmScope": services.config.resourcePrewarmScope,
             "organizeDedupeRule": services.config.organizeDedupeRule,
+            "jobRetentionDays": services.config.jobRetentionDays,
+            "taskEventRetentionDays": services.config.taskEventRetentionDays,
+            "logBufferSize": services.config.logBufferSize,
         }
 
     async def _save(payload: SettingsSave):

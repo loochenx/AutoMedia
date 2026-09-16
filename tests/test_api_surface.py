@@ -9,6 +9,7 @@ import app.main as main
 import app.routes.integrations as integration_routes
 import app.routes.notifications as notification_routes
 import app.routes.product as product_routes
+from app.config import AppConfig
 from app.domain import TaskState
 from app.runtime import AppServices
 
@@ -1185,6 +1186,29 @@ def test_tmdb_host_is_offered_as_a_closed_choice_with_its_own_proxy_switch(monke
             main.services.config.tmdbAPIBaseURL,
             main.services.config.tmdbUseProxy,
         ) = restore
+        client.__exit__(None, None, None)
+
+
+def test_retention_settings_read_back_what_was_saved(monkeypatch):
+    # 读接口曾漏掉这三项，配置中心只能退回前端写死的默认值：生产上时间线
+    # 保留期是 30 天，页面却显示「永久保留」。所以存的全用非默认值。
+    # 时间线此前从不清理，没写过这项的旧配置必须读成永久——升级那天不该有人的
+    # 历史被悄悄删掉。
+    assert AppConfig().taskEventRetentionDays == 0
+    client, headers = _client(monkeypatch)
+    keys = ("jobRetentionDays", "taskEventRetentionDays", "logBufferSize")
+    original = client.get("/api/v1/settings").json()
+    try:
+        saved = {"jobRetentionDays": 90, "taskEventRetentionDays": 30, "logBufferSize": 5000}
+        assert client.patch("/api/v1/settings", json=saved, headers=headers).status_code == 200
+        current = client.get("/api/v1/settings").json()
+        assert {key: current[key] for key in keys} == saved
+    finally:
+        client.patch(
+            "/api/v1/settings",
+            json={key: original[key] for key in keys},
+            headers=headers,
+        )
         client.__exit__(None, None, None)
 
 

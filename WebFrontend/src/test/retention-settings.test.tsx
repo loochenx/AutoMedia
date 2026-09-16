@@ -45,8 +45,15 @@ function renderRetentionTab(settings: Record<string, unknown> = baseSettings) {
 describe("数据保留", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+  // 当前值必须用和前端兜底不同的数：读接口曾漏掉这三项，页面退回兜底值，
+  // 生产上 30 天的时间线显示成了「永久保留」，而用默认值的夹具照样是绿的。
   it("三档保留期各自的选项与当前值", async () => {
-    renderRetentionTab();
+    renderRetentionTab({
+      ...baseSettings,
+      jobRetentionDays: 90,
+      taskEventRetentionDays: 30,
+      logBufferSize: 5000,
+    });
     const job = await screen.findByLabelText("作业记录保留期");
     const events = screen.getByLabelText("任务时间线保留期");
     const logs = screen.getByLabelText("日志缓冲条数");
@@ -57,10 +64,9 @@ describe("数据保留", () => {
     expect(values(events)).toEqual(["30", "90", "365", "0"]);
     expect(values(logs)).toEqual(["500", "2000", "5000", "10000"]);
 
-    expect(job).toHaveValue("30");
-    // 时间线此前从不清理，默认必须是永久——升级那天不该有人的历史被悄悄删掉。
-    expect(events).toHaveValue("0");
-    expect(logs).toHaveValue("2000");
+    expect(job).toHaveValue("90");
+    expect(events).toHaveValue("30");
+    expect(logs).toHaveValue("5000");
   });
 
   // 0 天不是「立刻删光」，界面上必须写成「永久保留」，否则这一项非常危险。

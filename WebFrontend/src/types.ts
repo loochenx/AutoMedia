@@ -479,8 +479,6 @@ export interface ResourceDetail extends ResourceListItem {
 
 /**
  * GET /api/v1/settings 的整份读模型，见 app/routes/settings.py 的 settings()。
- * jobRetentionDays / taskEventRetentionDays / logBufferSize 三个字段 AppConfig
- * 里其实有，但这条路由手写返回体时没有带上——按「后端确实可能缺省」处理，标成可选。
  */
 export interface Settings {
   tmdbAPIKeyConfigured: boolean;
@@ -505,9 +503,9 @@ export interface Settings {
   telegramUserAPIConfigured: boolean;
   resourcePrewarmScope: string;
   organizeDedupeRule: string;
-  jobRetentionDays?: number;
-  taskEventRetentionDays?: number;
-  logBufferSize?: number;
+  jobRetentionDays: number;
+  taskEventRetentionDays: number;
+  logBufferSize: number;
 }
 
 /** POST/PATCH /api/v1/settings 的返回体，见 app/routes/settings.py 的 _save()。 */
