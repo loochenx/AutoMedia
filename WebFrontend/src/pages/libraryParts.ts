@@ -50,7 +50,7 @@ export function episodeSummary(item: LibraryItem) {
  */
 // 媒体库和订阅列表两种卡片共用这一句判断，两边的行只有 status 是同一个意思，
 // 所以入参只认 status，不认 LibraryItem 的其余字段。
-export function subscriptionDone(item: { status?: string }) {
+export function subscriptionDone(item: { status?: string | null }) {
   return item.status === "ended" || item.status === "complete";
 }
 

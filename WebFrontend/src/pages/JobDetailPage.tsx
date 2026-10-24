@@ -5,9 +5,9 @@ import { api, post, safeExternalUrl } from "../api";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { stateLabel } from "../contexts/JobTrackerContext";
 import { useActionFeedback } from "../hooks";
-import { PipelineSteps, childTypeLabel, formatDuration, formatTime, subscriptionUrl } from "./jobParts";
+import { PipelineSteps, childTypeLabel, formatDuration, subscriptionUrl, taskSemantics, taskStateLabel } from "./jobParts";
 import type { JobDetail } from "../types";
-import { pipelineStageLabel, providerStateLabel, transferStateLabel } from "../uiLabels";
+import { dateTimeLabel, pipelineStageLabel, providerStateLabel, transferStateLabel } from "../uiLabels";
 
 export function JobDetailPage() {
   const { jobId = "" } = useParams();
@@ -30,7 +30,7 @@ export function JobDetailPage() {
         queryClient.invalidateQueries({ queryKey: ["job-summary"], refetchType: "all" }),
       ]);
       return result;
-    }, path.endsWith("/cancel") ? "已请求安全取消" : "已从当前失败阶段重新进入队列");
+    }, path.endsWith("/cancel") ? "已请求取消" : "已重新排队");
   };
 
   if (detail.isLoading) return <><BackLink /><Loading /></>;
@@ -38,9 +38,10 @@ export function JobDetailPage() {
   if (!detail.data) return <><BackLink /><Empty>任务不存在或已被清理</Empty></>;
 
   const job = detail.data;
-  // 事件流说的是「这个作业走到哪一步」，运行日志说的是「当时机器在喊什么」。
-  // 两边过去各是一个入口，没人说得清该看哪个；现在从这里带着时间窗跳过去，
-  // 关系就写在路径上了。还在跑的作业没有终点，只给起点。
+  const semantics = taskSemantics(job);
+  const currentReason = job.error?.message || job.deliveryHoldReason || job.providerMessage
+    || job.assetDeliveryReason || job.presentationReason;
+  // 用任务起止时间定位日志；运行中的任务仅限定起点。
   const logWindow = new URLSearchParams({ view: "logs" });
   const windowStart = job.startedAt || job.createdAt;
   if (windowStart) logWindow.set("since", windowStart);
@@ -53,11 +54,9 @@ export function JobDetailPage() {
       <ActionNotice feedback={action.feedback} />
       <div className="detail-stack">
         <div className="detail-hero">
-          <Status value={job.state} label={stateLabel(job.state)} />
-          {/* 媒体任务下面就跟着步骤条，阶段名在那儿写得更清楚；只有没有步骤条的
-              系统作业才需要标题下面这一行来交代自己走到哪了。 */}
+          <Status value={job.state} label={taskStateLabel(job)} />
+          {/* 媒体任务由步骤条展示阶段，避免重复。 */}
           {job.kind !== "media_pipeline" && <strong>{pipelineStageLabel(job.stage)}</strong>}
-          <p>{job.functionLabel || "系统作业"}</p>
         </div>
         {job.error && (
           <section className="failure-panel" role="alert">
@@ -65,8 +64,30 @@ export function JobDetailPage() {
             {job.error.code && <p className="failure-code">错误标识 {job.error.code}</p>}
           </section>
         )}
-        {job.transferState && <section className="transfer-status panel">
-          <div className="panel-head"><h3>{job.transferLabel || (job.transferType === "ed2k" || job.transferType === "magnet" ? "115 离线下载" : "转存")}状态</h3><Status value={job.transferState} label={transferStateLabel(job.transferState)} /></div>
+        {!job.error && currentReason && <p className="job-current-reason">{currentReason}</p>}
+        {(job.canSelectCandidate || job.canRetry || job.canCancel || (job.module === "media" && job.subscriptionId)) && <div className="button-row job-next-actions" aria-label="下一步操作">
+          {job.subscriptionId && job.canSelectCandidate && <button className="primary" onClick={() => navigate(subscriptionUrl(job, { candidates: true }))}>选源</button>}
+          {job.canRetry && (
+            <button className="primary" disabled={action.busy} onClick={() => {
+              const retry = () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`);
+              if (!job.canResubmit) {
+                retry();
+                return;
+              }
+              confirmation.ask({
+                title: "重新提交转存",
+                message: "先核对原转存，确认无任务和文件后提交一次。",
+                confirmLabel: "重新提交",
+                danger: false,
+                onConfirm: retry,
+              });
+            }}><RefreshCw size={16} />{job.canResubmit ? "重新提交转存" : job.deliveryHeld ? "恢复交付" : "重试"}</button>
+          )}
+          {job.canCancel && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}><Pause size={16} />安全取消</button>}
+          {job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job))}>查看订阅</button>}
+        </div>}
+        {job.transferState && <details className="transfer-status panel secondary-details">
+          <summary>{job.transferLabel || (job.transferType === "ed2k" || job.transferType === "magnet" ? "115 离线下载" : "转存")}详情 · {transferStateLabel(job.transferState)}</summary>
           <div className="detail-grid">
             <span>115 状态</span><strong>{providerStateLabel(job.providerState)}</strong>
             {job.providerCode && <><span>115 返回码</span><strong>{job.providerCode}</strong></>}
@@ -79,55 +100,49 @@ export function JobDetailPage() {
                 读的人还得先分辨哪几行是真的。没有就不占地方。 */}
             {job.targetDir && <><span>临时目录</span><strong>{job.targetDir}</strong></>}
             {job.elapsedSeconds != null && <><span>已等待</span><strong>{formatDuration(job.elapsedSeconds)}</strong></>}
-            {job.nextCheckAt && <><span>下次检查</span><strong>{formatTime(job.nextCheckAt)}</strong></>}
+            {job.nextCheckAt && <><span>下次检查</span><strong>{dateTimeLabel(job.nextCheckAt)}</strong></>}
             {job.sharedTransfer && <><span>共享季包</span><strong>{`${job.relatedEpisodeCount || 0} 集共用一次转存`}</strong></>}
           </div>
+        </details>}
+        {semantics && <section className="panel">
+          <div className="panel-head"><h3>交付与识别</h3></div>
+          <div className="detail-grid">
+            <span>资产交付</span><strong>{semantics.delivery}</strong>
+            {semantics.deliveryAt && <><span>交付时间</span><strong>{dateTimeLabel(semantics.deliveryAt)}</strong></>}
+            {semantics.deliveryReason && semantics.deliveryReason !== currentReason && <><span>交付说明</span><strong>{semantics.deliveryReason}</strong></>}
+            {semantics.presentation && <><span>播放端</span><strong>{semantics.presentation}</strong></>}
+            {semantics.presentationAt && <><span>检查时间</span><strong>{dateTimeLabel(semantics.presentationAt)}</strong></>}
+            {semantics.presentationReason && semantics.presentationReason !== currentReason && <><span>播放端说明</span><strong>{semantics.presentationReason}</strong></>}
+          </div>
         </section>}
-        {job.kind === "media_pipeline" && <PipelineSteps current={job.pipelineState || undefined} />}
-        <div className="timeline-head">
-          <h3>执行时间线</h3>
-          {windowStart && (
-            <Link className="button-link" to={`/jobs?${logWindow}`}>查看这段时间的日志</Link>
-          )}
-        </div>
-        <ol className="timeline">
-          {(job.events || []).map((event) => (
-            <li key={event.id}>
-              <strong>{event.stage ? pipelineStageLabel(event.stage) : stateLabel(event.toState || "")}</strong>
-              {/* 整理去重会写成多行：结论一行，留下/删除/判定依据各一行。
-                  拆成一个个 <p> 而不是靠 CSS 的 pre-line——换行是内容的结构，
-                  不该由一条随时可能被改掉的样式来兜。 */}
-              {String(event.detail || "").split("\n").filter(Boolean).map((line: string, index: number) => (
-                <p key={index} className={index ? "sub" : undefined}>{line}</p>
-              ))}
-              {event.accessCode && <p>访问码 {event.accessCode}</p>}
-              {safeExternalUrl(event.shareUrl) && <p className="break-all"><a href={safeExternalUrl(event.shareUrl)!} target="_blank" rel="noreferrer">{event.shareUrl}</a></p>}
-              <time>{formatTime(event.createdAt)}</time>
-            </li>
-          ))}
-        </ol>
+        {job.kind === "media_pipeline" && <PipelineSteps current={job.pipelineState || undefined} completionPolicy={job.completionPolicy} assetDeliveryStatus={job.assetDeliveryStatus} />}
+        <details className="secondary-details job-run-details">
+          <summary>执行记录与任务信息</summary>
+          <p className="muted">功能：{job.functionLabel || "系统作业"}</p>
+          <div className="timeline-head">
+            <h3>执行时间线</h3>
+            {windowStart && (
+              <Link className="button-link" to={`/jobs?${logWindow}`}>查看相关日志</Link>
+            )}
+          </div>
+          <ol className="timeline">
+            {(job.events || []).map((event) => (
+              <li key={event.id}>
+                <strong>{event.stage ? pipelineStageLabel(event.stage) : stateLabel(event.toState || "")}</strong>
+                {/* 整理去重会写成多行：结论一行，留下/删除/判定依据各一行。
+                    拆成一个个 <p> 而不是靠 CSS 的 pre-line——换行是内容的结构，
+                    不该由一条随时可能被改掉的样式来兜。 */}
+                {String(event.detail || "").split("\n").filter(Boolean).map((line: string, index: number) => (
+                  <p key={index} className={index ? "sub" : undefined}>{line}</p>
+                ))}
+                {event.accessCode && <p>访问码 {event.accessCode}</p>}
+                {safeExternalUrl(event.shareUrl) && <p className="break-all"><a href={safeExternalUrl(event.shareUrl)!} target="_blank" rel="noreferrer">{event.shareUrl}</a></p>}
+                <time>{dateTimeLabel(event.createdAt)}</time>
+              </li>
+            ))}
+          </ol>
+        </details>
         {!!job.children?.length && <><h3>阻塞子项</h3><div className="list">{job.children.map((child) => <div className="list-row" key={child.id}><strong>{child.title}</strong><span>{childTypeLabel(child.type)}</span></div>)}</div></>}
-        <div className="button-row">
-          {job.canRetry && (
-            <button className="primary" disabled={action.busy} onClick={() => {
-              const retry = () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`);
-              if (!job.canResubmit) {
-                retry();
-                return;
-              }
-              confirmation.ask({
-                title: "重新提交转存",
-                message: "将先检查原转存；确认没有任务和文件后，只重新提交一次共享转存。",
-                confirmLabel: "重新提交",
-                danger: false,
-                onConfirm: retry,
-              });
-            }}><RefreshCw size={16} />{job.canResubmit ? "重新提交转存" : "从失败阶段重试"}</button>
-          )}
-          {job.canCancel && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}><Pause size={16} />安全取消</button>}
-          {job.subscriptionId && job.canSelectCandidate && <button className="primary" onClick={() => navigate(subscriptionUrl(job, { candidates: true }))}>选源</button>}
-          {job.module === "media" && job.subscriptionId && <button className="primary" onClick={() => navigate(subscriptionUrl(job))}>查看订阅</button>}
-        </div>
       </div>
     </>
   );

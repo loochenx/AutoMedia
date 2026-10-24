@@ -176,7 +176,8 @@ test("弹窗点击遮罩关闭，点击内容不关闭", async ({ page }) => {
   await dialog.getByText("将夜（2018）· S01E06").click();
   await expect(dialog).toBeVisible();
 
-  await page.mouse.click(4, 4);
+  if (page.viewportSize()!.width < 768) await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  else await page.mouse.click(4, 4);
   await expect(dialog).toBeHidden();
 });
 
@@ -215,6 +216,7 @@ test("剧集映射一行一个 TMDB 条目，一个状态、一次点击", async
   await page.goto("/subscriptions/sub-1");
 
   // 详情页正文里只剩一行描述，两块内容整个搬进了弹窗。
+  await page.locator(".subscription-settings > summary").click();
   await expect(page.getByText("别名：剧集组第 3 段「质子篇」 · 同族 1 条")).toBeVisible();
   await expect(page.locator(".mapping-entry")).toHaveCount(0);
 

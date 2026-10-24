@@ -3,8 +3,9 @@
 import json
 import sqlite3
 import uuid
+from contextlib import contextmanager, nullcontext
 from datetime import timedelta
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Optional
 
 from app.config import DEFAULT_JOB_RETENTION_DAYS
 from app.pipeline_store import iso, utcnow
@@ -22,6 +23,28 @@ class JobStore:
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
 
+    @contextmanager
+    def _enqueue_transaction(self, commit: bool) -> Iterator[None]:
+        """An enqueue joins its owner's transaction without publishing it."""
+        if not commit:
+            yield
+        elif not self.conn.in_transaction:
+            with self.conn:
+                yield
+        else:
+            # Keep job + initial event atomic if their caller handles a local
+            # enqueue failure and continues its broader transaction.
+            savepoint = f"job_enqueue_{uuid.uuid4().hex}"
+            self.conn.execute(f"SAVEPOINT {savepoint}")
+            try:
+                yield
+            except BaseException:
+                self.conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                self.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                raise
+            else:
+                self.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+
     def enqueue(
         self,
         *,
@@ -37,6 +60,7 @@ class JobStore:
         progress_total: Optional[int] = None,
         progress_unit: Optional[str] = None,
         indeterminate: bool = False,
+        commit: bool = True,
     ) -> Dict[str, Any]:
         if module not in MODULES:
             raise ValueError("invalid job module")
@@ -54,7 +78,7 @@ class JobStore:
         job_id = str(uuid.uuid4())
         now = iso()
         try:
-            with self.conn:
+            with self._enqueue_transaction(commit):
                 self.conn.execute(
                     """INSERT INTO job_run
                        (id, module, kind, title, source, target_type, target_id,
@@ -302,6 +326,11 @@ class JobStore:
 
     def request_cancel(self, job_id: str) -> Dict[str, Any]:
         job = self.get(job_id)
+        if job['kind'] == 'strm_video_size_maintain' and self.conn.execute(
+            "SELECT 1 FROM video_size_publication WHERE job_id=? AND state IN ('prepared','switched')",
+            (job_id,),
+        ).fetchone():
+            raise ValueError('大小清单已进入发布恢复阶段，请等待本轮确认完成；可停用自动维护以停止后续任务')
         if job["state"] == "queued":
             return self.finish(job_id, "cancelled", "排队作业已取消")
         if job["state"] not in {"running", "waiting_retry", "waiting_user"}:
@@ -319,22 +348,51 @@ class JobStore:
             )
         return self.get(job_id)
 
+    def cancel_queued_for_subscription(self, subscription_id: str, *, commit: bool = True) -> int:
+        """Cancel work that has not started as part of a subscription command."""
+        with self.conn if commit else nullcontext():
+            rows = self.conn.execute(
+                """SELECT id,state,stage FROM job_run WHERE target_type='subscription' AND target_id=?
+                   AND state IN ('queued','waiting_retry','waiting_user')""", (subscription_id,),
+            ).fetchall()
+            now = iso()
+            for row in rows:
+                self.conn.execute(
+                    """UPDATE job_run SET state='cancelled',stage='cancelled',cancel_requested=1,
+                       lease_until=NULL,next_run_at=NULL,completed_at=?,updated_at=? WHERE id=?""",
+                    (now, now, row["id"]),
+                )
+                self._event_locked(row["id"], row["state"], "cancelled", "cancelled", "播放器取消订阅，未执行作业已取消")
+        return len(rows)
+
     def retry(self, job_id: str) -> Dict[str, Any]:
         job = self.get(job_id)
         if job["state"] != "failed":
             raise ValueError("仅失败作业可以重试")
+        active = self.conn.execute(
+            """SELECT id FROM job_run WHERE dedupe_key = ? AND id != ?
+               AND state IN ('queued', 'running', 'waiting_user', 'waiting_retry')
+               LIMIT 1""",
+            (job["dedupe_key"], job_id),
+        ).fetchone()
+        if active:
+            raise ValueError("同类作业已在运行或排队，请等待完成")
         now = iso()
-        with self.conn:
-            self.conn.execute(
-                """UPDATE job_run SET state = 'queued', stage = 'queued',
-                   failure_code = NULL, failure_detail = NULL,
-                   cancel_requested = 0, next_run_at = ?, lease_until = NULL,
-                   completed_at = NULL, updated_at = ? WHERE id = ?""",
-                (now, now, job_id),
-            )
-            self._event_locked(
-                job_id, "failed", "queued", "queued", "从失败阶段重新排队"
-            )
+        try:
+            with self.conn:
+                self.conn.execute(
+                    """UPDATE job_run SET state = 'queued', stage = 'queued',
+                       failure_code = NULL, failure_detail = NULL,
+                       cancel_requested = 0, next_run_at = ?, lease_until = NULL,
+                       completed_at = NULL, history_hidden_at = NULL, updated_at = ? WHERE id = ?""",
+                    (now, now, job_id),
+                )
+                self._event_locked(
+                    job_id, "failed", "queued", "queued", "从失败阶段重新排队"
+                )
+        except sqlite3.IntegrityError as exc:
+            # Another request may have queued the same target after the check.
+            raise ValueError("同类作业已在运行或排队，请等待完成") from exc
         return self.get(job_id)
 
     def cancelled(self, job_id: str) -> bool:
@@ -465,6 +523,23 @@ class JobStore:
                     compacted += changed.rowcount
         return compacted
 
+    def _clear_history(self, states: tuple[str, ...], cutoff: Optional[str] = None) -> int:
+        """Manual import jobs own recovery facts, even after their UI is cleared."""
+        placeholders = ",".join("?" for _ in states)
+        where = f"state IN ({placeholders}) AND history_hidden_at IS NULL"
+        params: tuple = states
+        if cutoff is not None:
+            where += " AND completed_at < ?"
+            params = (*params, cutoff)
+        retained = "kind IN ('temp_import_run','temp_import_apply')"
+        count = int(self.conn.execute(f"SELECT COUNT(*) FROM job_run WHERE {where}", params).fetchone()[0])
+        self.conn.execute(
+            f"UPDATE job_run SET history_hidden_at=? WHERE {where} AND {retained}",
+            (iso(), *params),
+        )
+        self.conn.execute(f"DELETE FROM job_run WHERE {where} AND NOT ({retained})", params)
+        return count
+
     def prune(self, days: int = DEFAULT_JOB_RETENTION_DAYS) -> int:
         """删掉过了保留期的作业记录。``days == 0`` 表示永久保留，一行不删。
 
@@ -475,11 +550,7 @@ class JobStore:
             return 0
         cutoff = iso(utcnow() - timedelta(days=days))
         with self.conn:
-            return self.conn.execute(
-                """DELETE FROM job_run WHERE state IN ('succeeded', 'cancelled')
-                   AND completed_at < ?""",
-                (cutoff,),
-            ).rowcount
+            return self._clear_history(("succeeded", "cancelled"), cutoff)
 
     def clear_failed(self) -> Dict[str, Any]:
         """Delete failed job records the operator has finished reading.
@@ -493,9 +564,7 @@ class JobStore:
         content someone is owed, and it is business history besides.
         """
         with self.conn:
-            deleted = self.conn.execute(
-                "DELETE FROM job_run WHERE state = 'failed'"
-            ).rowcount
+            deleted = self._clear_history(("failed",))
         return {"deletedJobs": int(deleted)}
 
     def clear_completed(self) -> Dict[str, Any]:
@@ -507,20 +576,13 @@ class JobStore:
         """
         cleared_at = iso()
         with self.conn:
-            job_count = int(self.conn.execute(
-                """SELECT COUNT(*) FROM job_run
-                   WHERE state IN ('succeeded', 'cancelled')"""
-            ).fetchone()[0])
+            job_count = self._clear_history(("succeeded", "cancelled"))
             media_count = int(self.conn.execute(
                 """SELECT COUNT(*) FROM pipeline_task
                    WHERE state IN ('adopted', 'cancelled', 'completed')
                      AND COALESCE(completed_at, updated_at) <= ?""",
                 (cleared_at,),
             ).fetchone()[0])
-            self.conn.execute(
-                """DELETE FROM job_run
-                   WHERE state IN ('succeeded', 'cancelled')"""
-            )
             self.conn.execute(
                 """UPDATE job_center_clear_state
                    SET media_cleared_before = ?, updated_at = ?
@@ -553,5 +615,4 @@ class JobStore:
                 _safe(detail), current, total, iso(),
             ),
         )
-
 

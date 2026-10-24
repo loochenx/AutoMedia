@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
 
 from app.api_utils import redacted_http_error, to_camel
+from app.contracts.api_responses import TaskResponse
 
 
 class SelectCandidate(BaseModel):
@@ -22,20 +23,20 @@ class BatchTaskCommand(BaseModel):
 def create_router(services: Any) -> APIRouter:
     router = APIRouter()
 
-    @router.get("/tasks")
+    @router.get("/tasks", response_model=list[TaskResponse], response_model_exclude_unset=True)
     async def tasks(state: Optional[str] = None, subscriptionId: Optional[str] = None, failureStage: Optional[str] = None, limit: int = 200):
-        return to_camel(services.pipeline.store.list_tasks(state, subscriptionId, limit, failureStage))
+        return to_camel(services.api_pipeline.store.list_tasks(state, subscriptionId, limit, failureStage))
 
-    @router.get("/tasks/{task_id}")
+    @router.get("/tasks/{task_id}", response_model=TaskResponse, response_model_exclude_unset=True)
     async def task_detail(task_id: str):
-        try: task = services.pipeline.store.get_task(task_id)
+        try: task = services.api_pipeline.store.get_task(task_id)
         except KeyError: raise HTTPException(404, "任务不存在") from None
-        return {**to_camel(task), "events": to_camel(services.pipeline.store.events(task_id)), "candidates": to_camel(services.pipeline.store.candidates(task_id))}
+        return {**to_camel(task), "events": to_camel(services.api_pipeline.store.events(task_id)), "candidates": to_camel(services.api_pipeline.store.candidates(task_id))}
 
     @router.post("/tasks/{task_id}/retry")
     async def retry_task(task_id: str):
         try:
-            task = to_camel(services.pipeline.store.retry(task_id))
+            task = to_camel(services.api_pipeline.retry_task(task_id))
             return {**task, "jobId": f"media:{task_id}"}
         except KeyError: raise HTTPException(404, "任务不存在") from None
         except ValueError as exc: raise redacted_http_error(409, exc) from None
@@ -43,22 +44,22 @@ def create_router(services: Any) -> APIRouter:
     @router.post("/tasks/batch-retry")
     async def batch_retry(payload: BatchTaskCommand, response: Response):
         response.status_code = 202
-        return services.jobs.enqueue_batch_retry(payload.taskIds, "manual")
+        return services.api_jobs.enqueue_batch_retry(payload.taskIds, "manual")
 
     @router.post("/tasks/{task_id}/cancel")
     async def cancel_task(task_id: str):
-        try: return to_camel(services.pipeline.store.cancel(task_id))
+        try: return to_camel(services.api_pipeline.store.cancel(task_id))
         except KeyError: raise HTTPException(404, "任务不存在") from None
         except ValueError as exc: raise redacted_http_error(409, exc) from None
 
     @router.get("/tasks/{task_id}/candidates")
     async def candidates(task_id: str):
-        return to_camel(services.pipeline.store.candidates(task_id))
+        return to_camel(services.api_pipeline.store.candidates(task_id))
 
     @router.post("/tasks/{task_id}/candidates/refresh")
     async def refresh_candidates(task_id: str):
         try:
-            return to_camel(services.pipeline.refresh_task_candidates(task_id))
+            return to_camel(services.api_pipeline.refresh_task_candidates(task_id))
         except KeyError:
             raise HTTPException(404, "任务不存在") from None
         except ValueError as exc:
@@ -67,10 +68,10 @@ def create_router(services: Any) -> APIRouter:
     @router.post("/tasks/{task_id}/candidates/check")
     async def check_candidates(task_id: str):
         try:
-            services.pipeline.store.get_task(task_id)
+            services.api_pipeline.store.get_task(task_id)
         except KeyError:
             raise HTTPException(404, "任务不存在") from None
-        candidates = services.pipeline.store.candidates(task_id, internal=True)[:100]
+        candidates = services.api_pipeline.store.candidates(task_id, internal=True)[:100]
         if not candidates:
             return {"checked": 0, "candidates": []}
         share_candidates = [item for item in candidates if item.get("transfer_type") == "share"]
@@ -80,24 +81,24 @@ def create_router(services: Any) -> APIRouter:
                 "checked": 0,
                 "skipped": len(skipped),
                 "skippedTransferTypes": sorted({item.get("transfer_type") for item in skipped}),
-                "candidates": to_camel(services.pipeline.store.candidates(task_id)),
+                "candidates": to_camel(services.api_pipeline.store.candidates(task_id)),
             }
         try:
-            await services.pipeline._pansou_check(share_candidates)
+            await services.api_pipeline.check_links(share_candidates)
         except Exception as exc:
             raise HTTPException(502, "盘搜链接检测暂时不可用") from exc
         return {
             "checked": len(share_candidates),
             "skipped": len(skipped),
             "skippedTransferTypes": sorted({item.get("transfer_type") for item in skipped}),
-            "candidates": to_camel(services.pipeline.store.candidates(task_id)),
+            "candidates": to_camel(services.api_pipeline.store.candidates(task_id)),
         }
 
     @router.get("/tasks/{task_id}/transfer-files")
     async def transfer_files(task_id: str):
         """本次转存回来的视频文件，供人指认哪一个是这一集。"""
         try:
-            return {"files": services.pipeline.unmatched_transfer_files(task_id)}
+            return {"files": services.api_pipeline.unmatched_transfer_files(task_id)}
         except KeyError:
             raise HTTPException(404, "任务不存在") from None
 
@@ -110,7 +111,7 @@ def create_router(services: Any) -> APIRouter:
         """
         try:
             task = to_camel(
-                services.pipeline.confirm_transfer_file(task_id, payload.fileId)
+                services.api_pipeline.confirm_transfer_file(task_id, payload.fileId)
             )
             return {**task, "jobId": f"media:{task_id}"}
         except KeyError:
@@ -121,7 +122,7 @@ def create_router(services: Any) -> APIRouter:
     @router.post("/tasks/{task_id}/select-candidate")
     async def choose_candidate(task_id: str, payload: SelectCandidate):
         try:
-            task = to_camel(services.pipeline.store.select_candidate(task_id, payload.candidateId, payload.force))
+            task = to_camel(services.api_pipeline.store.select_candidate(task_id, payload.candidateId, payload.force))
             return {**task, "jobId": f"media:{task_id}"}
         except KeyError: raise HTTPException(404, "任务或候选资源不存在") from None
         except ValueError as exc: raise redacted_http_error(409, exc) from None

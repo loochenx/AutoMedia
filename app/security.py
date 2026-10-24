@@ -125,6 +125,14 @@ class SecurityManager:
             candidate.encode("utf-8"), self.admin_password.encode("utf-8")
         )
 
+    def player_credential_tag(self) -> str:
+        """Bind revocable player sessions to this instance and current password."""
+        return hmac.new(
+            self._ensure_session_key(),
+            b"mediaauto-player:luochen:" + self.admin_password.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+
     def create_session(self) -> tuple[str, str]:
         csrf_token = secrets.token_urlsafe(32)
         payload = {

@@ -1,5 +1,4 @@
 import asyncio
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import uuid
 
@@ -16,11 +15,19 @@ from app.config import (
 from app.domain import TaskState
 from app.log_buffer import LogBufferHandler, log_buffer_handler
 from app.runtime import AppServices
-from app.services.settings import SettingsApplicationService
+
+
+@pytest.fixture(autouse=True)
+def fresh_runtime():
+    # Other integration fixtures temporarily switch AppPaths.  The lazy
+    # runtime must bind to this test's current database, not an earlier one.
+    asyncio.run(main.services.close())
+    yield
+    asyncio.run(main.services.close())
 
 
 def authenticated_client(monkeypatch):
-    monkeypatch.setattr(main.services, "bootstrap", AsyncMock())
+    monkeypatch.setattr(AppServices, "bootstrap", AsyncMock())
 
     async def no_redirect_server():
         return None
@@ -28,6 +35,21 @@ def authenticated_client(monkeypatch):
     monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
     client = TestClient(main.app)
     client.__enter__()
+    import tempfile
+    from pathlib import Path
+    from current_pipeline import configure_delivery
+    engine = main.services.pipeline
+    engine.config.localMediaRoot = str(Path(tempfile.mkdtemp(prefix="mediaauto-architecture-")).resolve() / "media")
+    engine.config.tempDir = "/incoming"
+    engine.config.targetDir = "/Media"
+    engine.config.redirectBaseURL = "https://media.example.test"
+    from app.config import AppPaths
+    original_key = AppPaths.STRM_KEY
+    configure_delivery(engine, Path(engine.config.localMediaRoot).parent)
+    original_key.parent.mkdir(parents=True, exist_ok=True)
+    original_key.write_bytes(AppPaths.STRM_KEY.read_bytes())
+    AppPaths.STRM_KEY = original_key
+    engine.config.save()
     login = client.post(
         "/api/v1/auth/login",
         json={"password": "correct-horse-battery-staple"},
@@ -97,6 +119,7 @@ def test_read_model_and_recovery_migrations_are_present():
 
 
 def test_subscription_archive_preserves_history_and_can_restore(monkeypatch):
+    client, csrf = authenticated_client(monkeypatch)
     subscription = {
         "id": f"archive-{uuid.uuid4()}",
         "title": "归档历史测试",
@@ -117,7 +140,6 @@ def test_subscription_archive_preserves_history_and_can_restore(monkeypatch):
         active["id"], TaskState.PENDING_TRANSFER, "transfer", "已进入写入阶段"
     )
     before_events = len(main.services.pipeline.store.events(active["id"]))
-    client, csrf = authenticated_client(monkeypatch)
     try:
         archived = client.delete(
             f"/api/v1/subscriptions/{subscription['id']}",
@@ -243,123 +265,6 @@ def test_log_buffer_resize_keeps_the_newest_entries_and_follows_config(monkeypat
     assert log_buffer_handler.buffer.maxlen == 2000
 
 
-def test_settings_service_secret_merge_clear_and_validation(monkeypatch):
-    runtime = SimpleNamespace(config=AppConfig(), reload_config=lambda: None)
-    service = SettingsApplicationService(runtime)
-    saved = []
-    monkeypatch.setattr(
-        "app.services.settings.CredentialStore.load",
-        lambda: {
-            "tmdb.api_key": "old-tmdb",
-            "telegram.bot.token": "old-bot",
-            "pansou.api_token": "old-pansou",
-            "telegram.bot.chat.default": "old-chat",
-        },
-    )
-    monkeypatch.setattr(
-        "app.services.settings.save_config_and_secrets",
-        lambda config, secrets: saved.append((config, dict(secrets))),
-    )
-    monkeypatch.setattr(
-        "app.services.settings.TMDBClient.ping", AsyncMock(return_value=False)
-    )
-    target, warning = asyncio.run(service.update({
-        "redirectBaseURL": "https://media.example.test",
-        "resourcePrewarmScope": "missing",
-        "tempDir": "/incoming",
-        "targetDir": "/Media",
-        "localMediaRoot": "/media",
-        "tmdbAPIKey": "new-tmdb",
-        "tgBotToken": "new-bot",
-        "pansouToken": "new-pansou",
-        "tgChatId": " 9988 ",
-        "telegramAPIId": "12345678",
-        "telegramAPIHash": "12345678901234567890abcdef",
-    }))
-    assert target.redirectBaseURL == "https://media.example.test"
-    assert warning and "TMDB" in warning
-    assert saved[-1][1]["telegram.bot.chat.default"] == "9988"
-    assert saved[-1][1]["telegram.user.api_id"] == "12345678"
-
-    asyncio.run(service.update({
-        "clearTMDBAPIKey": True,
-        "clearTgBotToken": True,
-        "clearPansouToken": True,
-        "clearTelegramAPICredentials": True,
-        "tgChatId": "",
-    }))
-    cleared = saved[-1][1]
-    assert "tmdb.api_key" not in cleared
-    assert "telegram.bot.token" not in cleared
-    assert "pansou.api_token" not in cleared
-    assert "telegram.user.api_id" not in cleared
-    assert "telegram.bot.chat.default" not in cleared
-
-    invalid_values = [
-        {"redirectBaseURL": "javascript:bad"},
-        {"redirectBaseURL": "http://127.0.0.1:11580"},
-        {"redirectBaseURL": "http://localhost:11580"},
-        {"embyBaseURL": "javascript:bad"},
-        # Loopback inside the container is the container, not the host Emby.
-        {"embyBaseURL": "http://127.0.0.1:8096"},
-        # 空值不是「未配置」而是「所有元数据查询静默失效」，必须拒绝。
-        {"tmdbAPIBaseURL": ""},
-        {"tmdbAPIBaseURL": "api.tmdb.org"},
-        {"resourcePrewarmScope": "everything"},
-        {"organizeDedupeRule": "whatever"},
-        {"organizeDedupeRule": ""},
-        {"tempDir": "relative"},
-        {"targetDir": "relative"},
-        {"tempDir": "/"},
-        {"targetDir": "/"},
-        {"localMediaRoot": "relative"},
-        {"telegramAPIId": "bad", "telegramAPIHash": "short"},
-        # 保留期是一份固定档位清单，不是区间：一个没测过的值会一路走进 SQL 的
-        # cutoff 或者 deque 的 maxlen，然后在离配置很远的地方出问题。
-        {"jobRetentionDays": 7},
-        {"jobRetentionDays": -1},
-        {"jobRetentionDays": "forever"},
-        {"taskEventRetentionDays": 10},
-        {"logBufferSize": 999999},
-    ]
-    for values in invalid_values:
-        with pytest.raises(ValueError):
-            asyncio.run(service.update(values))
-
-    target, _ = asyncio.run(service.update({"tempDir": "", "targetDir": ""}))
-    assert target.tempDir == ""
-
-    target, _ = asyncio.run(service.update({
-        "jobRetentionDays": 365,
-        "taskEventRetentionDays": 90,
-        "logBufferSize": 500,
-    }))
-    assert target.jobRetentionDays == 365
-    assert target.taskEventRetentionDays == 90
-    assert target.logBufferSize == 500
-    # 0 是「永久保留」，不是「立刻删光」，所以它必须是合法档位。
-    target, _ = asyncio.run(service.update({"jobRetentionDays": 0}))
-    assert target.jobRetentionDays == 0
-
-    # Blank is how the Emby interception is turned off, so it has to survive
-    # the same validation that rejects a malformed address.
-    target, _ = asyncio.run(service.update({"embyBaseURL": "http://172.17.0.1:8096"}))
-    assert target.embyBaseURL == "http://172.17.0.1:8096"
-    target, _ = asyncio.run(service.update({"embyBaseURL": ""}))
-    assert target.embyBaseURL == ""
-    assert target.targetDir == ""
-
-    # 没填就落在能直连的官方备用域名上；填了就照填的走。
-    assert target.tmdbAPIBaseURL == "https://api.tmdb.org/3"
-    target, _ = asyncio.run(
-        service.update({"tmdbAPIBaseURL": "https://api.themoviedb.org/3"})
-    )
-    assert target.tmdbAPIBaseURL == "https://api.themoviedb.org/3"
-
-    # 整理去重默认按画质排，因为体积大不等于画质好；改成体积优先要能存住。
-    assert target.organizeDedupeRule == "quality"
-    target, _ = asyncio.run(service.update({"organizeDedupeRule": "size"}))
-    assert target.organizeDedupeRule == "size"
 
 
 def test_tmdb_proxy_toggle_decides_whether_the_client_gets_the_proxy(monkeypatch):
@@ -397,3 +302,156 @@ def test_tmdb_proxy_preference_survives_a_config_round_trip(tmp_path, monkeypatc
         json.dumps({**AppConfig(tmdbUseProxy=False).to_dict()}), encoding="utf-8"
     )
     assert AppConfig.load().tmdbUseProxy is False
+
+
+
+
+def test_unavailable_local_inventory_api_returns_503_without_legacy_fallback(monkeypatch):
+    client, _ = authenticated_client(monkeypatch)
+    monkeypatch.setattr(main.services.config, 'inventory', {'source':'filesystem','rootId':'missing','bindingVersion':1})
+    try:
+        response = client.get('/api/v1/library')
+        assert response.status_code == 503
+        assert response.json()['code'] == 'inventory_binding_unavailable'
+    finally:
+        client.__exit__(None,None,None)
+
+
+def test_http_job_commands_temp_import_and_projection_use_each_request_connection(monkeypatch):
+    """Exercise real middleware binding; worker/fallback SQL is forbidden."""
+    import sqlite3
+
+    from app.db import Database
+
+    client, csrf = authenticated_client(monkeypatch)
+    runtime = main.services.initialize()
+    headers = {"X-CSRF-Token": csrf}
+    failed = runtime.jobs.store.enqueue(
+        module="sync", kind="presentation_observe", title="request boundary",
+        source="test", target_type="presentation_observation", target_id="missing-observation",
+        metadata={"observationId": "missing-observation"},
+    )["job"]
+    runtime.jobs.store.request_cancel(failed["id"])
+    owner_sql = []
+    owners = [runtime.api_fallback_conn, runtime.pipeline_conn, runtime.job_conn,
+              runtime.scheduler_conn, runtime.telegram_conn, runtime.bot_conn]
+    for owner in owners:
+        owner.set_trace_callback(owner_sql.append)
+    original_connect = Database.connect.__func__
+    requests = []
+
+    def observed_connect(cls):
+        connection = original_connect(cls)
+        statements = []
+        connection.set_trace_callback(statements.append)
+        requests.append((connection, statements))
+        return connection
+
+    monkeypatch.setattr(Database, "connect", classmethod(observed_connect))
+    try:
+        rebuilt = client.post("/api/v1/system/strm/rebuild", headers=headers)
+        assert rebuilt.status_code == 202, rebuilt.text
+        started = client.post("/api/v1/temp-import/runs", headers=headers)
+        assert started.status_code == 202, started.text
+        latest = client.get("/api/v1/temp-import/runs/latest")
+        assert latest.status_code == 200
+        assert latest.json()["runId"] == started.json()["jobId"]
+        summary = client.get("/api/v1/jobs/summary")
+        assert summary.status_code == 200
+        retried = client.post(f"/api/v1/jobs/job:{failed['id']}/retry", headers=headers)
+        assert retried.status_code == 409
+        assert retried.json()["detail"] == "当前展示观察不可重试"
+        assert len(requests) == 5
+        assert len({id(connection) for connection, _ in requests}) == 5
+        assert not owner_sql
+        assert any("INSERT INTO job_run" in sql for sql in requests[0][1])
+        assert any("INSERT OR IGNORE INTO temp_import_directory" in sql for sql in requests[1][1])
+        assert any("temp_import_directory" in sql and "SELECT" in sql for sql in requests[2][1])
+        assert any("FROM job_run" in sql for sql in requests[3][1])
+        assert any("UPDATE presentation_observation" in sql for sql in requests[4][1])
+        for connection, _ in requests:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                connection.execute("SELECT 1")
+    finally:
+        for owner in owners:
+            owner.set_trace_callback(None)
+        client.__exit__(None, None, None)
+
+
+def test_runtime_request_views_never_start_extra_workers_or_schedulers(monkeypatch):
+    from app.services.runtime_scheduler import RuntimeScheduler
+
+    runtime = main.services.initialize()
+    assert runtime.pipeline_enqueue.conn is runtime.pipeline_conn
+    assert runtime.pipeline_enqueue.pipeline is runtime.pipeline
+    assert runtime.pipeline.job_center.enqueue_metadata_scrape.__self__ is runtime.pipeline_enqueue
+    assert runtime.job_pipeline.job_center.enqueue_metadata_scrape.__self__ is runtime.jobs
+    assert runtime.api_jobs.conn is runtime.db_conn
+    assert runtime.api_jobs.pipeline is runtime.api_pipeline
+    assert runtime.api_jobs.temp_import_run.conn is runtime.db_conn
+    assert runtime.api_jobs.presentation.execution.conn is runtime.db_conn
+    assert runtime.api_jobs.telegram.conn is runtime.db_conn
+    assert runtime.job_read_model.retry_presentation == runtime.api_jobs.presentation.retry
+    assert runtime.api_pipeline.job_center.enqueue_metadata_scrape.__self__ is runtime.api_jobs
+    assert runtime.api_pipeline.job_center.enqueue_share_scan.__self__ is runtime.api_jobs
+    assert runtime.api_pipeline.job_center.enqueue_season_alias_probe.__self__ is runtime.api_jobs
+    assert RuntimeScheduler.INTERVAL_SECONDS == 30
+    monkeypatch.setenv("MEDIAAUTO_DISABLE_WORKER", "false")
+    monkeypatch.setattr(runtime.telegram_source, "restore", AsyncMock())
+    started = []
+    for label, owner in (
+        ("pipeline", runtime.pipeline), ("jobs", runtime.jobs),
+        ("telegram_bot", runtime.telegram_bot), ("scheduler", runtime.scheduler),
+        ("api_jobs", runtime.api_jobs), ("scheduler_jobs", runtime.scheduler_jobs),
+        ("pipeline_enqueue", runtime.pipeline_enqueue),
+        ("api_pipeline", runtime.api_pipeline), ("job_pipeline", runtime.job_pipeline),
+        ("scheduler_pipeline", runtime.scheduler_pipeline),
+    ):
+        monkeypatch.setattr(owner, "start", lambda label=label: started.append(label))
+    asyncio.run(runtime.bootstrap())
+    assert started == ["pipeline", "jobs", "telegram_bot", "scheduler"]
+    assert runtime.api_jobs.worker_tasks == {}
+    assert runtime.scheduler_jobs.worker_tasks == {}
+    assert runtime.pipeline_enqueue.worker_tasks == {}
+
+
+def test_pipeline_enqueue_callbacks_share_owner_and_roll_back_with_task(monkeypatch):
+    client, _ = authenticated_client(monkeypatch)
+    runtime = main.services.initialize()
+    conn = runtime.pipeline_conn
+    identifier = f"owner-{uuid.uuid4().hex}"
+    subscription = {"id": identifier, "tmdb_id": 991122, "title": "owner transaction",
+                    "kind": "movie", "enabled": True}
+    runtime.pipeline.subscription_repo.add(subscription)
+    task, _ = runtime.pipeline.store.create_task(subscription)
+    callbacks = runtime.pipeline.job_center
+    worker_sql = []
+    runtime.job_conn.set_trace_callback(worker_sql.append)
+    identifiers = []
+    try:
+        with pytest.raises(RuntimeError, match="owner rollback"):
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                runtime.pipeline.store.transition(
+                    task["id"], TaskState.SEARCHING, "search", "owner write", commit=False
+                )
+                identifiers.append(callbacks.enqueue_metadata_scrape(
+                    tmdb_id=subscription["tmdb_id"], kind="movie", source="test-owner"
+                )["jobId"])
+                identifiers.append(callbacks.enqueue_share_scan(
+                    identifier, "https://115.com/s/owner-fixture?password=fixture", "test-owner"
+                )["jobId"])
+                identifiers.append(callbacks.enqueue_season_alias_probe(identifier, "auto")["jobId"])
+                assert conn.in_transaction
+                assert all(runtime.pipeline_enqueue.store.get(item)["state"] == "queued"
+                           for item in identifiers)
+                assert worker_sql == []
+                raise RuntimeError("owner rollback")
+        assert runtime.pipeline.store.get_task(task["id"])["state"] == "pending_search"
+        for identifier in identifiers:
+            assert conn.execute("SELECT 1 FROM job_run WHERE id=?", (identifier,)).fetchone() is None
+            assert conn.execute("SELECT 1 FROM job_event WHERE job_id=?", (identifier,)).fetchone() is None
+        assert worker_sql == []
+    finally:
+        runtime.job_conn.set_trace_callback(None)
+        client.__exit__(None, None, None)

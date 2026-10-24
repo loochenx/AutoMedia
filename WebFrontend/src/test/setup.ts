@@ -25,3 +25,9 @@ if (!HTMLDialogElement.prototype.showModal) {
     this.dispatchEvent(new Event("close"));
   };
 }
+
+// Browser layout is verified by Playwright; jsdom has no scroll or resize layout.
+window.scrollTo = () => {};
+if (!globalThis.ResizeObserver) {
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+}

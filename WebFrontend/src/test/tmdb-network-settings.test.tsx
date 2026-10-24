@@ -11,7 +11,6 @@ const baseSettings = {
   localMediaRoot: "/media",
   redirectBaseURL: "http://192.168.0.4:11580",
   httpProxy: "http://192.168.0.12:6152",
-  embyBaseURL: "http://172.17.0.1:8096",
   tmdbAPIBaseURL: "https://api.tmdb.org/3",
   tmdbAPIBaseURLChoices: ["https://api.tmdb.org/3", "https://api.themoviedb.org/3"],
   tmdbUseProxy: true,

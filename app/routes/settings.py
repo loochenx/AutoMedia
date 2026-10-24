@@ -2,7 +2,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from app.api_utils import redacted_http_error
 from app.config import TMDB_API_BASE_URL_CHOICES, CredentialStore
@@ -12,9 +12,10 @@ from app.services.tmdb import TMDBClient
 
 
 class SettingsSave(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    inventory: Optional[Dict[str, Any]] = None
     tmdbAPIKey: Optional[str] = None
     redirectBaseURL: Optional[str] = None
-    embyBaseURL: Optional[str] = None
     tmdbAPIBaseURL: Optional[str] = None
     tmdbUseProxy: Optional[bool] = None
     pansouAPIAddress: Optional[str] = None
@@ -25,7 +26,6 @@ class SettingsSave(BaseModel):
     tempDir: Optional[str] = None
     targetDir: Optional[str] = None
     localMediaRoot: Optional[str] = None
-    scrapeMode: Optional[str] = None
     enableTgNotify: Optional[bool] = None
     enableTgIntake: Optional[bool] = None
     tgBotToken: Optional[str] = None
@@ -41,6 +41,11 @@ class SettingsSave(BaseModel):
     jobRetentionDays: Optional[int] = None
     taskEventRetentionDays: Optional[int] = None
     logBufferSize: Optional[int] = None
+    assetDelivery: Optional[Dict[str, Any]] = None
+    drivembyObservation: Optional[Dict[str, Any]] = None
+    drivembyUsername: Optional[str] = None
+    drivembyConnectionPassword: Optional[str] = None
+    clearDrivembyConnection: bool = False
 
 
 class TMDBTest(BaseModel):
@@ -66,9 +71,11 @@ def create_router(services: Any) -> APIRouter:
     @router.get("")
     async def settings():
         return {
+            "assetDelivery": services.config.assetDelivery,
+            "drivembyObservation": services.config.drivembyObservation,
+            "inventory": services.config.inventory,
             "tmdbAPIKeyConfigured": bool(CredentialStore.get("tmdb.api_key")),
             "redirectBaseURL": services.config.redirectBaseURL,
-            "embyBaseURL": services.config.embyBaseURL,
             "tmdbAPIBaseURL": services.config.tmdbAPIBaseURL,
             # A value already in config.json that is not one of the two
             # official hosts stays selectable instead of being dropped.
@@ -89,7 +96,6 @@ def create_router(services: Any) -> APIRouter:
             "tempDir": services.config.tempDir,
             "targetDir": services.config.targetDir,
             "localMediaRoot": services.config.localMediaRoot,
-            "scrapeMode": services.config.scrapeMode,
             "enableTgNotify": services.config.enableTgNotify,
             "enableTgIntake": services.config.enableTgIntake,
             "tgBotTokenConfigured": bool(CredentialStore.get("telegram.bot.token")),
@@ -103,7 +109,10 @@ def create_router(services: Any) -> APIRouter:
             "jobRetentionDays": services.config.jobRetentionDays,
             "taskEventRetentionDays": services.config.taskEventRetentionDays,
             "logBufferSize": services.config.logBufferSize,
+            "drivembyConnectionConfigured": bool(CredentialStore.get("drivemby.access_token")
+                                                  and CredentialStore.get("drivemby.user_id")),
         }
+
 
     async def _save(payload: SettingsSave):
         values = payload.model_dump(exclude_unset=True)

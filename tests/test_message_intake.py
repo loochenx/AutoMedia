@@ -8,7 +8,7 @@ import json
 import pytest
 
 from app.config import AppConfig, AppPaths
-from app.db import CloudDriveRepo, Database, MediaServerRepo, SubscriptionRepo
+from app.db import CloudDriveRepo, Database,  SubscriptionRepo
 from app.domain import TaskState
 from app.services.pipeline import PipelineEngine
 
@@ -49,10 +49,11 @@ def engine(tmp_path):
         pansouAPIAddress="http://pansou.invalid",
     )
     built = PipelineEngine(
-        conn, SubscriptionRepo(conn), CloudDriveRepo(conn), MediaServerRepo(conn),
-        config, None, SimpleNamespace(send=AsyncMock()),
+        conn, SubscriptionRepo(conn), CloudDriveRepo(conn), config, None, SimpleNamespace(send=AsyncMock()),
     )
-    built._default_drive = lambda: ({"id": "drive-1", "name": "115"}, None)
+    built._default_drive = lambda: ({"id": "drive", "name": "115"}, None)
+    from current_pipeline import configure_delivery
+    configure_delivery(built, tmp_path)
     return built
 
 

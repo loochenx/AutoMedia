@@ -1,0 +1,528 @@
+from __future__ import annotations
+from dataclasses import dataclass
+from typing import Callable, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.resource_catalog import ResourceCatalog
+import json
+import sqlite3
+import uuid
+from typing import Any, Dict, List, Optional, Sequence, Set
+
+from app.domain import (
+    TaskState,
+    resource_access_code,
+    resource_share_hash,
+    canonical_share_url,
+    resource_url_hash,
+    resource_url_with_access,
+    transfer_label,
+    transfer_type_for_url,
+)
+
+from app.pipeline_store_common import utcnow, iso
+
+
+@dataclass(frozen=True)
+class PipelineStoreCandidatesDependencies:
+    _add_event_locked: Callable[..., None]
+    get_task: Callable[..., Dict[str, Any]]
+    transition: Callable[..., Dict[str, Any]]
+    catalog: Callable[[], ResourceCatalog]
+
+
+class PipelineStoreCandidates:
+    def __init__(self, conn: sqlite3.Connection, dependencies: PipelineStoreCandidatesDependencies):
+        self.conn = conn
+        self.dependencies = dependencies
+
+    def replace_candidates(
+        self, task_id: str, candidates: Sequence[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        now = iso()
+        with self.conn:
+            self.conn.execute("DELETE FROM resource_candidate WHERE task_id = ?", (task_id,))
+            for candidate in candidates:
+                self.conn.execute(
+                    """INSERT OR IGNORE INTO resource_candidate
+                       (id, task_id, title, url, transfer_type, url_hash, source, title_matched,
+                        season_matched, episode_matched, high_confidence,
+                        resolution, video_codec, dynamic_range, quality_score,
+                        published_at, work_title, resource_id, origin_id, share_hash,
+                        sources_json, match_reasons_json, auto_excluded, source_count,
+                        coverage_kind, covered_episode_count, selected, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                               ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+                    (
+                        candidate.get("id") or str(uuid.uuid4()),
+                        task_id,
+                        candidate["title"],
+                        candidate["url"],
+                        candidate.get("transfer_type") or transfer_type_for_url(candidate["url"]),
+                        resource_url_hash(candidate.get("health_url") or candidate["url"]),
+                        candidate.get("source", "盘搜"),
+                        int(candidate.get("title_matched", False)),
+                        int(candidate.get("season_matched", False)),
+                        int(candidate.get("episode_matched", False)),
+                        int(candidate.get("high_confidence", False)),
+                        candidate.get("resolution"),
+                        candidate.get("video_codec"),
+                        candidate.get("dynamic_range"),
+                        int(candidate.get("quality_score") or 0),
+                        candidate.get("published_at"),
+                        candidate.get("work_title"),
+                        candidate.get("resource_id"),
+                        candidate.get("origin_id"),
+                        candidate.get("share_hash") or resource_share_hash(candidate["url"]),
+                        json.dumps(
+                            candidate.get("sources") or [candidate.get("source", "盘搜")],
+                            ensure_ascii=False,
+                        ),
+                        json.dumps(candidate.get("match_reasons") or [], ensure_ascii=False),
+                        int(bool(candidate.get("auto_excluded"))),
+                        int(candidate.get("source_count") or 1),
+                        candidate.get("coverage_kind"),
+                        int(candidate.get("coverage_episode_count") or 0),
+                        now,
+                    ),
+                )
+        return self.candidates(task_id)
+
+    def wake_waiting_resources(
+        self, tmdb_id: int, media_kind: str, season: Optional[int] = None
+    ) -> int:
+        """Wake only tasks whose local catalog may now contain a resource."""
+
+        clauses = [
+            "state = 'waiting_resource'",
+            "delivery_hold_reason IS NULL",
+            "tmdb_id = ?",
+            "media_kind = ?",
+        ]
+        params: List[Any] = [int(tmdb_id), media_kind]
+        if media_kind == "tv" and season:
+            clauses.append("season = ?")
+            params.append(int(season))
+        rows = self.conn.execute(
+            f"SELECT id, subscription_id, state FROM pipeline_task WHERE {' AND '.join(clauses)}",
+            params,
+        ).fetchall()
+        if not rows:
+            return 0
+        now = iso()
+        with self.conn:
+            for row in rows:
+                self.conn.execute(
+                    """UPDATE pipeline_task SET state = 'pending_search', next_run_at = ?,
+                       lease_until = NULL, updated_at = ? WHERE id = ?""",
+                    (now, now, row["id"]),
+                )
+        # 这里不记事件。资源库每进一批新东西就唤醒一次，而绝大多数唤醒的结局
+        # 是「还是没有」——记下来就是每隔几分钟往时间线里塞一句「重新匹配本地
+        # 资源」。它说的是「我们又看了一眼」，不是「情况变了」，情况真变了下一
+        # 步自己会说。这一句连同它前后那两句，曾经占了 pipeline_event 全表的
+        # 99.5%（43.5 万行里的 43.4 万行）。
+        return len(rows)
+
+    def candidates(self, task_id: str, internal: bool = False) -> List[Dict[str, Any]]:
+        rows = self.conn.execute(
+            """SELECT candidate.*, health.state AS link_state, health.summary AS link_summary,
+                      health.checked_at AS link_checked_at, health.expires_at AS link_expires_at,
+                      health.cache_hit AS link_cache_hit,
+                      origin.access_code AS _access_code
+               FROM resource_candidate candidate
+               LEFT JOIN resource_link_health health ON health.url_hash = candidate.url_hash
+               LEFT JOIN resource_origin origin ON origin.id = candidate.origin_id
+               WHERE candidate.task_id = ?
+               -- 自动选源取的就是这一列的第一条，界面上排在最前的那张卡片必须
+               -- 是同一条，否则「为什么选了它」在页面上讲不通。发布时间是排序
+               -- 里真正的平局裁判：画质和来源数相同时取最新的一版。
+               ORDER BY high_confidence DESC, quality_score DESC,
+                        source_count DESC, COALESCE(candidate.published_at, '') DESC,
+                        created_at ASC""",
+            (task_id,),
+        ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            for key in (
+                "title_matched",
+                "season_matched",
+                "episode_matched",
+                "high_confidence",
+                "selected",
+                "link_cache_hit",
+                "auto_excluded",
+            ):
+                item[key] = bool(item[key])
+            for source_key in ("sources_json", "match_reasons_json"):
+                public_key = source_key.removesuffix("_json")
+                try:
+                    item[public_key] = json.loads(item.pop(source_key) or "[]")
+                except json.JSONDecodeError:
+                    item[public_key] = []
+            item["access_code_configured"] = bool(item.get("_access_code"))
+            item["access_code"] = str(item.get("_access_code") or "") or None
+            item["share_url"] = canonical_share_url(
+                str(item.get("url") or ""),
+                str(item.get("access_code") or ""),
+            )
+            item["shareURL"] = item["share_url"]
+            item["transfer_type"] = item.get("transfer_type") or transfer_type_for_url(
+                item.get("url") or ""
+            )
+            if item["transfer_type"] != "share":
+                item["access_code"] = None
+                item["access_code_configured"] = False
+                item["share_url"] = item.get("url") or ""
+                item["shareURL"] = item["share_url"]
+            item["transferType"] = item["transfer_type"]
+            item["transferLabel"] = transfer_label(item["transfer_type"])
+            item["transfer_url"] = item["share_url"]
+            item["transferUrl"] = item["share_url"]
+            item["link_check_applicable"] = item["transfer_type"] == "share"
+            item["linkCheckApplicable"] = item["link_check_applicable"]
+            if not item["link_check_applicable"]:
+                item["link_state"] = "not_applicable"
+                item["linkState"] = "not_applicable"
+            if not internal:
+                item.pop("_access_code", None)
+            result.append(item)
+        if not internal:
+            # Only the UI needs the normalized name; the engine matches on
+            # url_hash and would just pay for the extra queries.
+            self._attach_display_names(result)
+        return result
+
+    def _attach_display_names(self, items: List[Dict[str, Any]]) -> None:
+        """Name candidates the way the resource library names the same item.
+
+        The stored title is the provider's raw caption; the catalog already
+        derives "剧名（年份）· S01E05" from the structured binding.
+        """
+        profiles = self.dependencies.catalog().display_profiles_for(
+            [str(item["resource_id"]) for item in items if item.get("resource_id")]
+        )
+        if not profiles:
+            return
+        for item in items:
+            profile = profiles.get(str(item.get("resource_id") or ""))
+            if not profile:
+                continue
+            for key in ("displayName", "displayTitle", "coverageLabel", "structuredKind"):
+                item[key] = profile.get(key)
+
+    def link_health_for(self, urls: Sequence[str]) -> Dict[str, Dict[str, Any]]:
+        hashes = list(dict.fromkeys(resource_url_hash(url) for url in urls))
+        if not hashes:
+            return {}
+        marks = ",".join("?" for _ in hashes)
+        rows = self.conn.execute(
+            f"SELECT * FROM resource_link_health WHERE url_hash IN ({marks})", hashes
+        ).fetchall()
+        return {row["url_hash"]: dict(row) for row in rows}
+
+    def cache_link_health(self, checks: Sequence[Dict[str, Any]]) -> None:
+        if not checks:
+            return
+        now = iso()
+        with self.conn:
+            for check in checks:
+                self.conn.execute(
+                    """INSERT INTO resource_link_health
+                       (url_hash, state, summary, checked_at, expires_at, cache_hit, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(url_hash) DO UPDATE SET state=excluded.state,
+                         summary=excluded.summary, checked_at=excluded.checked_at,
+                         expires_at=excluded.expires_at, cache_hit=excluded.cache_hit,
+                         updated_at=excluded.updated_at""",
+                    (
+                        resource_url_hash(check["url"]),
+                        check["state"],
+                        check.get("summary"),
+                        check.get("checked_at") or now,
+                        check.get("expires_at"),
+                        int(bool(check.get("cache_hit"))),
+                        now,
+                    ),
+                )
+
+    def active_link_health(self, url: str) -> Optional[Dict[str, Any]]:
+        row = self.conn.execute(
+            """SELECT * FROM resource_link_health WHERE url_hash = ?
+               AND (expires_at IS NULL OR expires_at > ?)""",
+            (resource_url_hash(url), iso()),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def dead_link_verdicts(self, urls: Sequence[str]) -> Dict[str, Dict[str, Any]]:
+        """这几条链接里，哪些刚被判定失效——只算判定还没过期的。
+
+        ``select_candidate`` 拿这一列挡下已确认失效的分享，所以排名也不该把它们
+        端上来：排出来的第一名如果正好是刚被判死的那条，自动选中当场抛错。判定
+        自己会过期，过期之后这里就不再拦——这和「永久失效」是两件事，后者要
+        PanSou 和 115 都说话才算。
+
+        整行返回而不只是一个名单，是因为判定什么时候过期决定了任务什么时候该再
+        醒来：等的是一个到点自己失效的结论，就该把闹钟定在那个点上。
+        """
+
+        hashes = list(dict.fromkeys(resource_url_hash(url) for url in urls))
+        if not hashes:
+            return {}
+        marks = ",".join("?" for _ in hashes)
+        rows = self.conn.execute(
+            f"""SELECT * FROM resource_link_health
+                 WHERE url_hash IN ({marks}) AND state = 'bad'
+                   AND (expires_at IS NULL OR expires_at > ?)""",
+            (*hashes, iso()),
+        ).fetchall()
+        return {row["url_hash"]: dict(row) for row in rows}
+
+    def sanitize_candidates(self) -> Dict[str, int]:
+        """Remove legacy PanSou results produced without a matching title.
+
+        Earlier clients retried unsupported query parameter names, causing the
+        PanSou service to return its global feed. Tasks left without a usable
+        candidate are safely returned to search instead of exposing that feed.
+        """
+        invalid_clause = """title_matched = 0 OR EXISTS (
+            SELECT 1 FROM resource_item item
+            WHERE item.share_hash = resource_candidate.share_hash
+              AND item.permanent_state IS NOT NULL
+        ) OR (
+            resource_id IS NULL AND url_hash IN (
+                SELECT transfer.url_hash FROM transfer_job transfer
+                JOIN transfer_job_task link ON link.transfer_job_id = transfer.id
+                JOIN pipeline_task task ON task.id = link.task_id
+                WHERE transfer.state = 'failed'
+                  AND (
+                    transfer.failure_code IN ('share_invalid', 'share_expired', 'share_cancelled')
+                    OR task.failure_code = 'share_invalid'
+                  )
+            )
+        )"""
+        invalid_clause = f"""({invalid_clause}) AND NOT EXISTS (
+            SELECT 1 FROM pipeline_task held WHERE held.id=resource_candidate.task_id
+              AND held.delivery_hold_reason IS NOT NULL
+        )"""
+        invalid_selected = {
+            row["task_id"]
+            for row in self.conn.execute(
+                f"SELECT task_id FROM resource_candidate WHERE selected = 1 AND ({invalid_clause})"
+            ).fetchall()
+        }
+        deleted = int(
+            self.conn.execute(
+                f"SELECT COUNT(*) AS count FROM resource_candidate WHERE {invalid_clause}"
+            ).fetchone()["count"]
+        )
+        requeued = 0
+        now = iso()
+        with self.conn:
+            self.conn.execute(f"DELETE FROM resource_candidate WHERE {invalid_clause}")
+            empty_waiting = {
+                row["id"]
+                for row in self.conn.execute(
+                    """SELECT p.id FROM pipeline_task p
+                       WHERE p.state = 'awaiting_selection'
+                         AND p.delivery_hold_reason IS NULL
+                         AND NOT EXISTS (
+                           SELECT 1 FROM resource_candidate c WHERE c.task_id = p.id
+                         )"""
+                ).fetchall()
+            }
+            for task_id in empty_waiting | invalid_selected:
+                row = self.conn.execute(
+                    "SELECT * FROM pipeline_task WHERE id = ?", (task_id,)
+                ).fetchone()
+                if not row or row["delivery_hold_reason"]:
+                    continue
+                state = row["state"]
+                if state in {"awaiting_selection", "pending_transfer"}:
+                    self.conn.execute(
+                        """UPDATE pipeline_task SET state = 'pending_search',
+                           selected_candidate_id = NULL, lease_until = NULL,
+                           failure_stage = NULL, failure_code = NULL,
+                           failure_detail = NULL, retryable = 0,
+                           next_run_at = ?, updated_at = ? WHERE id = ?""",
+                        (now, now, task_id),
+                    )
+                    self.dependencies._add_event_locked(
+                        task_id,
+                        row["subscription_id"],
+                        "search",
+                        state,
+                        "pending_search",
+                        "已清理与媒体标题无关的历史候选，重新搜索",
+                    )
+                    requeued += 1
+                elif state == "failed":
+                    self.conn.execute(
+                        """UPDATE pipeline_task SET selected_candidate_id = NULL,
+                           resume_state = 'pending_search', updated_at = ? WHERE id = ?""",
+                        (now, task_id),
+                    )
+                elif state == "transferring":
+                    self.conn.execute(
+                        """UPDATE pipeline_task SET state = 'failed', selected_candidate_id = NULL,
+                           failure_stage = 'transfer', failure_code = 'candidate_invalid',
+                           failure_detail = '所选资源与媒体标题不匹配', retryable = 1,
+                           resume_state = 'pending_search', lease_until = NULL, updated_at = ?
+                           WHERE id = ?""",
+                        (now, task_id),
+                    )
+                    self.dependencies._add_event_locked(
+                        task_id,
+                        row["subscription_id"],
+                        "transfer",
+                        state,
+                        "failed",
+                        "所选资源与媒体标题不匹配，已停止任务",
+                        "error",
+                    )
+        return {"deleted": deleted, "requeued": requeued}
+
+    def known_invalid_resource(self, url: str) -> bool:
+        digest = resource_share_hash(url)
+        row = self.conn.execute(
+            """SELECT 1
+               WHERE EXISTS (
+                   SELECT 1 FROM resource_item item
+                   WHERE item.share_hash = ? AND item.permanent_state IS NOT NULL
+               ) OR (
+                   NOT EXISTS (
+                       SELECT 1 FROM resource_item item WHERE item.share_hash = ?
+                   ) AND EXISTS (
+                       SELECT 1 FROM transfer_job transfer
+                       WHERE COALESCE(transfer.share_hash, transfer.url_hash) = ?
+                         AND transfer.state = 'failed'
+                         AND (
+                             transfer.failure_code IN (
+                                 'share_invalid', 'share_expired', 'share_cancelled'
+                             ) OR EXISTS (
+                                 SELECT 1 FROM transfer_job_task link
+                                 JOIN pipeline_task task ON task.id = link.task_id
+                                 WHERE link.transfer_job_id = transfer.id
+                                   AND task.failure_code = 'share_invalid'
+                             )
+                         )
+                   )
+               )""",
+            (digest, digest, digest),
+        ).fetchone()
+        return row is not None
+
+    def known_invalid_resources(self, urls: Sequence[str]) -> Set[str]:
+        digests = list(dict.fromkeys(resource_share_hash(url) for url in urls))
+        if not digests:
+            return set()
+        marks = ",".join("?" for _ in digests)
+        rows = self.conn.execute(
+            f"""SELECT item.share_hash
+                FROM resource_item item
+                WHERE item.share_hash IN ({marks})
+                  AND item.permanent_state IS NOT NULL
+                UNION
+                SELECT DISTINCT COALESCE(transfer.share_hash, transfer.url_hash)
+                FROM transfer_job transfer
+                WHERE COALESCE(transfer.share_hash, transfer.url_hash) IN ({marks})
+                  AND transfer.state = 'failed'
+                  AND (
+                      transfer.failure_code IN (
+                          'share_invalid', 'share_expired', 'share_cancelled'
+                      ) OR EXISTS (
+                          SELECT 1 FROM transfer_job_task link
+                          JOIN pipeline_task task ON task.id = link.task_id
+                          WHERE link.transfer_job_id = transfer.id
+                            AND task.failure_code = 'share_invalid'
+                      )
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM resource_item item
+                      WHERE item.share_hash =
+                            COALESCE(transfer.share_hash, transfer.url_hash)
+                  )""",
+            (*digests, *digests),
+        ).fetchall()
+        return {row["share_hash"] for row in rows}
+
+    def select_candidate(
+        self, task_id: str, candidate_id: str, force: bool = False
+    ) -> Dict[str, Any]:
+        with self.conn:
+            if not self.conn.in_transaction:
+                self.conn.execute("BEGIN IMMEDIATE")
+            task = self.dependencies.get_task(task_id)
+            if task.get("lease_until") and task["lease_until"] > iso():
+                raise ValueError("任务正在处理，请稍后选源")
+            return self._select_candidate_locked(task_id, candidate_id, force)
+
+    def _select_candidate_locked(
+        self, task_id: str, candidate_id: str, force: bool
+    ) -> Dict[str, Any]:
+        candidate = self.conn.execute(
+            """SELECT candidate.*, origin.access_code AS _access_code
+               FROM resource_candidate candidate
+               LEFT JOIN resource_origin origin ON origin.id = candidate.origin_id
+               WHERE candidate.id = ? AND candidate.task_id = ?""",
+            (candidate_id, task_id),
+        ).fetchone()
+        if candidate is None:
+            raise KeyError(candidate_id)
+        transfer_type = candidate["transfer_type"] or transfer_type_for_url(candidate["url"])
+        health = (
+            None
+            if transfer_type != "share"
+            else self.active_link_health(
+                resource_url_with_access(candidate["url"], candidate["_access_code"])
+            )
+        )
+        if transfer_type == "share" and health and health["state"] == "bad":
+            raise ValueError("已确认失效的分享链接不能转存")
+        self.conn.execute(
+            "UPDATE resource_candidate SET selected = 0 WHERE task_id = ?", (task_id,)
+        )
+        self.conn.execute(
+            "UPDATE resource_candidate SET selected = 1 WHERE id = ?", (candidate_id,)
+        )
+        target = TaskState.PENDING_TRANSFER
+        return self.dependencies.transition(
+            task_id,
+            target,
+            "search",
+            "已选择资源",
+            {
+                "selected_candidate_id": candidate_id,
+                "forced_candidate_id": candidate_id if force else None,
+            },
+            utcnow(),
+            commit=False,
+        )
+
+    def selected_candidate(self, task_id: str) -> Optional[Dict[str, Any]]:
+        row = self.conn.execute(
+            """SELECT candidate.*, origin.access_code AS _access_code,
+                      origin.season_guessed AS season_guessed
+               FROM resource_candidate candidate
+               LEFT JOIN resource_origin origin ON origin.id = candidate.origin_id
+               WHERE candidate.task_id = ? AND candidate.selected = 1 LIMIT 1""",
+            (task_id,),
+        ).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        # 检索出来的候选把访问码存在来源上，人工粘进来的那条没有来源，访问码
+        # 只存在于 URL 自己身上。两个地方都读，是因为转存链路只认 transfer_url
+        # ——少了访问码，115 会拿「请输入访问码」把整个转存挡回来。
+        result["access_code"] = (
+            str(result.get("_access_code") or "").strip()
+            or resource_access_code(result["url"])
+            or None
+        )
+        result["transfer_url"] = resource_url_with_access(result["url"], result["access_code"])
+        result["transfer_type"] = result.get("transfer_type") or transfer_type_for_url(
+            result["url"]
+        )
+        result.pop("_access_code", None)
+        return result

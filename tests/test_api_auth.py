@@ -1,7 +1,6 @@
 import collections
 from unittest.mock import AsyncMock
 import re
-from types import SimpleNamespace
 import uuid
 
 import httpx
@@ -23,6 +22,21 @@ def authenticated_client(monkeypatch):
     monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
     client = TestClient(main.app)
     client.__enter__()
+    import tempfile
+    from pathlib import Path
+    from current_pipeline import configure_delivery
+    engine = main.services.pipeline
+    engine.config.localMediaRoot = str(Path(tempfile.mkdtemp(prefix="mediaauto-api-media-")).resolve() / "media")
+    engine.config.tempDir = "/incoming"
+    engine.config.targetDir = "/Media"
+    engine.config.redirectBaseURL = "https://media.example.test"
+    from app.config import AppPaths
+    original_key = AppPaths.STRM_KEY
+    configure_delivery(engine, Path(engine.config.localMediaRoot).parent)
+    original_key.parent.mkdir(parents=True, exist_ok=True)
+    original_key.write_bytes(AppPaths.STRM_KEY.read_bytes())
+    AppPaths.STRM_KEY = original_key
+    engine.config.save()
     login = client.post("/api/v1/auth/login", json={"password": "correct-horse-battery-staple"})
     assert login.status_code == 200
     return client, login.json()["csrfToken"]
@@ -80,25 +94,53 @@ def test_csrf_required_and_logout_clears_session(monkeypatch):
         client.__exit__(None, None, None)
 
 
+def test_size_maintenance_mutations_require_management_csrf(monkeypatch):
+    client, csrf = authenticated_client(monkeypatch)
+    calls = []
+    handler = main.services.api_jobs.video_size_maintenance
+    monkeypatch.setattr(handler, 'enqueue', lambda root_id, **kwargs: calls.append((root_id, kwargs)) or {'jobId': 'fixture-job'})
+    monkeypatch.setattr(handler, 'configure', lambda *args: calls.append(args))
+    monkeypatch.setattr('app.application.video_size_maintenance_view.video_size_maintenance_summary',
+                        lambda *args: {'enabled': True, 'auto_publish': True})
+    base = '/api/v1/assets/roots/fixture-root/video-size-maintenance'
+    try:
+        assert client.put(base, json={'enabled': True, 'autoPublish': True}).status_code == 403
+        assert client.post(base + '/run', json={'renewAll': True}).status_code == 403
+        assert client.post(base + '/run', json={'renewAll': True}, headers={'X-CSRF-Token': 'incorrect-token'}).status_code == 403
+        assert calls == []
+        assert client.get(base).status_code == 200
+        response = client.put(base, json={'enabled': True, 'autoPublish': True}, headers={'X-CSRF-Token': csrf})
+        assert response.status_code == 200 and response.json()['autoPublish'] is True
+        response = client.post(base + '/run', json={'renewAll': True}, headers={'X-CSRF-Token': csrf})
+        assert response.status_code == 202 and response.json()['jobId'] == 'fixture-job'
+        assert calls == [('fixture-root', True, True), ('fixture-root', {'renew_all': True})]
+    finally:
+        client.__exit__(None, None, None)
+
+
 def test_secret_fields_are_redacted(monkeypatch):
     main.services.db_cloud_repo.add({"id": "drive-secret-test", "name": "Secret Drive", "kind": "pan115", "is_default": True, "configs": {"cookie": "UID=secret-cookie", "token": "secret-token"}})
-    main.services.db_media_repo.add({"id": "server-secret-test", "name": "Secret Server", "kind": "emby", "url": "http://example.invalid", "api_key": "secret-api-key", "redirect_port": 11580, "is_default": True})
+
     CredentialStore.set("tmdb.api_key", "secret-tmdb-key")
     CredentialStore.set("telegram.bot.token", "secret-telegram-token")
     CredentialStore.set("telegram.user.api_id", "123456")
     CredentialStore.set("telegram.user.api_hash", "secret-telegram-api-hash")
+    CredentialStore.set("drivemby.access_token", "secret-drivemby-token")
+    CredentialStore.set("drivemby.user_id", "secret-drivemby-user")
     client, _ = authenticated_client(monkeypatch)
     try:
         drives = client.get("/api/v1/drives")
         servers = client.get("/api/v1/servers")
         settings = client.get("/api/v1/settings")
         combined = drives.text + servers.text + settings.text
-        assert drives.status_code == servers.status_code == settings.status_code == 200
-        for secret in ["secret-cookie", "secret-token", "secret-api-key", "secret-tmdb-key", "secret-telegram-token", "123456", "secret-telegram-api-hash"]:
+        assert drives.status_code == settings.status_code == 200
+        assert servers.status_code == 404
+        for secret in ["secret-cookie", "secret-token", "secret-api-key", "secret-tmdb-key", "secret-telegram-token", "123456", "secret-telegram-api-hash", "secret-drivemby-token", "secret-drivemby-user"]:
             assert secret not in combined
         assert settings.json()["tmdbAPIKeyConfigured"] is True
         assert settings.json()["tgBotTokenConfigured"] is True
         assert settings.json()["telegramUserAPIConfigured"] is True
+        assert settings.json()["drivembyConnectionConfigured"] is True
     finally:
         client.__exit__(None, None, None)
 
@@ -245,30 +287,6 @@ def test_resource_library_api_displays_access_code_and_enqueues_checks(monkeypat
             )
 
 
-def test_missing_emby_poster_returns_controlled_404(monkeypatch):
-    server_id = "server-poster-missing"
-    main.services.db_media_repo.add({
-        "id": server_id,
-        "name": "Poster Test",
-        "kind": "emby",
-        "url": "http://example.invalid",
-        "api_key": "test-key",
-        "redirect_port": 11580,
-        "is_default": False,
-    })
-    request = httpx.Request("GET", "http://example.invalid/Items/missing/Images/Primary")
-    response = httpx.Response(404, request=request)
-    fake_client = SimpleNamespace(
-        image=AsyncMock(side_effect=httpx.HTTPStatusError("missing", request=request, response=response))
-    )
-    monkeypatch.setattr(main.services.pipeline.library_sync, "client_for", lambda _: fake_client)
-    client, _ = authenticated_client(monkeypatch)
-    try:
-        poster_response = client.get(f"/api/v1/library/poster/{server_id}/missing")
-        assert poster_response.status_code == 404
-        assert poster_response.content == b""
-    finally:
-        client.__exit__(None, None, None)
 
 
 def test_target_dir_persists_and_blank_secrets_are_preserved(monkeypatch):
@@ -284,7 +302,7 @@ def test_target_dir_persists_and_blank_secrets_are_preserved(monkeypatch):
     )
     client, csrf = authenticated_client(monkeypatch)
     try:
-        response = client.post("/api/v1/settings", headers={"X-CSRF-Token": csrf}, json={"redirectBaseURL": "https://media.example.com", "pansouAPIAddress": None, "monitoredTgChannels": None, "strReplaceRules": [], "httpProxy": None, "tempDir": "/incoming", "targetDir": "/custom-media", "scrapeMode": "emby", "enableTgNotify": True, "tmdbAPIKey": "", "tgBotToken": "", "tgChatId": "123"})
+        response = client.post("/api/v1/settings", headers={"X-CSRF-Token": csrf}, json={"redirectBaseURL": "https://media.example.com", "pansouAPIAddress": None, "monitoredTgChannels": None, "strReplaceRules": [], "httpProxy": None, "tempDir": "/incoming", "targetDir": "/custom-media", "enableTgNotify": True, "tmdbAPIKey": "", "tgBotToken": "", "tgChatId": "123"})
         assert response.status_code == 200
         assert client.get("/api/v1/settings").json()["targetDir"] == "/custom-media"
         assert CredentialStore.get("tmdb.api_key") == "keep-tmdb"
@@ -440,12 +458,12 @@ def test_unified_jobs_api_summary_dedupe_retry_and_cancel(monkeypatch):
 def test_media_task_commands_include_tracker_job_id(monkeypatch):
     task_id = f"tracker-{uuid.uuid4()}"
     monkeypatch.setattr(
-        main.services.pipeline.store,
-        "retry",
+        main.services.api_pipeline,
+        "retry_task",
         lambda received: {"id": received, "state": "pending_search"},
     )
     monkeypatch.setattr(
-        main.services.pipeline.store,
+        main.services.api_pipeline.store,
         "select_candidate",
         lambda received, candidate_id, force: {
             "id": received,
@@ -474,6 +492,7 @@ def test_media_task_commands_include_tracker_job_id(monkeypatch):
 
 def test_public_redirect_resolves_with_the_players_user_agent(monkeypatch):
     monkeypatch.setattr(main.services, "bootstrap", AsyncMock())
+    monkeypatch.setattr(main.services, "http_proxy", "http://proxy.invalid:6152")
 
     async def no_redirect_server():
         return None
@@ -491,7 +510,11 @@ def test_public_redirect_resolves_with_the_players_user_agent(monkeypatch):
         "id": "drive-redirect-ua", "name": "Redirect Drive", "kind": "pan115",
         "is_default": False, "configs": {},
     })
-    monkeypatch.setattr(main, "make_drive_client", lambda *_args, **_kwargs: RecordingDrive())
+    def drive_client(_drive, _configs, proxy):
+        seen["proxy"] = proxy
+        return RecordingDrive()
+
+    monkeypatch.setattr(main, "make_drive_client", drive_client)
 
     with TestClient(main.app) as client:
         response = client.request(
@@ -508,7 +531,7 @@ def test_public_redirect_resolves_with_the_players_user_agent(monkeypatch):
     assert response.status_code == 307
     assert response.headers["location"] == "https://cdn.invalid/x.mkv"
     # 115 把直链绑定在请求时的 UA 上，所以必须是播放器的 UA，不是本服务的。
-    assert seen == {"pickcode": "pc", "path": "/a.mkv", "user_agent": "Lavf/60.16.100"}
+    assert seen == {"pickcode": "pc", "path": "/a.mkv", "user_agent": "Lavf/60.16.100", "proxy": None}
 
 
 def test_public_redirect_rejects_an_unsigned_or_tampered_request(monkeypatch):
@@ -700,47 +723,8 @@ def _emby_stack(monkeypatch, resolved):
     monkeypatch.setattr(main, "resolve_emby_stream", fake_resolve)
 
 
-def test_emby_stream_routes_are_intercepted_in_every_shape_clients_use(monkeypatch):
-    resolved: list = []
-    _emby_stack(monkeypatch, resolved)
-
-    with TestClient(main.app) as client:
-        for path in (
-            "/Videos/21305/stream",
-            "/emby/Videos/21305/stream",
-            "/emby/videos/21305/stream.mkv",
-            "/emby/Videos/21305/original.mkv",
-        ):
-            assert client.get(path, params={"Static": "true"}).status_code == 200
-        # Players probe with HEAD before opening the stream.
-        assert client.request("HEAD", "/emby/Videos/21305/stream").status_code == 200
-
-    assert [entry[2] for entry in resolved] == ["21305"] * 5
-    # The route decides whether a missing Static flag still means direct play.
-    assert [entry[3] for entry in resolved] == [
-        "stream", "stream", "stream", "original", "stream",
-    ]
-    assert resolved[-1][0] == "HEAD"
 
 
-def test_emby_transcode_and_socket_routes_are_never_intercepted(monkeypatch):
-    resolved: list = []
-    _emby_stack(monkeypatch, resolved)
-
-    with TestClient(main.app) as client:
-        for path in (
-            "/emby/Videos/21305/master.m3u8",
-            "/emby/Videos/21305/main.m3u8",
-            "/emby/Videos/21305/hls1/main/0.ts",
-            "/emby/Videos/21305/subtitles.m3u8",
-            "/embywebsocket",
-            "/emby/Items/21305/Images/Primary",
-        ):
-            client.get(path, params={"Static": "true"})
-
-    # Swallowing a transcode route turns a working transcode into a redirect
-    # at a file the player asked us not to give it.
-    assert resolved == []
 
 
 def test_public_redirect_answers_404_for_a_file_115_says_is_gone(monkeypatch):

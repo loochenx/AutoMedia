@@ -5,6 +5,7 @@ import {
   type ReactNode,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import { api, configureApi, post } from "../api";
@@ -77,15 +78,18 @@ export function LoginPage() {
   const [reveal, setReveal] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (submitting.current) return;
     // 空密码以前是把按钮置灰。深色底上的暗蓝按钮看起来像坏了，而不像「还差点
     // 什么」——让它一直可按，按下去用同一条报错线路说清楚缺的是什么。
     if (!password) {
       setError("请输入管理员密码");
       return;
     }
+    submitting.current = true;
     setBusy(true);
     setError("");
     try {
@@ -93,6 +97,7 @@ export function LoginPage() {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "登录失败");
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };
@@ -106,10 +111,11 @@ export function LoginPage() {
           <label htmlFor="login-password">管理员密码</label>
           <div className="login-password">
             <input
-              autoFocus
+              autoFocus={typeof window.matchMedia === "function" && window.matchMedia("(hover: hover) and (pointer: fine)").matches}
               id="login-password"
               type={reveal ? "text" : "password"}
               autoComplete="current-password"
+              enterKeyHint="go"
               aria-invalid={error ? true : undefined}
               aria-describedby="login-error"
               value={password}

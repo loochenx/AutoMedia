@@ -1,0 +1,48 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, expect, it, vi } from "vitest";
+import { TempImportPage } from "../pages/TempImportPage";
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+function response(payload: unknown) {
+  return new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } });
+}
+
+it("后处理失败在待处理中显示原因，并从组内提供安全重试和作业入口", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === "/api/v1/settings") return response({ tempDir: "/自定义临时目录/" });
+    if (url.endsWith("/runs/latest") || url.endsWith("/runs/run-1")) {
+      return response({ runId: "run-1", state: "failed", counts: { failed: 1 } });
+    }
+    if (url.includes("/groups?")) {
+      return response({ total: 1, offset: 0, items: [{
+        groupId: "group-1", folder: "电影/作品", query: "作品", status: "failed",
+        reason: "元数据整理失败：抓取 NFO 失败", fileCount: 1, revision: 1,
+        candidates: [], jobId: "apply-1",
+      }] });
+    }
+    if (url.endsWith("/groups/group-1")) {
+      return response({
+        groupId: "group-1", folder: "电影/作品", query: "作品", status: "failed",
+        reason: "元数据整理失败：抓取 NFO 失败", fileCount: 1, revision: 1,
+        candidates: [], jobId: "apply-1", files: [],
+      });
+    }
+    throw new Error(`unexpected request: ${url}`);
+  }));
+
+  render(<MemoryRouter><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <TempImportPage />
+  </QueryClientProvider></MemoryRouter>);
+
+  expect(await screen.findByText(/元数据整理失败：抓取 NFO 失败/)).toBeInTheDocument();
+  expect(await screen.findByText("/自定义临时目录/人工入库")).toBeInTheDocument();
+  expect(screen.queryByText("/MediaTemp/人工入库")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "查看" }));
+  expect(await screen.findByRole("link", { name: "查看关联入库作业" })).toHaveAttribute("href", "/jobs/apply-1");
+  expect(screen.getByRole("button", { name: "重试失败项" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "本组入库" })).not.toBeInTheDocument();
+});

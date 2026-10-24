@@ -38,7 +38,7 @@ def _halted_workers(services: Any) -> List[str]:
     halted: List[str] = []
     for label, task in (
         ("媒体流水线", getattr(services.pipeline, "worker_task", None)),
-        ("定时调度", getattr(services.pipeline, "scheduler_task", None)),
+        ("定时调度", getattr(getattr(services, "scheduler", None), "task", None)),
     ):
         if task is None or task.done():
             halted.append(label)

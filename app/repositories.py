@@ -6,8 +6,9 @@ only. Import paths are unchanged: db.py re-exports these names.
 
 import json
 import sqlite3
+from contextlib import nullcontext
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 from app.db import Database
 
@@ -63,38 +64,10 @@ class CloudDriveRepo:
             self.conn.execute("DELETE FROM cloud_drive_instance WHERE id = ?", (id,))
 
 
-class MediaServerRepo:
-    def __init__(self, conn: "sqlite3.Connection | RequestConnection | None" = None):
-        self.conn = conn or Database.get_connection()
-
-    def fetch_all(self) -> List[Dict[str, Any]]:
-        cursor = self.conn.cursor()
-        cursor.execute("SELECT * FROM media_server_instance ORDER BY created_at DESC")
-        servers = []
-        for row in cursor.fetchall():
-            s = dict(row)
-            s["is_default"] = bool(s["is_default"])
-            servers.append(s)
-        return servers
-
-    def add(self, server: Dict[str, Any]):
-        created_at = datetime.now().isoformat()
-        with self.conn:
-            self.conn.execute(
-                """INSERT OR REPLACE INTO media_server_instance (id, name, kind, url, api_key, redirect_port, is_default, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (server["id"], server["name"], server["kind"], server["url"], server.get("api_key"),
-                 server.get("redirect_port", 11580), 1 if server.get("is_default") else 0, created_at)
-            )
-
-    def delete(self, id: str):
-        with self.conn:
-            self.conn.execute("DELETE FROM media_server_instance WHERE id = ?", (id,))
-
-
 class SubscriptionRepo:
     def __init__(self, conn: "sqlite3.Connection | RequestConnection | None" = None):
         self.conn = conn or Database.get_connection()
+        self.inventory_config: Optional[Callable[[], Any]] = None
 
     def fetch_all(self, include_archived: bool = False) -> List[Dict[str, Any]]:
         cursor = self.conn.cursor()
@@ -114,73 +87,26 @@ class SubscriptionRepo:
             subs.append(s)
         return subs
 
-    def fetch_with_counts(
-        self, include_archived: bool = False
-    ) -> List[Dict[str, Any]]:
-        archived = "" if include_archived else "WHERE sub.archived_at IS NULL"
-        rows = self.conn.execute(
-            f"""
-            WITH task_counts AS (
-              SELECT subscription_id, COUNT(*) AS task_count,
-                     SUM(CASE WHEN state NOT IN
-                       ('adopted', 'cancelled', 'completed', 'failed')
-                       THEN 1 ELSE 0 END) AS active_count
-                FROM pipeline_task GROUP BY subscription_id
-            ),
-            expected AS (
-              SELECT sub.id AS subscription_id, COUNT(*) AS expected_count,
-                     SUM(CASE WHEN NOT EXISTS (
-                       SELECT 1 FROM emby_episode_snapshot present
-                        WHERE present.tmdb_id = episode.tmdb_id
-                          AND present.season = episode.season
-                          AND present.episode = episode.episode
-                     ) THEN 1 ELSE 0 END) AS missing_count
-                FROM subscription sub
-                JOIN tmdb_episode_cache episode
-                  ON episode.tmdb_id = sub.tmdb_id AND episode.aired = 1
-                 AND (sub.season IS NULL OR sub.season = episode.season)
-                 AND episode.episode >= COALESCE(sub.start_episode, 1)
-               WHERE sub.kind = 'tv'
-               GROUP BY sub.id
-            ),
-            movie_present AS (
-              SELECT sub.id AS subscription_id, COUNT(media.id) AS present_count
-                FROM subscription sub
-                LEFT JOIN emby_media_snapshot media
-                  ON media.tmdb_id = sub.tmdb_id AND media.kind = 'movie'
-               WHERE sub.kind = 'movie' GROUP BY sub.id
-            )
-            SELECT sub.*,
-                   COALESCE(task_counts.task_count, 0) AS task_count,
-                   COALESCE(task_counts.active_count, 0) AS active_count,
-                   COALESCE(expected.expected_count, 0) AS expected_count,
-                   COALESCE(expected.missing_count, 0) AS missing_count,
-                   COALESCE(movie_present.present_count, 0) AS movie_present
-              FROM subscription sub
-              LEFT JOIN task_counts ON task_counts.subscription_id = sub.id
-              LEFT JOIN expected ON expected.subscription_id = sub.id
-              LEFT JOIN movie_present
-                ON movie_present.subscription_id = sub.id
-              {archived}
-             ORDER BY sub.created_at DESC
-            """
-        ).fetchall()
-        result = []
-        for raw in rows:
-            item = dict(raw)
-            item["enabled"] = bool(item["enabled"])
-            item["best_version"] = bool(item["best_version"])
-            result.append(item)
-        return result
+    def fetch_with_counts(self, include_archived: bool = False) -> List[Dict[str, Any]]:
+        if not self.fetch_all(include_archived):
+            return []
+        from app.services.library_inventory import LibraryInventory
+        from app.application.inventory_reconciliation import subscription_counts
+        from app.config import AppConfig
+        connection = self.conn if isinstance(self.conn, sqlite3.Connection) else self.conn.connection()
+        inventory = LibraryInventory(connection, self.inventory_config or AppConfig.load)
+        return subscription_counts(connection, inventory.local_reader(), self.fetch_all(include_archived))
 
-    def add(self, sub: Dict[str, Any]) -> Dict[str, Any]:
+    def add(self, sub: Dict[str, Any], *, commit: bool = True, source: Optional[str] = "native") -> Dict[str, Any]:
+        if sub["kind"] == "movie":
+            sub = {**sub, "season": None}
         created_at = datetime.now().isoformat()
         poster = sub.get("poster_path") or sub.get("posterPath")
-        with self.conn:
+        with self.conn if commit else nullcontext():
             archived = self.conn.execute(
                 """SELECT id FROM subscription
                    WHERE tmdb_id = ? AND kind = ?
-                     AND COALESCE(season, -1) = COALESCE(?, -1)
+                     AND (kind = 'movie' OR COALESCE(season, -1) = COALESCE(?, -1))
                      AND archived_at IS NOT NULL
                    ORDER BY archived_at DESC LIMIT 1""",
                 (sub["tmdb_id"], sub["kind"], sub.get("season")),
@@ -195,6 +121,7 @@ class SubscriptionRepo:
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
                    ON CONFLICT(id) DO UPDATE SET
                        title = excluded.title,
+                       season = excluded.season,
                        enabled = excluded.enabled,
                        best_version = excluded.best_version,
                        quality = excluded.quality,
@@ -206,7 +133,7 @@ class SubscriptionRepo:
                        original_title = excluded.original_title,
                        release_date = COALESCE(excluded.release_date, subscription.release_date),
                        first_air_date = COALESCE(excluded.first_air_date, subscription.first_air_date),
-                       archived_at = NULL""",
+                       archived_at = NULL, player_cancelled_at = NULL""",
                 (subscription_id, sub["title"], sub["tmdb_id"], sub.get("season"), sub["kind"],
                  1 if sub.get("enabled", True) else 0, created_at,
                  1 if sub.get("best_version", False) else 0, sub.get("quality"), sub.get("resolution"), sub.get("start_episode"),
@@ -215,10 +142,29 @@ class SubscriptionRepo:
                  sub.get("release_date") or sub.get("releaseDate"),
                  sub.get("first_air_date") or sub.get("firstAirDate"))
             )
+            if source is not None:
+                self.conn.execute(
+                    """INSERT INTO subscription_source VALUES(?,?,1,?,?)
+                       ON CONFLICT(subscription_id,source) DO UPDATE SET active=1,updated_at=excluded.updated_at""",
+                    (subscription_id, source, created_at, created_at),
+                )
+            self.player_id(subscription_id, commit=False)
         return {"id": subscription_id, "restored": bool(archived)}
 
-    def delete(self, id: str):
-        with self.conn:
+    def player_id(self, subscription_id: str, year: Optional[str] = None, *, commit: bool = True) -> int:
+        with self.conn if commit else nullcontext():
+            self.conn.execute(
+                """INSERT INTO player_subscription_id(subscription_id,year,created_at)
+                   VALUES(?,?,?) ON CONFLICT(subscription_id) DO UPDATE SET
+                   year=COALESCE(excluded.year,player_subscription_id.year)""",
+                (subscription_id, year, datetime.now().isoformat()),
+            )
+        return int(self.conn.execute(
+            "SELECT id FROM player_subscription_id WHERE subscription_id=?", (subscription_id,),
+        ).fetchone()[0])
+
+    def delete(self, id: str, *, commit: bool = True):
+        with self.conn if commit else nullcontext():
             self.conn.execute(
                 """UPDATE subscription
                    SET enabled = 0, archived_at = ?
@@ -233,14 +179,18 @@ class SubscriptionRepo:
                 (datetime.now().isoformat(), id),
             )
 
-    def restore(self, id: str) -> bool:
-        with self.conn:
+    def restore(self, id: str, *, commit: bool = True) -> bool:
+        with self.conn if commit else nullcontext():
             cursor = self.conn.execute(
                 """UPDATE subscription
-                   SET enabled = 1, archived_at = NULL
+                   SET enabled = 1, archived_at = NULL,
+                       season = CASE WHEN kind='movie' THEN NULL ELSE season END,
+                       player_cancelled_at = NULL
                    WHERE id = ? AND archived_at IS NOT NULL""",
                 (id,),
             )
+            if cursor.rowcount:
+                self.player_id(id, commit=False)
         return cursor.rowcount > 0
 
     def update_settings(self, id: str, best_version: bool, quality: Optional[str], resolution: Optional[str], start_episode: Optional[int], category: Optional[str] = None, aliases: Optional[str] = None):
@@ -252,7 +202,6 @@ class SubscriptionRepo:
                    WHERE id = ?""",
                 (1 if best_version else 0, quality, resolution, start_episode, category, aliases, id)
             )
-
 
 
 class StrmOrphanRepo:
@@ -270,8 +219,8 @@ class StrmOrphanRepo:
         with self.conn:
             self.conn.execute("DELETE FROM strm_orphan")
             self.conn.executemany(
-                """INSERT INTO strm_orphan (path, cloud_path, reason, scan_id, detected_at)
-                   VALUES (?, ?, ?, ?, ?)""",
+                """INSERT INTO strm_orphan (path, cloud_path, reason, scan_id, detected_at, fingerprint_json)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
                 [
                     (
                         item["path"],
@@ -279,6 +228,7 @@ class StrmOrphanRepo:
                         item.get("reason") or "missing_cloud_file",
                         scan_id,
                         detected_at,
+                        item.get("fingerprint_json"),
                     )
                     for item in orphans
                 ],

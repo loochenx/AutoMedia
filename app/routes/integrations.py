@@ -8,7 +8,6 @@ from pydantic import BaseModel
 
 from app.api_utils import redacted_http_error, to_camel
 from app.domain import is_115_share, transfer_label, transfer_type_for_url
-from app.services.emby import EmbyClient
 from app.services.pan115 import (
     Pan115AccessCodeError,
     Pan115Client,
@@ -64,30 +63,8 @@ class QRCookieExchangePayload(BaseModel):
     sign: Optional[str] = None
 
 
-class ServerCreate(BaseModel):
-    id: Optional[str] = None
-    name: str
-    kind: str = "emby"
-    url: str
-    apiKey: Optional[str] = None
-    redirectPort: int = 11580
-    isDefault: bool = True
-
-
-class ServerUpdate(BaseModel):
-    name: Optional[str] = None
-    url: Optional[str] = None
-    apiKey: Optional[str] = None
-    clearApiKey: bool = False
-
-
-class MappingUpdate(BaseModel):
-    serverId: str
-    libraryId: str
-    libraryName: str
-
-
 def create_router(services: Any) -> APIRouter:
+
     router = APIRouter(prefix="/api/v1")
 
     def find_drive(drive_id: str) -> Optional[Dict[str, Any]]:
@@ -520,60 +497,5 @@ def create_router(services: Any) -> APIRouter:
             "message": "115 Cookie 已通过扫码更新" if existing else "115 账号已通过扫码添加",
         }
 
-    @router.get("/servers")
-    async def servers():
-        result = []
-        for server in services.db_media_repo.fetch_all():
-            configured = bool(server.pop("api_key", None)); item = to_camel(server); item["apiKeyConfigured"] = configured; result.append(item)
-        return result
-
-    @router.post("/servers")
-    async def add_server(payload: ServerCreate):
-        client = EmbyClient("test", payload.name, payload.url, payload.apiKey)
-        if not await client.ping(): raise HTTPException(400, "媒体服务器连接或 API Key 验证失败")
-        server = {"id": payload.id or str(uuid.uuid4()), "name": payload.name, "kind": payload.kind, "url": payload.url.rstrip("/"), "api_key": payload.apiKey, "redirect_port": payload.redirectPort, "is_default": payload.isDefault}
-        services.db_media_repo.add(server); services.reload_config()
-        return {"status": "ok", "id": server["id"], "apiKeyConfigured": bool(payload.apiKey)}
-
-    @router.put("/servers/{server_id}")
-    async def update_server(server_id: str, payload: ServerUpdate):
-        server = next((item for item in services.db_media_repo.fetch_all() if item["id"] == server_id), None)
-        if not server: raise HTTPException(404, "媒体服务器不存在")
-        server["name"] = payload.name or server["name"]; server["url"] = (payload.url or server["url"]).rstrip("/")
-        if payload.clearApiKey: server["api_key"] = None
-        elif payload.apiKey and payload.apiKey.strip(): server["api_key"] = payload.apiKey.strip()
-        if not await EmbyClient(server_id, server["name"], server["url"], server.get("api_key")).ping(): raise HTTPException(400, "更新后的媒体服务器配置无法连接")
-        services.db_media_repo.add(server); services.reload_config()
-        return {"status": "ok", "apiKeyConfigured": bool(server.get("api_key"))}
-
-    @router.delete("/servers/{server_id}")
-    async def delete_server(server_id: str):
-        services.db_media_repo.delete(server_id); services.reload_config(); return {"status": "ok"}
-
-    @router.get("/servers/{server_id}/libraries")
-    async def server_libraries(server_id: str):
-        server = next((item for item in services.db_media_repo.fetch_all() if item["id"] == server_id), None)
-        if not server: raise HTTPException(404, "媒体服务器不存在")
-        return [item.to_dict() for item in await services.pipeline.library_sync.client_for(server).libraries()]
-
-    @router.get("/library-mappings")
-    async def mappings(): return to_camel(services.pipeline.snapshots.mappings())
-
-    @router.put("/library-mappings/{category}")
-    async def save_mapping(category: str, payload: MappingUpdate):
-        if category not in {"电影", "剧集", "动漫", "综艺"}: raise HTTPException(400, "分类无效")
-        services.pipeline.snapshots.upsert_mapping({"server_id": payload.serverId, "category": category, "library_id": payload.libraryId, "library_name": payload.libraryName, "local_root": services.config.localMediaRoot})
-        return {"status": "ok"}
-
-    @router.delete("/library-mappings/{category}")
-    async def delete_mapping(category: str, serverId: str):
-        if category not in {"电影", "剧集", "动漫", "综艺"}:
-            raise HTTPException(400, "分类无效")
-        with services.db_conn:
-            services.db_conn.execute(
-                "DELETE FROM media_library_mapping WHERE server_id = ? AND category = ?",
-                (serverId, category),
-            )
-        return {"status": "ok"}
 
     return router

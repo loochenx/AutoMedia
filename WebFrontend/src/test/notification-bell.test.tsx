@@ -70,9 +70,8 @@ describe("通知铃铛", () => {
 
     const bell = await screen.findByRole("button", { name: "通知，2 条未读" });
     expect(bell.querySelector(".bell-dot")).not.toBeNull();
-    // 手机上铃铛在抽屉里，关着的时候由「更多」代为报数。
-    expect(screen.getByRole("button", { name: "更多导航，2 条未读" })).toBeInTheDocument();
-    expect(document.querySelectorAll(".bell-dot")).toHaveLength(2);
+    expect(document.querySelector(".app-topbar .notify-bell")).toBe(bell);
+    expect(document.querySelectorAll(".bell-dot")).toHaveLength(1);
   });
 
   it("一条未读都没有时，名字里不多一句，红点也不在", async () => {
@@ -80,7 +79,7 @@ describe("通知铃铛", () => {
 
     const bell = await screen.findByRole("button", { name: "通知" });
     expect(bell.querySelector(".bell-dot")).toBeNull();
-    expect(screen.getByRole("button", { name: "更多导航" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "更多导航" })).toBeNull();
   });
 
   it("面板把「还没好」和「发生过」分成两组", async () => {

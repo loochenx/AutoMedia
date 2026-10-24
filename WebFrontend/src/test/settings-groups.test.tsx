@@ -11,7 +11,6 @@ const baseSettings = {
   localMediaRoot: "/media",
   redirectBaseURL: "http://192.168.0.4:11580",
   httpProxy: "",
-  embyBaseURL: "http://172.17.0.1:8096",
   tmdbAPIBaseURL: "https://api.tmdb.org/3",
   resourcePrewarmScope: "subscriptions",
   organizeDedupeRule: "quality",

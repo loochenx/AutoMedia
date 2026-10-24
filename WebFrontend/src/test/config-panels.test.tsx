@@ -4,7 +4,7 @@ import { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { Emby, TelegramChannels, jobStatusInterval } from "../pages/configServices";
+import { TelegramChannels, jobStatusInterval } from "../pages/configServices";
 
 function response(payload: unknown) {
   return new Response(JSON.stringify(payload), {
@@ -24,49 +24,6 @@ function renderPanel(panel: ReactNode, routes: Record<string, unknown>) {
     </QueryClientProvider>,
   );
 }
-
-const server = { id: "s1", name: "家庭 Emby", url: "http://192.168.0.4:8096", apiKeyConfigured: true };
-
-describe("Emby 面板", () => {
-  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
-
-  it("添加表单收在弹窗里，不再常驻半幅页面", async () => {
-    renderPanel(<Emby />, { "/api/v1/servers": [server], "/api/v1/library-mappings": [] });
-    expect(await screen.findByText("http://192.168.0.4:8096")).toBeInTheDocument();
-
-    expect(screen.queryByRole("dialog", { name: "添加 Emby" })).not.toBeInTheDocument();
-    // 只有一个面板，添加不再占掉一整栏。
-    expect(document.querySelectorAll(".two-column")).toHaveLength(0);
-
-    fireEvent.click(screen.getByRole("button", { name: "添加 Emby" }));
-    expect(screen.getByRole("dialog", { name: "添加 Emby" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "验证并添加" })).toBeInTheDocument();
-  });
-
-  it("删除收进更多菜单，同步不在配置里触发", async () => {
-    renderPanel(<Emby />, { "/api/v1/servers": [], "/api/v1/library-mappings": [] });
-    expect(await screen.findByText("尚未配置 Emby")).toBeInTheDocument();
-
-    // 同步是运行动作，配置中心只留个指路的链接，真正触发在「计划与维护」。
-    expect(screen.queryByRole("button", { name: "同步媒体库" })).toBeNull();
-    expect(screen.getByRole("link", { name: "同步媒体库" }).getAttribute("href")).toBe("/maintenance");
-    expect(screen.getByRole("button", { name: "添加 Emby" })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "删除" })).not.toBeInTheDocument();
-  });
-
-  it("没读取媒体库之前也看得见已保存的分类映射", async () => {
-    renderPanel(<Emby />, {
-      "/api/v1/servers": [server],
-      "/api/v1/library-mappings": [
-        { serverId: "s1", category: "电影", libraryId: "l1", libraryName: "电影库" },
-      ],
-    });
-    expect(await screen.findByText("电影库")).toBeInTheDocument();
-    // 未映射的分类也要露出来，而不是整栏空白。
-    expect(screen.getAllByText("未映射")).toHaveLength(3);
-    expect(screen.getByRole("button", { name: "读取 Emby 媒体库" })).toBeInTheDocument();
-  });
-});
 
 describe("Telegram 频道面板", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -160,7 +117,7 @@ describe("Telegram 频道面板", () => {
     const first = details.querySelector("dl > div");
     expect(first?.querySelector("dt")?.textContent).toBe("正文命中");
     expect(first?.querySelector("dd")?.textContent).toBe("263");
-    expect(details).toHaveTextContent("加起来会大于链接总数");
+    expect(details).toHaveTextContent("同一链接可计入多个来源，合计可能超过总数");
   });
 
   it("没登录、零频道的时候，不说频道正常", async () => {

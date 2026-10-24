@@ -1,0 +1,462 @@
+"""Frozen production pipeline integration; all provider/presentation edges fake."""
+
+import asyncio
+import json
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from app.application.asset_delivery import AssetDelivery
+from app.application.delivery_reservation import DeliveryReservationService
+from app.application.asset_inventory import register_root
+from app.application.pipeline_delivery_context import DeliveryContextError, prepare_delivery_config
+from app.application.organizer_evidence import final_result
+from app.config import AppConfig, AppPaths
+from app.contracts.delivery_reservation import ReservationRequest
+from app.services.notify import format_ingest_batch
+from app.services.pan115 import CloudFile
+from test_pipeline_engine import engine_for, movie_subscription
+
+
+@pytest.fixture
+def delivery(tmp_path, monkeypatch):
+    conn, engine = engine_for(tmp_path, configured=False)
+    media = Path(engine.config.localMediaRoot)
+    media.mkdir()
+    root = register_root(conn, media, initialize_marker=True, mount_confirmed=True)
+    with conn:
+        conn.execute("UPDATE asset_root SET health='healthy',reason='complete' WHERE id=?", (root['id'],))
+    key = tmp_path / 'strm-sign.key'
+    key.write_bytes(b'delivery-key-32-bytes-for-testing!!')
+    monkeypatch.setattr(AppPaths, 'STRM_KEY', key)
+    engine.drive_repo.add({'id':'drive-a', 'name':'115', 'kind':'pan115', 'configs':{'cookie':'test-private-cookie'}})
+    engine.config.assetDelivery = {'enabled':True, 'rootId':root['id'], 'driveId':'drive-a', 'scope':'all'}
+    engine.config.inventory = {"source":"filesystem", "rootId":root["id"], "bindingVersion":root["binding_version"]}
+    subscription = movie_subscription()
+    subscription['release_date'] = '2026-01-01'
+    engine.subscription_repo.add(subscription)
+    yield conn, engine, root, subscription
+    conn.close()
+
+
+def ready_task(delivery):
+    conn, engine, root, subscription = delivery
+    task, created = engine.store.create_task(subscription)
+    assert created
+    context = engine._asset_delivery_context(task)
+    transfer = engine.store.find_or_create_transfer(task['id'], 'https://115.com/s/fake', 'drive-a', context.transfer_target_dir)
+    engine.store.update_transfer(transfer['id'], state='completed', receive_phase='completed', discovered_files_json='[{"id":"file-a"}]')
+    task = engine.store.set_fields(
+        task['id'], state='pending_strm', cloud_file_id='file-a',
+        transferred_cloud_file_id='file-a',
+        cloud_path='/Media/电影/Test/Movie.mkv', pickcode='pickcode-a',
+    )
+    engine._request_emby = AsyncMock(side_effect=AssertionError('new task must not call Emby'))
+    engine._confirm_emby = AsyncMock(side_effect=AssertionError('new task must not call Emby'))
+    return task
+
+
+@pytest.mark.parametrize('previous_scan_version', [False, True])
+def test_scan_after_delivery_preserves_receipt_version_and_followups(delivery, previous_scan_version):
+    from app.application.asset_inventory import scan_root
+    from app.application.presentation_observation import PresentationObservation
+    from app.services.library_inventory import FilesystemLibrary
+
+    conn, engine, root, _ = delivery
+    asyncio.run(engine._generate_strm(ready_task(delivery)))
+    receipt = dict(conn.execute('SELECT * FROM asset_delivery_receipt').fetchone())
+    local = Path(engine.config.localMediaRoot) / receipt['path']
+    (local.parent / 'movie.nfo').write_text('<movie><tmdbid>901</tmdbid><title>Scanned metadata</title></movie>')
+    if previous_scan_version:
+        # Reproduce the production state left by the old scanner: the bytes
+        # and identity match, but provenance alone created another version.
+        original = conn.execute('SELECT * FROM asset_version WHERE id=?', (receipt['asset_version_id'],)).fetchone()
+        observation = json.loads(original['observation_json'])
+        observation['identity_source'] = 'nfo'
+        with conn:
+            conn.execute('INSERT INTO asset_version VALUES (?,?,?,?,?,?)',
+                ('pre-fix-scan-version', receipt['asset_id'], 'pre-fix', json.dumps(observation), original['scan_id'], original['created_at']))
+            conn.execute('UPDATE media_asset SET current_version_id=? WHERE id=?', ('pre-fix-scan-version', receipt['asset_id']))
+    assert scan_root(conn, root['id'], signing_key=AppPaths.STRM_KEY.read_bytes())['status'] == 'published'
+    assert conn.execute('SELECT current_version_id FROM media_asset WHERE id=?', (receipt['asset_id'],)).fetchone()[0] == receipt['asset_version_id']
+    assert dict(conn.execute('SELECT * FROM asset_delivery_receipt').fetchone()) == receipt
+    observer = PresentationObservation(conn)
+    observation_id = conn.execute('SELECT id FROM presentation_observation').fetchone()[0]
+    assert observer.context(observation_id).asset_version_id == receipt['asset_version_id']
+    library = FilesystemLibrary(conn, root['id'], root['binding_version'], engine.config.localMediaRoot)
+    assert library.media_by_tmdb(901, 'movie')['title'] == 'Scanned metadata'
+
+
+@pytest.mark.parametrize('change', ['identity', 'content'])
+def test_scan_still_invalidates_delivery_followups_for_real_changes(delivery, change):
+    from app.application.asset_inventory import scan_root
+    from app.application.presentation_observation import PresentationObservation, PresentationObservationError
+
+    conn, engine, root, _ = delivery
+    asyncio.run(engine._generate_strm(ready_task(delivery)))
+    receipt = dict(conn.execute('SELECT * FROM asset_delivery_receipt').fetchone())
+    local = Path(engine.config.localMediaRoot) / receipt['path']
+    (local.parent / 'movie.nfo').write_text(f'<movie><tmdbid>{902 if change == "identity" else 901}</tmdbid></movie>')
+    if change == 'content':
+        local.write_text(local.read_text() + 'changed')
+    scan_root(conn, root['id'], signing_key=AppPaths.STRM_KEY.read_bytes())
+    assert conn.execute('SELECT current_version_id FROM media_asset WHERE id=?', (receipt['asset_id'],)).fetchone()[0] != receipt['asset_version_id']
+    with pytest.raises(PresentationObservationError, match='presentation_context_changed'):
+        PresentationObservation(conn).context(conn.execute('SELECT id FROM presentation_observation').fetchone()[0])
+
+
+
+
+def test_frozen_context_contains_no_credentials_and_survives_pilot_disabled(delivery):
+    _conn, engine, _root, subscription = delivery
+    task, _ = engine.store.create_task(subscription)
+    assert task['completion_policy'] == 'asset_delivery_v1'
+    assert 'test-private-cookie' not in task['delivery_context_json']
+    context = engine._asset_delivery_context(task)
+    assert context.transfer_target_dir == '/incoming/测试电影 (2026) {tmdb-901}'
+    engine.config.assetDelivery = {'enabled':False}
+    assert engine._asset_delivery_context(task) == context
+
+
+@pytest.mark.parametrize('mutation,reason', [
+    ('path','delivery_configuration_changed'), ('account','delivery_account_changed'),
+    ('key','delivery_key_changed'), ('binding','delivery_binding_changed'),
+])
+def test_context_changes_fail_before_any_media_write(delivery, mutation, reason):
+    conn, engine, root, _subscription = delivery
+    task = ready_task(delivery)
+    if mutation == 'path':
+        engine.config.targetDir = '/Other'
+    elif mutation == 'account':
+        engine.drive_repo.add({'id':'drive-a','name':'115','kind':'pan115','configs':{'cookie':'rotated'}})
+    elif mutation == 'key':
+        AppPaths.STRM_KEY.write_bytes(b'x' * 32)
+    else:
+        with conn:
+            conn.execute('UPDATE asset_root SET binding_version=binding_version+1 WHERE id=?', (root['id'],))
+    with pytest.raises(DeliveryContextError, match=reason):
+        asyncio.run(engine.process(task))
+    assert not list(Path(engine.config.localMediaRoot).rglob('*.strm'))
+    assert conn.execute('SELECT COUNT(*) FROM asset_delivery_receipt').fetchone()[0] == 0
+
+
+def test_missing_key_is_not_created_and_symlink_key_is_rejected(delivery, tmp_path):
+    _conn, engine, _root, subscription = delivery
+    AppPaths.STRM_KEY.unlink()
+    with pytest.raises(DeliveryContextError, match='delivery_key_unavailable'):
+        engine.store.create_task(subscription)
+    assert not AppPaths.STRM_KEY.exists()
+    another = tmp_path / 'real-key'
+    another.write_bytes(b'x' * 32)
+    AppPaths.STRM_KEY.symlink_to(another)
+    with pytest.raises(DeliveryContextError, match='delivery_key_unavailable'):
+        engine.store.create_task(subscription)
+
+
+def test_pipeline_file_commit_completes_without_presentation_and_preserves_audit_on_clear(delivery):
+    conn, engine, _root, subscription = delivery
+    task = ready_task(delivery)
+    asyncio.run(engine.process(task))
+    completed = engine.store.get_task(task['id'])
+    assert completed['state'] == 'completed' and completed['asset_delivery_status'] == 'delivered'
+    assert completed['stateLabel'] == '资产已交付'
+    assert Path(completed['local_strm_path']).is_file()
+    assert conn.execute('SELECT COUNT(*) FROM asset_delivery_receipt').fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM presentation_observation WHERE state='pending'").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM video_size_collection_intent WHERE state='pending'").fetchone()[0] == 1
+    assert '资产已交付' in format_ingest_batch([completed])
+    assert 'Emby' not in format_ingest_batch([completed])
+    events = conn.execute('SELECT COUNT(*) FROM pipeline_event WHERE task_id=?', (task['id'],)).fetchone()[0]
+    cleared = engine.store.clear_subscription_history(subscription['id'])
+    assert cleared['tasks'] == 0 and cleared['retainedTasks'] == 1 and cleared['taskIds'] == []
+    assert cleared['events'] == 0 and cleared['candidates'] == 0
+    assert not engine.store.list_tasks(subscription_id=subscription['id'])
+    assert engine.store.get_task(task['id'])['delivery_receipt_id'] == completed['delivery_receipt_id']
+    assert conn.execute('SELECT COUNT(*) FROM pipeline_event WHERE task_id=?', (task['id'],)).fetchone()[0] == events
+    assert not conn.execute('PRAGMA foreign_key_check').fetchall()
+
+
+def test_kept_existing_organizer_proof_links_transfer_source_to_final_file(delivery):
+    conn, engine, _root, _subscription = delivery
+    engine.config.organizeDedupeRule = 'size'
+    task = ready_task(delivery)
+    task = engine.store.set_fields(
+        task['id'], state='pending_organize', cloud_path='/incoming/raw.mkv',
+        transferred_cloud_file_id=None,
+    )
+    target_folder = '/Media/电影/测试电影 (2026) {tmdb-901}'
+    target_path = f'{target_folder}/测试电影.2026.mkv'
+    decision = {
+        'rule': 'size', 'axis': '体积',
+        'kept': {'name': '测试电影.2026.mkv', 'size': 200, 'origin': 'library'},
+        'removed': [{'name': 'raw.mkv', 'size': 100, 'origin': 'incoming'}],
+    }
+    async def organize(*_args, **kwargs):
+        intent = kwargs['prepare_intent']({
+            'schema': 1,
+            'source': {
+                'id': 'file-a', 'name': 'raw.mkv', 'path': '/incoming/raw.mkv',
+                'size': 100, 'pickcode': 'pickcode-a',
+            },
+            'target': {
+                'id': 'file-library', 'name': '测试电影.2026.mkv', 'path': target_path,
+                'size': 200, 'pickcode': 'pickcode-library',
+            },
+            'targetFolder': target_folder, 'rule': 'size', 'keptExisting': True,
+            'decision': decision,
+            'deletions': [{
+                'id': 'file-a', 'name': 'raw.mkv', 'path': '/incoming/raw.mkv',
+                'size': 100, 'pickcode': 'pickcode-a',
+            }],
+            'removed': ['/incoming/raw.mkv'],
+        })
+        return final_result(intent)
+
+    engine.organizer.organize_task_file = AsyncMock(side_effect=organize)
+    asyncio.run(engine._organize(task))
+    organized = engine.store.get_task(task['id'])
+    assert organized['transferred_cloud_file_id'] == 'file-a'
+    assert organized['cloud_file_id'] == 'file-library'
+    proof = json.loads(organized['organizer_proof_json'])
+    assert proof['transferJobId'] == organized['transfer_job_id']
+    assert proof['source']['id'] == 'file-a' and proof['target']['id'] == 'file-library'
+    assert callable(engine.organizer.organize_task_file.await_args.kwargs['side_effect_fence'])
+
+    asyncio.run(engine.process(organized))
+    assert engine.store.get_task(task['id'])['state'] == 'completed'
+    assert conn.execute(
+        'SELECT cloud_file_id FROM asset_delivery_receipt WHERE task_id=?', (task['id'],),
+    ).fetchone()[0] == 'file-library'
+
+
+def test_kept_existing_delete_hold_retry_reaches_delivery_receipt(delivery, monkeypatch):
+    """A journal written before delete makes the destructive gap resumable."""
+    conn, engine, _root, _subscription = delivery
+    engine.config.organizeDedupeRule = 'size'
+    task = ready_task(delivery)
+    task = engine.store.set_fields(
+        task['id'], state='pending_organize', cloud_path='/incoming/raw.mkv',
+        transferred_cloud_file_id=None,
+    )
+    target_folder = '/Media/电影/测试电影 (2026) {tmdb-901}'
+    library = CloudFile(
+        'file-library', '测试电影.2026.mkv', f'{target_folder}/测试电影.2026.mkv',
+        200, False, pickcode='pickcode-library',
+    )
+    source = CloudFile(
+        'file-a', 'raw.mkv', '/incoming/raw.mkv', 100, False,
+        pickcode='pickcode-a',
+    )
+    deleted = False
+    drive = Mock()
+    drive.ensure_dir_id = AsyncMock(return_value='target-cid')
+
+    async def listing(path, strict=True):
+        del strict
+        if path == target_folder:
+            return [library]
+        if path == '/incoming':
+            return [] if deleted else [source]
+        return []
+
+    async def delete(file_id, *_args):
+        nonlocal deleted
+        assert file_id == source.id
+        deleted = True
+        engine.config.targetDir = '/Changed'
+
+    drive.list = AsyncMock(side_effect=listing)
+    drive.delete_file_id = AsyncMock(side_effect=delete)
+    drive.rename_file = AsyncMock()
+    drive.move_file_id = AsyncMock()
+    drive.invalidate_directory_cache = Mock()
+    monkeypatch.setattr(engine, '_drive', lambda _drive_id: ({'id': 'drive-a'}, drive))
+
+    with pytest.raises(DeliveryContextError) as raised:
+        asyncio.run(engine.process(task))
+    engine._persist_task_failure(task, raised.value)
+    held = engine.store.get_task(task['id'])
+    assert held['delivery_hold_reason'] == 'delivery_configuration_changed'
+    assert json.loads(held['organizer_intent_json'])['target']['id'] == library.id
+    assert deleted and drive.delete_file_id.await_count == 1
+
+    engine.config.targetDir = '/Media'
+    resumed = engine.retry_task(task['id'])
+    assert resumed['state'] == 'pending_organize'
+    asyncio.run(engine.process(resumed))
+    organized = engine.store.get_task(task['id'])
+    assert organized['state'] == 'pending_strm'
+    assert organized['organizer_intent_json'] is None
+    assert organized['cloud_file_id'] == library.id
+    assert drive.delete_file_id.await_count == 1
+    assert drive.rename_file.await_count == 0 and drive.move_file_id.await_count == 0
+
+    asyncio.run(engine.process(organized))
+    completed = engine.store.get_task(task['id'])
+    assert completed['state'] == 'completed'
+    assert conn.execute(
+        'SELECT cloud_file_id FROM asset_delivery_receipt WHERE task_id=?', (task['id'],),
+    ).fetchone()[0] == library.id
+
+
+def test_move_then_hold_retries_from_target_without_a_second_move(delivery, monkeypatch):
+    conn, engine, _root, _subscription = delivery
+    task = ready_task(delivery)
+    task = engine.store.set_fields(
+        task['id'], state='pending_organize', cloud_path='/incoming/raw.mkv',
+        transferred_cloud_file_id=None,
+    )
+    target_folder = '/Media/电影/测试电影 (2026) {tmdb-901}'
+    target_name = '测试电影.2026.mkv'
+    target_path = f'{target_folder}/{target_name}'
+    renamed = False
+    moved = False
+    drive = Mock()
+    drive.ensure_dir_id = AsyncMock(return_value='target-cid')
+
+    async def listing(path, strict=True):
+        del strict
+        if path == target_folder:
+            return [CloudFile(
+                'file-a', target_name, target_path, 100, False, pickcode='pickcode-a',
+            )] if moved else []
+        if path == '/incoming' and not moved:
+            name = target_name if renamed else 'raw.mkv'
+            return [CloudFile(
+                'file-a', name, f'/incoming/{name}', 100, False, pickcode='pickcode-a',
+            )]
+        return []
+
+    async def rename(_file_id, _name):
+        nonlocal renamed
+        renamed = True
+
+    async def move(_file_id, _target_cid):
+        nonlocal moved
+        moved = True
+        engine.config.targetDir = '/Changed'
+
+    drive.list = AsyncMock(side_effect=listing)
+    drive.delete_file_id = AsyncMock()
+    drive.rename_file = AsyncMock(side_effect=rename)
+    drive.move_file_id = AsyncMock(side_effect=move)
+    drive.invalidate_directory_cache = Mock()
+    monkeypatch.setattr(engine, '_drive', lambda _drive_id: ({'id': 'drive-a'}, drive))
+
+    with pytest.raises(DeliveryContextError) as raised:
+        asyncio.run(engine.process(task))
+    engine._persist_task_failure(task, raised.value)
+    assert moved and drive.move_file_id.await_count == 1
+    assert engine.store.get_task(task['id'])['organizer_intent_json']
+
+    engine.config.targetDir = '/Media'
+    resumed = engine.retry_task(task['id'])
+    asyncio.run(engine.process(resumed))
+    organized = engine.store.get_task(task['id'])
+    assert organized['state'] == 'pending_strm'
+    assert drive.rename_file.await_count == 1 and drive.move_file_id.await_count == 1
+    asyncio.run(engine.process(organized))
+    assert engine.store.get_task(task['id'])['state'] == 'completed'
+    assert conn.execute(
+        'SELECT cloud_file_id FROM asset_delivery_receipt WHERE task_id=?', (task['id'],),
+    ).fetchone()[0] == 'file-a'
+
+
+def test_crash_after_file_publish_reuses_intent_without_provider_submit(delivery, monkeypatch):
+    conn, engine, _root, _subscription = delivery
+    task = ready_task(delivery)
+    real_commit = AssetDelivery.commit
+    monkeypatch.setattr(AssetDelivery, 'commit', lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError('crash')))
+    with pytest.raises(RuntimeError, match='crash'):
+        asyncio.run(engine.process(task))
+    path = Path(engine.config.localMediaRoot) / '电影/Test/Movie.strm'
+    before = path.stat().st_mtime_ns
+    assert engine.store.get_task(task['id'])['state'] == 'generating_strm'
+    assert conn.execute('SELECT COUNT(*) FROM asset_delivery_receipt').fetchone()[0] == 0
+    monkeypatch.setattr(AssetDelivery, 'commit', real_commit)
+    assert engine.store.recover_expired_leases() >= 1
+    asyncio.run(engine.process(engine.store.get_task(task['id'])))
+    assert engine.store.get_task(task['id'])['state'] == 'completed'
+    assert path.stat().st_mtime_ns == before
+    assert conn.execute('SELECT COUNT(*) FROM artifact_write_intent').fetchone()[0] == 1
+    assert conn.execute('SELECT COUNT(*) FROM asset_delivery_receipt').fetchone()[0] == 1
+
+
+def test_shared_intent_cannot_complete_a_claimant_with_changed_context(delivery, monkeypatch):
+    conn, engine, _root, subscription = delivery
+    first = ready_task(delivery)
+    real_commit = AssetDelivery.commit
+    monkeypatch.setattr(AssetDelivery, 'commit', lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError('crash')))
+    with pytest.raises(RuntimeError, match='crash'):
+        asyncio.run(engine.process(first))
+    monkeypatch.setattr(AssetDelivery, 'commit', real_commit)
+    first = engine.store.get_task(first['id'])
+    # Two overlapping subscription sources converge on the same frozen task
+    # identity and file. Simulate a second claimant recovering the first write.
+    other = {**subscription, 'id':'overlap-sub', 'tmdb_id':902}
+    engine.subscription_repo.add(other)
+    with conn:
+        conn.execute(
+            """INSERT INTO pipeline_task
+               (id,subscription_id,tmdb_id,media_kind,title,season,episode,state,created_at,updated_at,
+                completion_policy,asset_delivery_status,frozen_cloud_root,delivery_context_json,
+                cloud_drive_id,cloud_file_id,transferred_cloud_file_id,cloud_path,pickcode,transfer_job_id)
+               SELECT 'overlap-task','overlap-sub',tmdb_id,media_kind,title,season,episode,'pending_strm',
+                      created_at,updated_at,completion_policy,'not_started',frozen_cloud_root,
+                      delivery_context_json,cloud_drive_id,cloud_file_id,transferred_cloud_file_id,
+                      cloud_path,pickcode,transfer_job_id
+               FROM pipeline_task WHERE id=?""", (first['id'],),
+        )
+        conn.execute('INSERT INTO transfer_job_task VALUES (?,?)', (first['transfer_job_id'],'overlap-task'))
+    invalid = json.loads(first['delivery_context_json'])
+    invalid['signing_key_sha256'] = '0' * 64
+    engine.store.set_fields(first['id'], delivery_context_json=json.dumps(invalid))
+    with pytest.raises(DeliveryContextError, match='delivery_key_changed'):
+        asyncio.run(engine.process(engine.store.get_task('overlap-task')))
+    assert conn.execute('SELECT COUNT(*) FROM asset_delivery_receipt').fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM pipeline_task WHERE state='completed'").fetchone()[0] == 0
+
+
+def test_history_clear_cannot_discard_unsettled_new_task(delivery):
+    conn, engine, _root, subscription = delivery
+    task, _ = engine.store.create_task(subscription)
+    with pytest.raises(ValueError, match='未结算'):
+        engine.store.clear_subscription_history(subscription['id'])
+    assert engine.store.get_task(task['id'])['history_hidden_at'] is None
+    assert conn.execute('SELECT COUNT(*) FROM pipeline_task').fetchone()[0] == 1
+
+
+def test_pipeline_cancel_uses_the_atomic_reservation_boundary(delivery):
+    conn, engine, root, subscription = delivery
+    task, _ = engine.store.create_task(subscription)
+    task = engine.store.set_fields(task['id'], state='pending_transfer')
+    decision = DeliveryReservationService(conn).reserve(ReservationRequest(
+        task_id=task['id'], root_id=root['id'], binding_version=1, drive_id='drive-a',
+        media_kind='movie', tmdb_id=901, season=None, episode=None, source_sha256='a' * 64,
+    ))
+    assert engine.store.cancel(task['id'])['state'] == 'cancelled'
+    assert engine.store.cancel(task['id'])['state'] == 'cancelled'
+    assert conn.execute('SELECT state FROM delivery_reservation_claim WHERE reservation_id=?', (decision.reservation.id,)).fetchone()[0] == 'cancelled'
+    assert conn.execute("SELECT COUNT(*) FROM pipeline_event WHERE task_id=? AND stage='cancel'", (task['id'],)).fetchone()[0] == 1
+
+
+def test_malformed_context_and_unknown_policy_never_enter_legacy_confirmation(delivery):
+    _conn, engine, _root, subscription = delivery
+    task, _ = engine.store.create_task(subscription)
+    context = json.loads(task['delivery_context_json'])
+    context['drive_id'] = []
+    task = engine.store.set_fields(task['id'], delivery_context_json=json.dumps(context))
+    with pytest.raises(DeliveryContextError, match='delivery_context_invalid'):
+        asyncio.run(engine.process(task))
+    task = engine.store.set_fields(task['id'], completion_policy='future_policy', state='pending_delivery')
+    with pytest.raises(DeliveryContextError, match='delivery_policy_unknown'):
+        asyncio.run(engine.process(task))
+
+
+def test_delivery_config_persists_and_requires_bounded_scope():
+    config = AppConfig(assetDelivery={'enabled':False})
+    assert config.to_dict()['assetDelivery'] == {'enabled':False}
+    for value in ({'enabled':True}, {'enabled':'yes'}, {'enabled':True,'rootId':'r','driveId':'d','kind':'tv','tmdbId':True}):
+        with pytest.raises(DeliveryContextError):
+            prepare_delivery_config(value)

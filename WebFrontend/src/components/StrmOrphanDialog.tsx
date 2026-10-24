@@ -14,7 +14,7 @@ type Orphan = {
 };
 
 /**
- * 本地有、云端没有的 STRM。Emby 照样把它们列成可播放的剧集，点开才报错，
+ * 本地有、云端没有的 STRM。播放器仍会把它们列成可播放的剧集，点开才报错，
  * 所以清单要能看，也要能删——但删哪些由人决定：`foreign` 那一类可能指向
  * 我们管不着的另一个网盘目录，默认不勾。
  */
@@ -43,7 +43,7 @@ export function StrmOrphanDialog({ onClose }: { onClose: () => void }) {
       await orphans.refetch();
       return result;
     }, (result) => result.rejected.length
-      ? `已删除 ${result.deleted} 个，${result.rejected.length} 个被拒绝`
+      ? `已删除 ${result.deleted} 个，${result.rejected.length} 个未通过核对，请重新预览后处理`
       : `已删除 ${result.deleted} 个 STRM 文件`);
   };
   const askRemove = () => {

@@ -54,6 +54,15 @@ const filter = (label: string) => fireEvent.click(
 describe("分集网格", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+  it("首屏先按真实分集状态汇总已入库与缺少数量", async () => {
+    renderPage("/subscriptions/sub-1");
+    const overview = await screen.findByRole("region", { name: "订阅概况" });
+    expect(within(overview).getByText("全部季度 · 从第 1 集开始")).toBeInTheDocument();
+    expect(within(overview).getByText("2 集")).toBeInTheDocument();
+    expect(within(overview).getByText("3 集")).toBeInTheDocument();
+    expect(within(overview).getByText("5 集")).toBeInTheDocument();
+  });
+
   // 排查「E275 到 E284 为什么失败」应该是一次点击，不是从头滚十五屏。
   it("有需要处理的就默认落在那一档，其余的集不铺出来", async () => {
     renderPage("/subscriptions/sub-1");

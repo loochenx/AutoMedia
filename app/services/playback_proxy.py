@@ -2,7 +2,7 @@
 
 115 issues a download URL bound to the exact User-Agent that asked for it, and
 its CDN answers 403 to any request whose User-Agent differs — an empty one
-never matches, not even a link issued to an empty one.  Emby fetches a remote
+never matches, not even a link issued to an empty one.  播放器 fetches a remote
 .strm server-side through its own HTTP client, which sends no User-Agent at
 all, so a 307 to that URL can only ever become a 403.  Those callers get the
 bytes from us instead, fetched under a User-Agent we control on both ends.
@@ -113,7 +113,7 @@ async def open_upstream(
     """Start an upstream request, leaving the status for the caller to judge.
 
     The relay treats any 4xx as a dead link, but a transparent forwarder has to
-    pass Emby's own 401 or 404 back verbatim, so the check cannot live here.
+    pass 播放器's own 401 or 404 back verbatim, so the check cannot live here.
 
     ``client.send`` rather than ``client.stream``: the latter hands back an
     async context manager, and closing it from inside the body generator's

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -107,81 +107,23 @@ describe("侧栏折叠", () => {
   });
 });
 
-describe("移动端更多抽屉", () => {
-  function openDrawer() {
-    const trigger = screen.getByRole("button", { name: "更多导航" });
-    fireEvent.click(trigger);
-    return trigger;
-  }
-
-  it("触发按钮报告展开状态，抽屉是一个有名字的对话框", () => {
-    renderShell();
-    const trigger = screen.getByRole("button", { name: "更多导航" });
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
-
-    fireEvent.click(trigger);
-    expect(trigger).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("dialog", { name: "更多导航" })).toHaveFocus();
-  });
-
-  it("Escape 关掉抽屉，并把焦点还给触发按钮", () => {
-    renderShell();
-    const trigger = openDrawer();
-
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(trigger).toHaveFocus();
-  });
-
-  it("点遮罩关闭，点卡片本身不关", () => {
-    const { container } = renderShell();
-    openDrawer();
-
-    fireEvent.click(screen.getByRole("dialog"));
-    expect(screen.queryByRole("dialog")).not.toBeNull();
-
-    fireEvent.click(container.querySelector(".mobile-more") as HTMLElement);
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-});
-
-describe("移动端底栏", () => {
-  it("底栏 5 格，标签与侧栏同一份", () => {
+describe("移动端导航", () => {
+  it("五个固定入口与侧栏一致，管理是独立页面", () => {
     const { container } = renderShell();
     const bar = container.querySelector(".mobile-nav") as HTMLElement;
-
-    expect([...bar.children].map((cell) => cell.textContent)).toEqual([
-      "首页", "订阅", "媒体库", "任务中心", "更多",
-    ]);
-
-    // 底栏曾经自己抄一份标签，于是同一个页面在两处不同名。现在它只写路径，
-    // 名字从侧栏取——这条断言盯的就是那份派生关系：底栏每一格的名字，必须
-    // 能在侧栏里按同一个 href 原样找到。
+    expect([...bar.children].map(cell => cell.textContent)).toEqual(["首页", "订阅", "媒体库", "任务", "管理"]);
+    expect(within(bar).getByRole("link", { name: "管理" })).toHaveAttribute("href", "/manage");
+    expect(screen.queryByRole("button", { name: /更多导航/ })).toBeNull();
     const sidebar = container.querySelector(".sidebar nav") as HTMLElement;
     for (const link of [...bar.querySelectorAll("a")]) {
-      const href = link.getAttribute("href");
-      expect(sidebar.querySelector(`a[href="${href}"]`)?.textContent).toBe(link.textContent);
+      expect(sidebar.querySelector(`a[href="${link.getAttribute("href")}"]`)?.textContent).toBe(link.textContent);
     }
   });
-});
-
-describe("侧栏分组", () => {
-  it("计划与维护归到运行组，配置组只剩配置中心", () => {
-    renderShell();
-
-    const run = screen.getByText("运行").closest("section");
-    const config = screen.getByText("配置").closest("section");
-    expect(run?.textContent).toContain("计划与维护");
-    expect(run?.textContent).toContain("任务中心");
-    expect(config?.textContent).toBe("配置配置中心");
-  });
-
-  it("资源检索是排障工具，跟着运行组走而不是摆在媒体库旁边", () => {
-    renderShell();
-
-    const media = screen.getByText("媒体").closest("section");
-    const run = screen.getByText("运行").closest("section");
-    expect(media?.textContent).toBe("媒体订阅媒体库");
-    expect(run?.textContent).toContain("资源检索");
+  it("通知统一位于顶栏，工具仍可从桌面侧栏直达", () => {
+    const { container } = renderShell();
+    expect(within(container.querySelector(".app-topbar") as HTMLElement).getByRole("button", { name: "通知" })).toBeInTheDocument();
+    expect(container.querySelector(".sidebar")?.textContent).toContain("管理工具");
+    expect(screen.getByRole("link", { name: "资源检索" })).toHaveAttribute("href", "/resources");
+    expect(screen.getByRole("link", { name: "配置中心" })).toHaveAttribute("href", "/config");
   });
 });

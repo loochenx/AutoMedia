@@ -206,6 +206,40 @@ def test_share_receive_uses_snapshot_file_ids_for_real_transfer(monkeypatch):
     assert captured["data"]["file_id"] == "f1,f2"
 
 
+def test_receive_rejection_with_remote_facts_is_uncertain(monkeypatch):
+    client = Pan115Client("drive-reject-facts", "115", {"cookie": "UID=test"})
+
+    async def request(*_args, **_kwargs):
+        return reply({
+            "state": False,
+            "errno": 4200045,
+            "data": {"receive_id": "remote-a"},
+        })
+
+    monkeypatch.setattr(client, "_request", request)
+    with pytest.raises(Pan115ShareUncertainError, match="已有任务或文件证据"):
+        asyncio.run(client.share_receive("share", "1234", "target"))
+
+
+def test_duplicate_then_rejected_fallback_is_uncertain(monkeypatch):
+    client = Pan115Client("drive-duplicate-reject", "115", {"cookie": "UID=test"})
+    replies = iter([
+        {"state": False, "errno": 4100024},
+        {"state": False, "errno": 4200045},
+    ])
+
+    async def request(*_args, **_kwargs):
+        return reply(next(replies))
+
+    monkeypatch.setattr(client, "_request", request)
+    with pytest.raises(Pan115ShareUncertainError, match="已有任务或文件证据"):
+        asyncio.run(
+            client.share_receive(
+                "share", "1234", "target", file_ids=["file-a"],
+            )
+        )
+
+
 def test_cdn_share_uses_cdn_api_and_reject_code_is_not_share_invalid(monkeypatch):
     client = Pan115Client("drive-cdn-share", "115", {"cookie": "UID=test"})
     calls = []
@@ -828,6 +862,120 @@ def test_pan115_list_follows_pagination(monkeypatch):
     assert [item.name for item in listed] == [f"ep{index}.mkv" for index in range(5)]
     # Each page needs its own cache key, or page two is served page one.
     assert seen == ["list:cid:0", "list:cid:2", "list:cid:4"]
+
+
+def test_pan115_fresh_list_bypasses_cache_for_path_and_every_page(monkeypatch):
+    client = Pan115Client("drive-fresh-list", "115", {"cookie": "UID=test"})
+    monkeypatch.setattr(Pan115Client, "LIST_PAGE_SIZE", 2)
+    requests = []
+
+    async def request(_method, url, **kwargs):
+        requests.append((url, kwargs.get("cache_key"), kwargs.get("bypass_cache")))
+        if url.endswith("/files/getid"):
+            return reply({"state": True, "id": "cid"})
+        offset = int(kwargs["params"]["offset"])
+        rows = [
+            {
+                "fid": f"f{index}",
+                "n": f"ep{index}.mkv",
+                "s": "10",
+                "file_type": "1",
+                "pc": f"pc{index}",
+            }
+            for index in range(offset, min(offset + 2, 5))
+        ]
+        return reply({"state": True, "count": 5, "data": rows})
+
+    monkeypatch.setattr(client, "_request", request)
+    listed = asyncio.run(client.list("/Media", strict=True, fresh=True))
+
+    assert [item.id for item in listed] == ["f0", "f1", "f2", "f3", "f4"]
+    assert requests == [
+        ("https://webapi.115.com/files/getid", "dir-id:/Media", True),
+        ("https://webapi.115.com/files", "list:cid:0", True),
+        ("https://webapi.115.com/files", "list:cid:2", True),
+        ("https://webapi.115.com/files", "list:cid:4", True),
+    ]
+
+
+def test_pan115_default_list_keeps_cache_sharing_enabled(monkeypatch):
+    client = Pan115Client("drive-default-list", "115", {"cookie": "UID=test"})
+    requests = []
+
+    async def request(_method, url, **kwargs):
+        requests.append((url, kwargs.get("bypass_cache")))
+        if url.endswith("/files/getid"):
+            return reply({"state": True, "id": "cid"})
+        return reply({"state": True, "count": 0, "data": []})
+
+    monkeypatch.setattr(client, "_request", request)
+    assert asyncio.run(client.list("/Media")) == []
+    assert requests == [
+        ("https://webapi.115.com/files/getid", False),
+        ("https://webapi.115.com/files", False),
+    ]
+
+
+def test_pan115_strict_list_accepts_known_file_field_aliases(monkeypatch):
+    client = Pan115Client("drive-list-aliases", "115", {"cookie": "UID=test"})
+
+    async def request(_method, url, **_kwargs):
+        if url.endswith("/files/getid"):
+            return reply({"state": True, "id": "cid"})
+        return reply({
+            "state": True,
+            "count": 1,
+            "data": [{
+                "file_id": "file-1",
+                "name": "episode.mkv",
+                "size": "42",
+                "file_type": "1",
+                "pick_code": "pc-1",
+            }],
+        })
+
+    monkeypatch.setattr(client, "_request", request)
+    listed = asyncio.run(client.list("/Media", strict=True))
+
+    assert len(listed) == 1
+    assert listed[0].id == "file-1"
+    assert listed[0].name == "episode.mkv"
+    assert listed[0].path == "/Media/episode.mkv"
+    assert listed[0].size == 42
+    assert listed[0].pickcode == "pc-1"
+    assert listed[0].is_directory is False
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"n": "missing-id.mkv", "s": "1", "file_type": "1", "pc": "pc"},
+        {"fid": True, "n": "bool-id.mkv", "s": "1", "file_type": "1", "pc": "pc"},
+        {"fid": "f", "n": "missing-pc.mkv", "s": "1", "file_type": "1"},
+        {"fid": "f", "n": "bad-size.mkv", "s": "bad", "file_type": "1", "pc": "pc"},
+        {"fid": "f", "n": "bool-size.mkv", "s": True, "file_type": "1", "pc": "pc"},
+        {"fid": "f", "n": "bad/name.mkv", "s": "1", "file_type": "1", "pc": "pc"},
+        {
+            "fid": "f-1",
+            "file_id": "f-2",
+            "n": "conflicting-id.mkv",
+            "s": "1",
+            "file_type": "1",
+            "pc": "pc",
+        },
+    ],
+)
+def test_pan115_strict_list_rejects_invalid_rows(monkeypatch, row):
+    client = Pan115Client("drive-invalid-row", "115", {"cookie": "UID=test"})
+
+    async def request(_method, url, **_kwargs):
+        if url.endswith("/files/getid"):
+            return reply({"state": True, "id": "cid"})
+        return reply({"state": True, "count": 1, "data": [row]})
+
+    monkeypatch.setattr(client, "_request", request)
+    with pytest.raises(Pan115DirectoryResponseError):
+        asyncio.run(client.list("/Media", strict=True))
 
 
 def test_a_listing_drops_the_file_this_client_just_recycled(monkeypatch):

@@ -13,11 +13,14 @@ export const stateLabels: Record<string, string> = {
 };
 
 export const pipelineStageLabels: Record<string, string> = {
+  asset_register: "登记媒体目录",
+  asset_scan: "扫描本地资产",
+  asset_publish: "发布资产索引",
   search: "检索",
   transfer: "转存",
   organize: "整理",
   strm: "生成 STRM",
-  emby: "Emby 入库",
+  delivery: "资产交付",
   pending_search: "待检索",
   searching: "检索中",
   waiting_resource: "等待资源",
@@ -28,8 +31,8 @@ export const pipelineStageLabels: Record<string, string> = {
   organizing: "整理中",
   pending_strm: "待生成 STRM",
   generating_strm: "生成 STRM",
-  pending_emby: "待 Emby 入库",
-  awaiting_emby: "确认 Emby 入库",
+  pending_delivery: "待 资产交付",
+  awaiting_delivery: "确认 资产交付",
   completed: "已入库",
   adopted: "已入库",
   queued: "排队中",
@@ -55,8 +58,8 @@ export const episodeStatusLabels: Record<string, string> = {
   organizing: "整理中",
   pending_strm: "待生成 STRM",
   generating_strm: "生成 STRM",
-  pending_emby: "待 Emby 入库",
-  awaiting_emby: "确认 Emby 入库",
+  pending_delivery: "待 资产交付",
+  awaiting_delivery: "确认 资产交付",
   completed: "已入库",
   adopted: "已入库",
   failed: "失败",
@@ -127,47 +130,43 @@ export const sourceLabels: Record<string, string> = {
 // 「计划与维护」分三段，问的是「这件事动的是什么」：先把三边对上，再补料，
 // 最后才是会真的改文件的那些。危险动作排在最后一段不是巧合。
 export const operationGroupLabels: Record<string, { name: string; hint: string }> = {
-  media: { name: "媒体库", hint: "让订阅、TMDB 与 Emby 三边对上。" },
-  resources: { name: "资源", hint: "往资源库里补料，供检索时挑选。" },
-  maintenance: { name: "文件与元数据", hint: "动 115 与本地媒体盘上的文件、STRM 和刮削结果。" },
+  media: { name: "媒体库", hint: "核对本地库存与订阅缺集。" },
+  resources: { name: "资源", hint: "补充检索候选资源。" },
+  maintenance: { name: "文件与元数据", hint: "管理 115、本地媒体盘、STRM 与元数据。" },
 };
 
 export const operationLabels: Record<string, { name: string; hint: string }> = {
-  "emby.sync": {
-    name: "同步 Emby 媒体库",
-    hint: "重新读一遍 Emby，更新库里已有哪些剧集。",
-  },
   "subscription.reconcile": {
     name: "订阅缺集核对",
-    hint: "对每个订阅比一遍 TMDB 与媒体库，缺的集排进检索。",
+    hint: "比对订阅、TMDB 与媒体库，将缺集排入检索。",
   },
   "resource.refresh": {
     name: "订阅资源刷新",
-    hint: "按预算向 PanSou 查一轮，补充候选资源。",
+    hint: "按预算查询 PanSou，补充候选资源。",
   },
   "temp.organize.preview": {
     name: "整理 115 临时目录（预演）",
-    hint: "把这次会搬走、会删掉、会跳过的文件逐个列出来，不动任何文件。",
+    hint: "列出将搬移、删除和跳过的文件，不改文件。",
   },
   "temp.organize": {
     name: "整理 115 临时目录",
-    hint: "认领残留文件、和库里的同集比一比，输掉的那份删进 115 回收站，再清掉杂项与空目录。",
+    hint: "比对残留与库中同集；需淘汰的版本进入 115 回收站，并清理杂项和空目录。",
   },
   "strm.rebuild": {
     name: "重建 STRM",
-    hint: "按任务记录重写已有的 .strm 地址，不新增文件。",
+    hint: "按任务记录重写已有 .strm 地址，不新增文件。",
   },
   "strm.generate.preview": {
     name: "全量生成 STRM（预览）",
-    hint: "比对 115 媒体目录与本地，只报告差异，不写盘。",
+    hint: "比对 115 媒体目录与本地，仅报告差异，不写盘。",
   },
   "strm.generate.apply": {
     name: "全量生成 STRM（写入）",
-    hint: "补齐缺失的 .strm 并修正地址过期的。其它工具写入的文件不会动。",
+    hint: "补齐缺失 .strm 并修正过期地址；不改其他工具写入的文件。",
   },
   "metadata.rebuild": {
     name: "重建元数据",
-    hint: "为缺少 NFO 或海报的媒体目录补齐。",
+    hint: "补齐媒体目录缺失的 NFO 或海报。",
   },
   "metadata.force": {
     name: "强制重刮元数据",
@@ -175,15 +174,15 @@ export const operationLabels: Record<string, { name: string; hint: string }> = {
   },
   "telegram.index.recent": {
     name: "索引最近消息",
-    hint: "把已启用频道近 30 天的 115 资源收进资源库。",
+    hint: "索引已启用频道近 30 天的 115 资源。",
   },
   "telegram.accesscode.backfill": {
     name: "访问码回填",
-    hint: "回头读一遍缺访问码的资源来源，把码补上。",
+    hint: "读取缺访问码的资源来源并回填。",
   },
   "telegram.accesscode.reconcile": {
     name: "访问码对账",
-    hint: "复核多网盘来源的访问码，纠正配错的。",
+    hint: "复核多网盘来源的访问码并纠错。",
   },
 };
 
@@ -269,6 +268,49 @@ export function providerStateLabel(value?: string | null): string {
 
 export function operationName(id: string): string {
   return operationLabels[id]?.name || id;
+}
+
+export const assetRootHealthLabels: Record<string, string> = {
+  initializing: "待首次扫描", healthy: "目录可用", unavailable: "目录不可用",
+  incomplete: "扫描未完成", needs_review: "目录待复核",
+};
+export const assetInventoryLabels: Record<string, string> = {
+  initializing: "尚无完整索引", current: "索引有效", stale: "索引已过期", unknown: "库存待核对",
+};
+export const assetScanLabels: Record<string, string> = {
+  running: "正在扫描", staged: "等待发布", published: "已发布", incomplete: "扫描不完整",
+  rejected: "未发布", abandoned: "扫描已中断", delivery: "交付登记",
+};
+export const assetObservationLabels: Record<string, string> = {
+  verified: "签名已验证", unidentified: "身份待核对", invalid: "文件无效",
+  external: "外部链接", signature_unchecked: "签名未验证",
+};
+export const assetPresenceLabels: Record<string, string> = {
+  present: "文件存在", missing_candidate: "疑似缺失", missing_confirmed: "已确认缺失",
+};
+const assetIssueLabels: Record<string, string> = {
+  identity_conflict: "媒体身份冲突", identity_missing: "缺少媒体身份", episode_identity_missing: "缺少季集信息",
+  invalid_strm_signature: "STRM 签名无效", invalid_strm_content: "STRM 内容无效",
+  invalid_strm_target: "STRM 地址无效", ambiguous_strm_target: "STRM 地址信息有歧义",
+  nfo_invalid: "NFO 无法解析", nfo_entities_not_allowed: "NFO 含不支持的实体声明",
+  nfo_type_unsupported: "NFO 类型不支持", multiple_episodes_unsupported: "多集文件需人工核对",
+  task_file_changed: "文件与任务凭据不一致", file_unavailable: "文件无法读取",
+  file_too_large: "文件超过读取上限", file_changed_during_read: "读取期间文件发生变化",
+  root_unavailable: "目录无法访问", root_path_unsafe: "目录路径包含链接",
+  root_marker_missing: "目录标识缺失", root_marker_invalid: "目录标识无效",
+  root_binding_changed: "目录绑定发生变化", root_changed: "扫描期间目录被替换",
+  directory_changed_during_scan: "扫描期间目录内容发生变化", directory_unavailable: "子目录无法读取",
+  entry_unavailable: "目录条目无法读取", symlink_not_followed: "跳过符号链接",
+  not_regular_file: "文件类型不支持", scan_limit_exceeded: "目录超过扫描上限",
+  mass_disappearance: "大量文件消失，保留上次索引", local_change_during_scan: "扫描期间出现新的本地变更",
+  local_mutation_file_changed: "修改期间文件已变化", local_mutation_conflict: "文件修改结果需核对",
+  local_mutation_pending: "存在尚未完成的本地修改",
+  local_change_pending: "等待核对本地变更", scan_incomplete: "扫描不完整，保留上次索引",
+  scan_interrupted: "扫描中断，保留上次索引", scan_lease_expired: "扫描超时，保留上次索引",
+  scan_cancelled: "扫描已取消", scan_running: "扫描中，保留上次索引",
+};
+export function assetIssueLabel(reason: string): string {
+  return assetIssueLabels[reason] || "其他问题，需核对";
 }
 
 export function operationHint(id: string): string {

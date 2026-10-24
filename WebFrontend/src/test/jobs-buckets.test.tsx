@@ -53,11 +53,38 @@ afterEach(() => {
 });
 
 describe("任务中心分段", () => {
+  it("卡片优先显示当前状态、原因和下一步，功能信息降到展开层", async () => {
+    mount({ functions: { search: { waitingUser: 1 } } }, [{
+      id: "job-1", title: "将夜 S02E06", kind: "media_pipeline", module: "media",
+      state: "waiting_user", source: "manual", stage: "search", functionLabel: "检索",
+      canRetry: true, canCancel: false, cancelRequested: false,
+      createdAt: "2026-10-24T00:00:00Z", updatedAt: "2026-10-24T00:00:00Z",
+      error: { code: "candidate_required", message: "需要选择可用资源" },
+    }]);
+
+    expect(await screen.findByText("将夜 S02E06")).toBeInTheDocument();
+    expect(screen.getByText("需要选择可用资源")).toBeInTheDocument();
+    expect(screen.getByText("下一步").parentElement).toHaveTextContent("重试");
+    expect(document.querySelector("details.job-card-details")).not.toHaveAttribute("open");
+  });
+
+  it("浏览器拒绝本地存储时仍可打开页面和切换分段", async () => {
+    vi.stubGlobal("localStorage", {
+      getItem: () => { throw new DOMException("Blocked", "SecurityError"); },
+      setItem: () => { throw new DOMException("Full", "QuotaExceededError"); },
+    });
+    const fetchMock = mount({ functions: { delivery: { succeeded: 1 } } });
+    fireEvent.click(await screen.findByText("已完成"));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/jobs?states=succeeded,cancelled&limit=100", expect.anything(),
+    ));
+  });
+
   it("一级分类按状态分四段，终态也要算进计数", async () => {
     mount({
       functions: {
         search: { waitingUser: 1, waitingResource: 11 },
-        emby: { succeeded: 21 },
+        delivery: { succeeded: 21 },
         system: { failed: 2 },
       },
     });
@@ -71,7 +98,7 @@ describe("任务中心分段", () => {
   });
 
   it("切换分段时按这一段的状态集合取列表", async () => {
-    const fetchMock = mount({ functions: { emby: { succeeded: 21 } } });
+    const fetchMock = mount({ functions: { delivery: { succeeded: 21 } } });
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       "/api/v1/jobs?states=waiting_user,failed&limit=100",
       expect.anything(),
@@ -85,12 +112,12 @@ describe("任务中心分段", () => {
 
   it("功能筛选只列这一段里真有任务的功能", async () => {
     const fetchMock = mount({
-      functions: { search: { waitingUser: 1 }, system: { failed: 2 }, emby: { succeeded: 21 } },
+      functions: { search: { waitingUser: 1 }, system: { failed: 2 }, delivery: { succeeded: 21 } },
     });
     const chip = await screen.findByRole("button", { name: "系统作业 2" });
     expect(screen.getByRole("button", { name: "检索 1" })).toBeInTheDocument();
-    // 这一段里 Emby 入库一条都没有，不给它留一个点了也没结果的位置。
-    expect(screen.queryByRole("button", { name: /^Emby 入库/ })).toBeNull();
+    // 这一段里 资产交付一条都没有，不给它留一个点了也没结果的位置。
+    expect(screen.queryByRole("button", { name: /^资产交付/ })).toBeNull();
     fireEvent.click(chip);
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       "/api/v1/jobs?states=waiting_user,failed&limit=100&function=system",

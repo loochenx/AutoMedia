@@ -60,7 +60,7 @@ describe("整理去重规则", () => {
     expect(screen.getByText(/分辨率、动态范围、位深/)).toBeTruthy();
 
     fireEvent.change(select, { target: { value: "size" } });
-    expect(screen.getByText(/保留体积大的那个/)).toBeTruthy();
+    expect(screen.getByText(/同集保留较大文件/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /保存设置/ }));
     await waitFor(() => {

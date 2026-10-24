@@ -158,8 +158,7 @@ function ComposeScreen({
         />
       </label>
       <p className="form-hint">
-        115 分享、电驴、磁力都认，一段里有几条就读几条；访问码写在链接旁边的
-        文字里也认得出来，不用手工拆开。
+        支持 115 分享、电驴和磁力链接，可一次粘贴多条，自动识别旁边的访问码。
       </p>
       <label className="field-group">
         <span>比对哪几部</span>

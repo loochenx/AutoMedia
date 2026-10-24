@@ -124,6 +124,7 @@ test.beforeEach(async ({ page }) => {
       if (pathname === "/api/v1/jobs/job-4") {
         return { ...waitingJob, events: [], children: [], relatedTasks: [] };
       }
+      if (pathname === "/api/v1/subscriptions") return [subscription];
       if (pathname === "/api/v1/subscriptions/sub-1") return subscription;
       if (pathname === "/api/v1/tasks/task-6/candidates") return [candidate];
       return {};
@@ -136,7 +137,7 @@ test("紧凑页面、任务浮窗和任务详情页在各尺寸下无横向溢�
   await page.goto("/dashboard");
   await expect(page.getByRole("heading", { name: "首页" })).toBeVisible();
   await expect(page.locator(".page-header .muted")).toHaveCount(0);
-  await expect(page.getByText("资源刷新", { exact: true })).toBeVisible();
+  await expect(page.getByText("订阅进度", { exact: true })).toBeVisible();
   await expect(page.locator(".job-float-head")).toBeVisible();
 
   await page.goto("/jobs/job-1");

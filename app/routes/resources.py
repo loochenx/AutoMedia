@@ -62,7 +62,7 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(400, "不支持的传输类型")
         if sourceState not in {None, "", "active", "disabled", "stale"}:
             raise HTTPException(400, "不支持的来源状态筛选")
-        return services.pipeline.resources.list_resources(
+        return services.api_pipeline.resources.list_resources(
             query=query,
             cloud_type=cloudType,
             transfer_type=transferType or None,
@@ -77,7 +77,7 @@ def create_router(services: Any) -> APIRouter:
 
     @router.get("/stats")
     async def stats():
-        return services.pipeline.resources.stats()
+        return services.api_pipeline.resources.stats()
 
     @router.get("/media-options")
     async def media_options(query: Optional[str] = None):
@@ -104,7 +104,7 @@ def create_router(services: Any) -> APIRouter:
                 "checked": 0, "skippedResourceIds": skipped,
                 "skippedTransferTypes": skipped_types,
             }
-        result = services.jobs.enqueue_resource_check(
+        result = services.api_jobs.enqueue_resource_check(
             share_ids, force=payload.force, source="manual"
         )
         response.status_code = 202
@@ -129,14 +129,14 @@ def create_router(services: Any) -> APIRouter:
         if any(not row["permanent_state"] for row in rows):
             raise HTTPException(409, "只能重新检测当前永久失效的资源")
         response.status_code = 202
-        return services.jobs.enqueue_permanent_recheck(
+        return services.api_jobs.enqueue_permanent_recheck(
             resource_ids, source="manual"
         )
 
     @router.get("/{resource_id}")
     async def detail(resource_id: str):
         try:
-            return services.pipeline.resources.resource_detail(resource_id)
+            return services.api_pipeline.resources.resource_detail(resource_id)
         except KeyError:
             raise HTTPException(404, "资源不存在") from None
 
@@ -170,7 +170,7 @@ def create_router(services: Any) -> APIRouter:
                 int(subscription.get("tmdb_id") or 0) == payload.tmdbId
                 and subscription.get("kind") == payload.mediaKind
             ):
-                refreshed += services.pipeline.refresh_awaiting_selection_candidates(
+                refreshed += services.api_pipeline.refresh_awaiting_selection_candidates(
                     subscription,
                     season=payload.season,
                 )

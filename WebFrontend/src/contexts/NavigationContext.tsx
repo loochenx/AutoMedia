@@ -1,0 +1,72 @@
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { type BlockerFunction, useBeforeUnload, useBlocker, useLocation } from "react-router-dom";
+import { Dialog } from "../components/UI";
+import { DraftContext, type DraftRegistry } from "./DraftContext";
+export { useUnsavedChanges } from "./DraftContext";
+
+export function NavigationProvider({ children }: { children: ReactNode }) {
+  const drafts = useRef(new Set<string>());
+  const registry = useRef<DraftRegistry>({
+    set: (id, dirty) => { if (dirty) drafts.current.add(id); else drafts.current.delete(id); },
+  });
+  const blocker = useBlocker(useCallback<BlockerFunction>(({ currentLocation, nextLocation }) =>
+    drafts.current.size > 0 && (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search), []));
+  useBeforeUnload(useCallback((event) => {
+    if (!drafts.current.size) return;
+    event.preventDefault();
+    event.returnValue = "";
+  }, []));
+  return <DraftContext.Provider value={registry.current}>
+    <RouteScroll />
+    {children}
+    {blocker.state === "blocked" && <Dialog title="有尚未保存的修改" presentation="sheet" onClose={() => blocker.reset()}>
+      <p>离开后，本次修改将丢失。</p>
+      <div className="button-row dialog-footer">
+        <button type="button" onClick={() => blocker.reset()}>继续编辑</button>
+        <button type="button" className="danger" onClick={() => { drafts.current.clear(); blocker.proceed(); }}>放弃修改并离开</button>
+      </div>
+    </Dialog>}
+  </DraftContext.Provider>;
+}
+
+const positions = new Map<string, number>();
+
+function RouteScroll() {
+  const location = useLocation();
+  const key = location.pathname + location.search;
+  const current = useRef(key);
+  const previousPath = useRef(location.pathname);
+  useEffect(() => {
+    const remember = () => positions.set(current.current, window.scrollY);
+    const previous = window.history.scrollRestoration;
+    window.history.scrollRestoration = "manual";
+    window.addEventListener("scroll", remember, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", remember);
+      window.history.scrollRestoration = previous;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    current.current = key;
+    if (previousPath.current === location.pathname) return;
+    previousPath.current = location.pathname;
+    const target = positions.get(key) || 0;
+    let frame = 0;
+    const restore = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => window.scrollTo({ top: target, behavior: "instant" }));
+    };
+    restore();
+    const observer = new ResizeObserver(restore);
+    observer.observe(document.body);
+    const stop = () => observer.disconnect();
+    const timer = window.setTimeout(stop, 2500);
+    window.addEventListener("pointerdown", stop, { once: true });
+    window.addEventListener("wheel", stop, { once: true });
+    return () => {
+      observer.disconnect(); cancelAnimationFrame(frame); window.clearTimeout(timer);
+      window.removeEventListener("pointerdown", stop); window.removeEventListener("wheel", stop);
+    };
+  }, [key, location.pathname]);
+  return null;
+}

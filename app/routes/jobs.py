@@ -3,16 +3,17 @@ from typing import Any, List, Optional
 from fastapi import APIRouter, HTTPException, Query
 
 from app.api_utils import redacted_http_error
+from app.contracts.api_responses import JobDetail, JobPage, JobSummaryResponse, JobTrack
 
 
 def create_router(services: Any) -> APIRouter:
     router = APIRouter(prefix="/api/v1/jobs")
 
-    @router.get("/summary")
+    @router.get("/summary", response_model=JobSummaryResponse, response_model_exclude_unset=True)
     async def summary():
         return services.job_read_model.summary()
 
-    @router.get("")
+    @router.get("", response_model=JobPage, response_model_exclude_unset=True)
     async def jobs(
         module: Optional[str] = None,
         function: Optional[str] = None,
@@ -25,7 +26,7 @@ def create_router(services: Any) -> APIRouter:
         if module and module not in {"media", "resources", "sync", "system"}:
             raise HTTPException(400, "任务模块无效")
         if function and function not in {
-            "search", "transfer", "organize", "strm", "emby", "sync", "system",
+            "search", "transfer", "organize", "strm", "delivery", "sync", "system",
         }:
             raise HTTPException(400, "任务功能无效")
         # 界面按「需要处理 / 进行中 / 等待中 / 已完成」分段，一段对应两三个状态。
@@ -52,14 +53,14 @@ def create_router(services: Any) -> APIRouter:
     async def clear_failed():
         return services.job_read_model.clear_failed()
 
-    @router.get("/track")
+    @router.get("/track", response_model=JobTrack, response_model_exclude_unset=True)
     async def track(ids: Optional[List[str]] = Query(default=None)):
         try:
             return services.job_read_model.track(ids or [])
         except ValueError as exc:
             raise redacted_http_error(400, exc) from None
 
-    @router.get("/{job_id}")
+    @router.get("/{job_id}", response_model=JobDetail, response_model_exclude_unset=True)
     async def detail(job_id: str):
         try:
             return services.job_read_model.detail(job_id)

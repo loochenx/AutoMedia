@@ -152,7 +152,7 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(400, "同步模式无效")
         try:
             response.status_code = 202
-            return services.jobs.enqueue_telegram_sync(
+            return services.api_jobs.enqueue_telegram_sync(
                 payload.channelId, payload.mode, "manual"
             )
         except KeyError:
@@ -161,7 +161,7 @@ def create_router(services: Any) -> APIRouter:
     @router.post("/index/recent")
     async def index_recent(response: Response):
         response.status_code = 202
-        return services.jobs.enqueue_telegram_recent_index("manual")
+        return services.api_jobs.enqueue_telegram_recent_index("manual")
 
     @router.get("/index/status")
     async def recent_index_status():
@@ -171,7 +171,7 @@ def create_router(services: Any) -> APIRouter:
     async def backfill_access_codes(response: Response):
         """Re-read only existing Telegram origins missing an access code."""
         response.status_code = 202
-        return services.jobs.enqueue_telegram_access_code_backfill("manual")
+        return services.api_jobs.enqueue_telegram_access_code_backfill("manual")
 
     @router.get("/access-codes/status")
     async def access_codes_status():
@@ -180,7 +180,7 @@ def create_router(services: Any) -> APIRouter:
     @router.post("/access-codes/reconcile")
     async def reconcile_access_codes(response: Response):
         response.status_code = 202
-        return services.jobs.enqueue_telegram_access_code_reconcile("manual")
+        return services.api_jobs.enqueue_telegram_access_code_reconcile("manual")
 
     @router.get("/access-codes/reconcile/status")
     async def reconcile_access_codes_status():
@@ -197,7 +197,7 @@ def create_router(services: Any) -> APIRouter:
     async def clear_index(payload: IndexClearRequest, response: Response):
         try:
             response.status_code = 202
-            return services.jobs.enqueue_index_clear(
+            return services.api_jobs.enqueue_index_clear(
                 payload.channelId, "manual"
             )
         except KeyError:

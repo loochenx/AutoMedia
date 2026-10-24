@@ -11,7 +11,6 @@ const baseSettings = {
   localMediaRoot: "/media",
   redirectBaseURL: "http://192.168.0.4:11580",
   httpProxy: "",
-  embyBaseURL: "",
   tmdbAPIBaseURL: "https://api.tmdb.org/3",
   tmdbUseProxy: false,
   tmdbAPIKeyConfigured: false,
@@ -100,11 +99,11 @@ describe("保存设置的范围", () => {
       target: { value: "http://example.test:11580" },
     });
     fireEvent.click(screen.getByRole("button", { name: /保存设置/ }));
-    await screen.findByText(/已生成的 STRM 仍指向旧地址/);
+    await screen.findByText(/现有 STRM 仍指向旧地址/);
 
     switchTo("network");
     await screen.findByLabelText("HTTP 代理");
-    expect(screen.queryByText(/已生成的 STRM 仍指向旧地址/)).toBeNull();
+    expect(screen.queryByText(/现有 STRM 仍指向旧地址/)).toBeNull();
   });
 });
 
@@ -126,7 +125,7 @@ describe("TMDB API Key", () => {
 
     expect(input).toHaveValue("");
     expect(input).toHaveAttribute("type", "password");
-    expect(screen.getByText(/已安全配置/)).toBeTruthy();
+    expect(screen.getByText(/密钥不回显/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "清除 Key" })).toBeTruthy();
   });
 });

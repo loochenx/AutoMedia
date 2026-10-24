@@ -2,6 +2,22 @@ import { ArrowLeft, MoreHorizontal, Search, SlidersHorizontal, X } from "lucide-
 import { type ChangeEvent, type InputHTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useCompactHeader } from "../hooks";
+import { useFormDrafts } from "./useFormDrafts";
+
+let overlayCount = 0;
+let releaseScroll = () => {};
+function lockOverlayScroll() {
+  if (overlayCount++ === 0) {
+    const y = window.scrollY;
+    const previous = document.body.style.cssText;
+    document.body.style.position = "fixed";
+    document.body.style.top = `-${y}px`;
+    document.body.style.width = "100%";
+    releaseScroll = () => { document.body.style.cssText = previous; window.scrollTo({ top: y, behavior: "instant" }); };
+  }
+  let released = false;
+  return () => { if (!released) { released = true; if (--overlayCount === 0) releaseScroll(); } };
+}
 
 /**
  * Keeps the locally composed value while an IME is active. URL-backed filters
@@ -88,7 +104,7 @@ export function PageHeader({
   const folded = actions.filter((action) => !inline.includes(action));
 
   return (
-    <header className="page-header">
+    <header className={`page-header${title.length > 8 ? " page-header-long" : ""}`}>
       <div>
         <h1>{title}</h1>
       </div>
@@ -122,6 +138,7 @@ export function Dialog({
   title,
   actions,
   initialFocus,
+  presentation = "fullscreen",
   onClose,
   children,
 }: {
@@ -136,38 +153,59 @@ export function Dialog({
    * 焦点却在 ✕ 上。
    */
   initialFocus?: string;
+  presentation?: "fullscreen" | "sheet";
   onClose: () => void;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement | null>(null);
+  const { dirty, reset } = useFormDrafts(ref, presentation === "fullscreen");
+  const [discard, setDiscard] = useState(false);
+  const requestClose = () => {
+    if (dirty) setDiscard(true);
+    else ref.current?.close();
+  };
 
   useEffect(() => {
     const node = ref.current;
-    if (!node || node.open) return;
-    node.showModal();
-    if (initialFocus) node.querySelector<HTMLElement>(initialFocus)?.focus();
+    if (!node) return;
+    const previous = document.activeElement;
+    if (!node.open) node.showModal();
+    const unlock = lockOverlayScroll();
+    if (initialFocus && !window.matchMedia?.("(pointer: coarse)").matches) node.querySelector<HTMLElement>(initialFocus)?.focus();
+    return () => {
+      unlock();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
   }, [initialFocus]);
 
   return (
     <dialog
-      className="dialog"
+      className={`dialog dialog-${presentation}`}
       ref={ref}
       aria-label={title}
       onClose={onClose}
+      onCancel={(event) => { event.preventDefault(); requestClose(); }}
       // A backdrop click lands on the dialog element itself; anything inside
       // reports one of the children as the target.
-      onClick={(event) => { if (event.target === ref.current) ref.current?.close(); }}
+      onClick={(event) => { if (event.target === ref.current) requestClose(); }}
     >
       <header className="dialog-head">
         <h2>{title}</h2>
         <div className="dialog-head-actions">
           {actions}
-          <button className="quiet" aria-label="关闭" onClick={() => ref.current?.close()}>
+          <button className="quiet" aria-label="关闭" onClick={requestClose}>
             <X size={16} />
           </button>
         </div>
       </header>
       <div className="dialog-body">{children}</div>
+      {discard && <Dialog title="放弃尚未保存的修改？" presentation="sheet" onClose={() => setDiscard(false)}>
+        <p>关闭后，本次填写的内容将丢失。</p>
+        <div className="button-row dialog-footer">
+          <button type="button" onClick={() => setDiscard(false)}>继续编辑</button>
+          <button type="button" className="danger" onClick={() => { reset(); ref.current?.querySelectorAll("form").forEach(form => form.dispatchEvent(new CustomEvent("mediaauto:form-saved", { bubbles: true }))); ref.current?.close(); }}>放弃修改并关闭</button>
+        </div>
+      </Dialog>}
     </dialog>
   );
 }
@@ -187,7 +225,7 @@ export function useConfirm() {
   const close = () => setPending(null);
 
   const element = pending && (
-    <Dialog title={pending.title} onClose={close}>
+    <Dialog title={pending.title} presentation="sheet" onClose={close}>
       <p>{pending.message}</p>
       <div className="button-row">
         <button onClick={close}>取消</button>
@@ -276,12 +314,17 @@ export function FilterBar({
   filters?: FilterSelect[];
   children?: ReactNode;
 }) {
+  const compact = useCompactHeader();
   return (
     <div className="filter-bar">
       {search && (
         <label className="filter-search">
           <Search size={16} />
           <ImeInput
+            type="search"
+            aria-label={search.placeholder}
+            enterKeyHint="search"
+            autoComplete="off"
             value={search.value}
             placeholder={search.placeholder}
             onChange={(event) => search.onChange(event.target.value)}
@@ -289,7 +332,7 @@ export function FilterBar({
         </label>
       )}
       {children}
-      {filters.length > FOLD_AFTER
+      {filters.length > 0 && (compact || filters.length > FOLD_AFTER)
         ? <MoreFilters filters={filters} />
         : filters.map((filter) => <FilterField key={filter.key} filter={filter} />)}
     </div>
@@ -314,6 +357,9 @@ function FilterField({ filter }: { filter: FilterSelect }) {
  */
 function MoreFilters({ filters }: { filters: FilterSelect[] }) {
   const [open, setOpen] = useState(false);
+  const compact = useCompactHeader();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [draft, setDraft] = useState<Record<string, string>>({});
   const box = useRef<HTMLDivElement | null>(null);
   const active = filters.filter((filter) => filter.value !== (filter.options[0]?.[0] ?? ""));
 
@@ -341,12 +387,19 @@ function MoreFilters({ filters }: { filters: FilterSelect[] }) {
         className={active.length ? "subtle" : undefined}
         aria-expanded={open}
         aria-haspopup="dialog"
-        onClick={() => setOpen(!open)}
+        ref={trigger}
+        onClick={() => { setDraft(Object.fromEntries(filters.map(filter => [filter.key, filter.value]))); setOpen(!open); }}
       >
         <SlidersHorizontal size={16} />
         更多筛选{active.length ? `（${active.length}）` : ""}
       </button>
-      {open && (
+      {open && compact ? <Dialog title="筛选" presentation="sheet" onClose={() => { setOpen(false); trigger.current?.focus(); }}>
+        <div className="filter-sheet-fields">{filters.map(filter => <label key={filter.key}><span>{filter.label}</span><FilterField filter={{ ...filter, value: draft[filter.key] ?? filter.value, onChange: value => setDraft(current => ({ ...current, [filter.key]: value })) }} /></label>)}</div>
+        <div className="button-row dialog-footer">
+          <button type="button" onClick={() => setDraft(Object.fromEntries(filters.map(filter => [filter.key, filter.options[0]?.[0] ?? ""])))}>重置</button>
+          <button type="button" className="primary" onClick={() => { filters.forEach(filter => { const value = draft[filter.key] ?? filter.value; if (value !== filter.value) filter.onChange(value); }); setOpen(false); trigger.current?.focus(); }}>查看结果</button>
+        </div>
+      </Dialog> : open && (
         <div className="more-filters-panel" role="group" aria-label="更多筛选">
           {filters.map((filter) => (
             <label key={filter.key}>
@@ -390,6 +443,7 @@ export function MoreMenu({
   // 里摘出去（否则名字会变成「归档 停止派新任务，……」），aria-describedby 再把
   // 同一段文字作为说明交回给读屏。
   const hintId = useId();
+  const compact = useCompactHeader();
 
   useEffect(() => {
     if (!open) return;
@@ -424,7 +478,7 @@ export function MoreMenu({
       <button aria-expanded={open} aria-haspopup="menu" aria-label={label} onClick={() => setOpen(!open)}>
         <MoreHorizontal size={16} />
       </button>
-      {open && (
+      {open && compact ? <Dialog title={label} presentation="sheet" onClose={() => setOpen(false)}><div className="action-sheet" role="menu">{items.map(item => <button key={item.key} type="button" role="menuitem" className={item.danger ? "danger" : undefined} disabled={item.disabled} onClick={() => { setOpen(false); item.onSelect(); }}>{item.icon}<span>{item.label}{item.hint && <small>{item.hint}</small>}</span></button>)}</div></Dialog> : open && (
         <div
           className={`more-menu-list${items.some((item) => item.hint) ? " has-hints" : ""}`}
           role="menu"
@@ -550,7 +604,7 @@ export function Loading({ children }: { children?: ReactNode }) {
 
 export function ErrorState({ error }: { error: unknown }) {
   return (
-    <div className="empty error">
+    <div className="empty error" role="alert">
       {error instanceof Error ? error.message : "加载失败"}
     </div>
   );

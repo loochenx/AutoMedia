@@ -1,8 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, type HeaderAction, Loading, PageHeader } from "../components/UI";
-import { useActionFeedback } from "../hooks";
+import { useUnsavedChanges } from "../contexts/NavigationContext";
+import { useActionFeedback, useCompactHeader } from "../hooks";
 import { mediaTypeLabel } from "../uiLabels";
 import { detailUrl, listUrl } from "./detailNav";
 
@@ -20,6 +22,11 @@ type TmdbDiscoveryDetail = {
   rating?: number | null;
   runtime?: number | null;
   genres: string[];
+  seasons?: Array<{
+    season: number;
+    episodeCount: number;
+    name?: string | null;
+  }>;
   subscribed: boolean;
   subscriptionId?: string | null;
   inLibrary: boolean;
@@ -48,19 +55,49 @@ export function TmdbDetailPage() {
   const navigate = useNavigate();
   const client = useQueryClient();
   const action = useActionFeedback();
+  const compact = useCompactHeader();
+  const submitting = useRef(false);
+  const [selectedSeason, setSelectedSeason] = useState<number | null>(null);
+  const [startEpisode, setStartEpisode] = useState("1");
   const kind = mediaType === "movie" ? "movie" : "tv";
   // 从搜索结果进来的占绝大多数，退回去要回到那一屏结果而不是列表；地址里的
   // "discover" 和 "q" 一起带着当时那一屏，说清楚回哪儿就行。
-  const back = (
-    <DetailBackLink to={listUrl("/subscriptions", params)}>
-      {params.get("discover") === "1" ? "返回搜索结果" : "返回订阅"}
-    </DetailBackLink>
-  );
+  const fromAdd = params.get("discover") === "1";
+  const addParams = new URLSearchParams();
+  const returnKeyword = params.get("q");
+  const returnKind = params.get("kind");
+  if (returnKeyword) addParams.set("q", returnKeyword);
+  if (returnKind) addParams.set("kind", returnKind);
+  const addQuery = addParams.toString();
+  const backUrl = fromAdd
+    ? `/subscriptions/add${addQuery ? `?${addQuery}` : ""}`
+    : listUrl("/subscriptions", params);
+  const back = <DetailBackLink to={backUrl}>{fromAdd ? "返回搜索结果" : "返回订阅"}</DetailBackLink>;
   const detail = useQuery({
     queryKey: ["discover-detail", kind, tmdbId],
     queryFn: () => api<TmdbDiscoveryDetail>(`/api/v1/discovery/${kind}/${tmdbId}`),
     enabled: Boolean(tmdbId),
   });
+
+  const seasonOptions = kind === "tv"
+    ? (detail.data?.seasons || []).filter((item) => item.season > 0)
+    : [];
+  const defaultSeason = kind === "tv"
+    ? (seasonOptions.find((item) => item.season === 1)?.season ?? seasonOptions[0]?.season ?? 1)
+    : null;
+
+  useEffect(() => {
+    setSelectedSeason(defaultSeason);
+    setStartEpisode("1");
+  }, [defaultSeason, kind, tmdbId]);
+
+  const parsedStartEpisode = Number(startEpisode);
+  const validStartEpisode = Number.isInteger(parsedStartEpisode) && parsedStartEpisode >= 1;
+  const normalizedStartEpisode = validStartEpisode ? parsedStartEpisode : 1;
+  const { markSaved } = useUnsavedChanges(
+    kind === "tv" && selectedSeason !== null
+      && (selectedSeason !== defaultSeason || startEpisode !== "1"),
+  );
 
   if (detail.isLoading) return <>{back}<Loading /></>;
   if (detail.error) return <>{back}<ErrorState error={detail.error} /></>;
@@ -80,41 +117,102 @@ export function TmdbDetailPage() {
     key: "subscribe",
     label: "创建订阅",
     primary: true,
-    disabled: action.busy,
-    onSelect: () => void action.run(async () => {
-      const result = await post<SubscriptionCreateResult>("/api/v1/subscriptions", {
-        title: media.title || media.name,
-        originalTitle: media.originalTitle,
-        tmdbId: Number(media.tmdbId || tmdbId),
-        kind,
-        season: media.season || 1,
-        posterPath: media.posterPath,
-        releaseDate: media.releaseDate,
-        firstAirDate: media.firstAirDate,
-      });
-      await client.invalidateQueries({ queryKey: ["subscriptions"] });
-      await client.invalidateQueries({ queryKey: ["discover"] });
-      // 订完就该看这条订阅在做什么，而不是退回结果墙再找一遍。
-      if (result?.id) navigate(detailUrl("/subscriptions", result.id, params), { replace: true });
-      return result;
-    }, "订阅已创建"),
+    disabled: action.busy || (kind === "tv" && !validStartEpisode),
+    onSelect: () => {
+      if (submitting.current) return;
+      submitting.current = true;
+      void action.run(async () => {
+        try {
+          const result = await post<SubscriptionCreateResult>("/api/v1/subscriptions", {
+            title: media.title || media.name,
+            originalTitle: media.originalTitle,
+            tmdbId: Number(media.tmdbId || tmdbId),
+            kind,
+            ...(kind === "movie"
+              ? { season: null }
+              : { season: selectedSeason ?? defaultSeason, startEpisode: normalizedStartEpisode }),
+            posterPath: media.posterPath,
+            releaseDate: media.releaseDate,
+            firstAirDate: media.firstAirDate,
+          });
+          await client.invalidateQueries({ queryKey: ["subscriptions"] });
+          await client.invalidateQueries({ queryKey: ["discover"] });
+          // 先解除离开拦截，再进入刚创建的订阅详情。
+          if (result?.id) {
+            markSaved();
+            navigate(detailUrl("/subscriptions", result.id, params), { replace: true });
+          }
+          return result;
+        } finally {
+          submitting.current = false;
+        }
+      }, "订阅已创建");
+    },
   }];
 
   return (
     <>
       {back}
-      <PageHeader title={media.title || media.name || "媒体详情"} actions={actions} />
+      <PageHeader title={media.title || media.name || "媒体详情"} actions={compact && !subscribed ? [] : actions} />
       <ActionNotice feedback={action.feedback} />
-      <div className="detail-stack">
+      <div className="detail-stack tmdb-subscription-detail">
+        {fromAdd && !subscribed && (
+          <ol className="subscription-flow-steps" aria-label="添加订阅步骤">
+            <li>搜索</li>
+            <li>选择内容</li>
+            <li className="is-active">确认订阅</li>
+          </ol>
+        )}
         <p>{media.overview || "暂无简介"}</p>
+        {!subscribed && kind === "tv" && (
+          <section className="subscription-confirmation" aria-labelledby="subscription-confirmation-title">
+            <h2 id="subscription-confirmation-title">确认订阅范围</h2>
+            <div className="subscription-season-fields">
+              <label>
+                订阅季
+                <select
+                  aria-label="订阅季"
+                  value={selectedSeason ?? defaultSeason ?? 1}
+                  onChange={(event) => setSelectedSeason(Number(event.target.value))}
+                >
+                  {(seasonOptions.length
+                    ? seasonOptions
+                    : [{ season: 1, episodeCount: 0, name: "第 1 季" }]
+                  ).map((item) => (
+                    <option key={item.season} value={item.season}>
+                      {item.name || `第 ${item.season} 季`}
+                      {item.episodeCount > 0 ? ` · ${item.episodeCount} 集` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                从第几集开始
+                <input
+                  aria-label="起始集数"
+                  aria-invalid={!validStartEpisode || undefined}
+                  aria-describedby={!validStartEpisode ? "subscription-start-error" : undefined}
+                  type="number"
+                  min="1"
+                  inputMode="numeric"
+                  value={startEpisode}
+                  onChange={(event) => setStartEpisode(event.target.value)}
+                />
+                {!validStartEpisode && <span id="subscription-start-error" className="form-error" role="alert">请输入大于或等于 1 的整数</span>}
+              </label>
+            </div>
+          </section>
+        )}
         <dl className="detail-grid">
           <dt>类型</dt><dd>{mediaTypeLabel(kind)}</dd>
           <dt>TMDB ID</dt><dd>{media.tmdbId || tmdbId}</dd>
           <dt>首播</dt><dd>{media.firstAirDate || media.releaseDate || "—"}</dd>
+          {media.genres?.length ? <><dt>类型标签</dt><dd>{media.genres.join("、")}</dd></> : null}
           <dt>媒体库</dt><dd>{media.inLibrary ? "已入库" : "未入库"}</dd>
           <dt>订阅</dt><dd>{subscribed ? "已订阅" : "未订阅"}</dd>
         </dl>
       </div>
+      {compact && !subscribed && <div className="subscription-create-footer">{actions.map(action => <button type="button" key={action.key} className="primary" disabled={action.disabled} onClick={action.onSelect}>{action.label}</button>)}</div>}
     </>
   );
 }

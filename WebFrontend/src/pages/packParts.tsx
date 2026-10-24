@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading, Status } from "../components/UI";
@@ -137,7 +137,7 @@ export function PackFillDialog({
   });
 
   const preview = scan.data?.preview;
-  const rows: PackRow[] = preview?.rows || [];
+  const rows = useMemo(() => preview?.rows || [], [preview?.rows]);
   const backLabel = onRestart?.label || "换个链接";
   const restart = () => {
     if (onRestart) return onRestart.run();
@@ -204,8 +204,7 @@ export function PackFillDialog({
         {/* 访问码本来就能从链接里解出来（password / pwd / code / receive_code / p
             五个参数和 #password= 片段都认），但没人说过，于是看着像得先手工拆开。 */}
         <p className="form-hint">
-          带访问码的链接整条贴进来就行。只读这个分享里的文件名，对上还在等待资源的集；
-          确认之前不会转存，也不会写进资源库。
+          粘贴完整链接及访问码。预览仅匹配待补集，确认前不转存、不写入资源库。
         </p>
         <div className="pack-foot">
           <button

@@ -1074,18 +1074,17 @@ class Database:
         logger.info("Database migrations check complete.")
 
 
-
 # Repositories live in app.repositories. They are re-exported here so existing
 # ``from app.db import CloudDriveRepo`` call sites keep working. The import sits
 # at the bottom because app.repositories imports Database from this module.
 from app.repositories import (  # noqa: E402
     CloudDriveRepo,
-    MediaServerRepo,
+
     StrmOrphanRepo,
     SubscriptionRepo,
 )
 
 __all__ = [
-    "Database", "CloudDriveRepo", "MediaServerRepo", "SubscriptionRepo",
+    "Database", "CloudDriveRepo", "SubscriptionRepo",
     "StrmOrphanRepo",
 ]

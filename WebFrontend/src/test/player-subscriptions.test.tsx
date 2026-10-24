@@ -1,0 +1,59 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { PlayerSubscriptionSettings } from "../pages/PlayerSubscriptionSettings";
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+function setup(enabled = false, failSave = false) {
+  let state = { name: "mediaauto", username: "luochen", enabled, allowRemove: enabled, tokenLifetimeDays: 30 };
+  const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "PUT") {
+      if (failSave) return new Response(JSON.stringify({ detail: "保存失败" }), { status: 503, headers: { "Content-Type": "application/json" } });
+      state = { ...state, ...JSON.parse(String(init.body)) };
+    }
+    return new Response(JSON.stringify(state), { headers: { "Content-Type": "application/json" } });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <PlayerSubscriptionSettings />
+  </QueryClientProvider>);
+  return fetcher;
+}
+
+it("展示已确定的连接信息，关闭入口时不能开启移除", async () => {
+  setup();
+  expect(await screen.findByDisplayValue("mediaauto")).toBeInTheDocument();
+  expect(screen.getByDisplayValue("luochen")).toBeInTheDocument();
+  expect(screen.getByRole("switch", { name: "允许播放器取消订阅" })).toBeDisabled();
+  expect(screen.getByText(/显示所有正在启用的订阅，包括从管理端添加/)).toBeInTheDocument();
+  expect(screen.getByText(/取消会同时停止 MediaAuto 中对应的订阅，已入库文件保留/)).toBeInTheDocument();
+  expect(screen.getByText(/密码与 MediaAuto 登录密码相同/)).toBeInTheDocument();
+  expect(screen.queryByLabelText("密码")).not.toBeInTheDocument();
+});
+
+it("停用同时关闭同步移除，并以服务端返回值刷新界面", async () => {
+  const fetcher = setup(true);
+  fireEvent.click(await screen.findByRole("switch", { name: "启用播放器订阅" }));
+  await waitFor(() => expect(screen.getByRole("switch", { name: "启用播放器订阅" })).not.toBeChecked());
+  expect(screen.getByRole("switch", { name: "允许播放器取消订阅" })).not.toBeChecked();
+  const call = fetcher.mock.calls.find(([, init]) => init?.method === "PUT");
+  expect(JSON.parse(String(call?.[1]?.body))).toEqual({ enabled: false, allowRemove: false });
+});
+
+it("保存失败保留当前开关并显示错误", async () => {
+  setup(false, true);
+  fireEvent.click(await screen.findByRole("switch", { name: "启用播放器订阅" }));
+  expect(await screen.findByText("保存失败")).toBeInTheDocument();
+  expect(screen.getByRole("switch", { name: "启用播放器订阅" })).not.toBeChecked();
+});
+
+it("撤销登录需确认且不发送订阅删除请求", async () => {
+  const fetcher = setup(true);
+  fireEvent.click(await screen.findByRole("button", { name: "断开所有播放器登录" }));
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "断开登录" }));
+  expect(await screen.findByText("播放器登录已断开")).toBeInTheDocument();
+  const call = fetcher.mock.calls.find(([, init]) => init?.method === "DELETE");
+  expect(call?.[0]).toBe("/api/v1/player-subscriptions/sessions");
+});

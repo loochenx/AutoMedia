@@ -19,13 +19,15 @@ ACTIVE_STATES = {
 }
 TERMINAL_STATES = {"succeeded", "failed", "cancelled"}
 MODULES = ("media", "resources", "sync", "system")
-FUNCTIONS = ("search", "transfer", "organize", "strm", "emby", "sync", "system")
+FUNCTIONS = ("search", "transfer", "organize", "strm", "delivery", "sync", "system")
 LANES = ("system", "resources", "sync")
 LANE_KINDS = {
     "system": {
-        "subscription_reconcile", "subscription_restart", "batch_retry",
+        "subscription_reconcile", "subscription_restart", "batch_retry", "runtime_maintenance",
         "strm_rebuild", "strm_generate", "metadata_scrape", "temp_organize",
-        "series_status",
+        "temp_import_preview", "temp_import_apply", "temp_import_run",
+        "series_status", "asset_root_register", "asset_inventory_scan",
+        "strm_video_sizes", "strm_video_size_maintain",
     },
     "resources": {
         "resource_prewarm", "subscription_resource_refresh", "pansou_search",
@@ -33,15 +35,16 @@ LANE_KINDS = {
         "season_alias_probe",
     },
     "sync": {
-        "emby_sync", "telegram_sync", "telegram_recent_index",
+        "telegram_sync", "telegram_recent_index",
         "telegram_access_code_backfill", "telegram_access_code_reconcile",
-        "telegram_index_clear",
+        "telegram_index_clear", "presentation_observe",
     },
 }
 # Telegram can occasionally wait indefinitely while Telethon reconnects.  A
-# bounded child operation is required because JobCenter intentionally has one
-# worker; otherwise a single channel blocks Emby sync and subscription
-# reconciliation behind it.
+# bounded idle period is required because JobCenter intentionally has one
+# worker; otherwise a disconnected channel blocks asset scanning and subscription
+# reconciliation behind it. A busy channel can legitimately take longer than
+# two minutes to finish 5000 messages, so each progress report resets the timer.
 TELEGRAM_SYNC_TIMEOUT_SECONDS = 120
 # 连不上 Telegram 属于「暂时失败」，子作业会带着退避一直挂着 pending，父作业跟着
 # 一路 defer——代理一旦断掉，队列里就永远躺着几个「等待中」的作业，谁也不会失败，
@@ -70,7 +73,7 @@ FUNCTION_LABELS = {
     "transfer": "转存",
     "organize": "整理",
     "strm": "STRM",
-    "emby": "Emby 入库",
+    "delivery": "资产交付",
     "sync": "同步与索引",
     "system": "系统作业",
 }
@@ -102,8 +105,8 @@ PIPELINE_STAGE_INDEX = {
     "organizing": 7,
     "pending_strm": 8,
     "generating_strm": 9,
-    "pending_emby": 10,
-    "awaiting_emby": 11,
+    "pending_delivery": 10,
+    "awaiting_delivery": 11,
     "completed": 12,
     "adopted": 12,
 }
@@ -119,10 +122,10 @@ PIPELINE_FUNCTIONS = {
     "organizing": "organize",
     "pending_strm": "strm",
     "generating_strm": "strm",
-    "pending_emby": "emby",
-    "awaiting_emby": "emby",
-    "completed": "emby",
-    "adopted": "emby",
+    "pending_delivery": "delivery",
+    "awaiting_delivery": "delivery",
+    "completed": "delivery",
+    "adopted": "delivery",
 }
 
 STAGE_FUNCTIONS = {
@@ -131,11 +134,16 @@ STAGE_FUNCTIONS = {
     "transfer": "transfer", "transferring": "transfer", "pending_transfer": "transfer",
     "organize": "organize", "organizing": "organize", "pending_organize": "organize",
     "strm": "strm", "generating_strm": "strm", "pending_strm": "strm",
-    "emby": "emby", "awaiting_emby": "emby", "pending_emby": "emby",
+    "delivery": "delivery", "awaiting_delivery": "delivery", "pending_delivery": "delivery",
 }
 
 PIPELINE_STATE_SQL = """
 CASE
+  -- The durable hold is intentionally independent from the pipeline state:
+  -- recovery needs that state unchanged, while people need to see attention.
+  WHEN delivery_hold_reason IS NOT NULL
+       AND COALESCE(completion_policy, '') NOT IN ('legacy_emby', 'legacy_dual')
+       AND state NOT IN ('completed', 'adopted', 'cancelled') THEN 'waiting_user'
   WHEN state = 'failed' THEN 'failed'
   -- 终态先判。走到头的任务身上常留着上一轮排期的 next_run_at，谁也不会去清它；
   -- 把 next_run_at 的分支放在前面，已入库的一集就会被报成「等待重试」。
@@ -152,7 +160,7 @@ CASE
   -- 存的一集会被报成「等待重试」，界面上看起来像出了错，其实一次失败都没有。
   WHEN state IN (
     'searching', 'transferring', 'organizing',
-    'generating_strm', 'awaiting_emby'
+    'generating_strm', 'awaiting_delivery'
   ) OR lease_until IS NOT NULL THEN 'running'
   -- 剩下带 next_run_at 的才是真退避：pending_transfer 上那条「PanSou 链接检测
   -- 暂时不可用，将在缓存过期后重试」就是这一档。
@@ -164,16 +172,16 @@ END
 PIPELINE_FUNCTION_SQL = """
 CASE
   -- An adopted task did reach the library, just not by its own hand.
-  WHEN state IN ('completed', 'adopted') THEN 'emby'
+  WHEN state IN ('completed', 'adopted') THEN 'delivery'
   WHEN state = 'failed' AND failure_stage IN ('transfer', 'transferring', 'pending_transfer') THEN 'transfer'
   WHEN state = 'failed' AND failure_stage IN ('organize', 'organizing', 'pending_organize') THEN 'organize'
   WHEN state = 'failed' AND failure_stage IN ('strm', 'generating_strm', 'pending_strm') THEN 'strm'
-  WHEN state = 'failed' AND failure_stage IN ('emby', 'awaiting_emby', 'pending_emby') THEN 'emby'
+  WHEN state = 'failed' AND failure_stage IN ('delivery', 'awaiting_delivery', 'pending_delivery') THEN 'delivery'
   WHEN state = 'failed' AND failure_stage IN ('search', 'searching', 'pending_search', 'reconcile') THEN 'search'
   WHEN state = 'cancelled' AND last_event_stage IN ('transfer', 'transferring') THEN 'transfer'
   WHEN state = 'cancelled' AND last_event_stage IN ('organize', 'organizing') THEN 'organize'
   WHEN state = 'cancelled' AND last_event_stage IN ('strm', 'generating_strm') THEN 'strm'
-  WHEN state = 'cancelled' AND last_event_stage IN ('emby', 'awaiting_emby') THEN 'emby'
+  WHEN state = 'cancelled' AND last_event_stage IN ('delivery', 'awaiting_delivery') THEN 'delivery'
   WHEN state = 'cancelled' AND last_event_stage IN ('search', 'searching', 'reconcile') THEN 'search'
   WHEN state = 'failed' OR state = 'cancelled' THEN 'search'
   ELSE CASE state
@@ -183,8 +191,8 @@ CASE
     WHEN 'organizing' THEN 'organize'
     WHEN 'pending_strm' THEN 'strm'
     WHEN 'generating_strm' THEN 'strm'
-    WHEN 'pending_emby' THEN 'emby'
-    WHEN 'awaiting_emby' THEN 'emby'
+    WHEN 'pending_delivery' THEN 'delivery'
+    WHEN 'awaiting_delivery' THEN 'delivery'
     ELSE 'search'
   END
 END
@@ -205,7 +213,6 @@ def _safe(value: Any) -> Optional[str]:
     return redact_sensitive(str(value))[:2000]
 
 
-
 class _CancelledAtCheckpoint(Exception):
     pass
 
@@ -218,4 +225,3 @@ class _JobExecutionError(RuntimeError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
-

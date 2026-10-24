@@ -1,0 +1,554 @@
+.temp-import-hero, .temp-import-row-head, .temp-import-pages { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); }
+
+.temp-import-hero h2 { margin: 0; }
+
+.temp-import-counts, .temp-import-filters { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+
+.temp-import-counts span { padding: var(--s-2) var(--s-3); border-radius: var(--r-1); background: var(--surface-2); }
+
+.temp-import-filters { margin: var(--s-4) 0; }
+
+.temp-import-filters button.active { background: var(--accent); color: white; }
+
+.temp-import-row { padding: var(--s-4) 0; border-top: 1px solid var(--line); }
+
+.temp-import-row:first-child { border-top: 0; }
+
+.temp-import-row-head p { margin: var(--s-2) 0 0; }
+
+.temp-import-detail { display: grid; gap: var(--s-4); padding-top: var(--s-4); }
+
+.temp-import-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: var(--s-3); }
+
+.temp-import-fields label, .temp-import-file-controls label { display: grid; gap: var(--s-2); font-size: var(--fs-1); }
+
+.temp-import-fields input, .temp-import-fields select, .temp-import-file-controls input { width: 100%; min-width: 0; }
+
+.temp-import-files { display: grid; gap: var(--s-2); }
+
+.temp-import-file { padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-1); overflow-wrap: anywhere; }
+
+.temp-import-file p { margin: var(--s-2) 0; }
+
+.temp-import-file-controls { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s-3); }
+
+.temp-import-file-controls input:not([type="checkbox"]) { max-width: 90px; }
+
+.temp-import-conflict { padding: var(--s-4); border: 1px solid var(--warning); border-radius: var(--r-1); overflow-wrap: anywhere; }
+
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--s-4); margin: 0 0 var(--s-5); }
+
+.stat { position: relative; padding: var(--s-5); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); }
+
+.stat-label { display: block; color: var(--muted); font-size: var(--fs-2); }
+
+.stat strong { display: block; margin-top: var(--s-3); font-size: var(--fs-6); }
+
+.stat small { display: block; margin-top: var(--s-2); color: var(--muted-2); font-size: var(--fs-2); }
+
+/* Dim on purpose: the icon is there to make a row of four cards scannable, not
+   to compete with the number. Tone stays on the number alone. */
+.stat-icon { position: absolute; top: 15px; right: 15px; display: grid; color: var(--muted); opacity: .5; }
+
+.stat:has(.stat-icon) .stat-label { padding-right: var(--s-6); }
+
+.stat.danger strong { color: var(--danger); }
+
+.stat.warning strong { color: var(--warning); }
+
+.stat.success strong { color: var(--success); }
+
+/* align-items: start——两块面板内容多少不一样，拉成等高只会在短的那块
+   底下留一大片空白，看着像是漏渲染了。 */
+.two-column { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--s-5); }
+
+.priority-strip { display: flex; align-items: center; gap: var(--s-4); margin-bottom: var(--s-5); padding: var(--s-5) var(--s-5); border: 1px solid var(--danger-line); border-radius: var(--r-2); background: var(--danger-bg); color: var(--danger-fg-2); }
+
+.priority-strip div { flex: 1; }
+
+.priority-strip p { margin: var(--s-1) 0 0; font-size: var(--fs-3); }
+
+/* 115 卡片的操作比别处多：状态、扫码、两个检查、一个溢出菜单。挤在 .list-row 的
+   单行 flex 里会被压到按不动，中文标签甚至竖排，所以身份与状态占一行、操作独占下一行。 */
+.drive-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--s-4) var(--s-5); }
+
+.drive-identity { min-width: 0; }
+
+.drive-row > .status { justify-self: end; }
+
+.drive-actions { display: flex; grid-column: 1 / -1; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s-3); }
+
+.drive-credential { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
+
+.drive-credential select { width: auto; min-width: 108px; }
+
+/* 二维码有 220px 宽，扫码期间让整个凭证块独占一行，别把其余按钮挤走。 */
+.drive-credential.scanning { flex: 1 1 100%; justify-content: flex-start; }
+
+.drive-credential .qr-login { flex-basis: 100%; }
+
+.status { display: inline-flex; width: max-content; align-items: center; white-space: nowrap; padding: var(--s-2) var(--s-3); border-radius: var(--r-pill); color: var(--text-2); background: var(--raised); font-size: var(--fs-1); font-weight: 700; }
+
+.status-ok, .status-complete, .status-completed, .status-succeeded, .status-ended, .status-subscribed_done { color: var(--success-fg); background: var(--success-bg); }
+
+.status-failed, .status-error, .status-permanent_invalid, .status-ERROR { color: var(--danger-fg-2); background: var(--danger-bg-2); }
+
+/* waiting_resource 故意不列在下面任何一条里：它既不是警告也不是错误，
+   就用 .status 的中性灰。等的是资源入库，不是等人来救。 */
+.status-warning, .status-waiting_user, .status-awaiting_selection, .status-partial, .status-missing, .status-WARNING { color: var(--warning-fg); background: var(--warning-bg); }
+
+.status-running, .status-searching, .status-transferring, .status-subscribed { color: var(--accent-fg-2); background: var(--accent-2); }
+
+/* 结果区下面那条通往 TMDB 的出口。它是一句话里的一个词而不是一颗按钮——这一页
+   的主角是我已经订的那些，去找新的只是句尾的转折。 */
+.discover-hint { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-2); margin: var(--s-6) 0 0; color: var(--muted-2); font-size: var(--fs-2); }
+
+.discover-hint button { min-height: 0; padding: 0; color: var(--accent-fg); border: 0; background: transparent; font-size: var(--fs-2); text-decoration: underline; text-underline-offset: 3px; }
+
+@media (hover: hover) and (pointer: fine) {
+.discover-hint button:hover { color: var(--text); border: 0; background: transparent; }
+}
+
+.poster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: var(--s-5); }
+
+.poster-card { display: block; height: auto; padding: 0; text-align: left; border: 0; background: transparent; }
+
+@media (hover: hover) and (pointer: fine) {
+.poster-card:hover { background: transparent; }
+}
+
+.poster { position: relative; aspect-ratio: 2/3; margin-bottom: var(--s-4); overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface-2); }
+
+.poster-image { display: grid; width: 100%; height: 100%; place-items: center; }
+
+.poster-image img { width: 100%; height: 100%; object-fit: cover; }
+
+.poster-placeholder { display: grid; gap: var(--s-3); place-items: center; color: var(--muted); font-size: var(--fs-2); text-align: center; }
+
+.poster > span:not(.status) { display: grid; height: 100%; place-items: center; color: var(--muted); font-size: var(--fs-2); }
+
+/* 角标可能同时有两个，纵向堆在右上角；单个时视觉位置和以前一致。 */
+.poster-badges { position: absolute; top: 8px; right: 8px; display: flex; flex-direction: column; align-items: flex-end; gap: var(--s-2); max-width: calc(100% - 16px); }
+
+.poster-badges .status { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+
+.poster-card > strong, .poster-card > span { padding: 0 var(--s-2); }
+
+.poster-card > strong { display: -webkit-box; overflow: hidden; font-size: var(--fs-3); line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+
+.poster-card > span { display: block; margin-top: var(--s-2); color: var(--muted); font-size: var(--fs-2); }
+
+.media-list, .job-list { display: grid; gap: var(--s-3); }
+
+.media-row { display: flex; align-items: center; min-height: 72px; padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); }
+
+button.media-row { width: 100%; color: inherit; text-align: left; }
+
+.media-thumb { display: grid; flex: 0 0 44px; width: 44px; height: 54px; overflow: hidden; place-items: center; margin-right: var(--s-4); border-radius: var(--r-1); color: var(--muted-2); background: var(--raised); font-size: var(--fs-1); }
+
+.media-main { display: grid; flex: 1; grid-template-columns: minmax(180px, 1fr) auto auto auto; align-items: center; gap: var(--s-5); }
+
+.media-main p { margin: var(--s-2) 0 0; color: var(--muted); font-size: var(--fs-3); }
+
+.episode-progress { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.episode-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
+
+/* 两套编号并排。集号是答案，「别名：S03E49」是它为什么对得上，
+   轻一档摆在底下。 */
+.episode-alias { font-size: var(--fs-2); font-variant-numeric: tabular-nums; }
+
+.episode-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-1); }
+
+.episode-actions button { padding: var(--s-2) var(--s-3); font-size: var(--fs-1); }
+
+/* 配置中心的目录竖着排：九个分区横着放在 390pt 上必定溢出，而横向溢出是没
+   有提示的——上一版第 4 项只露出一个「T」，第 5 项根本不存在。 */
+.config-layout { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: var(--s-6); align-items: start; }
+
+/* 这条规则必须带上 .config-nav：下面那条 .config-nav button 是 (0,1,1)，
+   比裸类名高一级，而媒体查询不加权重——上一版把边框、底色和 space-between
+   写在 (0,1,0) 的 .config-nav-toggle 上，整条被通用按钮规则吃掉，手机上
+   展开目录的唯一入口就渲染成了一行灰字。 */
+.config-nav .config-nav-toggle { display: none; align-items: center; justify-content: space-between; width: 100%; min-height: 44px; padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); background: var(--raised); color: var(--text); font-size: var(--fs-3); font-weight: 600; text-align: left; }
+
+.config-nav .config-nav-toggle svg { flex: none; transition: transform 160ms ease; }
+
+.config-nav.open .config-nav-toggle svg { transform: rotate(180deg); }
+
+.config-nav-list { display: grid; gap: var(--s-2); }
+
+.config-nav section { display: grid; gap: var(--s-1); }
+
+.config-nav section + section { margin-top: var(--s-5); }
+
+.config-nav p { margin: 0 0 var(--s-2); padding-left: var(--s-3); color: var(--muted-2); font-size: var(--fs-1); letter-spacing: 0.08em; }
+
+.config-nav button { justify-content: flex-start; width: 100%; padding: var(--s-3); border: 0; background: transparent; color: var(--muted); font-size: var(--fs-3); text-align: left; }
+
+@media (hover: hover) and (pointer: fine) {
+.config-nav button:hover { background: var(--well); color: var(--text-2); }
+}
+
+@media (hover: hover) and (pointer: fine) {
+.config-nav .config-nav-toggle:hover { background: var(--surface-2); }
+}
+
+.config-nav button.active { background: var(--raised); color: var(--text); font-weight: 600; }
+
+.config-panel { min-width: 0; }
+
+/* 四段固定分类，等宽铺满。以前这排按钮会横向滚动，是因为每个按钮下面那行
+   「N 运行 · N 人工 · N 失败」比标签长得多，撑着 min-width: max-content。 */
+/* 任务中心的两个页签是外面那一层，所以画成下划线，而不是再来一组和状态分段
+   一模一样的胶囊——同一种控件套两层，层级就读不出来了（配置中心正是栽在
+   这上面）。 */
+.view-tabs { display: flex; gap: var(--s-5); margin-bottom: var(--s-4); border-bottom: 1px solid var(--line); }
+
+.view-tabs button { padding: var(--s-3) var(--s-1); border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); font-size: var(--fs-3); }
+
+.view-tabs button.active { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
+
+/* 从某个作业跳过来时，日志只剩它跑的那几分钟——这条得说出来，否则会被读成
+   「系统这段时间只说了这么点话」。 */
+.log-window { display: flex; align-items: center; gap: var(--s-3); margin: 0 0 var(--s-4); padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--well); color: var(--muted-2); font-size: var(--fs-2); }
+
+.log-window button { margin-left: auto; gap: var(--s-2); }
+
+.module-tabs { display: flex; gap: var(--s-2); margin-bottom: var(--s-4); padding: var(--s-2); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--well); }
+
+.module-tabs button { min-width: 0; flex: 1; gap: var(--s-3); border: 0; background: transparent; }
+
+.module-tabs button.active, .tabs button.active { background: var(--raised); box-shadow: 0 1px 4px var(--shadow-1); }
+
+.module-tabs b { color: var(--muted); font-size: var(--fs-2); font-weight: 600; }
+
+.module-tabs button.active b { color: var(--text); }
+
+.job-chips { display: flex; flex-wrap: wrap; gap: var(--s-3); margin-bottom: var(--s-5); }
+
+.job-chips button { min-height: 28px; padding: 0 var(--s-4); color: var(--muted); border-radius: var(--r-pill); background: transparent; font-size: var(--fs-2); }
+
+.job-chips button.active { color: var(--text); border-color: var(--line-strong); background: var(--raised); }
+
+/* 只在真的排不动时出现，所以可以用整行警告色——它不再是常驻装饰。 */
+.queue-alert { display: flex; align-items: center; gap: var(--s-3); margin: 0 0 var(--s-5); padding: var(--s-3) var(--s-4); border: 1px solid var(--warning-line); border-radius: var(--r-2); background: var(--warning-bg-2); color: var(--warning); font-size: var(--fs-2); }
+
+.queue-alert svg { flex: none; }
+
+.job-card { display: flex; align-items: center; gap: var(--s-4); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); }
+
+.job-card-main { display: block; flex: 1; padding: 0; text-align: left; border: 0; background: transparent; }
+
+@media (hover: hover) and (pointer: fine) {
+.job-card-main:hover { background: transparent; }
+}
+
+.job-title { display: flex; align-items: center; gap: var(--s-3); }
+
+.job-card p { margin: var(--s-2) 0; color: var(--muted); font-size: var(--fs-3); }
+
+.job-actions { display: flex; gap: var(--s-3); }
+
+.job-progress-note { color: var(--muted); font-size: var(--fs-3); margin: var(--s-1) 0 0; }
+
+/* 一份 DOM。以前是一张桌面表格加一份手机卡片列表，同一条资源在页面上存在
+   两次，加一列要改两处，两处还各有一套字号——列宽换成一个变量，手机上把它
+   改成堆叠，行本身只写一遍。整行可点也是顺带修好的：桌面上以前只有标题是。 */
+.resource-list { --resource-row: 36fr 12fr 10fr 18fr 11fr 13fr; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); }
+
+.resource-head, .resource-row { display: grid; grid-template-columns: var(--resource-row); align-items: center; gap: var(--s-5); padding: var(--s-4) var(--s-5); }
+
+.resource-head { color: var(--muted-2); background: var(--well); border-bottom: 1px solid var(--line); font-size: var(--fs-1); font-weight: 600; }
+
+.resource-row { width: 100%; min-height: 68px; color: var(--text-2); background: transparent; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; font-size: var(--fs-3); text-align: left; }
+
+.resource-row:last-child { border-bottom: 0; }
+
+@media (hover: hover) and (pointer: fine) {
+.resource-row:hover { background: var(--surface-2); border-color: var(--line); }
+}
+
+.resource-row > * { min-width: 0; }
+
+.resource-row strong { display: -webkit-box; overflow: hidden; color: var(--text); font-weight: 650; line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+
+.resource-row .status { justify-self: start; }
+
+.resource-transfer { white-space: nowrap; }
+
+.resource-source { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+
+.resource-row time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.detail-stack { display: grid; gap: var(--s-5); }
+
+.detail-grid { display: grid; grid-template-columns: 120px 1fr; gap: var(--s-4); margin: 0; font-size: var(--fs-3); }
+
+.detail-grid dt { color: var(--muted); }
+
+.detail-grid dd { margin: 0; }
+
+.asset-counts { display: flex; flex-wrap: wrap; gap: var(--s-4); margin: var(--s-4) 0; }
+
+.asset-counts span { color: var(--muted); }
+
+.asset-counts strong { color: var(--text); margin-left: var(--s-2); }
+
+.asset-report .panel-head { flex-wrap: wrap; }
+
+.asset-report select { max-width: 100%; min-width: 0; }
+
+.asset-row { justify-content: space-between; gap: var(--s-4); flex-wrap: wrap; }
+
+.asset-row > div, .asset-row > span:first-child { flex: 1 1 220px; }
+
+.asset-row > div, .asset-row > span { min-width: 0; }
+
+.asset-row button, .asset-row code { flex-shrink: 0; }
+
+.asset-pager { margin-top: var(--s-4); }
+
+.asset-versions { border-top: 1px solid var(--line); margin-top: var(--s-5); padding-top: var(--s-4); }
+
+.detail-hero { padding: var(--s-5); border-radius: var(--r-2); background: var(--surface-2); }
+
+.detail-hero p { margin: var(--s-3) 0 0; color: var(--muted); }
+
+.detail-back { display: inline-flex; align-items: center; gap: var(--s-2); margin-bottom: var(--s-4); color: var(--muted); font-size: var(--fs-2); text-decoration: none; }
+
+@media (hover: hover) and (pointer: fine) {
+.detail-back:hover { color: var(--text); }
+}
+
+.job-failure { color: var(--danger-fg-2) !important; overflow-wrap: anywhere; }
+
+.resource-detail { display: grid; gap: var(--s-5); }
+
+.resource-detail-summary { display: grid; gap: var(--s-3); }
+
+.resource-detail-summary > div { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-4); }
+
+.resource-detail-summary span, .resource-detail-summary p { margin: 0; color: var(--muted); font-size: var(--fs-3); }
+
+.share-panel { display: grid; grid-template-columns: minmax(0, 1fr) 92px; gap: var(--s-4); padding: var(--s-5); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface-2); }
+
+.share-panel > div { display: grid; min-width: 0; gap: var(--s-2); }
+
+.share-panel span { color: var(--muted); font-size: var(--fs-1); }
+
+.share-panel strong { overflow-wrap: anywhere; font-size: var(--fs-2); }
+
+.share-panel .share-code { padding-left: var(--s-4); border-left: 1px solid var(--line); }
+
+.share-panel .share-actions { display: flex; grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; padding-top: var(--s-2); }
+
+.resource-detail-tabs { position: sticky; z-index: 1; top: 0; margin: 0; background: var(--glass); backdrop-filter: blur(12px); scrollbar-width: none; }
+
+.resource-detail-tabs::-webkit-scrollbar { display: none; }
+
+.resource-tab-panel { display: grid; gap: var(--s-5); }
+
+.resource-original-title summary { color: var(--accent); cursor: pointer; }
+
+.resource-original-title p { max-height: 92px; margin: var(--s-3) 0 0; overflow: auto; color: var(--muted); line-height: 1.55; overflow-wrap: anywhere; }
+
+.resource-state-actions { padding-top: var(--s-2); border-top: 1px solid var(--line); }
+
+.resource-origin-list { gap: var(--s-3); }
+
+.resource-origin-list .origin-card { grid-template-columns: minmax(0, 1fr) auto auto auto; }
+
+.origin-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+
+.episode-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: var(--s-3); }
+
+/* 失败说明的第一句留在卡面，全文点开才展开：一张失败卡过去有正常卡片的三倍高。 */
+.episode-failure summary { cursor: pointer; list-style: none; }
+
+.episode-failure summary::-webkit-details-marker { display: none; }
+
+.episode-failure summary::after { content: " 展开"; color: var(--muted-2); }
+
+.episode-failure[open] summary::after { content: " 收起"; }
+
+.episode-failure > p { margin: var(--s-2) 0 0; }
+
+/* 多季订阅才折叠。摘要行本身就是分季的标题，所以它长得像小节标题而不是按钮。 */
+.episode-season + .episode-season { margin-top: var(--s-4); }
+
+.episode-season > summary { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-3); padding: var(--s-3) 0; cursor: pointer; list-style: none; border-bottom: 1px solid var(--line); }
+
+.episode-season > summary::-webkit-details-marker { display: none; }
+
+.episode-season > summary > span { color: var(--muted-2); font-size: var(--fs-2); }
+
+/* 折叠标记自己画：summary 一旦 display:flex，浏览器自带的三角就没了。 */
+.episode-season > summary strong span { display: inline-block; width: 0; height: 0; margin-right: var(--s-2); border-top: 4px solid transparent; border-bottom: 4px solid transparent; border-left: 5px solid var(--muted-2); transition: transform 0.12s ease; }
+
+.episode-season[open] > summary strong span { transform: rotate(90deg); }
+
+.episode-season[open] > summary { margin-bottom: var(--s-3); }
+
+.candidate-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-3); margin-bottom: var(--s-3); }
+
+/* 输入框默认 width:100%，会把同排的按钮顶到下一行去——「粘一个 ID」和「加进去」
+   是一件事的两半，不该分两行站。 */
+.candidate-tools input { flex: 1 1 200px; width: auto; }
+
+.candidate-section { display: grid; gap: var(--s-3); }
+
+/* 季号对照一行有两个动作：应用和推翻。窄屏上让它们竖着排，别把摘要挤没。 */
+.candidate-actions { display: flex; flex: none; flex-wrap: wrap; gap: var(--s-3); }
+
+/* 剧集映射：一行一个 TMDB 条目、一个状态、一次点击。季号对照是映射完才产生的
+   词典内部结构，界面上不摆，所以这一行没有第二层。 */
+.mapping-list { display: grid; gap: var(--s-3); }
+
+.mapping-entry { display: grid; gap: var(--s-3); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
+
+.mapping-entry > header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s-3) var(--s-5); }
+
+.mapping-entry > header > .mapping-headline { display: grid; flex: 1 1 240px; gap: var(--s-2); min-width: 0; overflow-wrap: anywhere; }
+
+/* 三条同名的《一念永恒》，能一眼分开它们的只有海报。48px 够认出画面又不抢版面；
+   flex 不许它被压扁，缺图时 PosterImage 自己画占位。 */
+.mapping-poster { flex: none; width: 48px; aspect-ratio: 2 / 3; overflow: hidden; border-radius: var(--r-1); background: var(--surface-2); }
+
+.mapping-entry > header strong { font-size: var(--fs-4); }
+
+.mapping-entry p { margin: 0; color: var(--muted); font-size: var(--fs-2); }
+
+.candidate-quality { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
+
+/* Only the channel name may be shortened; the time and trust score wrap to a
+   second line rather than disappear behind the ellipsis. */
+.candidate-origin { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-3) var(--s-4); min-width: 0; }
+
+.candidate-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.candidate-meta { flex: none; white-space: nowrap; }
+
+.candidate-origin a { flex: none; color: var(--accent); }
+
+.candidate-reasons { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+
+.candidate-reasons span { padding: var(--s-1) var(--s-3); border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface-2); }
+
+/* 手动补集的核对表：一行一集，勾选框和状态在两端，中间是这一集将要收下的文件。
+   文件名可以很长，所以只有它允许被压缩，勾选框和状态永远完整。 */
+.pack-panel { display: grid; gap: var(--s-4); }
+
+/* 写死 46vh 的时候，屏幕再高也只显示 5 行，第 6 行从中间被切断、且没有任何边界
+   提示它下面还有内容。改成从弹窗自己的高度里扣掉标题栏、摘要、批量按钮和底部
+   按钮，剩下的都给行列表；再给它一圈边和一点内距，让「这是个能滚的框」看得见。 */
+.pack-rows { display: grid; gap: var(--s-3); max-height: max(200px, calc(min(80vh, 720px) - 280px)); overflow-y: auto; scrollbar-gutter: stable; padding: var(--s-3); border: 1px solid var(--line-soft); border-radius: var(--r-1); }
+
+.pack-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--s-4); padding: var(--s-4) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
+
+.pack-row.is-picked { border-color: var(--accent-2); background: var(--surface-2); }
+
+.pack-pick { display: flex; align-items: center; gap: var(--s-3); }
+
+.pack-file { display: grid; gap: var(--s-2); min-width: 0; font-size: var(--fs-2); }
+
+.pack-file span { color: var(--muted); }
+
+.pack-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.pack-meta { display: grid; justify-items: end; gap: var(--s-2); font-size: var(--fs-1); }
+
+.pack-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-3); }
+
+.pack-warn { margin: 0; color: var(--warning); font-size: var(--fs-2); }
+
+.link-card .pack-row { border: 0; padding: var(--s-2) var(--s-3); }
+
+/* 总账靠左，按钮靠右：读的是「会发生什么」，按的是「做不做」。 */
+.pack-tally { flex: 1 1 20em; margin-right: auto; align-self: center; }
+
+.status-matched { color: var(--success-fg); background: var(--success-bg); }
+
+.status-season_unknown, .status-merged { color: var(--warning-fg); background: var(--warning-bg); }
+
+.origin-card { display: grid; grid-template-columns: 1fr auto auto auto; align-items: center; gap: var(--s-4); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
+
+.origin-card p { margin: var(--s-2) 0; color: var(--muted); font-size: var(--fs-1); }
+
+.origin-card span { color: var(--muted-2); font-size: var(--fs-1); }
+
+.origin-card a { color: var(--accent); font-size: var(--fs-2); }
+
+.mapping-panel { display: grid; gap: var(--s-4); margin-top: var(--s-6); padding-top: var(--s-5); border-top: 1px solid var(--line); }
+
+/* 计划与维护：一行就是一件能触发的事——名称、说明、这次跑成什么样在左，
+   状态与动作在右。说明得能换行，所以左半边要显式允许收缩。 */
+.op-main { min-width: 0; }
+
+.op-row .op-meta { margin-top: var(--s-2); color: var(--muted-2); font-size: var(--fs-2); }
+
+.op-failed { color: var(--danger-fg-2); font-weight: 700; }
+
+.action-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: var(--s-4) var(--s-5); }
+
+.action-tiles > div { display: grid; justify-items: start; align-content: start; gap: var(--s-3); min-width: 0; }
+
+.action-tiles span { font-size: var(--fs-2); }
+
+/* .index-diagnostics / .stat-grid.compact 里的裸 div 一直没有规则：标签和数字是
+   两个内联兄弟，渲染出来是「正文命中263」。这里给它一个自己的结构，别再借
+   .stat-grid——那个类的孩子应该是 <Stat>。 */
+.index-diagnostics { padding: var(--s-4); border: 1px solid var(--line-soft); border-radius: var(--r-1); background: var(--well); }
+
+.index-diagnostics > summary { cursor: pointer; color: var(--muted); font-size: var(--fs-2); }
+
+.index-diagnostics dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--s-4); margin: var(--s-4) 0 0; }
+
+.index-diagnostics dl > div { display: grid; gap: var(--s-2); min-width: 0; }
+
+.index-diagnostics dt { color: var(--muted); font-size: var(--fs-2); }
+
+.index-diagnostics dd { margin: 0; font-size: var(--fs-4); font-variant-numeric: tabular-nums; }
+
+.index-diagnostics .form-hint { margin: var(--s-4) 0 0; }
+
+/* 频道行的第二句：读到哪了。比第一句（分类/启停/可达）再退一层，一眼能分出
+   哪句是配置、哪句是进度。选择器要压过 .list-row p，否则这两句一模一样。 */
+.list-row p.channel-index { color: var(--muted-2); font-size: var(--fs-2); font-variant-numeric: tabular-nums; }
+
+.qr-login { display: grid; justify-items: start; gap: var(--s-5); }
+
+.qr-login img { width: 220px; max-width: 100%; border-radius: var(--r-2); background: white; }
+
+.log-view { overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+.log-view article { display: grid; grid-template-columns: 165px 70px 150px 1fr; gap: var(--s-4); padding: var(--s-3) var(--s-4); border-bottom: 1px solid var(--surface-3); font-size: var(--fs-1); }
+
+.log-view article:last-child { border-bottom: 0; }
+
+.log-view p { margin: 0; white-space: pre-wrap; word-break: break-word; }
+
+.log-view code, .log-view time { color: var(--muted); }
+
+.login-shell { display: grid; min-height: 100vh; place-items: center; padding: var(--s-6); background: radial-gradient(circle at 50% 25%, var(--login-bg) 0, var(--bg) 45%); }
+
+.login-card { display: grid; width: min(390px, 100%); gap: var(--s-6); padding: var(--s-7); border: 1px solid var(--line); border-radius: var(--r-3); background: var(--glass-soft); box-shadow: 0 24px 80px var(--scrim); }
+
+.login-card .login-field { display: grid; gap: var(--s-3); color: var(--muted); font-size: var(--fs-2); }
+
+.login-card h1 { margin: 0; }
+
+/* 报错那一行常驻，只是平时空着——不给它留位置的话，一出错整张卡就往上跳一格，
+   而卡是垂直居中的，跳的正好是刚打错密码的那个输入框。 */
+.login-card .form-error { min-height: 1.4em; margin: 0; line-height: 1.4; }
+
+.login-password { position: relative; display: grid; }
+
+.login-password input { padding-right: var(--s-7); }
+
+/* 眼睛是输入框里的一个动作，不是贴在框上的另一个按钮——平时不给它自己的底和边。 */
+.login-password button { position: absolute; top: 50%; right: var(--s-2); translate: 0 -50%; padding: var(--s-2); border-color: transparent; background: transparent; color: var(--muted); }
+
+@media (hover: hover) and (pointer: fine) {
+.login-password button:hover { background: var(--raised); color: var(--text); }
+}

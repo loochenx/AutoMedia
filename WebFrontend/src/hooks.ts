@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
 // 和 styles.css 里那道手机断点是同一个数：页头折不折叠，得和侧栏换成底栏在同
 // 一刻发生，不能各有各的宽度。
-const COMPACT = "(max-width: 700px)";
+const COMPACT = "(max-width: 767px)";
 
 /**
  * 手机上页头只放得下一个操作。四个按钮平分 390pt 之后，每个都不够宽到读完自己
@@ -47,17 +47,23 @@ function actionErrorMessage(reason: unknown) {
  * an unobserved promise.
  */
 export function useActionFeedback() {
+  const inFlight = useRef(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<ActionFeedback | null>(null);
 
   const run = useCallback(async <T,>(
     operation: () => Promise<T>,
     successMessage?: string | ((value: T) => string),
+    options?: { commitDraft?: boolean },
   ): Promise<T | undefined> => {
+    if (inFlight.current) return undefined;
+    inFlight.current = true;
+    const scope = document.activeElement?.closest("form, dialog");
     setBusy(true);
     setFeedback(null);
     try {
       const value = await operation();
+      if (options?.commitDraft) scope?.dispatchEvent(new CustomEvent("mediaauto:form-saved", { bubbles: true }));
       if (successMessage) {
         setFeedback({
           tone: "success",
@@ -71,6 +77,7 @@ export function useActionFeedback() {
       setFeedback({ tone: "error", message: actionErrorMessage(reason) });
       return undefined;
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   }, []);
@@ -84,6 +91,8 @@ export function useFilters<T extends Record<string, string>>(
   defaults: T,
 ): [T, (key: keyof T, value: string) => void] {
   const [params, setParams] = useSearchParams();
+  const pending = useRef(params);
+  pending.current = params;
   const values = Object.fromEntries(
     Object.entries(defaults).map(([key, fallback]) => [
       key,
@@ -91,12 +100,12 @@ export function useFilters<T extends Record<string, string>>(
     ]),
   ) as T;
   const update = (key: keyof T, value: string) => {
-    setParams((current) => {
-      if (!value || value === defaults[key]) current.delete(String(key));
-      else current.set(String(key), value);
-      current.delete("cursor");
-      return current;
-    });
+    const next = new URLSearchParams(pending.current);
+    if (!value || value === defaults[key]) next.delete(String(key));
+    else next.set(String(key), value);
+    next.delete("cursor");
+    pending.current = next;
+    setParams(next);
   };
   return [values, update];
 }

@@ -1,4 +1,10 @@
 import type { AsyncJobResponse } from "./types";
+import type { paths } from "./generated/api";
+
+/** Route-specific GET result; requests still use the same authenticated wrapper. */
+export type ApiGetResponse<Path extends keyof paths> = paths[Path] extends {
+  get: { responses: { 200: { content: { "application/json": infer Body } } } };
+} ? Body : never;
 
 let csrfToken: string | null = null;
 let unauthorizedHandler: (() => void) | null = null;
@@ -27,6 +33,7 @@ export async function api<T>(
   path: string,
   init: RequestInit = {},
 ): Promise<T> {
+  const requestSession = csrfToken;
   const method = (init.method || "GET").toUpperCase();
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("Content-Type")) {
@@ -40,7 +47,7 @@ export async function api<T>(
     headers,
     credentials: "same-origin",
   });
-  if (response.status === 401) {
+  if (response.status === 401 && requestSession === csrfToken) {
     unauthorizedHandler?.();
   }
   const contentType = response.headers.get("content-type") || "";
@@ -50,8 +57,9 @@ export async function api<T>(
   if (!response.ok) {
     throw new ApiError(
       response.status,
-      typeof payload === "object" && payload?.detail
-        ? String(payload.detail)
+      typeof payload === "object" && typeof payload?.detail === "string"
+        ? payload.detail
+        : response.status === 422 ? "请求参数无效，请检查填写内容"
         : `请求失败（${response.status}）`,
     );
   }

@@ -1,5 +1,6 @@
 from pathlib import PurePosixPath
 from typing import Any, Dict, Optional, Tuple
+import uuid
 
 from app.config import (
     JOB_RETENTION_CHOICES,
@@ -12,11 +13,14 @@ from app.config import (
 )
 from app.services.strm import is_loopback_base_url
 from app.services.tmdb import TMDBClient
+from app.services.drivemby import DrivembyClient, DrivembyError
+from app.services.drivemby_observation_config import prepare_observation_config
+from app.application.pipeline_delivery_context import prepare_delivery_config
+from app.application.inventory_policy import prepare_inventory_policy
 
 
 CONFIG_FIELDS = {
     "redirectBaseURL",
-    "embyBaseURL",
     "tmdbAPIBaseURL",
     "tmdbUseProxy",
     "pansouAPIAddress",
@@ -26,7 +30,6 @@ CONFIG_FIELDS = {
     "tempDir",
     "targetDir",
     "localMediaRoot",
-    "scrapeMode",
     "enableTgNotify",
     "enableTgIntake",
     "resourcePrewarmScope",
@@ -46,8 +49,43 @@ class SettingsApplicationService:
     async def update(
         self, values: Dict[str, Any]
     ) -> Tuple[AppConfig, Optional[str]]:
+        connection = None
+        password = str(values.get("drivembyConnectionPassword") or "").strip()
+        if password:
+            username = str(values.get("drivembyUsername") or CredentialStore.get("drivemby.username") or "").strip()
+            try:
+                async with DrivembyClient() as client:
+                    await client.authenticate(username, password)
+                    connection = {"drivemby.access_token": client.token, "drivemby.user_id": client.user_id,
+                                  "drivemby.username": username, "drivemby.connection_revision": uuid.uuid4().hex}
+            except DrivembyError as exc:
+                raise ValueError("Drivemby 连接失败：" + exc.code) from None
+            finally:
+                password = ""
+
+        target, _, _ = self._prepare(values, connection)
+        warning = None
+        new_tmdb = str(values.get("tmdbAPIKey") or "").strip()
+        tmdb_proxy = target.httpProxy if target.tmdbUseProxy else None
+        if new_tmdb and not await TMDBClient(new_tmdb, tmdb_proxy, target.tmdbAPIBaseURL).ping():
+            warning = "TMDB 连接验证失败，配置已保存，请检查 Key 或代理"
+
+        # Network validation may yield to another settings or credential writer.
+        # Rebase this PATCH on the latest state; no await separates this final
+        # merge, validation, atomic publication and runtime reload.
+        target, secrets, observation_identity = self._prepare(values, connection)
+        save_config_and_secrets(target, secrets)
+        self.runtime.reload_config()
+        if observation_identity != (target.drivembyObservation, {k: v for k, v in secrets.items() if k.startswith("drivemby.")}):
+            self.runtime.api_jobs.presentation.configuration_changed()
+        return target, warning
+
+    def _prepare(
+        self, values: Dict[str, Any], connection: Optional[Dict[str, str]],
+    ) -> Tuple[AppConfig, Dict[str, str], tuple]:
         current = self.runtime.config
         config_values = current.to_dict()
+        delivery = prepare_delivery_config(values.get("assetDelivery", getattr(current, "assetDelivery", None)))
         for field in CONFIG_FIELDS:
             if field in values:
                 config_values[field] = values[field]
@@ -56,8 +94,20 @@ class SettingsApplicationService:
                 config_values.get(field), field
             )
         self._validate_config(config_values)
+        inventory = prepare_inventory_policy(getattr(self.runtime, "db_conn", None),
+            values.get("inventory", current.inventory), config_values["localMediaRoot"])
 
+        observation = prepare_observation_config(values.get("drivembyObservation", current.drivembyObservation), config_values["localMediaRoot"])
         secrets = CredentialStore.load()
+        observation_identity = (current.drivembyObservation, {k: v for k, v in secrets.items() if k.startswith("drivemby.")})
+        if connection:
+            secrets.update(connection)
+        if values.get("clearDrivembyConnection"):
+            for key in list(secrets):
+                if key.startswith("drivemby."):
+                    secrets.pop(key)
+        if (observation or {}).get("enabled") and not (secrets.get("drivemby.access_token") and secrets.get("drivemby.user_id")):
+            raise ValueError("启用 Drivemby 观察前必须配置有效连接；清除连接时请同时关闭观察")
         self._merge_secret(
             secrets,
             "tmdb.api_key",
@@ -98,7 +148,6 @@ class SettingsApplicationService:
 
         target = AppConfig(
             redirectBaseURL=config_values["redirectBaseURL"],
-            embyBaseURL=config_values["embyBaseURL"],
             tmdbAPIBaseURL=config_values["tmdbAPIBaseURL"],
             tmdbUseProxy=bool(config_values["tmdbUseProxy"]),
             strReplaceRules=config_values["strReplaceRules"],
@@ -108,7 +157,6 @@ class SettingsApplicationService:
             tempDir=config_values["tempDir"],
             targetDir=config_values["targetDir"],
             localMediaRoot=config_values["localMediaRoot"],
-            scrapeMode=config_values["scrapeMode"],
             enableTgNotify=config_values["enableTgNotify"],
             enableTgIntake=bool(config_values["enableTgIntake"]),
             resourcePrewarmScope=config_values["resourcePrewarmScope"],
@@ -119,21 +167,12 @@ class SettingsApplicationService:
             cloudPathPickerResetVersion=config_values.get(
                 "cloudPathPickerResetVersion", 1
             ),
+            drivembyObservation=observation,
+            assetDelivery=delivery,
+            inventory=inventory,
         )
 
-        warning = None
-        new_tmdb = str(values.get("tmdbAPIKey") or "").strip()
-        # Verify the key over the same route the running client will take, so
-        # a failing proxy toggle shows up here rather than at the next scrape.
-        tmdb_proxy = target.httpProxy if target.tmdbUseProxy else None
-        if new_tmdb and not await TMDBClient(
-            new_tmdb, tmdb_proxy, target.tmdbAPIBaseURL
-        ).ping():
-            warning = "TMDB 连接验证失败，配置已保存，请检查 Key 或代理"
-
-        save_config_and_secrets(target, secrets)
-        self.runtime.reload_config()
-        return target, warning
+        return target, secrets, observation_identity
 
     @staticmethod
     def _merge_secret(
@@ -180,16 +219,6 @@ class SettingsApplicationService:
             # address produces .strm files nothing else on the network can open.
             if is_loopback_base_url(redirect_url):
                 raise ValueError("重定向地址不能使用本机回环地址，播放器通常不在 NAS 上运行")
-        emby_url = str(values.get("embyBaseURL") or "").strip()
-        # Blank turns the Emby direct-play interception off entirely.
-        if emby_url:
-            if not emby_url.startswith(("http://", "https://")):
-                raise ValueError("Emby 地址必须使用 http:// 或 https://")
-            # Same rejection as above but for a different reason: we run in a
-            # container, and loopback there is the container itself, not the
-            # host where Emby listens.
-            if is_loopback_base_url(emby_url):
-                raise ValueError("Emby 地址不能使用本机回环地址，容器内请填写宿主机地址")
         tmdb_url = str(values.get("tmdbAPIBaseURL") or "").strip()
         # Unlike the two above, this one has a working default and no "not
         # configured yet" state: an empty value would silently disable every

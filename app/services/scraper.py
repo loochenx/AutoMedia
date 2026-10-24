@@ -1,16 +1,6 @@
-"""Produce the Emby sidecar metadata for a media folder we own.
+"""Render local NFO metadata and artwork from the matched TMDB identity.
 
-MediaAuto writes the .strm files, so it also knows exactly which TMDB title
-each folder holds — there is no reason to make Emby guess that a second time
-over a network path that may not work.  This module renders the NFO and
-downloads the artwork next to the .strm, and marks the NFO ``<lockdata>true``
-so Emby consumes what we wrote instead of scraping on its own.
-
-The on-disk shape is Emby's own: the same element names, in the same order, as
-the files Emby writes when it scrapes successfully.  All three levels are
-covered -- series, season and episode -- because a tvshow.nfo on its own still
-leaves Emby fetching every episode title and synopsis over the network, which
-is the round trip this module exists to remove.
+Series, season, episode and movie sidecars are stored next to their assets.
 """
 
 import asyncio
@@ -21,15 +11,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.services.strm import atomic_write_bytes, atomic_write_text
+from app.services.local_media import unlink_bound_file
+from app.contracts.media import (
+    TMDB_FOLDER_ID as TMDB_FOLDER_ID,
+    tmdb_id_from_folder as tmdb_id_from_folder,
+)
 
 logger = logging.getLogger("scraper")
 
 DEFAULT_IMAGE_BASE_URL = "https://image.tmdb.org/t/p"
-
-# Emby matches a folder to a TMDB id by this suffix, and AutoOrganizer writes
-# it.  Reading it back is what lets a full-library sweep repair folders that
-# were created before this feature existed — or by another tool entirely.
-TMDB_FOLDER_ID = re.compile(r"\{tmdb-(\d+)\}")
 
 # AutoOrganizer writes "Season 3".  A padded or translated variant is some
 # other tool's folder, and guessing at those is how you scrape the wrong season.
@@ -38,7 +28,7 @@ SEASON_FOLDER = re.compile(r"^Season\s+(\d+)$", re.I)
 # full-library sweep repair folders whose task rows are long gone.
 EPISODE_IN_NAME = re.compile(r"S(\d{1,3})E(\d{1,4})", re.I)
 
-# Emby keeps an episode's artwork beside it under the episode's own name, so an
+# 播放器 keeps an episode's artwork beside it under the episode's own name, so an
 # image whose media file is gone is stranded exactly like the NFO: it cannot
 # keep one alive, and it goes when the NFO goes.  Folder-level artwork
 # (poster.jpg, season01-poster.jpg, landscape.jpg) has no NFO of its own and is
@@ -46,11 +36,6 @@ EPISODE_IN_NAME = re.compile(r"S(\d{1,3})E(\d{1,4})", re.I)
 _ARTWORK_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tbn"}
 
 _XML_DECLARATION = '<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n'
-
-
-def tmdb_id_from_folder(name: str) -> Optional[int]:
-    match = TMDB_FOLDER_ID.search(name)
-    return int(match.group(1)) if match else None
 
 
 def _child(parent: ElementTree.Element, tag: str, value: Any) -> None:
@@ -68,11 +53,11 @@ def render_nfo(details: Dict[str, Any]) -> str:
     is_tv = details.get("mediaType") != "movie"
     root = ElementTree.Element("tvshow" if is_tv else "movie")
     overview = details.get("overview")
-    # Emby writes both even when they are identical, and shows whichever the
+    # 播放器 writes both even when they are identical, and shows whichever the
     # skin asks for; an empty element is how it records "no synopsis".
     _child(root, "plot", overview)
     _child(root, "outline", overview)
-    # The whole point of scraping here: tell Emby this item is ours and it
+    # The whole point of scraping here: tell 播放器 this item is ours and it
     # should not go back out to the network to second-guess it.
     _child(root, "lockdata", "true")
     _child(root, "title", details.get("title"))
@@ -92,8 +77,8 @@ def render_nfo(details: Dict[str, Any]) -> str:
     unique.set("type", "tmdb")
     unique.text = str(tmdb_id)
     if is_tv:
-        # Emby reads this to decide where to fetch the episode list from.  The
-        # JSON is the literal string Emby itself writes, quotes included.
+        # 播放器 reads this to decide where to fetch the episode list from.  The
+        # JSON is the literal string 播放器 itself writes, quotes included.
         _child(root, "episodeguide", '{"tmdb":"%s"}' % tmdb_id)
         # -1/-1 marks the series record itself rather than any one episode.
         _child(root, "season", -1)
@@ -101,7 +86,6 @@ def render_nfo(details: Dict[str, Any]) -> str:
         _child(root, "displayorder", "aired")
     ElementTree.indent(root, space="  ")
     return _XML_DECLARATION + ElementTree.tostring(root, encoding="unicode") + "\n"
-
 
 
 def render_season_nfo(details: Dict[str, Any]) -> str:
@@ -118,7 +102,7 @@ def render_season_nfo(details: Dict[str, Any]) -> str:
     _child(root, "sorttitle", title)
     _child(root, "premiered", air_date or None)
     _child(root, "releasedate", air_date or None)
-    # No tmdbid or uniqueid here on purpose: Emby keys a season off its number
+    # No tmdbid or uniqueid here on purpose: 播放器 keys a season off its number
     # under the series, so a season-level id is one more thing that can end up
     # disagreeing with the series record.
     _child(root, "seasonnumber", details.get("season"))
@@ -155,9 +139,16 @@ def render_episode_nfo(episode: Dict[str, Any]) -> str:
 class MetadataScraper:
     """Writes tvshow.nfo/movie.nfo plus poster.jpg/fanart.jpg for one folder."""
 
-    def __init__(self, tmdb: Any, image_base_url: str = DEFAULT_IMAGE_BASE_URL):
+    def __init__(self, tmdb: Any, image_base_url: str = DEFAULT_IMAGE_BASE_URL, *, writes: Any = None):
         self.tmdb = tmdb
         self.image_base_url = image_base_url.rstrip("/")
+        self.writes = writes
+
+    def _write_nfo(self, path: Path, content: str) -> None:
+        if self.writes is not None:
+            self.writes.write_text(path, content)
+        else:
+            atomic_write_text(path, content)
 
     async def scrape(
         self,
@@ -174,15 +165,27 @@ class MetadataScraper:
         existing image is left alone, which is what keeps a 30-episode series
         from fetching the same poster 30 times.
         """
+        if kind not in {"movie", "tv"}:
+            raise ValueError("媒体类型必须为电影或剧集")
         media_dir = self._checked_dir(media_dir, media_root)
+        self._check_sidecar_kind(media_dir, kind)
         details = await self.tmdb.media_details(kind, int(tmdb_id))
-        is_tv = details.get("mediaType") != "movie"
+        if (
+            not isinstance(details, dict)
+            or details.get("mediaType") != kind
+            or type(details.get("id")) is not int
+            or details["id"] != int(tmdb_id)
+        ):
+            raise ValueError("刮削结果与请求的作品身份不一致")
+        # 查询期间目录可能已被其他任务更新，写入前再次核对。
+        self._check_sidecar_kind(media_dir, kind)
+        is_tv = kind == "tv"
 
         nfo_path = media_dir / ("tvshow.nfo" if is_tv else "movie.nfo")
         content = render_nfo(details)
         nfo_written = force or self._differs(nfo_path, content)
         if nfo_written:
-            atomic_write_text(nfo_path, content)
+            self._write_nfo(nfo_path, content)
 
         images: List[str] = []
         for poster_key, size, filename in (
@@ -199,12 +202,15 @@ class MetadataScraper:
                 payload = await self._download(f"{self.image_base_url}/{size}{remote}")
             except Exception as exc:
                 # A missing poster is worth a log line, not a failed job: the
-                # NFO is already on disk and Emby can still identify the item.
+                # NFO is already on disk and 播放器 can still identify the item.
                 logger.warning(
                     "Downloading %s for TMDB %s failed: %s", filename, tmdb_id, exc
                 )
                 continue
-            atomic_write_bytes(target, payload)
+            if self.writes is not None:
+                self.writes.write_artwork(target, payload)
+            else:
+                atomic_write_bytes(target, payload)
             images.append(filename)
 
         seasons = (
@@ -228,7 +234,7 @@ class MetadataScraper:
         """Write season.nfo, plus one NFO beside every .strm we put there.
 
         The episode file is named after the .strm rather than after the TMDB
-        title, because that is the pairing Emby looks for: `<basename>.nfo`
+        title, because that is the pairing 播放器 looks for: `<basename>.nfo`
         next to `<basename>.strm`.
         """
         if not media_dir.is_dir():
@@ -241,7 +247,7 @@ class MetadataScraper:
             number = int(folder.group(1))
             # Pruning asks TMDB nothing, and a season TMDB cannot describe
             # collects orphans just the same, so it runs before the lookup.
-            removed = self._prune_orphan_nfo(season_dir)
+            removed = self._prune_orphan_nfo(season_dir, writes=self.writes)
             try:
                 details = await self.tmdb.season_details(tmdb_id, number)
             except Exception as exc:
@@ -259,7 +265,7 @@ class MetadataScraper:
             season_nfo = season_dir / "season.nfo"
             body = render_season_nfo(details)
             if force or self._differs(season_nfo, body):
-                atomic_write_text(season_nfo, body)
+                self._write_nfo(season_nfo, body)
                 written.append(season_nfo.name)
             episodes = {
                 int(item["episode"]): item for item in details.get("episodes") or []
@@ -277,7 +283,7 @@ class MetadataScraper:
                 content = render_episode_nfo(episode)
                 if not force and not self._differs(target, content):
                     continue
-                atomic_write_text(target, content)
+                self._write_nfo(target, content)
                 written.append(target.name)
             results.append(
                 {"season": number, "written": written, "removed": removed}
@@ -285,7 +291,7 @@ class MetadataScraper:
         return results
 
     @staticmethod
-    def _prune_orphan_nfo(season_dir: Path) -> List[str]:
+    def _prune_orphan_nfo(season_dir: Path, *, writes: Any = None) -> List[str]:
         """Delete the episode sidecars whose .strm is no longer there.
 
         Replacing an episode with a better copy lands the new file under a new
@@ -317,7 +323,13 @@ class MetadataScraper:
                 continue
             for stranded in sorted(group):
                 try:
-                    stranded.unlink()
+                    if stranded.suffix.lower() == ".nfo" and writes is not None:
+                        writes.remove(stranded)
+                    elif writes is not None:
+                        if not writes.remove_artwork(stranded):
+                            continue
+                    elif not unlink_bound_file(stranded, root=season_dir):
+                        continue
                 except OSError as exc:
                     logger.warning(
                         "Removing the stranded %s failed: %s", stranded, exc
@@ -339,6 +351,12 @@ class MetadataScraper:
         return payload
 
     @staticmethod
+    def _check_sidecar_kind(media_dir: Path, kind: str) -> None:
+        opposite = media_dir / ("tvshow.nfo" if kind == "movie" else "movie.nfo")
+        if opposite.exists() or opposite.is_symlink():
+            raise ValueError("目录已有不同类型的 NFO，请先核对")
+
+    @staticmethod
     def _checked_dir(media_dir: Path, media_root: Path) -> Path:
         resolved = Path(media_dir).resolve()
         root = Path(media_root).resolve()
@@ -351,7 +369,7 @@ class MetadataScraper:
         try:
             return path.read_text(encoding="utf-8") != content
         except (OSError, UnicodeDecodeError):
-            # Emby writes its own NFO owner-only under a different uid, so an
+            # 播放器 writes its own NFO owner-only under a different uid, so an
             # unreadable file is the normal case for a folder it scraped and
             # failed on.  Unreadable means "replace it", which is the point.
             return True
@@ -367,7 +385,7 @@ async def scrape_many(
 ) -> Dict[str, Any]:
     """Scrape a batch, counting outcomes instead of failing on the first error."""
     skipped = errors = removed = 0
-    # Which entries actually gained new sidecars, not just how many.  Emby will
+    # Which entries actually gained new sidecars, not just how many.  播放器 will
     # not re-read an NFO on its own once it has named an item, so the caller
     # needs the identities to aim a forced refresh at them.
     changed: List[Dict[str, Any]] = []

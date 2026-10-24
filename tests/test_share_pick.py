@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from app.config import AppConfig, AppPaths
-from app.db import CloudDriveRepo, Database, MediaServerRepo, SubscriptionRepo
+from app.db import CloudDriveRepo, Database,  SubscriptionRepo
 from app.domain import TaskState
 from app.pipeline_store import TransferAlreadySubmittedError
 from app.services.pan115 import Pan115Client
@@ -376,11 +376,12 @@ def engine_for(tmp_path):
         pansouAPIAddress="http://pansou.invalid",
     )
     engine = PipelineEngine(
-        conn, SubscriptionRepo(conn), CloudDriveRepo(conn), MediaServerRepo(conn),
-        config, None, SimpleNamespace(send=AsyncMock()),
+        conn, SubscriptionRepo(conn), CloudDriveRepo(conn), config, None, SimpleNamespace(send=AsyncMock()),
     )
     # 确认这一步不碰 115，云盘只需要有个身份。
-    engine._default_drive = lambda: ({"id": "drive-1", "name": "115"}, None)
+    engine._drive = lambda drive_id: ({"id": "drive", "name": "115"}, None)
+    from current_pipeline import configure_delivery
+    configure_delivery(engine, tmp_path)
     return conn, engine
 
 
@@ -500,7 +501,7 @@ def test_replacing_a_failed_receive_keeps_the_episodes_that_were_picked(tmp_path
     )
     target_dir = engine._transfer_target_dir(tasks[0])
     replacement = engine.store.find_or_create_transfer(
-        tasks[0]["id"], url, "drive-1", target_dir,
+        tasks[0]["id"], url, "drive", target_dir,
     )
     # 换一条转存记录重来，人挑的那两集要跟着走。名单丢了，重试就悄悄放大成
     # 整包转存——用户挑的那一下白挑了。
@@ -541,7 +542,7 @@ def test_a_whole_pack_receive_in_flight_is_not_narrowed_by_a_manual_pick(tmp_pat
     url = "https://115.com/s/pack?password=1234"
     # 检索流程排下的整包转存：没有选中文件，意味着整包都要。
     engine.store.find_or_create_transfer(
-        tasks[0]["id"], url, "drive-1", engine._transfer_target_dir(tasks[0]),
+        tasks[0]["id"], url, "drive", engine._transfer_target_dir(tasks[0]),
     )
     with pytest.raises(TransferAlreadySubmittedError):
         engine.commit_manual_pack(
@@ -629,7 +630,7 @@ def test_a_sibling_woken_after_the_retry_joins_the_same_transfer(tmp_path):
     )
     target_dir = engine._transfer_target_dir(tasks[0])
     replacement = engine.store.find_or_create_transfer(
-        tasks[0]["id"], url, "drive-1", target_dir,
+        tasks[0]["id"], url, "drive", target_dir,
     )
     engine.store.update_transfer(replacement["id"], state="transferring")
 
@@ -659,7 +660,7 @@ def test_a_finished_receive_wins_over_the_failure_that_came_before_it(tmp_path):
     )
     target_dir = engine._transfer_target_dir(tasks[0])
     done = engine.store.find_or_create_transfer(
-        tasks[0]["id"], url, "drive-1", target_dir,
+        tasks[0]["id"], url, "drive", target_dir,
         reuse_unconfirmed_failure=False,
     )
     engine.store.update_transfer(
@@ -668,7 +669,7 @@ def test_a_finished_receive_wins_over_the_failure_that_came_before_it(tmp_path):
     )
 
     picked = engine.store.find_or_create_transfer(
-        tasks[1]["id"], url, "drive-1", target_dir,
+        tasks[1]["id"], url, "drive", target_dir,
     )
     # 未确认的失败可以被重试接手，但旁边已经有一条成功的记录时它就只是履历。
     # 选中它，后来的每一集都会读到一句「没有确认成功」，而现成的结果就在隔壁。
@@ -694,7 +695,7 @@ def test_a_selection_made_for_someone_else_is_not_carried_over(tmp_path):
     )
     target_dir = engine._transfer_target_dir(tasks[0])
     for task in tasks[1:]:
-        engine.store.find_or_create_transfer(task["id"], url, "drive-1", target_dir)
+        engine.store.find_or_create_transfer(task["id"], url, "drive", target_dir)
     assert engine.store.get_transfer(narrow["transferId"])["selected_file_ids"] == [
         "fid-85",
     ]
@@ -704,7 +705,7 @@ def test_a_selection_made_for_someone_else_is_not_carried_over(tmp_path):
         failure_code="superseded_by_manual_retry",
     )
     replacement = engine.store.find_or_create_transfer(
-        tasks[2]["id"], url, "drive-1", target_dir,
+        tasks[2]["id"], url, "drive", target_dir,
     )
     assert replacement["id"] != narrow["transferId"]
     # 宁可整包收下，也好过照着别人的名单收。

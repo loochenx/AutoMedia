@@ -4,9 +4,11 @@ import base64
 import json
 import sqlite3
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional
 
 from app.pipeline_store import iso, utcnow
+from app.application.delivery_reservation import DeliveryReservationService
+from app.contracts.task_status import task_status_fields
 from app.domain import normalize_share_url, transfer_label, transfer_type_for_url
 
 from .operations import OPERATIONS, Operation
@@ -36,11 +38,13 @@ if TYPE_CHECKING:
 
 class JobReadModel:
     def __init__(
-        self, conn: "sqlite3.Connection | RequestConnection", pipeline: Any, store: JobStore
+        self, conn: "sqlite3.Connection | RequestConnection", pipeline: Any, store: JobStore,
+        *, retry_presentation: Callable[[str], dict] | None = None,
     ):
         self.conn = conn
         self.pipeline = pipeline
         self.store = store
+        self.retry_presentation = retry_presentation
 
     @staticmethod
     def _job_function(module: str) -> str:
@@ -108,7 +112,7 @@ class JobReadModel:
                               ORDER BY event.created_at DESC, event.id DESC
                               LIMIT 1) AS last_event_stage
                       FROM pipeline_task task
-                     WHERE NOT (
+                     WHERE task.history_hidden_at IS NULL AND NOT (
                        task.state IN ('adopted', 'cancelled', 'completed')
                        AND COALESCE(task.completed_at, task.updated_at) <= COALESCE(
                          (SELECT media_cleared_before FROM job_center_clear_state WHERE id = 1), ''
@@ -134,40 +138,42 @@ class JobReadModel:
                 functions[row["function_group"]][key] += int(row["n"])
 
         job_rows = self.conn.execute(
-            """SELECT module, state, COUNT(*) AS n
+            """SELECT module, state, COUNT(*) AS n,
+                      SUM(history_hidden_at IS NULL) AS visible_count,
+                      MIN(COALESCE(next_run_at, created_at)) AS due
                  FROM job_run
+                WHERE history_hidden_at IS NULL
+                   OR state IN ('queued','waiting_retry','running')
                 GROUP BY module, state"""
         ).fetchall()
+        # Counts, clearable history and queue ages share one grouped read.
+        # Hidden active jobs still contribute to the queue, as before, while
+        # hidden history must never reappear in visible or clearable counts.
+        clearable_jobs = clearable_failed = 0
         for row in job_rows:
+            visible = int(row["visible_count"])
+            if row["state"] in {"succeeded", "cancelled"}:
+                clearable_jobs += visible
+            elif row["state"] == "failed":
+                clearable_failed += visible
             if row["module"] not in result:
                 continue
             key = self.STATE_KEY_ALIASES.get(row["state"], row["state"])
             if key in result[row["module"]]:
-                result[row["module"]][key] += int(row["n"])
+                result[row["module"]][key] += visible
             function = self._job_function(row["module"])
             if key in functions[function]:
-                functions[function][key] += int(row["n"])
-        clearable_jobs = int(self.conn.execute(
-            """SELECT COUNT(*) FROM job_run
-               WHERE state IN ('succeeded', 'cancelled')"""
-        ).fetchone()[0])
-        clear_state = self.conn.execute(
-            "SELECT media_cleared_before FROM job_center_clear_state WHERE id = 1"
-        ).fetchone()
-        media_clear_before = clear_state["media_cleared_before"] if clear_state else None
+                functions[function][key] += visible
         clearable_media = int(self.conn.execute(
             """SELECT COUNT(*) FROM pipeline_task
                WHERE state IN ('adopted', 'cancelled', 'completed')
-                 AND COALESCE(completed_at, updated_at) > COALESCE(?, '')""",
-            (media_clear_before,),
-        ).fetchone()[0])
-        clearable_failed = int(self.conn.execute(
-            "SELECT COUNT(*) FROM job_run WHERE state = 'failed'"
+                 AND COALESCE(completed_at, updated_at) > COALESCE(
+                     (SELECT media_cleared_before FROM job_center_clear_state WHERE id=1), '')""",
         ).fetchone()[0])
         return {
             "modules": result,
             "functions": functions,
-            "queue": self.queue_summary(),
+            "queue": self._queue_summary_rows(job_rows),
             "attentionCount": sum(
                 values["waitingUser"] + values["failed"]
                 for values in result.values()
@@ -191,12 +197,17 @@ class JobReadModel:
                 WHERE state IN ('queued','waiting_retry','running')
                 GROUP BY module, state"""
         ).fetchall()
+        return self._queue_summary_rows(rows)
+
+    def _queue_summary_rows(self, rows: Iterable[sqlite3.Row]) -> Dict[str, Any]:
         summary: Dict[str, Any] = {
             function: {"queued": 0, "running": 0, "oldestWaitSeconds": 0}
             for function in FUNCTIONS
         }
         due: Dict[str, str] = {}
         for row in rows:
+            if row["state"] not in {"queued", "waiting_retry", "running"}:
+                continue
             function = self._job_function(str(row["module"] or "system"))
             bucket = summary[function]
             if row["state"] == "running":
@@ -254,7 +265,7 @@ class JobReadModel:
     ) -> Optional[Dict[str, Any]]:
         # 被取消的那次也算「上一次执行」——人确实动过它，页面上要看得见。
         states = ACTIVE_STATES if active else TERMINAL_STATES
-        clauses = ["kind = ?"]
+        clauses = ["kind = ?", "history_hidden_at IS NULL"]
         params: List[Any] = [operation.kind]
         if operation.mode is not None:
             clauses.append("mode = ?")
@@ -317,7 +328,7 @@ class JobReadModel:
         """
         newest = self.conn.execute(
             """SELECT MAX(updated_at) FROM (
-                 SELECT updated_at FROM job_run WHERE state = 'failed'
+                 SELECT updated_at FROM job_run WHERE state = 'failed' AND history_hidden_at IS NULL
                  UNION ALL
                  SELECT updated_at FROM pipeline_task WHERE state = 'failed'
                )"""
@@ -346,7 +357,7 @@ class JobReadModel:
         return sum(
             int(self.conn.execute(
                 f"SELECT COUNT(*) FROM {table} "
-                "WHERE state = 'failed' AND updated_at > ?",
+                "WHERE state = 'failed' AND history_hidden_at IS NULL AND updated_at > ?",
                 (watermark,),
             ).fetchone()[0])
             for table in ("job_run", "pipeline_task")
@@ -364,11 +375,11 @@ class JobReadModel:
     ) -> Dict[str, Any]:
         bounded_limit = max(1, min(int(limit), 200))
         if function and function not in FUNCTIONS:
-            raise ValueError("任务功能无效")
+            raise ValueError("功能无效")
         selected = [state] if state else [item for item in (states or []) if item]
         cursor_rank, cursor_updated, cursor_id = self._decode_cursor(cursor)
         items: List[Dict[str, Any]] = []
-        media_functions = {"search", "transfer", "organize", "strm", "emby"}
+        media_functions = {"search", "transfer", "organize", "strm", "delivery"}
         include_media = (
             source in {None, "subscription"}
             and module in {None, "media"}
@@ -420,7 +431,7 @@ class JobReadModel:
                                 ORDER BY event.created_at DESC, event.id DESC
                                 LIMIT 1) AS last_event_stage
                         FROM pipeline_task task
-                       WHERE NOT (
+                       WHERE task.history_hidden_at IS NULL AND NOT (
                          task.state IN ('adopted', 'cancelled', 'completed')
                          AND COALESCE(task.completed_at, task.updated_at) <= COALESCE(
                            (SELECT media_cleared_before
@@ -451,7 +462,7 @@ class JobReadModel:
         else:
             include_jobs = module != "media"
         if include_jobs:
-            clauses: List[str] = []
+            clauses: List[str] = ["history_hidden_at IS NULL"]
             params: List[Any] = []
             if module:
                 clauses.append("module = ?")
@@ -722,11 +733,35 @@ class JobReadModel:
 
     def retry(self, job_id: str) -> Dict[str, Any]:
         if job_id.startswith("media:"):
-            task = self.pipeline.store.retry(job_id.removeprefix("media:"))
+            task = self.pipeline.retry_task(job_id.removeprefix("media:"))
             return self._media_item(task)
         if job_id.startswith(("resource:", "telegram:")):
             raise ValueError("历史子作业请从对应父作业重新执行")
-        return self._job_item(self.store.retry(job_id.removeprefix("job:")))
+        stored_id = job_id.removeprefix("job:")
+        job = self.store.get(stored_id)
+        if job["kind"] == "emby_sync":
+            raise ValueError("旧 Emby 作业已保留，请扫描本地资产")
+        if job["kind"] == "presentation_observe":
+            try:
+                metadata = json.loads(job.get("metadata_json") or "{}")
+            except (TypeError, ValueError):
+                metadata = None
+            if (
+                job.get("target_type") != "presentation_observation"
+                or not isinstance(job.get("target_id"), str)
+                or not job["target_id"]
+                or not isinstance(metadata, dict)
+                or metadata.get("observationId") != job["target_id"]
+            ):
+                raise ValueError("展示观察任务缺少可重试目标")
+            if self.retry_presentation is None:
+                raise ValueError("展示观察重试服务不可用")
+            result = self.retry_presentation(job["target_id"])
+            new_job = result.get("job") if isinstance(result, dict) else None
+            if not isinstance(new_job, dict) or not isinstance(new_job.get("id"), str):
+                raise ValueError("展示观察重试结果无效")
+            return self.detail(f"job:{new_job['id']}")
+        return self._job_item(self.store.retry(stored_id))
 
     def cancel(self, job_id: str) -> Dict[str, Any]:
         if job_id.startswith("media:"):
@@ -771,7 +806,7 @@ class JobReadModel:
             "updatedAt": row["updated_at"],
             "completedAt": row.get("completed_at"),
             "nextRunAt": row.get("next_run_at"),
-            "canRetry": row["state"] == "failed",
+            "canRetry": row["state"] == "failed" and not (row["kind"] == "emby_sync"),
             "canCancel": row["state"] in ACTIVE_STATES,
             "cancelRequested": bool(row.get("cancel_requested")),
             "error": (
@@ -792,6 +827,7 @@ class JobReadModel:
             item for item in (
                 self._media_item(task)
                 for task in self.pipeline.store.list_tasks(limit=500)
+                if not task.get("history_hidden_at")
             )
             if not state or item["state"] == state
         ]
@@ -848,7 +884,7 @@ class JobReadModel:
             "nextRunAt": row.get("next_run_at"), "canRetry": False,
             "canCancel": False, "cancelRequested": False,
             "error": (
-                {"code": row.get("error_code"), "message": "资源查询失败或受到限流"}
+                {"code": row.get("error_code"), "message": "资源查询失败或被限流"}
                 if row.get("error_code") else None
             ),
         }
@@ -933,6 +969,20 @@ class JobReadModel:
         except Exception:
             candidate = {}
         failure_code = str(transfer.get("failure_code") or "")
+        submit_result = transfer.get("submit_result") or {}
+        provider_result = (
+            submit_result.get("result") if isinstance(submit_result, dict) else None
+        )
+        submit_has_remote_fact = bool(
+            isinstance(provider_result, dict)
+            and (
+                provider_result.get("provider_receive_id")
+                or provider_result.get("providerReceiveId")
+                or provider_result.get("provider_file_refs")
+                or provider_result.get("providerFileRefs")
+                or provider_result.get("duplicate")
+            )
+        )
         transfer_type = candidate.get("transfer_type") or transfer_type_for_url(candidate.get("url") or "")
         transfer_url = candidate.get("transfer_url") or candidate.get("url")
         return {
@@ -957,18 +1007,38 @@ class JobReadModel:
             "transferLabel": candidate.get("transfer_label") or transfer_label(transfer_type),
             "linkCheckApplicable": transfer_type == "share",
             "resourceId": candidate.get("resource_id"),
-            "canResubmit": failure_code in {
-                "provider_unconfirmed", "duplicate_unresolved",
-                "share_receive_rejected", "share_unavailable_uncertain",
-            },
+            "canResubmit": (
+                (failure_code == "share_receive_rejected" and transfer.get("provider_code") == "4200045")
+                or (failure_code == "share_not_receivable" and transfer.get("provider_code") == "4100018")
+                or failure_code in {
+                    "access_code_invalid", "share_invalid", "share_expired",
+                    "share_cancelled",
+                }
+            ) and not (
+                transfer.get("provider_receive_id")
+                or transfer.get("provider_file_refs")
+                or transfer.get("discovered_files")
+                or submit_has_remote_fact
+            ),
         }
 
     def _media_item(self, task: Dict[str, Any], include_transfer: bool = False) -> Dict[str, Any]:
         pipeline_state = task["state"]
+        legacy_disabled = str(task.get("completion_policy") or "").startswith("legacy_")
         function = self._pipeline_function(task)
         # 「已由其他来源入库」也是走到头了。漏掉它，任务会因为既没有租约也没有
         # 下次运行时间而被算成「排队中」——一条永远不会开始的排队。
-        if pipeline_state in {"completed", "adopted"}:
+        delivery_held = (
+            bool(task.get("delivery_hold_reason"))
+            and task.get("completion_policy") not in {"legacy_emby", "legacy_dual"}
+            and pipeline_state not in {"completed", "adopted", "cancelled"}
+        )
+        reservation_retry_blocked = (
+            DeliveryReservationService.requires_manual_reconciliation(task)
+        )
+        if delivery_held:
+            state = "waiting_user"
+        elif pipeline_state in {"completed", "adopted"}:
             state = "succeeded"
         elif pipeline_state == "failed":
             state = "failed"
@@ -984,7 +1054,7 @@ class JobReadModel:
             state = "waiting_retry"
         elif task.get("lease_until") or pipeline_state in {
             "searching", "transferring", "organizing",
-            "generating_strm", "awaiting_emby",
+            "generating_strm", "awaiting_delivery",
         }:
             state = "running"
         else:
@@ -1010,13 +1080,16 @@ class JobReadModel:
             "updatedAt": task["updated_at"],
             "completedAt": task.get("completed_at"),
             "nextRunAt": task.get("next_run_at"),
-            "canRetry": bool(task.get("retryable")),
-            "canCancel": pipeline_state in {
+            "canRetry": not legacy_disabled and (
+                delivery_held
+                or (bool(task.get("retryable")) and not reservation_retry_blocked)
+            ),
+            "canCancel": (not delivery_held) and pipeline_state in {
                 "pending_search", "waiting_resource", "awaiting_selection", "pending_transfer", "failed"
             },
             # 等待资源 means the catalog matched nothing at all, so there has
             # never been anything for 选源 to show there.
-            "canSelectCandidate": pipeline_state == "awaiting_selection",
+            "canSelectCandidate": not legacy_disabled and (not delivery_held) and pipeline_state == "awaiting_selection",
             "cancelRequested": False,
             "error": (
                 {
@@ -1030,10 +1103,67 @@ class JobReadModel:
             "season": task.get("season"),
             "episode": task.get("episode"),
         }
+        presentation = None
+        presentation_reason = None
+        receipt_id = task.get("delivery_receipt_id")
+        status_task = dict(task)
+        if isinstance(receipt_id, str) and receipt_id:
+            row = self.conn.execute(
+                """SELECT receipt.committed_at AS asset_delivered_at,
+                          observation.state,observation.updated_at,
+                          observation.checked_at,observation.result_json,
+                          observation.last_error
+                     FROM asset_delivery_receipt receipt
+                LEFT JOIN presentation_observation observation
+                       ON observation.source_receipt_id=receipt.id
+                    WHERE receipt.id=? AND receipt.task_id=?""",
+                (receipt_id, task["id"]),
+            ).fetchone()
+            if row is not None:
+                value = dict(row)
+                status_task["asset_delivered_at"] = value.pop("asset_delivered_at")
+                presentation = value if value.get("state") else None
+                try:
+                    parsed = json.loads(value.get("result_json") or "{}")
+                except (TypeError, ValueError):
+                    parsed = {}
+                presentation_reason = (
+                    parsed.get("reason") if isinstance(parsed, dict) else None
+                ) or value.get("last_error")
+        result.update(
+            task_status_fields(
+                status_task,
+                presentation=presentation,
+                presentation_reason=(
+                    presentation_reason if isinstance(presentation_reason, str) else None
+                ),
+            )
+        )
+        if delivery_held:
+            # Existing failure rendering is intentionally reused by the list,
+            # detail and notification cards.  The hold reason is not a failed
+            # transfer, but it is the actionable explanation users need.
+            result["error"] = {
+                "code": result.get("deliveryHoldCode") or "delivery_maintenance_hold",
+                "message": _safe(
+                    result.get("deliveryHoldReason")
+                    or task.get("failure_detail")
+                    or "交付已暂停，维护完成后可恢复"
+                ),
+            }
         if include_transfer:
             transfer = self._transfer_summary(task)
             if transfer:
                 result.update(transfer)
+                if (
+                    task.get("delivery_reservation_id")
+                    and pipeline_state == "failed"
+                    and task.get("failure_stage") == "transfer"
+                ):
+                    result["canRetry"] = bool(result.get("canResubmit"))
+        if legacy_disabled and pipeline_state not in {"completed", "adopted", "cancelled"}:
+            result.update(canRetry=False, canSelectCandidate=False, canResubmit=False,
+                          error={"code": "historical_task", "message": "历史任务仅供查阅，请通过当前订阅创建任务"})
         return result
 
     def _media_detail(self, task_id: str) -> Dict[str, Any]:

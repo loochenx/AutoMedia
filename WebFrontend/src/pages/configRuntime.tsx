@@ -11,9 +11,9 @@ import { tmdbHostLabel, tmdbHostOptions } from "../uiLabels";
 
 // 这三档决定的是「MediaAuto 自己会不会去检索」，手动预热按钮不受它约束。
 const prewarmHints: Record<string, string> = {
-  subscriptions: "Emby 同步发现新缺集、以及新建订阅之后，都会自动去 PanSou 找一遍资源。",
-  missing: "只在 Emby 同步发现新缺集时自动检索，新建订阅不再自动预热。",
-  disabled: "不自动检索。订阅详情页和媒体详情页里的手动预热按钮仍然可用。",
+  subscriptions: "本地库存发现新缺集或新建订阅时，自动检索 PanSou。",
+  missing: "仅在 本地库存发现新缺集时自动检索。",
+  disabled: "关闭自动检索，仍可手动预热。",
 };
 
 // 四个页签渲染的都是 <RuntimeSettings tab="…" />：元素类型相同、在
@@ -24,7 +24,7 @@ const prewarmHints: Record<string, string> = {
 // 所以脏检查的范围必须等于屏幕上看得见的范围。
 const settingsByTab: Record<RuntimeTab, Array<keyof Settings>> = {
   paths: ["tempDir", "targetDir", "localMediaRoot", "redirectBaseURL"],
-  network: ["httpProxy", "embyBaseURL", "tmdbAPIBaseURL", "tmdbUseProxy"],
+  network: ["httpProxy", "tmdbAPIBaseURL", "tmdbUseProxy"],
   resources: ["resourcePrewarmScope", "organizeDedupeRule"],
   retention: ["jobRetentionDays", "taskEventRetentionDays", "logBufferSize"],
 };
@@ -74,7 +74,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
   const rebuildStrm = async () => {
     const done = await action.run(
       () => post("/api/v1/operations/strm.rebuild/run"),
-      "已开始重建 STRM 文件",
+      "STRM 重建已排队",
     );
     if (done) setAddressStale(false);
   };
@@ -84,7 +84,8 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
     const changedAddress = "redirectBaseURL" in payload;
     const result = await action.run(
       () => patch<SettingsSaveResult>("/api/v1/settings", payload),
-      "设置已保存并已重新加载运行配置",
+      "设置已生效",
+      { commitDraft: true },
     );
     if (!result) return;
     setTmdbKey("");
@@ -98,7 +99,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
   };
   const clearTmdbKey = () => confirmation.ask({
     title: "清除 TMDB API Key",
-    message: "清除后刮削会全部失败，媒体标题、简介和海报都不再更新。",
+    message: "清除后无法刮削标题、简介和海报。",
     confirmLabel: "清除 Key",
     onConfirm: () => void action.run(async () => {
       const result = await patch<SettingsSaveResult>("/api/v1/settings", { clearTMDBAPIKey: true });
@@ -120,7 +121,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
         {tab === "retention" && <RetentionTab form={form} set={set} />}
         {addressStale && tab === "paths" && (
           <div className="form-callout" role="status">
-            <p>已生成的 STRM 仍指向旧地址，重建之后才能播放。</p>
+            <p>现有 STRM 仍指向旧地址，需重建后播放。</p>
             <button type="button" disabled={action.busy} onClick={rebuildStrm}><RefreshCw size={16} />立即重建 STRM</button>
           </div>
         )}
@@ -153,14 +154,14 @@ function PathsTab({ form, set, canChoose115Folder, drivesLoading, onPick }: TabP
 }) {
   return (
     <>
-      <FormSection title="115 网盘目录" hint="转存先落到临时目录，整理完再移进媒体目录。">
+      <FormSection title="115 网盘目录" hint="文件先转存到临时目录，再整理到媒体目录。">
         <CloudPathField label="115 临时目录" value={form.tempDir} disabled={!canChoose115Folder} onChoose={() => onPick("tempDir")} onClear={() => set("tempDir", "")} />
         <CloudPathField label="115 媒体目录" value={form.targetDir} disabled={!canChoose115Folder} onChoose={() => onPick("targetDir")} onClear={() => set("targetDir", "")} />
         {!canChoose115Folder && !drivesLoading && (
-          <p className="form-hint">请先在 <Link to="/config?tab=115">115 网盘</Link> 里添加默认云盘。</p>
+          <p className="form-hint">先在 <Link to="/config?tab=115">115 网盘</Link> 添加默认云盘。</p>
         )}
       </FormSection>
-      <FormSection title="本地与外部地址" hint="STRM 文件写在本地根目录，文件里的播放链接指向公开重定向地址。">
+      <FormSection title="本地与外部地址" hint="本地目录存放 STRM，播放链接使用重定向地址。">
         <Field label="NAS 本地根目录" value={form.localMediaRoot} onChange={(value) => set("localMediaRoot", value)} />
         <Field label="公开重定向地址" value={form.redirectBaseURL} onChange={(value) => set("redirectBaseURL", value)} />
       </FormSection>
@@ -197,8 +198,8 @@ function NetworkTab({ form, set, tmdbKey, onTmdbKey, onClearTmdbKey }: TabProps 
           </label>
           <p className="form-hint">
             {form.tmdbAPIKeyConfigured
-              ? "已安全配置。密钥不回显，保存时会照下面的代理设置验证一次。"
-              : "刮削标题、简介和海报都要用它。在 themoviedb.org 账号设置的 API 页里申请。"}
+              ? "已配置；密钥不回显，保存时验证连接。"
+              : "用于刮削标题、简介和海报，可在 TMDB 账号设置中申请。"}
           </p>
           {form.tmdbAPIKeyConfigured && (
             <div className="button-row">
@@ -211,18 +212,12 @@ function NetworkTab({ form, set, tmdbKey, onTmdbKey, onClearTmdbKey }: TabProps 
             options={tmdbHostOptions(form.tmdbAPIBaseURLChoices, form.tmdbAPIBaseURL)}
             onChange={(value) => set("tmdbAPIBaseURL", value)}
           />
-          <p className="form-hint">TMDB 只有这两个官方域名，api.themoviedb.org 在国内通常不可达。</p>
+          <p className="form-hint">连接失败时可切换接口地址或启用代理。</p>
           <SwitchField label="TMDB 请求走 HTTP 代理" checked={Boolean(form.tmdbUseProxy)} disabled={!form.httpProxy} onChange={(value) => set("tmdbUseProxy", value)} />
-          <p className="form-hint">{form.httpProxy ? "api.tmdb.org 一般可以直连；关掉后代理机器离线也不影响刮削。" : "上面没填 HTTP 代理，TMDB 一律直连。"}</p>
+          <p className="form-hint">{form.httpProxy ? "关闭后 TMDB 直连，不依赖代理。" : "未配置 HTTP 代理，TMDB 使用直连。"}</p>
         </div>
       </FormSection>
-      <FormSection title="Emby 媒体服务器">
-        <div className="field-group">
-          <Field label="Emby 地址" value={form.embyBaseURL} onChange={(value) => set("embyBaseURL", value)} placeholder="留空不启用" />
-          <p className="form-hint">填写后，外网播放会直接连网盘 CDN，不再经 NAS 中转。容器内请填宿主机地址，例如 http://172.17.0.1:8096。</p>
-        </div>
-      </FormSection>
-      <p className="form-hint">PanSou 地址与 Token 在 <Link to="/config?tab=pansou">PanSou</Link> 里配置，那里可以直接测试连通性。</p>
+      <p className="form-hint">在 <Link to="/config?tab=pansou">PanSou</Link> 配置地址、Token 并测试连接。</p>
     </>
   );
 }
@@ -251,8 +246,8 @@ function ResourcesTab({ form, set }: TabProps) {
             </select>
           </label>
           <p className="form-hint">
-            {form.organizeDedupeRule === "size" ? "整理时若媒体库已有同集，保留体积大的那个。" : "整理时若媒体库已有同集，按分辨率、动态范围、位深依次比较，都相同再比体积。"}
-            输掉的文件会删进 115 回收站，对应的 STRM 一并清理。
+            {form.organizeDedupeRule === "size" ? "同集保留较大文件。" : "同集按分辨率、动态范围、位深比较，最后比较大小。"}
+            淘汰文件移入 115 回收站，并清理对应 STRM。
           </p>
         </div>
       </FormSection>
@@ -274,7 +269,7 @@ function RetentionTab({ form, set }: TabProps) {
           />
           {/* 中文文案不断行：JSX 的换行会当成一个空格渲染出来。 */}
           <p className="form-hint">
-            检索、同步、整理这些作业跑完之后，记录在任务中心里留多久。只清成功和已取消的；失败的作业一直留着，要在任务中心里手动清。
+            仅清理成功和已取消的作业记录；失败记录需在任务中心手动清理。
           </p>
         </div>
       </FormSection>
@@ -290,7 +285,7 @@ function RetentionTab({ form, set }: TabProps) {
           {/* 这一档此前根本不存在（时间线从不清理），所以默认是永久：升级那天
               不该有人的历史被悄悄删掉。要开由这里开。 */}
           <p className="form-hint">
-            每一集从检索到入库的分步记录。只清已入库或已取消的任务，还在跑的一律不动——它的时间线正是排查现场。任务本身的状态、云端路径和入库时间一直留着，这里丢掉的只是过程。
+            仅清理已完成或已取消任务的时间线，保留任务状态、云端路径和完成时间。
           </p>
         </div>
       </FormSection>
@@ -304,7 +299,7 @@ function RetentionTab({ form, set }: TabProps) {
             onChange={(value) => set("logBufferSize", value)}
           />
           <p className="form-hint">
-            运行日志存在内存里，重启一律清空——这里调的是同时能往回翻多少条，不是留多久。
+            设置内存中保留的日志条数，重启后清空。
           </p>
         </div>
       </FormSection>

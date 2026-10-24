@@ -1,8 +1,10 @@
+from app.episode_store import EpisodeCache
 import sqlite3
+from pathlib import Path
 import asyncio
 import json
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
@@ -10,6 +12,8 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from app.config import AppConfig
+from app.application.delivery_reservation import DeliveryReservationService
+from app.contracts.delivery_reservation import ReservationRequest
 from app.db import Database, StrmOrphanRepo, SubscriptionRepo
 from app.domain import TaskState, resource_share_hash
 from app.job_center import (
@@ -21,7 +25,8 @@ from app.job_center.constants import (
 from app.job_center.operations import (
     GROUPS, OPERATIONS, OPERATIONS_BY_ID, SCHEDULABLE_IDS,
 )
-from app.pipeline_store import PipelineStore, SnapshotStore, iso, utcnow
+from app.job_center.center import _run_with_progress_timeout
+from app.pipeline_store import PipelineStore, iso, utcnow
 from app.services.organizer import AutoOrganizer
 from app.resource_catalog import ResourceCatalog
 from app.services.pan115 import CloudFile
@@ -47,10 +52,30 @@ def database(tmp_path):
     return connection
 
 
+def test_telegram_sync_timeout_measures_stalled_progress_not_total_runtime():
+    async def progressing(report):
+        for count in range(3):
+            await asyncio.sleep(0.02)
+            report(count)
+        return "complete"
+
+    async def stalled(_report):
+        await asyncio.sleep(0.06)
+
+    async def scenario():
+        seen = []
+        assert await _run_with_progress_timeout(progressing, seen.append, 0.035) == "complete"
+        assert seen == [0, 1, 2]
+        with pytest.raises(asyncio.TimeoutError):
+            await _run_with_progress_timeout(stalled, seen.append, 0.035)
+
+    asyncio.run(scenario())
+
+
 def enqueue(store, target="all"):
     return store.enqueue(
         module="sync",
-        kind="emby_sync",
+        kind="subscription_reconcile",
         title="Emby 媒体库同步",
         source="manual",
         target_type="media_library",
@@ -144,6 +169,21 @@ def test_job_lease_recovery_safe_cancel_retry_and_retention(tmp_path):
     assert store.prune() == 1
     with pytest.raises(KeyError):
         store.get(old["id"])
+
+
+def test_retry_rejects_active_job_with_same_dedupe_key(tmp_path):
+    connection = database(tmp_path)
+    store = JobStore(connection)
+    failed = enqueue(store, "same-target")["job"]
+    store.finish(failed["id"], "failed", "失败")
+    active = enqueue(store, "same-target")["job"]
+
+    with pytest.raises(ValueError, match="同类作业已在运行或排队"):
+        store.retry(failed["id"])
+
+    assert store.get(failed["id"])["state"] == "failed"
+    assert store.get(active["id"])["state"] == "queued"
+    connection.close()
 
 
 def test_job_retention_is_configurable_and_pruning_is_throttled(tmp_path):
@@ -388,9 +428,9 @@ def test_function_mapping_groups_pipeline_stages_and_system_jobs(tmp_path):
         "organizing": "organize",
         "pending_strm": "strm",
         "generating_strm": "strm",
-        "pending_emby": "emby",
-        "awaiting_emby": "emby",
-        "completed": "emby",
+        "pending_delivery": "delivery",
+        "awaiting_delivery": "delivery",
+        "completed": "delivery",
     }
     for state, function in expected.items():
         task = {"id": f"map-{state}", "state": state}
@@ -624,6 +664,117 @@ def test_media_pipeline_is_adapted_without_copying(tmp_path):
     assert read.detail(item["id"])["canSelectCandidate"] is False
 
 
+def test_held_delivery_renders_as_recoverable_attention(tmp_path):
+    connection = database(tmp_path)
+    subscription = {
+        "id": "sub-held-delivery", "title": "暂停交付剧", "tmdb_id": 10003,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    SubscriptionRepo(connection).add(subscription)
+    pipeline = PipelineStore(connection)
+    task, _ = pipeline.create_task(subscription, 1, 1)
+    with connection:
+        connection.execute(
+            """UPDATE pipeline_task SET completion_policy='asset_delivery_v1',
+               delivery_hold_reason=?, delivery_held_at=? WHERE id=?""",
+            ("交付已暂停，维护完成后可恢复", "2026-10-18T10:00:00+00:00", task["id"]),
+        )
+    read = JobReadModel(connection, SimpleNamespace(store=pipeline), JobStore(connection))
+
+    item = read.detail(f"media:{task['id']}")
+
+    assert item["state"] == "waiting_user"
+    assert item["stateLabel"] == "交付已暂停"
+    assert item["canRetry"] is True
+    assert item["canCancel"] is False
+    assert item["deliveryHeld"] is True
+    assert item["error"]["message"] == "交付已暂停，维护完成后可恢复"
+    assert read.summary()["modules"]["media"]["waitingUser"] == 1
+
+
+def test_historical_uncertain_reservation_hides_retry_in_list_and_detail(tmp_path):
+    connection = database(tmp_path)
+    subscription = {
+        "id": "sub-historical-uncertain", "title": "历史不确定任务",
+        "tmdb_id": 10005, "season": None, "kind": "movie",
+        "enabled": True, "start_episode": 1, "category": "电影",
+    }
+    SubscriptionRepo(connection).add(subscription)
+    pipeline = PipelineStore(connection)
+    task, _ = pipeline.create_task(subscription, 0, 0)
+    now = datetime.now(timezone.utc)
+    with connection:
+        connection.execute(
+            """INSERT INTO asset_root
+               (id,path,marker_sha256,device,inode,binding_version,health,
+                registered_at,updated_at)
+               VALUES ('job-root','/media',?,1,2,1,'healthy',?,?)""",
+            ("a" * 64, now.isoformat(), now.isoformat()),
+        )
+        connection.execute(
+            """UPDATE pipeline_task SET state='pending_transfer',
+                   completion_policy='asset_delivery_v1' WHERE id=?""",
+            (task["id"],),
+        )
+    DeliveryReservationService(connection).reserve(ReservationRequest(
+        task_id=task["id"], root_id="job-root", binding_version=1,
+        drive_id="drive-a", media_kind="movie", tmdb_id=10005,
+        season=None, episode=None,
+        source_sha256=resource_share_hash("https://115cdn.com/s/history"),
+    ))
+    with connection:
+        connection.execute(
+            """UPDATE pipeline_task SET state='failed',failure_stage='transfer',
+                   failure_code='provider_unconfirmed',retryable=1
+               WHERE id=?""",
+            (task["id"],),
+        )
+    read = JobReadModel(connection, SimpleNamespace(store=pipeline), JobStore(connection))
+
+    listed = next(
+        item for item in read.list(module="media")["items"]
+        if item["domainTaskId"] == task["id"]
+    )
+    detail = read.detail(f"media:{task['id']}")
+
+    assert listed["canRetry"] is False
+    assert detail["canRetry"] is False
+
+
+def test_unknown_policy_hold_hides_candidate_selection_and_machine_code(tmp_path):
+    connection = database(tmp_path)
+    subscription = {
+        "id": "sub-unknown-held", "title": "未知策略暂停剧", "tmdb_id": 10004,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    SubscriptionRepo(connection).add(subscription)
+    pipeline = PipelineStore(connection)
+    task, _ = pipeline.create_task(subscription, 1, 1)
+    pipeline.transition(task["id"], TaskState.SEARCHING, "search", "检索")
+    pipeline.transition(task["id"], TaskState.AWAITING_SELECTION, "search", "等待选源")
+    with connection:
+        connection.execute(
+            """UPDATE pipeline_task SET completion_policy='future_delivery_policy',
+               delivery_hold_reason=? WHERE id=?""",
+            ("delivery_configuration_changed", task["id"]),
+        )
+    read = JobReadModel(connection, SimpleNamespace(store=pipeline), JobStore(connection))
+
+    item = read.detail(f"media:{task['id']}")
+
+    assert item["state"] == "waiting_user"
+    assert item["deliveryHeld"] is True
+    assert item["canRetry"] is True
+    assert item["canCancel"] is False
+    assert item["canSelectCandidate"] is False
+    assert item["error"] == {
+        "code": "delivery_configuration_changed",
+        "message": "交付配置已变化，请核对后恢复",
+    }
+
+
 def test_parent_relations_are_split_into_blocking_and_related(tmp_path):
     connection = database(tmp_path)
     store = JobStore(connection)
@@ -665,53 +816,6 @@ def test_job_tracker_batch_preserves_order_deduplicates_and_reports_missing(tmp_
         read.track([f"media:{index}" for index in range(21)])
 
 
-def test_job_worker_runs_to_terminal_and_honors_safe_cancel(tmp_path):
-    connection = database(tmp_path)
-
-    class FakePipeline:
-        def __init__(self):
-            self.store = PipelineStore(connection)
-            self.subscription_repo = SimpleNamespace(fetch_all=lambda: [])
-            # worker 空闲时会读保留期去清过期作业记录。
-            self.config = AppConfig()
-
-        async def sync_library_and_prewarm(self, force=False):
-            await asyncio.sleep(0.03)
-            return {"items": 1, "force": force}
-
-    async def scenario():
-        center = JobCenter(
-            connection, FakePipeline(),
-            SimpleNamespace(),
-        )
-        center.start()
-        try:
-            completed_id = center.enqueue_emby_sync()["jobId"]
-            for _ in range(100):
-                if center.store.get(completed_id)["state"] == "succeeded":
-                    break
-                await asyncio.sleep(0.01)
-            assert center.store.get(completed_id)["state"] == "succeeded"
-            stages = [event["stage"] for event in center.store.events(completed_id)]
-            assert {"connect", "fetch", "snapshot", "missing"} <= set(stages)
-
-            cancelled_id = center.enqueue_emby_sync(
-                source="manual", force=False
-            )["jobId"]
-            for _ in range(100):
-                if center.store.get(cancelled_id)["state"] == "running":
-                    center.store.request_cancel(cancelled_id)
-                    break
-                await asyncio.sleep(0.01)
-            for _ in range(100):
-                if center.store.get(cancelled_id)["state"] == "cancelled":
-                    break
-                await asyncio.sleep(0.01)
-            assert center.store.get(cancelled_id)["state"] == "cancelled"
-        finally:
-            await center.stop()
-
-    asyncio.run(scenario())
 
 
 def test_reconcile_parent_finishes_after_linking_nonblocking_media_tasks(tmp_path):
@@ -735,6 +839,7 @@ def test_reconcile_parent_finishes_after_linking_nonblocking_media_tasks(tmp_pat
             self.subscription_repo = repo
             self.store = pipeline_store
             self.config = AppConfig()
+            self.snapshots = SimpleNamespace(require_current=lambda: None)
 
         async def reconcile_subscription(self, item, *, force=False):
             _, created = pipeline_store.create_task(item, 1, 1)
@@ -764,145 +869,22 @@ def test_reconcile_parent_finishes_after_linking_nonblocking_media_tasks(tmp_pat
     asyncio.run(scenario())
 
 
-def test_subscription_restart_syncs_only_target_and_forces_prewarm(tmp_path):
+
+
+def test_subscription_history_reset_keeps_other_subscription_and_current_receipts(tmp_path):
     connection = database(tmp_path)
-    subscription = {
-        "id": "sub-restart", "title": "重新执行测试剧", "tmdb_id": 30002,
-        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
-        "category": "剧集",
-    }
     repo = SubscriptionRepo(connection)
-    repo.add(subscription)
-    pipeline_store = PipelineStore(connection)
-    resources = ResourceCatalog(connection)
-    old_task, _ = pipeline_store.create_task(subscription, 1, 1)
-    pipeline_store.replace_candidates(
-        old_task["id"], [{"title": "旧候选", "url": "https://115.com/s/old-history"}]
-    )
-
-    class FakePipeline:
-        def __init__(self):
-            self.subscription_repo = repo
-            self.store = pipeline_store
-            self.config = AppConfig()
-            self.resources = resources
-            self.library_sync = SimpleNamespace(sync_all=AsyncMock(return_value={}))
-            self.prewarm_calls = []
-            self.reconcile_forced = []
-
-        async def reconcile_subscription(self, item, *, force=False):
-            self.reconcile_forced.append(force)
-            pipeline_store.create_task(item, 1, 2)
-            return {"created": 1}
-
-        def prewarm_subscription(self, item, priority, reason, force):
-            self.prewarm_calls.append((item["id"], priority, reason, force))
-            resources.schedule_fetch(
-                "pansou", item["title"], "tv", 1,
-                priority=priority, reason=reason, force=force,
-            )
-
-        async def _process_resource_fetch(self):
-            with connection:
-                connection.execute(
-                    """UPDATE resource_fetch_job
-                          SET state = 'completed', completed_at = ?, updated_at = ?
-                        WHERE state = 'pending'""",
-                    (iso(), iso()),
-                )
-
-    pipeline = FakePipeline()
-    center = JobCenter(connection, pipeline, SimpleNamespace())
-    old_job = center.enqueue_prewarm(subscription["id"], "manual", "old_history")
-    center.store.relate(old_job["jobId"], "pipeline_task", old_task["id"], "related", "旧任务")
-    center.store.finish(old_job["jobId"], "succeeded", "旧预热已完成")
-    first = center.enqueue_subscription_restart(subscription["id"])
-    second = center.enqueue_subscription_restart(subscription["id"])
-    assert second["deduplicated"] is True
-
-    async def scenario():
-        acquired = center.store.acquire()
-        assert acquired and acquired["id"] == first["jobId"]
-        await center._execute(acquired)
-        center.store.finish(acquired["id"], "succeeded", "测试完成")
-
-    asyncio.run(scenario())
-    assert pipeline.library_sync.sync_all.await_count == 1
-    assert pipeline.prewarm_calls == [(subscription["id"], 20, "manual_restart", True)]
-    # 重新开始是用户亲手按的，完结收齐的那层节流不该拦住它。
-    assert pipeline.reconcile_forced == [True]
-    assert [task["episode"] for task in pipeline_store.list_tasks(subscription_id=subscription["id"])] == [2]
-    assert connection.execute(
-        "SELECT COUNT(*) FROM resource_candidate WHERE task_id = ?", (old_task["id"],)
-    ).fetchone()[0] == 0
-    with pytest.raises(KeyError):
-        center.store.get(old_job["jobId"])
-    stages = [event["stage"] for event in center.store.events(first["jobId"])]
-    assert {"sync_emby", "reconcile", "prewarm", "fetch"} <= set(stages)
-    relations = center.store.relations(first["jobId"])
-    assert {relation["item_type"] for relation in relations} == {
-        "pipeline_task", "resource_fetch"
-    }
-
-
-def test_subscription_history_reset_keeps_other_subscription_and_shared_resources(tmp_path):
-    connection = database(tmp_path)
-    first = {
-        "id": "sub-reset-first", "title": "当前订阅", "tmdb_id": 70001,
-        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
-        "category": "剧集",
-    }
-    second = {
-        "id": "sub-reset-second", "title": "其他订阅", "tmdb_id": 70002,
-        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
-        "category": "剧集",
-    }
-    repo = SubscriptionRepo(connection)
-    repo.add(first)
-    repo.add(second)
-    pipeline_store = PipelineStore(connection)
-    first_task, _ = pipeline_store.create_task(first, 1, 1)
-    second_task, _ = pipeline_store.create_task(second, 1, 1)
-    pipeline_store.replace_candidates(
-        first_task["id"], [{"title": "当前候选", "url": "https://115.com/s/current"}]
-    )
-    pipeline_store.replace_candidates(
-        second_task["id"], [{"title": "其他候选", "url": "https://115.com/s/other"}]
-    )
-    jobs = JobStore(connection)
-    previous = jobs.enqueue(
-        module="resources", kind="resource_prewarm", title="旧预热", source="manual",
-        target_type="subscription", target_id=first["id"], mode="old",
-    )["job"]
-    keep = jobs.enqueue(
-        module="system", kind="subscription_restart", title="重新执行订阅流程", source="manual",
-        target_type="subscription", target_id=first["id"], mode="full",
-    )["job"]
-    other_job = jobs.enqueue(
-        module="resources", kind="resource_prewarm", title="其他预热", source="manual",
-        target_type="subscription", target_id=second["id"], mode="old",
-    )["job"]
-    jobs.relate(previous["id"], "pipeline_task", first_task["id"], "related")
-    jobs.relate(other_job["id"], "pipeline_task", second_task["id"], "related")
-
-    pipeline_history = pipeline_store.clear_subscription_history(first["id"])
-    job_history = jobs.clear_subscription_history(
-        first["id"], keep_job_id=keep["id"], pipeline_task_ids=pipeline_history["taskIds"],
-    )
-
-    assert pipeline_history["tasks"] == 1
-    assert pipeline_history["candidates"] == 1
-    assert job_history["jobs"] == 1
-    with pytest.raises(KeyError):
-        pipeline_store.get_task(first_task["id"])
-    with pytest.raises(KeyError):
-        jobs.get(previous["id"])
-    assert jobs.get(keep["id"])["kind"] == "subscription_restart"
-    assert pipeline_store.get_task(second_task["id"])["subscription_id"] == second["id"]
-    assert jobs.get(other_job["id"])["target_id"] == second["id"]
-    assert connection.execute(
-        "SELECT COUNT(*) FROM resource_candidate WHERE task_id = ?", (second_task["id"],)
-    ).fetchone()[0] == 1
+    store = PipelineStore(connection)
+    for identifier, tmdb in [("first",70001),("other",70002)]:
+        repo.add({"id":identifier,"title":identifier,"tmdb_id":tmdb,"kind":"movie","enabled":True})
+    first, _ = store.create_task(repo.fetch_all()[1])
+    other, _ = store.create_task(repo.fetch_all()[0])
+    store.cancel(first["id"])
+    before = store.get_task(other["id"])
+    result = store.clear_subscription_history(first["subscription_id"])
+    assert result["retainedTasks"] == 1 and result["tasks"] == 0
+    assert store.get_task(first["id"])["history_hidden_at"]
+    assert store.get_task(other["id"]) == before
 
 
 def test_resource_link_check_and_permanent_recheck_restore_share(tmp_path):
@@ -925,8 +907,9 @@ def test_resource_link_check_and_permanent_recheck_restore_share(tmp_path):
             self.store = pipeline_store
             self.subscription_repo = SimpleNamespace(fetch_all=lambda: [])
             self.config = AppConfig()
+            self.snapshots = SimpleNamespace(require_current=lambda: None)
 
-        async def _pansou_check(self, candidates):
+        async def check_links(self, candidates):
             checks = [
                 {
                     "url": candidate["url"]
@@ -941,7 +924,7 @@ def test_resource_link_check_and_permanent_recheck_restore_share(tmp_path):
             self.store.cache_link_health(checks)
             return self.store.link_health_for([check["url"] for check in checks])
 
-        def _default_drive(self):
+        def default_drive(self):
             return {"id": "drive"}, client
 
     async def scenario():
@@ -1007,7 +990,7 @@ def test_all_job_handlers_and_read_model_variants(tmp_path):
                 priority=priority, reason=reason, force=force,
             )
 
-        async def _process_resource_fetch(self):
+        async def process_resource_fetch(self):
             with connection:
                 connection.execute(
                     """UPDATE resource_fetch_job
@@ -1018,6 +1001,9 @@ def test_all_job_handlers_and_read_model_variants(tmp_path):
 
         def classify_collected_resources(self):
             return {"bindings": 0}
+
+        def retry_task(self, task_id):
+            return pipeline_store.retry(task_id)
 
     class FullTelegram:
         def __init__(self):
@@ -1132,7 +1118,7 @@ def test_all_job_handlers_and_read_model_variants(tmp_path):
     asyncio.run(execute_public_job(retry))
     assert center.store.relations(retry)[0]["item_type"] == "pipeline_task"
 
-    assert center.enqueue_automation("emby.sync", "scheduled")["jobId"]
+    assert center.enqueue_automation("subscription.reconcile", "scheduled")["jobId"]
     assert center.enqueue_automation(
         "subscription.reconcile", "scheduled"
     )["jobId"]
@@ -1439,8 +1425,8 @@ def test_state_buckets_count_and_filter_terminal_tasks(tmp_path):
 
     functions = read_model.summary()["functions"]
     # 「已由其他来源入库」也是走到头了，不能算成排队中。
-    assert functions["emby"]["succeeded"] == 1
-    assert functions["emby"]["queued"] == 0
+    assert functions["delivery"]["succeeded"] == 1
+    assert functions["delivery"]["queued"] == 0
     assert functions["search"]["waitingUser"] == 1
 
     attention = read_model.list(states=["waiting_user", "failed"])["items"]
@@ -1455,7 +1441,7 @@ def test_state_buckets_count_and_filter_terminal_tasks(tmp_path):
 
 def _rebuild_center(tmp_path, connection, base_url):
     media_root = tmp_path / "media"
-    (media_root / "电影").mkdir(parents=True)
+    (media_root / "电影").mkdir(parents=True, exist_ok=True)
     pipeline = SimpleNamespace(config=SimpleNamespace(
         redirectBaseURL=base_url, localMediaRoot=str(media_root),
     ))
@@ -1499,7 +1485,7 @@ def test_strm_rebuild_repoints_our_files_and_leaves_foreign_ones_alone(tmp_path)
 def _generate_center(tmp_path, connection, tree):
     """带 115 目录的作业中心：全量生成的取材方是云端，不是本地也不是库。"""
     media_root = tmp_path / "media"
-    (media_root / "剧集" / "某剧" / "Season 1").mkdir(parents=True)
+    (media_root / "剧集" / "某剧" / "Season 1").mkdir(parents=True, exist_ok=True)
 
     class Drive:
         async def list(self, path, *, strict=False):
@@ -1511,7 +1497,7 @@ def _generate_center(tmp_path, connection, tree):
             localMediaRoot=str(media_root),
             targetDir="/Media",
         ),
-        _default_drive=lambda: ({"id": "drive-a"}, Drive()),
+        default_drive=lambda: ({"id": "drive-a"}, Drive()),
     )
     return media_root, JobCenter(connection, pipeline, SimpleNamespace())
 
@@ -1585,9 +1571,8 @@ class _TempDrive:
 class _TempPipeline:
     """The slice of PipelineEngine that 整理临时目录 borrows, on a real database."""
 
-    _titles = staticmethod(PipelineEngine._titles)
-    _category = staticmethod(PipelineEngine._category)
-    _remove_local_strm = PipelineEngine._remove_local_strm
+    titles = staticmethod(PipelineEngine.titles)
+    category = staticmethod(PipelineEngine.category)
 
     def __init__(self, connection, drive, temp_dir, media_root, rule):
         self.config = SimpleNamespace(
@@ -1597,9 +1582,15 @@ class _TempPipeline:
         self.store = PipelineStore(connection)
         self.subscription_repo = SubscriptionRepo(connection)
         self.organizer = AutoOrganizer()
+        if media_root:
+            from pathlib import Path
+            from app.application.asset_inventory import register_root
+            Path(media_root).mkdir(parents=True, exist_ok=True)
+            root = register_root(connection, Path(media_root), initialize_marker=True, mount_confirmed=True)
+            self.config.inventory = {"source":"filesystem", "rootId":root["id"], "bindingVersion":1}
         self._drive = drive
 
-    def _default_drive(self):
+    def default_drive(self):
         return {"id": "drive-a"}, self._drive
 
 
@@ -1619,6 +1610,580 @@ def _run_temp_organize(center, preview=False):
     return job_id
 
 
+def test_scheduled_temp_ignores_entire_manual_import_tree(tmp_path):
+    connection = database(tmp_path)
+    manual = "/MediaTemp/人工入库"
+    child = manual + "/一念永恒 第3季"
+    video = child + "/[GM-Team][国漫][一念永恒 第3季][59][1080P].mp4"
+    drive = _TempDrive({
+        "/MediaTemp": [_cloud(manual, directory=True)],
+        manual: [_cloud(child, directory=True)],
+        child: [_cloud(video, size=100)],
+    })
+    center = _cleanup_center(connection, drive, media_root=tmp_path / "media")
+    (tmp_path / "media").mkdir(exist_ok=True)
+    asyncio.run(center._temp_organize(center.store.get(center.enqueue_temp_organize()["jobId"])))
+    assert drive.deleted == []
+    assert drive.moved == []
+    assert drive.tree[child][0].path == video
+
+
+def test_manual_preview_batches_large_collections_without_splitting_works(tmp_path):
+    connection = database(tmp_path)
+    root = "/MediaTemp/人工入库"
+    collection = root + "/动画电影"
+    tree = {root: [_cloud(collection, directory=True)], collection: []}
+    for index in range(51):
+        folder = f"{collection}/作品{index:03d}"
+        tree[collection].append(_cloud(folder, directory=True))
+        tree[folder] = [_cloud(f"{folder}/正片.mkv", size=100)]
+    extra = f"{collection}/作品000/花絮"
+    tree[f"{collection}/作品000"].append(_cloud(extra, directory=True))
+    tree[extra] = [_cloud(f"{extra}/附加视频.mp4", size=10)]
+    drive = _TempDrive(tree)
+    center = _cleanup_center(connection, drive, media_root=tmp_path / "media")
+    center.pipeline.tmdb = None
+
+    sources = asyncio.run(center.temp_import_sources())
+    assert sources["folders"] == ["动画电影"]
+    first_id = center.enqueue_temp_import_preview("动画电影")["jobId"]
+    asyncio.run(center._temp_import_preview(center.store.get(first_id)))
+    first = center.temp_import_view(first_id, limit=100)
+    assert first["total"] == 51
+    assert len(first["groups"]) == 50
+    assert first["groups"][0]["fileCount"] == 2
+    assert first["hasMore"] is True
+    assert first["nextCursor"] == "作品049"
+    assert all(row["source"]["path"].startswith(collection + "/作品")
+               for row in first["items"])
+
+    center.store.finish(first_id, "succeeded", "预演完成")
+    second_id = center.enqueue_temp_import_preview("动画电影", first["nextCursor"])["jobId"]
+    asyncio.run(center._temp_import_preview(center.store.get(second_id)))
+    second = center.temp_import_view(second_id)
+    assert second["total"] == 1
+    assert second["hasMore"] is False
+    assert second["items"][0]["source"]["path"] == f"{collection}/作品050/正片.mkv"
+    assert not drive.deleted and not drive.moved
+    connection.close()
+
+
+def _complete_import_scan(center, run_id):
+    for _ in range(100):
+        try:
+            asyncio.run(center.temp_import_run.execute(center.store.get(run_id)))
+        except _JobDeferred:
+            continue
+        return
+    raise AssertionError("人工入库扫描未结束")
+
+
+def test_new_manual_import_scans_more_than_50_folders_and_500_videos(tmp_path):
+    connection = database(tmp_path)
+    root = "/MediaTemp/人工入库"
+    collection = root + "/动画电影"
+    tree = {root: [_cloud(collection, directory=True)], collection: []}
+    for index in range(51):
+        folder = f"{collection}/作品{index:03d}"
+        tree[collection].append(_cloud(folder, directory=True))
+        tree[folder] = [_cloud(f"{folder}/正片{number:02d}.mkv", size=100)
+                        for number in range(10)]
+    center = _cleanup_center(connection, _TempDrive(tree), media_root=tmp_path / "media")
+    center.pipeline.tmdb = None
+    run_id = center.temp_import_run.start()["jobId"]
+    _complete_import_scan(center, run_id)
+    view = center.temp_import_run.view(run_id)
+    assert view["videos"] == 510
+    assert view["directories"] == {"done": 53, "total": 53}
+    assert view["counts"]["needs_identification"] == 51
+    page = center.temp_import_run.groups(run_id, "attention", 0, 30)
+    assert page["total"] == 51 and len(page["items"]) == 30
+    assert page["items"][0]["fileCount"] == 10
+    assert "pickcode" not in json.dumps(center.temp_import_run.group(run_id, page["items"][0]["groupId"]))
+    assert not center.pipeline._drive.deleted and not center.pipeline._drive.moved
+
+
+def test_new_manual_import_keeps_bdmv_as_one_unsupported_group(tmp_path):
+    connection = database(tmp_path)
+    root = "/MediaTemp/人工入库"
+    movie = root + "/电影/某电影 (2020)"
+    bdmv = movie + "/BDMV/STREAM"
+    tree = {
+        root: [_cloud(root + "/电影", directory=True)],
+        root + "/电影": [_cloud(movie, directory=True)],
+        movie: [_cloud(movie + "/BDMV", directory=True)],
+        movie + "/BDMV": [_cloud(bdmv, directory=True)],
+        bdmv: [_cloud(f"{bdmv}/{number:05d}.m2ts", size=100) for number in range(4)],
+    }
+    center = _cleanup_center(connection, _TempDrive(tree), media_root=tmp_path / "media")
+    center.pipeline.tmdb = None
+    run_id = center.temp_import_run.start()["jobId"]
+    _complete_import_scan(center, run_id)
+    items = center.temp_import_run.groups(run_id, "unsupported", 0, 30)
+    assert items["total"] == 1
+    assert items["items"][0]["fileCount"] == 4
+    assert items["items"][0]["reason"] == "BDMV 原盘暂不支持"
+
+
+def test_new_manual_import_compares_all_temp_copies_before_auto_queue(tmp_path):
+    connection = database(tmp_path)
+    root = "/MediaTemp/人工入库"
+    folders = [root + f"/电影{index}/流浪地球 (2019)" for index in (1, 2)]
+    folders.append(root + "/电影3/独行月球 (2022)")
+    tree = {root: [_cloud(root + f"/电影{index}", directory=True) for index in (1, 2, 3)]}
+    for index, folder in enumerate(folders, 1):
+        parent = folder.rsplit("/", 1)[0]
+        tree[parent] = [_cloud(folder, directory=True)]
+        tree[folder] = [_cloud(folder + f"/版本{index}.mkv", size=index * 100)]
+    drive = _TempDrive(tree)
+    center = _cleanup_center(connection, drive, media_root=tmp_path / "media")
+
+    async def search_movie(title):
+        if title == "流浪地球":
+            return [TMDBCandidate(535167, title, None, 2019, None, [], "zh", release_date="2019-02-05")]
+        return [TMDBCandidate(795514, title, None, 2022, None, [], "zh", release_date="2022-07-29")]
+
+    center.pipeline.tmdb = SimpleNamespace(search_movie=search_movie)
+    run_id = center.temp_import_run.start()["jobId"]
+    _complete_import_scan(center, run_id)
+    view = center.temp_import_run.view(run_id)
+    assert view["counts"]["needs_identification"] == 2
+    assert view["counts"]["queued"] == 1
+    apply = connection.execute(
+        "SELECT metadata_json FROM job_run WHERE kind='temp_import_apply'"
+    ).fetchone()
+    assert apply is not None
+    assert "files" not in json.loads(apply["metadata_json"])
+    assert not drive.deleted and not drive.moved
+
+
+def test_new_manual_import_resumes_directory_scan_after_read_failure(tmp_path):
+    connection = database(tmp_path)
+    root = "/MediaTemp/人工入库"
+    folders = [f"{root}/作品{index:02d}" for index in range(30)]
+    tree = {root: [_cloud(folder, directory=True) for folder in folders]}
+    tree.update({folder: [_cloud(folder + "/正片.mkv", size=100)] for folder in folders})
+    drive = _TempDrive(tree, failing={folders[-1]})
+    center = _cleanup_center(connection, drive, media_root=tmp_path / "media")
+    center.pipeline.tmdb = None
+    run_id = center.temp_import_run.start()["jobId"]
+    with pytest.raises(RuntimeError, match="目录读取失败"):
+        _complete_import_scan(center, run_id)
+    before = center.temp_import_run.view(run_id)
+    assert before["directories"]["done"] > 0
+    center.store.finish(run_id, "failed", "读取失败")
+    assert center.temp_import_run.start()["jobId"] == run_id
+    drive.failing.clear()
+    _complete_import_scan(center, run_id)
+    after = center.temp_import_run.view(run_id)
+    assert after["videos"] == 30
+    assert after["directories"] == {"done": 31, "total": 31}
+
+
+def test_new_manual_import_requires_fresh_group_recycle_confirmation(tmp_path):
+    connection = database(tmp_path)
+    root = "/MediaTemp/人工入库"
+    folder = root + "/电影/流浪地球 (2019)"
+    video = folder + "/流浪地球.2019.2160p.mkv"
+    drive = _TempDrive({
+        root: [_cloud(root + "/电影", directory=True)],
+        root + "/电影": [_cloud(folder, directory=True)],
+        folder: [_cloud(video, size=1000)],
+    })
+    center = _cleanup_center(connection, drive, media_root=tmp_path / "media")
+    center.pipeline.tmdb = SimpleNamespace(
+        search_movie=AsyncMock(return_value=[TMDBCandidate(
+            535167, "流浪地球", None, 2019, None, [], "zh", release_date="2019-02-05",
+        )]),
+        media_details=AsyncMock(return_value={"id": 535167, "title": "流浪地球",
+                                             "releaseDate": "2019-02-05"}),
+    )
+    initial = asyncio.run(center.pipeline.organizer.organize_task_file(
+        drive, drive.tree[folder][0],
+        {"title": "流浪地球", "tmdb_id": 535167, "media_kind": "movie", "season": None, "episode": None},
+        "电影", "/Media", metadata={"title": "流浪地球", "tmdb_id": 535167,
+                                      "release_date": "2019-02-05"}, rule="quality", dry_run=True,
+    ))
+    rival = initial["targetFolder"] + "/流浪地球.2019.1080p.mkv"
+    drive.tree[initial["targetFolder"]] = [_cloud(rival, size=500)]
+    run_id = center.temp_import_run.start()["jobId"]
+    _complete_import_scan(center, run_id)
+    listed = center.temp_import_run.groups(run_id, "recycle", 0, 30)
+    assert listed["total"] == 1
+    group = listed["items"][0]
+    payload = {"revision": group["revision"], "tmdbId": 535167,
+               "kind": "movie", "category": "电影"}
+    first = asyncio.run(center.temp_import_run.import_group(run_id, group["groupId"], payload))
+    assert first["requiresConfirmation"] is True
+    assert rival in first["conflict"]["files"][0]["toRecycle"]
+    assert "pickcode" not in json.dumps(first)
+    assert not drive.deleted and not drive.moved
+    changed = initial["targetFolder"] + "/流浪地球.2019.720p.mkv"
+    drive.tree[initial["targetFolder"]].append(_cloud(changed, size=300))
+    second = asyncio.run(center.temp_import_run.import_group(
+        run_id, group["groupId"], {**payload, "confirmToken": first["token"]},
+    ))
+    assert second["requiresConfirmation"] is True
+    assert second["token"] != first["token"]
+    assert changed in second["conflict"]["files"][0]["toRecycle"]
+    queued = asyncio.run(center.temp_import_run.import_group(
+        run_id, group["groupId"], {**payload, "confirmToken": second["token"]},
+    ))
+    assert queued["jobId"]
+    assert not drive.deleted and not drive.moved
+    local_root = tmp_path / "media"
+    local_root.mkdir(exist_ok=True)
+    center.pipeline.config.redirectBaseURL = "http://192.168.0.4:11580"
+    center._metadata_scrape = AsyncMock()
+    asyncio.run(center._temp_import_apply(center.store.get(queued["jobId"])))
+    item = center.temp_import_run.group(run_id, group["groupId"])["files"][0]
+    assert item["result"]["status"] == "moved"
+    assert "actualPickcode" not in item["result"]
+    assert len(drive.moved) == 1 and len(drive.deleted) == 2
+    strm = (local_root / item["result"]["actualPath"].removeprefix("/Media/")).with_suffix(".strm")
+    assert parse_redirect_url(strm.read_text()) is not None
+    asyncio.run(center._temp_import_apply(center.store.get(queued["jobId"])))
+    assert len(drive.moved) == 1 and len(drive.deleted) == 2
+
+
+def test_new_manual_import_moves_large_group_in_resumable_chunks(tmp_path):
+    connection = database(tmp_path)
+    root = "/MediaTemp/人工入库"
+    folder = root + "/剧集/测试剧 (2020)"
+    drive = _TempDrive({
+        root: [_cloud(root + "/剧集", directory=True)],
+        root + "/剧集": [_cloud(folder, directory=True)],
+        folder: [_cloud(f"{folder}/测试剧.S01E{index:02d}.1080p.mkv", size=1000)
+                 for index in range(1, 26)],
+    })
+    local_root = tmp_path / "media"
+    local_root.mkdir(exist_ok=True)
+    center = _cleanup_center(connection, drive, media_root=local_root)
+    center.pipeline.config.redirectBaseURL = "http://192.168.0.4:11580"
+    center.pipeline.tmdb = SimpleNamespace(
+        search_tv=AsyncMock(return_value=[TMDBCandidate(
+            1234, "测试剧", None, 2020, None, [], "zh", release_date="2020-01-01",
+        )]),
+    )
+    center.pipeline.season_aliases = SimpleNamespace(applied_map=lambda *_: {})
+    center._metadata_scrape = AsyncMock()
+    run_id = center.temp_import_run.start()["jobId"]
+    _complete_import_scan(center, run_id)
+    assert center.temp_import_run.view(run_id)["counts"]["queued"] == 1
+    job = connection.execute(
+        "SELECT id FROM job_run WHERE kind='temp_import_apply' AND target_id LIKE ?",
+        (run_id + "%",),
+    ).fetchone()
+    assert job is not None
+    with pytest.raises(_JobDeferred):
+        asyncio.run(center._temp_import_apply(center.store.get(job["id"])))
+    assert len(drive.moved) == 20
+    assert json.loads(center.store.get(job["id"])["metadata_json"])["moveCursor"] == 20
+    asyncio.run(center._temp_import_apply(center.store.get(job["id"])))
+    assert len(drive.moved) == 25
+    assert center.temp_import_run.view(run_id)["counts"]["imported"] == 1
+
+
+def test_auto_import_write_guard_never_recycles_new_rival(tmp_path):
+    source_path = "/MediaTemp/人工入库/电影/流浪地球 (2019)/流浪地球.2019.2160p.mkv"
+    parent = source_path.rsplit("/", 1)[0]
+    drive = _TempDrive({parent: [_cloud(source_path, size=1000)]})
+    organizer = AutoOrganizer()
+    task = {"title": "流浪地球", "tmdb_id": 535167, "media_kind": "movie",
+            "season": None, "episode": None}
+    metadata = {"title": "流浪地球", "tmdb_id": 535167, "release_date": "2019-02-05"}
+    planned = asyncio.run(organizer.organize_task_file(
+        drive, drive.tree[parent][0], task, "电影", "/Media",
+        metadata=metadata, rule="quality", dry_run=True,
+    ))
+    rival = planned["targetFolder"] + "/流浪地球.2019.1080p.mkv"
+    drive.tree[planned["targetFolder"]] = [_cloud(rival, size=500)]
+    with pytest.raises(ValueError, match="去重结果已变化"):
+        asyncio.run(organizer.organize_task_file(
+            drive, drive.tree[parent][0], task, "电影", "/Media",
+            metadata=metadata, rule="quality", expected_plan=planned,
+        ))
+    assert not drive.deleted and not drive.moved and not drive.renamed
+
+
+def test_manual_preview_reuses_alias_and_blocks_changed_library(tmp_path):
+    from app.services.temp_import import episode_hint
+
+    assert episode_hint("[GM-Team][国漫][一念永恒 第3季][59][1080P].mp4", "一念永恒 第3季") == (3, 59)
+    connection = database(tmp_path)
+    root = "/MediaTemp/人工入库"
+    folder = root + "/一念永恒 第3季"
+    video = folder + "/[GM-Team][国漫][一念永恒 第3季][59][1080P].mp4"
+    drive = _TempDrive({root: [_cloud(folder, directory=True)], folder: [_cloud(video, size=100)]})
+    center = _cleanup_center(connection, drive, media_root=tmp_path / "media")
+    center.pipeline.tmdb = SimpleNamespace(
+        search_tv=AsyncMock(return_value=[TMDBCandidate(107371, "一念永恒", None, 2020, None, [], "zh")]),
+        search_movie=AsyncMock(return_value=[]),
+        media_details=AsyncMock(return_value={"id": 107371, "title": "一念永恒", "releaseDate": "2020-08-12"}),
+    )
+    center.pipeline.season_aliases = SimpleNamespace(applied_map=lambda *_: {
+        3: [{"publisher_episode_from": 1, "episode_span": 59,
+             "tmdb_season": 1, "episode_offset": 106}],
+    })
+    preview_id = center.enqueue_temp_import_preview()["jobId"]
+    asyncio.run(center._temp_import_preview(center.store.get(preview_id)))
+    center.store.finish(preview_id, "succeeded", "预演完成")
+    first = center.temp_import_view(preview_id)
+    assert first["items"][0]["status"] == "choose_work"
+    assert "pickcode" not in json.dumps(first)
+    choice = {"groups": [{"groupId": first["groups"][0]["groupId"],
+                          "tmdbId": 107371, "kind": "tv", "category": "动漫"}],
+              "overrides": []}
+    reviewed = asyncio.run(center.prepare_temp_import(
+        preview_id=preview_id, revision=first["revision"], choices=choice,
+    ))
+    item = reviewed["items"][0]
+    assert item["status"] == "ready"
+    assert "/Season 1/" in item["plan"]["cloudPath"]
+    assert "S01E165" in item["plan"]["cloudPath"]
+    rival = item["plan"]["cloudPath"].replace("1080p", "2160p")
+    drive.tree.setdefault(item["plan"]["cloudPath"].rsplit("/", 1)[0], []).append(
+        _cloud(rival, size=200),
+    )
+    apply_id = center.enqueue_temp_import_apply(preview_id, reviewed["revision"], choice)["jobId"]
+    with pytest.raises(RuntimeError, match="未完成"):
+        asyncio.run(center._temp_import_apply(center.store.get(apply_id)))
+    result = center.temp_import_view(preview_id)["items"][0]["result"]
+    assert result["status"] == "stale"
+    assert not drive.deleted and not drive.moved
+    with pytest.raises(RuntimeError, match="未完成"):
+        asyncio.run(center._temp_import_apply(center.store.get(apply_id)))
+
+
+def test_manual_movie_preview_suggests_new_work_without_subscribing(tmp_path):
+    connection = database(tmp_path)
+    root = "/MediaTemp/人工入库"
+    folder = root + "/电影/流浪地球 (2019)"
+    video = folder + "/流浪地球.2019.2160p.mkv"
+    drive = _TempDrive({
+        root: [_cloud(root + "/电影", directory=True)],
+        root + "/电影": [_cloud(folder, directory=True)],
+        folder: [_cloud(video, size=1000)],
+    })
+    center = _cleanup_center(connection, drive, media_root=tmp_path / "media")
+    center.pipeline.tmdb = SimpleNamespace(
+        search_tv=AsyncMock(return_value=[]),
+        search_movie=AsyncMock(return_value=[TMDBCandidate(535167, "流浪地球", None, 2019, None, [], "zh")]),
+        media_details=AsyncMock(return_value={"id": 535167, "title": "流浪地球", "releaseDate": "2019-02-05"}),
+    )
+    center.pipeline.season_aliases = SimpleNamespace(applied_map=lambda *_: {})
+    preview_id = center.enqueue_temp_import_preview()["jobId"]
+    asyncio.run(center._temp_import_preview(center.store.get(preview_id)))
+    center.store.finish(preview_id, "succeeded", "预演完成")
+    first = center.temp_import_view(preview_id)
+    assert first["groups"][0]["candidates"][0]["id"] == 535167
+    assert first["groups"][0]["selected"] is False
+    assert not center.pipeline.subscription_repo.fetch_all()
+    choices = {"groups": [{"groupId": first["groups"][0]["groupId"], "tmdbId": 535167,
+                           "kind": "movie", "category": "电影"}], "overrides": []}
+    reviewed = asyncio.run(center.prepare_temp_import(
+        preview_id=preview_id, revision=first["revision"], choices=choices,
+    ))
+    assert reviewed["items"][0]["status"] == "ready"
+    assert reviewed["items"][0]["plan"]["cloudPath"].startswith(
+        "/Media/电影/流浪地球 (2019) {tmdb-535167}/",
+    )
+    assert not center.pipeline.subscription_repo.fetch_all()
+    assert not drive.deleted and not drive.moved
+
+
+def test_manual_movie_confidence_requires_unique_title_year_and_single_video():
+    from app.services.temp_import import confident_movie_match
+
+    candidate = {"id": 535167, "title": "流浪地球", "kind": "movie", "exact": True,
+                 "year": 2019, "releaseDate": "2019-02-05"}
+    group = {"folder": "电影/流浪地球 (2019)", "kind": "movie", "fileCount": 1,
+             "candidates": [candidate]}
+    assert confident_movie_match(group) == candidate
+    assert confident_movie_match({**group, "folder": "电影/流浪地球"}) is None
+    assert confident_movie_match({**group, "fileCount": 2}) is None
+    assert confident_movie_match({**group, "candidates": [candidate, {**candidate, "id": 2}]}) is None
+    assert confident_movie_match({**group, "candidates": [{**candidate, "year": 2020}]}) is None
+    assert confident_movie_match({**group, "candidates": [{**candidate, "releaseDate": None}]}) is None
+
+
+def test_manual_movie_exact_year_auto_plans_without_cloud_writes(tmp_path):
+    connection = database(tmp_path)
+    root = "/MediaTemp/人工入库"
+    folder = root + "/电影/流浪地球 (2019)"
+    video = folder + "/流浪地球.2019.2160p.mkv"
+    drive = _TempDrive({
+        root: [_cloud(root + "/电影", directory=True)],
+        root + "/电影": [_cloud(folder, directory=True)],
+        folder: [_cloud(video, size=1000)],
+    })
+    center = _cleanup_center(connection, drive, media_root=tmp_path / "media")
+    center.pipeline.tmdb = SimpleNamespace(
+        search_movie=AsyncMock(return_value=[TMDBCandidate(
+            535167, "流浪地球", None, 2019, None, [], "zh", release_date="2019-02-05",
+        )]),
+        media_details=AsyncMock(),
+    )
+    center.pipeline.season_aliases = SimpleNamespace(applied_map=lambda *_: {})
+    preview_id = center.enqueue_temp_import_preview()["jobId"]
+    asyncio.run(center._temp_import_preview(center.store.get(preview_id)))
+    view = center.temp_import_view(preview_id)
+    assert view["groups"][0]["matchSource"] == "exact_year"
+    assert view["groups"][0]["needsReview"] is False
+    assert view["readyCount"] == 1
+    assert view["items"][0]["plan"]["cloudPath"].startswith("/Media/电影/流浪地球 (2019)")
+    assert len(view["choices"]["groups"]) == 1
+    assert not center.pipeline.tmdb.media_details.await_count
+    assert not drive.deleted and not drive.moved
+    assert not center.pipeline.subscription_repo.fetch_all()
+    center.store.finish(preview_id, "succeeded", "预演完成")
+    second_id = center.enqueue_temp_import_preview(carry_from=preview_id)["jobId"]
+    asyncio.run(center._temp_import_preview(center.store.get(second_id)))
+    second = center.temp_import_view(second_id)
+    assert second["groups"][0]["matchSource"] == "exact_year"
+    assert second["choices"] == view["choices"]
+
+
+def test_manual_rescan_carries_reviewed_choice_when_file_ids_match(tmp_path):
+    connection = database(tmp_path)
+    root = "/MediaTemp/人工入库"
+    folder = root + "/电影/流浪地球 (2019)"
+    video = folder + "/流浪地球.2019.2160p.mkv"
+    drive = _TempDrive({
+        root: [_cloud(root + "/电影", directory=True)],
+        root + "/电影": [_cloud(folder, directory=True)],
+        folder: [_cloud(video, size=1000)],
+    })
+    center = _cleanup_center(connection, drive, media_root=tmp_path / "media")
+    center.pipeline.tmdb = SimpleNamespace(
+        search_movie=AsyncMock(return_value=[TMDBCandidate(
+            535167, "流浪地球", None, 2019, None, [], "zh", release_date="2019-02-05",
+        )]),
+        media_details=AsyncMock(return_value={"id": 2, "title": "流浪地球", "releaseDate": "2019-02-05"}),
+    )
+    center.pipeline.season_aliases = SimpleNamespace(applied_map=lambda *_: {})
+    first_id = center.enqueue_temp_import_preview()["jobId"]
+    asyncio.run(center._temp_import_preview(center.store.get(first_id)))
+    center.store.finish(first_id, "succeeded", "预演完成")
+    first = center.temp_import_view(first_id)
+    choice = {"groups": [{"groupId": first["groups"][0]["groupId"],
+                           "tmdbId": 2, "kind": "movie", "category": "电影"}], "overrides": []}
+    asyncio.run(center.prepare_temp_import(preview_id=first_id, revision=first["revision"], choices=choice))
+    second_id = center.enqueue_temp_import_preview(carry_from=first_id)["jobId"]
+    asyncio.run(center._temp_import_preview(center.store.get(second_id)))
+    second = center.temp_import_view(second_id)
+    assert second["choices"] == choice
+    assert second["groups"][0]["matchSource"] == "manual"
+    assert second["groups"][0]["tmdbId"] == 2
+    assert not drive.deleted and not drive.moved
+
+
+@pytest.mark.parametrize("incoming_quality, expected_recycled", [
+    ("720p", "incoming"), ("2160p", "library"),
+])
+def test_manual_preview_names_the_quality_loser(tmp_path, incoming_quality, expected_recycled):
+    connection = database(tmp_path)
+    root = "/MediaTemp/人工入库"
+    folder = root + "/九门 第1季"
+    incoming = folder + f"/九门.S01E01.{incoming_quality}.mp4"
+    media_root, tree, _ = _nine_gates_library(
+        tmp_path, connection,
+        {root: [_cloud(folder, directory=True)], folder: [_cloud(incoming, size=100)]},
+        library_file={"name": "九门.2026.S01E01.第1集.1080p.mp4", "size": 100},
+    )
+    drive = _TempDrive(tree)
+    center = _cleanup_center(connection, drive, media_root=media_root)
+    center.pipeline.tmdb = None
+    center.pipeline.season_aliases = SimpleNamespace(applied_map=lambda *_: {})
+    preview_id = center.enqueue_temp_import_preview()["jobId"]
+    asyncio.run(center._temp_import_preview(center.store.get(preview_id)))
+    item = center.temp_import_view(preview_id)["items"][0]
+    assert item["status"] == "ready"
+    assert len(item["sameEpisode"]) == 1
+    assert item["plan"]["decision"]["rule"] == "quality"
+    assert item["recycle"] == ([incoming] if expected_recycled == "incoming" else
+                               [f"{NINE_GATES_SEASON}/九门.2026.S01E01.第1集.1080p.mp4"])
+    assert not drive.deleted and not drive.moved
+
+
+def test_manual_movie_apply_moves_once_and_writes_playable_strm(tmp_path):
+    connection = database(tmp_path)
+    root = "/MediaTemp/人工入库"
+    folder = root + "/电影/流浪地球 (2019)"
+    video = folder + "/流浪地球.2019.2160p.mkv"
+    drive = _TempDrive({
+        root: [_cloud(root + "/电影", directory=True)],
+        root + "/电影": [_cloud(folder, directory=True)],
+        folder: [_cloud(video, size=1000)],
+    })
+    local_root = tmp_path / "media"
+    local_root.mkdir(exist_ok=True)
+    center = _cleanup_center(connection, drive, media_root=local_root)
+    center.pipeline.config.redirectBaseURL = "http://192.168.0.4:11580"
+    center.pipeline.tmdb = SimpleNamespace(
+        search_tv=AsyncMock(return_value=[]),
+        search_movie=AsyncMock(return_value=[TMDBCandidate(535167, "流浪地球", None, 2019, None, [], "zh")]),
+        media_details=AsyncMock(return_value={"id": 535167, "title": "流浪地球", "releaseDate": "2019-02-05"}),
+    )
+    center.pipeline.season_aliases = SimpleNamespace(applied_map=lambda *_: {})
+    center._metadata_scrape = AsyncMock()
+    preview_id = center.enqueue_temp_import_preview()["jobId"]
+    asyncio.run(center._temp_import_preview(center.store.get(preview_id)))
+    center.store.finish(preview_id, "succeeded", "预演完成")
+    first = center.temp_import_view(preview_id)
+    choices = {"groups": [{"groupId": first["groups"][0]["groupId"], "tmdbId": 535167,
+                           "kind": "movie", "category": "电影"}], "overrides": []}
+    reviewed = asyncio.run(center.prepare_temp_import(
+        preview_id=preview_id, revision=first["revision"], choices=choices,
+    ))
+    apply_id = center.enqueue_temp_import_apply(preview_id, reviewed["revision"], choices)["jobId"]
+    asyncio.run(center._temp_import_apply(center.store.get(apply_id)))
+    actual = center.temp_import_view(preview_id)["items"][0]["result"]
+    assert actual["status"] == "moved"
+    assert len(drive.moved) == 1
+    local = (local_root / actual["actualPath"].removeprefix("/Media/")).with_suffix(".strm")
+    assert local.exists()
+    assert parse_redirect_url(local.read_text()) is not None
+    # A restart/retry uses the saved file ID and never moves or deletes twice.
+    asyncio.run(center._temp_import_apply(center.store.get(apply_id)))
+    assert len(drive.moved) == 1
+
+
+def test_manual_better_episode_recycles_old_copy_and_repoints_task(tmp_path):
+    connection = database(tmp_path)
+    root = "/MediaTemp/人工入库"
+    folder = root + "/九门 第1季"
+    incoming = folder + "/九门.S01E01.2160p.mp4"
+    old_name = "九门.2026.S01E01.第1集.1080p.mp4"
+    media_root, tree, task_id = _nine_gates_library(
+        tmp_path, connection,
+        {root: [_cloud(folder, directory=True)], folder: [_cloud(incoming, size=200)]},
+        library_file={"name": old_name, "size": 100},
+    )
+    drive = _TempDrive(tree)
+    center = _cleanup_center(connection, drive, media_root=media_root)
+    center.pipeline.config.redirectBaseURL = "http://192.168.0.4:11580"
+    center.pipeline.tmdb = None
+    center.pipeline.season_aliases = SimpleNamespace(applied_map=lambda *_: {})
+    center._metadata_scrape = AsyncMock()
+    preview_id = center.enqueue_temp_import_preview()["jobId"]
+    asyncio.run(center._temp_import_preview(center.store.get(preview_id)))
+    center.store.finish(preview_id, "succeeded", "预演完成")
+    reviewed = center.temp_import_view(preview_id)
+    assert reviewed["items"][0]["recycle"] == [f"{NINE_GATES_SEASON}/{old_name}"]
+    apply_id = center.enqueue_temp_import_apply(
+        preview_id, reviewed["revision"], reviewed["choices"],
+    )["jobId"]
+    asyncio.run(center._temp_import_apply(center.store.get(apply_id)))
+    result = center.temp_import_view(preview_id)["items"][0]["result"]
+    assert result["status"] == "moved"
+    assert f"{NINE_GATES_SEASON}/{old_name}" in drive.deleted
+    assert center.pipeline.store.get_task(task_id)["cloud_path"] == result["actualPath"]
+    old_local = media_root / "剧集" / "九门 (2026) {tmdb-271016}" / "Season 1" / old_name
+    assert not old_local.with_suffix(".strm").exists()
+    assert (media_root / result["actualPath"].removeprefix("/Media/")).with_suffix(".strm").exists()
+
+
 NINE_GATES = {
     "id": "sub-nine-gates", "title": "九门", "tmdb_id": 271016,
     "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
@@ -1632,7 +2197,7 @@ def _nine_gates_library(tmp_path, connection, drive_tree, *, library_file=None):
 
     media_root = tmp_path / "media"
     season = media_root / "剧集" / "九门 (2026) {tmdb-271016}" / "Season 1"
-    season.mkdir(parents=True)
+    season.mkdir(parents=True, exist_ok=True)
     SubscriptionRepo(connection).add(NINE_GATES)
     tree = {
         "/Media/剧集/九门 (2026) {tmdb-271016}": [_cloud(NINE_GATES_SEASON, directory=True)],
@@ -1674,7 +2239,7 @@ def test_only_the_directories_that_hold_nothing_are_swept(tmp_path):
         "/MediaTemp/只剩空目录/Season 1": [],
     })
     center = _cleanup_center(connection, drive, media_root=tmp_path / "media")
-    (tmp_path / "media").mkdir()
+    (tmp_path / "media").mkdir(exist_ok=True)
     job_id = _run_temp_organize(center)
 
     # 里层先空，外层才跟着空——两层一起走。
@@ -1699,7 +2264,7 @@ def test_a_directory_that_did_not_answer_is_not_taken_for_an_empty_one(tmp_path)
         failing={"/MediaTemp/读不到"},
     )
     center = _cleanup_center(connection, drive, media_root=tmp_path / "media")
-    (tmp_path / "media").mkdir()
+    (tmp_path / "media").mkdir(exist_ok=True)
     job_id = center.enqueue_temp_organize()["jobId"]
     with pytest.raises(RuntimeError, match="目录读取失败"):
         asyncio.run(center._temp_organize(center.store.get(job_id)))
@@ -1902,7 +2467,8 @@ def test_an_episode_the_library_lacks_is_organized_and_queued_for_strm(tmp_path)
             "SELECT * FROM job_run WHERE id != ?", (job_id,)
         ).fetchall()
     }
-    assert set(follow_ups) == {"strm_generate", "metadata_scrape", "emby_sync"}
+    # No local file changed yet; the follow-up writers create the durable scan duty.
+    assert set(follow_ups) == {"strm_generate", "metadata_scrape"}
     assert _json(follow_ups["strm_generate"]["metadata_json"])["subpath"] == (
         "剧集/九门 (2026) {tmdb-271016}"
     )
@@ -1949,7 +2515,7 @@ def test_stray_files_go_but_subtitles_stay(tmp_path):
         ],
     })
     center = _cleanup_center(connection, drive, media_root=tmp_path / "media")
-    (tmp_path / "media").mkdir()
+    (tmp_path / "media").mkdir(exist_ok=True)
     job_id = _run_temp_organize(center)
 
     assert drive.deleted == ["/MediaTemp/杂物/更多资源.txt", "/MediaTemp/杂物/封面.jpg"]
@@ -2002,7 +2568,7 @@ def test_the_run_stops_at_the_write_budget_and_says_so(tmp_path):
         "/MediaTemp/杂物": [_cloud("/MediaTemp/杂物/更多资源.txt")],
     })
     center = _cleanup_center(connection, drive, media_root=tmp_path / "media")
-    (tmp_path / "media").mkdir()
+    (tmp_path / "media").mkdir(exist_ok=True)
     center.TEMP_ORGANIZE_MAX_WRITES = 0
     job_id = _run_temp_organize(center)
 
@@ -2107,135 +2673,30 @@ class ScrapeTMDB:
 
 def _scrape_center(tmp_path, connection, *, tmdb=True):
     media_root = tmp_path / "media"
-    (media_root / "剧集" / "剑来 (2024) {tmdb-259537}" / "Season 1").mkdir(parents=True)
-    (media_root / "电影" / "沙丘 (2021) {tmdb-438631}").mkdir(parents=True)
-    # 没有 {tmdb-} 后缀的目录不是我们的整理产物，扫库时必须跳过。
-    (media_root / "电影" / "来路不明").mkdir(parents=True)
-    refreshes = []
-
-    class Sync:
-        async def refresh(self, server_id, library_id=None, **options):
-            refreshes.append((server_id, library_id, options))
-
-    # 测试往这两个口袋里塞 Emby 的现状：哪些条目 Emby 已经索引到了，
-    # 哪些剧集的集名还是文件名。默认都是空的，等于「Emby 还不认识它们」。
-    items: dict = {}
-    stale: list = []
-    snapshots = SimpleNamespace(
-        mappings=lambda: [
-            {"server_id": "s1", "library_id": "lib-tv"},
-            {"server_id": "s1", "library_id": "lib-tv"},
-            {"server_id": "s1", "library_id": "lib-movie"},
-        ],
-        media_by_tmdb=lambda tmdb_id, kind=None: items.get((int(tmdb_id), kind)),
-        series_named_after_files=lambda ids: [
-            row for row in stale if row["tmdb_id"] in {int(value) for value in ids}
-        ],
-        items=items,
-        stale=stale,
-    )
-    pipeline = SimpleNamespace(
-        config=SimpleNamespace(localMediaRoot=str(media_root)),
-        tmdb=ScrapeTMDB() if tmdb else None,
-        snapshots=snapshots,
-        library_sync=Sync(),
-    )
-    return media_root, JobCenter(connection, pipeline, SimpleNamespace()), refreshes
-
-
-def test_metadata_scrape_sweeps_the_media_root_and_asks_emby_to_reread(tmp_path):
-    connection = database(tmp_path)
-    media_root, center, refreshes = _scrape_center(tmp_path, connection)
-
-    center.enqueue_metadata_scrape()
-    # 走 lane 取件 + _execute 派发，一并守住 LANE_KINDS 与 handler 映射两处登记。
-    acquired = center.store.acquire_for_lane("system")
-    assert acquired["kind"] == "metadata_scrape"
-    asyncio.run(center._execute(acquired))
-
-    assert center.pipeline.tmdb.calls == [("tv", 259537), ("movie", 438631)]
-    series = (media_root / "剧集" / "剑来 (2024) {tmdb-259537}" / "tvshow.nfo")
-    movie = (media_root / "电影" / "沙丘 (2021) {tmdb-438631}" / "movie.nfo")
-    assert "<lockdata>true</lockdata>" in series.read_text(encoding="utf-8")
-    assert movie.exists()
-    assert not (media_root / "电影" / "来路不明" / "movie.nfo").exists()
-
-    # 每个媒体库只刷一次，且用不上网的档位。
-    assert refreshes == [
-        ("s1", "lib-tv", {"metadata_mode": "Default", "image_mode": "Default", "recursive": True}),
-        ("s1", "lib-movie", {"metadata_mode": "Default", "image_mode": "Default", "recursive": True}),
+    targets = [
+        {"tmdbId":259537,"kind":"tv","dir":str(media_root/"剧集"/"剑来 (2024) {tmdb-259537}")},
+        {"tmdbId":438631,"kind":"movie","dir":str(media_root/"电影"/"沙丘 (2021) {tmdb-438631}")},
     ]
-    assert center.store.get(acquired["id"])["progress_current"] == 2
-    connection.close()
+    for target in targets:
+        Path(target["dir"]).mkdir(parents=True, exist_ok=True)
+    scans = []
+    inventory = SimpleNamespace(scrape_targets=lambda: targets)
+    from app.application.asset_inventory import register_root
+    root = register_root(connection, media_root, initialize_marker=True, mount_confirmed=True)
+    pipeline = SimpleNamespace(config=SimpleNamespace(localMediaRoot=str(media_root),
+        inventory={"source":"filesystem", "rootId":root["id"], "bindingVersion":1}),
+        tmdb=ScrapeTMDB() if tmdb else None, snapshots=inventory)
+    center = JobCenter(connection, pipeline, SimpleNamespace())
+    center.asset_catalog = SimpleNamespace(enqueue_scan=lambda *args, **kwargs: scans.append(args) or {"jobId":"fixture-scan"})
+    return media_root, center, scans
 
 
-def test_metadata_scrape_of_one_item_resolves_its_folder_and_refreshes_only_it(tmp_path):
-    connection = database(tmp_path)
-    media_root, center, refreshes = _scrape_center(tmp_path, connection)
-
-    # 媒体详情页只知道 TMDB ID 和 Emby item，不知道盘上路径。
-    job_id = center.enqueue_metadata_scrape(
-        tmdb_id=259537, kind="tv", emby_item_id="21305", force=True,
-    )["jobId"]
-    asyncio.run(center._metadata_scrape(center.store.get(job_id)))
-
-    assert center.pipeline.tmdb.calls == [("tv", 259537)]
-    assert (media_root / "剧集" / "剑来 (2024) {tmdb-259537}" / "tvshow.nfo").exists()
-    assert not (media_root / "电影" / "沙丘 (2021) {tmdb-438631}" / "movie.nfo").exists()
-    # 重刮一条不该把整个媒体库拖去重新联网刮一遍：重档位只打在那一个 item 上。
-    assert refreshes == [(
-        "s1", "21305",
-        {"metadata_mode": "FullRefresh", "image_mode": "FullRefresh",
-         "recursive": True, "replace_metadata": True, "replace_images": True},
-    )]
-    connection.close()
 
 
-def test_metadata_scrape_makes_emby_drop_a_filename_it_used_as_the_episode_name(tmp_path):
-    connection = database(tmp_path)
-    _media_root, center, refreshes = _scrape_center(tmp_path, connection)
-    # 剑来：Emby 已经索引到了，刮削这一轮给它写了新的 sidecar。
-    center.pipeline.snapshots.items[(259537, "tv")] = {
-        "server_id": "s1", "emby_item_id": "19198",
-    }
-    # 沙丘：Emby 认识它，但集名还是文件名——上一轮刮削抢在索引前面完成了。
-    center.pipeline.snapshots.stale.append({
-        "server_id": "s1", "item_id": "14946", "tmdb_id": 438631,
-    })
-    center.pipeline.snapshots.items[(438631, "movie")] = {
-        "server_id": "s1", "emby_item_id": "14946",
-    }
-
-    job_id = center.enqueue_metadata_scrape()["jobId"]
-    asyncio.run(center._metadata_scrape(center.store.get(job_id)))
-
-    forced = [row for row in refreshes if row[2].get("replace_metadata")]
-    # 两条路子指向同一个 item 时只刷一次，且始终打在单个条目上，不打整库。
-    assert forced == [
-        ("s1", "19198", {
-            "metadata_mode": "FullRefresh", "image_mode": "Default",
-            "recursive": True, "replace_metadata": True,
-        }),
-        ("s1", "14946", {
-            "metadata_mode": "FullRefresh", "image_mode": "Default",
-            "recursive": True, "replace_metadata": True,
-        }),
-    ]
-    # 补缺失的整库那一轮仍然先跑：新文件要先被扫成条目，才有得覆盖。
-    assert [row[1] for row in refreshes[:2]] == ["lib-tv", "lib-movie"]
-    connection.close()
 
 
-def test_metadata_scrape_leaves_alone_an_item_emby_has_never_indexed(tmp_path):
-    connection = database(tmp_path)
-    _media_root, center, refreshes = _scrape_center(tmp_path, connection)
 
-    job_id = center.enqueue_metadata_scrape()["jobId"]
-    asyncio.run(center._metadata_scrape(center.store.get(job_id)))
 
-    # 快照里没有的条目没有 item id 可打，只能等整库那一轮把它扫出来。
-    assert not [row for row in refreshes if row[2].get("replace_metadata")]
-    connection.close()
 
 
 def test_metadata_scrape_collapses_one_series_worth_of_episodes_into_one_job(tmp_path):
@@ -2263,6 +2724,10 @@ def test_metadata_scrape_reports_why_it_cannot_run(tmp_path):
 
     center.pipeline.tmdb = ScrapeTMDB()
     center.pipeline.config.localMediaRoot = str(tmp_path / "missing")
+    with pytest.raises(ValueError, match="绑定已变化"):
+        asyncio.run(center._metadata_scrape(center.store.get(job_id)))
+    center.pipeline.config.localMediaRoot = str(_media_root)
+    _media_root.rename(tmp_path / "offlined")
     with pytest.raises(RuntimeError, match="本地根目录"):
         asyncio.run(center._metadata_scrape(center.store.get(job_id)))
     connection.close()
@@ -2279,8 +2744,28 @@ def test_metadata_scrape_surfaces_per_item_failures(tmp_path):
     job_id = center.enqueue_metadata_scrape()["jobId"]
     with pytest.raises(RuntimeError, match="2 个条目刮削失败"):
         asyncio.run(center._metadata_scrape(center.store.get(job_id)))
-    # 刷新在抛错之前发出：已经落盘的部分仍要让 Emby 看见。
+    # Both metadata requests failed before any file changed; no refresh duty is manufactured.
+    assert not refreshes
+    assert not connection.execute("SELECT 1 FROM local_mutation_intent").fetchone()
+    connection.close()
+
+
+def test_metadata_scrape_preserves_partial_writes_and_refreshes_before_error(tmp_path):
+    connection = database(tmp_path)
+    _media_root, center, refreshes = _scrape_center(tmp_path, connection)
+    original = center.pipeline.tmdb.media_details
+
+    async def partly_broken(kind, tmdb_id):
+        if kind == 'tv':
+            raise RuntimeError('TMDB 拒绝了请求')
+        return await original(kind, tmdb_id)
+
+    center.pipeline.tmdb.media_details = partly_broken
+    job_id = center.enqueue_metadata_scrape()['jobId']
+    with pytest.raises(RuntimeError, match='1 个条目刮削失败'):
+        asyncio.run(center._metadata_scrape(center.store.get(job_id)))
     assert refreshes
+    assert connection.execute("SELECT COUNT(*) FROM local_mutation_intent WHERE state='applied'").fetchone()[0] == 1
     connection.close()
 
 
@@ -2299,7 +2784,7 @@ class StatusTMDB:
 
 
 def _status_center(connection, statuses):
-    snapshots = SnapshotStore(connection)
+    snapshots = EpisodeCache(connection)
     snapshots.replace_emby_snapshot("s1", [
         {"library_id": "lib-tv", "emby_item_id": "e1", "tmdb_id": 100,
          "title": "完结的", "kind": "tv"},
@@ -2312,82 +2797,12 @@ def _status_center(connection, statuses):
     return snapshots, JobCenter(connection, pipeline, SimpleNamespace())
 
 
-def test_series_status_asks_tmdb_about_every_show_on_the_shelf(tmp_path):
-    """播出状态对订阅与否一视同仁：货架上大多数剧本来就没有订阅。"""
-    connection = database(tmp_path)
-    snapshots, center = _status_center(
-        connection, {100: "Ended", 101: "Returning Series"},
-    )
-
-    center.enqueue_series_status()
-    # 走 lane 取件 + _execute 派发，一并守住 LANE_KINDS 与 handler 映射两处登记。
-    acquired = center.store.acquire_for_lane("system")
-    assert acquired["kind"] == "series_status"
-    asyncio.run(center._execute(acquired))
-
-    # 电影没有完结与追更中之分，不该白花一次 TMDB 请求。
-    assert center.pipeline.tmdb.calls == [("tv", 100), ("tv", 101)]
-    assert snapshots.series_status(100) == "Ended"
-    assert snapshots.series_status(101) == "Returning Series"
-    assert snapshots.series_status(200) is None
-    assert center.store.get(acquired["id"])["progress_current"] == 2
-
-    # 节流的依据是库里的 fetched_at 而不是进程内的缓存，所以重启也照样不重问。
-    center.pipeline.tmdb.calls.clear()
-    asyncio.run(center._series_status(center.store.get(acquired["id"])))
-    assert center.pipeline.tmdb.calls == []
-    connection.close()
 
 
-def test_series_status_survives_one_missing_show_but_not_a_silent_tmdb(tmp_path):
-    """一部剧查不到不该让其余的状态跟着过期，一部都没查到才是 TMDB 不通。"""
-    connection = database(tmp_path)
-    snapshots, center = _status_center(connection, {101: "Returning Series"})
-
-    job_id = center.enqueue_series_status()["jobId"]
-    asyncio.run(center._series_status(center.store.get(job_id)))
-    assert snapshots.series_status(101) == "Returning Series"
-    assert snapshots.series_status(100) is None
-    assert "1 部读取失败" in center.store.events(job_id)[-1]["detail"]
-
-    # 失败的那部没记下 fetched_at，下一轮只重试它；这回它是唯一的目标，
-    # 于是「有错且一个都没成」成立，作业该失败。
-    center.pipeline.tmdb.calls.clear()
-    with pytest.raises(RuntimeError, match="都没读回来"):
-        asyncio.run(center._series_status(center.store.get(job_id)))
-    assert center.pipeline.tmdb.calls == [("tv", 100)]
-    connection.close()
 
 
-def test_series_status_says_what_it_needs_before_it_asks_for_anything(tmp_path):
-    connection = database(tmp_path)
-    _snapshots, center = _status_center(connection, {})
-    center.pipeline.tmdb = None
-    job_id = center.enqueue_series_status()["jobId"]
-    with pytest.raises(RuntimeError, match="TMDB API Key"):
-        asyncio.run(center._series_status(center.store.get(job_id)))
-    connection.close()
 
 
-def test_an_emby_sync_leaves_the_status_refresh_behind_it(tmp_path):
-    """播出状态跟着「库里有什么」走，所以由同步派生，而不是另排一条定时。"""
-    connection = database(tmp_path)
-    pipeline = SimpleNamespace(sync_library_and_prewarm=AsyncMock(return_value={}))
-    center = JobCenter(connection, pipeline, SimpleNamespace())
-
-    job_id = center.enqueue_emby_sync()["jobId"]
-    acquired = center.store.acquire()
-    asyncio.run(center._execute(acquired))
-
-    related = center.store.relations(job_id)
-    assert [(row["item_type"], row["title"]) for row in related] == [
-        ("job_run", "更新剧集播出状态"),
-    ]
-    status = center.store.get(related[0]["item_id"])
-    # 独立作业而不是同步里现读：TMDB 不通时该失败的是它，不是 Emby 同步。
-    assert status["kind"] == "series_status" and status["source"] == "emby_sync"
-    assert center.store.get(job_id)["state"] != "failed"
-    connection.close()
 
 
 def _mixed_generate_center(tmp_path, connection):
@@ -2463,7 +2878,7 @@ def test_strm_generate_scope_does_not_shrink_the_orphan_list(tmp_path):
         other_cloud: [_cloud(f"{other_cloud}/S01E01.mkv", pickcode="q1")],
     })
     outside = media_root / "剧集" / "别的剧" / "Season 1"
-    outside.mkdir(parents=True)
+    outside.mkdir(parents=True, exist_ok=True)
     orphan = outside / "S01E99.strm"
     orphan.write_text(
         build_strm_url("https://media.example.com", f"{other_cloud}/S01E99.mkv",
@@ -2517,8 +2932,8 @@ def _cherry_pick_center(connection, walk, aliases=None):
             {"taskId": "task-85", "season": 1, "episode": 85, "title": None},
             {"taskId": "task-86", "season": 1, "episode": 86, "title": None},
         ],
-        _titles=lambda item: ["吞噬星空", "Swallowed Star"],
-        _default_drive=lambda: ({"id": "drive-1", "name": "115"}, client),
+        titles=lambda item: ["吞噬星空", "Swallowed Star"],
+        default_drive=lambda: ({"id": "drive-1", "name": "115"}, client),
         season_aliases=SimpleNamespace(
             applied_map=lambda *args, **kwargs: dict(aliases or {}),
         ),
@@ -2754,17 +3169,17 @@ def test_scheduled_and_manual_runs_of_one_operation_share_a_row(tmp_path):
     center = JobCenter(connection, SimpleNamespace(), SimpleNamespace())
     read = JobReadModel(connection, SimpleNamespace(), store)
 
-    scheduled = center.enqueue_automation("emby.sync", "scheduled")
+    scheduled = center.enqueue_automation("subscription.reconcile", "scheduled")
     store.finish(scheduled["jobId"], "succeeded", "同步完成")
     by_id = {item["id"]: item for item in read.operations()}
-    assert by_id["emby.sync"]["lastRun"]["source"] == "scheduled"
+    assert by_id["subscription.reconcile"]["lastRun"]["source"] == "scheduled"
 
-    manual = center.enqueue_operation("emby.sync", "manual")
+    manual = center.enqueue_operation("subscription.reconcile", "manual")
     store.finish(manual["jobId"], "succeeded", "同步完成")
     by_id = {item["id"]: item for item in read.operations()}
-    assert by_id["emby.sync"]["lastRun"]["source"] == "manual"
-    assert by_id["emby.sync"]["schedulable"] is True
-    assert by_id["emby.sync"]["cron"]
+    assert by_id["subscription.reconcile"]["lastRun"]["source"] == "manual"
+    assert by_id["subscription.reconcile"]["schedulable"] is True
+    assert by_id["subscription.reconcile"]["cron"]
     assert by_id["strm.rebuild"]["schedulable"] is False
     assert by_id["strm.rebuild"]["cron"] is None
 
@@ -2910,7 +3325,7 @@ def test_a_running_task_is_not_reported_as_waiting_for_a_retry(tmp_path):
 
     # 正在跑的每一个阶段都带着下一轮的排期，一个都不该报成等待重试。
     for index, state in enumerate((
-        "searching", "transferring", "organizing", "generating_strm", "awaiting_emby",
+        "searching", "transferring", "organizing", "generating_strm", "awaiting_delivery",
     )):
         assert projected(10 + index, state=state, next_run_at=later) == "running"
 
@@ -3680,4 +4095,69 @@ def test_a_sync_that_collected_nothing_does_not_pay_for_classification(
     assert bool(calls) is should_classify
     # 不管分不分类，进度照旧按扫过的消息数报——守卫挡掉的是分类，不是收尾。
     assert center.store.get(job_id)["progress_current"] == 41
+    connection.close()
+
+
+def test_temp_organize_freezes_root_across_cloud_await_and_rejects_stale_followups(tmp_path):
+    connection = database(tmp_path)
+    leftover = '/MediaTemp/九门 (2026)/九门.2026.S01E01.第1集.2160p.10bit.mkv'
+    media_root, tree, _ = _nine_gates_library(tmp_path, connection, {
+        '/MediaTemp': [_cloud('/MediaTemp/九门 (2026)', directory=True)],
+        '/MediaTemp/九门 (2026)': [_cloud(leftover, pickcode='new-pc', size=200)],
+    }, library_file={'name': '九门.2026.S01E01.第1集.1080p.mp4', 'size': 100})
+    drive = _TempDrive(tree)
+    center = _cleanup_center(connection, drive, media_root=media_root)
+    original_move = drive.move_file_id
+    unrelated = tmp_path / 'new-media' / 'untouched.strm'
+    unrelated.parent.mkdir()
+    unrelated.write_text('other root')
+
+    async def move_then_change_settings(fid, to_cid):
+        await original_move(fid, to_cid)
+        center.pipeline.config.localMediaRoot = str(unrelated.parent)
+        center.pipeline.config.targetDir = '/NewMedia'
+
+    drive.move_file_id = move_then_change_settings
+    job_id = _run_temp_organize(center)
+    assert unrelated.read_text() == 'other root'
+    old = media_root / '剧集' / '九门 (2026) {tmdb-271016}' / 'Season 1' / '九门.2026.S01E01.第1集.1080p.strm'
+    assert not old.exists()
+    follow = dict(connection.execute("SELECT * FROM job_run WHERE kind='strm_generate'").fetchone())
+    context = _json(follow['metadata_json'])['inventoryContext']
+    assert context['config']['localMediaRoot'] == str(media_root)
+    assert context['config']['targetDir'] == '/Media'
+    assert context['root']['id'] == center.pipeline.config.inventory['rootId']
+    assert connection.execute("SELECT owner_id FROM local_mutation_intent WHERE operation='delete' LIMIT 1").fetchone()[0] == job_id
+    with pytest.raises(ValueError, match='绑定已变化|followup_inventory_context_changed'):
+        asyncio.run(center._strm_generate(follow))
+    connection.close()
+
+
+def test_temp_organize_partial_local_failure_leaves_durable_scan_duty(tmp_path, monkeypatch):
+    from app.services.filesystem_catalog.reader import RootReader
+
+    connection = database(tmp_path)
+    leftover = '/MediaTemp/九门 (2026)/九门.2026.S01E01.第1集.2160p.10bit.mkv'
+    media_root, tree, _ = _nine_gates_library(tmp_path, connection, {
+        '/MediaTemp': [_cloud('/MediaTemp/九门 (2026)', directory=True)],
+        '/MediaTemp/九门 (2026)': [_cloud(leftover, pickcode='new-pc', size=200)],
+    }, library_file={'name': '九门.2026.S01E01.第1集.1080p.mp4', 'size': 100})
+    center = _cleanup_center(connection, _TempDrive(tree), media_root=media_root)
+    original = RootReader.unlink_unchanged
+
+    def fail_nfo(reader, ref, expected):
+        if ref.endswith('.nfo'):
+            raise OSError('metadata delete interrupted')
+        return original(reader, ref, expected)
+
+    monkeypatch.setattr(RootReader, 'unlink_unchanged', fail_nfo)
+    job_id = center.enqueue_temp_organize()['jobId']
+    with pytest.raises(OSError, match='metadata delete interrupted'):
+        asyncio.run(center._temp_organize(center.store.get(job_id)))
+    rows = connection.execute('SELECT state,owner_id,operation,path FROM local_mutation_intent ORDER BY created_at').fetchall()
+    assert [row['state'] for row in rows] == ['applied', 'no_change']
+    assert all(row['owner_id'] == job_id for row in rows)
+    assert center.asset_catalog.enqueue_due() == 1
+    scan = connection.execute("SELECT target_id FROM job_run WHERE kind='asset_inventory_scan'").fetchone()
+    assert scan['target_id'] == center.pipeline.config.inventory['rootId']
     connection.close()

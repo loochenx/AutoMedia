@@ -1,0 +1,249 @@
+"""SubscriptionJobs: execution over explicit queue and service capabilities."""
+
+from __future__ import annotations
+import sqlite3
+from datetime import timedelta
+from typing import Callable, Awaitable, TYPE_CHECKING
+from app.db import SubscriptionRepo
+from app.pipeline_store import PipelineStore
+from app.resource_catalog import ResourceCatalog
+from app.services.library_inventory import LibraryInventory
+from app.job_center.store import JobStore
+if TYPE_CHECKING:
+    pass
+
+
+from dataclasses import dataclass
+import asyncio
+from typing import Any, Dict
+
+from app.pipeline_store import iso, utcnow
+
+from .constants import (
+    _JobDeferred,
+    _json,
+)
+
+
+@dataclass(frozen=True)
+class SubscriptionJobsDependencies:
+    checkpoint: Callable[[str], None]
+    conn: sqlite3.Connection
+    enqueue_prewarm: Callable[..., dict]
+    enqueue_series_status: Callable[..., dict]
+    jobs: JobStore
+    inventory: LibraryInventory
+    prewarm_allowed: Callable[[str], bool]
+    prewarm_subscription: Callable[..., int]
+    process_resource_fetch: Callable[[], Awaitable[None]]
+    recent_resource_jobs: Callable[..., list[str]]
+    reconcile_subscription: Callable[..., Awaitable[dict]]
+    record_resource_refresh: Callable[..., None]
+    resources: ResourceCatalog
+    subscriptions: SubscriptionRepo
+    task_store: PipelineStore
+    task_title: Callable[[dict], str]
+
+
+class SubscriptionJobs:
+    def __init__(self, dependencies: SubscriptionJobsDependencies):
+        self.dependencies = dependencies
+
+
+    async def reconcile(self, job: Dict[str, Any]) -> None:
+        metadata = _json(job["metadata_json"])
+        self.dependencies.inventory.require_current()
+        subscriptions = [
+            item for item in self.dependencies.subscriptions.fetch_all()
+            if item.get("enabled")
+            and (job["target_id"] == "all" or item["id"] == job["target_id"])
+        ]
+        total = len(subscriptions)
+        self.dependencies.jobs.progress(
+            job["id"], "reconcile", "开始计算缺失内容", 0, total,
+            indeterminate=False,
+        )
+        for index, subscription in enumerate(subscriptions, 1):
+            self.dependencies.checkpoint(job["id"])
+            if metadata.get("classifyResources"):
+                self.dependencies.resources.classify_for_subscription(subscription)
+            note = await self.reconcile_subscription(job, subscription)
+            # Gated here rather than inside the handler so a disabled scope
+            # leaves no job rows behind that exist only to do nothing.
+            if metadata.get("prewarmAfterReconcile") and self.dependencies.prewarm_allowed(
+                "subscription_initial"
+            ):
+                prewarm = self.dependencies.enqueue_prewarm(
+                    subscription["id"], "subscription", "subscription_initial",
+                    force=False,
+                )
+                self.dependencies.jobs.relate(
+                    job["id"], "job_run", prewarm["jobId"], "related",
+                    "订阅创建后的条件资源预热",
+                )
+            self.dependencies.jobs.progress(
+                job["id"], "reconcile",
+                f"{subscription['title']} {note}", index, total,
+            )
+
+    async def restart_subscription(self, job: Dict[str, Any]) -> None:
+        subscription = next(
+            (
+                item for item in self.dependencies.subscriptions.fetch_all()
+                if item["id"] == job["target_id"] and item.get("enabled")
+            ),
+            None,
+        )
+        if not subscription:
+            raise KeyError("订阅不存在或已暂停")
+        self.dependencies.inventory.require_current()
+        # A pipeline task may be in the middle of a 115/STRM safe section.
+        # Do not clear rows beneath it; the restart will resume shortly after
+        # the worker releases its lease.
+        if self.dependencies.task_store.has_unsafe_activity(subscription["id"]):
+            self.dependencies.jobs.finish(
+                job["id"], "waiting_retry", "等待当前媒体任务到达安全边界",
+                failure_code="subscription_reset_busy",
+                next_run_at=iso(utcnow() + timedelta(seconds=10)),
+            )
+            raise _JobDeferred()
+
+        self.dependencies.jobs.progress(job["id"], "reset", "清除当前订阅的历史记录", 1, 4)
+        pipeline_history = self.dependencies.task_store.clear_subscription_history(subscription["id"])
+        job_history = self.dependencies.jobs.clear_subscription_history(
+            subscription["id"], keep_job_id=job["id"],
+            pipeline_task_ids=pipeline_history["taskIds"],
+        )
+        self.dependencies.jobs.progress(
+            job["id"], "reset",
+            f"已清除 {pipeline_history['tasks']} 个任务、{pipeline_history['candidates']} 个候选和 {job_history['jobs']} 条作业记录"
+            + (f"；另隐藏 {pipeline_history['retainedTasks']} 个任务，交付凭据已保留" if pipeline_history.get('retainedTasks') else ""),
+            1, 4,
+        )
+        self.dependencies.checkpoint(job["id"])
+        self.dependencies.inventory.require_current()
+        self.dependencies.jobs.progress(job["id"], "inventory", "本地库存已核验", 2, 4)
+        self.dependencies.checkpoint(job["id"])
+        self.dependencies.jobs.progress(job["id"], "reconcile", "核对订阅缺失内容", 3, 4)
+        # 重新开始是用户亲手按的：哪怕这部剧已经完结收齐，也要整套重来一遍。
+        await self.reconcile_subscription(job, subscription, force=True)
+        self.dependencies.checkpoint(job["id"])
+        self.dependencies.jobs.progress(job["id"], "prewarm", "强制刷新 PanSou 资源", 4, 4)
+        await self.run_prewarm(
+            job, subscription, force=True, reason="manual_restart",
+        )
+
+    async def reconcile_subscription(
+        self,
+        job: Dict[str, Any],
+        subscription: Dict[str, Any],
+        *,
+        force: bool = False,
+    ) -> str:
+        before = {
+            row["id"] for row in self.dependencies.task_store.list_tasks(
+                subscription_id=subscription["id"], limit=500
+            )
+        }
+        result = await self.dependencies.reconcile_subscription(subscription, force=force)
+        after = self.dependencies.task_store.list_tasks(
+            subscription_id=subscription["id"], limit=500
+        )
+        for task in after:
+            if task["id"] not in before:
+                self.dependencies.jobs.relate(
+                    job["id"], "pipeline_task", task["id"], "related",
+                    self.dependencies.task_title(task),
+                )
+        return "已完结收齐，跳过" if result.get("settled") else "已核对"
+
+    async def prewarm(self, job: Dict[str, Any]) -> None:
+        subscription = next(
+            (
+                item for item in self.dependencies.subscriptions.fetch_all()
+                if item["id"] == job["target_id"]
+            ),
+            None,
+        )
+        if not subscription:
+            raise KeyError("订阅不存在")
+        metadata = _json(job["metadata_json"])
+        await self.run_prewarm(
+            job, subscription, force=bool(metadata.get("force", True)),
+            reason=str(metadata.get("reason") or "manual"),
+        )
+
+    async def run_prewarm(
+        self,
+        job: Dict[str, Any],
+        subscription: Dict[str, Any],
+        *,
+        force: bool,
+        reason: str,
+    ) -> None:
+        before = set(self.dependencies.recent_resource_jobs(None))
+        self.dependencies.jobs.progress(
+            job["id"], "schedule", "生成标题和季度查询", 0, None,
+            indeterminate=True,
+        )
+        self.dependencies.prewarm_subscription(
+            subscription, priority=20,
+            reason=reason, force=force,
+        )
+        children = [
+            item for item in self.dependencies.recent_resource_jobs(job["started_at"])
+            if item not in before
+        ]
+        for child in children:
+            self.dependencies.jobs.relate(
+                job["id"], "resource_fetch", child, "blocking", "PanSou 查询"
+            )
+        total = len(children)
+        if not total:
+            self.dependencies.record_resource_refresh(
+                subscription["id"], result="cached" if not force else "manual_cached",
+                skip_reason=None, job_id=job["id"], evaluated=True, started=True,
+                completed=True, clear_error=True,
+                next_eligible_at=utcnow() + timedelta(hours=12),
+            )
+            self.dependencies.jobs.progress(
+                job["id"], "cache",
+                "资源库已有可用资源或查询已命中本地缓存" if not force else "资源查询已命中本地缓存",
+                1, 1,
+                indeterminate=False,
+            )
+            return
+        self.dependencies.record_resource_refresh(
+            subscription["id"], result="running", job_id=job["id"],
+            evaluated=True, started=True,
+        )
+        while True:
+            self.dependencies.checkpoint(job["id"])
+            rows = self.dependencies.conn.execute(
+                f"""SELECT id, state, error_code FROM resource_fetch_job
+                    WHERE id IN ({','.join('?' for _ in children)})""",
+                children,
+            ).fetchall()
+            completed = sum(row["state"] == "completed" for row in rows)
+            self.dependencies.jobs.progress(
+                job["id"], "fetch", f"已完成 {completed}/{total} 个资源查询",
+                completed, total, indeterminate=False,
+            )
+            if completed >= total:
+                failures = [row for row in rows if row["error_code"]]
+                if failures:
+                    self.dependencies.record_resource_refresh(
+                        subscription["id"], result="failed", job_id=job["id"],
+                        error_code="pansou_unavailable", completed=True,
+                    )
+                    raise RuntimeError(
+                        f"{len(failures)} 个资源查询失败或受到限流"
+                    )
+                self.dependencies.record_resource_refresh(
+                    subscription["id"], result="queried", job_id=job["id"],
+                    completed=True, clear_error=True,
+                    next_eligible_at=utcnow() + timedelta(hours=12),
+                )
+                return
+            await self.dependencies.process_resource_fetch()
+            await asyncio.sleep(0.2)

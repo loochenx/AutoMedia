@@ -47,9 +47,10 @@ describe("任务中心清理", () => {
       </QueryClientProvider>,
     );
 
-    const button = await screen.findByRole("button", { name: "清空已完成" });
+    fireEvent.click(await screen.findByRole("button", { name: "更多操作" }));
+    const button = await screen.findByRole("menuitem", { name: "清空已完成" });
     fireEvent.click(button);
-    expect(await screen.findByText("已清理 1 个已完成任务，媒体历史已保留")).toBeInTheDocument();
+    expect(await screen.findByText("已清理 1 个任务，媒体历史保留")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/v1/jobs/clear-completed",
       expect.objectContaining({ method: "POST" }),

@@ -8,14 +8,15 @@ import {
   useState,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { api, configureApi, post } from "../api";
 import { ActionNotice } from "../components/UI";
 import type { AsyncJobResponse, JobSummary } from "../types";
-import { subscriptionUrl } from "../pages/jobParts";
+import { subscriptionUrl, taskSemanticsSummary, taskStateLabel } from "../pages/jobParts";
 import { pipelineStageLabel, stateLabel as localizedStateLabel } from "../uiLabels";
 import { useAuth } from "./AuthContext";
 import { useActionFeedback } from "../hooks";
+import { readStored, writeStored } from "../storage";
 
 const STORAGE_KEY = "mediaauto.activeJobs.v1";
 const COLLAPSED_KEY = "mediaauto.jobTracker.collapsed";
@@ -34,7 +35,7 @@ const JobTrackerContext = createContext<TrackerState | null>(null);
 
 function loadTracked(): Tracked[] {
   try {
-    const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+    const value = JSON.parse(readStored(STORAGE_KEY) || "[]");
     const cutoff = Date.now() - MAX_AGE;
     return Array.isArray(value)
       ? value.filter(
@@ -52,10 +53,12 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
   const { authenticated } = useAuth();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const location = useLocation();
   const [tracked, setTracked] = useState<Tracked[]>(loadTracked);
+  const trackedIds = useMemo(() => tracked.map((item) => item.id), [tracked]);
   const [items, setItems] = useState<JobSummary[]>([]);
   const [collapsed, setCollapsed] = useState(
-    localStorage.getItem(COLLAPSED_KEY) === "true",
+    readStored(COLLAPSED_KEY) !== "false",
   );
   const completionTimers = useRef(new Map<string, number>());
   const action = useActionFeedback();
@@ -90,23 +93,27 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
     completionTimers.current.clear();
   }, []);
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(tracked));
+    writeStored(STORAGE_KEY, JSON.stringify(tracked));
   }, [tracked]);
   useEffect(() => {
-    localStorage.setItem(COLLAPSED_KEY, String(collapsed));
+    writeStored(COLLAPSED_KEY, String(collapsed));
   }, [collapsed]);
 
   useEffect(() => {
-    if (!authenticated || tracked.length === 0) {
+    if (!authenticated || trackedIds.length === 0) {
       setItems([]);
       return;
     }
     let stopped = false;
+    let inFlight = false;
     let timer: number | undefined;
     const refresh = async () => {
-      if (document.hidden || stopped) return;
-      const query = tracked
-        .map((item) => `ids=${encodeURIComponent(item.id)}`)
+      if (document.hidden || stopped || inFlight) return;
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = undefined;
+      inFlight = true;
+      const query = trackedIds
+        .map((id) => `ids=${encodeURIComponent(id)}`)
         .join("&");
       try {
         const result = await api<{
@@ -132,7 +139,10 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
           }, delay);
           completionTimers.current.set(item.id, id);
         }
+      } catch {
+        // Background polling keeps the last snapshot during connection errors.
       } finally {
+        inFlight = false;
         if (!stopped) timer = window.setTimeout(refresh, 3000);
       }
     };
@@ -146,7 +156,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
       if (timer) clearTimeout(timer);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [authenticated, tracked.map((item) => item.id).join("|")]);
+  }, [authenticated, trackedIds]);
 
   const sorted = useMemo(
     () =>
@@ -182,13 +192,15 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
       {/* 浮窗只跟这台浏览器上刚刚亲手触发的那几个作业，任务中心才是全部——
           它过去就叫「任务」，和侧栏的「任务中心」重名，于是「N 待处理」到底
           在数谁，谁也说不准。名字说清范围，底下那个按钮说清去哪看全部。 */}
-      {authenticated && sorted.length > 0 && (
+      {authenticated && sorted.length > 0 && !/^\/(jobs|config|subscriptions\/tmdb|maintenance\/temp-import)(\/|$)/.test(location.pathname) && (
         <aside className={`job-float ${collapsed ? "collapsed" : ""}`} aria-label="我触发的任务">
           <button
             className="job-float-head"
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? "展开我触发的任务" : "收起我触发的任务"}
             onClick={() => setCollapsed((value) => !value)}
           >
-            <span>我触发的</span>
+            <span>任务进度</span>
             <span className="pill">
               {sorted.filter((item) => item.state === "running").length} 执行中
               ·{" "}
@@ -206,11 +218,11 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
                 <article className="mini-job" key={item.id}>
                   <button className="mini-job-main" onClick={() => open(item)}>
                     <strong>{item.title}</strong>
-                    <span>{item.functionLabel ? `${item.functionLabel} · ` : ""}{item.stage ? pipelineStageLabel(item.stage) : stateLabel(item.state)}</span>
-                    <progress
+                    <span>{item.functionLabel ? `${item.functionLabel} · ` : ""}{taskSemanticsSummary(item) || (item.stage ? pipelineStageLabel(item.stage) : taskStateLabel(item))}</span>
+                    {item.state === "running" && <progress
                       max={100}
                       value={item.progress?.percent ?? undefined}
-                    />
+                    />}
                   </button>
                   {/* 等待资源可以一等好几天，浮窗上留一个能收起来的叉。 */}
                   {["failed", "waiting_user", "waiting_resource"].includes(item.state) && (

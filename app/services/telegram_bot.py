@@ -248,8 +248,8 @@ class ScanWatch:
 class TelegramBotInbox:
     """长轮询 Telegram，把转发来的消息走成一次补集。
 
-    长轮询而不是 webhook：NAS 在 Tailscale 后面，没有给 Telegram 回调的稳定
-    入口。offset 也不落库——Telegram 自己记着确认位点，下一次带 `offset=last+1`
+    长轮询而不是 webhook：NAS 没有给 Telegram 回调的稳定公网入口。
+    offset 也不落库——Telegram 自己记着确认位点，下一次带 `offset=last+1`
     就等于确认了上一批。
     """
 
@@ -261,6 +261,8 @@ class TelegramBotInbox:
         self.jobs = JobReadModel(conn, services.pipeline, JobStore(conn))
         self.task: Optional[asyncio.Task] = None
         self.scan_task: Optional[asyncio.Task] = None
+        self._poll_client: Optional[httpx.AsyncClient] = None
+        self._poll_proxy: Optional[str] = None
         self.sessions: Dict[str, Session] = {}
         self.watches: List[ScanWatch] = []
         # 补集绝大多数时候是同一部长番，下次直接预勾上。
@@ -323,14 +325,35 @@ class TelegramBotInbox:
             options["proxy"] = proxy
         return httpx.AsyncClient(**options)
 
+    async def _close_poll_client(self) -> None:
+        client, self._poll_client = self._poll_client, None
+        self._poll_proxy = None
+        if client is not None:
+            await client.aclose()
+
     async def _call(self, method: str, payload: Dict[str, Any]) -> Any:
         token = CredentialStore.get("telegram.bot.token")
         if not token:
             raise RuntimeError("Telegram Bot Token 未配置")
-        async with self._client() as client:
-            response = await client.post(
-                f"https://api.telegram.org/bot{token}/{method}", json=payload,
-            )
+        if method == "getUpdates":
+            proxy = (self.services.http_proxy or "").strip()
+            if self._poll_client is None or self._poll_proxy != proxy:
+                await self._close_poll_client()
+                self._poll_client = self._client()
+                self._poll_proxy = proxy
+            try:
+                response = await self._poll_client.post(
+                    f"https://api.telegram.org/bot{token}/{method}", json=payload,
+                )
+            except httpx.TransportError:
+                # 代理偶发断线后丢弃旧连接；下一轮重新建隧道。
+                await self._close_poll_client()
+                raise
+        else:
+            async with self._client() as client:
+                response = await client.post(
+                    f"https://api.telegram.org/bot{token}/{method}", json=payload,
+                )
         if response.status_code == 409:
             # 设了 webhook 就不能同时长轮询。替人删掉他的 webhook 不是我们该做的
             # 决定，所以只说清楚，然后退避。
@@ -382,45 +405,48 @@ class TelegramBotInbox:
     async def _update_loop(self) -> None:
         offset: Optional[int] = None
         backoff = _POLL_BACKOFF_MIN
-        while True:
-            try:
-                # 有图文组在等齐的时候把长轮询缩短，别让一组消息卡满 30 秒。
-                timeout = 1 if self._groups else 30
-                updates = await self._call(
-                    "getUpdates",
-                    {"offset": offset, "timeout": timeout, "allowed_updates":
-                        ["message", "callback_query"]},
-                ) or []
-                backoff = _POLL_BACKOFF_MIN
-            except asyncio.CancelledError:
-                raise
-            except ConflictError as exc:
-                logger.error("%s", exc)
-                await asyncio.sleep(60)
-                continue
-            except Exception as exc:
-                # 类型名一定要有：``str(exc)`` 在 httpx 的超时类异常上本来就是
-                # 空的，只打它等于什么都没记。堆栈只给一串失败里的头一条——
-                # 这个循环失败时每 5–120 秒重试一次，每次都摊一份堆栈会把日志
-                # 淹掉，而同一串里后面那些和第一条是同一个原因。
-                detail = redact_sensitive(str(exc)).strip()
-                logger.warning(
-                    "Telegram 收消息轮询失败：%s",
-                    f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__,
-                    exc_info=backoff == _POLL_BACKOFF_MIN,
-                )
-                await asyncio.sleep(backoff)
-                backoff = min(backoff * 2, 120)
-                continue
-            for update in updates:
-                offset = int(update["update_id"]) + 1
+        try:
+            while True:
                 try:
-                    await self._dispatch(update)
+                    # 有图文组在等齐的时候把长轮询缩短，别让一组消息卡满 30 秒。
+                    timeout = 1 if self._groups else 30
+                    updates = await self._call(
+                        "getUpdates",
+                        {"offset": offset, "timeout": timeout, "allowed_updates":
+                            ["message", "callback_query"]},
+                    ) or []
+                    backoff = _POLL_BACKOFF_MIN
                 except asyncio.CancelledError:
                     raise
-                except Exception:
-                    logger.exception("Telegram 更新处理失败")
-            await self._flush_groups()
+                except ConflictError as exc:
+                    logger.error("%s", exc)
+                    await asyncio.sleep(60)
+                    continue
+                except Exception as exc:
+                    # 类型名一定要有：``str(exc)`` 在 httpx 的超时类异常上本来就是
+                    # 空的，只打它等于什么都没记。堆栈只给一串失败里的头一条——
+                    # 这个循环失败时每 5–120 秒重试一次，每次都摊一份堆栈会把日志
+                    # 淹掉，而同一串里后面那些和第一条是同一个原因。
+                    detail = redact_sensitive(str(exc)).strip()
+                    logger.warning(
+                        "Telegram 收消息轮询失败：%s",
+                        f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__,
+                        exc_info=backoff == _POLL_BACKOFF_MIN,
+                    )
+                    await asyncio.sleep(backoff)
+                    backoff = min(backoff * 2, 120)
+                    continue
+                for update in updates:
+                    offset = int(update["update_id"]) + 1
+                    try:
+                        await self._dispatch(update)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.exception("Telegram 更新处理失败")
+                await self._flush_groups()
+        finally:
+            await self._close_poll_client()
 
     async def _scan_loop(self) -> None:
         while True:

@@ -822,52 +822,6 @@ def test_v29_merges_115_host_aliases_and_repoints_candidates(tmp_path):
     assert transfer["url"] == cdn_url
 
 
-def test_season_pack_attaches_waiting_episode_tasks_to_one_transfer(tmp_path):
-    connection = database(tmp_path)
-    catalog = ResourceCatalog(connection)
-    store = PipelineStore(connection)
-    subscription = {
-        "id": "sub-pack", "tmdb_id": 9903, "kind": "tv", "title": "季包测试剧",
-        "season": 1, "aliases": "", "enabled": True,
-    }
-    with connection:
-        connection.execute(
-            """INSERT INTO subscription(id, title, tmdb_id, season, kind, enabled, created_at)
-               VALUES (?, ?, ?, ?, ?, 1, ?)""",
-            ("sub-pack", "季包测试剧", 9903, 1, "tv", iso()),
-        )
-    resource_id, _ = catalog.ingest(
-        "telegram", "季包测试剧 第1季 全12集", "https://115.com/s/season-pack",
-        source_key="tg:season-pack",
-    )
-    catalog.classify_for_subscription(subscription)
-    first, _ = store.create_task(subscription, 1, 1)
-    sibling, _ = store.create_task(subscription, 1, 2)
-    candidates = catalog.structured_search(9903, "tv", 1, 1)
-    source = store.replace_candidates(first["id"], candidates)[0]
-    store.transition(first["id"], TaskState.SEARCHING, "search", "测试搜索")
-    store.select_candidate(first["id"], source["id"])
-    now = iso()
-    with connection:
-        connection.execute(
-            """INSERT INTO transfer_job
-               (id, url, url_hash, share_hash, drive_id, target_dir, state, created_at, updated_at)
-               VALUES ('pack-transfer', ?, ?, ?, 'drive', '/incoming', 'transferring', ?, ?)""",
-            ("https://115.com/s/season-pack", resource_url_hash("https://115.com/s/season-pack"),
-             resource_share_hash("https://115.com/s/season-pack"), now, now),
-        )
-        connection.execute(
-            "INSERT INTO transfer_job_task(transfer_job_id, task_id) VALUES ('pack-transfer', ?)",
-            (first["id"],),
-        )
-    attached = store.attach_transfer_for_covered_tasks(
-        first["id"], source["id"], "pack-transfer", "drive"
-    )
-    assert attached == [sibling["id"]]
-    updated = store.get_task(sibling["id"])
-    assert updated["state"] == TaskState.TRANSFERRING.value
-    assert updated["transfer_job_id"] == "pack-transfer"
-    assert store.selected_candidate(sibling["id"])["resource_id"] == resource_id
 
 
 def test_auto_exclusion_never_becomes_high_confidence(tmp_path):

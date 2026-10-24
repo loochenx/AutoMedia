@@ -2,14 +2,11 @@ import asyncio
 import re
 from datetime import date, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import httpx
 
 from app.config import CredentialStore
-from app.pipeline_store import SnapshotStore
-from app.services.emby import EmbyClient, MediaItem, MediaLibrary, MediaUser
-from app.services.library_sync import EmbyLibrarySyncService
 from app.services.notify import NotifyRouter, format_ingest_batch
 from app.services.organizer import AutoOrganizer, MediaNaming, decision_lines
 from app.services.pan115 import CloudFile
@@ -47,83 +44,6 @@ def response(status=200, payload=None, content=b"", headers=None):
     )
 
 
-def test_emby_models_and_full_client_surface(monkeypatch):
-    calls = {"items": 0}
-
-    def handler(method, url, kwargs):
-        if url.endswith("/System/Info/Public"):
-            return response()
-        if url.endswith("/Users"):
-            return response(payload=[
-                {"Id": "u1", "Name": "管理员", "Policy": {"IsAdministrator": True}},
-                {"Id": "u2", "Name": "访客"},
-            ])
-        if url.endswith("/Library/VirtualFolders"):
-            return response(payload=[
-                {"ItemId": "lib-tv", "Name": "剧集", "CollectionType": "tvshows"}
-            ])
-        if "/Images/Primary" in url:
-            return response(content=b"poster", headers={"content-type": "image/png"})
-        if url.endswith("/Items") and kwargs.get("params", {}).get("IncludeItemTypes") == "Series,Movie":
-            calls["items"] += 1
-            if calls["items"] == 1:
-                return response(payload={
-                    "Items": [{
-                        "Id": "series-1", "Name": "测试剧", "Type": "Series",
-                        "ProviderIds": {"Tmdb": "101"}, "Overview": "简介",
-                        "ProductionYear": 2026, "RunTimeMinutes": 45,
-                    }],
-                    "TotalRecordCount": 1,
-                })
-            return response(payload={"Items": [], "TotalRecordCount": 1})
-        if url.endswith("/Items") and kwargs.get("params", {}).get("IncludeItemTypes") == "Season":
-            return response(payload={"Items": [
-                {"Id": "season-1", "Name": "第 1 季", "Type": "Season",
-                 "IndexNumber": 1, "Overview": "季简介", "ProductionYear": 2026},
-                {"Id": "special", "Name": "特别篇", "Type": "Season"},
-            ]})
-        if url.endswith("/Items") and kwargs.get("params", {}).get("IncludeItemTypes") == "Episode":
-            return response(payload={"Items": [
-                {"Id": "ep-1", "Name": "第一集", "Type": "Episode",
-                 "IndexNumber": 1, "Overview": "集简介", "RunTimeMinutes": 45}
-            ]})
-        if method == "POST":
-            return response(status=204)
-        raise AssertionError((method, url, kwargs))
-
-    client = EmbyClient("s1", "Emby", "http://emby.invalid/", "api-key")
-    fake = FakeAsyncClient(handler)
-    monkeypatch.setattr(client, "_httpx_client", lambda: fake)
-
-    assert client._headers() == {"X-Emby-Token": "api-key"}
-    assert asyncio.run(client.ping()) is True
-    users = asyncio.run(client.users())
-    assert [item.to_dict() for item in users] == [
-        {"id": "u1", "name": "管理员", "isAdmin": True},
-        {"id": "u2", "name": "访客", "isAdmin": False},
-    ]
-    libraries = asyncio.run(client.libraries())
-    assert libraries[0].to_dict()["kind"] == "tvshows"
-    items = asyncio.run(client.items("lib-tv"))
-    assert items[0].tmdb_id == 101
-    assert items[0].to_dict()["overview"] == "简介"
-    assert asyncio.run(client.series_seasons("series-1"))[0].sort_meta["IndexNumber"] == "1"
-    assert asyncio.run(client.episodes("season-1"))[0].sort_meta["IndexNumber"] == "1"
-    assert asyncio.run(client.image("series-1")) == (b"poster", "image/png")
-    asyncio.run(client.refresh())
-    asyncio.run(client.refresh("lib-tv"))
-    assert "api_key=api-key" in client.poster_url("series-1")
-    assert MediaItem("x", "x", "Movie", "lib", provider_ids={"Tmdb": "bad"}).tmdb_id is None
-    assert MediaUser("u", "n", False).to_dict()["isAdmin"] is False
-    assert MediaLibrary("l", "n", "movie").to_dict()["id"] == "l"
-
-    broken = EmbyClient("s2", "Broken", "http://broken.invalid")
-    monkeypatch.setattr(
-        broken,
-        "_httpx_client",
-        lambda: FakeAsyncClient(lambda *_: (_ for _ in ()).throw(RuntimeError("offline"))),
-    )
-    assert asyncio.run(broken.ping()) is False
 
 
 def test_tmdb_full_client_surface_and_caching(monkeypatch):
@@ -204,125 +124,6 @@ def test_tmdb_full_client_surface_and_caching(monkeypatch):
     assert asyncio.run(broken.tv_show_details(404)) is failed
 
 
-def test_library_sync_organizer_and_telegram_notification(monkeypatch, tmp_path):
-    from app.db import Database
-    from app.config import AppPaths
-
-    AppPaths.ROOT = tmp_path
-    AppPaths.DB = tmp_path / "mediaauto.sqlite"
-    AppPaths.CONFIG = tmp_path / "config.json"
-    AppPaths.SECRETS = tmp_path / "secrets.json"
-    AppPaths.SESSION_KEY = tmp_path / ".session-key"
-    AppPaths.TELEGRAM_SESSION = tmp_path / "telegram.session.enc"
-    AppPaths.LOGS = tmp_path / "logs"
-    Database.close_connection()
-    Database.initialize()
-    conn = Database.connect()
-    snapshots = SnapshotStore(conn)
-
-    class Repo:
-        def fetch_all(self):
-            return [{"id": "s1", "name": "Emby", "url": "http://emby", "api_key": "k"}]
-
-    fake_emby = SimpleNamespace(
-        libraries=AsyncMock(return_value=[
-            MediaLibrary("lib-tv", "剧集", "tvshows"),
-            MediaLibrary("lib-movie", "电影", "movies"),
-        ]),
-        items=AsyncMock(side_effect=[
-            [MediaItem("series", "测试剧", "Series", "lib-tv", provider_ids={"Tmdb": "22"})],
-            [MediaItem("movie", "测试电影", "Movie", "lib-movie", provider_ids={"Tmdb": "11"})],
-        ]),
-        series_seasons=AsyncMock(return_value=[
-            MediaItem("season", "第一季", "Season", "series", sort_meta={"IndexNumber": "1"})
-        ]),
-        episodes=AsyncMock(return_value=[
-            MediaItem("episode", "第一集", "Episode", "season", sort_meta={"IndexNumber": "1"})
-        ]),
-        refresh=AsyncMock(),
-    )
-    sync = EmbyLibrarySyncService(Repo(), snapshots)
-    monkeypatch.setattr(sync, "client_for", lambda _server: fake_emby)
-    result = asyncio.run(sync.sync_all(force=True))
-    assert result["ok"] and result["servers"][0]["episodeCount"] == 1
-    assert asyncio.run(sync.sync_all()) is result
-    asyncio.run(sync.refresh("s1", "lib-tv"))
-    assert snapshots.media_by_tmdb(22, "tv")["title"] == "测试剧"
-    assert {item["category"] for item in snapshots.mappings("s1")} >= {"电影", "剧集"}
-    assert sync._category("其它", "movie") == "电影"
-
-    drive = SimpleNamespace(
-        get_dir_id=AsyncMock(side_effect=FileNotFoundError()),
-        list=AsyncMock(return_value=[]),
-        ensure_dir_id=AsyncMock(return_value="target-cid"),
-        rename_file=AsyncMock(),
-        move_file_id=AsyncMock(),
-        invalidate_directory_cache=lambda _cid: None,
-    )
-    organized = asyncio.run(AutoOrganizer().organize_task_file(
-        drive,
-        CloudFile("f1", "牧神记.2160p.SDR.x264.30fps.AAC 2.0.mkv", "/incoming/raw.mkv", 10, False),
-        {"title": "牧神/记", "media_kind": "tv", "season": 1, "episode": 1, "tmdb_id": 236534},
-        "剧集",
-        "/Media",
-        {"release_date": "2024-01-01", "tmdb_id": 236534},
-    ))
-    assert organized["cloudPath"] == "/Media/剧集/牧神 记 (2024) {tmdb-236534}/Season 1/牧神 记.2024.S01E01.第1集.2160p.SDR.H.264.30fps.AAC 2.0.mkv"
-    drive.rename_file.assert_awaited_once()
-    drive.move_file_id.assert_awaited_once()
-
-    completed_drive = SimpleNamespace(
-        ensure_dir_id=AsyncMock(return_value="target-cid"),
-        list=AsyncMock(return_value=[CloudFile(
-            "f1", "测试剧.2024.S01E02.第2集.mkv", "/Media/剧集/测试剧 (2024) {tmdb-901}/Season 1/测试剧.2024.S01E02.第2集.mkv",
-            10, False,
-        )]),
-        rename_file=AsyncMock(),
-        move_file_id=AsyncMock(),
-        invalidate_directory_cache=lambda _cid: None,
-        invalidate_directory_path_cache=lambda _path: None,
-    )
-    resumed = asyncio.run(AutoOrganizer().organize_task_file(
-        completed_drive,
-        CloudFile("f1", "raw.mkv", "/incoming/raw.mkv", 10, False),
-        {"title": "测试剧", "media_kind": "tv", "season": 1, "episode": 2, "tmdb_id": 901},
-        "剧集",
-        "/Media",
-        {"release_date": "2024-01-01", "tmdb_id": 901},
-    ))
-    assert resumed["cloudPath"].endswith("S01E02.第2集.mkv")
-    completed_drive.rename_file.assert_not_awaited()
-    completed_drive.move_file_id.assert_not_awaited()
-
-    movie_drive = SimpleNamespace(
-        ensure_dir_id=AsyncMock(return_value="movie-cid"),
-        list=AsyncMock(return_value=[]),
-        rename_file=AsyncMock(),
-        move_file_id=AsyncMock(),
-        invalidate_directory_cache=lambda _cid: None,
-    )
-    movie = asyncio.run(AutoOrganizer().organize_task_file(
-        movie_drive,
-        CloudFile("m1", "电影.2160p.HEVC.AAC 5.1.mkv", "/incoming/movie.mkv", 10, False),
-        {"title": "测试电影", "media_kind": "movie", "tmdb_id": 123456},
-        "电影",
-        "/Media",
-        {"release_date": "2024-06-01", "tmdb_id": 123456},
-    ))
-    assert movie["cloudPath"] == "/Media/电影/测试电影 (2024) {tmdb-123456}/测试电影.2024.2160p.H.265.AAC 5.1.mkv"
-
-    CredentialStore.save({
-        "telegram.bot.token": "bot-token",
-        "telegram.bot.chat.default": "chat-id",
-    })
-    notifier = NotifyRouter()
-    posted = FakeAsyncClient(lambda *_: response())
-    monkeypatch.setattr(notifier, "_httpx_client", lambda: posted)
-    asyncio.run(notifier.send("已入库"))
-    assert posted.requests[0][2]["json"]["chat_id"] == "chat-id"
-    CredentialStore.save({})
-    asyncio.run(notifier.send("未配置"))
-    conn.close()
 
 
 def test_organizing_an_already_organized_name_is_idempotent():
@@ -727,62 +528,8 @@ def test_an_attribute_only_one_name_declares_never_decides_on_its_own():
     drive.delete_file_id.assert_awaited_once_with("new")
 
 
-def test_emby_refresh_keeps_the_bare_scan_and_forwards_explicit_modes(monkeypatch):
-    calls = []
-
-    def handler(_method, url, kwargs):
-        calls.append((url, kwargs.get("params")))
-        return response()
-
-    client = EmbyClient("s1", "Emby", "http://emby.invalid/", "api-key")
-    monkeypatch.setattr(client, "_httpx_client", lambda: FakeAsyncClient(handler))
-
-    asyncio.run(client.refresh())
-    asyncio.run(client.refresh("lib-tv"))
-    # 入库收尾一直是「只扫文件」，加了参数以后这条路径必须一个 query 都不多带。
-    assert calls == [
-        ("http://emby.invalid/Library/Refresh", None),
-        ("http://emby.invalid/Items/lib-tv/Refresh", None),
-    ]
-
-    asyncio.run(client.refresh(
-        "21305", metadata_mode="FullRefresh", image_mode="FullRefresh",
-        recursive=True, replace_metadata=True, replace_images=True,
-    ))
-    assert calls[-1] == ("http://emby.invalid/Items/21305/Refresh", {
-        "MetadataRefreshMode": "FullRefresh", "ImageRefreshMode": "FullRefresh",
-        "Recursive": "true", "ReplaceAllMetadata": "true", "ReplaceAllImages": "true",
-    })
 
 
-def test_a_burst_of_plain_library_scans_collapses_into_one(monkeypatch):
-    """入库收尾一集要一次扫描，整季转存的 16 集就是 16 次，全打在几分钟里。
-
-    正在跑的扫描会顺带收走跑的过程中出现的文件，所以合并不丢东西；真漏了，
-    确认轮询自己会补发一次。定点刷新（残件修复、NFO 重读）不合并——那是冲着
-    某个 item 去的，丢一次就等于跳过了它要的修复。
-    """
-
-    server = {"id": "s1", "name": "Emby", "url": "http://emby.invalid/", "api_key": "k"}
-    service = EmbyLibrarySyncService(
-        SimpleNamespace(fetch_all=lambda: [server]), Mock(),
-    )
-    client = Mock()
-    client.refresh = AsyncMock()
-    service.client_for = lambda _server: client
-
-    for _ in range(16):
-        asyncio.run(service.refresh("s1", "lib-tv"))
-    assert client.refresh.await_count == 1
-
-    # 另一个库是另一条队，不该被上一条压掉。
-    asyncio.run(service.refresh("s1", "lib-movie"))
-    assert client.refresh.await_count == 2
-
-    # 定点刷新每一次都要真发出去。
-    for _ in range(3):
-        asyncio.run(service.refresh("s1", "item-9", metadata_mode="FullRefresh"))
-    assert client.refresh.await_count == 5
 
 
 def test_one_message_per_work_says_which_episodes_landed():
@@ -796,12 +543,12 @@ def test_one_message_per_work_says_which_episodes_landed():
     assert format_ingest_batch([
         {"title": "将夜", "media_kind": "tv", "season": 1, "episode": episode}
         for episode in range(1, 7)
-    ]) == "🎬 将夜 · 入库 6 集\nS01E01–E06\n刚刚 · Emby 已识别"
+    ]) == "🎬 将夜 · 入库 6 集\nS01E01–E06\n历史入库记录"
 
     assert format_ingest_batch([
         {"title": "凡人修仙传", "media_kind": "tv", "season": 1, "episode": episode}
         for episode in (186, 188)
-    ]) == "🎬 凡人修仙传 · 入库 2 集\nS01E186、S01E188\n刚刚 · Emby 已识别"
+    ]) == "🎬 凡人修仙传 · 入库 2 集\nS01E186、S01E188\n历史入库记录"
 
     assert format_ingest_batch([
         {"title": "九门", "media_kind": "tv", "season": season, "episode": episode}
@@ -810,13 +557,13 @@ def test_one_message_per_work_says_which_episodes_landed():
         "🎬 九门 · 入库 14 集\n"
         "S01E05–E08、S01E10、S01E21、S01E23\n"
         "S02E05–E08、S02E10、S02E21、S02E23\n"
-        "刚刚 · Emby 已识别"
+        "历史入库记录"
     )
 
     # 电影没有集号，那一行就不该出现。
     assert format_ingest_batch([
         {"title": "流浪地球2", "media_kind": "movie", "season": 0, "episode": 0},
-    ]) == "🎬 流浪地球2 · 已入库\n刚刚 · Emby 已识别"
+    ]) == "🎬 流浪地球2 · 已入库\n历史入库记录"
 
     assert format_ingest_batch([]) == ""
 

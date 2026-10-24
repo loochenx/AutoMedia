@@ -1,21 +1,25 @@
 import sqlite3
 import logging
 from contextvars import ContextVar, Token
-from typing import Optional
+from typing import Optional, cast
 
-from app.config import AppConfig, CredentialStore, env_setting
+from app.application.subscription_commands import SubscriptionCommands
+from app.config import AppConfig, AppPaths, CredentialStore, env_setting
 from app.log_buffer import log_buffer_handler
 from app.db import (
     CloudDriveRepo,
     Database,
-    MediaServerRepo,
     StrmOrphanRepo,
     SubscriptionRepo,
 )
 from app.job_center import JobCenter, JobReadModel
+from app.job_center.store import JobStore
 from app.resource_catalog import ResourceCatalog
 from app.services.notify import NotifyRouter
 from app.services.pipeline import PipelineEngine
+from app.services.pipeline_capabilities import PipelineJobs
+from app.services.runtime_scheduler import RuntimeScheduler
+from app.services.library_inventory import LibraryInventory
 from app.services.telegram_bot import TelegramBotInbox
 from app.services.telegram_source import TelegramSourceService
 from app.services.tmdb import TMDBClient
@@ -54,6 +58,12 @@ class RequestConnection:
 
 class AppServices:
     def __init__(self):
+        # Bootstrap only before the first database is created. A missing key on
+        # an existing installation must keep blocking scans and frozen tasks.
+        if not AppPaths.DB.exists():
+            from app.services.strm import initialize_signing_key
+
+            initialize_signing_key()
         Database.initialize()
         # Each execution owner gets a dedicated SQLite connection. HTTP routes
         # use db_conn; workers never borrow it.
@@ -63,14 +73,17 @@ class AppServices:
         self.telegram_conn = Database.connect()
         self.job_conn = Database.connect()
         self.bot_conn = Database.connect()
+        self.scheduler_conn = Database.connect()
         self.db_cloud_repo = CloudDriveRepo(self.db_conn)
-        self.db_media_repo = MediaServerRepo(self.db_conn)
         self.db_subscription_repo = SubscriptionRepo(self.db_conn)
         self.db_strm_orphan_repo = StrmOrphanRepo(self.db_conn)
         pipeline_subscriptions = SubscriptionRepo(self.pipeline_conn)
         pipeline_drives = CloudDriveRepo(self.pipeline_conn)
-        pipeline_media = MediaServerRepo(self.pipeline_conn)
         self.config = AppConfig.load()
+        from app.services.local_mutations import recover_local_mutations
+
+        recover_local_mutations(self.job_conn, startup=True)
+        self.db_subscription_repo.inventory_config = lambda: self.config
         self.http_proxy = self.config.httpProxy
         log_buffer_handler.resize(self.config.logBufferSize)
         self.tmdb_client: Optional[TMDBClient] = self._make_tmdb()
@@ -79,7 +92,6 @@ class AppServices:
             self.pipeline_conn,
             pipeline_subscriptions,
             pipeline_drives,
-            pipeline_media,
             self.config,
             self.tmdb_client,
             self.notify_router,
@@ -88,11 +100,66 @@ class AppServices:
             self.telegram_conn, ResourceCatalog(self.telegram_conn)
         )
         self.pipeline.telegram_source = self.telegram_source
-        self.jobs = JobCenter(self.job_conn, self.pipeline, self.telegram_source)
-        self.job_read_model = JobReadModel(
-            self.db_conn, self.pipeline, self.jobs.store
+        # Job handlers have their own repositories and connection; this view
+        # never starts a second ingestion worker.
+        self.job_pipeline = PipelineEngine(
+            self.job_conn,
+            SubscriptionRepo(self.job_conn),
+            CloudDriveRepo(self.job_conn),
+            self.config,
+            self.tmdb_client,
+            self.notify_router,
         )
-        self.pipeline.job_center = self.jobs
+        self.jobs = JobCenter(self.job_conn, self.job_pipeline, self.telegram_source)
+        self.scheduler_pipeline = PipelineEngine(
+            self.scheduler_conn,
+            SubscriptionRepo(self.scheduler_conn),
+            CloudDriveRepo(self.scheduler_conn),
+            self.config,
+            self.tmdb_client,
+            self.notify_router,
+        )
+        self.scheduler_jobs = JobCenter(
+            self.scheduler_conn, self.scheduler_pipeline, self.telegram_source
+        )
+        self.scheduler = RuntimeScheduler(self.scheduler_conn, self.scheduler_jobs)
+        self.api_pipeline = PipelineEngine(
+            cast(sqlite3.Connection, self.db_conn),
+            self.db_subscription_repo,
+            self.db_cloud_repo,
+            self.config,
+            self.tmdb_client,
+            self.notify_router,
+        )
+        # These facades resolve the middleware-bound request connection. They
+        # never start workers or open a second Telegram session.
+        request_conn = cast(sqlite3.Connection, self.db_conn)
+        self.api_telegram_source = TelegramSourceService(
+            request_conn, ResourceCatalog(request_conn)
+        )
+        self.api_jobs = JobCenter(request_conn, self.api_pipeline, self.api_telegram_source)
+        self.job_read_model = JobReadModel(
+            self.db_conn, self.api_pipeline, JobStore(request_conn),
+            retry_presentation=self.api_jobs.presentation.retry,
+        )
+        self.pipeline_enqueue = JobCenter(
+            self.pipeline_conn, self.pipeline, self.telegram_source
+        )
+        self.pipeline.job_center = PipelineJobs(
+            self.pipeline_enqueue.enqueue_metadata_scrape,
+            self.pipeline_enqueue.enqueue_share_scan,
+            self.pipeline_enqueue.enqueue_season_alias_probe,
+        )
+        self.job_pipeline.job_center = PipelineJobs(
+            self.jobs.enqueue_metadata_scrape,
+            self.jobs.enqueue_share_scan,
+            self.jobs.enqueue_season_alias_probe,
+        )
+        self.api_pipeline.job_center = PipelineJobs(
+            self.api_jobs.enqueue_metadata_scrape,
+            self.api_jobs.enqueue_share_scan,
+            self.api_jobs.enqueue_season_alias_probe,
+        )
         self.telegram_bot = TelegramBotInbox(self, self.bot_conn)
 
     def _make_tmdb(self) -> Optional[TMDBClient]:
@@ -101,6 +168,13 @@ class AppServices:
             return None
         proxy = self.http_proxy if self.config.tmdbUseProxy else None
         return TMDBClient(key, proxy, self.config.tmdbAPIBaseURL)
+
+    def subscription_application(self) -> SubscriptionCommands:
+        """Resolve the request's catalog and the current enqueue facade."""
+        return SubscriptionCommands(self.db_conn.connection())
+
+    def library(self) -> LibraryInventory:
+        return LibraryInventory(self.db_conn.connection(), lambda: self.config)
 
     async def bootstrap(self) -> None:
         try:
@@ -116,6 +190,7 @@ class AppServices:
             self.pipeline.start()
             self.jobs.start()
             self.telegram_bot.start()
+            self.scheduler.start()
 
     def reload_config(self) -> None:
         self.config = AppConfig.load()
@@ -124,14 +199,19 @@ class AppServices:
         self.tmdb_client = self._make_tmdb()
         self.notify_router.proxy = self.http_proxy
         self.pipeline.reload(self.config, self.tmdb_client)
+        self.job_pipeline.reload(self.config, self.tmdb_client)
+        self.scheduler_pipeline.reload(self.config, self.tmdb_client)
+        self.api_pipeline.reload(self.config, self.tmdb_client)
         self.telegram_bot.reload()
 
     async def close(self) -> None:
+        await self.scheduler.stop()
         await self.telegram_bot.stop()
-        await self.jobs.stop()
         await self.pipeline.stop()
+        await self.jobs.stop()
         await self.telegram_source.close()
         for conn in (
+            self.scheduler_conn,
             self.bot_conn,
             self.job_conn,
             self.telegram_conn,

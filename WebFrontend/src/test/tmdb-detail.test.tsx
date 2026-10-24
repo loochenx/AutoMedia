@@ -17,7 +17,7 @@ function CurrentPath() {
   return <output>{location.pathname}</output>;
 }
 
-function renderPage(detail: Record<string, unknown>) {
+function renderPage(detail: Record<string, unknown>, kind = "tv") {
   const posts: Array<[string, unknown]> = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -30,7 +30,7 @@ function renderPage(detail: Record<string, unknown>) {
   }));
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={["/subscriptions/tmdb/tv/271016?q=%E4%B9%9D%E9%97%A8&discover=1"]}>
+      <MemoryRouter initialEntries={[`/subscriptions/tmdb/${kind}/271016?q=%E4%B9%9D%E9%97%A8&discover=1`]}>
         <Routes>
           <Route path="/subscriptions/tmdb/:mediaType/:tmdbId" element={<TmdbDetailPage />} />
           <Route path="/subscriptions/:subscriptionId" element={<p>订阅详情</p>} />
@@ -44,11 +44,28 @@ function renderPage(detail: Record<string, unknown>) {
 
 const base = {
   tmdbId: 271016, title: "九门", mediaType: "tv", overview: "简介在这里",
-  firstAirDate: "2026-01-01", posterPath: "/abc.jpg", inLibrary: false,
+  firstAirDate: "2026-01-01", posterPath: "/abc.jpg", inLibrary: false, genres: ["剧情"],
+  seasons: [
+    { season: 1, episodeCount: 12, name: "第 1 季" },
+    { season: 2, episodeCount: 8, name: "第 2 季" },
+  ],
 };
 
 describe("未订阅条目的详情", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it.each([["movie", null], ["tv", 1]] as const)("%s 创建订阅提交正确季范围", async (kind, season) => {
+    const posts = renderPage({ ...base, mediaType: kind, subscribed: false }, kind);
+    fireEvent.click(await screen.findByRole("button", { name: "创建订阅" }));
+    await screen.findByText("订阅详情");
+    expect(posts[0][1]).toMatchObject({ kind, season });
+    if (kind === "movie") {
+      expect(screen.queryByLabelText("订阅季")).toBeNull();
+      expect(posts[0][1]).not.toHaveProperty("startEpisode");
+    } else {
+      expect(posts[0][1]).toMatchObject({ startEpisode: 1 });
+    }
+  });
 
   it("和订阅详情长一个样：返回链接、页头动作、字段表", async () => {
     renderPage({ ...base, subscribed: false });
@@ -56,9 +73,23 @@ describe("未订阅条目的详情", () => {
     // 从搜索结果进来的，退回去要回到那一屏结果——关键词和「在发现模式里」这两件
     // 事都得留着，少一个就落回我的订阅列表了。
     expect(screen.getByRole("link", { name: "返回搜索结果" }))
-      .toHaveAttribute("href", "/subscriptions?q=%E4%B9%9D%E9%97%A8&discover=1");
+      .toHaveAttribute("href", "/subscriptions/add?q=%E4%B9%9D%E9%97%A8");
     expect(screen.getByText("简介在这里")).toBeInTheDocument();
     expect(screen.getByText("未订阅")).toBeInTheDocument();
+    expect(screen.getByLabelText("订阅季")).toHaveValue("1");
+  });
+
+  it("没有第 1 季时默认选择接口返回的首季", async () => {
+    renderPage({
+      ...base,
+      seasons: [
+        { season: 2, episodeCount: 10, name: "第二季" },
+        { season: 3, episodeCount: 6, name: "第三季" },
+      ],
+      subscribed: false,
+    });
+
+    expect(await screen.findByLabelText("订阅季")).toHaveValue("2");
   });
 
   it("订完直接落到那条订阅，不用退回结果墙再找一遍", async () => {

@@ -1,35 +1,15 @@
-import re
 from typing import Any, Optional
+import re
 
 from fastapi import HTTPException
 
 from app.domain import safe_urlsplit
 from app.security import redact_sensitive
-
-
-TMDB_POSTER_BASE_URL = "https://image.tmdb.org/t/p/w342"
-_TMDB_RELATIVE_POSTER = re.compile(
-    r"^/[A-Za-z0-9_-]+\.(?:jpe?g|png|webp)$", re.IGNORECASE
+from app.contracts.media import (
+    TMDB_RELATIVE_POSTER as _TMDB_RELATIVE_POSTER,
+    TMDB_POSTER_BASE_URL as TMDB_POSTER_BASE_URL,
+    tmdb_poster_path as tmdb_poster_path,
 )
-
-
-def tmdb_poster_path(value: Any) -> Optional[str]:
-    """Return ``value`` only if it is a TMDB relative poster path.
-
-    The subscription record stores a TMDB path, not a display URL.  The
-    frontend hands back whatever it was showing, which for an Emby-sourced
-    poster is our own ``/api/v1/library/poster/...`` proxy path — storing that
-    creates a reference that resolves back to the very item we could not get a
-    poster for.  Anything that is not a bare TMDB path is dropped.
-    """
-    if not isinstance(value, str):
-        return None
-    poster = value.strip()
-    if not poster:
-        return None
-    if not _TMDB_RELATIVE_POSTER.fullmatch(poster):
-        return None
-    return poster
 
 
 def public_poster_url(value: Any) -> Optional[str]:
@@ -42,12 +22,8 @@ def public_poster_url(value: Any) -> Optional[str]:
 
     parsed = safe_urlsplit(poster)
     if not parsed.scheme and not parsed.netloc:
-        if (
-            parsed.path.startswith("/api/v1/library/poster/")
-            and not parsed.query
-            and not parsed.fragment
-        ):
-            return parsed.path
+        if re.fullmatch(r"/api/v1/assets/[A-Za-z0-9-]{1,80}/poster", poster):
+            return poster
         if (
             _TMDB_RELATIVE_POSTER.fullmatch(parsed.path)
             and ".." not in parsed.path.split("/")

@@ -95,7 +95,7 @@ const allowed = new Map<string, string>([
  * 按钮都写着「更多」，读屏念出来一模一样。桌面上跑不出来，所以只在桌面验收
  * 的改动会一路带着这个问题上线。
  */
-test("一屏之内没有名字一样、去处不一样的控件", async ({ page }) => {
+test("一屏之内没有名字一样、去处不一样的控件", async ({ page }, testInfo) => {
   const report: string[] = [];
   for (const route of routes) {
     await page.goto(route);
@@ -124,6 +124,10 @@ test("一屏之内没有名字一样、去处不一样的控件", async ({ page 
     for (const dupe of dupes) {
       const name = dupe.split("  ×")[0];
       if (!allowed.has(name)) report.push(`${route} → ${dupe}`);
+    }
+    if (route === "/maintenance" || route.startsWith("/config?section=")) {
+      const name = route === "/maintenance" ? "maintenance" : new URLSearchParams(route.split("?")[1]).get("section");
+      await page.screenshot({ path: testInfo.outputPath(`${name}.png`), fullPage: true });
     }
   }
   expect(report, report.join("\n")).toEqual([]);

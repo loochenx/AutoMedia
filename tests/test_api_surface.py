@@ -23,6 +23,21 @@ def _client(monkeypatch):
     monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
     client = TestClient(main.app)
     client.__enter__()
+    import tempfile
+    from pathlib import Path
+    from current_pipeline import configure_delivery
+    engine = main.services.pipeline
+    engine.config.localMediaRoot = str(Path(tempfile.mkdtemp(prefix="mediaauto-surface-media-")).resolve() / "media")
+    engine.config.tempDir = "/incoming"
+    engine.config.targetDir = "/Media"
+    engine.config.redirectBaseURL = "https://media.example.test"
+    from app.config import AppPaths
+    original_key = AppPaths.STRM_KEY
+    configure_delivery(engine, Path(engine.config.localMediaRoot).parent)
+    original_key.parent.mkdir(parents=True, exist_ok=True)
+    original_key.write_bytes(AppPaths.STRM_KEY.read_bytes())
+    AppPaths.STRM_KEY = original_key
+    engine.config.save()
     login = client.post(
         "/api/v1/auth/login",
         json={"password": "correct-horse-battery-staple"},
@@ -75,8 +90,6 @@ def test_management_read_models_and_validation_branches(monkeypatch):
             "/api/v1/notifications",
             "/api/v1/drives",
             "/api/v1/drives/115/risk-status",
-            "/api/v1/servers",
-            "/api/v1/library-mappings",
             "/api/v1/settings",
             "/api/v1/telegram/account",
             "/api/v1/telegram/auth/qr/status",
@@ -144,14 +157,14 @@ def test_a_dead_lane_is_the_one_failure_no_page_can_show(monkeypatch):
     running = SimpleNamespace(done=lambda: False)
     stopped = SimpleNamespace(done=lambda: True)
     services = SimpleNamespace(
-        pipeline=SimpleNamespace(worker_task=running, scheduler_task=running),
+        pipeline=SimpleNamespace(worker_task=running), scheduler=SimpleNamespace(task=running),
         jobs=SimpleNamespace(worker_tasks={
             "system": [running], "resources": [stopped], "sync": [],
         }),
     )
     assert notification_routes._halted_workers(services) == ["资源作业", "同步作业"]
 
-    services.pipeline.scheduler_task = None
+    services.scheduler.task = None
     assert "定时调度" in notification_routes._halted_workers(services)
 
     # 显式关掉 worker 的部署（测试环境就是一个）不该天天报「执行器已停止」。
@@ -392,28 +405,7 @@ def test_subscription_resource_job_and_mapping_api_lifecycle(monkeypatch):
             f"/api/v1/jobs/{job_id}/cancel", headers=headers
         ).status_code == 200
 
-        assert client.put(
-            "/api/v1/library-mappings/电影",
-            headers=headers,
-            json={
-                "serverId": "server-id",
-                "libraryId": "library-id",
-                "libraryName": "电影库",
-            },
-        ).status_code == 200
-        assert client.put(
-            "/api/v1/library-mappings/错误分类",
-            headers=headers,
-            json={
-                "serverId": "server-id",
-                "libraryId": "library-id",
-                "libraryName": "错误",
-            },
-        ).status_code == 400
-        assert client.delete(
-            "/api/v1/library-mappings/电影?serverId=server-id", headers=headers
-        ).status_code == 200
-
+        assert client.get("/api/v1/library-mappings").status_code == 404
         assert client.delete(
             f"/api/v1/subscriptions/{subscription_id}", headers=headers
         ).status_code == 200
@@ -499,111 +491,13 @@ def test_update_subscription_ignores_explicit_null_and_validates_range(monkeypat
         client.__exit__(None, None, None)
 
 
-def test_library_tv_can_start_follow_subscription(monkeypatch):
-    client, headers = _client(monkeypatch)
-    tmdb_id = int(uuid.uuid4().int % 1_000_000_000)
-    try:
-        main.services.pipeline.snapshots.replace_emby_snapshot(
-            "library-follow-server",
-            [{
-                "id": f"follow-media-{tmdb_id}",
-                "server_id": "library-follow-server",
-                "library_id": "tv-library",
-                "library_name": "剧集库",
-                "emby_item_id": f"follow-emby-{tmdb_id}",
-                "tmdb_id": tmdb_id,
-                "title": "媒体库追更测试",
-                "kind": "tv",
-                "category": "动漫",
-            }],
-            [],
-        )
-        created = client.post(
-            f"/api/v1/library/follow-media-{tmdb_id}/subscribe",
-            headers=headers,
-        )
-        assert created.status_code == 202
-        assert created.json()["jobId"]
-        subscription = next(
-            value for value in main.services.db_subscription_repo.fetch_all()
-            if int(value["tmdb_id"]) == tmdb_id
-        )
-        assert subscription["kind"] == "tv"
-        assert subscription["season"] is None
-        assert subscription["category"] == "动漫"
-        duplicate = client.post(
-            f"/api/v1/library/follow-media-{tmdb_id}/subscribe",
-            headers=headers,
-        )
-        assert duplicate.status_code == 409
-    finally:
-        client.__exit__(None, None, None)
 
 
-def test_library_item_and_whole_library_scrape_are_queued_not_run(monkeypatch):
-    client, headers = _client(monkeypatch)
-    tmdb_id = int(uuid.uuid4().int % 1_000_000_000)
-    try:
-        main.services.pipeline.snapshots.replace_emby_snapshot(
-            "library-scrape-server",
-            [
-                {
-                    "id": f"scrape-media-{tmdb_id}",
-                    "server_id": "library-scrape-server",
-                    "library_id": "tv-library",
-                    "library_name": "剧集库",
-                    "emby_item_id": f"scrape-emby-{tmdb_id}",
-                    "tmdb_id": tmdb_id,
-                    "title": "媒体库刮削测试",
-                    "kind": "tv",
-                    "category": "动漫",
-                },
-                {
-                    "id": f"scrape-unmatched-{tmdb_id}",
-                    "server_id": "library-scrape-server",
-                    "library_id": "tv-library",
-                    "library_name": "剧集库",
-                    "emby_item_id": f"scrape-emby-x-{tmdb_id}",
-                    "tmdb_id": None,
-                    "title": "没有匹配到 TMDB",
-                    "kind": "tv",
-                    "category": "动漫",
-                },
-            ],
-            [],
-        )
-        queued = client.post(
-            f"/api/v1/library/scrape-media-{tmdb_id}/scrape", headers=headers
-        )
-        assert queued.status_code == 202
-        assert queued.json()["jobId"]
-        # 同一条再点一次落回同一个作业，不会排出第二个。
-        again = client.post(
-            f"/api/v1/library/scrape-media-{tmdb_id}/scrape", headers=headers
-        )
-        assert again.json()["jobId"] == queued.json()["jobId"]
-
-        # 没有 TMDB ID 就无从刮起，这是配置问题不是服务器错误。
-        assert client.post(
-            f"/api/v1/library/scrape-unmatched-{tmdb_id}/scrape", headers=headers
-        ).status_code == 409
-        assert client.post(
-            "/api/v1/library/does-not-exist/scrape", headers=headers
-        ).status_code == 404
-
-        sweep = client.post("/api/v1/system/metadata/rebuild", headers=headers)
-        assert sweep.status_code == 202
-        assert sweep.json()["jobId"] != queued.json()["jobId"]
-    finally:
-        client.__exit__(None, None, None)
 
 
 def test_drive_and_server_crud_with_mocked_connection_checks(monkeypatch):
     monkeypatch.setattr(
         integration_routes.Pan115Client, "ping", AsyncMock(return_value=True)
-    )
-    monkeypatch.setattr(
-        integration_routes.EmbyClient, "ping", AsyncMock(return_value=True)
     )
     monkeypatch.setattr(
         integration_routes.Pan115Client,
@@ -682,364 +576,11 @@ def test_drive_and_server_crud_with_mocked_connection_checks(monkeypatch):
             f"/api/v1/drives/{stale_drive_id}", headers=headers
         ).status_code == 200
 
-        server = client.post(
-            "/api/v1/servers",
-            headers=headers,
-            json={
-                "name": "测试 Emby",
-                "url": "http://emby.invalid/",
-                "apiKey": "test-key",
-            },
-        )
-        assert server.status_code == 200
-        server_id = server.json()["id"]
-        assert client.put(
-            f"/api/v1/servers/{server_id}",
-            headers=headers,
-            json={"name": "新 Emby", "clearApiKey": True},
-        ).status_code == 200
-        assert client.delete(
-            f"/api/v1/servers/{server_id}", headers=headers
-        ).status_code == 200
+        assert client.post("/api/v1/servers", headers=headers, json={}).status_code == 404
     finally:
         client.__exit__(None, None, None)
 
 
-def test_discovery_library_task_and_automation_edges(monkeypatch):
-    class Candidate:
-        id = 880001
-
-        def to_dict(self):
-            return {
-                "id": self.id,
-                "title": "发现测试剧",
-                "posterPath": "/discovery-poster.jpg",
-            }
-
-    tmdb = SimpleNamespace(
-        search_movie=AsyncMock(return_value=[Candidate()]),
-        search_tv=AsyncMock(return_value=[Candidate()]),
-        media_details=AsyncMock(return_value={
-            "id": 880001,
-            "title": "发现测试剧",
-            "posterPath": "/detail-poster.jpg",
-        }),
-    )
-    monkeypatch.setattr(main.services, "tmdb_client", tmdb)
-    client, headers = _client(monkeypatch)
-    try:
-        discovery = client.get(
-            "/api/v1/discovery/search?query=test&mediaType=tv"
-        )
-        assert discovery.status_code == 200
-        assert discovery.json()[0]["posterURL"] == (
-            "https://image.tmdb.org/t/p/w342/discovery-poster.jpg"
-        )
-        assert client.get(
-            "/api/v1/discovery/search?query=test&mediaType=movie"
-        ).status_code == 200
-        assert client.get(
-            "/api/v1/discovery/search?query=test&mediaType=music"
-        ).status_code == 400
-        discovery_detail = client.get("/api/v1/discovery/tv/880001")
-        assert discovery_detail.status_code == 200
-        assert discovery_detail.json()["posterURL"] == (
-            "https://image.tmdb.org/t/p/w342/detail-poster.jpg"
-        )
-        assert client.get("/api/v1/discovery/music/880001").status_code == 400
-
-        unique = int(uuid.uuid4().int % 1_000_000_000)
-        created = client.post(
-            "/api/v1/subscriptions",
-            headers=headers,
-            json={
-                "title": "详情状态测试剧",
-                "tmdbId": unique,
-                "season": 1,
-                "kind": "tv",
-                "category": "剧集",
-                "posterPath": "/subscription-poster.jpg",
-            },
-        )
-        assert created.status_code == 200
-        subscription_id = created.json()["id"]
-        duplicate = client.post(
-            "/api/v1/subscriptions",
-            headers=headers,
-            json={
-                "title": "重复",
-                "tmdbId": unique,
-                "season": 1,
-                "kind": "tv",
-            },
-        )
-        assert duplicate.status_code == 409
-        assert client.post(
-            "/api/v1/subscriptions",
-            headers=headers,
-            json={
-                "title": "错误偏好",
-                "tmdbId": unique + 1,
-                "kind": "movie",
-                "resolution": "16K",
-            },
-        ).status_code == 400
-        assert client.put(
-            f"/api/v1/subscriptions/{subscription_id}",
-            headers=headers,
-            json={"quality": "未知编码"},
-        ).status_code == 400
-
-        snapshots = main.services.pipeline.snapshots
-        snapshots.replace_emby_snapshot(
-            "surface-server",
-            [{
-                "id": f"media-{unique}",
-                "server_id": "surface-server",
-                "library_id": "tv-library",
-                "library_name": "剧集库",
-                "emby_item_id": f"emby-{unique}",
-                "tmdb_id": unique,
-                "title": "详情状态测试剧",
-                "kind": "tv",
-                "category": "剧集",
-            }],
-            [{
-                "server_id": "surface-server",
-                "library_id": "tv-library",
-                "series_item_id": f"emby-{unique}",
-                "emby_item_id": f"episode-{unique}-1",
-                "tmdb_id": unique,
-                "season": 1,
-                "episode": 1,
-                "title": "第一集",
-            }],
-        )
-        snapshots.replace_tmdb_episodes(
-            unique,
-            [
-                {"season": 1, "episode": 1, "title": "第一集", "aired": True},
-                {"season": 1, "episode": 2, "title": "第二集", "aired": True},
-                {"season": 1, "episode": 3, "title": "第三集", "aired": False},
-            ],
-        )
-        library_options = client.get("/api/v1/library/options")
-        assert library_options.status_code == 200
-        assert any(
-            item["libraryId"] == "tv-library"
-            and item["libraryName"] == "剧集库"
-            for item in library_options.json()
-        )
-        detail = client.get(f"/api/v1/library/media-{unique}")
-        assert detail.status_code == 200
-        assert len(detail.json()["episodes"]) == 3
-        assert detail.json()["missingEpisodeCount"] == 1
-        assert detail.json()["expectedEpisodeCountKnown"] is True
-        assert detail.json()["latestEpisodeSeason"] == 1
-        assert detail.json()["latestEpisodeNumber"] == 2
-        assert detail.json()["latestEpisodeSource"] == "tmdb"
-        assert client.post(
-            f"/api/v1/library/media-{unique}/prewarm", headers=headers
-        ).status_code == 202
-        assert client.post(
-            "/api/v1/library/missing/prewarm", headers=headers
-        ).status_code == 404
-        assert client.post("/api/v1/library/sync", headers=headers).status_code == 202
-
-        subscription = next(
-            item for item in main.services.db_subscription_repo.fetch_all()
-            if item["id"] == subscription_id
-        )
-        task, _ = main.services.pipeline.store.create_task(subscription, 1, 2)
-        subscription_detail = client.get(f"/api/v1/subscriptions/{subscription_id}")
-        assert subscription_detail.status_code == 200
-        assert subscription_detail.json()["posterPath"] == "/subscription-poster.jpg"
-        assert subscription_detail.json()["posterURL"] == (
-            "https://image.tmdb.org/t/p/w342/subscription-poster.jpg"
-        )
-        episode = next(
-            item for item in subscription_detail.json()["episodes"]
-            if item["season"] == 1 and item["episode"] == 2
-        )
-        assert episode["taskId"] == task["id"]
-        assert episode["pipelineState"] == "pending_search"
-        assert episode["function"] == "search"
-        assert episode["functionLabel"] == "检索"
-        assert episode["canRetry"] is False
-        assert episode["canCancel"] is True
-        assert episode["canSelectCandidate"] is False
-        assert episode["canConfirmFile"] is False
-        # 没被「一个文件也对不上」拦下的任务没什么可指认，清单是空的，
-        # 指认本身要被回绝。
-        files = client.get(f"/api/v1/tasks/{task['id']}/transfer-files")
-        assert files.status_code == 200
-        assert files.json()["files"] == []
-        assert client.post(
-            f"/api/v1/tasks/{task['id']}/confirm-file",
-            headers=headers, json={"fileId": "whatever"},
-        ).status_code == 409
-        assert client.get(
-            "/api/v1/tasks/missing/transfer-files"
-        ).status_code == 404
-        # 剧集映射：对照、同族名单和探测下落是一个读模型——界面按 TMDB 条目分组
-        # 摆，而且探测跑起来时要轮询，拆成两个请求会互相打架。没记过的那个季号
-        # 要回 404。
-        aliases = client.get(f"/api/v1/subscriptions/{subscription_id}/season-aliases")
-        assert aliases.status_code == 200
-        assert aliases.json()["aliases"] == []
-        assert aliases.json()["siblings"] == []
-        # 本订阅自己的季集结构也在这个读模型里——同族那几行要挨着它比对才有意义。
-        # 从本地集表读，这个接口每次开弹窗都会走，不能为一行说明文字打 TMDB。
-        assert aliases.json()["self"]["tmdbId"] == unique
-        assert aliases.json()["self"]["seasons"] == [{"season": 1, "episodeCount": 3}]
-        assert aliases.json()["self"]["seasonCount"] == 1
-        # 没有翻不动的发布组季号，详情页那一行就不该亮。
-        assert aliases.json()["pendingSeasons"] == []
-        # 没探过：三个字段都是空的。「探过了没差异」和「从没探过」是两件事，
-        # 界面全靠这个分。
-        assert aliases.json()["probe"] == {"state": None, "jobId": None, "lastRunAt": None}
-        assert client.get("/api/v1/subscriptions/missing/season-aliases").status_code == 404
-        # 一行一个 TMDB 条目，推翻按条目走：没算出过对照的条目要回 404。
-        assert client.post(
-            f"/api/v1/subscriptions/{subscription_id}/episode-mapping/9/reject",
-            headers=headers,
-        ).status_code == 404
-        probe = client.post(
-            f"/api/v1/subscriptions/{subscription_id}/season-aliases/probe",
-            headers=headers,
-        )
-        assert probe.status_code == 202
-        # 排进去之后读模型里立刻看得见它，前端拿这个决定还要不要接着轮询；
-        # 只排队还没跑完，``lastRunAt`` 仍然是空的。
-        queued = client.get(
-            f"/api/v1/subscriptions/{subscription_id}/season-aliases"
-        ).json()["probe"]
-        assert queued["jobId"] == probe.json()["jobId"]
-        assert queued["state"] == "queued"
-        assert queued["lastRunAt"] is None
-        # 本订阅认哪个剧集组：选项是探测存下的，读接口不打 TMDB；没探过就是空的。
-        assert aliases.json()["self"]["groups"] == []
-        assert aliases.json()["self"]["groupId"] is None
-        assert aliases.json()["self"]["groupChosenBy"] is None
-        # 不在上一次探测名单里的组选不了——多半是界面过期了。
-        assert client.post(
-            f"/api/v1/subscriptions/{subscription_id}/season-aliases/group",
-            headers=headers, json={"groupId": "grp-seasons"},
-        ).status_code == 404
-        from app.services.season_alias import AliasRuleStore
-
-        AliasRuleStore(main.services.db_conn).save_groups(unique, [{
-            "id": "grp-seasons", "name": "分季",
-            "segments": [{"order": 1, "episodes": [{"season": 1, "episode": 1}]}],
-        }])
-        chosen = client.post(
-            f"/api/v1/subscriptions/{subscription_id}/season-aliases/group",
-            headers=headers, json={"groupId": "grp-seasons"},
-        )
-        assert chosen.status_code == 202
-        own = client.get(
-            f"/api/v1/subscriptions/{subscription_id}/season-aliases"
-        ).json()["self"]
-        assert own["groups"] == [{"id": "grp-seasons", "name": "分季", "episodeCount": 1}]
-        assert (own["groupId"], own["groupChosenBy"], own["groupReason"]) == (
-            "grp-seasons", "user", "你选的剧集组",
-        )
-        # 「不用剧集组」随时可选，人选的探测只照办。
-        assert client.post(
-            f"/api/v1/subscriptions/{subscription_id}/season-aliases/group",
-            headers=headers, json={"groupId": None},
-        ).status_code == 202
-        own = client.get(
-            f"/api/v1/subscriptions/{subscription_id}/season-aliases"
-        ).json()["self"]
-        assert (own["groupId"], own["groupChosenBy"], own["groupReason"]) == (
-            None, "user", "你选了不用剧集组",
-        )
-        assert client.post(
-            "/api/v1/subscriptions/missing/season-aliases/group",
-            headers=headers, json={"groupId": None},
-        ).status_code == 404
-        # 同族条目：名单由探测作业填，这会儿还是空的；状态只认那三种，
-        # 不在名单里的号改不动，订阅自己的号更不能当自己的兄弟。
-        siblings = client.get(f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings")
-        assert siblings.status_code == 200
-        assert siblings.json()["siblings"] == []
-        assert client.get("/api/v1/subscriptions/missing/tmdb-siblings").status_code == 404
-        assert client.post(
-            f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings/292312",
-            headers=headers, json={"state": "allowed"},
-        ).status_code == 404
-        assert client.post(
-            f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings/292312",
-            headers=headers, json={"state": "whatever"},
-        ).status_code == 400
-        assert client.post(
-            f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings",
-            headers=headers, json={"tmdbId": unique},
-        ).status_code == 400
-        # 「映射到订阅」和「重新探测」共用一个 kind，换了 mode 才不会互相顶掉；
-        # 名单里没有的号点不了。
-        assert client.post(
-            f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings/292312/map",
-            headers=headers,
-        ).status_code == 404
-        assert client.post(
-            "/api/v1/subscriptions/missing/tmdb-siblings/292312/map", headers=headers,
-        ).status_code == 404
-        assert client.post(
-            f"/api/v1/tasks/{task['id']}/retry", headers=headers
-        ).status_code == 409
-        assert client.post(
-            f"/api/v1/tasks/{task['id']}/select-candidate",
-            headers=headers,
-            json={"candidateId": "missing"},
-        ).status_code == 404
-        assert client.post(
-            f"/api/v1/tasks/{task['id']}/cancel", headers=headers
-        ).status_code == 200
-
-        assert client.put(
-            "/api/v1/operations/emby.sync/schedule",
-            headers=headers,
-            json={"enabled": True, "cron": "*/15 * * * *"},
-        ).status_code == 200
-        assert client.put(
-            "/api/v1/operations/emby.sync/schedule",
-            headers=headers,
-            json={"enabled": True, "cron": "bad"},
-        ).status_code == 400
-        schedules = client.get("/api/v1/operations", headers=headers)
-        assert schedules.status_code == 200
-        items = schedules.json()["items"]
-        refresh = next(item for item in items if item["id"] == "resource.refresh")
-        assert refresh["cron"] == "15 */12 * * *"
-        assert client.put(
-            "/api/v1/operations/resource.refresh/schedule",
-            headers=headers,
-            json={"enabled": True, "cron": "15 */12 * * *"},
-        ).status_code == 200
-        assert client.post(
-            "/api/v1/operations/resource.refresh/run", headers=headers
-        ).status_code == 202
-        assert client.put(
-            "/api/v1/operations/missing/schedule",
-            headers=headers,
-            json={"enabled": True, "cron": "0 * * * *"},
-        ).status_code == 404
-        # 不能定时的作业收到定时请求要说清楚为什么，而不是报「不存在」。
-        assert client.put(
-            "/api/v1/operations/strm.rebuild/schedule",
-            headers=headers,
-            json={"enabled": True, "cron": "0 * * * *"},
-        ).status_code == 409
-        assert client.post(
-            "/api/v1/operations/emby.sync/run", headers=headers
-        ).status_code == 202
-        assert client.post(
-            "/api/v1/operations/missing/run", headers=headers
-        ).status_code == 404
-    finally:
-        client.__exit__(None, None, None)
 
 
 def test_manual_candidate_refresh_api_reads_only_the_structured_catalog(monkeypatch):
@@ -1219,6 +760,9 @@ def test_strm_orphan_cleanup_only_touches_what_the_last_scan_listed(monkeypatch,
         media_root = tmp_path / "media"
         (media_root / "剧集").mkdir(parents=True)
         monkeypatch.setattr(main.services.config, "localMediaRoot", str(media_root))
+        from app.application.asset_inventory import register_root
+        root = register_root(main.services.db_conn.connection(), media_root, initialize_marker=True, mount_confirmed=True)
+        main.services.config.inventory = {"source":"filesystem", "rootId":root["id"], "bindingVersion":1}
         repo = main.services.db_strm_orphan_repo
 
         orphan = media_root / "剧集" / "旧集.strm"
@@ -1228,8 +772,11 @@ def test_strm_orphan_cleanup_only_touches_what_the_last_scan_listed(monkeypatch,
         video.write_text("binary", encoding="utf-8")
         outside = tmp_path / "别处.strm"
         outside.write_text("x", encoding="utf-8")
+        from app.services.strm_plan import build_plan
+        preview = build_plan([], target_root="/Media", local_root=media_root,
+                             base_url="http://nas:11580", drive_id="drive")
         repo.replace_all("scan-1", [
-            {"path": str(orphan)}, {"path": str(video)}, {"path": str(outside)},
+            *preview.orphans, {"path": str(video)}, {"path": str(outside)},
         ])
 
         listed = client.get("/api/v1/system/strm/orphans").json()["items"]
@@ -1265,7 +812,7 @@ def test_metadata_rebuild_accepts_a_force_flag(monkeypatch):
     try:
         calls = []
         monkeypatch.setattr(
-            main.services.jobs, "enqueue_metadata_scrape",
+            main.services.api_jobs, "enqueue_metadata_scrape",
             lambda **kwargs: calls.append(kwargs) or {"jobId": "j"},
         )
         client.post("/api/v1/system/metadata/rebuild", headers=headers)
@@ -1283,7 +830,7 @@ def test_strm_generate_passes_the_mode_through_and_rejects_unknown_ones(monkeypa
     try:
         calls = []
         monkeypatch.setattr(
-            main.services.jobs, "enqueue_strm_generate",
+            main.services.api_jobs, "enqueue_strm_generate",
             lambda source, **kwargs: calls.append(kwargs) or {"jobId": "j"},
         )
         assert client.post(
@@ -1353,54 +900,6 @@ def test_search_result_carries_the_subscription_it_already_has(monkeypatch):
         client.__exit__(None, None, None)
 
 
-def test_subscription_without_a_tmdb_poster_falls_back_to_the_emby_artwork(monkeypatch):
-    """海报墙上没有「暂时先空着」这种格子。
-
-    Subscriptions created from the library page never had a TMDB poster path,
-    and v42 cleared the proxy URLs that used to be stored there by mistake.
-    Emby still holds an image for the same TMDB id, so serve that rather than
-    an empty card -- without writing it back into a column that means "TMDB".
-    """
-    unique = int(uuid.uuid4().int % 1_000_000_000)
-    monkeypatch.setattr(main.services, "tmdb_client", None)
-    client, headers = _client(monkeypatch)
-    try:
-        created = client.post(
-            "/api/v1/subscriptions",
-            headers=headers,
-            json={"title": "没有海报的订阅", "tmdbId": unique, "season": 1, "kind": "tv"},
-        )
-        assert created.status_code == 200
-        subscription_id = created.json()["id"]
-
-        listed = next(
-            item for item in client.get("/api/v1/subscriptions").json()
-            if item["id"] == subscription_id
-        )
-        assert listed["posterURL"] is None
-
-        main.services.pipeline.snapshots.replace_emby_snapshot("poster-server", [{
-            "id": f"media-{unique}",
-            "server_id": "poster-server",
-            "library_id": "tv-library",
-            "library_name": "剧集库",
-            "emby_item_id": f"emby-{unique}",
-            "tmdb_id": unique,
-            "title": "没有海报的订阅",
-            "kind": "tv",
-            "category": "剧集",
-            "poster_url": f"/api/v1/library/poster/poster-server/emby-{unique}",
-        }], [])
-
-        listed = next(
-            item for item in client.get("/api/v1/subscriptions").json()
-            if item["id"] == subscription_id
-        )
-        assert listed["posterURL"] == f"/api/v1/library/poster/poster-server/emby-{unique}"
-        detail = client.get(f"/api/v1/subscriptions/{subscription_id}").json()
-        assert detail["posterURL"] == f"/api/v1/library/poster/poster-server/emby-{unique}"
-    finally:
-        client.__exit__(None, None, None)
 
 
 def test_episode_actions_offer_manual_selection_only_where_candidates_exist():
@@ -1434,6 +933,25 @@ def test_episode_actions_offer_manual_selection_only_where_candidates_exist():
         assert row["canResearch"] is False
 
 
+def test_historical_uncertain_reservation_does_not_offer_retry():
+    services = SimpleNamespace(job_read_model=SimpleNamespace(
+        pipeline_function=lambda task: "transfer",
+        pipeline_function_label=lambda task: "转存",
+    ))
+    fields = product_routes._task_episode_fields(services, {
+        "id": "historical-uncertain",
+        "state": TaskState.FAILED.value,
+        "failure_stage": "transfer",
+        "failure_code": "provider_unconfirmed",
+        "failure_detail": "旧数据仍标记可重试",
+        "retryable": 1,
+        "delivery_reservation_id": "reservation-a",
+    })
+
+    assert fields["retryable"] is False
+    assert fields["canRetry"] is False
+
+
 def test_operations_endpoint_gates_telegram_actions_on_login(monkeypatch):
     """没登录 Telegram 的时候，那三条要在列表里，但标成不可用。
 
@@ -1445,7 +963,7 @@ def test_operations_endpoint_gates_telegram_actions_on_login(monkeypatch):
         payload = client.get("/api/v1/operations", headers=headers).json()
         items = {item["id"]: item for item in payload["items"]}
 
-        assert len(items) == 13
+        assert len(items) == 12
         telegram_ops = [
             "telegram.index.recent",
             "telegram.accesscode.backfill",
@@ -1460,7 +978,7 @@ def test_operations_endpoint_gates_telegram_actions_on_login(monkeypatch):
 
         # 其余十条不受影响。
         assert items["strm.rebuild"]["available"] is True
-        assert items["emby.sync"]["available"] is True
+        assert items["subscription.reconcile"]["available"] is True
 
         # 会动真文件的自己声明，界面据此决定弹不弹二次确认。整理临时目录
         # 算在里面：它把输掉的那份删进 115 回收站，比覆盖一个 .nfo 更难收回。
@@ -1474,8 +992,7 @@ def test_operations_endpoint_gates_telegram_actions_on_login(monkeypatch):
         # 只有可定时的那四条带 cron。
         schedulable = {k for k, v in items.items() if v["schedulable"]}
         assert schedulable == {
-            "emby.sync", "subscription.reconcile",
-            "resource.refresh", "temp.organize",
+            "subscription.reconcile", "resource.refresh", "temp.organize",
         }
         assert all(items[op_id]["cron"] for op_id in schedulable)
 
@@ -1561,11 +1078,11 @@ def test_dashboard_reports_the_next_scheduled_run(monkeypatch):
             conn.execute("UPDATE automation_schedule SET enabled = 0, next_run_at = NULL")
             conn.execute(
                 """UPDATE automation_schedule SET enabled = 1, next_run_at = ?
-                    WHERE id = 'emby.sync'""",
+                    WHERE id = 'subscription.reconcile'""",
                 ("2026-09-02T03:00:00+00:00",),
             )
         assert client.get("/api/v1/dashboard").json()["nextRun"] == {
-            "id": "emby.sync", "at": "2026-09-02T03:00:00+00:00",
+            "id": "subscription.reconcile", "at": "2026-09-02T03:00:00+00:00",
         }
 
         # 停用的计划不该冒出来当「下一次」——它根本不会跑。
@@ -1587,7 +1104,7 @@ def test_bell_does_not_call_a_logged_in_telegram_account_logged_out():
 
     def bell(status):
         services = SimpleNamespace(
-            pipeline=SimpleNamespace(worker_task=None, scheduler_task=None),
+            pipeline=SimpleNamespace(worker_task=None), scheduler=SimpleNamespace(task=None),
             jobs=SimpleNamespace(worker_tasks={}),
             db_conn=SimpleNamespace(
                 execute=lambda _sql: SimpleNamespace(fetchall=lambda: [])

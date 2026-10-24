@@ -1,0 +1,215 @@
+"""Cross-layer regressions for cleanup, configuration and media identities."""
+
+import asyncio
+import json
+from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.application.subscription_commands import SubscriptionCommands
+from app.application.player_access import PlayerAccess
+from app.application.subscriptions import SubscriptionAlreadyExists
+from app.config import AppConfig, AppPaths, CredentialStore
+from app.contracts.moviepilot import parse_moviepilot_subscription
+from app.contracts.subscriptions import SubscriptionCommand
+from app.db import StrmOrphanRepo, SubscriptionRepo
+from app.job_center import JobCenter, JobReadModel
+from app.pipeline_store import iso, utcnow
+from app.routes.discovery import create_router as discovery_router
+from app.routes.moviepilot import create_router as player_router
+from app.routes.subscriptions import create_router as subscriptions_router
+from app.services import strm
+from app.services.settings import SettingsApplicationService
+from app.services.strm_orphans import delete_orphans
+from app.services.strm_plan import build_plan
+from app.security import SecurityManager
+from test_pipeline_engine import engine_for
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    for name, value in vars(AppPaths).copy().items():
+        if isinstance(value, Path):
+            monkeypatch.setattr(AppPaths, name, value)
+    strm.reset_signing_key_cache()
+    conn, engine = engine_for(tmp_path)
+    yield conn, engine
+    conn.close()
+    strm.reset_signing_key_cache()
+
+
+@pytest.mark.parametrize('cleanup', ['completed', 'failed', 'prune'])
+def test_clearing_import_history_preserves_queued_work_and_retry_facts(project, cleanup):
+    conn, engine = project
+    center = JobCenter(conn, engine, SimpleNamespace())
+    run = center.temp_import_run.start()['jobId']
+    with conn:
+        conn.execute('INSERT INTO temp_import_group(run_id,group_id,folder,metadata_json) VALUES(?,?,?,?)',
+                     (run, 'group', '/incoming/movie', json.dumps({'selection': {'kind': 'movie', 'tmdbId': 901, 'title': 'Movie'}})))
+        conn.execute('INSERT INTO temp_import_file(run_id,file_id,group_id,source_json,plan_json) VALUES(?,?,?,?,?)',
+                     (run, 'file', 'group', '{}', json.dumps({'fileId': 'file', 'groupId': 'group'})))
+    child = center.temp_import_run._enqueue_apply(run, ['group'], 'manual')['jobId']
+    terminal = 'failed' if cleanup == 'failed' else 'succeeded'
+    center.store.finish(run, terminal, 'scanner stopped')
+    if cleanup == 'prune':
+        with conn:
+            conn.execute('UPDATE job_run SET completed_at=? WHERE id=?', (iso(utcnow() - timedelta(days=91)), run))
+        assert center.store.prune(30) == 1
+    else:
+        result = getattr(center.store, 'clear_' + cleanup)()
+        assert result['deletedJobs'] == 1
+    model = JobReadModel(conn, engine, center.store)
+    assert center.store.get(run)['history_hidden_at']
+    assert center.store.get(child)['state'] == 'queued'
+    assert not any(item['id'] == f'job:{run}' for item in model.list()['items'])
+    assert model.notifications()['unread'] == 0
+    loaded = center.temp_import_run.load_apply({'runId': run, 'groupIds': ['group']})
+    assert loaded['groups'][0]['tmdbId'] == 901 and loaded['files'][0]['fileId'] == 'file'
+    if cleanup == 'failed':
+        assert center.store.retry(run)['history_hidden_at'] is None
+        assert any(item['id'] == f'job:{run}' for item in model.list()['items'])
+    else:
+        assert center.store.clear_completed()['deletedJobs'] == 0
+
+
+def test_failed_import_child_remains_retryable_after_clearing_failures(project):
+    conn, engine = project
+    center = JobCenter(conn, engine, SimpleNamespace())
+    run = center.temp_import_run.start()['jobId']
+    with conn:
+        conn.execute('INSERT INTO temp_import_group(run_id,group_id,folder,metadata_json) VALUES(?,?,?,?)',
+                     (run, 'group', '/incoming/movie', json.dumps({'selection': {'kind': 'movie', 'tmdbId': 901}})))
+    child = center.temp_import_run._enqueue_apply(run, ['group'], 'manual')['jobId']
+    center.store.finish(run, 'succeeded', 'scan done')
+    center.store.finish(child, 'failed', 'retry later')
+    center.store.clear_completed()
+    center.store.clear_failed()
+    retried = asyncio.run(center.temp_import_run.retry(run, 'group'))
+    assert retried['jobId'] == child and retried['state'] == 'queued'
+    assert center.store.get(child)['history_hidden_at'] is None
+
+
+@pytest.mark.parametrize('change', ['unchanged', 'rewritten', 'replaced', 'symlink', 'legacy'])
+def test_orphan_cleanup_requires_the_exact_previewed_file(project, change):
+    conn, engine = project
+    root = Path(engine.config.localMediaRoot)
+    root.mkdir(exist_ok=True)
+    target = root / 'orphan.strm'
+    original = 'http://nas/redirect?path=%2Fa.mkv&pickcode=old'
+    target.write_text(original)
+    plan = build_plan([], target_root='/Media', local_root=root, base_url='http://nas:11580', drive_id='drive')
+    repo = StrmOrphanRepo(conn)
+    repo.replace_all('preview', plan.orphans)
+    if change == 'rewritten':
+        target.write_text('http://nas/redirect?path=%2Frestored.mkv&pickcode=new')
+    elif change == 'replaced':
+        new = root / 'new'
+        new.write_text(original)
+        new.replace(target)
+    elif change == 'symlink':
+        outside = root.parent / 'outside.strm'
+        outside.write_text('must survive')
+        target.unlink()
+        target.symlink_to(outside)
+    elif change == 'legacy':
+        with conn:
+            conn.execute('UPDATE strm_orphan SET fingerprint_json=NULL')
+    result = delete_orphans(conn, engine.config, [str(target)])
+    assert result['deleted'] == int(change == 'unchanged')
+    if change == 'unchanged':
+        assert not target.exists() and repo.fetch_all() == []
+    else:
+        assert target.exists() and result['rejected'] == [str(target)]
+
+
+def test_settings_patch_rebases_after_network_validation_and_preserves_credentials(project, monkeypatch):
+    conn, engine = project
+    runtime = SimpleNamespace(config=engine.config, db_conn=conn)
+    runtime.reload_config = lambda: setattr(runtime, 'config', AppConfig.load())
+
+    async def scenario():
+        entered, resume = asyncio.Event(), asyncio.Event()
+        async def ping(_client):
+            entered.set()
+            await resume.wait()
+            return True
+        monkeypatch.setattr('app.services.settings.TMDBClient.ping', ping)
+        first = asyncio.create_task(SettingsApplicationService(runtime).update({'tmdbAPIKey': 'fixture-key'}))
+        await entered.wait()
+        await SettingsApplicationService(runtime).update({'jobRetentionDays': 90})
+        CredentialStore.set('drive.updated-cookie', 'fixture-new-cookie')
+        resume.set()
+        await first
+        assert runtime.config.jobRetentionDays == 90
+        assert CredentialStore.get('drive.updated-cookie') == 'fixture-new-cookie'
+        assert CredentialStore.get('tmdb.api_key') == 'fixture-key'
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_native_and_player_movies_share_one_scope(project, legacy):
+    conn, engine = project
+    commands = SubscriptionCommands(conn)
+    app = FastAPI()
+    services = SimpleNamespace(subscription_application=lambda: commands,
+                               db_conn=SimpleNamespace(connection=lambda: conn))
+    app.include_router(subscriptions_router(services))
+    security = SecurityManager()
+    PlayerAccess(conn, security).configure(True, True)
+    app.include_router(player_router(services, security))
+    with TestClient(app) as client:
+        result = client.post('/subscriptions', json={'title': 'Movie', 'tmdbId': 901, 'kind': 'movie', 'season': 1})
+        assert result.status_code == 200 and result.json()['season'] is None
+    if legacy:
+        with conn:
+            conn.execute("UPDATE subscription SET season=1 WHERE kind='movie'")
+    player = parse_moviepilot_subscription({'media_source': 'themoviedb', 'media_id': '901', 'name': 'Movie', 'type': '电影'})
+    with TestClient(app) as client:
+        token = client.post('/api/v1/login/access-token', json={
+            'username': 'luochen', 'password': 'correct-horse-battery-staple',
+        }).json()['access_token']
+        added = client.post('/api/v1/subscribe/', headers={'Authorization': 'Bearer ' + token}, json={
+            'media_source': 'themoviedb', 'media_id': '901', 'name': 'Movie', 'type': '电影',
+        })
+        assert added.status_code == 200
+    assert commands.add_player(player) == added.json()['data']['id']
+    assert len(engine.subscription_repo.fetch_all()) == 1
+    with pytest.raises(SubscriptionAlreadyExists):
+        commands.create(SubscriptionCommand(title='Movie', tmdb_id=901, kind='movie'))
+    commands.remove_player(901, None)
+    assert commands.player_items() == []
+    assert engine.subscription_repo.fetch_all() == []
+    assert len(engine.subscription_repo.fetch_all(True)) == 1  # History survives the cancellation.
+
+
+def test_restoring_archived_legacy_movie_normalizes_scope(project):
+    conn, engine = project
+    commands = SubscriptionCommands(conn)
+    result = commands.create(SubscriptionCommand(title='Movie', tmdb_id=901, kind='movie'))
+    commands.archive(result.subscription['id'])
+    with conn:
+        conn.execute('UPDATE subscription SET season=1')
+    restored = commands.create(SubscriptionCommand(title='Movie', tmdb_id=901, kind='movie'))
+    assert restored.restored and restored.subscription['id'] == result.subscription['id']
+    assert conn.execute('SELECT season FROM subscription').fetchone()[0] is None
+
+
+def test_discovery_distinguishes_movie_and_tv_ids(project):
+    conn, engine = project
+    SubscriptionRepo(conn).add({'id': 'tv', 'title': 'TV', 'tmdb_id': 901, 'kind': 'tv', 'season': 0})
+    candidate = SimpleNamespace(id=901, to_dict=lambda: {'id': 901, 'title': 'Movie'})
+    tmdb = SimpleNamespace(search_movie=AsyncMock(return_value=[candidate]), search_tv=AsyncMock(return_value=[candidate]),
+                           media_details=AsyncMock(side_effect=lambda kind, identifier: {'id': identifier, 'mediaType': kind}))
+    app = FastAPI()
+    app.include_router(discovery_router(SimpleNamespace(tmdb_client=tmdb, db_subscription_repo=SubscriptionRepo(conn),
+                                                        library=lambda: engine.snapshots)))
+    with TestClient(app) as client:
+        assert not client.get('/discovery/search?query=Movie&mediaType=movie').json()[0]['subscribed']
+        assert client.get('/discovery/search?query=TV&mediaType=tv').json()[0]['subscriptionId'] == 'tv'
+        assert not client.get('/discovery/movie/901').json()['subscribed']
+        assert client.get('/discovery/tv/901').json()['subscriptionId'] == 'tv'

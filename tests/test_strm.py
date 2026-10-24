@@ -96,3 +96,36 @@ def test_atomic_write_replaces_without_exposing_a_partial_file(tmp_path: Path):
     assert target.stat().st_mode & 0o777 == 0o644
     # 临时文件必须清理干净，否则媒体库会扫到半截文件。
     assert [item.name for item in target.parent.iterdir()] == ["S01E01.strm"]
+
+
+def test_missing_key_read_does_not_create_a_replacement(tmp_path, monkeypatch):
+    monkeypatch.setattr(AppPaths, "STRM_KEY", tmp_path / "absent.key")
+    strm.reset_signing_key_cache()
+    with pytest.raises(RuntimeError, match="恢复原密钥"):
+        strm.signing_key()
+    assert not AppPaths.STRM_KEY.exists()
+
+
+def test_bootstrap_never_follows_or_replaces_an_invalid_key(tmp_path, monkeypatch):
+    target = tmp_path / "outside"
+    target.write_bytes(b"original" * 8)
+    path = tmp_path / "key"
+    path.symlink_to(target)
+    monkeypatch.setattr(AppPaths, "STRM_KEY", path)
+    with pytest.raises(RuntimeError):
+        strm.initialize_signing_key()
+    assert target.read_bytes() == b"original" * 8
+    path.unlink()
+    path.write_bytes(b"incomplete")
+    with pytest.raises(RuntimeError, match="无效"):
+        strm.initialize_signing_key()
+    assert path.read_bytes() == b"incomplete"
+
+
+def test_concurrent_bootstrap_publishes_one_complete_key(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    monkeypatch.setattr(AppPaths, "STRM_KEY", tmp_path / "key")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        values = list(pool.map(lambda _: strm.initialize_signing_key(), range(8)))
+    assert len(set(values)) == 1 and values[0] == AppPaths.STRM_KEY.read_bytes()
+    assert len(values[0]) == 32

@@ -7,7 +7,6 @@ import { useFilters } from "../hooks";
 import type { SubscriptionListItem } from "../types";
 import { detailUrl, legacyDetailUrl } from "./detailNav";
 import { subscriptionDone } from "./libraryParts";
-import { MediaSearch } from "./MediaSearch";
 
 // 只列真会挂出来的那几个。完结、当前完整、追更中、已入库都不走这张表——
 // 前两个由「订阅完成」承接，后两个不挂角标。
@@ -56,7 +55,7 @@ function subscriptionBadges(item: SubscriptionListItem): Array<{ value: string; 
 function subscriptionSummary(item: SubscriptionListItem) {
   const active = Number(item.activeTaskCount || 0);
   return [
-    item.kind === "movie" ? "电影" : `第 ${item.season || 1} 季`,
+    item.kind === "movie" ? "电影" : (item.season == null ? "整剧" : `第 ${item.season} 季`),
     active > 0 ? `${active} 个任务` : null,
   ].filter(Boolean).join(" · ");
 }
@@ -70,20 +69,23 @@ function matchesKeyword(item: SubscriptionListItem, keyword: string) {
   return haystack.includes(keyword.toLowerCase());
 }
 
-/**
- * 找一部新剧和看自己追了什么是同一件事的两端，但它们不是同一个动作。这页默认
- * 只管后者：输入框过滤我已经订的，一个字都不会把整页换掉；确实没有的时候，结果
- * 区下面那条「去 TMDB 找」才把页面切进发现模式（地址里多一个 discover）。
- *
- * 筛选与关键词都走地址，前进后退能回到当时那一屏；发现模式下的媒体类型同理。
- */
+function addSubscriptionUrl(params: URLSearchParams) {
+  const next = new URLSearchParams();
+  const keyword = params.get("q");
+  const kind = params.get("kind");
+  if (keyword) next.set("q", keyword);
+  if (kind) next.set("kind", kind);
+  const query = next.toString();
+  return `/subscriptions/add${query ? `?${query}` : ""}`;
+}
+
+/** 我的订阅只负责查看和筛选；找新内容是独立、可返回的添加流程。 */
 export function SubscriptionsPage() {
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
   const navigate = useNavigate();
-  const [filters, update] = useFilters({ q: "", status: "", kind: "tv" });
+  const [filters, update] = useFilters({ q: "", status: "" });
   const keyword = filters.q.trim();
   const discover = params.get("discover") === "1";
-  const mediaType = filters.kind === "movie" ? "movie" : "tv";
   // Detail used to open in a drawer over this page. Keep the old query
   // parameter working for bookmarks and the task tracker's older links.
   const legacyId = params.get("id");
@@ -97,15 +99,8 @@ export function SubscriptionsPage() {
     enabled: !discover,
   });
 
-  const updateParams = (mutate: (next: URLSearchParams) => void) => {
-    setParams((current) => {
-      const next = new URLSearchParams(current);
-      mutate(next);
-      return next;
-    });
-  };
-
   if (legacyId) return <Navigate replace to={legacyDetailUrl("/subscriptions", params)} />;
+  if (discover) return <Navigate replace to={addSubscriptionUrl(params)} />;
 
   const items = (list.data || []).filter((item) => {
     if (!archived && item.archivedAt) return false;
@@ -117,38 +112,28 @@ export function SubscriptionsPage() {
     <>
       <PageHeader
         title="订阅"
-        actions={discover ? [{
-          key: "back-to-mine",
-          label: "返回我的订阅",
-          onSelect: () => updateParams((next) => next.delete("discover")),
-        }] : []}
+        actions={[{
+          key: "add-subscription",
+          label: "添加订阅",
+          primary: true,
+          onSelect: () => navigate(addSubscriptionUrl(params)),
+        }]}
       />
       <FilterBar
         search={{
           value: filters.q,
-          placeholder: discover ? "搜索 TMDB，添加新的订阅" : "筛选我的订阅",
+          placeholder: "筛选我的订阅",
           onChange: (value) => update("q", value),
         }}
       >
-        {discover ? (
-          <select
-            aria-label="媒体类型"
-            value={mediaType}
-            onChange={(event) => update("kind", event.target.value)}
-          >
-            <option value="tv">剧集</option>
-            <option value="movie">电影</option>
-          </select>
-        ) : (
-          <SegmentedFilter
-            label="订阅状态"
-            value={filters.status}
-            options={segments}
-            onChange={(value) => update("status", value)}
-          />
-        )}
+        <SegmentedFilter
+          label="订阅状态"
+          value={filters.status}
+          options={segments}
+          onChange={(value) => update("status", value)}
+        />
       </FilterBar>
-      {discover ? <MediaSearch query={keyword} mediaType={mediaType} /> : list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : (
+      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : (
         <>
           {items.length ? (
             <section className="poster-grid">
@@ -172,20 +157,12 @@ export function SubscriptionsPage() {
               ))}
             </section>
           ) : keyword ? (
-            <Empty hint="这里只找我已经订阅的。想追新的，用下面那条去 TMDB 搜。">没有匹配的订阅</Empty>
+            <Empty hint="这里只查找已经订阅的内容。需要添加新内容，请使用页头的“添加订阅”。">没有匹配的订阅</Empty>
           ) : (
             <Empty hint="订阅之后会自动检索资源、转存到 115 并生成 STRM。">
               {filters.status ? "这一档里暂时没有订阅" : "暂无订阅"}
             </Empty>
           )}
-          {/* 切换到 TMDB 是一次明确的动作，不是打字的副作用——上一版一敲字整页就
-              换成了搜索结果，自己订的那些当场消失。 */}
-          <p className="discover-hint">
-            {keyword ? `在我的订阅里没找到「${keyword}」？` : "想追一部还没订的？"}
-            <button type="button" onClick={() => updateParams((next) => next.set("discover", "1"))}>
-              去 TMDB 搜索{keyword ? `「${keyword}」` : ""}
-            </button>
-          </p>
         </>
       )}
     </>

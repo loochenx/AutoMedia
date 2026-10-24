@@ -5,9 +5,7 @@ def test_public_poster_url_normalizes_known_sources():
     assert public_poster_url("/xS1jaBgymz4Smc3IUNDwh9uYxhX.jpg") == (
         "https://image.tmdb.org/t/p/w342/xS1jaBgymz4Smc3IUNDwh9uYxhX.jpg"
     )
-    assert public_poster_url("/api/v1/library/poster/server/item") == (
-        "/api/v1/library/poster/server/item"
-    )
+    assert public_poster_url("/api/v1/library/poster/server/item") is None
     assert public_poster_url("https://image.tmdb.org/t/p/w500/poster.jpg") == (
         "https://image.tmdb.org/t/p/w500/poster.jpg"
     )

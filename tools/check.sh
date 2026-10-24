@@ -14,7 +14,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-PYTHON="$ROOT/.venv/bin/python"
+PYTHON="${MEDIAAUTO_CHECK_PYTHON:-$ROOT/.venv/bin/python}"
 
 SECTIONS=("$@")
 if [[ ${#SECTIONS[@]} -eq 0 ]]; then
@@ -42,11 +42,18 @@ require_python() {
 if wants backend; then
     echo "==> 0. Shell syntax"
     bash -n tools/check.sh tools/deploy-nas.sh
+    sh -n deploy/agent-network-init.sh
 
     require_python
 
+    echo "==> API schema"
+    "$PYTHON" tools/export_api_contracts.py --check
+
     echo "==> 1. Ruff"
-    "$PYTHON" -m ruff check app tests
+    "$PYTHON" -m ruff check app tests tools/nas_release.py tools/nas_release_probe.py \
+        tools/nas_runtime_build.py tools/nas_runtime_migration.py tools/nas_runtime_admin.py \
+        tools/nas_compose_guard.py tools/nas_offline_boot.py tools/export_api_contracts.py \
+        tools/nas_refactor_probe.py tools/nas_refactor_cold.py
 
     echo "==> 2. Mypy"
     "$PYTHON" -m mypy app
@@ -60,6 +67,9 @@ if wants backend; then
 fi
 
 if wants frontend; then
+    echo "==> API client contracts"
+    npm --prefix WebFrontend run contracts:check
+
     echo "==> 4. ESLint"
     npm --prefix WebFrontend run lint
 
@@ -73,7 +83,58 @@ fi
 if wants compose; then
     echo "==> 7. Docker Compose"
     if command -v docker >/dev/null 2>&1; then
-        MEDIAAUTO_ADMIN_PASSWORD=check-only-password docker compose config --quiet
+        python3 - "$ROOT" <<'COMPOSE_CHECK'
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+try:
+    deployed = json.loads((root / "docker-compose.yml").read_text())
+except ValueError:
+    deployed = None
+environment = os.environ.copy()
+with ExitStack() as cleanup:
+    if isinstance(deployed, dict) and isinstance(deployed.get("services"), dict):
+        # The NAS keeps resolved private JSON. Compare it with the template
+        # using its actual env file, without shell overrides winning precedence.
+        env_file = root / ".env"
+        if not env_file.is_file():
+            raise SystemExit("Frozen runtime Compose requires its existing .env")
+        for line in env_file.read_text().splitlines():
+            key = re.match(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=", line)
+            if key:
+                environment.pop(key[1], None)
+    else:
+        # Repository validation never reads a developer's private .env.
+        fixture = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="mediaauto-compose-check-")))
+        (fixture / "pansou.env").write_text("")
+        env_file = Path("/dev/null")
+        environment.update(MEDIAAUTO_ADMIN_PASSWORD="check-only-password", MEDIAAUTO_COOKIE_SECURE="false",
+            DRIVEMBY_AGENT_IMAGE="validation-only-agent", DRIVEMBY_SIZE_RELAY_IMAGE="validation-only-relay",
+            PANSOU_IMAGE="validation-only-pansou", PANSOU_ENV_FILE=str(fixture / "pansou.env"),
+            DRIVEMBY_SIZE_EVIDENCE_DIR=str(fixture / "evidence"), DRIVEMBY_SIZE_STATUS_DIR=str(fixture / "status"),
+            MEDIAAUTO_STRM_SIGN_KEY=str(fixture / "sign.key"), DRIVEMBY_SNAPSHOT_LEASE_SECONDS="300")
+    configs = []
+    for relative in ("docker-compose.yml", "deploy/mediaauto-runtime.compose.yml"):
+        result = subprocess.run(["docker", "compose", "--project-name", "mediaauto",
+            "--project-directory", str(root), "--env-file", str(env_file),
+            "-f", str(root / relative), "config", "--format", "json"],
+            capture_output=True, text=True, check=False, env=environment)
+        if result.returncode:
+            raise SystemExit("Compose validation failed: " + relative)
+        try:
+            configs.append(json.loads(result.stdout))
+        except ValueError:
+            raise SystemExit("Compose returned invalid JSON: " + relative) from None
+    if configs[0] != configs[1]:
+        raise SystemExit("Root and migration Compose templates differ")
+COMPOSE_CHECK
     else
         echo "提示: 未安装 Docker，跳过 Compose 配置检查"
     fi

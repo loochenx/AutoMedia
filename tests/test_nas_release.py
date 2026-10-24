@@ -1,0 +1,448 @@
+"""Exercise cutover faults against real temporary files and SQLite facts."""
+import importlib.util
+import json
+from pathlib import Path
+import sqlite3
+
+import pytest
+
+
+SPEC = importlib.util.spec_from_file_location("nas_release", Path(__file__).parents[1] / "tools/nas_release.py")
+assert SPEC and SPEC.loader
+release = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(release)
+
+
+@pytest.mark.parametrize('local', [True])
+def test_recovery_probe_accepts_local_inventory_creation_hold(local):
+    from types import SimpleNamespace
+    from app.application.pipeline_delivery_context import DeliveryContextError
+
+    spec = importlib.util.spec_from_file_location('nas_release_probe', Path(__file__).parents[1] / 'tools/nas_release_probe.py')
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+
+    def capture(*args):
+        if local:
+            raise DeliveryContextError('delivery_maintenance_hold')
+        return None
+
+    probe.assert_capture_paused(SimpleNamespace(snapshots=SimpleNamespace(local=local),
+        _capture_delivery_context=capture))
+    with pytest.raises(AssertionError):
+        probe.assert_capture_paused(SimpleNamespace(snapshots=SimpleNamespace(local=True),
+            _capture_delivery_context=lambda *args: None))
+
+
+class LocalRelease(release.Release):
+    def __init__(self, backup):
+        super().__init__(backup)
+        self.events = []
+        self.image = "base"
+        self.fault = None
+
+    def compose(self, *args):
+        self.events.append(("compose", args))
+        if args == ("stop", "mediaauto") and self.fault == "stop":
+            self.fault = None
+            raise OSError("stop failed")
+
+    def inspect(self, name):
+        assert name == "test-mediaauto"
+        return {"Image": self.image}
+
+    def run(self, args, **kwargs):
+        self.events.append(("run", args))
+
+    def ready(self):
+        self.events.append(("ready",))
+
+    def offline(self, image, data, code):
+        self.events.append(("migrate", image, data))
+        with sqlite3.connect(data / "mediaauto.sqlite") as conn:
+            conn.execute("ALTER TABLE pipeline_task ADD COLUMN extra TEXT")
+            if self.fault == "migration":
+                conn.execute("UPDATE pipeline_task SET state='cancelled'")
+
+    def probe(self, image, data, media, *, hold):
+        self.events.append(("probe", image, hold))
+        if hold and self.fault == "hold_probe":
+            raise RuntimeError("incompatible image")
+
+    def use_image(self, image):
+        self.events.append(("use", image))
+        if image == "candidate" and self.fault in {"startup", "recovery"}:
+            with sqlite3.connect(self.root / "data/mediaauto.sqlite") as conn:
+                conn.execute("INSERT INTO asset_delivery_receipt VALUES ('new-receipt')")
+            raise RuntimeError("candidate startup failed")
+        if image == "hold" and self.fault == "recovery":
+            raise RuntimeError("hold startup failed")
+        self.image = image
+
+
+@pytest.fixture
+def prepared(tmp_path):
+    root, staging, backup = (tmp_path / name for name in ("live", "staging", "backups/batch-one"))
+    for base, text in ((root, "old"), (staging, "new")):
+        (base / "app").mkdir(parents=True)
+        (base / "app/main.py").write_text(text)
+        (base / "WebFrontend/dist").mkdir(parents=True)
+        (base / "WebFrontend/dist/index.html").write_text(text)
+        (base / "docker-compose.yml").write_text("same deployment")
+        (base / ".env").write_text("same private environment")
+    (root / "data").mkdir()
+    (root / "data/strm-sign.key").write_bytes(b"unchanged signing key")
+    with sqlite3.connect(root / "data/mediaauto.sqlite") as conn:
+        conn.executescript("""
+            CREATE TABLE pipeline_task(id TEXT PRIMARY KEY,state TEXT);
+            INSERT INTO pipeline_task VALUES ('old-task','completed');
+            CREATE TABLE job_run(state TEXT);
+            CREATE TABLE asset_delivery_receipt(id TEXT);
+        """)
+    backup.mkdir(parents=True)
+    control = {"root": str(root), "staging": str(staging), "container": "test-mediaauto",
+               "base_image": "base", "candidate_image": "candidate", "recovery_image": "hold",
+               "alias": "test-image", "source_hashes": release.source_hashes(staging)}
+    release.write_json(backup / "release.json", control)
+    release.write_json(backup / "state.json", {"switch_started": False})
+    return LocalRelease(backup)
+
+
+def verified(subject):
+    subject.verify(subject.root)
+    subject.events.clear()
+    return subject
+
+
+def test_switch_keeps_data_directory_and_older_backups(prepared):
+    subject = verified(prepared)
+    old_backup = subject.backup.parent / "older"
+    old_backup.mkdir()
+    (old_backup / "receipt").write_text("old evidence")
+    inode = (subject.root / "data").stat().st_ino
+    result = subject.switch()
+    assert result["ready"] and subject.image == "candidate"
+    assert (subject.root / "app/main.py").read_text() == "new"
+    assert (subject.backup / "previous-source/app/main.py").read_text() == "old"
+    assert (subject.root / "data").stat().st_ino == inode
+    assert (subject.root / "data/strm-sign.key").read_bytes() == b"unchanged signing key"
+    assert (old_backup / "receipt").read_text() == "old evidence"
+    assert (subject.backup / "cutover-data/mediaauto.sqlite").is_file()
+    assert all(event[1] == ("stop", "mediaauto") for event in subject.events if event[0] == "compose")
+    with pytest.raises(RuntimeError, match="已开始切换"):
+        subject.switch()
+
+
+def test_startup_failure_recovers_compatible_code_without_rewinding_new_receipt(prepared):
+    subject = verified(prepared)
+    subject.fault = "startup"
+    with pytest.raises(RuntimeError, match="candidate startup failed"):
+        subject.switch()
+    assert subject.image == "hold"
+    with sqlite3.connect(subject.root / "data/mediaauto.sqlite") as conn:
+        assert conn.execute("SELECT id FROM asset_delivery_receipt").fetchall() == [("new-receipt",)]
+    assert json.loads(subject.state_path.read_text())["data_rewound"] is False
+
+
+def test_recovery_failure_is_explicit_and_preserves_data_and_logs(prepared):
+    subject = verified(prepared)
+    subject.fault = "recovery"
+    with pytest.raises(RuntimeError, match="切换及兼容恢复均未完成"):
+        subject.switch()
+    with sqlite3.connect(subject.root / "data/mediaauto.sqlite") as conn:
+        assert conn.execute("SELECT COUNT(*) FROM asset_delivery_receipt").fetchone()[0] == 1
+    assert (subject.backup / "failure-state.json").is_file()
+
+
+def test_stop_failure_enters_compatible_recovery_before_migration(prepared):
+    subject = verified(prepared)
+    subject.fault = "stop"
+    with pytest.raises(OSError, match="stop failed"):
+        subject.switch()
+    assert subject.image == "hold"
+    assert not any(event[0] == "migrate" for event in subject.events)
+
+
+def test_migration_that_changes_old_fields_never_starts_candidate(prepared):
+    subject = verified(prepared)
+    subject.fault = "migration"
+    with pytest.raises(RuntimeError, match="迁移改动既有字段"):
+        subject.switch()
+    assert ("use", "candidate") not in subject.events and subject.image == "hold"
+    assert (subject.backup / "cutover-facts.json").is_file()
+
+
+@pytest.mark.parametrize("mutation", ["unverified", "source", "compose", "environment", "image", "busy"])
+def test_preconditions_fail_before_stopping_service(prepared, mutation):
+    subject = verified(prepared) if mutation != "unverified" else prepared
+    if mutation == "source":
+        (subject.staging / "app/main.py").write_text("changed after verification")
+    elif mutation == "compose":
+        (subject.staging / "docker-compose.yml").write_text("other mount")
+    elif mutation == "environment":
+        (subject.root / ".env").write_text("changed environment")
+    elif mutation == "image":
+        subject.image = "different"
+    elif mutation == "busy":
+        with sqlite3.connect(subject.root / "data/mediaauto.sqlite") as conn:
+            conn.execute("INSERT INTO job_run VALUES ('queued')")
+    with pytest.raises(RuntimeError):
+        subject.switch()
+    assert subject.events == []
+
+
+def test_incompatible_recovery_image_cannot_pass_verification(prepared):
+    prepared.fault = "hold_probe"
+    with pytest.raises(RuntimeError, match="incompatible image"):
+        prepared.verify(prepared.root)
+    assert not json.loads(prepared.state_path.read_text()).get("verified")
+    assert (prepared.backup / "data/mediaauto.sqlite").is_file()
+    assert ("compose", ("start", "mediaauto")) in prepared.events
+    with pytest.raises(RuntimeError, match="备份已开始"):
+        prepared.verify(prepared.root)
+
+
+def test_manual_recovery_preserves_business_written_after_success(prepared):
+    subject = verified(prepared)
+    subject.switch()
+    with sqlite3.connect(subject.root / "data/mediaauto.sqlite") as conn:
+        conn.execute("INSERT INTO asset_delivery_receipt VALUES ('later-business')")
+    result = subject.recover()
+    assert result["data_rewound"] is False and subject.image == "hold"
+    with sqlite3.connect(subject.root / "data/mediaauto.sqlite") as conn:
+        assert conn.execute("SELECT id FROM asset_delivery_receipt").fetchall() == [("later-business",)]
+
+
+def test_recovery_refuses_a_batch_that_never_switched(prepared):
+    with pytest.raises(RuntimeError, match="尚未开始切换"):
+        prepared.recover()
+    assert prepared.events == []
+
+
+def test_database_hashes_allow_added_columns_and_detect_changed_old_values(prepared):
+    path = prepared.root / "data/mediaauto.sqlite"
+    columns, before = release.database_facts(path)
+    with sqlite3.connect(path) as conn:
+        conn.execute("ALTER TABLE pipeline_task ADD COLUMN extra TEXT")
+    assert release.database_facts(path, columns)[1] == before
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE pipeline_task SET state='failed'")
+    assert release.database_facts(path, columns)[1] != before
+
+
+@pytest.mark.parametrize("mutation", [None, "existing_id", "existing_year", "new_year", "missing_id", "new_date", "unmarked", "cancelled", "other_table", "reused_id"])
+def test_only_v85_missing_player_ids_may_be_added(tmp_path, mutation):
+    from app.migrations.v85_player_subscription_visibility import apply
+
+    old_path, new_path = tmp_path / "old.sqlite", tmp_path / "new.sqlite"
+    with sqlite3.connect(old_path) as conn:
+        conn.executescript("""
+            CREATE TABLE schema_migration(version TEXT PRIMARY KEY, applied_at TEXT);
+            CREATE TABLE subscription(id TEXT PRIMARY KEY, title TEXT, created_at TEXT);
+            INSERT INTO subscription VALUES('rex','existing player','2026-10-01'),('native','native','2026-10-01');
+            CREATE TABLE player_subscription_id(id INTEGER PRIMARY KEY AUTOINCREMENT,
+                subscription_id TEXT UNIQUE REFERENCES subscription(id), year TEXT, created_at TEXT);
+            INSERT INTO player_subscription_id VALUES(27,'rex','2025','2026-10-01T00:00:00+00:00');
+            UPDATE sqlite_sequence SET seq=40 WHERE name='player_subscription_id';
+        """)
+    import shutil
+    shutil.copy2(old_path, new_path)
+    columns, before = release.database_facts(old_path)
+    with sqlite3.connect(new_path) as conn:
+        apply(conn)
+        statements = {
+            "existing_id": "UPDATE player_subscription_id SET id=29 WHERE id=27",
+            "existing_year": "UPDATE player_subscription_id SET year='2026' WHERE id=27",
+            "new_year": "UPDATE player_subscription_id SET year='2026' WHERE subscription_id='native'",
+            "missing_id": "DELETE FROM player_subscription_id WHERE subscription_id='native'",
+            "new_date": "UPDATE player_subscription_id SET created_at='unknown' WHERE subscription_id='native'",
+            "unmarked": "DELETE FROM schema_migration WHERE version='v85_player_subscription_visibility'",
+            "cancelled": "UPDATE subscription SET player_cancelled_at='2026-10-19'",
+            "other_table": "UPDATE subscription SET title='changed' WHERE id='native'",
+            "reused_id": "UPDATE player_subscription_id SET id=28 WHERE subscription_id='native'",
+        }
+        if mutation:
+            conn.execute(statements[mutation])
+    assert release.migration_preserves_facts(old_path, new_path, columns, before) is (mutation is None)
+
+
+def test_prepare_rejects_overlapping_or_existing_backup_before_docker(tmp_path, monkeypatch):
+    def no_docker(*args, **kwargs):
+        pytest.fail("invalid paths must fail before Docker")
+
+    monkeypatch.setattr(release.subprocess, "check_output", no_docker)
+    for backup in (tmp_path / "live/data/backup", tmp_path / "stage/backup"):
+        with pytest.raises(RuntimeError, match="互不包含"):
+            release.prepare(tmp_path / "live", tmp_path / "stage", backup, "candidate", "hold")
+    backup = tmp_path / "old-batch"
+    backup.mkdir()
+    with pytest.raises(RuntimeError, match="备份目录已存在"):
+        release.prepare(tmp_path / "live", tmp_path / "stage", backup, "candidate", "hold")
+
+
+def test_release_lock_rejects_concurrent_operations_and_is_released_after_error(prepared):
+    other = LocalRelease(prepared.backup)
+    with prepared.exclusive():
+        with pytest.raises(RuntimeError, match="已有发布或恢复"):
+            with other.exclusive():
+                pytest.fail("concurrent release entered")
+    with pytest.raises(ValueError):
+        with prepared.exclusive():
+            raise ValueError("interrupted")
+    with other.exclusive():
+        pass
+
+
+def test_backup_interruption_can_restart_original_without_migrating_or_copying_data(prepared):
+    release.write_json(prepared.state_path, {"backup_started": True, "switch_started": False})
+    result = prepared.recover()
+    assert result == {"recovered": True, "image": "base", "data_rewound": False}
+    assert prepared.events == [("compose", ("start", "mediaauto")), ("ready",)]
+
+
+def test_upload_symlinks_fail_before_backup_or_switch(prepared):
+    (prepared.staging / "app/link.py").symlink_to(prepared.root / "app/main.py")
+    with pytest.raises(RuntimeError, match="符号链接"):
+        prepared.verify(prepared.root)
+    assert prepared.events == []
+
+
+def test_probe_start_failure_does_not_remove_a_preexisting_container(prepared, monkeypatch):
+    def failed_start(*args, **kwargs):
+        raise RuntimeError("name already in use")
+
+    def no_cleanup(*args, **kwargs):
+        pytest.fail("failed create must not remove another container")
+
+    subject = release.Release(prepared.backup)
+    monkeypatch.setattr(subject, "run", failed_start)
+    monkeypatch.setattr(release.subprocess, "run", no_cleanup)
+    with pytest.raises(RuntimeError, match="name already in use"):
+        subject.probe("candidate", prepared.root / "data", prepared.root, hold=False)
+
+
+def test_safe_search_backoff_survives_release_without_schedule_or_state_rewrite(prepared):
+    from datetime import datetime, timedelta, timezone
+    path = prepared.root / 'data/mediaauto.sqlite'
+    following = (datetime.now(timezone.utc)+timedelta(hours=4)).isoformat()
+    with sqlite3.connect(path) as conn:
+        for field in ('next_run_at','lease_until','transfer_job_id','cloud_file_id','cloud_path','pickcode',
+                      'delivery_reservation_id','delivery_intent_id','delivery_receipt_id','drivemby_gate_json'):
+            conn.execute('ALTER TABLE pipeline_task ADD COLUMN '+field+' TEXT')
+        conn.execute("INSERT INTO pipeline_task(id,state,next_run_at) VALUES('waiting','pending_search',?)",(following,))
+    subject = verified(prepared)
+    subject.switch()
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT state,next_run_at FROM pipeline_task WHERE id='waiting'").fetchone()==('pending_search',following)
+
+
+@pytest.mark.parametrize('field,value', [
+    ('state','pending_transfer'),('lease_until','lease'),('transfer_job_id','shared'),
+    ('cloud_file_id','file'),('cloud_path','/Media/a.mkv'),('pickcode','pick'),
+    ('delivery_reservation_id','reservation'),('delivery_intent_id','intent'),
+    ('delivery_receipt_id','receipt'),('drivemby_gate_json','{}'),
+    ('next_run_at',None),('next_run_at','bad'),('next_run_at','2026-10-19T00:00:00'),
+    ('next_run_at','2026-10-19T00:04:59+00:00'),
+])
+def test_search_backoff_with_due_or_external_work_still_blocks_release(field,value):
+    from datetime import datetime,timezone
+    now=datetime(2026,10,19,tzinfo=timezone.utc)
+    task={name:None for name in ('lease_until','transfer_job_id','cloud_file_id','cloud_path','pickcode',
+                                 'delivery_reservation_id','delivery_intent_id','delivery_receipt_id','drivemby_gate_json')}
+    task.update(state='pending_search',next_run_at='2026-10-19T04:00:00+00:00')
+    task[field]=value
+    assert not release.safe_search_backoff(task,now=now)
+
+
+def test_search_backoff_rejects_unknown_old_schema():
+    assert not release.safe_search_backoff({'state':'pending_search','next_run_at':'2099-01-01T00:00:00+00:00'})
+
+
+def test_retirement_verification_allows_only_exact_upgrade_changes(tmp_path, monkeypatch):
+    from test_retirement import v85_database
+    from app.migrations.v86_retire_remote_inventory import apply
+    source = v85_database(monkeypatch)
+    before_path, after_path = tmp_path/'before.sqlite', tmp_path/'after.sqlite'
+    for path in (before_path,after_path):
+        with sqlite3.connect(path) as target:
+            source.backup(target)
+    columns, before = release.database_facts(before_path)
+    with sqlite3.connect(after_path) as upgraded:
+        apply(upgraded)
+    assert release.migration_preserves_facts(before_path,after_path,columns,before)
+    with sqlite3.connect(after_path) as upgraded:
+        upgraded.execute("UPDATE pipeline_task SET title='unexpected rewrite' WHERE id='old'")
+    assert not release.migration_preserves_facts(before_path,after_path,columns,before)
+
+
+def test_candidate_probe_verifies_private_new_delivery_without_provider_or_source_changes(tmp_path, monkeypatch):
+    from app.db import Database, SubscriptionRepo
+    from app.services.pan115 import Pan115Client
+
+    spec = importlib.util.spec_from_file_location('nas_release_probe_delivery', Path(__file__).parents[1] / 'tools/nas_release_probe.py')
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    class NoBackupConnection(sqlite3.Connection):
+        def backup(self, *args, **kwargs):
+            raise AssertionError('delivery fixture must not copy a potentially multi-GB source database')
+
+    source = sqlite3.connect(tmp_path / 'source.sqlite', factory=NoBackupConnection)
+    source.row_factory = sqlite3.Row
+    source.execute('PRAGMA foreign_keys=ON')
+    Database.run_migrations(source)
+    SubscriptionRepo(source).add({'id': 'original', 'tmdb_id': 500, 'title': '原有记录', 'kind': 'movie'})
+    media = tmp_path / 'real-media'
+    media.mkdir()
+    sentinel = media / 'existing.strm'
+    sentinel.write_text('unchanged-original', encoding='utf-8')
+    key = tmp_path / 'original.key'
+    key.write_bytes(b'private-probe-key-32-bytes-never-replaced')
+    key_before = key.read_bytes()
+    before = {table: source.execute('SELECT count(*) FROM ' + table).fetchone()[0]
+              for table in ('subscription', 'pipeline_task', 'asset_root', 'asset_delivery_receipt', 'job_run')}
+
+    def forbidden_provider(*args, **kwargs):
+        raise AssertionError('new delivery probe must not construct a provider client')
+
+    monkeypatch.setattr(Pan115Client, '__init__', forbidden_provider)
+    try:
+        result = probe.assert_new_delivery(source, signing_key_path=key, work_dir=tmp_path)
+        assert result['new_delivery_verified'] is True
+        assert result['new_delivery']['database'] == 'fresh_isolated_schema'
+        assert result['new_delivery']['receipt_version_preserved'] is True
+        assert result['new_delivery']['tracked_nfo'] is True
+        assert result['new_delivery']['size_intent'] == 'pending'
+        assert result['new_delivery']['presentation_job'] == 'queued'
+        assert result['new_delivery']['relay_ack_verified'] is False
+        assert {table: source.execute('SELECT count(*) FROM ' + table).fetchone()[0] for table in before} == before
+        assert sentinel.read_text() == 'unchanged-original'
+        assert key.read_bytes() == key_before
+        assert not list(tmp_path.glob('refactor-delivery-*'))
+    finally:
+        source.close()
+
+
+def test_candidate_probe_does_not_claim_verified_when_real_commit_fails(tmp_path, monkeypatch):
+    from app.application.asset_delivery import AssetDelivery
+    from app.db import Database
+
+    spec = importlib.util.spec_from_file_location('nas_release_probe_delivery_failure', Path(__file__).parents[1] / 'tools/nas_release_probe.py')
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    source = sqlite3.connect(tmp_path / 'source.sqlite')
+    source.row_factory = sqlite3.Row
+    Database.run_migrations(source)
+    key = tmp_path / 'original.key'
+    key.write_bytes(b'private-probe-key-32-bytes-never-replaced')
+
+    def fail_commit(*args, **kwargs):
+        raise RuntimeError('commit interrupted')
+
+    monkeypatch.setattr(AssetDelivery, 'commit', fail_commit)
+    try:
+        with pytest.raises(RuntimeError, match='commit interrupted'):
+            probe.assert_new_delivery(source, signing_key_path=key, work_dir=tmp_path)
+        assert source.execute('SELECT count(*) FROM asset_delivery_receipt').fetchone()[0] == 0
+        assert not list(tmp_path.glob('refactor-delivery-*'))
+    finally:
+        source.close()

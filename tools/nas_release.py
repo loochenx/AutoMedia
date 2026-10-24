@@ -1,0 +1,468 @@
+"""Switch only MediaAuto; recover with compatible code and the current data.
+
+Run on the NAS after deploy-nas.sh has backed up and checked both images.
+Compose, credentials and the data directory stay at their original paths.
+"""
+from __future__ import annotations
+
+import argparse
+from contextlib import closing, contextmanager
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import time
+import tempfile
+from datetime import datetime, timedelta, timezone
+
+
+SOURCE_DIRS = ("app", "WebFrontend", "tools", "docs", "tests", "contracts")
+SOURCE_FILES = ("Dockerfile", "requirements.txt", "requirements-dev.txt", "README.md", "CLAUDE.md", "pyproject.toml")
+READY = (
+    "import json,urllib.request;"
+    "assert json.load(urllib.request.urlopen('http://127.0.0.1:1158/readyz',timeout=2))['ready']"
+)
+MIGRATE = "from app.db import Database; Database.initialize()"
+
+
+def write_json(path: Path, value: dict) -> None:
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+    temporary.replace(path)
+
+
+def database_facts(path: Path, columns: dict | None = None) -> tuple[dict, dict]:
+    """Hash existing columns, allowing additive migrations but no data rewrites."""
+    def quote(name):
+        return '"' + name.replace('"', '""') + '"'
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.execute("PRAGMA query_only=ON")
+        if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or conn.execute("PRAGMA foreign_key_check").fetchall():
+            raise RuntimeError("数据库完整性检查未通过")
+        if columns is None:
+            tables = [row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name NOT LIKE 'sqlite_%' AND name!='schema_migration' ORDER BY name"
+            )]
+            columns = {table: [row[1] for row in conn.execute(f"PRAGMA table_info({quote(table)})")]
+                       for table in tables}
+        facts = {}
+        for table, names in columns.items():
+            fields = ",".join(map(quote, names))
+            digest = hashlib.sha256()
+            count = 0
+            for row in conn.execute(f"SELECT {fields} FROM {quote(table)} ORDER BY {fields}"):
+                digest.update(json.dumps(row, ensure_ascii=False, default=lambda value: {"bytes": value.hex()}).encode())
+                digest.update(b"\n")
+                count += 1
+            facts[table] = {"sha256": digest.hexdigest(), "count": count}
+    return columns, facts
+
+
+def migration_preserves_facts(before_path: Path, after_path: Path, columns: dict, before: dict) -> bool:
+    """Allow only the exact ID backfill and remote inventory retirement migrations."""
+    retirement = "v86_retire_remote_inventory"
+    retired_tables = {"emby_episode_snapshot", "emby_media_snapshot", "media_library_mapping", "media_server_instance"}
+    with closing(sqlite3.connect(before_path.as_uri() + "?mode=ro", uri=True)) as old, \
+            closing(sqlite3.connect(after_path.as_uri() + "?mode=ro", uri=True)) as new:
+        try:
+            old_versions = {row[0] for row in old.execute("SELECT version FROM schema_migration")}
+            new_versions = {row[0] for row in new.execute("SELECT version FROM schema_migration")}
+        except sqlite3.Error:
+            old_versions, new_versions = set(), set()
+        if retirement not in old_versions and retirement in new_versions:
+            # Validate against an exact expected copy, not a table-change allowlist.
+            if database_facts(before_path, columns)[1] != before:
+                return False
+            if old.execute("""SELECT 1 FROM pipeline_task WHERE completion_policy!='asset_delivery_v1'
+                AND state NOT IN ('completed','adopted','cancelled') LIMIT 1""").fetchone():
+                return False
+            tables = {row[0] for row in new.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if tables & retired_tables:
+                return False
+            with tempfile.TemporaryDirectory(prefix="mediaauto-retirement-") as temporary:
+                expected_path = Path(temporary) / "expected.sqlite"
+                with closing(sqlite3.connect(expected_path)) as expected:
+                    old.backup(expected)
+                    with expected:
+                        for table in retired_tables:
+                            expected.execute('DROP TABLE IF EXISTS "' + table + '"')
+                        expected.execute("DELETE FROM automation_schedule WHERE id='emby.sync'")
+                        expected.execute("""UPDATE pipeline_task SET state='pending_delivery' WHERE completion_policy='asset_delivery_v1'
+                            AND state IN ('pending_emby','awaiting_emby')""")
+                        expected.execute("""UPDATE pipeline_task SET resume_state='pending_delivery' WHERE completion_policy='asset_delivery_v1'
+                            AND resume_state IN ('pending_emby','awaiting_emby')""")
+                        expected.execute("INSERT INTO schema_migration VALUES(?,?)", (retirement, datetime.now(timezone.utc).isoformat()))
+                expected_columns = {table: names for table, names in columns.items() if table not in retired_tables}
+                expected_facts = database_facts(expected_path, expected_columns)[1]
+                return migration_preserves_facts(expected_path, after_path, expected_columns, expected_facts)
+    after = database_facts(after_path, columns)[1]
+    changed = {table for table in before if before[table] != after[table]}
+    if changed - {"player_subscription_id"}:
+        return False
+    if columns.get("player_subscription_id") != [
+        "id", "subscription_id", "year", "created_at",
+    ]:
+        return not changed
+    with closing(sqlite3.connect(before_path.as_uri() + "?mode=ro", uri=True)) as old, \
+            closing(sqlite3.connect(after_path.as_uri() + "?mode=ro", uri=True)) as new:
+        version = ("v85_player_subscription_visibility",)
+        try:
+            if (old.execute("SELECT 1 FROM schema_migration WHERE version=?", version).fetchone()
+                    or not new.execute("SELECT 1 FROM schema_migration WHERE version=?", version).fetchone()):
+                return not changed
+            existing = {row[0]: row for row in old.execute("SELECT id,subscription_id,year,created_at FROM player_subscription_id")}
+            actual = {row[0]: row for row in new.execute("SELECT id,subscription_id,year,created_at FROM player_subscription_id")}
+            if any(actual.get(identifier) != row for identifier, row in existing.items()):
+                return False
+            missing = {row[0] for row in old.execute("SELECT id FROM subscription")} - {row[1] for row in existing.values()}
+            added = [row for identifier, row in actual.items() if identifier not in existing]
+            if len(added) != len(missing) or {row[1] for row in added} != missing:
+                return False
+            if new.execute("SELECT 1 FROM subscription WHERE player_cancelled_at IS NOT NULL LIMIT 1").fetchone():
+                return False
+            sequence = old.execute("SELECT seq FROM sqlite_sequence WHERE name='player_subscription_id'").fetchone()
+            issued = max(max(existing, default=0), int(sequence[0]) if sequence else 0)
+            for identifier, _, year, created in added:
+                if type(identifier) is not int or identifier <= issued or year is not None:
+                    return False
+                if datetime.fromisoformat(created).tzinfo is None:
+                    return False
+        except (sqlite3.Error, ValueError, TypeError):
+            return False
+    return True
+
+
+def source_hashes(root: Path) -> dict:
+    files = [path for folder in SOURCE_DIRS for path in (root / folder).rglob("*")]
+    files.extend(root / name for name in SOURCE_FILES)
+    if any(
+        part.startswith("._") or part == ".DS_Store"
+        for path in files for part in path.relative_to(root).parts
+    ):
+        raise RuntimeError("上传源码不能包含 macOS 辅助文件（AppleDouble/.DS_Store）")
+    if any(path.is_symlink() for path in files):
+        raise RuntimeError("上传源码不能包含符号链接")
+    return {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(files) if path.is_file() and "__pycache__" not in path.parts}
+
+
+def safe_search_backoff(task: dict, *, now: datetime | None = None) -> bool:
+    """Only untouched search backoff, at least five minutes away, is quiescent.
+
+    Never move its schedule or release a lease. Both pre-stop and post-stop
+    checks must pass; all other queued work keeps blocking the release.
+    """
+    external_fields = (
+        "lease_until", "transfer_job_id", "cloud_file_id", "cloud_path", "pickcode",
+        "delivery_reservation_id", "delivery_intent_id", "delivery_receipt_id", "drivemby_gate_json",
+    )
+    if (task.get("state") != "pending_search" or not all(field in task for field in external_fields)
+            or any(task[field] for field in external_fields)):
+        return False
+    try:
+        following = datetime.fromisoformat(str(task.get("next_run_at") or ""))
+        if following.tzinfo is None:
+            return False
+        return following > (now or datetime.now(timezone.utc)) + timedelta(minutes=5)
+    except (TypeError, ValueError):
+        return False
+
+
+class Release:
+    def __init__(self, backup: Path):
+        self.backup = backup.resolve()
+        self.control = json.loads((self.backup / "release.json").read_text())
+        self.root = Path(self.control["root"])
+        self.staging = Path(self.control["staging"])
+        self.container = self.control["container"]
+        self.state_path = self.backup / "state.json"
+
+    @contextmanager
+    def exclusive(self):
+        with (self.root / ".release.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError("已有发布或恢复正在执行") from None
+            try:
+                yield
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+
+    def run(self, args: list[str], **kwargs):
+        with (self.backup / "release.log").open("a") as output:
+            return subprocess.run(args, check=True, stdout=output, stderr=subprocess.STDOUT, **kwargs)
+
+    def inspect(self, name: str) -> dict:
+        return json.loads(subprocess.check_output(["docker", "inspect", name]))[0]
+
+    def compose(self, *args: str):
+        return self.run(["docker", "compose", "-f", str(self.root / "docker-compose.yml"),
+                         "--env-file", str(self.root / ".env"), *args])
+
+    def ready(self):
+        for _ in range(45):
+            if subprocess.run(["docker", "exec", self.container, "python", "-c", READY],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                return
+            time.sleep(1)
+        raise RuntimeError("主服务未就绪，详情保留在本批日志中")
+
+    def require_idle(self):
+        with closing(sqlite3.connect((self.root / "data/mediaauto.sqlite").as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.execute("PRAGMA query_only=ON")
+            conn.row_factory = sqlite3.Row
+            pending = conn.execute("SELECT * FROM pipeline_task WHERE state NOT IN "
+                                   "('completed','adopted','cancelled','failed','waiting_resource')").fetchall()
+            tasks = sum(not safe_search_backoff(dict(row)) for row in pending)
+            jobs = conn.execute("SELECT COUNT(*) FROM job_run WHERE state IN "
+                                "('running','queued','waiting_retry')").fetchone()[0]
+        if tasks or jobs:
+            raise RuntimeError("存在在途任务或排队作业，未开始切换")
+
+    def use_image(self, image: str):
+        self.run(["docker", "image", "tag", image, self.control["alias"]])
+        self.compose("up", "-d", "--no-build", "--no-deps", "--force-recreate", "mediaauto")
+        self.ready()
+        if self.inspect(self.container)["Image"] != image:
+            raise RuntimeError("实际运行镜像与本批固定镜像不一致")
+
+    def recover(self):
+        state = json.loads(self.state_path.read_text())
+        if not state.get("switch_started"):
+            if not state.get("backup_started") or state.get("verified"):
+                raise RuntimeError("本批尚未开始切换，无需恢复")
+            if self.inspect(self.container)["Image"] != self.control["base_image"]:
+                raise RuntimeError("备份中断后镜像发生变化，请先核对现状")
+            self.compose("start", "mediaauto")
+            self.ready()
+            return {"recovered": True, "image": self.control["base_image"], "data_rewound": False}
+        # Never move, copy or restore data here. It may contain newer receipts.
+        self.use_image(self.control["recovery_image"])
+        state.update(phase="compatible_recovery", data_rewound=False)
+        write_json(self.state_path, state)
+        return {"recovered": True, "image": self.control["recovery_image"], "data_rewound": False}
+
+    def offline(self, image: str, data: Path, code: str):
+        self.run(["docker", "run", "--rm", "--network", "none", "--read-only",
+                  "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "-e", "MEDIAAUTO_DATA_DIR=/data", "-e", "MEDIAAUTO_DISABLE_WORKER=true",
+                  "-v", f"{data}:/data", "--entrypoint", "python", image, "-c", code])
+
+    def probe(self, image: str, data: Path, media: Path, *, hold: bool):
+        name = "mediaauto-probe-" + self.backup.name
+        args = ["docker", "run", "-d", "--name", name, "--network", "none", "--read-only",
+                "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--env-file", str(self.root / ".env"), "-e", "MEDIAAUTO_DISABLE_WORKER=true",
+                "-e", "MEDIAAUTO_DATA_DIR=/data", "-e", "PYTHONPATH=/app", "-v", f"{data}:/data",
+                "-v", f"{media}:/media:ro", "-v", f"{self.backup}:/release:ro",
+                "--entrypoint", "python", image, "/release/nas_offline_boot.py"]
+        created = False
+        try:
+            self.run(args)
+            created = True
+            for _ in range(45):
+                if subprocess.run(["docker", "exec", name, "python", "-c", READY],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                    break
+                time.sleep(1)
+            else:
+                raise RuntimeError("隔离容器未就绪")
+            self.run(["docker", "exec", name, "python", "/release/nas_release_probe.py",
+                      "hold" if hold else "candidate"])
+        finally:
+            if created:
+                subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def verify(self, media: Path):
+        state = json.loads(self.state_path.read_text())
+        if state.get("backup_started"):
+            raise RuntimeError("本批备份已开始，不能覆盖；请使用新批次")
+        if source_hashes(self.staging) != self.control["source_hashes"]:
+            raise RuntimeError("上传源码已变化，请准备新批次")
+        self.require_idle()
+        self.run(["docker", "image", "save", "-o", str(self.backup / "recovery-images.tar"),
+                  self.control["base_image"], self.control["candidate_image"], self.control["recovery_image"]])
+        state.update(backup_started=True)
+        write_json(self.state_path, state)
+        try:
+            self.compose("stop", "mediaauto")
+            self.require_idle()
+            shutil.copytree(self.root / "data", self.backup / "data", symlinks=True)
+            columns, facts = database_facts(self.root / "data/mediaauto.sqlite")
+            if database_facts(self.backup / "data/mediaauto.sqlite", columns)[1] != facts:
+                raise RuntimeError("停机备份与正式数据不一致")
+            source = self.backup / "source"
+            source.mkdir(mode=0o700)
+            for name in (*SOURCE_DIRS, *SOURCE_FILES, "docker-compose.yml", ".env", "deploy"):
+                path = self.root / name
+                if path.is_dir():
+                    shutil.copytree(path, source / name, symlinks=True,
+                                    ignore=shutil.ignore_patterns("node_modules", "__pycache__"))
+                elif path.is_file():
+                    shutil.copy2(path, source / name)
+        finally:
+            self.compose("start", "mediaauto")
+            self.ready()
+        write_json(self.backup / "backup-facts.json", {"columns": columns, "facts": facts})
+        trial = self.backup / "candidate-data"
+        shutil.copytree(self.backup / "data", trial, symlinks=True)
+        self.offline(self.control["candidate_image"], trial, MIGRATE)
+        if not migration_preserves_facts(self.backup / "data/mediaauto.sqlite", trial / "mediaauto.sqlite", columns, facts):
+            raise RuntimeError("副本迁移改动既有字段，禁止切换")
+        recovery_data = self.backup / "recovery-data"
+        shutil.copytree(trial, recovery_data, symlinks=True)
+        self.probe(self.control["candidate_image"], trial, media, hold=False)
+        self.probe(self.control["recovery_image"], recovery_data, media, hold=True)
+        if source_hashes(self.staging) != self.control["source_hashes"]:
+            raise RuntimeError("验收期间上传源码已变化")
+        state.update(phase="verified", verified=True, source_hashes=self.control["source_hashes"])
+        write_json(self.state_path, state)
+        return {"verified": True, "backup": str(self.backup), "old_table_facts_preserved": len(facts)}
+
+    def install_sources(self):
+        previous = self.backup / "previous-source"
+        previous.mkdir(mode=0o700, exist_ok=True)
+        for name in (*SOURCE_DIRS, *SOURCE_FILES):
+            incoming, destination, saved = self.staging / name, self.root / name, previous / name
+            if not incoming.exists():
+                continue
+            if incoming.is_symlink() or destination.is_symlink():
+                raise RuntimeError("源码入口不能是符号链接")
+            if destination.exists():
+                if saved.exists():
+                    raise RuntimeError("本批源码已切换，不能重复应用")
+                destination.rename(saved)
+            incoming.rename(destination)
+
+    def switch(self):
+        state = json.loads(self.state_path.read_text())
+        if state.get("switch_started"):
+            raise RuntimeError("本批已开始切换，请使用 recover 核对恢复")
+        if not state.get("verified") or source_hashes(self.staging) != state["source_hashes"]:
+            raise RuntimeError("候选尚未验收或上传源码已变化")
+        # Deployment configuration changes need their own reviewed release.
+        for name in ("docker-compose.yml", ".env"):
+            if (self.root / name).read_bytes() != (self.staging / name).read_bytes():
+                raise RuntimeError("本工具只发布代码；Compose 或环境变更需单独发布")
+        if self.inspect(self.container)["Image"] != self.control["base_image"]:
+            raise RuntimeError("生产镜像已变化，需重新准备本批")
+        self.require_idle()
+        state.update(phase="stopping", switch_started=True)
+        write_json(self.state_path, state)
+        try:
+            self.compose("stop", "mediaauto")
+            self.require_idle()
+            cutover = self.backup / "cutover-data"
+            shutil.copytree(self.root / "data", cutover, symlinks=True)
+            columns, before = database_facts(self.root / "data/mediaauto.sqlite")
+            if database_facts(cutover / "mediaauto.sqlite", columns)[1] != before:
+                raise RuntimeError("停机数据副本与正式数据不一致")
+            write_json(self.backup / "cutover-facts.json", {"columns": columns, "facts": before})
+            state.update(phase="migrating")
+            write_json(self.state_path, state)
+            self.offline(self.control["candidate_image"], self.root / "data", MIGRATE)
+            if not migration_preserves_facts(cutover / "mediaauto.sqlite", self.root / "data/mediaauto.sqlite", columns, before):
+                raise RuntimeError("迁移改动既有字段，已转入兼容恢复")
+            self.install_sources()
+            self.use_image(self.control["candidate_image"])
+            state.update(phase="candidate_ready", data_rewound=False)
+            write_json(self.state_path, state)
+        except BaseException:
+            write_json(self.backup / "failure-state.json", state)
+            try:
+                self.recover()
+            except BaseException as recovery_error:
+                raise RuntimeError("切换及兼容恢复均未完成；保留当前数据，请检查本批日志") from recovery_error
+            raise
+        return {"ready": True, "image": self.control["candidate_image"], "backup": str(self.backup)}
+
+
+def validate_image_role(metadata: dict, *, hold: bool) -> None:
+    """Probe overrides must not hide a recovery image that starts workers."""
+    environment = dict(entry.split("=", 1) for entry in metadata.get("Config", {}).get("Env", [])
+                       if "=" in entry)
+    flags = {
+        "MEDIAAUTO_ASSET_DELIVERY_HOLD": {"1", "true"},
+        "MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD": {"1", "true", "yes"},
+        "MEDIAAUTO_DISABLE_WORKER": {"1", "true", "yes"},
+    }
+    for name, true_values in flags.items():
+        enabled = environment.get(name, "").lower() in true_values
+        if hold and not enabled:
+            raise RuntimeError("兼容暂停镜像未内置 " + name)
+        if not hold and enabled:
+            raise RuntimeError("正常候选镜像仍处于暂停状态: " + name)
+
+
+def prepare(root: Path, staging: Path, backup: Path, candidate: str, recovery: str, container: str = "mediaauto"):
+    """Freeze images before any production stop; backups are never pruned."""
+    root, staging, backup = root.resolve(), staging.resolve(), backup.resolve()
+    if root == Path("/") or any(a == b or a.is_relative_to(b) or b.is_relative_to(a)
+                               for a, b in ((root, staging), (root, backup), (staging, backup))):
+        raise RuntimeError("运行、上传和备份目录必须互不包含")
+    if backup.exists():
+        raise RuntimeError("本批备份目录已存在，不能覆盖")
+    current = json.loads(subprocess.check_output(["docker", "inspect", container]))[0]
+    if not current["State"]["Running"]:
+        raise RuntimeError("主服务未运行，请先核对现状")
+    alias = current["Config"]["Image"]
+    if alias.startswith("sha256:") or "@" in alias:
+        raise RuntimeError("Compose 需要可切换的镜像标签，不能直接引用摘要")
+    images = {}
+    for label, image in (("candidate_image", candidate), ("recovery_image", recovery)):
+        metadata = json.loads(subprocess.check_output(["docker", "image", "inspect", image]))[0]
+        validate_image_role(metadata, hold=label == "recovery_image")
+        images[label] = metadata["Id"]
+    backup.mkdir(parents=True, mode=0o700)
+    control = {"root": str(root), "staging": str(staging), "container": container,
+               "base_image": current["Image"], "alias": alias,
+               "source_hashes": source_hashes(staging), **images}
+    write_json(backup / "release.json", control)
+    write_json(backup / "state.json", {"phase": "prepared", "switch_started": False})
+    shutil.copy2(Path(__file__), backup / "nas_release.py")
+    shutil.copy2(Path(__file__).with_name("nas_release_probe.py"), backup / "nas_release_probe.py")
+    shutil.copy2(Path(__file__).with_name("nas_offline_boot.py"), backup / "nas_offline_boot.py")
+    runtime = {str(path.relative_to(staging)): hashlib.sha256(path.read_bytes()).hexdigest()
+               for path in sorted((staging / "app").rglob("*.py"))}
+    runtime.update({str(path.relative_to(staging)): hashlib.sha256(path.read_bytes()).hexdigest()
+                    for path in sorted((staging / "WebFrontend/dist").rglob("*")) if path.is_file()})
+    if not (staging / "app/main.py").is_file() or not (staging / "WebFrontend/dist/index.html").is_file():
+        raise RuntimeError("上传目录缺少运行源码或前端构建")
+    write_json(backup / "runtime-files.json", runtime)
+    return control
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("phase", choices=("prepare", "verify", "switch", "recover"))
+    parser.add_argument("--backup", required=True, type=Path)
+    parser.add_argument("--root", type=Path)
+    parser.add_argument("--staging", type=Path)
+    parser.add_argument("--candidate")
+    parser.add_argument("--recovery-image")
+    parser.add_argument("--container-name", default="mediaauto")
+    parser.add_argument("--media-root", type=Path)
+    args = parser.parse_args()
+    if args.phase == "prepare":
+        if not all((args.root, args.staging, args.candidate, args.recovery_image)):
+            parser.error("prepare 需要 --root、--staging、--candidate 和 --recovery-image")
+        result = prepare(args.root, args.staging, args.backup, args.candidate, args.recovery_image, args.container_name)
+    else:
+        release = Release(args.backup)
+        with release.exclusive():
+            if args.phase == "verify":
+                if not args.media_root or not args.media_root.is_dir():
+                    parser.error("verify 需要已有的 --media-root")
+                result = release.verify(args.media_root.resolve())
+            else:
+                result = release.switch() if args.phase == "switch" else release.recover()
+    print(json.dumps(result, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

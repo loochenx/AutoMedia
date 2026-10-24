@@ -1,0 +1,54 @@
+import { expect, test } from "@playwright/test";
+
+const scan = { id: "scan-1", status: "published", reason: "", startedAt: "2026-10-16T06:30:00Z", finishedAt: "2026-10-16T06:30:02Z" };
+const observation = {
+  path: "电影/这是一个用于检查窄屏长路径换行的作品名称（2026） {tmdb-12345}/movie.strm",
+  sha256: "abc123".repeat(10), status: "unidentified", identity: null,
+};
+
+for (const empty of [false, true]) {
+  test(empty ? "首次登记明确确认挂载再排队" : "资产问题、版本和后台扫描在各尺寸可用", async ({ page }, testInfo) => {
+    let active = false;
+    let registered = false;
+    await page.route("**/api/v1/**", async (route) => {
+      const request = route.request();
+      const { pathname } = new URL(request.url());
+      let body: unknown = {};
+      if (pathname === "/api/v1/auth/session") body = { authenticated: true, csrfToken: "test" };
+      else if (pathname === "/api/v1/system/status") body = { components: { database: { ready: true } } };
+      else if (pathname === "/api/v1/jobs/track") body = { items: [], missingIds: [] };
+      else if (pathname === "/api/v1/assets/overview") body = {
+        configuredPath: "/media", activeJobs: active ? [{ id: "job-1", kind: "asset_inventory_scan", targetId: "root-1", state: "queued" }] : [], recentJobs: [],
+        roots: empty ? [] : [{ id: "root-1", path: "/media", health: "healthy", reason: "", inventoryState: "unknown", counts: { present: 2956 }, quarantinedCount: 46, issueCount: 46, publishedScanId: scan.id, latestScan: scan, lastCompleteAt: scan.finishedAt, isFresh: true, schedule: { enabled: 0, intervalSeconds: 900, nextScanAt: null } }],
+      };
+      else if (pathname === "/api/v1/assets/register") {
+        expect(request.postDataJSON()).toEqual({ configuredPath: "/media", mountConfirmed: true });
+        registered = true; body = { jobId: "register-1", state: "queued" };
+      } else if (pathname.endsWith("/scan")) {
+        active = true; body = { jobId: "job-1", state: "queued" };
+      } else if (pathname.endsWith("/scans")) body = [scan];
+      else if (pathname.endsWith("/issues")) body = { total: 1, items: [{ path: observation.path, reason: "identity_conflict" }] };
+      else if (pathname.endsWith("/versions")) body = [{ id: "v1", createdAt: scan.finishedAt, observation }];
+      else if (pathname.endsWith("/assets")) body = { total: 1, items: [{ id: "asset-1", versionId: "v1", state: "present", observation }] };
+      await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
+    });
+    await page.goto("/maintenance/assets");
+    await expect(page.getByRole("heading", { name: "本地资产索引" })).toBeVisible();
+    if (empty) {
+      await page.getByRole("button", { name: "确认并登记" }).click();
+      await expect(page.getByRole("dialog")).toContainText("首次登记会写入标识文件");
+      expect(registered).toBe(false);
+      await page.getByRole("button", { name: "已确认挂载，登记目录" }).click();
+      await expect.poll(() => registered).toBe(true);
+    } else {
+      await expect(page.getByText("媒体身份冲突", { exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "查看版本" }).click();
+      await expect(page.getByRole("heading", { name: "版本记录" })).toBeVisible();
+      await expect(page.getByText("abc123abc123", { exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "扫描目录", exact: true }).click();
+      await expect(page.getByRole("button", { name: "扫描目录", exact: true })).toBeDisabled();
+      await page.screenshot({ path: testInfo.outputPath("asset-inventory.png"), fullPage: true });
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+}

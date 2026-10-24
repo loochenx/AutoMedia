@@ -1,12 +1,19 @@
 import json
 import logging
-import uuid
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
-from app.api_utils import public_poster_url, redacted_http_error, tmdb_poster_path, to_camel
+from app.api_utils import public_poster_url, redacted_http_error, to_camel
+from app.application.subscription_commands import SubscriptionConflict
+from app.application.delivery_reservation import DeliveryReservationService
+from app.application.subscriptions import (
+    SubscriptionAlreadyExists,
+    SubscriptionNotFound, SubscriptionValidationError, validate_preferences,
+)
+from app.contracts.subscriptions import SubscriptionCommand
+from app.contracts.api_responses import SubscriptionListItem, SubscriptionDetail
 from app.domain import (
     FINISHED_STATE_VALUES, SETTLED_STATE_VALUES, library_status,
 )
@@ -31,15 +38,10 @@ logger = logging.getLogger("product")  # 日志名沿用拆分前的 "product"�
 
 
 def _validate_preferences(resolution: Optional[str], quality: Optional[str]) -> None:
-    if resolution not in {None, "", "4K", "1080p", "720p"}:
-        raise HTTPException(400, "不支持的分辨率偏好")
-    if quality:
-        allowed = {"Dolby Vision", "HDR", "HEVC", "AVC", "SDR"}
-        requested = {
-            part.strip() for part in quality.replace("，", ",").split(",") if part.strip()
-        }
-        if not requested <= allowed:
-            raise HTTPException(400, "不支持的质量偏好")
+    try:
+        validate_preferences(resolution, quality)
+    except SubscriptionValidationError as exc:
+        raise redacted_http_error(400, exc) from exc
 
 
 def _task_episode_fields(services: Any, task: Dict[str, Any]) -> Dict[str, Any]:
@@ -60,6 +62,9 @@ def _task_episode_fields(services: Any, task: Dict[str, Any]) -> Dict[str, Any]:
     can_confirm_file = (
         state == "failed" and task.get("failure_code") == "file_not_matched"
     )
+    retryable = bool(task.get("retryable")) and not (
+        DeliveryReservationService.requires_manual_reconciliation(task)
+    )
     failure = None
     if task.get("failure_code") or task.get("failure_detail"):
         failure = {
@@ -72,8 +77,8 @@ def _task_episode_fields(services: Any, task: Dict[str, Any]) -> Dict[str, Any]:
         "function": function,
         "functionLabel": services.job_read_model.pipeline_function_label(task),
         "failureStage": task.get("failure_stage"),
-        "retryable": bool(task.get("retryable")),
-        "canRetry": bool(task.get("retryable")),
+        "retryable": retryable,
+        "canRetry": retryable,
         "canCancel": can_cancel,
         "canSelectCandidate": can_select,
         "canResearch": can_research,
@@ -189,7 +194,7 @@ def _alias_groups(rows: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
 class SubscriptionCreate(BaseModel):
     title: str
     originalTitle: Optional[str] = None
-    tmdbId: int
+    tmdbId: int = Field(gt=0, le=2**63-1)
     # 0 是特别篇，负数没有意义。
     season: Optional[int] = Field(default=None, ge=0)
     kind: str
@@ -245,13 +250,13 @@ def create_router(services: Any) -> APIRouter:
     router = APIRouter()
 
     def subscription_poster(subscription: Dict[str, Any]) -> Optional[str]:
-        """The TMDB artwork if the row has it, otherwise Emby's own.
+        """The TMDB artwork if the row has it, otherwise 播放器's own.
 
         ``poster_path`` is only filled in for subscriptions created from a TMDB
         search; one created from the library page, or before that column
         existed, has nothing.  A list row could carry that gap quietly behind a
         44px thumbnail -- a wall of posters cannot -- so fall back to the image
-        Emby already holds for the same TMDB id.  Display only: the column
+        播放器 already holds for the same TMDB id.  Display only: the column
         still holds TMDB paths and nothing else.
         """
         poster = public_poster_url(subscription.get("poster_path"))
@@ -260,12 +265,12 @@ def create_router(services: Any) -> APIRouter:
         tmdb_id = subscription.get("tmdb_id")
         if not tmdb_id:
             return None
-        media = services.pipeline.snapshots.media_by_tmdb(
+        media = services.library().media_by_tmdb(
             int(tmdb_id), subscription.get("kind")
         )
         return public_poster_url((media or {}).get("poster_url"))
 
-    @router.get("/subscriptions")
+    @router.get("/subscriptions", response_model=list[SubscriptionListItem], response_model_exclude_unset=True)
     async def subscriptions(includeArchived: bool = Query(False)):
         result = []
         for subscription in services.db_subscription_repo.fetch_with_counts(
@@ -276,6 +281,7 @@ def create_router(services: Any) -> APIRouter:
             expected_count = int(subscription.pop("expected_count"))
             missing_count = int(subscription.pop("missing_count"))
             movie_present = int(subscription.pop("movie_present"))
+            local_poster = subscription.pop("inventory_poster_url", None)
             if subscription["kind"] == "movie":
                 present = movie_present
                 missing = 1 - present
@@ -284,10 +290,11 @@ def create_router(services: Any) -> APIRouter:
                 present = max(0, expected_count - missing)
             item = to_camel(subscription)
             item.update({
-                "posterURL": subscription_poster(subscription),
+                "posterURL": (public_poster_url(subscription.get("poster_path")) or local_poster)
+                    if subscription.get("inventory_source") == "filesystem" else subscription_poster(subscription),
                 "status": library_status(
                     subscription["kind"], present, missing,
-                    services.pipeline.snapshots.series_status(
+                    services.library().series_status(
                         subscription.get("tmdb_id")
                     ),
                 ),
@@ -301,14 +308,14 @@ def create_router(services: Any) -> APIRouter:
             result.append(item)
         return result
 
-    @router.get("/subscriptions/{subscription_id}")
+    @router.get("/subscriptions/{subscription_id}", response_model=SubscriptionDetail, response_model_exclude_unset=True)
     async def subscription_detail(subscription_id: str):
         subscription = next((item for item in services.db_subscription_repo.fetch_all(True) if item["id"] == subscription_id), None)
         if not subscription:
             raise HTTPException(404, "订阅不存在")
-        tasks = services.pipeline.store.list_tasks(subscription_id=subscription_id, limit=500)
-        present = services.pipeline.snapshots.present_episodes(int(subscription["tmdb_id"])) if subscription["kind"] == "tv" else set()
-        cached = services.pipeline.snapshots.cached_episodes(int(subscription["tmdb_id"])) if subscription["kind"] == "tv" else []
+        tasks = services.api_pipeline.store.list_tasks(subscription_id=subscription_id, limit=500)
+        present = services.library().present_episodes(int(subscription["tmdb_id"])) if subscription["kind"] == "tv" else set()
+        cached = services.library().cached_episodes(int(subscription["tmdb_id"])) if subscription["kind"] == "tv" else []
         # 卡片上只写着 S01E155，可这部剧的资源全按 S03E49 命名——为什么某个包能
         # 对上，界面上一个字都看不出来。整部剧的对照一次读出来（5 行），下面 200
         # 集的循环里跑的是纯算术，不再查库。
@@ -359,53 +366,34 @@ def create_router(services: Any) -> APIRouter:
             "tasks": to_camel(tasks),
             "episodes": [by_key[key] for key in sorted(by_key)],
             "activeTaskCount": len(active),
-            "prewarm": services.pipeline.resources.prewarm_state(
-                services.pipeline._titles(subscription),
+            "prewarm": services.api_pipeline.resources.prewarm_state(
+                services.api_pipeline.titles(subscription),
                 subscription["kind"], int(subscription.get("season") or 0),
             ),
             "resourceRefresh": to_camel(
-                services.pipeline.resource_refresh_state(subscription_id)
+                services.api_pipeline.resource_refresh_state(subscription_id)
             ),
         }
 
     async def create_subscription(payload: SubscriptionCreate) -> Dict[str, Any]:
-        _validate_preferences(payload.resolution, payload.quality)
-        if any(
-            int(item["tmdb_id"]) == payload.tmdbId
-            and item["kind"] == payload.kind
-            and int(item.get("season") or 0) == int(payload.season or 0)
-            for item in services.db_subscription_repo.fetch_all()
-        ):
-            raise HTTPException(409, "该媒体已在订阅列表中")
-        subscription = {
-            "id": str(uuid.uuid4()), "title": payload.title, "original_title": payload.originalTitle,
-            "tmdb_id": payload.tmdbId, "season": payload.season, "kind": payload.kind,
-            "category": payload.category or ("电影" if payload.kind == "movie" else "剧集"),
-            "aliases": payload.aliases,
-            # The column holds a TMDB path, and the caller hands back whatever
-            # it was displaying — which for a library-sourced poster is our own
-            # Emby proxy URL.  Storing that points the subscription at the very
-            # item whose poster we could not get.
-            "poster_path": tmdb_poster_path(payload.posterPath),
-            "release_date": payload.releaseDate, "first_air_date": payload.firstAirDate,
-            "start_episode": max(1, payload.startEpisode), "enabled": True,
-            "resolution": payload.resolution, "quality": payload.quality,
-        }
-        saved = services.db_subscription_repo.add(subscription)
-        subscription["id"] = saved["id"]
-        # Classification only reads already collected resources.  It never
-        # reaches PanSou/Telegram and lets the first reconcile use catalog-only
-        # candidates immediately.
-        catalog = ResourceCatalog(services.db_conn)
-        catalog.classify_for_subscription(subscription)
-        job = services.jobs.enqueue_reconcile(
-            subscription["id"], "subscription", sync_emby=False,
-            prewarm_after_reconcile=True,
-        )
+        application = services.subscription_application()
+        try:
+            result = application.create(SubscriptionCommand(
+                title=payload.title, tmdb_id=payload.tmdbId, kind=payload.kind,
+                original_title=payload.originalTitle, season=payload.season,
+                category=payload.category, aliases=payload.aliases,
+                poster_path=payload.posterPath, release_date=payload.releaseDate,
+                first_air_date=payload.firstAirDate, start_episode=payload.startEpisode,
+                resolution=payload.resolution, quality=payload.quality,
+            ))
+        except SubscriptionValidationError as exc:
+            raise redacted_http_error(400, exc) from exc
+        except SubscriptionAlreadyExists as exc:
+            raise redacted_http_error(409, exc) from exc
         return {
-            **to_camel(subscription),
-            "restored": saved["restored"],
-            "jobId": job["jobId"],
+            **to_camel(result.subscription),
+            "restored": result.restored,
+            "jobId": result.job_id,
         }
 
     @router.post("/subscriptions")
@@ -414,7 +402,7 @@ def create_router(services: Any) -> APIRouter:
 
     @router.post("/library/{item_id}/subscribe")
     async def subscribe_library(item_id: str, response: Response):
-        media = services.pipeline.snapshots.media_item(item_id)
+        media = services.library().media_item(item_id)
         if not media:
             raise HTTPException(404, "媒体项目不存在")
         if media.get("kind") != "tv":
@@ -432,49 +420,35 @@ def create_router(services: Any) -> APIRouter:
 
     @router.put("/subscriptions/{subscription_id}")
     async def update_subscription(subscription_id: str, payload: SubscriptionUpdate):
-        current = next((item for item in services.db_subscription_repo.fetch_all(True) if item["id"] == subscription_id), None)
-        if not current:
-            raise HTTPException(404, "订阅不存在")
-        # 显式传 null 按「没传」处理：enabled 是 NOT NULL，其余列写 NULL 只会抹掉已有值。
-        values = payload.model_dump(exclude_unset=True, exclude_none=True)
-        mapping = {"startEpisode": "start_episode"}
-        _validate_preferences(values.get("resolution"), values.get("quality"))
-        with services.db_conn:
-            for key, value in values.items():
-                column = mapping.get(key, key)
-                if column == "enabled": value = int(value)
-                services.db_conn.execute(f"UPDATE subscription SET {column} = ? WHERE id = ?", (value, subscription_id))
+        try:
+            services.subscription_application().update_native(
+                subscription_id, payload.model_dump(exclude_unset=True, exclude_none=True),
+            )
+        except SubscriptionNotFound as exc:
+            raise redacted_http_error(404, exc) from exc
+        except SubscriptionConflict as exc:
+            raise redacted_http_error(409, exc) from exc
+        except SubscriptionValidationError as exc:
+            raise redacted_http_error(400, exc) from exc
         return {"status": "ok"}
 
     @router.delete("/subscriptions/{subscription_id}")
     async def delete_subscription(subscription_id: str):
-        current = next(
-            (
-                item for item in services.db_subscription_repo.fetch_all(True)
-                if item["id"] == subscription_id
-            ),
-            None,
-        )
-        if not current:
-            raise HTTPException(404, "订阅不存在")
-        services.db_subscription_repo.delete(subscription_id)
+        try:
+            services.subscription_application().archive(subscription_id)
+        except SubscriptionNotFound as exc:
+            raise redacted_http_error(404, exc) from exc
         return {"status": "archived"}
 
     @router.post("/subscriptions/{subscription_id}/restore")
     async def restore_subscription(subscription_id: str):
         try:
-            restored = services.db_subscription_repo.restore(subscription_id)
-        except Exception as exc:
-            if "UNIQUE constraint failed" in str(exc):
-                raise HTTPException(409, "已有相同的活跃订阅") from exc
-            raise
-        if not restored:
-            raise HTTPException(404, "归档订阅不存在")
-        job = services.jobs.enqueue_reconcile(
-            subscription_id, "subscription", sync_emby=False,
-            prewarm_after_reconcile=True,
-        )
-        return {"status": "restored", "jobId": job["jobId"]}
+            job_id = services.subscription_application().restore(subscription_id)
+        except SubscriptionAlreadyExists as exc:
+            raise redacted_http_error(409, exc) from exc
+        except SubscriptionNotFound as exc:
+            raise redacted_http_error(404, exc) from exc
+        return {"status": "restored", "jobId": job_id}
 
     @router.post("/subscriptions/{subscription_id}/reconcile")
     async def reconcile(subscription_id: str, response: Response):
@@ -482,8 +456,8 @@ def create_router(services: Any) -> APIRouter:
         if not item:
             raise HTTPException(404, "订阅不存在")
         response.status_code = 202
-        return services.jobs.enqueue_reconcile(
-            subscription_id, "manual", sync_emby=False
+        return services.api_jobs.enqueue_reconcile(
+            subscription_id, "manual"
         )
 
     @router.post("/subscriptions/{subscription_id}/restart")
@@ -502,7 +476,7 @@ def create_router(services: Any) -> APIRouter:
         if not item.get("enabled"):
             raise HTTPException(409, "暂停订阅无法重新执行，请先恢复追更")
         response.status_code = 202
-        return services.jobs.enqueue_subscription_restart(subscription_id, "manual")
+        return services.api_jobs.enqueue_subscription_restart(subscription_id, "manual")
 
     @router.post("/subscriptions/{subscription_id}/prewarm")
     async def prewarm_subscription(subscription_id: str, response: Response):
@@ -516,7 +490,7 @@ def create_router(services: Any) -> APIRouter:
         if not item:
             raise HTTPException(404, "订阅不存在")
         response.status_code = 202
-        return services.jobs.enqueue_prewarm(
+        return services.api_jobs.enqueue_prewarm(
             subscription_id, "manual", "manual"
         )
 
@@ -611,7 +585,7 @@ def create_router(services: Any) -> APIRouter:
     async def probe_season_aliases(subscription_id: str, response: Response):
         _subscription_or_404(subscription_id)
         response.status_code = 202
-        return services.jobs.enqueue_season_alias_probe(subscription_id, "manual")
+        return services.api_jobs.enqueue_season_alias_probe(subscription_id, "manual")
 
     @router.post("/subscriptions/{subscription_id}/season-aliases/group")
     async def choose_season_alias_group(
@@ -635,7 +609,7 @@ def create_router(services: Any) -> APIRouter:
             tmdb_id, group_id, "user", "你选的剧集组" if group_id else "你选了不用剧集组",
         )
         response.status_code = 202
-        return services.jobs.enqueue_season_alias_probe(subscription_id, "manual")
+        return services.api_jobs.enqueue_season_alias_probe(subscription_id, "manual")
 
     @router.post("/subscriptions/{subscription_id}/episode-mapping/{source_tmdb_id}/reject")
     async def reject_episode_mapping(subscription_id: str, source_tmdb_id: int):
@@ -724,7 +698,7 @@ def create_router(services: Any) -> APIRouter:
         if not any(int(row["sibling_tmdb_id"]) == sibling_tmdb_id for row in rows):
             raise HTTPException(404, "同族条目不在名单里")
         response.status_code = 202
-        return services.jobs.enqueue_season_alias_probe(
+        return services.api_jobs.enqueue_season_alias_probe(
             subscription_id, "manual", sibling_tmdb_id=sibling_tmdb_id,
         )
 
@@ -760,10 +734,10 @@ def create_router(services: Any) -> APIRouter:
         url = payload.url.strip()
         if not url.startswith(("http://", "https://")):
             raise HTTPException(400, "请填写 115 分享链接")
-        if not services.pipeline.manual_pack_gaps(subscription_id):
+        if not services.api_pipeline.manual_pack_gaps(subscription_id):
             raise HTTPException(409, "这部作品当前没有等待资源的集，不需要补集")
         response.status_code = 202
-        return services.jobs.enqueue_share_scan(subscription_id, url, "manual")
+        return services.api_jobs.enqueue_share_scan(subscription_id, url, "manual")
 
     @router.get("/subscriptions/{subscription_id}/pack/scan")
     async def resumable_pack_scan(subscription_id: str):
@@ -799,7 +773,7 @@ def create_router(services: Any) -> APIRouter:
         if not item:
             raise HTTPException(404, "订阅不存在")
         try:
-            return services.pipeline.commit_manual_pack(
+            return services.api_pipeline.commit_manual_pack(
                 subscription_id, payload.url.strip(),
                 [selection.model_dump() for selection in payload.selections],
             )

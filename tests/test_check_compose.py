@@ -1,0 +1,84 @@
+"""Exercise Compose-check environment selection without a Docker daemon."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+
+@pytest.fixture
+def check_runtime(tmp_path):
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "deploy").mkdir()
+    (tmp_path / "bin").mkdir()
+    shutil.copy2(Path(__file__).parents[1] / "tools/check.sh", tmp_path / "tools/check.sh")
+    (tmp_path / "deploy/mediaauto-runtime.compose.yml").write_text("name: mediaauto\n")
+    docker = tmp_path / "bin/docker"
+    docker.write_text("#!" + sys.executable + "\n" + '''
+import json,os,pathlib,sys
+args=sys.argv[1:]
+envfile=args[args.index('--env-file')+1]
+fixture=os.environ.get('PANSOU_ENV_FILE')
+record={'env_file':envfile,'project_dir':args[args.index('--project-directory')+1],
+ 'password':os.environ.get('MEDIAAUTO_ADMIN_PASSWORD'),'agent_image':os.environ.get('DRIVEMBY_AGENT_IMAGE'),
+ 'pansou_env':fixture,'pansou_env_exists':bool(fixture and pathlib.Path(fixture).is_file())}
+with open(os.environ['COMPOSE_CHECK_CAPTURE'],'a') as stream:stream.write(json.dumps(record)+'\\n')
+if os.environ.get('COMPOSE_CHECK_FAILURE'):
+ print('private-diagnostic-secret',file=sys.stderr);sys.exit(1)
+print(json.dumps({'services':{'mediaauto':{'environment':{'PASSWORD':'private-rendered-secret'}}}}))
+''')
+    docker.chmod(0o700)
+    env = {**os.environ, "PATH": str(tmp_path / "bin") + os.pathsep + os.environ["PATH"],
+           "COMPOSE_CHECK_CAPTURE": str(tmp_path / "calls.jsonl"),
+           "MEDIAAUTO_ADMIN_PASSWORD": "inherited-dummy-password", "DRIVEMBY_AGENT_IMAGE": "inherited-dummy-image"}
+    return tmp_path, env
+
+
+def run_check(root, env):
+    return subprocess.run(["bash", str(root / "tools/check.sh"), "compose"],
+                          capture_output=True, text=True, env=env, check=False)
+
+
+def test_repository_check_uses_temporary_dummy_env_and_cleans_it(check_runtime):
+    root, env = check_runtime
+    (root / "docker-compose.yml").write_text("name: mediaauto\nservices: {}\n")
+    (root / ".env").write_text("MEDIAAUTO_ADMIN_PASSWORD=private-unused-secret\n")
+    result = run_check(root, env)
+    assert result.returncode == 0
+    calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
+    assert len(calls) == 2
+    for call in calls:
+        assert call["env_file"] == "/dev/null" and call["project_dir"] == str(root)
+        assert call["password"] == "check-only-password"
+        assert call["agent_image"] == "validation-only-agent"
+        assert call["pansou_env_exists"]
+        assert not Path(call["pansou_env"]).exists()
+    assert "private" not in result.stdout + result.stderr
+
+
+def test_frozen_runtime_check_uses_existing_env_and_removes_shell_overrides(check_runtime):
+    root, env = check_runtime
+    frozen = json.dumps({"name": "mediaauto", "services": {"mediaauto": {"image": "mediaauto"}}})
+    (root / "docker-compose.yml").write_text(frozen)
+    (root / ".env").write_text("MEDIAAUTO_ADMIN_PASSWORD=private-runtime-secret\nexport DRIVEMBY_AGENT_IMAGE=fixed-runtime-image\n")
+    result = run_check(root, env)
+    assert result.returncode == 0
+    calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
+    assert len(calls) == 2
+    for call in calls:
+        assert call["env_file"] == str(root / ".env") and call["project_dir"] == str(root)
+        assert call["password"] is None and call["agent_image"] is None
+    assert (root / "docker-compose.yml").read_text() == frozen
+    assert "private" not in result.stdout + result.stderr
+
+
+def test_compose_error_does_not_print_private_diagnostics(check_runtime):
+    root, env = check_runtime
+    (root / "docker-compose.yml").write_text("name: mediaauto\n")
+    result = run_check(root, {**env, "COMPOSE_CHECK_FAILURE": "true"})
+    assert result.returncode != 0
+    assert "Compose validation failed" in result.stderr
+    assert "private" not in result.stdout + result.stderr

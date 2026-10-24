@@ -3,7 +3,7 @@
 The cloud folder is the authority here, not the database and not the disk.
 Every video file under the configured ``targetDir`` should have exactly one
 ``.strm`` beside it locally; a local ``.strm`` with no video behind it is dead
-weight that Emby still lists as a playable episode.  Rebuilding from the cloud
+weight that 播放器 still lists as a playable episode.  Rebuilding from the cloud
 therefore repairs three things the existing sweep cannot: files this service
 never wrote, files whose cloud path moved, and files that are simply missing.
 
@@ -12,12 +12,15 @@ is the caller's job.
 """
 
 from dataclasses import dataclass, field
+from collections import deque
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 
 from app.services.organizer import VIDEO_EXTENSIONS
 from app.services.pan115 import CloudFile
 from app.services.strm import build_strm_url, parse_redirect_url
+from app.services.filesystem_catalog.reader import CatalogReadError, FileRead, RootReader
+from app.services.strm_orphans import orphan_fingerprint
 
 # What the plan says should happen to one local path.
 ACTION_IDENTICAL = "identical"   # already correct, leave it alone
@@ -32,6 +35,8 @@ ORPHAN_FOREIGN = "foreign"             # another tool's file, unknown target
 # What a write run is allowed to touch.  Repairing a file this service wrote
 # and claiming one another tool wrote are different decisions with different
 # blast radii, so taking over is never part of the default set.
+MAX_PLAN_EVIDENCE_BYTES = 64 * 1024 * 1024
+
 APPLY_SAFE = frozenset({ACTION_REWRITE, ACTION_CREATE})
 APPLY_TAKEOVER = frozenset({ACTION_REWRITE, ACTION_CREATE, ACTION_TAKEOVER})
 
@@ -42,6 +47,7 @@ class StrmPlanEntry:
     local_path: Path
     content: str
     action: str
+    expected: FileRead | None = None
 
 
 @dataclass
@@ -71,6 +77,7 @@ async def walk_cloud_entries(
     *,
     on_directory: Optional[Callable[[int, str], Awaitable[None]]] = None,
     max_directories: int = 5000,
+    excluded_roots: Optional[Set[str]] = None,
 ) -> List[CloudFile]:
     """Every file under ``root``, found by listing one directory at a time.
 
@@ -82,12 +89,13 @@ async def walk_cloud_entries(
     regardless of extension, because a caller sweeping the temp directory has
     to account for the subtitles and stray ``.txt`` files too.
     """
-    pending = [root.rstrip("/") or "/"]
+    pending = deque([root.rstrip("/") or "/"])
+    excluded = {path.rstrip("/") for path in (excluded_roots or set())}
     seen: Set[str] = set()
     entries: List[CloudFile] = []
     visited = 0
     while pending:
-        path = pending.pop(0)
+        path = pending.popleft()
         if path in seen:
             continue
         seen.add(path)
@@ -99,9 +107,12 @@ async def walk_cloud_entries(
         visited += 1
         for item in items:
             if item.is_directory:
-                pending.append(item.path)
+                if item.path.rstrip("/") not in excluded:
+                    pending.append(item.path)
             else:
                 entries.append(item)
+                if len(entries) > 100000:
+                    raise RuntimeError("云端文件超过 100000 个，已停止遍历")
         if on_directory:
             await on_directory(visited, path)
     return entries
@@ -129,6 +140,8 @@ def build_plan(
     base_url: str,
     drive_id: str,
     orphan_root: Optional[Path] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
+    max_evidence_bytes: int = MAX_PLAN_EVIDENCE_BYTES,
 ) -> StrmPlan:
     """Diff ``cloud_files`` against the local tree under ``local_root``.
 
@@ -141,8 +154,17 @@ def build_plan(
     resolved_root = local_root.resolve()
     plan = StrmPlan()
     expected: Dict[Path, str] = {}
+    evidence_bytes = 0
+
+    def account(size: int) -> None:
+        nonlocal evidence_bytes
+        evidence_bytes += size
+        if evidence_bytes > max_evidence_bytes:
+            raise CatalogReadError("plan_limit_exceeded")
 
     for item in cloud_files:
+        if cancel_check and cancel_check():
+            raise CatalogReadError("scan_cancelled")
         if not item.pickcode:
             # Without a pickcode the redirect cannot resolve the file, and a
             # .strm that 404s is worse than one that does not exist.
@@ -163,38 +185,57 @@ def build_plan(
             continue
         expected[local_path] = item.path
         content = build_strm_url(base_url, item.path, item.pickcode, drive_id)
+        action, observed = _classify_with_evidence(local_path, content)
+        account(len(content.encode("utf-8")) + (observed.size if observed else 0)
+                + len(str(local_path).encode("utf-8")) + len(item.path.encode("utf-8")))
         plan.entries.append(StrmPlanEntry(
             cloud_path=item.path,
             local_path=local_path,
             content=content,
-            action=_classify(local_path, content),
+            action=action, expected=observed,
         ))
 
     cloud_paths = set(expected.values())
     scan_root = orphan_root or local_root
     if not scan_root.is_dir():
         return plan
-    for path in sorted(scan_root.rglob("*.strm")):
+    for path in bounded_strm_files(scan_root, cancel_check=cancel_check):
         if path in expected:
             continue
-        plan.orphans.append({
-            "path": str(path),
-            **_orphan_detail(path, cloud_paths),
-        })
+        orphan = {"path": str(path), **_orphan_detail(path, cloud_paths, local_root)}
+        account(sum(len(value.encode("utf-8")) for value in orphan.values()))
+        plan.orphans.append(orphan)
     return plan
 
 
-def _classify(local_path: Path, content: str) -> str:
+def bounded_strm_files(root: Path, *, cancel_check: Optional[Callable[[], bool]] = None,
+                       max_entries: int = 100000) -> list[Path]:
+    """Enumerate a complete bounded tree before a maintenance task writes."""
+    issues: list[dict[str, str]] = []
+    with RootReader(root.absolute(), max_entries=max_entries, cancel_check=cancel_check) as reader:
+        refs = reader.files(issues)
+    blocking = next((issue for issue in issues if issue["reason"] != "symlink_not_followed"), None)
+    if blocking:
+        raise CatalogReadError(blocking["reason"])
+    return [root / ref for ref in sorted(refs) if Path(ref).suffix.lower() == ".strm"]
+
+
+def _classify_with_evidence(local_path: Path, content: str) -> tuple[str, FileRead | None]:
     try:
-        current = local_path.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
-        return ACTION_CREATE if not local_path.exists() else ACTION_TAKEOVER
+        with RootReader(local_path.parent.absolute()) as reader:
+            observed = reader.read(local_path.name, 65536)
+    except (OSError, CatalogReadError):
+        return (ACTION_CREATE if not local_path.exists() else ACTION_TAKEOVER), None
+    try:
+        current = observed.data.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return ACTION_TAKEOVER, observed
     if current == content:
-        return ACTION_IDENTICAL
-    return ACTION_REWRITE if parse_redirect_url(current) else ACTION_TAKEOVER
+        return ACTION_IDENTICAL, observed
+    return (ACTION_REWRITE if parse_redirect_url(current) else ACTION_TAKEOVER), observed
 
 
-def _orphan_detail(path: Path, cloud_paths: Set[str]) -> Dict[str, str]:
+def _orphan_detail(path: Path, cloud_paths: Set[str], root: Path) -> Dict[str, str]:
     """Say why a local file has no cloud file behind it, as far as we can tell.
 
     Only our own URL shape carries a cloud path we can check.  Another tool's
@@ -202,12 +243,15 @@ def _orphan_detail(path: Path, cloud_paths: Set[str]) -> Dict[str, str]:
     reported as unverified rather than presented as safe to delete.
     """
     try:
-        current = path.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
+        with RootReader(root.absolute()) as reader:
+            observed = reader.read(path.relative_to(root).as_posix(), 65536)
+        current = observed.data.decode("utf-8").strip()
+    except (OSError, ValueError):
         return {"cloudPath": "", "reason": ORPHAN_FOREIGN}
+    proof = {"fingerprint_json": orphan_fingerprint(observed)}
     params = parse_redirect_url(current)
     if not params:
-        return {"cloudPath": "", "reason": ORPHAN_FOREIGN}
+        return {"cloudPath": "", "reason": ORPHAN_FOREIGN, **proof}
     cloud_path = params[0]
     # Still in the cloud set means the file is fine but now lives under a
     # different local name — the plan creates that one, so this copy is a
@@ -215,4 +259,5 @@ def _orphan_detail(path: Path, cloud_paths: Set[str]) -> Dict[str, str]:
     return {
         "cloudPath": cloud_path,
         "reason": ORPHAN_RELOCATED if cloud_path in cloud_paths else ORPHAN_MISSING,
+        **proof,
     }

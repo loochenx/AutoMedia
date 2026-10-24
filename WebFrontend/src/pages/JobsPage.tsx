@@ -3,11 +3,11 @@ import { AlertTriangle, Pause, RefreshCw, Trash2 } from "lucide-react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
-import { stateLabel } from "../contexts/JobTrackerContext";
 import { useActionFeedback } from "../hooks";
+import { readStored, writeStored } from "../storage";
 import type { CursorPage, JobCounts, JobSummary, JobSummaryResponse } from "../types";
 import { pipelineStageLabel, sourceLabel } from "../uiLabels";
-import { jobDetailUrl, subscriptionUrl } from "./jobParts";
+import { jobDetailUrl, subscriptionUrl, taskSemanticsSummary, taskStateLabel } from "./jobParts";
 import { LogsPanel } from "./logsParts";
 
 const functions = [
@@ -15,7 +15,7 @@ const functions = [
   ["transfer", "转存"],
   ["organize", "整理"],
   ["strm", "STRM"],
-  ["emby", "Emby 入库"],
+  ["delivery", "资产交付"],
   ["sync", "同步与索引"],
   ["system", "系统作业"],
 ] as const;
@@ -72,13 +72,29 @@ function JobProgress({ job }: { job: JobSummary }) {
   return <p className="job-progress-note">{stopped} {current}/{total} {unit}</p>;
 }
 
+function jobReason(job: JobSummary): string {
+  return job.error?.message || job.error?.code || job.deliveryHoldReason
+    || job.providerMessage || job.assetDeliveryReason || job.presentationReason || "";
+}
+
+function jobNextStep(job: JobSummary): string {
+  if (job.canSelectCandidate) return "选择资源";
+  if (job.canRetry) return job.deliveryHeld ? "恢复交付" : job.canResubmit ? "重新提交转存" : "重试";
+  if (job.canCancel) return "等待完成，也可以取消";
+  if (job.state === "waiting_resource") return "等待匹配到资源";
+  if (job.state === "waiting_retry") return "系统将自动重试";
+  if (job.state === "queued") return "等待执行";
+  if (job.state === "running") return "等待当前步骤完成";
+  return "无需处理";
+}
+
 export function JobsPage() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const view = params.get("view") === "logs" ? "logs" : "jobs";
   const bucket = buckets.find(
     (item) => item.key === (
-      params.get("state") || localStorage.getItem("mediaauto.jobs.state")
+      params.get("state") || readStored("mediaauto.jobs.state")
     ),
   ) || buckets[0];
   // 功能是分段内部的细分，不记忆：换一段之后，上次选的功能在这一段里多半是空的。
@@ -109,8 +125,11 @@ export function JobsPage() {
     refetchInterval: () => document.hidden ? false : 3000,
   });
   const countOf = (functionName: string, keys: readonly (keyof JobCounts)[]) => {
-    const values = summary.data?.functions?.[functionName] || {};
-    return keys.reduce((total, key) => total + (values[key] || 0), 0);
+    const values = summary.data?.functions?.[functionName];
+    return keys.reduce<number>((total, key) => {
+      const value = values?.[key];
+      return total + (typeof value === "number" ? value : 0);
+    }, 0);
   };
   const bucketTotal = (keys: readonly (keyof JobCounts)[]) =>
     functions.reduce((total, [name]) => total + countOf(name, keys), 0);
@@ -128,7 +147,7 @@ export function JobsPage() {
     .filter((queue) => (queue.queued || 0) > 0
       && (queue.oldestWaitSeconds || 0) >= BACKLOG_SECONDS);
   const selectBucket = (key: string) => {
-    localStorage.setItem("mediaauto.jobs.state", key);
+    writeStored("mediaauto.jobs.state", key);
     setParams({ state: key });
   };
   const selectFunction = (functionName: string) => {
@@ -152,7 +171,7 @@ export function JobsPage() {
   }, (result) => {
     const total = result.deletedJobs + result.hiddenMediaTasks;
     return total
-      ? `已清理 ${total} 个已完成任务，媒体历史已保留`
+      ? `已清理 ${total} 个任务，媒体历史保留`
       : "暂无已完成任务";
   });
   // 失败记录没有任何自动清理途径：prune 只删成功与取消，「清空已完成」也绕开
@@ -177,7 +196,7 @@ export function JobsPage() {
         queryClient.invalidateQueries({ queryKey: ["job-summary"], refetchType: "all" }),
       ]);
       return result;
-    }, path.endsWith("/cancel") ? "已请求安全取消" : "已从当前失败阶段重新进入队列");
+    }, path.endsWith("/cancel") ? "已请求取消" : "已重新排队");
   };
 
   if (legacyJobId) return <Navigate replace to={jobDetailUrl(legacyJobId)} />;
@@ -191,6 +210,9 @@ export function JobsPage() {
             key: "clear-completed",
             label: "清空已完成",
             icon: <Trash2 size={16} />,
+            overflow: true,
+            danger: true,
+            hint: "删除已结束的作业列表记录，媒体历史保留。",
             disabled: action.busy,
             onSelect: clearCompleted,
           },
@@ -198,10 +220,13 @@ export function JobsPage() {
             key: "clear-failed",
             label: "清除失败记录",
             icon: <Trash2 size={16} />,
+            overflow: true,
+            danger: true,
+            hint: "永久删除失败作业记录，删除后不能再重试。",
             disabled: action.busy || !summary.data?.clearableFailedCount,
             onSelect: () => confirmation.ask({
               title: "清除失败记录",
-              message: `将永久删除 ${summary.data?.clearableFailedCount || 0} 条失败的作业记录，删除后无法再重试它们。媒体任务不受影响。`,
+              message: `永久删除 ${summary.data?.clearableFailedCount || 0} 条失败作业记录，删除后不可重试。媒体任务保留。`,
               confirmLabel: "确认删除",
               onConfirm: clearFailed,
             }),
@@ -267,30 +292,23 @@ export function JobsPage() {
         ))}
         {confirmation.element}
         <ActionNotice feedback={action.feedback} />
-        {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty hint="上方每一段都标着数量，切过去就能看到；定时执行在「计划与维护」里安排。">这一段现在没有任务</Empty> : (
+        {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty hint="切换分类查看其他任务；定时任务在「计划与维护」设置。">暂无任务</Empty> : (
           <section className="job-list">
             {list.data.items.map((job) => (
               <article className="job-card" key={job.id}>
                 <button className="job-card-main" onClick={() => navigate(jobDetailUrl(job.id))}>
-                  <div className="job-title"><Status value={job.state} label={stateLabel(job.state)} /><strong>{job.title}</strong></div>
-                  {/* 阶段名跟左边的状态徽标重复时就不再说第二遍
-                      （「等待资源」的卡片曾经写着「检索 · 等待资源」）。 */}
-                  <p>{[
-                    job.functionLabel || "任务",
-                    pipelineStageLabel(job.stage) === stateLabel(job.state) ? "" : pipelineStageLabel(job.stage),
-                    sourceLabel(job.source),
-                  ].filter(Boolean).join(" · ")}</p>
-                  {/* Surfacing the reason here saves opening every failed job to
-                      find out whether it was a timeout, a backoff or a real error.
-                      Some failures carry only a code, which still says more than
-                      an empty row. */}
-                  {(job.error?.message || job.error?.code) && (
-                    <p className="job-failure">{job.error.message || job.error.code}</p>
-                  )}
+                  <div className="job-title"><Status value={job.state} label={taskStateLabel(job)} /><strong>{job.title}</strong></div>
+                  {taskSemanticsSummary(job) && <p className="muted">{taskSemanticsSummary(job)}</p>}
+                  {jobReason(job) && <p className="job-failure">{jobReason(job)}</p>}
+                  <p className="job-next-step"><span>下一步</span>{jobNextStep(job)}</p>
                   <JobProgress job={job} />
                 </button>
+                <details className="job-card-details">
+                  <summary>任务信息</summary>
+                  <p>{[job.functionLabel || "任务", pipelineStageLabel(job.stage), sourceLabel(job.source)].filter(Boolean).join(" · ")}</p>
+                </details>
                 <div className="job-actions">
-                  {job.canRetry && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`)}><RefreshCw size={15} />重试</button>}
+                  {job.canRetry && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`)}><RefreshCw size={15} />{job.deliveryHeld ? "恢复交付" : "重试"}</button>}
                   {job.canCancel && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}><Pause size={15} />取消</button>}
                   {job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job))}>查看订阅</button>}
                 </div>

@@ -21,6 +21,7 @@ def create_router(services: Any) -> APIRouter:
         subscribed = {
             int(item["tmdb_id"]): item["id"]
             for item in services.db_subscription_repo.fetch_all()
+            if item["kind"] == mediaType
         }
         result = []
         for candidate in candidates:
@@ -28,7 +29,7 @@ def create_router(services: Any) -> APIRouter:
             item.update({
                 "mediaType": mediaType, "subscribed": candidate.id in subscribed,
                 "subscriptionId": subscribed.get(candidate.id),
-                "inLibrary": bool(services.pipeline.snapshots.media_by_tmdb(candidate.id, mediaType)),
+                "inLibrary": bool(services.library().media_by_tmdb(candidate.id, mediaType)),
                 "posterURL": public_poster_url(item.get("posterPath")),
             })
             result.append(item)
@@ -44,12 +45,12 @@ def create_router(services: Any) -> APIRouter:
         detail["posterURL"] = public_poster_url(detail.get("posterPath"))
         tracked = next(
             (item for item in services.db_subscription_repo.fetch_all()
-             if int(item["tmdb_id"]) == tmdb_id),
+             if int(item["tmdb_id"]) == tmdb_id and item["kind"] == media_type),
             None,
         )
         detail["subscribed"] = bool(tracked)
         detail["subscriptionId"] = tracked["id"] if tracked else None
-        detail["inLibrary"] = bool(services.pipeline.snapshots.media_by_tmdb(tmdb_id, media_type))
+        detail["inLibrary"] = bool(services.library().media_by_tmdb(tmdb_id, media_type))
         return detail
 
     return router

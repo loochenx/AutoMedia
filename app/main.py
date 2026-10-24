@@ -2,7 +2,6 @@ import asyncio
 import collections
 import json
 import logging
-import re
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
@@ -11,14 +10,17 @@ from typing import Optional
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.routes.assets import create_router as assets_router
 from app.routes.diagnostics import create_router as diagnostics_router
 from app.routes.integrations import create_router as integrations_router
 from app.routes.jobs import create_router as jobs_router
+from app.routes.moviepilot import create_router as moviepilot_router, is_player_route
 from app.routes.notifications import create_router as notifications_router
 from app.routes.product import create_router as product_router
 from app.routes.resources import create_router as resources_router
@@ -29,14 +31,16 @@ from app.log_buffer import log_buffer_handler
 from app.profiling import lag_probe, memory_probe, summary_reporter
 from app.runtime import ServiceProxy
 from app.security import SAFE_METHODS, SecurityManager, apply_security_headers, redact_sensitive
-from app.services import emby_direct, playback_proxy
+from app.services import playback_proxy
+from app.services.agent_playback_runtime import AgentPlaybackSupervisor
+from app.services.library_inventory import InventoryUnavailable
 from app.services.pan115 import Pan115FileGoneError, make_drive_client
 from app.services.pan115_guard import (
     Pan115CircuitOpenError,
     Pan115GuardRegistry,
     safe_error_text,
 )
-from app.services.strm import parse_signed_redirect_url, verify_signature
+from app.services.strm import SigningKeyUnavailable, verify_signature
 
 
 # ``formatException`` 是实例方法，但它不看任何实例状态。留一个常驻的省得每条
@@ -82,6 +86,7 @@ root_logger.addHandler(log_buffer_handler)
 # Dependency request logs include full query strings. Keep operational errors,
 # but never persist routine URLs that may contain API keys.
 logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpx2").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 # MTProto 的长连接本来就会被对端定期掐掉再重连，Telethon 每次都记一条 WARNING
 # 「Server closed the connection」。这一个 logger 占了落盘 WARNING 的 97%
@@ -178,7 +183,10 @@ async def resolve_redirect(
     user_agent = (request.headers.get("user-agent") or "").strip()
     relayed = not user_agent
     try:
-        url = await make_drive_client(drive, drive["configs"], services.http_proxy).direct_link(
+        # 115 is reachable directly from the NAS. The shared outbound proxy is
+        # for services that need it; routing playback through it can make every
+        # STRM fail when that proxy cannot connect to 115.
+        url = await make_drive_client(drive, drive["configs"], None).direct_link(
             pickcode, path, playback_proxy.PROXY_USER_AGENT if relayed else user_agent
         )
     except Pan115CircuitOpenError as exc:
@@ -201,108 +209,6 @@ async def resolve_redirect(
     return await playback_proxy.stream(url, request.headers)
 
 
-# Emby serves the bytes of an item at exactly these shapes; clients reach them
-# with or without the /emby prefix and with either capitalisation.  Matching a
-# narrow pattern rather than a catch-all is deliberate: master.m3u8, main.m3u8
-# and hls/ are the transcoder's own routes, and swallowing one of those turns a
-# working transcode into a 302 at a file the player cannot use.
-_EMBY_STREAM_PATH = re.compile(
-    r"^/(?:emby/)?[Vv]ideos/(?P<item_id>[^/]+)/"
-    r"(?P<route>stream|original)(?:\.[A-Za-z0-9]+)?$"
-)
-_TRUTHY = {"true", "1", "yes"}
-
-
-def _emby_unauthorized() -> JSONResponse:
-    # The same answer Emby gives, so a client refreshes its ticket instead of
-    # marking the item unplayable.
-    return JSONResponse({"detail": "Emby 播放凭证无效"}, status_code=401)
-
-
-async def resolve_emby_stream(request: Request, item_id: str, route: str):
-    """Answer Emby's own byte-serving request with a link to the 115 CDN.
-
-    Everything that is not certain to work as a redirect falls through to a
-    transparent forward, which is exactly the behaviour that shipped before
-    this endpoint existed.  The optimisation may fail; playback may not.
-    """
-    base_url = (services.config.embyBaseURL or "").strip().rstrip("/")
-    if not base_url:
-        # Not configured means the interception is off, and nothing should be
-        # routed here in the first place.
-        raise HTTPException(404, "未配置 Emby 地址")
-    query = {key.lower(): value for key, value in request.query_params.items()}
-    # ``original`` is the route Emby hands a client that will play the file as
-    # it lies on disk, so it is direct play by definition and carries no
-    # Static flag — that flag belongs to ``stream``, which without it may still
-    # come back remuxed or transcoded and must keep going through Emby.
-    direct_play = route == "original" or (
-        query.get("static", "").strip().lower() in _TRUTHY
-    )
-    # 115 binds the link to the agent that minted it and answers 403 to every
-    # other one, an empty agent included, so a caller without one keeps the
-    # relay that already works.
-    user_agent = (request.headers.get("user-agent") or "").strip()
-    if not direct_play or not user_agent:
-        return await emby_direct.passthrough(base_url, request)
-
-    credentials = emby_direct.caller_credentials(request.headers, query)
-    if not credentials:
-        return _emby_unauthorized()
-    try:
-        source_path = await emby_direct.media_source_path(
-            base_url, item_id, query.get("mediasourceid", "").strip(), credentials
-        )
-    except emby_direct.EmbyUnauthorized:
-        # Emby is the only authority on who may play this, and it said no. No
-        # link is minted, which is the difference between this and handing out
-        # an unauthenticated redirect.
-        return _emby_unauthorized()
-    except Exception as exc:
-        logger.warning("Emby 播放信息查询失败，回退中转：%s", safe_error_text(exc))
-        return await emby_direct.passthrough(base_url, request)
-
-    parsed = parse_signed_redirect_url(source_path or "")
-    if parsed is None:
-        # A local file, or a .strm some other tool wrote into the same media
-        # tree. Not ours to redirect.
-        return await emby_direct.passthrough(base_url, request)
-    cloud_path, pickcode, drive_id = parsed
-    drive = _playback_drive(drive_id)
-    if drive is None:
-        return await emby_direct.passthrough(base_url, request)
-    try:
-        url = await make_drive_client(
-            drive, drive["configs"], services.http_proxy
-        ).direct_link(pickcode, cloud_path, user_agent)
-    except Pan115CircuitOpenError:
-        # The relay holds a link far longer than a single request, so the
-        # breaker being open is a reason to stop minting, not to stop playing.
-        return await emby_direct.passthrough(base_url, request)
-    except Exception as exc:
-        logger.warning("Emby 直连换链失败，回退中转：%s", safe_error_text(exc))
-        return await emby_direct.passthrough(base_url, request)
-    # 307, matching /redirect: a 302 lets a client turn the player's HEAD probe
-    # into a GET, and 115 counts that as a download.
-    return RedirectResponse(url)
-
-
-def install_emby_direct(target: FastAPI) -> None:
-    """Intercept Emby's stream routes on ``target`` ahead of its own routing."""
-
-    @target.middleware("http")
-    async def emby_direct_middleware(request: Request, call_next):
-        match = _EMBY_STREAM_PATH.match(request.url.path)
-        if match is None:
-            return await call_next(request)
-        if not _allow_redirect(request):
-            return JSONResponse({"detail": "播放请求过于频繁，请稍后重试"}, status_code=429,
-                                headers={"Retry-After": "60"})
-        return await resolve_emby_stream(
-            request, match.group("item_id"), match.group("route")
-        )
-
-
 redirect_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -321,8 +227,7 @@ async def redirect_only(request: Request, path: str, pickcode: str = "", driveId
     return await resolve_redirect(request, path, pickcode, driveId, sig)
 
 
-# 11580 is the listener the Cloudflare Tunnel splits Emby's stream paths to.
-install_emby_direct(redirect_app)
+
 
 
 async def run_redirect_server() -> None:
@@ -438,6 +343,7 @@ class JsonLogFormatter(logging.Formatter):
 
 
 redirect_supervisor = RedirectSupervisor()
+agent_playback_supervisor = AgentPlaybackSupervisor(resolve_redirect, _allow_redirect)
 
 
 def _configure_file_logging() -> None:
@@ -460,6 +366,8 @@ def _configure_file_logging() -> None:
 async def lifespan(_app: FastAPI):
     security.validate_configuration()
     services.initialize()
+    from app.application.player_access import PlayerAccess
+    PlayerAccess(services.db_conn.connection(), security).sync_credentials()
     _configure_file_logging()
     await services.bootstrap()
     await redirect_supervisor.start()
@@ -469,8 +377,10 @@ async def lifespan(_app: FastAPI):
     memory_probe.start()
     summary_reporter.start()
     try:
+        await agent_playback_supervisor.start()
         yield
     finally:
+        await agent_playback_supervisor.stop()
         await summary_reporter.stop()
         await memory_probe.stop()
         await lag_probe.stop()
@@ -482,10 +392,32 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="MediaAuto", version="4.0.0", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 
+@redirect_app.exception_handler(SigningKeyUnavailable)
+@app.exception_handler(SigningKeyUnavailable)
+async def signing_key_unavailable(_request: Request, exc: SigningKeyUnavailable):
+    return JSONResponse({"detail": str(exc), "code": "strm_signing_key_unavailable"}, status_code=503)
+
+
+@app.exception_handler(InventoryUnavailable)
+async def inventory_unavailable(request: Request, exc: InventoryUnavailable):
+    return JSONResponse({"detail": str(exc), "code": exc.code}, status_code=503)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def api_http_error(request: Request, exc: StarletteHTTPException):
+    if is_player_route(request.method, request.url.path):
+        return JSONResponse(
+            {"success": False, "message": redact_sensitive(exc.detail), "data": {}},
+            status_code=exc.status_code, headers=exc.headers,
+        )
+    return await http_exception_handler(request, exc)
+
+
 @app.middleware("http")
 async def security_middleware(request: Request, call_next):
     public = request.url.path in {"/healthz", "/redirect", "/api/v1/auth/login", "/api/v1/auth/session"}
-    if request.url.path.startswith("/api/v1/") and not public:
+    if (request.url.path.startswith("/api/v1/") and not public
+            and not is_player_route(request.method, request.url.path)):
         session = security.authenticate_request(request)
         if session is None:
             response = JSONResponse({"detail": "请先登录"}, status_code=401)
@@ -609,9 +541,10 @@ def _component_status() -> dict:
         ),
         "jobWorker": workers_status(),
         "scheduler": task_status(
-            services.pipeline.scheduler_task if services.initialized else None
+            services.scheduler.task if services.initialized else None
         ),
         "redirect": redirect_supervisor.status(),
+        "agentPlayback": agent_playback_supervisor.status(),
         "telegram": {
             "ready": telegram_error is None,
             "optional": True,
@@ -644,8 +577,7 @@ async def redirect(request: Request, path: str, pickcode: str = "", driveId: Opt
 
 # Also on the management port, so the endpoint can be exercised the same way
 # /redirect is. Added after the security middleware, which makes it the outer
-# layer: these requests carry an Emby ticket, never a MediaAuto session.
-install_emby_direct(app)
+
 
 
 @app.get("/api/v1/system/status")
@@ -729,6 +661,13 @@ app.include_router(integrations_router(services))
 app.include_router(settings_router(services))
 app.include_router(telegram_router(services))
 app.include_router(diagnostics_router(services))
+app.include_router(assets_router(services))
+app.include_router(moviepilot_router(services, security))
+
+@app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"], include_in_schema=False)
+async def unknown_api(path: str):
+    raise HTTPException(404, "接口不存在")
+
 
 frontend_root = Path(__file__).resolve().parent.parent / "WebFrontend"
 frontend = (

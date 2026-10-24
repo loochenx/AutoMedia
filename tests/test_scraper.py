@@ -114,6 +114,75 @@ def test_tv_nfo_carries_the_three_series_only_nodes_movie_nfo_does_not():
     assert root.find("uniqueid").get("type") == "tmdb"
 
 
+@pytest.mark.parametrize("kind,opposite", [("movie", "tvshow.nfo"), ("tv", "movie.nfo")])
+@pytest.mark.parametrize("force", [False, True])
+def test_scrape_preserves_mixed_type_sidecars_without_requests(tmp_path, kind, opposite, force):
+    root = tmp_path / "media"
+    media_dir = root / "作品"
+    media_dir.mkdir(parents=True)
+    existing = media_dir / opposite
+    existing.write_bytes(b"existing metadata")
+
+    class NoRequests(FakeTMDB):
+        async def media_details(self, *_args):
+            pytest.fail("混合类型应在请求之前停止")
+
+    with pytest.raises(ValueError, match="目录已有不同类型"):
+        asyncio.run(MetadataScraper(NoRequests({})).scrape(259537, kind, media_dir, root, force=force))
+    assert {path.name: path.read_bytes() for path in media_dir.iterdir()} == {opposite: b"existing metadata"}
+
+
+@pytest.mark.parametrize("bad", [
+    details(mediaType="movie"), details(mediaType=None), details(id=123), details(id="259537"),
+])
+def test_scrape_rejects_wrong_response_identity_before_any_write(tmp_path, bad):
+    root = tmp_path / "media"
+    media_dir = root / "作品"
+    media_dir.mkdir(parents=True)
+
+    class WrongIdentity(FakeTMDB):
+        async def media_details(self, *_args):
+            return bad
+
+    tmdb = WrongIdentity({})
+    with pytest.raises(ValueError, match="作品身份不一致"):
+        asyncio.run(MetadataScraper(tmdb).scrape(259537, "tv", media_dir, root))
+    assert list(media_dir.iterdir()) == []
+    assert tmdb.requests == [] and tmdb.season_requests == []
+
+
+def test_scrape_rechecks_type_after_async_lookup(tmp_path):
+    root = tmp_path / "media"
+    media_dir = root / "作品"
+    media_dir.mkdir(parents=True)
+
+    class ChangedDirectory(FakeTMDB):
+        async def media_details(self, *_args):
+            (media_dir / "movie.nfo").write_bytes(b"concurrent metadata")
+            return details()
+
+    with pytest.raises(ValueError, match="目录已有不同类型"):
+        asyncio.run(MetadataScraper(ChangedDirectory({})).scrape(259537, "tv", media_dir, root))
+    assert {path.name: path.read_bytes() for path in media_dir.iterdir()} == {"movie.nfo": b"concurrent metadata"}
+
+
+def test_scrape_rejects_unknown_media_kind_before_request(tmp_path):
+    class NoRequests(FakeTMDB):
+        async def media_details(self, *_args):
+            pytest.fail("未知类型不能进入 TMDB 请求")
+
+    with pytest.raises(ValueError, match="媒体类型必须"):
+        asyncio.run(MetadataScraper(NoRequests({})).scrape(259537, "unknown", tmp_path, tmp_path))
+
+
+def test_scrape_rejects_dangling_opposite_sidecar(tmp_path):
+    opposite = tmp_path / "movie.nfo"
+    opposite.symlink_to(tmp_path / "missing")
+    with pytest.raises(ValueError, match="目录已有不同类型"):
+        asyncio.run(MetadataScraper(FakeTMDB({})).scrape(259537, "tv", tmp_path, tmp_path))
+    assert opposite.is_symlink() and not (tmp_path / "tvshow.nfo").exists()
+
+
 def test_hostile_overview_still_produces_parseable_xml():
     # 手拼 CDATA 会被简介里的 ]]> 撕开，这里守的是「必须走 ElementTree 转义」。
     overview = "含 ]]> 与 & 与 <b> 的简介"

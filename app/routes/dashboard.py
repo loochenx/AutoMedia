@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.api_utils import to_camel
 from app.domain import FINISHED_STATE_VALUES
+from app.services.library_inventory import InventoryUnavailable
 
 
 def create_router(services: Any) -> APIRouter:
@@ -11,9 +12,15 @@ def create_router(services: Any) -> APIRouter:
 
     @router.get("/dashboard")
     async def dashboard():
-        store = services.pipeline.store
-        snapshots = services.pipeline.snapshots
+        store = services.api_pipeline.store
+        snapshots = services.library()
         counts = store.counts()
+        try:
+            inventory_status = snapshots.status()
+            library_count = len(snapshots.media())
+        except InventoryUnavailable as exc:
+            inventory_status = {"source": "filesystem", "state": "unavailable", "reason": exc.code}
+            library_count = None
         runtime = {
             row["drive_id"]: dict(row)
             for row in services.db_conn.execute("SELECT * FROM pan115_runtime_state").fetchall()
@@ -51,6 +58,7 @@ def create_router(services: Any) -> APIRouter:
                 },
             })
         trend = store.import_trend()
+        pansou_runtime = store.pansou_runtime()
         # 首页只需要「下一件事什么时候发生」，不需要整张计划表——那张表在
         # 「计划与维护」里，这里给一个时间和一个名字就够了。
         upcoming = services.db_conn.execute(
@@ -63,16 +71,16 @@ def create_router(services: Any) -> APIRouter:
         )
         return {
             "connections": {
-                "emby": {"configured": bool(services.db_media_repo.fetch_all()), "lastSyncAt": snapshots.latest_emby_sync()},
+                "inventory": inventory_status,
                 "pan115": drives, "pansou": {
                     "configured": bool(services.config.pansouAPIAddress),
-                    "healthy": None if not services.pipeline.store.pansou_runtime() else bool(services.pipeline.store.pansou_runtime().get("healthy")),
-                    "authEnabled": bool(services.pipeline.store.pansou_runtime().get("auth_enabled")),
-                    "channelCount": int(services.pipeline.store.pansou_runtime().get("channel_count") or 0),
-                    "pluginCount": int(services.pipeline.store.pansou_runtime().get("plugin_count") or 0),
-                    "lastCheckedAt": services.pipeline.store.pansou_runtime().get("last_checked_at"),
-                    "errorCode": services.pipeline.store.pansou_runtime().get("error_code"),
-                    "resourceRefresh": services.pipeline.resource_refresh_overview(),
+                    "healthy": None if not pansou_runtime else bool(pansou_runtime.get("healthy")),
+                    "authEnabled": bool(pansou_runtime.get("auth_enabled")),
+                    "channelCount": int(pansou_runtime.get("channel_count") or 0),
+                    "pluginCount": int(pansou_runtime.get("plugin_count") or 0),
+                    "lastCheckedAt": pansou_runtime.get("last_checked_at"),
+                    "errorCode": pansou_runtime.get("error_code"),
+                    "resourceRefresh": services.api_pipeline.resource_refresh_overview(),
                 },
                 "tmdb": {"configured": bool(services.tmdb_client)},
                 "telegram": {
@@ -82,7 +90,7 @@ def create_router(services: Any) -> APIRouter:
             },
             "stats": {
                 "subscriptions": len(services.db_subscription_repo.fetch_all()),
-                "libraryItems": len(snapshots.media()),
+                "libraryItems": library_count,
                 "activeTasks": sum(v for k, v in counts.items() if k not in FINISHED_STATE_VALUES),
                 "completedTasks": counts.get("completed", 0), "failedTasks": counts.get("failed", 0),
                 "importedRecently": trend["recent"], "importedPreviously": trend["previous"],
@@ -90,7 +98,7 @@ def create_router(services: Any) -> APIRouter:
             "nextRun": next_run,
             "recentImported": to_camel(store.list_tasks("completed", limit=8)),
             "recentFailed": to_camel(store.list_tasks("failed", limit=8)),
-            "resources": services.pipeline.resources.stats(),
+            "resources": services.api_pipeline.resources.stats(),
         }
 
     return router

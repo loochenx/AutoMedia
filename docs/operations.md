@@ -1,0 +1,69 @@
+# 运行与配置
+
+播放器使用原生媒体库接口时，参见 [单媒体版本与内外网线路](player-lines.md)。
+
+## 初始配置
+
+1. 选择 115 账号、云端临时目录、云端媒体目录，配置局域网可达的 `redirectBaseURL`。
+2. 确认媒体盘已挂载，在「本地资产」登记目录并完成扫描。
+3. 使用带会话与 CSRF 的 `PATCH /api/v1/settings` 保存已登记目录和账号：
+
+```json
+{
+  "inventory": {"source": "filesystem", "rootId": "已登记目录ID", "bindingVersion": 1},
+  "assetDelivery": {"enabled": true, "scope": "all", "rootId": "已登记目录ID", "driveId": "115账号ID"}
+}
+```
+
+新任务创建前校验上下文。未配置的库存返回 503；先完成配置再运行缺集核对。
+
+## 扫描与大小维护
+
+资产页可开启每 15 分钟扫描。视频大小维护通过已验证的 115 原文件元数据取证，保留完整范围和未变化条目的证据时间；指定交付条目可单独续期。大小发布完成需中继校验并确认加载同一代次；播放端独立观察再核对目录大小和播放入口。失效证据不得代替现时大小。
+
+媒体目录改变、标记缺失、挂载变化或扫描过期时先排查目录和扫描状态。不要通过重写任务或批量重试绕过暂停。
+
+## 本地修改恢复
+
+STRM/NFO 维护使用持久化修改意图。资产页的“本地修改待核对”表示尚未核对实际文件的操作；“最近的本地修改冲突”是保留的审计记录。扫描目录会先核对遗留修改，再读取当前目录，不重放删除或覆盖。
+
+目录失联时先恢复挂载；绑定变化时核对原目录和登记信息，不能把旧操作转移到新目录。未知文件变化需人工确认；完成新扫描不抹掉最近冲突记录。关闭周期扫描、大小采集或播放端观察不会关闭实际修改后的补扫。
+
+签名密钥只在首次安装且尚未建库时初始化。已有安装提示密钥缺失或损坏时，应恢复本安装原 `strm-sign.key`，不要删除数据库或生成新密钥绕过保护。
+
+## 独立识别
+
+`drivembyObservation` 配置 `enabled`、`sourceId`、`localRoot`、`fileBaseURL`、`redirectFrom`、`redirectTo`。当前运行方式设置 `entryMode: "agent-direct"`、`fileProbeURL: "http://172.17.0.1:18097"`，目录中的播放器地址保持 `http://192.168.0.4:8097`。通过 `drivembyUsername` 和 `drivembyConnectionPassword` 建立连接；服务只保存令牌，不返回密码。
+
+观察对全部交付内容生效。观察器通过私有 Agent 验证原始 STRM 内容、签名和大小证据，HEAD 不跟随重定向，不调用 115。认证失效、映射变化或身份不一致会显示明确状态。结果中的 `public_playback_verified: false` 表示该观察不能代替实际播放器验收。
+
+## 统一运行项目
+
+`mediaauto` Compose 项目包含四个常驻服务，沿用 Docker 默认 `bridge`。配置见根目录 `docker-compose.yml` 和与其保持一致的 `deploy/mediaauto-runtime.compose.yml`，镜像和私有路径输入见 `deploy/runtime.env.example`。
+
+| 服务 | 监听与入口 | 数据边界 |
+| --- | --- | --- |
+| MediaAuto | `1158` 管理与订阅；`11580` 兼容签名重定向；容器 `8098` 承接 NAS `192.168.0.4:8097` 和 `172.17.0.1:8097` | 原 `/data` 和媒体挂载，用户 `1000:1001` |
+| Drivemby Agent | 容器 `8097`，仅发布桥侧 `172.17.0.1:18097` | 原 Agent 外部卷；媒体只读 |
+| 大小中继 | 与 Agent 共享网络空间，`127.0.0.1:8099` | 媒体、证据、身份和签名密钥只读；ACK 目录可写 |
+| PanSou | NAS `805` → 容器 `80` | 原 `pansou_pansou-data` 外部卷，保留原搜索与代理环境 |
+
+播放 `/f` 先由真实 Agent 校验文件令牌，MediaAuto 仅接受已登记来源的签名 STRM 跳转，再复用原签名校验和 115 解析。有 User-Agent 时通常直接返回最终视频地址；无 User-Agent 保留兼容中转。图片、字幕和必要的 Agent 管理路由继续转交 Agent，管理登录仍由 Agent 验证，MediaAuto 管理 API 不从此入口开放。
+
+## Agent 外网访问
+
+Agent 的外网地址为 `https://drivemby.fn.250410.xyz`，局域网地址为 `http://192.168.0.4:8097`。Knock 映射目标保持 `http://172.17.0.1:8097/`，转入 MediaAuto 原生播放监听；宿主机 `127.0.0.1:8097` 未发布。
+
+MediaAuto 使用 `MEDIAAUTO_AGENT_PUBLIC_HOST`、`MEDIAAUTO_AGENT_LAN_AUTHORITY` 校验入口 Host，使用固定 `MEDIAAUTO_AGENT_UPSTREAM_URL=http://172.17.0.1:18097` 访问 Agent。域名变更必须同时审查 Agent 外网地址、入口允许的主机名与 Knock 映射，按独立配置迁移执行。
+
+Agent 启动脚本只在自己的网络命名空间安装精确的 `192.168.0.4:8097 → 172.17.0.1:8097` 回连规则，随后撤销 `NET_ADMIN`、`SETPCAP`，只保留 `DAC_OVERRIDE`（cap2）用于读取 fnOS 媒体 ACL。媒体仍为只读挂载，`NoNewPrivs=1`；不修改飞牛宿主防火墙、路由或 sysctl。Agent namespace 重建时必须同时重建共享该空间的中继。
+
+## 升级与自恢复
+
+Agent 自动更新关闭，管理入口拒绝启用自动更新或直接在线升级。升级使用固定、已验收的镜像及独立拓扑迁移；普通代码发布仅切换 MediaAuto，流程见[发布与恢复](nas-release-recovery.md)。
+
+PanSou 保留镜像内置后端监控，当前间隔 30 秒、超时 10 秒、连续失败 3 次后重启后端。隔离验收中，杀死后端约 28 秒恢复，SIGSTOP 卡死约 121 秒恢复。该监控覆盖后端，不能代替整个容器或 Nginx 的故障处理；Docker `unhealthy` 本身不会触发 `restart: unless-stopped`。运行中不再依赖独立 Autoheal 服务。
+
+验收需检查带签名的文件入口、实际读取视频及拖动进度；局域网和真实外网应分别测试。Agent 自检绿色、私有观察成功或本地访问公网域名都不能代替异地播放器验收。本批进度与恢复入口见[四容器运行记录](four-container-runtime.md)。额外稳定性观察、等待自然交付样本或补充实机证据已取消为清理前提；保留已有播放验证及当前可执行回归的真实结果，不把自检改写成实播结论。
+
+部署文件中的挂载目录须预先存在。不要把本机回环地址写入播放器使用的 URL。密钥、Cookie、令牌与 Telegram 会话不要提交 Git。

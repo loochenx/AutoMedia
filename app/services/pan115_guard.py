@@ -328,6 +328,7 @@ class Pan115RequestCoordinator:
         cache_key: Optional[str] = None,
         cache_ttl: float = 0,
         cache_predicate: Optional[Callable[[Any], bool]] = None,
+        bypass_cache: bool = False,
     ) -> Any:
         if self.closed:
             raise RuntimeError("115 request coordinator is closed")
@@ -337,13 +338,18 @@ class Pan115RequestCoordinator:
         if self.credential_valid is False:
             raise Pan115CredentialError("115 凭证已失效，请重新登录")
 
+        # A fresh read still belongs to this account's one guarded queue.  It
+        # only opts out of result sharing: neither a cached response nor an
+        # older in-flight request is evidence that the provider currently has
+        # the row the caller is rechecking.
+        effective_cache_key = None if bypass_cache else cache_key
         now = time.monotonic()
-        if cache_key:
-            cached = self.cache.get(cache_key)
+        if effective_cache_key:
+            cached = self.cache.get(effective_cache_key)
             if cached and cached[0] > now:
                 return cached[1]
-            if cache_key in self.inflight:
-                return await asyncio.shield(self.inflight[cache_key])
+            if effective_cache_key in self.inflight:
+                return await asyncio.shield(self.inflight[effective_cache_key])
 
         loop = asyncio.get_running_loop()
         future = loop.create_future()
@@ -354,20 +360,23 @@ class Pan115RequestCoordinator:
             kind,
             operation,
             future,
-            cache_key,
+            effective_cache_key,
             cache_ttl,
             cache_predicate,
         )
-        if cache_key:
-            self.inflight[cache_key] = future
+        if effective_cache_key:
+            self.inflight[effective_cache_key] = future
         await self.queue.put(item)
         self._ensure_worker()
         self._persist_state()
         try:
             return await asyncio.shield(future)
         finally:
-            if cache_key and self.inflight.get(cache_key) is future:
-                self.inflight.pop(cache_key, None)
+            if (
+                effective_cache_key
+                and self.inflight.get(effective_cache_key) is future
+            ):
+                self.inflight.pop(effective_cache_key, None)
 
     def _ensure_worker(self) -> None:
         if self.worker_task is None or self.worker_task.done():

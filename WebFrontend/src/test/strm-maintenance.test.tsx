@@ -52,7 +52,8 @@ describe("STRM 维护入口", () => {
     stubFetch({ "/api/v1/jobs/summary": {}, "/api/v1/jobs": { items: [] } });
     wrap(<JobsPage />, "/jobs");
 
-    expect(await screen.findByRole("button", { name: "清空已完成" })).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "更多操作" }));
+    expect(screen.getByRole("menuitem", { name: "清空已完成" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "维护" })).toBeNull();
     expect(screen.queryByText("重建 STRM")).toBeNull();
     expect(screen.queryByText("STRM 孤儿清单")).toBeNull();

@@ -54,7 +54,8 @@ afterEach(() => {
 describe("清除失败记录", () => {
   it("没有失败记录时按钮不可点", async () => {
     mount([]);
-    const button = await screen.findByRole("button", { name: "清除失败记录" });
+    fireEvent.click(await screen.findByRole("button", { name: "更多操作" }));
+    const button = await screen.findByRole("menuitem", { name: "清除失败记录" });
     expect(button).toBeDisabled();
   });
 
@@ -63,11 +64,12 @@ describe("清除失败记录", () => {
     // 这里刻意把它换成会抛的实现，确认这条路已经不再经过它。
     vi.stubGlobal("confirm", () => { throw new Error("不应该再用原生 confirm"); });
     const fetchMock = mount([], { clearableFailedCount: 4 });
-    const button = await screen.findByRole("button", { name: "清除失败记录" });
+    fireEvent.click(await screen.findByRole("button", { name: "更多操作" }));
+    const button = await screen.findByRole("menuitem", { name: "清除失败记录" });
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
 
-    expect(await screen.findByText(/将永久删除 4 条失败的作业记录/)).toBeInTheDocument();
+    expect(await screen.findByText(/永久删除 4 条失败作业记录/)).toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalledWith(
       "/api/v1/jobs/clear-failed", expect.anything(),
     );
@@ -82,13 +84,14 @@ describe("清除失败记录", () => {
 
   it("取消就什么都不发", async () => {
     const fetchMock = mount([], { clearableFailedCount: 4 });
-    const button = await screen.findByRole("button", { name: "清除失败记录" });
+    fireEvent.click(await screen.findByRole("button", { name: "更多操作" }));
+    const button = await screen.findByRole("menuitem", { name: "清除失败记录" });
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
     fireEvent.click(await screen.findByRole("button", { name: "取消" }));
 
     await waitFor(() =>
-      expect(screen.queryByText(/将永久删除/)).not.toBeInTheDocument());
+      expect(screen.queryByText(/永久删除/)).not.toBeInTheDocument());
     expect(fetchMock).not.toHaveBeenCalledWith(
       "/api/v1/jobs/clear-failed", expect.anything(),
     );

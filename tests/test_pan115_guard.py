@@ -112,6 +112,57 @@ def test_guard_cache_can_be_invalidated_after_write(tmp_path):
     assert asyncio.run(scenario()) == (1, 1, 2)
 
 
+def test_guard_bypass_cache_ignores_cached_and_inflight_results_but_stays_serial(
+    tmp_path, monkeypatch,
+):
+    active = 0
+    peak_active = 0
+    calls = 0
+
+    async def scenario():
+        nonlocal active, peak_active, calls
+        coordinator = Pan115RequestCoordinator("drive-fresh", database(tmp_path))
+        monkeypatch.setattr(coordinator, "READ_INTERVAL", 0)
+        loop = asyncio.get_running_loop()
+        old_inflight = loop.create_future()
+        old_inflight.set_result("old-inflight")
+        coordinator.cache["list:42:0"] = (float("inf"), "old-cache")
+        coordinator.inflight["list:42:0"] = old_inflight
+
+        async def operation(label):
+            nonlocal active, peak_active, calls
+            calls += 1
+            active += 1
+            peak_active = max(peak_active, active)
+            await asyncio.sleep(0)
+            active -= 1
+            return label
+
+        results = await asyncio.gather(
+            coordinator.execute(
+                lambda: operation("fresh-1"),
+                cache_key="list:42:0",
+                cache_ttl=120,
+                bypass_cache=True,
+            ),
+            coordinator.execute(
+                lambda: operation("fresh-2"),
+                cache_key="list:42:0",
+                cache_ttl=120,
+                bypass_cache=True,
+            ),
+        )
+        assert coordinator.cache["list:42:0"][1] == "old-cache"
+        assert coordinator.inflight["list:42:0"] is old_inflight
+        coordinator.inflight.clear()
+        await coordinator.close()
+        return results
+
+    assert asyncio.run(scenario()) == ["fresh-1", "fresh-2"]
+    assert calls == 2
+    assert peak_active == 1
+
+
 def test_expired_entries_leave_the_cache_instead_of_sitting_there_forever(tmp_path):
     """过期只让缓存不再命中，条目本身还占着内存。
 

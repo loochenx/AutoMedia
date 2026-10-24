@@ -1,0 +1,71 @@
+"""Explicit root registration. Only this administrative step may create a marker."""
+
+import hashlib
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from uuid import UUID, uuid4
+
+from app.services.filesystem_catalog.reader import CatalogReadError, RootReader
+
+
+MARKER = ".mediaauto-root.json"
+
+
+@dataclass(frozen=True, slots=True)
+class RootBinding:
+    id: str
+    path: str
+    marker_sha256: str
+    device: int
+    inode: int
+
+
+def inspect_binding(reader: RootReader) -> RootBinding:
+    data = reader.read(MARKER, 4096).data
+    try:
+        marker = json.loads(data)
+        identifier = str(UUID(marker["root_id"]))
+        if marker["format"] != 1 or identifier != marker["root_id"]:
+            raise ValueError
+    except (ValueError, TypeError, KeyError):
+        raise CatalogReadError("root_marker_invalid") from None
+    if not reader.unchanged():
+        raise CatalogReadError("root_changed")
+    return RootBinding(identifier, str(reader.root), hashlib.sha256(data).hexdigest(),
+                       reader.initial.st_dev, reader.initial.st_ino)
+
+
+def register_binding(
+    root: Path, *, initialize_marker: bool = False, mount_confirmed: bool = False,
+) -> RootBinding:
+    """Never create a missing directory or replace an existing marker."""
+    if initialize_marker and not mount_confirmed:
+        raise CatalogReadError("mount_confirmation_required")
+    with RootReader(root) as reader:
+        try:
+            os.stat(MARKER, dir_fd=reader.fd, follow_symlinks=False)
+        except FileNotFoundError:
+            if not initialize_marker:
+                raise CatalogReadError("root_marker_missing") from None
+            content = json.dumps({"format": 1, "root_id": str(uuid4())}).encode() + b"\n"
+            try:
+                fd = os.open(MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                             0o600, dir_fd=reader.fd)
+            except FileExistsError:
+                pass  # A concurrent registration won; validate its marker below.
+            else:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(content)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.fsync(reader.fd)
+        return inspect_binding(reader)
+
+
+def verify_binding(reader: RootReader, expected: dict) -> None:
+    actual = inspect_binding(reader)
+    if any(getattr(actual, field) != expected[field]
+           for field in ("id", "path", "marker_sha256", "device", "inode")):
+        raise CatalogReadError("root_binding_changed")

@@ -55,16 +55,21 @@ def format_ingest_batch(rows: Sequence[Dict[str, Any]]) -> str:
     """The message for one work's worth of freshly confirmed media.
 
     ``rows`` are pipeline_task records that all belong to the same
-    subscription and have just been confirmed by Emby.  Seasons get a line
+    subscription and share the same completion policy.  Seasons get a line
     each: a batch can straddle two of them, and one 'S01E05 – S02E23' range
     across the boundary would be meaningless.
     """
 
     if not rows:
         return ""
+    asset_delivery = all(row.get("completion_policy") == "asset_delivery_v1" for row in rows)
+    if asset_delivery and any(row.get("asset_delivery_status") != "delivered" for row in rows):
+        return "资产交付待核对"
     title = str(rows[0].get("title") or "").strip() or "未命名"
     if all(row.get("media_kind") == "movie" for row in rows):
-        return f"🎬 {title} · 已入库\n刚刚 · Emby 已识别"[:CAPTION_LIMIT]
+        if asset_delivery:
+            return f"🎬 {title} · 资产已交付\nSTRM 已验证 · 识别状态见任务"[:CAPTION_LIMIT]
+        return f"🎬 {title} · 已入库\n历史入库记录"[:CAPTION_LIMIT]
 
     seasons: Dict[int, List[int]] = {}
     for row in rows:
@@ -74,11 +79,11 @@ def format_ingest_batch(rows: Sequence[Dict[str, Any]]) -> str:
             int(row.get("episode") or 0)
         )
     total = sum(len(set(episodes)) for episodes in seasons.values())
-    lines = [f"🎬 {title} · 入库 {total} 集"]
+    lines = [f"🎬 {title} · {'资产已交付' if asset_delivery else '入库'} {total} 集"]
     lines.extend(
         season_line(season, seasons[season]) for season in sorted(seasons)
     )
-    lines.append("刚刚 · Emby 已识别")
+    lines.append("STRM 已验证 · 识别状态见任务" if asset_delivery else "历史入库记录")
     return "\n".join(lines)[:CAPTION_LIMIT]
 
 

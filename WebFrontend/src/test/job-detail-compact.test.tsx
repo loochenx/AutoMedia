@@ -28,10 +28,10 @@ function mountDetail(job: Record<string, unknown>) {
 
 describe("任务详情", () => {
   it("进度条是五个阶段，当前那段单独标出来", () => {
-    const { container } = render(<PipelineSteps current="transferring" />);
+    const { container } = render(<PipelineSteps current="transferring" completionPolicy="asset_delivery_v1" />);
     const steps = [...container.querySelectorAll(".stepper li")];
     expect(steps.map((step) => step.textContent)).toEqual([
-      "检索", "转存", "整理", "生成 STRM", "Emby 入库",
+      "检索", "转存", "整理", "生成 STRM", "资产交付",
     ]);
     expect(steps[0].className).toBe("done");
     expect(steps[1].className).toBe("current");
@@ -44,13 +44,75 @@ describe("任务详情", () => {
     expect(steps.every((step) => step.className === "done")).toBe(true);
   });
 
+  it("新交付策略把完成与播放端观察分开，历史记录保留原有语义", async () => {
+    const { container } = mountDetail({
+      id: "job-delivery", kind: "media_pipeline", module: "media", title: "交付测试",
+      state: "completed", completionPolicy: "asset_delivery_v1", pipelineState: "completed",
+      assetDeliveryStatus: "delivered", assetDeliveredAt: "2026-10-17T08:00:00Z",
+      presentationStatus: "pending", presentationReason: "等待播放端索引", events: [],
+    });
+    expect((await screen.findAllByText("资产已交付")).length).toBeGreaterThan(0);
+    expect(screen.getByText("待识别")).toBeInTheDocument();
+    expect(screen.getByText("等待播放端索引")).toBeInTheDocument();
+    expect([...container.querySelectorAll(".stepper li")].at(-1)?.textContent).toBe("资产交付");
+    expect(screen.queryByText("已入库")).toBeNull();
+
+    cleanup();
+    const legacy = render(<PipelineSteps current="completed" completionPolicy="legacy_emby" />);
+    expect([...legacy.container.querySelectorAll(".stepper li")].at(-1)?.textContent).toBe("历史入库");
+  });
+
+  it("未知完成策略明确待核对，不能回退成已入库", async () => {
+    const { container } = mountDetail({
+      id: "job-unknown", kind: "media_pipeline", module: "media", title: "未知策略",
+      state: "completed", completionPolicy: "future_policy", pipelineState: "completed", events: [],
+    });
+    expect((await screen.findAllByText("策略待核对")).length).toBeGreaterThan(0);
+    expect(screen.queryByText("已入库")).toBeNull();
+    expect([...container.querySelectorAll(".stepper li")].at(-1)?.textContent).toBe("策略待核对");
+  });
+
+  it("资产策略缺少交付回执时保持待核对，不把完成状态当成交付成功", async () => {
+    const { container } = mountDetail({
+      id: "job-delivery-pending", kind: "media_pipeline", module: "media", title: "待核对交付",
+      state: "completed", completionPolicy: "asset_delivery_v1", pipelineState: "completed",
+      assetDeliveryStatus: "pending", presentationStatus: "indexed", events: [],
+    });
+    expect((await screen.findAllByText("交付待核对")).length).toBeGreaterThan(0);
+    expect(screen.getByText("已识别")).toBeInTheDocument();
+    expect(screen.queryByText("资产已交付")).toBeNull();
+    expect([...container.querySelectorAll(".stepper li")].at(-1)?.textContent).toBe("交付待核对");
+    expect([...container.querySelectorAll(".stepper li")].at(-1)?.className).toBe("current");
+  });
+
+  it("交付维护暂停显示原因，并把重试说明为恢复", async () => {
+    mountDetail({
+      id: "job-held", kind: "media_pipeline", module: "media", title: "暂停交付",
+      state: "waiting_user", completionPolicy: "asset_delivery_v1", pipelineState: "pending_delivery",
+      deliveryHeld: true, deliveryHoldReason: "交付流程维护中，可在维护完成后恢复",
+      canRetry: true, canCancel: false, events: [],
+    });
+    expect((await screen.findAllByText("交付已暂停")).length).toBeGreaterThan(0);
+    expect(screen.getByText("交付流程维护中，可在维护完成后恢复")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "恢复交付" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "安全取消" })).toBeNull();
+  });
+
+  it("没有新策略字段的旧媒体完成任务仍显示已入库", async () => {
+    mountDetail({
+      id: "job-legacy", kind: "media_pipeline", module: "media", title: "旧任务",
+      state: "completed", pipelineState: "completed", events: [],
+    });
+    expect((await screen.findAllByText("已入库")).length).toBeGreaterThan(0);
+  });
+
   it("媒体任务的阶段名只由进度条来说，标题下面不再重复一遍", async () => {
     const { container } = mountDetail({
       id: "job-1", kind: "media_pipeline", module: "media", title: "测试剧集 S01E03",
       state: "running", stage: "transfer", pipelineState: "transferring",
       functionLabel: "媒体入库", events: [],
     });
-    await waitFor(() => expect(screen.getByText("媒体入库")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("功能：媒体入库")).toBeInTheDocument());
     expect(container.querySelector(".detail-hero strong")).toBeNull();
     expect(container.querySelectorAll(".stepper li")).toHaveLength(5);
   });
@@ -88,7 +150,7 @@ describe("任务详情", () => {
       completedAt: "2026-08-31T13:07:00+00:00",
     });
 
-    const link = await screen.findByRole("link", { name: "查看这段时间的日志" });
+    const link = await screen.findByRole("link", { name: "查看相关日志" });
     expect(link).toHaveAttribute(
       "href",
       "/jobs?view=logs&since=2026-08-31T13%3A00%3A00%2B00%3A00&until=2026-08-31T13%3A07%3A00%2B00%3A00",
@@ -103,7 +165,7 @@ describe("任务详情", () => {
       startedAt: "2026-08-31T13:00:00+00:00",
     });
 
-    const link = await screen.findByRole("link", { name: "查看这段时间的日志" });
+    const link = await screen.findByRole("link", { name: "查看相关日志" });
     expect(link.getAttribute("href")).not.toContain("until=");
   });
 
@@ -123,7 +185,7 @@ describe("任务详情", () => {
       functionLabel: "媒体入库", transferState: "submitted", transferType: "share",
       providerState: "pending", events: [],
     });
-    await waitFor(() => expect(screen.getByText("提交成功")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("转存详情 · 提交成功")).toBeInTheDocument());
     ["临时目录", "已等待", "下次检查", "共享季包", "未选择", "单集转存"].forEach((text) => {
       expect(screen.queryByText(text)).toBeNull();
     });

@@ -319,7 +319,7 @@ def test_v53_takes_the_old_failure_note_off_tasks_that_moved_on():
         [
             ("入库了", 177, "completed", "transfer",
              "share_unavailable_uncertain", "115 未明确确认分享内容", 1),
-            ("等 Emby", 175, "awaiting_emby", "transfer",
+            ("等 Emby", 175, "awaiting_delivery", "transfer",
              "share_unavailable_uncertain", "115 未明确确认分享内容", 1),
             ("真失败", 178, "failed", "transfer",
              "share_unavailable_uncertain", "115 未明确确认分享内容", 1),

@@ -1,3 +1,4 @@
+from app.episode_store import EpisodeCache
 import asyncio
 import json
 import sqlite3
@@ -25,7 +26,6 @@ from app.domain import (
 from app.pipeline_store import (
     SHARED_NOT_RECEIVABLE_WINDOW,
     PipelineStore,
-    SnapshotStore,
     iso,
     utcnow,
 )
@@ -207,7 +207,7 @@ def test_library_snapshot_status_does_not_claim_untracked_tv_is_complete():
 
 def test_snapshot_exposes_all_cached_episode_metadata(tmp_path):
     conn = database(tmp_path)
-    snapshots = SnapshotStore(conn)
+    snapshots = EpisodeCache(conn)
     snapshots.replace_tmdb_episodes(100, [
         {"season": 1, "episode": 1, "title": "已播出", "air_date": "2026-01-01", "aired": True},
         {"season": 1, "episode": 2, "title": "待播出", "air_date": "2026-08-01", "aired": False},
@@ -219,97 +219,8 @@ def test_snapshot_exposes_all_cached_episode_metadata(tmp_path):
     ]
 
 
-def test_media_page_read_status_agrees_with_library_status(tmp_path):
-    """CTE 与 ``library_status`` 是同一套判定的两份实现，用同一张表钉住。
-
-    它们分开写过一次，代价是 ``importing`` 那条分支只存在于 SQL 里：将夜卡在等
-    待资源上，媒体库说它「入库中」，而共享函数认为它「缺集」——货架上唯一一部真
-    缺集的剧，恰恰被完整度筛选漏掉了。
-    """
-
-    conn = database(tmp_path)
-    snapshots = SnapshotStore(conn)
-    repo = SubscriptionRepo(conn)
-    # 订阅只覆盖前两部：另外两部是货架上的大多数——没人替它数集数，可播出状态
-    # 照样分得出完结与追更中。
-    for index, (identifier, tmdb_id) in enumerate((("sub-1", 100), ("sub-2", 101))):
-        item = subscription(identifier)
-        item.update({"tmdb_id": tmdb_id, "start_episode": 1, "title": f"订阅剧 {index}"})
-        repo.add(item)
-    snapshots.replace_emby_snapshot("srv", [
-        {"library_id": "lib", "emby_item_id": f"e{tmdb_id}", "tmdb_id": tmdb_id,
-         "title": title, "kind": "tv"}
-        for tmdb_id, title in (
-            (100, "a 订阅缺集"), (101, "b 订阅追平"),
-            (102, "c 未订阅完结"), (103, "d 未订阅未知"),
-        )
-    ] + [
-        {"library_id": "lib", "emby_item_id": "e200", "tmdb_id": 200,
-         "title": "e 电影", "kind": "movie"},
-    ], [
-        {"library_id": "lib", "series_item_id": "e100", "emby_item_id": "ep1",
-         "tmdb_id": 100, "season": 1, "episode": 1},
-        {"library_id": "lib", "series_item_id": "e101", "emby_item_id": "ep2",
-         "tmdb_id": 101, "season": 1, "episode": 1},
-        {"library_id": "lib", "series_item_id": "e102", "emby_item_id": "ep3",
-         "tmdb_id": 102, "season": 1, "episode": 1},
-        {"library_id": "lib", "series_item_id": "e103", "emby_item_id": "ep4",
-         "tmdb_id": 103, "season": 1, "episode": 1},
-    ])
-    for tmdb_id, aired in ((100, [1, 2]), (101, [1])):
-        snapshots.replace_tmdb_episodes(tmdb_id, [
-            {"season": 1, "episode": episode, "aired": True} for episode in aired
-        ])
-    # 订阅缺集的那部已经完结了，缺集依然要压过完结。
-    snapshots.record_series_status(100, "Ended")
-    snapshots.record_series_status(101, "Returning Series")
-    snapshots.record_series_status(102, "Ended")
-
-    page = snapshots.media_page(limit=50)
-    by_title = {item["title"]: item for item in page["items"]}
-    assert by_title["a 订阅缺集"]["status"] == "partial"
-    assert by_title["b 订阅追平"]["status"] == "current_complete"
-    assert by_title["c 未订阅完结"]["status"] == "ended"
-    assert by_title["d 未订阅未知"]["status"] == "in_library"
-    assert by_title["e 电影"]["status"] == "complete"
-
-    for item in page["items"]:
-        expected = library_snapshot_status(
-            item["kind"],
-            {(1, index) for index in range(item["presentEpisodeCount"])},
-            (
-                {(1, index) for index in range(item["expectedEpisodeCount"])}
-                if item["expectedEpisodeCountKnown"] else None
-            ),
-            item["airingStatus"],
-        )
-        assert item["status"] == expected, item["title"]
-
-    ended = snapshots.media_page(status="ended", limit=50)
-    assert [item["title"] for item in ended["items"]] == ["c 未订阅完结"]
-    assert snapshots.media_page(status="partial", limit=50)["total"] == 1
 
 
-def test_series_status_refresh_targets_skip_the_fresh_and_the_unlisted(tmp_path):
-    conn = database(tmp_path)
-    snapshots = SnapshotStore(conn)
-    snapshots.replace_emby_snapshot("srv", [
-        {"library_id": "lib", "emby_item_id": "e1", "tmdb_id": 100,
-         "title": "待更新", "kind": "tv"},
-        {"library_id": "lib", "emby_item_id": "e2", "tmdb_id": 101,
-         "title": "刚更新过", "kind": "tv"},
-        {"library_id": "lib", "emby_item_id": "e3", "tmdb_id": 200,
-         "title": "电影", "kind": "movie"},
-    ], [])
-    snapshots.record_series_status(101, "Ended")
-    targets = snapshots.series_status_refresh_targets(timedelta(hours=12))
-    assert [item["tmdbId"] for item in targets] == [100]
-    # TMDB 查不到也要落一行，否则每一轮都会重新去问同一部剧。
-    snapshots.record_series_status(100, None)
-    assert snapshots.series_status_refresh_targets(timedelta(hours=12)) == []
-    assert snapshots.series_status(100) is None
-    assert snapshots.series_status(101) == "Ended"
-    assert snapshots.series_status(None) is None
 
 
 def test_pansou_uses_only_supported_post_contract_and_metadata():
@@ -573,7 +484,7 @@ def test_correcting_a_settled_task_does_not_restate_when_it_landed(tmp_path):
     task, _ = store.create_task(sub, 1, 3)
     conn.execute(
         "UPDATE pipeline_task SET state = ? WHERE id = ?",
-        (TaskState.AWAITING_EMBY.value, task["id"]),
+        (TaskState.AWAITING_DELIVERY.value, task["id"]),
     )
     conn.commit()
     store.transition(task["id"], TaskState.COMPLETED, "emby", "Emby 已确认入库")
@@ -1094,207 +1005,8 @@ def test_domain_helpers_and_state_classification_cover_edge_cases():
     assert series_ended("  ended ") and not series_ended(None)
 
 
-def test_pipeline_store_edge_paths_and_snapshot_keyset_pagination(tmp_path):
-    conn = database(tmp_path)
-    sub = subscription()
-    SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
-    task, _ = store.create_task(sub, 1, 3)
-
-    assert store.set_fields(task["id"])["id"] == task["id"]
-    with pytest.raises(ValueError, match="invalid task transition"):
-        store.transition(task["id"], TaskState.COMPLETED, "test", "非法跳转")
-    store.transition(task["id"], TaskState.SEARCHING, "search", "搜索")
-    with pytest.raises(ValueError, match="不能安全取消"):
-        store.cancel(task["id"])
-    store.fail(
-        task["id"], "search", "no_result", "无结果", True, TaskState.PENDING_SEARCH
-    )
-    assert [item["id"] for item in store.list_tasks(failure_stage="search")] == [
-        task["id"]
-    ]
-
-    assert store.link_health_for([]) == {}
-    store.cache_link_health([])
-    assert store.known_invalid_resources([]) == set()
-    expired_url = "https://115.com/s/expired-cache"
-    store.cache_link_health(
-        [
-            {
-                "url": expired_url,
-                "state": "bad",
-                "expires_at": iso(utcnow() - timedelta(days=31)),
-            }
-        ]
-    )
-    assert store.prune_link_health() == 1
-
-    candidate = store.replace_candidates(
-        task["id"], [{"title": "测试资源", "url": "https://115.com/s/test"}]
-    )[0]
-    with conn:
-        conn.execute(
-            """UPDATE resource_candidate
-               SET sources_json = '{', match_reasons_json = '{' WHERE id = ?""",
-            (candidate["id"],),
-        )
-    malformed = store.candidates(task["id"])[0]
-    assert malformed["sources"] == []
-    assert malformed["match_reasons"] == []
-    selected = store.select_candidate(task["id"], candidate["id"], force=True)
-    assert selected["state"] == TaskState.PENDING_TRANSFER.value
-    assert store.selected_candidate(task["id"])["transfer_url"] == candidate["url"]
-    assert store.known_invalid_resources([candidate["url"]]) == set()
-
-    store.save_pansou_runtime(healthy=1, last_checked_at=iso())
-    assert store.pansou_runtime()["healthy"] == 1
-    store.save_pansou_runtime(healthy=0)
-    assert store.pansou_runtime()["healthy"] == 0
-
-    snapshots = SnapshotStore(conn)
-    snapshots.replace_emby_snapshot(
-        "emby-1",
-        [
-            {
-                "id": "media-a",
-                "library_id": "lib-movie",
-                "library_name": "电影",
-                "emby_item_id": "emby-a",
-                "tmdb_id": 201,
-                "title": "阿尔法",
-                "kind": "movie",
-            },
-            {
-                "id": "media-b",
-                "library_id": "lib-tv",
-                "library_name": "剧集",
-                "emby_item_id": "emby-b",
-                "tmdb_id": 100,
-                "title": "测试剧集",
-                "kind": "tv",
-            },
-            {
-                "id": "media-c",
-                "library_id": "lib-movie",
-                "library_name": "电影",
-                "emby_item_id": "emby-c",
-                "tmdb_id": 202,
-                "title": "终章",
-                "kind": "movie",
-            },
-        ],
-        [
-            {
-                "id": "episode-1",
-                "library_id": "lib-tv",
-                "series_item_id": "emby-b",
-                "season_item_id": "season-1",
-                "emby_item_id": "emby-episode-1",
-                "tmdb_id": 100,
-                "season": 1,
-                "episode": 1,
-                "title": "第一集",
-            }
-        ],
-    )
-    assert len(snapshots.media()) == 3
-    first_page = snapshots.media_page(limit=1)
-    assert first_page["total"] == 3
-    assert first_page["nextCursor"]
-    second_page = snapshots.media_page(cursor=first_page["nextCursor"], limit=1)
-    assert second_page["items"][0]["id"] != first_page["items"][0]["id"]
-    assert snapshots.media_page(cursor="not-a-cursor", limit=100)["total"] == 3
-    assert snapshots.media_page(query="阿尔", kind="movie", library_id="lib-movie")[
-        "items"
-    ][0]["id"] == "media-a"
-    assert snapshots.media_page(status="complete")["total"] == 2
-    assert snapshots.media_by_tmdb(201)["id"] == "media-a"
-    assert snapshots.media_by_tmdb(100, "tv")["id"] == "media-b"
-    assert snapshots.media_item("emby-b")["id"] == "media-b"
-    library_tv = next(item for item in snapshots.media_page()["items"] if item["id"] == "media-b")
-    assert library_tv["expectedEpisodeCountKnown"] is False
-    assert library_tv["latestEpisodeSeason"] == 1
-    assert library_tv["latestEpisodeNumber"] == 1
-    assert library_tv["latestEpisodeSource"] == "emby"
-    assert snapshots.present_episodes(100) == {(1, 1)}
-    assert snapshots.episodes_for_item({"tmdb_id": 100})[0]["id"] == "episode-1"
-    assert snapshots.episodes_for_item(
-        {"tmdb_id": None, "emby_item_id": "emby-b"}
-    )[0]["id"] == "episode-1"
-
-    snapshots.replace_tmdb_episodes(
-        100,
-        [
-            {
-                "season": 1,
-                "episode": 1,
-                "title": "第一集",
-                "air_date": "2026-01-01",
-                "aired": True,
-            },
-            {
-                "season": 1,
-                "episode": 2,
-                "title": "第二集",
-                "air_date": "2026-08-01",
-                "aired": False,
-            },
-        ],
-    )
-    assert snapshots.aired_episodes(100) == {(1, 1)}
-    assert snapshots.tmdb_cache_fetched_at(100) is not None
-    assert snapshots.tmdb_season_fetched_at(100, 1) is not None
-    assert snapshots.tmdb_cache_fetched_at(999) is None
-    assert snapshots.tmdb_season_fetched_at(999, 1) is None
-    snapshots.replace_tmdb_episodes(
-        100,
-        [
-            {"season": 1, "episode": 181, "title": "第一季终", "aired": True},
-            {"season": 2, "episode": 16, "title": "第二季第十六集", "aired": True},
-            {"season": 2, "episode": 17, "title": "未播", "aired": False},
-        ],
-    )
-    latest_page_tv = next(item for item in snapshots.media_page()["items"] if item["id"] == "media-b")
-    assert latest_page_tv["latestEpisodeSeason"] == 2
-    assert latest_page_tv["latestEpisodeNumber"] == 16
-    assert latest_page_tv["latestEpisodeSource"] == "tmdb"
-    assert snapshots.latest_episode(100) == {"season": 2, "episode": 16, "source": "tmdb"}
 
 
-def test_snapshot_spots_an_episode_emby_named_after_its_own_file(tmp_path):
-    conn = database(tmp_path)
-    snapshots = SnapshotStore(conn)
-    def episode(number, title, name):
-        return {
-            "id": f"episode-{number}", "library_id": "lib-tv",
-            "series_item_id": "emby-b", "season_item_id": "season-1",
-            "emby_item_id": f"emby-episode-{number}", "tmdb_id": 100,
-            "season": 1, "episode": number, "title": title,
-            "path": f"/vol1/Media/剧集/某剧 (2024) {{tmdb-100}}/Season 1/{name}",
-        }
-    snapshots.replace_emby_snapshot(
-        "emby-1",
-        [{
-            "id": "media-b", "library_id": "lib-tv", "library_name": "剧集",
-            "emby_item_id": "emby-b", "tmdb_id": 100, "title": "某剧", "kind": "tv",
-        }],
-        [
-            # 真集名：和文件名毫无关系。
-            episode(1, "所有妖怪都得死", "某剧.2024.S01E01.第1集.2160p.strm"),
-            # 只去掉了扩展名的文件名——Emby 从没读过我们写在旁边的 NFO。
-            episode(2, "某剧.2024.S01E02.第2集.2160p", "某剧.2024.S01E02.第2集.2160p.strm"),
-            # 集名恰好是文件名的一部分，不是全部：仍算正常。
-            episode(3, "第3集", "某剧.2024.S01E03.第3集.strm"),
-        ],
-    )
-
-    assert snapshots.series_named_after_files([100]) == [
-        {"server_id": "emby-1", "item_id": "emby-b", "tmdb_id": 100},
-    ]
-    # 同一部剧多集中招只出一条，问的是别的剧或者什么都不问时一条都不出。
-    assert snapshots.series_named_after_files([999]) == []
-    assert snapshots.series_named_after_files([]) == []
-    conn.close()
 
 
 def test_import_trend_compares_two_equal_windows(tmp_path):

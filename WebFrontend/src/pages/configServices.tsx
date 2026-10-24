@@ -1,12 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, LogOut, Plus, QrCode, RefreshCw } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { Check, LogOut, Plus, QrCode } from "lucide-react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, patch, post } from "../api";
 import { ActionNotice, Dialog, Empty, ErrorState, Loading, MoreMenu, Status, SwitchField, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import type {
-  Drive, EmbyServer, LibraryMapping, Settings, ServerLibraryOption,
+  Drive, Settings,
 } from "../types";
 import { operationName } from "../uiLabels";
 
@@ -393,138 +393,6 @@ export function Drives() {
   );
 }
 
-export function Emby() {
-  const client = useQueryClient();
-  const action = useActionFeedback();
-  const confirmation = useConfirm();
-  const [adding, setAdding] = useState(false);
-  const [editing, setEditing] = useState<EmbyServer | null>(null);
-  const servers = useQuery({ queryKey: ["servers"], queryFn: () => api<EmbyServer[]>("/api/v1/servers") });
-  const configured = Boolean(servers.data?.length);
-  return (
-    <section className="panel">
-      <div className="panel-head">
-        <h2>Emby</h2>
-        <div className="button-row">
-          {/* 同步是运行动作，不是配置。全站只有「计划与维护」能触发它。 */}
-          <Link className="button-link" to="/maintenance"><RefreshCw size={16} />同步媒体库</Link>
-          <button className="primary" onClick={() => setAdding(true)}><Plus size={16} />添加 Emby</button>
-        </div>
-      </div>
-      {confirmation.element}
-      <ActionNotice feedback={action.feedback} />
-      {servers.isLoading ? <Loading /> : servers.error ? <ErrorState error={servers.error} /> : !configured ? <Empty hint={<>在 <Link to="/config?tab=network">网络与代理</Link> 里填好 Emby 地址，媒体库页才有数据。</>}>尚未配置 Emby</Empty> : (
-        <>
-          <div className="list">
-            {servers.data!.map((server) => (
-              <article className="list-row" key={server.id}>
-                <div><strong>{server.name}</strong><p>{server.url}</p></div>
-                <Status value={server.apiKeyConfigured ? "ok" : "warning"} label={server.apiKeyConfigured ? "凭证已配置" : "缺少 API Key"} />
-                {/* 删除和 115 那边一样收进溢出菜单，别和日常按钮并排。 */}
-                <MoreMenu label={`更多操作：${server.name}`} items={[{
-                  key: "edit",
-                  label: "编辑",
-                  disabled: action.busy,
-                  onSelect: () => setEditing(server),
-                }, {
-                  key: "delete",
-                  label: "删除",
-                  danger: true,
-                  disabled: action.busy,
-                  onSelect: () => confirmation.ask({
-                    title: "删除 Emby 服务器",
-                    message: `删除「${server.name}」会一并清除它的分类映射。`,
-                    confirmLabel: "确认删除",
-                    onConfirm: () => void action.run(async () => {
-                      const result = await api(`/api/v1/servers/${server.id}`, { method: "DELETE" });
-                      await client.invalidateQueries({ queryKey: ["servers"] });
-                      return result;
-                    }, "Emby 服务器已删除"),
-                  }),
-                }]} />
-              </article>
-            ))}
-          </div>
-          <MappingManager servers={servers.data!} />
-        </>
-      )}
-      {adding && (
-        <Dialog title="添加 Emby" initialFocus="input" onClose={() => setAdding(false)}>
-          <ServerForm onDone={() => { setAdding(false); void client.invalidateQueries({ queryKey: ["servers"] }); }} />
-        </Dialog>
-      )}
-      {editing && (
-        <Dialog title={`编辑 ${editing.name}`} initialFocus="input" onClose={() => setEditing(null)}>
-          <ServerForm server={editing} onDone={() => { setEditing(null); void client.invalidateQueries({ queryKey: ["servers"] }); }} />
-        </Dialog>
-      )}
-    </section>
-  );
-}
-
-const categories = ["电影", "剧集", "动漫", "综艺"];
-
-function MappingManager({ servers }: { servers: EmbyServer[] }) {
-  const action = useActionFeedback();
-  const client = useQueryClient();
-  const [serverId, setServerId] = useState("");
-  const [loadLibraries, setLoadLibraries] = useState(false);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  useEffect(() => {
-    if (!serverId && servers[0]?.id) setServerId(servers[0].id);
-  }, [serverId, servers]);
-  const mappings = useQuery({ queryKey: ["library-mappings"], queryFn: () => api<LibraryMapping[]>("/api/v1/library-mappings") });
-  const libraries = useQuery({
-    queryKey: ["server-libraries", serverId],
-    queryFn: () => api<ServerLibraryOption[]>(`/api/v1/servers/${serverId}/libraries`),
-    enabled: Boolean(serverId && loadLibraries),
-    retry: false,
-  });
-  const currentMappings = (mappings.data || []).filter((mapping) => mapping.serverId === serverId);
-  const save = (category: string, libraryId: string) => {
-    if (!serverId) return;
-    // libraryId 是历史遗留的兜底读取：ServerLibraryOption 只有 id，后端从不返回 libraryId。
-    const library = (libraries.data || []).find((item) => item.id === libraryId || (item as { libraryId?: string }).libraryId === libraryId);
-    setDrafts((current) => ({ ...current, [category]: libraryId }));
-    void action.run(async () => {
-      const result = libraryId
-        ? await api(`/api/v1/library-mappings/${encodeURIComponent(category)}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          // title / libraryName 同样是历史遗留的兜底读取，ServerLibraryOption 只有 name。
-          body: JSON.stringify({ serverId, libraryId, libraryName: library?.name || (library as { title?: string; libraryName?: string } | undefined)?.title || (library as { title?: string; libraryName?: string } | undefined)?.libraryName || libraryId }),
-        })
-        : await api(`/api/v1/library-mappings/${encodeURIComponent(category)}?serverId=${encodeURIComponent(serverId)}`, { method: "DELETE" });
-      await client.invalidateQueries({ queryKey: ["library-mappings"] });
-      return result;
-    }, libraryId ? `${category} 分类映射已保存` : `${category} 分类映射已清除`);
-  };
-  return (
-    <section className="mapping-panel">
-      <div className="panel-head"><h3>分类映射</h3></div>
-      <div className="button-row">
-        <select aria-label="映射服务器" value={serverId} onChange={(event) => { setServerId(event.target.value); setLoadLibraries(false); setDrafts({}); }}>
-          {servers.map((server) => <option key={server.id} value={server.id}>{server.name}</option>)}
-        </select>
-        <button disabled={!serverId || action.busy} onClick={() => setLoadLibraries(true)}>读取 Emby 媒体库</button>
-      </div>
-      {libraries.isLoading && <p className="muted">正在读取媒体库…</p>}
-      {libraries.error && <ActionNotice feedback={{ tone: "error", message: libraries.error instanceof Error ? libraries.error.message : "读取媒体库失败" }} />}
-      {/* 读取媒体库要打一次 Emby，所以是手动触发的；但在那之前也得看得见现在映射到哪，
-          否则这一栏在打开页面时完全是空的。 */}
-      <div className="form-grid">{categories.map((category) => {
-        const current = currentMappings.find((mapping) => mapping.category === category);
-        const value = drafts[category] ?? current?.libraryId ?? "";
-        if (!libraries.data) {
-          return <div className="readonly-field" key={category}><span>{category}</span><strong className={current ? "" : "text-warning"}>{current?.libraryName || current?.libraryId || "未映射"}</strong></div>;
-        }
-        return <label key={category}>{category}<select value={value} onChange={(event) => save(category, event.target.value)}><option value="">未映射</option>{libraries.data.map((library) => <option key={library.id} value={library.id}>{library.name}</option>)}</select></label>;
-      })}</div>
-      <ActionNotice feedback={action.feedback} />
-    </section>
-  );
-}
-
 export function Pansou() {
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => api<Settings>("/api/v1/settings") });
   const action = useActionFeedback();
@@ -537,7 +405,7 @@ export function Pansou() {
   return (
     <section className="panel narrow">
       <div className="panel-head"><h2>PanSou</h2><button disabled={action.busy || !address.trim()} onClick={() => void action.run(() => post("/api/v1/settings/test/pansou", { pansouAPIAddress: address.trim() }), "连接正常")}><Check size={16} />测试</button></div>
-      <form className="stack-form" onSubmit={(event) => { event.preventDefault(); void action.run(async () => { const result = await patch("/api/v1/settings", { pansouAPIAddress: address.trim(), pansouToken: token }); setToken(""); await settings.refetch(); return result; }, "已保存"); }}>
+      <form className="stack-form" onSubmit={(event) => { event.preventDefault(); void action.run(async () => { const result = await patch("/api/v1/settings", { pansouAPIAddress: address.trim(), pansouToken: token }); setToken(""); await settings.refetch(); return result; }, "已保存", { commitDraft: true }); }}>
         <label>服务地址<input value={address} onChange={(event) => setAddress(event.target.value)} /></label>
         <label>Bearer Token<input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder={settings.data?.pansouTokenConfigured ? "留空保留" : "可留空"} /></label>
         <div className="button-row">
@@ -596,7 +464,7 @@ export function TelegramAccount() {
         </div>
         {account.isLoading ? <Loading /> : account.error ? <ErrorState error={account.error} /> : authorized ? (
           <div className="detail-stack">
-            <p className="form-hint">这个账号只用来读频道里的分享链接，不会发消息。频道列表在「资源频道」里维护。</p>
+            <p className="form-hint">仅读取频道资源链接，不发送消息；频道在「资源频道」管理。</p>
             <div className="button-row">
               <button className="danger" disabled={action.busy} onClick={() => void action.run(async () => {
                 const result = await post("/api/v1/telegram/auth/logout");
@@ -629,7 +497,12 @@ export function TelegramChannels() {
   const action = useActionFeedback();
   const confirmation = useConfirm();
   const { account, authorized } = useTelegramAccount();
-  const channels = useQuery({ queryKey: ["telegram-channels"], queryFn: () => api<TelegramChannel[]>("/api/v1/telegram/channels"), enabled: authorized });
+  const channels = useQuery({
+    queryKey: ["telegram-channels"],
+    queryFn: () => api<TelegramChannel[]>("/api/v1/telegram/channels"),
+    enabled: authorized,
+    refetchInterval: () => document.hidden ? false : 30_000,
+  });
   const recentIndex = useQuery({ queryKey: ["telegram-recent-index"], queryFn: () => api<TelegramRecentIndexStatus>("/api/v1/telegram/index/status"), enabled: authorized, refetchInterval: (query) => jobStatusInterval(query.state.data?.state) });
   const accessCodeBackfill = useQuery({ queryKey: ["telegram-access-codes"], queryFn: () => api<TelegramAccessCodeBackfillStatus>("/api/v1/telegram/access-codes/status"), enabled: authorized, refetchInterval: (query) => jobStatusInterval(query.state.data?.state) });
   const accessCodeReconcile = useQuery({ queryKey: ["telegram-access-code-reconcile"], queryFn: () => api<TelegramAccessCodeReconcileStatus>("/api/v1/telegram/access-codes/reconcile/status"), enabled: authorized, refetchInterval: (query) => jobStatusInterval(query.state.data?.state) });
@@ -678,7 +551,7 @@ export function TelegramChannels() {
           </p>
         )}
         {!authorized ? (
-          <Empty hint={<>频道要用 Telegram 账号去读，先在 <Link to="/config?tab=telegram">Telegram 账号</Link> 里扫码登录。</>}>请先登录</Empty>
+          <Empty hint={<>先在 <Link to="/config?tab=telegram">Telegram 账号</Link> 扫码登录。</>}>请先登录</Empty>
         ) : !channels.data?.length ? (
           <Empty hint="添加频道后，系统会索引里面的分享链接，作为检索资源的补充来源。">还没有频道</Empty>
         ) : (
@@ -773,7 +646,7 @@ export function TelegramChannels() {
                   <div><dt>按钮命中</dt><dd>{countLabel(diagnostics.buttonLinkCount)}</dd></div>
                   <div><dt>未解析 115 引用</dt><dd>{countLabel(diagnostics.unresolved115Count)}</dd></div>
                 </dl>
-                <p className="form-hint">前三项是链接在消息里的出处，去重之前分别计数，同一条链接可能被算进多项，加起来会大于链接总数。末项是提到了 115 但取不出分享链接的地址。</p>
+                <p className="form-hint">同一链接可计入多个来源，合计可能超过总数；未解析项为无法提取分享链接的 115 地址。</p>
               </details>
             )}
           </div>
@@ -816,7 +689,7 @@ function ChannelForm({ onDone }: { onDone: () => void }) {
             const result = await post("/api/v1/telegram/channels", { raw, trustScore: 50 });
             onDone();
             return result;
-          }, "频道已保存")}>确认保存可用频道</button>
+          }, "频道已保存", { commitDraft: true })}>确认保存可用频道</button>
         </div>
       )}
       <ActionNotice feedback={action.feedback} />
@@ -831,16 +704,24 @@ function DriveForm({ onDone }: { onDone: () => void }) {
   const [qr, setQr] = useState<Pan115QrToken | null>(null);
   const [status, setStatus] = useState("");
   const [qrImageError, setQrImageError] = useState("");
+  const completed = useRef(onDone);
+  useEffect(() => { completed.current = onDone; }, [onDone]);
   useEffect(() => {
     if (!qr) return;
     let stopped = false;
     let exchanged = false;
+    let timer: number | undefined;
     const poll = async () => {
       const query = `uid=${encodeURIComponent(qr.uid)}&time=${encodeURIComponent(qr.time)}&sign=${encodeURIComponent(qr.sign)}&app=${encodeURIComponent(qr.app || loginApp)}`;
       try {
         const state = await api<Pan115QrStatus>(`/api/v1/drives/115/qrcode/status?${query}`);
         if (stopped) return;
         setStatus(state.message || qrStatusLabel(state.status));
+        if (state.status === "expired" || state.status === "failed") {
+          stopped = true;
+          setQr(null);
+          return;
+        }
         if (state.status === "confirmed" && !exchanged) {
           exchanged = true;
           const result = await post<Pan115QrCookieResult>("/api/v1/drives/115/qrcode/cookie", {
@@ -854,17 +735,22 @@ function DriveForm({ onDone }: { onDone: () => void }) {
           if (!stopped) {
             setStatus(result.message || "账号已添加");
             setQr(null);
-            onDone();
+            stopped = true;
+            completed.current();
           }
         }
       } catch (reason) {
-        if (!stopped) setStatus(reason instanceof Error ? reason.message : "扫码状态查询失败");
+        if (!stopped) {
+          setStatus(reason instanceof Error ? reason.message : "扫码状态查询失败");
+          if (exchanged) { stopped = true; setQr(null); }
+        }
+      } finally {
+        if (!stopped) timer = window.setTimeout(() => void poll(), 3000);
       }
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 3000);
-    return () => { stopped = true; window.clearInterval(timer); };
-  }, [qr, loginApp, name, onDone]);
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [qr, loginApp, name]);
   const start = () => void action.run(async () => {
     const token = await api<Pan115QrToken>(`/api/v1/drives/115/qrcode/token?app=${encodeURIComponent(loginApp)}`);
     setQrImageError(""); setQr(token); setStatus("请使用 115 App 扫码并确认");
@@ -884,7 +770,7 @@ function DriveForm({ onDone }: { onDone: () => void }) {
         <button type="button" disabled={action.busy || Boolean(qr)} onClick={start}><QrCode size={16} />扫码登录</button>
         {qrUrl && (
           <div className="qr-login">
-            <img src={qrUrl} alt="115 登录二维码" onError={() => setQrImageError("二维码加载失败，请重新生成")} onLoad={() => setQrImageError("")} />
+            <img src={qrUrl} alt="115 登录二维码" onError={() => { setQr(null); setStatus("二维码加载失败，请重新生成"); }} onLoad={() => setQrImageError("")} />
             <span className="muted">{status}</span>
             {qrImageError && <span className="error-text">{qrImageError}</span>}
           </div>
@@ -915,7 +801,7 @@ function TransferTestForm({ drive }: { drive: Drive }) {
     >
       <label>分享 / ed2k / magnet 链接<input value={shareUrl} onChange={(event) => setShareUrl(event.target.value)} placeholder="https://115.com/s/… 、ed2k://… 或 magnet:?…" /></label>
       <label>目标目录 ID<input inputMode="numeric" value={targetCid} onChange={(event) => setTargetCid(event.target.value)} placeholder="115 中已存在的目录 ID" /></label>
-      <p className="form-hint">会向 115 提交一次真实任务，失败不自动重试；只用来确认账号能不能转存。</p>
+      <p className="form-hint">向 115 提交一次真实测试任务，失败不自动重试。</p>
       <button className="primary" disabled={action.busy || !ready}>提交测试</button>
       <ActionNotice feedback={action.feedback} />
     </form>
@@ -928,16 +814,24 @@ function DriveCredentialForm({ drive, onDone }: { drive: Drive; onDone: () => vo
   const [qr, setQr] = useState<Pan115QrToken | null>(null);
   const [status, setStatus] = useState("");
   const [qrImageError, setQrImageError] = useState("");
+  const completed = useRef(onDone);
+  useEffect(() => { completed.current = onDone; }, [onDone]);
   useEffect(() => {
     if (!qr) return;
     let stopped = false;
     let exchanged = false;
+    let timer: number | undefined;
     const poll = async () => {
       const query = `uid=${encodeURIComponent(qr.uid)}&time=${encodeURIComponent(qr.time)}&sign=${encodeURIComponent(qr.sign)}&app=${encodeURIComponent(qr.app || loginApp)}`;
       try {
         const state = await api<Pan115QrStatus>(`/api/v1/drives/115/qrcode/status?${query}`);
         if (stopped) return;
         setStatus(state.message || qrStatusLabel(state.status));
+        if (state.status === "expired" || state.status === "failed") {
+          stopped = true;
+          setQr(null);
+          return;
+        }
         if (state.status === "confirmed" && !exchanged) {
           exchanged = true;
           const result = await post<Pan115QrCookieResult>("/api/v1/drives/115/qrcode/cookie", {
@@ -948,16 +842,20 @@ function DriveCredentialForm({ drive, onDone }: { drive: Drive; onDone: () => vo
             time: qr.time,
             sign: qr.sign,
           });
-          if (!stopped) { setStatus(result.message || "Cookie 已更新，请重新检查能力"); setQr(null); onDone(); }
+          if (!stopped) { setStatus(result.message || "Cookie 已更新，请重新检查能力"); setQr(null); stopped = true; completed.current(); }
         }
       } catch (reason) {
-        if (!stopped) setStatus(reason instanceof Error ? reason.message : "扫码状态查询失败");
+        if (!stopped) {
+          setStatus(reason instanceof Error ? reason.message : "扫码状态查询失败");
+          if (exchanged) { stopped = true; setQr(null); }
+        }
+      } finally {
+        if (!stopped) timer = window.setTimeout(() => void poll(), 3000);
       }
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 3000);
-    return () => { stopped = true; window.clearInterval(timer); };
-  }, [drive.id, drive.name, loginApp, onDone, qr]);
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [drive.id, drive.name, loginApp, qr]);
   const start = () => void action.run(async () => {
     const token = await api<Pan115QrToken>(`/api/v1/drives/115/qrcode/token?app=${encodeURIComponent(loginApp)}`);
     setQrImageError(""); setQr(token); setStatus("请使用 115 App 扫码并确认");
@@ -972,7 +870,7 @@ function DriveCredentialForm({ drive, onDone }: { drive: Drive; onDone: () => vo
       <button type="button" disabled={action.busy || Boolean(qr)} onClick={start}>重新扫码</button>
       {qrUrl && (
         <div className="qr-login">
-          <img src={qrUrl} alt={`${drive.name} 登录二维码`} onError={() => setQrImageError("二维码加载失败，请重新生成")} onLoad={() => setQrImageError("")} />
+          <img src={qrUrl} alt={`${drive.name} 登录二维码`} onError={() => { setQr(null); setStatus("二维码加载失败，请重新生成"); }} onLoad={() => setQrImageError("")} />
           <span className="muted">{status}</span>
           {qrImageError && <span className="error-text">{qrImageError}</span>}
         </div>
@@ -983,41 +881,6 @@ function DriveCredentialForm({ drive, onDone }: { drive: Drive; onDone: () => vo
   );
 }
 
-function ServerForm({ server, onDone }: { server?: EmbyServer; onDone: () => void }) {
-  const action = useActionFeedback();
-  const editing = Boolean(server);
-  const [name, setName] = useState(server?.name || "家庭 Emby");
-  const [url, setUrl] = useState(server?.url || "");
-  // 改地址是最常见的编辑理由（比如换成容器内可达的宿主机地址），不该为此
-  // 逼用户重新翻一遍 Emby 的 API Key。留空即沿用已存的那份。
-  const [apiKey, setApiKey] = useState("");
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    void action.run(async () => {
-      const result = server
-        ? await api(`/api/v1/servers/${server.id}`, {
-            method: "PUT",
-            body: JSON.stringify(apiKey ? { name, url, apiKey } : { name, url }),
-          })
-        : await post("/api/v1/servers", { name, kind: "emby", url, apiKey, isDefault: true, redirectPort: 11580 });
-      setApiKey("");
-      onDone();
-      return result;
-    }, editing ? "已保存" : "已添加");
-  };
-  return (
-    <>
-      <form className="stack-form" onSubmit={submit}>
-        <label>名称<input value={name} onChange={(event) => setName(event.target.value)} /></label>
-        <label>服务器地址<input type="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="http://192.168.0.4:8096" /></label>
-        <label>API Key<input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={editing ? "留空表示不修改" : ""} /></label>
-        <p className="form-hint">保存前会先连一次，连不上不会写入。容器内请填宿主机地址，例如 http://172.17.0.1:8096。</p>
-        <button className="primary" disabled={action.busy || !url || (!editing && !apiKey)}>{editing ? "验证并保存" : "验证并添加"}</button>
-      </form>
-      <ActionNotice feedback={action.feedback} />
-    </>
-  );
-}
 
 function TelegramCredentials({ onDone }: { onDone: () => void | Promise<void> }) {
   const action = useActionFeedback();
@@ -1032,7 +895,7 @@ function TelegramCredentials({ onDone }: { onDone: () => void | Promise<void> })
         setApiHash("");
         await onDone();
         return result;
-      }, "已保存");
+      }, "已保存", { commitDraft: true });
     }}>
       <label>Telegram API ID<input inputMode="numeric" value={apiId} onChange={(event) => setApiId(event.target.value)} /></label>
       <label>Telegram API Hash<input type="password" value={apiHash} onChange={(event) => setApiHash(event.target.value)} /></label>
@@ -1053,7 +916,7 @@ function TwoFactor({ onDone }: { onDone: () => void | Promise<void> }) {
         setPassword("");
         await onDone();
         return result;
-      }, "Telegram 账号已登录");
+      }, "Telegram 账号已登录", { commitDraft: true });
     }}>
       <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Telegram 两步验证密码" />
       <button disabled={action.busy || !password}>提交 2FA</button>
@@ -1092,7 +955,7 @@ export function TelegramBot() {
           setToken("");
           await settings.refetch();
           return result;
-        }, "已保存");
+        }, "已保存", { commitDraft: true });
       }}>
         <label>Bot Token<input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder={settings.data?.tgBotTokenConfigured ? "留空保留" : "输入 Token"} /></label>
         <label>Chat ID<input value={chat} onChange={(event) => setChat(event.target.value)} /></label>

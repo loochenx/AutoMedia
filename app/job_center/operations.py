@@ -1,9 +1,5 @@
 """可触发作业的目录表。
 
-「能触发一次的作业」此前散在三个地方：4 条定时计划走 automation_schedule，
-5 个维护作业各有一条 /system/... 端点，3 个 Telegram 动作各有一条
-/telegram/... 端点。同一件事（同步 Emby）三个入口、两条 API、三种叫法。
-
 这里把它们收成一张表。表里每一条回答两个问题：怎么把它排进队列
 （``enqueue``），以及怎么在 job_run 里回查它上一次跑成什么样
 （``kind`` / ``mode`` / ``target_id`` 三元组）。
@@ -41,12 +37,8 @@ class Operation:
 
 OPERATIONS: Tuple[Operation, ...] = (
     Operation(
-        id="emby.sync", group="media", schedulable=True,
-        kind="emby_sync", mode="force", target_id="all",
-    ),
-    Operation(
         id="subscription.reconcile", group="media", schedulable=True,
-        kind="subscription_reconcile", mode="with_emby", target_id="all",
+        kind="subscription_reconcile", mode="reconcile", target_id="all",
     ),
     Operation(
         id="resource.refresh", group="resources", schedulable=True,

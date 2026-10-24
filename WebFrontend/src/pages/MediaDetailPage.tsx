@@ -31,15 +31,28 @@ export function MediaDetailPage() {
       <PageHeader title={media.title || "媒体详情"} />
       <ActionNotice feedback={action.feedback} />
       <div className="detail-stack">
-        <p>{media.overview || "暂无简介"}</p>
-        <dl className="detail-grid">
-          <dt>媒体库</dt><dd>{media.libraryName || "—"}</dd>
-          <dt>年份</dt><dd>{media.productionYear || "—"}</dd>
-          <dt>时长</dt><dd>{media.runtimeMinutes ? `${media.runtimeMinutes} 分钟` : "—"}</dd>
-          <dt>状态</dt><dd>{mediaStatus(media)}</dd>
-          {media.kind === "tv" && <><dt>进度</dt><dd>{episodeProgress(media)}</dd></>}
-          {media.kind === "tv" && <><dt>追更</dt><dd>{media.subscriptionTracked ? "已订阅" : "未订阅"}</dd></>}
-        </dl>
+        <section className="media-overview" aria-label="媒体概况">
+          <Status value={media.status || "in_library"} label={mediaStatus(media)} />
+          {media.kind === "tv" && <strong>{episodeProgress(media)}</strong>}
+          <p>{media.overview || "暂无简介"}</p>
+        </section>
+        {media.kind === "tv" && (
+          <section className="media-episodes">
+            <div className="section-head">
+              <h2>每集状态</h2>
+              <span className="muted">{media.subscriptionTracked ? "已订阅追更" : "未订阅追更"}</span>
+            </div>
+            <div className="episode-grid">
+              {(media.episodes || []).map((episode) => (
+                <div className="episode" key={`${episode.season}-${episode.episode}`}>
+                  <strong>S{String(episode.season).padStart(2, "0")}E{String(episode.episode).padStart(2, "0")}</strong>
+                  <span>{episode.title || "未命名"}</span>
+                  <Status value={episode.status} label={episodeStatusLabel(episode.status)} />
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
         <div className="button-row">
           {media.kind === "tv" && !media.subscriptionTracked && media.tmdbId && (
             <button
@@ -67,16 +80,14 @@ export function MediaDetailPage() {
             </button>
           )}
         </div>
-        <h3>每集状态</h3>
-        <div className="episode-grid">
-          {(media.episodes || []).map((episode) => (
-            <div className="episode" key={`${episode.season}-${episode.episode}`}>
-              <strong>S{String(episode.season).padStart(2, "0")}E{String(episode.episode).padStart(2, "0")}</strong>
-              <span>{episode.title || "未命名"}</span>
-              <Status value={episode.status} label={episodeStatusLabel(episode.status)} />
-            </div>
-          ))}
-        </div>
+        <details className="secondary-details media-technical-details">
+          <summary>媒体信息</summary>
+          <dl className="detail-grid">
+            <dt>媒体分类</dt><dd>{media.libraryName || "—"}</dd>
+            <dt>年份</dt><dd>{media.productionYear || "—"}</dd>
+            <dt>时长</dt><dd>{media.runtimeMinutes ? `${media.runtimeMinutes} 分钟` : "—"}</dd>
+          </dl>
+        </details>
       </div>
     </>
   );

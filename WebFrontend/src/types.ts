@@ -1,173 +1,31 @@
-export type JobState =
-  | "queued"
-  | "running"
-  | "waiting_user"
-  // 等着资源入库，不是等着人。见 job_center/constants.py 的 PIPELINE_STATE_SQL。
-  | "waiting_resource"
-  | "waiting_retry"
-  | "succeeded"
-  // Media pipeline rows keep their own vocabulary through the job read model.
-  | "completed"
-  | "adopted"
-  | "failed"
-  | "cancelled";
+import type { components } from "./generated/api";
 
-export type JobFunction =
-  | "search"
-  | "transfer"
-  | "organize"
-  | "strm"
-  | "emby"
-  | "sync"
-  | "system";
+export type JobState = components["schemas"]["JobSummary"]["state"];
 
-export interface JobSummary {
-  id: string;
-  module: "media" | "resources" | "sync" | "system";
-  function?: JobFunction;
-  functionLabel?: string;
-  kind: string;
-  title: string;
-  source: string;
-  state: JobState;
-  stage?: string;
-  progress?: {
-    type: "none" | "count" | "steps" | "indeterminate";
-    current: number;
-    total?: number;
-    percent?: number;
-    unit?: string;
-  };
-  createdAt: string;
-  startedAt?: string | null;
-  updatedAt: string;
-  completedAt?: string | null;
-  nextRunAt?: string | null;
-  canRetry: boolean;
-  canCancel: boolean;
-  cancelRequested: boolean;
-  error?: { code?: string; message?: string };
-  subscriptionId?: string;
-  season?: number;
-  episode?: number;
-  domainTaskId?: string;
-  pipelineState?: string | null;
-  canSelectCandidate?: boolean;
-  transferState?: string;
-  providerState?: string;
-  providerCode?: string | null;
-  providerReceiveId?: string | null;
-  providerProgress?: number | null;
-  providerMessage?: string | null;
-  targetDir?: string;
-  elapsedSeconds?: number | null;
-  nextCheckAt?: string | null;
-  lastReceiveCheckedAt?: string | null;
-  receiveCheckCount?: number;
-  unconfirmedChecks?: number;
-  sharedTransfer?: boolean;
-  relatedEpisodeCount?: number;
-  canResubmit?: boolean;
-  shareUrl?: string | null;
-  transferUrl?: string | null;
-  accessCode?: string | null;
-  accessCodeState?: "configured" | "missing" | "needs_review" | "source_unavailable" | string;
-  accessCodeReviewRequired?: boolean;
-  resourceId?: string | null;
-  transferType?: "share" | "ed2k" | "magnet" | string;
-  transferLabel?: string;
-}
+export type JobFunction = NonNullable<components["schemas"]["JobSummary"]["function"]>;
+
+export type JobSummary = components["schemas"]["JobSummary"];
 
 /**
  * 任务详情页的时间线：系统作业事件与媒体流程事件共用一套字段，各自只填自己
  * 有的那部分（见 job_center/read_model.py 的 _event_item / _media_detail）。
  */
-export interface JobEvent {
-  id: string;
-  stage?: string | null;
-  fromState?: string | null;
-  toState?: string | null;
-  detail?: string | null;
-  progressCurrent?: number | null;
-  progressTotal?: number | null;
-  shareUrl?: string | null;
-  accessCode?: string | null;
-  resourceId?: string | null;
-  shareHash?: string | null;
-  createdAt: string;
-}
+export type JobEvent = components["schemas"]["JobEvent"];
 
 /** 任务详情页的子任务/关联任务一行：只够列出来跳转，不带各自的完整状态。 */
-export interface JobRelation {
-  type: string;
-  id: string;
-  title: string;
-  relation: string;
-}
+export type JobRelation = components["schemas"]["JobRelation"];
 
-export interface JobDetail extends JobSummary {
-  events: JobEvent[];
-  children: JobRelation[];
-  relatedTasks: JobRelation[];
-}
+export type JobDetail = components["schemas"]["JobDetail"];
 
 /**
  * 一条订阅在列表里的样子。后端 /api/v1/subscriptions 把 subscription 表整行
  * to_camel 之后再补四个算出来的字段，所以这里是「表里的列 + 四个统计」，不是
  * 详情页那份（详情另带 tasks / episodes）。
  */
-export interface SubscriptionListItem {
-  id: string;
-  title: string;
-  tmdbId: number;
-  kind: "movie" | "tv";
-  season?: number | null;
-  enabled: boolean;
-  createdAt: string;
-  archivedAt?: string | null;
-  originalTitle?: string | null;
-  aliases?: string | null;
-  category?: string | null;
-  quality?: string | null;
-  resolution?: string | null;
-  bestVersion?: boolean;
-  startEpisode?: number | null;
-  posterPath?: string | null;
-  posterURL?: string | null;
-  releaseDate?: string | null;
-  firstAirDate?: string | null;
-  lastReconciledAt?: string | null;
-  // library_status 的取值，见 app/domain.py。
-  status?: "not_in_library" | "partial" | "complete" | "ended" | "current_complete" | string;
-  taskCount: number;
-  activeTaskCount: number;
-}
+export type SubscriptionListItem = components["schemas"]["SubscriptionListItem"];
 
 /** 一集在页面上的样子：TMDB 说它存在，加上流程任务给它的当前状态。 */
-export interface SubscriptionEpisode {
-  season: number;
-  episode: number;
-  title?: string | null;
-  /** 这一集在资源里写成什么样。一集可以落在好几条对照里，也可以一条都没有。 */
-  aliases?: { season: number; episode: number }[];
-  airDate?: string | null;
-  aired: boolean;
-  /** 没有任务时是 completed / not_in_library / not_aired，有任务时就是任务状态。 */
-  status: string;
-  taskId?: string | null;
-  pipelineState?: string | null;
-  function?: string | null;
-  functionLabel?: string | null;
-  failureStage?: string | null;
-  retryable: boolean;
-  canRetry: boolean;
-  canCancel: boolean;
-  canSelectCandidate: boolean;
-  canResearch: boolean;
-  /** 转存回来一个文件也对不上时，由人指认包里的哪个文件是这一集。 */
-  canConfirmFile: boolean;
-  failure?: { code?: string | null; message?: string | null } | null;
-}
+export type SubscriptionEpisode = components["schemas"]["SubscriptionEpisode"];
 
 /** TMDB 上同一部剧的另一个条目：重剪版、年番、续作，或者干脆是条重复。 */
 /** 一个 TMDB 条目的季集结构：共几季、每季多少集。 */
@@ -255,56 +113,31 @@ export interface TransferFile {
   size: number;
 }
 
-export interface SubscriptionDetail extends SubscriptionListItem {
-  episodes: SubscriptionEpisode[];
-  tasks: Array<Record<string, unknown>>;
-  prewarm?: Record<string, unknown> | null;
-  /** subscription_resource_refresh 那一行；从没刷新过时后端给的是空对象。 */
-  resourceRefresh?: {
-    lastEvaluatedAt?: string | null;
-    lastStartedAt?: string | null;
-    lastCompletedAt?: string | null;
-    lastResult?: string | null;
-    lastSkipReason?: string | null;
-    nextEligibleAt?: string | null;
-    lastJobId?: string | null;
-    lastErrorCode?: string | null;
-  } | null;
-}
+export type SubscriptionDetail = components["schemas"]["SubscriptionDetail"];
 
 /** /api/v1/jobs/summary 的读模型：按 module 和按功能各聚合一份。 */
-export interface JobCounts {
-  queued: number;
-  running: number;
-  waitingUser: number;
-  waitingResource: number;
-  waitingRetry: number;
-  failed: number;
-  succeeded: number;
-  cancelled: number;
-}
+export type JobCounts = components["schemas"]["JobCounts"];
 
 /** 一个功能队列此刻的排队情况，见 job_center/read_model.py 的 queue_summary()。 */
-export interface JobQueueBucket {
-  queued: number;
-  running: number;
-  oldestWaitSeconds: number;
-}
+export type JobQueueBucket = components["schemas"]["JobQueueBucket"];
 
-export interface JobSummaryResponse {
-  modules?: Partial<Record<"media" | "resources" | "sync" | "system", Partial<JobCounts>>>;
-  functions?: Record<string, Partial<JobCounts>>;
-  queue?: Record<string, JobQueueBucket>;
-  attentionCount?: number;
-  clearableCount?: number;
-  clearableFailedCount?: number;
-}
+export type JobSummaryResponse = components["schemas"]["JobSummaryResponse"];
 
 /** 首页读模型。后端比前端新一个版本时，多出来的字段这里看不见也不会坏。 */
 export interface DashboardResponse {
+  /** 后端按完成时间排序的真实入库任务；缺字段时前端只展示已有事实。 */
+  recentImported?: Array<{
+    id?: string;
+    title?: string;
+    season?: number | null;
+    episode?: number | null;
+    completedAt?: string | null;
+    updatedAt?: string | null;
+    state?: string;
+  }>;
   stats?: {
     subscriptions?: number;
-    libraryItems?: number;
+    libraryItems?: number | null;
     activeTasks?: number;
     completedTasks?: number;
     failedTasks?: number;
@@ -320,6 +153,7 @@ export interface DashboardResponse {
     notCheckableCount?: number;
   };
   connections?: {
+    inventory?: { source: "filesystem"; rootId?: string; state?: string };
     pansou?: {
       configured?: boolean;
       resourceRefresh?: {
@@ -481,9 +315,9 @@ export interface ResourceDetail extends ResourceListItem {
  * GET /api/v1/settings 的整份读模型，见 app/routes/settings.py 的 settings()。
  */
 export interface Settings {
+  inventory?: { source: "filesystem"; rootId?: string; bindingVersion?: number };
   tmdbAPIKeyConfigured: boolean;
   redirectBaseURL: string;
-  embyBaseURL: string;
   tmdbAPIBaseURL: string;
   tmdbAPIBaseURLChoices: string[];
   tmdbUseProxy: boolean;
@@ -495,7 +329,6 @@ export interface Settings {
   tempDir: string;
   targetDir: string;
   localMediaRoot: string;
-  scrapeMode: string;
   enableTgNotify: boolean;
   enableTgIntake: boolean;
   tgBotTokenConfigured: boolean;
@@ -544,44 +377,19 @@ export interface Drive {
   capabilityErrorCode?: string | null;
 }
 
-/** 一台 Emby 服务器，见 app/routes/integrations.py 的 GET /servers。 */
-export interface EmbyServer {
-  id: string;
-  name: string;
-  kind: string;
-  url: string;
-  redirectPort: number;
-  isDefault: boolean;
-  createdAt: string;
-  apiKeyConfigured: boolean;
-}
-
-/** 某台 Emby 服务器下可选的媒体库，见 app/services/emby.py 的 MediaLibrary.to_dict()。 */
-export interface ServerLibraryOption {
-  id: string;
-  name: string;
-  kind: string;
-}
-
-/** 分类 → Emby 媒体库的映射，见 app/pipeline_store.py 的 mappings()。 */
-export interface LibraryMapping {
-  serverId: string;
-  category: string;
-  libraryId: string;
-  libraryName: string;
-  localRoot: string;
-}
-
 /**
- * 媒体库一行，见 app/pipeline_store.py 的 media_page()：emby_media_snapshot 原始列
+ * 媒体库一行，见 app/pipeline_store.py 的 media_page()：本地资产索引
  * 加上一批按订阅、任务、TMDB 缓存实时算出来的统计字段。
  */
 export interface LibraryItem {
   id: string;
-  serverId: string;
+  serverId: string | null;
   libraryId: string;
   libraryName?: string | null;
-  embyItemId: string;
+  source?: "filesystem";
+  rootId?: string;
+  assetId?: string;
+  assetVersionId?: string;
   tmdbId?: number | null;
   title: string;
   kind: string;
@@ -602,10 +410,10 @@ export interface LibraryItem {
   airingStatus?: string | null;
   latestEpisodeSeason?: number | null;
   latestEpisodeNumber?: number | null;
-  latestEpisodeSource?: "tmdb" | "emby" | null;
+  latestEpisodeSource?: "tmdb" | "filesystem" | null;
 }
 
-/** 媒体库筛选栏里的 Emby 媒体库选项，见 app/pipeline_store.py 的 library_options()。 */
+/** 媒体库筛选栏里的 本地媒体分类选项，见 app/pipeline_store.py 的 library_options()。 */
 export interface LibraryOption {
   serverId: string;
   libraryId: string;
@@ -621,7 +429,6 @@ export interface LibraryEpisode {
   airDate?: string | null;
   aired: boolean;
   status: string;
-  embyItemId?: string | null;
   taskId?: string | null;
 }
 
@@ -699,3 +506,14 @@ export interface TaskCandidate {
   coverageLabel?: string;
   structuredKind?: string;
 }
+
+/** Canonical inventory transport models generated from the live route contracts. */
+export type InventoryOverview = components["schemas"]["InventoryOverview"];
+export type InventoryRoot = components["schemas"]["InventoryRoot"];
+export type InventoryScan = components["schemas"]["InventoryScan"];
+export type InventoryAsset = components["schemas"]["InventoryAsset"];
+export type InventoryAssetPage = components["schemas"]["InventoryAssetPage"];
+export type InventoryVersion = components["schemas"]["InventoryVersion"];
+export type AssetObservation = components["schemas"]["AssetObservationResponse"];
+export type AssetProvenance = components["schemas"]["AssetProvenance"];
+export type PipelineTask = components["schemas"]["TaskResponse"];

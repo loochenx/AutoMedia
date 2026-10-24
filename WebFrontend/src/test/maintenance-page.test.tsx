@@ -8,7 +8,7 @@ import { MaintenancePage } from "../pages/MaintenancePage";
 const operations = {
   items: [
     {
-      id: "emby.sync", group: "media", schedulable: true, danger: false, available: true,
+      id: "subscription.reconcile", group: "media", schedulable: true, danger: false, available: true,
       requires: null, cron: "0 5 * * *", enabled: true, nextRunAt: "2026-08-29T05:00:00+08:00",
       active: null,
       lastRun: { jobId: "job-1", state: "succeeded", source: "scheduled", completedAt: "2026-08-29T05:02:00+08:00" },
@@ -83,7 +83,7 @@ describe("计划与维护", () => {
   it("能定时的和只能手动的排在同一张表里", async () => {
     renderPage();
     await screen.findByText("整理 115 临时目录");
-    expect(screen.getByText("同步 Emby 媒体库")).toBeTruthy();
+    expect(screen.getByText("订阅缺集核对")).toBeTruthy();
     expect(screen.getByText("全量生成 STRM（写入）")).toBeTruthy();
     expect(screen.getByText("重建元数据")).toBeTruthy();
     // 不能定时的行没有排期可说；「只能手动触发」写满八行只是噪声。
@@ -93,7 +93,7 @@ describe("计划与维护", () => {
   it("上次执行跑成什么样要看得见，没跑过也要说清楚", async () => {
     renderPage();
     await screen.findByText("整理 115 临时目录");
-    expect(row("同步 Emby 媒体库").textContent).toMatch(/上次.*成功.*定时触发/);
+    expect(row("订阅缺集核对").textContent).toMatch(/上次.*成功.*定时触发/);
     expect(within(row("重建元数据")).getByText(/30 天内没跑过/)).toBeTruthy();
   });
 
@@ -104,7 +104,7 @@ describe("计划与维护", () => {
     await screen.findByText("整理 115 临时目录");
     const failed = within(row("全量生成 STRM（写入）")).getByText("失败");
     expect(failed.className).toContain("op-failed");
-    expect(within(row("同步 Emby 媒体库")).getByText("成功").className).toBe("");
+    expect(within(row("订阅缺集核对")).getByText("成功").className).toBe("");
   });
 
   // 「40 4 * * *」看不出是几点，而这一页除了启用停用并没有 cron 编辑器——
@@ -112,7 +112,7 @@ describe("计划与维护", () => {
   it("排期说人话，不认识的式子才原样显示", async () => {
     renderPage();
     await screen.findByText("整理 115 临时目录");
-    expect(row("同步 Emby 媒体库").textContent).toContain("每天 05:00");
+    expect(row("订阅缺集核对").textContent).toContain("每天 05:00");
     expect(row("整理 115 临时目录").textContent).toContain("定时已停用（每天 04:40）");
   });
 
@@ -125,6 +125,8 @@ describe("计划与维护", () => {
     expect(target.textContent).toContain("定时已停用");
     expect(target.textContent).not.toContain("下次");
     expect(within(target).getByRole("button", { name: "启用定时" })).toBeTruthy();
+    expect(target.querySelector(".op-schedule-control")).toBeTruthy();
+    expect(target.querySelector(".op-run-control")).toBeTruthy();
   });
 
   // 这条用 emby.sync：它同样可定时，但不动文件，不会被确认框挡住——路由和
@@ -132,8 +134,8 @@ describe("计划与维护", () => {
   it("「立即运行」按 id 打到后端，手动和定时走同一条路", async () => {
     const calls = renderPage();
     await screen.findByText("整理 115 临时目录");
-    fireEvent.click(within(row("同步 Emby 媒体库")).getByRole("button", { name: "立即运行" }));
-    await waitFor(() => expect(calls).toContain("POST /api/v1/operations/emby.sync/run"));
+    fireEvent.click(within(row("订阅缺集核对")).getByRole("button", { name: "立即运行" }));
+    await waitFor(() => expect(calls).toContain("POST /api/v1/operations/subscription.reconcile/run"));
   });
 
   it("会动真文件的动作先问一句，不动文件的直接跑", async () => {
@@ -161,7 +163,7 @@ describe("计划与维护", () => {
     fireEvent.click(within(row("整理 115 临时目录")).getByRole("button", { name: "立即运行" }));
     expect(calls).not.toContain("POST /api/v1/operations/temp.organize/run");
     const dialog = within(await screen.findByRole("dialog"));
-    expect(dialog.getByText(/删进 115 回收站/)).toBeTruthy();
+    expect(dialog.getByText(/进入 115 回收站/)).toBeTruthy();
     fireEvent.click(dialog.getByRole("button", { name: "确认执行" }));
     await waitFor(() => expect(calls).toContain("POST /api/v1/operations/temp.organize/run"));
   });
@@ -181,6 +183,7 @@ describe("计划与维护", () => {
   it("STRM 孤儿清单归在报告区", async () => {
     renderPage();
     await screen.findByText("整理 115 临时目录");
+    expect(screen.getByRole("link", { name: "查看资产索引" })).toHaveAttribute("href", "/maintenance/assets");
     fireEvent.click(screen.getByRole("button", { name: "查看清单" }));
     expect(await screen.findByText(/没有孤儿文件/)).toBeTruthy();
   });

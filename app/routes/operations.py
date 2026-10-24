@@ -45,7 +45,7 @@ def create_router(services: Any) -> APIRouter:
                 available, reason = False, "Telegram 未登录"
             item = {**item, "available": available, "unavailableReason": reason}
             if item["id"] == "resource.refresh":
-                item["detail"] = services.pipeline.resource_refresh_overview()
+                item["detail"] = services.api_pipeline.resource_refresh_overview()
             items.append(item)
         return {"items": items}
 
@@ -74,7 +74,7 @@ def create_router(services: Any) -> APIRouter:
         if operation.requires == "telegram" and not _telegram_ready():
             raise HTTPException(409, "Telegram 未登录，无法执行")
         response.status_code = 202
-        result = services.jobs.enqueue_operation(operation_id, "manual")
+        result = services.api_jobs.enqueue_operation(operation_id, "manual")
         if operation.schedulable:
             # 定时计划的 last_run_at 归调度循环用来算下一次；手动跑一次也要
             # 记上，否则刚跑完还会被立刻按计划再排一次。

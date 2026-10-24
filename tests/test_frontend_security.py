@@ -30,7 +30,7 @@ def test_external_urls_are_protocol_allowlisted():
 
 def test_active_job_tracker_is_local_bounded_and_visibility_aware():
     source = frontend_source()
-    styles = (FRONTEND / "src" / "styles.css").read_text()
+    styles = "\n".join(path.read_text() for path in sorted((FRONTEND / "src").rglob("*.css")))
 
     assert "mediaauto.activeJobs.v1" in source
     assert "slice(-20)" in source
@@ -42,7 +42,7 @@ def test_active_job_tracker_is_local_bounded_and_visibility_aware():
     assert "typeof payload.jobId" in source
     assert "job-float" in source
     assert ".job-float" in styles
-    assert "max-height: 60vh" in styles
+    assert re.search(r"max-height:\s*60d?vh", styles)
 
 
 def test_resource_library_displays_access_code_without_persisting_it_locally():

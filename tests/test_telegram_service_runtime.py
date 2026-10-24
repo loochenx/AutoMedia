@@ -693,6 +693,32 @@ def test_a_dead_proxy_is_written_down_where_the_status_panel_reads_it(
     _conn.close()
 
 
+def test_duplicate_telegram_key_is_discarded_and_requires_new_login(monkeypatch, tmp_path):
+    from app.services import telegram_source
+
+    class DuplicatedKeyError(Exception):
+        pass
+
+    monkeypatch.setattr(
+        telegram_source, "telegram_errors",
+        SimpleNamespace(AuthKeyDuplicatedError=DuplicatedKeyError),
+    )
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    service.sessions.save("invalid-session")
+    monkeypatch.setattr(
+        service, "_make_client", AsyncMock(side_effect=DuplicatedKeyError()),
+    )
+
+    assert asyncio.run(service.restore()) is False
+    assert service.sessions.load() == ""
+    assert service.account_state()["status"] == "logged_out"
+    assert service.restore_error == "session_invalid"
+    assert service._classify_sync_error(ValueError("Telegram 用户账号未登录")) == (
+        "auth", "session_invalid",
+    )
+    conn.close()
+
+
 def test_explicit_channel_error_is_terminal(monkeypatch, tmp_path):
     conn, service = telegram_service(monkeypatch, tmp_path)
     service.client = FakeTelegramClient()

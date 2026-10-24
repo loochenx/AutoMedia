@@ -676,14 +676,14 @@ def parse_offline_response(payload: Dict[str, Any], protocol: str, target_cid: s
     }
 
 
-def get_httpx_client(proxy: Optional[str] = None) -> httpx.AsyncClient:
+def get_httpx_client(proxy: Optional[str] = None, *, direct: bool = False) -> httpx.AsyncClient:
     """Helper to create an async client with optional HTTP proxy."""
     # httpx automatically respects http_proxy/https_proxy env variables if proxy is not explicitly passed.
     # But if proxy is passed from AppConfig, we will use it explicitly.
     limits = httpx.Limits(max_keepalive_connections=5, max_connections=10)
     if proxy and proxy.strip():
         return httpx.AsyncClient(proxy=proxy.strip(), limits=limits, timeout=30.0)
-    return httpx.AsyncClient(limits=limits, timeout=30.0)
+    return httpx.AsyncClient(limits=limits, timeout=30.0, trust_env=not direct)
 
 class CloudFile:
     def __init__(self, id: str, name: str, path: str, size: int, is_directory: bool, modified_at: Optional[str] = None, pickcode: Optional[str] = None, parent_id: Optional[str] = None):
@@ -715,7 +715,7 @@ class Pan115Client:
     LIST_PAGE_SIZE = 1000
 
     def __init__(self, instance_id: str, name: str, config: Dict[str, Any], proxy: Optional[str] = None,
-                 conn: Optional[sqlite3.Connection] = None):
+                 conn: Optional[sqlite3.Connection] = None, *, direct: bool = False):
         self.instance_id = instance_id
         self.name = name
         self.app_id = config.get("appId", "")
@@ -725,6 +725,7 @@ class Pan115Client:
         self.credential_source = str(config.get("credentialSource") or "").strip() or None
         self.user_agent = str(config.get("userAgent") or "Mozilla/5.0").strip() or "Mozilla/5.0"
         self.proxy = proxy
+        self.direct = direct
         self.guard = Pan115GuardRegistry.get(instance_id, conn=conn)
         self._recycled: Dict[str, float] = {}
 
@@ -783,11 +784,12 @@ class Pan115Client:
         cache_key: Optional[str] = None,
         cache_ttl: float = 0,
         cache_predicate: Optional[Callable[[httpx.Response], bool]] = None,
+        bypass_cache: bool = False,
         **kwargs: Any,
     ) -> httpx.Response:
         """The only network entry point for authenticated 115 requests."""
         async def operation() -> httpx.Response:
-            async with get_httpx_client(self.proxy) as client:
+            async with get_httpx_client(self.proxy, direct=self.direct) as client:
                 return await client.request(method, url, **kwargs)
 
         response = await self.guard.execute(
@@ -797,6 +799,7 @@ class Pan115Client:
             cache_key=cache_key,
             cache_ttl=cache_ttl,
             cache_predicate=cache_predicate,
+            bypass_cache=bypass_cache,
         )
         # HTTP 状态码在协调器里就分好类了（见 ``Pan115RequestCoordinator.
         # _inspect_response``）：4xx 是 Pan115PermanentError，5xx 是
@@ -809,18 +812,26 @@ class Pan115Client:
             pass
         return response
 
-    async def list(self, path: str, *, strict: bool = False) -> List[CloudFile]:
+    async def list(
+        self, path: str, *, strict: bool = False, fresh: bool = False,
+    ) -> List[CloudFile]:
         """List one directory, following 115's pagination to the last page.
 
         `strict` turns a provider-side failure into an exception instead of an
         empty list: callers that decide what to delete must be able to tell
         "this directory is empty" apart from "this listing did not come back".
+        `fresh` still uses the account coordinator, but neither the path lookup
+        nor any listing page may reuse a cached or older in-flight response.
         """
         headers = self._browser_headers()
         clean_p = (path or "").replace("/根目录", "").strip()
         if not clean_p.startswith("/") and clean_p != "":
             clean_p = "/" + clean_p
-        cid = await self.get_dir_id(clean_p)
+        cid = (
+            await self._get_dir_id(clean_p, fresh=True)
+            if fresh
+            else await self.get_dir_id(clean_p)
+        )
 
         files: List[CloudFile] = []
         offset = 0
@@ -841,6 +852,7 @@ class Pan115Client:
                 cache_key=f"list:{cid}:{offset}",
                 cache_ttl=110,
                 cache_predicate=self._cacheable_business_response,
+                bypass_cache=fresh,
             )
             try:
                 r = resp.json()
@@ -860,10 +872,69 @@ class Pan115Client:
             if not isinstance(rows, list):
                 raise Pan115DirectoryResponseError()
             for row in rows:
-                is_dir = "fid" not in row or str(row.get("file_type", "")) == "0"
-                fid = str(row.get("fid") or row.get("cid"))
-                fname = str(row.get("n") or "")
-                fsize = int(row.get("s") or 0)
+                if not isinstance(row, dict):
+                    raise Pan115DirectoryResponseError()
+                file_id = row.get("fid") or row.get("file_id")
+                directory_id = row.get("cid")
+                file_type = row.get("file_type")
+                if file_type in (0, "0"):
+                    is_dir = True
+                elif file_type in (1, "1"):
+                    is_dir = False
+                else:
+                    is_dir = not bool(file_id)
+                fid_value = directory_id if is_dir else file_id
+                name_value = row.get("n") or row.get("name")
+                size_value = row.get("s")
+                if size_value in (None, ""):
+                    size_value = row.get("size")
+                pickcode = row.get("pc") or row.get("pick_code") or row.get("pickcode")
+                alias_groups = (
+                    ("fid", "file_id"),
+                    ("n", "name"),
+                    ("s", "size"),
+                    ("pc", "pick_code", "pickcode"),
+                )
+                aliases_conflict = any(
+                    len({
+                        str(row[key])
+                        for key in keys
+                        if row.get(key) not in (None, "")
+                    }) > 1
+                    for keys in alias_groups
+                )
+                size_type_invalid = (
+                    isinstance(size_value, bool)
+                    or not isinstance(size_value, (str, int, type(None)))
+                )
+                try:
+                    fsize = int(size_value or 0)
+                except (TypeError, ValueError):
+                    raise Pan115DirectoryResponseError() from None
+                if strict and (
+                    aliases_conflict
+                    or isinstance(fid_value, bool)
+                    or not isinstance(fid_value, (str, int))
+                    or not str(fid_value)
+                    or not isinstance(name_value, str)
+                    or not name_value
+                    or "/" in name_value
+                    or "\x00" in name_value
+                    or type(is_dir) is not bool
+                    or size_type_invalid
+                    or fsize < 0
+                    or (
+                        not is_dir
+                        and (
+                            size_value in (None, "")
+                            or not isinstance(pickcode, str)
+                            or not pickcode.strip()
+                        )
+                    )
+                ):
+                    raise Pan115DirectoryResponseError()
+                fid = str(fid_value)
+                fname = str(name_value or "")
                 fpath = clean_p.rstrip("/") + "/" + fname
                 files.append(CloudFile(
                     id=fid,
@@ -871,7 +942,7 @@ class Pan115Client:
                     path=fpath,
                     size=fsize,
                     is_directory=is_dir,
-                    pickcode=row.get("pc", ""),
+                    pickcode=pickcode or "",
                     parent_id=cid,
                 ))
 
@@ -1104,6 +1175,9 @@ class Pan115Client:
         return any(token in message for token in ("已存在", "already exists", "already exist"))
 
     async def get_dir_id(self, path: str) -> str:
+        return await self._get_dir_id(path, fresh=False)
+
+    async def _get_dir_id(self, path: str, *, fresh: bool) -> str:
         clean_p = (path or "").replace("/根目录", "").strip()
         if not clean_p or clean_p == "/":
             return "0"
@@ -1120,6 +1194,7 @@ class Pan115Client:
             cache_key=f"dir-id:{clean_p}",
             cache_ttl=600,
             cache_predicate=self._cacheable_directory_response,
+            bypass_cache=fresh,
         )
         try:
             r = resp.json()
@@ -1519,6 +1594,7 @@ class Pan115Client:
         )
         r = self._safe_json(resp, "转存")
         normalized = parse_share_receive_response(r)
+        duplicate_before_fallback = False
         # Match the web client: only send is_check=0 for the bounded
         # duplicate fallback.  Sending it on the initial CDN-folder request
         # can be rejected without creating a provider task.
@@ -1527,6 +1603,7 @@ class Pan115Client:
             and normalized.get("providerCode") in DUPLICATE_SHARE_ERRNOS
             and selected_ids
         ):
+            duplicate_before_fallback = True
             fallback = dict(data)
             fallback["is_check"] = "0"
             resp = await self._request(
@@ -1539,6 +1616,15 @@ class Pan115Client:
             if normalized.get("providerCode") in DUPLICATE_SHARE_ERRNOS:
                 logger.info("115 share receive reported an already-received share")
                 return normalized
+            if (
+                duplicate_before_fallback
+                or normalized.get("providerReceiveId")
+                or normalized.get("providerFileRefs")
+                or normalized.get("duplicate")
+            ):
+                raise Pan115ShareUncertainError(
+                    "115 拒绝接收，但响应同时包含已有任务或文件证据；请先核对远端结果"
+                )
             failure = classify_share_failure(r)
             if failure == "access_code_invalid":
                 logger.warning("115 share receive rejected because its access code is invalid")

@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { PosterImage } from "../components/PosterImage";
@@ -30,9 +31,8 @@ type TmdbSearchResult = {
 };
 
 /**
- * TMDB 搜索结果。搜索框、媒体类型和「返回我的订阅」都归订阅页管，这里只负责
- * 把结果摆出来。点一张卡片和在我的订阅里点一张卡片是同一个动作：进详情。已经
- * 订阅过的直接进那条订阅，剩下的进 TMDB 详情，在那里决定订不订。
+ * TMDB 搜索结果。搜索框和媒体类型归新增页管，这里负责防抖请求和结果跳转。已经
+ * 订阅过的直接进现有订阅，剩下的进 TMDB 详情，在那里确认季与起始集。
  */
 export function MediaSearch({
   query,
@@ -43,13 +43,29 @@ export function MediaSearch({
 }) {
   const navigate = useNavigate();
   const [params] = useSearchParams();
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+
+  useEffect(() => {
+    if (!query) {
+      setDebouncedQuery("");
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedQuery(query), 300);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
   const search = useQuery({
-    queryKey: ["discover", mediaType, query],
+    queryKey: ["discover", mediaType, debouncedQuery],
     queryFn: () =>
       api<TmdbSearchResult[]>(
-        `/api/v1/discovery/search?query=${encodeURIComponent(query)}&mediaType=${mediaType}`,
+        `/api/v1/discovery/search?query=${encodeURIComponent(debouncedQuery)}&mediaType=${mediaType}`,
       ),
+    enabled: Boolean(debouncedQuery),
   });
+  if (!query) {
+    return <Empty hint="输入片名或原名，搜索 TMDB 后添加订阅。">搜索想订阅的内容</Empty>;
+  }
+  if (query !== debouncedQuery) return <Loading />;
   if (search.isLoading) return <Loading />;
   if (search.error) return <ErrorState error={search.error} />;
   if (!search.data?.length) {
@@ -61,14 +77,18 @@ export function MediaSearch({
         const kind = item.mediaType || item.kind || mediaType;
         const tmdbId = item.tmdbId || item.id;
         const subscriptionId = item.subscriptionId;
+        const destinationParams = new URLSearchParams(params);
+        destinationParams.set("q", query);
+        destinationParams.set("kind", mediaType);
+        destinationParams.set("discover", "1");
         return (
           <button
             className="poster-card"
             key={`${kind}-${tmdbId}`}
             onClick={() => navigate(
               subscriptionId
-                ? detailUrl("/subscriptions", subscriptionId, params)
-                : tmdbDetailUrl(kind, tmdbId, params),
+                ? detailUrl("/subscriptions", subscriptionId, destinationParams)
+                : tmdbDetailUrl(kind, tmdbId, destinationParams),
             )}
           >
             <div className="poster">

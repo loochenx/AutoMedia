@@ -117,6 +117,11 @@ export function MaintenancePage() {
       {orphansOpen && <StrmOrphanDialog onClose={() => setOrphansOpen(false)} />}
       {operations.isLoading ? <Loading /> : operations.error ? <ErrorState error={operations.error} /> : (
         <div className="panel-stack">
+          <section className="panel op-panel">
+            <div className="panel-head"><h2>人工视频入库</h2><span className="muted">目录：/MediaTemp/人工入库</span></div>
+            <p className="muted">已匹配且无冲突的视频自动入库；选作品及回收站操作需逐组确认。</p>
+            <Link className="button-link" to="/maintenance/temp-import">打开人工入库</Link>
+          </section>
           {GROUP_ORDER.map((group) => {
             const rows = items.filter((item) => item.group === group);
             if (!rows.length) return null;
@@ -149,17 +154,23 @@ export function MaintenancePage() {
                           </>
                         )}
                         {operation.schedulable && (
-                          <button disabled={action.busy} onClick={() => toggle(operation)}>
-                            {operation.enabled ? "停用定时" : "启用定时"}
-                          </button>
+                          <div className="op-schedule-control">
+                            <span className="muted">定时计划</span>
+                            <button disabled={action.busy} onClick={() => toggle(operation)}>
+                              {operation.enabled ? "停用定时" : "启用定时"}
+                            </button>
+                          </div>
                         )}
-                        <button
-                          className="primary"
-                          disabled={action.busy || !!operation.active || !operation.available}
-                          onClick={() => run(operation)}
-                        >
-                          <Play size={15} />立即运行
-                        </button>
+                        <div className="op-run-control">
+                          <span className="muted">手动执行</span>
+                          <button
+                            className="primary"
+                            disabled={action.busy || !!operation.active || !operation.available}
+                            onClick={() => run(operation)}
+                          >
+                            <Play size={15} />立即运行
+                          </button>
+                        </div>
                       </div>
                     </article>
                   ))}
@@ -170,13 +181,22 @@ export function MaintenancePage() {
           <section className="panel op-panel">
             <div className="panel-head">
               <h2>报告</h2>
-              <span className="muted">只读清单，看完再决定动不动手。</span>
+              <span className="muted">查看扫描和文件核验结果。</span>
             </div>
             <div className="list">
               <article className="list-row op-row">
                 <div className="op-main">
+                  <strong>本地资产索引</strong>
+                  <p>查看扫描状态、待核对文件和历史版本。</p>
+                </div>
+                <div className="row-actions">
+                  <Link className="button-link" to="/maintenance/assets">查看资产索引</Link>
+                </div>
+              </article>
+              <article className="list-row op-row">
+                <div className="op-main">
                   <strong>STRM 孤儿清单</strong>
-                  <p>本地还在、云端已经没有的 .strm。Emby 照样把它们列成可播放的剧集，点开才报错。</p>
+                  <p>本地存在、云端文件缺失的 STRM，播放可能失败。</p>
                 </div>
                 <div className="row-actions">
                   <button onClick={() => setOrphansOpen(true)}><ListX size={16} />查看清单</button>

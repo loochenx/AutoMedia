@@ -1,0 +1,127 @@
+"""Stable task status fields shared by stores and API read models."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from app.domain import STATE_LABELS, TaskState
+
+
+_DELIVERY_HOLD_REASONS = {
+    "delivery_maintenance_hold": "交付已暂停，维护完成后可恢复",
+    "delivery_configuration_changed": "交付配置已变化，请核对后恢复",
+    "delivery_context_changed": "交付配置已变化，请核对后恢复",
+    "delivery_binding_changed": "媒体目录绑定已变化，请核对后恢复",
+    "delivery_account_changed": "云盘账号已变化，请核对后恢复",
+    "delivery_key_changed": "签名密钥已变化，请核对后恢复",
+    "delivery_task_drive_changed": "任务云盘来源已变化，请核对后恢复",
+    "delivery_task_identity_changed": "任务媒体身份已变化，请核对后恢复",
+    "delivery_organizer_source_changed": "整理后的源文件已变化，请核对后恢复",
+    "delivery_file_changed_after_verification": "待交付文件已变化，请核对后恢复",
+    "delivery_policy_unknown": "交付策略无法确认，请核对后恢复",
+}
+
+
+def _legacy_label(state: str) -> str:
+    try:
+        return STATE_LABELS.get(TaskState(state), state)
+    except ValueError:
+        return state
+
+
+def _delivery_hold_reason(value: Any) -> tuple[str | None, str | None]:
+    """Keep the diagnostic code while presenting a short actionable reason."""
+    if not isinstance(value, str) or not value:
+        return None, None
+    if value in _DELIVERY_HOLD_REASONS:
+        return value, _DELIVERY_HOLD_REASONS[value]
+    # Human-authored reasons are already appropriate for the UI.  Unknown
+    # machine codes must not leak implementation names into customer-facing UI.
+    if not value.replace("_", "").isascii():
+        return value, value
+    return value, "核对交付状态后恢复"
+
+
+def task_status_fields(
+    task: Mapping[str, Any],
+    *,
+    presentation: Mapping[str, Any] | None = None,
+    presentation_reason: str | None = None,
+) -> dict[str, Any]:
+    """Render business status without relabelling legacy or unknown work.
+
+    ``presentation=None`` is distinct from a known negative observation.  New
+    asset-delivery tasks therefore expose ``unknown`` until the independent
+    observer has a durable row; legacy tasks keep their historical semantics.
+    """
+
+    state = str(task.get("state") or "")
+    policy = str(task.get("completion_policy") or "legacy_emby")
+    delivery = task.get("asset_delivery_status")
+    if not isinstance(delivery, str) or not delivery:
+        delivery = "not_applicable" if policy.startswith("legacy_") else "unknown"
+
+    state_label = _legacy_label(state)
+    if policy == "asset_delivery_v1":
+        if state in {"completed", "adopted"}:
+            state_label = (
+                "资产已交付" if delivery == "delivered" else "交付待核对"
+            )
+        elif state in {"pending_delivery", "awaiting_delivery"}:
+            state_label = (
+                "正在提交资产"
+                if task.get("business_stage") == "asset_delivery"
+                else "正在验证资产"
+            )
+    elif not policy.startswith("legacy_") and state in {"completed", "adopted"}:
+        state_label = "策略待核对"
+
+    if presentation is None:
+        presentation_status = None if policy.startswith("legacy_") else "unknown"
+        presentation_updated_at = None
+        presentation_observed_at = None
+    else:
+        raw_status = presentation.get("state")
+        presentation_status = (
+            raw_status if isinstance(raw_status, str) and raw_status else "unknown"
+        )
+        raw_updated = presentation.get("updated_at")
+        presentation_updated_at = raw_updated if isinstance(raw_updated, str) else None
+        raw_checked = presentation.get("checked_at")
+        presentation_observed_at = (
+            raw_checked if isinstance(raw_checked, str) else presentation_updated_at
+        )
+
+    delivered_at = task.get("asset_delivered_at")
+    if not isinstance(delivered_at, str):
+        delivered_at = None
+
+    held_at = task.get("delivery_held_at")
+    hold_code, hold_reason = _delivery_hold_reason(task.get("delivery_hold_reason"))
+    delivery_held = (
+        hold_code is not None
+        and policy not in {"legacy_emby", "legacy_dual"}
+        and state not in {"completed", "adopted", "cancelled"}
+    )
+    if delivery_held:
+        # A maintenance hold keeps the original pipeline state so recovery can
+        # resume from the frozen boundary.  It must still render as attention,
+        # never as an in-flight or completed delivery.
+        state_label = "交付已暂停"
+
+    return {
+        "stateLabel": state_label,
+        "completionPolicy": policy,
+        "businessStage": task.get("business_stage"),
+        "assetDeliveryStatus": delivery,
+        "assetDeliveredAt": delivered_at,
+        "presentationStatus": presentation_status,
+        "presentationUpdatedAt": presentation_updated_at,
+        "presentationObservedAt": presentation_observed_at,
+        "presentationReason": presentation_reason,
+        "deliveryHeld": delivery_held,
+        "deliveryHoldCode": hold_code if delivery_held else None,
+        "deliveryHoldReason": hold_reason,
+        "deliveryHeldAt": held_at if delivery_held else None,
+    }

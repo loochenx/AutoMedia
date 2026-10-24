@@ -3,6 +3,7 @@ import { Archive, Layers, PackagePlus, RefreshCw, RotateCcw, Search } from "luci
 import { type RefObject, useEffect, useRef } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
+import { PosterImage } from "../components/PosterImage";
 import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, FilterBar, type HeaderAction, Loading, PageHeader, SegmentedFilter, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import type { EpisodeMappingOverview, SubscriptionDetail, SubscriptionEpisode, TaskCandidate, TransferFile } from "../types";
@@ -132,6 +133,14 @@ export function SubscriptionDetailPage() {
   const waitingResource = (detail.data.episodes || []).filter(
     (episode) => episode.status === "waiting_resource",
   ).length;
+  const airedEpisodes = (detail.data.episodes || []).filter(
+    (episode) => episode.aired !== false && episode.status !== "not_aired",
+  );
+  const importedEpisodes = airedEpisodes.filter((episode) => LIBRARY_STATES.has(episode.status)).length;
+  const missingEpisodes = Math.max(0, airedEpisodes.length - importedEpisodes);
+  const subscriptionRange = isSeries
+    ? [detail.data.season ? `第 ${detail.data.season} 季` : "全部季度", `从第 ${detail.data.startEpisode || 1} 集开始`].join(" · ")
+    : (detail.data.releaseDate || "电影");
   // 有需要处理的就默认落在那一档：排查「E275 到 E284 为什么失败」应该是一次点击，
   // 不是从头滚十五屏。带着分集参数进来的除外——那条链接指名要看某一集，不能被
   // 筛掉。选中的档位走地址，前进后退能回到当时那一屏。
@@ -200,7 +209,7 @@ export function SubscriptionDetailPage() {
       disabled: action.busy,
       onSelect: () => confirmation.ask({
         title: "重跑整条订阅",
-        message: "将清除当前订阅的历史任务和记录，再同步 Emby 并刷新资源；不影响其他订阅、媒体库和资源库。",
+        message: "将清除当前订阅的历史任务和记录，再核对媒体库存并刷新资源；不影响其他订阅、媒体库和资源库。",
         confirmLabel: "重跑",
         onConfirm: () => void action.run(async () => {
           const result = await post(`/api/v1/subscriptions/${subscriptionId}/restart`);
@@ -246,25 +255,26 @@ export function SubscriptionDetailPage() {
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
       <div className="detail-stack">
-        <dl className="detail-grid">
-          <dt>订阅状态</dt><dd>{detail.data.enabled ? "追更中" : "已暂停"}</dd>
-          <dt>质量偏好</dt><dd>{detail.data.resolution || "不限"} · {detail.data.quality || "不限"}</dd>
-          <dt>起始集数</dt><dd>{detail.data.startEpisode || 1}</dd>
-          <dt>任务</dt><dd>{detail.data.activeTaskCount || 0}</dd>
-          <dt>资源刷新</dt><dd>{refreshResultLabel(detail.data.resourceRefresh?.lastResult)}</dd>
-          <dt>下次可刷新</dt><dd>{dateTimeLabel(detail.data.resourceRefresh?.nextEligibleAt)}</dd>
-          {isSeries && (
-            <>
-              <dt>剧集映射</dt>
-              <dd>
-                {mappingLine.tone
-                  ? <Status value={mappingLine.tone} label={mappingLine.text} />
-                  : mappingLine.text}
-              </dd>
-            </>
-          )}
-        </dl>
-        <h3>分集状态</h3>
+        <section className="subscription-overview" aria-label="订阅概况">
+          <div className="subscription-artwork">
+            <PosterImage src={detail.data.posterURL} title={detail.data.title} variant="card" />
+          </div>
+          <div className="subscription-overview-main">
+            <div>
+              <Status value={archived ? "archived" : detail.data.enabled ? "running" : "paused"} label={archived ? "已归档" : detail.data.enabled ? "追更中" : "已暂停"} />
+              <p className="muted">{subscriptionRange}</p>
+            </div>
+            {isSeries && (
+              <dl className="subscription-counts">
+                <div><dt>已入库</dt><dd>{importedEpisodes} 集</dd></div>
+                <div><dt>缺少</dt><dd>{missingEpisodes} 集</dd></div>
+                <div><dt>已播范围</dt><dd>{airedEpisodes.length} 集</dd></div>
+              </dl>
+            )}
+          </div>
+        </section>
+        <section className="subscription-episodes">
+          <h2>分集状态</h2>
         <EpisodeSection
           episodes={detail.data.episodes || []}
           bucket={bucket}
@@ -308,6 +318,26 @@ export function SubscriptionDetailPage() {
             return next;
           })}
         />
+        </section>
+        <details className="secondary-details subscription-settings">
+          <summary>订阅设置与资源状态</summary>
+          <dl className="detail-grid">
+            <dt>质量偏好</dt><dd>{detail.data.resolution || "不限"} · {detail.data.quality || "不限"}</dd>
+            <dt>活动任务</dt><dd>{detail.data.activeTaskCount || 0}</dd>
+            <dt>资源刷新</dt><dd>{refreshResultLabel(detail.data.resourceRefresh?.lastResult)}</dd>
+            <dt>下次可刷新</dt><dd>{dateTimeLabel(detail.data.resourceRefresh?.nextEligibleAt)}</dd>
+            {isSeries && (
+              <>
+                <dt>剧集映射</dt>
+                <dd>
+                  {mappingLine.tone
+                    ? <Status value={mappingLine.tone} label={mappingLine.text} />
+                    : mappingLine.text}
+                </dd>
+              </>
+            )}
+          </dl>
+        </details>
       </div>
       {params.get("action") === "mapping" && (
         <Dialog
@@ -532,12 +562,12 @@ function EpisodeCard({
       {/* 没有任务就没有可按的东西：这四个按钮全都要拿 taskId 去发请求。 */}
       {taskId && (episode.canRetry || episode.canCancel || episode.canSelectCandidate || episode.canResearch || episode.canConfirmFile) && (
         <div className="episode-actions">
+          {episode.canSelectCandidate && <button className="primary" onClick={() => onSelectSource(episode)}>选源</button>}
           {/* 指认排在重试前面：转存已经把包收回来了，看一眼文件名往往当场就能
               定夺，比换个源重收一遍快得多。 */}
-          {episode.canConfirmFile && <button className="primary subtle" onClick={() => onConfirmFile(episode)}>指认文件</button>}
+          {episode.canConfirmFile && <button className="primary" onClick={() => onConfirmFile(episode)}>指认文件</button>}
           {episode.canRetry && <button disabled={busy} onClick={() => onRetry(taskId)}>重试</button>}
           {episode.canCancel && <button disabled={busy} onClick={() => onCancel(taskId)}>取消</button>}
-          {episode.canSelectCandidate && <button className="primary subtle" onClick={() => onSelectSource(episode)}>选源</button>}
           {episode.canResearch && <button disabled={busy} onClick={() => onResearch(taskId)}>重新匹配</button>}
         </div>
       )}

@@ -28,12 +28,16 @@ class FakeAsyncClient:
     def __init__(self, handler):
         self.handler = handler
         self.requests = []
+        self.closed = False
 
     async def __aenter__(self):
         return self
 
     async def __aexit__(self, *_args):
         return None
+
+    async def aclose(self):
+        self.closed = True
 
     async def post(self, url, **kwargs):
         method = url.rsplit("/", 1)[-1]
@@ -169,6 +173,42 @@ def test_a_webhook_conflict_is_reported_not_silently_undone(tmp_path, monkeypatc
         asyncio.run(bot._call("getUpdates", {}))
     assert "webhook" in str(caught.value)
     assert [method for method, _ in client.requests] == ["getUpdates"]
+
+
+def test_polling_reuses_a_proxy_connection_and_replaces_it_after_transport_failure(
+    tmp_path, monkeypatch,
+):
+    calls = {"n": 0}
+
+    def respond(*_args):
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise httpx.ConnectError("proxy disconnected")
+        return ok([])
+
+    bot, _ = inbox_for(tmp_path, monkeypatch, respond)
+    clients = []
+
+    def make_client():
+        client = FakeAsyncClient(respond)
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr(bot, "_client", make_client)
+
+    async def scenario():
+        await bot._call("getUpdates", {})
+        await bot._call("getUpdates", {})
+        assert len(clients) == 1
+        with pytest.raises(httpx.ConnectError):
+            await bot._call("getUpdates", {})
+        assert clients[0].closed
+        await bot._call("getUpdates", {})
+        assert len(clients) == 2
+        await bot._close_poll_client()
+        assert clients[1].closed
+
+    asyncio.run(scenario())
 
 
 # ---------- 一次转发只产一张卡 ----------

@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { PosterImage } from "../components/PosterImage";
 import { Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, SegmentedFilter, Status } from "../components/UI";
@@ -79,12 +79,12 @@ export function LibraryPage() {
         }}
         filters={[{
           key: "libraryId",
-          // Emby 媒体库随用户自己的库增减，选项还带着计数，做成分段会把筛选条撑成好几行。
-          label: "Emby 媒体库",
+          // 本地媒体分类随用户自己的库增减，选项还带着计数，做成分段会把筛选条撑成好几行。
+          label: "媒体分类",
           value: filters.libraryId,
           onChange: (value) => update("libraryId", value),
           options: [
-            ["", "全部 Emby 媒体库"] as [string, string],
+            ["", "全部分类"] as [string, string],
             ...(libraries.data || []).map((library): [string, string] =>
               [library.libraryId, `${library.libraryName}（${library.itemCount}）`]),
           ],
@@ -95,8 +95,8 @@ export function LibraryPage() {
           <SegmentedFilter label="追剧状态" value={filters.status} options={airing} onChange={(value) => update("status", value)} />
         )}
       </FilterBar>
-      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty hint={<>这一页是 Emby 媒体库的镜像。订阅入库后条目会自动出现，也可以在 <Link to="/maintenance">计划与维护</Link> 里手动同步一次。</>}>暂无媒体</Empty> : (
-        <section className="poster-grid">
+      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty hint="媒体入库后将自动显示。">暂无媒体</Empty> : (
+        <section className="poster-grid library-poster-grid" aria-label="媒体列表">
           {items.map((item) => (
             <button className="poster-card" key={item.id} onClick={() => navigate(detailUrl("/library", item.id, params))}>
               <div className="poster">

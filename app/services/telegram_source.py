@@ -102,8 +102,6 @@ async def _yield_to_event_loop(scanned: int) -> None:
         await asyncio.sleep(0)
 
 
-
-
 @dataclass(frozen=True)
 class TelegramLinkExtraction:
     """Safe, in-memory classification of one Telegram message's links."""
@@ -302,6 +300,10 @@ class TelegramSourceService:
             raise RuntimeError(
                 "无法连接 Telegram，请检查系统设置中的代理地址"
             ) from exc
+        except Exception:
+            with suppress(Exception):
+                await client.disconnect()
+            raise
         return client
 
     @staticmethod
@@ -347,6 +349,11 @@ class TelegramSourceService:
             try:
                 client = await self._make_client()
             except Exception as exc:
+                if self._classify_sync_error(exc)[0] == "auth":
+                    self.sessions.clear()
+                    self.restore_error = "session_invalid"
+                    self._save_state(status="logged_out", last_error_code="session_invalid")
+                    return False
                 # 连不上不是「会话坏了」，可这句话得有地方落——状态面板读的就是
                 # ``restore_error``，不记下来，代理断掉的那一段界面上是全绿的。
                 self.restore_error = redact_sensitive(str(exc))
@@ -1389,9 +1396,11 @@ class TelegramSourceService:
             "ChannelPrivateError", "ChannelInvalidError", "ChatAdminRequiredError",
         )
         auth_errors = cls._telethon_error_types(
-            "AuthKeyUnregisteredError", "SessionRevokedError",
+            "AuthKeyDuplicatedError", "AuthKeyUnregisteredError", "SessionRevokedError",
             "UserDeactivatedError", "UserDeactivatedBanError",
         )
+        if isinstance(exc, ValueError) and str(exc) == "Telegram 用户账号未登录":
+            return "auth", "session_invalid"
         temporary_errors = cls._telethon_error_types(
             "ServerError", "RpcCallFailError", "TimedOutError",
             "InterdcCallErrorError", "InterdcCallRichErrorError",

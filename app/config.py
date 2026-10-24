@@ -176,7 +176,6 @@ class CredentialStore:
 class AppConfig:
     def __init__(self,
                  redirectBaseURL: str = "",
-                 embyBaseURL: str = "",
                  tmdbAPIKey: Optional[str] = None,
                  tmdbAPIBaseURL: str = DEFAULT_TMDB_API_BASE_URL,
                  tmdbUseProxy: bool = True,
@@ -187,7 +186,6 @@ class AppConfig:
                  tempDir: str = "",
                  targetDir: str = "",
                  localMediaRoot: str = "/media",
-                 scrapeMode: str = "emby",
                  enableTgNotify: bool = True,
                  enableTgIntake: bool = False,
                  resourcePrewarmScope: str = "subscriptions",
@@ -195,9 +193,11 @@ class AppConfig:
                  jobRetentionDays: int = DEFAULT_JOB_RETENTION_DAYS,
                  taskEventRetentionDays: int = DEFAULT_TASK_EVENT_RETENTION_DAYS,
                  logBufferSize: int = DEFAULT_LOG_BUFFER_SIZE,
-                 cloudPathPickerResetVersion: int = CLOUD_PATH_PICKER_RESET_VERSION):
+                 cloudPathPickerResetVersion: int = CLOUD_PATH_PICKER_RESET_VERSION,
+                 assetDelivery: Optional[Dict[str, Any]] = None,
+                 inventory: Optional[Dict[str, Any]] = None,
+                 drivembyObservation: Optional[Dict[str, Any]] = None):
         self.redirectBaseURL = redirectBaseURL
-        self.embyBaseURL = embyBaseURL
         self.tmdbAPIKey = tmdbAPIKey
         self.tmdbAPIBaseURL = tmdbAPIBaseURL or DEFAULT_TMDB_API_BASE_URL
         self.tmdbUseProxy = tmdbUseProxy
@@ -208,7 +208,6 @@ class AppConfig:
         self.tempDir = tempDir
         self.targetDir = targetDir
         self.localMediaRoot = localMediaRoot
-        self.scrapeMode = scrapeMode
         self.enableTgNotify = enableTgNotify
         # 收消息和发通知是两件事。发通知只写到你自己的聊天里；收消息意味着
         # 有一条从聊天窗口通到 115 转存的路，所以它自己一道开关，默认关。
@@ -231,11 +230,13 @@ class AppConfig:
             logBufferSize, LOG_BUFFER_SIZE_CHOICES, DEFAULT_LOG_BUFFER_SIZE
         )
         self.cloudPathPickerResetVersion = cloudPathPickerResetVersion
+        self.assetDelivery = dict(assetDelivery) if assetDelivery is not None else {"enabled": False}
+        self.inventory = dict(inventory) if inventory is not None else {"source": "filesystem"}
+        self.drivembyObservation = dict(drivembyObservation) if drivembyObservation is not None else None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "redirectBaseURL": self.redirectBaseURL,
-            "embyBaseURL": self.embyBaseURL,
             "tmdbAPIBaseURL": self.tmdbAPIBaseURL,
             "tmdbUseProxy": self.tmdbUseProxy,
             "strReplaceRules": self.strReplaceRules,
@@ -245,7 +246,6 @@ class AppConfig:
             "tempDir": self.tempDir,
             "targetDir": self.targetDir,
             "localMediaRoot": self.localMediaRoot,
-            "scrapeMode": self.scrapeMode,
             "enableTgNotify": self.enableTgNotify,
             "enableTgIntake": self.enableTgIntake,
             "resourcePrewarmScope": self.resourcePrewarmScope,
@@ -254,6 +254,9 @@ class AppConfig:
             "taskEventRetentionDays": self.taskEventRetentionDays,
             "logBufferSize": self.logBufferSize,
             "cloudPathPickerResetVersion": self.cloudPathPickerResetVersion,
+            "assetDelivery": self.assetDelivery,
+            "inventory": self.inventory,
+            "drivembyObservation": self.drivembyObservation,
         }
 
     @classmethod
@@ -266,7 +269,13 @@ class AppConfig:
                 data = json.load(f)
             if not isinstance(data, dict):
                 raise ValueError("config.json 必须是对象")
-            changed = False
+            inventory_retired = data.get("inventory") == {"source":"emby"}
+            if inventory_retired:
+                data["inventory"] = {"source":"filesystem"}
+            retired_keys = {"embyEnabled", "embyBaseURL", "drivembyPilot", "scrapeMode"}
+            changed = inventory_retired or bool(retired_keys.intersection(data))
+            for name in retired_keys:
+                data.pop(name, None)
             legacy_tmdb_key = data.get("tmdbAPIKey")
             if legacy_tmdb_key and not CredentialStore.get("tmdb.api_key"):
                 CredentialStore.set("tmdb.api_key", legacy_tmdb_key)
@@ -294,7 +303,6 @@ class AppConfig:
                 _atomic_json_write(AppPaths.CONFIG, data)
             return cls(
                 redirectBaseURL=data.get("redirectBaseURL", ""),
-                embyBaseURL=data.get("embyBaseURL", ""),
                 tmdbAPIKey=CredentialStore.get("tmdb.api_key"),
                 tmdbAPIBaseURL=data.get(
                     "tmdbAPIBaseURL", DEFAULT_TMDB_API_BASE_URL
@@ -309,7 +317,6 @@ class AppConfig:
                 tempDir=data.get("tempDir", ""),
                 targetDir=data.get("targetDir", ""),
                 localMediaRoot=data.get("localMediaRoot", "/media"),
-                scrapeMode=data.get("scrapeMode", "emby"),
                 enableTgNotify=data.get("enableTgNotify", True),
                 enableTgIntake=bool(data.get("enableTgIntake", False)),
                 resourcePrewarmScope=data.get("resourcePrewarmScope", "subscriptions"),
@@ -323,6 +330,9 @@ class AppConfig:
                     "taskEventRetentionDays", DEFAULT_TASK_EVENT_RETENTION_DAYS
                 ),
                 logBufferSize=data.get("logBufferSize", DEFAULT_LOG_BUFFER_SIZE),
+                assetDelivery=data.get("assetDelivery"),
+                inventory=data.get("inventory"),
+                drivembyObservation=data.get("drivembyObservation"),
                 cloudPathPickerResetVersion=max(
                     reset_version, CLOUD_PATH_PICKER_RESET_VERSION
                 ),
@@ -399,9 +409,10 @@ def save_config_and_secrets(
         published: List[Path] = []
         try:
             for path, _ in documents:
-                os.replace(staged.pop(path), path)
-                path.chmod(0o600)
+                os.replace(staged[path], path)
                 published.append(path)
+                staged.pop(path)
+                path.chmod(0o600)
             _fsync_directory(AppPaths.ROOT)
         except Exception:
             for path in reversed(published):
@@ -431,7 +442,6 @@ def _atomic_bytes_write(path: Path, data: bytes) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp_name, path)
-        path.chmod(0o600)
         _fsync_directory(path.parent)
     except Exception:
         try:

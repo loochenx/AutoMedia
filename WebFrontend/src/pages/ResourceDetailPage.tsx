@@ -181,17 +181,22 @@ function ResourceInfo({ resource, busy, onCheck, onPermanentCheck }: { resource:
         <dt>资源名称</dt><dd>{resource.displayTitle || resource.title}</dd>
         <dt>媒体类型</dt><dd>{resourceKind(resource.structuredKind)}</dd>
         <dt>季集覆盖</dt><dd>{resource.coverageLabel || "待识别"}</dd>
-        <dt>原始标题</dt><dd><details className="resource-original-title"><summary>查看原始标题</summary><p>{resource.title}</p></details></dd>
-        <dt>首次发现</dt><dd>{dateTimeLabel(resource.firstSeenAt)}</dd>
-        <dt>最近发布</dt><dd>{dateTimeLabel(resource.latestPublishedAt)}</dd>
-        <dt>最近收录</dt><dd>{dateTimeLabel(resource.lastSeenAt)}</dd>
-        <dt>链接检测</dt><dd>{resource.linkCheckApplicable === false ? "无需检测" : dateTimeLabel(resource.linkCheckedAt)}</dd>
       </dl>
       <div className="button-row resource-state-actions">
         {resource.linkCheckApplicable !== false && <button disabled={busy || !resource.canCheck} onClick={onCheck}><CheckCircle2 size={16} />{resource.linkState === "unchecked" ? "检测链接" : "重新检测"}</button>}
         {resource.canRecheckPermanent && <button className="danger" disabled={busy} onClick={() => confirmation.ask({ title: "复核永久失效", message: "将进行一次 115 只读验证，不会转存。", confirmLabel: "开始复核", danger: false, onConfirm: onPermanentCheck })}><ShieldCheck size={16} />复核永久失效</button>}
       </div>
       {confirmation.element}
+      <details className="secondary-details resource-technical-details">
+        <summary>技术信息</summary>
+        <dl className="detail-grid">
+          <dt>原始标题</dt><dd className="break-all">{resource.title}</dd>
+          <dt>首次发现</dt><dd>{dateTimeLabel(resource.firstSeenAt)}</dd>
+          <dt>最近发布</dt><dd>{dateTimeLabel(resource.latestPublishedAt)}</dd>
+          <dt>最近收录</dt><dd>{dateTimeLabel(resource.lastSeenAt)}</dd>
+          <dt>链接检测</dt><dd>{resource.linkCheckApplicable === false ? "无需检测" : dateTimeLabel(resource.linkCheckedAt)}</dd>
+        </dl>
+      </details>
     </section>
   );
 }

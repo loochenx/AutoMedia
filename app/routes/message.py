@@ -33,7 +33,7 @@ def create_router(services: Any) -> APIRouter:
         """读一段消息，说它能补什么。只读，不碰 115，不写任何东西。"""
 
         try:
-            return services.pipeline.preview_message_links(
+            return services.api_pipeline.preview_message_links(
                 payload.text, payload.subscriptionIds,
             )
         except KeyError:
@@ -46,7 +46,7 @@ def create_router(services: Any) -> APIRouter:
         if not payload.selections:
             raise HTTPException(400, "没有选择任何链接")
         try:
-            return services.pipeline.commit_message_links(
+            return services.api_pipeline.commit_message_links(
                 payload.text,
                 [selection.model_dump() for selection in payload.selections],
             )

@@ -1,0 +1,146 @@
+# Four-service runtime template. Keep this file and docker-compose.yml identical.
+# Code releases preserve the NAS deployment; topology changes use the migration tool.
+name: mediaauto
+
+services:
+  mediaauto:
+    image: mediaauto
+    pull_policy: never
+    container_name: mediaauto
+    network_mode: bridge
+    restart: unless-stopped
+    ports:
+      - "1158:1158"
+      - "11580:11580"
+      - "192.168.0.4:8097:8098"
+      - "172.17.0.1:8097:8098"
+    volumes:
+      - type: bind
+        source: /vol1/1000/Docker/mediaauto/data
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /vol1/1000/Media
+        target: /media
+        bind:
+          create_host_path: false
+    environment:
+      TZ: Asia/Shanghai
+      MEDIAAUTO_ADMIN_PASSWORD: "${MEDIAAUTO_ADMIN_PASSWORD:?Keep the existing admin password}"
+      MEDIAAUTO_COOKIE_SECURE: "${MEDIAAUTO_COOKIE_SECURE:-false}"
+      MEDIAAUTO_AGENT_PLAYBACK_ENABLED: "true"
+      MEDIAAUTO_AGENT_UPSTREAM_URL: http://172.17.0.1:18097
+      MEDIAAUTO_AGENT_PUBLIC_HOST: drivemby.fn.250410.xyz
+      MEDIAAUTO_AGENT_LAN_AUTHORITY: 192.168.0.4:8097
+      MEDIAAUTO_AGENT_MANAGED_REDIRECT_ORIGINS: http://172.17.0.1:11580,http://192.168.0.4:11580
+
+  drivemby-agent:
+    image: "${DRIVEMBY_AGENT_IMAGE:?Set the verified derived Agent image}"
+    pull_policy: never
+    container_name: mediaauto-drivemby-agent
+    network_mode: bridge
+    restart: unless-stopped
+    user: "0:0"
+    cap_drop: [ALL]
+    # The entrypoint drops NET_ADMIN and SETPCAP before exec of the Agent.
+    cap_add: [NET_ADMIN, SETPCAP, DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+    ports:
+      - "172.17.0.1:18097:8097"
+    environment:
+      DRIVEMBY_URL: http://127.0.0.1:8099
+    volumes:
+      - type: bind
+        source: /vol1/1000/Media
+        target: /media
+        read_only: true
+        bind:
+          create_host_path: false
+      - drivemby_agent_data:/data
+
+  drivemby-size-relay:
+    image: "${DRIVEMBY_SIZE_RELAY_IMAGE:?Set the verified local relay image}"
+    pull_policy: never
+    container_name: mediaauto-drivemby-size-relay
+    network_mode: service:drivemby-agent
+    depends_on:
+      drivemby-agent:
+        condition: service_started
+        restart: true
+    restart: unless-stopped
+    read_only: true
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=8m,mode=1777
+      - /data:size=1m,mode=0700
+    volumes:
+      - type: bind
+        source: "${DRIVEMBY_SIZE_EVIDENCE_DIR:?Keep the current evidence directory}"
+        target: /run/video-size-evidence
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${DRIVEMBY_SIZE_STATUS_DIR:?Keep the current ACK directory}"
+        target: /run/video-size-status
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /vol1/1000/Media
+        target: /media
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${MEDIAAUTO_STRM_SIGN_KEY:?Keep the existing signing key}"
+        target: /run/strm-sign.key
+        read_only: true
+        bind:
+          create_host_path: false
+      - drivemby_agent_data:/agent-data:ro
+    command:
+      - --evidence-dir
+      - /run/video-size-evidence
+      - --status-dir
+      - /run/video-size-status
+      - --root
+      - /media
+      - --agent-identity
+      - /agent-data/agent.json
+      - --signing-key
+      - /run/strm-sign.key
+      - --snapshot-lease-seconds
+      - "${DRIVEMBY_SNAPSHOT_LEASE_SECONDS:-300}"
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/healthz', timeout=20)"]
+      interval: 30s
+      timeout: 25s
+      retries: 2
+
+  pansou:
+    image: "${PANSOU_IMAGE:?Set the verified local PanSou image}"
+    pull_policy: never
+    container_name: pansou-app
+    network_mode: bridge
+    restart: unless-stopped
+    ports:
+      - "805:80"
+    volumes:
+      - pansou_data:/app/data
+    # The existing PanSou environment is snapshotted and applied by prepare;
+    # preserve private search/proxy settings in this separate, existing env file.
+    env_file:
+      - path: "${PANSOU_ENV_FILE:?Set the frozen existing PanSou environment file}"
+        format: raw
+
+volumes:
+  drivemby_agent_data:
+    external: true
+    name: mediaauto-drivemby-test_drivemby_agent_data
+  pansou_data:
+    external: true
+    name: pansou_pansou-data

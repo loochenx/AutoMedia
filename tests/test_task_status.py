@@ -1,0 +1,143 @@
+from app.contracts.task_status import task_status_fields
+
+
+def test_legacy_task_keeps_original_completion_semantics():
+    fields = task_status_fields({"state": "completed"})
+
+    assert fields == {
+        "stateLabel": "已入库",
+        "completionPolicy": "legacy_emby",
+        "businessStage": None,
+        "assetDeliveryStatus": "not_applicable",
+        "assetDeliveredAt": None,
+        "presentationStatus": None,
+        "presentationUpdatedAt": None,
+        "presentationObservedAt": None,
+        "presentationReason": None,
+        "deliveryHeld": False,
+        "deliveryHoldCode": None,
+        "deliveryHoldReason": None,
+        "deliveryHeldAt": None,
+    }
+
+
+def test_asset_delivery_is_labelled_without_claiming_presentation():
+    fields = task_status_fields(
+        {
+            "state": "completed",
+            "completion_policy": "asset_delivery_v1",
+            "business_stage": "asset_delivered",
+            "asset_delivery_status": "delivered",
+            "asset_delivered_at": "2026-10-17T10:00:00+00:00",
+        }
+    )
+
+    assert fields["stateLabel"] == "资产已交付"
+    assert fields["presentationStatus"] == "unknown"
+    assert fields["assetDeliveredAt"] == "2026-10-17T10:00:00+00:00"
+
+
+def test_indexed_observation_exposes_time_and_reason():
+    fields = task_status_fields(
+        {
+            "state": "completed",
+            "completion_policy": "asset_delivery_v1",
+            "asset_delivery_status": "delivered",
+        },
+        presentation={
+            "state": "indexed",
+            "updated_at": "2026-10-17T11:00:00+00:00",
+        },
+        presentation_reason="file_evidence_matches",
+    )
+
+    assert fields["presentationStatus"] == "indexed"
+    assert fields["presentationObservedAt"] == "2026-10-17T11:00:00+00:00"
+    assert fields["presentationReason"] == "file_evidence_matches"
+
+
+def test_unknown_state_is_not_downgraded_to_a_success_label():
+    fields = task_status_fields(
+        {"state": "future_state", "completion_policy": "future_policy"},
+        presentation={"state": "future_observation", "updated_at": None},
+    )
+
+    assert fields["stateLabel"] == "future_state"
+    assert fields["assetDeliveryStatus"] == "unknown"
+    assert fields["presentationStatus"] == "future_observation"
+
+
+def test_contradictory_delivery_and_unknown_completion_policy_are_visible():
+    contradictory = task_status_fields(
+        {
+            "state": "completed",
+            "completion_policy": "asset_delivery_v1",
+            "asset_delivery_status": "writing",
+        }
+    )
+    unknown = task_status_fields(
+        {"state": "completed", "completion_policy": "future_policy"}
+    )
+
+    assert contradictory["stateLabel"] == "交付待核对"
+    assert unknown["stateLabel"] == "策略待核对"
+
+
+def test_asset_delivery_progress_does_not_mention_emby():
+    verifying = task_status_fields(
+        {"state": "pending_delivery", "completion_policy": "asset_delivery_v1"}
+    )
+    committing = task_status_fields(
+        {
+            "state": "awaiting_delivery",
+            "completion_policy": "asset_delivery_v1",
+            "business_stage": "asset_delivery",
+        }
+    )
+
+    assert verifying["stateLabel"] == "正在验证资产"
+    assert committing["stateLabel"] == "正在提交资产"
+
+
+def test_held_asset_delivery_is_visible_as_waiting_for_recovery():
+    fields = task_status_fields(
+        {
+            "state": "pending_delivery",
+            "completion_policy": "asset_delivery_v1",
+            "delivery_held_at": "2026-10-18T10:00:00+00:00",
+            "delivery_hold_reason": "交付已暂停，维护完成后可恢复",
+        }
+    )
+
+    assert fields["stateLabel"] == "交付已暂停"
+    assert fields["deliveryHeld"] is True
+    assert fields["deliveryHoldReason"] == "交付已暂停，维护完成后可恢复"
+
+
+def test_held_unknown_policy_uses_readable_reason_but_keeps_machine_code():
+    fields = task_status_fields(
+        {
+            "state": "awaiting_selection",
+            "completion_policy": "future_delivery_policy",
+            "delivery_hold_reason": "delivery_configuration_changed",
+        }
+    )
+
+    assert fields["stateLabel"] == "交付已暂停"
+    assert fields["deliveryHeld"] is True
+    assert fields["deliveryHoldCode"] == "delivery_configuration_changed"
+    assert fields["deliveryHoldReason"] == "交付配置已变化，请核对后恢复"
+
+
+def test_legacy_or_terminal_rows_do_not_render_as_delivery_holds():
+    legacy = task_status_fields({
+        "state": "pending_delivery", "completion_policy": "legacy_emby",
+        "delivery_hold_reason": "delivery_configuration_changed",
+    })
+    completed = task_status_fields({
+        "state": "completed", "completion_policy": "future_delivery_policy",
+        "delivery_hold_reason": "delivery_configuration_changed",
+    })
+
+    assert legacy["deliveryHeld"] is False
+    assert completed["deliveryHeld"] is False

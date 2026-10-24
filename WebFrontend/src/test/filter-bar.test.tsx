@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { useFilters } from "../hooks";
 import { FilterBar } from "../components/UI";
 
 type Change = [key: string, value: string];
@@ -81,4 +83,20 @@ describe("筛选条", () => {
     expect(onChange).toHaveBeenCalledWith("斩神");
     expect(screen.getByRole("button", { name: "全部类型" })).toBeInTheDocument();
   });
+});
+
+function MultipleFilters() {
+  const [values, update] = useFilters({ cloudType: "", provider: "" });
+  const location = useLocation();
+  return <><button onClick={() => { update("cloudType", "115"); update("provider", "telegram"); }}>同时应用两个筛选</button><p data-testid="filter-location">{location.search}</p><p>{values.cloudType} {values.provider}</p></>;
+}
+
+it("一次应用多个筛选保留全部条件及原关键词", () => {
+  render(<MemoryRouter initialEntries={["/resources?query=九门&cursor=old"]}><MultipleFilters /></MemoryRouter>);
+  fireEvent.click(screen.getByRole("button", { name: "同时应用两个筛选" }));
+  const params = new URLSearchParams(screen.getByTestId("filter-location").textContent || "");
+  expect(params.get("cloudType")).toBe("115");
+  expect(params.get("provider")).toBe("telegram");
+  expect(params.get("query")).toBe("九门");
+  expect(params.has("cursor")).toBe(false);
 });

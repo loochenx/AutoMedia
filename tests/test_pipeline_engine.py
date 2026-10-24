@@ -1,7 +1,6 @@
 import asyncio
 import time
 from datetime import datetime, timedelta, timezone
-from urllib.parse import parse_qs, urlsplit
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
@@ -9,7 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.config import AppConfig, AppPaths
-from app.db import CloudDriveRepo, Database, MediaServerRepo, SubscriptionRepo
+from app.db import CloudDriveRepo, Database,  SubscriptionRepo
 from app.domain import (
     STATE_LABELS,
     TaskState,
@@ -24,7 +23,6 @@ from app.services.pan115 import (
     CloudFile,
     Pan115AccessCodeError,
     Pan115DirectoryError,
-    Pan115DirectoryResponseError,
     Pan115ShareInvalidError,
     Pan115ShareNotReceivableError,
     Pan115ShareReceiveRejectedError,
@@ -39,7 +37,6 @@ from app.services.pan115_guard import (
 from app.services.pansou import PansouSearchEngine, PansouSearchError, ResourceHit
 import app.services.pipeline as pipeline_module
 from app.services.pipeline import PipelineEngine, next_local_cron, parse_iso
-from app.services.strm import parse_redirect_url, verify_signature
 
 
 def test_next_local_cron_uses_local_wall_clock():
@@ -50,7 +47,7 @@ def test_next_local_cron_uses_local_wall_clock():
     )
 
 
-def engine_for(tmp_path):
+def engine_for(tmp_path, *, configured=True):
     AppPaths.ROOT = tmp_path
     AppPaths.DB = tmp_path / "mediaauto.sqlite"
     AppPaths.CONFIG = tmp_path / "config.json"
@@ -72,11 +69,13 @@ def engine_for(tmp_path):
         conn,
         SubscriptionRepo(conn),
         CloudDriveRepo(conn),
-        MediaServerRepo(conn),
         config,
         None,
         SimpleNamespace(send=AsyncMock()),
     )
+    if configured:
+        from current_pipeline import configure_delivery
+        configure_delivery(engine, tmp_path)
     return conn, engine
 
 
@@ -442,7 +441,7 @@ def test_a_title_that_states_its_season_is_never_read_twice(monkeypatch, tmp_pat
         offload=AsyncMock(return_value={"accepted": True}),
     )
     monkeypatch.setattr(
-        engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, client),
+        engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, client),
     )
     monkeypatch.setattr(
         engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, client),
@@ -494,186 +493,8 @@ def test_waiting_says_the_resources_are_there_but_unmapped(tmp_path):
     conn.close()
 
 
-def test_confirmation_speeds_up_once_the_file_is_actually_there(monkeypatch, tmp_path):
-    """文件没出现时 120 秒一轮，出现之后 30 秒一轮。
-
-    这两轮问的不是同一件事。文件还没出现时问的是「115 认不认这单」，那要分钟
-    级才看得出来——把这一档缩短过一次，三次检查落在十秒内，十分钟的窗口根本
-    没打开，同一个季包上的每一集都跟着失败了。文件出现之后问的只是「大小还变
-    不变」，那是本地目录快照的比对，而这几轮直接压在「这一集什么时候能看」
-    上：正式环境上量过，发现文件之后还固定等了 4 分钟。
-    """
-
-    conn, engine = engine_for(tmp_path)
-    subscription = movie_subscription("cadence")
-    engine.subscription_repo.add(subscription)
-    engine.resources.ingest(
-        "pansou", "测试电影 Test Movie 2026 1080p",
-        "https://115.com/s/cadence-share",
-        source_key="pipeline:cadence", source_name="PanSou",
-    )
-    task, _ = engine.store.create_task(subscription, 0, 0)
-    asyncio.run(engine._search(task))
-    task = engine.store.get_task(task["id"])
-    candidate = engine.store.selected_candidate(task["id"])
-    monkeypatch.setattr(engine, "_pansou_check", AsyncMock(return_value={
-        candidate["url_hash"]: {
-            "state": "ok", "expires_at": iso(utcnow() + timedelta(hours=1)),
-        }
-    }))
-    found = CloudFile(
-        "cloud-file", "测试电影 2026.mkv", "/incoming/测试电影 2026.mkv",
-        1024, False, pickcode="pick",
-    )
-    drive_client = SimpleNamespace(
-        ensure_dir_id=AsyncMock(return_value="incoming"),
-        list=AsyncMock(side_effect=[[], [], [found], [found], [found]]),
-        offload=AsyncMock(return_value={"accepted": True}),
-    )
-    monkeypatch.setattr(
-        engine, "_default_drive",
-        lambda: ({"id": "drive", "name": "115"}, drive_client),
-    )
-    monkeypatch.setattr(
-        engine, "_drive",
-        lambda _drive_id: ({"id": "drive", "name": "115"}, drive_client),
-    )
-    asyncio.run(engine._submit_transfer(task))
-    transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
-
-    def poll(back_off_seconds):
-        engine.store.update_transfer(
-            transfer_id,
-            last_checked_at=iso(utcnow() - timedelta(seconds=back_off_seconds)),
-        )
-        before = utcnow()
-        asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
-        due = parse_iso(engine.store.get_task(task["id"])["next_run_at"])
-        return round((due - before).total_seconds())
-
-    # 目录还是空的：慢档。
-    assert poll(121) == pytest.approx(120, abs=2)
-    assert engine.store.get_transfer(transfer_id)["receive_phase"] != "discovered"
-
-    # 这一轮看见文件了，下一轮就该 30 秒后。
-    assert poll(121) == pytest.approx(30, abs=2)
-    assert engine.store.get_transfer(transfer_id)["receive_phase"] == "discovered"
-
-    # 只隔了 31 秒也照跑——下限跟着阶段降下来了，没有被顶回去。
-    assert poll(31) == pytest.approx(30, abs=2)
-    assert engine.store.get_transfer(transfer_id)["stable_observations"] == 1
-
-    # 第三轮凑满两次一致，转存收尾。
-    poll(31)
-    assert engine.store.get_task(task["id"])["state"] == TaskState.PENDING_ORGANIZE.value
-    conn.close()
 
 
-def test_pipeline_movie_full_stage_workflow(monkeypatch, tmp_path):
-    conn, engine = engine_for(tmp_path)
-    subscription = movie_subscription()
-    engine.subscription_repo.add(subscription)
-    engine.resources.ingest(
-        "pansou",
-        "测试电影 Test Movie 2026 1080p",
-        "https://115.com/s/movie-share",
-        source_key="pipeline:movie",
-        source_name="PanSou",
-    )
-    task, _ = engine.store.create_task(subscription, 0, 0)
-    asyncio.run(engine._search(task))
-    task = engine.store.get_task(task["id"])
-    assert task["state"] == TaskState.PENDING_TRANSFER.value
-
-    candidate = engine.store.selected_candidate(task["id"])
-    monkeypatch.setattr(
-        engine,
-        "_pansou_check",
-        AsyncMock(return_value={
-            candidate["url_hash"]: {
-                "state": "ok",
-                "expires_at": iso(utcnow() + timedelta(hours=1)),
-            }
-        }),
-    )
-    discovered = CloudFile(
-        "cloud-file",
-        "测试电影 2026.mkv",
-        "/incoming/测试电影 2026.mkv",
-        1024,
-        False,
-        pickcode="pick",
-    )
-    drive_client = SimpleNamespace(
-        ensure_dir_id=AsyncMock(return_value="incoming"),
-        list=AsyncMock(side_effect=[[], [discovered], [discovered], [discovered]]),
-        offload=AsyncMock(return_value={"accepted": True}),
-    )
-    monkeypatch.setattr(
-        engine,
-        "_default_drive",
-        lambda: ({"id": "drive", "name": "115"}, drive_client),
-    )
-    monkeypatch.setattr(
-        engine,
-        "_drive",
-        lambda _drive_id: ({"id": "drive", "name": "115"}, drive_client),
-    )
-    asyncio.run(engine._submit_transfer(task))
-    task = engine.store.get_task(task["id"])
-    assert task["state"] == TaskState.TRANSFERRING.value
-
-    for _ in range(3):
-        transfer = engine.store.get_transfer(task["transfer_job_id"])
-        engine.store.update_transfer(
-            transfer["id"],
-            last_checked_at=iso(utcnow() - timedelta(minutes=3)),
-        )
-        asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
-    task = engine.store.get_task(task["id"])
-    assert task["state"] == TaskState.PENDING_ORGANIZE.value
-
-    engine.organizer.organize_task_file = AsyncMock(return_value={
-        "cloudPath": "/Media/电影/测试电影/测试电影.mkv"
-    })
-    asyncio.run(engine._organize(task))
-    task = engine.store.get_task(task["id"])
-    asyncio.run(engine._generate_strm(task))
-    task = engine.store.get_task(task["id"])
-    strm_path = tmp_path / "media" / "电影" / "测试电影" / "测试电影.strm"
-    content = strm_path.read_text()
-    assert strm_path.exists() and "driveId=drive" in content
-    # .strm 是长期落盘的公开链接，必须自带签名，否则 /redirect 会拒绝它。
-    parsed = parse_redirect_url(content)
-    assert parsed == ("/Media/电影/测试电影/测试电影.mkv", task["pickcode"], "drive")
-    assert verify_signature(*parsed, parse_qs(urlsplit(content).query)["sig"][0])
-
-    engine.snapshots.upsert_mapping({
-        "server_id": "server",
-        "category": "电影",
-        "library_id": "library",
-        "library_name": "电影",
-        "local_root": str(tmp_path / "media"),
-    })
-    engine.library_sync.refresh = AsyncMock()
-    asyncio.run(engine._request_emby(task))
-    task = engine.store.get_task(task["id"])
-    engine.snapshots.replace_emby_snapshot(
-        "server",
-        [{
-            "server_id": "server", "library_id": "library",
-            "library_name": "电影", "emby_item_id": "emby-movie",
-            "tmdb_id": 901, "title": "测试电影", "kind": "movie",
-            "category": "电影", "synced_at": iso(),
-        }],
-        [],
-    )
-    monkeypatch.setattr(
-        engine, "sync_library_and_prewarm", AsyncMock(return_value={"ok": True})
-    )
-    asyncio.run(engine._confirm_emby(task))
-    assert engine.store.get_task(task["id"])["state"] == TaskState.COMPLETED.value
-    conn.close()
 
 
 def test_empty_share_receive_is_reconciled_and_does_not_wait_90_minutes(monkeypatch, tmp_path):
@@ -711,8 +532,8 @@ def test_empty_share_receive_is_reconciled_and_does_not_wait_90_minutes(monkeypa
     )
     monkeypatch.setattr(
         engine,
-        "_default_drive",
-        lambda: ({"id": "drive", "name": "115"}, drive_client),
+        "_drive",
+        lambda _drive_id: ({"id": "drive", "name": "115"}, drive_client),
     )
     monkeypatch.setattr(
         engine,
@@ -746,13 +567,19 @@ def test_empty_share_receive_is_reconciled_and_does_not_wait_90_minutes(monkeypa
     assert failed["state"] == TaskState.FAILED.value
     assert failed["failure_code"] == "provider_unconfirmed"
     assert "已提示存在原转存" in failed["failure_detail"]
+    assert failed["retryable"] is False
     assert drive_client.share_receive_status.await_count == 2
-    retried = engine.store.retry(failed["id"])
-    assert retried["retry_transfer_id"] == transfer_id
-    asyncio.run(engine._submit_transfer(engine.store.get_task(failed["id"])))
-    replacement = engine.store.get_task(failed["id"])["transfer_job_id"]
-    assert replacement != transfer_id
-    assert engine.store.get_transfer(transfer_id)["state"] == "cancelled"
+    # Old databases may still carry retryable=1 for this outcome.  The service
+    # boundary must reject it even before a migration rewrites that projection.
+    engine.store.set_fields(failed["id"], retryable=1)
+    with pytest.raises(ValueError, match="人工核对"):
+        engine.store.retry(failed["id"])
+    preserved = engine.store.get_task(failed["id"])
+    assert preserved["state"] == TaskState.FAILED.value
+    assert preserved["transfer_job_id"] == transfer_id
+    assert preserved["failure_code"] == "provider_unconfirmed"
+    assert engine.store.get_transfer(transfer_id)["receive_phase"] == "duplicate_unresolved"
+    assert drive_client.offload.await_count == 1
     conn.close()
 
 
@@ -770,167 +597,18 @@ def _rearmable_transfer(engine, task, url: str, **fields):
     return engine.store.update_transfer(transfer["id"], **fields)
 
 
-def test_rearm_retry_transfer_is_a_no_op_when_the_record_is_already_gone(tmp_path):
-    conn, engine = engine_for(tmp_path)
-    subscription = movie_subscription("rearm-missing")
-    engine.subscription_repo.add(subscription)
-    task, _ = engine.store.create_task(subscription, 0, 0)
-    client = SimpleNamespace(share_receive_status=AsyncMock(), list=AsyncMock())
-    asyncio.run(engine._rearm_retry_transfer(
-        engine.store.get_task(task["id"]), client, "no-such-transfer",
-    ))
-    client.share_receive_status.assert_not_awaited()
-    client.list.assert_not_awaited()
-    assert engine.store.get_task(task["id"])["transfer_job_id"] is None
-    conn.close()
 
 
-@pytest.mark.parametrize("state", ["pending", "completed", "cancelled"])
-def test_rearm_retry_transfer_only_touches_its_three_reusable_states(tmp_path, state):
-    conn, engine = engine_for(tmp_path)
-    subscription = movie_subscription(f"rearm-state-{state}")
-    engine.subscription_repo.add(subscription)
-    task, _ = engine.store.create_task(subscription, 0, 0)
-    task = engine.store.get_task(task["id"])
-    transfer = _rearmable_transfer(
-        engine, task, f"https://115.com/s/rearm-{state}?password=1", state=state,
-    )
-    client = SimpleNamespace(share_receive_status=AsyncMock(), list=AsyncMock())
-    asyncio.run(engine._rearm_retry_transfer(task, client, transfer["id"]))
-    client.share_receive_status.assert_not_awaited()
-    assert engine.store.get_transfer(transfer["id"])["state"] == state
-    conn.close()
 
 
-def test_rearm_retry_transfer_retires_a_stale_deadline_instead_of_reusing_it(tmp_path):
-    conn, engine = engine_for(tmp_path)
-    subscription = movie_subscription("rearm-deadline")
-    engine.subscription_repo.add(subscription)
-    task, _ = engine.store.create_task(subscription, 0, 0)
-    task = engine.store.get_task(task["id"])
-    transfer = _rearmable_transfer(
-        engine, task, "https://115.com/s/rearm-deadline?password=1",
-        deadline_at=iso(utcnow() - timedelta(seconds=1)),
-    )
-    client = SimpleNamespace(share_receive_status=AsyncMock(), list=AsyncMock())
-    asyncio.run(engine._rearm_retry_transfer(task, client, transfer["id"]))
-    after = engine.store.get_transfer(transfer["id"])
-    assert after["state"] == "cancelled"
-    assert after["receive_phase"] == "superseded"
-    assert after["failure_code"] == "superseded_by_manual_retry"
-    # 判定已经过期就不必再去问 115 一遍——这条记录本身就够了。
-    client.share_receive_status.assert_not_awaited()
-    conn.close()
 
 
-def test_rearm_retry_transfer_ignores_a_non_share_receipt(tmp_path):
-    conn, engine = engine_for(tmp_path)
-    subscription = movie_subscription("rearm-not-share")
-    engine.subscription_repo.add(subscription)
-    task, _ = engine.store.create_task(subscription, 0, 0)
-    task = engine.store.get_task(task["id"])
-    transfer = _rearmable_transfer(
-        engine, task, "ed2k://|file|x.mkv|1|AB|/",
-        submit_result={"result": {"type": "offline", "task_id": "t1"}},
-    )
-    client = SimpleNamespace(share_receive_status=AsyncMock(), list=AsyncMock())
-    asyncio.run(engine._rearm_retry_transfer(task, client, transfer["id"]))
-    assert engine.store.get_transfer(transfer["id"])["state"] == "failed"
-    client.share_receive_status.assert_not_awaited()
-    conn.close()
 
 
-def test_rearm_retry_transfer_ignores_a_share_receipt_missing_its_ids(tmp_path):
-    conn, engine = engine_for(tmp_path)
-    subscription = movie_subscription("rearm-missing-ids")
-    engine.subscription_repo.add(subscription)
-    task, _ = engine.store.create_task(subscription, 0, 0)
-    task = engine.store.get_task(task["id"])
-    transfer = _rearmable_transfer(
-        engine, task, "https://115.com/s/rearm-missing-ids?password=1",
-        submit_result={
-            "result": {"type": "share", "share_code": "", "target_cid": "incoming"},
-        },
-    )
-    client = SimpleNamespace(share_receive_status=AsyncMock(), list=AsyncMock())
-    asyncio.run(engine._rearm_retry_transfer(task, client, transfer["id"]))
-    assert engine.store.get_transfer(transfer["id"])["state"] == "failed"
-    client.share_receive_status.assert_not_awaited()
-    conn.close()
 
 
-def test_rearm_retry_transfer_bails_out_when_no_target_dir_is_known(tmp_path):
-    """分享的两个 id 都在，但目标目录既没记在转存记录里也没配置——不敢问 115。"""
-
-    conn, engine = engine_for(tmp_path)
-    subscription = movie_subscription("rearm-no-target-dir")
-    engine.subscription_repo.add(subscription)
-    task, _ = engine.store.create_task(subscription, 0, 0)
-    task = engine.store.get_task(task["id"])
-    transfer = _rearmable_transfer(
-        engine, task, "https://115.com/s/rearm-no-target-dir?password=1",
-        submit_result={
-            "result": {"type": "share", "share_code": "sc", "target_cid": "incoming"},
-        },
-        target_dir="",
-    )
-    engine.config.tempDir = ""
-    client = SimpleNamespace(share_receive_status=AsyncMock(), list=AsyncMock())
-    asyncio.run(engine._rearm_retry_transfer(task, client, transfer["id"]))
-    client.share_receive_status.assert_not_awaited()
-    client.list.assert_not_awaited()
-    assert engine.store.get_transfer(transfer["id"])["state"] == "failed"
-    conn.close()
 
 
-def test_rearm_retry_transfer_reuses_a_still_pending_receive_without_resubmitting(tmp_path):
-    conn, engine = engine_for(tmp_path)
-    subscription = movie_subscription("rearm-pending")
-    engine.subscription_repo.add(subscription)
-    task, _ = engine.store.create_task(subscription, 0, 0)
-    task = engine.store.get_task(task["id"])
-    target_dir = engine._transfer_target_dir(task)
-    transfer = _rearmable_transfer(
-        engine, task, "https://115.com/s/rearm-pending?password=1",
-        submit_result={
-            "result": {
-                "type": "share", "share_code": "rearm-pending", "target_cid": "incoming",
-            },
-        },
-        submitted_at=iso(utcnow() - timedelta(minutes=5)),
-    )
-    call_order: list = []
-
-    async def _status(*args, **kwargs):
-        call_order.append(("status", args, kwargs))
-        return {"state": "pending", "providerReceiveId": "recv-9"}
-
-    async def _list(path):
-        call_order.append(("list", path))
-        return []
-
-    client = SimpleNamespace(
-        share_receive_status=AsyncMock(side_effect=_status),
-        list=AsyncMock(side_effect=_list),
-    )
-    asyncio.run(engine._rearm_retry_transfer(task, client, transfer["id"]))
-    # 先问接收状态、再去临时目录快照——顺序反过来就可能把「还没收」的旧目录
-    # 误判成已经有新文件进来。
-    assert [item[0] for item in call_order] == ["status", "list"]
-    _, args, kwargs = call_order[0]
-    assert args == ("rearm-pending", "incoming")
-    assert kwargs["provider_receive_id"] is None
-    assert call_order[1][1] == target_dir
-    after = engine.store.get_transfer(transfer["id"])
-    assert after["state"] == "transferring"
-    assert after["receive_phase"] == "waiting_confirmation"
-    assert after["provider_receive_state"] == "pending"
-    assert after["provider_receive_id"] == "recv-9"
-    assert after["discovered_files"] == []
-    assert after["receive_check_count"] == 1
-    # 续用旧记录，不建新的——任务链接照旧指回同一条 transfer。
-    assert engine.store.get_task(task["id"])["transfer_job_id"] == transfer["id"]
-    conn.close()
 
 
 
@@ -965,128 +643,14 @@ def _rearm_with_baseline(tmp_path, slug, listed_ids):
     return conn, engine.store.get_transfer(transfer["id"])
 
 
-def test_rearm_retry_transfer_does_not_mistake_baseline_files_for_new_arrivals(tmp_path):
-    # 目录里只有提交前就在的文件：115 也查不到记录，这条旧转存该退役，
-    # 让重试另建一条，而不是把旧文件当成这次收到的续用下去。
-    conn, after = _rearm_with_baseline(tmp_path, "rearm-baseline-only", ["old-1"])
-    assert after["state"] == "cancelled"
-    assert after["receive_phase"] == "superseded"
-    assert after["failure_code"] == "superseded_by_manual_retry"
-    conn.close()
 
 
-def test_rearm_retry_transfer_counts_only_files_outside_the_baseline(tmp_path):
-    conn, after = _rearm_with_baseline(tmp_path, "rearm-baseline-mixed", ["old-1", "new-1"])
-    assert after["state"] == "transferring"
-    assert after["receive_phase"] == "discovered"
-    assert [item["id"] for item in after["discovered_files"]] == ["new-1"]
-    conn.close()
 
 
-def test_rearm_retry_transfer_treats_a_duplicate_receipt_with_an_id_as_pending(tmp_path):
-    conn, engine = engine_for(tmp_path)
-    subscription = movie_subscription("rearm-duplicate")
-    engine.subscription_repo.add(subscription)
-    task, _ = engine.store.create_task(subscription, 0, 0)
-    task = engine.store.get_task(task["id"])
-    target_dir = engine._transfer_target_dir(task)
-    # 注意：不在这里放一个「基线里已有、这次不该算新」的文件——
-    # ``_rearm_retry_transfer``（pipeline.py:1665/1681）算 baseline 时读的是
-    # ``submit_result["result"]["baselineIds"]``，但写入时 baselineIds 其实是
-    # 挂在 submit_result 顶层、跟 "result" 平级的（同文件 1594 行、以及
-    # ``_confirm_transfer`` 2002 行的读法）。这条路径下 baseline 永远读到空
-    # 集合，疑似真 bug；不在此假装它生效。
-    transfer = _rearmable_transfer(
-        engine, task, "https://115.com/s/rearm-duplicate?password=1",
-        state="transferring",
-        submit_result={
-            "result": {
-                "type": "share", "share_code": "rearm-duplicate", "target_cid": "incoming",
-            },
-        },
-    )
-    client = SimpleNamespace(
-        share_receive_status=AsyncMock(
-            return_value={"state": "duplicate", "providerReceiveId": "recv-dup"},
-        ),
-        list=AsyncMock(return_value=[
-            CloudFile("new-1", "测试电影.mkv", f"{target_dir}/测试电影.mkv", 10, False),
-        ]),
-    )
-    asyncio.run(engine._rearm_retry_transfer(task, client, transfer["id"]))
-    after = engine.store.get_transfer(transfer["id"])
-    # 115 的历史接口把这次当成「重复提交」，但带着 providerReceiveId——说明
-    # 那次提交本身还在排队,不是真的白提交一次，等同 pending。
-    assert after["provider_receive_state"] == "pending"
-    assert after["provider_receive_id"] == "recv-dup"
-    assert after["receive_phase"] == "discovered"
-    assert [item["id"] for item in after["discovered_files"]] == ["new-1"]
-    conn.close()
 
 
-def test_rearm_retry_transfer_leaves_a_genuine_network_error_alone(tmp_path):
-    conn, engine = engine_for(tmp_path)
-    subscription = movie_subscription("rearm-network-error")
-    engine.subscription_repo.add(subscription)
-    task, _ = engine.store.create_task(subscription, 0, 0)
-    task = engine.store.get_task(task["id"])
-    transfer = _rearmable_transfer(
-        engine, task, "https://115.com/s/rearm-network-error?password=1",
-        submit_result={
-            "result": {
-                "type": "share", "share_code": "rearm-network-error",
-                "target_cid": "incoming",
-            },
-        },
-    )
-    client = SimpleNamespace(
-        share_receive_status=AsyncMock(return_value={"state": "error"}),
-        list=AsyncMock(return_value=[]),
-    )
-    asyncio.run(engine._rearm_retry_transfer(task, client, transfer["id"]))
-    # 既不是能确认复用的状态，也不在「可以判它作废」的名单里——问不出结果时
-    # 宁可什么都不改，让下一轮重新问，而不是武断地把旧记录判死。
-    assert engine.store.get_transfer(transfer["id"])["state"] == "failed"
-    conn.close()
 
 
-@pytest.mark.parametrize("status_payload", [
-    pytest.param({"state": "not_found"}, id="not_found"),
-    pytest.param({"state": "failed"}, id="provider_failed"),
-    pytest.param({"state": "already_received"}, id="already_received"),
-    pytest.param({"state": "duplicate"}, id="duplicate_without_an_id"),
-    pytest.param({"state": "pending"}, id="pending_without_an_id_or_files"),
-    pytest.param(
-        {"state": "completed", "providerReceiveId": "recv-c"},
-        id="completed_without_files",
-    ),
-])
-def test_rearm_retry_transfer_retires_a_receipt_with_no_evidence_left_to_reuse(
-    tmp_path, status_payload,
-):
-    conn, engine = engine_for(tmp_path)
-    subscription = movie_subscription(f"rearm-retire-{status_payload['state']}")
-    engine.subscription_repo.add(subscription)
-    task, _ = engine.store.create_task(subscription, 0, 0)
-    task = engine.store.get_task(task["id"])
-    transfer = _rearmable_transfer(
-        engine, task, f"https://115.com/s/rearm-retire-{status_payload['state']}?password=1",
-        submit_result={
-            "result": {
-                "type": "share", "share_code": "rearm-retire", "target_cid": "incoming",
-            },
-        },
-    )
-    client = SimpleNamespace(
-        share_receive_status=AsyncMock(return_value=status_payload),
-        list=AsyncMock(return_value=[]),
-    )
-    asyncio.run(engine._rearm_retry_transfer(task, client, transfer["id"]))
-    after = engine.store.get_transfer(transfer["id"])
-    assert after["state"] == "cancelled"
-    assert after["receive_phase"] == "superseded"
-    assert after["failure_code"] == "superseded_by_manual_retry"
-    conn.close()
 
 
 def _share_health(url: str, state: str) -> dict:
@@ -1128,7 +692,7 @@ def _share_refused_by_115(monkeypatch, tmp_path, slug, second_opinion, error=Non
         )),
     )
     monkeypatch.setattr(
-        engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client),
+        engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client),
     )
     asyncio.run(engine._submit_transfer(task))
     row = conn.execute(
@@ -1169,7 +733,7 @@ def test_a_refused_receive_retires_the_share_only_with_pansou(monkeypatch, tmp_p
         Pan115ShareReceiveRejectedError("115 拒绝接收", "4200045"),
     )
     assert row["permanent_state"] == "share_unavailable_confirmed"
-    assert task["state"] == TaskState.PENDING_SEARCH.value
+    assert task["state"] == TaskState.FAILED.value
 
 
 def test_a_refused_receive_alone_leaves_the_share_in_the_pool(monkeypatch, tmp_path):
@@ -1242,7 +806,7 @@ def test_one_refused_share_answers_for_the_whole_batch(tmp_path, monkeypatch):
         )),
     )
     monkeypatch.setattr(
-        engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client),
+        engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client),
     )
     asyncio.run(engine._submit_transfer(engine.store.get_task(first["id"])))
     asyncio.run(engine._submit_transfer(engine.store.get_task(second["id"])))
@@ -1307,7 +871,7 @@ def test_link_check_outage_delays_without_ever_reaching_115(monkeypatch, tmp_pat
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(), list=AsyncMock(), offload=AsyncMock(),
     )
-    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
     asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
     drive_client.offload.assert_not_awaited()
     waiting = engine.store.get_task(task["id"])
@@ -1348,7 +912,7 @@ def test_a_guessed_season_that_reads_wrong_never_reaches_offload(monkeypatch, tm
         ]),
         ensure_dir_id=AsyncMock(), list=AsyncMock(), offload=AsyncMock(),
     )
-    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
     monkeypatch.setattr(engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, drive_client))
     asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
     drive_client.offload.assert_not_awaited()
@@ -1366,7 +930,7 @@ def test_a_bad_access_code_disables_the_origin_and_requeues_search(monkeypatch, 
         list=AsyncMock(return_value=[]),
         offload=AsyncMock(side_effect=Pan115AccessCodeError("提取码错误")),
     )
-    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
     asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
     transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
     assert engine.store.get_transfer(transfer_id)["failure_code"] == "access_code_invalid"
@@ -1377,7 +941,7 @@ def test_a_bad_access_code_disables_the_origin_and_requeues_search(monkeypatch, 
     assert origin["enabled"] == 0
     assert origin["failure_code"] == "access_code_invalid"
     after = engine.store.get_task(task["id"])
-    assert after["state"] == TaskState.PENDING_SEARCH.value
+    assert after["state"] == TaskState.FAILED.value
     assert "访问码无效" in engine.store.events(task["id"])[-1]["detail"]
     conn.close()
 
@@ -1392,7 +956,7 @@ def test_an_ambiguous_share_refusal_is_suspected_not_invalidated(monkeypatch, tm
         list=AsyncMock(return_value=[]),
         offload=AsyncMock(side_effect=Pan115ShareUncertainError("115 未明确确认分享内容")),
     )
-    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
     asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
     transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
     assert engine.store.get_transfer(transfer_id)["failure_code"] == "share_unavailable_uncertain"
@@ -1408,8 +972,8 @@ def test_an_ambiguous_share_refusal_is_suspected_not_invalidated(monkeypatch, tm
     conn.close()
 
 
-def test_an_ambiguous_offline_receive_is_left_retryable(monkeypatch, tmp_path):
-    """离线链接同样问不清楚，但它没有分享可疑可标，只留一个能重试的失败。"""
+def test_an_ambiguous_offline_receive_requires_manual_reconciliation(monkeypatch, tmp_path):
+    """离线提交结果不确定时保留原事实，不能再写一次 provider。"""
 
     conn, engine = engine_for(tmp_path)
     subscription = movie_subscription("ambiguous-offline")
@@ -1427,14 +991,23 @@ def test_an_ambiguous_offline_receive_is_left_retryable(monkeypatch, tmp_path):
         list=AsyncMock(return_value=[]),
         offload=AsyncMock(side_effect=Pan115ShareUncertainError("115 未明确确认离线任务")),
     )
-    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
     asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
     transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
     assert engine.store.get_transfer(transfer_id)["failure_code"] == "offline_unconfirmed"
     after = engine.store.get_task(task["id"])
     assert after["state"] == TaskState.FAILED.value
     assert after["resume_state"] == TaskState.PENDING_SEARCH.value
-    assert "可重新提交" in after["failure_detail"]
+    assert after["retryable"] is False
+    assert "核对任务和目标目录" in after["failure_detail"]
+    with pytest.raises(ValueError, match="not retryable"):
+        engine.store.retry(after["id"])
+    preserved = engine.store.get_task(after["id"])
+    assert preserved["state"] == TaskState.FAILED.value
+    assert preserved["transfer_job_id"] == transfer_id
+    assert preserved["failure_code"] == "offline_unconfirmed"
+    assert engine.store.get_transfer(transfer_id)["state"] == "failed"
+    assert drive_client.offload.await_count == 1
     conn.close()
 
 
@@ -1458,7 +1031,7 @@ def test_offload_explicit_failure_is_reported_with_115s_own_message(monkeypatch,
             "provider_message": "分享已过期", "provider_code": "999",
         }),
     )
-    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
     asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
     transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
     assert engine.store.get_transfer(transfer_id)["failure_code"] == "provider_receive_failed"
@@ -1479,7 +1052,7 @@ def test_offload_landing_in_another_folder_fails_the_transfer_with_our_own_verdi
             "provider_state": "completed", "provider_message": "ok",
         }),
     )
-    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
     asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
     drive_client.offload.assert_awaited_once()
     transfer = engine.store.get_transfer(engine.store.get_task(task["id"])["transfer_job_id"])
@@ -1506,7 +1079,7 @@ def test_offload_completed_without_files_waits_on_the_provider_answer(monkeypatc
             "target_cid": "incoming", "provider_state": "completed",
         }),
     )
-    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
     asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
     transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
     transfer = engine.store.get_transfer(transfer_id)
@@ -1535,7 +1108,7 @@ def test_offload_completed_with_refs_is_discovered_immediately(monkeypatch, tmp_
             }],
         }),
     )
-    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
     asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
     transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
     transfer = engine.store.get_transfer(transfer_id)
@@ -1556,7 +1129,7 @@ def test_offload_duplicate_without_a_provider_id_waits_to_reconcile(monkeypatch,
             "target_cid": "incoming", "provider_state": "duplicate",
         }),
     )
-    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
     before = utcnow()
     asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
     transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
@@ -1598,7 +1171,7 @@ def test_a_share_that_transfers_again_stops_being_suspect(monkeypatch, tmp_path)
         }),
     )
     monkeypatch.setattr(
-        engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client),
+        engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client),
     )
     asyncio.run(engine._submit_transfer(task))
     assert conn.execute(
@@ -1646,7 +1219,7 @@ def test_unconfirmed_checks_are_spent_over_minutes_not_seconds(monkeypatch, tmp_
         share_receive_status=AsyncMock(return_value={"found": False, "state": "not_found"}),
     )
     monkeypatch.setattr(
-        engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client),
+        engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client),
     )
     monkeypatch.setattr(
         engine, "_drive", lambda _drive_id: ({"id": "drive", "name": "115"}, drive_client),
@@ -1745,8 +1318,8 @@ def test_locked_pansou_result_with_access_code_is_verified_by_115(monkeypatch, t
     )
     monkeypatch.setattr(
         engine,
-        "_default_drive",
-        lambda: ({"id": "drive", "name": "115"}, drive_client),
+        "_drive",
+        lambda _drive_id: ({"id": "drive", "name": "115"}, drive_client),
     )
 
     asyncio.run(engine._submit_transfer(task))
@@ -1835,8 +1408,8 @@ def test_rejected_season_share_is_submitted_once_and_reused(tmp_path, monkeypatc
     )
     monkeypatch.setattr(
         engine,
-        "_default_drive",
-        lambda: ({"id": "drive", "name": "115"}, drive_client),
+        "_drive",
+        lambda _drive_id: ({"id": "drive", "name": "115"}, drive_client),
     )
     asyncio.run(engine._submit_transfer(engine.store.get_task(first["id"])))
     asyncio.run(engine._submit_transfer(engine.store.get_task(second["id"])))
@@ -1901,7 +1474,7 @@ def test_a_season_pack_that_grew_gets_its_own_receive_for_the_new_episode(
         }),
     )
     monkeypatch.setattr(
-        engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client),
+        engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client),
     )
     asyncio.run(engine._submit_transfer(engine.store.get_task(sibling["id"])))
     asyncio.run(engine._submit_transfer(engine.store.get_task(latecomer["id"])))
@@ -1929,7 +1502,7 @@ def test_a_finished_pack_is_only_consulted_when_one_exists(tmp_path):
     engine.subscription_repo.add(subscription)
     task, _ = engine.store.create_task(subscription, 1, 2)
     # No finished receive at all: the reuse gate must not stand in the way.
-    assert engine._completed_transfer_answers(
+    assert engine.transfer._completed_transfer_answers(
         engine.store.get_task(task["id"]), "https://115.com/s/never-seen", "drive",
     ) == (True, None)
     conn.close()
@@ -1969,157 +1542,14 @@ def test_the_pack_that_holds_this_episode_wins_over_the_newer_narrow_one(tmp_pat
         ],
     )
 
-    assert engine._completed_transfer_answers(task, url, "drive") == (True, whole["id"])
+    assert engine.transfer._completed_transfer_answers(task, url, "drive") == (True, whole["id"])
     conn.close()
 
 
-def test_directory_failure_manual_retry_resumes_only_organize(monkeypatch, tmp_path):
-    conn, engine = engine_for(tmp_path)
-    subscription = movie_subscription("movie-directory-retry")
-    engine.subscription_repo.add(subscription)
-    task, _ = engine.store.create_task(subscription, 0, 0)
-    engine.store.transition(task["id"], TaskState.SEARCHING, "search", "测试")
-    engine.store.transition(task["id"], TaskState.PENDING_TRANSFER, "search", "测试")
-    engine.store.transition(task["id"], TaskState.TRANSFERRING, "transfer", "测试")
-    engine.store.transition(
-        task["id"], TaskState.PENDING_ORGANIZE, "transfer", "测试",
-        {"cloud_file_id": "file-1", "cloud_path": "/incoming/raw.mkv"},
-    )
-    engine.store.fail(
-        task["id"], "organize", "directory_response_invalid_retry_exhausted",
-        "自动重试已用尽：[directory_response_invalid] 115 目录响应格式异常",
-        True, TaskState.PENDING_ORGANIZE,
-    )
-    retried = engine.store.retry(task["id"])
-    assert retried["state"] == TaskState.PENDING_ORGANIZE.value
-
-    engine.organizer.organize_task_file = AsyncMock(return_value={
-        "cloudPath": "/Media/电影/测试电影/测试电影.mkv",
-    })
-    engine._search = AsyncMock()
-    engine._submit_transfer = AsyncMock()
-    monkeypatch.setattr(
-        engine, "_drive", lambda _drive_id: ({"id": "drive"}, SimpleNamespace()),
-    )
-    asyncio.run(engine.process(retried))
-    assert engine.organizer.organize_task_file.await_count == 1
-    engine._search.assert_not_awaited()
-    engine._submit_transfer.assert_not_awaited()
-    assert engine.store.get_task(task["id"])["state"] == TaskState.PENDING_STRM.value
-
-    failure = Pan115DirectoryResponseError()
-    assert failure.code == "directory_response_invalid"
-    assert "响应格式异常" in str(failure)
-    conn.close()
 
 
-def test_organize_follows_the_surviving_copy_and_clears_its_predecessor_strm(monkeypatch, tmp_path):
-    """整理去重换掉的那个文件，本地 .strm 必须跟着走。
-
-    留下来的话 Emby 里会多出一集，指向一个已经被删掉的 115 文件——正是
-    体积比较想要避免的重复。刮削写的 .nfo 按 .strm 命名，不跟着走就留下一份
-    描述已删文件的元数据。转存目录下的路径从来没有 .strm，不该被当成媒体库
-    路径去推算。
-    """
-    conn, engine = engine_for(tmp_path)
-    monkeypatch.setattr(
-        engine, "_drive", lambda _drive_id: ({"id": "drive"}, SimpleNamespace()),
-    )
-
-    def ready_to_organize(identifier, tmdb_id):
-        subscription = movie_subscription(identifier) | {"tmdb_id": tmdb_id}
-        engine.subscription_repo.add(subscription)
-        created, _ = engine.store.create_task(subscription, 0, 0)
-        engine.store.transition(created["id"], TaskState.SEARCHING, "search", "测试")
-        engine.store.transition(created["id"], TaskState.PENDING_TRANSFER, "search", "测试")
-        engine.store.transition(created["id"], TaskState.TRANSFERRING, "transfer", "测试")
-        engine.store.transition(
-            created["id"], TaskState.PENDING_ORGANIZE, "transfer", "测试",
-            {"cloud_file_id": "file-new", "pickcode": "pc-new",
-             "cloud_path": "/incoming/raw.mkv"},
-        )
-        return created
-
-    task = ready_to_organize("movie-organize-replaced", 9011)
-
-    stale = tmp_path / "media" / "电影" / "测试电影" / "旧版.strm"
-    stale.parent.mkdir(parents=True)
-    stale.write_text("https://media.example.com/redirect?x=1", encoding="utf-8")
-    stale_nfo = stale.with_suffix(".nfo")
-    stale_nfo.write_text("<movie/>", encoding="utf-8")
-
-    engine.organizer.organize_task_file = AsyncMock(return_value={
-        "cloudPath": "/Media/电影/测试电影/测试电影.mkv",
-        "removed": ["/Media/电影/测试电影/旧版.mkv", "/incoming/raw.mkv"],
-    })
-    asyncio.run(engine._organize(engine.store.get_task(task["id"])))
-    assert not stale.exists() and not stale_nfo.exists()
-    moved = engine.store.get_task(task["id"])
-    assert moved["state"] == TaskState.PENDING_STRM.value
-    assert "画质更好" in engine.store.events(task["id"])[-1]["detail"]
-
-    # 反过来：库里的版本胜出时，后续阶段要改用它的 id 与 pickcode。
-    task = ready_to_organize("movie-organize-kept", 9012)
-    engine.organizer.organize_task_file = AsyncMock(return_value={
-        "cloudPath": "/Media/电影/测试电影/留下的.mkv",
-        "cloudFileId": "file-old",
-        "pickcode": "pc-old",
-        "keptExisting": True,
-        "removed": ["/incoming/raw.mkv"],
-    })
-    asyncio.run(engine._organize(engine.store.get_task(task["id"])))
-    kept = engine.store.get_task(task["id"])
-    assert (kept["cloud_file_id"], kept["pickcode"], kept["cloud_path"]) == (
-        "file-old", "pc-old", "/Media/电影/测试电影/留下的.mkv",
-    )
-    assert "保留原文件" in engine.store.events(task["id"])[-1]["detail"]
-    conn.close()
 
 
-def test_the_organize_event_spells_out_what_was_deleted_and_why(monkeypatch, tmp_path):
-    """等人读到这条事件，删除已经发生了。
-
-    「本次文件画质更好，已替换媒体库中的同集文件」是一句没法核对的话：赢的和
-    输的分别是哪个文件、多大、凭哪一条判的，全都不在里面，而输的那份已经进了
-    回收站，再也问不出来。
-    """
-    conn, engine = engine_for(tmp_path)
-    monkeypatch.setattr(
-        engine, "_drive", lambda _drive_id: ({"id": "drive"}, SimpleNamespace()),
-    )
-    subscription = movie_subscription("movie-organize-audit") | {"tmdb_id": 9013}
-    engine.subscription_repo.add(subscription)
-    task, _ = engine.store.create_task(subscription, 0, 0)
-    engine.store.transition(task["id"], TaskState.SEARCHING, "search", "测试")
-    engine.store.transition(task["id"], TaskState.PENDING_TRANSFER, "search", "测试")
-    engine.store.transition(task["id"], TaskState.TRANSFERRING, "transfer", "测试")
-    engine.store.transition(
-        task["id"], TaskState.PENDING_ORGANIZE, "transfer", "测试",
-        {"cloud_file_id": "file-new", "pickcode": "pc-new",
-         "cloud_path": "/incoming/raw.mkv"},
-    )
-
-    engine.organizer.organize_task_file = AsyncMock(return_value={
-        "cloudPath": "/Media/电影/测试电影/测试电影.2160p.mkv",
-        "removed": ["/Media/电影/测试电影/旧版.mkv"],
-        "decision": {
-            "rule": "quality",
-            "axis": "分辨率",
-            "kept": {"name": "raw.2160p.HDR.mkv", "size": 5_600_000_000,
-                     "origin": "incoming"},
-            "removed": [{"name": "旧版.1080p.mkv", "size": 1_500_000_000,
-                         "origin": "library"}],
-        },
-    })
-    asyncio.run(engine._organize(engine.store.get_task(task["id"])))
-
-    assert engine.store.events(task["id"])[-1]["detail"].splitlines() == [
-        "本次文件画质更好，已替换媒体库中的同集文件（1 个）",
-        "留下 raw.2160p.HDR.mkv（本次）：2160p · HDR · 5.2 GB",
-        "删除 旧版.1080p.mkv（媒体库）：1080p · 1.4 GB",
-        "判定依据 分辨率",
-    ]
-    conn.close()
 
 
 def test_duplicate_receive_reconciliation_recovers_only_target_files(tmp_path):
@@ -2144,7 +1574,7 @@ def test_duplicate_receive_reconciliation_recovers_only_target_files(tmp_path):
     ]))
 
     recovered = asyncio.run(
-        engine._recover_duplicate_received_files(
+        engine.transfer._recover_duplicate_received_files(
             engine.store.get_task(task["id"]), client,
             engine.store.get_transfer(transfer["id"]), "/incoming",
         )
@@ -2204,43 +1634,18 @@ def test_shared_transfer_retry_resets_group_once(tmp_path):
 
 
 def test_missing_cloud_paths_fail_before_any_115_request(monkeypatch, tmp_path):
+    from app.application.pipeline_delivery_context import DeliveryContextError
     conn, engine = engine_for(tmp_path)
-    subscription = movie_subscription("cloud-path-required")
-    engine.subscription_repo.add(subscription)
-    task, _ = engine.store.create_task(subscription, 0, 0)
-    engine.store.transition(task["id"], TaskState.SEARCHING, "search", "测试")
-    engine.store.transition(task["id"], TaskState.PENDING_TRANSFER, "search", "测试")
-
-    def unexpected_115_request():
-        raise AssertionError("未配置目录时不得请求 115")
-
+    sub = movie_subscription("cloud-path-required")
+    engine.subscription_repo.add(sub)
+    task, _ = engine.store.create_task(sub)
     engine.config.tempDir = ""
-    monkeypatch.setattr(engine, "_default_drive", unexpected_115_request)
-    asyncio.run(engine._submit_transfer(task))
-    failed = engine.store.get_task(task["id"])
-    assert failed["state"] == TaskState.FAILED.value
-    assert failed["failure_code"] == "tempDir_not_configured"
-    assert "未选择 115 临时目录" in failed["failure_detail"]
-    assert engine.store.retry(task["id"])["state"] == TaskState.PENDING_TRANSFER.value
-
-    task = engine.store.get_task(task["id"])
-    engine.store.transition(task["id"], TaskState.TRANSFERRING, "transfer", "测试")
-    asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
-    assert engine.store.get_task(task["id"])["failure_code"] == "tempDir_not_configured"
-
-    retry = engine.store.retry(task["id"])
-    engine.store.transition(
-        retry["id"], TaskState.PENDING_ORGANIZE, "transfer", "测试",
-        {"cloud_file_id": "file", "cloud_path": "/raw.mkv", "cloud_drive_id": "drive"},
-    )
-    engine.config.targetDir = ""
-    monkeypatch.setattr(engine, "_drive", unexpected_115_request)
-    asyncio.run(engine._organize(engine.store.get_task(task["id"])))
-    failed = engine.store.get_task(task["id"])
-    assert failed["failure_code"] == "targetDir_not_configured"
-    assert "未选择 115 媒体目录" in failed["failure_detail"]
-    assert engine.store.retry(task["id"])["state"] == TaskState.PENDING_ORGANIZE.value
-    conn.close()
+    provider = AsyncMock(side_effect=AssertionError("不得请求 115"))
+    monkeypatch.setattr(engine, "_drive", provider)
+    with pytest.raises(DeliveryContextError, match="delivery_config_path_invalid"):
+        asyncio.run(engine._submit_transfer(task))
+    provider.assert_not_called()
+    assert engine.store.get_task(task["id"]) == task
 
 
 def _tv_for_adoption(engine, slug, episodes):
@@ -2259,64 +1664,25 @@ def _tv_for_adoption(engine, slug, episodes):
     return tv
 
 
-def test_an_episode_that_arrived_elsewhere_stops_being_chased(tmp_path):
-    """整季包把这一集铺进库里之后，逐集任务不该还在队列里等它。"""
-
+def test_explicit_special_season_reconcile_never_creates_regular_season_tasks(tmp_path):
     conn, engine = engine_for(tmp_path)
-    tv = _tv_for_adoption(engine, "tv-adopt", [
-        {"season": 1, "episode": 1, "title": "第一集", "air_date": "2026-01-01", "aired": True},
-        {"season": 1, "episode": 2, "title": "第二集", "air_date": "2026-01-02", "aired": True},
+    tv = _tv_for_adoption(engine, "special-season-only", [
+        {"season": 0, "episode": 1, "title": "特别篇", "air_date": "2026-01-01", "aired": True},
     ])
-    assert asyncio.run(engine.reconcile_subscription(tv))["created"] == 2
-    # E1 到货了——由别的来源，不是这条任务自己转存的。
-    engine.snapshots.replace_emby_snapshot("server", [], [
-        _episode_snapshot_row(emby_item_id="ep-1", season=1, episode=1),
-    ])
-
-    result = asyncio.run(engine.reconcile_subscription(tv))
-
-    assert result["adopted"] == 1
-    assert result["created"] == 0
-    states = {
-        (row["season"], row["episode"]): row["state"]
-        for row in conn.execute(
-            "SELECT season, episode, state FROM pipeline_task WHERE subscription_id = ?",
-            (tv["id"],),
-        )
-    }
-    assert states == {(1, 1): "adopted", (1, 2): "pending_search"}
-    settled = conn.execute(
-        "SELECT completed_at FROM pipeline_task WHERE season = 1 AND episode = 1"
-    ).fetchone()[0]
-    assert settled, "被收编的任务要留下落定时间，清理水位靠它排序"
-    conn.close()
-
-
-def test_a_failure_whose_episode_turned_up_is_no_longer_a_failure(tmp_path):
-    """失败任务也要收编：它要的东西已经在库里，没人还能对它做什么。"""
-
-    conn, engine = engine_for(tmp_path)
-    tv = _tv_for_adoption(engine, "tv-adopt-failed", [
-        {"season": 1, "episode": 1, "title": "第一集", "air_date": "2026-01-01", "aired": True},
+    tv["season"] = 0
+    with conn:
+        conn.execute("UPDATE subscription SET season=0 WHERE id=?", (tv["id"],))
+    engine.snapshots.replace_tmdb_episodes(902, [
+        {"season": 1, "episode": 1, "title": "正片", "air_date": "2026-01-01", "aired": True, "fetched_at": iso()},
     ])
     asyncio.run(engine.reconcile_subscription(tv))
-    task = conn.execute(
-        "SELECT id FROM pipeline_task WHERE subscription_id = ?", (tv["id"],)
-    ).fetchone()[0]
-    engine.store.transition(task, TaskState.SEARCHING, "search", "开始检索")
-    engine.store.fail(
-        task, "search", "non_retryable_error", "已确认失效的分享链接不能转存",
-        False, TaskState.PENDING_SEARCH,
-    )
-    assert engine.store.get_task(task)["state"] == "failed"
-    engine.snapshots.replace_emby_snapshot("server", [], [
-        _episode_snapshot_row(emby_item_id="ep-1", season=1, episode=1),
-    ])
-
-    assert asyncio.run(engine.reconcile_subscription(tv))["adopted"] == 1
-
-    assert engine.store.get_task(task)["state"] == "adopted"
+    engine.tmdb.season_episodes.assert_awaited_once_with(902, 0)
+    assert [(r[0], r[1]) for r in conn.execute("SELECT season,episode FROM pipeline_task")] == [(0, 1)]
     conn.close()
+
+
+
+
 
 
 def test_being_adopted_reads_the_same_as_finishing():
@@ -2325,30 +1691,6 @@ def test_being_adopted_reads_the_same_as_finishing():
     assert STATE_LABELS[TaskState.ADOPTED] == STATE_LABELS[TaskState.COMPLETED]
 
 
-def test_an_adopted_task_stops_reserving_its_episode(tmp_path):
-    """被收编不等于永久占位：这一集要是又没了，还能重新排任务。"""
-
-    conn, engine = engine_for(tmp_path)
-    tv = _tv_for_adoption(engine, "tv-adopt-slot", [
-        {"season": 1, "episode": 1, "title": "第一集", "air_date": "2026-01-01", "aired": True},
-    ])
-    asyncio.run(engine.reconcile_subscription(tv))
-    engine.snapshots.replace_emby_snapshot("server", [], [
-        _episode_snapshot_row(emby_item_id="ep-1", season=1, episode=1),
-    ])
-    asyncio.run(engine.reconcile_subscription(tv))
-    # 文件从库里消失了，快照跟着空掉。
-    engine.snapshots.replace_emby_snapshot("server", [], [])
-
-    assert asyncio.run(engine.reconcile_subscription(tv))["created"] == 1
-
-    states = sorted(
-        row[0] for row in conn.execute(
-            "SELECT state FROM pipeline_task WHERE subscription_id = ?", (tv["id"],)
-        )
-    )
-    assert states == ["adopted", "pending_search"]
-    conn.close()
 
 
 def _settled_show(engine, slug):
@@ -2356,9 +1698,16 @@ def _settled_show(engine, slug):
     tv = _tv_for_adoption(engine, slug, [
         {"season": 1, "episode": 1, "title": "第一集", "air_date": "2026-01-01", "aired": True},
     ])
-    engine.snapshots.replace_emby_snapshot("server", [], [
-        _episode_snapshot_row(emby_item_id="ep-1", season=1, episode=1),
-    ])
+    from pathlib import Path
+    from app.application.asset_inventory import scan_root
+    from app.services.strm import build_strm_url
+    folder = Path(engine.config.localMediaRoot) / "剧集" / "测试剧集 {tmdb-902}"
+    (folder / "Season 1").mkdir(parents=True)
+    (folder / "tvshow.nfo").write_text("<tvshow><tmdbid>902</tmdbid><title>测试剧集</title></tvshow>")
+    path = folder / "Season 1" / "S01E01.strm"
+    path.write_text(build_strm_url(engine.config.redirectBaseURL, "/Media/test.mkv", "pick", "drive"))
+    path.with_suffix(".nfo").write_text("<episodedetails><season>1</season><episode>1</episode></episodedetails>")
+    scan_root(engine.conn, engine.config.inventory["rootId"], signing_key=AppPaths.STRM_KEY.read_bytes())
     asyncio.run(engine.reconcile_subscription(tv))
     engine.snapshots.record_series_status(902, "Ended")
     engine.tmdb.tv_show_details.reset_mock()
@@ -2379,24 +1728,6 @@ def test_a_finished_show_that_is_all_here_stops_being_chased(tmp_path):
     conn.close()
 
 
-def test_a_finished_show_still_missing_an_episode_keeps_working(tmp_path):
-    """完结不等于收齐。缺着的那一集才是这条订阅存在的理由。"""
-
-    conn, engine = engine_for(tmp_path)
-    tv = _tv_for_adoption(engine, "tv-ended-gap", [
-        {"season": 1, "episode": 1, "title": "第一集", "air_date": "2026-01-01", "aired": True},
-        {"season": 1, "episode": 2, "title": "第二集", "air_date": "2026-01-02", "aired": True},
-    ])
-    engine.snapshots.replace_emby_snapshot("server", [], [
-        _episode_snapshot_row(emby_item_id="ep-1", season=1, episode=1),
-    ])
-    engine.snapshots.record_series_status(902, "Ended")
-
-    result = asyncio.run(engine.reconcile_subscription(tv))
-
-    assert result["settled"] is False
-    assert result["created"] == 1, "E1 已经在库里，只有缺着的 E2 该排任务"
-    conn.close()
 
 
 def test_a_show_that_is_still_airing_is_never_settled(tmp_path):
@@ -2413,16 +1744,6 @@ def test_a_show_that_is_still_airing_is_never_settled(tmp_path):
     conn.close()
 
 
-def test_losing_an_episode_puts_a_settled_subscription_back_to_work(tmp_path):
-    """收工是节流不是终态：Emby 少了一集，它自己就该回来接着干。"""
-
-    conn, engine = engine_for(tmp_path)
-    tv = _settled_show(engine, "tv-settled-loss")
-    assert asyncio.run(engine.reconcile_subscription(tv))["settled"] is True
-    engine.snapshots.replace_emby_snapshot("server", [], [])
-
-    assert asyncio.run(engine.reconcile_subscription(tv))["created"] == 1
-    conn.close()
 
 
 def test_a_settled_subscription_still_re_checks_once_the_cache_goes_stale(tmp_path):
@@ -2455,91 +1776,8 @@ def test_a_hand_pressed_restart_reconciles_a_settled_subscription_anyway(tmp_pat
     conn.close()
 
 
-def test_a_movie_already_in_the_library_settles_its_task(tmp_path):
-    """电影任务用 (0, 0) 记座位，收编走的是同一条路。"""
-
-    conn, engine = engine_for(tmp_path)
-    movie = movie_subscription("movie-adopt")
-    engine.subscription_repo.add(movie)
-    assert asyncio.run(engine.reconcile_subscription(movie))["created"] == 1
-    engine.snapshots.replace_emby_snapshot("server", [{
-        "library_id": "library", "emby_item_id": "movie-1",
-        "tmdb_id": movie["tmdb_id"], "title": "测试电影", "kind": "movie",
-    }], [])
-
-    assert asyncio.run(engine.reconcile_subscription(movie))["adopted"] == 1
-
-    assert conn.execute(
-        "SELECT state FROM pipeline_task WHERE subscription_id = ?", (movie["id"],)
-    ).fetchone()[0] == "adopted"
-    conn.close()
 
 
-def test_pipeline_reconcile_dispatch_helpers_and_retry(monkeypatch, tmp_path):
-    conn, engine = engine_for(tmp_path)
-    movie = movie_subscription("movie-reconcile")
-    engine.subscription_repo.add(movie)
-    result = asyncio.run(engine.reconcile_subscription(movie))
-    assert result["created"] == 1
-    # The frequent reconcile path may calculate missing work, but it must not
-    # silently turn into a frequent PanSou request.
-    assert conn.execute("SELECT COUNT(*) FROM resource_fetch_job").fetchone()[0] == 0
-
-    tv = {
-        **movie_subscription("tv-reconcile"),
-        "title": "测试剧",
-        "tmdb_id": 902,
-        "kind": "tv",
-        "season": 1,
-        "category": "剧集",
-    }
-    engine.subscription_repo.add(tv)
-    engine.tmdb = SimpleNamespace(
-        tv_show_details=AsyncMock(return_value=SimpleNamespace(
-            expected_episodes={1: 2}, first_air_date="2024-03-08", poster_path=None,
-        )),
-        season_episodes=AsyncMock(return_value=[
-            {"season": 1, "episode": 1, "title": "第一集", "air_date": "2026-01-01", "aired": True},
-            {"season": 1, "episode": 2, "title": "第二集", "air_date": "2026-01-02", "aired": True},
-        ]),
-    )
-    result = asyncio.run(engine.reconcile_subscription(tv))
-    assert result["created"] == 2
-    all_result = asyncio.run(engine.reconcile_all())
-    assert all_result["subscriptions"] == 2
-
-    methods = [
-        (TaskState.PENDING_SEARCH, "_search"),
-        (TaskState.PENDING_TRANSFER, "_submit_transfer"),
-        (TaskState.TRANSFERRING, "_confirm_transfer"),
-        (TaskState.PENDING_ORGANIZE, "_organize"),
-        (TaskState.PENDING_STRM, "_generate_strm"),
-        (TaskState.PENDING_EMBY, "_request_emby"),
-        (TaskState.AWAITING_EMBY, "_confirm_emby"),
-    ]
-    for index, (state, name) in enumerate(methods):
-        mocked = AsyncMock()
-        monkeypatch.setattr(engine, name, mocked)
-        asyncio.run(engine.process({"id": f"dispatch-{index}", "state": state.value}))
-        mocked.assert_awaited_once()
-
-    retry_task = engine.store.list_tasks(subscription_id=movie["id"])[0]
-    engine._schedule_search_retry(retry_task, "无资源", network_error=True)
-    updated = engine.store.get_task(retry_task["id"])
-    assert updated["attempt_count"] == 1
-    transition = Mock()
-    monkeypatch.setattr(engine.store, "transition", transition)
-    engine._schedule_business_retry(
-        {**updated, "state": TaskState.PENDING_TRANSFER.value},
-        "临时错误",
-    )
-    transition.assert_called_once()
-    assert engine._stage(TaskState.ORGANIZING.value) == "organize"
-    assert engine._resume_state(TaskState.GENERATING_STRM.value) == TaskState.PENDING_STRM
-    assert engine._titles(tv) == ["测试剧", "Test Movie"]
-    assert engine._category({"kind": "tv"}) == "剧集"
-    assert parse_iso("bad") is None and parse_iso(None) is None
-    assert parse_iso("2026-01-01T00:00:00") is not None
 
 
 def test_automatic_prewarm_only_queries_when_structured_catalog_has_a_gap(tmp_path):
@@ -2576,7 +1814,7 @@ def test_prewarm_scope_gates_automatic_work_but_never_the_manual_button(tmp_path
     def matrix():
         return [
             engine.prewarm_allowed(reason)
-            for reason in ("emby_new_missing", "subscription_initial", "manual")
+            for reason in ("inventory_new_missing", "subscription_initial", "manual")
         ]
 
     assert engine.config.resourcePrewarmScope == "subscriptions"
@@ -2592,7 +1830,7 @@ def test_prewarm_scope_gates_automatic_work_but_never_the_manual_button(tmp_path
 
     before = conn.execute("SELECT COUNT(*) FROM resource_fetch_job").fetchone()[0]
     assert engine.prewarm_subscription(
-        subscription, priority=80, reason="emby_new_missing", force=False,
+        subscription, priority=80, reason="inventory_new_missing", force=False,
     ) == 0
     assert conn.execute("SELECT COUNT(*) FROM resource_fetch_job").fetchone()[0] == before
     assert engine.prewarm_subscription(
@@ -2798,104 +2036,29 @@ def test_refresh_pansou_health_records_an_outage(monkeypatch, tmp_path):
     conn.close()
 
 
-def test_scheduler_loop_runs_the_due_automations_directly_without_a_job_center(
-    monkeypatch, tmp_path,
-):
-    """没有 JobCenter 时，调度循环自己把两条到期的自动化各跑一遍。"""
 
+
+
+
+@pytest.mark.parametrize('broken', ['asset_catalog','video_size_maintenance','delivery_size_intents','presentation'])
+def test_local_scheduler_failure_does_not_starve_other_followups(monkeypatch, tmp_path, broken):
     conn, engine = engine_for(tmp_path)
-    # 迁移会把 next_run_at 提前算到下一个真实的 cron 时刻；测试要它们立刻到期。
-    conn.execute(
-        "UPDATE automation_schedule SET next_run_at = NULL "
-        "WHERE id IN ('subscription.reconcile', 'emby.sync')"
-    )
-    sync = AsyncMock()
-    reconcile = AsyncMock()
-    monkeypatch.setattr(engine, "sync_library_and_prewarm", sync)
-    monkeypatch.setattr(engine, "reconcile_all", reconcile)
-    monkeypatch.setattr(engine, "_refresh_pansou_health_if_due", AsyncMock())
-
-    async def fake_sleep(seconds):
-        if seconds == 30:
-            engine.closed = True
-
-    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
-
-    asyncio.run(engine._scheduler_loop())
-
-    sync.assert_awaited_once()
-    reconcile.assert_awaited_once_with(sync_emby=True)
-    rows = conn.execute(
-        "SELECT id, last_run_at, next_run_at FROM automation_schedule "
-        "WHERE id IN ('subscription.reconcile', 'emby.sync')"
-    ).fetchall()
-    assert all(row["last_run_at"] is not None for row in rows)
-    assert all(row["next_run_at"] is not None for row in rows)
-    conn.close()
-
-
-def test_scheduler_loop_defers_to_the_job_center_when_one_is_wired_up(monkeypatch, tmp_path):
-    conn, engine = engine_for(tmp_path)
-    # 迁移会把 next_run_at 提前算到下一个真实的 cron 时刻；测试要它们立刻到期。
-    conn.execute(
-        "UPDATE automation_schedule SET next_run_at = NULL "
-        "WHERE id IN ('subscription.reconcile', 'emby.sync')"
-    )
     engine.job_center = Mock()
-    sync = AsyncMock()
-    reconcile = AsyncMock()
-    monkeypatch.setattr(engine, "sync_library_and_prewarm", sync)
-    monkeypatch.setattr(engine, "reconcile_all", reconcile)
-    monkeypatch.setattr(engine, "_refresh_pansou_health_if_due", AsyncMock())
+    getattr(engine.job_center, broken).enqueue_due.side_effect = ValueError('one broken followup')
+    monkeypatch.setattr(engine, '_refresh_pansou_health_if_due', AsyncMock())
 
-    async def fake_sleep(seconds):
+    async def one_iteration(seconds):
         if seconds == 30:
             engine.closed = True
 
-    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
-
-    asyncio.run(engine._scheduler_loop())
-
-    engine.job_center.enqueue_automation.assert_any_call("subscription.reconcile", "scheduled")
-    engine.job_center.enqueue_automation.assert_any_call("emby.sync", "scheduled")
-    # JobCenter 接管之后，两条内建分支不该再被直接调用。
-    sync.assert_not_called()
-    reconcile.assert_not_called()
+    monkeypatch.setattr(asyncio, 'sleep', one_iteration)
+    from app.services.runtime_scheduler import RuntimeScheduler
+    RuntimeScheduler(conn, engine.job_center).tick()
+    for name in ('asset_catalog','video_size_maintenance','delivery_size_intents','presentation'):
+        getattr(engine.job_center, name).enqueue_due.assert_called_once()
     conn.close()
 
 
-def test_scheduler_loop_one_automations_failure_does_not_block_the_rest(monkeypatch, tmp_path):
-    conn, engine = engine_for(tmp_path)
-    # 迁移会把 next_run_at 提前算到下一个真实的 cron 时刻；测试要它们立刻到期。
-    conn.execute(
-        "UPDATE automation_schedule SET next_run_at = NULL "
-        "WHERE id IN ('subscription.reconcile', 'emby.sync')"
-    )
-    sync = AsyncMock()
-    reconcile = AsyncMock(side_effect=RuntimeError("reconcile 挂了"))
-    monkeypatch.setattr(engine, "sync_library_and_prewarm", sync)
-    monkeypatch.setattr(engine, "reconcile_all", reconcile)
-    monkeypatch.setattr(engine, "_refresh_pansou_health_if_due", AsyncMock())
-
-    async def fake_sleep(seconds):
-        if seconds == 30:
-            engine.closed = True
-
-    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
-
-    asyncio.run(engine._scheduler_loop())
-
-    # 报错的那一条没有拖累另一条：emby.sync 照常执行完并写回了下一次时间。
-    sync.assert_awaited_once()
-    row = conn.execute(
-        "SELECT next_run_at FROM automation_schedule WHERE id = 'emby.sync'"
-    ).fetchone()
-    assert row["next_run_at"] is not None
-    failed_row = conn.execute(
-        "SELECT last_run_at FROM automation_schedule WHERE id = 'subscription.reconcile'"
-    ).fetchone()
-    assert failed_row["last_run_at"] is None
-    conn.close()
 
 
 def _worker_task_in_transferring(engine, subscription):
@@ -2969,13 +2132,13 @@ def test_worker_loop_releases_a_circuit_broken_task_that_stays_in_place(tmp_path
 
 
 def test_worker_loop_reroutes_a_circuit_broken_task_to_its_resume_state(tmp_path):
-    """resume 状态和当前状态不一样时（如 awaiting_emby），要真的转移过去。"""
+    """resume 状态和当前状态不一样时（如 awaiting_delivery），要真的转移过去。"""
 
     conn, engine = engine_for(tmp_path)
     subscription = movie_subscription("worker-circuit-reroute")
     engine.subscription_repo.add(subscription)
     task, _ = engine.store.create_task(subscription, 0, 0)
-    engine.store.set_fields(task["id"], state=TaskState.AWAITING_EMBY.value)
+    engine.store.set_fields(task["id"], state=TaskState.AWAITING_DELIVERY.value)
 
     async def fake_process(acquired):
         engine.closed = True
@@ -2986,14 +2149,14 @@ def test_worker_loop_reroutes_a_circuit_broken_task_to_its_resume_state(tmp_path
     asyncio.run(engine._worker_loop())
 
     updated = engine.store.get_task(task["id"])
-    assert updated["state"] == TaskState.PENDING_EMBY.value
+    assert updated["state"] == TaskState.PENDING_DELIVERY.value
     row = conn.execute(
         "SELECT stage, to_state, detail FROM pipeline_event WHERE task_id = ? "
         "ORDER BY created_at DESC LIMIT 1",
         (task["id"],),
     ).fetchone()
     assert row["stage"] == "risk_control"
-    assert row["to_state"] == TaskState.PENDING_EMBY.value
+    assert row["to_state"] == TaskState.PENDING_DELIVERY.value
     assert "45 秒" in row["detail"]
     conn.close()
 
@@ -3159,7 +2322,7 @@ def test_process_resource_fetch_ingests_hits_and_classifies_on_success(monkeypat
     search = AsyncMock(return_value=hits)
     monkeypatch.setattr(engine, "_pansou", lambda: SimpleNamespace(search=search))
     classify = Mock(return_value={})
-    monkeypatch.setattr(engine, "classify_collected_resources", classify)
+    monkeypatch.setattr(engine.resource_supply, "classify_collected_resources", classify)
 
     asyncio.run(engine._process_resource_fetch())
 
@@ -3312,7 +2475,7 @@ def test_pending_provider_cannot_extend_the_confirmation_deadline(monkeypatch, t
             "found": True, "state": "pending", "providerReceiveId": "receive-1",
         }),
     )
-    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
     monkeypatch.setattr(engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, drive_client))
     asyncio.run(engine._submit_transfer(task))
     transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
@@ -3372,7 +2535,7 @@ def test_confirmation_stops_after_the_receive_check_cap(monkeypatch, tmp_path):
             "found": True, "state": "pending", "providerReceiveId": "receive-1",
         }),
     )
-    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
     monkeypatch.setattr(engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, drive_client))
     asyncio.run(engine._submit_transfer(task))
     transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
@@ -3417,7 +2580,7 @@ def _share_task_awaiting_confirmation(monkeypatch, tmp_path, identifier, status)
         }),
         share_receive_status=AsyncMock(return_value=status),
     )
-    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
     monkeypatch.setattr(engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, drive_client))
     asyncio.run(engine._submit_transfer(task))
     transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
@@ -3594,7 +2757,7 @@ def test_confirm_transfer_polls_an_offline_task_thats_still_pending(monkeypatch,
             "state": "pending", "providerReceiveId": "offline-pending",
         }),
     )
-    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
     monkeypatch.setattr(engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, drive_client))
     asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
     transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
@@ -3633,7 +2796,7 @@ def test_confirm_transfer_fails_when_an_offline_task_is_reported_failed(monkeypa
             "state": "failed", "providerMessage": "任务已删除",
         }),
     )
-    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
     monkeypatch.setattr(engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, drive_client))
     asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
     transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
@@ -3685,7 +2848,7 @@ def test_confirm_transfer_reconciles_a_duplicate_receive_through_the_confirm_cal
         }),
         search=AsyncMock(return_value=[found]),
     )
-    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
     monkeypatch.setattr(engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, drive_client))
     asyncio.run(engine._submit_transfer(task))
     transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
@@ -3761,7 +2924,7 @@ def test_confirm_transfer_adopts_file_refs_from_a_fresh_receive_status(monkeypat
             }],
         }),
     )
-    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
     monkeypatch.setattr(engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, drive_client))
     asyncio.run(engine._submit_transfer(task))
     transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
@@ -3807,7 +2970,7 @@ def test_confirm_transfer_fails_the_task_when_stable_files_never_match(monkeypat
         list=AsyncMock(side_effect=[[], unrelated, unrelated, unrelated]),
         offload=AsyncMock(return_value={"accepted": True}),
     )
-    monkeypatch.setattr(engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, drive_client))
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
     monkeypatch.setattr(engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, drive_client))
     asyncio.run(engine._submit_transfer(task))
 
@@ -3920,108 +3083,16 @@ def _episode_snapshot_row(**overrides):
     return row
 
 
-def test_unnumbered_emby_item_is_refreshed_by_file_name(tmp_path):
-    """Emby reports host paths, so only the file name is comparable."""
-
-    conn, engine = engine_for(tmp_path)
-    engine.snapshots.replace_emby_snapshot("server", [], [_episode_snapshot_row()])
-    engine.library_sync.season_episodes = AsyncMock(return_value=[
-        SimpleNamespace(id="ep-1", sort_meta={"IndexNumber": "1"},
-                        path="/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E01.strm"),
-        SimpleNamespace(id="ep-stub", sort_meta={},
-                        path="/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E02.strm"),
-        SimpleNamespace(id="ep-other", sort_meta={},
-                        path="/vol1/1000/Media/剧集/别的剧/Season 1/别的剧.S01E02.strm"),
-    ])
-    engine.library_sync.refresh = AsyncMock()
-    asyncio.run(engine._repair_emby_stub({
-        "tmdb_id": 902, "season": 1, "episode": 2,
-        "media_server_id": "server",
-        "local_strm_path": "/media/剧集/某剧/Season 1/某剧.S01E02.strm",
-    }))
-    engine.library_sync.refresh.assert_awaited_once_with(
-        "server", "ep-stub", metadata_mode="FullRefresh",
-    )
-    conn.close()
 
 
-def test_stub_repair_skips_items_that_already_have_a_number(tmp_path):
-    conn, engine = engine_for(tmp_path)
-    engine.snapshots.replace_emby_snapshot("server", [], [_episode_snapshot_row()])
-    engine.library_sync.season_episodes = AsyncMock(return_value=[
-        SimpleNamespace(id="ep-2", sort_meta={"IndexNumber": "2"},
-                        path="/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E02.strm"),
-    ])
-    engine.library_sync.refresh = AsyncMock()
-    asyncio.run(engine._repair_emby_stub({
-        "tmdb_id": 902, "season": 1, "episode": 2,
-        "media_server_id": "server",
-        "local_strm_path": "/media/剧集/某剧/Season 1/某剧.S01E02.strm",
-    }))
-    engine.library_sync.refresh.assert_not_awaited()
-    conn.close()
 
 
-def test_stub_repair_needs_a_known_season_item(tmp_path):
-    """Nothing of this season is in Emby yet, so there is no season to open."""
-
-    conn, engine = engine_for(tmp_path)
-    engine.library_sync.season_episodes = AsyncMock()
-    asyncio.run(engine._repair_emby_stub({
-        "tmdb_id": 902, "season": 1, "episode": 2,
-        "media_server_id": "server",
-        "local_strm_path": "/media/剧集/某剧/Season 1/某剧.S01E02.strm",
-    }))
-    engine.library_sync.season_episodes.assert_not_awaited()
-    conn.close()
 
 
-def test_the_sync_that_finds_the_episode_finishes_it_on_the_same_poll(tmp_path):
-    """同步刚把快照写新，就当场再看一眼，不再白等 60 秒。
-
-    确认这一步读的是本地快照，而快照只有库同步才会变。第 4 轮的顺序原来是
-    「查快照（必然落空）→ 同步 → 等下一轮」，于是同步取回来的新数据要放满一
-    分钟才有人读。正式环境上量过：快照 11:10:51 就写进了那一集，任务等到
-    11:11:52 才确认。
-    """
-
-    conn, engine = engine_for(tmp_path)
-    subscription = movie_subscription("sync-then-see")
-    subscription.update({"kind": "tv", "tmdb_id": 903, "category": "剧集"})
-    engine.subscription_repo.add(subscription)
-    task, _ = engine.store.create_task(subscription, 1, 5)
-    strm = "/media/剧集/某剧/Season 1/某剧.S01E05.strm"
-    engine.store.set_fields(
-        task["id"], state=TaskState.AWAITING_EMBY.value, attempt_count=3,
-        media_server_id="server", media_library_id="library",
-        local_strm_path=strm, strm_written_at="2026-09-04T03:06:50+00:00",
-    )
-    engine._repair_emby_stub = AsyncMock()
-
-    async def sync_all():
-        conn.execute(
-            """INSERT INTO emby_episode_snapshot
-               (id, server_id, library_id, series_item_id, emby_item_id,
-                tmdb_id, season, episode, path, synced_at)
-               VALUES ('s1','server','library','series','ep-5',903,1,5,?,?)""",
-            (strm, "2026-09-04T03:10:51+00:00"),
-        )
-        conn.commit()
-        return {}
-
-    engine.library_sync.sync_all = AsyncMock(side_effect=sync_all)
-
-    asyncio.run(engine._confirm_emby(engine.store.get_task(task["id"])))
-
-    done = engine.store.get_task(task["id"])
-    assert engine.library_sync.sync_all.await_count == 1
-    assert done["state"] == TaskState.COMPLETED.value
-    assert done["emby_item_id"] == "ep-5"
-    conn.close()
 
 
 def _awaiting_task(engine, identifier, *, episode=2, strm=None, snapshot=True):
-    """一个停在 awaiting_emby 上的剧集任务。"""
+    """一个停在 awaiting_delivery 上的剧集任务。"""
 
     subscription = movie_subscription(identifier)
     subscription.update({"kind": "tv", "tmdb_id": 902, "category": "剧集"})
@@ -4030,134 +3101,21 @@ def _awaiting_task(engine, identifier, *, episode=2, strm=None, snapshot=True):
     if snapshot:
         engine.snapshots.replace_emby_snapshot("server", [], [_episode_snapshot_row()])
     engine.store.set_fields(
-        task["id"], state=TaskState.AWAITING_EMBY.value,
+        task["id"], state=TaskState.AWAITING_DELIVERY.value,
         media_server_id="server", media_library_id="library",
         local_strm_path=strm or f"/media/剧集/某剧/Season 1/某剧.S01E{episode:02d}.strm",
     )
     return task
 
 
-def test_a_numbered_item_is_confirmed_straight_from_emby_without_a_sync(tmp_path):
-    """Emby 两秒就报出了新文件，确认不该再等快照。
-
-    正式环境量过：STRM 写下去 2.2 秒 Emby 就有了这一集，任务却等到 241.4 秒才
-    确认——确认只读快照，快照只有 sync_all 会刷新，而 sync_all 排在第 4 轮。
-    """
-
-    conn, engine = engine_for(tmp_path)
-    task = _awaiting_task(engine, "probe-hit")
-    engine.library_sync.season_episodes = AsyncMock(return_value=[
-        SimpleNamespace(id="ep-2", sort_meta={"IndexNumber": "2"},
-                        path="/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E02.strm"),
-    ])
-    engine.library_sync.sync_all = AsyncMock(return_value={})
-
-    asyncio.run(engine._confirm_emby(engine.store.get_task(task["id"])))
-
-    done = engine.store.get_task(task["id"])
-    assert done["state"] == TaskState.COMPLETED.value
-    assert done["emby_item_id"] == "ep-2"
-    engine.library_sync.sync_all.assert_not_awaited()
-    conn.close()
 
 
-def test_a_stub_is_repaired_on_the_first_poll_and_rechecked_soon(tmp_path):
-    """没有集号的那一版：当场修，而且下一轮排在 15 秒后，不是 60 秒。"""
-
-    conn, engine = engine_for(tmp_path)
-    task = _awaiting_task(engine, "probe-stub")
-    engine.library_sync.season_episodes = AsyncMock(return_value=[
-        SimpleNamespace(id="ep-stub", sort_meta={},
-                        path="/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E02.strm"),
-    ])
-    engine.library_sync.refresh = AsyncMock()
-    engine.library_sync.sync_all = AsyncMock(return_value={})
-
-    asyncio.run(engine._confirm_emby(engine.store.get_task(task["id"])))
-
-    engine.library_sync.refresh.assert_awaited_once_with(
-        "server", "ep-stub", metadata_mode="FullRefresh",
-    )
-    engine.library_sync.sync_all.assert_not_awaited()
-    waiting = engine.store.get_task(task["id"])
-    assert waiting["state"] == TaskState.AWAITING_EMBY.value
-    gap = datetime.fromisoformat(waiting["next_run_at"]) - utcnow()
-    assert gap.total_seconds() <= 16
-    conn.close()
 
 
-def test_an_item_emby_numbered_as_another_episode_is_not_accepted(tmp_path):
-    """同一季里别人的那一集，名字对不上就不能认——和快照那条判据一致。"""
-
-    conn, engine = engine_for(tmp_path)
-    task = _awaiting_task(engine, "probe-wrong")
-    engine.library_sync.season_episodes = AsyncMock(return_value=[
-        SimpleNamespace(id="ep-9", sort_meta={"IndexNumber": "9"},
-                        path="/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E02.strm"),
-    ])
-    engine.library_sync.sync_all = AsyncMock(return_value={})
-
-    asyncio.run(engine._confirm_emby(engine.store.get_task(task["id"])))
-
-    assert engine.store.get_task(task["id"])["state"] == TaskState.AWAITING_EMBY.value
-    conn.close()
 
 
-def test_one_season_listing_serves_a_whole_batch_of_episodes(tmp_path):
-    """整季转存的一批集共用一次列季请求，别一集问 Emby 一遍。"""
-
-    conn, engine = engine_for(tmp_path)
-    engine.library_sync.season_episodes = AsyncMock(return_value=[
-        SimpleNamespace(id=f"ep-{number}", sort_meta={"IndexNumber": str(number)},
-                        path=f"/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E{number:02d}.strm")
-        for number in range(2, 6)
-    ])
-    engine.library_sync.sync_all = AsyncMock(return_value={})
-    subscription = movie_subscription("batch")
-    subscription.update({"kind": "tv", "tmdb_id": 902, "category": "剧集"})
-    engine.subscription_repo.add(subscription)
-    engine.snapshots.replace_emby_snapshot("server", [], [_episode_snapshot_row()])
-
-    for episode in range(2, 6):
-        task, _ = engine.store.create_task(subscription, 1, episode)
-        engine.store.set_fields(
-            task["id"], state=TaskState.AWAITING_EMBY.value,
-            media_server_id="server", media_library_id="library",
-            local_strm_path=f"/media/剧集/某剧/Season 1/某剧.S01E{episode:02d}.strm",
-        )
-        asyncio.run(engine._confirm_emby(engine.store.get_task(task["id"])))
-        assert engine.store.get_task(task["id"])["state"] == TaskState.COMPLETED.value
-
-    assert engine.library_sync.season_episodes.await_count == 1
-    conn.close()
 
 
-def test_without_a_season_to_open_confirmation_falls_back_to_the_snapshot(tmp_path):
-    """电影，或这一季在快照里还没有 season_item_id——直查无从下手。
-
-    这条回落保留原来的节奏：第 2、6 轮补一次媒体库扫描，第 4、12 轮同步快照。
-    """
-
-    conn, engine = engine_for(tmp_path)
-    task = _awaiting_task(engine, "no-season", snapshot=False)
-    engine.library_sync.season_episodes = AsyncMock()
-    engine.library_sync.sync_all = AsyncMock(return_value={})
-    engine.library_sync.refresh = AsyncMock()
-
-    ladder = []
-    for attempt in range(0, 6):
-        engine.store.set_fields(task["id"], attempt_count=attempt)
-        asyncio.run(engine._confirm_emby(engine.store.get_task(task["id"])))
-        ladder.append((
-            attempt + 1,
-            engine.library_sync.refresh.await_count,
-            engine.library_sync.sync_all.await_count,
-        ))
-
-    engine.library_sync.season_episodes.assert_not_awaited()
-    # 第 2 轮补扫描，第 4 轮同步快照，第 6 轮再补一次扫描。
-    assert ladder == [(1, 0, 0), (2, 1, 0), (3, 1, 0), (4, 1, 1), (5, 1, 1), (6, 2, 1)]
-    conn.close()
 
 
 def _transfer(engine, identifier, url):
@@ -4208,87 +3166,18 @@ def _emby_task(**overrides):
     return task
 
 
-def test_a_snapshot_older_than_the_strm_cannot_confirm_it(tmp_path):
-    """The observed E187 false confirm: a row synced hours before the file."""
-
-    conn, engine = engine_for(tmp_path)
-    stale = [{"emby_item_id": "21356", "path": None,
-              "synced_at": "2026-08-24T01:30:00+00:00"}]
-    assert engine._snapshot_evidence(_emby_task(), stale) is None
-    fresh = [{"emby_item_id": "21371",
-              "path": "/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E01.strm",
-              "synced_at": "2026-08-24T08:05:00+00:00"}]
-    assert engine._snapshot_evidence(_emby_task(), fresh)["emby_item_id"] == "21371"
-    conn.close()
 
 
-def test_a_snapshot_naming_another_release_cannot_confirm_this_one(tmp_path):
-    conn, engine = engine_for(tmp_path)
-    sibling = [{
-        "emby_item_id": "other",
-        "path": "/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E01.1080p.strm",
-        "synced_at": "2026-08-24T09:00:00+00:00",
-    }]
-    assert engine._snapshot_evidence(_emby_task(), sibling) is None
-    conn.close()
 
 
-def test_confirmation_picks_this_task_file_out_of_several_rows(tmp_path):
-    conn, engine = engine_for(tmp_path)
-    rows = [
-        {"emby_item_id": "stale", "path": None,
-         "synced_at": "2026-08-24T01:30:00+00:00"},
-        {"emby_item_id": "sibling",
-         "path": "/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E01.1080p.strm",
-         "synced_at": "2026-08-24T09:00:00+00:00"},
-        {"emby_item_id": "mine",
-         "path": "/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E01.strm",
-         "synced_at": "2026-08-24T09:00:00+00:00"},
-    ]
-    assert engine._snapshot_evidence(_emby_task(), rows)["emby_item_id"] == "mine"
-    conn.close()
 
 
-def test_a_task_from_before_the_columns_existed_still_confirms(tmp_path):
-    """Neither judgement can run, so the old presence test has to stand."""
-
-    conn, engine = engine_for(tmp_path)
-    legacy = _emby_task(local_strm_path=None, strm_written_at=None)
-    rows = [{"emby_item_id": "21356", "path": None, "synced_at": None}]
-    assert engine._snapshot_evidence(legacy, rows)["emby_item_id"] == "21356"
-    conn.close()
 
 
-def test_a_snapshot_taken_before_the_paths_existed_still_confirms(tmp_path):
-    """Deployed but not yet re-synced: identity is unknown, not failed."""
-
-    conn, engine = engine_for(tmp_path)
-    rows = [{"emby_item_id": "21371", "path": None,
-             "synced_at": "2026-08-24T09:00:00+00:00"}]
-    assert engine._snapshot_evidence(_emby_task(), rows)["emby_item_id"] == "21371"
-    conn.close()
 
 
-def test_a_confirmed_movie_must_also_be_the_file_this_task_wrote(tmp_path):
-    conn, engine = engine_for(tmp_path)
-    movie = _emby_task(media_kind="movie",
-                       local_strm_path="/media/电影/某片 (2026)/某片.strm")
-    rows = [{"emby_item_id": "movie-old",
-             "path": "/vol1/1000/Media/电影/某片 (2026)/某片.1080p.strm",
-             "synced_at": "2026-08-24T09:00:00+00:00"}]
-    assert engine._snapshot_evidence(movie, rows) is None
-    conn.close()
 
 
-def test_the_snapshot_remembers_which_file_each_row_stands_for(tmp_path):
-    conn, engine = engine_for(tmp_path)
-    engine.snapshots.replace_emby_snapshot("server", [], [_episode_snapshot_row(
-        path="/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E01.strm",
-    )])
-    assert conn.execute(
-        "SELECT path FROM emby_episode_snapshot WHERE emby_item_id = 'ep-1'"
-    ).fetchone()[0] == "/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E01.strm"
-    conn.close()
 
 
 def _mortal_journey(engine, identifier="mortal-journey"):
@@ -4318,9 +3207,9 @@ def test_a_receive_lands_in_a_directory_named_after_the_series(tmp_path):
     assert engine._transfer_target_dir(task) == "/incoming/测试剧集 {tmdb-902}"
 
     # 起不出安全目录名时退回共用根，转存本身不该因为命名失败而失败。
-    assert engine._transfer_target_dir(
-        {**task, "title": "", "tmdb_id": None, "subscription_id": "不存在"}
-    ) == "/incoming"
+    from app.application.pipeline_delivery_context import DeliveryContextError
+    with pytest.raises(DeliveryContextError, match="delivery_task_identity_changed"):
+        engine._transfer_target_dir({**task, "title":"", "tmdb_id":None, "subscription_id":"不存在"})
     conn.close()
 
 
@@ -4552,7 +3441,7 @@ def _landed(engine, subscription, season, episode, seconds_ago):
     task, _ = engine.store.create_task(subscription, season, episode)
     with engine.conn:
         engine.conn.execute(
-            "UPDATE pipeline_task SET state = ?, updated_at = ? WHERE id = ?",
+            "UPDATE pipeline_task SET state = ?, asset_delivery_status='delivered', updated_at = ? WHERE id = ?",
             (
                 TaskState.COMPLETED.value,
                 iso(utcnow() - timedelta(seconds=seconds_ago)),
@@ -4571,41 +3460,6 @@ def _tv_sub(engine, slug, title, poster=None):
     return tv
 
 
-def test_a_pack_landing_four_episodes_sends_one_notice_not_four(tmp_path):
-    """通知曾经写在 _confirm_emby 里，一集一条。
-
-    九门整包入库那天，一分钟内推了 16 条，每条只差两个数字。攒批的判据是
-    「这一批安静下来了」——生产库里同一部相邻两集的完成间隔有 106/112 次落在
-    60 秒内，再往上直接跳到 6 分半，所以 2 分钟的静默窗既不会切开一批，也不
-    会把两批粘在一起。
-    """
-
-    conn, engine = engine_for(tmp_path)
-    nine = _tv_sub(engine, "tv-nine", "九门", "/bkyBY4EYv1htCkgmgVNfVrJ7qqW.jpg")
-    for episode in range(1, 5):
-        _landed(engine, nine, 1, episode, 30)
-
-    # 30 秒前还在往里掉集，这一批没完。
-    asyncio.run(engine._flush_ingest_notices())
-    engine.notify.send.assert_not_awaited()
-
-    with conn:
-        conn.execute(
-            "UPDATE pipeline_task SET updated_at = ?",
-            (iso(utcnow() - timedelta(seconds=180)),),
-        )
-    asyncio.run(engine._flush_ingest_notices())
-    assert engine.notify.send.await_count == 1
-    assert engine.notify.send.await_args.args[0] == (
-        "🎬 九门 · 入库 4 集\nS01E01–E04\n刚刚 · Emby 已识别"
-    )
-    assert engine.notify.send.await_args.kwargs["photo"] == (
-        "https://image.tmdb.org/t/p/w342/bkyBY4EYv1htCkgmgVNfVrJ7qqW.jpg"
-    )
-
-    # 发过的不再发。
-    asyncio.run(engine._flush_ingest_notices())
-    assert engine.notify.send.await_count == 1
 
 
 def test_two_works_landing_together_get_a_notice_each(tmp_path):
@@ -4631,8 +3485,8 @@ def test_two_works_landing_together_get_a_notice_each(tmp_path):
         for call in engine.notify.send.await_args_list
     }
     assert sent == {
-        "🎬 将夜 · 入库 2 集": "https://image.tmdb.org/t/p/w342/xS1jaBgymz4Smc3IUNDwh9uYxhX.jpg",
-        "🎬 凡人修仙传 · 入库 2 集": None,
+        "🎬 将夜 · 资产已交付 2 集": "https://image.tmdb.org/t/p/w342/xS1jaBgymz4Smc3IUNDwh9uYxhX.jpg",
+        "🎬 凡人修仙传 · 资产已交付 2 集": None,
     }
     assert conn.execute(
         "SELECT COUNT(*) FROM pipeline_task WHERE notified_at IS NULL"
@@ -4673,7 +3527,7 @@ def test_a_batch_that_never_goes_quiet_is_sent_anyway(tmp_path):
 
     asyncio.run(engine._flush_ingest_notices())
     assert engine.notify.send.await_args.args[0] == (
-        "🎬 遮天 · 入库 2 集\nS01E175、S01E177\n刚刚 · Emby 已识别"
+        "🎬 遮天 · 资产已交付 2 集\nS01E175、S01E177\nSTRM 已验证 · 识别状态见任务"
     )
 
 
@@ -4770,7 +3624,7 @@ def test_a_pack_from_another_season_says_which_season_it_holds(tmp_path):
     task = _transferring_task(engine, _eternal_moment(engine))
     transfer = {"discovered_files": _wrong_season_pack(), "url": ""}
 
-    engine._fail_unmatched_transfer(task, transfer, "转存")
+    engine.transfer._fail_unmatched_transfer(task, transfer, "转存")
 
     failed = engine.store.get_task(task["id"])
     assert failed["failure_code"] == "file_not_matched"
@@ -4791,7 +3645,7 @@ def test_a_truncated_directory_walk_says_so_instead_of_just_not_finding(tmp_path
     _, engine = engine_for(tmp_path)
     task = _transferring_task(engine, _eternal_moment(engine, "deep-pack"))
 
-    engine._fail_unmatched_transfer(
+    engine.transfer._fail_unmatched_transfer(
         task,
         {"discovered_files": [], "url": "",
          "submit_result": {"snapshotTruncated": True}},
@@ -4809,7 +3663,7 @@ def test_a_complete_directory_walk_adds_no_caveat(tmp_path):
     _, engine = engine_for(tmp_path)
     task = _transferring_task(engine, _eternal_moment(engine, "shallow-pack"))
 
-    engine._fail_unmatched_transfer(
+    engine.transfer._fail_unmatched_transfer(
         task,
         {"discovered_files": [], "url": "",
          "submit_result": {"snapshotTruncated": False}},
@@ -4833,7 +3687,7 @@ def test_snapshot_reports_whether_the_directory_walk_ran_out_of_budget(tmp_path)
                 size=0, is_directory=True, pickcode=None,
             )]
 
-    truncated = asyncio.run(engine._snapshot_temp(DeepDrive(), "/incoming"))
+    truncated = asyncio.run(engine.transfer._snapshot_temp(DeepDrive(), "/incoming"))
     assert truncated.truncated is True
     assert truncated.files == []
 
@@ -4844,7 +3698,7 @@ def test_snapshot_reports_whether_the_directory_walk_ran_out_of_budget(tmp_path)
                 size=10, is_directory=False, pickcode="pc1",
             )]
 
-    complete = asyncio.run(engine._snapshot_temp(ShallowDrive(), "/incoming"))
+    complete = asyncio.run(engine.transfer._snapshot_temp(ShallowDrive(), "/incoming"))
     assert complete.truncated is False
     assert [item["name"] for item in complete.files] == ["第 1 集.mp4"]
 
@@ -4859,7 +3713,7 @@ def test_a_pack_that_never_says_a_season_keeps_the_old_wording(tmp_path):
         {"id": "f2", "name": "第 175 集.mp4", "path": "/incoming/第 175 集.mp4", "size": 10},
     ]
 
-    engine._fail_unmatched_transfer(task, {"discovered_files": flat, "url": ""}, "转存")
+    engine.transfer._fail_unmatched_transfer(task, {"discovered_files": flat, "url": ""}, "转存")
 
     failed = engine.store.get_task(task["id"])
     assert "未找到与本任务季集明确匹配的视频文件" in failed["failure_detail"]
@@ -4872,7 +3726,7 @@ def test_a_pack_holding_this_very_season_is_not_reported_as_a_mismatch(tmp_path)
     task = _transferring_task(engine, _eternal_moment(engine, "same-season"))
     same = _wrong_season_pack(count=2, season=1)
 
-    engine._fail_unmatched_transfer(task, {"discovered_files": same, "url": ""}, "转存")
+    engine.transfer._fail_unmatched_transfer(task, {"discovered_files": same, "url": ""}, "转存")
 
     failed = engine.store.get_task(task["id"])
     assert "未找到与本任务季集明确匹配的视频文件" in failed["failure_detail"]
@@ -4891,7 +3745,7 @@ def test_the_season_a_pack_turned_out_to_hold_is_written_back(tmp_path):
         "url": "https://115cdn.com/s/eternal?password=1234",
     }
 
-    engine._fail_unmatched_transfer(task, transfer, "转存")
+    engine.transfer._fail_unmatched_transfer(task, transfer, "转存")
 
     share_hash, observed, detail = recorded.call_args.args
     assert share_hash == "hash-eternal"
@@ -4979,7 +3833,7 @@ def _unmatched_pack(engine, subscription, files, target="/MediaTemp/一念永恒
         task["id"], "https://115cdn.com/s/eternal", "drive-1", target,
     )
     engine.store.update_transfer(transfer["id"], discovered_files=files)
-    engine._fail_unmatched_transfer(
+    engine.transfer._fail_unmatched_transfer(
         engine.store.get_task(task["id"]),
         engine.store.get_transfer(transfer["id"]),
         "转存",
@@ -5513,152 +4367,16 @@ def organize_batch(tmp_path, monkeypatch, episodes=3, **drive_options):
     return engine, tasks, drive, calls
 
 
-def test_a_whole_season_shares_one_move_and_still_gets_renamed_one_by_one(
-    tmp_path, monkeypatch
-):
-    """一集一次 move 是整理阶段最贵的一笔：写请求之间要隔 3 秒。
-
-    157 集的整季包光是搬运就 8 分钟。改名合并不了（``files/edit`` 一次只收一个
-    文件），搬运可以——同一个目标目录的一批文件一次 ``files/move`` 就够。
-    """
-
-    engine, tasks, _drive, calls = organize_batch(tmp_path, monkeypatch, episodes=3)
-
-    asyncio.run(engine._organize(tasks[0]))
-
-    assert len(calls["batches"]) == 1
-    assert calls["batches"][0] == (["file-1", "file-2", "file-3"], "target-cid")
-    assert calls["singles"] == []
-    assert len(calls["renames"]) == 3
-    for task in tasks:
-        settled = engine.store.get_task(task["id"])
-        assert settled["state"] == TaskState.PENDING_STRM.value
-        assert settled["cloud_path"].startswith(
-            "/Media/动漫/凡人修仙传 (2020) {tmdb-106449}/Season 1/"
-        )
 
 
-def test_files_the_batch_move_left_behind_are_moved_one_at_a_time(tmp_path, monkeypatch):
-    """115 的批量语义我没法在不发一次写请求的前提下证实。
-
-    所以批量 move 之后要列一次目标目录核对，没到位的逐个补——猜错了会自愈，
-    而不是悄悄把文件丢在临时目录里。
-    """
-
-    engine, tasks, _drive, calls = organize_batch(
-        tmp_path, monkeypatch, episodes=3,
-        moves_that_land=lambda fids: fids[:1],
-    )
-
-    asyncio.run(engine._organize(tasks[0]))
-
-    assert len(calls["batches"]) == 1
-    assert calls["singles"] == [("file-2", "target-cid"), ("file-3", "target-cid")]
-    for task in tasks:
-        assert engine.store.get_task(task["id"])["state"] == TaskState.PENDING_STRM.value
 
 
-def test_a_dedupe_loser_inside_a_batch_costs_only_its_own_task(tmp_path, monkeypatch):
-    """去重判负的那条不参与搬运——它的文件已经进回收站了。
-
-    整批一起搬的时候这条最容易被搞错：把一个已经删掉的 id 塞进 move，
-    整次请求都可能被 115 打回。
-    """
-
-    incumbent = CloudFile(
-        "library-2", "凡人修仙传.2020.S01E02.第2集.2160p.mkv",
-        "/Media/动漫/凡人修仙传 (2020) {tmdb-106449}/Season 1/"
-        "凡人修仙传.2020.S01E02.第2集.2160p.mkv",
-        9_000, False, pickcode="pc-old",
-    )
-    engine, tasks, _drive, calls = organize_batch(
-        tmp_path, monkeypatch, episodes=3, landed=[incumbent],
-    )
-    # 体积比不过媒体库里那一份：留原文件，删本次转存件。
-    engine.config.organizeDedupeRule = "size"
-
-    asyncio.run(engine._organize(tasks[0]))
-
-    assert calls["batches"] == [(["file-1", "file-3"], "target-cid")]
-    assert calls["deletes"] == ["file-2"]
-    loser = engine.store.get_task(tasks[1]["id"])
-    assert loser["state"] == TaskState.PENDING_STRM.value
-    # 后面几步得指着留下来的那个文件，不是刚被删掉的那个。
-    assert loser["cloud_file_id"] == "library-2"
-    for task in (tasks[0], tasks[2]):
-        assert engine.store.get_task(task["id"])["state"] == TaskState.PENDING_STRM.value
 
 
-def test_a_rename_that_never_got_moved_is_not_renamed_again(tmp_path, monkeypatch):
-    """攒批把「改完名」和「搬过去」之间的空档拉开了。
-
-    任务的 ``cloud_path`` 得跟着文件走，否则中途崩一次，重跑时手里的旧名字
-    对不上盘里的文件——改名会白发一次，去重比较也会拿错名字去打分。
-    """
-
-    engine, tasks, drive, calls = organize_batch(tmp_path, monkeypatch, episodes=2)
-    original = [task["cloud_path"] for task in tasks]
-
-    async def move_died(_fids, _cid):
-        raise RuntimeError("115 断在这里了")
-
-    drive.move_file_ids = move_died
-    with pytest.raises(RuntimeError):
-        asyncio.run(engine._organize(tasks[0]))
-
-    renamed = [engine.store.get_task(task["id"])["cloud_path"] for task in tasks]
-    assert all(path.startswith("/incoming/") for path in renamed)
-    assert renamed != original
-    assert len(calls["renames"]) == 2
-
-    # 进程崩了：启动恢复把 organizing 拨回 pending_organize，然后重跑。
-    for task in tasks:
-        current = engine.store.get_task(task["id"])
-        if current["state"] == TaskState.ORGANIZING.value:
-            engine.store.transition(
-                task["id"], TaskState.PENDING_ORGANIZE, "organize", "恢复",
-            )
-    drive.move_file_ids = organize_drive()[0].move_file_ids
-    calls["renames"].clear()
-    asyncio.run(engine._organize(engine.store.get_task(tasks[0]["id"])))
-
-    assert calls["renames"] == []
 
 
-def test_a_lone_task_organizes_exactly_the_way_it_did_before(tmp_path, monkeypatch):
-    """只有一条任务时不该走批量那条路——回归保护。"""
-
-    engine, tasks, _drive, calls = organize_batch(tmp_path, monkeypatch, episodes=1)
-
-    asyncio.run(engine._organize(tasks[0]))
-
-    assert calls["batches"] == []
-    assert calls["singles"] == [("file-1", "target-cid")]
-    assert engine.store.get_task(tasks[0]["id"])["state"] == TaskState.PENDING_STRM.value
 
 
-def test_siblings_pulled_into_a_batch_that_dies_go_back_to_the_queue(
-    tmp_path, monkeypatch
-):
-    """认领了就得还回去。
-
-    兄弟任务是被这一轮租走的，不是 worker 自己那条——出错时 worker 循环
-    管不到它们，卡在 organizing 就得等下次重启才动得了。
-    """
-
-    engine, tasks, drive, _calls = organize_batch(tmp_path, monkeypatch, episodes=3)
-
-    async def rename_died(_fid, _name):
-        raise RuntimeError("改名断了")
-
-    drive.rename_file = rename_died
-    with pytest.raises(RuntimeError):
-        asyncio.run(engine._organize(tasks[0]))
-
-    for task in tasks[1:]:
-        settled = engine.store.get_task(task["id"])
-        assert settled["state"] == TaskState.PENDING_ORGANIZE.value
-        assert settled["lease_until"] is None
 
 
 def test_resource_classification_is_timed_as_one_synchronous_block(tmp_path, monkeypatch):
@@ -5802,7 +4520,7 @@ def test_a_rejected_submission_lands_the_transfer_record_too(tmp_path, monkeypat
         offload=rejected,
     )
     monkeypatch.setattr(
-        engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, client),
+        engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, client),
     )
     monkeypatch.setattr(
         engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, client),

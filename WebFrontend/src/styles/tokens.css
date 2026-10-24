@@ -1,0 +1,104 @@
+:root {
+  /* 只做深色一种外观是有意的，但得说出来：不声明的话浏览器按浅色渲染原生
+     部件——768px 的截图里右边那条白色滚动条就是这么来的，而配置中心还是
+     8 个以上 <select> 的密集区，弹层同样会是浅色。 */
+  color-scheme: dark;
+  font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: var(--text);
+  background: var(--bg);
+  font-synthesis: none;
+  /* 调色板。收编前 91 个裸色值散在 134 处，同一个灰写了八遍。 */
+
+  /* 文字 */
+  --text: #e8eaed;
+  --text-2: #c5ccd6;
+  --muted: #b2bac6;
+  --muted-2: #9ba5b3;
+  --muted-3: #939eae;
+
+  /* 面 */
+  --bg: #0b0d10;
+  --well: #0e1115;
+  --surface: #12151a;
+  --surface-2: #181c22;
+  --surface-3: #20242b;
+  --raised: #242a33;
+
+  /* 线 */
+  --line: #282d35;
+  --line-soft: #232832;
+  --line-2: #343b46;
+  --line-strong: #3f4857;
+
+  /* 危险 */
+  --danger: #e27c82;
+  --danger-fg: #ffd9db;
+  --danger-fg-2: #f0afb3;
+  --danger-bg: #2d1b1d;
+  --danger-bg-2: #3b2023;
+  --danger-line: #613a3e;
+
+  /* 警告 */
+  --warning: #d9ae65;
+  --warning-fg: #f0d19c;
+  --warning-bg: #382d1c;
+  --warning-bg-2: #241e13;
+  --warning-line: #4a3f22;
+
+  /* 成功 */
+  --success: #72c49a;
+  --success-fg: #a8e0c2;
+  --success-bg: #173127;
+  --success-line: #28543e;
+
+  /* 强调蓝 */
+  --accent: #7fa4ff;
+  --accent-2: #192541;
+  --accent-fg: #dce7ff;
+  --accent-fg-2: #b8cfff;
+  --accent-ring: #7fa4ff1d;
+
+  /* 主按钮 */
+  --primary: #31599e;
+  --primary-hover: #3a65ad;
+  --primary-line: #416bb2;
+  --primary-fg: #f5f8ff;
+  --primary-deep: #223964;
+
+  /* 遮罩与阴影 */
+  --scrim: #0009;              /* 抽屉与弹窗遮罩 */
+  --scrim-strong: #05070ac2;   /* dialog::backdrop */
+  --shadow-1: #0005;
+  --shadow-2: #04060ab8;       /* 浮层投影 */
+  --glass: #101318f2;          /* 吸顶与浮窗的半透明底 */
+  --glass-soft: #11151bd9;
+
+  /* 一次性场景 */
+  --login-bg: #17223a;         /* 登录页渐变端 */
+  --brand-glow: #22457d55;     /* 品牌方块辉光 */
+
+  --sidebar: 224px;
+
+  /* 尺寸阶梯。收敛前散在 11 个字号、12 个圆角、17 个 gap 上。
+     超过 40px 的留白（给手机底栏让位那两处）不进阶梯，它们是功能尺寸。 */
+  --fs-1: 12px;   /* 徽标、底栏标签 */
+  --fs-2: 14px;   /* 表头、次要说明 */
+  --fs-3: 16px;   /* 正文、列表 */
+  --fs-4: 18px;   /* 卡片与弹窗标题 */
+  --fs-5: 20px;
+  --fs-6: 24px;   /* 统计数字 */
+  --fs-7: 28px;   /* 页面标题上限 */
+
+  --r-1: 8px;
+  --r-2: 12px;
+  --r-3: 16px;
+  --r-pill: 999px;
+
+  --s-1: 2px;
+  --s-2: 4px;
+  --s-3: 8px;
+  --s-4: 12px;
+  --s-5: 16px;
+  --s-6: 24px;
+  --s-7: 32px;
+}
