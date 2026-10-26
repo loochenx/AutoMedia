@@ -236,7 +236,7 @@ def test_missing_private_registry_permission_keeps_public_updates_available(prep
     assert not unavailable.canUpdate and unavailable.reason
 
 
-@pytest.mark.parametrize('failure', [False, True])
+@pytest.mark.parametrize('failure', [False, True, 'busy'])
 def test_mediaauto_upgrade_reuses_release_checks_and_preserves_live_deployment(prepared, tmp_path, monkeypatch, failure):
     owner, docker, module = prepared
     from release_bundle import pack
@@ -272,7 +272,10 @@ def test_mediaauto_upgrade_reuses_release_checks_and_preserves_live_deployment(p
         def verify(self, media):
             events.append('verify')
             assert media == owner.media
-            if failure:
+            if failure == 'busy' and events.count('verify') == 1:
+                self.state_path.write_text(json.dumps({'backup_started': False}))
+                raise module.ReleaseBusy('worker queued during preflight')
+            if failure is True:
                 raise RuntimeError('isolated migration rejected')
         def switch(self):
             events.append('switch')
@@ -283,8 +286,8 @@ def test_mediaauto_upgrade_reuses_release_checks_and_preserves_live_deployment(p
     monkeypatch.setattr(module, 'prepare', prepare)
     monkeypatch.setattr(module, 'Release', Release)
     owner.execute(request('update', ['mediaauto']))
-    assert owner.status.run.phase == ('failed' if failure else 'succeeded')
-    assert events == (['prepare', 'verify', 'recover-current-data'] if failure else ['prepare', 'verify', 'switch'])
+    assert owner.status.run.phase == ('failed' if failure is True else 'succeeded')
+    assert events == (['prepare', 'verify', 'recover-current-data'] if failure is True else ['prepare', 'verify', 'prepare', 'verify', 'switch'] if failure == 'busy' else ['prepare', 'verify', 'switch'])
     assert (owner.root / '.env').read_text() == 'PRIVATE=unchanged'
     assert (owner.root / 'docker-compose.yml').read_text() == 'private frozen topology'
     assert owner.state['transaction'] is None
