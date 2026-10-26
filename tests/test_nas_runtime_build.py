@@ -57,3 +57,18 @@ def test_runtime_onbuild_and_invalid_environment_fail_explicitly():
     result = builder.runtime_dockerfile('base',{'Env':['LITERAL=$HOME'], 'Entrypoint':['/entry']})
     assert r'ENV LITERAL="\$HOME"' in result
     assert 'ENTRYPOINT ["/entry"]' in result
+
+
+def test_offline_build_has_its_own_ignore_file_for_prebuilt_dist(tmp_path, monkeypatch):
+    import json
+    import sys
+    output = tmp_path / 'Dockerfile.offline'
+    (tmp_path / '.dockerignore').write_text('WebFrontend/dist\nWebFrontend/node_modules\n.env\ndata\n')
+    monkeypatch.setattr(sys, 'argv', ['builder', '--base-image', 'base:fixed', '--output', str(output)])
+    monkeypatch.setattr(builder.subprocess, 'check_output', lambda args: json.dumps([{'Config': {}}]).encode())
+    builder.main()
+    assert output.exists()
+    generated = (tmp_path / 'Dockerfile.offline.dockerignore').read_text()
+    assert '\n!WebFrontend/dist\n!WebFrontend/dist/**\n' in generated
+    assert generated.endswith('.env\n.env.*\n**/.env\n**/.env.*\ndata\n.git\n.venv\nWebFrontend/node_modules\n')
+    assert not (tmp_path / '.dockerignore').read_text().startswith('!')

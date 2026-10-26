@@ -65,6 +65,15 @@ def runtime_dockerfile(base_image: str, config: dict) -> str:
     return '\n'.join(lines)+'\n'
 
 
+def runtime_ignore(existing: str) -> str:
+    # Full builds generate dist in a Node stage and exclude local output.
+    # Offline builds explicitly consume that prebuilt output, without widening
+    # access to credentials, live data or dependency caches in the context.
+    return existing.rstrip() + '\n!WebFrontend/dist\n!WebFrontend/dist/**\n' + (
+        '.env\n.env.*\n**/.env\n**/.env.*\ndata\n.git\n.venv\nWebFrontend/node_modules\n'
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base-image', required=True)
@@ -72,6 +81,10 @@ def main() -> None:
     args = parser.parse_args()
     original = json.loads(subprocess.check_output(['docker','image','inspect',args.base_image]))[0]
     args.output.write_text(runtime_dockerfile(args.base_image, original['Config']))
+    ignore = args.output.parent / '.dockerignore'
+    args.output.with_name(args.output.name + '.dockerignore').write_text(
+        runtime_ignore(ignore.read_text() if ignore.exists() else '')
+    )
 
 
 if __name__ == '__main__':
