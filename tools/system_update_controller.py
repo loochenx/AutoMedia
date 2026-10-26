@@ -24,7 +24,7 @@ from app.contracts.system_updates import (
     UpdateRequest, UpdateRun,
 )
 from app.update_channel import read_channel_file
-from nas_release import Release, prepare, validate_image_role
+from nas_release import Release, ReleaseBusy, prepare, validate_image_role
 from release_bundle import unpack
 
 PANSOU_IMAGE = "ghcr.io/fish2018/pansou-web:latest"
@@ -270,7 +270,26 @@ class Controller:
                                "previous": control["base_image"], "hold": hold_id})
         release = Release(backup)
         try:
-            release.verify(self.media)
+            for attempt in range(3):
+                try:
+                    release.verify(self.media)
+                    break
+                except ReleaseBusy:
+                    state = json.loads(release.state_path.read_text())
+                    if attempt == 2 or state.get("switch_started") or state.get("verified"):
+                        raise
+                    # verify's busy checks precede all migration and source
+                    # changes. It restarts the original process in its finally.
+                    # Drop only this incomplete verification and try a fresh
+                    # snapshot after workers drain; never rewind live data.
+                    self.recover_transaction(batch)
+                    shutil.rmtree(backup)
+                    self.wait_idle()
+                    control = prepare(self.root, staging, backup, candidate_id, hold_id)
+                    self.save_transaction({"kind": "mediaauto", "verified": False,
+                                           "previous": control["base_image"], "hold": hold_id})
+                    release = Release(backup)
+                    self.phase("backing_up", "在途作业已结束，重新验证本次更新")
             self.phase("updating", "迁移当前数据，切换正式镜像并验证就绪")
             release.switch()
             self.state["transaction"]["verified"] = True
@@ -296,7 +315,7 @@ class Controller:
         elif transaction["kind"] == "mediaauto":
             release = Release(batch / "backup")
             state = json.loads(release.state_path.read_text())
-            if state.get("switch_started") or state.get("backup_started"):
+            if state.get("switch_started") or (state.get("backup_started") and not state.get("verified")):
                 release.recover()
         self.state["transaction"] = None
         self.persist()

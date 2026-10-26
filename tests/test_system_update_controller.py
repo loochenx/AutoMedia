@@ -303,3 +303,22 @@ def test_external_owner_does_not_import_http_runtime_or_credentials():
         'assert "app.main" not in sys.modules'
     )
     subprocess.run([sys.executable, '-c', code], check=True)
+
+
+def test_verified_but_unswitched_batch_does_not_attempt_needless_recovery(prepared, monkeypatch):
+    owner, _, module = prepared
+    update = request('update', ['mediaauto'])
+    owner.status.run = UpdateRun(id=update.id, services=['mediaauto'], phase='updating', startedAt=update.createdAt)
+    batch = owner.private / str(update.id)
+    (batch / 'backup').mkdir(parents=True)
+    state_path = batch / 'backup/state.json'
+    state_path.write_text(json.dumps({'backup_started': True, 'verified': True, 'switch_started': False}))
+    owner.save_transaction({'kind': 'mediaauto', 'verified': False})
+    class Release:
+        def __init__(self, backup):
+            self.state_path = backup / 'state.json'
+        def recover(self):
+            pytest.fail('a verified, running original service needs no recovery')
+    monkeypatch.setattr(module, 'Release', Release)
+    owner.recover_transaction(batch)
+    assert owner.state['transaction'] is None
