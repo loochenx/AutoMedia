@@ -10,7 +10,7 @@ const groups = [
     { tab: "115", label: "115 网盘", panel: <Drives /> }, { tab: "player", label: "播放器订阅", panel: <PlayerSubscriptionSettings /> }, { tab: "pansou", label: "PanSou", panel: <Pansou /> }, { tab: "telegram", label: "Telegram 账号", panel: <TelegramAccount /> }, { tab: "channels", label: "资源频道", panel: <TelegramChannels /> }, { tab: "bot", label: "入库通知 Bot", panel: <TelegramBot /> },
   ] },
   { label: "运行参数", items: [
-    { tab: "paths", label: "基础路径", panel: <RuntimeSettings tab="paths" /> }, { tab: "network", label: "网络与代理", panel: <RuntimeSettings tab="network" /> }, { tab: "resources", label: "资源策略", panel: <RuntimeSettings tab="resources" /> }, { tab: "retention", label: "数据保留", panel: <RuntimeSettings tab="retention" /> },
+    { tab: "paths", label: "基础路径", panel: <RuntimeSettings key="paths" tab="paths" /> }, { tab: "network", label: "网络与代理", panel: <RuntimeSettings key="network" tab="network" /> }, { tab: "resources", label: "资源策略", panel: <RuntimeSettings key="resources" tab="resources" /> }, { tab: "retention", label: "数据保留", panel: <RuntimeSettings key="retention" tab="retention" /> },
   ] },
 ];
 const items = groups.flatMap((group) => group.items);

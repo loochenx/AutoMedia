@@ -96,6 +96,7 @@ class TempSnapshot(NamedTuple):
 
     files: List[Dict[str, Any]]
     truncated: bool
+    directories: Optional[Dict[str, str]] = None
 
 
 class TransferStage:
@@ -926,7 +927,12 @@ class TransferStage:
         return {"deadline_at": iso(now + timedelta(seconds=TRANSFER_CONFIRMATION_DEADLINE_SECONDS))}
 
     @staticmethod
-    def _provider_file_refs_to_files(refs: Any, target_dir: str) -> List[Dict[str, Any]]:
+    def _provider_file_refs_to_files(
+        refs: Any,
+        target_dir: str,
+        snapshot_files: Optional[List[Dict[str, Any]]] = None,
+        snapshot_directories: Optional[Dict[str, str]] = None,
+    ) -> List[Dict[str, Any]]:
         """Convert safe provider file references into the snapshot shape."""
         if not isinstance(refs, list):
             return []
@@ -943,12 +949,37 @@ class TransferStage:
             name = str(item.get("name") or Path(path).name).strip()
             if not file_id or not name or file_id in seen:
                 continue
+            resolved_path = (path or (root.rstrip("/") + "/" + name)).rstrip("/") or "/"
+            if snapshot_files is not None:
+                # Folder names are not identity: an older offline task may
+                # refer to a same-named pack in a different directory. Only
+                # expand a folder ID actually observed below this target.
+                directory_path = (snapshot_directories or {}).get(file_id)
+                referenced = [
+                    entry for entry in snapshot_files
+                    if str(entry.get("id") or "") == file_id
+                    or (
+                        directory_path is not None
+                        and (root == "/" or directory_path.startswith(root + "/"))
+                        and directory_path != root
+                        and str(entry.get("path") or "").startswith(directory_path.rstrip("/") + "/")
+                    )
+                ]
+                if referenced:
+                    for entry in referenced:
+                        entry_id = str(entry.get("id") or "")
+                        if entry_id and entry_id not in seen:
+                            seen.add(entry_id)
+                            files.append(entry)
+                    continue
+                if directory_path is not None or Path(name).suffix.lower() not in VIDEO_EXTENSIONS:
+                    continue
             seen.add(file_id)
             files.append(
                 {
                     "id": file_id,
                     "name": name,
-                    "path": path or (root.rstrip("/") + "/" + name),
+                    "path": resolved_path,
                     "size": max(0, int(item.get("size") or 0)),
                     "pickcode": item.get("pickcode"),
                 }
@@ -1044,6 +1075,23 @@ class TransferStage:
                 TaskState.PENDING_TRANSFER,
             )
             return
+        if transfer["state"] == "completed" and not any(
+            Path(item.get("name") or "").suffix.lower() in VIDEO_EXTENSIONS
+            for item in transfer.get("discovered_files") or []
+        ):
+            snapshot = await self._snapshot_temp(client, target_dir)
+            recovered = self._provider_file_refs_to_files(
+                transfer.get("provider_file_refs") or transfer.get("discovered_files"),
+                target_dir,
+                snapshot.files,
+                snapshot.directories,
+            )
+            if recovered:
+                submit_result = dict(transfer.get("submit_result") or {})
+                submit_result["snapshotTruncated"] = snapshot.truncated
+                transfer = self.store.update_transfer(
+                    transfer["id"], discovered_files=recovered, submit_result=submit_result
+                )
         if transfer["state"] != "completed":
             last_checked = parse_iso(transfer.get("last_checked_at"))
             phase_before = transfer.get("receive_phase") or "submitted"
@@ -1078,7 +1126,9 @@ class TransferStage:
             provider_refs = (
                 transfer.get("provider_file_refs") or receive_result.get("provider_file_refs") or []
             )
-            provider_files = self._provider_file_refs_to_files(provider_refs, target_dir)
+            provider_files = self._provider_file_refs_to_files(
+                provider_refs, target_dir, snapshot.files, snapshot.directories
+            )
             if not discovered and provider_files:
                 discovered = provider_files
             if not discovered and receive_result.get("type") == "offline" and provider_id:
@@ -1086,7 +1136,9 @@ class TransferStage:
                 submit_result["offlineStatus"] = offline_status
                 offline_state = str(offline_status.get("state") or "unknown")
                 offline_refs = offline_status.get("providerFileRefs") or []
-                offline_files = self._provider_file_refs_to_files(offline_refs, target_dir)
+                offline_files = self._provider_file_refs_to_files(
+                    offline_refs, target_dir, snapshot.files, snapshot.directories
+                )
                 if offline_files:
                     discovered = offline_files
                 now = utcnow()
@@ -1176,7 +1228,9 @@ class TransferStage:
                         or None
                     )
                     status_refs = receive_status.get("providerFileRefs") or []
-                    status_files = self._provider_file_refs_to_files(status_refs, target_dir)
+                    status_files = self._provider_file_refs_to_files(
+                        status_refs, target_dir, snapshot.files, snapshot.directories
+                    )
                     if status_files:
                         discovered = status_files
                     provider_id = status_id
@@ -1369,12 +1423,14 @@ class TransferStage:
             raise ValueError("未选择 115 临时目录")
         queue = [root]
         files: List[Dict[str, Any]] = []
+        directories: Dict[str, str] = {}
         expanded = 0
         while queue and expanded < self.SNAPSHOT_MAX_DIRECTORIES:
             path = queue.pop(0)
             expanded += 1
             for item in await client.list(path):
                 if item.is_directory:
+                    directories[str(item.id)] = item.path
                     queue.append(item.path)
                 else:
                     files.append(
@@ -1388,7 +1444,7 @@ class TransferStage:
                     )
         # 队列还剩东西就是没走完。原来这里直接 return，漏掉的文件后面表现为
         # 「未找到匹配文件」，看不出是包里真没有还是根本没读到那一层。
-        return TempSnapshot(files, bool(queue))
+        return TempSnapshot(files, bool(queue), directories)
 
     async def _recover_duplicate_received_files(
         self,

@@ -15,7 +15,7 @@ from app.services.pan115 import (
 )
 from app.services.pipeline_matching import PipelineFileMatcher, subscription_titles
 from app.services.season_alias import translate
-from app.services.share_pick import coverage_from_names
+from app.services.share_pick import SHARE_WALK_NOTES, coverage_from_names, names_work
 
 logger = logging.getLogger("pipeline")
 
@@ -37,8 +37,28 @@ class ShareSeasonVerifier:
         """Verify a guessed season from share names before any transfer."""
 
         titles = subscription_titles(self.matcher.subscription(task["subscription_id"]))
+        partial = False
         try:
             names = await client.share_root_names(candidate["transfer_url"])
+            coverage, why = coverage_from_names(names, titles)
+            if coverage is None:
+                walk = await client.walk_share(
+                    candidate["transfer_url"],
+                    names_work=lambda name: names_work(name, titles),
+                    max_directories=20,
+                    max_seconds=30,
+                )
+                nested_names = [
+                    "/".join([*entry.get("parents", []), entry["name"]])
+                    for entry in walk["files"]
+                ]
+                if nested_names:
+                    coverage, why = coverage_from_names(nested_names, titles)
+                partial = bool(walk.get("truncated"))
+                if partial:
+                    why += "；" + SHARE_WALK_NOTES.get(
+                        walk["truncated"], "分享目录尚未读完"
+                    )
         except (
             Pan115AccessCodeError,
             Pan115ShareInvalidError,
@@ -48,7 +68,6 @@ class ShareSeasonVerifier:
             # 它的证据又读不到，那就没有任何理由接着往下走。
             self.park(task, f"也读不到分享里的文件名（{exc}）")
             return False
-        coverage, why = coverage_from_names(names, titles)
         if coverage is None:
             self.park(task, why)
             return False
@@ -67,6 +86,9 @@ class ShareSeasonVerifier:
                 translated.setdefault(mapped[0], []).append(mapped[1])
         if (int(task["season"] or 0), int(task["episode"] or 0)) in covered:
             return True
+        if partial:
+            self.park(task, why)
+            return False
         # 翻过之后写的是本剧的坐标，人一眼看得懂「资源方第 3 季」到底是哪几集。
         # 走到这儿说明翻出来的那几集里没有任务要的那一集，所以这句话是有用的。
         reads_as = "、".join(

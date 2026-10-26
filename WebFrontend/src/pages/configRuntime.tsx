@@ -6,6 +6,7 @@ import { api, patch, post } from "../api";
 import { CloudFolderPicker } from "../components/CloudFolderPicker";
 import { ActionNotice, ErrorState, FormSection, Loading, SwitchField, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
+import { useUnsavedChanges } from "../contexts/DraftContext";
 import type { Drive, Settings, SettingsSaveResult } from "../types";
 import { tmdbHostLabel, tmdbHostOptions } from "../uiLabels";
 
@@ -16,12 +17,9 @@ const prewarmHints: Record<string, string> = {
   disabled: "关闭自动检索，仍可手动预热。",
 };
 
-// 四个页签渲染的都是 <RuntimeSettings tab="…" />：元素类型相同、在
-// {active.panel} 同一个位置、没有 key，React 判定为同一个组件实例，只换
-// props。于是 form 里存的是四页改动之和。按字段全集做差，「保存设置」就会
-// 把你在别的页签改过、此刻屏幕上一个字段都看不见的值一并 PATCH 上去——最
-// 坏的一次是公开重定向地址，改了它磁盘上每个 .strm 都得重建才能播。
-// 所以脏检查的范围必须等于屏幕上看得见的范围。
+// 配置页按页签 key 隔离草稿，确认放弃后再返回会重新读取已保存值。
+// 提交和离开保护仍只比较当前页签的字段；目录选择由按钮更新状态，不能靠
+// DOM 输入事件判断是否存在未保存修改。
 const settingsByTab: Record<RuntimeTab, Array<keyof Settings>> = {
   paths: ["tempDir", "targetDir", "localMediaRoot", "redirectBaseURL"],
   network: ["httpProxy", "tmdbAPIBaseURL", "tmdbUseProxy"],
@@ -66,6 +64,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
     ...changes,
     ...(tab === "network" && tmdbKey.trim() ? { tmdbAPIKey: tmdbKey.trim() } : {}),
   };
+  const { markSaved } = useUnsavedChanges(Object.keys(payload).length > 0);
   const default115 = drives.data?.find((item) => item.kind === "pan115" && item.isDefault) || drives.data?.find((item) => item.kind === "pan115");
   const canChoose115Folder = Boolean(default115?.cookieConfigured);
   // 改完重定向地址，磁盘上已有的 STRM 还指向旧地址，在重建之前一律播不了。
@@ -95,7 +94,8 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
     if (result.status === "warning" && result.message) {
       action.report({ tone: "warning", message: result.message });
     }
-    void settings.refetch();
+    await settings.refetch();
+    markSaved();
   };
   const clearTmdbKey = () => confirmation.ask({
     title: "清除 TMDB API Key",

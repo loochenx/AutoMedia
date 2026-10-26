@@ -250,7 +250,7 @@ def _reads_right(engine, conn, task, names, error=None):
     )
     client = SimpleNamespace(share_root_names=AsyncMock(
         side_effect=error, return_value=list(names or []),
-    ))
+    ), walk_share=AsyncMock(return_value={"files": [], "truncated": None}))
     return asyncio.run(engine._season_reads_right(
         engine.store.get_task(task["id"]), _guessed_candidate(conn), client,
     ))
