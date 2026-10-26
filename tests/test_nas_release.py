@@ -3,6 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 
 import pytest
 
@@ -48,7 +49,8 @@ class LocalRelease(release.Release):
             raise OSError("stop failed")
 
     def inspect(self, name):
-        assert name == "test-mediaauto"
+        if name != "test-mediaauto":
+            raise subprocess.CalledProcessError(1, ["docker", "inspect", name])
         return {"Image": self.image}
 
     def run(self, args, **kwargs):
@@ -446,3 +448,20 @@ def test_candidate_probe_does_not_claim_verified_when_real_commit_fails(tmp_path
         assert not list(tmp_path.glob('refactor-delivery-*'))
     finally:
         source.close()
+
+
+def test_probe_names_are_unique_per_full_batch_path(prepared, tmp_path):
+    first = prepared.probe_name()
+    prepared.backup = tmp_path / "another-parent" / prepared.backup.name
+    assert prepared.probe_name() != first
+
+
+def test_probe_cleanup_requires_matching_batch_ownership(prepared, monkeypatch):
+    monkeypatch.setattr(prepared, 'inspect', lambda name: {"Config": {"Labels": {"mediaauto.release.batch": str(prepared.backup)}}})
+    prepared.cleanup_probe()
+    assert prepared.events[-1] == ("run", ["docker", "rm", "-f", prepared.probe_name()])
+    monkeypatch.setattr(prepared, 'inspect', lambda name: {"Config": {"Labels": {"mediaauto.release.batch": "unrelated"}}})
+    before = list(prepared.events)
+    with pytest.raises(RuntimeError, match="拒绝删除"):
+        prepared.cleanup_probe()
+    assert prepared.events == before

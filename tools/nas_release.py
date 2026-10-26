@@ -232,7 +232,22 @@ class Release:
         if self.inspect(self.container)["Image"] != image:
             raise RuntimeError("实际运行镜像与本批固定镜像不一致")
 
+    def probe_name(self) -> str:
+        return "mediaauto-probe-" + hashlib.sha256(str(self.backup).encode()).hexdigest()[:16]
+
+    def cleanup_probe(self) -> None:
+        name = self.probe_name()
+        try:
+            metadata = self.inspect(name)
+        except (OSError, subprocess.CalledProcessError):
+            return
+        labels = metadata.get("Config", {}).get("Labels") or {}
+        if labels.get("mediaauto.release.batch") != str(self.backup):
+            raise RuntimeError("隔离探针名称已被其他容器使用，拒绝删除")
+        self.run(["docker", "rm", "-f", name])
+
     def recover(self):
+        self.cleanup_probe()
         state = json.loads(self.state_path.read_text())
         if not state.get("switch_started"):
             if not state.get("backup_started") or state.get("verified"):
@@ -254,8 +269,9 @@ class Release:
                   "-v", f"{data}:/data", "--entrypoint", "python", image, "-c", code])
 
     def probe(self, image: str, data: Path, media: Path, *, hold: bool):
-        name = "mediaauto-probe-" + self.backup.name
+        name = self.probe_name()
         args = ["docker", "run", "-d", "--name", name, "--network", "none", "--read-only",
+                "--label", "mediaauto.release.batch=" + str(self.backup),
                 "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--env-file", str(self.root / ".env"), "-e", "MEDIAAUTO_DISABLE_WORKER=true",
                 "-e", "MEDIAAUTO_DATA_DIR=/data", "-e", "PYTHONPATH=/app", "-v", f"{data}:/data",
                 "-v", f"{media}:/media:ro", "-v", f"{self.backup}:/release:ro",
@@ -275,7 +291,7 @@ class Release:
                       "hold" if hold else "candidate"])
         finally:
             if created:
-                subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.cleanup_probe()
 
     def verify(self, media: Path):
         state = json.loads(self.state_path.read_text())
