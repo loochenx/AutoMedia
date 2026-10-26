@@ -440,3 +440,7 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 8. [前端路由](../WebFrontend/src/App.tsx)、[统一请求](../WebFrontend/src/api.ts)、[作业跟踪](../WebFrontend/src/contexts/JobTrackerContext.tsx)。
 
 关键行为可对照 `tests/test_subscription_commands.py`、`test_filesystem_inventory.py`、`test_delivery_reservation.py`、`test_asset_delivery.py`、`test_presentation_observation.py`、`test_video_size_maintenance_jobs.py` 和 `test_review_inventory_lifecycle.py`，新增契约、来源与架构边界测试覆盖本轮收敛；具体门禁结果保存于本批实施记录。
+
+## 系统更新边界
+
+主服务通过有限的文件协议提交更新请求。独立更新控制器持有 Docker 权限，负责定时更新 PanSou，以及跨主服务重启执行版本更新、隔离检查和恢复。部署与权限详见 [系统更新](system-updates.md)。

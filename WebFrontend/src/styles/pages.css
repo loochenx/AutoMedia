@@ -552,3 +552,6 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 @media (hover: hover) and (pointer: fine) {
 .login-password button:hover { background: var(--raised); color: var(--text); }
 }
+
+.update-component { flex-wrap: wrap; align-items: flex-start; }
+.update-component > div { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }

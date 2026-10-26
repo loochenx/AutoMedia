@@ -868,6 +868,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/updates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Status */
+        get: operations["status_api_v1_system_updates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/updates/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check */
+        post: operations["check_api_v1_system_updates_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/updates/policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Policy */
+        put: operations["policy_api_v1_system_updates_policy_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/updates/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Update */
+        post: operations["update_api_v1_system_updates_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks": {
         parameters: {
             query?: never;
@@ -2049,6 +2117,29 @@ export interface components {
             /** Startepisode */
             startEpisode?: number | null;
         };
+        /** SystemUpdateStatus */
+        SystemUpdateStatus: {
+            /**
+             * Automatic
+             * @default true
+             */
+            automatic?: boolean;
+            /** Available */
+            available: boolean;
+            /** Checkedat */
+            checkedAt?: string | null;
+            /** Components */
+            components?: components["schemas"]["UpdateComponent"][];
+            /**
+             * Intervalhours
+             * @default 24
+             * @constant
+             */
+            intervalHours?: 24;
+            /** Reason */
+            reason?: string | null;
+            run?: components["schemas"]["UpdateRun"] | null;
+        };
         /** TaskResponse */
         TaskResponse: {
             /** Assetdeliveredat */
@@ -2122,6 +2213,84 @@ export interface components {
          * @enum {string}
          */
         TaskState: "pending_search" | "searching" | "waiting_resource" | "awaiting_selection" | "pending_transfer" | "transferring" | "pending_organize" | "organizing" | "pending_strm" | "generating_strm" | "pending_delivery" | "awaiting_delivery" | "completed" | "adopted" | "failed" | "cancelled";
+        /** UpdateAccepted */
+        UpdateAccepted: {
+            /**
+             * Requestid
+             * Format: uuid
+             */
+            requestId: string;
+        };
+        /** UpdateComponent */
+        UpdateComponent: {
+            /**
+             * Automatic
+             * @default false
+             */
+            automatic?: boolean;
+            /**
+             * Canupdate
+             * @default false
+             */
+            canUpdate?: boolean;
+            /** Currentversion */
+            currentVersion: string;
+            /**
+             * Id
+             * @enum {string}
+             */
+            id: "mediaauto" | "drivemby-agent" | "drivemby-size-relay" | "pansou";
+            /** Latestversion */
+            latestVersion?: string | null;
+            /** Name */
+            name: string;
+            /** Reason */
+            reason?: string | null;
+            /** Source */
+            source: string;
+            /**
+             * Updateavailable
+             * @default false
+             */
+            updateAvailable?: boolean;
+        };
+        /** UpdatePolicy */
+        UpdatePolicy: {
+            /** Automatic */
+            automatic: boolean;
+        };
+        /** UpdateRun */
+        UpdateRun: {
+            /** Finishedat */
+            finishedAt?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Message
+             * @default
+             */
+            message?: string;
+            /**
+             * Phase
+             * @enum {string}
+             */
+            phase: "idle" | "queued" | "checking" | "pulling" | "waiting_idle" | "backing_up" | "validating" | "updating" | "restarting" | "cleaning" | "succeeded" | "failed";
+            /** Services */
+            services: ("mediaauto" | "drivemby-agent" | "drivemby-size-relay" | "pansou")[];
+            /**
+             * Startedat
+             * Format: date-time
+             */
+            startedAt: string;
+        };
+        /** UpdateSelection */
+        UpdateSelection: {
+            /** Services */
+            services: ("mediaauto" | "drivemby-agent" | "drivemby-size-relay" | "pansou")[];
+        };
         /** ValidationError */
         ValidationError: {
             /** Context */
@@ -3865,6 +4034,112 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    status_api_v1_system_updates_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemUpdateStatus"];
+                };
+            };
+        };
+    };
+    check_api_v1_system_updates_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateAccepted"];
+                };
+            };
+        };
+    };
+    policy_api_v1_system_updates_policy_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdatePolicy"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateAccepted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_api_v1_system_updates_run_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSelection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateAccepted"];
                 };
             };
             /** @description Validation Error */

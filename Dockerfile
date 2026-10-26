@@ -13,7 +13,23 @@ WORKDIR /build
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-FROM python:3.12-slim
+FROM python-builder AS release-bundle
+WORKDIR /release
+COPY app/ app/
+COPY tools/ tools/
+COPY deploy/ deploy/
+COPY docs/ docs/
+COPY tests/ tests/
+COPY contracts/ contracts/
+COPY WebFrontend/ WebFrontend/
+COPY Dockerfile requirements.txt requirements-dev.txt README.md CLAUDE.md pyproject.toml ./
+COPY --from=frontend /frontend/dist/ WebFrontend/dist/
+RUN python tools/release_bundle.py pack /release /release.tar.gz
+
+FROM python:3.12-slim AS final
+ARG MEDIAAUTO_REVISION=development
+LABEL org.opencontainers.image.source="https://github.com/loochenx/MediaAuto" \
+    org.opencontainers.image.revision="${MEDIAAUTO_REVISION}"
 ENV VIRTUAL_ENV=/opt/venv \
     PATH="/opt/venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -23,6 +39,7 @@ WORKDIR /app
 COPY --from=python-builder /opt/venv /opt/venv
 COPY app/ /app/app/
 COPY --from=frontend /frontend/dist/ /app/WebFrontend/dist/
+COPY --from=release-bundle /release.tar.gz /opt/mediaauto/release.tar.gz
 
 RUN groupadd --gid 1001 mediaauto \
     && useradd --uid 1000 --gid 1001 --no-create-home --home-dir /app mediaauto \

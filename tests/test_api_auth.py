@@ -809,3 +809,30 @@ def test_public_redirect_keeps_the_provider_url_out_of_its_error_log(monkeypatch
     )
     assert "播放直链解析失败" in logged
     assert "pickcode=secret" not in logged
+
+
+def test_update_requests_require_management_csrf(monkeypatch):
+    from app.contracts.system_updates import UpdateAccepted, SystemUpdateStatus
+    from uuid import UUID
+    client, csrf = authenticated_client(monkeypatch)
+    calls = []
+    updater = main.services.system_updates
+    monkeypatch.setattr(updater, "status", lambda: SystemUpdateStatus(available=True))
+
+    def submit(operation, services=None, *, automatic=None):
+        calls.append((operation, services, automatic))
+        return UpdateAccepted(requestId=UUID("10000000-0000-0000-0000-000000000001"))
+
+    monkeypatch.setattr(updater, "submit", submit)
+    try:
+        for method, suffix, payload in (("POST", "/check", None), ("POST", "/run", {"services": ["pansou"]}),
+                                         ("PUT", "/policy", {"automatic": True})):
+            path = "/api/v1/system/updates" + suffix
+            assert client.request(method, path, json=payload).status_code == 403
+            assert client.request(method, path, json=payload, headers={"X-CSRF-Token": "wrong"}).status_code == 403
+            assert not calls
+        assert client.get("/api/v1/system/updates").status_code == 200
+        assert client.post("/api/v1/system/updates/run", json={"services": ["pansou"]}, headers={"X-CSRF-Token": csrf}).status_code == 202
+        assert calls == [("update", ["pansou"], None)]
+    finally:
+        client.__exit__(None, None, None)

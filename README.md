@@ -24,6 +24,10 @@ HTTPS 代理部署请设置 `MEDIAAUTO_COOKIE_SECURE=true`。
 
 MediaAuto 原生播放监听接管 `8097`，由私有 Agent 校验文件令牌后验证 STRM 签名并解析直链。Agent 只读访问媒体，大小中继保留真实视频大小和 ACK；Agent 升级使用固定镜像。配置与权限边界见[运行配置](docs/operations.md)，本批验收与恢复入口见[四容器运行记录](docs/four-container-runtime.md)。
 
+## 系统更新
+
+管理 → 系统更新可一键更新 MediaAuto 和检查组件版本。PanSou 使用官方 latest 并默认每天自动更新；新增的独立更新控制器负责跨主服务重启完成验证，只有该控制器持有 Docker 权限。原有四个业务服务及 bridge 保持不变，详情见[系统更新](docs/system-updates.md)。
+
 ## Rex 订阅
 
 Rex 自建订阅服务填写 MediaAuto 管理地址，例如 `http://192.168.0.4:1158`，用户名 `luochen`，密码为管理员密码。配置中心「播放器订阅」可启用接口及取消权限。

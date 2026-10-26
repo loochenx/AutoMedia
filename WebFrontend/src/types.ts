@@ -1,5 +1,8 @@
 import type { components } from "./generated/api";
 
+export type SystemUpdateStatus = components["schemas"]["SystemUpdateStatus"];
+export type UpdateAccepted = components["schemas"]["UpdateAccepted"];
+
 export type JobState = components["schemas"]["JobSummary"]["state"];
 
 export type JobFunction = NonNullable<components["schemas"]["JobSummary"]["function"]>;

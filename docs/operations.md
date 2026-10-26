@@ -39,7 +39,7 @@ STRM/NFO 维护使用持久化修改意图。资产页的“本地修改待核�
 
 ## 统一运行项目
 
-`mediaauto` Compose 项目包含四个常驻服务，沿用 Docker 默认 `bridge`。配置见根目录 `docker-compose.yml` 和与其保持一致的 `deploy/mediaauto-runtime.compose.yml`，镜像和私有路径输入见 `deploy/runtime.env.example`。
+`mediaauto` Compose 项目包含四个业务服务及一个专用更新控制器，沿用 Docker 默认 `bridge`。配置见根目录 `docker-compose.yml` 和与其保持一致的 `deploy/mediaauto-runtime.compose.yml`，镜像和私有路径输入见 `deploy/runtime.env.example`。
 
 | 服务 | 监听与入口 | 数据边界 |
 | --- | --- | --- |
@@ -47,6 +47,7 @@ STRM/NFO 维护使用持久化修改意图。资产页的“本地修改待核�
 | Drivemby Agent | 容器 `8097`，仅发布桥侧 `172.17.0.1:18097` | 原 Agent 外部卷；媒体只读 |
 | 大小中继 | 与 Agent 共享网络空间，`127.0.0.1:8099` | 媒体、证据、身份和签名密钥只读；ACK 目录可写 |
 | PanSou | NAS `805` → 容器 `80` | 原 `pansou_pansou-data` 外部卷，保留原搜索与代理环境 |
+| 更新控制器 | 不开放网络端口 | 独占 Docker socket，使用项目外更新目录；主服务仅通过有限文件协议通信 |
 
 播放 `/f` 先由真实 Agent 校验文件令牌，MediaAuto 仅接受已登记来源的签名 STRM 跳转，再复用原签名校验和 115 解析。有 User-Agent 时通常直接返回最终视频地址；无 User-Agent 保留兼容中转。图片、字幕和必要的 Agent 管理路由继续转交 Agent，管理登录仍由 Agent 验证，MediaAuto 管理 API 不从此入口开放。
 
@@ -59,6 +60,8 @@ MediaAuto 使用 `MEDIAAUTO_AGENT_PUBLIC_HOST`、`MEDIAAUTO_AGENT_LAN_AUTHORITY`
 Agent 启动脚本只在自己的网络命名空间安装精确的 `192.168.0.4:8097 → 172.17.0.1:8097` 回连规则，随后撤销 `NET_ADMIN`、`SETPCAP`，只保留 `DAC_OVERRIDE`（cap2）用于读取 fnOS 媒体 ACL。媒体仍为只读挂载，`NoNewPrivs=1`；不修改飞牛宿主防火墙、路由或 sysctl。Agent namespace 重建时必须同时重建共享该空间的中继。
 
 ## 升级与自恢复
+
+管理 → 系统更新提供版本检查、一键升级及上游自动更新设置。PanSou 使用官方 latest，默认每天检查并自动更新。MediaAuto 通过同提交的正式与兼容暂停镜像升级。更新控制器的首次安装、权限和恢复流程见[系统更新](system-updates.md)。
 
 Agent 自动更新关闭，管理入口拒绝启用自动更新或直接在线升级。升级使用固定、已验收的镜像及独立拓扑迁移；普通代码发布仅切换 MediaAuto，流程见[发布与恢复](nas-release-recovery.md)。
 

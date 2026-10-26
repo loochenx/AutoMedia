@@ -1,10 +1,10 @@
-# Four-service runtime template. Keep this file and docker-compose.yml identical.
+# Runtime plus a dedicated updater. Keep both Compose templates identical.
 # Code releases preserve the NAS deployment; topology changes use the migration tool.
 name: mediaauto
 
 services:
   mediaauto:
-    image: mediaauto
+    image: "${MEDIAAUTO_IMAGE:-mediaauto}"
     pull_policy: never
     container_name: mediaauto
     network_mode: bridge
@@ -23,6 +23,17 @@ services:
       - type: bind
         source: /vol1/1000/Media
         target: /media
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /vol1/1000/Docker/mediaauto-updates/channel/status
+        target: /run/mediaauto-updates/status
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /vol1/1000/Docker/mediaauto-updates/channel/requests
+        target: /run/mediaauto-updates/requests
         bind:
           create_host_path: false
     environment:
@@ -122,8 +133,8 @@ services:
       retries: 2
 
   pansou:
-    image: "${PANSOU_IMAGE:?Set the verified local PanSou image}"
-    pull_policy: never
+    image: ghcr.io/fish2018/pansou-web:latest
+    pull_policy: always
     container_name: pansou-app
     network_mode: bridge
     restart: unless-stopped
@@ -136,6 +147,45 @@ services:
     env_file:
       - path: "${PANSOU_ENV_FILE:?Set the frozen existing PanSou environment file}"
         format: raw
+
+  update-controller:
+    image: "${MEDIAAUTO_UPDATER_IMAGE:-mediaauto-updater:local}"
+    pull_policy: never
+    container_name: mediaauto-update-controller
+    network_mode: bridge
+    restart: unless-stopped
+    user: "1000:1001"
+    group_add: ["${MEDIAAUTO_DOCKER_GID:-994}"]
+    read_only: true
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    volumes:
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /vol1/1000/Docker/mediaauto
+        target: /vol1/1000/Docker/mediaauto
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /vol1/1000/Docker/mediaauto-updates
+        target: /vol1/1000/Docker/mediaauto-updates
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /vol1/1000/Docker/mediaauto-updates/registry
+        target: /registry
+        read_only: true
+        bind:
+          create_host_path: false
 
 volumes:
   drivemby_agent_data:

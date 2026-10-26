@@ -1,0 +1,94 @@
+name: Publish runtime
+
+# Only a successful CI push on main can move the update pointer. PR workflows
+# cannot publish; the two immutable roles must exist before latest is changed.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: publish-runtime
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Define release
+        id: release
+        env:
+          REPOSITORY: ${{ github.repository }}
+          REVISION: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          echo "image=ghcr.io/${REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "revision=$REVISION" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Preserve immutable release tags
+        id: existing
+        env:
+          IMAGE: ${{ steps.release.outputs.image }}
+          REVISION: ${{ steps.release.outputs.revision }}
+        run: |
+          normal=false
+          hold=false
+          if docker buildx imagetools inspect "$IMAGE:sha-$REVISION" >/dev/null 2>&1; then normal=true; fi
+          if docker buildx imagetools inspect "$IMAGE:hold-$REVISION" >/dev/null 2>&1; then hold=true; fi
+          if [ "$hold" = true ] && [ "$normal" = false ]; then
+            echo 'Paused image exists without its normal release; refusing to rebuild immutable tags.' >&2
+            exit 1
+          fi
+          echo "normal=$normal" >> "$GITHUB_OUTPUT"
+          echo "hold=$hold" >> "$GITHUB_OUTPUT"
+      - name: Publish normal runtime
+        if: steps.existing.outputs.normal != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: final
+          platforms: linux/amd64
+          push: true
+          build-args: MEDIAAUTO_REVISION=${{ steps.release.outputs.revision }}
+          tags: ${{ steps.release.outputs.image }}:sha-${{ steps.release.outputs.revision }}
+          cache-from: type=gha,scope=release
+          cache-to: type=gha,mode=max,scope=release
+      - name: Publish compatible paused runtime
+        if: steps.existing.outputs.hold != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/mediaauto-hold.Dockerfile
+          platforms: linux/amd64
+          push: true
+          build-args: MEDIAAUTO_RUNTIME_IMAGE=${{ steps.release.outputs.image }}:sha-${{ steps.release.outputs.revision }}
+          tags: ${{ steps.release.outputs.image }}:hold-${{ steps.release.outputs.revision }}
+          cache-from: type=gha,scope=release
+      - name: Publish update pointer
+        env:
+          IMAGE: ${{ steps.release.outputs.image }}
+          REVISION: ${{ steps.release.outputs.revision }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # An older CI run finishing late must never move latest backwards.
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [ "$current" = "$REVISION" ]; then
+            docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:sha-$REVISION"
+          fi

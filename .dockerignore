@@ -5,8 +5,15 @@
 __pycache__
 *.pyc
 data
-tests
 *.sqlite*
+.env
+**/.env
+**/.env.*
+WebFrontend/node_modules
+WebFrontend/dist
+WebFrontend/test-results
+WebFrontend/playwright-report
+**/*.tsbuildinfo
 .DS_Store
 **/.DS_Store
 ._*

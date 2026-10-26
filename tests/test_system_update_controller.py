@@ -1,0 +1,291 @@
+"""Exercise the external update owner without access to a Docker daemon."""
+from datetime import datetime, timezone
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+from uuid import uuid4
+
+import pytest
+
+from app.contracts.system_updates import UpdateRequest, UpdateRun
+from app.services.system_updates import SystemUpdates
+
+
+def image(number):
+    return 'sha256:' + str(number) * 64
+
+
+@pytest.fixture
+def controller_module(monkeypatch):
+    tools = Path(__file__).parents[1] / 'tools'
+    monkeypatch.syspath_prepend(str(tools))
+    spec = importlib.util.spec_from_file_location('system_update_controller', tools / 'system_update_controller.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class FakeDocker:
+    def __init__(self, module):
+        self.module = module
+        self.calls = []
+        self.revision = 'a' * 40
+        self.images = {}
+        self.containers = {}
+        self.fail_health = False
+        self.fail_recovery = False
+        for i, (service, name) in enumerate(module.NAMES.items(), 1):
+            self.images[image(i)] = {'Id': image(i), 'Config': {'Env': [], 'Labels': {}}}
+            self.containers[name] = {'Image': image(i), 'Config': {'Image': service + ':old'}, 'State': {'Running': True}}
+        self.images[module.PANSOU_IMAGE] = {'Id': image(5), 'Config': {'Labels': {}}}
+        normal = {'Id': image(6), 'Config': {'Env': [], 'Labels': {'org.opencontainers.image.revision': self.revision}}}
+        self.images[image(6)] = normal
+        self.images[module.RELEASE_IMAGE + ':latest'] = normal
+        self.images[module.RELEASE_IMAGE + ':sha-' + self.revision] = normal
+        self.images[module.RELEASE_IMAGE + ':hold-' + self.revision] = {
+            'Id': image(7), 'Config': {'Env': ['MEDIAAUTO_DISABLE_WORKER=true', 'MEDIAAUTO_ASSET_DELIVERY_HOLD=true', 'MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD=true'],
+                                    'Labels': {'org.opencontainers.image.revision': self.revision}}}
+        self.images[image(5)] = self.images[module.PANSOU_IMAGE]
+
+    def inspect(self, name):
+        return self.containers[name]
+
+    def image(self, name):
+        return self.images[name]
+
+    def call(self, *args, **kwargs):
+        self.calls.append(tuple(map(str, args)))
+        return b''
+
+    def compose(self, *args, override=None):
+        self.calls.append(('compose', *args))
+        assert args[-1] == 'pansou'
+        if args[0] == 'stop':
+            self.containers['pansou-app']['State']['Running'] = False
+        elif args[0] == 'up':
+            config = json.loads(override.read_text())['services']['pansou']
+            assert config['pull_policy'] == 'never'
+            self.containers['pansou-app']['Image'] = config['image']
+            self.containers['pansou-app']['State']['Running'] = True
+
+    def ready(self, name):
+        if self.fail_health and self.containers[name]['Image'] == image(5):
+            raise RuntimeError('candidate unhealthy')
+        if self.fail_recovery:
+            raise RuntimeError('recovery unavailable')
+
+
+@pytest.fixture
+def prepared(tmp_path, controller_module, monkeypatch):
+    root, work, media = (tmp_path / name for name in ('live', 'updates', 'media'))
+    for folder in (root, media, work / 'channel/status', work / 'channel/requests'):
+        folder.mkdir(parents=True)
+    docker = FakeDocker(controller_module)
+    owner = controller_module.Controller(root, work, media, docker=docker)
+    monkeypatch.setattr(owner, 'wait_idle', lambda: None)
+    return owner, docker, controller_module
+
+
+def request(operation='check', services=None, automatic=None):
+    return UpdateRequest(id=uuid4(), operation=operation, services=services or [], automatic=automatic, createdAt=datetime.now(timezone.utc))
+
+
+def test_manual_pansou_update_is_pinned_healthy_and_cleans_only_recorded_images(prepared):
+    owner, docker, module = prepared
+    owner.execute(request('update', ['pansou']))
+    assert owner.status.run.phase == 'succeeded'
+    assert docker.containers['pansou-app']['Image'] == image(5)
+    assert ('image', 'rm', image(2)) in docker.calls
+    assert not any('prune' in command or 'down' in command for command in docker.calls)
+    assert owner.state['transaction'] is None
+    assert list(owner.private.glob('????????-????-????-????-????????????')) == []
+    state = SystemUpdates(owner.channel).status()
+    assert state.run.phase == 'succeeded' and state.available
+    assert next(item for item in state.components if item.id == 'pansou').automatic
+    assert all(not item.canUpdate for item in state.components if item.id.startswith('drivemby'))
+    assert next(item for item in state.components if item.id == 'mediaauto').automatic is False
+
+
+def test_pansou_failure_recovers_old_image_without_rewinding_data(prepared):
+    owner, docker, _ = prepared
+    docker.fail_health = True
+    owner.execute(request('update', ['pansou']))
+    assert owner.status.run.phase == 'failed'
+    assert owner.status.available
+    assert docker.containers['pansou-app']['Image'] == image(2)
+    assert owner.state['transaction'] is None
+    assert list(owner.private.glob('*/pansou-data'))
+    assert not any(command[:2] == ('image', 'rm') for command in docker.calls)
+
+
+def test_failed_recovery_is_visible_and_retried_after_owner_restart(prepared):
+    owner, docker, module = prepared
+    docker.fail_health = docker.fail_recovery = True
+    owner.execute(request('update', ['pansou']))
+    assert owner.status.available is False
+    assert owner.state['transaction']
+    docker.fail_recovery = False
+    restarted = module.Controller(owner.root, owner.work, owner.media, docker=docker)
+    restarted.recover_interrupted()
+    assert restarted.status.available
+    assert restarted.status.run.phase == 'failed'
+    assert restarted.state['transaction'] is None
+    assert docker.containers['pansou-app']['Image'] == image(2)
+
+
+def test_verified_update_interrupted_during_cleanup_does_not_roll_back(prepared):
+    owner, docker, module = prepared
+    update = request('update', ['pansou'])
+    owner.status.run = UpdateRun(id=update.id, services=['pansou'], phase='cleaning', startedAt=update.createdAt)
+    (owner.private / str(update.id)).mkdir()
+    docker.containers['pansou-app']['Image'] = image(5)
+    owner.save_transaction({'kind': 'pansou', 'previous': image(2), 'candidate': image(5), 'verified': True})
+    restarted = module.Controller(owner.root, owner.work, owner.media, docker=docker)
+    restarted.recover_interrupted()
+    assert restarted.status.run.phase == 'succeeded'
+    assert docker.containers['pansou-app']['Image'] == image(5)
+    assert not any(command[0] == 'compose' for command in docker.calls)
+
+
+def test_policy_survives_restart_without_recreating_containers(prepared):
+    owner, docker, module = prepared
+    owner.execute(request('policy', automatic=False))
+    assert owner.status.run.phase == 'succeeded'
+    restarted = module.Controller(owner.root, owner.work, owner.media, docker=docker)
+    assert restarted.status.automatic is False
+    assert not any(command[0] == 'compose' for command in docker.calls)
+
+
+def test_request_file_is_consumed_exactly_once_across_owner_restart(prepared):
+    owner, docker, module = prepared
+    owner.heartbeat()
+    accepted = SystemUpdates(owner.channel).submit('check')
+    original = (owner.channel / 'requests/request.json').read_bytes()
+    assert owner.consume()
+    count = len(docker.calls)
+    assert str(accepted.requestId) in owner.state['handled']
+    # Simulate an unlink that was not durable before a process exit.
+    (owner.channel / 'requests/request.json').write_bytes(original)
+    restarted = module.Controller(owner.root, owner.work, owner.media, docker=docker)
+    assert restarted.consume()
+    assert len(docker.calls) == count
+    assert not (owner.channel / 'requests/request.json').exists()
+
+
+@pytest.mark.parametrize('invalid', ['command', 'unknown_target', 'naive_time', 'symlink', 'oversize'])
+def test_untrusted_channel_cannot_request_arbitrary_docker_operations(prepared, invalid, tmp_path):
+    owner, docker, _ = prepared
+    path = owner.channel / 'requests/request.json'
+    payload = request('update', ['pansou']).model_dump(mode='json')
+    if invalid == 'command':
+        payload['command'] = 'docker system prune'
+    elif invalid == 'unknown_target':
+        payload['services'] = ['other-project']
+    elif invalid == 'naive_time':
+        payload['createdAt'] = '2026-10-26T22:00:00'
+    if invalid == 'symlink':
+        target = tmp_path / 'external'
+        target.write_text(json.dumps(payload))
+        path.symlink_to(target)
+    else:
+        path.write_text('x' * 5000 if invalid == 'oversize' else json.dumps(payload))
+    assert owner.consume() is False
+    assert not docker.calls
+    assert not path.exists()
+
+
+def test_release_lock_prevents_updates_from_racing_manual_deployment(prepared):
+    import fcntl
+    owner, docker, _ = prepared
+    with (owner.root / '.release.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        owner.execute(request('update', ['pansou']))
+    assert owner.status.run.phase == 'failed'
+    assert not docker.calls
+    assert owner.state['retryAt']
+
+
+@pytest.mark.parametrize('broken', ['revision', 'hold_flags', 'pointer'])
+def test_invalid_mediaauto_release_pair_never_stops_running_services(prepared, broken):
+    owner, docker, module = prepared
+    if broken == 'revision':
+        docker.images[module.RELEASE_IMAGE + ':hold-' + docker.revision]['Config']['Labels'] = {}
+    elif broken == 'hold_flags':
+        docker.images[module.RELEASE_IMAGE + ':hold-' + docker.revision]['Config']['Env'] = []
+    else:
+        docker.images[module.RELEASE_IMAGE + ':latest'] = {'Id': image(8), 'Config': {'Labels': {'org.opencontainers.image.revision': docker.revision}}}
+    owner.execute(request('update', ['mediaauto']))
+    assert owner.status.run.phase == 'failed'
+    assert not any(command[0] == 'compose' for command in docker.calls)
+    assert docker.containers['mediaauto']['Image'] == image(1)
+
+
+def test_missing_private_registry_permission_keeps_public_updates_available(prepared, monkeypatch):
+    owner, docker, module = prepared
+    original = docker.call
+    def call(*args, **kwargs):
+        if args == ('pull', module.RELEASE_IMAGE + ':latest'):
+            raise subprocess.CalledProcessError(1, ['docker'])
+        return original(*args, **kwargs)
+    monkeypatch.setattr(docker, 'call', call)
+    owner.execute(request())
+    assert owner.status.run.phase == 'succeeded'
+    assert next(item for item in owner.status.components if item.id == 'pansou').canUpdate
+    unavailable = next(item for item in owner.status.components if item.id == 'mediaauto')
+    assert not unavailable.canUpdate and unavailable.reason
+
+
+@pytest.mark.parametrize('failure', [False, True])
+def test_mediaauto_upgrade_reuses_release_checks_and_preserves_live_deployment(prepared, tmp_path, monkeypatch, failure):
+    owner, docker, module = prepared
+    from release_bundle import pack
+    source = tmp_path / 'source'
+    for name in ('app/main.py', 'tools/nas_release.py', 'WebFrontend/dist/index.html'):
+        target = source / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text('new source')
+    payload = tmp_path / 'release.tar.gz'
+    pack(source, payload)
+    (owner.root / 'docker-compose.yml').write_text('private frozen topology')
+    (owner.root / '.env').write_text('PRIVATE=unchanged')
+    events = []
+    original = docker.call
+    def call(*args, **kwargs):
+        if args[0] == 'cp' and str(args[1]).endswith(':/opt/mediaauto/release.tar.gz'):
+            Path(args[2]).write_bytes(payload.read_bytes())
+        return original(*args, **kwargs)
+    monkeypatch.setattr(docker, 'call', call)
+
+    def prepare(root, staging, backup, candidate, hold):
+        events.append('prepare')
+        assert candidate == image(6) and hold == image(7)
+        assert (staging / 'docker-compose.yml').read_bytes() == (root / 'docker-compose.yml').read_bytes()
+        assert (staging / '.env').read_bytes() == (root / '.env').read_bytes()
+        backup.mkdir()
+        (backup / 'state.json').write_text(json.dumps({'backup_started': True}))
+        return {'base_image': image(1)}
+
+    class Release:
+        def __init__(self, backup):
+            self.state_path = backup / 'state.json'
+        def verify(self, media):
+            events.append('verify')
+            assert media == owner.media
+            if failure:
+                raise RuntimeError('isolated migration rejected')
+        def switch(self):
+            events.append('switch')
+            docker.containers['mediaauto']['Image'] = image(6)
+        def recover(self):
+            events.append('recover-current-data')
+
+    monkeypatch.setattr(module, 'prepare', prepare)
+    monkeypatch.setattr(module, 'Release', Release)
+    owner.execute(request('update', ['mediaauto']))
+    assert owner.status.run.phase == ('failed' if failure else 'succeeded')
+    assert events == (['prepare', 'verify', 'recover-current-data'] if failure else ['prepare', 'verify', 'switch'])
+    assert (owner.root / '.env').read_text() == 'PRIVATE=unchanged'
+    assert (owner.root / 'docker-compose.yml').read_text() == 'private frozen topology'
+    assert owner.state['transaction'] is None
+    assert not any('prune' in command for command in docker.calls)

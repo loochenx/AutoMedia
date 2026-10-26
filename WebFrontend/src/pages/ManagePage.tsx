@@ -10,7 +10,7 @@ const componentLabels: Record<string, string> = { database: "数据库", pipelin
 const groups = [
   { title: "资源与入库", items: [{ to: "/resources", label: "资源检索", hint: "查看与筛选可用资源。" }, { to: "/maintenance/temp-import", label: "人工入库", hint: "从临时目录整理并入库。" }] },
   { title: "计划与维护", items: [{ to: "/maintenance", label: "计划与维护", hint: "管理定时计划和维护任务。" }, { to: "/maintenance/assets", label: "本地资产", hint: "查看扫描状态与本地资产。" }, { to: "/jobs?view=logs", label: "运行日志", hint: "查看运行过程中的日志记录。" }] },
-  { title: "配置", items: [{ to: "/config", label: "配置中心", hint: "管理服务连接与运行参数。" }] },
+  { title: "配置", items: [{ to: "/config", label: "配置中心", hint: "管理服务连接与运行参数。" }, { to: "/manage/updates", label: "系统更新", hint: "检查新版本，一键更新服务。" }] },
 ];
 
 export function ManagePage() {

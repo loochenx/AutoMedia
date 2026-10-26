@@ -3576,6 +3576,73 @@
         "title": "SubscriptionUpdate",
         "type": "object"
       },
+      "SystemUpdateStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "automatic": {
+            "default": true,
+            "title": "Automatic",
+            "type": "boolean"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "checkedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkedat"
+          },
+          "components": {
+            "items": {
+              "$ref": "#/components/schemas/UpdateComponent"
+            },
+            "maxItems": 4,
+            "title": "Components",
+            "type": "array"
+          },
+          "intervalHours": {
+            "const": 24,
+            "default": 24,
+            "title": "Intervalhours",
+            "type": "integer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UpdateRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "available"
+        ],
+        "title": "SystemUpdateStatus",
+        "type": "object"
+      },
       "TaskResponse": {
         "additionalProperties": true,
         "properties": {
@@ -3856,6 +3923,210 @@
         ],
         "title": "TaskState",
         "type": "string"
+      },
+      "UpdateAccepted": {
+        "additionalProperties": false,
+        "properties": {
+          "requestId": {
+            "format": "uuid",
+            "title": "Requestid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "requestId"
+        ],
+        "title": "UpdateAccepted",
+        "type": "object"
+      },
+      "UpdateComponent": {
+        "additionalProperties": false,
+        "properties": {
+          "automatic": {
+            "default": false,
+            "title": "Automatic",
+            "type": "boolean"
+          },
+          "canUpdate": {
+            "default": false,
+            "title": "Canupdate",
+            "type": "boolean"
+          },
+          "currentVersion": {
+            "maxLength": 160,
+            "title": "Currentversion",
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "mediaauto",
+              "drivemby-agent",
+              "drivemby-size-relay",
+              "pansou"
+            ],
+            "title": "Id",
+            "type": "string"
+          },
+          "latestVersion": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latestversion"
+          },
+          "name": {
+            "maxLength": 80,
+            "title": "Name",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "source": {
+            "maxLength": 256,
+            "title": "Source",
+            "type": "string"
+          },
+          "updateAvailable": {
+            "default": false,
+            "title": "Updateavailable",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "currentVersion",
+          "source"
+        ],
+        "title": "UpdateComponent",
+        "type": "object"
+      },
+      "UpdatePolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "automatic": {
+            "title": "Automatic",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "automatic"
+        ],
+        "title": "UpdatePolicy",
+        "type": "object"
+      },
+      "UpdateRun": {
+        "additionalProperties": false,
+        "properties": {
+          "finishedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finishedat"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "message": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Message",
+            "type": "string"
+          },
+          "phase": {
+            "enum": [
+              "idle",
+              "queued",
+              "checking",
+              "pulling",
+              "waiting_idle",
+              "backing_up",
+              "validating",
+              "updating",
+              "restarting",
+              "cleaning",
+              "succeeded",
+              "failed"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "services": {
+            "items": {
+              "enum": [
+                "mediaauto",
+                "drivemby-agent",
+                "drivemby-size-relay",
+                "pansou"
+              ],
+              "type": "string"
+            },
+            "maxItems": 4,
+            "title": "Services",
+            "type": "array"
+          },
+          "startedAt": {
+            "format": "date-time",
+            "title": "Startedat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "phase",
+          "services",
+          "startedAt"
+        ],
+        "title": "UpdateRun",
+        "type": "object"
+      },
+      "UpdateSelection": {
+        "additionalProperties": false,
+        "properties": {
+          "services": {
+            "items": {
+              "enum": [
+                "mediaauto",
+                "drivemby-agent",
+                "drivemby-size-relay",
+                "pansou"
+              ],
+              "type": "string"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Services",
+            "type": "array"
+          }
+        },
+        "required": [
+          "services"
+        ],
+        "title": "UpdateSelection",
+        "type": "object"
       },
       "ValidationError": {
         "properties": {
@@ -6563,6 +6834,118 @@
           }
         },
         "summary": "Map From Tmdb Sibling"
+      }
+    },
+    "/api/v1/system/updates": {
+      "get": {
+        "operationId": "status_api_v1_system_updates_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemUpdateStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Status"
+      }
+    },
+    "/api/v1/system/updates/check": {
+      "post": {
+        "operationId": "check_api_v1_system_updates_check_post",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Check"
+      }
+    },
+    "/api/v1/system/updates/policy": {
+      "put": {
+        "operationId": "policy_api_v1_system_updates_policy_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePolicy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Policy"
+      }
+    },
+    "/api/v1/system/updates/run": {
+      "post": {
+        "operationId": "update_api_v1_system_updates_run_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSelection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update"
       }
     },
     "/api/v1/tasks": {

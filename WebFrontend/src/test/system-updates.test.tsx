@@ -1,0 +1,47 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { SystemUpdatesPage } from "../pages/SystemUpdatesPage";
+
+const base = {
+  available: true, automatic: true, checkedAt: "2026-10-26T12:00:00Z", intervalHours: 24,
+  components: [{ id: "pansou", name: "PanSou", currentVersion: "old", latestVersion: "new", source: "ghcr.io/fish2018/pansou-web:latest", canUpdate: true, updateAvailable: true, automatic: true }],
+};
+function mount(status: object = base) {
+  const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify(init?.method ? { requestId: "10000000-0000-0000-0000-000000000001" } : status), { status: init?.method ? 202 : 200, headers: { "Content-Type": "application/json" } }));
+  vi.stubGlobal("fetch", fetchMock);
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><SystemUpdatesPage /></MemoryRouter></QueryClientProvider>);
+  return fetchMock;
+}
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+describe("系统更新", () => {
+  it("一次点击只更新有可用来源的组件，并显示持久化排队进度", async () => {
+    const fetchMock = mount();
+    const update = await screen.findByRole("button", { name: "一键更新" });
+    await waitFor(() => expect(update).toBeEnabled());
+    fireEvent.click(update);
+    await screen.findByRole("heading", { name: "已排队" });
+    const posts = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(posts).toHaveLength(1);
+    expect(posts[0][0]).toBe("/api/v1/system/updates/run");
+    expect(JSON.parse(String(posts[0][1]?.body))).toEqual({ services: ["pansou"] });
+    expect(update).toBeDisabled();
+  });
+
+  it("执行器离线时说明原因，不能假装更新已启用", async () => {
+    const fetchMock = mount({ ...base, available: false, reason: "更新执行器已离线" });
+    expect(await screen.findByText("更新执行器已离线")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "检查更新" })).toBeDisabled();
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method)).toHaveLength(0);
+  });
+
+  it("重启阶段保留进度，拒绝重复发起更新", async () => {
+    mount({ ...base, run: { id: "10000000-0000-0000-0000-000000000001", phase: "restarting", services: ["pansou"], startedAt: base.checkedAt, message: "服务正在重启" } });
+    expect(await screen.findByRole("heading", { name: "启动服务" })).toBeInTheDocument();
+    expect(screen.getByText("服务正在重启")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  });
+});

@@ -25,6 +25,7 @@ from app.routes.notifications import create_router as notifications_router
 from app.routes.product import create_router as product_router
 from app.routes.resources import create_router as resources_router
 from app.routes.settings import create_router as settings_router
+from app.routes.system_updates import create_router as system_updates_router
 from app.routes.telegram import create_router as telegram_router
 from app.config import AppPaths, env_setting
 from app.log_buffer import log_buffer_handler
@@ -663,6 +664,7 @@ app.include_router(telegram_router(services))
 app.include_router(diagnostics_router(services))
 app.include_router(assets_router(services))
 app.include_router(moviepilot_router(services, security))
+app.include_router(system_updates_router(services), prefix="/api/v1")
 
 @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"], include_in_schema=False)
 async def unknown_api(path: str):

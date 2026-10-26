@@ -1,6 +1,7 @@
 import sqlite3
 import logging
 from contextvars import ContextVar, Token
+from pathlib import Path
 from typing import Optional, cast
 
 from app.application.subscription_commands import SubscriptionCommands
@@ -23,6 +24,7 @@ from app.services.library_inventory import LibraryInventory
 from app.services.telegram_bot import TelegramBotInbox
 from app.services.telegram_source import TelegramSourceService
 from app.services.tmdb import TMDBClient
+from app.services.system_updates import SystemUpdates
 from app.security import redact_sensitive
 
 logger = logging.getLogger("runtime")
@@ -80,6 +82,9 @@ class AppServices:
         pipeline_subscriptions = SubscriptionRepo(self.pipeline_conn)
         pipeline_drives = CloudDriveRepo(self.pipeline_conn)
         self.config = AppConfig.load()
+        self.system_updates = SystemUpdates(Path(
+            env_setting("UPDATE_CHANNEL", "/run/mediaauto-updates")
+        ))
         from app.services.local_mutations import recover_local_mutations
 
         recover_local_mutations(self.job_conn, startup=True)

@@ -21,6 +21,7 @@ const SubscriptionsPage = lazy(() => import("./pages/SubscriptionsPage").then(mo
 const TmdbDetailPage = lazy(() => import("./pages/TmdbDetailPage").then(module => ({ default: module.TmdbDetailPage })));
 
 const ManagePage = lazy(() => import("./pages/ManagePage").then(module => ({ default: module.ManagePage })));
+const SystemUpdatesPage = lazy(() => import("./pages/SystemUpdatesPage").then(module => ({ default: module.SystemUpdatesPage })));
 const AddSubscriptionPage = lazy(() => import("./pages/AddSubscriptionPage").then(module => ({ default: module.AddSubscriptionPage })));
 
 export function App() {
@@ -35,6 +36,7 @@ export function App() {
         {/* 媒体发现已经并进订阅页，旧地址还在书签和外链里。 */}
         <Route path="/discover" element={<LegacyDiscoveryRedirect />} />
         <Route path="/manage" element={<ManagePage />} />
+        <Route path="/manage/updates" element={<SystemUpdatesPage />} />
         <Route path="/subscriptions/add" element={<AddSubscriptionPage />} />
         <Route path="/subscriptions" element={<SubscriptionsPage />} />
         {/* 还不是订阅的 TMDB 条目也有自己的详情，点一张卡片的结果才不用先看它订没订过。 */}
