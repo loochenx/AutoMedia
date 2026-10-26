@@ -2,7 +2,6 @@
 
 import json
 import os
-import stat
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -12,6 +11,7 @@ from app.contracts.system_updates import (
     UpdateOperation, UpdateRequest, UpdateRun, UpdateServiceID,
 )
 from app.security import redact_sensitive
+from app.update_channel import read_channel_file
 
 
 class UpdateUnavailable(ValueError):
@@ -28,30 +28,12 @@ class SystemUpdates:
     def __init__(self, channel: Path):
         self.channel = channel
 
-    @staticmethod
-    def _read(parent: Path, name: str, limit: int) -> bytes:
-        directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-            try:
-                info = os.fstat(fd)
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > limit:
-                    raise ValueError("invalid_update_file")
-                data = os.read(fd, limit + 1)
-                if len(data) > limit:
-                    raise ValueError("invalid_update_file")
-                return data
-            finally:
-                os.close(fd)
-        finally:
-            os.close(directory)
-
     def status(self, *, now: datetime | None = None) -> SystemUpdateStatus:
         try:
             if not self.channel.is_absolute() or self.channel.is_symlink():
                 raise ValueError("invalid_update_channel")
             envelope = UpdateEnvelope.model_validate_json(
-                self._read(self.channel / "status", "current.json", self.MAX_STATUS_BYTES)
+                read_channel_file(self.channel / "status", "current.json", self.MAX_STATUS_BYTES)
             )
             if envelope.heartbeatAt.tzinfo is None:
                 raise ValueError("update_heartbeat_missing_timezone")
@@ -70,7 +52,7 @@ class SystemUpdates:
             if status.available and not (status.run and status.run.phase in ACTIVE_UPDATE_PHASES):
                 try:
                     pending = UpdateRequest.model_validate_json(
-                        self._read(self.channel / "requests", "request.json", 4096)
+                        read_channel_file(self.channel / "requests", "request.json", 4096)
                     )
                     status.run = UpdateRun(
                         id=pending.id, phase="queued", services=pending.services,

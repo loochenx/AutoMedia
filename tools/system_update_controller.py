@@ -23,7 +23,7 @@ from app.contracts.system_updates import (
     ACTIVE_UPDATE_PHASES, SystemUpdateStatus, UpdateComponent, UpdateEnvelope,
     UpdateRequest, UpdateRun,
 )
-from app.services.system_updates import SystemUpdates
+from app.update_channel import read_channel_file
 from nas_release import Release, prepare, validate_image_role
 from release_bundle import unpack
 
@@ -381,10 +381,10 @@ class Controller:
         try:
             # The producer's hard-link publication briefly has two links.
             try:
-                raw = SystemUpdates._read(request_path.parent, request_path.name, 4096)
+                raw = read_channel_file(request_path.parent, request_path.name, 4096)
             except ValueError:
                 time.sleep(0.05)
-                raw = SystemUpdates._read(request_path.parent, request_path.name, 4096)
+                raw = read_channel_file(request_path.parent, request_path.name, 4096)
             request = UpdateRequest.model_validate_json(raw)
             if request.createdAt.tzinfo is None or not -60 <= (now() - request.createdAt).total_seconds() <= 86400:
                 raise ValueError("invalid_request_time")
