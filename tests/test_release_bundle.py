@@ -14,7 +14,7 @@ SPEC.loader.exec_module(bundle)
 
 
 def source_at(root):
-    for name, content in {"app/main.py": "print('ok')", "WebFrontend/dist/index.html": "ready",
+    for name, content in {".dockerignore": "data\n.env", "app/main.py": "print('ok')", "WebFrontend/dist/index.html": "ready",
                           "tools/nas_release.py": "release", "app/.env": "secret",
                           "WebFrontend/node_modules/dependency.js": "ignored",
                           "app/__pycache__/cached.pyc": "ignored"}.items():
@@ -31,6 +31,7 @@ def test_bundle_roundtrip_contains_runtime_and_excludes_secrets_and_caches(tmp_p
     bundle.unpack(archive, destination)
     assert (destination / "app/main.py").read_bytes() == (source / "app/main.py").read_bytes()
     assert (destination / "WebFrontend/dist/index.html").read_text() == "ready"
+    assert (destination / ".dockerignore").read_text() == "data\n.env"
     assert not (destination / "app/.env").exists()
     assert not (destination / "WebFrontend/node_modules").exists()
     assert not (destination / "app/__pycache__").exists()

@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 
 
 SOURCE_DIRS = ("app", "WebFrontend", "tools", "docs", "tests", "contracts")
-SOURCE_FILES = ("Dockerfile", "requirements.txt", "requirements-dev.txt", "README.md", "CLAUDE.md", "pyproject.toml")
+SOURCE_FILES = ("Dockerfile", ".dockerignore", "requirements.txt", "requirements-dev.txt", "README.md", "CLAUDE.md", "pyproject.toml")
 READY = (
     "import json,urllib.request;"
     "assert json.load(urllib.request.urlopen('http://127.0.0.1:1158/readyz',timeout=2))['ready']"

@@ -14,7 +14,7 @@ import shutil
 import tarfile
 
 DIRECTORIES = frozenset({"app", "tools", "deploy", "docs", "tests", "contracts", "WebFrontend"})
-FILES = frozenset({"Dockerfile", "requirements.txt", "requirements-dev.txt", "README.md", "CLAUDE.md", "pyproject.toml"})
+FILES = frozenset({"Dockerfile", ".dockerignore", "requirements.txt", "requirements-dev.txt", "README.md", "CLAUDE.md", "pyproject.toml"})
 MANIFEST = "release-manifest.json"
 MAX_FILES = 10_000
 MAX_BYTES = 256 * 1024 * 1024
@@ -25,6 +25,8 @@ def allowed(name: str) -> bool:
     path = PurePosixPath(name)
     if path.is_absolute() or ".." in path.parts or str(path) != name or "\\" in name:
         return False
+    if name == ".dockerignore":
+        return True
     if not path.parts or any(part.startswith(".") or part in IGNORED for part in path.parts):
         return False
     if any(fnmatch.fnmatch(path.name, pattern) for pattern in ("*.pyc", "*.sqlite*", "*.tsbuildinfo")):
