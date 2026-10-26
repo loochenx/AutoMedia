@@ -289,3 +289,17 @@ def test_mediaauto_upgrade_reuses_release_checks_and_preserves_live_deployment(p
     assert (owner.root / 'docker-compose.yml').read_text() == 'private frozen topology'
     assert owner.state['transaction'] is None
     assert not any('prune' in command for command in docker.calls)
+
+
+def test_external_owner_does_not_import_http_runtime_or_credentials():
+    import sys
+    tools = Path(__file__).parents[1] / 'tools'
+    code = (
+        'import runpy,sys;'
+        f'sys.path.insert(0,{str(tools)!r});'
+        f'runpy.run_path({str(tools / "system_update_controller.py")!r});'
+        'assert "fastapi" not in sys.modules;'
+        'assert "app.config" not in sys.modules;'
+        'assert "app.main" not in sys.modules'
+    )
+    subprocess.run([sys.executable, '-c', code], check=True)
