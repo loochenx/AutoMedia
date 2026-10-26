@@ -342,17 +342,48 @@ class Release:
     def install_sources(self):
         previous = self.backup / "previous-source"
         previous.mkdir(mode=0o700, exist_ok=True)
+        # The controller mounts work/ and production/ separately. Even on one
+        # host filesystem rename() across those bind mounts fails with EXDEV.
+        # Copy first, verify the complete payload, then promote only within the
+        # production mount. Data, credentials and Compose are never included.
+        local = Path(tempfile.mkdtemp(prefix=".release-source-", dir=self.root))
+        payload, displaced = local / "incoming", local / "displaced"
+        payload.mkdir(mode=0o700)
+        displaced.mkdir(mode=0o700)
+        write_json(self.backup / "source-install.json", {"working": str(local)})
         for name in (*SOURCE_DIRS, *SOURCE_FILES):
-            incoming, destination, saved = self.staging / name, self.root / name, previous / name
+            incoming = self.staging / name
             if not incoming.exists():
                 continue
-            if incoming.is_symlink() or destination.is_symlink():
+            if incoming.is_symlink():
+                raise RuntimeError("源码入口不能是符号链接")
+            if incoming.is_dir():
+                shutil.copytree(incoming, payload / name, symlinks=True)
+            else:
+                shutil.copy2(incoming, payload / name)
+        if source_hashes(payload) != self.control["source_hashes"]:
+            raise RuntimeError("容器内复制后的源码摘要不符，禁止切换")
+        for name in (*SOURCE_DIRS, *SOURCE_FILES):
+            incoming, destination, saved = payload / name, self.root / name, previous / name
+            if not incoming.exists():
+                continue
+            if destination.is_symlink():
                 raise RuntimeError("源码入口不能是符号链接")
             if destination.exists():
                 if saved.exists():
                     raise RuntimeError("本批源码已切换，不能重复应用")
-                destination.rename(saved)
-            incoming.rename(destination)
+                if destination.is_dir():
+                    shutil.copytree(destination, saved, symlinks=True)
+                else:
+                    shutil.copy2(destination, saved)
+                destination.rename(displaced / name)
+            try:
+                incoming.rename(destination)
+            except BaseException:
+                if (displaced / name).exists():
+                    (displaced / name).rename(destination)
+                raise
+        shutil.rmtree(local)
 
     def switch(self):
         state = json.loads(self.state_path.read_text())

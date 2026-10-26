@@ -465,3 +465,37 @@ def test_probe_cleanup_requires_matching_batch_ownership(prepared, monkeypatch):
     with pytest.raises(RuntimeError, match="拒绝删除"):
         prepared.cleanup_probe()
     assert prepared.events == before
+
+
+def test_source_install_works_across_separate_bind_mounts(prepared, monkeypatch):
+    import errno
+    original = Path.rename
+
+    def same_mount_only(path, target):
+        if path.is_relative_to(prepared.root) != Path(target).is_relative_to(prepared.root):
+            raise OSError(errno.EXDEV, 'Invalid cross-device link')
+        return original(path, target)
+
+    monkeypatch.setattr(Path, 'rename', same_mount_only)
+    prepared.install_sources()
+    assert (prepared.root / 'app/main.py').read_text() == 'new'
+    assert (prepared.backup / 'previous-source/app/main.py').read_text() == 'old'
+    assert (prepared.staging / 'app/main.py').read_text() == 'new'
+    assert (prepared.root / 'data/strm-sign.key').read_bytes() == b'unchanged signing key'
+    assert not list(prepared.root.glob('.release-source-*'))
+
+
+def test_failed_local_promotion_restores_that_source_entry(prepared, monkeypatch):
+    original = Path.rename
+
+    def fail_promotion(path, target):
+        if path.parent.name == 'incoming' and path.name == 'app':
+            raise OSError('injected promotion failure')
+        return original(path, target)
+
+    monkeypatch.setattr(Path, 'rename', fail_promotion)
+    with pytest.raises(OSError, match='promotion failure'):
+        prepared.install_sources()
+    assert (prepared.root / 'app/main.py').read_text() == 'old'
+    assert (prepared.backup / 'previous-source/app/main.py').read_text() == 'old'
+    assert (prepared.staging / 'app/main.py').read_text() == 'new'
