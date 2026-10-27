@@ -42,7 +42,7 @@ require_python() {
 if wants backend; then
     echo "==> 0. Shell syntax"
     bash -n tools/check.sh tools/deploy-nas.sh
-    sh -n deploy/agent-network-init.sh
+    sh -n deploy/relay-network-init.sh
 
     require_python
 
@@ -54,7 +54,8 @@ if wants backend; then
         tools/nas_runtime_build.py tools/nas_runtime_migration.py tools/nas_runtime_admin.py \
         tools/nas_compose_guard.py tools/nas_offline_boot.py tools/export_api_contracts.py \
         tools/nas_refactor_probe.py tools/nas_refactor_cold.py \
-        tools/release_bundle.py tools/system_update_controller.py tools/nas_update_install.py
+        tools/release_bundle.py tools/system_update_controller.py tools/nas_update_install.py \
+        tools/agent_group.py tools/nas_official_agent.py
 
     echo "==> 2. Mypy"
     "$PYTHON" -m mypy app
@@ -117,8 +118,8 @@ with ExitStack() as cleanup:
         (fixture / "pansou.env").write_text("")
         env_file = Path("/dev/null")
         environment.update(MEDIAAUTO_ADMIN_PASSWORD="check-only-password", MEDIAAUTO_COOKIE_SECURE="false",
-            DRIVEMBY_AGENT_IMAGE="validation-only-agent", DRIVEMBY_SIZE_RELAY_IMAGE="validation-only-relay",
-            PANSOU_IMAGE="validation-only-pansou", PANSOU_ENV_FILE=str(fixture / "pansou.env"),
+            DRIVEMBY_SIZE_RELAY_IMAGE="validation-only-relay",
+            PANSOU_ENV_FILE=str(fixture / "pansou.env"),
             DRIVEMBY_SIZE_EVIDENCE_DIR=str(fixture / "evidence"), DRIVEMBY_SIZE_STATUS_DIR=str(fixture / "status"),
             MEDIAAUTO_STRM_SIGN_KEY=str(fixture / "sign.key"), DRIVEMBY_SNAPSHOT_LEASE_SECONDS="300")
     configs = []

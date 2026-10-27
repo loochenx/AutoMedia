@@ -13,8 +13,8 @@ import sys
 import pytest
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "deploy" / "agent-network-init.sh"
-RUNTIME_MARKER = "__mediaauto_verified_agent_exec__"
+SCRIPT = Path(__file__).resolve().parents[1] / "deploy" / "relay-network-init.sh"
+RUNTIME_MARKER = "__mediaauto_verified_relay_exec__"
 GOOD_STATUS = """CapInh:\t0000000000000000
 CapPrm:\t0000000000000002
 CapEff:\t0000000000000002
@@ -32,7 +32,7 @@ def bootstrap(tmp_path):
     status.write_text(GOOD_STATUS)
     iptables_state = tmp_path / "iptables.json"
     exec_record = tmp_path / "exec.json"
-    agent_record = tmp_path / "agent.json"
+    relay_record = tmp_path / "agent.json"
 
     def executable(name, source):
         path = commands / name
@@ -76,21 +76,20 @@ def bootstrap(tmp_path):
         "import json, os, pathlib, sys\n"
         "pathlib.Path(os.environ['MOCK_EXEC_RECORD']).write_text(json.dumps(sys.argv[1:]))\n",
     )
-    agent = executable(
-        "drivemby-agent",
+    relay = executable(
+        "size-relay",
         f"#!{sys.executable}\n"
         "import json, os, pathlib, sys\n"
-        "pathlib.Path(os.environ['MOCK_AGENT_RECORD']).write_text(json.dumps(sys.argv[1:]))\n",
+        "pathlib.Path(os.environ['MOCK_RELAY_RECORD']).write_text(json.dumps(sys.argv[1:]))\n",
     )
     script = tmp_path / "bootstrap.sh"
     # Production paths stay fixed. Only this disposable script copy substitutes
     # the four external tools/status source, so tests cannot modify real networking.
     source = SCRIPT.read_text()
     for old, new in (
-        ("IPTABLES=/sbin/iptables-nft", f"IPTABLES={iptables}"),
+        ("IPTABLES=/usr/sbin/iptables-nft", f"IPTABLES={iptables}"),
         ("SETPRIV=/usr/bin/setpriv", f"SETPRIV={setpriv}"),
-        ("SELF=/usr/local/sbin/agent-network-init.sh", f"SELF={script}"),
-        ("AGENT=/usr/local/bin/drivemby-agent", f"AGENT={agent}"),
+        ("SELF=/usr/local/sbin/mediaauto-relay-init.sh", f"SELF={script}"),
         ('PROC_STATUS="/proc/$$/status"', f"PROC_STATUS={status}"),
     ):
         assert old in source
@@ -108,16 +107,16 @@ def bootstrap(tmp_path):
             MOCK_IP_ROUTES="default via 172.17.0.1 dev eth0",
             MOCK_IPTABLES_STATE=str(iptables_state),
             MOCK_EXEC_RECORD=str(exec_record),
-            MOCK_AGENT_RECORD=str(agent_record),
+            MOCK_RELAY_RECORD=str(relay_record),
         )
         env.update(overrides)
         return subprocess.run(
-            ["/bin/sh", str(script), *args], env=env, text=True, capture_output=True, check=False,
+            ["/bin/sh", str(script), *(list(args[:1]) + [str(relay)] + list(args[1:]) if args and args[0] == RUNTIME_MARKER else [str(relay), *args])], env=env, text=True, capture_output=True, check=False,
         )
 
     run.iptables_state = iptables_state
     run.exec_record = exec_record
-    run.agent_record = agent_record
+    run.relay_record = relay_record
     run.status = status
     return run
 
@@ -136,8 +135,9 @@ def test_default_bootstrap_only_adapts_agent_port_and_drops_initialization_capab
         "--bounding-set=-all,+dac_override", "--inh-caps=-all", "--ambient-caps=-all",
         "--no-new-privs", "--",
     ]
-    assert argv[-4:] == [RUNTIME_MARKER, "--literal", "argument with spaces", "$(do not execute)"]
-    assert not bootstrap.agent_record.exists()
+    assert argv[-5] == RUNTIME_MARKER
+    assert argv[-3:] == ["--literal", "argument with spaces", "$(do not execute)"]
+    assert not bootstrap.relay_record.exists()
 
 
 def test_restart_is_idempotent_and_only_flushes_its_private_chain(bootstrap):
@@ -185,16 +185,16 @@ def test_only_one_expected_bridge_default_route_is_accepted(bootstrap, routes):
 
 
 @pytest.mark.parametrize("operation", ["-N", "-F", "-A"])
-def test_netfilter_failure_never_starts_agent_or_drops_into_partial_service(bootstrap, operation):
+def test_netfilter_failure_never_starts_relay_or_drops_into_partial_service(bootstrap, operation):
     assert bootstrap(MOCK_IPTABLES_FAIL_ON=operation).returncode != 0
     assert not bootstrap.exec_record.exists()
-    assert not bootstrap.agent_record.exists()
+    assert not bootstrap.relay_record.exists()
 
 
-def test_runtime_guard_executes_agent_with_arguments_after_expected_capability_check(bootstrap):
+def test_runtime_guard_executes_relay_with_arguments_after_expected_capability_check(bootstrap):
     result = bootstrap(RUNTIME_MARKER, "--help", "literal argument")
     assert result.returncode == 0, result.stderr
-    assert json.loads(bootstrap.agent_record.read_text()) == ["--help", "literal argument"]
+    assert json.loads(bootstrap.relay_record.read_text()) == ["--help", "literal argument"]
     assert not bootstrap.iptables_state.exists()
 
 
@@ -211,4 +211,4 @@ def test_runtime_guard_refuses_excess_missing_or_inheritable_capabilities(bootst
     bootstrap.status.write_text(GOOD_STATUS.replace(old, new))
     result = bootstrap(RUNTIME_MARKER)
     assert result.returncode != 0 and "runtime capabilities" in result.stderr
-    assert not bootstrap.agent_record.exists()
+    assert not bootstrap.relay_record.exists()

@@ -1,11 +1,12 @@
 #!/bin/sh
-# Only the Agent's private bridge namespace is modified. Never run this on the host.
+# Initialize the relay in the official Agent's bridge namespace. Never run on the host.
 set -eu
+# The relay root filesystem is read-only; keep the namespace lock in tmpfs.
+export XTABLES_LOCKFILE=/tmp/mediaauto-xtables.lock
 
-IPTABLES=/sbin/iptables-nft
+IPTABLES=/usr/sbin/iptables-nft
 SETPRIV=/usr/bin/setpriv
-SELF=/usr/local/sbin/agent-network-init.sh
-AGENT=/usr/local/bin/drivemby-agent
+SELF=/usr/local/sbin/mediaauto-relay-init.sh
 PROC_STATUS="/proc/$$/status"
 CHAIN=MA_AGENT_HAIRPIN
 LAN_IP=${DRIVEMBY_AGENT_LAN_IP:-192.168.0.4}
@@ -15,7 +16,7 @@ READ_CAP=dac_override
 EXPECTED_CAPS=0000000000000002
 
 fail() {
-    printf '%s\n' "Agent network initialization failed: $1" >&2
+    printf '%s\n' "Relay network initialization failed: $1" >&2
     exit 1
 }
 
@@ -29,10 +30,10 @@ verify_runtime() {
     ' "$PROC_STATUS" || fail 'runtime capabilities were not reduced as required'
 }
 
-if [ "${1:-}" = __mediaauto_verified_agent_exec__ ]; then
+if [ "${1:-}" = __mediaauto_verified_relay_exec__ ]; then
     shift
     verify_runtime
-    exec "$AGENT" "$@"
+    exec "$@"
 fi
 
 private_ipv4() {
@@ -93,7 +94,7 @@ if ! "$IPTABLES" -w 5 -t nat -C OUTPUT -j "$CHAIN" >/dev/null 2>&1; then
 fi
 
 # Retain the existing NAS media ACL access; /media remains read-only. The
-# original Agent still owns its writable /data. NET_ADMIN and SETPCAP never
-# reach the Agent, including after exec of a child process.
+# official Agent has no network capabilities. NET_ADMIN and SETPCAP never
+# reach the relay server, including after exec of a child process.
 exec "$SETPRIV" --bounding-set="-all,+$READ_CAP" --inh-caps=-all --ambient-caps=-all \
-    --no-new-privs -- "$SELF" __mediaauto_verified_agent_exec__ "$@"
+    --no-new-privs -- "$SELF" __mediaauto_verified_relay_exec__ "$@"

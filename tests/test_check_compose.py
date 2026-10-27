@@ -23,7 +23,7 @@ args=sys.argv[1:]
 envfile=args[args.index('--env-file')+1]
 fixture=os.environ.get('PANSOU_ENV_FILE')
 record={'env_file':envfile,'project_dir':args[args.index('--project-directory')+1],
- 'password':os.environ.get('MEDIAAUTO_ADMIN_PASSWORD'),'agent_image':os.environ.get('DRIVEMBY_AGENT_IMAGE'),
+ 'password':os.environ.get('MEDIAAUTO_ADMIN_PASSWORD'),'relay_image':os.environ.get('DRIVEMBY_SIZE_RELAY_IMAGE'),
  'pansou_env':fixture,'pansou_env_exists':bool(fixture and pathlib.Path(fixture).is_file())}
 with open(os.environ['COMPOSE_CHECK_CAPTURE'],'a') as stream:stream.write(json.dumps(record)+'\\n')
 if os.environ.get('COMPOSE_CHECK_FAILURE'):
@@ -33,7 +33,7 @@ print(json.dumps({'services':{'mediaauto':{'environment':{'PASSWORD':'private-re
     docker.chmod(0o700)
     env = {**os.environ, "PATH": str(tmp_path / "bin") + os.pathsep + os.environ["PATH"],
            "COMPOSE_CHECK_CAPTURE": str(tmp_path / "calls.jsonl"),
-           "MEDIAAUTO_ADMIN_PASSWORD": "inherited-dummy-password", "DRIVEMBY_AGENT_IMAGE": "inherited-dummy-image"}
+           "MEDIAAUTO_ADMIN_PASSWORD": "inherited-dummy-password", "DRIVEMBY_SIZE_RELAY_IMAGE": "inherited-dummy-image"}
     return tmp_path, env
 
 
@@ -53,7 +53,7 @@ def test_repository_check_uses_temporary_dummy_env_and_cleans_it(check_runtime):
     for call in calls:
         assert call["env_file"] == "/dev/null" and call["project_dir"] == str(root)
         assert call["password"] == "check-only-password"
-        assert call["agent_image"] == "validation-only-agent"
+        assert call["relay_image"] == "validation-only-relay"
         assert call["pansou_env_exists"]
         assert not Path(call["pansou_env"]).exists()
     assert "private" not in result.stdout + result.stderr
@@ -63,14 +63,14 @@ def test_frozen_runtime_check_uses_existing_env_and_removes_shell_overrides(chec
     root, env = check_runtime
     frozen = json.dumps({"name": "mediaauto", "services": {"mediaauto": {"image": "mediaauto"}}})
     (root / "docker-compose.yml").write_text(frozen)
-    (root / ".env").write_text("MEDIAAUTO_ADMIN_PASSWORD=private-runtime-secret\nexport DRIVEMBY_AGENT_IMAGE=fixed-runtime-image\n")
+    (root / ".env").write_text("MEDIAAUTO_ADMIN_PASSWORD=private-runtime-secret\nexport DRIVEMBY_SIZE_RELAY_IMAGE=fixed-runtime-image\n")
     result = run_check(root, env)
     assert result.returncode == 0
     calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
     assert len(calls) == 2
     for call in calls:
         assert call["env_file"] == str(root / ".env") and call["project_dir"] == str(root)
-        assert call["password"] is None and call["agent_image"] is None
+        assert call["password"] is None and call["relay_image"] is None
     assert (root / "docker-compose.yml").read_text() == frozen
     assert "private" not in result.stdout + result.stderr
 

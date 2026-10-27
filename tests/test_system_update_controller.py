@@ -325,3 +325,73 @@ def test_verified_but_unswitched_batch_does_not_attempt_needless_recovery(prepar
     monkeypatch.setattr(module, 'Release', Release)
     owner.recover_transaction(batch)
     assert owner.state['transaction'] is None
+
+
+@pytest.fixture
+def official_agent(prepared, monkeypatch):
+    owner, docker, module = prepared
+    candidate = {'Id': image(8), 'Os': 'linux', 'Architecture': 'amd64',
+                 'Config': {'Entrypoint': ['/usr/local/bin/drivemby-agent'], 'Volumes': {'/data': {}}, 'Cmd': None}}
+    docker.images[module.AGENT_IMAGE] = docker.images[image(8)] = candidate
+    docker.containers[module.AGENT_NAME]['Config']['Entrypoint'] = ['/usr/local/bin/drivemby-agent']
+    docker.containers[module.AGENT_NAME]['HostConfig'] = {'CapAdd': ['DAC_OVERRIDE'], 'NetworkMode': 'bridge'}
+    docker.containers[module.RELAY_NAME]['Config']['Entrypoint'] = ['/usr/local/sbin/mediaauto-relay-init.sh']
+    actions = []
+
+    class Group:
+        def __init__(self, *_): pass
+        def identity(self): return 'stable-identity'
+        def probe(self, candidate, batch, expected):
+            assert owner.state['transaction']['switched'] is False
+            actions.append(('probe', candidate))
+            if fail.get('probe'): raise RuntimeError('probe failed')
+        def switch(self, candidate, relay, expected, override):
+            assert owner.state['transaction']['switched'] is True
+            assert expected == 'stable-identity'
+            actions.append(('switch', candidate, relay))
+            if candidate == image(8) and fail.get('switch'): raise RuntimeError('switch failed')
+            docker.containers[module.AGENT_NAME]['Image'] = candidate
+        def cleanup_probe(self, batch): actions.append(('cleanup_probe',))
+    fail = {}
+    monkeypatch.setattr(module, 'AgentGroup', Group)
+    return owner, docker, module, actions, fail
+
+
+def test_official_agent_update_probes_then_switches_and_keeps_relay_image(official_agent):
+    owner, docker, module, actions, _ = official_agent
+    previous = docker.containers[module.AGENT_NAME]['Image']
+    relay = docker.containers[module.RELAY_NAME]['Image']
+    owner.execute(request('update', ['drivemby-agent']))
+    assert owner.status.run.phase == 'succeeded'
+    assert actions == [('probe', image(8)), ('switch', image(8), relay)]
+    assert ('image', 'rm', previous) in docker.calls
+    assert owner.state['transaction'] is None
+    assert next(item for item in owner.status.components if item.id == 'drivemby-agent').automatic
+
+
+@pytest.mark.parametrize('point', ['probe', 'switch'])
+def test_agent_failure_recovers_only_after_live_switch_started(official_agent, point):
+    owner, docker, module, actions, fail = official_agent
+    previous = docker.containers[module.AGENT_NAME]['Image']
+    fail[point] = True
+    owner.execute(request('update', ['drivemby-agent']))
+    assert owner.status.run.phase == 'failed' and owner.status.available
+    assert docker.containers[module.AGENT_NAME]['Image'] == previous
+    assert owner.state['transaction'] is None
+    switches = [item for item in actions if item[0] == 'switch']
+    assert len(switches) == (2 if point == 'switch' else 0)
+    assert not any(command[:2] == ('image', 'rm') for command in docker.calls)
+
+
+def test_agent_already_latest_does_not_probe_or_restart(official_agent):
+    owner, docker, module, actions, _ = official_agent
+    docker.containers[module.AGENT_NAME]['Image'] = image(8)
+    owner.execute(request('update', ['drivemby-agent']))
+    assert owner.status.run.phase == 'succeeded' and not actions
+
+
+def test_legacy_agent_layout_cannot_be_updated_directly(prepared):
+    owner, docker, _ = prepared
+    owner.execute(request('update', ['drivemby-agent']))
+    assert owner.status.run.phase == 'failed'
+    assert not any(command[0] == 'compose' for command in docker.calls)

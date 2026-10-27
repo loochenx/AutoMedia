@@ -26,6 +26,7 @@ from app.contracts.system_updates import (
 from app.update_channel import read_channel_file
 from nas_release import Release, ReleaseBusy, prepare, validate_image_role
 from release_bundle import unpack
+from agent_group import AGENT_IMAGE, AGENT_NAME, RELAY_NAME, AgentGroup, official_layout, validate_official_image
 
 PANSOU_IMAGE = "ghcr.io/fish2018/pansou-web:latest"
 RELEASE_IMAGE = "ghcr.io/loochenx/mediaauto"
@@ -145,19 +146,20 @@ class Controller:
             revision = (metadata["Config"].get("Labels") or {}).get("org.opencontainers.image.revision")
             item = UpdateComponent(id=service, name={"mediaauto": "MediaAuto", "pansou": "PanSou", "drivemby-agent": "Drivemby Agent", "drivemby-size-relay": "大小中继"}[service],
                                    currentVersion=(revision or image)[:160], source=current["Config"]["Image"][:256])
-            if service in {"mediaauto", "pansou"}:
-                source = f"{RELEASE_IMAGE}:latest" if service == "mediaauto" else PANSOU_IMAGE
+            if service in {"mediaauto", "pansou", "drivemby-agent"}:
+                source = f"{RELEASE_IMAGE}:latest" if service == "mediaauto" else AGENT_IMAGE if service == "drivemby-agent" else PANSOU_IMAGE
                 item.source = source
-                item.automatic = service == "pansou" and self.status.automatic
+                item.automatic = service in {"pansou", "drivemby-agent"} and self.status.automatic
                 try:
                     if pull:
                         self.docker.call("pull", source)
                     latest = self.docker.image(source)
                     item.latestVersion = ((latest["Config"].get("Labels") or {}).get("org.opencontainers.image.revision") or latest["Id"])[:160]
                     item.updateAvailable = latest["Id"] != image
-                    item.canUpdate = service == "pansou" or bool(re.fullmatch(r"[a-f0-9]{40}", item.latestVersion))
+                    item.canUpdate = (service == "pansou" or (service == "drivemby-agent" and official_layout(self.docker))
+                                      or (service == "mediaauto" and bool(re.fullmatch(r"[a-f0-9]{40}", item.latestVersion))))
                     if not item.canUpdate:
-                        item.reason = "发布镜像缺少有效版本标识"
+                        item.reason = "需先完成官方 Agent 与独立网络适配迁移" if service == "drivemby-agent" else "发布镜像缺少有效版本标识"
                 except (OSError, subprocess.SubprocessError, ValueError, KeyError):
                     item.reason = "无法读取发布源，请检查网络及私有镜像拉取权限"
             else:
@@ -222,6 +224,38 @@ class Controller:
             self.docker.ready("pansou-app")
             if self.docker.inspect("pansou-app")["Image"] != candidate:
                 raise RuntimeError("pansou_image_changed")
+            self.state["transaction"]["verified"] = True
+            self.persist()
+        except BaseException:
+            self.recover_transaction(batch)
+            raise
+        self.cleanup(batch, [previous])
+
+    def update_agent(self, batch):
+        if not official_layout(self.docker):
+            raise RuntimeError("official_agent_migration_required")
+        self.phase("pulling", "下载官方 Agent 最新镜像")
+        self.docker.call("pull", AGENT_IMAGE)
+        candidate = self.docker.image(AGENT_IMAGE)["Id"]
+        validate_official_image(self.docker.image(candidate))
+        previous = self.docker.inspect(AGENT_NAME)["Image"]
+        if previous == candidate:
+            return
+        group = AgentGroup(self.docker, self.phase)
+        expected = group.identity()
+        relay = self.docker.inspect(RELAY_NAME)["Image"]
+        (batch / "agent-data").mkdir()
+        self.docker.call("cp", AGENT_NAME + ":/data/.", batch / "agent-data")
+        self.save_transaction({"kind": "agent", "previous": previous, "relay": relay,
+                               "identity": expected, "switched": False, "verified": False})
+        try:
+            self.phase("validating", "在隔离副本中验证官方 Agent 和现有身份")
+            group.probe(candidate, batch, expected)
+            self.wait_idle()
+            self.state["transaction"]["switched"] = True
+            self.persist()
+            self.phase("restarting", "更新官方 Agent，并重建共享网络的大小中继")
+            group.switch(candidate, relay, expected, batch / "candidate.json")
             self.state["transaction"]["verified"] = True
             self.persist()
         except BaseException:
@@ -312,6 +346,11 @@ class Controller:
             atomic_json(override, {"services": {"pansou": {"image": previous, "pull_policy": "never"}}})
             self.docker.compose("up", "-d", "--no-build", "--no-deps", "--force-recreate", "--pull", "never", "pansou", override=override)
             self.docker.ready("pansou-app")
+        elif transaction["kind"] == "agent":
+            group = AgentGroup(self.docker, self.phase)
+            group.cleanup_probe(batch)
+            if transaction.get("switched"):
+                group.switch(transaction["previous"], transaction["relay"], transaction["identity"], batch / "recovery.json")
         elif transaction["kind"] == "mediaauto":
             release = Release(batch / "backup")
             state = json.loads(release.state_path.read_text())
@@ -366,7 +405,7 @@ class Controller:
                         raise ValueError("invalid_update_policy")
                     self.status.automatic = request.automatic
                     for item in self.status.components:
-                        item.automatic = item.id == "pansou" and request.automatic
+                        item.automatic = item.id in {"pansou", "drivemby-agent"} and request.automatic
                 else:
                     self.phase("checking", "检查已配置的发布源")
                     self.refresh(pull=True)
@@ -377,7 +416,7 @@ class Controller:
                         for service in request.services:
                             batch = self.private / str(request.id)
                             batch.mkdir(mode=0o700, exist_ok=False)
-                            (self.update_mediaauto if service == "mediaauto" else self.update_pansou)(batch)
+                            {"mediaauto": self.update_mediaauto, "pansou": self.update_pansou, "drivemby-agent": self.update_agent}[service](batch)
                             if batch.exists() and not self.state.get("transaction"):
                                 shutil.rmtree(batch)
                         self.refresh(pull=False)

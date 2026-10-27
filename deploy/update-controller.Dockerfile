@@ -1,5 +1,6 @@
 ARG MEDIAAUTO_RUNTIME_IMAGE
-FROM docker:28-cli AS docker_client
+ARG DOCKER_CLIENT_IMAGE=docker:28-cli
+FROM ${DOCKER_CLIENT_IMAGE} AS docker_client
 FROM ${MEDIAAUTO_RUNTIME_IMAGE}
 COPY --from=docker_client /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker_client /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose

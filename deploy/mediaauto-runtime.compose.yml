@@ -47,15 +47,15 @@ services:
       MEDIAAUTO_AGENT_MANAGED_REDIRECT_ORIGINS: http://172.17.0.1:11580,http://192.168.0.4:11580
 
   drivemby-agent:
-    image: "${DRIVEMBY_AGENT_IMAGE:?Set the verified derived Agent image}"
-    pull_policy: never
+    image: registry.cn-hangzhou.aliyuncs.com/inch-studio/drivemby-agent:latest
+    pull_policy: always
     container_name: mediaauto-drivemby-agent
     network_mode: bridge
     restart: unless-stopped
     user: "0:0"
     cap_drop: [ALL]
-    # The entrypoint drops NET_ADMIN and SETPCAP before exec of the Agent.
-    cap_add: [NET_ADMIN, SETPCAP, DAC_OVERRIDE]
+    # Stock Agent: networking is initialized by the existing size relay.
+    cap_add: [DAC_OVERRIDE]
     security_opt: [no-new-privileges:true]
     ports:
       - "172.17.0.1:18097:8097"
@@ -83,7 +83,8 @@ services:
     read_only: true
     user: "0:0"
     cap_drop: [ALL]
-    cap_add: [DAC_OVERRIDE]
+    # Initialization only; the entrypoint drops NET_ADMIN and SETPCAP before Python.
+    cap_add: [NET_ADMIN, SETPCAP, DAC_OVERRIDE]
     security_opt: [no-new-privileges:true]
     tmpfs:
       - /tmp:size=8m,mode=1777
