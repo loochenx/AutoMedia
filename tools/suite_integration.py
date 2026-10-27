@@ -126,7 +126,7 @@ def setup(catalog, config):
     os.chown(WORK/'private/state.json',1000,1001)
     compose('up','-d','drivemby-size-relay','mediaauto','update-controller')
     wait(lambda:state() if len(state().get('components',[]))==5 and next(c for c in state()['components'] if c['id']=='mediaauto')['canUpdate'] else None)
-    wait(lambda:docker('exec','mediaauto','python','-c',"import json,urllib.request;assert json.load(urllib.request.urlopen('http://127.0.0.1:1158/readyz',timeout=3))['ready']"),seconds=90)
+    wait(lambda:docker('exec','mediaauto','python','-c',"import json,urllib.request;assert json.load(urllib.request.urlopen('http://127.0.0.1:1158/readyz',timeout=3))['ready'];print('ready')"),seconds=90)
     return images
 
 
