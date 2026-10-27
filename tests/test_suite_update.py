@@ -141,9 +141,12 @@ def test_candidate_cannot_write_until_both_owner_and_release_fences_transfer(pre
 
 def test_committed_restart_only_finishes_remaining_steps(prepared,monkeypatch):
     runner,owner,_=prepared;runner.plan['committed']=True;runner.plan['phase']='committed';runner.save()
+    owner.catalog_error='previous network failure'
+    owner.state['catalogSnapshot']={'catalog':None,'error':owner.catalog_error}
     calls=[];monkeypatch.setattr(runner,'finish_remaining',lambda:calls.append('continue'))
     monkeypatch.setattr(runner,'recover_bundle',lambda:pytest.fail('committed suite cannot roll back'))
     runner.resume_committed();assert calls==['continue'] and owner.suite_mode
+    assert owner.catalog_error is None and owner.state['catalogSnapshot']=={'catalog':runner.plan['catalog'],'error':None}
 
 
 def test_cleanup_refuses_an_executor_owned_by_another_batch(prepared):
@@ -169,8 +172,7 @@ def test_current_suite_version_comes_from_installed_set_not_latest(prepared,suit
     previous={**runner.plan['catalog'],'revision':'c'*40}
     (owner.private/'installed-release.json').write_text(json.dumps({'catalog':previous,'images':{'normal':image(1),'relay':image(2),'updater':image(3)}}))
     monkeypatch.setattr(module,'load_catalog',lambda *a,**k:catalog)
-    original=docker.call
-    monkeypatch.setattr(docker,'call',lambda *a,**k: b'{"schemaVersion":2}' if a[:2]==('manifest','inspect') else original(*a,**k))
+    monkeypatch.setattr(module,'freeze_images',lambda *a,**k:runner.plan['images'])
     owner.refresh(pull=True)
     assert owner.status.targetVersion=='a'*40 and owner.status.suiteVersion=='c'*40
     assert all(c.canUpdate and c.updateAvailable for c in owner.status.components if c.id in catalog_module.SUITE)
@@ -180,16 +182,33 @@ def test_missing_member_stays_disabled_after_refresh_and_owner_restart(prepared,
     runner,owner,docker=prepared;_,module,catalog_module=suite_modules
     catalog=catalog_module.Catalog.parse(json.dumps(runner.plan['catalog']).encode())
     monkeypatch.setattr(module,'load_catalog',lambda *a,**k:catalog)
-    original=docker.call
-    def call(*args,**kwargs):
-        if args[:2]==('manifest','inspect'):raise subprocess.CalledProcessError(1,['docker'])
-        return original(*args,**kwargs)
-    monkeypatch.setattr(docker,'call',call)
+    def unavailable(*args,**kwargs):raise subprocess.CalledProcessError(1,['docker','pull'])
+    monkeypatch.setattr(module,'freeze_images',unavailable)
     owner.refresh(pull=True);owner.refresh(pull=False)
     assert all(not c.canUpdate and c.reason for c in owner.status.components if c.id in catalog_module.SUITE)
     restarted=module.Controller(owner.root,owner.work,owner.media,docker=docker)
     restarted.refresh(pull=False)
     assert all(not c.canUpdate for c in restarted.status.components if c.id in catalog_module.SUITE)
+
+
+def test_catalog_check_verifies_all_roles_through_daemon_pulls(prepared,suite_modules,monkeypatch):
+    runner,owner,docker=prepared;_,module,catalog_module=suite_modules
+    catalog=catalog_module.Catalog.parse(json.dumps(runner.plan['catalog']).encode())
+    monkeypatch.setattr(module,'load_catalog',lambda *a,**k:catalog)
+    metadata={}
+    for role,reference in catalog.images.items():
+        item={'Id':runner.plan['images'][role],'Os':'linux','Architecture':'amd64',
+              'Config':{'Labels':{'org.opencontainers.image.revision':catalog.revision,'io.mediaauto.role':role},'Env':[]}}
+        if role=='hold':item['Config']['Env']=['MEDIAAUTO_DISABLE_WORKER=true','MEDIAAUTO_ASSET_DELIVERY_HOLD=true','MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD=true']
+        if role=='relay':item['Config']['Entrypoint']=['/usr/local/sbin/mediaauto-relay-init.sh','python','-m','app.services.drivemby_size_relay']
+        if role=='updater':item['Config']['Entrypoint']=['python','/controller/system_update_controller.py']
+        metadata[reference]=metadata[item['Id']]=item
+    original=docker.image
+    monkeypatch.setattr(docker,'image',lambda reference:metadata.get(reference) or original(reference))
+    owner.refresh(pull=True)
+    assert all(('pull',reference) in docker.calls for reference in catalog.images.values())
+    assert not any(call[:2]==('manifest','inspect') for call in docker.calls)
+    assert all(c.canUpdate for c in owner.status.components if c.id in catalog_module.SUITE)
 
 
 def test_ci_crash_uses_checked_host_process_without_marking_manual_stop(suite_modules,monkeypatch):

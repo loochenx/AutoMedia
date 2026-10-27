@@ -27,7 +27,7 @@ from app.contracts.system_updates import (
 from app.update_channel import read_channel_file
 from nas_release import Release, ReleaseBusy, prepare
 from release_bundle import unpack
-from release_catalog import Catalog, SUITE, ROLE_SERVICE, load_catalog
+from release_catalog import Catalog, SUITE, ROLE_SERVICE, load_catalog, freeze_images
 from agent_group import AGENT_IMAGE, AGENT_NAME, RELAY_NAME, AgentGroup, official_layout, validate_official_image
 
 PANSOU_IMAGE = "ghcr.io/fish2018/pansou-web:latest"
@@ -191,10 +191,11 @@ class Controller:
             if pull or catalog is None:
                 catalog = load_catalog(self.docker, pull=pull)
                 if pull:
-                    for reference in catalog.images.values():
-                        manifest = json.loads(self.docker.call('manifest', 'inspect', reference, capture=True, timeout=30))
-                        if manifest.get('schemaVersion') != 2:
-                            raise ValueError('release_image_manifest_missing')
+                    # Registry access belongs to the daemon, just like catalog
+                    # and official-image pulls. The standalone manifest client
+                    # uses the controller's network and downloads attestations;
+                    # that extra path can fail while daemon pulls work normally.
+                    freeze_images(self.docker, catalog)
                 self.catalog = catalog
                 self.catalog_error = catalog_error = None
                 self.state['catalogSnapshot'] = {'catalog': catalog.payload(), 'error': None}

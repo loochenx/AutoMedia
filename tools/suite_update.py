@@ -512,6 +512,8 @@ class SuiteUpdate:
             raise RuntimeError('suite_handover_not_committed')
         self.owner.suite_mode = True
         self.owner.catalog = Catalog.parse(json.dumps(self.plan['catalog']).encode())
+        self.owner.catalog_error = None
+        self.owner.state['catalogSnapshot'] = {'catalog': self.plan['catalog'], 'error': None}
         with self.owner.exclusive():
             self.finish_remaining()
 
