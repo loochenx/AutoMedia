@@ -65,6 +65,19 @@ def seed(image, name):
     finally:docker('rm',container)
 
 
+def identify_synthetic_media(media: Path):
+    ordinary = media/'电影/Other/other.strm'
+    if ordinary.exists():
+        ordinary.unlink()
+        ordinary.parent.rmdir()
+    files = sorted(media.rglob('video.strm'))
+    if len(files) != 4:
+        raise ValueError('synthetic_media_count_invalid')
+    for index, path in enumerate(files):
+        (path.parent/'movie.nfo').write_text(
+            f'<movie><title>Fixture{index}</title><uniqueid type="tmdb" default="true">{900000001+index}</uniqueid></movie>')
+
+
 def setup(catalog, config):
     if ROOT.exists() or WORK.exists():raise RuntimeError('integration_paths_already_exist')
     for folder in [ROOT,ROOT/'data',ROOT/'tools',ROOT/'deploy',WORK/'channel/status',WORK/'channel/requests',WORK/'private',WORK/'registry',MEDIA]:folder.mkdir(parents=True)
@@ -99,15 +112,17 @@ def setup(catalog, config):
     docker('run','--rm','--network','none','--tmpfs','/data:size=1m','--tmpfs','/tmp:size=8m','-v',str(fixture)+':/fixture','--entrypoint','python',images['updater'],'/controller/drivemby_size_relay_fixture.py','prepare','/fixture')
     MEDIA.rmdir()
     (fixture/'media').rename(MEDIA)
+    identify_synthetic_media(MEDIA)
+    subprocess.run(['chown','-R','1000:1001',str(MEDIA)],check=True)
     shutil.copy2(fixture/'key',ROOT/'data/strm-sign.key')
     os.chown(ROOT/'data/strm-sign.key',1000,1001)
     (ROOT/'data/strm-sign.key').chmod(0o600)
     configure=("from contextlib import closing;from pathlib import Path;"
                "from app.db import Database;from app.config import AppConfig,AppPaths;"
-               "from app.application.asset_inventory import register_root,scan_root;"
+               "from app.application.asset_inventory import register_root,scan_root;from app.services.library_inventory import LibraryInventory;"
                "c=Database.connect();r=register_root(c,Path('/media'),initialize_marker=True,mount_confirmed=True);"
                "v=scan_root(c,r['id'],signing_key=AppPaths.STRM_KEY.read_bytes());assert v['status']=='published';"
-               "AppConfig(localMediaRoot='/media',inventory={'source':'filesystem','rootId':r['id'],'bindingVersion':r['binding_version']}).save();c.close()")
+               "cfg=AppConfig(localMediaRoot='/media',inventory={'source':'filesystem','rootId':r['id'],'bindingVersion':r['binding_version']});cfg.save();LibraryInventory(c,lambda:cfg).require_current();c.close()")
     docker('run','--rm','--network','none','--tmpfs','/tmp:size=8m','-v',str(ROOT/'data')+':/data','-v',str(MEDIA)+':/media',
            '--entrypoint','python',images['normal'],'-c',configure)
     official='registry.cn-hangzhou.aliyuncs.com/inch-studio/drivemby-agent:latest';docker('pull',official)

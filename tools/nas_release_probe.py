@@ -208,6 +208,12 @@ def main():
         except urllib.error.HTTPError as error:
             # Fixed probe routes contain no login credentials or signed URLs.
             error.add_note("release_probe_endpoint=" + path.split("?", 1)[0])
+            try:
+                code = json.loads(error.read(4096)).get("code")
+                if isinstance(code, str) and code.replace("_", "").isalnum() and len(code) < 80:
+                    error.add_note("release_probe_code=" + code)
+            except (ValueError, OSError):
+                pass
             raise
 
     status = request("/readyz")
