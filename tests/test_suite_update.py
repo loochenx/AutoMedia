@@ -227,3 +227,15 @@ def test_handover_checkpoint_does_not_confuse_same_image_with_same_batch(prepare
         override=json.loads((runner.batch/'controller.json').read_bytes())
         assert override['services']['update-controller']['command']==command
     assert runner.plan['committed']
+
+
+@pytest.mark.parametrize('changed',['identity','container'])
+def test_suite_relay_does_not_adopt_agent_changes_during_main_upgrade(prepared,monkeypatch,changed):
+    runner,owner,docker=prepared
+    runner.plan.update(agentIdentity='c'*64,agentContainer='d'*64)
+    agent=docker.inspect('mediaauto-drivemby-agent')
+    agent['Id']='e'*64 if changed=='container' else 'd'*64
+    monkeypatch.setattr('suite_update.AgentGroup.identity',lambda _:('e'*64 if changed=='identity' else 'c'*64))
+    with pytest.raises(RuntimeError,match='changed_since_preparation'):
+        runner.switch_relay(image(8))
+    assert not docker.calls

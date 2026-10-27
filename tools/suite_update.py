@@ -46,6 +46,9 @@ def validate_plan(plan: dict, batch: Path):
         raise ValueError('suite_executor_name_invalid')
     if not set(plan['selected']) <= {*SUITE, 'pansou', 'drivemby-agent'}:
         raise ValueError('suite_selection_invalid')
+    if 'agentIdentity' in plan or 'agentContainer' in plan:
+        if any(not re.fullmatch(r'[a-f0-9]{64}', plan.get(key, '')) for key in ('agentIdentity','agentContainer')):
+            raise ValueError('suite_agent_fence_invalid')
     return plan
 
 
@@ -115,6 +118,8 @@ class SuiteUpdate:
                      'selected': list(selected), 'official': official, 'phase': 'prepared',
                      'executorName': catalog_name(self.batch), 'executorImage': images['updater'] if bootstrap else previous['update-controller'],
                      'bootstrap': bootstrap, 'committed': False, 'restored': False,
+                     'agentIdentity': AgentGroup(owner.docker, owner.phase).identity(),
+                     'agentContainer': owner.docker.inspect(AGENT_NAME)['Id'],
                      'deployment': {name: hashlib.sha256((owner.root/name).read_bytes()).hexdigest() for name in ('.env','docker-compose.yml')}}
         owner.status.run.targetVersion = catalog.revision
         owner.status.run.services = list(selected)
@@ -321,6 +326,9 @@ class SuiteUpdate:
         group = AgentGroup(owner.docker, owner.phase)
         expected = group.identity()
         agent_id = owner.docker.inspect(AGENT_NAME)['Id']
+        if (self.plan.get('agentIdentity',expected) != expected
+                or self.plan.get('agentContainer',agent_id) != agent_id):
+            raise RuntimeError('suite_agent_changed_since_preparation')
         self.retag('drivemby-size-relay', image)
         if owner.docker.inspect(RELAY_NAME)['Image'] == image:
             group.ready(expected)
