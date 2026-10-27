@@ -75,6 +75,7 @@ MediaAuto、大小中继和更新控制器按同一提交组成发布套件。�
 ```bash
 docker --config /vol1/1000/Docker/mediaauto-updates/registry pull "ghcr.io/loochenx/mediaauto:updater-${suite_revision}"
 docker run --name mediaauto-suite-bootstrap --network bridge \
+  -e "MEDIAAUTO_RELEASE_CATALOG=ghcr.io/loochenx/mediaauto:release-${suite_revision}" \
   --user 1000:1001 --group-add 994 --read-only --cap-drop ALL \
   --security-opt no-new-privileges:true --memory 256m --cpus 1 --pids-limit 128 \
   --tmpfs /tmp:size=32m,mode=1777 --tmpfs /data:size=1m,mode=0700 \
@@ -95,3 +96,5 @@ docker run --name mediaauto-suite-bootstrap --network bridge \
 故障验收中的进程崩溃通过一次性 CI 主机对已核对身份的执行器进程发送 SIGKILL；不使用会标记人工停止、抑制重启监控的 `docker kill`。Docker 服务重启也仅发生在该一次性主机。失败产物包含执行器阶段、退出状态和重启计数，排除凭据及真实数据。NAS 不运行这项故障注入工具。
 
 CI 和发布验收固定使用 Ubuntu 24.04；Python 环境和浏览器缓存按该系统及架构隔离，避免 `ubuntu-latest` 的系统切换混用缓存。自建批次还会冻结 Agent 身份摘要和容器 ID，主服务升级期间发生外部替换时停止中继切换并保留现场。
+
+本次实现的门禁与恢复验收见[2026-10-27 套件更新验收记录](system-update-acceptance-20261027.md)。
