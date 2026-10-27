@@ -31,7 +31,6 @@ from release_catalog import Catalog, SUITE, ROLE_SERVICE, load_catalog
 from agent_group import AGENT_IMAGE, AGENT_NAME, RELAY_NAME, AgentGroup, official_layout, validate_official_image
 
 PANSOU_IMAGE = "ghcr.io/fish2018/pansou-web:latest"
-RELEASE_IMAGE = "ghcr.io/loochenx/mediaauto"
 NAMES = {"mediaauto": "mediaauto", "pansou": "pansou-app",
          "drivemby-agent": "mediaauto-drivemby-agent",
          "drivemby-size-relay": "mediaauto-drivemby-size-relay",

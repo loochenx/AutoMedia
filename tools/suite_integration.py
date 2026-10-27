@@ -157,6 +157,7 @@ def setup(catalog, config):
       'drivemby-size-relay':{'container_name':'mediaauto-drivemby-size-relay','image':'mediaauto-relay:current','restart':'unless-stopped','network_mode':'service:drivemby-agent','user':'0:0','cap_drop':['ALL'],'cap_add':['NET_ADMIN','SETPCAP','DAC_OVERRIDE'],'security_opt':['no-new-privileges:true'],'read_only':True,'tmpfs':['/tmp:size=8m','/data:size=1m'],
          'volumes':[str(MEDIA)+':/media:ro',str(fixture)+':/fixture:ro',str(fixture/'status')+':/fixture/status',str(fixture/'results')+':/fixture/results'],
          'entrypoint':['/usr/local/sbin/mediaauto-relay-init.sh','python','/fixture/fixture.py'],
+         'environment':{'PYTHONPATH':'/app'},
          'command':['serve','/fixture','--result-dir','/fixture/results'],
          'healthcheck':{'test':['CMD','python','-c',"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8099/healthz',timeout=10)"],'interval':'2s','timeout':'15s','retries':10}},
       'update-controller':{**common,'container_name':'mediaauto-update-controller','image':'mediaauto-updater:current','user':'1000:1001','group_add':[str(Path('/var/run/docker.sock').stat().st_gid)],'read_only':True,'cap_drop':['ALL'],'security_opt':['no-new-privileges:true'],'tmpfs':['/tmp:size=32m','/data:size=1m'],
@@ -176,6 +177,7 @@ def setup(catalog, config):
     (WORK/'private/state.json').write_text(json.dumps({'handled':[],'transaction':None,'status':{'available':True,'automatic':False,'components':[]}}))
     os.chown(WORK/'private/state.json',1000,1001)
     compose('up','-d','drivemby-size-relay','mediaauto','update-controller')
+    wait(lambda:inspect('mediaauto-drivemby-size-relay')['State'].get('Health',{}).get('Status')=='healthy',seconds=90)
     wait(lambda:state() if len(state().get('components',[]))==5 and next(c for c in state()['components'] if c['id']=='mediaauto')['canUpdate'] else None)
     wait(lambda:docker('exec','mediaauto','python','-c',"import json,urllib.request;assert json.load(urllib.request.urlopen('http://127.0.0.1:1158/readyz',timeout=3))['ready'];print('ready')"),seconds=90)
     return images

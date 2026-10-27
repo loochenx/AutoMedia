@@ -41,9 +41,7 @@ class FakeDocker:
         self.images[module.PANSOU_IMAGE] = {'Id': image(5), 'Config': {'Labels': {}}}
         normal = {'Id': image(6), 'Config': {'Env': [], 'Labels': {'org.opencontainers.image.revision': self.revision}}}
         self.images[image(6)] = normal
-        self.images[module.RELEASE_IMAGE + ':latest'] = normal
-        self.images[module.RELEASE_IMAGE + ':sha-' + self.revision] = normal
-        self.images[module.RELEASE_IMAGE + ':hold-' + self.revision] = {
+        self.images[image(7)] = {
             'Id': image(7), 'Config': {'Env': ['MEDIAAUTO_DISABLE_WORKER=true', 'MEDIAAUTO_ASSET_DELIVERY_HOLD=true', 'MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD=true'],
                                     'Labels': {'org.opencontainers.image.revision': self.revision}}}
         self.images[image(5)] = self.images[module.PANSOU_IMAGE]
@@ -208,13 +206,13 @@ def test_release_lock_prevents_updates_from_racing_manual_deployment(prepared):
 
 def test_missing_private_registry_permission_keeps_public_updates_available(prepared, monkeypatch):
     owner, docker, module = prepared
-    original = docker.call
-    def call(*args, **kwargs):
-        if args == ('pull', module.RELEASE_IMAGE + ':latest'):
-            raise subprocess.CalledProcessError(1, ['docker'])
-        return original(*args, **kwargs)
-    monkeypatch.setattr(docker, 'call', call)
+    attempted=[]
+    def denied_catalog(*args, **kwargs):
+        attempted.append(kwargs['pull'])
+        raise subprocess.CalledProcessError(1, ['docker'])
+    monkeypatch.setattr(module, 'load_catalog', denied_catalog)
     owner.execute(request())
+    assert attempted == [True]
     assert owner.status.run.phase == 'succeeded'
     assert next(item for item in owner.status.components if item.id == 'pansou').canUpdate
     unavailable = next(item for item in owner.status.components if item.id == 'mediaauto')
