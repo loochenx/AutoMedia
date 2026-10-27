@@ -220,3 +220,15 @@ def test_entry_limit_stops_reading_the_directory_iterator(tmp_path, monkeypatch)
         assert not reader.files(issues)
     assert len(observed) <= 4
     assert any(issue["reason"] == "scan_limit_exceeded" for issue in issues)
+
+
+def test_paused_release_probe_can_seed_an_empty_private_history(library, monkeypatch):
+    import importlib
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1]/'tools'))
+    probe=importlib.import_module('nas_release_probe')
+    conn=library[0]
+    before=conn.execute('SELECT count(*) FROM pipeline_task').fetchone()[0]
+    assert before==0
+    identifier=probe.pause_sample(conn)
+    assert probe.pause_sample(conn)==identifier
+    assert conn.execute('SELECT count(*) FROM pipeline_task').fetchone()[0]==1

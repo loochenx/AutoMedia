@@ -18,6 +18,23 @@ from app.db import CloudDriveRepo, Database, SubscriptionRepo
 from app.services.pipeline import PipelineEngine
 
 
+def pause_sample(conn):
+    """Seed only the disposable probe database; never wait for live job history."""
+    original = conn.execute("SELECT id FROM pipeline_task LIMIT 1").fetchone()
+    if original is not None:
+        return original[0]
+    from app.pipeline_store import PipelineStore
+    identifier = str(uuid.uuid4())
+    subscription = {
+        "id": identifier, "title": "离线兼容暂停验收", "kind": "movie",
+        "tmdb_id": uuid.uuid4().int % 1000000000 + 1000000000, "enabled": False,
+        "category": "电影", "start_episode": 1,
+    }
+    SubscriptionRepo(conn).add(subscription)
+    task, _ = PipelineStore(conn).create_task(subscription, 0, 0)
+    return task["id"]
+
+
 def assert_capture_paused(engine):
     try:
         engine._capture_delivery_context({}, 0, 0)
@@ -222,11 +239,9 @@ def main():
             engine = PipelineEngine(conn, SubscriptionRepo(conn), CloudDriveRepo(conn),
                                     AppConfig.load(), None, None)
             assert engine.delivery_maintenance_hold, "恢复镜像未内置维护暂停"
-            original = conn.execute("SELECT id FROM pipeline_task LIMIT 1").fetchone()
-            if original is None:
-                raise RuntimeError("私有副本没有任务样本，需先另行验证兼容暂停语义")
+            sample_id = pause_sample(conn)
             # Deliberately invalid context: hold must precede decoding/provider construction.
-            task = engine.store.set_fields(original[0], completion_policy="asset_delivery_v1",
+            task = engine.store.set_fields(sample_id, completion_policy="asset_delivery_v1",
                 state="pending_search", delivery_context_json="{}", delivery_hold_reason=None)
             asyncio.run(engine.process(task))
             frozen = engine.store.get_task(task["id"])
