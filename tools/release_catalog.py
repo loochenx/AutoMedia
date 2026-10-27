@@ -8,7 +8,11 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from uuid import uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.version import image_version
 
 REPOSITORY = 'ghcr.io/loochenx/mediaauto'
 SUITE = ('mediaauto', 'drivemby-size-relay', 'update-controller')
@@ -88,11 +92,21 @@ def load_catalog(docker, *, pull: bool) -> Catalog:
 
 def freeze_images(docker, catalog: Catalog) -> dict:
     frozen = {}
+    versions = set()
     for role, reference in catalog.images.items():
         docker.call('pull', reference)
         metadata = docker.image(reference)
         catalog.validate_image(role, metadata)
+        raw_version = (metadata['Config'].get('Labels') or {}).get('org.opencontainers.image.version')
+        version = image_version(metadata)
+        if raw_version is not None and version is None:
+            raise ValueError('release_image_version_invalid')
+        versions.add(version)
         frozen[role] = metadata['Id']
+    # Existing pre-version catalogs stay readable during a rolling upgrade.
+    # A versioned suite must label every role with the same release number.
+    if len(versions) != 1:
+        raise ValueError('release_image_version_mismatch')
     from nas_release import validate_image_role
     validate_image_role(docker.image(frozen['normal']), hold=False)
     validate_image_role(docker.image(frozen['hold']), hold=True)

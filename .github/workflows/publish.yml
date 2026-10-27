@@ -36,12 +36,27 @@ jobs:
         run: |
           echo "image=ghcr.io/${REPOSITORY,,}" >> "$GITHUB_OUTPUT"
           echo "revision=$REVISION" >> "$GITHUB_OUTPUT"
+          echo "version=v$(python3 -c 'import runpy; print(runpy.run_path("app/version.py")["VERSION"])')" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Protect released version numbers
+        env:
+          IMAGE: ${{ steps.release.outputs.image }}
+          REVISION: ${{ steps.release.outputs.revision }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:$VERSION" >/dev/null 2>&1; then
+            docker pull "$IMAGE:$VERSION"
+            actual=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE:$VERSION")
+            if [ "$actual" != "$REVISION" ]; then
+              echo 'This version is already released. Bump the source and package versions before publishing.' >&2
+              exit 1
+            fi
+          fi
       - name: Preserve immutable release tags
         id: existing
         env:
@@ -66,7 +81,9 @@ jobs:
           target: final
           platforms: linux/amd64
           push: true
-          build-args: MEDIAAUTO_REVISION=${{ steps.release.outputs.revision }}
+          build-args: |
+            MEDIAAUTO_REVISION=${{ steps.release.outputs.revision }}
+            MEDIAAUTO_VERSION=${{ steps.release.outputs.version }}
           tags: ${{ steps.release.outputs.image }}:sha-${{ steps.release.outputs.revision }}
           cache-from: type=gha,scope=release
           cache-to: type=gha,mode=max,scope=release
@@ -99,10 +116,18 @@ jobs:
         env:
           IMAGE: ${{ steps.release.outputs.image }}
           REVISION: ${{ steps.release.outputs.revision }}
+          VERSION: ${{ steps.release.outputs.version }}
         run: |
           mkdir -p /tmp/mediaauto-release-catalog
           python3 tools/publish_release_set.py --revision "$REVISION" --output /tmp/mediaauto-release-catalog/release-set.json
-          for role in sha hold relay updater; do docker pull "$IMAGE:$role-$REVISION"; done
+          for role in sha hold relay updater; do
+            docker pull "$IMAGE:$role-$REVISION"
+            actual=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE:$role-$REVISION")
+            if [ "$actual" != "$VERSION" ]; then
+              echo 'Release version label does not match the source version.' >&2
+              exit 1
+            fi
+          done
           docker run --rm --network none --read-only --tmpfs /data:size=1m --tmpfs /tmp:size=8m \
             "$IMAGE:updater-$REVISION" --self-test
           docker run --rm --network none --read-only --tmpfs /data:size=1m --tmpfs /tmp:size=8m \
@@ -127,10 +152,12 @@ jobs:
           IMAGE: ${{ steps.release.outputs.image }}
           REVISION: ${{ steps.release.outputs.revision }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.release.outputs.version }}
         run: |
           # An older CI run finishing late must never move latest backwards.
           current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
           if [ "$current" = "$REVISION" ]; then
+            docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE:sha-$REVISION"
             docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:sha-$REVISION"
             docker buildx imagetools create --tag "$IMAGE:release-latest" "$IMAGE:release-$REVISION"
           fi

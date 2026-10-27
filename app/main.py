@@ -42,6 +42,7 @@ from app.services.pan115_guard import (
     safe_error_text,
 )
 from app.services.strm import SigningKeyUnavailable, verify_signature
+from app.version import VERSION
 
 
 # ``formatException`` 是实例方法，但它不看任何实例状态。留一个常驻的省得每条
@@ -390,7 +391,7 @@ async def lifespan(_app: FastAPI):
         await Pan115GuardRegistry.close_all()
 
 
-app = FastAPI(title="MediaAuto", version="4.0.0", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app = FastAPI(title="MediaAuto", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 
 @redirect_app.exception_handler(SigningKeyUnavailable)
@@ -600,7 +601,7 @@ async def system_status():
 
 @app.get("/api/v1/system/version")
 async def version():
-    return {"version": "4.0.0", "architecture": "FastAPI + SQLite WAL"}
+    return {"version": VERSION, "architecture": "FastAPI + SQLite WAL"}
 
 
 def _log_moment(value: Optional[str]) -> Optional[datetime]:

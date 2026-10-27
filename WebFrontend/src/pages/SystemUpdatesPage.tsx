@@ -4,7 +4,7 @@ import { api, post } from "../api";
 import { ActionNotice, ErrorState, Loading, PageHeader, Status, SwitchField } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import type { SystemUpdateStatus, UpdateAccepted } from "../types";
-import { dateTimeLabel, updatePhaseLabel, updateComponentLabel, updateStepLabel } from "../uiLabels";
+import { dateTimeLabel, updatePhaseLabel, updateComponentLabel, updateStepLabel, updateVersionLabel } from "../uiLabels";
 
 const path = "/api/v1/system/updates";
 const queryKey = ["system-updates"];
@@ -48,7 +48,7 @@ export function SystemUpdatesPage() {
         <p className="muted">更新会等待当前任务结束，服务重启时页面可能短暂断开。</p>
         <p className="muted">最近检查：{value.checkedAt ? dateTimeLabel(value.checkedAt) : "尚未检查"}</p>
       </section>
-      {value.targetVersion && <p className="muted">自建套件：{value.suiteVersion || "版本待补齐"} · 最新：{value.targetVersion}</p>}
+      {value.targetVersion && <p className="muted">自建套件：{updateVersionLabel(value.suiteVersion)} · 最新：{updateVersionLabel(value.targetVersion)}</p>}
       {value.run && <section className="panel" aria-live="polite">
         <h2>{updatePhaseLabel(value.run.phase)}</h2>
         <p>{value.run.message}</p>
@@ -59,7 +59,7 @@ export function SystemUpdatesPage() {
       <section className="panel">
         <h2>组件版本</h2>
         <div className="list">{(value.components || []).map(component => <article className="list-row update-component" key={component.id}>
-          <div><strong>{component.name}</strong><p>当前：{component.currentVersion} · 最新：{component.latestVersion || "尚未检查"}</p><p className="muted">{component.source}</p>{component.reason && <p>{component.reason}</p>}</div>
+          <div><strong>{component.name}</strong><p>当前：{updateVersionLabel(component.currentVersion)} · 最新：{component.latestVersion ? updateVersionLabel(component.latestVersion) : "尚未检查"}</p>{component.reason && <p>{component.reason}</p>}</div>
           <Status value={component.updateAvailable ? "warning" : "ok"} label={component.reason && !component.canUpdate ? "暂不可更新" : component.updateAvailable ? "有新版本" : component.latestVersion ? "已是最新" : "待检查"} />
         </article>)}</div>
       </section>

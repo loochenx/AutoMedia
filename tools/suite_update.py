@@ -19,6 +19,7 @@ import time
 from uuid import UUID, uuid4
 
 from app.contracts.system_updates import SystemUpdateStatus, UpdateStep
+from app.version import image_version
 from agent_group import AGENT_NAME, RELAY_NAME, AgentGroup
 from nas_release import Release
 from release_catalog import Catalog, IMAGE_ID, ROLE_SERVICE, SUITE, catalog_name, freeze_images
@@ -121,7 +122,7 @@ class SuiteUpdate:
                      'agentIdentity': AgentGroup(owner.docker, owner.phase).identity(),
                      'agentContainer': owner.docker.inspect(AGENT_NAME)['Id'],
                      'deployment': {name: hashlib.sha256((owner.root/name).read_bytes()).hexdigest() for name in ('.env','docker-compose.yml')}}
-        owner.status.run.targetVersion = catalog.revision
+        owner.status.run.targetVersion = image_version(owner.docker.image(images['normal'])) or '未标注版本'
         owner.status.run.services = list(selected)
         owner.status.run.steps = [UpdateStep(service=name) for name in selected]
         owner.state['transaction'] = {'kind': 'suite', 'id': self.batch.name, 'component': None, 'deferred': []}
@@ -514,6 +515,9 @@ class SuiteUpdate:
         self.owner.catalog = Catalog.parse(json.dumps(self.plan['catalog']).encode())
         self.owner.catalog_error = None
         self.owner.state['catalogSnapshot'] = {'catalog': self.plan['catalog'], 'error': None}
+        # Rolling upgrades may arrive from an executor that projected commit IDs.
+        # Use this batch's frozen image, never a newer release pointer.
+        self.owner.status.run.targetVersion = image_version(self.owner.docker.image(self.plan['images']['normal'])) or '未标注版本'
         with self.owner.exclusive():
             self.finish_remaining()
 

@@ -443,3 +443,8 @@ export function updateComponentLabel(value: string): string {
 export function updateStepLabel(value: string): string {
   return ({ pending: "待执行", running: "执行中", succeeded: "已完成", failed: "失败", recovered: "已恢复原版本", skipped: "已跳过" } as Record<string, string>)[value] || value;
 }
+
+export function updateVersionLabel(value?: string | null): string {
+  const version = value?.match(/^v?((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))$/);
+  return version ? `v${version[1]}` : "未标注版本";
+}

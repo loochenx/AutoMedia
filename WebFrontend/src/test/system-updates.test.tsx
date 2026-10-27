@@ -62,3 +62,18 @@ it("没有新版本时不提交无效更新", async () => {
   await screen.findByText("组件版本");
   expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
 });
+
+it("展示正式版本号，不展示旧提交哈希或镜像摘要", async () => {
+  const commit = "a".repeat(40);
+  const digest = "sha256:" + "b".repeat(64);
+  mount({ ...base, suiteVersion: "v4.0.1", targetVersion: "v4.0.2", components: [
+    { ...base.components[0], id: "mediaauto", name: "MediaAuto", currentVersion: "v4.0.1", latestVersion: "v4.0.2", source: "ghcr.io/loochenx/mediaauto@" + digest },
+    { ...base.components[0], id: "drivemby-agent", currentVersion: commit, latestVersion: digest },
+  ] });
+  expect(await screen.findByText("自建套件：v4.0.1 · 最新：v4.0.2")).toBeInTheDocument();
+  expect(screen.getByText("当前：v4.0.1 · 最新：v4.0.2")).toBeInTheDocument();
+  expect(screen.getByText("当前：未标注版本 · 最新：未标注版本")).toBeInTheDocument();
+  expect(document.body.textContent).not.toContain(commit);
+  expect(document.body.textContent).not.toContain(digest);
+  expect(document.body.textContent).not.toContain("ghcr.io");
+});

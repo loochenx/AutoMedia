@@ -149,6 +149,23 @@ def test_committed_restart_only_finishes_remaining_steps(prepared,monkeypatch):
     assert owner.catalog_error is None and owner.state['catalogSnapshot']=={'catalog':runner.plan['catalog'],'error':None}
 
 
+def test_handover_version_uses_frozen_batch_not_newer_pointer(prepared,monkeypatch):
+    runner,owner,docker=prepared
+    runner.plan.update(committed=True,phase='committed');runner.save()
+    owner.status.run.targetVersion='a'*40
+    owner.status.targetVersion='v4.0.2'
+    original=docker.image
+    def metadata(reference):
+        item=original(reference)
+        item['Config']['Labels']['org.opencontainers.image.version']='v4.0.1'
+        return item
+    monkeypatch.setattr(docker,'image',metadata)
+    monkeypatch.setattr(runner,'finish_remaining',lambda:None)
+    runner.resume_committed()
+    assert owner.status.run.targetVersion=='v4.0.1'
+    assert owner.status.targetVersion=='v4.0.2'
+
+
 def test_cleanup_refuses_an_executor_owned_by_another_batch(prepared):
     runner,_,docker=prepared
     docker.containers[runner.plan['executorName']]={'Config':{'Labels':{'mediaauto.update.executor':'other'}}}
@@ -166,15 +183,22 @@ def test_docker_capture_is_bounded_and_reaps_oversize_producer(tmp_path,suite_mo
     with pytest.raises(ValueError,match='oversize'):docker.call('inspect','unused',capture=True,max_bytes=1024,timeout=3)
 
 
-def test_current_suite_version_comes_from_installed_set_not_latest(prepared,suite_modules,monkeypatch):
+@pytest.mark.parametrize('same_version', [False, True])
+def test_current_suite_version_comes_from_installed_set_not_latest(prepared,suite_modules,monkeypatch,same_version):
     runner,owner,docker=prepared;_,module,catalog_module=suite_modules
     catalog=catalog_module.Catalog.parse(json.dumps(runner.plan['catalog']).encode())
     previous={**runner.plan['catalog'],'revision':'c'*40}
     (owner.private/'installed-release.json').write_text(json.dumps({'catalog':previous,'images':{'normal':image(1),'relay':image(2),'updater':image(3)}}))
     monkeypatch.setattr(module,'load_catalog',lambda *a,**k:catalog)
     monkeypatch.setattr(module,'freeze_images',lambda *a,**k:runner.plan['images'])
+    original=docker.image
+    def metadata(reference):
+        item=original(reference)
+        item['Config']['Labels']['org.opencontainers.image.version']='4.0.0' if not same_version and reference in [image(1),image(2),image(3)] else '4.0.1'
+        return item
+    monkeypatch.setattr(docker,'image',metadata)
     owner.refresh(pull=True)
-    assert owner.status.targetVersion=='a'*40 and owner.status.suiteVersion=='c'*40
+    assert owner.status.targetVersion=='v4.0.1' and owner.status.suiteVersion==('v4.0.1' if same_version else 'v4.0.0')
     assert all(c.canUpdate and c.updateAvailable for c in owner.status.components if c.id in catalog_module.SUITE)
 
 
@@ -191,14 +215,19 @@ def test_missing_member_stays_disabled_after_refresh_and_owner_restart(prepared,
     assert all(not c.canUpdate for c in restarted.status.components if c.id in catalog_module.SUITE)
 
 
-def test_catalog_check_verifies_all_roles_through_daemon_pulls(prepared,suite_modules,monkeypatch):
+@pytest.mark.parametrize('version_fault', [None, 'missing', 'mismatch', 'malformed'])
+def test_catalog_check_verifies_all_roles_through_daemon_pulls(prepared,suite_modules,monkeypatch,version_fault):
     runner,owner,docker=prepared;_,module,catalog_module=suite_modules
     catalog=catalog_module.Catalog.parse(json.dumps(runner.plan['catalog']).encode())
     monkeypatch.setattr(module,'load_catalog',lambda *a,**k:catalog)
     metadata={}
     for role,reference in catalog.images.items():
         item={'Id':runner.plan['images'][role],'Os':'linux','Architecture':'amd64',
-              'Config':{'Labels':{'org.opencontainers.image.revision':catalog.revision,'io.mediaauto.role':role},'Env':[]}}
+              'Config':{'Labels':{'org.opencontainers.image.revision':catalog.revision,'io.mediaauto.role':role,'org.opencontainers.image.version':'v4.0.1'},'Env':[]}}
+        if role=='hold':
+            if version_fault=='missing':del item['Config']['Labels']['org.opencontainers.image.version']
+            elif version_fault=='mismatch':item['Config']['Labels']['org.opencontainers.image.version']='v4.0.2'
+            elif version_fault=='malformed':item['Config']['Labels']['org.opencontainers.image.version']='latest'
         if role=='hold':item['Config']['Env']=['MEDIAAUTO_DISABLE_WORKER=true','MEDIAAUTO_ASSET_DELIVERY_HOLD=true','MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD=true']
         if role=='relay':item['Config']['Entrypoint']=['/usr/local/sbin/mediaauto-relay-init.sh','python','-m','app.services.drivemby_size_relay']
         if role=='updater':item['Config']['Entrypoint']=['python','/controller/system_update_controller.py']
@@ -206,6 +235,10 @@ def test_catalog_check_verifies_all_roles_through_daemon_pulls(prepared,suite_mo
     original=docker.image
     monkeypatch.setattr(docker,'image',lambda reference:metadata.get(reference) or original(reference))
     owner.refresh(pull=True)
+    if version_fault:
+        assert owner.catalog_error and all(not c.canUpdate for c in owner.status.components if c.id in catalog_module.SUITE)
+        return
+    assert owner.status.targetVersion=='v4.0.1'
     assert all(('pull',reference) in docker.calls for reference in catalog.images.values())
     assert not any(call[:2]==('manifest','inspect') for call in docker.calls)
     assert all(c.canUpdate for c in owner.status.components if c.id in catalog_module.SUITE)

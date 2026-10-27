@@ -25,6 +25,7 @@ from app.contracts.system_updates import (
     UpdateRequest, UpdateRun, UpdateStep,
 )
 from app.update_channel import read_channel_file
+from app.version import image_version
 from nas_release import Release, ReleaseBusy, prepare
 from release_bundle import unpack
 from release_catalog import Catalog, SUITE, ROLE_SERVICE, load_catalog, freeze_images
@@ -207,23 +208,28 @@ class Controller:
             self.state['catalogSnapshot'] = {'catalog': None, 'error': catalog_error}
         suite_matches = []
         actual_suite = {}
+        actual_versions = set()
+        target_version = None
         for service, name in NAMES.items():
             current = self.docker.inspect(name)
             image = current["Image"]
             metadata = self.docker.image(image)
-            revision = (metadata["Config"].get("Labels") or {}).get("org.opencontainers.image.revision")
             names = {"mediaauto": "MediaAuto", "pansou": "PanSou", "drivemby-agent": "Drivemby Agent", "drivemby-size-relay": "大小中继", "update-controller": "更新控制器"}
-            item = UpdateComponent(id=service, name=names[service], currentVersion=(revision or image)[:160], source=current["Config"]["Image"][:256])
+            item = UpdateComponent(id=service, name=names[service], currentVersion=image_version(metadata) or "未标注版本", source=current["Config"]["Image"][:256])
             if service in SUITE:
                 actual_suite[service] = image
+                actual_versions.add(item.currentVersion)
                 item.reason = catalog_error
                 if catalog:
                     role = next(role for role, name in ROLE_SERVICE.items() if name == service)
                     item.source = catalog.images[role]
-                    item.latestVersion = catalog.revision
                     # Local immutable reference comparison detects partial installations.
                     try:
-                        matches = self.docker.image(catalog.images[role])["Id"] == image
+                        latest = self.docker.image(catalog.images[role])
+                        item.latestVersion = image_version(latest) or "未标注版本"
+                        if role == 'normal':
+                            target_version = item.latestVersion
+                        matches = latest["Id"] == image
                     except (OSError, subprocess.SubprocessError, KeyError):
                         matches = False
                     suite_matches.append(matches)
@@ -237,7 +243,7 @@ class Controller:
                     if pull:
                         self.docker.call("pull", source)
                     latest = self.docker.image(source)
-                    item.latestVersion = ((latest["Config"].get("Labels") or {}).get("org.opencontainers.image.revision") or latest["Id"])[:160]
+                    item.latestVersion = image_version(latest) or "未标注版本"
                     item.updateAvailable = latest["Id"] != image
                     item.canUpdate = service == "pansou" or official_layout(self.docker)
                     if not item.canUpdate:
@@ -247,14 +253,15 @@ class Controller:
             components.append(item)
         with self.guard:
             self.status.components = components
-            self.status.targetVersion = catalog.revision if catalog else None
-            self.status.suiteVersion = catalog.revision if catalog and len(suite_matches) == 3 and all(suite_matches) else None
+            self.status.targetVersion = target_version
+            current_version = next(iter(actual_versions)) if len(actual_versions) == 1 else None
+            self.status.suiteVersion = current_version if catalog and len(suite_matches) == 3 and all(suite_matches) else None
             if self.status.suiteVersion is None:
                 try:
                     installed = json.loads((self.private / 'installed-release.json').read_bytes())
-                    previous = Catalog.parse(json.dumps(installed['catalog']).encode())
+                    Catalog.parse(json.dumps(installed['catalog']).encode())
                     if all(actual_suite[service] == installed['images'][role] for role, service in ROLE_SERVICE.items()):
-                        self.status.suiteVersion = previous.revision
+                        self.status.suiteVersion = current_version
                 except (OSError, ValueError, KeyError):
                     pass
             if pull:

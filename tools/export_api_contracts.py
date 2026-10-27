@@ -15,12 +15,13 @@ sys.path.insert(0, str(ROOT))
 def contract_schema() -> dict:
     from fastapi import FastAPI
     from app.routes import assets, jobs, subscriptions, system_updates, tasks
+    from app.version import VERSION
 
     class OfflineServices:
         def __getattr__(self, name: str):
             raise RuntimeError(f"Contract export attempted runtime access: {name}")
 
-    application = FastAPI(title="MediaAuto API contracts", version="4.0.0")
+    application = FastAPI(title="MediaAuto API contracts", version=VERSION)
     services = OfflineServices()
     for module, prefix in ((jobs, ""), (assets, ""), (subscriptions, "/api/v1"),
                            (tasks, "/api/v1"), (system_updates, "/api/v1")):
