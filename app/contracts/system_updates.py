@@ -5,15 +5,15 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
-UpdateServiceID = Literal["mediaauto", "drivemby-agent", "drivemby-size-relay", "pansou"]
+UpdateServiceID = Literal["mediaauto", "drivemby-agent", "drivemby-size-relay", "pansou", "update-controller"]
 UpdateOperation = Literal["check", "update", "policy"]
 UpdatePhase = Literal[
     "idle", "queued", "checking", "pulling", "waiting_idle", "backing_up",
-    "validating", "updating", "restarting", "cleaning", "succeeded", "failed",
+    "validating", "updating", "restarting", "handing_over", "recovering", "cleaning", "succeeded", "failed",
 ]
 ACTIVE_UPDATE_PHASES = frozenset({
     "queued", "checking", "pulling", "waiting_idle", "backing_up",
-    "validating", "updating", "restarting", "cleaning",
+    "validating", "updating", "restarting", "handing_over", "recovering", "cleaning",
 })
 
 
@@ -33,13 +33,21 @@ class UpdateComponent(UpdateModel):
     reason: str | None = Field(default=None, max_length=500)
 
 
+class UpdateStep(UpdateModel):
+    service: UpdateServiceID
+    state: Literal["pending", "running", "succeeded", "failed", "recovered", "skipped"] = "pending"
+    message: str = Field(default="", max_length=500)
+
+
 class UpdateRun(UpdateModel):
     id: UUID
     phase: UpdatePhase
-    services: list[UpdateServiceID] = Field(max_length=4)
+    services: list[UpdateServiceID] = Field(max_length=5)
     startedAt: AwareDatetime
     finishedAt: AwareDatetime | None = None
     message: str = Field(default="", max_length=500)
+    targetVersion: str | None = Field(default=None, max_length=160)
+    steps: list[UpdateStep] = Field(default_factory=list, max_length=5)
 
 
 class SystemUpdateStatus(UpdateModel):
@@ -48,12 +56,14 @@ class SystemUpdateStatus(UpdateModel):
     checkedAt: AwareDatetime | None = None
     automatic: bool = True
     intervalHours: Literal[24] = 24
-    components: list[UpdateComponent] = Field(default_factory=list, max_length=4)
+    components: list[UpdateComponent] = Field(default_factory=list, max_length=5)
+    suiteVersion: str | None = Field(default=None, max_length=160)
+    targetVersion: str | None = Field(default=None, max_length=160)
     run: UpdateRun | None = None
 
 
 class UpdateSelection(UpdateModel):
-    services: list[UpdateServiceID] = Field(min_length=1, max_length=4)
+    services: list[UpdateServiceID] = Field(min_length=1, max_length=5)
 
 
 class UpdatePolicy(UpdateModel):
@@ -67,7 +77,7 @@ class UpdateAccepted(UpdateModel):
 class UpdateRequest(UpdateModel):
     id: UUID
     operation: UpdateOperation
-    services: list[UpdateServiceID] = Field(default_factory=list, max_length=4)
+    services: list[UpdateServiceID] = Field(default_factory=list, max_length=5)
     automatic: bool | None = None
     createdAt: AwareDatetime
 
@@ -85,6 +95,6 @@ class UpdateRequest(UpdateModel):
 
 
 class UpdateEnvelope(UpdateModel):
-    protocol: Literal[1] = 1
+    protocol: Literal[1, 2] = 2
     heartbeatAt: AwareDatetime
     status: SystemUpdateStatus

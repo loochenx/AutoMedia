@@ -55,7 +55,9 @@ if wants backend; then
         tools/nas_compose_guard.py tools/nas_offline_boot.py tools/export_api_contracts.py \
         tools/nas_refactor_probe.py tools/nas_refactor_cold.py \
         tools/release_bundle.py tools/system_update_controller.py tools/nas_update_install.py \
-        tools/agent_group.py tools/nas_official_agent.py
+        tools/agent_group.py tools/nas_official_agent.py \
+        tools/release_catalog.py tools/suite_update.py tools/suite_probe.py tools/updater_health.py \
+        tools/publish_release_set.py tools/bootstrap_suite_updates.py tools/suite_integration.py
 
     echo "==> 2. Mypy"
     "$PYTHON" -m mypy app

@@ -81,6 +81,47 @@ jobs:
           build-args: MEDIAAUTO_RUNTIME_IMAGE=${{ steps.release.outputs.image }}:sha-${{ steps.release.outputs.revision }}
           tags: ${{ steps.release.outputs.image }}:hold-${{ steps.release.outputs.revision }}
           cache-from: type=gha,scope=release
+      - name: Publish immutable relay and updater
+        env:
+          IMAGE: ${{ steps.release.outputs.image }}
+          REVISION: ${{ steps.release.outputs.revision }}
+        run: |
+          for role in relay updater; do
+            if docker buildx imagetools inspect "$IMAGE:$role-$REVISION" >/dev/null 2>&1; then continue; fi
+            file=deploy/drivemby-size-relay.Dockerfile
+            if [ "$role" = updater ]; then file=deploy/update-controller.Dockerfile; fi
+            docker buildx build --platform linux/amd64 --push \
+              --build-arg "MEDIAAUTO_RUNTIME_IMAGE=$IMAGE:sha-$REVISION" \
+              --cache-from "type=gha,scope=$role" --cache-to "type=gha,mode=max,scope=$role" \
+              -f "$file" -t "$IMAGE:$role-$REVISION" .
+          done
+      - name: Verify published images and create release catalog
+        env:
+          IMAGE: ${{ steps.release.outputs.image }}
+          REVISION: ${{ steps.release.outputs.revision }}
+        run: |
+          mkdir -p /tmp/mediaauto-release-catalog
+          python3 tools/publish_release_set.py --revision "$REVISION" --output /tmp/mediaauto-release-catalog/release-set.json
+          for role in sha hold relay updater; do docker pull "$IMAGE:$role-$REVISION"; done
+          docker run --rm --network none --read-only --tmpfs /data:size=1m --tmpfs /tmp:size=8m \
+            "$IMAGE:updater-$REVISION" --self-test
+          docker run --rm --network none --read-only --tmpfs /data:size=1m --tmpfs /tmp:size=8m \
+            --entrypoint python "$IMAGE:relay-$REVISION" -c 'import app.services.drivemby_size_relay'
+          if ! docker buildx imagetools inspect "$IMAGE:release-$REVISION" >/dev/null 2>&1; then
+            docker buildx build --platform linux/amd64 --push --build-arg "MEDIAAUTO_REVISION=$REVISION" \
+              -f deploy/release-catalog.Dockerfile -t "$IMAGE:release-$REVISION" /tmp/mediaauto-release-catalog
+          fi
+      - name: Test real suite handover and Docker restart on disposable runner
+        run: |
+          sudo --preserve-env=GITHUB_ACTIONS python3 tools/suite_integration.py --disposable-ci \
+            --catalog /tmp/mediaauto-release-catalog/release-set.json \
+            --registry-config "$HOME/.docker/config.json" --output /tmp/mediaauto-suite-integration.json
+      - name: Retain isolated acceptance results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: suite-acceptance
+          path: /tmp/mediaauto-suite-integration*
       - name: Publish update pointer
         env:
           IMAGE: ${{ steps.release.outputs.image }}
@@ -91,4 +132,5 @@ jobs:
           current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
           if [ "$current" = "$REVISION" ]; then
             docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:sha-$REVISION"
+            docker buildx imagetools create --tag "$IMAGE:release-latest" "$IMAGE:release-$REVISION"
           fi

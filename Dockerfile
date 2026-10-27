@@ -29,7 +29,8 @@ RUN python tools/release_bundle.py pack /release /release.tar.gz
 FROM python:3.12-slim AS final
 ARG MEDIAAUTO_REVISION=development
 LABEL org.opencontainers.image.source="https://github.com/loochenx/MediaAuto" \
-    org.opencontainers.image.revision="${MEDIAAUTO_REVISION}"
+    org.opencontainers.image.revision="${MEDIAAUTO_REVISION}" \
+    io.mediaauto.role="normal"
 ENV VIRTUAL_ENV=/opt/venv \
     PATH="/opt/venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \

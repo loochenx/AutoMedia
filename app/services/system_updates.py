@@ -39,6 +39,11 @@ class SystemUpdates:
                 raise ValueError("update_heartbeat_missing_timezone")
             age = ((now or datetime.now(timezone.utc)) - envelope.heartbeatAt).total_seconds()
             status = envelope.status.model_copy(deep=True)
+            if envelope.protocol == 1:
+                for component in status.components:
+                    if component.id == "mediaauto":
+                        component.canUpdate = False
+                        component.reason = "自建套件更新需要初始化新版执行器"
             if age < -10 or age > 60:
                 status.available = False
                 status.reason = "更新执行器已离线"

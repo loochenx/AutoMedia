@@ -26,7 +26,7 @@ MediaAuto 原生播放监听接管 `8097`，由私有 Agent 校验文件令牌�
 
 ## 系统更新
 
-管理 → 系统更新可一键更新 MediaAuto 和检查组件版本。Agent 和 PanSou 使用官方 latest 并默认每天自动更新；新增的独立更新控制器负责跨主服务重启完成验证，只有该控制器持有 Docker 权限。原有四个业务服务及 bridge 保持不变，详情见[系统更新](docs/system-updates.md)。
+管理 → 系统更新可一键更新 MediaAuto、大小中继、更新控制器的兼容套件，并检查全部五个组件版本。Agent 和 PanSou 使用官方 latest 并默认每天自动更新；新增的独立更新控制器负责跨主服务重启完成验证，常驻服务中只有该控制器持有 Docker 权限；自身更新由同权限的临时执行器完成，结束后删除。原有四个业务服务及 bridge 保持不变，详情见[系统更新](docs/system-updates.md)。
 
 ## Rex 订阅
 

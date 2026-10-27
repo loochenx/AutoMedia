@@ -1,5 +1,6 @@
 ARG MEDIAAUTO_RUNTIME_IMAGE
 FROM ${MEDIAAUTO_RUNTIME_IMAGE}
+LABEL io.mediaauto.role="relay"
 USER 0:0
 ARG DEBIAN_MIRROR=https://deb.debian.org
 RUN sed -i "s|http://deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \

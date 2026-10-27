@@ -18,7 +18,7 @@ def bridge_at(path):
     (path / "status").mkdir(parents=True)
     (path / "requests").mkdir()
     envelope = {
-        "protocol": 1,
+        "protocol": 2,
         "heartbeatAt": datetime.now(timezone.utc).isoformat(),
         "status": {
             "available": True,
@@ -104,7 +104,7 @@ def test_invalid_status_cannot_create_an_update(unsafe, tmp_path):
     elif unsafe == "too_large":
         path.write_bytes(b"x" * (service.MAX_STATUS_BYTES + 1))
     elif unsafe == "future_protocol":
-        data["protocol"] = 2
+        data["protocol"] = 3
         path.write_text(json.dumps(data))
     else:
         path.write_text("not-json")
@@ -140,3 +140,14 @@ def test_routes_reject_unknown_targets_and_return_durable_request_id(tmp_path):
         assert client.get("/api/v1/system/updates").json()["run"]["id"] == result.json()["requestId"]
         assert client.post("/api/v1/system/updates/check").status_code == 409
     UpdateEnvelope.model_validate_json((service.channel / "status/current.json").read_text())
+
+
+def test_legacy_status_cannot_offer_incomplete_suite_update(tmp_path):
+    service, value = bridge_at(tmp_path/'channel')
+    value['protocol'] = 1
+    value['status']['components'].append({'id':'mediaauto','name':'MediaAuto','currentVersion':'old','source':'legacy','canUpdate':True})
+    (service.channel/'status/current.json').write_text(json.dumps(value))
+    status = service.status()
+    assert status.available
+    assert not next(c for c in status.components if c.id=='mediaauto').canUpdate
+    with pytest.raises(UpdateUnavailable):service.submit('update',['mediaauto'])

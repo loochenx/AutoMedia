@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("一键更新只提交一次，刷新页面后继续显示重启进度", async ({ page }, testInfo) => {
+test("一键更新只提交一次，刷新页面后继续显示控制器交接进度", async ({ page }, testInfo) => {
   let posts = 0;
   let phase: string | null = null;
   const id = "10000000-0000-0000-0000-000000000001";
@@ -12,17 +12,18 @@ test("一键更新只提交一次，刷新页面后继续显示重启进度", as
     else if (pathname === "/api/v1/system/updates/run") {
       posts++;
       expect(route.request().headers()["x-csrf-token"]).toBe("test");
-      expect(route.request().postDataJSON()).toEqual({ services: ["mediaauto", "pansou"] });
-      phase = "restarting";
+      expect(route.request().postDataJSON()).toEqual({ services: ["mediaauto", "pansou", "drivemby-agent", "drivemby-size-relay", "update-controller"] });
+      phase = "handing_over";
       await route.fulfill({ status: 202, json: { requestId: id } });
       return;
     } else if (pathname === "/api/v1/system/updates") body = {
       available: true, automatic: true, intervalHours: 24,
       components: [
         { id: "mediaauto", name: "MediaAuto", currentVersion: "a".repeat(40), latestVersion: "b".repeat(40), source: "ghcr.io/loochenx/mediaauto:latest", canUpdate: true, updateAvailable: true },
-        { id: "pansou", name: "PanSou", currentVersion: "sha256:" + "c".repeat(64), source: "ghcr.io/fish2018/pansou-web:latest", canUpdate: true },
+        { id: "pansou", name: "PanSou", currentVersion: "sha256:" + "c".repeat(64), source: "ghcr.io/fish2018/pansou-web:latest", canUpdate: true, updateAvailable: true },
+        ...["drivemby-agent", "drivemby-size-relay", "update-controller"].map(id => ({ id, name: id, currentVersion: "a".repeat(40), latestVersion: "b".repeat(40), source: "private immutable release", canUpdate: true, updateAvailable: true })),
       ],
-      run: phase ? { id, services: ["mediaauto", "pansou"], phase, startedAt: "2026-10-26T12:00:00Z", message: "服务正在重启" } : null,
+      run: phase ? { id, services: ["mediaauto", "pansou", "drivemby-agent", "drivemby-size-relay", "update-controller"], phase, startedAt: "2026-10-26T12:00:00Z", message: "服务正在重启" } : null,
     };
     await route.fulfill({ json: body });
   });
@@ -31,7 +32,7 @@ test("一键更新只提交一次，刷新页面后继续显示重启进度", as
   await expect(page.getByRole("heading", { name: "已排队" })).toBeVisible();
   await expect(page.getByRole("button", { name: "一键更新" })).toBeDisabled();
   await page.reload();
-  await expect(page.getByRole("heading", { name: "启动服务" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "交接更新控制器" })).toBeVisible();
   await expect(page.getByRole("button", { name: "一键更新" })).toBeDisabled();
   expect(posts).toBe(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

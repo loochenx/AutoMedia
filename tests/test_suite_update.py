@@ -1,0 +1,192 @@
+"""Fencing, crash checkpoints and recovery are real filesystem/lock boundaries."""
+from datetime import datetime, timezone
+import importlib
+import json
+from pathlib import Path
+import subprocess
+import threading
+import time
+from uuid import uuid4
+
+import pytest
+
+from app.contracts.system_updates import UpdateRun, UpdateStep
+
+
+def image(number): return 'sha256:' + str(number) * 64
+
+
+@pytest.fixture
+def suite_modules(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / 'tools'))
+    return importlib.import_module('suite_update'), importlib.import_module('system_update_controller'), importlib.import_module('release_catalog')
+
+
+class Docker:
+    def __init__(self):
+        self.calls = []
+        self.containers = {name: {'Id': name+'-instance', 'Image': image(i), 'State': {'Running': True, 'StartedAt': '2026-10-27T00:00:00Z'},
+                                'Config': {'Image': 'old', 'Labels': {}}, 'HostConfig': {}}
+                           for i, name in enumerate(['mediaauto', 'mediaauto-drivemby-size-relay', 'mediaauto-update-controller', 'mediaauto-drivemby-agent', 'pansou-app'], 1)}
+    def inspect(self, name):
+        if name not in self.containers: raise subprocess.CalledProcessError(1,['docker','inspect'])
+        return self.containers[name]
+    def call(self,*args,**kwargs): self.calls.append(args); return b''
+    def image(self,name): return {'Id':name,'Config':{'Labels':{}}}
+    def compose(self,*args,**kwargs): self.calls.append(('compose',*args))
+
+
+@pytest.fixture
+def prepared(tmp_path, suite_modules):
+    suite, module, catalog_module = suite_modules
+    root, work, media = (tmp_path/name for name in ['root','work','media'])
+    for p in [root,media,work/'channel/status',work/'channel/requests']:p.mkdir(parents=True)
+    (root/'docker-compose.yml').write_text(json.dumps({'services':{'drivemby-size-relay':{'image':'mediaauto-relay:current'},'update-controller':{'image':'mediaauto-updater:current'}}}))
+    docker = Docker();owner = module.Controller(root,work,media,docker=docker)
+    identifier=uuid4(); owner.status.run=UpdateRun(id=identifier,services=list(catalog_module.SUITE),phase='validating',startedAt=datetime.now(timezone.utc),steps=[UpdateStep(service=x) for x in catalog_module.SUITE])
+    runner=suite.SuiteUpdate(owner);runner.batch.mkdir()
+    catalog=catalog_module.Catalog.parse(json.dumps({'schema':1,'protocol':2,'revision':'a'*40,'images':{role:catalog_module.REPOSITORY+'@'+image(i) for i,role in enumerate(catalog_module.ROLES,6)}}).encode())
+    runner.plan={'schema':2,'id':str(identifier),'token':'b'*32,'catalog':catalog.payload(),
+                 'images':dict(zip(catalog_module.ROLES,[image(6),image(7),image(8),image(9)],strict=True)),
+                 'previous':{'mediaauto':image(1),'drivemby-size-relay':image(2),'update-controller':image(3)},
+                 'executorName':catalog_module.catalog_name(runner.batch),'executorImage':image(3),
+                 'selected':list(catalog_module.SUITE),'official':{},'phase':'prepared','committed':False,'restored':False}
+    owner.state['transaction']={'kind':'suite','id':str(identifier),'component':None,'deferred':[]}
+    runner.save()
+    return runner,owner,docker
+
+
+@pytest.mark.parametrize('fault',['token','image','path','selection'])
+def test_malformed_private_plan_cannot_select_arbitrary_resources(prepared,suite_modules,fault):
+    runner,_,_=prepared;suite,_,_=suite_modules
+    if fault=='token':runner.plan['token']='bad'
+    elif fault=='image':runner.plan['images']['updater']='docker.io/arbitrary:latest'
+    elif fault=='path':runner.plan['id']='../other'
+    else:runner.plan['selected']=['unrelated-container']
+    with pytest.raises(ValueError):suite.validate_plan(runner.plan,runner.batch)
+
+
+def test_nested_component_journal_does_not_erase_suite_owner(prepared):
+    runner,owner,_=prepared;owner.suite_mode=True
+    owner.save_transaction({'kind':'agent','switched':True})
+    assert owner.current_transaction()['kind']=='agent'
+    assert owner.state['transaction']['id']==runner.batch.name
+    owner.save_transaction(None)
+    assert owner.state['transaction']['kind']=='suite' and owner.current_transaction() is None
+
+
+def test_component_cleanup_is_deferred_until_suite_commit(prepared):
+    runner,owner,docker=prepared;owner.suite_mode=True
+    child=runner.batch/'main';child.mkdir();(child/'recovery').write_text('required')
+    owner.cleanup(child,[image(1)])
+    assert (child/'recovery').exists()
+    assert owner.state['transaction']['deferred']==[{'batch':str(child),'images':[image(1)]}]
+    assert not docker.calls
+
+
+@pytest.mark.parametrize('phase',['main_started','relay_started','recovering'])
+def test_interrupted_mutation_restores_instead_of_replaying(prepared,monkeypatch,phase):
+    runner,owner,_=prepared;runner.plan['phase']=phase
+    calls=[];monkeypatch.setattr(runner,'recover_bundle',lambda:calls.append('restore'))
+    monkeypatch.setattr(owner,'update_mediaauto',lambda *a,**k:pytest.fail('must not migrate twice'))
+    runner.run_stages();assert calls==['restore']
+
+
+def test_stale_or_wrong_instance_ack_is_not_health(prepared,monkeypatch):
+    runner,_,docker=prepared
+    current=docker.inspect('mediaauto-update-controller')
+    runner.plan.update(nextImage=current['Image'],expectedContainer=current['Id'])
+    (runner.batch/'owner-ack.json').write_text(json.dumps({'id':current['Id'],'image':current['Image'],'token':runner.plan['token'],'started':'old-process'}))
+    clock=iter([0,0,121]);monkeypatch.setattr('suite_update.time.monotonic',lambda:next(clock))
+    monkeypatch.setattr('suite_update.time.sleep',lambda _:None)
+    with pytest.raises(RuntimeError,match='ack_timeout'):runner.wait_ack('owner-ack.json')
+    assert not runner.plan['committed']
+
+
+def test_candidate_cannot_write_until_both_owner_and_release_fences_transfer(prepared,suite_modules):
+    import fcntl
+    runner,owner,docker=prepared;suite,_,_=suite_modules
+    current=docker.inspect('mediaauto-update-controller')
+    runner.plan.update(phase='awaiting_owner',nextImage=current['Image'],expectedContainer=current['Id'])
+    runner.save()
+    controller_lock=(owner.private/'.controller.lock').open('a');fcntl.flock(controller_lock,fcntl.LOCK_EX)
+    release_lock=(owner.root/'.release.lock').open('a');fcntl.flock(release_lock,fcntl.LOCK_EX)
+    writes=[]
+    def heartbeat():
+        if not owner.passive.is_set():writes.append('public')
+    owner.heartbeat=heartbeat
+    result=[];errors=[]
+    def candidate():
+        try:result.append(suite.SuiteUpdate(owner).candidate_gate(runner.batch.name,runner.plan['token']))
+        except BaseException as error:errors.append(error)
+    thread=threading.Thread(target=candidate,daemon=True);thread.start()
+    try:
+        deadline=time.monotonic()+5
+        while not (runner.batch/'candidate-ready.json').exists() and time.monotonic()<deadline:time.sleep(.01)
+        assert (runner.batch/'candidate-ready.json').exists() and not (runner.batch/'owner-ack.json').exists()
+        assert not writes
+        controller_lock.close()
+        while not (runner.batch/'owner-ack.json').exists() and time.monotonic()<deadline:time.sleep(.01)
+        assert (runner.batch/'owner-ack.json').exists() and not result
+        runner.plan['committed']=True
+        (runner.batch/'plan.json').write_text(json.dumps(runner.plan))
+        time.sleep(.6);assert not result and not writes
+        release_lock.close();thread.join(3)
+        assert not thread.is_alive() and not errors and result
+        assert not owner.passive.is_set()
+    finally:
+        controller_lock.close();release_lock.close()
+        for lock in result:lock.close()
+
+
+def test_committed_restart_only_finishes_remaining_steps(prepared,monkeypatch):
+    runner,owner,_=prepared;runner.plan['committed']=True;runner.plan['phase']='committed';runner.save()
+    calls=[];monkeypatch.setattr(runner,'finish_remaining',lambda:calls.append('continue'))
+    monkeypatch.setattr(runner,'recover_bundle',lambda:pytest.fail('committed suite cannot roll back'))
+    runner.resume_committed();assert calls==['continue'] and owner.suite_mode
+
+
+def test_cleanup_refuses_an_executor_owned_by_another_batch(prepared):
+    runner,_,docker=prepared
+    docker.containers[runner.plan['executorName']]={'Config':{'Labels':{'mediaauto.update.executor':'other'}}}
+    with pytest.raises(RuntimeError,match='owner_mismatch'):runner.remove_executor()
+    assert not docker.calls
+
+
+def test_docker_capture_is_bounded_and_reaps_oversize_producer(tmp_path,suite_modules,monkeypatch):
+    import os
+    import sys
+    _,module,_=suite_modules
+    executable=tmp_path/'docker';executable.write_text('#!'+sys.executable+'\nimport sys\nsys.stdout.buffer.write(b"x"*200000)\n');executable.chmod(0o755)
+    monkeypatch.setenv('PATH',str(tmp_path)+os.pathsep+os.environ['PATH'])
+    docker=module.Docker(tmp_path,tmp_path/'log')
+    with pytest.raises(ValueError,match='oversize'):docker.call('inspect','unused',capture=True,max_bytes=1024,timeout=3)
+
+
+def test_current_suite_version_comes_from_installed_set_not_latest(prepared,suite_modules,monkeypatch):
+    runner,owner,docker=prepared;_,module,catalog_module=suite_modules
+    catalog=catalog_module.Catalog.parse(json.dumps(runner.plan['catalog']).encode())
+    previous={**runner.plan['catalog'],'revision':'c'*40}
+    (owner.private/'installed-release.json').write_text(json.dumps({'catalog':previous,'images':{'normal':image(1),'relay':image(2),'updater':image(3)}}))
+    monkeypatch.setattr(module,'load_catalog',lambda *a,**k:catalog)
+    original=docker.call
+    monkeypatch.setattr(docker,'call',lambda *a,**k: b'{"schemaVersion":2}' if a[:2]==('manifest','inspect') else original(*a,**k))
+    owner.refresh(pull=True)
+    assert owner.status.targetVersion=='a'*40 and owner.status.suiteVersion=='c'*40
+    assert all(c.canUpdate and c.updateAvailable for c in owner.status.components if c.id in catalog_module.SUITE)
+
+
+def test_missing_member_stays_disabled_after_refresh_and_owner_restart(prepared,suite_modules,monkeypatch):
+    runner,owner,docker=prepared;_,module,catalog_module=suite_modules
+    catalog=catalog_module.Catalog.parse(json.dumps(runner.plan['catalog']).encode())
+    monkeypatch.setattr(module,'load_catalog',lambda *a,**k:catalog)
+    original=docker.call
+    def call(*args,**kwargs):
+        if args[:2]==('manifest','inspect'):raise subprocess.CalledProcessError(1,['docker'])
+        return original(*args,**kwargs)
+    monkeypatch.setattr(docker,'call',call)
+    owner.refresh(pull=True);owner.refresh(pull=False)
+    assert all(not c.canUpdate and c.reason for c in owner.status.components if c.id in catalog_module.SUITE)
+    restarted=module.Controller(owner.root,owner.work,owner.media,docker=docker)
+    restarted.refresh(pull=False)
+    assert all(not c.canUpdate for c in restarted.status.components if c.id in catalog_module.SUITE)

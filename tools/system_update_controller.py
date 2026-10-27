@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import subprocess
 import threading
@@ -21,18 +22,20 @@ from uuid import uuid4
 
 from app.contracts.system_updates import (
     ACTIVE_UPDATE_PHASES, SystemUpdateStatus, UpdateComponent, UpdateEnvelope,
-    UpdateRequest, UpdateRun,
+    UpdateRequest, UpdateRun, UpdateStep,
 )
 from app.update_channel import read_channel_file
-from nas_release import Release, ReleaseBusy, prepare, validate_image_role
+from nas_release import Release, ReleaseBusy, prepare
 from release_bundle import unpack
+from release_catalog import Catalog, SUITE, ROLE_SERVICE, load_catalog
 from agent_group import AGENT_IMAGE, AGENT_NAME, RELAY_NAME, AgentGroup, official_layout, validate_official_image
 
 PANSOU_IMAGE = "ghcr.io/fish2018/pansou-web:latest"
 RELEASE_IMAGE = "ghcr.io/loochenx/mediaauto"
 NAMES = {"mediaauto": "mediaauto", "pansou": "pansou-app",
          "drivemby-agent": "mediaauto-drivemby-agent",
-         "drivemby-size-relay": "mediaauto-drivemby-size-relay"}
+         "drivemby-size-relay": "mediaauto-drivemby-size-relay",
+         "update-controller": "mediaauto-update-controller"}
 
 
 def now():
@@ -61,9 +64,34 @@ class Docker:
     def __init__(self, root: Path, log: Path):
         self.root, self.log = root, log
 
-    def call(self, *args, capture=False, timeout=1800):
+    def call(self, *args, capture=False, timeout=1800, max_bytes=None):
         # Never include Docker stderr in the public status: it may expose env.
         with self.log.open("ab") as output:
+            if capture and max_bytes is not None:
+                process = subprocess.Popen(["docker", *map(str, args)], stdout=subprocess.PIPE, stderr=output)
+                result_bytes = bytearray()
+                deadline = time.monotonic() + timeout
+                try:
+                    while True:
+                        if time.monotonic() >= deadline:
+                            raise subprocess.TimeoutExpired(process.args, timeout)
+                        if not select.select([process.stdout], [], [], .1)[0]:
+                            continue
+                        chunk = os.read(process.stdout.fileno(), min(65536, max_bytes + 1 - len(result_bytes)))
+                        if not chunk:
+                            break
+                        result_bytes.extend(chunk)
+                        if len(result_bytes) > max_bytes:
+                            raise ValueError("docker_output_oversize")
+                    code = process.wait(timeout=max(.1, deadline-time.monotonic()))
+                    if code:
+                        raise subprocess.CalledProcessError(code, process.args)
+                    return bytes(result_bytes)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait()
+                    process.stdout.close()
             result = subprocess.run(["docker", *map(str, args)], stdout=subprocess.PIPE if capture else output,
                                     stderr=output, timeout=timeout, check=True)
         return result.stdout if capture else None
@@ -109,8 +137,21 @@ class Controller:
             self.state = json.loads(self.state_path.read_text())
             self.status = SystemUpdateStatus.model_validate(self.state["status"])
         self.stop = threading.Event()
+        self.passive = threading.Event()
+        self.instance_health = False
+        self.suite_mode = False
+        self.catalog = None
+        self.catalog_error = None
+        snapshot = self.state.get('catalogSnapshot')
+        if snapshot:
+            self.catalog_error = snapshot.get('error')
+            if snapshot.get('catalog'):
+                self.catalog = Catalog.parse(json.dumps(snapshot['catalog']).encode())
+        self.last_recovery = False
 
     def persist(self):
+        if self.passive.is_set():
+            return
         with self.guard:
             self.state["status"] = self.status.model_dump(mode="json")
             atomic_json(self.state_path, self.state)
@@ -118,6 +159,10 @@ class Controller:
 
     def heartbeat(self):
         with self.guard:
+            if self.instance_health:
+                atomic_json(Path('/tmp/updater-health.json'), {'pid': os.getpid(), 'container': os.environ.get('HOSTNAME'), 'heartbeat': now().isoformat()})
+            if self.passive.is_set():
+                return
             envelope = UpdateEnvelope(heartbeatAt=now(), status=self.status)
             atomic_json(self.channel / "status/current.json", envelope.model_dump(mode="json"), mode=0o644)
 
@@ -139,34 +184,79 @@ class Controller:
 
     def refresh(self, *, pull):
         components = []
+        catalog = self.catalog
+        catalog_error = self.catalog_error
+        try:
+            if not pull and catalog is None and catalog_error:
+                raise ValueError('catalog_previously_unavailable')
+            if pull or catalog is None:
+                catalog = load_catalog(self.docker, pull=pull)
+                if pull:
+                    for reference in catalog.images.values():
+                        manifest = json.loads(self.docker.call('manifest', 'inspect', reference, capture=True, timeout=30))
+                        if manifest.get('schemaVersion') != 2:
+                            raise ValueError('release_image_manifest_missing')
+                self.catalog = catalog
+                self.catalog_error = catalog_error = None
+                self.state['catalogSnapshot'] = {'catalog': catalog.payload(), 'error': None}
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+            catalog = None
+            self.catalog = None
+            catalog_error = "自建套件发布目录不可用、缺失或协议不兼容"
+            self.catalog_error = catalog_error
+            self.state['catalogSnapshot'] = {'catalog': None, 'error': catalog_error}
+        suite_matches = []
+        actual_suite = {}
         for service, name in NAMES.items():
             current = self.docker.inspect(name)
             image = current["Image"]
             metadata = self.docker.image(image)
             revision = (metadata["Config"].get("Labels") or {}).get("org.opencontainers.image.revision")
-            item = UpdateComponent(id=service, name={"mediaauto": "MediaAuto", "pansou": "PanSou", "drivemby-agent": "Drivemby Agent", "drivemby-size-relay": "大小中继"}[service],
-                                   currentVersion=(revision or image)[:160], source=current["Config"]["Image"][:256])
-            if service in {"mediaauto", "pansou", "drivemby-agent"}:
-                source = f"{RELEASE_IMAGE}:latest" if service == "mediaauto" else AGENT_IMAGE if service == "drivemby-agent" else PANSOU_IMAGE
+            names = {"mediaauto": "MediaAuto", "pansou": "PanSou", "drivemby-agent": "Drivemby Agent", "drivemby-size-relay": "大小中继", "update-controller": "更新控制器"}
+            item = UpdateComponent(id=service, name=names[service], currentVersion=(revision or image)[:160], source=current["Config"]["Image"][:256])
+            if service in SUITE:
+                actual_suite[service] = image
+                item.reason = catalog_error
+                if catalog:
+                    role = next(role for role, name in ROLE_SERVICE.items() if name == service)
+                    item.source = catalog.images[role]
+                    item.latestVersion = catalog.revision
+                    # Local immutable reference comparison detects partial installations.
+                    try:
+                        matches = self.docker.image(catalog.images[role])["Id"] == image
+                    except (OSError, subprocess.SubprocessError, KeyError):
+                        matches = False
+                    suite_matches.append(matches)
+                    item.updateAvailable = not matches
+                    item.canUpdate = True
+            else:
+                source = AGENT_IMAGE if service == "drivemby-agent" else PANSOU_IMAGE
                 item.source = source
-                item.automatic = service in {"pansou", "drivemby-agent"} and self.status.automatic
+                item.automatic = self.status.automatic
                 try:
                     if pull:
                         self.docker.call("pull", source)
                     latest = self.docker.image(source)
                     item.latestVersion = ((latest["Config"].get("Labels") or {}).get("org.opencontainers.image.revision") or latest["Id"])[:160]
                     item.updateAvailable = latest["Id"] != image
-                    item.canUpdate = (service == "pansou" or (service == "drivemby-agent" and official_layout(self.docker))
-                                      or (service == "mediaauto" and bool(re.fullmatch(r"[a-f0-9]{40}", item.latestVersion))))
+                    item.canUpdate = service == "pansou" or official_layout(self.docker)
                     if not item.canUpdate:
-                        item.reason = "需先完成官方 Agent 与独立网络适配迁移" if service == "drivemby-agent" else "发布镜像缺少有效版本标识"
+                        item.reason = "需先完成官方 Agent 与独立网络适配迁移"
                 except (OSError, subprocess.SubprocessError, ValueError, KeyError):
                     item.reason = "无法读取发布源，请检查网络及私有镜像拉取权限"
-            else:
-                item.reason = "本地构建的适配镜像，随专项发布验证后升级"
             components.append(item)
         with self.guard:
             self.status.components = components
+            self.status.targetVersion = catalog.revision if catalog else None
+            self.status.suiteVersion = catalog.revision if catalog and len(suite_matches) == 3 and all(suite_matches) else None
+            if self.status.suiteVersion is None:
+                try:
+                    installed = json.loads((self.private / 'installed-release.json').read_bytes())
+                    previous = Catalog.parse(json.dumps(installed['catalog']).encode())
+                    if all(actual_suite[service] == installed['images'][role] for role, service in ROLE_SERVICE.items()):
+                        self.status.suiteVersion = previous.revision
+                except (OSError, ValueError, KeyError):
+                    pass
             if pull:
                 self.status.checkedAt = now()
             self.persist()
@@ -185,11 +275,22 @@ class Controller:
                     raise RuntimeError("idle_timeout") from None
                 time.sleep(5)
 
+    def current_transaction(self):
+        transaction = self.state.get("transaction")
+        return transaction.get("component") if self.suite_mode and transaction and transaction.get("kind") == "suite" else transaction
+
     def save_transaction(self, transaction):
-        self.state["transaction"] = transaction
+        if self.suite_mode and (self.state.get("transaction") or {}).get("kind") == "suite":
+            self.state["transaction"]["component"] = transaction
+        else:
+            self.state["transaction"] = transaction
         self.persist()
 
     def cleanup(self, batch: Path, images):
+        if self.suite_mode:
+            self.state["transaction"].setdefault("deferred", []).append({"batch": str(batch), "images": list(images)})
+            self.save_transaction(None)
+            return
         self.phase("cleaning", "验收通过，清理本次临时备份和不再使用的镜像")
         # Only images recorded by this operation; no global prune, no volumes.
         for image in set(images):
@@ -202,10 +303,11 @@ class Controller:
         shutil.rmtree(batch)
         self.save_transaction(None)
 
-    def update_pansou(self, batch):
+    def update_pansou(self, batch, pinned=None):
         self.phase("pulling", "下载 PanSou 官方最新镜像")
-        self.docker.call("pull", PANSOU_IMAGE)
-        candidate = self.docker.image(PANSOU_IMAGE)["Id"]
+        if pinned is None:
+            self.docker.call("pull", PANSOU_IMAGE)
+        candidate = pinned or self.docker.image(PANSOU_IMAGE)["Id"]
         previous = self.docker.inspect(NAMES["pansou"])["Image"]
         if candidate == previous:
             return
@@ -224,19 +326,20 @@ class Controller:
             self.docker.ready("pansou-app")
             if self.docker.inspect("pansou-app")["Image"] != candidate:
                 raise RuntimeError("pansou_image_changed")
-            self.state["transaction"]["verified"] = True
+            self.current_transaction()["verified"] = True
             self.persist()
         except BaseException:
             self.recover_transaction(batch)
             raise
         self.cleanup(batch, [previous])
 
-    def update_agent(self, batch):
+    def update_agent(self, batch, pinned=None):
         if not official_layout(self.docker):
             raise RuntimeError("official_agent_migration_required")
         self.phase("pulling", "下载官方 Agent 最新镜像")
-        self.docker.call("pull", AGENT_IMAGE)
-        candidate = self.docker.image(AGENT_IMAGE)["Id"]
+        if pinned is None:
+            self.docker.call("pull", AGENT_IMAGE)
+        candidate = pinned or self.docker.image(AGENT_IMAGE)["Id"]
         validate_official_image(self.docker.image(candidate))
         previous = self.docker.inspect(AGENT_NAME)["Image"]
         if previous == candidate:
@@ -252,34 +355,20 @@ class Controller:
             self.phase("validating", "在隔离副本中验证官方 Agent 和现有身份")
             group.probe(candidate, batch, expected)
             self.wait_idle()
-            self.state["transaction"]["switched"] = True
+            self.current_transaction()["switched"] = True
             self.persist()
             self.phase("restarting", "更新官方 Agent，并重建共享网络的大小中继")
             group.switch(candidate, relay, expected, batch / "candidate.json")
-            self.state["transaction"]["verified"] = True
+            self.current_transaction()["verified"] = True
             self.persist()
         except BaseException:
             self.recover_transaction(batch)
             raise
         self.cleanup(batch, [previous])
 
-    def update_mediaauto(self, batch):
+    def update_mediaauto(self, batch, pinned):
         self.phase("pulling", "下载同一版本的正式镜像和兼容暂停镜像")
-        self.docker.call("pull", f"{RELEASE_IMAGE}:latest")
-        pointer = self.docker.image(f"{RELEASE_IMAGE}:latest")
-        revision = (pointer["Config"].get("Labels") or {}).get("org.opencontainers.image.revision", "")
-        if not re.fullmatch(r"[a-f0-9]{40}", revision):
-            raise RuntimeError("release_revision_invalid")
-        candidate, hold = f"{RELEASE_IMAGE}:sha-{revision}", f"{RELEASE_IMAGE}:hold-{revision}"
-        for image, paused in ((candidate, False), (hold, True)):
-            self.docker.call("pull", image)
-            metadata = self.docker.image(image)
-            if (metadata["Config"].get("Labels") or {}).get("org.opencontainers.image.revision") != revision:
-                raise RuntimeError("release_pair_mismatch")
-            validate_image_role(metadata, hold=paused)
-        candidate_id, hold_id = self.docker.image(candidate)["Id"], self.docker.image(hold)["Id"]
-        if candidate_id != pointer["Id"]:
-            raise RuntimeError("release_pointer_changed")
+        candidate_id, hold_id = pinned["normal"], pinned["hold"]
         if self.docker.inspect("mediaauto")["Image"] == candidate_id:
             return
         self.phase("validating", "校验发布包，保留当前部署配置和私有环境")
@@ -326,7 +415,7 @@ class Controller:
                     self.phase("backing_up", "在途作业已结束，重新验证本次更新")
             self.phase("updating", "迁移当前数据，切换正式镜像并验证就绪")
             release.switch()
-            self.state["transaction"]["verified"] = True
+            self.current_transaction()["verified"] = True
             self.persist()
         except BaseException:
             self.recover_transaction(batch)
@@ -334,7 +423,7 @@ class Controller:
         self.cleanup(batch, [control["base_image"], hold_id])
 
     def recover_transaction(self, batch):
-        transaction = self.state.get("transaction")
+        transaction = self.current_transaction()
         if not transaction or transaction.get("verified"):
             return
         self.phase("restarting", "更新未完成，恢复服务并保留当前数据和故障现场")
@@ -356,10 +445,14 @@ class Controller:
             state = json.loads(release.state_path.read_text())
             if state.get("switch_started") or (state.get("backup_started") and not state.get("verified")):
                 release.recover()
-        self.state["transaction"] = None
-        self.persist()
+        self.last_recovery = True
+        self.save_transaction(None)
 
     def recover_interrupted(self):
+        if self.state.get("transaction") and self.state["transaction"].get("kind") == "suite":
+            from suite_update import SuiteUpdate
+            SuiteUpdate(self).resume_committed()
+            return
         run = self.status.run
         if not run or (run.phase not in ACTIVE_UPDATE_PHASES and not self.state.get("transaction")):
             return
@@ -413,17 +506,31 @@ class Controller:
                         allowed = {item.id for item in self.status.components if item.canUpdate}
                         if not request.services or len(set(request.services)) != len(request.services) or not set(request.services) <= allowed:
                             raise ValueError("unavailable_update_target")
-                        for service in request.services:
+                        selected = list(request.services)
+                        if set(selected) & set(SUITE):
+                            from suite_update import SuiteUpdate, Delegated
+                            selected = [*SUITE, *[name for name in selected if name not in SUITE]]
+                            self.status.run.services = selected
+                            self.status.run.steps = [UpdateStep(service=name) for name in selected]
+                            SuiteUpdate(self).delegate(selected)
+                            raise Delegated()
+                        pinned_official = {service: self.docker.image(AGENT_IMAGE if service == 'drivemby-agent' else PANSOU_IMAGE)['Id'] for service in selected}
+                        for service in selected:
                             batch = self.private / str(request.id)
                             batch.mkdir(mode=0o700, exist_ok=False)
-                            {"mediaauto": self.update_mediaauto, "pansou": self.update_pansou, "drivemby-agent": self.update_agent}[service](batch)
+                            {"pansou": self.update_pansou, "drivemby-agent": self.update_agent}[service](batch, pinned=pinned_official[service])
                             if batch.exists() and not self.state.get("transaction"):
                                 shutil.rmtree(batch)
                         self.refresh(pull=False)
                     elif request.services or request.automatic is not None:
                         raise ValueError("invalid_check_request")
                 self.finish(True, "更新完成并通过验收" if request.operation == "update" else "版本检查完成" if request.operation == "check" else "自动更新设置已保存")
-        except Exception:
+        except BaseException as error:
+            from suite_update import Delegated
+            if isinstance(error, Delegated):
+                return
+            if not isinstance(error, Exception):
+                raise
             # The private log retains diagnostics; never leak credentials via API.
             import traceback
             with (self.private / "controller.log").open("a") as log:
@@ -457,21 +564,27 @@ class Controller:
         request_path.unlink(missing_ok=True)
         return True
 
-    def serve(self):
-        # A second owner must not overwrite this process's journal or heartbeat.
-        owner = (self.private / ".controller.lock").open("a")
-        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        self.recover_interrupted()
-        self.heartbeat()
-
+    def serve(self, candidate=None, token=None):
+        self.instance_health = True
+        from suite_update import SuiteUpdate
+        inherited = SuiteUpdate(self).candidate_gate(candidate, token)
+        owner = inherited or (self.private / ".controller.lock").open("a")
+        if inherited is None:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
         def beat():
             while not self.stop.wait(10):
                 self.heartbeat()
-
         thread = threading.Thread(target=beat, daemon=True)
         thread.start()
         try:
+            self.recover_interrupted()
+            self.heartbeat()
             while not self.stop.is_set():
+                if self.passive.is_set():
+                    fcntl.flock(owner, fcntl.LOCK_UN)
+                    while not self.stop.wait(5):
+                        self.heartbeat()
+                    break
                 if not self.status.available:
                     self.stop.wait(5)
                     continue
@@ -498,8 +611,23 @@ def main():
     parser.add_argument("--root", type=Path, default=Path("/vol1/1000/Docker/mediaauto"))
     parser.add_argument("--work", type=Path, default=Path("/vol1/1000/Docker/mediaauto-updates"))
     parser.add_argument("--media", type=Path, default=Path("/vol1/1000/Media"))
+    parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--executor")
+    parser.add_argument("--candidate")
+    parser.add_argument("--token")
     args = parser.parse_args()
-    Controller(args.root, args.work, args.media).serve()
+    if args.self_test:
+        from release_catalog import Catalog
+        from suite_update import validate_plan
+        assert Catalog and validate_plan and UpdateEnvelope.model_fields["protocol"].default == 2
+        print("updater protocol 2 self-test passed")
+        return
+    controller = Controller(args.root, args.work, args.media)
+    if args.executor:
+        from suite_update import SuiteUpdate
+        SuiteUpdate(controller, args.executor).execute(args.token)
+    else:
+        controller.serve(args.candidate, args.token)
 
 
 if __name__ == "__main__":

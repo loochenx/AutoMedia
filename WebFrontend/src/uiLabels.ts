@@ -429,10 +429,17 @@ export function strmOrphanReasonLabel(value?: string | null): string {
 const UPDATE_PHASE_LABELS: Record<string, string> = {
   idle: "尚未更新", queued: "已排队", checking: "检查版本", pulling: "下载更新",
   waiting_idle: "等待当前任务完成", backing_up: "准备更新", validating: "验证更新",
-  updating: "更新服务", restarting: "启动服务", cleaning: "清理临时文件",
+  updating: "更新服务", restarting: "启动服务", handing_over: "交接更新控制器", recovering: "恢复服务", cleaning: "清理临时文件",
   succeeded: "更新完成", failed: "更新失败",
 };
 
 export function updatePhaseLabel(value: string): string {
   return UPDATE_PHASE_LABELS[value] || value;
+}
+export function updateComponentLabel(value: string): string {
+  return ({ mediaauto: "MediaAuto", "drivemby-size-relay": "大小中继", "update-controller": "更新控制器", "drivemby-agent": "官方 Agent", pansou: "PanSou" } as Record<string, string>)[value] || value;
+}
+
+export function updateStepLabel(value: string): string {
+  return ({ pending: "待执行", running: "执行中", succeeded: "已完成", failed: "失败", recovered: "已恢复原版本", skipped: "已跳过" } as Record<string, string>)[value] || value;
 }

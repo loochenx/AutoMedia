@@ -45,3 +45,20 @@ describe("系统更新", () => {
     expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
   });
 });
+
+it("显示五组件、控制器交接和分项结果，阻止重复更新", async () => {
+  mount({ ...base, targetVersion: "release-2", suiteVersion: "release-1", components: [
+    ...base.components,
+    ...["mediaauto", "drivemby-size-relay", "update-controller", "drivemby-agent"].map(id => ({ id, name: id, currentVersion: "old", latestVersion: "new", source: "private release", canUpdate: true, updateAvailable: true })),
+  ], run: { id: "10000000-0000-0000-0000-000000000001", phase: "handing_over", services: ["mediaauto", "drivemby-size-relay", "update-controller"], startedAt: base.checkedAt, message: "等待新实例接管", steps: [{ service: "mediaauto", state: "succeeded" }, { service: "update-controller", state: "running" }] } });
+  expect(await screen.findByRole("heading", { name: "交接更新控制器" })).toBeInTheDocument();
+  expect(screen.getByText("更新控制器：执行中")).toBeInTheDocument();
+  expect(screen.getByText("MediaAuto：已完成")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+});
+
+it("没有新版本时不提交无效更新", async () => {
+  mount({ ...base, components: base.components.map(component => ({ ...component, updateAvailable: false })) });
+  await screen.findByText("组件版本");
+  expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+});

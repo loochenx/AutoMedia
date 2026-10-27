@@ -1,0 +1,120 @@
+"""Bounded immutable release sets. No application config or credential imports."""
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+from uuid import uuid4
+
+REPOSITORY = 'ghcr.io/loochenx/mediaauto'
+SUITE = ('mediaauto', 'drivemby-size-relay', 'update-controller')
+ROLES = ('normal', 'hold', 'relay', 'updater')
+ROLE_SERVICE = {'normal': 'mediaauto', 'relay': 'drivemby-size-relay', 'updater': 'update-controller'}
+IMAGE_ID = re.compile(r'sha256:[a-f0-9]{64}')
+
+
+@dataclass(frozen=True)
+class Catalog:
+    revision: str
+    images: dict[str, str]
+    protocol: int = 2
+
+    @classmethod
+    def parse(cls, raw: bytes) -> Catalog:
+        if len(raw) > 65536:
+            raise ValueError('catalog_oversize')
+        value = json.loads(raw)
+        if (not isinstance(value, dict) or set(value) != {'schema', 'revision', 'protocol', 'images'}
+                or type(value['schema']) is not int or value['schema'] != 1 or value['protocol'] != 2
+                or not isinstance(value['revision'], str) or not re.fullmatch(r'[a-f0-9]{40}', value['revision'])
+                or not isinstance(value['images'], dict) or set(value['images']) != set(ROLES)):
+            raise ValueError('catalog_contract_invalid')
+        for reference in value['images'].values():
+            if not isinstance(reference, str) or not re.fullmatch(re.escape(REPOSITORY) + r'@sha256:[a-f0-9]{64}', reference):
+                raise ValueError('catalog_image_not_allowed')
+        return cls(value['revision'], value['images'])
+
+    def payload(self) -> dict:
+        return {'schema': 1, 'revision': self.revision, 'protocol': self.protocol, 'images': self.images}
+
+    def validate_image(self, role: str, metadata: dict) -> None:
+        config = metadata['Config']
+        labels = config.get('Labels') or {}
+        if (not IMAGE_ID.fullmatch(metadata['Id']) or labels.get('org.opencontainers.image.revision') != self.revision
+                or labels.get('io.mediaauto.role') != role or metadata.get('Os') != 'linux'
+                or metadata.get('Architecture') != 'amd64'):
+            raise ValueError('release_image_contract_invalid')
+        entry = config.get('Entrypoint') or []
+        if role == 'relay' and entry != ['/usr/local/sbin/mediaauto-relay-init.sh', 'python', '-m', 'app.services.drivemby_size_relay']:
+            raise ValueError('release_relay_entrypoint_invalid')
+        if role == 'updater' and entry != ['python', '/controller/system_update_controller.py']:
+            raise ValueError('release_updater_entrypoint_invalid')
+
+
+def load_catalog(docker, *, pull: bool) -> Catalog:
+    source = os.environ.get('MEDIAAUTO_RELEASE_CATALOG', REPOSITORY + ':release-latest')
+    if not re.fullmatch(re.escape(REPOSITORY) + r':(?:release-latest|release-[a-f0-9]{40})', source):
+        raise ValueError('release_catalog_source_invalid')
+    if pull:
+        docker.call('pull', source)
+    metadata = docker.image(source)
+    if (metadata['Config'].get('Labels') or {}).get('io.mediaauto.role') != 'catalog':
+        raise ValueError('release_catalog_role_invalid')
+    # Never start this scratch image; cp returns only the bounded catalog file.
+    name = 'mediaauto-release-catalog-' + uuid4().hex
+    try:
+        docker.call('create', '--name', name, '--label', 'mediaauto.catalog=1', '--network', 'none',
+                    '--entrypoint', '/not-executed', metadata['Id'])
+        raw = docker.call('cp', name + ':/release-set.json', '-', capture=True, max_bytes=131072)
+        import io
+        import tarfile
+        with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
+            members = archive.getmembers()
+            if len(members) != 1 or not members[0].isfile() or members[0].size > 65536:
+                raise ValueError('catalog_file_invalid')
+            stream = archive.extractfile(members[0])
+            assert stream is not None
+            result = Catalog.parse(stream.read(65537))
+        if (metadata['Config'].get('Labels') or {}).get('org.opencontainers.image.revision') != result.revision:
+            raise ValueError('catalog_revision_mismatch')
+        return result
+    finally:
+        docker.call('rm', name)
+
+
+def freeze_images(docker, catalog: Catalog) -> dict:
+    frozen = {}
+    for role, reference in catalog.images.items():
+        docker.call('pull', reference)
+        metadata = docker.image(reference)
+        catalog.validate_image(role, metadata)
+        frozen[role] = metadata['Id']
+    from nas_release import validate_image_role
+    validate_image_role(docker.image(frozen['normal']), hold=False)
+    validate_image_role(docker.image(frozen['hold']), hold=True)
+    return frozen
+
+
+def catalog_name(batch: Path) -> str:
+    return 'mediaauto-update-executor-' + hashlib.sha256(str(batch).encode()).hexdigest()[:24]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--revision', required=True)
+    for role in ROLES:
+        parser.add_argument('--' + role, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    value = {'schema': 1, 'protocol': 2, 'revision': args.revision,
+             'images': {role: REPOSITORY + '@' + getattr(args, role) for role in ROLES}}
+    catalog = Catalog.parse(json.dumps(value).encode())
+    args.output.write_text(json.dumps(catalog.payload(), sort_keys=True))
+
+
+if __name__ == '__main__':
+    main()

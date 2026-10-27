@@ -1,0 +1,588 @@
+"""Durable suite transactions and fenced Docker-controller handover.
+
+Only the fixed deployment and immutable release catalog can select images.
+The executor survives replacement of the controller that launched it.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import fcntl
+import json
+import hashlib
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import threading
+import time
+from uuid import UUID, uuid4
+
+from app.contracts.system_updates import SystemUpdateStatus, UpdateStep
+from agent_group import AGENT_NAME, RELAY_NAME, AgentGroup
+from nas_release import Release
+from release_catalog import Catalog, IMAGE_ID, ROLE_SERVICE, SUITE, catalog_name, freeze_images
+from suite_probe import cleanup_probes, probe_suite
+
+CONTROLLER = 'mediaauto-update-controller'
+NAMES = {'mediaauto': 'mediaauto', 'drivemby-size-relay': RELAY_NAME, 'update-controller': CONTROLLER}
+
+
+class Delegated(BaseException):
+    """The daemon must yield ownership, not mark the accepted request complete."""
+
+
+def validate_plan(plan: dict, batch: Path):
+    if (plan.get('schema') != 2 or str(UUID(plan['id'])) != batch.name
+            or not re.fullmatch(r'[a-f0-9]{32}', plan.get('token', ''))
+            or set(plan.get('images', {})) != {'normal', 'hold', 'relay', 'updater'}
+            or set(plan.get('previous', {})) != set(SUITE)):
+        raise ValueError('suite_plan_invalid')
+    Catalog.parse(json.dumps(plan['catalog']).encode())
+    for value in [*plan['images'].values(), *plan['previous'].values(), plan['executorImage']]:
+        if not IMAGE_ID.fullmatch(value):
+            raise ValueError('suite_image_invalid')
+    if plan['executorName'] != catalog_name(batch):
+        raise ValueError('suite_executor_name_invalid')
+    if not set(plan['selected']) <= {*SUITE, 'pansou', 'drivemby-agent'}:
+        raise ValueError('suite_selection_invalid')
+    return plan
+
+
+class SuiteUpdate:
+    def __init__(self, owner, identifier=None):
+        self.owner = owner
+        identifier = identifier or (str(owner.status.run.id) if owner.status.run else None)
+        self.batch = owner.private / str(UUID(identifier)) if identifier else None
+        self.plan = None
+        self.owner_lock = None
+        self.beat_stop = threading.Event()
+        self.beat_thread = None
+
+    def save(self):
+        from system_update_controller import atomic_json
+        validate_plan(self.plan, self.batch)
+        atomic_json(self.batch / 'plan.json', self.plan)
+        self.owner.persist()
+
+    def load(self):
+        raw = (self.batch / 'plan.json').read_bytes()
+        if len(raw) > 131072:
+            raise ValueError('suite_plan_oversize')
+        self.plan = validate_plan(json.loads(raw), self.batch)
+        return self.plan
+
+    def step(self, service, state, message=''):
+        for step in self.owner.status.run.steps:
+            if step.service == service:
+                step.state, step.message = state, message
+        self.owner.persist()
+
+    def start_beat(self):
+        def beat():
+            while not self.beat_stop.wait(10):
+                self.owner.heartbeat()
+        self.beat_thread = threading.Thread(target=beat, daemon=True)
+        self.beat_thread.start()
+
+    def pause_writes(self):
+        self.beat_stop.set()
+        if self.beat_thread:
+            self.beat_thread.join(timeout=15)
+        with self.owner.guard:
+            self.owner.passive.set()
+
+    def reload_owner(self):
+        self.owner.state = json.loads(self.owner.state_path.read_bytes())
+        self.owner.status = SystemUpdateStatus.model_validate(self.owner.state['status'])
+
+    def prepare(self, selected, *, bootstrap=False):
+        owner = self.owner
+        catalog = owner.catalog
+        if catalog is None:
+            raise RuntimeError('suite_catalog_missing')
+        owner.phase('pulling', '下载并冻结同一提交的全部自建镜像')
+        images = freeze_images(owner.docker, catalog)
+        previous = {name: owner.docker.inspect(container)['Image'] for name, container in NAMES.items()}
+        official = {}
+        for service, reference in [('drivemby-agent', 'registry.cn-hangzhou.aliyuncs.com/inch-studio/drivemby-agent:latest'),
+                                   ('pansou', 'ghcr.io/fish2018/pansou-web:latest')]:
+            if service in selected:
+                official[service] = owner.docker.image(reference)['Id']
+        self.batch.mkdir(mode=0o700, exist_ok=bootstrap)
+        self.plan = {'schema': 2, 'id': self.batch.name, 'token': uuid4().hex,
+                     'catalog': catalog.payload(), 'images': images, 'previous': previous,
+                     'selected': list(selected), 'official': official, 'phase': 'prepared',
+                     'executorName': catalog_name(self.batch), 'executorImage': images['updater'] if bootstrap else previous['update-controller'],
+                     'bootstrap': bootstrap, 'committed': False, 'restored': False,
+                     'deployment': {name: hashlib.sha256((owner.root/name).read_bytes()).hexdigest() for name in ('.env','docker-compose.yml')}}
+        owner.status.run.targetVersion = catalog.revision
+        owner.status.run.services = list(selected)
+        owner.status.run.steps = [UpdateStep(service=name) for name in selected]
+        owner.state['transaction'] = {'kind': 'suite', 'id': self.batch.name, 'component': None, 'deferred': []}
+        self.save()
+        return self.plan
+
+    def delegate(self, selected):
+        owner = self.owner
+        self.prepare(selected)
+        if all(self.plan['previous'][service] == self.plan['images'][role] for role, service in ROLE_SERVICE.items()):
+            for service in SUITE:
+                self.step(service, 'skipped', '已是当前套件版本')
+            self.plan.update(committed=True, phase='committed')
+            self.save()
+            owner.suite_mode = True
+            self.finish_remaining()
+            return
+        owner.phase('handing_over', '准备临时执行器，交接整套更新任务')
+        try:
+            self.launch_executor()
+            self.wait_executor()
+        except Exception:
+            self.remove_executor()
+            owner.state['transaction'] = None
+            self.plan['phase'] = 'failed'
+            self.save()
+            raise
+        with owner.guard:
+            owner.passive.set()
+
+    def launch_executor(self):
+        owner = self.owner
+        name = self.plan['executorName']
+        # Mounts and Docker group come only from the existing fixed controller.
+        current = owner.docker.inspect(CONTROLLER)
+        mounts = {mount['Destination']: mount for mount in current['Mounts'] if mount['Type'] == 'bind'}
+        required = {str(owner.root), str(owner.work), '/var/run/docker.sock', '/registry'}
+        if set(mounts) != required:
+            raise RuntimeError('executor_mount_contract_invalid')
+        arguments = ['run', '-d', '--name', name, '--label', 'mediaauto.update.executor=' + self.batch.name,
+                     '--restart', 'unless-stopped', '--network', 'bridge', '--user', '1000:1001',
+                     '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+                     '--memory', '256m', '--cpus', '1', '--pids-limit', '128',
+                     '--tmpfs', '/tmp:size=32m,mode=1777', '--tmpfs', '/data:size=1m,mode=0700']
+        for group in current['HostConfig'].get('GroupAdd') or []:
+            if not str(group).isdigit():
+                raise RuntimeError('executor_group_invalid')
+            arguments += ['--group-add', str(group)]
+        for target in sorted(required):
+            mount = mounts[target]
+            if target != '/registry' and (mount['Source'] != target or not mount['RW']):
+                raise RuntimeError('executor_mount_contract_invalid')
+            if target == '/registry' and (mount['Source'] != str(owner.work / 'registry') or mount['RW']):
+                raise RuntimeError('executor_registry_mount_invalid')
+            arguments += ['-v', mount['Source'] + ':' + target + (':ro' if not mount['RW'] else '')]
+        arguments += [self.plan['executorImage'], '--root', str(owner.root), '--work', str(owner.work),
+                      '--media', str(owner.media), '--executor', self.batch.name, '--token', self.plan['token']]
+        owner.docker.call(*arguments)
+
+    def wait_executor(self):
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            metadata = self.owner.docker.inspect(self.plan['executorName'])
+            try:
+                ready = json.loads((self.batch / 'executor-ready.json').read_bytes())
+                started = datetime.fromisoformat(metadata['State']['StartedAt'].replace('Z', '+00:00'))
+                age = (datetime.now(timezone.utc) - started).total_seconds()
+                if (metadata['State']['Running'] and age >= 10 and ready == {
+                        'id': metadata['Id'], 'image': self.plan['executorImage'], 'token': self.plan['token'], 'started': metadata['State']['StartedAt']}):
+                    return
+            except (OSError, ValueError, KeyError):
+                pass
+            time.sleep(.5)
+        raise RuntimeError('executor_did_not_start')
+
+    @contextmanager
+    def execution_locks(self):
+        root_lock = (self.owner.root / '.release.lock').open('a')
+        deadline = time.monotonic() + 120
+        while True:
+            try:
+                fcntl.flock(root_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    root_lock.close()
+                    raise RuntimeError('executor_release_lock_timeout') from None
+                self.owner.heartbeat()
+                time.sleep(.5)
+        try:
+            self.load()
+            if self.plan['phase'] not in {'controller_started', 'awaiting_owner', 'committed', 'recovery_failed'}:
+                self.owner_lock = (self.owner.private / '.controller.lock').open('a')
+                fcntl.flock(self.owner_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+        finally:
+            if self.owner_lock:
+                self.owner_lock.close()
+                self.owner_lock = None
+            root_lock.close()
+
+    def execute(self, token):
+        from system_update_controller import atomic_json
+        self.load()
+        if token != self.plan['token']:
+            raise ValueError('executor_token_invalid')
+        owner = self.owner
+        owner.instance_health = True
+        owner.passive.set()
+        metadata = owner.docker.inspect(self.plan['executorName'])
+        if (metadata['Image'] != self.plan['executorImage'] or
+                (metadata['Config'].get('Labels') or {}).get('mediaauto.update.executor') != self.batch.name):
+            raise RuntimeError('executor_identity_invalid')
+        atomic_json(self.batch / 'executor-ready.json', {'id': metadata['Id'], 'image': metadata['Image'], 'token': token, 'started': metadata['State']['StartedAt']})
+        self.start_beat()
+        try:
+            with self.execution_locks():
+                self.reload_owner()
+                owner.passive.clear()
+                owner.suite_mode = True
+                if self.plan['phase'] == 'recovery_failed':
+                    owner.status.available = False
+                    owner.status.reason = '套件恢复未完成，请检查更新执行器日志后恢复'
+                    owner.persist()
+                    while not self.beat_stop.wait(10):
+                        owner.heartbeat()
+                    return
+                if self.plan['committed']:
+                    self.pause_writes()
+                    owner.docker.call('update', '--restart=no', self.plan['executorName'])
+                    return
+                try:
+                    self.run_stages()
+                except Exception:
+                    import traceback
+                    with (self.batch / 'failure.log').open('a') as output:
+                        traceback.print_exc(file=output)
+                    self.require_daemon()
+                    self.recover_bundle()
+        finally:
+            self.pause_writes()
+
+    def require_daemon(self):
+        try:
+            self.owner.docker.call('info', '--format', '{{.ID}}', timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            # Retain the last durable stage. Docker restarts this executor; it
+            # restores the interrupted stage after the daemon is reachable.
+            raise SystemExit(75) from None
+
+    def run_stages(self):
+        owner = self.owner
+        self.verify_deployment()
+        phase = self.plan['phase']
+        if phase in {'main_started', 'relay_started', 'recovering'}:
+            self.recover_bundle()
+            return
+        if phase == 'prepared':
+            owner.phase('validating', '验证候选中继、网络权限和控制器协议')
+            probe_suite(owner, self.plan['images'], self.batch)
+            self.plan['phase'] = 'preflight_done'
+            self.save()
+        if self.plan['phase'] == 'preflight_done':
+            self.plan['phase'] = 'main_started'
+            self.save()
+            self.step('mediaauto', 'running')
+            child = self.batch / 'main'
+            child.mkdir()
+            owner.update_mediaauto(child, pinned=self.plan['images'])
+            self.step('mediaauto', 'succeeded')
+            self.plan['phase'] = 'main_done'
+            self.save()
+        if self.plan['phase'] == 'main_done':
+            owner.wait_idle()
+            self.plan['phase'] = 'relay_started'
+            self.save()
+            self.step('drivemby-size-relay', 'running')
+            self.switch_relay(self.plan['images']['relay'])
+            self.step('drivemby-size-relay', 'succeeded')
+            self.plan['phase'] = 'relay_done'
+            self.save()
+        if self.plan['phase'] in {'relay_done', 'controller_started', 'awaiting_owner'}:
+            self.handover(self.plan['images']['updater'])
+
+    def verify_deployment(self):
+        expected = self.plan.get('deployment')
+        if expected and any(hashlib.sha256((self.owner.root/name).read_bytes()).hexdigest() != digest for name,digest in expected.items()):
+            raise RuntimeError('suite_deployment_changed')
+
+    def retag(self, service, image):
+        self.verify_deployment()
+        config = json.loads((self.owner.root / 'docker-compose.yml').read_bytes())
+        alias = config['services'][service]['image']
+        prefix = 'mediaauto-relay' if service == 'drivemby-size-relay' else 'mediaauto-updater'
+        if not re.fullmatch(re.escape(prefix) + r':[A-Za-z0-9._-]+', alias):
+            raise ValueError('suite_local_alias_invalid')
+        self.owner.docker.call('tag', image, alias)
+
+    def switch_relay(self, image):
+        from system_update_controller import atomic_json
+        owner = self.owner
+        group = AgentGroup(owner.docker, owner.phase)
+        expected = group.identity()
+        agent_id = owner.docker.inspect(AGENT_NAME)['Id']
+        self.retag('drivemby-size-relay', image)
+        if owner.docker.inspect(RELAY_NAME)['Image'] == image:
+            group.ready(expected)
+            return
+        override = self.batch / 'relay.json'
+        atomic_json(override, {'services': {'drivemby-size-relay': {'image': image, 'pull_policy': 'never'}}})
+        owner.phase('restarting', '更新大小中继并核对 Agent 身份和大小证据')
+        owner.docker.compose('up', '-d', '--no-build', '--no-deps', '--force-recreate', '--pull', 'never', 'drivemby-size-relay', override=override)
+        group.ready(expected)
+        if owner.docker.inspect(AGENT_NAME)['Id'] != agent_id or owner.docker.inspect(RELAY_NAME)['Image'] != image:
+            raise RuntimeError('relay_switch_identity_mismatch')
+
+    def handover(self, image):
+        from system_update_controller import atomic_json
+        owner = self.owner
+        owner.phase('handing_over', '替换更新控制器，等待新实例确认接管')
+        self.step('update-controller', 'running')
+        if self.plan['phase'] not in {'controller_started', 'awaiting_owner'} or self.plan.get('nextImage') != image:
+            self.plan.update(phase='controller_started', nextImage=image, expectedContainer=None)
+            self.save()
+            override = self.batch / 'controller.json'
+            atomic_json(override, {'services': {'update-controller': {
+                'image': image, 'pull_policy': 'never',
+                'command': ['--root', str(owner.root), '--work', str(owner.work), '--media', str(owner.media),
+                            '--candidate', self.batch.name, '--token', self.plan['token']],
+            }}})
+            self.retag('update-controller', image)
+            owner.docker.compose('up', '-d', '--no-build', '--no-deps', '--force-recreate', '--pull', 'never', 'update-controller', override=override)
+        metadata = owner.docker.inspect(CONTROLLER)
+        if metadata['Image'] != image:
+            raise RuntimeError('controller_image_mismatch')
+        self.plan['expectedContainer'] = metadata['Id']
+        self.save()
+        self.wait_ack('candidate-ready.json')
+        self.plan['phase'] = 'awaiting_owner'
+        self.save()
+        if self.owner_lock:
+            self.owner_lock.close()
+            self.owner_lock = None
+        self.wait_ack('owner-ack.json')
+        # The new owner cannot publish or consume until this durable commit and
+        # the release lock are both visible. Stop this writer before yielding.
+        self.plan.update(phase='committed', committed=True)
+        self.save()
+        self.step('update-controller', 'recovered' if self.plan['restored'] else 'succeeded')
+        self.pause_writes()
+        owner.docker.call('update', '--restart=no', self.plan['executorName'])
+
+    def wait_ack(self, filename):
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            try:
+                ack = json.loads((self.batch / filename).read_bytes())
+                current = self.owner.docker.inspect(CONTROLLER)
+                if (ack == {'id': self.plan['expectedContainer'], 'image': self.plan['nextImage'], 'token': self.plan['token'], 'started': current['State']['StartedAt']}
+                        and current['Id'] == ack['id'] and current['Image'] == ack['image'] and current['State']['Running']):
+                    return
+            except (OSError, ValueError, KeyError):
+                pass
+            time.sleep(.5)
+        raise RuntimeError('controller_instance_ack_timeout')
+
+    def candidate_gate(self, identifier, token):
+        """No shared-state writes until a matching instance owns both fences."""
+        from system_update_controller import atomic_json
+        owner = self.owner
+        while True:
+            state = json.loads(owner.state_path.read_bytes()) if owner.state_path.exists() else owner.state
+            transaction = state.get('transaction') or {}
+            if transaction.get('kind') != 'suite':
+                owner.state = state
+                owner.status = SystemUpdateStatus.model_validate(state.get('status', {'available': True}))
+                owner.passive.clear()
+                return None
+            owner.passive.set()
+            owner.heartbeat()
+            if identifier != transaction['id']:
+                pending = SuiteUpdate(owner, transaction['id'])
+                pending.load()
+                if pending.plan['committed'] and owner.docker.inspect(CONTROLLER)['Image'] == pending.plan.get('nextImage'):
+                    identifier, token = transaction['id'], pending.plan['token']
+                else:
+                    time.sleep(2)
+                    continue
+            self.batch = owner.private / str(UUID(identifier))
+            self.load()
+            if token != self.plan['token']:
+                raise RuntimeError('candidate_token_invalid')
+            current = owner.docker.inspect(CONTROLLER)
+            if current['Image'] != self.plan.get('nextImage'):
+                raise RuntimeError('candidate_image_invalid')
+            ack = {'id': current['Id'], 'image': current['Image'], 'token': token, 'started': current['State']['StartedAt']}
+            atomic_json(self.batch / 'candidate-ready.json', ack)
+            lock = (owner.private / '.controller.lock').open('a')
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            atomic_json(self.batch / 'owner-ack.json', ack)
+            while True:
+                self.load()
+                owner.heartbeat()
+                if self.plan['committed']:
+                    break
+                time.sleep(.5)
+            # The executor still owns .release.lock through its final commit.
+            with (owner.root / '.release.lock').open('a') as release_lock:
+                fcntl.flock(release_lock, fcntl.LOCK_EX)
+                self.reload_owner()
+            owner.passive.clear()
+            return lock
+
+    def recover_bundle(self):
+        owner = self.owner
+        owner.phase('recovering', '套件尚未提交，恢复兼容服务并保留当前数据')
+        self.plan.update(phase='recovering', restored=True)
+        self.save()
+        cleanup_probes(owner.docker, self.batch)
+        try:
+            main = self.batch / 'main/backup'
+            if (main / 'state.json').exists():
+                state = json.loads((main / 'state.json').read_bytes())
+                if state.get('switch_started') or (state.get('backup_started') and not state.get('verified')):
+                    Release(main).recover()
+            self.switch_relay(self.plan['previous']['drivemby-size-relay'])
+            for service in ('mediaauto', 'drivemby-size-relay'):
+                self.step(service, 'recovered', '恢复兼容服务，未回灌数据库')
+            self.owner.save_transaction(None)
+            if self.plan.get('legacyProtocol') == 1:
+                self.restore_legacy()
+            else:
+                self.handover(self.plan['previous']['update-controller'])
+        except Exception:
+            self.require_daemon()
+            self.plan['phase'] = 'recovery_failed'
+            owner.status.available = False
+            owner.status.reason = '套件恢复失败，已停止后续更新并保留现场'
+            self.save()
+            raise
+
+    def restore_legacy(self):
+        from system_update_controller import atomic_json, now
+        from nas_update_install import atomic_bytes
+        owner = self.owner
+        # The v1 daemon cannot parse v2 journal/status fields. Only its executor
+        # state is restored; production data and delivery history stay current.
+        legacy = json.loads((self.batch / 'legacy-state.json').read_bytes())
+        legacy['transaction'] = None
+        legacy['handled'] = [*legacy.get('handled', []), self.batch.name][-100:]
+        legacy['status']['run'] = {'id': self.batch.name, 'phase': 'failed', 'services': ['mediaauto'],
+                                  'startedAt': owner.status.run.startedAt.isoformat(), 'finishedAt': now().isoformat(),
+                                  'message': '套件初始化失败，已恢复原更新控制器并保留当前数据'}
+        for name in ('.env', 'docker-compose.yml'):
+            atomic_bytes(owner.root / name, (self.batch / ('legacy-' + name)).read_bytes())
+        template = self.batch / 'legacy-template.yml'
+        if template.exists():
+            atomic_bytes(owner.root / 'deploy/mediaauto-runtime.compose.yml', template.read_bytes())
+        self.plan['phase'] = 'failed'
+        self.save()
+        self.pause_writes()
+        atomic_json(owner.state_path, legacy)
+        atomic_json(owner.channel / 'status/current.json', {'protocol': 1, 'heartbeatAt': now().isoformat(), 'status': legacy['status']}, mode=0o644)
+        if self.owner_lock:
+            self.owner_lock.close()
+            self.owner_lock = None
+        override = self.batch / 'legacy-controller.json'
+        atomic_json(override, {'services': {'update-controller': {'image': self.plan['previous']['update-controller'], 'pull_policy': 'never', 'command': []}}})
+        owner.docker.compose('up', '-d', '--no-build', '--no-deps', '--force-recreate', '--pull', 'never', 'update-controller', override=override)
+        owner.docker.call('update', '--restart=no', self.plan['executorName'])
+
+    def resume_committed(self):
+        self.load()
+        if not self.plan['committed']:
+            raise RuntimeError('suite_handover_not_committed')
+        self.owner.suite_mode = True
+        self.owner.catalog = Catalog.parse(json.dumps(self.plan['catalog']).encode())
+        with self.owner.exclusive():
+            self.finish_remaining()
+
+    def finish_remaining(self):
+        from system_update_controller import atomic_json
+        owner = self.owner
+        failed = self.plan['restored']
+        if not failed:
+            # Commit the set before independent official updates. Never roll it
+            # back because an upstream source is temporarily unavailable.
+            for role, service in ROLE_SERVICE.items():
+                if owner.docker.inspect(NAMES[service])['Image'] != self.plan['images'][role]:
+                    raise RuntimeError('committed_suite_digest_mismatch')
+            atomic_json(owner.private / 'installed-release.json', {'schema': 2, 'id': self.batch.name,
+                        'catalog': self.plan['catalog'], 'images': self.plan['images']})
+            for service in ('drivemby-agent', 'pansou'):
+                if service not in self.plan['selected']:
+                    continue
+                current = next(step for step in owner.status.run.steps if step.service == service)
+                if current.state in {'succeeded', 'recovered', 'failed'}:
+                    failed |= current.state != 'succeeded'
+                    continue
+                child = self.batch / service
+                child.mkdir(exist_ok=True)
+                try:
+                    # A crash while an official step was active restores that
+                    # component instead of repeating its potentially partial work.
+                    component = owner.current_transaction()
+                    if component:
+                        owner.recover_transaction(child)
+                        self.step(service, 'recovered', '执行被中断，已恢复原版本')
+                        failed = True
+                        continue
+                    self.step(service, 'running')
+                    owner.last_recovery = False
+                    method = owner.update_agent if service == 'drivemby-agent' else owner.update_pansou
+                    method(child, pinned=self.plan['official'][service])
+                    self.step(service, 'succeeded')
+                except Exception:
+                    self.step(service, 'recovered' if owner.last_recovery and not owner.current_transaction() else 'failed', '上游更新未完成，保留故障现场')
+                    failed = True
+                    if owner.current_transaction():
+                        owner.status.available = False
+                        owner.status.reason = '上游恢复未完成，已停止后续更新'
+                        owner.persist()
+                        return
+        else:
+            for step in owner.status.run.steps:
+                if step.state == 'pending':
+                    step.state = 'skipped'
+        self.remove_executor()
+        if not self.plan['restored']:
+            self.clean_deferred()
+        owner.suite_mode = False
+        owner.state['transaction'] = None
+        owner.refresh(pull=False)
+        owner.finish(not failed, '整套更新完成并通过验收' if not failed else '部分更新未完成；请查看分项结果，当前数据已保留')
+        if not failed:
+            shutil.rmtree(self.batch)
+        else:
+            self.plan['phase'] = 'failed'
+            self.save()
+
+    def clean_deferred(self):
+        owner = self.owner
+        owner.phase('cleaning', '清理已验收套件的临时备份与旧镜像')
+        deferred = (owner.state.get('transaction') or {}).get('deferred', [])
+        images = {self.plan['previous'][service] for service in SUITE} | {self.plan['images']['hold']}
+        for record in deferred:
+            path = Path(record['batch'])
+            if not path.is_relative_to(self.batch) or path == self.batch or path.is_symlink():
+                raise ValueError('suite_cleanup_path_invalid')
+            images.update(record['images'])
+            if path.exists():
+                shutil.rmtree(path)
+        current = {owner.docker.inspect(name)['Image'] for name in NAMES.values()}
+        for image in images - current:
+            try:
+                if not owner.docker.call('ps', '-aq', '--filter', 'ancestor=' + image, capture=True).strip():
+                    owner.docker.call('image', 'rm', image)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    def remove_executor(self):
+        try:
+            metadata = self.owner.docker.inspect(self.plan['executorName'])
+        except (OSError, subprocess.CalledProcessError):
+            return
+        if (metadata['Config'].get('Labels') or {}).get('mediaauto.update.executor') != self.batch.name:
+            raise RuntimeError('executor_cleanup_owner_mismatch')
+        self.owner.docker.call('update', '--restart=no', self.plan['executorName'])
+        self.owner.docker.call('rm', '-f', self.plan['executorName'])

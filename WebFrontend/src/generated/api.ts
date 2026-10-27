@@ -2139,6 +2139,10 @@ export interface components {
             /** Reason */
             reason?: string | null;
             run?: components["schemas"]["UpdateRun"] | null;
+            /** Suiteversion */
+            suiteVersion?: string | null;
+            /** Targetversion */
+            targetVersion?: string | null;
         };
         /** TaskResponse */
         TaskResponse: {
@@ -2239,7 +2243,7 @@ export interface components {
              * Id
              * @enum {string}
              */
-            id: "mediaauto" | "drivemby-agent" | "drivemby-size-relay" | "pansou";
+            id: "mediaauto" | "drivemby-agent" | "drivemby-size-relay" | "pansou" | "update-controller";
             /** Latestversion */
             latestVersion?: string | null;
             /** Name */
@@ -2277,19 +2281,42 @@ export interface components {
              * Phase
              * @enum {string}
              */
-            phase: "idle" | "queued" | "checking" | "pulling" | "waiting_idle" | "backing_up" | "validating" | "updating" | "restarting" | "cleaning" | "succeeded" | "failed";
+            phase: "idle" | "queued" | "checking" | "pulling" | "waiting_idle" | "backing_up" | "validating" | "updating" | "restarting" | "handing_over" | "recovering" | "cleaning" | "succeeded" | "failed";
             /** Services */
-            services: ("mediaauto" | "drivemby-agent" | "drivemby-size-relay" | "pansou")[];
+            services: ("mediaauto" | "drivemby-agent" | "drivemby-size-relay" | "pansou" | "update-controller")[];
             /**
              * Startedat
              * Format: date-time
              */
             startedAt: string;
+            /** Steps */
+            steps?: components["schemas"]["UpdateStep"][];
+            /** Targetversion */
+            targetVersion?: string | null;
         };
         /** UpdateSelection */
         UpdateSelection: {
             /** Services */
-            services: ("mediaauto" | "drivemby-agent" | "drivemby-size-relay" | "pansou")[];
+            services: ("mediaauto" | "drivemby-agent" | "drivemby-size-relay" | "pansou" | "update-controller")[];
+        };
+        /** UpdateStep */
+        UpdateStep: {
+            /**
+             * Message
+             * @default
+             */
+            message?: string;
+            /**
+             * Service
+             * @enum {string}
+             */
+            service: "mediaauto" | "drivemby-agent" | "drivemby-size-relay" | "pansou" | "update-controller";
+            /**
+             * State
+             * @default pending
+             * @enum {string}
+             */
+            state?: "pending" | "running" | "succeeded" | "failed" | "recovered" | "skipped";
         };
         /** ValidationError */
         ValidationError: {

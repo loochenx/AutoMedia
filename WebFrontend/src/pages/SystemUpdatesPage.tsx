@@ -4,11 +4,11 @@ import { api, post } from "../api";
 import { ActionNotice, ErrorState, Loading, PageHeader, Status, SwitchField } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import type { SystemUpdateStatus, UpdateAccepted } from "../types";
-import { dateTimeLabel, updatePhaseLabel } from "../uiLabels";
+import { dateTimeLabel, updatePhaseLabel, updateComponentLabel, updateStepLabel } from "../uiLabels";
 
 const path = "/api/v1/system/updates";
 const queryKey = ["system-updates"];
-const active = new Set(["queued", "checking", "pulling", "waiting_idle", "backing_up", "validating", "updating", "restarting", "cleaning"]);
+const active = new Set(["queued", "checking", "pulling", "waiting_idle", "backing_up", "validating", "updating", "restarting", "handing_over", "recovering", "cleaning"]);
 
 export function SystemUpdatesPage() {
   const client = useQueryClient();
@@ -19,7 +19,7 @@ export function SystemUpdatesPage() {
   });
   const value = status.data;
   const running = active.has(value?.run?.phase || "");
-  const eligible = value?.components?.filter(component => component.canUpdate).map(component => component.id) || [];
+  const eligible = value?.components?.filter(component => component.canUpdate && component.updateAvailable).map(component => component.id) || [];
   const submit = (operation: "check" | "run" | "policy", body?: object) => void action.run(async () => {
     const accepted = operation === "policy"
       ? await api<UpdateAccepted>(`${path}/policy`, { method: "PUT", body: JSON.stringify(body) })
@@ -44,13 +44,15 @@ export function SystemUpdatesPage() {
       <section className="panel">
         <SwitchField label="自动更新上游组件" checked={value.automatic ?? true} disabled={!value.available || status.isError || running || action.busy}
           onChange={(automatic) => submit("policy", { automatic })} />
-        <p className="muted">每天检查上游组件，发现新版本后自动更新。MediaAuto 的版本更新由你点击确认。</p>
+        <p className="muted">每天检查上游组件，发现新版本后自动更新。自建套件（MediaAuto、中继、更新控制器）由你点击确认并统一更新。</p>
         <p className="muted">更新会等待当前任务结束，服务重启时页面可能短暂断开。</p>
         <p className="muted">最近检查：{value.checkedAt ? dateTimeLabel(value.checkedAt) : "尚未检查"}</p>
       </section>
+      {value.targetVersion && <p className="muted">自建套件：{value.suiteVersion || "版本待补齐"} · 最新：{value.targetVersion}</p>}
       {value.run && <section className="panel" aria-live="polite">
         <h2>{updatePhaseLabel(value.run.phase)}</h2>
         <p>{value.run.message}</p>
+        {!!value.run.steps?.length && <ul>{value.run.steps.map(step => <li key={step.service}>{updateComponentLabel(step.service)}：{updateStepLabel(step.state || "pending")}{step.message ? ` · ${step.message}` : ""}</li>)}</ul>}
         {value.run.finishedAt && <p className="muted">{dateTimeLabel(value.run.finishedAt)}</p>}
         {value.run.phase === "succeeded" && <button type="button" onClick={() => window.location.reload()}>刷新到当前版本</button>}
       </section>}
@@ -58,7 +60,7 @@ export function SystemUpdatesPage() {
         <h2>组件版本</h2>
         <div className="list">{(value.components || []).map(component => <article className="list-row update-component" key={component.id}>
           <div><strong>{component.name}</strong><p>当前：{component.currentVersion} · 最新：{component.latestVersion || "尚未检查"}</p><p className="muted">{component.source}</p>{component.reason && <p>{component.reason}</p>}</div>
-          <Status value={component.updateAvailable ? "warning" : "ok"} label={component.updateAvailable ? "有新版本" : component.latestVersion ? "已是最新" : "待检查"} />
+          <Status value={component.updateAvailable ? "warning" : "ok"} label={component.reason && !component.canUpdate ? "暂不可更新" : component.updateAvailable ? "有新版本" : component.latestVersion ? "已是最新" : "待检查"} />
         </article>)}</div>
       </section>
     </div>}

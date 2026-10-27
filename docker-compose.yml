@@ -150,7 +150,7 @@ services:
         format: raw
 
   update-controller:
-    image: "${MEDIAAUTO_UPDATER_IMAGE:-mediaauto-updater:local}"
+    image: "${MEDIAAUTO_UPDATER_IMAGE:-mediaauto-updater:current}"
     pull_policy: never
     container_name: mediaauto-update-controller
     network_mode: bridge
