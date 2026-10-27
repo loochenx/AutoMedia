@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useSearchParams } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -51,8 +51,8 @@ function CurrentSearch() {
   return <output>{params.toString()}</output>;
 }
 
-function renderPage() {
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+function renderPage(initialEntry = "/library") {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const path = String(input);
     if (path.startsWith("/api/v1/library/options")) {
       return response([
@@ -60,21 +60,49 @@ function renderPage() {
         { libraryId: "2", libraryName: "动漫", itemCount: 14 },
       ]);
     }
-    if (path.startsWith("/api/v1/library")) return response({ items, nextCursor: null });
+    if (path.startsWith("/api/v1/library")) {
+      const params = new URL(path, "http://localhost").searchParams;
+      const selected = params.has("kind") ? items.filter(item => item.kind === params.get("kind")) : items;
+      return response({ items: selected, nextCursor: null, total: selected.length });
+    }
     return response({});
-  }));
+  });
+  vi.stubGlobal("fetch", fetchMock);
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={["/library"]}>
+      <MemoryRouter initialEntries={[initialEntry]}>
         <LibraryPage />
         <CurrentSearch />
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return fetchMock;
 }
 
 describe("媒体库", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it("全部类型不发送空筛选，切换回来仍同时显示电影和剧集", async () => {
+    const calls = renderPage();
+    expect(await screen.findByText("沙丘")).toBeInTheDocument();
+    expect(screen.getByText("凡人修仙传")).toBeInTheDocument();
+    const request = String(calls.mock.calls.find(([url]) => String(url).startsWith("/api/v1/library?"))![0]);
+    expect([...new URL(request, "http://localhost").searchParams.keys()]).toEqual(["limit"]);
+    fireEvent.click(screen.getByRole("button", { name: "剧集" }));
+    await waitFor(() => expect(screen.queryByText("沙丘")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "全部类型" }));
+    expect(await screen.findByText("沙丘")).toBeInTheDocument();
+    expect(screen.getByText("凡人修仙传")).toBeInTheDocument();
+  });
+
+  it("全部类型忽略旧链接中不可见的追剧状态", async () => {
+    const calls = renderPage("/library?status=partial");
+    expect(await screen.findByText("沙丘")).toBeInTheDocument();
+    expect(screen.getByText("凡人修仙传")).toBeInTheDocument();
+    const request = String(calls.mock.calls.find(([url]) => String(url).startsWith("/api/v1/library?"))![0]);
+    expect(new URL(request, "http://localhost").searchParams.has("status")).toBe(false);
+    expect(screen.queryByRole("group", { name: "追剧状态" })).toBeNull();
+  });
 
   it("以海报墙呈现，不再是文本列表行", async () => {
     renderPage();

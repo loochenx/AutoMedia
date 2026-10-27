@@ -29,7 +29,10 @@ export function LibraryPage() {
   // Detail used to open in a drawer over this page. Keep the old query
   // parameter working for bookmarks and older links.
   const legacyId = params.get("id");
-  const search = new URLSearchParams({ ...filters, limit: "50" });
+  const search = new URLSearchParams({ limit: "50" });
+  for (const [key, value] of Object.entries(filters)) {
+    if (value && (key !== "status" || filters.kind === "tv")) search.set(key, value);
+  }
   // 加载过的页留在 react-query 的缓存里，所以进详情再返回时整张列表还在，
   // 不用像以前那样把游标写进地址栏再原样带回来。
   const list = useInfiniteQuery({

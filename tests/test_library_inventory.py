@@ -69,6 +69,29 @@ def test_local_presence_metadata_and_paging_never_read_emby(inventory):
     assert not conn.in_transaction
 
 
+def test_empty_kind_matches_omitted_filter_in_real_library_http(inventory):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routes.library import create_router
+
+    _, _, library, _, _ = inventory
+    application = FastAPI()
+    application.include_router(create_router(SimpleNamespace(library=lambda:library)),prefix='/api/v1')
+    with TestClient(application) as client:
+        all_media=client.get('/api/v1/library').json()
+        empty=client.get('/api/v1/library?query=&kind=&libraryId=&status=&limit=50')
+        assert empty.status_code==200
+        assert empty.json()==all_media and all_media['total']==2
+        assert {item['kind'] for item in all_media['items']}=={'movie','tv'}
+        first=client.get('/api/v1/library?kind=&limit=1').json()
+        second=client.get('/api/v1/library',params={'kind':'','limit':1,'cursor':first['nextCursor']}).json()
+        assert first['total']==second['total']==2 and first['items']+second['items']==all_media['items']
+        for kind in ['movie','tv']:
+            page=client.get('/api/v1/library',params={'kind':kind}).json()
+            assert page['total']==1 and page['items'][0]['kind']==kind
+
+
 @pytest.mark.parametrize('fault', ['stale','unavailable','conflict','mass_disappearance','unbound','wrong_path','missing_candidate'])
 def test_unknown_inventory_never_becomes_empty_presence(inventory, fault):
     conn, engine, library, target, nfo = inventory

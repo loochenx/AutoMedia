@@ -255,6 +255,9 @@ class FilesystemLibrary(EpisodeCache):
     def media_page(self, *, query: str | None = None, kind: str | None = None,
                    library_id: str | None = None, status: str | None = None,
                    cursor: str | None = None, limit: int = 50) -> dict:
+        # The all-types control and existing clients use kind= for no filter.
+        # Normalize before the identity query, which treats None as unrestricted.
+        kind = kind or None
         with self.catalog.snapshot():
             state = self.require_current()
             files = self._query_media(kind)
