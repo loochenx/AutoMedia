@@ -239,3 +239,18 @@ def test_suite_relay_does_not_adopt_agent_changes_during_main_upgrade(prepared,m
     with pytest.raises(RuntimeError,match='changed_since_preparation'):
         runner.switch_relay(image(8))
     assert not docker.calls
+
+
+def test_isolated_release_unpack_has_exact_tool_paths_and_preserves_data(tmp_path,suite_modules):
+    integration=importlib.import_module('suite_integration')
+    bundle=importlib.import_module('release_bundle')
+    source=tmp_path/'payload';source.mkdir()
+    for name in ['app/main.py','WebFrontend/dist/index.html','tools/nas_release.py','tools/drivemby_size_relay_fixture.py','deploy/mediaauto-runtime.compose.yml']:
+        path=source/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('fixture')
+    archive=tmp_path/'release.tar.gz';bundle.pack(source,archive)
+    root=tmp_path/'root';(root/'data').mkdir(parents=True);(root/'data/identity').write_text('preserved')
+    integration.install_source_payload(root,archive)
+    assert (root/'tools/drivemby_size_relay_fixture.py').read_text()=='fixture'
+    assert (root/'deploy/mediaauto-runtime.compose.yml').is_file()
+    assert not (root/'tools/tools').exists() and not (root/'source').exists()
+    assert (root/'data/identity').read_text()=='preserved'

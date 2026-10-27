@@ -84,9 +84,21 @@ def identify_synthetic_media(media: Path):
             f'<movie><title>Fixture{index}</title><uniqueid type="tmdb" default="true">{900000001+index}</uniqueid></movie>')
 
 
+def install_source_payload(root: Path, archive: Path):
+    from release_bundle import unpack
+    source=root/'source'
+    unpack(archive,source)
+    for path in source.iterdir():
+        destination=root/path.name
+        if destination.exists():
+            raise RuntimeError('integration_source_target_exists')
+        path.rename(destination)
+    source.rmdir()
+
+
 def setup(catalog, config):
     if ROOT.exists() or WORK.exists():raise RuntimeError('integration_paths_already_exist')
-    for folder in [ROOT,ROOT/'data',ROOT/'tools',ROOT/'deploy',WORK/'channel/status',WORK/'channel/requests',WORK/'private',WORK/'registry',MEDIA]:folder.mkdir(parents=True)
+    for folder in [ROOT,ROOT/'data',WORK/'channel/status',WORK/'channel/requests',WORK/'private',WORK/'registry',MEDIA]:folder.mkdir(parents=True)
     shutil.copy2(config,WORK/'registry/config.json')
     os.environ['DOCKER_CONFIG']=str(WORK/'registry')
     images={role:inspect_ref(reference) for role,reference in catalog.images.items()}
@@ -96,10 +108,8 @@ def setup(catalog, config):
     docker('create','--name',payload,'--network','none','--tmpfs','/data:size=1m',images['normal'])
     try:docker('cp',payload+':/opt/mediaauto/release.tar.gz',ROOT/'payload.tar.gz')
     finally:docker('rm',payload)
-    from release_bundle import unpack
-    unpack(ROOT/'payload.tar.gz',ROOT/'source')
-    for path in (ROOT/'source').iterdir():shutil.move(str(path),ROOT/path.name)
-    (ROOT/'source').rmdir();(ROOT/'payload.tar.gz').unlink()
+    install_source_payload(ROOT,ROOT/'payload.tar.gz')
+    (ROOT/'payload.tar.gz').unlink()
     (ROOT/'.env').write_text('MEDIAAUTO_ADMIN_PASSWORD=integration-only-password\nMEDIAAUTO_COOKIE_SECURE=false\n')
     # Everything below is synthetic. No production credentials or cloud cookies.
     (ROOT/'data/strm-sign.key').write_bytes(b'x'*32)
