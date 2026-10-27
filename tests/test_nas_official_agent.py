@@ -27,8 +27,10 @@ def config_pair(module):
 def test_migration_allows_only_official_agent_and_relay_initializer(migration):
     live, candidate = config_pair(migration)
     original = json.dumps(live)
+    original_candidate = json.dumps(candidate)
     migration.validate_change(live, candidate, 'new-relay')
     assert json.dumps(live) == original
+    assert json.dumps(candidate) == original_candidate
 
 
 @pytest.mark.parametrize('change', ['media', 'network', 'caps', 'extra_service', 'port'])

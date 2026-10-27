@@ -22,6 +22,7 @@ def validate_change(live: dict, candidate: dict, relay_image: str) -> None:
     if set(live['services']) != set(candidate['services']) or len(live['services']) != 5:
         raise RuntimeError('official_agent_requires_existing_five_service_project')
     expected = copy.deepcopy(live)
+    candidate = copy.deepcopy(candidate)
     agent = expected['services']['drivemby-agent']
     agent.update(image=AGENT_IMAGE, pull_policy='always', cap_add=['DAC_OVERRIDE'])
     relay = expected['services']['drivemby-size-relay']
