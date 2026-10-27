@@ -293,6 +293,28 @@ def test_suite_relay_does_not_adopt_agent_changes_during_main_upgrade(prepared,m
     assert not docker.calls
 
 
+@pytest.mark.parametrize('running', [False, True])
+def test_recovery_recreates_stopped_relay_even_when_image_is_unchanged(prepared,monkeypatch,running):
+    runner,owner,docker=prepared
+    relay=docker.inspect('mediaauto-drivemby-size-relay');relay['State']['Running']=running
+    monkeypatch.setattr('suite_update.AgentGroup.identity',lambda _:'f'*64)
+    original=docker.compose
+    def compose(*args,**kwargs):
+        original(*args,**kwargs)
+        relay['State']['Running']=True
+    monkeypatch.setattr(docker,'compose',compose)
+    checked=[]
+    def ready(_,expected):
+        assert relay['State']['Running'] and expected=='f'*64
+        checked.append(True)
+    monkeypatch.setattr('suite_update.AgentGroup.ready',ready)
+    runner.switch_relay(relay['Image'])
+    calls=[call for call in docker.calls if call[0]=='compose']
+    assert bool(calls) is not running
+    if not running:assert '--force-recreate' in calls[0]
+    assert checked==[True]
+
+
 def test_isolated_release_unpack_has_exact_tool_paths_and_preserves_data(tmp_path,suite_modules):
     integration=importlib.import_module('suite_integration')
     bundle=importlib.import_module('release_bundle')

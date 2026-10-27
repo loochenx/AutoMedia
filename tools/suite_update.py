@@ -331,7 +331,8 @@ class SuiteUpdate:
                 or self.plan.get('agentContainer',agent_id) != agent_id):
             raise RuntimeError('suite_agent_changed_since_preparation')
         self.retag('drivemby-size-relay', image)
-        if owner.docker.inspect(RELAY_NAME)['Image'] == image:
+        current = owner.docker.inspect(RELAY_NAME)
+        if current['Image'] == image and current.get('State', {}).get('Running'):
             group.ready(expected)
             return
         override = self.batch / 'relay.json'

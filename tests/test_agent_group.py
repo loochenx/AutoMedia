@@ -95,3 +95,11 @@ def test_pair_restarts_in_namespace_order_and_checks_privileges(tmp_path):
     assert [c[-1] for c in operations[1:]]==['drivemby-agent','drivemby-size-relay']
     docker.caps=CAPS.replace(b'0000000000000002',b'0000000000001102')
     with pytest.raises(RuntimeError,match='capabilities'):group.ready(group.identity())
+
+
+def test_capabilities_are_checked_after_relay_initialization():
+    docker=FakeDocker();group=module.AgentGroup(docker,lambda *_:None)
+    group.ready(group.identity())
+    ready=docker.calls.index(('ready',module.RELAY_NAME))
+    capabilities=[i for i,call in enumerate(docker.calls) if call[0]=='exec' and call[-1]=='/proc/1/status']
+    assert len(capabilities)==2 and all(i>ready for i in capabilities)

@@ -117,13 +117,15 @@ class AgentGroup:
         self.wait_agent()
         if self.identity() != expected:
             raise RuntimeError('agent_identity_changed')
+        # The initializer drops network capabilities before the relay serves.
+        # Inspect runtime privileges only after that initialization completes.
+        self.docker.ready(RELAY_NAME)
         for container in (AGENT_NAME, RELAY_NAME):
             raw = self.docker.call('exec', container, 'cat', '/proc/1/status', capture=True).decode()
             fields = dict(line.split(':', 1) for line in raw.splitlines() if ':' in line)
             if (any(fields.get(key, '').strip() != '0000000000000002' for key in ('CapEff', 'CapPrm', 'CapBnd'))
                     or fields.get('NoNewPrivs', '').strip() != '1'):
                 raise RuntimeError('agent_group_capabilities_not_reduced')
-        self.docker.ready(RELAY_NAME)
         code = ('import json,urllib.request;'
                 'v=json.load(urllib.request.urlopen("http://127.0.0.1:8099/healthz",timeout=25));'
                 'assert v["ready"] and v["scope_count"]>0')
