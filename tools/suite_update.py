@@ -338,14 +338,24 @@ class SuiteUpdate:
         owner = self.owner
         owner.phase('handing_over', '替换更新控制器，等待新实例确认接管')
         self.step('update-controller', 'running')
-        if self.plan['phase'] not in {'controller_started', 'awaiting_owner'} or self.plan.get('nextImage') != image:
+        command = ['--root', str(owner.root), '--work', str(owner.work), '--media', str(owner.media),
+                   '--candidate', self.batch.name, '--token', self.plan['token']]
+        try:
+            current = owner.docker.inspect(CONTROLLER)
+        except subprocess.CalledProcessError:
+            current = None
+        # A crash can occur after the durable checkpoint but before Compose
+        # replaces the old instance. Recovery may target the same image as
+        # that old instance; its command still belongs to another batch.
+        matching = (current is not None and current['Image'] == image
+                    and current['State']['Running'] and current['Config'].get('Cmd') == command)
+        if self.plan['phase'] not in {'controller_started', 'awaiting_owner'} or self.plan.get('nextImage') != image or not matching:
             self.plan.update(phase='controller_started', nextImage=image, expectedContainer=None)
             self.save()
             override = self.batch / 'controller.json'
             atomic_json(override, {'services': {'update-controller': {
                 'image': image, 'pull_policy': 'never',
-                'command': ['--root', str(owner.root), '--work', str(owner.work), '--media', str(owner.media),
-                            '--candidate', self.batch.name, '--token', self.plan['token']],
+                'command': command,
             }}})
             self.retag('update-controller', image)
             owner.docker.compose('up', '-d', '--no-build', '--no-deps', '--force-recreate', '--pull', 'never', 'update-controller', override=override)

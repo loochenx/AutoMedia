@@ -208,3 +208,22 @@ def test_ci_crash_uses_checked_host_process_without_marking_manual_stop(suite_mo
     current['Config']['Labels']['mediaauto.update.executor']='unrelated'
     with pytest.raises(RuntimeError,match='identity_invalid'):integration.crash_executor(snapshot)
     assert len(killed)==1
+
+
+@pytest.mark.parametrize('matching',[False,True])
+def test_handover_checkpoint_does_not_confuse_same_image_with_same_batch(prepared,monkeypatch,matching):
+    runner,owner,docker=prepared
+    current=docker.inspect('mediaauto-update-controller')
+    image_id=current['Image']
+    command=['--root',str(owner.root),'--work',str(owner.work),'--media',str(owner.media),
+             '--candidate',runner.batch.name,'--token',runner.plan['token']]
+    current['Config']['Cmd']=command if matching else ['--candidate',str(uuid4()),'--token','old']
+    runner.plan.update(phase='controller_started',nextImage=image_id)
+    monkeypatch.setattr(runner,'wait_ack',lambda _:None)
+    runner.handover(image_id)
+    calls=[call for call in docker.calls if call[0]=='compose']
+    assert bool(calls) is not matching
+    if not matching:
+        override=json.loads((runner.batch/'controller.json').read_bytes())
+        assert override['services']['update-controller']['command']==command
+    assert runner.plan['committed']
