@@ -207,6 +207,20 @@ def crash_executor(snapshot):
     os.kill(current['State']['Pid'], signal.SIGKILL)
 
 
+def append_current_fact(fault):
+    # Use the same identity as the application. Writing as host root while a
+    # fresh Main is opening SQLite can leave root-owned WAL/SHM files and turn
+    # a process-crash test into an unrelated permission failure.
+    original_uid,original_gid=os.geteuid(),os.getegid()
+    try:
+        os.setegid(1001);os.seteuid(1000)
+        with closing(sqlite3.connect(ROOT/'data/mediaauto.sqlite',timeout=15)) as connection:
+            connection.execute('INSERT OR IGNORE INTO suite_test_fact VALUES(?,?)',(2 if fault=='kill' else 3,fault))
+            connection.commit()
+    finally:
+        os.seteuid(original_uid);os.setegid(original_gid)
+
+
 def run_case(images, fault=None):
     print('suite case starting:', fault or 'success-and-noop', flush=True)
     identifier=request()
@@ -218,9 +232,7 @@ def run_case(images, fault=None):
             return inspect('mediaauto')['Image']==images['normal']
         wait(cutover,seconds=300)
         print('main switched; injecting fault:', fault, flush=True)
-        with closing(sqlite3.connect(ROOT/'data/mediaauto.sqlite',timeout=15)) as connection:
-            connection.execute('INSERT OR IGNORE INTO suite_test_fact VALUES(?,?)',(2 if fault=='kill' else 3,fault))
-            connection.commit()
+        append_current_fact(fault)
         plan=WORK/'private'/identifier/'plan.json'
         snapshot=json.loads(plan.read_bytes())
         crash_executor(snapshot)
