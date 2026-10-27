@@ -231,6 +231,11 @@ def run_case(images, fault=None):
     def progress():
         snapshot=json.loads((WORK/'private'/identifier/'plan.json').read_bytes())
         helper=inspect(snapshot['executorName'])
+        if snapshot['phase']=='recovery_failed':
+            failure=WORK/'private'/identifier/'failure.log'
+            if failure.exists():print(failure.read_text()[-12000:],flush=True)
+            print(docker('logs','--tail','80',snapshot['executorName']).decode(errors='replace'),flush=True)
+            raise RuntimeError('suite_recovery_failed:'+identifier)
         return {'run':identifier,'stage':snapshot['phase'],'publicPhase':state()['run']['phase'],
                 'running':helper['State']['Running'],'exitCode':helper['State']['ExitCode'],'restarts':helper['RestartCount']}
     final=wait(lambda:state()['run'] if state().get('run',{}).get('id')==identifier and state()['run']['phase'] in ['succeeded','failed'] else None,seconds=600,progress=progress)
