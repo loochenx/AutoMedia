@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sqlite3
 import subprocess
 import time
@@ -166,7 +167,26 @@ def inspect_ref(reference):
 def compose(*args):return docker('compose','--project-name','mediaauto','--project-directory',ROOT,'--env-file',ROOT/'.env','-f',ROOT/'docker-compose.yml',*args)
 
 
+def crash_executor(snapshot):
+    """Crash a checked process on the disposable host, not Docker's manual stop.
+
+    Docker kill sets HasBeenManuallyStopped and suppresses the restart monitor.
+    Only this guarded CI driver runs as host root; production never sends a
+    signal to a host PID.
+    """
+    if os.environ.get('GITHUB_ACTIONS') != 'true' or os.getuid() != 0:
+        raise RuntimeError('disposable_CI_root_required')
+    current = inspect(snapshot['executorName'])
+    if (current['Image'] != snapshot['executorImage']
+            or (current['Config'].get('Labels') or {}).get('mediaauto.update.executor') != snapshot['id']
+            or not current['State']['Running'] or current['State']['Pid'] <= 1
+            or current['HostConfig']['RestartPolicy']['Name'] != 'unless-stopped'):
+        raise RuntimeError('fault_executor_identity_invalid')
+    os.kill(current['State']['Pid'], signal.SIGKILL)
+
+
 def run_case(images, fault=None):
+    print('suite case starting:', fault or 'success-and-noop', flush=True)
     identifier=request()
     wait(lambda:state().get('run',{}).get('id')==identifier)
     if fault:
@@ -175,16 +195,18 @@ def run_case(images, fault=None):
             if current.get('id')==identifier and current.get('phase')=='failed':raise RuntimeError('suite_failed_before_main_cutover')
             return inspect('mediaauto')['Image']==images['normal']
         wait(cutover,seconds=300)
+        print('main switched; injecting fault:', fault, flush=True)
         with closing(sqlite3.connect(ROOT/'data/mediaauto.sqlite',timeout=15)) as connection:
             connection.execute('INSERT OR IGNORE INTO suite_test_fact VALUES(?,?)',(2 if fault=='kill' else 3,fault))
             connection.commit()
         plan=WORK/'private'/identifier/'plan.json'
         snapshot=json.loads(plan.read_bytes())
-        docker('kill','--signal','KILL',snapshot['executorName'])
+        crash_executor(snapshot)
         if fault=='daemon':
             subprocess.run(['systemctl','restart','docker'],check=True)
             wait(lambda:docker('info','--format','{{.ID}}'),seconds=90)
     final=wait(lambda:state()['run'] if state().get('run',{}).get('id')==identifier and state()['run']['phase'] in ['succeeded','failed'] else None,seconds=600)
+    print('suite case finished:', fault or 'success-and-noop', final['phase'], flush=True)
     assert final['phase']==('failed' if fault else 'succeeded'),final
     with closing(sqlite3.connect(ROOT/'data/mediaauto.sqlite')) as connection:
         facts=connection.execute('SELECT * FROM suite_test_fact ORDER BY id').fetchall()
@@ -215,6 +237,7 @@ def main():
         raise RuntimeError('integration_refuses_existing_directories')
     try:
         images=setup(catalog,args.registry_config)
+        print('synthetic inventory and initial services ready', flush=True)
         results=[run_case(images,'kill'),run_case(images,'daemon'),run_case(images)]
         args.output.write_text(json.dumps({'passed':True,'results':results},indent=2))
         print('real Docker suite handover, process kill, daemon restart and no-op passed')
@@ -230,6 +253,17 @@ def main():
         if (WORK/'private/state.json').exists():shutil.copy2(WORK/'private/state.json',args.output.with_name(args.output.stem+'.state.json'))
         for name in NAMES:
             try:args.output.with_name(args.output.stem+'.'+name+'.log').write_bytes(docker('logs','--tail','60',name))
+            except subprocess.CalledProcessError:pass
+        for plan_path in (WORK/'private').glob('*/plan.json'):
+            snapshot=json.loads(plan_path.read_bytes())
+            name=snapshot['executorName']
+            try:
+                metadata=inspect(name)
+                args.output.with_name(args.output.stem+'.executor-'+plan_path.parent.name+'.json').write_text(json.dumps({
+                    'phase':snapshot['phase'],'committed':snapshot['committed'],
+                    'State':metadata['State'],'RestartCount':metadata['RestartCount'],
+                    'RestartPolicy':metadata['HostConfig']['RestartPolicy']}))
+                args.output.with_name(args.output.stem+'.executor-'+plan_path.parent.name+'.log').write_bytes(docker('logs','--tail','100',name))
             except subprocess.CalledProcessError:pass
         raise
     finally:

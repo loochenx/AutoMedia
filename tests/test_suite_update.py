@@ -190,3 +190,21 @@ def test_missing_member_stays_disabled_after_refresh_and_owner_restart(prepared,
     restarted=module.Controller(owner.root,owner.work,owner.media,docker=docker)
     restarted.refresh(pull=False)
     assert all(not c.canUpdate for c in restarted.status.components if c.id in catalog_module.SUITE)
+
+
+def test_ci_crash_uses_checked_host_process_without_marking_manual_stop(suite_modules,monkeypatch):
+    integration=importlib.import_module('suite_integration')
+    import signal
+    monkeypatch.setenv('GITHUB_ACTIONS','true')
+    monkeypatch.setattr(integration.os,'getuid',lambda:0)
+    current={'Image':image(3),'Config':{'Labels':{'mediaauto.update.executor':'batch'}},
+             'State':{'Running':True,'Pid':4321},'HostConfig':{'RestartPolicy':{'Name':'unless-stopped'}}}
+    monkeypatch.setattr(integration,'inspect',lambda _:current)
+    monkeypatch.setattr(integration,'docker',lambda *a,**k:pytest.fail('Docker kill suppresses automatic restart'))
+    killed=[];monkeypatch.setattr(integration.os,'kill',lambda *a:killed.append(a))
+    snapshot={'executorName':'checked','executorImage':image(3),'id':'batch'}
+    integration.crash_executor(snapshot)
+    assert killed==[(4321,signal.SIGKILL)]
+    current['Config']['Labels']['mediaauto.update.executor']='unrelated'
+    with pytest.raises(RuntimeError,match='identity_invalid'):integration.crash_executor(snapshot)
+    assert len(killed)==1
