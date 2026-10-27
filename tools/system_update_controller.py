@@ -277,10 +277,10 @@ class Controller:
 
     def current_transaction(self):
         transaction = self.state.get("transaction")
-        return transaction.get("component") if self.suite_mode and transaction and transaction.get("kind") == "suite" else transaction
+        return transaction.get("component") if self.suite_mode and transaction and transaction.get("kind") in {"suite", "upstreams"} else transaction
 
     def save_transaction(self, transaction):
-        if self.suite_mode and (self.state.get("transaction") or {}).get("kind") == "suite":
+        if self.suite_mode and (self.state.get("transaction") or {}).get("kind") in {"suite", "upstreams"}:
             self.state["transaction"]["component"] = transaction
         else:
             self.state["transaction"] = transaction
@@ -449,6 +449,11 @@ class Controller:
         self.save_transaction(None)
 
     def recover_interrupted(self):
+        if (self.state.get('transaction') or {}).get('kind') == 'upstreams':
+            from upstream_batch import run_upstreams
+            with self.exclusive():
+                run_upstreams(self)
+            return
         if self.state.get("transaction") and self.state["transaction"].get("kind") == "suite":
             from suite_update import SuiteUpdate
             SuiteUpdate(self).resume_committed()
@@ -515,13 +520,9 @@ class Controller:
                             SuiteUpdate(self).delegate(selected)
                             raise Delegated()
                         pinned_official = {service: self.docker.image(AGENT_IMAGE if service == 'drivemby-agent' else PANSOU_IMAGE)['Id'] for service in selected}
-                        for service in selected:
-                            batch = self.private / str(request.id)
-                            batch.mkdir(mode=0o700, exist_ok=False)
-                            {"pansou": self.update_pansou, "drivemby-agent": self.update_agent}[service](batch, pinned=pinned_official[service])
-                            if batch.exists() and not self.state.get("transaction"):
-                                shutil.rmtree(batch)
-                        self.refresh(pull=False)
+                        from upstream_batch import begin_upstreams
+                        begin_upstreams(self, pinned_official)
+                        return
                     elif request.services or request.automatic is not None:
                         raise ValueError("invalid_check_request")
                 self.finish(True, "更新完成并通过验收" if request.operation == "update" else "版本检查完成" if request.operation == "check" else "自动更新设置已保存")
@@ -614,6 +615,7 @@ def main():
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--executor")
     parser.add_argument("--candidate")
+    parser.add_argument("--resume-failed")
     parser.add_argument("--token")
     args = parser.parse_args()
     if args.self_test:
@@ -623,7 +625,10 @@ def main():
         print("updater protocol 2 self-test passed")
         return
     controller = Controller(args.root, args.work, args.media)
-    if args.executor:
+    if args.resume_failed:
+        from suite_update import SuiteUpdate
+        SuiteUpdate(controller, args.resume_failed).retry_failed()
+    elif args.executor:
         from suite_update import SuiteUpdate
         SuiteUpdate(controller, args.executor).execute(args.token)
     else:

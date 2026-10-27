@@ -208,7 +208,7 @@ class SuiteUpdate:
                 time.sleep(.5)
         try:
             self.load()
-            if self.plan['phase'] not in {'controller_started', 'awaiting_owner', 'committed', 'recovery_failed'}:
+            if not self.plan.get('nextImage') and self.plan['phase'] not in {'controller_started', 'awaiting_owner', 'committed', 'recovery_failed'}:
                 self.owner_lock = (self.owner.private / '.controller.lock').open('a')
                 fcntl.flock(self.owner_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             yield
@@ -513,7 +513,9 @@ class SuiteUpdate:
                 if service not in self.plan['selected']:
                     continue
                 current = next(step for step in owner.status.run.steps if step.service == service)
-                if current.state in {'succeeded', 'recovered', 'failed'}:
+                pending = owner.current_transaction()
+                pending_service = ('drivemby-agent' if pending.get('kind') == 'agent' else 'pansou') if pending else None
+                if current.state in {'succeeded', 'recovered', 'failed'} and pending_service != service:
                     failed |= current.state != 'succeeded'
                     continue
                 child = self.batch / service
@@ -523,9 +525,15 @@ class SuiteUpdate:
                     # component instead of repeating its potentially partial work.
                     component = owner.current_transaction()
                     if component:
-                        owner.recover_transaction(child)
-                        self.step(service, 'recovered', '执行被中断，已恢复原版本')
-                        failed = True
+                        if component.get('verified'):
+                            owner.cleanup(child, [component['previous']])
+                            self.step(service, 'succeeded')
+                        else:
+                            owner.recover_transaction(child)
+                            owner.status.available = True
+                            owner.status.reason = None
+                            self.step(service, 'recovered', '执行被中断，已恢复原版本')
+                            failed = True
                         continue
                     self.step(service, 'running')
                     owner.last_recovery = False
@@ -538,7 +546,7 @@ class SuiteUpdate:
                     if owner.current_transaction():
                         owner.status.available = False
                         owner.status.reason = '上游恢复未完成，已停止后续更新'
-                        owner.persist()
+                        owner.finish(False, '上游恢复未完成，已停止后续更新并保留现场')
                         return
         else:
             for step in owner.status.run.steps:
@@ -576,6 +584,25 @@ class SuiteUpdate:
                     owner.docker.call('image', 'rm', image)
             except (OSError, subprocess.SubprocessError):
                 pass
+
+    def retry_failed(self):
+        self.load()
+        if self.plan['phase'] != 'recovery_failed':
+            raise ValueError('suite_is_not_waiting_for_recovery')
+        metadata = self.owner.docker.inspect(self.plan['executorName'])
+        if ((metadata['Config'].get('Labels') or {}).get('mediaauto.update.executor') != self.batch.name
+                or metadata['Image'] != self.plan['executorImage']):
+            raise RuntimeError('recovery_executor_identity_invalid')
+        self.owner.docker.call('stop', self.plan['executorName'])
+        with self.owner.exclusive():
+            self.reload_owner()
+            if (self.owner.state.get('transaction') or {}).get('id') != self.batch.name:
+                raise ValueError('recovery_journal_changed')
+            self.plan['phase'] = 'recovering'
+            self.owner.phase('recovering', '按原冻结镜像重试恢复，不覆盖当前数据')
+            self.save()
+            self.owner.docker.call('update', '--restart=unless-stopped', self.plan['executorName'])
+            self.owner.docker.call('start', self.plan['executorName'])
 
     def remove_executor(self):
         try:

@@ -115,7 +115,7 @@ def test_pansou_failure_recovers_old_image_without_rewinding_data(prepared):
     assert owner.status.available
     assert docker.containers['pansou-app']['Image'] == image(2)
     assert owner.state['transaction'] is None
-    assert list(owner.private.glob('*/pansou-data'))
+    assert list(owner.private.glob('*/pansou/pansou-data'))
     assert not any(command[:2] == ('image', 'rm') for command in docker.calls)
 
 
@@ -337,11 +337,11 @@ def official_agent(prepared, monkeypatch):
         def __init__(self, *_): pass
         def identity(self): return 'stable-identity'
         def probe(self, candidate, batch, expected):
-            assert owner.state['transaction']['switched'] is False
+            assert owner.current_transaction()['switched'] is False
             actions.append(('probe', candidate))
             if fail.get('probe'): raise RuntimeError('probe failed')
         def switch(self, candidate, relay, expected, override):
-            assert owner.state['transaction']['switched'] is True
+            assert owner.current_transaction()['switched'] is True
             assert expected == 'stable-identity'
             actions.append(('switch', candidate, relay))
             if candidate == image(8) and fail.get('switch'): raise RuntimeError('switch failed')
@@ -390,3 +390,15 @@ def test_legacy_agent_layout_cannot_be_updated_directly(prepared):
     owner.execute(request('update', ['drivemby-agent']))
     assert owner.status.run.phase == 'failed'
     assert not any(command[0] == 'compose' for command in docker.calls)
+
+
+def test_failed_agent_update_does_not_prevent_independent_pansou_update(official_agent):
+    owner,docker,module,_,fail=official_agent
+    previous=docker.containers[module.AGENT_NAME]['Image']
+    fail['switch']=True
+    owner.execute(request('update',['drivemby-agent','pansou']))
+    assert owner.status.run.phase=='failed' and owner.status.available
+    assert docker.containers[module.AGENT_NAME]['Image']==previous
+    assert docker.containers['pansou-app']['Image']==image(5)
+    assert {step.service:step.state for step in owner.status.run.steps}=={'drivemby-agent':'recovered','pansou':'succeeded'}
+    assert owner.state['transaction'] is None

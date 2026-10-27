@@ -6,6 +6,7 @@ The daemon restart is intentionally confined to that dedicated runner.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 from datetime import datetime, timezone
 import json
 import os
@@ -88,9 +89,11 @@ def setup(catalog, config):
         subprocess.run(['chown','-R','1000:1001',str(path)],check=True)
     init='from app.db import Database;Database.initialize()'
     docker('run','--rm','--network','none','--tmpfs','/tmp:size=8m','-v',str(ROOT/'data')+':/data','-e','MEDIAAUTO_ADMIN_PASSWORD=integration-only-password','--entrypoint','python',images['normal'],'-c',init)
-    with sqlite3.connect(ROOT/'data/mediaauto.sqlite') as connection:
+    with closing(sqlite3.connect(ROOT/'data/mediaauto.sqlite')) as connection:
         connection.execute('CREATE TABLE suite_test_fact(id INTEGER PRIMARY KEY,value TEXT)')
         connection.execute("INSERT INTO suite_test_fact VALUES(1,'before')")
+        connection.commit()
+    subprocess.run(['chown','-R','1000:1001',str(ROOT/'data')],check=True)
     # Set up a fake Agent identity + evidence using the published fixture only.
     fixture=WORK/'fixture';fixture.mkdir();os.chown(fixture,1000,1001)
     docker('run','--rm','--network','none','--tmpfs','/data:size=1m','--tmpfs','/tmp:size=8m','-v',str(fixture)+':/fixture','--entrypoint','python',images['updater'],'/controller/drivemby_size_relay_fixture.py','prepare','/fixture')
@@ -123,6 +126,7 @@ def setup(catalog, config):
     os.chown(WORK/'private/state.json',1000,1001)
     compose('up','-d','drivemby-size-relay','mediaauto','update-controller')
     wait(lambda:state() if len(state().get('components',[]))==5 and next(c for c in state()['components'] if c['id']=='mediaauto')['canUpdate'] else None)
+    wait(lambda:docker('exec','mediaauto','python','-c',"import json,urllib.request;assert json.load(urllib.request.urlopen('http://127.0.0.1:1158/readyz',timeout=3))['ready']"),seconds=90)
     return images
 
 
@@ -138,9 +142,14 @@ def run_case(images, fault=None):
     identifier=request()
     wait(lambda:state().get('run',{}).get('id')==identifier)
     if fault:
-        wait(lambda:inspect('mediaauto')['Image']==images['normal'],seconds=300)
-        with sqlite3.connect(ROOT/'data/mediaauto.sqlite',timeout=15) as connection:
+        def cutover():
+            current=state().get('run') or {}
+            if current.get('id')==identifier and current.get('phase')=='failed':raise RuntimeError('suite_failed_before_main_cutover')
+            return inspect('mediaauto')['Image']==images['normal']
+        wait(cutover,seconds=300)
+        with closing(sqlite3.connect(ROOT/'data/mediaauto.sqlite',timeout=15)) as connection:
             connection.execute('INSERT OR IGNORE INTO suite_test_fact VALUES(?,?)',(2 if fault=='kill' else 3,fault))
+            connection.commit()
         plan=WORK/'private'/identifier/'plan.json'
         snapshot=json.loads(plan.read_bytes())
         docker('kill','--signal','KILL',snapshot['executorName'])
@@ -149,7 +158,7 @@ def run_case(images, fault=None):
             wait(lambda:docker('info','--format','{{.ID}}'),seconds=90)
     final=wait(lambda:state()['run'] if state().get('run',{}).get('id')==identifier and state()['run']['phase'] in ['succeeded','failed'] else None,seconds=600)
     assert final['phase']==('failed' if fault else 'succeeded'),final
-    with sqlite3.connect(ROOT/'data/mediaauto.sqlite') as connection:
+    with closing(sqlite3.connect(ROOT/'data/mediaauto.sqlite')) as connection:
         facts=connection.execute('SELECT * FROM suite_test_fact ORDER BY id').fetchall()
     assert len(facts)==(2 if fault=='kill' else 3)
     if not fault:
@@ -187,7 +196,13 @@ def main():
         log=WORK/'private/controller.log'
         if log.exists():shutil.copy2(log,args.output.with_suffix('.controller.log'))
         for batch in (WORK/'private').glob('*/failure.log'):
-            shutil.copy2(batch,args.output.with_name('failure-'+batch.parent.name+'.log'))
+            shutil.copy2(batch,args.output.with_name(args.output.stem+'.failure-'+batch.parent.name+'.log'))
+        for index,logfile in enumerate((WORK/'private').glob('*/main/backup/release.log')):
+            shutil.copy2(logfile,args.output.with_name(args.output.stem+f'.release-{index}.log'))
+        if (WORK/'private/state.json').exists():shutil.copy2(WORK/'private/state.json',args.output.with_name(args.output.stem+'.state.json'))
+        for name in NAMES:
+            try:args.output.with_name(args.output.stem+'.'+name+'.log').write_bytes(docker('logs','--tail','60',name))
+            except subprocess.CalledProcessError:pass
         raise
     finally:
         for artifact in args.output.parent.glob(args.output.stem+'*'):
