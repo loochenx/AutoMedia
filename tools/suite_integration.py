@@ -97,15 +97,28 @@ def setup(catalog, config):
     # Set up a fake Agent identity + evidence using the published fixture only.
     fixture=WORK/'fixture';fixture.mkdir();os.chown(fixture,1000,1001)
     docker('run','--rm','--network','none','--tmpfs','/data:size=1m','--tmpfs','/tmp:size=8m','-v',str(fixture)+':/fixture','--entrypoint','python',images['updater'],'/controller/drivemby_size_relay_fixture.py','prepare','/fixture')
+    MEDIA.rmdir()
+    (fixture/'media').rename(MEDIA)
+    shutil.copy2(fixture/'key',ROOT/'data/strm-sign.key')
+    os.chown(ROOT/'data/strm-sign.key',1000,1001)
+    (ROOT/'data/strm-sign.key').chmod(0o600)
+    configure=("from contextlib import closing;from pathlib import Path;"
+               "from app.db import Database;from app.config import AppConfig,AppPaths;"
+               "from app.application.asset_inventory import register_root,scan_root;"
+               "c=Database.connect();r=register_root(c,Path('/media'),initialize_marker=True,mount_confirmed=True);"
+               "v=scan_root(c,r['id'],signing_key=AppPaths.STRM_KEY.read_bytes());assert v['status']=='published';"
+               "AppConfig(localMediaRoot='/media',inventory={'source':'filesystem','rootId':r['id'],'bindingVersion':r['binding_version']}).save();c.close()")
+    docker('run','--rm','--network','none','--tmpfs','/tmp:size=8m','-v',str(ROOT/'data')+':/data','-v',str(MEDIA)+':/media',
+           '--entrypoint','python',images['normal'],'-c',configure)
     official='registry.cn-hangzhou.aliyuncs.com/inch-studio/drivemby-agent:latest';docker('pull',official)
     common={'network_mode':'bridge','restart':'unless-stopped'}
     services={
-      'mediaauto':{**common,'container_name':'mediaauto','image':'mediaauto:current','volumes':[str(ROOT/'data')+':/data',str(fixture/'media')+':/media',str(WORK/'channel/status')+':/run/mediaauto-updates/status:ro',str(WORK/'channel/requests')+':/run/mediaauto-updates/requests'],
+      'mediaauto':{**common,'container_name':'mediaauto','image':'mediaauto:current','volumes':[str(ROOT/'data')+':/data',str(MEDIA)+':/media',str(WORK/'channel/status')+':/run/mediaauto-updates/status:ro',str(WORK/'channel/requests')+':/run/mediaauto-updates/requests'],
                    'ports':['172.17.0.1:8097:8098'],'environment':{'MEDIAAUTO_ADMIN_PASSWORD':'integration-only-password','MEDIAAUTO_DISABLE_WORKER':'true','MEDIAAUTO_AGENT_PLAYBACK_ENABLED':'true','MEDIAAUTO_AGENT_UPSTREAM_URL':'http://172.17.0.1:18097'}},
       'drivemby-agent':{**common,'container_name':'mediaauto-drivemby-agent','image':official,'user':'0:0','cap_drop':['ALL'],'cap_add':['DAC_OVERRIDE'],'security_opt':['no-new-privileges:true'],
-                        'ports':['172.17.0.1:18097:8097'],'environment':{'DRIVEMBY_URL':'http://127.0.0.1:8099'},'volumes':[str(fixture/'agent-data')+':/data',str(fixture/'media')+':/media:ro']},
+                        'ports':['172.17.0.1:18097:8097'],'environment':{'DRIVEMBY_URL':'http://127.0.0.1:8099'},'volumes':[str(fixture/'agent-data')+':/data',str(MEDIA)+':/media:ro']},
       'drivemby-size-relay':{'container_name':'mediaauto-drivemby-size-relay','image':'mediaauto-relay:current','restart':'unless-stopped','network_mode':'service:drivemby-agent','user':'0:0','cap_drop':['ALL'],'cap_add':['NET_ADMIN','SETPCAP','DAC_OVERRIDE'],'security_opt':['no-new-privileges:true'],'read_only':True,'tmpfs':['/tmp:size=8m','/data:size=1m'],
-         'volumes':[str(fixture/'media')+':/media:ro',str(fixture/'evidence')+':/run/video-size-evidence:ro',str(fixture/'status')+':/run/video-size-status',str(fixture/'agent-data')+':/agent-data:ro',str(fixture/'key')+':/run/strm-sign.key:ro'],
+         'volumes':[str(MEDIA)+':/media:ro',str(fixture/'evidence')+':/run/video-size-evidence:ro',str(fixture/'status')+':/run/video-size-status',str(fixture/'agent-data')+':/agent-data:ro',str(fixture/'key')+':/run/strm-sign.key:ro'],
          'command':['--evidence-dir','/run/video-size-evidence','--status-dir','/run/video-size-status','--root','/media','--agent-identity','/agent-data/agent.json','--signing-key','/run/strm-sign.key'],
          'healthcheck':{'test':['CMD','python','-c',"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8099/healthz',timeout=10)"],'interval':'2s','timeout':'15s','retries':10}},
       'update-controller':{**common,'container_name':'mediaauto-update-controller','image':'mediaauto-updater:current','user':'1000:1001','group_add':[str(Path('/var/run/docker.sock').stat().st_gid)],'read_only':True,'cap_drop':['ALL'],'security_opt':['no-new-privileges:true'],'tmpfs':['/tmp:size=32m','/data:size=1m'],

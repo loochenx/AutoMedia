@@ -185,8 +185,13 @@ def main():
         req = urllib.request.Request("http://127.0.0.1:1158" + path,
             data=json.dumps(body).encode() if body is not None else None,
             method=method, headers={"Content-Type": "application/json", **(headers or {})})
-        with client.open(req, timeout=5) as response:
-            return json.load(response)
+        try:
+            with client.open(req, timeout=5) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            # Fixed probe routes contain no login credentials or signed URLs.
+            error.add_note("release_probe_endpoint=" + path.split("?", 1)[0])
+            raise
 
     status = request("/readyz")
     assert status["ready"]
