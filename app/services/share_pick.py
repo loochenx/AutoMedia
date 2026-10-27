@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.services.organizer import VIDEO_EXTENSIONS, _quality_tokens, _wins
 from app.services.season_alias import translate
+from app.services.resource_parsing import bracket_episode_span, file_episode_source
 
 
 # ``S01E85``, and the ranges that name several episodes in one file.
@@ -106,7 +107,7 @@ def episode_span(value: str) -> Optional[Tuple[Optional[int], int, int]]:
     """
 
     stem = os.path.splitext(str(value or ""))[0]
-    text = unicodedata.normalize("NFKC", stem)
+    text = file_episode_source(stem)
 
     span = _SEASON_EPISODE_SPAN_RE.search(text)
     if span:
@@ -129,7 +130,7 @@ def episode_span(value: str) -> Optional[Tuple[Optional[int], int, int]]:
         if single:
             episode = int(single.group(1))
             return None, episode, episode
-    return None
+    return bracket_episode_span(text)
 
 
 def _is_video(name: str) -> bool:

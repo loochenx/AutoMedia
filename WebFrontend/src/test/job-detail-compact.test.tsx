@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -190,4 +190,20 @@ describe("任务详情", () => {
       expect(screen.queryByText(text)).toBeNull();
     });
   });
+});
+
+it("重新核验创建新作业时跟进新详情，保留旧失败记录", async () => {
+  const old = { id: "job:old", title: "旧核验", kind: "strm_video_sizes", module: "system", state: "failed", canRetry: true, events: [], error: { code: "video_size_evidence_incomplete", message: "旧证据不完整" } };
+  const next = { id: "job:new", title: "新的核验", kind: "strm_video_sizes", module: "system", state: "queued", canRetry: false, events: [] };
+  mountDetail(old);
+  await screen.findByText("旧证据不完整");
+  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = decodeURIComponent(String(input));
+    return new Response(JSON.stringify(init?.method === "POST" || url.endsWith("job:new") ? next : old), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  expect(await screen.findByRole("heading", { name: "新的核验" })).toBeInTheDocument();
+  expect(screen.queryByText("旧证据不完整")).toBeNull();
+  expect(fetcher.mock.calls.some(([url]) => String(url).includes("job%3Anew"))).toBe(true);
 });

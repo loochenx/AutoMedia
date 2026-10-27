@@ -4,6 +4,7 @@ import json
 import re
 import unicodedata
 from dataclasses import replace
+from functools import lru_cache
 from typing import Any, Dict, List, Optional, Sequence
 from app.contracts.resources import (
     ED2K_LINK_PATTERN, MAGNET_LINK_PATTERN, ResourceCoverageGroup,
@@ -92,6 +93,43 @@ _RESOURCE_BRACKET_EPISODE_RANGE_RE = re.compile(
     r"\[\s*0*(\d{1,3})\s*[-~至到]\s*0*(\d{1,3})" + _RESOURCE_BRACKET_TAIL + r"\]",
     re.I,
 )
+
+
+@lru_cache(maxsize=4096)
+def bracket_episode_span(value: str) -> Optional[tuple[Optional[int], int, int]]:
+    """A filename's bracketed episode claim, with no invented season."""
+    text = unicodedata.normalize("NFKC", value or "")
+    spans = [(int(m.group(1)), int(m.group(2)))
+             for m in _RESOURCE_BRACKET_EPISODE_RANGE_RE.finditer(text)]
+    spans.extend((int(m.group(1)), int(m.group(1)))
+                 for m in _RESOURCE_BRACKET_EPISODE_RE.finditer(text)
+                 if int(m.group(1)) not in _RESOURCE_ANIME_EPISODE_FALSE_FRIENDS)
+    if len(spans) != 1 or not 0 < spans[0][0] <= spans[0][1] <= 999:
+        return None
+    seasons = {int(m.group(1) or m.group(2)) for m in _RESOURCE_SEASON_RE.finditer(text)}
+    seasons.update(number for m in _RESOURCE_CHINESE_SEASON_RE.finditer(text)
+                   if (number := _chinese_number(m.group(1))) is not None)
+    if len(seasons) > 1:
+        return None
+    first, last = spans[0]
+    return (next(iter(seasons)) if seasons else None), first, last
+
+
+_FILE_EPISODE_CLAIM_RE = re.compile(
+    r"s\s*\d+\s*[._ -]*e\s*\d+|\d+\s*x\s*\d+|"
+    r"(?:^|[^a-z0-9])ep?\s*\d+|第\s*\d+\s*[集话]|"
+    r"^\d{1,4}(?:[\s._\-\[\]()]|$)|[-–—]\s*\d+\s*(?=[\[(.]|$)|"
+    r"\[\s*\d{1,3}(?:\s*[-~至到]\s*\d{1,3})?\s*(?:fin|end|完结|完|终|集|话|話)?\s*\]",
+    re.I,
+)
+
+
+@lru_cache(maxsize=4096)
+def file_episode_source(value: str) -> str:
+    """Prefer a filename's episode claim over its enclosing pack's label."""
+    source = unicodedata.normalize("NFKC", value or "")
+    name = source.rsplit("/", 1)[-1]
+    return name if _FILE_EPISODE_CLAIM_RE.search(name) else source
 # 「更新至第259集」「全300集」这类长篇国漫、国剧一点都不少见，而 200 这个上限
 # 一到就把整条覆盖丢掉。丢掉之后它并没有变保守：剩下的只有「第 1 季」那一条，
 # 于是包被当成整季通配，第 275 集也照样匹配得上——一个写着「更新至第259集」的

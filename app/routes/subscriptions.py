@@ -13,6 +13,7 @@ from app.application.subscriptions import (
     SubscriptionNotFound, SubscriptionValidationError, validate_preferences,
 )
 from app.contracts.subscriptions import SubscriptionCommand
+from app.contracts.task_status import can_select_task_candidate
 from app.contracts.api_responses import SubscriptionListItem, SubscriptionDetail
 from app.domain import (
     FINISHED_STATE_VALUES, SETTLED_STATE_VALUES, library_status,
@@ -55,7 +56,9 @@ def _task_episode_fields(services: Any, task: Dict[str, Any]) -> Dict[str, Any]:
     # is entered precisely because the catalog matched nothing, so offering
     # 选源 there only ever opened an empty chooser.  That episode gets
     # 重新匹配 instead -- the action that can actually change the situation.
-    can_select = state == "awaiting_selection"
+    can_select = can_select_task_candidate(task) and not (
+        DeliveryReservationService.requires_manual_reconciliation(task)
+    )
     can_research = state == "waiting_resource"
     # 「一个文件也对不上」是唯一一条能靠人指认文件走出去的失败：包已经完整收在
     # 手里，缺的只是「哪一个是这一集」这个答案。

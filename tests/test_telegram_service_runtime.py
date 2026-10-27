@@ -1066,3 +1066,97 @@ def test_a_channel_synced_within_the_interval_is_not_due_again(monkeypatch, tmp_
     assert limit > 3006
     assert limit * rounds_per_day > 9546
     conn.close()
+
+
+@pytest.mark.parametrize('resolution', ['username', 'dialogs', 'recycled', 'unavailable'])
+def test_cold_string_session_resolves_only_the_saved_channel_id(monkeypatch, tmp_path, resolution):
+    from app.services.telegram_source import TelegramChannelEntityUnavailable
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    client = FakeTelegramClient()
+    service.upsert_channels([service._channel_preview(client.entity, 'available')])
+    expected = client.entity
+    client.get_entity = AsyncMock(side_effect=[
+        ValueError('Could not find input entity PeerChannel'),
+        expected if resolution == 'username' else (
+            SimpleNamespace(id=999, username='media_channel') if resolution == 'recycled' else ValueError('missing')
+        ),
+    ])
+    client.get_dialogs = AsyncMock(return_value=[] if resolution == 'unavailable' else [SimpleNamespace(entity=expected)])
+
+    async def scenario():
+        if resolution == 'unavailable':
+            with pytest.raises(TelegramChannelEntityUnavailable):
+                await service._channel_entity(client, '123456')
+            assert not service._channel_entities
+        else:
+            assert await service._channel_entity(client, '123456') is expected
+            assert await service._channel_entity(client, '123456') is expected
+            assert client.get_entity.await_count == 2  # the second chunk uses the cache
+        if resolution != 'username':
+            client.get_dialogs.assert_awaited_once_with(limit=1000)
+        else:
+            client.get_dialogs.assert_not_awaited()
+    asyncio.run(scenario())
+    conn.close()
+
+
+def test_channel_cache_is_not_reused_after_client_replacement(monkeypatch, tmp_path):
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    first, second = FakeTelegramClient(), FakeTelegramClient()
+    first.get_entity = AsyncMock(return_value=first.entity)
+    second.get_entity = AsyncMock(return_value=second.entity)
+
+    async def scenario():
+        assert await service._channel_entity(first, '123456') is first.entity
+        assert await service._channel_entity(second, '123456') is second.entity
+        second.get_entity.assert_awaited_once()
+    asyncio.run(scenario())
+    conn.close()
+
+
+def test_channel_resolution_preserves_transport_failures_and_other_index_channels(monkeypatch, tmp_path):
+    from app.services.telegram_source import TelegramChannelEntityUnavailable, TelegramConnectionUnavailable
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    client = FakeTelegramClient()
+    client.get_entity = AsyncMock(side_effect=[ValueError('missing'), TelegramConnectionUnavailable('proxy down')])
+    service.upsert_channels([service._channel_preview(client.entity, 'available')])
+    with pytest.raises(TelegramConnectionUnavailable):
+        asyncio.run(service._channel_entity(client, '123456'))
+    assert service._classify_sync_error(TelegramConnectionUnavailable('proxy down')) == ('temporary', 'telegram_connection_error')
+    other = SimpleNamespace(id=654321, title='另一个频道', username='other_channel')
+    service.upsert_channels([service._channel_preview(other, 'available')])
+    service.client = FakeTelegramClient()
+    service.prepare_recent_index('partial-parent', datetime.now(timezone.utc).isoformat())
+    monkeypatch.setattr(service, '_channel_entity', AsyncMock(side_effect=[TelegramChannelEntityUnavailable('missing'), client.entity]))
+    asyncio.run(service.process_recent_index_chunk('partial-parent'))
+    asyncio.run(service.process_recent_index_chunk('partial-parent'))
+    states = conn.execute('SELECT state,last_error_code FROM telegram_recent_index_channel WHERE parent_job_id=?', ('partial-parent',)).fetchall()
+    assert sorted(row['state'] for row in states) == ['completed', 'failed']
+    assert any(row['last_error_code'] == 'channel_entity_unavailable' for row in states)
+    conn.close()
+
+
+@pytest.mark.parametrize('action', ['close', 'logout', 'start_qr'])
+def test_qr_waiter_is_drained_before_replacing_client(monkeypatch, tmp_path, action):
+    conn, service = telegram_service(monkeypatch, tmp_path)
+    drained = []
+
+    async def waiter():
+        try:
+            await asyncio.Future()
+        finally:
+            await asyncio.sleep(0)
+            drained.append(True)
+
+    async def scenario():
+        service.client = FakeTelegramClient()
+        service._qr_waiter = asyncio.create_task(waiter())
+        await asyncio.sleep(0)
+        if action == 'start_qr':
+            monkeypatch.setattr(service, '_make_client', AsyncMock(return_value=FakeTelegramClient()))
+        await getattr(service, action)()
+        assert drained == [True]
+        assert service._qr_waiter is None
+        await service.close()
+    asyncio.run(scenario())
+    conn.close()

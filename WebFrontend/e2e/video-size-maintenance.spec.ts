@@ -67,3 +67,32 @@ test("原视频大小维护显示真实状态、确认自动发布并可从失�
   await expect(page.getByRole("link", { name: /查看大小核验作业/ })).toHaveAttribute("href", "/jobs/size-job-1");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+test("失败大小作业重试后打开新作业，旧报告保持失败", async ({ page }) => {
+  let submitted = false;
+  const old = { id: "job:old-size", title: "旧大小核验", kind: "strm_video_sizes", module: "system", state: "failed", canRetry: true, events: [], error: { code: "video_size_evidence_incomplete", message: "旧大小证据不完整" } };
+  const next = { id: "job:new-size", jobId: "new-size", title: "新的大小核验", kind: "strm_video_sizes", module: "system", state: "queued", canRetry: false, events: [] };
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const pathname = decodeURIComponent(new URL(request.url()).pathname);
+    let body: unknown = {};
+    if (pathname === "/api/v1/auth/session") body = { authenticated: true, csrfToken: "test-csrf" };
+    else if (pathname === "/api/v1/system/status") body = { components: { database: { ready: true } } };
+    else if (pathname === "/api/v1/jobs/track") body = { items: [next], missingIds: [] };
+    else if (pathname.endsWith("/job:old-size/retry")) {
+      expect(request.method()).toBe("POST");
+      expect(request.headers()["x-csrf-token"]).toBe("test-csrf");
+      submitted = true;
+      body = next;
+    } else if (pathname.endsWith("/job:old-size")) body = old;
+    else if (pathname.endsWith("/job:new-size")) body = next;
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+  });
+  await page.goto("/jobs/job%3Aold-size");
+  await expect(page.getByText("旧大小证据不完整", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "重试", exact: true }).click();
+  await expect.poll(() => submitted).toBe(true);
+  await expect(page).toHaveURL(/\/jobs\/job(%3A|:)new-size$/);
+  await expect(page.getByRole("heading", { name: "新的大小核验" })).toBeVisible();
+  await expect(page.getByText("旧大小证据不完整", { exact: true })).not.toBeVisible();
+});

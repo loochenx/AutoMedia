@@ -837,3 +837,12 @@ def test_a_pack_holding_only_another_show_says_so():
     assert coverage_from_names(
         ["一念永恆 S03E59.mp4", "遮天 EP119.mp4"], ["一念永恒"],
     )[0] == {"season": 3, "episodes": [59]}
+
+
+def test_share_file_span_uses_leaf_claim_and_conservative_bracket_coordinates():
+    assert episode_span('/VisionQuest.S01E03-04/VisionQuest.S01E03.mp4') == (1, 3, 3)
+    assert episode_span('[GM-Team][一念永恒 第4季][2026][12][1080P].mp4') == (4, 12, 12)
+    assert episode_span('[GM-Team][遮天][2023][186][HEVC].mkv') == (None, 186, 186)
+    assert episode_span('[GM-Team][剧集][03-04 Fin].mkv') == (None, 3, 4)
+    for name in ['[2023]', '[720]', '[4K]', '[10bit]', '[1-2季]', '[03][04]']:
+        assert episode_span(name + '.mkv') is None

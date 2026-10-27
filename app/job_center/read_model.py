@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional
 
 from app.pipeline_store import iso, utcnow
 from app.application.delivery_reservation import DeliveryReservationService
-from app.contracts.task_status import task_status_fields
+from app.contracts.task_status import can_select_task_candidate, task_status_fields
 from app.domain import normalize_share_url, transfer_label, transfer_type_for_url
 
 from .operations import OPERATIONS, Operation
@@ -40,11 +40,13 @@ class JobReadModel:
     def __init__(
         self, conn: "sqlite3.Connection | RequestConnection", pipeline: Any, store: JobStore,
         *, retry_presentation: Callable[[str], dict] | None = None,
+        retry_video_size: Callable[[str], dict] | None = None,
     ):
         self.conn = conn
         self.pipeline = pipeline
         self.store = store
         self.retry_presentation = retry_presentation
+        self.retry_video_size = retry_video_size
 
     @staticmethod
     def _job_function(module: str) -> str:
@@ -741,6 +743,13 @@ class JobReadModel:
         job = self.store.get(stored_id)
         if job["kind"] == "emby_sync":
             raise ValueError("旧 Emby 作业已保留，请扫描本地资产")
+        if job['kind'] in {'strm_video_size_maintain', 'strm_video_sizes'}:
+            if self.retry_video_size is None:
+                raise ValueError('视频大小重试服务不可用')
+            result = self.retry_video_size(stored_id)
+            if not isinstance(result, dict) or not isinstance(result.get('jobId'), str):
+                raise ValueError('视频大小重试结果无效')
+            return {**self.detail('job:' + result['jobId']), 'jobId': result['jobId']}
         if job["kind"] == "presentation_observe":
             try:
                 metadata = json.loads(job.get("metadata_json") or "{}")
@@ -1089,7 +1098,7 @@ class JobReadModel:
             },
             # 等待资源 means the catalog matched nothing at all, so there has
             # never been anything for 选源 to show there.
-            "canSelectCandidate": not legacy_disabled and (not delivery_held) and pipeline_state == "awaiting_selection",
+            "canSelectCandidate": can_select_task_candidate(task) and not reservation_retry_blocked,
             "cancelRequested": False,
             "error": (
                 {

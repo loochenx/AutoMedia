@@ -10,17 +10,22 @@ from contextlib import nullcontext
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
-from app.db import Database
-
 if TYPE_CHECKING:
     # 只在类型检查时引入：RequestConnection 靠 __getattr__ 转发给真正的
     # sqlite3.Connection，运行时不需要这个类，这里导入也不会产生循环导入。
     from app.runtime import RequestConnection
 
 
+def _default_connection() -> sqlite3.Connection:
+    # db re-exports these repositories; loading it while this module is only
+    # partly initialized makes the import order decide whether workers start.
+    from app.db import Database
+    return Database.get_connection()
+
+
 class CloudDriveRepo:
     def __init__(self, conn: "sqlite3.Connection | RequestConnection | None" = None):
-        self.conn = conn or Database.get_connection()
+        self.conn = conn if conn is not None else _default_connection()
 
     def fetch_all(self) -> List[Dict[str, Any]]:
         cursor = self.conn.cursor()
@@ -66,7 +71,7 @@ class CloudDriveRepo:
 
 class SubscriptionRepo:
     def __init__(self, conn: "sqlite3.Connection | RequestConnection | None" = None):
-        self.conn = conn or Database.get_connection()
+        self.conn = conn if conn is not None else _default_connection()
         self.inventory_config: Optional[Callable[[], Any]] = None
 
     def fetch_all(self, include_archived: bool = False) -> List[Dict[str, Any]]:
@@ -212,7 +217,7 @@ class StrmOrphanRepo:
     """
 
     def __init__(self, conn: "sqlite3.Connection | RequestConnection | None" = None):
-        self.conn = conn or Database.get_connection()
+        self.conn = conn if conn is not None else _default_connection()
 
     def replace_all(self, scan_id: str, orphans: List[Dict[str, str]]) -> None:
         detected_at = datetime.now().isoformat()

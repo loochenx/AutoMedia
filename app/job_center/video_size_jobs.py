@@ -51,7 +51,10 @@ class VideoSizeJobs:
     def context(self, root_id: str, *, require_healthy: bool = False) -> tuple[dict, dict]:
         root = CatalogStore(self.execution.conn).root(root_id)
         configured = str(Path(self.execution.config().localMediaRoot).absolute())
-        stat = Path(configured).stat(follow_symlinks=False)
+        try:
+            stat = Path(configured).stat(follow_symlinks=False)
+        except OSError:
+            raise CatalogStateError("size_root_unavailable_or_changed") from None
         if (root["path"] != configured or (require_healthy and root["health"] != "healthy")
             or (root["device"], root["inode"]) != (stat.st_dev, stat.st_ino)):
             raise CatalogStateError("size_root_unavailable_or_changed")
@@ -91,6 +94,13 @@ class VideoSizeJobs:
         if path.is_symlink() or path.stat().st_size > 64 * 1024 * 1024:
             raise ValueError("invalid_size_report")
         return {"jobId": job_id, "ready": True, "state": job["state"], "report": json.loads(path.read_text())}
+
+    def retry(self, job_id: str) -> dict:
+        job = self.execution.jobs.get(job_id)
+        if job['kind'] != 'strm_video_sizes' or job['state'] != 'failed':
+            raise ValueError('仅失败的大小核验任务可以重试')
+        # Collection reports are immutable and named by job ID.
+        return self.enqueue(job['target_id'], selected_refs=_json(job['metadata_json']).get('selectedRefs'))
 
     async def execute(self, job: dict) -> None:
         from app.services.strm_video_sizes import collect_video_sizes

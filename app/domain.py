@@ -16,6 +16,8 @@ from app.contracts.resources import (
     normalize_title as normalize_title, safe_urlsplit as safe_urlsplit, url_scheme as url_scheme,
 )
 from app.services.resource_parsing import (
+    bracket_episode_span,
+    file_episode_source,
     parse_resource_structure as parse_resource_structure,
     parse_download_link_structure as parse_download_link_structure,
     origin_works as origin_works, origin_works_json as origin_works_json,
@@ -878,6 +880,12 @@ class EpisodeFileMatcher:
         source = unicodedata.normalize("NFKC", value or "").lower()
         if not source:
             return 0
+        name = source.rsplit("/", 1)[-1]
+        stem = name.rsplit(".", 1)[0]
+        bracket = bracket_episode_span(stem)
+        # A single file's claim wins over a pack folder's S01E03-04 label.
+        # Generic filenames still inherit explicit coordinates from a folder.
+        episode_source = file_episode_source(source)
 
         # 一个破折号两边一带空格，就不再是集数范围，而是 Sonarr 那种
         # ``剧名 - S01E02 - 1080p`` 的分隔符；后面跟着的是画质，不是第二个集号。
@@ -887,7 +895,7 @@ class EpisodeFileMatcher:
             r"s\s*0*(\d+)\s*[._ -]*e\s*0*(\d+)\s*e\s*0*(\d+)",
         )
         for pattern in combined_patterns:
-            match = re.search(pattern, source, re.I)
+            match = re.search(pattern, episode_source, re.I)
             if match and int(match.group(2)) != int(match.group(3)):
                 return 0
 
@@ -897,7 +905,7 @@ class EpisodeFileMatcher:
             (rf"第\s*0*{season}\s*季.*第\s*0*{episode}\s*[集话]", 95),
         )
         for pattern, score in explicit:
-            if re.search(pattern, source, re.I):
+            if re.search(pattern, episode_source, re.I):
                 return score
 
         # Do not accept an episode-only marker when the path explicitly names a
@@ -906,26 +914,33 @@ class EpisodeFileMatcher:
         # 成一条分支，后面跟任意非数字就算数，于是每一个中文集号都被读成了一个
         # 季号——``[Doomdos] - 将夜 - 第19话`` 声称自己是第 19 季，第 1 季的任务
         # 一律在这里被判零分。``第`` 要成季号，后面必须真的写着「季」。
-        seasons = {
-            int(value)
-            for match in re.finditer(
-                r"\b(?:season|s)\s*0*(\d{1,2})(?:\s*季|\D)|第\s*0*(\d{1,2})\s*季",
-                source, re.I,
-            )
-            for value in [match.group(1) or match.group(2)]
-        }
+        def declared_seasons(text: str) -> Set[int]:
+            return {
+                int(value)
+                for match in re.finditer(
+                    r"\b(?:season|s)\s*0*(\d{1,2})(?:\s*季|\D)|第\s*0*(\d{1,2})\s*季",
+                    text, re.I,
+                )
+                for value in [match.group(1) or match.group(2)]
+            }
+        seasons = declared_seasons(name) or declared_seasons(source)
         if seasons and season not in seasons:
             return 0
+        if (seasons == {season} and re.search(rf"第\s*0*{season}\s*季", source)
+                and re.search(rf"第\s*0*{episode}\s*[集话]", episode_source)):
+            return 95
         episode_only = (
             rf"(?:^|\D)e(?:p)?\s*0*{episode}(?:\D|$)",
             rf"第\s*0*{episode}\s*[集话]",
         )
-        if any(re.search(pattern, source, re.I) for pattern in episode_only):
+        if any(re.search(pattern, episode_source, re.I) for pattern in episode_only):
             return 75 if season in seasons else 65
-
-        stem = unicodedata.normalize(
-            "NFKC", value.rsplit("/", 1)[-1].rsplit(".", 1)[0]
-        ).strip().lower()
+        if bracket is not None:
+            declared, first, last = bracket
+            if first != last or first != episode or (declared is not None and declared != season):
+                return 0
+            return 75 if season in seasons or declared == season else 60
+        stem = stem.strip()
 
         # 字幕组把集号挂在破折号后面（``仙逆 Xian Ni - 153``），季号一个字都不
         # 写。``parse_resource_structure`` 已经学会读这种写法，文件名这一侧却没

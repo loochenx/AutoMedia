@@ -21,6 +21,7 @@ from app.domain import (
 )
 
 from app.pipeline_store_common import utcnow, iso
+from app.contracts.task_status import can_select_task_candidate
 
 
 @dataclass(frozen=True)
@@ -456,6 +457,8 @@ class PipelineStoreCandidates:
             task = self.dependencies.get_task(task_id)
             if task.get("lease_until") and task["lease_until"] > iso():
                 raise ValueError("任务正在处理，请稍后选源")
+            if task["state"] == "failed" and not can_select_task_candidate(task):
+                raise ValueError("该失败任务不能直接换源，请先核对原转存结果")
             return self._select_candidate_locked(task_id, candidate_id, force)
 
     def _select_candidate_locked(

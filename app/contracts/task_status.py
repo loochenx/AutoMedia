@@ -30,6 +30,22 @@ def _legacy_label(state: str) -> str:
         return state
 
 
+def can_select_task_candidate(task: Mapping[str, Any]) -> bool:
+    """Allow source correction only before any transfer has started."""
+    if (str(task.get("completion_policy") or "").startswith("legacy_")
+            or task.get("delivery_hold_reason")):
+        return False
+    return task.get("state") == "awaiting_selection" or (
+        task.get("state") == "failed"
+        and task.get("failure_stage") == "transfer"
+        and task.get("failure_code") in {"season_unknown", "season_mismatch"}
+        and not task.get("transfer_job_id")
+        and not task.get("cloud_file_id")
+        and not task.get("local_strm_path")
+        and not task.get("lease_until")
+    )
+
+
 def _delivery_hold_reason(value: Any) -> tuple[str | None, str | None]:
     """Keep the diagnostic code while presenting a short actionable reason."""
     if not isinstance(value, str) or not value:

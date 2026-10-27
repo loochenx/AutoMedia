@@ -1262,6 +1262,8 @@ class JobCenter:
                     )
                 raise
             except Exception as exc:
+                if self._defer_reconcile_network_error(job, exc):
+                    continue
                 logger.exception("Unified job %s failed", job["id"])
                 self.store.finish(
                     job["id"],
@@ -1272,6 +1274,30 @@ class JobCenter:
                     # 会原样出现在作业中心的失败详情里。
                     failure_detail=safe_error_text(exc),
                 )
+
+    def _defer_reconcile_network_error(self, job: dict, exc: Exception) -> bool:
+        code = failure_code_for(exc)
+        if (job['kind'] != 'subscription_reconcile'
+                or code not in {'provider_timeout', 'provider_unreachable'}
+                or int(job['attempt_count']) >= 3):
+            return False
+        if self.store.cancelled(job['id']):
+            self.store.finish(job['id'], 'cancelled', '已取消订阅核对')
+            return True
+        delay = 60 * 2 ** max(0, int(job['attempt_count']) - 1)
+        self.store.finish(job['id'], 'waiting_retry', '外部服务暂时无法连接，稍后继续核对',
+                          failure_code=code, failure_detail=safe_error_text(exc),
+                          next_run_at=iso(utcnow() + timedelta(seconds=delay)))
+        logger.warning('订阅核对暂时无法连接外部服务，%s 秒后继续：%s', delay, code)
+        return True
+
+    def retry_video_size(self, job_id: str) -> dict:
+        job = self.store.get(job_id)
+        if job['kind'] == 'strm_video_size_maintain':
+            return self.video_size_maintenance.retry(job_id)
+        if job['kind'] == 'strm_video_sizes':
+            return self.video_sizes.retry(job_id)
+        raise ValueError('不是可重试的视频大小任务')
 
     async def _execute(self, job: Dict[str, Any]) -> None:
         handlers = {

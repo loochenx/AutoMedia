@@ -146,6 +146,7 @@ class AppServices:
         self.job_read_model = JobReadModel(
             self.db_conn, self.api_pipeline, JobStore(request_conn),
             retry_presentation=self.api_jobs.presentation.retry,
+            retry_video_size=self.api_jobs.retry_video_size,
         )
         self.pipeline_enqueue = JobCenter(
             self.pipeline_conn, self.pipeline, self.telegram_source

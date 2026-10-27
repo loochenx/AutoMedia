@@ -376,6 +376,14 @@ class VideoSizeMaintenanceJobs:
             count += 1
         return count
 
+    def retry(self, job_id: str) -> dict:
+        job = self.execution.jobs.get(job_id)
+        if job['kind'] != 'strm_video_size_maintain' or job['state'] != 'failed':
+            raise ValueError('仅失败的大小维护任务可以重新核验')
+        # A failed/switched publication is immutable audit evidence. Start a
+        # fresh operation against current facts instead of replaying its journal.
+        return self.enqueue(job['target_id'], renew_all=bool(_json(job['metadata_json']).get('renewAll')))
+
     def configure(self, root_id: str, enabled: bool, auto_publish: bool) -> None:
         self.size_context(root_id, require_healthy=enabled)
         if enabled:

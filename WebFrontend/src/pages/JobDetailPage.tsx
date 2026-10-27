@@ -23,12 +23,15 @@ export function JobDetailPage() {
   });
   const act = async (path: string) => {
     return action.run(async () => {
-      const result = await post(path);
+      const result = await post<Partial<Pick<JobDetail, "id">>>(path);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["jobs"], refetchType: "all" }),
         queryClient.invalidateQueries({ queryKey: ["job"], refetchType: "all" }),
         queryClient.invalidateQueries({ queryKey: ["job-summary"], refetchType: "all" }),
       ]);
+      if (path.endsWith("/retry") && result.id && result.id !== job.id) {
+        navigate(`/jobs/${encodeURIComponent(result.id)}`, { replace: true });
+      }
       return result;
     }, path.endsWith("/cancel") ? "已请求取消" : "已重新排队");
   };

@@ -1028,3 +1028,26 @@ def test_import_trend_compares_two_equal_windows(tmp_path):
 
     assert store.import_trend() == {"recent": 3, "previous": 2}
     assert store.import_trend(days=14) == {"recent": 5, "previous": 1}
+
+
+def test_bracket_files_match_publisher_coordinates_without_inventing_seasons():
+    filename = '[GM-Team][国漫][一念永恒 第4季][Yi Nian Yong Heng 4th Season][2026][12][AVC][1080P].mp4'
+    assert EpisodeFileMatcher.score('/MediaTemp/' + filename, 4, 12) > 0
+    assert EpisodeFileMatcher.score('/MediaTemp/' + filename, 1, 12) == 0
+    assert EpisodeFileMatcher.identify(filename, [1, 4]) == (4, 12)
+    for title, episode in [('师兄啊师兄', 158), ('遮天', 186)]:
+        path = f'/MediaTemp/[GM-Team][{title}][2023][{episode}][HEVC][2160P].mkv'
+        assert EpisodeFileMatcher.score(path, 1, episode) > 0
+        assert EpisodeFileMatcher.score(path, 1, episode - 1) == 0
+    for marker in ['[2023]', '[720]', '[4K]', '[10bit]', '[1-2季]', '[03-04]', '[03][04]']:
+        assert EpisodeFileMatcher.score(f'/MediaTemp/剧集{marker}.mkv', 1, 3) == 0
+
+
+def test_file_coordinates_override_pack_folder_but_not_another_files_range():
+    pack = '/幻视任务.S01E03-04/'
+    single = pack + '幻视任务.VisionQuest.S01E03.Reboot.1080p.mp4'
+    assert EpisodeFileMatcher.score(single, 1, 3) == 100
+    assert EpisodeFileMatcher.score(single, 1, 4) == 0
+    assert EpisodeFileMatcher.identify(single, [1]) == (1, 3)
+    for leaf in ['S01E03-04.mp4', 'S01E03E04.mp4', 'video.mp4']:
+        assert EpisodeFileMatcher.score(pack + leaf, 1, 3) == 0

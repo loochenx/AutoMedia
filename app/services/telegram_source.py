@@ -51,6 +51,15 @@ except ImportError:  # pragma: no cover
 
 
 logger = logging.getLogger("telegram.source")
+
+
+class TelegramChannelEntityUnavailable(RuntimeError):
+    code = "channel_entity_unavailable"
+
+
+class TelegramConnectionUnavailable(RuntimeError):
+    pass
+
 TG_URL_RE = re.compile(
     r"(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me)/[^\s<>'\"]+|"
     r"tg://resolve\?[^\s<>'\"]+|^-100\d+$|^@\w+$",
@@ -183,6 +192,7 @@ class TelegramSourceService:
         self._qr_waiter: Optional[asyncio.Task] = None
         self._lock = asyncio.Lock()
         self._channel_entities: Dict[str, tuple[float, Any]] = {}
+        self._entity_client: Any = None
         self.restore_error: Optional[str] = None
 
     def _credentials(self) -> tuple[int, str]:
@@ -297,7 +307,7 @@ class TelegramSourceService:
         except (asyncio.TimeoutError, ConnectionError, OSError) as exc:
             with suppress(Exception):
                 await client.disconnect()
-            raise RuntimeError(
+            raise TelegramConnectionUnavailable(
                 "无法连接 Telegram，请检查系统设置中的代理地址"
             ) from exc
         except Exception:
@@ -346,6 +356,12 @@ class TelegramSourceService:
         async with self._lock:
             if await self._client_ready():
                 return True
+            if self.client is not None:
+                with suppress(Exception):
+                    await self.client.disconnect()
+                self.client = None
+                self._channel_entities.clear()
+                self._entity_client = None
             try:
                 client = await self._make_client()
             except Exception as exc:
@@ -370,9 +386,7 @@ class TelegramSourceService:
 
     async def start_qr(self) -> Dict[str, Any]:
         async with self._lock:
-            if self._qr_waiter:
-                self._qr_waiter.cancel()
-                self._qr_waiter = None
+            await self._cancel_qr_waiter()
             if self.client:
                 await self.client.disconnect()
                 self.client = None
@@ -500,9 +514,7 @@ class TelegramSourceService:
 
     async def logout(self) -> None:
         async with self._lock:
-            if self._qr_waiter:
-                self._qr_waiter.cancel()
-                self._qr_waiter = None
+            await self._cancel_qr_waiter()
             if self.client:
                 try:
                     await self.client.log_out()
@@ -516,12 +528,20 @@ class TelegramSourceService:
                 last_error_code=None,
             )
 
-    async def close(self) -> None:
+    async def _cancel_qr_waiter(self) -> None:
         if self._qr_waiter:
             self._qr_waiter.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._qr_waiter
+            self._qr_waiter = None
+
+    async def close(self) -> None:
+        await self._cancel_qr_waiter()
         if self.client:
             await self.client.disconnect()
             self.client = None
+        self._channel_entities.clear()
+        self._entity_client = None
 
     async def _client_ready(self) -> bool:
         """Whether ``self.client`` can actually carry a request right now.
@@ -1207,8 +1227,6 @@ class TelegramSourceService:
                     (retry_at, iso(), iso(), run["channel_id"]),
                 )
             return self.recent_index_status(parent_job_id)
-        except ValueError:
-            raise
         except Exception as exc:
             # 这条分支从前只往表里写一个 last_error_code 就完事，日志里一个字都
             # 没有。频道于是安安静静地停在「重试中」，而运行日志翻遍也说不出它
@@ -1392,6 +1410,10 @@ class TelegramSourceService:
 
     @classmethod
     def _classify_sync_error(cls, exc: BaseException) -> tuple[str, str]:
+        if isinstance(exc, TelegramChannelEntityUnavailable):
+            return "channel", exc.code
+        if isinstance(exc, TelegramConnectionUnavailable):
+            return "temporary", "telegram_connection_error"
         channel_errors = cls._telethon_error_types(
             "ChannelPrivateError", "ChannelInvalidError", "ChatAdminRequiredError",
         )
@@ -1647,10 +1669,40 @@ class TelegramSourceService:
 
     async def _channel_entity(self, client: Any, telegram_id: str) -> Any:
         """Reuse one resolved entity per channel for bounded index chunks."""
+        if self._entity_client is not client:
+            self._channel_entities.clear()
+            self._entity_client = client
         cached = self._channel_entities.get(telegram_id)
         if cached and cached[0] > time.monotonic():
             return cached[1]
-        entity = await client.get_entity(PeerChannel(int(telegram_id)))
+        expected = int(telegram_id)
+        try:
+            entity = await client.get_entity(PeerChannel(expected))
+        except ValueError:
+            # StringSession restores authorization, not the encountered entity
+            # cache. Resolve the saved public name before trying joined dialogs.
+            row = self.conn.execute(
+                'SELECT username FROM telegram_channel WHERE channel_id=?', (telegram_id,),
+            ).fetchone()
+            entity = None
+            if row and row['username']:
+                lookup_errors = (ValueError,) + self._telethon_error_types(
+                    'UsernameInvalidError', 'UsernameNotOccupiedError',
+                )
+                try:
+                    entity = await client.get_entity(str(row['username']))
+                except lookup_errors:
+                    pass
+            if entity is None or int(getattr(entity, 'id', 0)) != expected:
+                dialogs = await client.get_dialogs(limit=1000)
+                entity = next((dialog.entity for dialog in dialogs
+                               if int(getattr(dialog.entity, 'id', 0)) == expected), None)
+            if entity is None:
+                raise TelegramChannelEntityUnavailable(
+                    '无法恢复频道访问信息，请检查已保存的用户名或当前账号是否仍可访问该频道'
+                ) from None
+        if int(getattr(entity, 'id', 0)) != expected:
+            raise TelegramChannelEntityUnavailable('频道标识与保存的目标不一致，请重新核对频道')
         self._channel_entities[telegram_id] = (
             time.monotonic() + CHANNEL_ENTITY_CACHE_SECONDS, entity,
         )

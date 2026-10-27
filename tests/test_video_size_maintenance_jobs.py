@@ -886,3 +886,82 @@ def test_v77_migration_is_additive_and_failure_rolls_back_old_data(tmp_path):
         'SELECT COUNT(*) FROM schema_migration WHERE version=?', (VERSION,)
     ).fetchone()[0] == 0
     failed.close()
+
+
+def retry_via_api(h, job_id):
+    app = FastAPI()
+    read = JobReadModel(h.conn, h.center.pipeline, h.center.store,
+                        retry_video_size=h.center.retry_video_size)
+    app.include_router(jobs_router(SimpleNamespace(job_read_model=read)))
+    with TestClient(app) as client:
+        return client.post(f'/api/v1/jobs/job:{job_id}/retry')
+
+
+def test_failed_publication_retry_gets_new_journal_and_keeps_old_evidence(setup):
+    h = setup
+    old_id, publication, active = prepare_waiting(h)
+    old_report = report_path(old_id).read_bytes()
+    with catalog_transaction(h.conn):
+        h.center.video_size_maintenance.state.mark(publication['generation'], 'failed', error='maintenance_current_changed')
+    h.center.store.finish(old_id, 'failed', 'size_publication_requires_review', failure_code='size_publication_requires_review')
+    response = retry_via_api(h, old_id)
+    assert response.status_code == 200
+    new_id = response.json()['id'].removeprefix('job:')
+    assert response.json()['jobId'] == new_id
+    assert new_id != old_id
+    assert json.loads(h.center.store.get(new_id)['metadata_json'])['renewAll'] is True
+    assert retry_via_api(h, old_id).json()['id'] == 'job:' + new_id
+    assert evidence_path().read_bytes() == active
+    with pytest.raises(_JobDeferred):
+        execute(h, new_id)
+    acknowledge(h)
+    execute(h, new_id)
+    assert h.center.store.get(new_id)['state'] == 'succeeded'
+    assert h.center.store.get(old_id)['state'] == 'failed'
+    assert h.center.video_size_maintenance.state.publication(job_id=old_id)['state'] == 'failed'
+    assert h.center.video_size_maintenance.state.publication(job_id=new_id)['state'] == 'confirmed'
+    assert report_path(old_id).read_bytes() == old_report
+
+
+def test_failed_readonly_collection_retry_never_overwrites_immutable_report(setup, monkeypatch):
+    h = setup
+
+    class Missing:
+        async def list(self, *args, **kwargs):
+            return []
+
+    class Present:
+        async def list(self, *args, **kwargs):
+            return [SimpleNamespace(id='file1', path='/Media/a.mkv', pickcode='pick1', size=123456789, is_directory=False)]
+
+    monkeypatch.setattr('app.job_center.video_size_jobs.make_drive_client', lambda *_: Missing())
+    result = h.center.video_sizes.enqueue(h.root_id, selected_refs=['电影/a.strm'])
+    old_id = result['jobId']
+    with pytest.raises(_JobDeferred):
+        execute(h, old_id)
+    old_report = report_path(old_id).read_bytes()
+    active = evidence_path().read_bytes()
+    monkeypatch.setattr('app.job_center.video_size_jobs.make_drive_client', lambda *_: Present())
+    response = retry_via_api(h, old_id)
+    assert response.status_code == 200
+    new_id = response.json()['id'].removeprefix('job:')
+    assert old_id != new_id
+    assert json.loads(h.center.store.get(new_id)['metadata_json'])['selectedRefs'] == ['电影/a.strm']
+    assert retry_via_api(h, old_id).json()['id'] == 'job:' + new_id
+    execute(h, new_id)
+    assert h.center.store.get(new_id)['state'] == 'succeeded'
+    assert h.center.store.get(old_id)['state'] == 'failed'
+    assert report_path(old_id).read_bytes() == old_report
+    assert json.loads(report_path(new_id).read_text())['scope_complete'] is True
+    assert evidence_path().read_bytes() == active  # read-only stays read-only
+
+
+def test_size_retry_checks_current_root_before_enqueue_and_rejects_running_job(setup):
+    h = setup
+    result = h.center.video_sizes.enqueue(h.root_id)
+    assert retry_via_api(h, result['jobId']).status_code == 409
+    h.center.store.finish(result['jobId'], 'failed', 'old failure')
+    count = h.conn.execute('SELECT count(*) FROM job_run').fetchone()[0]
+    h.root.rename(h.root.with_name('unavailable-media'))
+    assert retry_via_api(h, result['jobId']).status_code == 409
+    assert h.conn.execute('SELECT count(*) FROM job_run').fetchone()[0] == count

@@ -4161,3 +4161,102 @@ def test_temp_organize_partial_local_failure_leaves_durable_scan_duty(tmp_path, 
     scan = connection.execute("SELECT target_id FROM job_run WHERE kind='asset_inventory_scan'").fetchone()
     assert scan['target_id'] == center.pipeline.config.inventory['rootId']
     connection.close()
+
+
+@pytest.mark.parametrize('error_type', ['timeout', 'connection'])
+def test_reconcile_network_failure_defers_with_bounded_retry_and_recovers(tmp_path, monkeypatch, error_type):
+    import httpx
+    connection = database(tmp_path)
+    center = JobCenter(connection, SimpleNamespace(config=AppConfig()), SimpleNamespace())
+    job_id = enqueue(center.store)['job']['id']
+    error = httpx.ReadTimeout('temporary') if error_type == 'timeout' else httpx.ConnectError('temporary')
+
+    async def fail(_job):
+        center.closed = True
+        raise error
+
+    monkeypatch.setattr(center, '_execute', fail)
+    asyncio.run(center._worker('system'))
+    first = center.store.get(job_id)
+    assert first['state'] == 'waiting_retry'
+    assert first['failure_code'] == ('provider_timeout' if error_type == 'timeout' else 'provider_unreachable')
+    assert 50 < (datetime.fromisoformat(first['next_run_at']) - utcnow()).total_seconds() <= 60
+    with connection:
+        connection.execute('UPDATE job_run SET next_run_at=? WHERE id=?', (iso(utcnow() - timedelta(seconds=1)), job_id))
+
+    async def succeed(_job):
+        center.closed = True
+
+    monkeypatch.setattr(center, '_execute', succeed)
+    center.closed = False
+    asyncio.run(center._worker('system'))
+    assert center.store.get(job_id)['state'] == 'succeeded'
+    assert center.store.get(job_id)['attempt_count'] == 2
+    connection.close()
+
+
+def test_network_retry_budget_and_non_reconcile_failures_remain_terminal(tmp_path):
+    import httpx
+    connection = database(tmp_path)
+    center = JobCenter(connection, SimpleNamespace(config=AppConfig()), SimpleNamespace())
+    job_id = enqueue(center.store)['job']['id']
+    with connection:
+        connection.execute('UPDATE job_run SET attempt_count=2 WHERE id=?', (job_id,))
+    job = center.store.acquire_for_lane('system')
+    assert job['attempt_count'] == 3
+    assert not center._defer_reconcile_network_error(job, httpx.ReadTimeout('temporary'))
+    assert not center._defer_reconcile_network_error({**job, 'attempt_count': 1, 'kind': 'temp_import_apply'}, httpx.ReadTimeout('temporary'))
+    assert not center._defer_reconcile_network_error({**job, 'attempt_count': 1}, ValueError('wrong configuration'))
+    connection.close()
+
+
+def test_failed_season_guard_can_select_a_source_without_replaying_transfer(tmp_path):
+    from app.routes.subscriptions import _task_episode_fields
+    connection = database(tmp_path)
+    subscription = {'id': 'source-fix', 'title': '换源剧集', 'tmdb_id': 11001, 'season': 1,
+                    'kind': 'tv', 'enabled': True, 'start_episode': 1, 'category': '剧集'}
+    SubscriptionRepo(connection).add(subscription)
+    pipeline = PipelineStore(connection)
+    task, _ = pipeline.create_task(subscription, 1, 3)
+    with connection:
+        connection.execute("UPDATE pipeline_task SET completion_policy='asset_delivery_v1' WHERE id=?", (task['id'],))
+    pipeline.transition(task['id'], TaskState.SEARCHING, 'search', '检索')
+    pipeline.transition(task['id'], TaskState.PENDING_TRANSFER, 'search', '已选源')
+    pipeline.fail(task['id'], 'transfer', 'season_unknown', '分享中没有目标文件', True, TaskState.PENDING_SEARCH)
+    candidate = pipeline.replace_candidates(task['id'], [{'title': '换源剧集 S01E03', 'url': 'https://115.com/s/source-fix'}])[0]
+    read = JobReadModel(connection, SimpleNamespace(store=pipeline), JobStore(connection))
+    services = SimpleNamespace(job_read_model=read)
+    assert read.detail('media:' + task['id'])['canSelectCandidate'] is True
+    assert _task_episode_fields(services, pipeline.get_task(task['id']))['canSelectCandidate'] is True
+    for fields in [dict(delivery_hold_reason='delivery_binding_changed'), dict(completion_policy='legacy_emby'),
+                   dict(failure_code='file_not_matched'), dict(transfer_job_id='already-received'),
+                   dict(cloud_file_id='received-file'), dict(local_strm_path='/media/already.strm')]:
+        guarded = {**pipeline.get_task(task['id']), **fields}
+        assert read._media_item(guarded)['canSelectCandidate'] is False
+        assert _task_episode_fields(services, guarded)['canSelectCandidate'] is False
+    with connection:
+        connection.execute("UPDATE pipeline_task SET failure_code='file_not_matched' WHERE id=?", (task['id'],))
+    with pytest.raises(ValueError, match='不能直接换源'):
+        pipeline.select_candidate(task['id'], candidate['id'])
+    assert pipeline.selected_candidate(task['id']) is None
+    with connection:
+        connection.execute("UPDATE pipeline_task SET failure_code='season_unknown' WHERE id=?", (task['id'],))
+    selected = pipeline.select_candidate(task['id'], candidate['id'])
+    assert selected['state'] == 'pending_transfer'
+    assert selected['selected_candidate_id'] == candidate['id']
+    assert connection.execute('SELECT count(*) FROM transfer_job').fetchone()[0] == 0
+    connection.close()
+
+
+def test_reconcile_cancel_during_network_failure_does_not_queue_retry(tmp_path):
+    import httpx
+    connection = database(tmp_path)
+    center = JobCenter(connection, SimpleNamespace(config=AppConfig()), SimpleNamespace())
+    job_id = enqueue(center.store)['job']['id']
+    job = center.store.acquire_for_lane('system')
+    with connection:
+        connection.execute('UPDATE job_run SET cancel_requested=1 WHERE id=?', (job_id,))
+    assert center._defer_reconcile_network_error(job, httpx.ReadTimeout('temporary'))
+    assert center.store.get(job_id)['state'] == 'cancelled'
+    assert center.store.get(job_id)['next_run_at'] is None
+    connection.close()
