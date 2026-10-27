@@ -34,14 +34,19 @@ def inspect(name):
     return json.loads(docker('inspect', name))[0]
 
 
-def wait(predicate, *, seconds=240):
+def wait(predicate, *, seconds=240, progress=None):
     deadline = time.monotonic() + seconds
+    next_report = time.monotonic() + 30
     while time.monotonic() < deadline:
         try:
             value = predicate()
             if value:return value
         except (OSError, ValueError, subprocess.CalledProcessError, KeyError):
             pass
+        if progress and time.monotonic() >= next_report:
+            try:print('suite recovery progress:',json.dumps(progress()),flush=True)
+            except (OSError, ValueError, subprocess.CalledProcessError, KeyError):pass
+            next_report=time.monotonic()+30
         time.sleep(.1)
     raise RuntimeError('integration_deadline_exceeded')
 
@@ -118,6 +123,12 @@ def setup(catalog, config):
     shutil.copy2(fixture/'key',ROOT/'data/strm-sign.key')
     os.chown(ROOT/'data/strm-sign.key',1000,1001)
     (ROOT/'data/strm-sign.key').chmod(0o600)
+    # Use the real relay ASGI application with a synthetic cloud transport.
+    # Namespace firewall rules do not survive its recreation on daemon restart;
+    # a live upstream would reject this fake token and erase the fake identity.
+    shutil.copy2(ROOT/'tools/drivemby_size_relay_fixture.py',fixture/'fixture.py')
+    (fixture/'results').mkdir()
+    subprocess.run(['chown','-R','1000:1001',str(fixture)],check=True)
     configure=("from contextlib import closing;from pathlib import Path;"
                "from app.db import Database;from app.config import AppConfig,AppPaths;"
                "from app.application.asset_inventory import register_root,scan_root;from app.services.library_inventory import LibraryInventory;"
@@ -134,8 +145,9 @@ def setup(catalog, config):
       'drivemby-agent':{**common,'container_name':'mediaauto-drivemby-agent','image':official,'user':'0:0','cap_drop':['ALL'],'cap_add':['DAC_OVERRIDE'],'security_opt':['no-new-privileges:true'],
                         'ports':['172.17.0.1:18097:8097'],'environment':{'DRIVEMBY_URL':'http://127.0.0.1:8099'},'volumes':[str(fixture/'agent-data')+':/data',str(MEDIA)+':/media:ro']},
       'drivemby-size-relay':{'container_name':'mediaauto-drivemby-size-relay','image':'mediaauto-relay:current','restart':'unless-stopped','network_mode':'service:drivemby-agent','user':'0:0','cap_drop':['ALL'],'cap_add':['NET_ADMIN','SETPCAP','DAC_OVERRIDE'],'security_opt':['no-new-privileges:true'],'read_only':True,'tmpfs':['/tmp:size=8m','/data:size=1m'],
-         'volumes':[str(MEDIA)+':/media:ro',str(fixture/'evidence')+':/run/video-size-evidence:ro',str(fixture/'status')+':/run/video-size-status',str(fixture/'agent-data')+':/agent-data:ro',str(fixture/'key')+':/run/strm-sign.key:ro'],
-         'command':['--evidence-dir','/run/video-size-evidence','--status-dir','/run/video-size-status','--root','/media','--agent-identity','/agent-data/agent.json','--signing-key','/run/strm-sign.key'],
+         'volumes':[str(MEDIA)+':/media:ro',str(fixture)+':/fixture:ro',str(fixture/'status')+':/fixture/status',str(fixture/'results')+':/fixture/results'],
+         'entrypoint':['/usr/local/sbin/mediaauto-relay-init.sh','python','/fixture/fixture.py'],
+         'command':['serve','/fixture','--result-dir','/fixture/results'],
          'healthcheck':{'test':['CMD','python','-c',"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8099/healthz',timeout=10)"],'interval':'2s','timeout':'15s','retries':10}},
       'update-controller':{**common,'container_name':'mediaauto-update-controller','image':'mediaauto-updater:current','user':'1000:1001','group_add':[str(Path('/var/run/docker.sock').stat().st_gid)],'read_only':True,'cap_drop':['ALL'],'security_opt':['no-new-privileges:true'],'tmpfs':['/tmp:size=32m','/data:size=1m'],
          'volumes':['/var/run/docker.sock:/var/run/docker.sock',str(ROOT)+':'+str(ROOT),str(WORK)+':'+str(WORK),str(WORK/'registry')+':/registry:ro'],
@@ -203,9 +215,15 @@ def run_case(images, fault=None):
         snapshot=json.loads(plan.read_bytes())
         crash_executor(snapshot)
         if fault=='daemon':
-            subprocess.run(['systemctl','restart','docker'],check=True)
+            subprocess.run(['systemctl','restart','docker'],check=True,timeout=120)
             wait(lambda:docker('info','--format','{{.ID}}'),seconds=90)
-    final=wait(lambda:state()['run'] if state().get('run',{}).get('id')==identifier and state()['run']['phase'] in ['succeeded','failed'] else None,seconds=600)
+            print('Docker daemon restarted; waiting for the original batch to recover',flush=True)
+    def progress():
+        snapshot=json.loads((WORK/'private'/identifier/'plan.json').read_bytes())
+        helper=inspect(snapshot['executorName'])
+        return {'run':identifier,'stage':snapshot['phase'],'publicPhase':state()['run']['phase'],
+                'running':helper['State']['Running'],'exitCode':helper['State']['ExitCode'],'restarts':helper['RestartCount']}
+    final=wait(lambda:state()['run'] if state().get('run',{}).get('id')==identifier and state()['run']['phase'] in ['succeeded','failed'] else None,seconds=600,progress=progress)
     print('suite case finished:', fault or 'success-and-noop', final['phase'], flush=True)
     assert final['phase']==('failed' if fault else 'succeeded'),final
     with closing(sqlite3.connect(ROOT/'data/mediaauto.sqlite')) as connection:
