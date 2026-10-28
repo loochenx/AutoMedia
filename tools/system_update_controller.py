@@ -445,7 +445,19 @@ class Controller:
                     release = Release(backup)
                     self.phase("backing_up", "在途作业已结束，重新验证本次更新")
             self.phase("updating", "迁移当前数据，切换正式镜像并验证就绪")
-            release.switch()
+            for attempt in range(3):
+                try:
+                    release.switch()
+                    break
+                except ReleaseBusy:
+                    state = json.loads(release.state_path.read_text())
+                    if attempt == 2 or state.get("switch_started"):
+                        raise
+                    # verify restarts the old process while probing snapshots.
+                    # Its scheduler may enqueue work before cutover. Drain it
+                    # and retry only while no cutover side effects have begun.
+                    self.wait_idle()
+                    self.phase("updating", "在途作业已结束，重新核对并切换镜像")
             self.current_transaction()["verified"] = True
             self.persist()
         except BaseException:

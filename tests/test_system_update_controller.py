@@ -219,7 +219,7 @@ def test_missing_private_registry_permission_keeps_public_updates_available(prep
     assert not unavailable.canUpdate and unavailable.reason
 
 
-@pytest.mark.parametrize('failure', [False, True, 'busy'])
+@pytest.mark.parametrize('failure', [False, True, 'busy', 'switch_busy', 'switch_busy_forever', 'switch_started_busy'])
 def test_mediaauto_upgrade_reuses_release_checks_and_preserves_live_deployment(prepared, tmp_path, monkeypatch, failure):
     owner, docker, module = prepared
     from release_bundle import pack
@@ -260,8 +260,14 @@ def test_mediaauto_upgrade_reuses_release_checks_and_preserves_live_deployment(p
                 raise module.ReleaseBusy('worker queued during preflight')
             if failure is True:
                 raise RuntimeError('isolated migration rejected')
+            self.state_path.write_text(json.dumps({'backup_started': True, 'verified': True, 'switch_started': False}))
         def switch(self):
             events.append('switch')
+            if failure == 'switch_started_busy':
+                self.state_path.write_text(json.dumps({'verified': True, 'switch_started': True}))
+                raise module.ReleaseBusy('cutover has already begun')
+            if failure == 'switch_busy_forever' or (failure == 'switch_busy' and events.count('switch') == 1):
+                raise module.ReleaseBusy('scheduler queued before cutover')
             docker.containers['mediaauto']['Image'] = image(6)
         def recover(self):
             events.append('recover-current-data')
@@ -279,8 +285,15 @@ def test_mediaauto_upgrade_reuses_release_checks_and_preserves_live_deployment(p
         owner.finish(True, 'done')
     except RuntimeError:
         owner.finish(False, 'failed')
-    assert owner.status.run.phase == ('failed' if failure is True else 'succeeded')
-    assert events == (['prepare', 'verify', 'recover-current-data'] if failure is True else ['prepare', 'verify', 'prepare', 'verify', 'switch'] if failure == 'busy' else ['prepare', 'verify', 'switch'])
+    failed = failure is True or failure in {'switch_busy_forever', 'switch_started_busy'}
+    assert owner.status.run.phase == ('failed' if failed else 'succeeded')
+    expected = {
+        'busy': ['prepare', 'verify', 'prepare', 'verify', 'switch'],
+        'switch_busy': ['prepare', 'verify', 'switch', 'switch'],
+        'switch_busy_forever': ['prepare', 'verify', 'switch', 'switch', 'switch'],
+        'switch_started_busy': ['prepare', 'verify', 'switch', 'recover-current-data'],
+    }.get(failure, ['prepare', 'verify', 'recover-current-data'] if failure is True else ['prepare', 'verify', 'switch'])
+    assert events == expected
     assert (owner.root / '.env').read_text() == 'PRIVATE=unchanged'
     assert (owner.root / 'docker-compose.yml').read_text() == 'private frozen topology'
     assert owner.state['transaction'] is None
