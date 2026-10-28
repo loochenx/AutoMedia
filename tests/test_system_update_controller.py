@@ -423,8 +423,8 @@ def test_official_display_versions_use_agent_program_and_pansou_build_date(prepa
     assert items['drivemby-agent'].currentVersion == 'v0.3.5'
     assert items['drivemby-agent'].latestVersion == 'v0.3.5'
     assert items['drivemby-agent'].updateAvailable is False
-    assert items['pansou'].currentVersion == '滚动构建 2026-10-08'
-    assert items['pansou'].latestVersion == '滚动构建 2026-10-10'
+    assert items['pansou'].currentVersion == 'Tag latest · 构建 2026-10-08'
+    assert items['pansou'].latestVersion == 'Tag latest · 构建 2026-10-10'
     assert items['pansou'].updateAvailable is True
     owner.refresh(pull=False)
     calls = [call for call in docker.calls if call[:3] == ('exec', 'mediaauto-drivemby-agent', '/usr/bin/wget')]

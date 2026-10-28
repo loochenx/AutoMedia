@@ -58,3 +58,13 @@ def test_official_rolling_images_use_valid_build_dates_not_fake_versions(labels,
     assert official_image_version(metadata) == expected
     if expected and expected.startswith('滚动'):
         assert image_version(metadata) is None  # strict suite validation stays strict
+
+
+def test_official_tag_fallback_is_explicit_and_never_displays_hash_tags():
+    from app.version import official_image_version
+    metadata = {'Created': '2026-10-08T15:12:14Z', 'Config': {'Labels': {'org.opencontainers.image.version': 'main'}}}
+    assert official_image_version(metadata, tag='latest') == 'Tag latest · 构建 2026-10-08'
+    assert official_image_version({'Config': {}}, tag='latest') == 'Tag latest'
+    assert official_image_version({'Config': {}}, tag='sha-' + 'a' * 40) is None
+    metadata['Config']['Labels']['org.opencontainers.image.version'] = 'v0.3.5'
+    assert official_image_version(metadata, tag='latest') == 'v0.3.5'

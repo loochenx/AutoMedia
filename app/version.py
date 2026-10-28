@@ -20,12 +20,16 @@ def image_version(metadata: dict) -> str | None:
     return version_label(labels.get("org.opencontainers.image.version"))
 
 
-def official_image_version(metadata: dict) -> str | None:
+PUBLIC_UPDATE_TAGS = frozenset({'latest', 'main', 'master', 'stable', 'edge', 'nightly', 'dev', 'beta', 'alpha', 'rc', 'release'})
+
+
+def official_image_version(metadata: dict, *, tag: str | None = None) -> str | None:
     """Official rolling images have build dates, not invented release numbers."""
     labels = metadata.get("Config", {}).get("Labels") or {}
     for key in ("org.opencontainers.image.version", "org.label-schema.version", "version"):
         if version := version_label(labels.get(key)):
             return version
+    channel = 'Tag ' + tag if tag in PUBLIC_UPDATE_TAGS else None
     for raw in (labels.get("org.opencontainers.image.created"), metadata.get("Created")):
         if not isinstance(raw, str):
             continue
@@ -34,5 +38,6 @@ def official_image_version(metadata: dict) -> str | None:
         except ValueError:
             continue
         if date.tzinfo is not None and 2000 <= date.year <= 2100:
-            return "滚动构建 " + date.astimezone(timezone.utc).date().isoformat()
-    return None
+            build = date.astimezone(timezone.utc).date().isoformat()
+            return channel + ' · 构建 ' + build if channel else '滚动构建 ' + build
+    return channel

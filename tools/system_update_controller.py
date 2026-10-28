@@ -242,18 +242,19 @@ class Controller:
                     item.updateAvailable = not matches
                     item.canUpdate = True
             else:
-                current_version = official_image_version(metadata)
+                source = AGENT_IMAGE if service == "drivemby-agent" else PANSOU_IMAGE
+                tag = source.rsplit(':', 1)[-1]
+                current_version = official_image_version(metadata, tag=tag)
                 if service == 'drivemby-agent':
                     current_version = official_versions.agent(metadata, running=True) or current_version
                 item.currentVersion = current_version or '未标注版本'
-                source = AGENT_IMAGE if service == "drivemby-agent" else PANSOU_IMAGE
                 item.source = source
                 item.automatic = self.status.automatic
                 try:
                     if pull:
                         self.docker.call("pull", source)
                     latest = self.docker.image(source)
-                    latest_version = official_image_version(latest)
+                    latest_version = official_image_version(latest, tag=tag)
                     if service == 'drivemby-agent':
                         latest_version = official_versions.agent(latest, running=latest['Id'] == image, probe=pull) or latest_version
                     item.latestVersion = latest_version or "未标注版本"
