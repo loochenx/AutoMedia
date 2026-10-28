@@ -282,6 +282,52 @@ def test_prepare_rejects_overlapping_or_existing_backup_before_docker(tmp_path, 
         release.prepare(tmp_path / "live", tmp_path / "stage", backup, "candidate", "hold")
 
 
+@pytest.fixture
+def alias_input(tmp_path, monkeypatch):
+    import importlib
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / 'tools'))
+    guard = importlib.import_module('nas_compose_guard')
+    service = {'image': 'mediaauto:current', 'container_name': 'mediaauto'}
+    calls = []
+    monkeypatch.setattr(guard, 'render', lambda *_: {'services': {'mediaauto': service}})
+    def output(command):
+        calls.append(command)
+        return json.dumps([{'Id': 'sha256:' + 'a'*64}]).encode()
+    monkeypatch.setattr(release.subprocess, 'check_output', output)
+    current = {'Image': 'sha256:' + 'a'*64, 'Config': {'Image': 'sha256:' + 'a'*64}}
+    return tmp_path, service, current, calls
+
+
+def test_compose_alias_is_used_after_container_was_created_by_immutable_id(alias_input):
+    root, _, current, calls = alias_input
+    assert release.deployment_alias(root, 'mediaauto', current) == 'mediaauto:current'
+    assert calls == [['docker', 'image', 'inspect', 'mediaauto:current']]
+
+
+@pytest.mark.parametrize('alias', ['sha256:' + 'a'*64, 'registry/app@sha256:' + 'a'*64, '', None, '-invalid', 'app\nsecret'])
+def test_digest_or_invalid_compose_alias_is_still_rejected(alias_input, alias):
+    root, service, current, calls = alias_input
+    service['image'] = alias
+    with pytest.raises(RuntimeError, match='可切换的镜像标签'):
+        release.deployment_alias(root, 'mediaauto', current)
+    assert not calls
+
+
+def test_alias_must_resolve_to_the_actual_running_image(alias_input):
+    root, _, current, _ = alias_input
+    current['Image'] = 'sha256:' + 'b'*64
+    with pytest.raises(RuntimeError, match='标签与运行镜像不一致'):
+        release.deployment_alias(root, 'mediaauto', current)
+
+
+def test_alias_cannot_target_a_different_container(alias_input):
+    root, service, current, calls = alias_input
+    service['container_name'] = 'unrelated-service'
+    with pytest.raises(RuntimeError, match='发布目标不一致'):
+        release.deployment_alias(root, 'mediaauto', current)
+    assert not calls
+
+
 def test_release_lock_rejects_concurrent_operations_and_is_released_after_error(prepared, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / 'tools'))
     other = LocalRelease(prepared.backup)

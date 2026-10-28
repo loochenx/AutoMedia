@@ -451,6 +451,23 @@ def validate_image_role(metadata: dict, *, hold: bool) -> None:
             raise RuntimeError("正常候选镜像仍处于暂停状态: " + name)
 
 
+def deployment_alias(root: Path, container: str, current: dict) -> str:
+    """Compose owns the mutable tag; containers may have been pinned by ID."""
+    from nas_compose_guard import render
+    service = render(root / "docker-compose.yml", root).get("services", {}).get("mediaauto", {})
+    alias = service.get("image")
+    if (not isinstance(alias, str) or not alias or len(alias) > 512
+            or alias.startswith(("sha256:", "-")) or "@" in alias
+            or any(char.isspace() or ord(char) < 32 for char in alias)):
+        raise RuntimeError("Compose 需要可切换的镜像标签，不能直接引用摘要")
+    if service.get("container_name", container) != container:
+        raise RuntimeError("Compose 主服务容器与当前发布目标不一致")
+    metadata = json.loads(subprocess.check_output(["docker", "image", "inspect", alias]))[0]
+    if metadata["Id"] != current["Image"]:
+        raise RuntimeError("Compose 主服务镜像标签与运行镜像不一致，请先核对现状")
+    return alias
+
+
 def prepare(root: Path, staging: Path, backup: Path, candidate: str, recovery: str, container: str = "mediaauto"):
     """Freeze images before any production stop; backups are never pruned."""
     root, staging, backup = root.resolve(), staging.resolve(), backup.resolve()
@@ -462,9 +479,7 @@ def prepare(root: Path, staging: Path, backup: Path, candidate: str, recovery: s
     current = json.loads(subprocess.check_output(["docker", "inspect", container]))[0]
     if not current["State"]["Running"]:
         raise RuntimeError("主服务未运行，请先核对现状")
-    alias = current["Config"]["Image"]
-    if alias.startswith("sha256:") or "@" in alias:
-        raise RuntimeError("Compose 需要可切换的镜像标签，不能直接引用摘要")
+    alias = deployment_alias(root, container, current)
     images = {}
     for label, image in (("candidate_image", candidate), ("recovery_image", recovery)):
         metadata = json.loads(subprocess.check_output(["docker", "image", "inspect", image]))[0]
@@ -480,6 +495,7 @@ def prepare(root: Path, staging: Path, backup: Path, candidate: str, recovery: s
     shutil.copy2(Path(__file__).with_name("nas_release_probe.py"), backup / "nas_release_probe.py")
     shutil.copy2(Path(__file__).with_name("nas_offline_boot.py"), backup / "nas_offline_boot.py")
     shutil.copy2(Path(__file__).with_name("compose_file.py"), backup / "compose_file.py")
+    shutil.copy2(Path(__file__).with_name("nas_compose_guard.py"), backup / "nas_compose_guard.py")
     runtime = {str(path.relative_to(staging)): hashlib.sha256(path.read_bytes()).hexdigest()
                for path in sorted((staging / "app").rglob("*.py"))}
     runtime.update({str(path.relative_to(staging)): hashlib.sha256(path.read_bytes()).hexdigest()

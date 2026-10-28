@@ -319,6 +319,32 @@ def repair_registration():
     return result
 
 
+def upgrade_after_digest_registration(images):
+    """A repaired container has Config.Image=ID and must still upgrade again."""
+    seeded = seed(images['normal'], 'normal-after-repair')
+    previous = json.loads(docker('image', 'inspect', seeded))[0]['Id']
+    override = WORK/'private/after-repair.json'
+    override.write_text(json.dumps({'services': {'mediaauto': {'image': previous, 'pull_policy': 'never'}}}))
+    os.chown(override, 1000, 1001)
+    override.chmod(0o600)
+    code = '''from pathlib import Path
+from system_update_controller import Controller
+owner=Controller(Path('/vol1/1000/Docker/mediaauto'),Path('/vol1/1000/Docker/mediaauto-updates'),Path('/vol1/1000/Media'))
+with owner.exclusive():
+ owner.docker.call('tag',%r,'mediaauto:current')
+ owner.docker.compose('up','-d','--no-build','--no-deps','--force-recreate','--pull','never','mediaauto',override=Path(%r))
+''' % (previous, str(override))
+    docker('exec', 'mediaauto-update-controller', 'python', '-c', code)
+    current = inspect('mediaauto')
+    assert current['Image'] == previous and current['Config']['Image'] == previous
+    wait(lambda: inspect('mediaauto')['State'].get('Health', {}).get('Status') == 'healthy', seconds=90)
+    override.unlink()
+    result = run_case(images)
+    assert inspect('mediaauto')['Config']['Image'] == 'mediaauto:current'
+    result['case'] = 'upgrade-after-digest-registration'
+    return result
+
+
 def cleanup():
     # Dedicated runner only. Remove just this scenario's named/labelled objects.
     ids=docker('ps','-aq','--filter','label=mediaauto.update.executor').decode().split()
@@ -340,6 +366,7 @@ def main():
         print('synthetic inventory and initial services ready', flush=True)
         results=[run_case(images,'kill'),run_case(images,'daemon'),run_case(images)]
         results.append(repair_registration())
+        results.append(upgrade_after_digest_registration(images))
         args.output.write_text(json.dumps({'passed':True,'results':results},indent=2))
         print('real Docker suite handover, process kill, daemon restart and no-op passed')
     except BaseException:
