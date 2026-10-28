@@ -1199,6 +1199,15 @@ export interface components {
             /** Taskids */
             taskIds: string[];
         };
+        /** ClearFailedResponse */
+        ClearFailedResponse: {
+            /** Deletedjobs */
+            deletedJobs: number;
+            /** Hiddenmediatasks */
+            hiddenMediaTasks: number;
+        } & {
+            [key: string]: unknown;
+        };
         /** ConfirmTransferFile */
         ConfirmTransferFile: {
             /** Fileid */
@@ -3213,7 +3222,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ClearFailedResponse"];
                 };
             };
         };

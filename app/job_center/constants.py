@@ -94,6 +94,25 @@ STATE_ORDER = {
 # 界面上都是同一段「已完成」；按状态筛选时要把这两种一起带上。
 MEDIA_STATE_ALIASES = {"succeeded": ("succeeded", "completed", "adopted")}
 
+# Task-center visibility is separate from subscription history and recovery.
+# A new task update invalidates a dismissal, so subsequent failures reappear.
+PIPELINE_VISIBLE_SQL = """
+task.history_hidden_at IS NULL
+AND NOT (
+  task.state IN ('adopted', 'cancelled', 'completed')
+  AND COALESCE(task.completed_at, task.updated_at) <= COALESCE(
+    (SELECT media_cleared_before FROM job_center_clear_state WHERE id = 1), ''
+  )
+)
+AND NOT (
+  task.state = 'failed' AND EXISTS (
+    SELECT 1 FROM job_center_media_dismissal dismissed
+     WHERE dismissed.task_id = task.id
+       AND dismissed.task_updated_at = task.updated_at
+  )
+)
+"""
+
 PIPELINE_STAGE_INDEX = {
     "pending_search": 0,
     "searching": 1,

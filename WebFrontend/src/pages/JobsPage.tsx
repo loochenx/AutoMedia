@@ -4,6 +4,7 @@ import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
+import type { components } from "../generated/api";
 import { readStored, writeStored } from "../storage";
 import type { CursorPage, JobCounts, JobSummary, JobSummaryResponse } from "../types";
 import { pipelineStageLabel, sourceLabel } from "../uiLabels";
@@ -174,18 +175,23 @@ export function JobsPage() {
       ? `已清理 ${total} 个任务，媒体历史保留`
       : "暂无已完成任务";
   });
-  // 失败记录没有任何自动清理途径：prune 只删成功与取消，「清空已完成」也绕开
-  // 失败。原因修好之后，页面上最显眼的仍然是几个月前的尸体。
   const clearFailed = () => {
     void action.run(async () => {
-      const result = await post<{ deletedJobs: number }>("/api/v1/jobs/clear-failed");
+      const result = await post<components["schemas"]["ClearFailedResponse"]>("/api/v1/jobs/clear-failed");
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["jobs"], refetchType: "all" }),
+        queryClient.invalidateQueries({ queryKey: ["job"], refetchType: "all" }),
         queryClient.invalidateQueries({ queryKey: ["job-summary"], refetchType: "all" }),
         queryClient.invalidateQueries({ queryKey: ["dashboard"], refetchType: "all" }),
+        queryClient.invalidateQueries({ queryKey: ["notifications"], refetchType: "all" }),
       ]);
       return result;
-    }, (result) => `已删除 ${result.deletedJobs} 条失败记录`);
+    }, (result) => {
+      const media = result.hiddenMediaTasks || 0;
+      return media
+        ? `已清除 ${result.deletedJobs + media} 条失败记录，媒体历史与重试能力保留`
+        : `已删除 ${result.deletedJobs} 条失败记录`;
+    });
   };
   const act = async (path: string) => {
     return action.run(async () => {
@@ -222,12 +228,12 @@ export function JobsPage() {
             icon: <Trash2 size={16} />,
             overflow: true,
             danger: true,
-            hint: "永久删除失败作业记录，删除后不能再重试。",
+            hint: "清除任务中心的失败记录，媒体历史与重试能力保留。",
             disabled: action.busy || !summary.data?.clearableFailedCount,
             onSelect: () => confirmation.ask({
               title: "清除失败记录",
-              message: `永久删除 ${summary.data?.clearableFailedCount || 0} 条失败作业记录，删除后不可重试。媒体任务保留。`,
-              confirmLabel: "确认删除",
+              message: `清除 ${summary.data?.clearableFailedCount || 0} 条失败记录？媒体任务仅从任务中心隐藏，订阅历史与重试能力保留；系统作业记录删除后不可重试。后续出现新变化的媒体任务会重新显示。`,
+              confirmLabel: "确认清除",
               onConfirm: clearFailed,
             }),
           },

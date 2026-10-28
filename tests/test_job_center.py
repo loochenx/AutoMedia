@@ -303,9 +303,9 @@ def test_clear_failed_removes_only_failed_jobs_and_spares_media(tmp_path):
     queued = enqueue(store, "kept-queued")["job"]
 
     read_model = JobReadModel(connection, SimpleNamespace(store=pipeline_store), store)
-    assert read_model.summary()["clearableFailedCount"] == 2
+    assert read_model.summary()["clearableFailedCount"] == 3
 
-    assert read_model.clear_failed()["deletedJobs"] == 2
+    assert read_model.clear_failed() == {"deletedJobs": 2, "hiddenMediaTasks": 1}
 
     for job_id in (failed["id"], also_failed["id"]):
         with pytest.raises(KeyError):
@@ -315,10 +315,76 @@ def test_clear_failed_removes_only_failed_jobs_and_spares_media(tmp_path):
         ).fetchone()[0] == 0
     assert store.get(succeeded["id"])["state"] == "succeeded"
     assert store.get(queued["id"])["state"] == "queued"
-    # 失败的那一集仍然是欠着的内容，不能被这个按钮顺手删掉。
+    # The episode remains retryable business history, but leaves the task center.
     assert pipeline_store.get_task(media_task["id"])["state"] == "failed"
+    assert not read_model.list(states=["failed"])["items"]
     assert read_model.summary()["clearableFailedCount"] == 0
     assert read_model.clear_failed()["deletedJobs"] == 0
+
+
+def test_clear_failed_media_preserves_facts_and_reappears_after_retry(tmp_path):
+    connection, pipeline, jobs, read = _notification_fixture(tmp_path)
+    subscription = SubscriptionRepo(connection).fetch_all()[0]
+    task, _ = pipeline.create_task(subscription, 1, 9)
+    pipeline.set_fields(task["id"], state="failed", retryable=True,
+                        failure_stage="search", failure_code="test", failure_detail="重试可恢复")
+    before = pipeline.get_task(task["id"])
+    events = [dict(row) for row in connection.execute(
+        "SELECT * FROM pipeline_event WHERE task_id=?", (task["id"],))]
+    assert read.notifications()["unread"] == 1
+    read_before = read.notifications()["readBefore"]
+    assert read.summary()["clearableFailedCount"] == 1
+
+    assert jobs.clear_failed() == {"deletedJobs": 0, "hiddenMediaTasks": 1}
+    assert pipeline.get_task(task["id"]) == before
+    assert [dict(row) for row in connection.execute(
+        "SELECT * FROM pipeline_event WHERE task_id=?", (task["id"],))] == events
+    assert pipeline.list_tasks(subscription_id=subscription["id"])[0]["id"] == task["id"]
+    assert read.detail(f"media:{task['id']}")["canRetry"] is True
+    assert not read.list(states=["failed"])["items"]
+    assert read.summary()["clearableFailedCount"] == read.summary()["attentionCount"] == 0
+    assert read.notifications()["unread"] == 0
+    assert read.mark_notifications_read()["readBefore"] == read_before
+    assert jobs.clear_failed() == {"deletedJobs": 0, "hiddenMediaTasks": 0}
+
+    pipeline.retry(task["id"])
+    assert read.list(module="media")["items"][0]["id"] == f"media:{task['id']}"
+    pipeline.set_fields(task["id"], state="failed", retryable=True, failure_code="new_failure")
+    assert read.summary()["clearableFailedCount"] == 1
+    assert read.notifications()["unread"] == 1
+    assert jobs.clear_failed()["hiddenMediaTasks"] == 1
+
+
+def test_clear_failed_does_not_hide_active_or_waiting_media(tmp_path):
+    connection, pipeline, jobs, read = _notification_fixture(tmp_path)
+    subscription = SubscriptionRepo(connection).fetch_all()[0]
+    tasks = []
+    for episode, state in enumerate(["awaiting_selection", "waiting_resource", "transferring", "pending_delivery"], 1):
+        task, _ = pipeline.create_task(subscription, 1, episode)
+        pipeline.set_fields(task["id"], state=state)
+        tasks.append(task["id"])
+    pipeline.set_fields(tasks[-1], completion_policy="asset_delivery_v1",
+                        delivery_hold_reason="delivery_maintenance_hold")
+    before = {identifier: pipeline.get_task(identifier) for identifier in tasks}
+    assert jobs.clear_failed() == {"deletedJobs": 0, "hiddenMediaTasks": 0}
+    assert {item["id"] for item in read.list(module="media")["items"]} == {f"media:{t}" for t in tasks}
+    assert all(pipeline.get_task(identifier) == before[identifier] for identifier in tasks)
+
+
+def test_clear_failed_rolls_back_job_cleanup_if_media_dismissal_fails(tmp_path):
+    connection, pipeline, jobs, read = _notification_fixture(tmp_path)
+    task, _ = pipeline.create_task(SubscriptionRepo(connection).fetch_all()[0], 1, 1)
+    pipeline.set_fields(task["id"], state="failed")
+    job = enqueue(jobs, "clear-atomic")["job"]
+    jobs.finish(job["id"], "failed", "失败")
+    with connection:
+        connection.execute("""CREATE TRIGGER reject_dismissal BEFORE INSERT ON job_center_media_dismissal
+                              BEGIN SELECT RAISE(ABORT, 'test'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="test"):
+        read.clear_failed()
+    assert jobs.get(job["id"])["state"] == "failed"
+    assert read.summary()["clearableFailedCount"] == 2
+    assert connection.execute("SELECT COUNT(*) FROM job_center_media_dismissal").fetchone()[0] == 0
 
 
 def _notification_fixture(tmp_path):

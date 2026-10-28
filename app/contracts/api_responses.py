@@ -158,6 +158,11 @@ class JobTrack(TransportModel):
     missingIds: list[str]
 
 
+class ClearFailedResponse(TransportModel):
+    deletedJobs: int
+    hiddenMediaTasks: int
+
+
 class JobCounts(TransportModel):
     queued: int
     running: int

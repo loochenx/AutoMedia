@@ -13,6 +13,7 @@ from app.pipeline_store import iso, utcnow
 from .constants import (
     LANE_KINDS,
     MODULES,
+    PIPELINE_VISIBLE_SQL,
     TERMINAL_STATES,
     _json,
     _safe,
@@ -553,19 +554,22 @@ class JobStore:
             return self._clear_history(("succeeded", "cancelled"), cutoff)
 
     def clear_failed(self) -> Dict[str, Any]:
-        """Delete failed job records the operator has finished reading.
+        """Clear failed jobs and dismiss the current failed media task version.
 
-        ``prune`` only ever removes succeeded and cancelled rows and
-        ``clear_completed`` leaves failures alone, so a failed job stays on
-        the page for good unless a retry happens to succeed -- long after the
-        cause was fixed, the corpses are still the loudest thing there.
-
-        Media pipeline rows are never touched: a failed episode is still
-        content someone is owed, and it is business history besides.
+        Keep media task rows, events and delivery/retry facts unchanged. Only
+        task-center visibility is cleared; a later update makes it visible again.
         """
         with self.conn:
             deleted = self._clear_history(("failed",))
-        return {"deletedJobs": int(deleted)}
+            hidden = self.conn.execute(
+                f"""INSERT INTO job_center_media_dismissal(task_id, task_updated_at, cleared_at)
+                    SELECT task.id, task.updated_at, ? FROM pipeline_task task
+                     WHERE task.state = 'failed' AND {PIPELINE_VISIBLE_SQL}
+                    ON CONFLICT(task_id) DO UPDATE SET
+                      task_updated_at=excluded.task_updated_at, cleared_at=excluded.cleared_at""",
+                (iso(),),
+            ).rowcount
+        return {"deletedJobs": int(deleted), "hiddenMediaTasks": int(hidden)}
 
     def clear_completed(self) -> Dict[str, Any]:
         """Remove terminal unified jobs and advance the media read-model watermark.

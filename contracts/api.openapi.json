@@ -204,6 +204,25 @@
         "title": "BatchTaskCommand",
         "type": "object"
       },
+      "ClearFailedResponse": {
+        "additionalProperties": true,
+        "properties": {
+          "deletedJobs": {
+            "title": "Deletedjobs",
+            "type": "integer"
+          },
+          "hiddenMediaTasks": {
+            "title": "Hiddenmediatasks",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deletedJobs",
+          "hiddenMediaTasks"
+        ],
+        "title": "ClearFailedResponse",
+        "type": "object"
+      },
       "ConfirmTransferFile": {
         "properties": {
           "fileId": {
@@ -4310,7 +4329,7 @@
   },
   "info": {
     "title": "MediaAuto API contracts",
-    "version": "4.0.7"
+    "version": "4.0.8"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -5820,7 +5839,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ClearFailedResponse"
+                }
               }
             },
             "description": "Successful Response"

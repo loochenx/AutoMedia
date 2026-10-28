@@ -3,7 +3,7 @@ from typing import Any, List, Optional
 from fastapi import APIRouter, HTTPException, Query
 
 from app.api_utils import redacted_http_error
-from app.contracts.api_responses import JobDetail, JobPage, JobSummaryResponse, JobTrack
+from app.contracts.api_responses import ClearFailedResponse, JobDetail, JobPage, JobSummaryResponse, JobTrack
 
 
 def create_router(services: Any) -> APIRouter:
@@ -49,7 +49,7 @@ def create_router(services: Any) -> APIRouter:
     async def clear_completed():
         return services.job_read_model.clear_completed()
 
-    @router.post("/clear-failed")
+    @router.post("/clear-failed", response_model=ClearFailedResponse)
     async def clear_failed():
         return services.job_read_model.clear_failed()
 

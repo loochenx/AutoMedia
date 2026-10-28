@@ -22,6 +22,7 @@ from .constants import (
     PIPELINE_FUNCTION_SQL,
     PIPELINE_STAGE_INDEX,
     PIPELINE_STATE_SQL,
+    PIPELINE_VISIBLE_SQL,
     STAGE_FUNCTIONS,
     STATE_ORDER,
     TERMINAL_STATES,
@@ -114,23 +115,21 @@ class JobReadModel:
                               ORDER BY event.created_at DESC, event.id DESC
                               LIMIT 1) AS last_event_stage
                       FROM pipeline_task task
-                     WHERE task.history_hidden_at IS NULL AND NOT (
-                       task.state IN ('adopted', 'cancelled', 'completed')
-                       AND COALESCE(task.completed_at, task.updated_at) <= COALESCE(
-                         (SELECT media_cleared_before FROM job_center_clear_state WHERE id = 1), ''
-                       )
-                     )
+                     WHERE {PIPELINE_VISIBLE_SQL}
                 ), mapped AS (
                     SELECT base.*,
                            {PIPELINE_STATE_SQL} AS state_group,
                            {PIPELINE_FUNCTION_SQL} AS function_group
                       FROM base
                 )
-                SELECT state_group, function_group, COUNT(*) AS n
+                SELECT state_group, function_group, COUNT(*) AS n,
+                       SUM(state = 'failed') AS failed_count
                   FROM mapped
                  GROUP BY state_group, function_group"""
         ).fetchall()
+        clearable_failed = 0
         for row in pipeline_rows:
+            clearable_failed += int(row["failed_count"])
             key = self.STATE_KEY_ALIASES.get(
                 row["state_group"], row["state_group"]
             )
@@ -151,7 +150,7 @@ class JobReadModel:
         # Counts, clearable history and queue ages share one grouped read.
         # Hidden active jobs still contribute to the queue, as before, while
         # hidden history must never reappear in visible or clearable counts.
-        clearable_jobs = clearable_failed = 0
+        clearable_jobs = 0
         for row in job_rows:
             visible = int(row["visible_count"])
             if row["state"] in {"succeeded", "cancelled"}:
@@ -329,10 +328,11 @@ class JobReadModel:
         水位也只进不退：并发的两次标已读，晚到的那次不该把水位拉回去。
         """
         newest = self.conn.execute(
-            """SELECT MAX(updated_at) FROM (
+            f"""SELECT MAX(updated_at) FROM (
                  SELECT updated_at FROM job_run WHERE state = 'failed' AND history_hidden_at IS NULL
                  UNION ALL
-                 SELECT updated_at FROM pipeline_task WHERE state = 'failed'
+                 SELECT task.updated_at FROM pipeline_task task
+                  WHERE task.state = 'failed' AND {PIPELINE_VISIBLE_SQL}
                )"""
         ).fetchone()[0]
         current = self._notification_watermark()
@@ -356,14 +356,16 @@ class JobReadModel:
         # 数的是整张表，不是上面截断过的那 20 条。清单只给最近的一屏，未读数
         # 不能跟着截断——否则第 21 条失败发生时，铃铛上的数字一动不动。
         watermark = read_before or ""
-        return sum(
-            int(self.conn.execute(
-                f"SELECT COUNT(*) FROM {table} "
-                "WHERE state = 'failed' AND history_hidden_at IS NULL AND updated_at > ?",
-                (watermark,),
-            ).fetchone()[0])
-            for table in ("job_run", "pipeline_task")
-        )
+        return int(self.conn.execute(
+            f"""SELECT (
+                   SELECT COUNT(*) FROM job_run
+                    WHERE state='failed' AND history_hidden_at IS NULL AND updated_at > ?
+                 ) + (
+                   SELECT COUNT(*) FROM pipeline_task task
+                    WHERE task.state='failed' AND task.updated_at > ? AND {PIPELINE_VISIBLE_SQL}
+                 )""",
+            (watermark, watermark),
+        ).fetchone()[0])
 
     def list(
         self,
@@ -433,13 +435,7 @@ class JobReadModel:
                                 ORDER BY event.created_at DESC, event.id DESC
                                 LIMIT 1) AS last_event_stage
                         FROM pipeline_task task
-                       WHERE task.history_hidden_at IS NULL AND NOT (
-                         task.state IN ('adopted', 'cancelled', 'completed')
-                         AND COALESCE(task.completed_at, task.updated_at) <= COALESCE(
-                           (SELECT media_cleared_before
-                              FROM job_center_clear_state WHERE id = 1), ''
-                         )
-                       )
+                       WHERE {PIPELINE_VISIBLE_SQL}
                     ), mapped AS (
                       SELECT base.*,
                              {PIPELINE_STATE_SQL} AS state_group,
