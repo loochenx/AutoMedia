@@ -1,8 +1,9 @@
 """Release identity, independent of application startup and private configuration."""
 
 import re
+from datetime import datetime, timezone
 
-VERSION = "4.0.2"
+VERSION = "4.0.3"
 
 
 def version_label(value: object) -> str | None:
@@ -17,3 +18,21 @@ def version_label(value: object) -> str | None:
 def image_version(metadata: dict) -> str | None:
     labels = metadata.get("Config", {}).get("Labels") or {}
     return version_label(labels.get("org.opencontainers.image.version"))
+
+
+def official_image_version(metadata: dict) -> str | None:
+    """Official rolling images have build dates, not invented release numbers."""
+    labels = metadata.get("Config", {}).get("Labels") or {}
+    for key in ("org.opencontainers.image.version", "org.label-schema.version", "version"):
+        if version := version_label(labels.get(key)):
+            return version
+    for raw in (labels.get("org.opencontainers.image.created"), metadata.get("Created")):
+        if not isinstance(raw, str):
+            continue
+        try:
+            date = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if date.tzinfo is not None and 2000 <= date.year <= 2100:
+            return "滚动构建 " + date.astimezone(timezone.utc).date().isoformat()
+    return None

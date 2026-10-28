@@ -400,3 +400,32 @@ def test_failed_agent_update_does_not_prevent_independent_pansou_update(official
     assert docker.containers['pansou-app']['Image']==image(5)
     assert {step.service:step.state for step in owner.status.run.steps}=={'drivemby-agent':'recovered','pansou':'succeeded'}
     assert owner.state['transaction'] is None
+
+
+def test_official_display_versions_use_agent_program_and_pansou_build_date(prepared):
+    owner, docker, module = prepared
+    agent = docker.containers['mediaauto-drivemby-agent']
+    agent['Id'] = 'agent-instance'
+    docker.images[module.AGENT_IMAGE] = docker.images[agent['Image']]
+    docker.images[image(2)]['Created'] = '2026-10-08T15:12:14.334934537Z'
+    docker.images[module.PANSOU_IMAGE]['Created'] = '2026-10-10T15:10:03Z'
+    original = docker.call
+
+    def call(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if args[:3] == ('exec', 'mediaauto-drivemby-agent', '/usr/bin/wget'):
+            return b'{"version":"0.3.5","authed":false,"bound":true}'
+        return result
+
+    docker.call = call
+    owner.refresh(pull=False)
+    items = {item.id: item for item in owner.status.components}
+    assert items['drivemby-agent'].currentVersion == 'v0.3.5'
+    assert items['drivemby-agent'].latestVersion == 'v0.3.5'
+    assert items['drivemby-agent'].updateAvailable is False
+    assert items['pansou'].currentVersion == '滚动构建 2026-10-08'
+    assert items['pansou'].latestVersion == '滚动构建 2026-10-10'
+    assert items['pansou'].updateAvailable is True
+    owner.refresh(pull=False)
+    calls = [call for call in docker.calls if call[:3] == ('exec', 'mediaauto-drivemby-agent', '/usr/bin/wget')]
+    assert len(calls) == 1  # same-image current/latest and refreshes reuse facts

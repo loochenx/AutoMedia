@@ -77,3 +77,13 @@ it("展示正式版本号，不展示旧提交哈希或镜像摘要", async () =
   expect(document.body.textContent).not.toContain(digest);
   expect(document.body.textContent).not.toContain("ghcr.io");
 });
+
+it("官方组件显示真实程序版本或滚动构建日期，不伪造版本号", async () => {
+  mount({ ...base, components: [
+    { ...base.components[0], id: "drivemby-agent", name: "Drivemby Agent", currentVersion: "v0.3.5", latestVersion: "v0.3.5" },
+    { ...base.components[0], id: "pansou", name: "PanSou", currentVersion: "滚动构建 2026-10-08", latestVersion: "滚动构建 2026-10-10" },
+  ] });
+  expect(await screen.findByText("当前：v0.3.5 · 最新：v0.3.5")).toBeInTheDocument();
+  expect(screen.getByText("当前：滚动构建 2026-10-08 · 最新：滚动构建 2026-10-10")).toBeInTheDocument();
+  expect(screen.queryByText(/未标注版本/)).toBeNull();
+});

@@ -41,3 +41,20 @@ def test_source_and_package_versions_cannot_drift():
     assert 'if [ "$actual" != "$VERSION" ]; then' in workflow
     assert 'if [ "$actual" != "$REVISION" ]; then' in workflow
     assert '--tag "$IMAGE:$VERSION" "$IMAGE:sha-$REVISION"' in workflow
+
+
+@pytest.mark.parametrize('labels,created,expected', [
+    ({'org.opencontainers.image.version': 'main', 'org.opencontainers.image.created': '2026-10-08T15:12:10.118Z'}, '2026-10-09T00:00:00Z', '滚动构建 2026-10-08'),
+    ({'org.opencontainers.image.version': 'v0.3.5'}, '2026-10-10T15:10:03Z', 'v0.3.5'),
+    ({'org.label-schema.version': '0.3.5'}, None, 'v0.3.5'),
+    ({'org.opencontainers.image.version': 'latest'}, '2026-10-10T15:10:03.888034196Z', '滚动构建 2026-10-10'),
+    ({'org.opencontainers.image.created': 'bad'}, '2026-10-10T15:10:03Z', '滚动构建 2026-10-10'),
+    ({}, '2026-10-10', None), ({}, '2026-02-31T00:00:00Z', None),
+    ({'org.opencontainers.image.revision': 'a' * 40}, None, None),
+])
+def test_official_rolling_images_use_valid_build_dates_not_fake_versions(labels, created, expected):
+    from app.version import official_image_version
+    metadata = {'Created': created, 'Config': {'Labels': labels}}
+    assert official_image_version(metadata) == expected
+    if expected and expected.startswith('滚动'):
+        assert image_version(metadata) is None  # strict suite validation stays strict

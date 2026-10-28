@@ -21,8 +21,9 @@ test("一键更新只提交一次，刷新页面后继续显示控制器交接�
       suiteVersion: "v4.0.0", targetVersion: "v4.0.1",
       components: [
         { id: "mediaauto", name: "MediaAuto", currentVersion: "v4.0.0", latestVersion: "v4.0.1", source: "ghcr.io/loochenx/mediaauto@sha256:" + "c".repeat(64), canUpdate: true, updateAvailable: true },
-        { id: "pansou", name: "PanSou", currentVersion: "sha256:" + "c".repeat(64), source: "ghcr.io/fish2018/pansou-web:latest", canUpdate: true, updateAvailable: true },
-        ...["drivemby-agent", "drivemby-size-relay", "update-controller"].map(id => ({ id, name: id, currentVersion: "a".repeat(40), latestVersion: "b".repeat(40), source: "private immutable release", canUpdate: true, updateAvailable: true })),
+        { id: "pansou", name: "PanSou", currentVersion: "滚动构建 2026-10-08", latestVersion: "滚动构建 2026-10-10", source: "ghcr.io/fish2018/pansou-web:latest", canUpdate: true, updateAvailable: true },
+        { id: "drivemby-agent", name: "Drivemby Agent", currentVersion: "v0.3.5", latestVersion: "v0.3.6", source: "official", canUpdate: true, updateAvailable: true },
+        ...["drivemby-size-relay", "update-controller"].map(id => ({ id, name: id, currentVersion: "a".repeat(40), latestVersion: "b".repeat(40), source: "private immutable release", canUpdate: true, updateAvailable: true })),
       ],
       run: phase ? { id, services: ["mediaauto", "pansou", "drivemby-agent", "drivemby-size-relay", "update-controller"], phase, startedAt: "2026-10-26T12:00:00Z", message: "服务正在重启" } : null,
     };
@@ -31,6 +32,8 @@ test("一键更新只提交一次，刷新页面后继续显示控制器交接�
   await page.goto("/manage/updates");
   await expect(page.getByText("自建套件：v4.0.0 · 最新：v4.0.1")).toBeVisible();
   await expect(page.getByText("当前：v4.0.0 · 最新：v4.0.1")).toBeVisible();
+  await expect(page.getByText("当前：v0.3.5 · 最新：v0.3.6")).toBeVisible();
+  await expect(page.getByText("当前：滚动构建 2026-10-08 · 最新：滚动构建 2026-10-10")).toBeVisible();
   await expect(page.locator("body")).not.toContainText("a".repeat(40));
   await expect(page.locator("body")).not.toContainText("sha256:");
   await page.getByRole("button", { name: "一键更新" }).click();

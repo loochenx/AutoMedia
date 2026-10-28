@@ -25,7 +25,8 @@ from app.contracts.system_updates import (
     UpdateRequest, UpdateRun, UpdateStep,
 )
 from app.update_channel import read_channel_file
-from app.version import image_version
+from app.version import image_version, official_image_version
+from official_versions import OfficialVersions
 from nas_release import Release, ReleaseBusy, prepare
 from release_bundle import unpack
 from release_catalog import Catalog, SUITE, ROLE_SERVICE, load_catalog, freeze_images
@@ -210,6 +211,11 @@ class Controller:
         actual_suite = {}
         actual_versions = set()
         target_version = None
+        with self.guard:
+            cached_versions = self.state.get('officialVersionCache')
+            official_versions = OfficialVersions(self.docker, {
+                'officialVersionCache': dict(cached_versions) if isinstance(cached_versions, dict) else {},
+            })
         for service, name in NAMES.items():
             current = self.docker.inspect(name)
             image = current["Image"]
@@ -236,6 +242,10 @@ class Controller:
                     item.updateAvailable = not matches
                     item.canUpdate = True
             else:
+                current_version = official_image_version(metadata)
+                if service == 'drivemby-agent':
+                    current_version = official_versions.agent(metadata, running=True) or current_version
+                item.currentVersion = current_version or '未标注版本'
                 source = AGENT_IMAGE if service == "drivemby-agent" else PANSOU_IMAGE
                 item.source = source
                 item.automatic = self.status.automatic
@@ -243,7 +253,10 @@ class Controller:
                     if pull:
                         self.docker.call("pull", source)
                     latest = self.docker.image(source)
-                    item.latestVersion = image_version(latest) or "未标注版本"
+                    latest_version = official_image_version(latest)
+                    if service == 'drivemby-agent':
+                        latest_version = official_versions.agent(latest, running=latest['Id'] == image, probe=pull) or latest_version
+                    item.latestVersion = latest_version or "未标注版本"
                     item.updateAvailable = latest["Id"] != image
                     item.canUpdate = service == "pansou" or official_layout(self.docker)
                     if not item.canUpdate:
@@ -252,6 +265,7 @@ class Controller:
                     item.reason = "无法读取发布源，请检查网络及私有镜像拉取权限"
             components.append(item)
         with self.guard:
+            self.state['officialVersionCache'] = official_versions.state['officialVersionCache']
             self.status.components = components
             self.status.targetVersion = target_version
             current_version = next(iter(actual_versions)) if len(actual_versions) == 1 else None
