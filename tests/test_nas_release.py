@@ -282,7 +282,8 @@ def test_prepare_rejects_overlapping_or_existing_backup_before_docker(tmp_path, 
         release.prepare(tmp_path / "live", tmp_path / "stage", backup, "candidate", "hold")
 
 
-def test_release_lock_rejects_concurrent_operations_and_is_released_after_error(prepared):
+def test_release_lock_rejects_concurrent_operations_and_is_released_after_error(prepared, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / 'tools'))
     other = LocalRelease(prepared.backup)
     with prepared.exclusive():
         with pytest.raises(RuntimeError, match="已有发布或恢复"):

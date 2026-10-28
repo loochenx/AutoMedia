@@ -53,6 +53,33 @@ def validate_plan(plan: dict, batch: Path):
     return plan
 
 
+def executor_arguments(owner, name, label):
+    """Fixed helper privileges inherited only from the installed controller."""
+    # Mounts and Docker group come only from the existing fixed controller.
+    current = owner.docker.inspect(CONTROLLER)
+    mounts = {mount['Destination']: mount for mount in current['Mounts'] if mount['Type'] == 'bind'}
+    required = {str(owner.root), str(owner.work), '/var/run/docker.sock', '/registry'}
+    if set(mounts) != required:
+        raise RuntimeError('executor_mount_contract_invalid')
+    arguments = ['run', '-d', '--name', name, '--label', label,
+                 '--restart', 'unless-stopped', '--network', 'bridge', '--user', '1000:1001',
+                 '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+                 '--memory', '256m', '--cpus', '1', '--pids-limit', '128',
+                 '--tmpfs', '/tmp:size=32m,mode=1777', '--tmpfs', '/data:size=1m,mode=0700']
+    for group in current['HostConfig'].get('GroupAdd') or []:
+        if not str(group).isdigit():
+            raise RuntimeError('executor_group_invalid')
+        arguments += ['--group-add', str(group)]
+    for target in sorted(required):
+        mount = mounts[target]
+        if target != '/registry' and (mount['Source'] != target or not mount['RW']):
+            raise RuntimeError('executor_mount_contract_invalid')
+        if target == '/registry' and (mount['Source'] != str(owner.work / 'registry') or mount['RW']):
+            raise RuntimeError('executor_registry_mount_invalid')
+        arguments += ['-v', mount['Source'] + ':' + target + (':ro' if not mount['RW'] else '')]
+    return arguments
+
+
 class SuiteUpdate:
     def __init__(self, owner, identifier=None):
         self.owner = owner
@@ -156,28 +183,7 @@ class SuiteUpdate:
     def launch_executor(self):
         owner = self.owner
         name = self.plan['executorName']
-        # Mounts and Docker group come only from the existing fixed controller.
-        current = owner.docker.inspect(CONTROLLER)
-        mounts = {mount['Destination']: mount for mount in current['Mounts'] if mount['Type'] == 'bind'}
-        required = {str(owner.root), str(owner.work), '/var/run/docker.sock', '/registry'}
-        if set(mounts) != required:
-            raise RuntimeError('executor_mount_contract_invalid')
-        arguments = ['run', '-d', '--name', name, '--label', 'mediaauto.update.executor=' + self.batch.name,
-                     '--restart', 'unless-stopped', '--network', 'bridge', '--user', '1000:1001',
-                     '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
-                     '--memory', '256m', '--cpus', '1', '--pids-limit', '128',
-                     '--tmpfs', '/tmp:size=32m,mode=1777', '--tmpfs', '/data:size=1m,mode=0700']
-        for group in current['HostConfig'].get('GroupAdd') or []:
-            if not str(group).isdigit():
-                raise RuntimeError('executor_group_invalid')
-            arguments += ['--group-add', str(group)]
-        for target in sorted(required):
-            mount = mounts[target]
-            if target != '/registry' and (mount['Source'] != target or not mount['RW']):
-                raise RuntimeError('executor_mount_contract_invalid')
-            if target == '/registry' and (mount['Source'] != str(owner.work / 'registry') or mount['RW']):
-                raise RuntimeError('executor_registry_mount_invalid')
-            arguments += ['-v', mount['Source'] + ':' + target + (':ro' if not mount['RW'] else '')]
+        arguments = executor_arguments(owner, name, 'mediaauto.update.executor=' + self.batch.name)
         arguments += [self.plan['executorImage'], '--root', str(owner.root), '--work', str(owner.work),
                       '--media', str(owner.media), '--executor', self.batch.name, '--token', self.plan['token']]
         owner.docker.call(*arguments)
@@ -213,6 +219,8 @@ class SuiteUpdate:
                 self.owner.heartbeat()
                 time.sleep(.5)
         try:
+            from compose_file import recover
+            recover(self.owner.root)
             self.load()
             if not self.plan.get('nextImage') and self.plan['phase'] not in {'controller_started', 'awaiting_owner', 'committed', 'recovery_failed'}:
                 self.owner_lock = (self.owner.private / '.controller.lock').open('a')
@@ -314,7 +322,8 @@ class SuiteUpdate:
 
     def retag(self, service, image):
         self.verify_deployment()
-        config = json.loads((self.owner.root / 'docker-compose.yml').read_bytes())
+        from compose_file import load, regular
+        config = load(regular(self.owner.root / 'docker-compose.yml'))
         alias = config['services'][service]['image']
         prefix = 'mediaauto-relay' if service == 'drivemby-size-relay' else 'mediaauto-updater'
         if not re.fullmatch(re.escape(prefix) + r':[A-Za-z0-9._-]+', alias):

@@ -35,6 +35,8 @@ def freeze(root: Path, staging: Path) -> None:
     root, staging = root.resolve(strict=True), staging.resolve(strict=True)
     if root == staging or root in staging.parents or staging in root.parents:
         raise RuntimeError("Production and staging directories must be independent")
+    from compose_file import recover
+    recover(root)
     live, candidate = (base / "docker-compose.yml" for base in (root, staging))
     for path in (live, candidate, root / ".env"):
         if path.is_symlink() or not path.is_file():

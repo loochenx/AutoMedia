@@ -82,3 +82,15 @@ def test_compose_error_does_not_print_private_diagnostics(check_runtime):
     assert result.returncode != 0
     assert "Compose validation failed" in result.stderr
     assert "private" not in result.stdout + result.stderr
+
+
+def test_managed_yaml_uses_existing_runtime_environment(check_runtime):
+    root, env = check_runtime
+    frozen = '# MediaAuto managed runtime Compose\nname: mediaauto\nservices: {}\n'
+    (root / 'docker-compose.yml').write_text(frozen)
+    (root / '.env').write_text('MEDIAAUTO_ADMIN_PASSWORD=private-runtime-secret\n')
+    result = run_check(root, env)
+    assert result.returncode == 0
+    calls = [json.loads(line) for line in (root / 'calls.jsonl').read_text().splitlines()]
+    assert all(c['env_file'] == str(root / '.env') and c['password'] is None for c in calls)
+    assert 'private' not in result.stdout + result.stderr

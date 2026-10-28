@@ -55,7 +55,7 @@ if wants backend; then
         tools/nas_compose_guard.py tools/nas_offline_boot.py tools/export_api_contracts.py \
         tools/nas_refactor_probe.py tools/nas_refactor_cold.py \
         tools/release_bundle.py tools/system_update_controller.py tools/nas_update_install.py \
-        tools/agent_group.py tools/nas_official_agent.py \
+        tools/agent_group.py tools/nas_official_agent.py tools/compose_file.py tools/nas_compose_repair.py \
         tools/release_catalog.py tools/suite_update.py tools/suite_probe.py tools/updater_health.py tools/official_versions.py \
         tools/publish_release_set.py tools/bootstrap_suite_updates.py tools/suite_integration.py tools/upstream_batch.py
 
@@ -98,14 +98,16 @@ import sys
 import tempfile
 
 root = Path(sys.argv[1])
+raw = (root / "docker-compose.yml").read_text()
 try:
-    deployed = json.loads((root / "docker-compose.yml").read_text())
+    deployed = json.loads(raw)
 except ValueError:
     deployed = None
 environment = os.environ.copy()
 with ExitStack() as cleanup:
-    if isinstance(deployed, dict) and isinstance(deployed.get("services"), dict):
-        # The NAS keeps resolved private JSON. Compare it with the template
+    if raw.startswith('# MediaAuto managed runtime Compose\n') or (isinstance(deployed, dict) and isinstance(deployed.get("services"), dict)):
+        # The NAS keeps resolved private YAML (legacy JSON is also accepted).
+        # Compare it with the template
         # using its actual env file, without shell overrides winning precedence.
         env_file = root / ".env"
         if not env_file.is_file():

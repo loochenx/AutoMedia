@@ -163,6 +163,10 @@ def setup(catalog, config):
       'update-controller':{**common,'container_name':'mediaauto-update-controller','image':'mediaauto-updater:current','user':'1000:1001','group_add':[str(Path('/var/run/docker.sock').stat().st_gid)],'read_only':True,'cap_drop':['ALL'],'security_opt':['no-new-privileges:true'],'tmpfs':['/tmp:size=32m','/data:size=1m'],
          'volumes':['/var/run/docker.sock:/var/run/docker.sock',str(ROOT)+':'+str(ROOT),str(WORK)+':'+str(WORK),str(WORK/'registry')+':/registry:ro'],
          'environment':{'MEDIAAUTO_RELEASE_CATALOG':REPOSITORY+':release-'+catalog.revision}},
+      'pansou':{**common,'container_name':'pansou-app','image':images['normal'],
+         'entrypoint':['python','-c','import time;time.sleep(3600)'],
+         'healthcheck':{'test':['CMD','python','-c','pass'],'interval':'2s','timeout':'5s','retries':3},
+         'tmpfs':['/data:size=1m']},
     }
     (ROOT/'docker-compose.yml').write_text(json.dumps({'name':'mediaauto','services':services}))
     os.chown(ROOT/'docker-compose.yml',1000,1001)
@@ -173,7 +177,7 @@ def setup(catalog, config):
            'iptables-nft -A OUTPUT -d 127.0.0.0/8 -j ACCEPT && iptables-nft -A OUTPUT -d 172.17.0.0/16 -j ACCEPT && iptables-nft -A OUTPUT -j REJECT')
     # PanSou is outside these fault cases; use a fixed read-only dummy container
     # for inventory so no unrelated search service/network calls are possible.
-    docker('run','-d','--name','pansou-app','--network','none','--tmpfs','/data:size=1m','--entrypoint','python',images['normal'],'-c','import time;time.sleep(3600)')
+    compose('up','-d','--no-deps','pansou')
     (WORK/'private/state.json').write_text(json.dumps({'handled':[],'transaction':None,'status':{'available':True,'automatic':False,'components':[]}}))
     os.chown(WORK/'private/state.json',1000,1001)
     compose('up','-d','drivemby-size-relay','mediaauto','update-controller')
@@ -263,14 +267,52 @@ def run_case(images, fault=None):
         before=[inspect(name)['Id'] for name in ['mediaauto','mediaauto-drivemby-size-relay','mediaauto-update-controller']]
         noop=request();wait(lambda:state().get('run',{}).get('id')==noop and state()['run']['phase']=='succeeded')
         assert before==[inspect(name)['Id'] for name in ['mediaauto','mediaauto-drivemby-size-relay','mediaauto-update-controller']]
+    for name in ['mediaauto', 'mediaauto-drivemby-size-relay', 'mediaauto-update-controller']:
+        assert inspect(name)['Config']['Labels']['com.docker.compose.project.config_files'] == str(ROOT/'docker-compose.yml')
     return {'case':fault or 'success-and-noop','run':final,'facts':len(facts)}
+
+
+def repair_registration():
+    # Reproduce the old multi-file label, including a subsequently removed file.
+    legacy = WORK/'private/legacy-compose.json'
+    legacy.write_text(json.dumps({'services': {'pansou': {'image': inspect('pansou-app')['Image']}}}))
+    docker('compose', '--project-name', 'mediaauto', '--project-directory', ROOT,
+        '--env-file', ROOT/'.env', '-f', ROOT/'docker-compose.yml', '-f', legacy,
+        'up', '-d', '--no-build', '--no-deps', '--force-recreate', '--pull', 'never', 'pansou')
+    legacy.unlink()
+    assert ',' in inspect('pansou-app')['Config']['Labels']['com.docker.compose.project.config_files']
+    before = {name: inspect(name)['Image'] for name in NAMES}
+    facts_before = docker('exec', 'mediaauto', 'python', '-c',
+        "import sqlite3;print(sqlite3.connect('/data/mediaauto.sqlite').execute('SELECT * FROM suite_test_fact ORDER BY id').fetchall())")
+    value = json.loads(docker('exec', 'mediaauto-update-controller', 'python', '/controller/nas_compose_repair.py', 'launch'))
+    plan = WORK/'private'/('compose-repair-'+value['id'])/'repair.json'
+    wait(lambda:plan.exists() and json.loads(plan.read_bytes())['phase']=='verified', seconds=300)
+    wait(lambda:not inspect(value['helper'])['State']['Running'], seconds=30)
+    helper = inspect(value['helper'])
+    assert helper['State']['ExitCode'] == 0 and helper['HostConfig']['RestartPolicy']['Name'] == 'no'
+    for name in NAMES:
+        current = inspect(name)
+        assert current['Image'] == before[name]
+        assert current['Config']['Labels']['com.docker.compose.project.config_files'] == str(ROOT/'docker-compose.yml')
+    assert (ROOT/'docker-compose.yml').read_text().startswith('# MediaAuto managed runtime Compose\n')
+    facts_after = docker('exec', 'mediaauto', 'python', '-c',
+        "import sqlite3;print(sqlite3.connect('/data/mediaauto.sqlite').execute('SELECT * FROM suite_test_fact ORDER BY id').fetchall())")
+    assert facts_before == facts_after
+    containers_before = {name: inspect(name)['Id'] for name in NAMES}
+    identifier = request()
+    wait(lambda: state().get('run', {}).get('id') == identifier and state()['run']['phase'] == 'succeeded')
+    assert containers_before == {name: inspect(name)['Id'] for name in NAMES}
+    result = {'case':'canonical-compose-repair','phase':'verified','imagesPreserved':True,'factsPreserved':True}
+    docker('rm', value['helper'])
+    shutil.rmtree(plan.parent)
+    return result
 
 
 def cleanup():
     # Dedicated runner only. Remove just this scenario's named/labelled objects.
     ids=docker('ps','-aq','--filter','label=mediaauto.update.executor').decode().split()
     ids+=docker('ps','-aq','--filter','label=mediaauto.suite.probe').decode().split()
-    for name in [*ids,*NAMES]:subprocess.run(['docker','rm','-f',name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    for name in [*ids,*NAMES,'mediaauto-compose-repair']:subprocess.run(['docker','rm','-f',name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     shutil.rmtree(ROOT,ignore_errors=True);shutil.rmtree(WORK,ignore_errors=True);shutil.rmtree(MEDIA,ignore_errors=True)
 
 
@@ -286,6 +328,7 @@ def main():
         images=setup(catalog,args.registry_config)
         print('synthetic inventory and initial services ready', flush=True)
         results=[run_case(images,'kill'),run_case(images,'daemon'),run_case(images)]
+        results.append(repair_registration())
         args.output.write_text(json.dumps({'passed':True,'results':results},indent=2))
         print('real Docker suite handover, process kill, daemon restart and no-op passed')
     except BaseException:
@@ -298,7 +341,7 @@ def main():
         for index,logfile in enumerate((WORK/'private').glob('*/main/backup/release.log')):
             shutil.copy2(logfile,args.output.with_name(args.output.stem+f'.release-{index}.log'))
         if (WORK/'private/state.json').exists():shutil.copy2(WORK/'private/state.json',args.output.with_name(args.output.stem+'.state.json'))
-        for name in NAMES:
+        for name in [*NAMES, 'mediaauto-compose-repair']:
             try:args.output.with_name(args.output.stem+'.'+name+'.log').write_bytes(docker('logs','--tail','60',name))
             except subprocess.CalledProcessError:pass
         for plan_path in (WORK/'private').glob('*/plan.json'):

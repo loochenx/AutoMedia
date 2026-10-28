@@ -81,7 +81,8 @@ def migrate(owner: Controller, template: Path, relay_image: str) -> Path:
                                                      'identity': expected}).encode())
         try:
             atomic_bytes(owner.root / '.env', environment.encode())
-            atomic_bytes(owner.root / 'docker-compose.yml', json.dumps(candidate, ensure_ascii=False).encode())
+            from compose_file import dump
+            atomic_bytes(owner.root / 'docker-compose.yml', dump(candidate))
             group.switch(candidate_id, relay_id, expected, batch / 'candidate.json')
             if group.identity() != expected:
                 raise RuntimeError('agent_identity_changed')

@@ -194,6 +194,8 @@ class Release:
             except BlockingIOError:
                 raise RuntimeError("已有发布或恢复正在执行") from None
             try:
+                from compose_file import recover
+                recover(self.root)
                 yield
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)
@@ -477,6 +479,7 @@ def prepare(root: Path, staging: Path, backup: Path, candidate: str, recovery: s
     shutil.copy2(Path(__file__), backup / "nas_release.py")
     shutil.copy2(Path(__file__).with_name("nas_release_probe.py"), backup / "nas_release_probe.py")
     shutil.copy2(Path(__file__).with_name("nas_offline_boot.py"), backup / "nas_offline_boot.py")
+    shutil.copy2(Path(__file__).with_name("compose_file.py"), backup / "compose_file.py")
     runtime = {str(path.relative_to(staging)): hashlib.sha256(path.read_bytes()).hexdigest()
                for path in sorted((staging / "app").rglob("*.py"))}
     runtime.update({str(path.relative_to(staging)): hashlib.sha256(path.read_bytes()).hexdigest()

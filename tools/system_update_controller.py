@@ -6,7 +6,7 @@ registries and subprocess arguments are owned by this controller, never clients.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 import fcntl
 import json
@@ -104,11 +104,18 @@ class Docker:
         return json.loads(self.call("image", "inspect", name, capture=True))[0]
 
     def compose(self, *args, override: Path | None = None):
+        from compose_file import projection
         command = ["compose", "--project-name", "mediaauto", "--project-directory", str(self.root),
                    "--env-file", str(self.root / ".env"), "-f", str(self.root / "docker-compose.yml")]
+        expected = None
         if override:
-            command += ["-f", str(override)]
-        self.call(*command, *args)
+            expected = json.loads(self.call(*command, '-f', override, 'config', '--format', 'json', capture=True, max_bytes=2*1024*1024))
+        with projection(self.root, override) if override else nullcontext():
+            if expected is not None:
+                actual = json.loads(self.call(*command, 'config', '--format', 'json', capture=True, max_bytes=2*1024*1024))
+                if actual != expected:
+                    raise RuntimeError('compose_projection_semantics_changed')
+            self.call(*command, *args)
 
     def ready(self, container, *, seconds=180):
         deadline = time.monotonic() + seconds
@@ -179,6 +186,8 @@ class Controller:
         with (self.root / ".release.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             try:
+                from compose_file import recover
+                recover(self.root)
                 yield
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)
@@ -565,6 +574,16 @@ class Controller:
             self.finish(False, "本次操作未完成；服务及数据未被清理，请检查控制器日志后重试")
 
     def consume(self):
+        # An external metadata repair can replace this very container. Keep
+        # requests queued and the independent heartbeat alive until it finishes.
+        with (self.root / '.compose-repair.lock').open('a') as repair:
+            try:
+                fcntl.flock(repair, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            return self._consume()
+
+    def _consume(self):
         request_path = self.channel / "requests/request.json"
         try:
             # The producer's hard-link publication briefly has two links.
@@ -613,14 +632,20 @@ class Controller:
                     continue
                 if self.consume():
                     continue
-                checked = self.status.checkedAt
-                retry = datetime.fromisoformat(self.state.get("retryAt", "1970-01-01T00:00:00+00:00"))
-                if now() >= retry and (checked is None or now() - checked >= timedelta(hours=24)):
-                    self.execute(UpdateRequest(id=uuid4(), operation="check", createdAt=now()))
-                    if self.status.automatic and self.status.run.phase == "succeeded":
-                        selected = [item.id for item in self.status.components if item.automatic and item.canUpdate and item.updateAvailable]
-                        if selected:
-                            self.execute(UpdateRequest(id=uuid4(), operation="update", services=selected, createdAt=now()))
+                with (self.root / '.compose-repair.lock').open('a') as repair:
+                    try:
+                        fcntl.flock(repair, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        self.stop.wait(2)
+                        continue
+                    checked = self.status.checkedAt
+                    retry = datetime.fromisoformat(self.state.get("retryAt", "1970-01-01T00:00:00+00:00"))
+                    if now() >= retry and (checked is None or now() - checked >= timedelta(hours=24)):
+                        self.execute(UpdateRequest(id=uuid4(), operation="check", createdAt=now()))
+                        if self.status.automatic and self.status.run.phase == "succeeded":
+                            selected = [item.id for item in self.status.components if item.automatic and item.canUpdate and item.updateAvailable]
+                            if selected:
+                                self.execute(UpdateRequest(id=uuid4(), operation="update", services=selected, createdAt=now()))
                 self.stop.wait(2)
         finally:
             self.stop.set()

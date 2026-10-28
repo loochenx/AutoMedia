@@ -16,7 +16,8 @@ SPEC.loader.exec_module(guard)
 
 
 @pytest.fixture
-def inputs(tmp_path):
+def inputs(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / 'tools'))
     root, staging = (tmp_path / name for name in ("production", "staging"))
     root.mkdir()
     staging.mkdir()

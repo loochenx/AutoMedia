@@ -14,6 +14,7 @@ from release_bundle import unpack
 from release_catalog import SUITE, freeze_images, load_catalog
 from suite_update import CONTROLLER, SuiteUpdate
 from system_update_controller import Controller, now
+from compose_file import load, dump
 
 
 def normalized_environment(raw: bytes):
@@ -41,7 +42,7 @@ def bootstrap(owner):
         # Root Compose is already resolved private JSON. Change just two image
         # aliases, without re-reading external private env_file inputs.
         baseline = {name: (owner.root / name).read_bytes() for name in ('.env', 'docker-compose.yml')}
-        config = json.loads(baseline['docker-compose.yml'])
+        config = load(baseline['docker-compose.yml'])
         if set(config['services']) != {'mediaauto', 'drivemby-agent', 'drivemby-size-relay', 'pansou', 'update-controller'}:
             raise RuntimeError('bootstrap_topology_invalid')
         source = suite.batch / 'bootstrap-source'
@@ -62,7 +63,7 @@ def bootstrap(owner):
                 container = 'mediaauto-drivemby-size-relay' if service.startswith('drivemby') else CONTROLLER
                 owner.docker.call('tag', owner.docker.inspect(container)['Image'], alias)
             atomic_bytes(owner.root / '.env', normalized_environment(baseline['.env']))
-            atomic_bytes(owner.root / 'docker-compose.yml', json.dumps(config, ensure_ascii=False).encode())
+            atomic_bytes(owner.root / 'docker-compose.yml', dump(config))
             atomic_bytes(template, (source / 'deploy/mediaauto-runtime.compose.yml').read_bytes())
             suite.prepare(list(SUITE), bootstrap=True)
             suite.plan['legacyProtocol'] = 1
