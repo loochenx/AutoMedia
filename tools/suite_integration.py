@@ -286,7 +286,18 @@ def repair_registration():
         "import sqlite3;print(sqlite3.connect('/data/mediaauto.sqlite').execute('SELECT * FROM suite_test_fact ORDER BY id').fetchall())")
     value = json.loads(docker('exec', 'mediaauto-update-controller', 'python', '/controller/nas_compose_repair.py', 'launch'))
     plan = WORK/'private'/('compose-repair-'+value['id'])/'repair.json'
-    wait(lambda:plan.exists() and json.loads(plan.read_bytes())['phase']=='verified', seconds=300)
+    def repaired():
+        if plan.exists() and json.loads(plan.read_bytes())['phase']=='verified':
+            return True
+        failure = plan.parent/'failure.json'
+        if failure.exists():
+            raise RuntimeError('compose_repair_contract_failure:' + failure.read_text())
+        return False
+    def repair_progress():
+        snapshot = json.loads(plan.read_bytes()) if plan.exists() else {}
+        return {'phase': snapshot.get('phase'), 'done': snapshot.get('done'),
+                'restarts': inspect(value['helper'])['RestartCount']}
+    wait(repaired, seconds=300, progress=repair_progress)
     wait(lambda:not inspect(value['helper'])['State']['Running'], seconds=30)
     helper = inspect(value['helper'])
     assert helper['State']['ExitCode'] == 0 and helper['HostConfig']['RestartPolicy']['Name'] == 'no'

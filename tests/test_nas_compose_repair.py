@@ -142,3 +142,15 @@ def test_partial_preparation_can_resume_before_any_live_mutation(prepared):
     repair.batch.mkdir()
     (repair.batch / 'before').write_bytes(b'interrupted preparation')
     assert repair.run()['phase'] == 'verified'
+
+
+def test_equivalent_docker_serialization_still_checks_real_permissions(prepared):
+    module, _, docker = prepared
+    before = docker.inspect(module.AGENT_NAME)
+    after = copy.deepcopy(before)
+    before['HostConfig'].update(CapAdd=['CAP_DAC_OVERRIDE'], CapDrop=['ALL'], SecurityOpt=['no-new-privileges:true'])
+    after['HostConfig'].update(CapAdd=['DAC_OVERRIDE'], CapDrop=['CAP_ALL'], SecurityOpt=['no-new-privileges=true'], GroupAdd=[], Dns=[], ExtraHosts=[], Devices=[], Tmpfs={}, PortBindings={})
+    after['Config'].update(Cmd=[], Healthcheck={}, ExposedPorts={}, Entrypoint=[], WorkingDir='')
+    assert module.contract(before, 'drivemby-agent') == module.contract(after, 'drivemby-agent')
+    after['HostConfig']['CapAdd'].append('NET_ADMIN')
+    assert module.contract(before, 'drivemby-agent') != module.contract(after, 'drivemby-agent')

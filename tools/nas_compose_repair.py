@@ -29,13 +29,30 @@ def contract(info, service):
     """Stable runtime settings; only Compose bookkeeping/instance IDs may change."""
     config, host = info['Config'], info['HostConfig']
     value = {key: config.get(key) for key in ('User', 'Entrypoint', 'WorkingDir', 'ExposedPorts', 'Healthcheck')}
+    value['Entrypoint'] = config.get('Entrypoint') or []
+    value['WorkingDir'] = config.get('WorkingDir') or ''
+    value['ExposedPorts'] = config.get('ExposedPorts') or {}
+    value['Healthcheck'] = config.get('Healthcheck') or {}
     value['Env'] = sorted(config.get('Env') or [])
-    value['Cmd'] = [] if service == 'update-controller' else config.get('Cmd')
+    value['Cmd'] = [] if service == 'update-controller' else config.get('Cmd') or []
     value['Labels'] = {key: val for key, val in (config.get('Labels') or {}).items()
                        if not key.startswith('com.docker.compose.')}
     value['host'] = {key: host.get(key) for key in (
         'Privileged', 'ReadonlyRootfs', 'CapAdd', 'CapDrop', 'SecurityOpt', 'GroupAdd',
         'PortBindings', 'RestartPolicy', 'Memory', 'NanoCpus', 'PidsLimit', 'Tmpfs', 'Devices', 'Dns', 'ExtraHosts')}
+    # Docker/Compose versions and daemon restoration can encode an unset list
+    # as null or [], and capabilities with or without the CAP_ prefix. Compare
+    # their actual meaning, without ignoring any permissions or limits.
+    for key in ('CapAdd', 'CapDrop'):
+        value['host'][key] = sorted(str(cap).upper().removeprefix('CAP_') for cap in host.get(key) or [])
+    value['host']['GroupAdd'] = sorted(host.get('GroupAdd') or [])
+    for key in ('Devices', 'Dns', 'ExtraHosts'):
+        value['host'][key] = host.get(key) or []
+    for key in ('PortBindings', 'Tmpfs'):
+        value['host'][key] = host.get(key) or {}
+    value['host']['SecurityOpt'] = sorted('no-new-privileges' if item in {
+        'no-new-privileges', 'no-new-privileges:true', 'no-new-privileges=true'} else item
+        for item in host.get('SecurityOpt') or [])
     value['network'] = 'agent' if service == 'drivemby-size-relay' else host.get('NetworkMode')
     value['mounts'] = sorted((m['Type'], m['Source'], m['Destination'], m['RW']) for m in info['Mounts'])
     return json.loads(json.dumps(value))
@@ -165,10 +182,17 @@ class Repair:
 
     def verify_container(self, service):
         info = self.owner.docker.inspect(NAMES[service])
-        if (info['Image'] != self.plan['images'][service]
-                or contract(info, service) != self.plan['contracts'][service]
-                or info['Config']['Labels'].get('com.docker.compose.project.config_files') != str(self.owner.root / 'docker-compose.yml')):
-            raise RuntimeError('compose_repair_runtime_contract_changed')
+        expected, actual = self.plan['contracts'][service], contract(info, service)
+        fields = [key for key in expected if expected[key] != actual[key] and key != 'host']
+        fields += ['host.' + key for key in expected['host'] if expected['host'][key] != actual['host'][key]]
+        if info['Image'] != self.plan['images'][service]:
+            fields.append('image')
+        if info['Config']['Labels'].get('com.docker.compose.project.config_files') != str(self.owner.root / 'docker-compose.yml'):
+            fields.append('composeFiles')
+        if fields:
+            # Only field names, never env values, credentials or mount contents.
+            atomic_json(self.batch / 'failure.json', {'service': service, 'fields': fields})
+            raise RuntimeError('compose_repair_runtime_contract_changed:' + service + ':' + ','.join(fields))
 
 
 def launch(owner):
