@@ -243,6 +243,9 @@ def test_route_and_method_boundary(path, method, status):
         async with service_client(handler) as (_, client):
             response = await client.request(method, path)
             assert response.status_code == status
+            if path == "/ui/api/update" and status == 409:
+                assert response.json()["error"] == response.json()["detail"]
+                assert "MediaAuto「管理 → 系统更新」" in response.json()["error"]
 
     run(exercise())
 
@@ -308,6 +311,8 @@ def test_config_cannot_reenable_agent_self_updates(body):
         async with service_client(handler) as (_, client):
             response = await client.put("/ui/api/config", json=body)
             assert response.status_code == 409
+            assert response.json()["error"] == response.json()["detail"]
+            assert "MediaAuto「管理 → 系统更新」" in response.json()["error"]
 
     run(exercise())
 
