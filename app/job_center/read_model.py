@@ -4,12 +4,10 @@ import base64
 import json
 import sqlite3
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
-from app.pipeline_store import iso, utcnow
-from app.application.delivery_reservation import DeliveryReservationService
-from app.contracts.task_status import can_select_task_candidate, task_status_fields
-from app.domain import normalize_share_url, transfer_label, transfer_type_for_url
+from app.pipeline_store import PipelineStore, iso, utcnow
+from app.domain import normalize_share_url
 
 from .operations import OPERATIONS, Operation
 from .constants import (
@@ -18,36 +16,28 @@ from .constants import (
     FUNCTION_LABELS,
     MEDIA_STATE_ALIASES,
     MODULES,
-    PIPELINE_FUNCTIONS,
     PIPELINE_FUNCTION_SQL,
-    PIPELINE_STAGE_INDEX,
     PIPELINE_STATE_SQL,
     PIPELINE_VISIBLE_SQL,
-    STAGE_FUNCTIONS,
     STATE_ORDER,
     TERMINAL_STATES,
     _safe,
 )
-from .center import JobCenter
+from .media_projection import MediaJobProjection
 from .store import JobStore
-
-if TYPE_CHECKING:
-    # 只在类型检查时引入：RequestConnection 靠 __getattr__ 转发给真正的
-    # sqlite3.Connection，运行时不需要这个类，这里导入也不会产生循环导入。
-    from app.runtime import RequestConnection
-
 
 class JobReadModel:
     def __init__(
-        self, conn: "sqlite3.Connection | RequestConnection", pipeline: Any, store: JobStore,
-        *, retry_presentation: Callable[[str], dict] | None = None,
-        retry_video_size: Callable[[str], dict] | None = None,
+        self, conn: sqlite3.Connection, store: JobStore, *,
+        tasks: PipelineStore | None = None,
+        manual_pack_gaps: Callable[[str], list[dict]] | None = None,
     ):
-        self.conn = conn
-        self.pipeline = pipeline
-        self.store = store
-        self.retry_presentation = retry_presentation
-        self.retry_video_size = retry_video_size
+        self.conn, self.store = conn, store
+        self.tasks = tasks if tasks is not None else PipelineStore(conn)
+        if store.conn is not conn or self.tasks.conn is not conn:
+            raise ValueError('job_read_connection_mismatch')
+        self.manual_pack_gaps = manual_pack_gaps
+        self.media = MediaJobProjection(conn, self.tasks)
 
     @staticmethod
     def _job_function(module: str) -> str:
@@ -57,32 +47,15 @@ class JobReadModel:
             "system": "system",
         }.get(module, "system")
 
-    def _pipeline_function(self, task: Dict[str, Any]) -> str:
-        row = task
-        if "last_event_stage" not in row:
-            event = self.conn.execute(
-                """SELECT stage FROM pipeline_event
-                   WHERE task_id = ? ORDER BY created_at DESC, id DESC LIMIT 1""",
-                (task["id"],),
-            ).fetchone()
-            row = {**task, "last_event_stage": event["stage"] if event else None}
-        state = str(row.get("state") or "")
-        if state == "failed":
-            failure = str(row.get("failure_stage") or "")
-            return STAGE_FUNCTIONS.get(failure, "search")
-        if state == "cancelled":
-            return STAGE_FUNCTIONS.get(str(row.get("last_event_stage") or ""), "search")
-        return PIPELINE_FUNCTIONS.get(state, "search")
-
     @staticmethod
     def _function_label(function: str) -> str:
         return FUNCTION_LABELS.get(function, function)
 
     def pipeline_function(self, task: Dict[str, Any]) -> str:
-        return self._pipeline_function(task)
+        return self.media.function(task)
 
     def pipeline_function_label(self, task: Dict[str, Any]) -> str:
-        return self._function_label(self._pipeline_function(task))
+        return self._function_label(self.media.function(task))
 
     # 界面按状态分四段展示（需要处理 / 进行中 / 等待中 / 已完成），所以计数必须
     # 把终态也算进来——只统计活跃状态会让「已完成」永远是 0，而列表里明明躺着
@@ -110,10 +83,10 @@ class JobReadModel:
         pipeline_rows = self.conn.execute(
             f"""WITH base AS (
                     SELECT task.*,
-                           (SELECT event.stage FROM pipeline_event event
+                           CASE WHEN task.state='cancelled' THEN (SELECT event.stage FROM pipeline_event event
                               WHERE event.task_id = task.id
                               ORDER BY event.created_at DESC, event.id DESC
-                              LIMIT 1) AS last_event_stage
+                              LIMIT 1) END AS last_event_stage
                       FROM pipeline_task task
                      WHERE {PIPELINE_VISIBLE_SQL}
                 ), mapped AS (
@@ -297,12 +270,6 @@ class JobReadModel:
             "failureDetail": row["failure_detail"],
         }
 
-    def clear_completed(self) -> Dict[str, Any]:
-        return self.store.clear_completed()
-
-    def clear_failed(self) -> Dict[str, Any]:
-        return self.store.clear_failed()
-
     # 铃铛只认落了盘的失败——job_run 与 pipeline_task。运行日志是内存里的
     # 一个 deque，进程重启就空了；让铃铛去数它，重启后「3 条未读」当场变成
     # 0 条，这个数字被推翻一次，之后就没人再信它。
@@ -319,32 +286,6 @@ class JobReadModel:
             "readBefore": read_before,
             "items": items,
         }
-
-    def mark_notifications_read(self) -> Dict[str, Any]:
-        """把水位推到当前最新的那条失败上，而不是推到 now()。
-
-        推到 now() 会把「这次请求发出之后、下一次轮询之前」新失败的那条一起
-        标掉。那条从没在任何人眼前出现过，却已经算读过了——铃铛从此对它闭嘴。
-        水位也只进不退：并发的两次标已读，晚到的那次不该把水位拉回去。
-        """
-        newest = self.conn.execute(
-            f"""SELECT MAX(updated_at) FROM (
-                 SELECT updated_at FROM job_run WHERE state = 'failed' AND history_hidden_at IS NULL
-                 UNION ALL
-                 SELECT task.updated_at FROM pipeline_task task
-                  WHERE task.state = 'failed' AND {PIPELINE_VISIBLE_SQL}
-               )"""
-        ).fetchone()[0]
-        current = self._notification_watermark()
-        target = max((value for value in (newest, current) if value), default=None)
-        if target and target != current:
-            with self.conn:
-                self.conn.execute(
-                    """UPDATE notification_read_state
-                       SET read_before = ?, updated_at = ? WHERE id = 1""",
-                    (target, iso()),
-                )
-        return {"unread": self._unread_count(target), "readBefore": target}
 
     def _notification_watermark(self) -> Optional[str]:
         row = self.conn.execute(
@@ -430,10 +371,10 @@ class JobReadModel:
             rows = self.conn.execute(
                 f"""WITH base AS (
                       SELECT task.*,
-                             (SELECT event.stage FROM pipeline_event event
+                             CASE WHEN task.state='cancelled' THEN (SELECT event.stage FROM pipeline_event event
                                 WHERE event.task_id = task.id
                                 ORDER BY event.created_at DESC, event.id DESC
-                                LIMIT 1) AS last_event_stage
+                                LIMIT 1) END AS last_event_stage
                         FROM pipeline_task task
                        WHERE {PIPELINE_VISIBLE_SQL}
                     ), mapped AS (
@@ -450,7 +391,7 @@ class JobReadModel:
                     LIMIT ?""",
                 (*values, bounded_limit + 1),
             ).fetchall()
-            items.extend(self._media_item(dict(row)) for row in rows)
+            items.extend(self.media.items([dict(row) for row in rows]))
 
         include_jobs = False
         job_function: Optional[str] = None
@@ -567,7 +508,7 @@ class JobReadModel:
 
     def detail(self, job_id: str) -> Dict[str, Any]:
         if job_id.startswith("media:"):
-            return self._media_detail(job_id.removeprefix("media:"))
+            return self.media.detail(job_id.removeprefix("media:"))
         if job_id.startswith("resource:"):
             row = self.conn.execute(
                 "SELECT * FROM resource_fetch_job WHERE id = ?",
@@ -655,7 +596,9 @@ class JobReadModel:
 
         if not preview:
             return preview
-        gaps = self.pipeline.manual_pack_gaps(subscription_id)
+        if self.manual_pack_gaps is None:
+            raise ValueError("补集核对服务不可用")
+        gaps = self.manual_pack_gaps(subscription_id)
         open_task_ids = {gap["taskId"] for gap in gaps}
         rows = [
             row for row in (preview.get("rows") or [])
@@ -729,55 +672,6 @@ class JobReadModel:
             })
         return {"items": items, "missingIds": missing}
 
-    def retry(self, job_id: str) -> Dict[str, Any]:
-        if job_id.startswith("media:"):
-            task = self.pipeline.retry_task(job_id.removeprefix("media:"))
-            return self._media_item(task)
-        if job_id.startswith(("resource:", "telegram:")):
-            raise ValueError("历史子作业请从对应父作业重新执行")
-        stored_id = job_id.removeprefix("job:")
-        job = self.store.get(stored_id)
-        if job["kind"] == "emby_sync":
-            raise ValueError("旧 Emby 作业已保留，请扫描本地资产")
-        if job['kind'] in {'strm_video_size_maintain', 'strm_video_sizes'}:
-            if self.retry_video_size is None:
-                raise ValueError('视频大小重试服务不可用')
-            result = self.retry_video_size(stored_id)
-            if not isinstance(result, dict) or not isinstance(result.get('jobId'), str):
-                raise ValueError('视频大小重试结果无效')
-            return {**self.detail('job:' + result['jobId']), 'jobId': result['jobId']}
-        if job["kind"] == "presentation_observe":
-            try:
-                metadata = json.loads(job.get("metadata_json") or "{}")
-            except (TypeError, ValueError):
-                metadata = None
-            if (
-                job.get("target_type") != "presentation_observation"
-                or not isinstance(job.get("target_id"), str)
-                or not job["target_id"]
-                or not isinstance(metadata, dict)
-                or metadata.get("observationId") != job["target_id"]
-            ):
-                raise ValueError("展示观察任务缺少可重试目标")
-            if self.retry_presentation is None:
-                raise ValueError("展示观察重试服务不可用")
-            result = self.retry_presentation(job["target_id"])
-            new_job = result.get("job") if isinstance(result, dict) else None
-            if not isinstance(new_job, dict) or not isinstance(new_job.get("id"), str):
-                raise ValueError("展示观察重试结果无效")
-            return self.detail(f"job:{new_job['id']}")
-        return self._job_item(self.store.retry(stored_id))
-
-    def cancel(self, job_id: str) -> Dict[str, Any]:
-        if job_id.startswith("media:"):
-            task = self.pipeline.store.cancel(job_id.removeprefix("media:"))
-            return self._media_item(task)
-        if job_id.startswith(("resource:", "telegram:")):
-            raise ValueError("历史子作业不可直接取消")
-        return self._job_item(
-            self.store.request_cancel(job_id.removeprefix("job:"))
-        )
-
     def _job_item(self, row: Dict[str, Any]) -> Dict[str, Any]:
         total = row.get("progress_total")
         current = int(row.get("progress_current") or 0)
@@ -823,40 +717,6 @@ class JobReadModel:
             ),
         }
 
-    def _media_items(
-        self, state: Optional[str], source: Optional[str]
-    ) -> List[Dict[str, Any]]:
-        if source and source != "subscription":
-            return []
-        return [
-            item for item in (
-                self._media_item(task)
-                for task in self.pipeline.store.list_tasks(limit=500)
-                if not task.get("history_hidden_at")
-            )
-            if not state or item["state"] == state
-        ]
-
-    def _resource_items(
-        self, state: Optional[str], source: Optional[str]
-    ) -> List[Dict[str, Any]]:
-        if source and source not in {"manual", "scheduled", "subscription", "system"}:
-            return []
-        rows = self.conn.execute(
-            """SELECT fetch.* FROM resource_fetch_job fetch
-               WHERE NOT EXISTS (
-                 SELECT 1 FROM job_relation relation
-                 WHERE relation.item_type = 'resource_fetch'
-                   AND relation.item_id = fetch.id
-               )"""
-        ).fetchall()
-        result = [self._resource_item(dict(row)) for row in rows]
-        return [
-            item for item in result
-            if (not state or item["state"] == state)
-            and (not source or item["source"] == source)
-        ]
-
     def _resource_item(self, row: Dict[str, Any]) -> Dict[str, Any]:
         if row["state"] == "pending":
             state = "waiting_retry" if row.get("next_run_at") and row["next_run_at"] > iso() else "queued"
@@ -894,28 +754,6 @@ class JobReadModel:
             ),
         }
 
-    def _telegram_items(
-        self, state: Optional[str], source: Optional[str]
-    ) -> List[Dict[str, Any]]:
-        if source and source not in {"manual", "scheduled", "system"}:
-            return []
-        rows = self.conn.execute(
-            """SELECT job.*, channel.title AS channel_title
-               FROM telegram_sync_job job
-               JOIN telegram_channel channel ON channel.id = job.channel_id
-               WHERE NOT EXISTS (
-                 SELECT 1 FROM job_relation relation
-                 WHERE relation.item_type = 'telegram_sync'
-                   AND relation.item_id = job.id
-               )"""
-        ).fetchall()
-        result = [self._telegram_item(dict(row)) for row in rows]
-        return [
-            item for item in result
-            if (not state or item["state"] == state)
-            and (not source or item["source"] == source)
-        ]
-
     def _telegram_item(self, row: Dict[str, Any]) -> Dict[str, Any]:
         if row["state"] == "pending":
             state = "waiting_retry" if row.get("next_run_at") and row["next_run_at"] > iso() else "queued"
@@ -949,251 +787,6 @@ class JobReadModel:
                 if state == "failed" else None
             ),
         }
-
-    def _transfer_summary(self, task: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        transfer_id = task.get("transfer_job_id")
-        if not transfer_id:
-            return None
-        try:
-            transfer = self.pipeline.store.get_transfer(transfer_id)
-        except KeyError:
-            return None
-        submitted_at = transfer.get("submitted_at")
-        elapsed = None
-        if submitted_at:
-            try:
-                elapsed = max(0, int((utcnow() - datetime.fromisoformat(submitted_at)).total_seconds()))
-            except (TypeError, ValueError):
-                elapsed = None
-        try:
-            related_count = len(self.pipeline.store.tasks_for_transfer(transfer_id))
-        except Exception:
-            related_count = 1
-        try:
-            candidate = self.pipeline.store.selected_candidate(task["id"]) or {}
-        except Exception:
-            candidate = {}
-        failure_code = str(transfer.get("failure_code") or "")
-        submit_result = transfer.get("submit_result") or {}
-        provider_result = (
-            submit_result.get("result") if isinstance(submit_result, dict) else None
-        )
-        submit_has_remote_fact = bool(
-            isinstance(provider_result, dict)
-            and (
-                provider_result.get("provider_receive_id")
-                or provider_result.get("providerReceiveId")
-                or provider_result.get("provider_file_refs")
-                or provider_result.get("providerFileRefs")
-                or provider_result.get("duplicate")
-            )
-        )
-        transfer_type = candidate.get("transfer_type") or transfer_type_for_url(candidate.get("url") or "")
-        transfer_url = candidate.get("transfer_url") or candidate.get("url")
-        return {
-            "transferState": transfer.get("receive_phase") or transfer.get("state"),
-            "providerState": transfer.get("provider_receive_state"),
-            "providerCode": transfer.get("provider_code"),
-            "providerReceiveId": transfer.get("provider_receive_id"),
-            "providerProgress": transfer.get("provider_progress"),
-            "providerMessage": transfer.get("provider_message"),
-            "targetDir": transfer.get("target_dir"),
-            "elapsedSeconds": elapsed,
-            "nextCheckAt": transfer.get("provider_next_check_at") or task.get("next_run_at"),
-            "lastReceiveCheckedAt": transfer.get("last_receive_checked_at"),
-            "receiveCheckCount": int(transfer.get("receive_check_count") or 0),
-            "unconfirmedChecks": int(transfer.get("provider_unconfirmed_checks") or 0),
-            "sharedTransfer": related_count > 1,
-            "relatedEpisodeCount": related_count,
-            "shareUrl": transfer_url if transfer_type == "share" else None,
-            "transferUrl": transfer_url,
-            "accessCode": candidate.get("access_code") if transfer_type == "share" else None,
-            "transferType": transfer_type,
-            "transferLabel": candidate.get("transfer_label") or transfer_label(transfer_type),
-            "linkCheckApplicable": transfer_type == "share",
-            "resourceId": candidate.get("resource_id"),
-            "canResubmit": (
-                (failure_code == "share_receive_rejected" and transfer.get("provider_code") == "4200045")
-                or (failure_code == "share_not_receivable" and transfer.get("provider_code") == "4100018")
-                or failure_code in {
-                    "access_code_invalid", "share_invalid", "share_expired",
-                    "share_cancelled",
-                }
-            ) and not (
-                transfer.get("provider_receive_id")
-                or transfer.get("provider_file_refs")
-                or transfer.get("discovered_files")
-                or submit_has_remote_fact
-            ),
-        }
-
-    def _media_item(self, task: Dict[str, Any], include_transfer: bool = False) -> Dict[str, Any]:
-        pipeline_state = task["state"]
-        legacy_disabled = str(task.get("completion_policy") or "").startswith("legacy_")
-        function = self._pipeline_function(task)
-        # 「已由其他来源入库」也是走到头了。漏掉它，任务会因为既没有租约也没有
-        # 下次运行时间而被算成「排队中」——一条永远不会开始的排队。
-        delivery_held = (
-            bool(task.get("delivery_hold_reason"))
-            and task.get("completion_policy") not in {"legacy_emby", "legacy_dual"}
-            and pipeline_state not in {"completed", "adopted", "cancelled"}
-        )
-        reservation_retry_blocked = (
-            DeliveryReservationService.requires_manual_reconciliation(task)
-        )
-        if delivery_held:
-            state = "waiting_user"
-        elif pipeline_state in {"completed", "adopted"}:
-            state = "succeeded"
-        elif pipeline_state == "failed":
-            state = "failed"
-        elif pipeline_state == "cancelled":
-            state = "cancelled"
-        elif pipeline_state == "awaiting_selection":
-            state = "waiting_user"
-        elif pipeline_state == "waiting_resource":
-            # 资源库一条候选都没匹配上，卡片上没有任何人能点的东西。说成
-            # 「等待人工」是在催一件人做不了的事——见 PIPELINE_STATE_SQL。
-            state = "waiting_resource"
-        elif task.get("next_run_at"):
-            state = "waiting_retry"
-        elif task.get("lease_until") or pipeline_state in {
-            "searching", "transferring", "organizing",
-            "generating_strm", "awaiting_delivery",
-        }:
-            state = "running"
-        else:
-            state = "queued"
-        current = PIPELINE_STAGE_INDEX.get(pipeline_state, 0)
-        result = {
-            "id": f"media:{task['id']}",
-            "module": "media",
-            "function": function,
-            "functionLabel": self._function_label(function),
-            "kind": "media_pipeline",
-            "title": JobCenter._pipeline_title(task),
-            "source": "subscription",
-            "state": state,
-            "stage": pipeline_state,
-            "pipelineState": pipeline_state,
-            "progress": {
-                "type": "steps", "current": current, "total": 11,
-                "unit": "阶段", "percent": min(100, round(current * 100 / 11)),
-            },
-            "createdAt": task["created_at"],
-            "startedAt": task["created_at"],
-            "updatedAt": task["updated_at"],
-            "completedAt": task.get("completed_at"),
-            "nextRunAt": task.get("next_run_at"),
-            "canRetry": not legacy_disabled and (
-                delivery_held
-                or (bool(task.get("retryable")) and not reservation_retry_blocked)
-            ),
-            "canCancel": (not delivery_held) and pipeline_state in {
-                "pending_search", "waiting_resource", "awaiting_selection", "pending_transfer", "failed"
-            },
-            # 等待资源 means the catalog matched nothing at all, so there has
-            # never been anything for 选源 to show there.
-            "canSelectCandidate": can_select_task_candidate(task) and not reservation_retry_blocked,
-            "cancelRequested": False,
-            "error": (
-                {
-                    "code": task.get("failure_code"),
-                    "message": _safe(task.get("failure_detail")),
-                }
-                if task.get("failure_code") or task.get("failure_detail") else None
-            ),
-            "domainTaskId": task["id"],
-            "subscriptionId": task.get("subscription_id"),
-            "season": task.get("season"),
-            "episode": task.get("episode"),
-        }
-        presentation = None
-        presentation_reason = None
-        receipt_id = task.get("delivery_receipt_id")
-        status_task = dict(task)
-        if isinstance(receipt_id, str) and receipt_id:
-            row = self.conn.execute(
-                """SELECT receipt.committed_at AS asset_delivered_at,
-                          observation.state,observation.updated_at,
-                          observation.checked_at,observation.result_json,
-                          observation.last_error
-                     FROM asset_delivery_receipt receipt
-                LEFT JOIN presentation_observation observation
-                       ON observation.source_receipt_id=receipt.id
-                    WHERE receipt.id=? AND receipt.task_id=?""",
-                (receipt_id, task["id"]),
-            ).fetchone()
-            if row is not None:
-                value = dict(row)
-                status_task["asset_delivered_at"] = value.pop("asset_delivered_at")
-                presentation = value if value.get("state") else None
-                try:
-                    parsed = json.loads(value.get("result_json") or "{}")
-                except (TypeError, ValueError):
-                    parsed = {}
-                presentation_reason = (
-                    parsed.get("reason") if isinstance(parsed, dict) else None
-                ) or value.get("last_error")
-        result.update(
-            task_status_fields(
-                status_task,
-                presentation=presentation,
-                presentation_reason=(
-                    presentation_reason if isinstance(presentation_reason, str) else None
-                ),
-            )
-        )
-        if delivery_held:
-            # Existing failure rendering is intentionally reused by the list,
-            # detail and notification cards.  The hold reason is not a failed
-            # transfer, but it is the actionable explanation users need.
-            result["error"] = {
-                "code": result.get("deliveryHoldCode") or "delivery_maintenance_hold",
-                "message": _safe(
-                    result.get("deliveryHoldReason")
-                    or task.get("failure_detail")
-                    or "交付已暂停，维护完成后可恢复"
-                ),
-            }
-        if include_transfer:
-            transfer = self._transfer_summary(task)
-            if transfer:
-                result.update(transfer)
-                if (
-                    task.get("delivery_reservation_id")
-                    and pipeline_state == "failed"
-                    and task.get("failure_stage") == "transfer"
-                ):
-                    result["canRetry"] = bool(result.get("canResubmit"))
-        if legacy_disabled and pipeline_state not in {"completed", "adopted", "cancelled"}:
-            result.update(canRetry=False, canSelectCandidate=False, canResubmit=False,
-                          error={"code": "historical_task", "message": "历史任务仅供查阅，请通过当前订阅创建任务"})
-        return result
-
-    def _media_detail(self, task_id: str) -> Dict[str, Any]:
-        task = self.pipeline.store.get_task(task_id)
-        item = self._media_item(task, include_transfer=True)
-        item.update({
-            "events": [
-                {
-                    "id": event["id"],
-                    "stage": event["stage"],
-                    "fromState": event.get("from_state"),
-                    "toState": event.get("to_state"),
-                    "detail": _safe(event.get("detail")),
-                    "shareUrl": event.get("shareUrl"),
-                    "accessCode": event.get("accessCode"),
-                    "resourceId": event.get("resourceId"),
-                    "shareHash": event.get("shareHash"),
-                    "createdAt": event["created_at"],
-                }
-                for event in self.pipeline.store.progress_events(task_id)
-            ],
-            "children": [],
-            "relatedTasks": [],
-        })
-        return item
 
     @staticmethod
     def _event_item(event: Dict[str, Any]) -> Dict[str, Any]:

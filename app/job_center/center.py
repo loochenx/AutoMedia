@@ -19,18 +19,10 @@ from typing import (
     Set,
     Tuple,
     Callable,
-    Awaitable,
-    cast,
 )
 
-from app.pipeline_store import iso, utcnow, PipelineStore
-from app.config import AppConfig
-from app.db import SubscriptionRepo
-from app.resource_catalog import ResourceCatalog
-from app.services.library_inventory import LibraryInventory
-from app.services.organizer import AutoOrganizer
-from app.services.pan115 import Pan115Client
-from app.services.pipeline import PipelineEngine
+from app.pipeline_store import iso, utcnow
+from .pipeline_dependencies import JobPipeline
 from app.services.telegram_source import TelegramSourceService
 from app.profiling import aspan
 from app.services.pan115_guard import (
@@ -41,7 +33,6 @@ from app.job_center.operations import OPERATIONS_BY_ID
 from app.services.pansou import PansouSearchError
 from app.services.local_media import LocalMediaWrites
 from app.services.season_alias import (
-    SeasonAliasStore,
     AliasCandidate,
     AliasRuleStore,
 )
@@ -55,6 +46,7 @@ from .constants import (
     _JobDeferred,
     _json,
     logger,
+    pipeline_title,
 )
 from .inventory_context import frozen_metadata
 from .store import JobStore
@@ -80,7 +72,7 @@ from .execution_utils import _run_with_progress_timeout as _run_with_progress_ti
 class JobCenter:
     @property
     def local_writes(self) -> LocalMediaWrites:
-        return LocalMediaWrites(self.conn, cast(AppConfig, getattr(self.pipeline, "config", None)))
+        return LocalMediaWrites(self.conn, self.pipeline.config)
 
     @property
     def metadata_jobs(self) -> MetadataJobs:
@@ -89,11 +81,11 @@ class JobCenter:
                 writes=self.local_writes,
                 catalog_jobs=self.asset_catalog,
                 checkpoint=self._checkpoint,
-                config=cast(AppConfig, getattr(self.pipeline, "config", None)),
-                inventory=cast(LibraryInventory, getattr(self.pipeline, "snapshots", None)),
+                config=self.pipeline.config,
+                inventory=self.pipeline.snapshots,
                 jobs=self.store,
                 series_status_max_age=self.SERIES_STATUS_MAX_AGE,
-                tmdb=getattr(self.pipeline, "tmdb", None),
+                tmdb=self.pipeline.tmdb,
             )
         )
 
@@ -102,10 +94,7 @@ class JobCenter:
         return TelegramJobs(
             TelegramJobsDependencies(
                 checkpoint=self._checkpoint,
-                classify_collected_resources=cast(
-                    Callable[..., dict],
-                    getattr(self.pipeline, "classify_collected_resources", None),
-                ),
+                classify_collected_resources=self.pipeline.classify_collected_resources,
                 conn=self.conn,
                 jobs=self.store,
                 telegram=self.telegram,
@@ -116,41 +105,21 @@ class JobCenter:
     def resources_jobs(self) -> ResourceJobs:
         return ResourceJobs(
             ResourceJobsDependencies(
-                aliases=cast(SeasonAliasStore, getattr(self.pipeline, "season_aliases", None)),
+                aliases=self.pipeline.season_aliases,
                 checkpoint=self._checkpoint,
-                config=cast(AppConfig, getattr(self.pipeline, "config", None)),
+                config=self.pipeline.config,
                 conn=self.conn,
-                default_drive=cast(
-                    Callable[[], tuple[dict, Pan115Client]],
-                    getattr(self.pipeline, "default_drive", None),
-                ),
+                default_drive=self.pipeline.default_drive,
                 jobs=self.store,
-                manual_pack_gaps=cast(
-                    Callable[[str], list[dict]], getattr(self.pipeline, "manual_pack_gaps", None)
-                ),
-                pansou_check=cast(
-                    Callable[..., Awaitable[dict]], getattr(self.pipeline, "check_links", None)
-                ),
-                process_resource_fetch=cast(
-                    Callable[[], Awaitable[None]],
-                    getattr(self.pipeline, "process_resource_fetch", None),
-                ),
-                resource_prewarm_queries=cast(
-                    Callable[..., list[dict]],
-                    getattr(self.pipeline, "resource_prewarm_queries", None),
-                ),
-                resource_refresh_candidates=cast(
-                    Callable[..., list[dict]],
-                    getattr(self.pipeline, "resource_refresh_candidates", None),
-                ),
-                record_refresh=cast(
-                    Callable[..., None], getattr(self.pipeline, "record_resource_refresh", None)
-                ),
-                resources=cast(ResourceCatalog, getattr(self.pipeline, "resources", None)),
-                subscriptions=cast(
-                    SubscriptionRepo, getattr(self.pipeline, "subscription_repo", None)
-                ),
-                titles=cast(Callable[[dict], list[str]], getattr(self.pipeline, "titles", None)),
+                manual_pack_gaps=self.pipeline.manual_pack_gaps,
+                pansou_check=self.pipeline.check_links,
+                process_resource_fetch=self.pipeline.process_resource_fetch,
+                resource_prewarm_queries=self.pipeline.resource_prewarm_queries,
+                resource_refresh_candidates=self.pipeline.resource_refresh_candidates,
+                record_refresh=self.pipeline.record_resource_refresh,
+                resources=self.pipeline.resources,
+                subscriptions=self.pipeline.subscription_repo,
+                titles=self.pipeline.titles,
             )
         )
 
@@ -163,29 +132,17 @@ class JobCenter:
                 enqueue_prewarm=self.enqueue_prewarm,
                 enqueue_series_status=self.enqueue_series_status,
                 jobs=self.store,
-                inventory=cast(LibraryInventory, getattr(self.pipeline, "snapshots", None)),
-                prewarm_allowed=cast(
-                    Callable[[str], bool], getattr(self.pipeline, "prewarm_allowed", None)
-                ),
-                prewarm_subscription=cast(
-                    Callable[..., int], getattr(self.pipeline, "prewarm_subscription", None)
-                ),
-                process_resource_fetch=cast(
-                    Callable[[], Awaitable[None]],
-                    getattr(self.pipeline, "process_resource_fetch", None),
-                ),
+                inventory=self.pipeline.snapshots,
+                prewarm_allowed=self.pipeline.prewarm_allowed,
+                prewarm_subscription=self.pipeline.prewarm_subscription,
+                process_resource_fetch=self.pipeline.process_resource_fetch,
                 recent_resource_jobs=self._recent_resource_jobs,
-                reconcile_subscription=cast(
-                    Callable[..., Awaitable[dict]],
-                    getattr(self.pipeline, "reconcile_subscription", None),
-                ),
+                reconcile_subscription=self.pipeline.reconcile_subscription,
                 record_resource_refresh=self._record_resource_refresh,
-                resources=cast(ResourceCatalog, getattr(self.pipeline, "resources", None)),
-                subscriptions=cast(
-                    SubscriptionRepo, getattr(self.pipeline, "subscription_repo", None)
-                ),
-                task_store=cast(PipelineStore, getattr(self.pipeline, "store", None)),
-                task_title=self._pipeline_title,
+                resources=self.pipeline.resources,
+                subscriptions=self.pipeline.subscription_repo,
+                task_store=self.pipeline.store,
+                task_title=pipeline_title,
             )
         )
 
@@ -193,30 +150,25 @@ class JobCenter:
     def temp_import_jobs(self) -> TempImportJobs:
         return TempImportJobs(
             TempImportJobsDependencies(
-                aliases=cast(SeasonAliasStore, getattr(self.pipeline, "season_aliases", None)),
-                category=cast(Callable[[dict], str], getattr(self.pipeline, "category", None)),
+                aliases=self.pipeline.season_aliases,
+                category=self.pipeline.category,
                 local_writes=self.local_writes,
                 enqueue_scan=self.asset_catalog.enqueue_scan,
                 checkpoint=self._checkpoint,
-                config=cast(AppConfig, getattr(self.pipeline, "config", None)),
+                config=self.pipeline.config,
                 conn=self.conn,
-                default_drive=cast(
-                    Callable[[], tuple[dict, Pan115Client]],
-                    getattr(self.pipeline, "default_drive", None),
-                ),
+                default_drive=self.pipeline.default_drive,
                 enqueue_inventory_scan=self.enqueue_inventory_scan,
                 jobs=self.store,
-                organizer=cast(AutoOrganizer, getattr(self.pipeline, "organizer", None)),
+                organizer=self.pipeline.organizer,
                 scrape_metadata=self._metadata_scrape,
-                subscriptions=cast(
-                    SubscriptionRepo, getattr(self.pipeline, "subscription_repo", None)
-                ),
+                subscriptions=self.pipeline.subscription_repo,
                 temp_claim=self._temp_claim,
                 temp_import_batch_folders=self.TEMP_IMPORT_BATCH_FOLDERS,
                 temp_import_batch_max_directories=self.TEMP_IMPORT_BATCH_MAX_DIRECTORIES,
                 temp_import_run=self.temp_import_run,
                 temp_repoint_tasks=self._temp_repoint_tasks,
-                tmdb=getattr(self.pipeline, "tmdb", None),
+                tmdb=self.pipeline.tmdb,
             )
         )
 
@@ -224,28 +176,26 @@ class JobCenter:
     def temp_organize_jobs(self) -> TempOrganizeJobs:
         return TempOrganizeJobs(
             TempOrganizeJobsDependencies(
-                category=cast(Callable[[dict], str], getattr(self.pipeline, "category", None)),
+                category=self.pipeline.category,
                 local_writes=self.local_writes,
                 checkpoint=self._checkpoint,
-                config=cast(AppConfig, getattr(self.pipeline, "config", None)),
+                config=self.pipeline.config,
                 conn=self.conn,
                 enqueue_scan=self.asset_catalog.enqueue_scan,
                 enqueue_metadata_scrape=self.enqueue_metadata_scrape,
                 enqueue_strm_generate=self.enqueue_strm_generate,
                 jobs=self.store,
-                organizer=cast(AutoOrganizer, getattr(self.pipeline, "organizer", None)),
+                organizer=self.pipeline.organizer,
                 season_dir_re=self._SEASON_DIR_RE,
-                subscriptions=cast(
-                    SubscriptionRepo, getattr(self.pipeline, "subscription_repo", None)
-                ),
-                task_store=cast(PipelineStore, getattr(self.pipeline, "store", None)),
+                subscriptions=self.pipeline.subscription_repo,
+                task_store=self.pipeline.store,
                 temp_cleanup_max_depth=self.TEMP_CLEANUP_MAX_DEPTH,
                 temp_cleanup_max_directories=self.TEMP_CLEANUP_MAX_DIRECTORIES,
                 temp_drive=self._temp_drive,
                 temp_organize_max_writes=self.TEMP_ORGANIZE_MAX_WRITES,
                 temp_organize_report_limit=self.TEMP_ORGANIZE_REPORT_LIMIT,
                 temp_sidecar_extensions=self.TEMP_SIDECAR_EXTENSIONS,
-                titles=cast(Callable[[dict], list[str]], getattr(self.pipeline, "titles", None)),
+                titles=self.pipeline.titles,
             )
         )
 
@@ -255,16 +205,13 @@ class JobCenter:
             StrmJobsDependencies(
                 local_writes=self.local_writes,
                 checkpoint=self._checkpoint,
-                config=cast(AppConfig, getattr(self.pipeline, "config", None)),
+                config=self.pipeline.config,
                 conn=self.conn,
-                default_drive=cast(
-                    Callable[[], tuple[dict, Pan115Client]],
-                    getattr(self.pipeline, "default_drive", None),
-                ),
+                default_drive=self.pipeline.default_drive,
                 jobs=self.store,
-                retry_task=cast(Callable[[str], dict], getattr(self.pipeline, "retry_task", None)),
+                retry_task=self.pipeline.retry_task,
                 enqueue_scan=self.asset_catalog.enqueue_scan,
-                task_title=self._pipeline_title,
+                task_title=pipeline_title,
                 temp_drive=self._temp_drive,
             )
         )
@@ -277,34 +224,31 @@ class JobCenter:
                 conn=self.conn,
                 jobs=self.store,
                 max_siblings=self._MAX_SIBLINGS,
-                refresh_awaiting_selection_candidates=cast(
-                    Callable[..., int],
-                    getattr(self.pipeline, "refresh_awaiting_selection_candidates", None),
-                ),
-                resources=cast(ResourceCatalog, getattr(self.pipeline, "resources", None)),
-                subscriptions=cast(
-                    SubscriptionRepo, getattr(self.pipeline, "subscription_repo", None)
-                ),
-                task_store=cast(PipelineStore, getattr(self.pipeline, "store", None)),
-                tmdb=getattr(self.pipeline, "tmdb", None),
+                refresh_awaiting_selection_candidates=self.pipeline.refresh_awaiting_selection_candidates,
+                resources=self.pipeline.resources,
+                subscriptions=self.pipeline.subscription_repo,
+                task_store=self.pipeline.store,
+                tmdb=self.pipeline.tmdb,
             )
         )
 
     @property
     def local_inventory(self) -> bool:
         return (
-            getattr(cast(AppConfig, getattr(self.pipeline, "config", None)), "inventory", {}).get(
-                "source"
-            )
+            self.pipeline.config.inventory.get("source")
             == "filesystem"
         )
 
     def __init__(
-        self, conn: sqlite3.Connection, pipeline: PipelineEngine, telegram: TelegramSourceService
+        self, conn: sqlite3.Connection, pipeline: JobPipeline, telegram: TelegramSourceService,
+        *, recover_sync_jobs: Callable[[], int] | None = None,
+        recover_index_channels: Callable[[], int] | None = None,
     ):
         self.conn = conn
         self.pipeline = pipeline
         self.telegram = telegram
+        self.recover_sync_jobs = recover_sync_jobs
+        self.recover_index_channels = recover_index_channels
         self.store = JobStore(conn)
         self.asset_catalog = AssetCatalogJobs(
             AssetCatalogDependencies(
@@ -358,14 +302,12 @@ class JobCenter:
     def start(self) -> None:
         if any(not task.done() for tasks in self.worker_tasks.values() for task in tasks):
             return
-        recover_sync_jobs = getattr(self.telegram, "recover_sync_jobs", None)
-        if callable(recover_sync_jobs):
-            recovered_sync = recover_sync_jobs()
+        if self.recover_sync_jobs is not None:
+            recovered_sync = self.recover_sync_jobs()
             if recovered_sync:
                 logger.info("Recovered %s Telegram sync child jobs", recovered_sync)
-        recover_index = getattr(self.telegram, "recover_recent_index_channels", None)
-        if callable(recover_index):
-            recovered_index = recover_index()
+        if self.recover_index_channels is not None:
+            recovered_index = self.recover_index_channels()
             if recovered_index:
                 logger.info("Recovered %s Telegram recent-index channels", recovered_index)
         replaced = self.store.supersede_legacy_recent_indexes("v2")
@@ -1232,7 +1174,7 @@ class JobCenter:
         if now - self._pruned_at < self.PRUNE_INTERVAL_SECONDS:
             return
         self._pruned_at = now
-        days = int(getattr(self.pipeline.config, "jobRetentionDays", 30))
+        days = int(self.pipeline.config.jobRetentionDays)
         self.store.prune(days)
 
     async def _worker(self, lane: Optional[str] = None) -> None:
@@ -1592,15 +1534,6 @@ class JobCenter:
         else:
             rows = self.conn.execute("SELECT id FROM resource_fetch_job").fetchall()
         return [row["id"] for row in rows]
-
-    @staticmethod
-    def _pipeline_title(task: Dict[str, Any]) -> str:
-        if task.get("media_kind") == "movie":
-            return task["title"]
-        return (
-            f"{task['title']} S{int(task.get('season') or 0):02d}"
-            f"E{int(task.get('episode') or 0):02d}"
-        )
 
     @staticmethod
     def _public(result: Dict[str, Any]) -> Dict[str, Any]:

@@ -1,3 +1,5 @@
+from job_fixtures import pipeline_double
+from app.job_center.commands import JobCommands
 from app.episode_store import EpisodeCache
 import sqlite3
 from pathlib import Path
@@ -112,7 +114,7 @@ def test_telegram_access_code_reconcile_job_is_deduplicated(tmp_path):
         def access_code_reconcile_candidates(self):
             return {"originCount": 2, "messageCount": 1, "items": [{"telegramId": "1", "messageId": 2, "origins": []}]}
 
-    center = JobCenter(connection, SimpleNamespace(), Telegram())
+    center = JobCenter(connection, pipeline_double(connection, SimpleNamespace()), Telegram())
     first = center.enqueue_telegram_access_code_reconcile()
     second = center.enqueue_telegram_access_code_reconcile()
     assert first["originCount"] == 2
@@ -132,7 +134,7 @@ def test_telegram_access_code_reconcile_handler_records_summary(tmp_path):
             return {"state": "completed", "cursor": 1, "processed": 1, "corrected": 1,
                     "cleared": 0, "review": 0, "unavailable": 0, "failed": 0}
 
-    center = JobCenter(connection, SimpleNamespace(), Telegram())
+    center = JobCenter(connection, pipeline_double(connection, SimpleNamespace()), Telegram())
     job_id = center.enqueue_telegram_access_code_reconcile()["jobId"]
     job = center.store.get(job_id)
     asyncio.run(center._telegram_access_code_reconcile(job))
@@ -263,7 +265,7 @@ def test_clear_completed_removes_jobs_and_hides_media_history(tmp_path):
     assert store.get(queued["id"])["state"] == "queued"
     assert pipeline_store.get_task(media_task["id"])["state"] == "completed"
 
-    read_model = JobReadModel(connection, SimpleNamespace(store=pipeline_store), store)
+    read_model = JobReadModel(connection, store, tasks=pipeline_store)
     assert not read_model.list(module="media")["items"]
 
     fresh_task, _ = pipeline_store.create_task(subscription, 1, 2)
@@ -302,10 +304,10 @@ def test_clear_failed_removes_only_failed_jobs_and_spares_media(tmp_path):
     store.finish(succeeded["id"], "succeeded", "完成")
     queued = enqueue(store, "kept-queued")["job"]
 
-    read_model = JobReadModel(connection, SimpleNamespace(store=pipeline_store), store)
+    read_model = JobReadModel(connection, store, tasks=pipeline_store)
     assert read_model.summary()["clearableFailedCount"] == 3
 
-    assert read_model.clear_failed() == {"deletedJobs": 2, "hiddenMediaTasks": 1}
+    assert JobCommands(read_model.conn, read_model.tasks, read_model.store, read_model).clear_failed() == {"deletedJobs": 2, "hiddenMediaTasks": 1}
 
     for job_id in (failed["id"], also_failed["id"]):
         with pytest.raises(KeyError):
@@ -319,7 +321,7 @@ def test_clear_failed_removes_only_failed_jobs_and_spares_media(tmp_path):
     assert pipeline_store.get_task(media_task["id"])["state"] == "failed"
     assert not read_model.list(states=["failed"])["items"]
     assert read_model.summary()["clearableFailedCount"] == 0
-    assert read_model.clear_failed()["deletedJobs"] == 0
+    assert JobCommands(read_model.conn, read_model.tasks, read_model.store, read_model).clear_failed()["deletedJobs"] == 0
 
 
 def test_clear_failed_media_preserves_facts_and_reappears_after_retry(tmp_path):
@@ -344,7 +346,7 @@ def test_clear_failed_media_preserves_facts_and_reappears_after_retry(tmp_path):
     assert not read.list(states=["failed"])["items"]
     assert read.summary()["clearableFailedCount"] == read.summary()["attentionCount"] == 0
     assert read.notifications()["unread"] == 0
-    assert read.mark_notifications_read()["readBefore"] == read_before
+    assert JobCommands(read.conn, read.tasks, read.store, read).mark_notifications_read()["readBefore"] == read_before
     assert jobs.clear_failed() == {"deletedJobs": 0, "hiddenMediaTasks": 0}
 
     pipeline.retry(task["id"])
@@ -381,7 +383,7 @@ def test_clear_failed_rolls_back_job_cleanup_if_media_dismissal_fails(tmp_path):
         connection.execute("""CREATE TRIGGER reject_dismissal BEFORE INSERT ON job_center_media_dismissal
                               BEGIN SELECT RAISE(ABORT, 'test'); END""")
     with pytest.raises(sqlite3.IntegrityError, match="test"):
-        read.clear_failed()
+        JobCommands(read.conn, read.tasks, read.store, read).clear_failed()
     assert jobs.get(job["id"])["state"] == "failed"
     assert read.summary()["clearableFailedCount"] == 2
     assert connection.execute("SELECT COUNT(*) FROM job_center_media_dismissal").fetchone()[0] == 0
@@ -396,7 +398,7 @@ def _notification_fixture(tmp_path):
     })
     pipeline_store = PipelineStore(connection)
     store = JobStore(connection)
-    read = JobReadModel(connection, SimpleNamespace(store=pipeline_store), store)
+    read = JobReadModel(connection, store, tasks=pipeline_store)
     return connection, pipeline_store, store, read
 
 
@@ -422,7 +424,7 @@ def test_the_bell_counts_what_failed_since_you_last_looked(tmp_path):
     }
     assert all(item["unread"] for item in before["items"])
 
-    read.mark_notifications_read()
+    JobCommands(read.conn, read.tasks, read.store, read).mark_notifications_read()
     after = read.notifications()
     assert after["unread"] == 0
     # 标已读不是删除：条目还在，只是不再是新的。
@@ -446,7 +448,7 @@ def test_marking_read_stops_at_the_newest_thing_it_had_to_show(tmp_path):
     store.finish(seen["id"], "failed", "看见了", failure_code="readtimeout")
     newest = store.get(seen["id"])["updated_at"]
 
-    assert read.mark_notifications_read()["readBefore"] == newest
+    assert JobCommands(read.conn, read.tasks, read.store, read).mark_notifications_read()["readBefore"] == newest
 
     # 水位与 now() 之间的那一瞬：这条失败发生在点击之后，必须还是未读。
     missed = enqueue(store, "bell-missed")["job"]
@@ -468,11 +470,11 @@ def test_the_watermark_never_slides_back(tmp_path):
     connection, _pipeline_store, store, read = _notification_fixture(tmp_path)
     failed = enqueue(store, "bell-still")["job"]
     store.finish(failed["id"], "failed", "坏了", failure_code="readtimeout")
-    settled = read.mark_notifications_read()["readBefore"]
+    settled = JobCommands(read.conn, read.tasks, read.store, read).mark_notifications_read()["readBefore"]
 
-    read.clear_failed()
+    JobCommands(read.conn, read.tasks, read.store, read).clear_failed()
     # 一条失败都不剩，MAX(updated_at) 是 NULL，水位保持在原处。
-    assert read.mark_notifications_read()["readBefore"] == settled
+    assert JobCommands(read.conn, read.tasks, read.store, read).mark_notifications_read()["readBefore"] == settled
     assert read.notifications() == {
         "unread": 0, "readBefore": settled, "items": []
     }
@@ -481,7 +483,7 @@ def test_the_watermark_never_slides_back(tmp_path):
 def test_function_mapping_groups_pipeline_stages_and_system_jobs(tmp_path):
     connection = database(tmp_path)
     store = JobStore(connection)
-    read_model = JobReadModel(connection, SimpleNamespace(), store)
+    read_model = JobReadModel(connection, store)
 
     expected = {
         "pending_search": "search",
@@ -540,7 +542,7 @@ def test_job_center_start_replaces_legacy_recent_index_and_queues_clean_run(tmp_
     connection = database(tmp_path)
 
     async def scenario():
-        center = JobCenter(connection, SimpleNamespace(), SimpleNamespace())
+        center = JobCenter(connection, pipeline_double(connection, SimpleNamespace()), SimpleNamespace())
         legacy = center.store.enqueue(
             module="sync", kind="telegram_recent_index", title="旧导入", source="manual",
             target_type="telegram_channel", target_id="enabled", mode="recent_30d",
@@ -564,7 +566,7 @@ def test_job_center_replaces_latest_completed_legacy_index_once(tmp_path):
     connection = database(tmp_path)
 
     async def scenario():
-        center = JobCenter(connection, SimpleNamespace(), SimpleNamespace())
+        center = JobCenter(connection, pipeline_double(connection, SimpleNamespace()), SimpleNamespace())
         legacy = center.store.enqueue(
             module="sync", kind="telegram_recent_index", title="旧结果", source="manual",
             target_type="telegram_channel", target_id="enabled", mode="recent_30d",
@@ -599,7 +601,7 @@ def test_recent_index_temporary_error_uses_retry_state(tmp_path):
                 "channels": [],
             }
 
-    center = JobCenter(connection, SimpleNamespace(), Telegram())
+    center = JobCenter(connection, pipeline_double(connection, SimpleNamespace()), Telegram())
     job_id = center.enqueue_telegram_recent_index()["jobId"]
 
     async def scenario():
@@ -631,7 +633,7 @@ def test_recent_index_never_reschedules_itself_into_the_past(tmp_path):
                 "channels": [{"id": "abandoned", "title": "LEO", "nextRunAt": stale}],
             }
 
-    center = JobCenter(connection, SimpleNamespace(), Telegram())
+    center = JobCenter(connection, pipeline_double(connection, SimpleNamespace()), Telegram())
     job_id = center.enqueue_telegram_recent_index()["jobId"]
 
     async def scenario():
@@ -674,7 +676,7 @@ def test_waiting_for_a_resource_is_not_waiting_for_a_person(tmp_path):
     pipeline.transition(
         chooser["id"], TaskState.AWAITING_SELECTION, "search", "等待人工",
     )
-    read = JobReadModel(connection, SimpleNamespace(store=pipeline), JobStore(connection))
+    read = JobReadModel(connection, JobStore(connection), tasks=pipeline)
 
     items = {row["domainTaskId"]: row for row in read.list(module="media")["items"]}
     assert items[parked["id"]]["state"] == "waiting_resource"
@@ -715,7 +717,7 @@ def test_media_pipeline_is_adapted_without_copying(tmp_path):
     )
     services = SimpleNamespace(store=pipeline)
     jobs = JobStore(connection)
-    read = JobReadModel(connection, services, jobs)
+    read = JobReadModel(connection, jobs, tasks=services.store)
 
     result = read.list(module="media")
     item = next(row for row in result["items"] if row["domainTaskId"] == task["id"])
@@ -746,7 +748,7 @@ def test_held_delivery_renders_as_recoverable_attention(tmp_path):
                delivery_hold_reason=?, delivery_held_at=? WHERE id=?""",
             ("交付已暂停，维护完成后可恢复", "2026-10-18T10:00:00+00:00", task["id"]),
         )
-    read = JobReadModel(connection, SimpleNamespace(store=pipeline), JobStore(connection))
+    read = JobReadModel(connection, JobStore(connection), tasks=pipeline)
 
     item = read.detail(f"media:{task['id']}")
 
@@ -796,7 +798,7 @@ def test_historical_uncertain_reservation_hides_retry_in_list_and_detail(tmp_pat
                WHERE id=?""",
             (task["id"],),
         )
-    read = JobReadModel(connection, SimpleNamespace(store=pipeline), JobStore(connection))
+    read = JobReadModel(connection, JobStore(connection), tasks=pipeline)
 
     listed = next(
         item for item in read.list(module="media")["items"]
@@ -826,7 +828,7 @@ def test_unknown_policy_hold_hides_candidate_selection_and_machine_code(tmp_path
                delivery_hold_reason=? WHERE id=?""",
             ("delivery_configuration_changed", task["id"]),
         )
-    read = JobReadModel(connection, SimpleNamespace(store=pipeline), JobStore(connection))
+    read = JobReadModel(connection, JobStore(connection), tasks=pipeline)
 
     item = read.detail(f"media:{task['id']}")
 
@@ -847,9 +849,7 @@ def test_parent_relations_are_split_into_blocking_and_related(tmp_path):
     job = enqueue(store, "relations")["job"]
     store.relate(job["id"], "resource_fetch", "fetch-1", "blocking", "标题查询")
     store.relate(job["id"], "pipeline_task", "task-1", "related", "S01E01")
-    read = JobReadModel(
-        connection, SimpleNamespace(store=PipelineStore(connection)), store
-    )
+    read = JobReadModel(connection, store, tasks=PipelineStore(connection))
     detail = read.detail(f"job:{job['id']}")
     assert detail["children"][0]["id"] == "fetch-1"
     assert detail["relatedTasks"][0]["id"] == "task-1"
@@ -860,9 +860,7 @@ def test_job_tracker_batch_preserves_order_deduplicates_and_reports_missing(tmp_
     store = JobStore(connection)
     first = enqueue(store, "track-first")["job"]
     second = enqueue(store, "track-second")["job"]
-    read = JobReadModel(
-        connection, SimpleNamespace(store=PipelineStore(connection)), store
-    )
+    read = JobReadModel(connection, store, tasks=PipelineStore(connection))
 
     result = read.track([
         f"job:{second['id']}",
@@ -915,7 +913,7 @@ def test_reconcile_parent_finishes_after_linking_nonblocking_media_tasks(tmp_pat
             return {}
 
     async def scenario():
-        center = JobCenter(connection, FakePipeline(), SimpleNamespace())
+        center = JobCenter(connection, pipeline_double(connection, FakePipeline()), SimpleNamespace())
         center.start()
         try:
             job_id = center.enqueue_reconcile(subscription["id"])["jobId"]
@@ -994,7 +992,7 @@ def test_resource_link_check_and_permanent_recheck_restore_share(tmp_path):
             return {"id": "drive"}, client
 
     async def scenario():
-        center = JobCenter(connection, FakePipeline(), SimpleNamespace())
+        center = JobCenter(connection, pipeline_double(connection, FakePipeline()), SimpleNamespace())
         center.start()
         try:
             ordinary = center.enqueue_resource_check([resource_id])["jobId"]
@@ -1041,6 +1039,10 @@ def test_all_job_handlers_and_read_model_variants(tmp_path):
             self.subscription_repo = repo
             self.store = pipeline_store
             self.resources = resources
+            self.refresh_records = []
+
+        def record_resource_refresh(self, subscription_id, **values):
+            self.refresh_records.append((subscription_id, values))
 
         async def sync_library_and_prewarm(self, force=False):
             return {"force": force}
@@ -1136,7 +1138,7 @@ def test_all_job_handlers_and_read_model_variants(tmp_path):
 
     pipeline = FullPipeline()
     telegram = FullTelegram()
-    center = JobCenter(connection, pipeline, telegram)
+    center = JobCenter(connection, pipeline_double(connection, pipeline), telegram)
 
     async def execute_public_job(job_id):
         acquired = center.store.acquire()
@@ -1197,7 +1199,7 @@ def test_all_job_handlers_and_read_model_variants(tmp_path):
     with pytest.raises(RuntimeError, match="不支持"):
         asyncio.run(center._execute(unknown))
 
-    read = JobReadModel(connection, pipeline, center.store)
+    read = JobReadModel(connection, center.store, tasks=pipeline.store, manual_pack_gaps=lambda identifier: pipeline.manual_pack_gaps(identifier))
     summary = read.summary()
     assert set(summary["modules"]) == {"media", "resources", "sync", "system"}
     page = read.list(limit=2)
@@ -1221,9 +1223,9 @@ def test_all_job_handlers_and_read_model_variants(tmp_path):
     with pytest.raises(KeyError):
         read.detail("telegram:missing")
     with pytest.raises(ValueError):
-        read.retry("resource:child")
+        JobCommands(read.conn, read.tasks, read.store, read).retry("resource:child")
     with pytest.raises(ValueError):
-        read.cancel("telegram:child")
+        JobCommands(read.conn, read.tasks, read.store, read).cancel("telegram:child")
     connection.close()
 
 
@@ -1254,7 +1256,7 @@ def test_telegram_parent_yields_until_child_retry_window(tmp_path):
             assert mode == "incremental"
             return {"id": "child-retry", "created": False}
 
-    center = JobCenter(connection, SimpleNamespace(), Telegram())
+    center = JobCenter(connection, pipeline_double(connection, SimpleNamespace()), Telegram())
     job_id = center.enqueue_telegram_sync("123456", "incremental")["jobId"]
     acquired = center.store.acquire()
     with pytest.raises(_JobDeferred):
@@ -1311,7 +1313,7 @@ def test_telegram_sync_fails_once_the_retry_budget_is_used_up(tmp_path):
                     (failure_code, iso(), job_id),
                 )
 
-    center = JobCenter(connection, SimpleNamespace(), Telegram())
+    center = JobCenter(connection, pipeline_double(connection, SimpleNamespace()), Telegram())
     job_id = center.enqueue_telegram_sync("654321", "incremental")["jobId"]
     acquired = center.store.acquire()
     with pytest.raises(_JobExecutionError) as raised:
@@ -1343,7 +1345,7 @@ def test_a_sync_that_crashed_in_our_own_code_does_not_blame_the_proxy(tmp_path):
         def abandon_sync_job(self, job_id, failure_code):
             abandoned.append((job_id, failure_code))
 
-    center = JobCenter(connection, SimpleNamespace(), Telegram())
+    center = JobCenter(connection, pipeline_double(connection, SimpleNamespace()), Telegram())
     # 次数和时长都得满足，否则守卫直接返回。
     row = {
         "attempt_count": TELEGRAM_SYNC_MAX_ATTEMPTS,
@@ -1403,7 +1405,7 @@ def test_telegram_sync_keeps_retrying_while_the_outage_is_still_young(tmp_path):
         def abandon_sync_job(self, job_id, failure_code):
             abandoned.append(job_id)
 
-    center = JobCenter(connection, SimpleNamespace(), Telegram())
+    center = JobCenter(connection, pipeline_double(connection, SimpleNamespace()), Telegram())
     center.enqueue_telegram_sync("765432", "incremental")
     acquired = center.store.acquire()
     with pytest.raises(_JobDeferred):
@@ -1420,7 +1422,7 @@ def test_queue_wait_is_measured_from_the_next_run_time(tmp_path):
 
     connection = database(tmp_path)
     store = JobStore(connection)
-    read_model = JobReadModel(connection, SimpleNamespace(), store)
+    read_model = JobReadModel(connection, store)
     job = enqueue(store, "wait-window")["job"]
     with connection:
         connection.execute(
@@ -1447,7 +1449,7 @@ def test_queue_backlog_is_grouped_by_function_not_lane(tmp_path):
 
     connection = database(tmp_path)
     store = JobStore(connection)
-    read_model = JobReadModel(connection, SimpleNamespace(), store)
+    read_model = JobReadModel(connection, store)
     store.enqueue(
         module="resources", kind="pansou_search", title="检索",
         source="manual", target_type="task", target_id="t-1",
@@ -1485,9 +1487,7 @@ def test_state_buckets_count_and_filter_terminal_tasks(tmp_path):
     store = JobStore(connection)
     failed = enqueue(store, "bucket-failed")["job"]
     store.finish(failed["id"], "failed", "失败", failure_code="test")
-    read_model = JobReadModel(
-        connection, SimpleNamespace(store=pipeline_store), store
-    )
+    read_model = JobReadModel(connection, store, tasks=pipeline_store)
 
     functions = read_model.summary()["functions"]
     # 「已由其他来源入库」也是走到头了，不能算成排队中。
@@ -1511,7 +1511,7 @@ def _rebuild_center(tmp_path, connection, base_url):
     pipeline = SimpleNamespace(config=SimpleNamespace(
         redirectBaseURL=base_url, localMediaRoot=str(media_root),
     ))
-    return media_root, JobCenter(connection, pipeline, SimpleNamespace())
+    return media_root, JobCenter(connection, pipeline_double(connection, pipeline), SimpleNamespace())
 
 
 def test_strm_rebuild_repoints_our_files_and_leaves_foreign_ones_alone(tmp_path):
@@ -1565,7 +1565,7 @@ def _generate_center(tmp_path, connection, tree):
         ),
         default_drive=lambda: ({"id": "drive-a"}, Drive()),
     )
-    return media_root, JobCenter(connection, pipeline, SimpleNamespace())
+    return media_root, JobCenter(connection, pipeline_double(connection, pipeline), SimpleNamespace())
 
 
 def _cloud(path, *, directory=False, pickcode="pc", size=0):
@@ -1665,7 +1665,7 @@ def _cleanup_center(
 ):
     return JobCenter(
         connection,
-        _TempPipeline(connection, drive, temp_dir, media_root, rule),
+        pipeline_double(connection, _TempPipeline(connection, drive, temp_dir, media_root, rule)),
         SimpleNamespace(),
     )
 
@@ -2752,7 +2752,7 @@ def _scrape_center(tmp_path, connection, *, tmdb=True):
     pipeline = SimpleNamespace(config=SimpleNamespace(localMediaRoot=str(media_root),
         inventory={"source":"filesystem", "rootId":root["id"], "bindingVersion":1}),
         tmdb=ScrapeTMDB() if tmdb else None, snapshots=inventory)
-    center = JobCenter(connection, pipeline, SimpleNamespace())
+    center = JobCenter(connection, pipeline_double(connection, pipeline), SimpleNamespace())
     center.asset_catalog = SimpleNamespace(enqueue_scan=lambda *args, **kwargs: scans.append(args) or {"jobId":"fixture-scan"})
     return media_root, center, scans
 
@@ -2860,7 +2860,7 @@ def _status_center(connection, statuses):
          "title": "电影", "kind": "movie"},
     ], [])
     pipeline = SimpleNamespace(tmdb=StatusTMDB(statuses), snapshots=snapshots)
-    return snapshots, JobCenter(connection, pipeline, SimpleNamespace())
+    return snapshots, JobCenter(connection, pipeline_double(connection, pipeline), SimpleNamespace())
 
 
 
@@ -3004,7 +3004,7 @@ def _cherry_pick_center(connection, walk, aliases=None):
             applied_map=lambda *args, **kwargs: dict(aliases or {}),
         ),
     )
-    return JobCenter(connection, pipeline, SimpleNamespace()), client
+    return JobCenter(connection, pipeline_double(connection, pipeline), SimpleNamespace()), client
 
 
 def test_share_cherry_pick_runs_in_the_resources_lane_and_only_reads(tmp_path):
@@ -3052,7 +3052,7 @@ def test_the_dialog_reads_the_scan_result_off_the_job_it_started(tmp_path):
     })
     job = center.enqueue_share_scan("sub-pack", "https://115.com/s/pack?password=1234")
     asyncio.run(center._execute(center.store.acquire_for_lane("resources")))
-    read_model = JobReadModel(connection, center.pipeline, center.store)
+    read_model = JobReadModel(connection, center.store, manual_pack_gaps=lambda identifier: center.pipeline.manual_pack_gaps(identifier))
 
     # 扫描还没收尾时，界面唯一能看的就是这行进度。
     running = read_model.pack_scan(job["jobId"], "sub-pack")
@@ -3164,8 +3164,8 @@ def test_operation_last_run_separates_variants_of_the_same_kind(tmp_path):
     """
     connection = database(tmp_path)
     store = JobStore(connection)
-    center = JobCenter(connection, SimpleNamespace(), SimpleNamespace())
-    read = JobReadModel(connection, SimpleNamespace(), store)
+    center = JobCenter(connection, pipeline_double(connection, SimpleNamespace()), SimpleNamespace())
+    read = JobReadModel(connection, store)
 
     preview = center.enqueue_strm_generate("manual", mode="preview")
     store.finish(preview["jobId"], "succeeded", "预览完成")
@@ -3191,8 +3191,8 @@ def test_operation_last_run_ignores_per_title_scrapes(tmp_path):
     """
     connection = database(tmp_path)
     store = JobStore(connection)
-    center = JobCenter(connection, SimpleNamespace(), SimpleNamespace())
-    read = JobReadModel(connection, SimpleNamespace(), store)
+    center = JobCenter(connection, pipeline_double(connection, SimpleNamespace()), SimpleNamespace())
+    read = JobReadModel(connection, store)
 
     single = center.enqueue_metadata_scrape(
         tmdb_id=271016, kind="tv", media_dir="/Media/剧集/九门", source="pipeline",
@@ -3207,8 +3207,8 @@ def test_operation_last_run_ignores_per_title_scrapes(tmp_path):
 def test_operation_reports_the_run_that_is_still_going(tmp_path):
     connection = database(tmp_path)
     store = JobStore(connection)
-    center = JobCenter(connection, SimpleNamespace(), SimpleNamespace())
-    read = JobReadModel(connection, SimpleNamespace(), store)
+    center = JobCenter(connection, pipeline_double(connection, SimpleNamespace()), SimpleNamespace())
+    read = JobReadModel(connection, store)
 
     job = center.enqueue_strm_rebuild("manual")
     by_id = {item["id"]: item for item in read.operations()}
@@ -3232,8 +3232,8 @@ def test_scheduled_and_manual_runs_of_one_operation_share_a_row(tmp_path):
     """定时那条和手动那条是同一个动作，不能各记各的。"""
     connection = database(tmp_path)
     store = JobStore(connection)
-    center = JobCenter(connection, SimpleNamespace(), SimpleNamespace())
-    read = JobReadModel(connection, SimpleNamespace(), store)
+    center = JobCenter(connection, pipeline_double(connection, SimpleNamespace()), SimpleNamespace())
+    read = JobReadModel(connection, store)
 
     scheduled = center.enqueue_automation("subscription.reconcile", "scheduled")
     store.finish(scheduled["jobId"], "succeeded", "同步完成")
@@ -3252,7 +3252,7 @@ def test_scheduled_and_manual_runs_of_one_operation_share_a_row(tmp_path):
 
 def test_unknown_operation_is_rejected_before_anything_is_queued(tmp_path):
     connection = database(tmp_path)
-    center = JobCenter(connection, SimpleNamespace(), SimpleNamespace())
+    center = JobCenter(connection, pipeline_double(connection, SimpleNamespace()), SimpleNamespace())
     with pytest.raises(KeyError):
         center.enqueue_operation("strm.generate.takeover", "manual")
     assert connection.execute("SELECT COUNT(*) FROM job_run").fetchone()[0] == 0
@@ -3300,7 +3300,7 @@ def _scanned_pack(tmp_path):
 
 def test_a_scan_stops_offering_the_episodes_that_left_waiting(tmp_path):
     connection, center, job = _scanned_pack(tmp_path)
-    read_model = JobReadModel(connection, center.pipeline, center.store)
+    read_model = JobReadModel(connection, center.store, manual_pack_gaps=lambda identifier: center.pipeline.manual_pack_gaps(identifier))
     assert len(read_model.pack_scan(job["jobId"], "sub-pack")["preview"]["rows"]) == 2
 
     # 85 被转存走了，缺口只剩 86。照片没变，缺口变了——听缺口的。
@@ -3316,7 +3316,7 @@ def test_a_scan_stops_offering_the_episodes_that_left_waiting(tmp_path):
 
 def test_a_half_picked_scan_is_still_resumable_and_a_finished_one_is_not(tmp_path):
     connection, center, job = _scanned_pack(tmp_path)
-    read_model = JobReadModel(connection, center.pipeline, center.store)
+    read_model = JobReadModel(connection, center.store, manual_pack_gaps=lambda identifier: center.pipeline.manual_pack_gaps(identifier))
 
     resumable = read_model.resumable_pack_scan("sub-pack")
     assert resumable["jobId"] == job["jobId"]
@@ -3337,7 +3337,7 @@ def test_a_scan_still_reading_is_the_one_most_worth_getting_back_to(tmp_path):
         "files": [], "directoriesVisited": 0, "truncated": None,
     })
     job = center.enqueue_share_scan("sub-pack", "https://115.com/s/pack?password=1234")
-    read_model = JobReadModel(connection, center.pipeline, center.store)
+    read_model = JobReadModel(connection, center.store, manual_pack_gaps=lambda identifier: center.pipeline.manual_pack_gaps(identifier))
 
     # 还没有表格可数，但 115 的时间已经花出去了，这一个最不能丢。
     resumable = read_model.resumable_pack_scan("sub-pack")
@@ -3351,7 +3351,7 @@ def test_a_scan_still_reading_is_the_one_most_worth_getting_back_to(tmp_path):
 
 def test_the_newest_usable_scan_wins_over_an_older_one(tmp_path):
     connection, center, first = _scanned_pack(tmp_path)
-    read_model = JobReadModel(connection, center.pipeline, center.store)
+    read_model = JobReadModel(connection, center.store, manual_pack_gaps=lambda identifier: center.pipeline.manual_pack_gaps(identifier))
     second = center.enqueue_share_scan("sub-pack", "https://115.com/s/later?password=9")
     center.store.finish(second["jobId"], "cancelled", "取消了")
 
@@ -3467,7 +3467,7 @@ def test_the_season_alias_probe_lets_the_dates_pick_the_offset(tmp_path):
         search_tv=AsyncMock(return_value=[]),
     )
     pipeline = _alias_pipeline(connection, subscription_repo=repo, resources=resources, tmdb=tmdb)
-    center = JobCenter(connection, pipeline, SimpleNamespace())
+    center = JobCenter(connection, pipeline_double(connection, pipeline), SimpleNamespace())
     job = center.enqueue_season_alias_probe(subscription["id"], "manual")
     asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
 
@@ -3538,7 +3538,7 @@ def test_mapping_from_a_named_sibling_skips_the_three_judgements(tmp_path):
     pipeline = _alias_pipeline(
         connection, subscription_repo=repo, resources=ResourceCatalog(connection), tmdb=tmdb,
     )
-    center = JobCenter(connection, pipeline, SimpleNamespace())
+    center = JobCenter(connection, pipeline_double(connection, pipeline), SimpleNamespace())
     job = center.enqueue_season_alias_probe(
         subscription["id"], "manual", sibling_tmdb_id=331477,
     )
@@ -3614,7 +3614,7 @@ def test_mapping_from_a_sibling_leaves_what_a_person_already_settled(tmp_path):
     pipeline = _alias_pipeline(
         connection, subscription_repo=repo, resources=ResourceCatalog(connection), tmdb=tmdb,
     )
-    center = JobCenter(connection, pipeline, SimpleNamespace())
+    center = JobCenter(connection, pipeline_double(connection, pipeline), SimpleNamespace())
     job = center.enqueue_season_alias_probe(
         subscription["id"], "manual", sibling_tmdb_id=331477,
     )
@@ -3690,7 +3690,7 @@ def test_mapping_from_a_sibling_takes_over_what_the_machine_or_this_entry_left(t
     pipeline = _alias_pipeline(
         connection, subscription_repo=repo, resources=ResourceCatalog(connection), tmdb=tmdb,
     )
-    center = JobCenter(connection, pipeline, SimpleNamespace())
+    center = JobCenter(connection, pipeline_double(connection, pipeline), SimpleNamespace())
     job = center.enqueue_season_alias_probe(
         subscription["id"], "manual", sibling_tmdb_id=331477,
     )
@@ -3778,7 +3778,7 @@ def test_the_only_episode_group_is_this_subscriptions_second_numbering(tmp_path)
         search_tv=AsyncMock(return_value=[]),
     )
     pipeline = _alias_pipeline(connection, subscription_repo=repo, resources=resources, tmdb=tmdb)
-    center = JobCenter(connection, pipeline, SimpleNamespace())
+    center = JobCenter(connection, pipeline_double(connection, pipeline), SimpleNamespace())
 
     job = center.enqueue_season_alias_probe(subscription["id"], "manual")
     asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
@@ -3832,7 +3832,7 @@ def test_a_manual_probe_is_not_swallowed_by_a_pending_automatic_one(tmp_path):
         connection, subscription_repo=repo, resources=ResourceCatalog(connection),
         tmdb=SimpleNamespace(),
     )
-    center = JobCenter(connection, pipeline, SimpleNamespace())
+    center = JobCenter(connection, pipeline_double(connection, pipeline), SimpleNamespace())
     rules = AliasRuleStore(connection)
 
     auto = center.enqueue_season_alias_probe(subscription["id"], "auto")
@@ -3903,7 +3903,7 @@ def test_only_a_manual_reprobe_reopens_a_season_the_machine_applied(tmp_path):
         search_tv=AsyncMock(return_value=[]),
     )
     pipeline = _alias_pipeline(connection, subscription_repo=repo, resources=resources, tmdb=tmdb)
-    center = JobCenter(connection, pipeline, SimpleNamespace())
+    center = JobCenter(connection, pipeline_double(connection, pipeline), SimpleNamespace())
 
     job = center.enqueue_season_alias_probe(subscription["id"], "auto")
     asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
@@ -3963,7 +3963,7 @@ def test_the_season_alias_probe_also_fires_when_the_episode_number_overshoots(tm
         search_tv=AsyncMock(return_value=[]),
     )
     pipeline = _alias_pipeline(connection, subscription_repo=repo, resources=resources, tmdb=tmdb)
-    center = JobCenter(connection, pipeline, SimpleNamespace())
+    center = JobCenter(connection, pipeline_double(connection, pipeline), SimpleNamespace())
     job = center.enqueue_season_alias_probe(subscription["id"], "manual")
     asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
 
@@ -4043,7 +4043,7 @@ def test_a_sibling_tmdb_entry_supplies_the_offset_the_episode_groups_could_not(t
         connection, subscription_repo=SubscriptionRepo(connection), resources=resources,
         tmdb=_zhanshen_tmdb(air, sibling_air),
     )
-    center = JobCenter(connection, pipeline, SimpleNamespace())
+    center = JobCenter(connection, pipeline_double(connection, pipeline), SimpleNamespace())
     job = center.enqueue_season_alias_probe(subscription["id"], "manual")
     asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
 
@@ -4088,7 +4088,7 @@ def test_the_probe_builds_the_sibling_list_even_with_no_season_to_translate(tmp_
         connection, subscription_repo=SubscriptionRepo(connection), resources=resources,
         tmdb=_zhanshen_tmdb(air, {}),
     )
-    center = JobCenter(connection, pipeline, SimpleNamespace())
+    center = JobCenter(connection, pipeline_double(connection, pipeline), SimpleNamespace())
     job = center.enqueue_season_alias_probe(subscription["id"], "manual")
     asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
 
@@ -4154,7 +4154,7 @@ def test_a_sync_that_collected_nothing_does_not_pay_for_classification(
         def enqueue_sync(self, channel_id, mode):
             return {"id": "child-quiet", "created": False}
 
-    center = JobCenter(connection, Pipeline(), Telegram())
+    center = JobCenter(connection, pipeline_double(connection, Pipeline()), Telegram())
     job_id = center.enqueue_telegram_sync("123456", "incremental")["jobId"]
     asyncio.run(center._execute(center.store.acquire()))
 
@@ -4233,7 +4233,7 @@ def test_temp_organize_partial_local_failure_leaves_durable_scan_duty(tmp_path, 
 def test_reconcile_network_failure_defers_with_bounded_retry_and_recovers(tmp_path, monkeypatch, error_type):
     import httpx
     connection = database(tmp_path)
-    center = JobCenter(connection, SimpleNamespace(config=AppConfig()), SimpleNamespace())
+    center = JobCenter(connection, pipeline_double(connection, SimpleNamespace(config=AppConfig())), SimpleNamespace())
     job_id = enqueue(center.store)['job']['id']
     error = httpx.ReadTimeout('temporary') if error_type == 'timeout' else httpx.ConnectError('temporary')
 
@@ -4264,7 +4264,7 @@ def test_reconcile_network_failure_defers_with_bounded_retry_and_recovers(tmp_pa
 def test_network_retry_budget_and_non_reconcile_failures_remain_terminal(tmp_path):
     import httpx
     connection = database(tmp_path)
-    center = JobCenter(connection, SimpleNamespace(config=AppConfig()), SimpleNamespace())
+    center = JobCenter(connection, pipeline_double(connection, SimpleNamespace(config=AppConfig())), SimpleNamespace())
     job_id = enqueue(center.store)['job']['id']
     with connection:
         connection.execute('UPDATE job_run SET attempt_count=2 WHERE id=?', (job_id,))
@@ -4290,7 +4290,7 @@ def test_failed_season_guard_can_select_a_source_without_replaying_transfer(tmp_
     pipeline.transition(task['id'], TaskState.PENDING_TRANSFER, 'search', '已选源')
     pipeline.fail(task['id'], 'transfer', 'season_unknown', '分享中没有目标文件', True, TaskState.PENDING_SEARCH)
     candidate = pipeline.replace_candidates(task['id'], [{'title': '换源剧集 S01E03', 'url': 'https://115.com/s/source-fix'}])[0]
-    read = JobReadModel(connection, SimpleNamespace(store=pipeline), JobStore(connection))
+    read = JobReadModel(connection, JobStore(connection), tasks=pipeline)
     services = SimpleNamespace(job_read_model=read)
     assert read.detail('media:' + task['id'])['canSelectCandidate'] is True
     assert _task_episode_fields(services, pipeline.get_task(task['id']))['canSelectCandidate'] is True
@@ -4298,7 +4298,7 @@ def test_failed_season_guard_can_select_a_source_without_replaying_transfer(tmp_
                    dict(failure_code='file_not_matched'), dict(transfer_job_id='already-received'),
                    dict(cloud_file_id='received-file'), dict(local_strm_path='/media/already.strm')]:
         guarded = {**pipeline.get_task(task['id']), **fields}
-        assert read._media_item(guarded)['canSelectCandidate'] is False
+        assert read.media.item(guarded)['canSelectCandidate'] is False
         assert _task_episode_fields(services, guarded)['canSelectCandidate'] is False
     with connection:
         connection.execute("UPDATE pipeline_task SET failure_code='file_not_matched' WHERE id=?", (task['id'],))
@@ -4317,7 +4317,7 @@ def test_failed_season_guard_can_select_a_source_without_replaying_transfer(tmp_
 def test_reconcile_cancel_during_network_failure_does_not_queue_retry(tmp_path):
     import httpx
     connection = database(tmp_path)
-    center = JobCenter(connection, SimpleNamespace(config=AppConfig()), SimpleNamespace())
+    center = JobCenter(connection, pipeline_double(connection, SimpleNamespace(config=AppConfig())), SimpleNamespace())
     job_id = enqueue(center.store)['job']['id']
     job = center.store.acquire_for_lane('system')
     with connection:

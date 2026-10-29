@@ -2,7 +2,6 @@
 from datetime import datetime, timedelta, timezone
 import sqlite3
 import uuid
-from types import SimpleNamespace
 
 from app.db import Database
 from app.job_center.read_model import JobReadModel
@@ -34,7 +33,7 @@ def test_summary_one_job_aggregation_keeps_hidden_active_queue_and_clearable_rul
     unsupported = add('system', 'failed')
     with conn:
         conn.execute("UPDATE job_run SET module='retired_extension' WHERE id=?", (unsupported,))
-    model = JobReadModel(conn, SimpleNamespace(), jobs)
+    model = JobReadModel(conn, jobs)
     traced = []
     conn.set_trace_callback(traced.append)
     try:

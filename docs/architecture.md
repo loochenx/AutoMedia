@@ -418,6 +418,8 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 
 ## 16. 契约、追溯与保留约束
 
+任务中心查询由 `JobReadModel` 投影，重试、取消、清除及通知已读由 `JobCommands` 执行。媒体投影独立于作业编排，按页批量读取真实交付凭据和识别记录，每批最多 400 个凭据 ID；取消任务才按需读取最后事件，其他状态不查询无关事件。共享转存数量用索引计数，不加载整组任务。读模型只接受本连接的任务仓储及补集缺口回调，不持有 Pipeline；命令只接受同连接仓储、必要回调与结果投影。Telegram Bot 的查询使用 Bot 连接，不借用 Pipeline 连接。JobCenter 通过结构化能力协议装配既有小处理器，配置和 TMDB 客户端仍随 Runtime 重载可见；不使用动态属性回退掩盖缺少的必需依赖。
+
 任务、作业、订阅和库存的公开响应由 `contracts/api_responses.py` 定义，真实路由使用同一模型；缺省字段继续省略，显式 null、数值布尔及历史附加列保持原有传输语义。任务状态复用领域枚举，作业状态单独定义，交付和播放端状态不合并。
 
 `tools/export_api_contracts.py` 仅装配路由并离线导出 `contracts/api.openapi.json`，不导入应用启动模块、不创建运行服务、不读取生产数据或凭据。锁定版本的 openapi-typescript 生成前端类型。后端门禁检查 schema，前端门禁检查生成文件；页面仍使用原 API 包装、React Query 与 JobTracker。

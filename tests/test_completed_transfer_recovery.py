@@ -187,6 +187,26 @@ def test_cancellation_during_provider_read_leaves_no_recovery_record(recovery):
     assert not r.conn.execute('SELECT * FROM completed_transfer_recovery').fetchall()
 
 
+@pytest.mark.parametrize('kind', ['foreign_file', 'sidecar', 'duplicate_id', 'healthy_task'])
+def test_manual_choice_cannot_bypass_original_manifest_and_failure_boundary(recovery, kind):
+    r = recovery
+    source = r.source
+    file_id = source['id']
+    if kind == 'foreign_file':
+        file_id = 'another-receive'
+    elif kind == 'sidecar':
+        source = {**source, 'name': '说明.txt', 'path': r.context.transfer_target_dir+'/说明.txt'}
+        r.engine.store.update_transfer(r.transfer['id'], discovered_files=[source])
+    elif kind == 'duplicate_id':
+        r.engine.store.update_transfer(r.transfer['id'], discovered_files=[source, source])
+    else:
+        r.engine.store.set_fields(r.task['id'], state='pending_transfer')
+    with pytest.raises(ValueError):
+        asyncio.run(r.engine.transfer_recovery.confirm(r.task['id'], file_id))
+    r.client.list.assert_not_called()
+    assert not r.conn.execute('SELECT * FROM completed_transfer_recovery').fetchall()
+
+
 def test_offline_audit_does_not_mutate_or_contact_provider(recovery):
     from tools.task_recovery_audit import audit
     r = recovery

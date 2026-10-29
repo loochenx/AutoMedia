@@ -114,6 +114,6 @@ def create_router(services: Any) -> APIRouter:
 
     @router.post("/read")
     async def mark_read():
-        return services.job_read_model.mark_notifications_read()
+        return services.job_commands.mark_notifications_read()
 
     return router

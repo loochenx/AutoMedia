@@ -32,24 +32,6 @@ class ResourceCatalogStats:
     def snapshot(self) -> dict[str, Any]:
         now = utcnow()
 
-        def link_state(kind, permanent, suspected, active, checked, ok, bad, locked, uncertain):
-            counts = (
-                ("ok", ok or 0),
-                ("bad", bad or 0),
-                ("locked", locked or 0),
-                ("uncertain", uncertain or 0),
-            )
-            states = {name for name, count in counts if count}
-            if (checked or 0) > sum(count for _, count in counts):
-                states.add("unsupported")
-            return resource_link_state(
-                kind,
-                permanent=bool(permanent),
-                suspected=bool(suspected),
-                active_count=active or 0,
-                active_states=states,
-            )
-
         # Functions belong only to this execution owner's connection and this
         # snapshot. They preserve Python's legacy ISO parsing/type inference.
         self.conn.create_function(
@@ -61,7 +43,6 @@ class ResourceCatalogStats:
             lambda value: transfer_type_for_url(value or ""),
             deterministic=True,
         )
-        self.conn.create_function("_ma_resource_state", 9, link_state, deterministic=True)
         try:
             groups = self.conn.execute(
                 """WITH items AS (
@@ -80,28 +61,38 @@ class ResourceCatalogStats:
                        SUM(state='ok') AS ok,SUM(state='bad') AS bad,
                        SUM(state='locked') AS locked,SUM(state='uncertain') AS uncertain
                   FROM active_origins GROUP BY resource_id
-              ), classified AS (
-                SELECT item.kind,item.last_recheck_result,
-                       _ma_resource_state(item.kind,item.permanent_state,item.suspected_state,
-                           summary.active_count,summary.checked,summary.ok,summary.bad,summary.locked,summary.uncertain) AS state
-                  FROM items item LEFT JOIN summary ON summary.resource_id=item.id
               )
-              SELECT kind,state,COUNT(*) AS n,SUM(last_recheck_result='restored') AS restored
-                FROM classified GROUP BY kind,state""",
+              SELECT item.kind,COALESCE(item.permanent_state,'')!='' AS permanent,
+                     COALESCE(item.suspected_state,'')!='' AS suspected,
+                     COALESCE(summary.active_count,0)>0 AS active,
+                     COALESCE(summary.ok,0)>0 AS ok,COALESCE(summary.bad,0)>0 AS bad,
+                     COALESCE(summary.locked,0)>0 AS locked,COALESCE(summary.uncertain,0)>0 AS uncertain,
+                     COALESCE(summary.checked,0)>(COALESCE(summary.ok,0)+COALESCE(summary.bad,0)+
+                         COALESCE(summary.locked,0)+COALESCE(summary.uncertain,0)) AS other,
+                     COUNT(*) AS n,SUM(item.last_recheck_result='restored') AS restored
+                FROM items item LEFT JOIN summary ON summary.resource_id=item.id
+                GROUP BY 1,2,3,4,5,6,7,8,9""",
                 (iso(now),),
             ).fetchall()
         finally:
             for name, arity in [
                 ("_ma_health_current", 1),
                 ("_ma_transfer_type", 1),
-                ("_ma_resource_state", 9),
             ]:
                 self.conn.create_function(name, arity, None)
         states: Counter[str] = Counter()
         types: Counter[str] = Counter()
         count = restored = 0
         for row in groups:
-            states[row["state"]] += row["n"]
+            # Classify equivalent groups once, instead of calling Python from
+            # SQLite for every resource and contending for the event loop GIL.
+            active_states = {name for name in ("ok", "bad", "locked", "uncertain") if row[name]}
+            if row["other"]:
+                active_states.add("unsupported")
+            state = resource_link_state(row["kind"], permanent=bool(row["permanent"]),
+                                        suspected=bool(row["suspected"]), active_count=row["active"],
+                                        active_states=active_states)
+            states[state] += row["n"]
             types[row["kind"]] += row["n"]
             count += row["n"]
             restored += row["restored"] or 0

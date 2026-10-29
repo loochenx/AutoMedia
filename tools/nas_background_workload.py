@@ -29,17 +29,23 @@ PATHS = (
     "/api/v1/subscriptions",
     "/api/v1/assets/overview",
     "/api/v1/resources/stats",
+    "/api/v1/jobs?limit=200",
 )
 RESOURCE_COUNT = 13000
 FILE_COUNT = 800
-MESSAGE_COUNT = 96
-REQUESTS_PER_PATH = 12
+PROFILE = os.environ.get("MEDIAAUTO_PERFORMANCE_PROFILE", "steady")
+MESSAGE_COUNT = 400 if PROFILE == "steady" else 96
+REQUESTS_PER_PATH = 50
 FIXTURE_TIME = datetime(2026, 10, 29, tzinfo=timezone.utc)
 SQL_COUNTS: Counter[str] = Counter()
 SQL_LOCK = threading.Lock()
+SCAN_STARTED = threading.Event()
+SCAN_GATE = threading.Event()
 
 
 def guard() -> None:
+    if PROFILE not in {"steady", "closed"}:
+        raise RuntimeError("unknown_performance_profile")
     if (
         os.environ.get("MEDIAAUTO_SYNTHETIC_PERFORMANCE") != "network-none-private-data"
         or os.environ.get("MEDIAAUTO_DATA_DIR") != "/data"
@@ -145,6 +151,15 @@ def seed() -> str:
             # Timed jobs below still use the real worker lanes. Disable unrelated
             # due schedules rather than disabling any execution owner.
             conn.execute("UPDATE automation_schedule SET enabled=0")
+            conn.executemany("""INSERT INTO subscription
+                (id,title,tmdb_id,kind,enabled,created_at) VALUES (?,?,?,'movie',0,?)""",
+                ((f'sub-{i}',f'合成订阅{i}',900000+i,stamp) for i in range(16)))
+            # Historical completed tasks exercise page projection without
+            # inventing a modern delivery receipt or admitting runnable work.
+            conn.executemany("""INSERT INTO pipeline_task
+                (id,subscription_id,tmdb_id,media_kind,title,season,episode,state,created_at,updated_at,completed_at)
+                VALUES (?,?,?,'movie',?,0,0,'completed',?,?,?)""",
+                ((f'task-{i}',f'sub-{i%16}',900000+i%16,f'合成电影{i%16}',stamp,stamp,stamp) for i in range(200)))
         root = register_root(conn, media, initialize_marker=True, mount_confirmed=True)
         config.inventory = {
             "source": "filesystem",
@@ -183,9 +198,10 @@ def distribution(values: list[float]) -> dict:
 
 class SyntheticTelegram:
     async def iter_messages(self, _entity, **options):
+        assert MESSAGE_COUNT <= options["limit"]
         first = int(options.get("min_id", 0)) + 1
         for number in range(first, first + MESSAGE_COUNT):
-            await asyncio.sleep(0.025)  # Fixed transport delay, identical inputs.
+            await asyncio.sleep(0.15 if PROFILE == "steady" else 0.025)  # Fixed transport delay, identical inputs.
             yield SimpleNamespace(
                 id=number,
                 date=FIXTURE_TIME,
@@ -207,23 +223,28 @@ async def main():
  async def barrier():
   assert (await asyncio.to_thread(sys.stdin.readline)).strip()=='scan-ready'
   ready.set()
- signal=asyncio.create_task(barrier())
  rows=[]
  async with httpx.AsyncClient(base_url='http://127.0.0.1:1158',trust_env=False,timeout=90) as client:
   response=await client.post('/api/v1/auth/login',json={'password':os.environ['MEDIAAUTO_ADMIN_PASSWORD']})
   response.raise_for_status()
+  print(json.dumps({'event':'client-ready'}),flush=True)
+  assert (await asyncio.to_thread(sys.stdin.readline)).strip()=='start'
+  signal=asyncio.create_task(barrier())
   async def requests(worker):
    paths=settings['paths']
+   origin=time.perf_counter();index=0
    for _ in range(settings['requests']//2):
     for path in paths[worker:]+paths[:worker]:
      if path.startswith('/api/v1/library'):await ready.wait()
+     if settings['profile']=='steady':await asyncio.sleep(max(0,origin+index*.4-time.perf_counter()))
+     index+=1
      mark=time.perf_counter()
      response=await client.get(path)
      response.raise_for_status()
      assert isinstance(response.json(),(dict,list))
      ended=time.perf_counter()
      rows.append({'path':path,'start':mark,'end':ended,'latencyMs':(ended-mark)*1000})
-     await asyncio.sleep(.02)
+     if settings['profile']=='closed':await asyncio.sleep(.02)
   await asyncio.gather(requests(0),requests(1))
  await signal
  print(json.dumps({'requests':rows}),flush=True)
@@ -239,8 +260,8 @@ async def measure(services, root_id: str, round_number: int) -> dict:
     previous_sql = SQL_COUNTS.copy()
     before_rss = rss_bytes()
     start = time.perf_counter()
-    jobs = [services.api_jobs.enqueue_telegram_sync('fixture-channel', 'incremental')['jobId'],
-            services.api_jobs.asset_catalog.enqueue_scan(root_id)['jobId']]
+    SCAN_STARTED.clear()
+    SCAN_GATE.clear()
     lags: list[float] = []
     rss = [before_rss]
     finished: list[float | None] = [None, None]
@@ -248,8 +269,12 @@ async def measure(services, root_id: str, round_number: int) -> dict:
     client = await asyncio.create_subprocess_exec(sys.executable, '-c', CLIENT,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     assert client.stdin and client.stdout
-    client.stdin.write((json.dumps({'paths':PATHS,'requests':REQUESTS_PER_PATH})+'\n').encode())
+    client.stdin.write((json.dumps({'paths':PATHS,'requests':REQUESTS_PER_PATH,'profile':PROFILE})+'\n').encode())
     await client.stdin.drain()
+    ready = json.loads(await asyncio.wait_for(client.stdout.readline(),30))
+    assert ready['event']=='client-ready'
+    jobs = [services.api_jobs.enqueue_telegram_sync('fixture-channel', 'incremental')['jobId'],
+            services.api_jobs.asset_catalog.enqueue_scan(root_id)['jobId']]
 
     def states():
         return [services.jobs.store.get(job_id)['state'] for job_id in jobs]
@@ -261,7 +286,10 @@ async def measure(services, root_id: str, round_number: int) -> dict:
             now = time.perf_counter()
             lags.append(max(0, now-mark-.02)*1000)
             rss.append(rss_bytes())
-            for index, state in enumerate(states()):
+            current_states = states()
+            if any(value in {'failed','cancelled','waiting_user','waiting_retry'} for value in current_states):
+                raise RuntimeError('background_workload_failed')
+            for index, state in enumerate(current_states):
                 if state == 'succeeded' and finished[index] is None:
                     finished[index] = now
                     if index == 1:
@@ -270,7 +298,18 @@ async def measure(services, root_id: str, round_number: int) -> dict:
 
     monitoring = asyncio.create_task(monitor())
     try:
-        output = await asyncio.wait_for(client.stdout.readline(), 180)
+        while not SCAN_STARTED.is_set():
+            if time.perf_counter()-start>10:raise RuntimeError('scan_start_timeout')
+            await asyncio.sleep(.001)
+        client.stdin.write(b'start\n')
+        await client.stdin.drain()
+        reading = asyncio.create_task(client.stdout.readline())
+        done, _ = await asyncio.wait({reading, monitoring}, timeout=180, return_when=asyncio.FIRST_COMPLETED)
+        if monitoring in done:
+            await monitoring
+        if reading not in done:
+            raise RuntimeError('workload_client_timeout')
+        output = reading.result()
         if not output or await client.wait() != 0:
             raise RuntimeError('workload_client_failed')
         rows = json.loads(output)['requests']
@@ -281,8 +320,10 @@ async def measure(services, root_id: str, round_number: int) -> dict:
                 raise RuntimeError('background_workload_timed_out')
             await asyncio.sleep(.05)
     finally:
+        SCAN_GATE.set()
         running = False
-        await monitoring
+        with suppress(RuntimeError):
+            await monitoring
         if client.returncode is None:
             client.kill()
             await client.wait()
@@ -293,9 +334,9 @@ async def measure(services, root_id: str, round_number: int) -> dict:
     overlap = {name:sum(row['start'] <= finished[index] and row['end'] >= start for row in rows)
                for index,name in enumerate(('telegram','scan'))}
     facts = {table:services.job_conn.execute('SELECT COUNT(*) FROM '+table).fetchone()[0]
-             for table in ('resource_item','media_asset','telegram_message','asset_delivery_receipt')}
+             for table in ('resource_item','media_asset','telegram_message','asset_delivery_receipt','subscription','pipeline_task')}
     assert facts == {'resource_item':RESOURCE_COUNT+round_number*MESSAGE_COUNT,
-                     'media_asset':FILE_COUNT,'telegram_message':round_number*MESSAGE_COUNT,'asset_delivery_receipt':0}
+                     'media_asset':FILE_COUNT,'telegram_message':round_number*MESSAGE_COUNT,'asset_delivery_receipt':0,'subscription':16,'pipeline_task':200}
     assert all(overlap.values())
     return {'event':'round','round':round_number,
             'cacheState':'cold_application_then_warming' if round_number==1 else 'warm',
@@ -304,13 +345,32 @@ async def measure(services, root_id: str, round_number: int) -> dict:
             'wallSeconds':time.perf_counter()-start,'rssBeforeBytes':before_rss,'rssAfterBytes':rss_bytes(),
             'peakSampledRssBytes':max(rss),'sqlStatements':dict(SQL_COUNTS-previous_sql),
             'fileIO':{key:final_io[key]-previous_io[key] for key in final_io},'backgroundStates':states(),
-            'requestsOverlappingBackground':overlap,'counts':facts,'protocolErrors':0,'clientProcessExcluded':True,
+            'requestsOverlappingBackground':overlap,'counts':facts,'protocolErrors':0,'clientProcessExcluded':True,'profile':PROFILE,'arrivalSchedule':'400ms per client' if PROFILE=='steady' else '20ms after each response',
             'workerConfiguration':'pipeline=1;system=1;resources=1;sync=2;scheduler=enabled'}
 
 
 async def run(root_id: str) -> None:
     import uvicorn
     from app.main import app, services
+
+    from app.services.filesystem_catalog.reader import RootReader
+    original_files = RootReader.files
+
+    def synchronized_files(reader, *args, **kwargs):
+        # Synchronize the first API request with a real scan, without adding
+        # artificial I/O or relying on process startup being faster than a scan.
+        SCAN_STARTED.set()
+        if not SCAN_GATE.wait(timeout=10):
+            raise RuntimeError('scan_api_start_barrier_timeout')
+        return original_files(reader, *args, **kwargs)
+
+    RootReader.files = synchronized_files
+
+    @app.middleware('http')
+    async def start_barrier(request, call_next):
+        if request.url.path == '/api/v1/dashboard':
+            SCAN_GATE.set()
+        return await call_next(request)
 
     instance = services.initialize()
     instance.telegram_source._authorized_client = lambda: asyncio.sleep(

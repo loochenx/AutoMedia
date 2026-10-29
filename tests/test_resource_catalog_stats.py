@@ -177,3 +177,21 @@ def test_http_statistics_own_a_thread_connection_and_drain_on_cancel(tmp_path, m
         assert not catalog.conn.in_transaction
 
     asyncio.run(run())
+
+
+def test_statistics_classify_equivalent_health_groups_once(tmp_path, monkeypatch):
+    import app.resource_catalog_stats as statistics
+
+    catalog = ResourceCatalog(database(tmp_path))
+    for index in range(100):
+        catalog.ingest('pansou',f'电影{index}',f'https://115.com/s/group{index}',source_key=f'group-{index}')
+    original, calls = statistics.resource_link_state, []
+
+    def classify(*args, **kwargs):
+        calls.append((args, kwargs))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(statistics,'resource_link_state',classify)
+    result = catalog.stats()
+    assert result['resourceCount'] == result['uncheckedCount'] == 100
+    assert len(calls) == 1

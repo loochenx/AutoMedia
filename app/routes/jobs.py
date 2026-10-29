@@ -47,11 +47,11 @@ def create_router(services: Any) -> APIRouter:
 
     @router.post("/clear-completed")
     async def clear_completed():
-        return services.job_read_model.clear_completed()
+        return services.job_commands.clear_completed()
 
     @router.post("/clear-failed", response_model=ClearFailedResponse)
     async def clear_failed():
-        return services.job_read_model.clear_failed()
+        return services.job_commands.clear_failed()
 
     @router.get("/track", response_model=JobTrack, response_model_exclude_unset=True)
     async def track(ids: Optional[List[str]] = Query(default=None)):
@@ -70,7 +70,7 @@ def create_router(services: Any) -> APIRouter:
     @router.post("/{job_id}/retry")
     async def retry(job_id: str):
         try:
-            return services.job_read_model.retry(job_id)
+            return services.job_commands.retry(job_id)
         except KeyError:
             raise HTTPException(404, "作业不存在") from None
         except ValueError as exc:
@@ -79,7 +79,7 @@ def create_router(services: Any) -> APIRouter:
     @router.post("/{job_id}/cancel")
     async def cancel(job_id: str):
         try:
-            return services.job_read_model.cancel(job_id)
+            return services.job_commands.cancel(job_id)
         except KeyError:
             raise HTTPException(404, "作业不存在") from None
         except ValueError as exc:

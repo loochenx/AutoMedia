@@ -890,9 +890,6 @@ class PipelineEngine:
 
         return CompletedTransferRecovery(self.store, context, self.file_matcher.select_file, self._drive)
 
-    def confirm_transfer_file(self, task_id: str, file_id: str) -> Dict[str, Any]:
-        return self.manual_packs.confirm_transfer_file(task_id, file_id)
-
     def manual_pack_gaps(self, subscription_id: str) -> List[Dict[str, Any]]:
         return self.manual_packs.manual_pack_gaps(subscription_id)
 

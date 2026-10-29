@@ -1,3 +1,4 @@
+from app.job_center.commands import JobCommands
 import asyncio
 import hashlib
 import json
@@ -138,8 +139,8 @@ def prepare_waiting(h, *, renew_all=True):
 
 def cancel_via_api(h, job_id):
     app = FastAPI()
-    read_model = JobReadModel(h.conn, h.center.pipeline, h.center.store)
-    app.include_router(jobs_router(SimpleNamespace(job_read_model=read_model)))
+    read_model = JobReadModel(h.conn, h.center.store, manual_pack_gaps=lambda identifier: h.center.pipeline.manual_pack_gaps(identifier))
+    app.include_router(jobs_router(SimpleNamespace(job_read_model=read_model, job_commands=JobCommands(h.conn, read_model.tasks, h.center.store, read_model))))
     with TestClient(app) as client:
         return client.post(f'/api/v1/jobs/job:{job_id}/cancel')
 
@@ -890,9 +891,8 @@ def test_v77_migration_is_additive_and_failure_rolls_back_old_data(tmp_path):
 
 def retry_via_api(h, job_id):
     app = FastAPI()
-    read = JobReadModel(h.conn, h.center.pipeline, h.center.store,
-                        retry_video_size=h.center.retry_video_size)
-    app.include_router(jobs_router(SimpleNamespace(job_read_model=read)))
+    read = JobReadModel(h.conn, h.center.store, manual_pack_gaps=lambda identifier: h.center.pipeline.manual_pack_gaps(identifier))
+    app.include_router(jobs_router(SimpleNamespace(job_read_model=read, job_commands=JobCommands(h.conn, read.tasks, h.center.store, read, retry_video_size=h.center.retry_video_size))))
     with TestClient(app) as client:
         return client.post(f'/api/v1/jobs/job:{job_id}/retry')
 

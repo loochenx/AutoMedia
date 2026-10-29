@@ -3886,57 +3886,6 @@ def test_only_the_videos_of_this_very_receive_can_be_pointed_at(tmp_path):
     ]
 
 
-def test_pointing_at_a_file_sends_the_episode_on_to_organizing(tmp_path):
-    """人指认之后从整理接着走，命名仍按任务的季集，不看原文件名。"""
-
-    _, engine = engine_for(tmp_path)
-    files = [
-        {"id": "f1", "name": "一念永恒.S03E01.mkv", "size": 300, "pickcode": "pc-1",
-         "path": "/MediaTemp/一念永恒/一念永恒.S03E01.mkv"},
-        {"id": "f2", "name": "一念永恒.S03E02.mkv", "size": 900, "pickcode": "pc-2",
-         "path": "/MediaTemp/一念永恒/一念永恒.S03E02.mkv"},
-    ]
-    failed, _ = _unmatched_pack(engine, _eternal_moment(engine, "confirmed"), files)
-
-    task = engine.confirm_transfer_file(failed["id"], "f1")
-
-    assert task["state"] == TaskState.PENDING_ORGANIZE.value
-    assert task["cloud_file_id"] == "f1"
-    assert task["cloud_path"] == "/MediaTemp/一念永恒/一念永恒.S03E01.mkv"
-    assert task["pickcode"] == "pc-1"
-    # 失败痕迹要一起收干净，否则界面上还挂着「等待重试」。
-    assert task["failure_code"] is None
-    assert task["failure_detail"] is None
-    assert int(task["attempt_count"] or 0) == 0
-
-
-def test_a_file_from_somewhere_else_cannot_be_pointed_at(tmp_path):
-    """指认是这次转存回来的文件里挑一个，不是随便填个 ID 就放行。"""
-
-    _, engine = engine_for(tmp_path)
-    files = [
-        {"id": "f1", "name": "一念永恒.S03E01.mkv", "size": 300,
-         "path": "/MediaTemp/一念永恒/一念永恒.S03E01.mkv"},
-        {"id": "f2", "name": "一念永恒.S03E02.mkv", "size": 900,
-         "path": "/MediaTemp/一念永恒/一念永恒.S03E02.mkv"},
-        {"id": "f3", "name": "说明.txt", "size": 10,
-         "path": "/MediaTemp/一念永恒/说明.txt"},
-    ]
-    subscription = _eternal_moment(engine, "outsider")
-    failed, _ = _unmatched_pack(engine, subscription, files)
-
-    with pytest.raises(ValueError):
-        engine.confirm_transfer_file(failed["id"], "别处的文件")
-    # 非视频也不行——指认的是「哪一个是这一集」，不是「随便收哪个文件」。
-    with pytest.raises(ValueError):
-        engine.confirm_transfer_file(failed["id"], "f3")
-
-    # 没被拦下的任务本来就不需要指认。
-    healthy = _transferring_task(engine, subscription, episode=2)
-    with pytest.raises(ValueError):
-        engine.confirm_transfer_file(healthy["id"], "f1")
-
-
 def _applied_alias(engine, tmdb_id=907, publisher_season=3, offset=106, span=59):
     """一条已经生效的对照：发布组第 3 季 = TMDB 第 1 季第 107 集起。"""
 

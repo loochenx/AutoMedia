@@ -244,3 +244,12 @@ class _JobExecutionError(RuntimeError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
+
+
+def pipeline_title(task: Dict[str, Any]) -> str:
+    if task.get("media_kind") == "movie":
+        return task["title"]
+    return (
+        f"{task['title']} S{int(task.get('season') or 0):02d}"
+        f"E{int(task.get('episode') or 0):02d}"
+    )

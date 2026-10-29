@@ -391,7 +391,12 @@ def test_runtime_request_views_never_start_extra_workers_or_schedulers(monkeypat
     assert runtime.api_jobs.temp_import_run.conn is runtime.db_conn
     assert runtime.api_jobs.presentation.execution.conn is runtime.db_conn
     assert runtime.api_jobs.telegram.conn is runtime.db_conn
-    assert runtime.job_read_model.retry_presentation == runtime.api_jobs.presentation.retry
+    assert runtime.job_commands.retry_presentation == runtime.api_jobs.presentation.retry
+    assert runtime.job_commands.conn is runtime.db_conn
+    assert runtime.job_read_model.tasks is runtime.api_pipeline.store
+    assert runtime.telegram_bot.jobs.tasks.conn is runtime.bot_conn
+    assert runtime.jobs.recover_sync_jobs == runtime.telegram_source.recover_sync_jobs
+    assert runtime.jobs.recover_index_channels == runtime.telegram_source.recover_recent_index_channels
     assert runtime.api_pipeline.job_center.enqueue_metadata_scrape.__self__ is runtime.api_jobs
     assert runtime.api_pipeline.job_center.enqueue_share_scan.__self__ is runtime.api_jobs
     assert runtime.api_pipeline.job_center.enqueue_season_alias_probe.__self__ is runtime.api_jobs

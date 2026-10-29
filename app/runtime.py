@@ -14,6 +14,7 @@ from app.db import (
     SubscriptionRepo,
 )
 from app.job_center import JobCenter, JobReadModel
+from app.job_center.commands import JobCommands
 from app.job_center.store import JobStore
 from app.resource_catalog import ResourceCatalog
 from app.services.notify import NotifyRouter
@@ -115,7 +116,11 @@ class AppServices:
             self.tmdb_client,
             self.notify_router,
         )
-        self.jobs = JobCenter(self.job_conn, self.job_pipeline, self.telegram_source)
+        self.jobs = JobCenter(
+            self.job_conn, self.job_pipeline, self.telegram_source,
+            recover_sync_jobs=self.telegram_source.recover_sync_jobs,
+            recover_index_channels=self.telegram_source.recover_recent_index_channels,
+        )
         self.scheduler_pipeline = PipelineEngine(
             self.scheduler_conn,
             SubscriptionRepo(self.scheduler_conn),
@@ -144,7 +149,12 @@ class AppServices:
         )
         self.api_jobs = JobCenter(request_conn, self.api_pipeline, self.api_telegram_source)
         self.job_read_model = JobReadModel(
-            self.db_conn, self.api_pipeline, JobStore(request_conn),
+            request_conn, JobStore(request_conn), tasks=self.api_pipeline.store,
+            manual_pack_gaps=self.api_pipeline.manual_pack_gaps,
+        )
+        self.job_commands = JobCommands(
+            request_conn, self.api_pipeline.store, self.job_read_model.store, self.job_read_model,
+            retry_media=self.api_pipeline.retry_task,
             retry_presentation=self.api_jobs.presentation.retry,
             retry_video_size=self.api_jobs.retry_video_size,
         )

@@ -258,7 +258,7 @@ class TelegramBotInbox:
         self.conn = conn
         # 读作业状态走自己的连接。API 的那条是给 HTTP 请求的，后台任务不借——
         # test_runtime_owners_use_distinct_sqlite_connections 守着这条。
-        self.jobs = JobReadModel(conn, services.pipeline, JobStore(conn))
+        self.jobs = JobReadModel(conn, JobStore(conn))
         self.task: Optional[asyncio.Task] = None
         self.scan_task: Optional[asyncio.Task] = None
         self._poll_client: Optional[httpx.AsyncClient] = None

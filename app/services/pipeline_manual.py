@@ -11,8 +11,7 @@ from app.application.pipeline_delivery_context import (
 from app.domain import (
     TaskState,
 )
-from app.pipeline_store import PipelineStore, utcnow
-from app.services.notify import season_line
+from app.pipeline_store import PipelineStore
 from app.services.library_inventory import LibraryInventory
 from app.services.organizer import (
     VIDEO_EXTENSIONS,
@@ -67,63 +66,6 @@ class ManualPacks:
         ]
         files.sort(key=lambda item: int(item["size"]), reverse=True)
         return files
-
-    def confirm_transfer_file(self, task_id: str, file_id: str) -> Dict[str, Any]:
-        """人指认包里的哪个文件就是这一集，任务从这里接着走整理。
-
-        比对拦下来的东西只能由人放行，而放行必须落到**具体某个文件**上——
-        「这个包是对的」不是一个能执行的答案，整理要的是一个 115 文件 ID。
-        文件必须出现在本次转存自己记下的清单里：那份清单是 115 回给我们的，
-        不是请求里带来的，所以指认改不了「转存收到了什么」，只能在其中挑一个。
-
-        入库的名字不受这次指认影响——``organize_task_file`` 一直按**任务**的
-        季集重命名，发布组把文件叫 ``S03E01`` 也照样落成 ``S01E107``。
-        """
-
-        task = self.store.get_task(task_id)
-        if (
-            task["state"] != TaskState.FAILED.value
-            or task.get("failure_code") != "file_not_matched"
-        ):
-            raise ValueError("这一集现在不需要指认文件")
-        transfer_id = task.get("transfer_job_id")
-        if not transfer_id:
-            raise ValueError("这一集没有转存记录可以指认")
-        transfer = self.store.get_transfer(transfer_id)
-        chosen = next(
-            (
-                item
-                for item in (transfer.get("discovered_files") or [])
-                if str(item.get("id") or "") == str(file_id)
-                and Path(item.get("name") or "").suffix.lower() in VIDEO_EXTENSIONS
-            ),
-            None,
-        )
-        if chosen is None:
-            raise ValueError("这个文件不在本次转存回来的视频文件里")
-        name = Path(chosen.get("path") or chosen["name"]).name
-        target = (
-            season_line(int(task["season"] or 0), [int(task["episode"] or 0)])
-            if task["media_kind"] == "tv"
-            else "影片"
-        )
-        return self.store.transition(
-            task["id"],
-            TaskState.PENDING_ORGANIZE,
-            "transfer",
-            f"人工指认「{name}」就是本集，按 {target} 入库"[:200],
-            {
-                "cloud_file_id": chosen["id"],
-                "pickcode": chosen.get("pickcode"),
-                "cloud_path": chosen["path"],
-                "attempt_count": 0,
-                "failure_stage": None,
-                "failure_code": None,
-                "failure_detail": None,
-                "retryable": 0,
-            },
-            utcnow(),
-        )
 
     def manual_pack_gaps(self, subscription_id: str) -> List[Dict[str, Any]]:
         """The episodes a hand-pasted pack is allowed to fill.

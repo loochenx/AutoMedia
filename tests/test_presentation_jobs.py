@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.job_center.commands import JobCommands
+
 import asyncio
 import json
 from pathlib import Path
@@ -244,11 +246,8 @@ def test_public_job_retry_dispatches_through_observation_state_machine(harness):
         )
     first = harness.jobs.enqueue("observation", "test")["job"]
     harness.center.store.request_cancel(first["id"])
-    read_model = JobReadModel(
-        harness.conn, SimpleNamespace(), harness.center.store,
-        retry_presentation=harness.jobs.retry,
-    )
-    result = read_model.retry(f"job:{first['id']}")
+    read_model = JobReadModel(harness.conn, harness.center.store)
+    result = JobCommands(read_model.conn, read_model.tasks, read_model.store, read_model, retry_presentation=harness.jobs.retry).retry(f"job:{first['id']}")
     replacement = harness.jobs.observations.state("observation")["job_id"]
     assert result["id"] == f"job:{replacement}"
     assert result["kind"] == "presentation_observe"
@@ -260,11 +259,9 @@ def test_public_job_retry_dispatches_through_observation_state_machine(harness):
 def test_public_presentation_retry_fails_closed_without_job_center(harness):
     first = harness.jobs.enqueue("observation", "test")["job"]
     harness.center.store.request_cancel(first["id"])
-    read_model = JobReadModel(
-        harness.conn, SimpleNamespace(), harness.center.store
-    )
+    read_model = JobReadModel(harness.conn, harness.center.store)
     with pytest.raises(ValueError, match="展示观察重试服务不可用"):
-        read_model.retry(f"job:{first['id']}")
+        JobCommands(read_model.conn, read_model.tasks, read_model.store, read_model).retry(f"job:{first['id']}")
     assert harness.center.store.get(first["id"])["state"] == "cancelled"
     assert harness.jobs.observations.state("observation")["job_id"] == first["id"]
 
@@ -276,12 +273,9 @@ def test_public_presentation_retry_rejects_mismatched_observation_identity(harne
         harness.conn.execute(
             "UPDATE job_run SET metadata_json='{}' WHERE id=?", (first["id"],)
         )
-    read_model = JobReadModel(
-        harness.conn, SimpleNamespace(), harness.center.store,
-        retry_presentation=harness.jobs.retry,
-    )
+    read_model = JobReadModel(harness.conn, harness.center.store)
     with pytest.raises(ValueError, match="展示观察任务缺少可重试目标"):
-        read_model.retry(f"job:{first['id']}")
+        JobCommands(read_model.conn, read_model.tasks, read_model.store, read_model, retry_presentation=harness.jobs.retry).retry(f"job:{first['id']}")
     assert harness.jobs.observations.state("observation")["job_id"] == first["id"]
 
 

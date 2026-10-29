@@ -63,7 +63,7 @@ def test_clearing_import_history_preserves_queued_work_and_retry_facts(project, 
     else:
         result = getattr(center.store, 'clear_' + cleanup)()
         assert result['deletedJobs'] == 1
-    model = JobReadModel(conn, engine, center.store)
+    model = JobReadModel(conn, center.store, tasks=engine.store, manual_pack_gaps=lambda identifier: engine.manual_pack_gaps(identifier))
     assert center.store.get(run)['history_hidden_at']
     assert center.store.get(child)['state'] == 'queued'
     assert not any(item['id'] == f'job:{run}' for item in model.list()['items'])
