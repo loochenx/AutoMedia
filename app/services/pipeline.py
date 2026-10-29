@@ -5,6 +5,8 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from app.application.transfer_recovery import CompletedTransferRecovery
 from app.services.runtime_scheduler import next_local_cron as next_local_cron
 
 from app.application.asset_delivery import AssetDeliveryError
@@ -878,6 +880,15 @@ class PipelineEngine:
 
     def unmatched_transfer_files(self, task_id: str) -> List[Dict[str, Any]]:
         return self.manual_packs.unmatched_transfer_files(task_id)
+
+    @property
+    def transfer_recovery(self) -> CompletedTransferRecovery:
+        def context(task: dict) -> FrozenDeliveryContext:
+            if self.delivery_maintenance_hold:
+                raise ValueError("交付维护中，暂不能恢复任务")
+            return self._asset_delivery_context(task)
+
+        return CompletedTransferRecovery(self.store, context, self.file_matcher.select_file, self._drive)
 
     def confirm_transfer_file(self, task_id: str, file_id: str) -> Dict[str, Any]:
         return self.manual_packs.confirm_transfer_file(task_id, file_id)

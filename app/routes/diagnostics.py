@@ -17,9 +17,10 @@
 
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Query
 
 from app.profiling import TIMINGS, memory_probe
+from app.loop_diagnostics import LOOP_SAMPLER, LoopSampleBusy
 
 
 def create_router(_services: Any) -> APIRouter:
@@ -37,5 +38,13 @@ def create_router(_services: Any) -> APIRouter:
         # 截断反而会把趋势看丢。
         TIMINGS.reset()
         return {**TIMINGS.snapshot(), "memory": memory_probe.snapshot()}
+
+    @router.post("/loop-sample")
+    async def loop_sample(seconds: float = Query(30, ge=1, le=60)):
+        """Explicit, short diagnostic; never captures credentials or variables."""
+        try:
+            return await LOOP_SAMPLER.sample(seconds)
+        except LoopSampleBusy:
+            raise HTTPException(409, "已有事件循环采样正在运行") from None
 
     return router

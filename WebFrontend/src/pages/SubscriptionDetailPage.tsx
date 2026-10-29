@@ -6,7 +6,8 @@ import { api, post } from "../api";
 import { PosterImage } from "../components/PosterImage";
 import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, FilterBar, type HeaderAction, Loading, PageHeader, SegmentedFilter, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
-import type { EpisodeMappingOverview, SubscriptionDetail, SubscriptionEpisode, TaskCandidate, TransferFile } from "../types";
+import type { components } from "../generated/api";
+import type { EpisodeMappingOverview, SubscriptionDetail, SubscriptionEpisode, TaskCandidate } from "../types";
 import { dateTimeLabel, episodeAliasLabel, episodeStatusLabel, fileSizeLabel, pipelineStageLabel } from "../uiLabels";
 import { CandidateCard } from "./candidateParts";
 import { EpisodeMappingDialog, mappingSummary, probeRunning } from "./mappingParts";
@@ -314,7 +315,7 @@ export function SubscriptionDetailPage() {
             const next = new URLSearchParams(current);
             next.set("episode", `${episode.season}x${episode.episode}`);
             next.set("task", episode.taskId!);
-            next.set("action", "files");
+            next.set("action", episode.failure?.code === "transfer_timeout" ? "check-transfer" : "files");
             return next;
           })}
         />
@@ -397,10 +398,11 @@ export function SubscriptionDetailPage() {
           />
         </Dialog>
       )}
-      {params.get("action") === "files" && candidateTaskId && (
-        <Dialog title={filesDialogTitle(focusEpisode)} onClose={closeCandidates}>
+      {["files", "check-transfer"].includes(params.get("action") || "") && candidateTaskId && (
+        <Dialog title={params.get("action") === "check-transfer" ? "核对原下载目录" : filesDialogTitle(focusEpisode)} onClose={closeCandidates}>
           <TransferFilePicker
             taskId={candidateTaskId}
+            verify={params.get("action") === "check-transfer"}
             onDone={refresh}
             onConfirmed={() => {
               closeCandidates();
@@ -544,6 +546,7 @@ function EpisodeCard({
   onConfirmFile: (episode: SubscriptionEpisode) => void;
 }) {
   const taskId = episode.taskId;
+  const canCheckTransfer = episode.status === "failed" && episode.failure?.code === "transfer_timeout";
   const aliasLabel = episodeAliasLabel(episode.aliases);
   return (
     <div
@@ -560,12 +563,13 @@ function EpisodeCard({
       {episode.functionLabel && <p>{episode.functionLabel}{episode.failureStage ? ` · ${pipelineStageLabel(episode.failureStage)}` : ""}</p>}
       {episode.failure?.message && <EpisodeFailure message={episode.failure.message} />}
       {/* 没有任务就没有可按的东西：这四个按钮全都要拿 taskId 去发请求。 */}
-      {taskId && (episode.canRetry || episode.canCancel || episode.canSelectCandidate || episode.canResearch || episode.canConfirmFile) && (
+      {taskId && (episode.canRetry || episode.canCancel || episode.canSelectCandidate || episode.canResearch || episode.canConfirmFile || canCheckTransfer) && (
         <div className="episode-actions">
           {episode.canSelectCandidate && <button className="primary" onClick={() => onSelectSource(episode)}>选源</button>}
           {/* 指认排在重试前面：转存已经把包收回来了，看一眼文件名往往当场就能
               定夺，比换个源重收一遍快得多。 */}
           {episode.canConfirmFile && <button className="primary" onClick={() => onConfirmFile(episode)}>指认文件</button>}
+          {canCheckTransfer && <button onClick={() => onConfirmFile(episode)}>核对原文件</button>}
           {episode.canRetry && <button disabled={busy} onClick={() => onRetry(taskId)}>重试</button>}
           {episode.canCancel && <button disabled={busy} onClick={() => onCancel(taskId)}>取消</button>}
           {episode.canResearch && <button disabled={busy} onClick={() => onResearch(taskId)}>重新匹配</button>}
@@ -616,38 +620,57 @@ function TransferFilePicker({
   taskId,
   onDone,
   onConfirmed,
+  verify = false,
 }: {
   taskId: string;
+  verify?: boolean;
   onDone: () => Promise<void>;
   onConfirmed: () => void;
 }) {
   const files = useQuery({
-    queryKey: ["transfer-files", taskId],
-    queryFn: () => api<{ files: TransferFile[] }>(`/api/v1/tasks/${taskId}/transfer-files`),
+    queryKey: ["transfer-files", taskId, verify],
+    queryFn: () => api<components["schemas"]["TransferFilePage"]>(`/api/v1/tasks/${taskId}/transfer-files${verify ? "?verify=true" : ""}`),
+    refetchOnWindowFocus: false,
+    retry: false,
   });
   const action = useActionFeedback();
   if (files.isLoading) return <Loading />;
   if (files.error) return <ErrorState error={files.error} />;
   const rows = files.data?.files || [];
+  const recovery = files.data?.recovery;
+  if (verify) {
+    const remote = files.data?.remoteCheck;
+    return <section>
+      <p>{remote?.reason || recovery?.reason || "暂未取得原目录核对结果"}</p>
+      {remote && <p>已核对 {remote.directoryCount} 个目录、{remote.fileCount} 个文件。</p>}
+      {remote?.matchedFileName && <p>候选文件：{remote.matchedFileName}</p>}
+      <p>本次仅核对原目录，不会重新提交转存。</p>
+    </section>;
+  }
   if (!rows.length) {
-    return <Empty hint="重试会换个源再找一次。">这次转存没有收到视频文件</Empty>;
+    return <Empty hint={recovery?.reason || "重试会换个源再找一次。"}>这次转存没有收到视频文件</Empty>;
   }
   return (
     <section className="candidate-section">
       <p>指认后按这一集的季集重命名入库，原文件名不参与命名。</p>
+      {recovery && <p>{recovery.reason}</p>}
       {rows.map((file) => (
         <article className="candidate" key={file.fileId}>
           <div>
             <strong>{file.name}</strong>
+            {recovery?.suggestedFileId === file.fileId && <p>与本集匹配</p>}
             <p>{fileSizeLabel(file.size)}</p>
           </div>
           <button
             className="primary"
-            disabled={action.busy}
+            disabled={action.busy || (recovery != null && !["ready", "choose_file"].includes(recovery.status))}
             onClick={() => void (async () => {
               // 成功提示会随对话框一起消失，所以这里只报失败；成功由页面来说。
               const outcome = await action.run(async () => {
-                await post(`/api/v1/tasks/${taskId}/confirm-file`, { fileId: file.fileId });
+                await post(`/api/v1/tasks/${taskId}/confirm-file`, {
+                  fileId: file.fileId, taskVersion: recovery?.taskVersion,
+                  transferVersion: recovery?.transferVersion ?? undefined,
+                });
                 await onDone();
                 return true;
               });

@@ -62,7 +62,10 @@ class TempPan115Client(Pan115Client):
 
     async def list(
         self, path: str, *, strict: bool = False, fresh: bool = False,
+        max_items: int | None = None,
     ) -> list[CloudFile]:
+        if max_items is not None:
+            return await self._read("list", path, strict=strict, fresh=fresh, max_items=max_items)
         return await self._read("list", path, strict=strict, fresh=fresh)
 
     async def get_dir_id(self, path: str) -> str:

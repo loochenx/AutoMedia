@@ -228,6 +228,28 @@
           "fileId": {
             "title": "Fileid",
             "type": "string"
+          },
+          "taskVersion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Taskversion"
+          },
+          "transferVersion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transferversion"
           }
         },
         "required": [
@@ -3967,6 +3989,205 @@
         "title": "TaskState",
         "type": "string"
       },
+      "TransferFilePage": {
+        "additionalProperties": true,
+        "properties": {
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/TransferredFile"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "recovery": {
+            "$ref": "#/components/schemas/TransferRecoveryReview"
+          },
+          "remoteCheck": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TransferRemoteCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "files",
+          "recovery"
+        ],
+        "title": "TransferFilePage",
+        "type": "object"
+      },
+      "TransferRecoveryReview": {
+        "additionalProperties": true,
+        "properties": {
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "reasonCode": {
+            "title": "Reasoncode",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "choose_file",
+              "choose_source",
+              "reconcile",
+              "blocked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "suggestedFileId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggestedfileid"
+          },
+          "taskId": {
+            "title": "Taskid",
+            "type": "string"
+          },
+          "taskVersion": {
+            "title": "Taskversion",
+            "type": "string"
+          },
+          "transferId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transferid"
+          },
+          "transferVersion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transferversion"
+          }
+        },
+        "required": [
+          "taskId",
+          "taskVersion",
+          "transferId",
+          "transferVersion",
+          "status",
+          "reason",
+          "reasonCode"
+        ],
+        "title": "TransferRecoveryReview",
+        "type": "object"
+      },
+      "TransferRemoteCheck": {
+        "additionalProperties": true,
+        "properties": {
+          "directoryCount": {
+            "title": "Directorycount",
+            "type": "integer"
+          },
+          "fileCount": {
+            "title": "Filecount",
+            "type": "integer"
+          },
+          "matchedFileId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matchedfileid"
+          },
+          "matchedFileName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matchedfilename"
+          },
+          "providerSubmissionConfirmed": {
+            "default": false,
+            "title": "Providersubmissionconfirmed",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "not_found",
+              "incomplete",
+              "unconfirmed",
+              "matched",
+              "unmatched"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "status",
+          "reason",
+          "fileCount",
+          "directoryCount",
+          "truncated"
+        ],
+        "title": "TransferRemoteCheck",
+        "type": "object"
+      },
+      "TransferredFile": {
+        "additionalProperties": true,
+        "properties": {
+          "fileId": {
+            "title": "Fileid",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "fileId",
+          "name",
+          "size"
+        ],
+        "title": "TransferredFile",
+        "type": "object"
+      },
       "UpdateAccepted": {
         "additionalProperties": false,
         "properties": {
@@ -4329,7 +4550,7 @@
   },
   "info": {
     "title": "MediaAuto API contracts",
-    "version": "4.0.8"
+    "version": "4.0.9"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -7518,13 +7739,25 @@
               "title": "Task Id",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "verify",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Verify",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/TransferFilePage"
+                }
               }
             },
             "description": "Successful Response"

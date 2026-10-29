@@ -1,0 +1,273 @@
+"""Recovery reuses a proven receive, never submits a replacement to 115."""
+
+import asyncio
+from datetime import timedelta
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.application.delivery_reservation import DeliveryReservationService
+from app.application.transfer_recovery import verify_recovered_source
+from app.contracts.delivery_reservation import ReservationRequest
+from app.domain import TaskState
+from app.pipeline_store import iso, utcnow
+from app.services.pan115 import CloudFile
+from app.routes.tasks import create_router
+from test_pipeline_engine import engine_for, movie_subscription
+
+
+@pytest.fixture
+def recovery(tmp_path, monkeypatch):
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription('recovery')
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    task = engine.store.set_fields(task['id'], state='pending_transfer')
+    context = engine._asset_delivery_context(task)
+    transfer = engine.store.find_or_create_transfer(
+        task['id'], 'https://115.com/s/recovery', context.drive_id, context.transfer_target_dir,
+    )
+    source = {'id': 'source', 'name': '测试电影.mkv', 'path': context.transfer_target_dir + '/测试电影.mkv',
+              'size': 1000, 'pickcode': 'source-pickcode'}
+    transfer = engine.store.update_transfer(transfer['id'], state='completed', receive_phase='completed',
+                                            discovered_files=[source])
+    reservations = DeliveryReservationService(conn)
+    decision = reservations.reserve(ReservationRequest(
+        task_id=task['id'], root_id=context.root_id, binding_version=context.binding_version,
+        drive_id=context.drive_id, media_kind='movie', tmdb_id=task['tmdb_id'], season=None, episode=None,
+        source_sha256=transfer['share_hash'],
+    ))
+    reservations.bind_transfer(decision.reservation.id, task['id'], transfer['id'])
+    engine.store.fail(task['id'], 'transfer', 'file_not_matched', '旧匹配器未找到文件', True, TaskState.PENDING_SEARCH)
+    client = SimpleNamespace(list=AsyncMock(return_value=[CloudFile(**source, is_directory=False)]))
+    monkeypatch.setattr(engine, '_drive', lambda identifier: ({'id': identifier}, client))
+    yield SimpleNamespace(conn=conn, engine=engine, task=engine.store.get_task(task['id']),
+                          transfer=transfer, context=context, source=source, client=client,
+                          reservations=reservations)
+    conn.close()
+
+
+def confirm(r, **versions):
+    review = r.engine.transfer_recovery.review(r.task['id'])
+    values = {'task_version': review.task_version, 'transfer_version': review.transfer_version, **versions}
+    return asyncio.run(r.engine.transfer_recovery.confirm(r.task['id'], r.source['id'], **values))
+
+
+def test_read_only_review_and_verified_resume_preserve_transfer_and_reservation(recovery):
+    r = recovery
+    before = r.engine.store.get_transfer(r.transfer['id'])
+    reservation = r.reservations.dump(r.task['delivery_reservation_id'])
+    review = r.engine.transfer_recovery.review(r.task['id'])
+    assert review.status == 'ready' and review.suggested_file_id == r.source['id']
+    r.client.list.assert_not_called()
+    task = confirm(r)
+    assert task['state'] == 'pending_organize'
+    assert task['cloud_file_id'] == r.source['id'] and task['cloud_path'] == r.source['path']
+    assert task['failure_code'] is None and not task['retryable']
+    r.client.list.assert_awaited_once_with(r.context.transfer_target_dir, strict=True, fresh=True, max_items=20001)
+    assert r.engine.store.get_transfer(r.transfer['id']) == before
+    assert r.reservations.dump(r.task['delivery_reservation_id']) == reservation
+    proof = r.conn.execute('SELECT * FROM completed_transfer_recovery').fetchone()
+    assert json.loads(proof['source_json']) == r.source
+    events = r.engine.store.events(task['id'])
+    # A repeated request acknowledges the same action, without enqueueing it twice.
+    result = asyncio.run(r.engine.transfer_recovery.confirm(task['id'], r.source['id'],
+                         task_version=review.task_version, transfer_version=review.transfer_version))
+    assert result['state'] == 'pending_organize'
+    assert r.engine.store.events(task['id']) == events
+    assert r.client.list.await_count == 1
+
+
+@pytest.mark.parametrize('change', ['missing', 'size', 'pickcode', 'path'])
+def test_missing_or_changed_remote_source_cannot_resume(recovery, change):
+    r = recovery
+    if change == 'missing':
+        r.client.list.return_value = []
+    else:
+        source = {**r.source, change: 999 if change == 'size' else 'changed'}
+        r.client.list.return_value = [CloudFile(**source, is_directory=False)]
+    with pytest.raises(ValueError, match='原文件'):
+        confirm(r)
+    assert r.engine.store.get_task(r.task['id']) == r.task
+    assert not r.conn.execute('SELECT * FROM completed_transfer_recovery').fetchall()
+
+
+@pytest.mark.parametrize('version', ['task_version', 'transfer_version'])
+def test_stale_request_is_rejected_before_any_provider_call(recovery, version):
+    with pytest.raises(ValueError, match='已变化'):
+        confirm(recovery, **{version: 'old'})
+    recovery.client.list.assert_not_called()
+
+
+@pytest.mark.parametrize('change', ['task', 'transfer', 'root', 'reservation', 'claim'])
+def test_changes_during_read_are_not_overwritten(recovery, change):
+    r = recovery
+    async def listing(*args, **kwargs):
+        if change == 'task':
+            r.engine.store.set_fields(r.task['id'], state='cancelled')
+        elif change == 'transfer':
+            r.engine.store.update_transfer(r.transfer['id'], failure_code='changed')
+        else:
+            with r.conn:
+                if change == 'root':
+                    r.conn.execute('UPDATE asset_root SET binding_version=binding_version+1 WHERE id=?', (r.context.root_id,))
+                elif change == 'reservation':
+                    r.conn.execute('UPDATE delivery_reservation SET attempt_generation=attempt_generation+1 WHERE id=?', (r.task['delivery_reservation_id'],))
+                else:
+                    r.conn.execute("UPDATE delivery_reservation_claim SET state='cancelled' WHERE task_id=?", (r.task['id'],))
+        return [CloudFile(**r.source, is_directory=False)]
+    r.client.list.side_effect = listing
+    with pytest.raises(ValueError):
+        confirm(r)
+    assert not r.conn.execute('SELECT * FROM completed_transfer_recovery').fetchall()
+    assert r.engine.store.get_task(r.task['id'])['state'] == ('cancelled' if change == 'task' else 'failed')
+
+
+@pytest.mark.parametrize('block', ['held', 'leased', 'paused', 'unfinished', 'uncertain', 'maintenance'])
+def test_unsafe_states_are_rejected_before_provider_access(recovery, block):
+    r = recovery
+    if block == 'held':
+        r.engine.store.set_fields(r.task['id'], delivery_hold_reason='delivery_maintenance_hold')
+    elif block == 'leased':
+        r.engine.store.set_fields(r.task['id'], lease_until=iso(utcnow()+timedelta(minutes=5)))
+    elif block == 'paused':
+        with r.conn:
+            r.conn.execute('UPDATE subscription SET enabled=0 WHERE id=?', (r.task['subscription_id'],))
+    elif block == 'unfinished':
+        r.engine.store.update_transfer(r.transfer['id'], state='transferring')
+    elif block == 'uncertain':
+        r.engine.store.set_fields(r.task['id'], failure_code='transfer_timeout')
+    else:
+        r.engine.delivery_maintenance_hold = True
+    assert r.engine.transfer_recovery.review(r.task['id']).status in {'blocked', 'reconcile'}
+    with pytest.raises(ValueError):
+        confirm(r)
+    r.client.list.assert_not_called()
+
+
+def test_recovery_record_and_transition_roll_back_together(recovery):
+    r = recovery
+    with r.conn:
+        r.conn.execute("""CREATE TRIGGER reject_recovery_event BEFORE INSERT ON pipeline_event
+                          BEGIN SELECT RAISE(ABORT, 'injected'); END""")
+    with pytest.raises(Exception, match='injected'):
+        confirm(r)
+    assert r.engine.store.get_task(r.task['id']) == r.task
+    assert not r.conn.execute('SELECT * FROM completed_transfer_recovery').fetchall()
+
+
+def test_source_is_revalidated_before_organizer_writes(recovery):
+    r = recovery
+    task = confirm(r)
+    r.client.list.return_value = []
+    with pytest.raises(ValueError, match='原文件'):
+        asyncio.run(verify_recovered_source(r.conn, task, r.client))
+    assert r.engine.store.get_task(task['id'])['state'] == 'pending_organize'
+
+
+def test_choose_source_and_timeout_have_actionable_review(recovery):
+    r = recovery
+    r.engine.store.set_fields(r.task['id'], failure_code='season_unknown')
+    assert r.engine.transfer_recovery.review(r.task['id']).status == 'choose_source'
+    r.engine.store.set_fields(r.task['id'], failure_code='transfer_timeout')
+    assert r.engine.transfer_recovery.review(r.task['id']).status == 'reconcile'
+    r.client.list.assert_not_called()
+
+
+def test_cancellation_during_provider_read_leaves_no_recovery_record(recovery):
+    r = recovery
+    r.client.list.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        confirm(r)
+    assert r.engine.store.get_task(r.task['id']) == r.task
+    assert not r.conn.execute('SELECT * FROM completed_transfer_recovery').fetchall()
+
+
+def test_offline_audit_does_not_mutate_or_contact_provider(recovery):
+    from tools.task_recovery_audit import audit
+    r = recovery
+    before = r.conn.total_changes
+    report = audit(r.conn)
+    assert report['readOnly'] and report['providerRequests'] == 0
+    assert report['counts'] == {'verify_source_then_resume': 1}
+    assert report['items'][0]['matchedFile']['id'] == r.source['id']
+    assert r.conn.total_changes == before
+    r.client.list.assert_not_called()
+
+
+def test_timeout_directory_check_does_not_settle_provider_submission(recovery):
+    r = recovery
+    r.engine.store.update_transfer(r.transfer['id'], state='failed', receive_phase='timed_out')
+    r.engine.store.set_fields(r.task['id'], failure_code='transfer_timeout')
+    before = r.conn.total_changes
+    report = asyncio.run(r.engine.transfer_recovery.inspect_remote(r.task['id']))
+    assert report.status == 'unconfirmed' and report.matched_file_id == r.source['id']
+    assert not report.provider_submission_confirmed
+    assert r.conn.total_changes == before
+    assert r.engine.store.get_task(r.task['id'])['state'] == 'failed'
+    assert r.engine.store.get_transfer(r.transfer['id'])['receive_phase'] == 'timed_out'
+
+
+def test_remote_check_stops_before_expanding_large_tree(recovery):
+    r = recovery
+    r.client.list.return_value = [CloudFile(str(i), str(i), r.context.transfer_target_dir+'/'+str(i), 0, True) for i in range(40)]
+    report = asyncio.run(r.engine.transfer_recovery.inspect_remote(r.task['id']))
+    assert report.status == 'incomplete' and report.truncated
+    assert r.client.list.await_count == 1
+    assert not r.conn.execute('SELECT * FROM completed_transfer_recovery').fetchall()
+
+
+def test_directory_bound_stops_provider_pagination(recovery, monkeypatch):
+    from app.services.pan115 import Pan115Client
+    client = Pan115Client('bounded-recovery', 'fixture', {})
+    monkeypatch.setattr(client, 'get_dir_id', AsyncMock(return_value='root'))
+    offsets = []
+    class Response:
+        def __init__(self, start): self.start = start
+        def json(self):
+            return {'state': True, 'count': 5000, 'data': [
+                {'fid': str(i), 'n': f'{i}.mkv', 's': 1, 'pc': str(i)}
+                for i in range(self.start, self.start+1000)
+            ]}
+    async def request(*args, **kwargs):
+        start = int(kwargs['params']['offset']);offsets.append(start)
+        return Response(start)
+    monkeypatch.setattr(client, '_request', request)
+    items = asyncio.run(client.list('/source', strict=True, max_items=1001))
+    assert len(items) == 1001 and offsets == [0, 1000]
+
+
+def test_remote_check_counts_directories_in_enumeration_budget(recovery):
+    r = recovery
+    root = r.context.transfer_target_dir
+    directory = CloudFile('dir', 'dir', root+'/dir', 0, True)
+    video = CloudFile('video', 'video.mkv', root+'/video.mkv', 1, False, 'pc')
+    r.client.list.return_value = [directory] + [video] * 20000
+    report = asyncio.run(r.engine.transfer_recovery.inspect_remote(r.task['id']))
+    assert report.status == 'incomplete' and report.truncated
+    assert report.file_count == 19999 and r.client.list.await_count == 1
+
+
+def test_http_contract_versions_and_old_client_payload(recovery):
+    r = recovery
+    app = FastAPI()
+    app.include_router(create_router(SimpleNamespace(api_pipeline=r.engine)), prefix='/api/v1')
+    with TestClient(app) as client:
+        path = f'/api/v1/tasks/{r.task["id"]}'
+        review = client.get(path + '/transfer-files')
+        assert review.status_code == 200
+        data = review.json()
+        assert data['recovery']['status'] == 'ready'
+        assert data['recovery']['suggestedFileId'] == r.source['id']
+        assert data['recovery']['taskVersion'] == r.task['updated_at']
+        denied = client.post(path + '/confirm-file', json={'fileId': r.source['id'], 'taskVersion': 'stale'})
+        assert denied.status_code == 409
+        assert r.client.list.await_count == 0
+        # Existing clients may omit versions; the server still freezes and
+        # compares both snapshots around the fresh provider read.
+        resumed = client.post(path + '/confirm-file', json={'fileId': r.source['id']})
+        assert resumed.status_code == 200 and resumed.json()['state'] == 'pending_organize'

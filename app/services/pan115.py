@@ -814,6 +814,7 @@ class Pan115Client:
 
     async def list(
         self, path: str, *, strict: bool = False, fresh: bool = False,
+        max_items: int | None = None,
     ) -> List[CloudFile]:
         """List one directory, following 115's pagination to the last page.
 
@@ -822,7 +823,11 @@ class Pan115Client:
         "this directory is empty" apart from "this listing did not come back".
         `fresh` still uses the account coordinator, but neither the path lookup
         nor any listing page may reuse a cached or older in-flight response.
+        `max_items` stops row enumeration and pagination at the requested bound;
+        callers needing completeness request one extra row to detect truncation.
         """
+        if max_items is not None and (type(max_items) is not int or max_items < 1):
+            raise ValueError("目录读取上限须为正整数")
         headers = self._browser_headers()
         clean_p = (path or "").replace("/根目录", "").strip()
         if not clean_p.startswith("/") and clean_p != "":
@@ -945,6 +950,8 @@ class Pan115Client:
                     pickcode=pickcode or "",
                     parent_id=cid,
                 ))
+                if max_items is not None and len(files) >= max_items:
+                    return files
 
             offset += len(rows)
             total = int(r.get("count") or 0)

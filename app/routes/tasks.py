@@ -1,10 +1,16 @@
 from typing import Any, List, Optional
+from dataclasses import asdict
 
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
 
 from app.api_utils import redacted_http_error, to_camel
-from app.contracts.api_responses import TaskResponse
+from app.contracts.api_responses import TaskResponse, TransferFilePage
+from app.services.pan115 import Pan115DirectoryError
+from app.services.pan115_guard import (
+    Pan115CircuitOpenError, Pan115CredentialError, Pan115PermanentError,
+    Pan115RiskError, Pan115TransientError,
+)
 
 
 class SelectCandidate(BaseModel):
@@ -14,6 +20,8 @@ class SelectCandidate(BaseModel):
 
 class ConfirmTransferFile(BaseModel):
     fileId: str
+    taskVersion: str | None = None
+    transferVersion: str | None = None
 
 
 class BatchTaskCommand(BaseModel):
@@ -94,13 +102,30 @@ def create_router(services: Any) -> APIRouter:
             "candidates": to_camel(services.api_pipeline.store.candidates(task_id)),
         }
 
-    @router.get("/tasks/{task_id}/transfer-files")
-    async def transfer_files(task_id: str):
+    @router.get("/tasks/{task_id}/transfer-files", response_model=TransferFilePage, response_model_exclude_unset=True)
+    async def transfer_files(task_id: str, verify: bool = False):
         """本次转存回来的视频文件，供人指认哪一个是这一集。"""
         try:
-            return {"files": services.api_pipeline.unmatched_transfer_files(task_id)}
+            result = {
+                "files": services.api_pipeline.unmatched_transfer_files(task_id),
+                "recovery": to_camel(asdict(services.api_pipeline.transfer_recovery.review(task_id))),
+            }
+            if verify:
+                result['remoteCheck'] = to_camel(asdict(await services.api_pipeline.transfer_recovery.inspect_remote(task_id)))
+            return result
         except KeyError:
             raise HTTPException(404, "任务不存在") from None
+        except ValueError as exc:
+            raise redacted_http_error(409, exc) from None
+        except Pan115CircuitOpenError as exc:
+            raise HTTPException(503, "115 请求保护中，请稍后重试",
+                                headers={"Retry-After": str(exc.retry_after)}) from None
+        except Pan115CredentialError:
+            raise HTTPException(409, "115 登录已失效，请在配置中心重新登录") from None
+        except (Pan115DirectoryError, Pan115PermanentError):
+            raise HTTPException(409, "无法核对原目录，请检查云盘目录与权限") from None
+        except (Pan115RiskError, Pan115TransientError):
+            raise HTTPException(503, "115 暂时无法核对原目录，请稍后重试") from None
 
     @router.post("/tasks/{task_id}/confirm-file")
     async def confirm_transfer_file(task_id: str, payload: ConfirmTransferFile):
@@ -111,13 +136,25 @@ def create_router(services: Any) -> APIRouter:
         """
         try:
             task = to_camel(
-                services.api_pipeline.confirm_transfer_file(task_id, payload.fileId)
+                await services.api_pipeline.transfer_recovery.confirm(
+                    task_id, payload.fileId,
+                    task_version=payload.taskVersion, transfer_version=payload.transferVersion,
+                )
             )
             return {**task, "jobId": f"media:{task_id}"}
         except KeyError:
             raise HTTPException(404, "任务不存在") from None
         except ValueError as exc:
             raise redacted_http_error(409, exc) from None
+        except Pan115CircuitOpenError as exc:
+            raise HTTPException(503, "115 请求保护中，请稍后重试",
+                                headers={"Retry-After": str(exc.retry_after)}) from None
+        except Pan115CredentialError:
+            raise HTTPException(409, "115 登录已失效，请在配置中心重新登录") from None
+        except (Pan115DirectoryError, Pan115PermanentError):
+            raise HTTPException(409, "无法核对原文件，请检查云盘目录与权限") from None
+        except (Pan115RiskError, Pan115TransientError):
+            raise HTTPException(503, "115 暂时无法核对原文件，请稍后重试") from None
 
     @router.post("/tasks/{task_id}/select-candidate")
     async def choose_candidate(task_id: str, payload: SelectCandidate):

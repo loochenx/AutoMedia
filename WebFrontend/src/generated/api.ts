@@ -1212,6 +1212,10 @@ export interface components {
         ConfirmTransferFile: {
             /** Fileid */
             fileId: string;
+            /** Taskversion */
+            taskVersion?: string | null;
+            /** Transferversion */
+            transferVersion?: string | null;
         };
         /** EpisodeAlias */
         EpisodeAlias: {
@@ -2226,6 +2230,77 @@ export interface components {
          * @enum {string}
          */
         TaskState: "pending_search" | "searching" | "waiting_resource" | "awaiting_selection" | "pending_transfer" | "transferring" | "pending_organize" | "organizing" | "pending_strm" | "generating_strm" | "pending_delivery" | "awaiting_delivery" | "completed" | "adopted" | "failed" | "cancelled";
+        /** TransferFilePage */
+        TransferFilePage: {
+            /** Files */
+            files: components["schemas"]["TransferredFile"][];
+            recovery: components["schemas"]["TransferRecoveryReview"];
+            remoteCheck?: components["schemas"]["TransferRemoteCheck"] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TransferRecoveryReview */
+        TransferRecoveryReview: {
+            /** Reason */
+            reason: string;
+            /** Reasoncode */
+            reasonCode: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "choose_file" | "choose_source" | "reconcile" | "blocked";
+            /** Suggestedfileid */
+            suggestedFileId?: string | null;
+            /** Taskid */
+            taskId: string;
+            /** Taskversion */
+            taskVersion: string;
+            /** Transferid */
+            transferId: string | null;
+            /** Transferversion */
+            transferVersion: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TransferRemoteCheck */
+        TransferRemoteCheck: {
+            /** Directorycount */
+            directoryCount: number;
+            /** Filecount */
+            fileCount: number;
+            /** Matchedfileid */
+            matchedFileId?: string | null;
+            /** Matchedfilename */
+            matchedFileName?: string | null;
+            /**
+             * Providersubmissionconfirmed
+             * @default false
+             */
+            providerSubmissionConfirmed?: boolean;
+            /** Reason */
+            reason: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "not_found" | "incomplete" | "unconfirmed" | "matched" | "unmatched";
+            /** Truncated */
+            truncated: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TransferredFile */
+        TransferredFile: {
+            /** Fileid */
+            fileId: string;
+            /** Name */
+            name: string;
+            /** Size */
+            size: number;
+        } & {
+            [key: string]: unknown;
+        };
         /** UpdateAccepted */
         UpdateAccepted: {
             /**
@@ -4514,7 +4589,9 @@ export interface operations {
     };
     transfer_files_api_v1_tasks__task_id__transfer_files_get: {
         parameters: {
-            query?: never;
+            query?: {
+                verify?: boolean;
+            };
             header?: never;
             path: {
                 task_id: string;
@@ -4529,7 +4606,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["TransferFilePage"];
                 };
             };
             /** @description Validation Error */

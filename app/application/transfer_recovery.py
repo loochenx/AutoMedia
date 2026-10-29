@@ -1,0 +1,302 @@
+"""Resume a completed receive without another provider submission."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from collections import deque
+from dataclasses import dataclass
+import json
+from pathlib import PurePosixPath
+import sqlite3
+from typing import Any, Protocol
+
+from app.application.pipeline_delivery_context import DeliveryContextError, FrozenDeliveryContext
+from app.domain import TaskState
+from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
+from app.services.organizer import VIDEO_EXTENSIONS
+from app.services.pan115 import CloudFile
+
+
+Row = dict[str, Any]
+
+
+class RecoveryDrive(Protocol):
+    async def list(self, path: str, *, strict: bool = False, fresh: bool = False,
+                   max_items: int | None = None) -> list[CloudFile]: ...
+
+
+@dataclass(frozen=True)
+class RecoveryReview:
+    task_id: str
+    task_version: str
+    transfer_id: str | None
+    transfer_version: str | None
+    status: str
+    reason: str
+    reason_code: str
+    suggested_file_id: str | None = None
+
+
+@dataclass(frozen=True)
+class RecoveryRemoteCheck:
+    status: str
+    reason: str
+    file_count: int
+    directory_count: int
+    truncated: bool
+    matched_file_id: str | None = None
+    matched_file_name: str | None = None
+    provider_submission_confirmed: bool = False
+
+
+def _proof(item: Row) -> Row:
+    path = item.get("path")
+    name = item.get("name")
+    if (
+        not isinstance(path, str) or not path.startswith("/")
+        or str(PurePosixPath(path)) != path or ".." in PurePosixPath(path).parts
+        or "\\" in path or "\x00" in path
+        or not isinstance(name, str) or PurePosixPath(path).name != name
+        or PurePosixPath(name).suffix.lower() not in VIDEO_EXTENSIONS
+        or not isinstance(item.get("id"), str) or not item["id"]
+        or type(item.get("size")) is not int or item["size"] <= 0
+        or not isinstance(item.get("pickcode"), str) or not item["pickcode"].strip()
+    ):
+        raise ValueError("原文件证据不完整，请重新核对转存结果")
+    return {key: item[key] for key in ("id", "name", "path", "size", "pickcode")}
+
+
+async def verify_source(client: RecoveryDrive, source: Row) -> None:
+    # This client belongs to the application's account coordinator. Never
+    # construct a second provider loop or use a cached listing as current proof.
+    try:
+        files = await client.list(str(PurePosixPath(source["path"]).parent), strict=True, fresh=True, max_items=20001)
+    except FileNotFoundError:
+        raise ValueError("原文件目录已不存在，请核对云盘结果") from None
+    if len(files) > 20000:
+        raise ValueError("原文件目录达到核对上限，请缩小范围后核对")
+    matching = [item for item in files if item.id == source["id"] and not item.is_directory]
+    if len(matching) != 1:
+        raise ValueError("原文件已不存在或位置发生变化，请核对云盘结果")
+    item = matching[0]
+    actual = {"id": item.id, "name": item.name, "path": item.path,
+              "size": item.size, "pickcode": item.pickcode}
+    if _proof(actual) != source:
+        raise ValueError("原文件内容或身份已变化，请重新核对")
+
+
+async def verify_recovered_source(conn: sqlite3.Connection, task: Row, client: RecoveryDrive) -> None:
+    """Check before the first organizer write; its own journal handles resumes."""
+    row = conn.execute("SELECT * FROM completed_transfer_recovery WHERE task_id=?", (task["id"],)).fetchone()
+    if row is None or task.get("organizer_intent_json"):
+        return
+    source = json.loads(row["source_json"])
+    if (
+        task.get("transfer_job_id") != row["transfer_id"]
+        or task.get("cloud_drive_id") != row["drive_id"]
+        or task.get("cloud_file_id") != source["id"]
+        or task.get("cloud_path") != source["path"]
+        or task.get("pickcode") != source["pickcode"]
+    ):
+        raise ValueError("恢复后的任务已变化，请核对原文件")
+    await verify_source(client, source)
+
+
+class CompletedTransferRecovery:
+    def __init__(
+        self, store: PipelineStore,
+        context: Callable[[Row], FrozenDeliveryContext],
+        select: Callable[[Row, Sequence[Row], Row | None], Row | None],
+        drive: Callable[[str], tuple[Row, RecoveryDrive]],
+    ):
+        self.store, self.conn = store, store.conn
+        self.context, self.select, self.drive = context, select, drive
+
+    def _state(self, task_id: str) -> tuple[Row, Row, FrozenDeliveryContext]:
+        task = self.store.get_task(task_id)
+        if task["state"] != "failed" or task.get("failure_code") != "file_not_matched":
+            raise ValueError("任务当前不在原转存文件恢复边界")
+        if task.get("delivery_hold_reason") or task.get("history_hidden_at"):
+            raise ValueError("任务已暂停或归档，请先核对后恢复")
+        lease = parse_iso(task.get("lease_until"))
+        if lease and lease > utcnow():
+            raise ValueError("任务正在处理，请稍后再试")
+        subscription = self.conn.execute(
+            "SELECT enabled,archived_at FROM subscription WHERE id=?", (task["subscription_id"],),
+        ).fetchone()
+        if subscription is None or not subscription["enabled"] or subscription["archived_at"]:
+            raise ValueError("订阅已暂停或归档，请先恢复订阅")
+        context = self.context(task)
+        if not task.get("transfer_job_id"):
+            raise ValueError("没有原转存结果可以恢复")
+        transfer = self.store.get_transfer(task["transfer_job_id"])
+        if transfer["state"] != "completed" or transfer.get("receive_phase") != "completed":
+            raise ValueError("原转存结果尚未确认完成，不能恢复")
+        if transfer["drive_id"] != context.drive_id or transfer["target_dir"] != context.transfer_target_dir:
+            raise ValueError("原转存账号或目标目录与冻结配置不一致")
+        if task.get("cloud_drive_id") not in {None, context.drive_id}:
+            raise ValueError("任务云盘来源已变化")
+        if not task.get("delivery_reservation_id"):
+            raise ValueError("缺少原转存预留证据，请先核对")
+        if task.get("delivery_reservation_id"):
+            reservation = self.conn.execute(
+                """SELECT r.*,c.state AS claim_state,c.updated_at AS claim_updated_at FROM delivery_reservation r
+                   JOIN delivery_reservation_claim c ON c.reservation_id=r.id AND c.task_id=?
+                   WHERE r.id=?""", (task_id, task["delivery_reservation_id"]),
+            ).fetchone()
+            if (reservation is None or reservation["phase"] != "completed"
+                    or reservation["claim_state"] != "active"
+                    or reservation["transfer_job_id"] != transfer["id"]
+                    or reservation["drive_id"] != context.drive_id
+                    or reservation["root_id"] != context.root_id
+                    or reservation["binding_version"] != context.binding_version):
+                raise ValueError("原转存预留未完成或归属不一致，请先核对")
+            reservation_lease = parse_iso(reservation["lease_until"])
+            if reservation_lease and reservation_lease > utcnow():
+                raise ValueError("转存预留仍在处理，请稍后再试")
+            task["_recovery_reservation_version"] = (
+                reservation["updated_at"], reservation["attempt_generation"],
+                reservation["owner_task_id"], reservation["claim_updated_at"],
+            )
+        return task, transfer, context
+
+    def review(self, task_id: str) -> RecoveryReview:
+        task = self.store.get_task(task_id)
+        common = (task_id, task["updated_at"], task.get("transfer_job_id"), None)
+        if task.get("failure_code") == "season_unknown":
+            return RecoveryReview(*common, "choose_source", "季号或作品证据不足，请选择正确来源", "season_unknown")
+        if task.get("failure_code") == "transfer_timeout":
+            return RecoveryReview(*common, "reconcile", "先核对原下载与目标目录，不要重复提交转存", "transfer_timeout")
+        try:
+            task, transfer, _ = self._state(task_id)
+            chosen = self.select(task, transfer.get("discovered_files") or [], transfer)
+            common = (task_id, task["updated_at"], transfer["id"], transfer["updated_at"])
+            if chosen is None:
+                return RecoveryReview(*common, "choose_file", "请指认原转存中对应本集的文件", "file_ambiguous")
+            _proof(chosen)
+            return RecoveryReview(*common, "ready", "可复用原转存文件；恢复前会重新核对文件", "matched", chosen["id"])
+        except (ValueError, KeyError) as exc:
+            code = exc.code if isinstance(exc, DeliveryContextError) else "recovery_blocked"
+            reason = "冻结目录、账号或密钥已变化，请先核对" if isinstance(exc, DeliveryContextError) else str(exc)
+            return RecoveryReview(*common, "blocked", reason, code)
+
+    async def inspect_remote(self, task_id: str) -> RecoveryRemoteCheck:
+        """Bounded read only: finding a file cannot settle an uncertain submit."""
+        task = self.store.get_task(task_id)
+        if task['state'] != 'failed' or task.get('failure_stage') != 'transfer' or not task.get('transfer_job_id'):
+            raise ValueError('当前任务没有可核对的失败转存')
+        context = self.context(task)
+        transfer = self.store.get_transfer(task['transfer_job_id'])
+        if transfer['drive_id'] != context.drive_id or transfer['target_dir'] != context.transfer_target_dir:
+            raise ValueError('原转存账号或目标目录与冻结配置不一致')
+        _, client = self.drive(context.drive_id)
+        root = context.transfer_target_dir
+        queue = deque([root])
+        seen: set[str] = set()
+        files: list[Row] = []
+        examined = 0
+        truncated = False
+        while queue and len(seen) < 20 and not truncated:
+            path = queue.popleft()
+            if path in seen:
+                continue
+            seen.add(path)
+            try:
+                listed = await client.list(path, strict=True, fresh=True, max_items=20001-examined)
+            except FileNotFoundError:
+                if path == root:
+                    return RecoveryRemoteCheck('not_found', '原转存目录已不存在，需要核对下载记录', 0, len(seen), False)
+                raise ValueError('核对期间原目录发生变化，请重新核对') from None
+            for item in listed:
+                # Directories consume the same enumeration budget as files.
+                # Otherwise a bounded provider page could silently omit files
+                # while the caller reports a complete result.
+                if examined >= 20000:
+                    truncated = True
+                    break
+                examined += 1
+                if (not item.path.startswith(root.rstrip('/') + '/')
+                        or str(PurePosixPath(item.path)) != item.path or '..' in PurePosixPath(item.path).parts):
+                    raise ValueError('云盘返回了不在原转存目录中的文件')
+                if item.is_directory:
+                    if len(seen) + len(queue) >= 20:
+                        truncated = True
+                        break
+                    queue.append(item.path)
+                else:
+                    files.append({'id': item.id, 'name': item.name, 'path': item.path,
+                                  'size': item.size, 'pickcode': item.pickcode})
+        truncated = truncated or bool(queue)
+        if (self.store.get_task(task_id)['updated_at'] != task['updated_at']
+                or self.store.get_transfer(transfer['id'])['updated_at'] != transfer['updated_at']
+                or self.context(self.store.get_task(task_id)) != context):
+            raise ValueError('核对期间任务、转存或配置已变化，请重新核对')
+        chosen = self.select(task, files, transfer)
+        confirmed = transfer['state'] == transfer.get('receive_phase') == 'completed'
+        if truncated:
+            status, reason = 'incomplete', '目录达到核对上限，结果不完整，不能据此恢复'
+        elif not confirmed:
+            status, reason = 'unconfirmed', '已核对目录；原远端提交结果仍需核实，不会重新提交转存'
+        elif chosen:
+            status, reason = 'matched', '已找到匹配文件；恢复时仍会复核具体文件及任务版本'
+        else:
+            status, reason = 'unmatched', '当前目录没有唯一匹配文件，请核对文件或来源'
+        return RecoveryRemoteCheck(status, reason, len(files), len(seen), truncated,
+                                   chosen['id'] if chosen else None, chosen['name'] if chosen else None, confirmed)
+
+    async def confirm(self, task_id: str, file_id: str, *, task_version: str | None = None,
+                      transfer_version: str | None = None) -> Row:
+        existing = self.conn.execute("SELECT * FROM completed_transfer_recovery WHERE task_id=?", (task_id,)).fetchone()
+        current = self.store.get_task(task_id)
+        if (existing is not None and task_version == existing["task_version"]
+                and transfer_version == existing["transfer_version"] and file_id == existing["file_id"]
+                and current["state"] in {"pending_organize", "organizing", "pending_strm", "generating_strm",
+                                         "pending_delivery", "awaiting_delivery", "completed"}
+                and current.get("transfer_job_id") == existing["transfer_id"]
+                and not current.get("delivery_hold_reason")):
+            return current
+        task, transfer, context = self._state(task_id)
+        if ((task_version is not None and task_version != task["updated_at"])
+                or (transfer_version is not None and transfer_version != transfer["updated_at"])):
+            raise ValueError("任务或转存结果已变化，请刷新后重新核对")
+        matches = [item for item in transfer.get("discovered_files") or [] if item.get("id") == file_id]
+        if len(matches) != 1:
+            raise ValueError("这个文件不在本次转存的唯一文件清单里")
+        source = _proof(matches[0])
+        if not source["path"].startswith(context.transfer_target_dir.rstrip("/") + "/"):
+            raise ValueError("原文件不在冻结的转存目录内")
+        _, client = self.drive(context.drive_id)
+        await verify_source(client, source)
+        if self.conn.in_transaction:
+            raise RuntimeError("transfer_recovery_requires_idle_connection")
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            latest, latest_transfer, latest_context = self._state(task_id)
+            if (latest["updated_at"] != task["updated_at"] or latest_transfer["updated_at"] != transfer["updated_at"]
+                    or latest_context != context
+                    or latest.get("_recovery_reservation_version") != task.get("_recovery_reservation_version")
+                    or [item for item in latest_transfer.get("discovered_files") or [] if item.get("id") == file_id] != matches):
+                raise ValueError("核对期间任务、转存或配置已变化，请刷新")
+            used = self.conn.execute(
+                """SELECT id FROM pipeline_task WHERE id<>? AND cloud_drive_id=?
+                   AND COALESCE(transferred_cloud_file_id,cloud_file_id)=? LIMIT 1""",
+                (task_id, context.drive_id, file_id),
+            ).fetchone()
+            if used:
+                raise ValueError("原文件已关联其他任务，请核对媒体身份")
+            try:
+                self.conn.execute(
+                    """INSERT INTO completed_transfer_recovery
+                       (task_id,task_version,transfer_id,transfer_version,drive_id,file_id,source_json,created_at)
+                       VALUES (?,?,?,?,?,?,?,?)""",
+                    (task_id, task["updated_at"], transfer["id"], transfer["updated_at"], context.drive_id,
+                     file_id, json.dumps(source, sort_keys=True), iso()),
+                )
+            except sqlite3.IntegrityError:
+                raise ValueError("该任务或原文件已有恢复记录，请重新核对") from None
+            return self.store.transition(
+                task_id, TaskState.PENDING_ORGANIZE, "transfer", "已核对原转存文件，继续整理交付",
+                {"cloud_drive_id": context.drive_id, "cloud_file_id": file_id,
+                 "cloud_path": source["path"], "pickcode": source["pickcode"], "attempt_count": 0},
+                utcnow(), commit=False,
+            )

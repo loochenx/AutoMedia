@@ -60,6 +60,40 @@ class TaskResponse(TaskStatus):
     failureDetail: str | None = None
 
 
+class TransferredFile(TransportModel):
+    fileId: str
+    name: str
+    size: int
+
+
+class TransferRecoveryReview(TransportModel):
+    taskId: str
+    taskVersion: str
+    transferId: str | None
+    transferVersion: str | None
+    status: Literal["ready", "choose_file", "choose_source", "reconcile", "blocked"]
+    reason: str
+    reasonCode: str
+    suggestedFileId: str | None = None
+
+
+class TransferRemoteCheck(TransportModel):
+    status: Literal["not_found", "incomplete", "unconfirmed", "matched", "unmatched"]
+    reason: str
+    fileCount: int
+    directoryCount: int
+    truncated: bool
+    matchedFileId: str | None = None
+    matchedFileName: str | None = None
+    providerSubmissionConfirmed: bool = False
+
+
+class TransferFilePage(TransportModel):
+    files: list[TransferredFile]
+    recovery: TransferRecoveryReview
+    remoteCheck: TransferRemoteCheck | None = None
+
+
 class JobProgress(TransportModel):
     type: Literal["none", "count", "steps", "indeterminate"]
     current: int

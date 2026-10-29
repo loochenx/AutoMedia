@@ -190,7 +190,10 @@ describe("订阅详情的分集定位", () => {
     };
     const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
       if (String(input).includes("/transfer-files")) {
-        return response({ files: [
+        return response({ recovery: {
+          taskVersion: "task-v1", transferVersion: "transfer-v1", status: "ready",
+          reason: "可复用原转存文件；恢复前会重新核对文件", suggestedFileId: "f2",
+        }, files: [
           { fileId: "f2", name: "一念永恒.S03E02.mkv", size: 900 },
           { fileId: "f1", name: "一念永恒.S03E01.mkv", size: 300 },
         ] });
@@ -214,7 +217,27 @@ describe("订阅详情的分集定位", () => {
     await screen.findByText("已指认文件，正在整理入库");
     const confirmed = fetchMock.mock.calls.find(([input]) => String(input).includes("/confirm-file"));
     expect(confirmed?.[0]).toContain("/api/v1/tasks/task-9/confirm-file");
-    expect(JSON.parse(String(confirmed?.[1]?.body))).toEqual({ fileId: "f2" });
+    expect(JSON.parse(String(confirmed?.[1]?.body))).toEqual({ fileId: "f2", taskVersion: "task-v1", transferVersion: "transfer-v1" });
+  });
+
+  it("超时任务只能核对原目录，不会因此重新提交转存", async () => {
+    const pending = { ...detail, episodes: [{
+      season: 2, episode: 9, status: "failed", taskId: "task-9", canRetry: false,
+      canConfirmFile: false, failure: { code: "transfer_timeout", message: "原下载结果待核实" },
+    }] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/transfer-files?verify=true")) return response({
+        files: [], recovery: { status: "reconcile", reason: "核对原结果" },
+        remoteCheck: { directoryCount: 2, fileCount: 3, reason: "原远端提交结果仍需核实", providerSubmissionConfirmed: false },
+      });
+      return response(pending);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderPage("/subscriptions/sub-1");
+    fireEvent.click(await screen.findByRole("button", { name: "核对原文件" }));
+    expect(await screen.findByText("原远端提交结果仍需核实")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "就是这个" })).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/confirm-file"))).toBe(false);
   });
 
   it("剧集映射把每条对照挂在算出它的那个 TMDB 条目底下", async () => {

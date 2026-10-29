@@ -14,6 +14,7 @@ from app.application.organizer_evidence import (
     validate_intent as validate_organizer_intent,
 )
 from app.application.pipeline_delivery_context import DeliveryContextError, FrozenDeliveryContext
+from app.application.transfer_recovery import verify_recovered_source
 from app.domain import TaskState
 from app.pipeline_store import PipelineStore, utcnow
 from app.services.local_media import LocalMediaWrites
@@ -64,6 +65,7 @@ class OrganizeStage:
         self, task: Dict[str, Any], client: Any, *, defer_move: bool
     ) -> Dict[str, Any]:
         context = self.dependencies.delivery_context(task)
+        await verify_recovered_source(self.store.conn, task, client)
         task = self.store.transition(
             task["id"], TaskState.ORGANIZING, "organize", "开始整理本任务文件"
         )
