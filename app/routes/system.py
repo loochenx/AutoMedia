@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from app.api_utils import to_camel
 from app.services.strm_orphans import delete_orphans
 from app.services.local_media import LocalMediaWrites
-from app.job_center.filesystem_work import filesystem_work
+from app.file_work import filesystem_work
 
 
 class MetadataRebuild(BaseModel):

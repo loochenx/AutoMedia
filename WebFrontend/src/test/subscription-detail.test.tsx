@@ -220,6 +220,25 @@ describe("订阅详情的分集定位", () => {
     expect(JSON.parse(String(confirmed?.[1]?.body))).toEqual({ fileId: "f2", taskVersion: "task-v1", transferVersion: "transfer-v1" });
   });
 
+  it("库存已有原文件时核验收编，携带资产版本且不再整理", async () => {
+    const existing = { ...detail, episodes: [{season: 2, episode: 9, status: "failed", taskId: "task-9", canConfirmFile: true}] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (String(input).includes("/transfer-files")) return response({files: [], recovery: {
+        status: "adopt_existing", reason: "库存已有对应文件", taskVersion: "task-v1", transferVersion: "transfer-v1",
+        suggestedFileId: "original-file", localAssetId: "asset-original", localAssetVersionId: "version-original",
+      }});
+      return response(existing);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderPage("/subscriptions/sub-1");
+    fireEvent.click(await screen.findByRole("button", { name: "指认文件" }));
+    fireEvent.click(await screen.findByRole("button", { name: "核验并收编已有文件" }));
+    await screen.findByText("已核验已有文件，任务已收编");
+    const adopted = fetchMock.mock.calls.find(([input]) => String(input).includes("/adopt-existing"));
+    expect(JSON.parse(String(adopted?.[1]?.body))).toEqual({fileId: "original-file", taskVersion: "task-v1", transferVersion: "transfer-v1", assetId: "asset-original", assetVersionId: "version-original"});
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/confirm-file"))).toBe(false);
+  });
+
   it("超时任务只能核对原目录，不会因此重新提交转存", async () => {
     const pending = { ...detail, episodes: [{
       season: 2, episode: 9, status: "failed", taskId: "task-9", canRetry: false,

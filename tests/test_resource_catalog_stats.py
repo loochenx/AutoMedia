@@ -1,0 +1,179 @@
+"""Statistics use narrow rows while retaining detailed health semantics."""
+
+from collections import Counter
+import asyncio
+import threading
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from app.resource_catalog import ResourceCatalog
+from app.pipeline_store import PipelineStore
+from app.services.resource_health import health_is_current, resource_link_state
+from app.resource_catalog_stats import ResourceCatalogStats
+from test_resource_catalog import database
+
+
+@pytest.mark.parametrize(
+    "states,expected",
+    [
+        ([], "unchecked"),
+        (["bad", "bad"], "bad"),
+        (["bad", "locked"], "locked"),
+        (["uncertain", "bad"], "uncertain"),
+        (["unsupported"], "unsupported"),
+        (["not_applicable"], "unsupported"),
+        (["locked", "ok"], "ok"),
+    ],
+)
+def test_health_priority_matches_existing_resource_contract(states, expected):
+    values = dict(permanent=False, suspected=False, active_count=2, active_states=states)
+    assert resource_link_state("share", **values) == expected
+    assert resource_link_state("share", **{**values, "active_count": 0}) == "no_active_source"
+    assert resource_link_state("share", **{**values, "suspected": True}) == "suspected_invalid"
+    assert (
+        resource_link_state("share", **{**values, "suspected": True, "permanent": True})
+        == "permanent_invalid"
+    )
+    assert resource_link_state("magnet", **{**values, "permanent": True}) == "not_applicable"
+
+
+def test_expiry_preserves_offsets_naive_and_invalid_values():
+    now = datetime(2026, 10, 29, 12, tzinfo=timezone.utc)
+    for value in [
+        None,
+        "",
+        "2026-10-29T21:00:00+08:00",
+        "2026-10-29T13:00:00",
+        "20261029T130000+00:00",
+    ]:
+        assert health_is_current(value, now)
+    for value in ["invalid", "2026-10-29T12:00:00Z", "2026-10-29T19:00:00+08:00"]:
+        assert not health_is_current(value, now)
+
+
+def test_streaming_summary_equals_detail_states_without_reading_details(tmp_path, monkeypatch):
+    conn = database(tmp_path)
+    catalog = ResourceCatalog(conn)
+    ids = []
+    for index in range(14):
+        rid, oid = catalog.ingest(
+            "telegram" if index % 2 else "pansou",
+            "测试资源" + str(index),
+            "https://115.com/s/stat-" + str(index),
+            source_key="source-" + str(index),
+        )
+        ids.append((rid, oid))
+    now = datetime.now(timezone.utc)
+    for index, (rid, oid) in enumerate(ids):
+        with conn:
+            if index % 7 == 0:
+                conn.execute(
+                    "UPDATE resource_item SET permanent_state='verified',last_recheck_result='restored' WHERE id=?",
+                    (rid,),
+                )
+            if index % 7 == 1:
+                conn.execute(
+                    "UPDATE resource_item SET suspected_state='receive_failed' WHERE id=?", (rid,)
+                )
+            if index % 7 == 2:
+                conn.execute("UPDATE resource_origin SET enabled=0 WHERE id=?", (oid,))
+            if index % 7 == 3:
+                conn.execute(
+                    "UPDATE resource_origin SET stale_at=? WHERE id=?",
+                    ((now - timedelta(days=1)).isoformat(), oid),
+                )
+            if index % 7 >= 4:
+                # The normal health writer keeps all required fields valid.
+                url = conn.execute(
+                    "SELECT share_url FROM resource_item WHERE id=?", (rid,)
+                ).fetchone()[0]
+                PipelineStore(conn).cache_link_health(
+                    [
+                        {
+                            "url": url,
+                            "ok": index % 2 == 0,
+                            "state": "ok" if index % 2 == 0 else "bad",
+                            "summary": "fixture",
+                        }
+                    ]
+                )
+    # Retain legacy protocol inference when the stored type is empty.
+    rid, _ = catalog.ingest(
+        "telegram", "磁力资源", "magnet:?xt=urn:btih:" + "a" * 40, source_key="magnet"
+    )
+    with conn:
+        conn.execute("UPDATE resource_item SET transfer_type='' WHERE id=?", (rid,))
+    items = [catalog._resource_public(dict(r)) for r in conn.execute("SELECT * FROM resource_item")]
+    expected_states = dict(Counter(item["linkState"] for item in items))
+    expected_types = dict(Counter(item["transferType"] for item in items))
+    monkeypatch.setattr(
+        catalog,
+        "_origin_rows_for",
+        lambda *_: pytest.fail("statistics materialized origin details"),
+    )
+    monkeypatch.setattr(
+        catalog,
+        "_resource_public",
+        lambda *_args, **_kwargs: pytest.fail("statistics materialized resource details"),
+    )
+    statements = []
+    before = conn.total_changes
+    conn.set_trace_callback(statements.append)
+    try:
+        result = catalog.stats()
+    finally:
+        conn.set_trace_callback(None)
+    assert result["states"] == expected_states and result["transferTypeCounts"] == expected_types
+    assert result["resourceCount"] == len(items) and result["restoredCount"] == 2
+    assert conn.total_changes == before
+    assert len(statements) == 5
+    assert not any("telegram_resource_occurrence" in sql or "origin.*" in sql for sql in statements)
+
+
+def test_empty_catalog_keeps_empty_counts_and_null_times(tmp_path):
+    catalog = ResourceCatalog(database(tmp_path))
+    result = catalog.stats()
+    assert result["resourceCount"] == result["fetchQueueDepth"] == 0
+    assert result["states"] == result["transferTypeCounts"] == result["origins"] == {}
+    assert (
+        result["latestResourceAt"]
+        is result["latestResourceProvider"]
+        is result["latestTelegramSyncAt"]
+        is None
+    )
+
+
+def test_http_statistics_own_a_thread_connection_and_drain_on_cancel(tmp_path, monkeypatch):
+    catalog = ResourceCatalog(database(tmp_path))
+    started, release, closed = threading.Event(), threading.Event(), threading.Event()
+    main_thread = threading.get_ident()
+    original = ResourceCatalogStats.snapshot
+
+    def delayed(statistics):
+        assert statistics.conn is not catalog.conn
+        assert threading.get_ident() != main_thread
+        assert statistics.conn.in_transaction
+        started.set()
+        release.wait(timeout=5)
+        try:
+            return original(statistics)
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(ResourceCatalogStats, "snapshot", delayed)
+
+    async def run():
+        task = asyncio.create_task(catalog.stats_async())
+        while not started.is_set():
+            await asyncio.sleep(0.001)
+        task.cancel()
+        await asyncio.sleep(0.01)
+        assert not task.done() and not closed.is_set()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert closed.is_set()
+        assert not catalog.conn.in_transaction
+
+    asyncio.run(run())

@@ -17,10 +17,11 @@ import time
 from pathlib import Path
 from typing import Callable
 
-SERVICES = ("mediaauto", "mediaauto-drivemby-agent", "mediaauto-drivemby-size-relay", "pansou-app")
+SERVICES = ("mediaauto", "mediaauto-drivemby-agent", "mediaauto-drivemby-size-relay", "pansou-app", "mediaauto-update-controller")
 PATHS = (
-    "/api/v1/library?limit=20", "/api/v1/jobs/summary",
+    "/api/v1/dashboard", "/api/v1/library?limit=20", "/api/v1/jobs/summary",
     "/api/v1/subscriptions", "/api/v1/assets/overview",
+    "/api/v1/resources/stats",
 )
 INNER = r'''
 import hashlib, http.cookiejar, json, os, statistics, sys, time, urllib.request, urllib.error

@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.config import AppPaths
 from app.db import Database
-from app.job_center.filesystem_work import filesystem_work
+from app.file_work import filesystem_work
 from app.services.filesystem_catalog.reader import CatalogReadError
 from app.services.strm import reset_signing_key_cache
 from app.services.strm_plan import bounded_strm_files

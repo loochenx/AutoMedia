@@ -11,6 +11,7 @@ import sqlite3
 from typing import Any, Protocol
 
 from app.application.pipeline_delivery_context import DeliveryContextError, FrozenDeliveryContext
+from app.application.completed_transfer_adoption import CompletedTransferAdoption
 from app.domain import TaskState
 from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
 from app.services.organizer import VIDEO_EXTENSIONS
@@ -35,6 +36,8 @@ class RecoveryReview:
     reason: str
     reason_code: str
     suggested_file_id: str | None = None
+    local_asset_id: str | None = None
+    local_asset_version_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -112,6 +115,10 @@ class CompletedTransferRecovery:
         self.store, self.conn = store, store.conn
         self.context, self.select, self.drive = context, select, drive
 
+    @property
+    def local_adoption(self) -> CompletedTransferAdoption:
+        return CompletedTransferAdoption(self.store,self._state,_proof)
+
     def _state(self, task_id: str) -> tuple[Row, Row, FrozenDeliveryContext]:
         task = self.store.get_task(task_id)
         if task["state"] != "failed" or task.get("failure_code") != "file_not_matched":
@@ -168,12 +175,17 @@ class CompletedTransferRecovery:
         if task.get("failure_code") == "transfer_timeout":
             return RecoveryReview(*common, "reconcile", "先核对原下载与目标目录，不要重复提交转存", "transfer_timeout")
         try:
-            task, transfer, _ = self._state(task_id)
+            task, transfer, context = self._state(task_id)
             chosen = self.select(task, transfer.get("discovered_files") or [], transfer)
             common = (task_id, task["updated_at"], transfer["id"], transfer["updated_at"])
             if chosen is None:
                 return RecoveryReview(*common, "choose_file", "请指认原转存中对应本集的文件", "file_ambiguous")
             _proof(chosen)
+            candidate = self.local_adoption.candidate(task,context)
+            if candidate is not None:
+                return RecoveryReview(*common,'adopt_existing',
+                    '库存已有对应文件，可核验原转存身份并收编，不再移动或交付文件','local_asset_present',
+                    chosen['id'],candidate['asset_id'],candidate['asset_version_id'])
             return RecoveryReview(*common, "ready", "可复用原转存文件；恢复前会重新核对文件", "matched", chosen["id"])
         except (ValueError, KeyError) as exc:
             code = exc.code if isinstance(exc, DeliveryContextError) else "recovery_blocked"

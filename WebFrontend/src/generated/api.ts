@@ -987,6 +987,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{task_id}/adopt-existing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Adopt Existing */
+        post: operations["adopt_existing_api_v1_tasks__task_id__adopt_existing_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{task_id}/cancel": {
         parameters: {
             query?: never;
@@ -1136,6 +1153,19 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AdoptExistingFile */
+        AdoptExistingFile: {
+            /** Assetid */
+            assetId: string;
+            /** Assetversionid */
+            assetVersionId: string;
+            /** Fileid */
+            fileId: string;
+            /** Taskversion */
+            taskVersion: string;
+            /** Transferversion */
+            transferVersion: string;
+        };
         /** AliasGroupChoice */
         AliasGroupChoice: {
             /** Groupid */
@@ -2241,6 +2271,10 @@ export interface components {
         };
         /** TransferRecoveryReview */
         TransferRecoveryReview: {
+            /** Localassetid */
+            localAssetId?: string | null;
+            /** Localassetversionid */
+            localAssetVersionId?: string | null;
             /** Reason */
             reason: string;
             /** Reasoncode */
@@ -2249,7 +2283,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "ready" | "choose_file" | "choose_source" | "reconcile" | "blocked";
+            status: "ready" | "choose_file" | "choose_source" | "reconcile" | "blocked" | "adopt_existing";
             /** Suggestedfileid */
             suggestedFileId?: string | null;
             /** Taskid */
@@ -4349,6 +4383,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    adopt_existing_api_v1_tasks__task_id__adopt_existing_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdoptExistingFile"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

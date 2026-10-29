@@ -404,9 +404,9 @@ export function SubscriptionDetailPage() {
             taskId={candidateTaskId}
             verify={params.get("action") === "check-transfer"}
             onDone={refresh}
-            onConfirmed={() => {
+            onConfirmed={(adopted) => {
               closeCandidates();
-              action.report({ tone: "success", message: "已指认文件，正在整理入库" });
+              action.report({ tone: "success", message: adopted ? "已核验已有文件，任务已收编" : "已指认文件，正在整理入库" });
             }}
           />
         </Dialog>
@@ -625,7 +625,7 @@ function TransferFilePicker({
   taskId: string;
   verify?: boolean;
   onDone: () => Promise<void>;
-  onConfirmed: () => void;
+  onConfirmed: (adopted?: boolean) => void;
 }) {
   const files = useQuery({
     queryKey: ["transfer-files", taskId, verify],
@@ -645,6 +645,24 @@ function TransferFilePicker({
       {remote && <p>已核对 {remote.directoryCount} 个目录、{remote.fileCount} 个文件。</p>}
       {remote?.matchedFileName && <p>候选文件：{remote.matchedFileName}</p>}
       <p>本次仅核对原目录，不会重新提交转存。</p>
+    </section>;
+  }
+  if (recovery?.status === "adopt_existing") {
+    return <section>
+      <p>{recovery.reason}</p>
+      <button className="primary" disabled={action.busy} onClick={() => void (async () => {
+        const outcome = await action.run(async () => {
+          await post(`/api/v1/tasks/${taskId}/adopt-existing`, {
+            fileId: recovery.suggestedFileId, taskVersion: recovery.taskVersion,
+            transferVersion: recovery.transferVersion, assetId: recovery.localAssetId,
+            assetVersionId: recovery.localAssetVersionId,
+          });
+          await onDone();
+          return true;
+        });
+        if (outcome) onConfirmed(true);
+      })()}>核验并收编已有文件</button>
+      <ActionNotice feedback={action.feedback} />
     </section>;
   }
   if (!rows.length) {

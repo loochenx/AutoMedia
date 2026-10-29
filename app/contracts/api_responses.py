@@ -71,10 +71,12 @@ class TransferRecoveryReview(TransportModel):
     taskVersion: str
     transferId: str | None
     transferVersion: str | None
-    status: Literal["ready", "choose_file", "choose_source", "reconcile", "blocked"]
+    status: Literal["ready", "choose_file", "choose_source", "reconcile", "blocked", "adopt_existing"]
     reason: str
     reasonCode: str
     suggestedFileId: str | None = None
+    localAssetId: str | None = None
+    localAssetVersionId: str | None = None
 
 
 class TransferRemoteCheck(TransportModel):

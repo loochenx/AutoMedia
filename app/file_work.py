@@ -7,14 +7,27 @@ from collections.abc import Callable
 from contextlib import suppress
 from typing import TypeVar
 
-from app.job_center.asset_jobs import catalog_connection
+
+def catalog_connection(path: str) -> sqlite3.Connection:
+    conn = sqlite3.connect(path)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 5000")
+    except BaseException:
+        conn.close()
+        raise
+    return conn
 
 
 T = TypeVar("T")
 
 
-async def filesystem_work(conn: sqlite3.Connection, checkpoint: Callable[[], None],
-                          operation: Callable[[sqlite3.Connection, threading.Event], T]) -> T:
+async def filesystem_work(
+    conn: sqlite3.Connection,
+    checkpoint: Callable[[], None],
+    operation: Callable[[sqlite3.Connection, threading.Event], T],
+) -> T:
     database = next(row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main")
     if not database:
         raise RuntimeError("filesystem_work_requires_file_database")

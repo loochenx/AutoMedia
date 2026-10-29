@@ -77,7 +77,7 @@ def create_router(services: Any) -> APIRouter:
 
     @router.get("/stats")
     async def stats():
-        return services.api_pipeline.resources.stats()
+        return await services.api_pipeline.resources.stats_async()
 
     @router.get("/media-options")
     async def media_options(query: Optional[str] = None):

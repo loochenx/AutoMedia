@@ -24,6 +24,14 @@ class ConfirmTransferFile(BaseModel):
     transferVersion: str | None = None
 
 
+class AdoptExistingFile(BaseModel):
+    fileId: str
+    taskVersion: str
+    transferVersion: str
+    assetId: str
+    assetVersionId: str
+
+
 class BatchTaskCommand(BaseModel):
     taskIds: List[str]
 
@@ -155,6 +163,19 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(409, "无法核对原文件，请检查云盘目录与权限") from None
         except (Pan115RiskError, Pan115TransientError):
             raise HTTPException(503, "115 暂时无法核对原文件，请稍后重试") from None
+
+    @router.post("/tasks/{task_id}/adopt-existing")
+    async def adopt_existing(task_id: str, payload: AdoptExistingFile):
+        try:
+            task = await services.api_pipeline.transfer_recovery.local_adoption.adopt(
+                task_id,payload.fileId,task_version=payload.taskVersion,transfer_version=payload.transferVersion,
+                asset_id=payload.assetId,asset_version_id=payload.assetVersionId,
+            )
+            return {**to_camel(task),'jobId':f'media:{task_id}'}
+        except KeyError:
+            raise HTTPException(404,'任务或库存证据不存在') from None
+        except ValueError as exc:
+            raise redacted_http_error(409,exc) from None
 
     @router.post("/tasks/{task_id}/select-candidate")
     async def choose_candidate(task_id: str, payload: SelectCandidate):

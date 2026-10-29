@@ -44,7 +44,7 @@ from app.services.strm_plan import (
 )
 
 from app.services.local_media import LocalMediaWrites
-from .filesystem_work import filesystem_work
+from app.file_work import filesystem_work
 from .inventory_context import freeze_inventory_context
 
 from .constants import (

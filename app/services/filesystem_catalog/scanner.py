@@ -15,6 +15,7 @@ from app.contracts.assets import (
 from app.contracts.strm import verify_redirect_signature
 from app.contracts.media import TMDB_FOLDER_ID
 from app.services.filesystem_catalog.reader import CatalogReadError, RootReader
+from app.services.filesystem_catalog.binding import verify_binding
 
 
 _SEASON_FOLDER = re.compile(r"Season\s+(\d+)", re.I)
@@ -61,11 +62,32 @@ class FilesystemScanner:
         self.signing_key = signing_key
         self.expected = expected or {}
         self.cancel_check = cancel_check or (lambda: False)
+        self.issues: list[dict[str, str]] = []
+        self.nfo_cache: dict[str, _Nfo | CatalogReadError] = {}
+
+    def observe_file(self, ref: str, *, binding: dict) -> AssetObservation:
+        """Verify one file and its finite NFO ancestors without enumerating a tree."""
+        path = PurePosixPath(ref)
+        if path.is_absolute() or '..' in path.parts or len(path.parts) > 64:
+            raise CatalogReadError('file_path_unsafe')
+        self.issues = []
+        self.nfo_cache = {}
+        candidates = {path.with_suffix('.nfo'), path.parent/'movie.nfo'}
+        candidates.update(directory/'tvshow.nfo' for directory in (path.parent, *path.parent.parents))
+        with RootReader(self.root, cancel_check=self.cancel_check) as reader:
+            self.reader = reader
+            verify_binding(reader, binding)
+            self.nfo_refs = {str(candidate) for candidate in candidates if reader.exists(str(candidate))}
+            value = self._observe(ref)
+            if not reader.unchanged() or not reader.directories_unchanged():
+                raise CatalogReadError('directory_changed_during_scan')
+            verify_binding(reader, binding)
+            return value
 
     def scan(self) -> FilesystemInventory:
         started = _now()
-        self.issues: list[dict[str, str]] = []
-        self.nfo_cache: dict[str, _Nfo | CatalogReadError] = {}
+        self.issues = []
+        self.nfo_cache = {}
         assets: list[AssetObservation] = []
         nfo_count = 0
         try:

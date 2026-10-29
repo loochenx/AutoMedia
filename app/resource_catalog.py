@@ -19,7 +19,8 @@ from app.resource_catalog_queries import ResourceCatalogQueries, ResourceCatalog
 from app.resource_catalog_validation import (
     ResourceCatalogValidation,
 )
-from app.resource_catalog_fetch import ResourceCatalogFetch, ResourceCatalogFetchDependencies
+from app.resource_catalog_fetch import ResourceCatalogFetch
+from app.resource_catalog_stats import ResourceCatalogStats
 
 
 class ResourceCatalog:
@@ -57,13 +58,8 @@ class ResourceCatalog:
             self.coverage,
         )
         self._validation = ResourceCatalogValidation(conn)
-        self._fetch = ResourceCatalogFetch(
-            conn,
-            ResourceCatalogFetchDependencies(
-                _origin_rows_for=lambda *args, **kwargs: self._origin_rows_for(*args, **kwargs),
-                _resource_public=lambda *args, **kwargs: self._resource_public(*args, **kwargs),
-            ),
-        )
+        self._fetch = ResourceCatalogFetch(conn)
+        self._statistics = ResourceCatalogStats(conn)
 
     def _title_forms(self, value: str) -> List[str]:
         forms = [normalize_title(value)]
@@ -472,7 +468,10 @@ class ResourceCatalog:
         return self._fetch.query_id_for_job(job)
 
     def stats(self) -> Dict[str, Any]:
-        return self._fetch.stats()
+        return self._statistics.snapshot()
+
+    async def stats_async(self) -> Dict[str, Any]:
+        return await self._statistics.snapshot_async()
 
     def prewarm_state(self, titles: Sequence[str], media_kind: str, season: int) -> Dict[str, Any]:
         return self._fetch.prewarm_state(titles, media_kind, season)

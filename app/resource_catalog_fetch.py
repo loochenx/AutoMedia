@@ -1,10 +1,8 @@
 from __future__ import annotations
-from dataclasses import dataclass
-from typing import Callable
 import sqlite3
 import uuid
 from datetime import timedelta
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, Optional, Sequence
 
 from app.domain import (
     normalize_title,
@@ -16,16 +14,9 @@ from app.services.resource_labels import (
 )
 
 
-@dataclass(frozen=True)
-class ResourceCatalogFetchDependencies:
-    _origin_rows_for: Callable[..., Dict[str, List[Dict[str, Any]]]]
-    _resource_public: Callable[..., Dict[str, Any]]
-
-
 class ResourceCatalogFetch:
-    def __init__(self, conn: sqlite3.Connection, dependencies: ResourceCatalogFetchDependencies):
+    def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
-        self.dependencies = dependencies
 
     def query(
         self, provider: str, query: str, media_kind: str, season: int
@@ -218,71 +209,6 @@ class ResourceCatalogFetch:
         if row:
             return row["id"]
         return self.finish_fetch(job, "running", 0)
-
-    def stats(self) -> Dict[str, Any]:
-        rows = self.conn.execute(
-            "SELECT * FROM resource_item ORDER BY last_seen_at DESC"
-        ).fetchall()
-        grouped_origins = self.dependencies._origin_rows_for([row["id"] for row in rows])
-        items = [
-            self.dependencies._resource_public(
-                dict(row), origin_rows=grouped_origins.get(row["id"], [])
-            )
-            for row in rows
-        ]
-        origins = {
-            row["provider"]: int(row["n"])
-            for row in self.conn.execute(
-                "SELECT provider, COUNT(*) AS n FROM resource_origin WHERE enabled = 1 GROUP BY provider"
-            ).fetchall()
-        }
-        queued = self.conn.execute(
-            "SELECT COUNT(*) AS n FROM resource_fetch_job WHERE state IN ('pending', 'running')"
-        ).fetchone()["n"]
-        states: Dict[str, int] = {}
-        transfer_type_counts: Dict[str, int] = {}
-        for item in items:
-            states[item["linkState"]] = states.get(item["linkState"], 0) + 1
-            kind = item.get("transferType") or "share"
-            transfer_type_counts[kind] = transfer_type_counts.get(kind, 0) + 1
-        latest = self.conn.execute(
-            """WITH resource_latest AS (
-                   SELECT item.id,
-                          COALESCE(MAX(NULLIF(origin.published_at, '')),
-                                   item.first_seen_at) AS latest_at
-                     FROM resource_item item
-                     LEFT JOIN resource_origin origin ON origin.resource_id = item.id
-                    GROUP BY item.id
-                 )
-                 SELECT latest.id, latest.latest_at,
-                        (SELECT origin.provider FROM resource_origin origin
-                          WHERE origin.resource_id = latest.id
-                          ORDER BY NULLIF(origin.published_at, '') DESC,
-                                   origin.enabled DESC, origin.last_seen_at DESC
-                          LIMIT 1) AS provider
-                   FROM resource_latest latest
-                  ORDER BY latest.latest_at DESC, latest.id
-                  LIMIT 1"""
-        ).fetchone()
-        telegram_last = self.conn.execute(
-            "SELECT MAX(last_synced_at) AS value FROM telegram_channel"
-        ).fetchone()
-        return {
-            "resourceCount": len(items),
-            "availableCount": states.get("ok", 0),
-            "uncheckedCount": states.get("unchecked", 0),
-            "suspectedCount": states.get("suspected_invalid", 0),
-            "permanentInvalidCount": states.get("permanent_invalid", 0),
-            "transferTypeCounts": transfer_type_counts,
-            "notCheckableCount": states.get("not_applicable", 0),
-            "restoredCount": sum(item.get("lastRecheckResult") == "restored" for item in items),
-            "states": states,
-            "origins": origins,
-            "fetchQueueDepth": int(queued),
-            "latestResourceAt": latest["latest_at"] if latest else None,
-            "latestResourceProvider": latest["provider"] if latest else None,
-            "latestTelegramSyncAt": telegram_last["value"] if telegram_last else None,
-        }
 
     def prewarm_state(self, titles: Sequence[str], media_kind: str, season: int) -> Dict[str, Any]:
         hashes = [_query_hash(title, media_kind, season) for title in titles if title]

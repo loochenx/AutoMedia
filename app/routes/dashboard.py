@@ -98,7 +98,7 @@ def create_router(services: Any) -> APIRouter:
             "nextRun": next_run,
             "recentImported": to_camel(store.list_tasks("completed", limit=8)),
             "recentFailed": to_camel(store.list_tasks("failed", limit=8)),
-            "resources": services.api_pipeline.resources.stats(),
+            "resources": await services.api_pipeline.resources.stats_async(),
         }
 
     return router

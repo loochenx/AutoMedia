@@ -1,6 +1,39 @@
 {
   "components": {
     "schemas": {
+      "AdoptExistingFile": {
+        "properties": {
+          "assetId": {
+            "title": "Assetid",
+            "type": "string"
+          },
+          "assetVersionId": {
+            "title": "Assetversionid",
+            "type": "string"
+          },
+          "fileId": {
+            "title": "Fileid",
+            "type": "string"
+          },
+          "taskVersion": {
+            "title": "Taskversion",
+            "type": "string"
+          },
+          "transferVersion": {
+            "title": "Transferversion",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fileId",
+          "taskVersion",
+          "transferVersion",
+          "assetId",
+          "assetVersionId"
+        ],
+        "title": "AdoptExistingFile",
+        "type": "object"
+      },
       "AliasGroupChoice": {
         "properties": {
           "groupId": {
@@ -4023,6 +4056,28 @@
       "TransferRecoveryReview": {
         "additionalProperties": true,
         "properties": {
+          "localAssetId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Localassetid"
+          },
+          "localAssetVersionId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Localassetversionid"
+          },
           "reason": {
             "title": "Reason",
             "type": "string"
@@ -4037,7 +4092,8 @@
               "choose_file",
               "choose_source",
               "reconcile",
-              "blocked"
+              "blocked",
+              "adopt_existing"
             ],
             "title": "Status",
             "type": "string"
@@ -4550,7 +4606,7 @@
   },
   "info": {
     "title": "MediaAuto API contracts",
-    "version": "4.0.9"
+    "version": "4.0.10"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -7444,6 +7500,53 @@
           }
         },
         "summary": "Task Detail"
+      }
+    },
+    "/api/v1/tasks/{task_id}/adopt-existing": {
+      "post": {
+        "operationId": "adopt_existing_api_v1_tasks__task_id__adopt_existing_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdoptExistingFile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Adopt Existing"
       }
     },
     "/api/v1/tasks/{task_id}/cancel": {

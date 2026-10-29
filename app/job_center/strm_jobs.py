@@ -21,7 +21,7 @@ from typing import Any, Dict
 from app.db import StrmOrphanRepo
 from app.services.local_media import LocalMediaWrites
 from app.services.filesystem_catalog.reader import CatalogReadError, RootReader
-from .filesystem_work import filesystem_work
+from app.file_work import filesystem_work
 from .inventory_context import validate_inventory_context
 from app.services.strm import (
     build_strm_url,

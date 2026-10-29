@@ -60,7 +60,7 @@ from app.services.temp_import import (
     manual_root,
 )
 
-from .filesystem_work import filesystem_work
+from app.file_work import filesystem_work
 
 from .constants import (
     _JobDeferred,

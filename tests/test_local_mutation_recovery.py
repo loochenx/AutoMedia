@@ -278,7 +278,7 @@ def test_automatic_dirty_scan_retries_same_job_without_terminal_churn(local_libr
 def test_repeated_cancellation_drains_the_file_owner(local_library):
     import asyncio
     import threading
-    from app.job_center.filesystem_work import filesystem_work
+    from app.file_work import filesystem_work
 
     conn = local_library[0]
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
@@ -477,7 +477,7 @@ def test_orphan_http_file_owner_does_not_block_the_event_loop(local_library, mon
     import threading
     import httpx
     import app.routes.system as system
-    import app.job_center.filesystem_work as filesystem
+    import app.file_work as filesystem
 
     closed_threads = []
 

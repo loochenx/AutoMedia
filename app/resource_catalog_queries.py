@@ -4,7 +4,6 @@ from typing import Callable
 import base64
 import json
 import sqlite3
-from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.domain import (
@@ -26,6 +25,7 @@ from app.services.resource_labels import (
 )
 
 from app.security import redact_sensitive
+from app.services.resource_health import health_is_current, resource_link_state
 
 
 @dataclass(frozen=True)
@@ -830,15 +830,7 @@ class ResourceCatalogQueries:
             origin = dict(raw)
             origin_transfer_type = origin.get("transfer_type") or item_transfer_type
             origin_link_applicable = origin_transfer_type == "share"
-            expires = None
-            if origin.get("link_expires_at"):
-                try:
-                    expires = datetime.fromisoformat(origin["link_expires_at"])
-                    if expires.tzinfo is None:
-                        expires = expires.replace(tzinfo=now.tzinfo)
-                except ValueError:
-                    expires = None
-            current = not origin.get("link_expires_at") or bool(expires and expires > now)
+            current = health_is_current(origin.get("link_expires_at"), now)
             stale = bool(origin.get("stale_at") and origin["stale_at"] <= iso(now))
             origins.append(
                 {
@@ -912,26 +904,10 @@ class ResourceCatalogQueries:
             or (max(published_values) if published_values else None)
             or item.get("first_seen_at")
         )
-        if not item_link_applicable:
-            link_state = "not_applicable"
-        elif item.get("permanent_state"):
-            link_state = "permanent_invalid"
-        elif item.get("suspected_state"):
-            link_state = "suspected_invalid"
-        elif not active:
-            link_state = "no_active_source"
-        elif "ok" in active_states:
-            link_state = "ok"
-        elif not active_states:
-            link_state = "unchecked"
-        elif all(state == "bad" for state in active_states):
-            link_state = "bad"
-        elif "locked" in active_states:
-            link_state = "locked"
-        elif "uncertain" in active_states:
-            link_state = "uncertain"
-        else:
-            link_state = "unsupported"
+        link_state = resource_link_state(
+            item_transfer_type, permanent=bool(item.get("permanent_state")),
+            suspected=bool(item.get("suspected_state")), active_count=len(active), active_states=active_states,
+        )
         checked = [origin for origin in origins if origin.get("linkCheckedAt")]
         latest = max(checked, key=lambda origin: origin["linkCheckedAt"]) if checked else None
         primary_origin = next(

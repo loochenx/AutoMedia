@@ -12,6 +12,7 @@ from .store import JobStore
 
 from app.application.asset_inventory import catalog_transaction, register_root, scan_root
 from app.config import AppPaths
+from app.file_work import catalog_connection
 from app.pipeline_store import iso, utcnow
 from app.services.filesystem_catalog.query import CatalogQuery
 from app.services.filesystem_catalog.reader import load_signing_key
@@ -20,17 +21,6 @@ from app.services.local_mutations import has_table, recover_local_mutations
 
 from .constants import _JobDeferred, _json
 
-
-def catalog_connection(path: str) -> sqlite3.Connection:
-    conn = sqlite3.connect(path)
-    try:
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA busy_timeout = 5000")
-    except BaseException:
-        conn.close()
-        raise
-    return conn
 
 
 @dataclass(frozen=True)
