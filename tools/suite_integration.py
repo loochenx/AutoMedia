@@ -267,6 +267,15 @@ def run_case(images, fault=None):
         before=[inspect(name)['Id'] for name in ['mediaauto','mediaauto-drivemby-size-relay','mediaauto-update-controller']]
         noop=request();wait(lambda:state().get('run',{}).get('id')==noop and state()['run']['phase']=='succeeded')
         assert before==[inspect(name)['Id'] for name in ['mediaauto','mediaauto-drivemby-size-relay','mediaauto-update-controller']]
+        # Cleanup must leave the current schema-compatible recovery runtime
+        # available locally, including after a no-op request and restart drills.
+        installed = json.loads((WORK/'private/installed-release.json').read_bytes())
+        assert installed['images']['hold'] == images['hold']
+        recovery = json.loads(docker('image', 'inspect', images['hold']))[0]
+        catalog = Catalog.parse(json.dumps(installed['catalog']).encode())
+        catalog.validate_image('hold', recovery)
+        from nas_release import validate_image_role
+        validate_image_role(recovery, hold=True)
     for name in ['mediaauto', 'mediaauto-drivemby-size-relay', 'mediaauto-update-controller']:
         assert inspect(name)['Config']['Labels']['com.docker.compose.project.config_files'] == str(ROOT/'docker-compose.yml')
     return {'case':fault or 'success-and-noop','run':final,'facts':len(facts)}

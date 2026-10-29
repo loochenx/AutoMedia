@@ -27,7 +27,7 @@ from app.contracts.system_updates import (
 from app.update_channel import read_channel_file
 from app.version import image_version, official_image_version
 from official_versions import OfficialVersions
-from nas_release import Release, ReleaseBusy, prepare
+from nas_release import Release, ReleaseBusy, prepare, validate_image_role
 from release_bundle import unpack
 from release_catalog import Catalog, SUITE, ROLE_SERVICE, load_catalog, freeze_images
 from agent_group import AGENT_IMAGE, AGENT_NAME, RELAY_NAME, AgentGroup, official_layout, validate_official_image
@@ -322,6 +322,13 @@ class Controller:
             self.state["transaction"].setdefault("deferred", []).append({"batch": str(batch), "images": list(images)})
             self.save_transaction(None)
             return
+        transaction = self.current_transaction()
+        if transaction and transaction.get('kind') == 'mediaauto' and transaction.get('verified'):
+            hold = transaction.get('hold')
+            if not isinstance(hold, str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', hold):
+                raise ValueError('verified_recovery_image_missing')
+            validate_image_role(self.docker.image(hold), hold=True)
+            images = set(images) - {hold}
         self.phase("cleaning", "验收通过，清理本次临时备份和不再使用的镜像")
         # Only images recorded by this operation; no global prune, no volumes.
         for image in set(images):
@@ -463,7 +470,7 @@ class Controller:
         except BaseException:
             self.recover_transaction(batch)
             raise
-        self.cleanup(batch, [control["base_image"], hold_id])
+        self.cleanup(batch, [control["base_image"]])
 
     def recover_transaction(self, batch):
         transaction = self.current_transaction()
@@ -509,7 +516,7 @@ class Controller:
             try:
                 transaction = self.state.get("transaction")
                 if transaction and transaction.get("verified"):
-                    images = [transaction.get("previous"), transaction.get("hold")]
+                    images = [transaction.get("previous")]
                     self.cleanup(batch, [image for image in images if image])
                     self.finish(True, "已完成中断前通过验收的更新及清理")
                 else:

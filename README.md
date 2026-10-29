@@ -22,7 +22,7 @@ HTTPS 代理部署请设置 `MEDIAAUTO_COOKIE_SECURE=true`。
 
 在配置中心连接 115、TMDB、PanSou 和需要的 Telegram 服务，选择云端临时目录与媒体目录。进入「本地资产」登记并扫描已挂载的媒体目录，再按[运行配置](docs/operations.md)启用库存和全范围交付。
 
-MediaAuto 原生播放监听接管 `8097`，由私有 Agent 校验文件令牌后验证 STRM 签名并解析直链。Agent 只读访问媒体，大小中继保留真实视频大小和 ACK；Agent 使用官方镜像，自定义网络适配放在大小中继中。配置与权限边界见[运行配置](docs/operations.md)，本批验收与恢复入口见[四容器运行记录](docs/four-container-runtime.md)。
+MediaAuto 原生播放监听接管 `8097`，由私有 Agent 校验文件令牌后验证 STRM 签名并解析直链。Agent 只读访问媒体，大小中继保留真实视频大小和 ACK；Agent 使用官方镜像，自定义网络适配放在大小中继中。配置与权限边界见[运行配置](docs/operations.md)，本批验收与恢复入口见[原拓扑迁移记录](docs/four-container-runtime.md)。
 
 ## 系统更新
 

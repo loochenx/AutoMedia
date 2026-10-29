@@ -21,7 +21,7 @@ from uuid import UUID, uuid4
 from app.contracts.system_updates import SystemUpdateStatus, UpdateStep
 from app.version import image_version
 from agent_group import AGENT_NAME, RELAY_NAME, AgentGroup
-from nas_release import Release
+from nas_release import Release, validate_image_role
 from release_catalog import Catalog, IMAGE_ID, ROLE_SERVICE, SUITE, catalog_name, freeze_images
 from suite_probe import cleanup_probes, probe_suite
 
@@ -50,6 +50,12 @@ def validate_plan(plan: dict, batch: Path):
     if 'agentIdentity' in plan or 'agentContainer' in plan:
         if any(not re.fullmatch(r'[a-f0-9]{64}', plan.get(key, '')) for key in ('agentIdentity','agentContainer')):
             raise ValueError('suite_agent_fence_invalid')
+    if plan.get('previousRecovery') is not None:
+        previous = plan['previousRecovery']
+        if (not isinstance(previous, dict) or set(previous) != {'image', 'catalog'}
+                or not isinstance(previous['image'], str) or not IMAGE_ID.fullmatch(previous['image'])):
+            raise ValueError('suite_previous_recovery_invalid')
+        Catalog.parse(json.dumps(previous['catalog']).encode())
     return plan
 
 
@@ -127,6 +133,23 @@ class SuiteUpdate:
         self.owner.state = json.loads(self.owner.state_path.read_bytes())
         self.owner.status = SystemUpdateStatus.model_validate(self.owner.state['status'])
 
+    def previous_recovery(self, normal_image: str):
+        previous_recovery = None
+        try:
+            raw = (self.owner.private / 'installed-release.json').read_bytes()
+            if len(raw) > 65536:
+                raise ValueError('installed_release_oversize')
+            installed = json.loads(raw)
+            previous_catalog = Catalog.parse(json.dumps(installed['catalog']).encode())
+            old_hold = installed['images']['hold']
+            if not IMAGE_ID.fullmatch(old_hold):
+                raise ValueError('installed_recovery_image_invalid')
+            if installed['images']['normal'] == normal_image:
+                previous_recovery = {'image': old_hold, 'catalog': previous_catalog.payload()}
+        except FileNotFoundError:
+            pass
+        return previous_recovery
+
     def prepare(self, selected, *, bootstrap=False):
         owner = self.owner
         catalog = owner.catalog
@@ -135,6 +158,7 @@ class SuiteUpdate:
         owner.phase('pulling', '下载并冻结同一提交的全部自建镜像')
         images = freeze_images(owner.docker, catalog)
         previous = {name: owner.docker.inspect(container)['Image'] for name, container in NAMES.items()}
+        previous_recovery = self.previous_recovery(previous['mediaauto'])
         official = {}
         for service, reference in [('drivemby-agent', 'registry.cn-hangzhou.aliyuncs.com/inch-studio/drivemby-agent:latest'),
                                    ('pansou', 'ghcr.io/fish2018/pansou-web:latest')]:
@@ -143,6 +167,7 @@ class SuiteUpdate:
         self.batch.mkdir(mode=0o700, exist_ok=bootstrap)
         self.plan = {'schema': 2, 'id': self.batch.name, 'token': uuid4().hex,
                      'catalog': catalog.payload(), 'images': images, 'previous': previous,
+                     'previousRecovery': previous_recovery,
                      'selected': list(selected), 'official': official, 'phase': 'prepared',
                      'executorName': catalog_name(self.batch), 'executorImage': images['updater'] if bootstrap else previous['update-controller'],
                      'bootstrap': bootstrap, 'committed': False, 'restored': False,
@@ -541,6 +566,11 @@ class SuiteUpdate:
             for role, service in ROLE_SERVICE.items():
                 if owner.docker.inspect(NAMES[service])['Image'] != self.plan['images'][role]:
                     raise RuntimeError('committed_suite_digest_mismatch')
+            # An older trusted executor may have prepared this rolling upgrade.
+            # Freeze its installed recovery record before replacing the record.
+            if 'previousRecovery' not in self.plan:
+                self.plan['previousRecovery'] = self.previous_recovery(self.plan['previous']['mediaauto'])
+                self.save()
             atomic_json(owner.private / 'installed-release.json', {'schema': 2, 'id': self.batch.name,
                         'catalog': self.plan['catalog'], 'images': self.plan['images']})
             for service in ('drivemby-agent', 'pansou'):
@@ -602,8 +632,30 @@ class SuiteUpdate:
     def clean_deferred(self):
         owner = self.owner
         owner.phase('cleaning', '清理已验收套件的临时备份与旧镜像')
+        catalog = Catalog.parse(json.dumps(self.plan['catalog']).encode())
+        hold = self.plan['images']['hold']
+        try:
+            metadata = owner.docker.image(hold)
+        except subprocess.CalledProcessError:
+            # Restore only the frozen release digest; never follow latest here.
+            owner.docker.call('pull', catalog.images['hold'])
+            metadata = owner.docker.image(catalog.images['hold'])
+        catalog.validate_image('hold', metadata)
+        validate_image_role(metadata, hold=True)
+        if metadata['Id'] != hold:
+            raise ValueError('retained_recovery_digest_changed')
         deferred = (owner.state.get('transaction') or {}).get('deferred', [])
-        images = {self.plan['previous'][service] for service in SUITE} | {self.plan['images']['hold']}
+        images = {self.plan['previous'][service] for service in SUITE}
+        previous = self.plan.get('previousRecovery')
+        if previous and previous['image'] != hold:
+            try:
+                prior_metadata = owner.docker.image(previous['image'])
+                Catalog.parse(json.dumps(previous['catalog']).encode()).validate_image('hold', prior_metadata)
+                validate_image_role(prior_metadata, hold=True)
+                images.add(previous['image'])
+            except (ValueError, RuntimeError, subprocess.CalledProcessError):
+                # Missing or externally replaced material is not ours to delete.
+                pass
         for record in deferred:
             path = Path(record['batch'])
             if not path.is_relative_to(self.batch) or path == self.batch or path.is_symlink():
@@ -612,7 +664,7 @@ class SuiteUpdate:
             if path.exists():
                 shutil.rmtree(path)
         current = {owner.docker.inspect(name)['Image'] for name in NAMES.values()}
-        for image in images - current:
+        for image in images - current - {hold}:
             try:
                 if not owner.docker.call('ps', '-aq', '--filter', 'ancestor=' + image, capture=True).strip():
                     owner.docker.call('image', 'rm', image)

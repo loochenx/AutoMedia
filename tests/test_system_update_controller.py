@@ -89,6 +89,18 @@ def request(operation='check', services=None, automatic=None):
     return UpdateRequest(id=uuid4(), operation=operation, services=services or [], automatic=automatic, createdAt=datetime.now(timezone.utc))
 
 
+def test_legacy_verified_cleanup_retains_current_compatible_runtime(prepared):
+    owner, docker, _ = prepared
+    identifier = uuid4()
+    owner.status.run = UpdateRun(id=identifier, services=['mediaauto'], phase='cleaning', startedAt=datetime.now(timezone.utc))
+    batch = owner.private/str(identifier);batch.mkdir()
+    owner.state['transaction'] = {'kind':'mediaauto','verified':True,'previous':image(1),'hold':image(7)}
+    owner.cleanup(batch, [image(1),image(7)])
+    assert not batch.exists()
+    assert ('image','rm',image(1)) in docker.calls
+    assert ('image','rm',image(7)) not in docker.calls
+
+
 def test_manual_pansou_update_is_pinned_healthy_and_cleans_only_recorded_images(prepared):
     owner, docker, module = prepared
     owner.execute(request('update', ['pansou']))

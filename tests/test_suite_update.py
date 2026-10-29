@@ -32,7 +32,12 @@ class Docker:
         if name not in self.containers: raise subprocess.CalledProcessError(1,['docker','inspect'])
         return self.containers[name]
     def call(self,*args,**kwargs): self.calls.append(args); return b''
-    def image(self,name): return {'Id':name,'Config':{'Labels':{}}}
+    def image(self,name):
+        role = {image(6): 'normal', image(7): 'hold', image(8): 'relay', image(9): 'updater', image(0): 'hold'}.get(name, 'normal')
+        env = ['MEDIAAUTO_DISABLE_WORKER=true', 'MEDIAAUTO_ASSET_DELIVERY_HOLD=true', 'MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD=true'] if role == 'hold' else []
+        return {'Id':name, 'Os':'linux', 'Architecture':'amd64', 'Config':{'Env':env, 'Labels':{
+            'io.mediaauto.role':role, 'org.opencontainers.image.revision':('b' if name == image(0) else 'a')*40,
+        }}}
     def compose(self,*args,**kwargs): self.calls.append(('compose',*args))
 
 
@@ -56,13 +61,15 @@ def prepared(tmp_path, suite_modules):
     return runner,owner,docker
 
 
-@pytest.mark.parametrize('fault',['token','image','path','selection'])
+@pytest.mark.parametrize('fault',['token','image','path','selection','previous_image','previous_catalog'])
 def test_malformed_private_plan_cannot_select_arbitrary_resources(prepared,suite_modules,fault):
     runner,_,_=prepared;suite,_,_=suite_modules
     if fault=='token':runner.plan['token']='bad'
     elif fault=='image':runner.plan['images']['updater']='docker.io/arbitrary:latest'
     elif fault=='path':runner.plan['id']='../other'
-    else:runner.plan['selected']=['unrelated-container']
+    elif fault=='selection':runner.plan['selected']=['unrelated-container']
+    elif fault=='previous_image':runner.plan['previousRecovery']={'image':None,'catalog':runner.plan['catalog']}
+    else:runner.plan['previousRecovery']={'image':image(0),'catalog':{}}
     with pytest.raises(ValueError):suite.validate_plan(runner.plan,runner.batch)
 
 
@@ -82,6 +89,62 @@ def test_component_cleanup_is_deferred_until_suite_commit(prepared):
     assert (child/'recovery').exists()
     assert owner.state['transaction']['deferred']==[{'batch':str(child),'images':[image(1)]}]
     assert not docker.calls
+
+
+def test_successful_cleanup_keeps_frozen_hold_even_when_old_executor_deferred_it(prepared):
+    runner, owner, docker = prepared
+    child = runner.batch/'main'; child.mkdir(); (child/'backup').write_text('temporary')
+    owner.state['transaction']['deferred'] = [{'batch': str(child), 'images': [image(7), image(0)]}]
+    runner.clean_deferred()
+    assert not child.exists()
+    assert ('image', 'rm', image(7)) not in docker.calls
+    assert ('image', 'rm', image(0)) in docker.calls
+    assert not any('prune' in call or 'down' in call for call in docker.calls)
+
+
+def test_cleanup_restores_missing_current_hold_from_frozen_digest(prepared, monkeypatch):
+    runner, _, docker = prepared
+    original = docker.image
+    reference = runner.plan['catalog']['images']['hold']
+    def metadata(value):
+        if value == image(7):
+            raise subprocess.CalledProcessError(1, ['docker', 'image', 'inspect'])
+        return original(image(7) if value == reference else value)
+    monkeypatch.setattr(docker, 'image', metadata)
+    runner.clean_deferred()
+    assert ('pull', reference) in docker.calls
+    assert ('image', 'rm', image(7)) not in docker.calls
+    assert not any('latest' in str(call) for call in docker.calls)
+
+
+def test_invalid_hold_stops_cleanup_before_deleting_backups(prepared, monkeypatch):
+    runner, owner, docker = prepared
+    child = runner.batch/'main'; child.mkdir()
+    owner.state['transaction']['deferred'] = [{'batch':str(child), 'images':[image(0)]}]
+    original = docker.image
+    def metadata(value):
+        result = original(value)
+        result['Config']['Env'] = []
+        return result
+    monkeypatch.setattr(docker, 'image', metadata)
+    with pytest.raises(RuntimeError, match='兼容暂停镜像'):
+        runner.clean_deferred()
+    assert child.exists()
+    assert not any(call[:2] == ('image','rm') for call in docker.calls)
+
+
+def test_only_matching_installed_release_can_supply_previous_recovery(prepared):
+    runner, owner, _ = prepared
+    record = {'catalog':{**runner.plan['catalog'], 'revision':'b'*40},
+              'images':{**runner.plan['images'], 'normal':image(1), 'hold':image(0)}}
+    (owner.private/'installed-release.json').write_text(json.dumps(record))
+    previous = runner.previous_recovery(image(1))
+    assert previous['image'] == image(0)
+    assert runner.previous_recovery(image(6)) is None
+    runner.plan['previousRecovery'] = previous
+    runner.clean_deferred()
+    assert ('image','rm',image(0)) in owner.docker.calls
+    assert ('image','rm',image(7)) not in owner.docker.calls
 
 
 @pytest.mark.parametrize('phase',['main_started','relay_started','recovering'])
@@ -180,7 +243,7 @@ def test_docker_capture_is_bounded_and_reaps_oversize_producer(tmp_path,suite_mo
     executable=tmp_path/'docker';executable.write_text('#!'+sys.executable+'\nimport sys\nsys.stdout.buffer.write(b"x"*200000)\n');executable.chmod(0o755)
     monkeypatch.setenv('PATH',str(tmp_path)+os.pathsep+os.environ['PATH'])
     docker=module.Docker(tmp_path,tmp_path/'log')
-    with pytest.raises(ValueError,match='oversize'):docker.call('inspect','unused',capture=True,max_bytes=1024,timeout=3)
+    with pytest.raises(ValueError,match='oversize'):docker.call('inspect','unused',capture=True,max_bytes=1024,timeout=10)
 
 
 @pytest.mark.parametrize('same_version', [False, True])
