@@ -13,6 +13,7 @@ from app.file_work import filesystem_work
 from app.pipeline_store import iso, utcnow
 from app.services.episode_identity.metadata import EpisodeMetadataProvider, collect_metadata
 from app.services.episode_identity.metadata_store import EpisodeMetadataStore
+from app.services.episode_identity.publication import publish_observations
 from .constants import _JobDeferred, _CancelledAtCheckpoint
 from .store import JobStore
 
@@ -96,6 +97,7 @@ class EpisodeIdentityJobs:
             own.execute('BEGIN IMMEDIATE')
             try:
                 identifier=EpisodeMetadataStore(own).save(value,expected_revision=expected)
+                publish_observations(own,tmdb_id)
                 if stop.is_set():
                     raise InterruptedError('metadata_save_cancelled')
                 own.commit()
@@ -112,5 +114,5 @@ class EpisodeIdentityJobs:
         deps.jobs.update_metadata(job['id'],{'tmdbId':tmdb_id,'observationId':identifier,'complete':value.complete})
         if not value.complete:
             self._defer(job,'episode_metadata_incomplete')
-        deps.jobs.finish(job['id'],'succeeded','已保存完整编号资料，等待索引核对')
+        deps.jobs.finish(job['id'],'succeeded','已保存编号资料并发布逐集索引')
 

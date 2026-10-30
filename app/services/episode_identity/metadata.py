@@ -94,7 +94,10 @@ async def collect_metadata(provider: EpisodeMetadataProvider, tmdb_id: int,
                     raise EpisodeIdentityError('metadata_season_changed')
                 episodes,error,consumed = await _episodes(tmdb_id,raw.get('episodes'),budget,checkpoint)
                 budget -= consumed
-                seasons.append(ProviderSeason(number, count, episodes, utc_stamp(), error))
+                raw_count = _integer(raw.get('rawEpisodeCount')) if 'rawEpisodeCount' in raw else consumed
+                if raw_count != consumed or raw.get('episodeRowsComplete') is False:
+                    error = error or 'episode_observation_filtered'
+                seasons.append(ProviderSeason(number, count, episodes, utc_stamp(), error, raw_count))
             except EpisodeIdentityError:
                 seasons.append(ProviderSeason(number, count, (), None, 'season_observation_invalid'))
         checkpoint()
@@ -115,7 +118,8 @@ async def collect_metadata(provider: EpisodeMetadataProvider, tmdb_id: int,
         group_id = _text(row.get('id'))
         kind = _integer(row.get('type'), 1)
         count, episode_count = _integer(row.get('groupCount')), _integer(row.get('episodeCount'))
-        if not group_id or group_id in group_ids or kind not in range(1, 8) or count is None or episode_count is None:
+        if (not group_id or group_id in group_ids or kind not in range(1, 8) or count is None
+                or episode_count is None or row.get('countsKnown') is False):
             groups_error = 'group_catalog_invalid'
             break
         assert kind is not None
@@ -136,9 +140,12 @@ async def collect_metadata(provider: EpisodeMetadataProvider, tmdb_id: int,
                 error = 'group_observation_invalid'
                 break
             budget -= consumed
-            segments.append(ProviderSegment(_text(raw.get('id')), _integer(raw.get('providerOrder')), episodes))
+            raw_count = _integer(raw.get('rawEpisodeCount')) if 'rawEpisodeCount' in raw else consumed
+            if raw_count != consumed:
+                error = error or 'group_observation_filtered'
+            segments.append(ProviderSegment(_text(raw.get('id')), _integer(raw.get('providerOrder')), episodes, raw_count))
         groups.append(ProviderGroup(group_id, kind, count, episode_count, tuple(segments), utc_stamp(), error))
         checkpoint()
         await asyncio.sleep(0)
     return ProviderSnapshot(tmdb_id, started, _text(details.get('title')), _text(details.get('firstAirDate')),
-                            tuple(seasons), tuple(groups), groups_error)
+                            tuple(seasons), tuple(groups), groups_error, details.get('seasonRowsComplete') is not False)

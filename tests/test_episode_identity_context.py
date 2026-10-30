@@ -234,3 +234,29 @@ def test_reconfirming_equivalent_new_snapshot_does_not_invalidate_frozen_permit(
     assert fresh.snapshot_id!=proof.snapshot_id and fresh.dependency_sha256==proof.dependency_sha256
     identities.record_resolution(fresh,confirmed_by='user');conn.commit()
     assert service.authorize_submit(reservation,task['id'],'worker',lease_until=datetime.now(timezone.utc)+timedelta(minutes=2)).action=='submit_once'
+
+
+@pytest.mark.parametrize('air_date',[None,'2100-01-01'])
+def test_latest_provider_schedule_overrides_stale_legacy_due_cache_before_permit(bound,air_date):
+    from app.contracts.episode_identity import EpisodeIdentityError, utc_stamp
+    from app.contracts.episode_metadata import ProviderEpisode, ProviderGroup, ProviderSeason, ProviderSegment, ProviderSnapshot
+    from app.services.episode_identity import EpisodeResolver
+    from app.services.episode_identity.metadata_store import EpisodeMetadataStore
+    from app.services.episode_identity.publication import publish_observations
+    from app.services.episode_identity.permit import attach_identity_proof
+    conn,service,task,reservation,proof=prepared_permit(bound)
+    episode=ProviderEpisode(1054,NativeCoordinate(229192,1,54),'第 54 集',air_date)
+    group=ProviderGroup('split',7,1,1,(ProviderSegment('part-two',1,(
+        ProviderEpisode(1054,episode.native,episode.title,air_date,0),)),),utc_stamp(),None)
+    value=ProviderSnapshot(229192,utc_stamp(),'沧元图',None,(ProviderSeason(1,1,(episode,),utc_stamp(),None),),(group,),None)
+    conn.execute('BEGIN IMMEDIATE')
+    EpisodeMetadataStore(conn).save(value,expected_revision=0)
+    publish_observations(conn,229192)
+    fresh=EpisodeResolver(conn).resolve(proof.claim)
+    assert fresh.status == 'resolved' and fresh.dependency_sha256 == proof.dependency_sha256
+    EpisodeIdentityStore(conn).record_resolution(fresh,confirmed_by='user')
+    with pytest.raises(EpisodeIdentityError,match='identity_episode_not_due'):
+        attach_identity_proof(conn,reservation,task['id'],fresh)
+    conn.commit()
+    assert service.get(reservation).submit_attempt_count == 0
+    assert conn.execute('SELECT count(*) FROM delivery_transfer_submit_guard').fetchone()[0] == 0

@@ -14,6 +14,12 @@ def apply(conn: sqlite3.Connection) -> None:
     conn.execute('''CREATE TABLE episode_provider_head(
         tmdb_id INTEGER PRIMARY KEY CHECK(tmdb_id>0),revision INTEGER NOT NULL CHECK(revision>0),
         snapshot_id TEXT NOT NULL REFERENCES episode_provider_snapshot(id))''')
+    conn.execute('''CREATE TABLE episode_provider_episode(
+        snapshot_id TEXT NOT NULL REFERENCES episode_provider_snapshot(id),
+        tmdb_id INTEGER NOT NULL CHECK(tmdb_id>0),season INTEGER NOT NULL CHECK(season>=0),
+        episode INTEGER NOT NULL CHECK(episode>0),provider_id INTEGER CHECK(provider_id>0),
+        title TEXT,air_date TEXT,state TEXT NOT NULL CHECK(state IN ('observed','conflict')),
+        PRIMARY KEY(snapshot_id,season,episode))''')
     conn.execute("""CREATE TABLE episode_index_variant(
         snapshot_id TEXT NOT NULL REFERENCES episode_index_snapshot(id),variant_id TEXT NOT NULL,
         scheme TEXT NOT NULL CHECK(scheme IN ('continuous','seasonal')),

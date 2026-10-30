@@ -29,6 +29,7 @@ def test_observation_cas_rolls_back_with_caller_and_never_creates_identities(tmp
     assert conn.execute('SELECT count(*) FROM episode_index_snapshot').fetchone()[0]==0
     conn.rollback()
     assert conn.execute('SELECT count(*) FROM episode_provider_snapshot').fetchone()[0]==0
+    assert conn.execute('SELECT count(*) FROM episode_provider_episode').fetchone()[0]==0
     conn.close()
 
 

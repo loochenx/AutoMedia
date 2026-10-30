@@ -65,8 +65,17 @@ def _validate(conn: sqlite3.Connection, task_id: str, payload: dict) -> tuple[st
             or claim.mode!='auto' and saved['confirmed_by'] not in ('user','file')):
         raise EpisodeIdentityError('identity_resolution_not_confirmed')
     from app.contracts.episodes import AirState, schedule_state
-    date=conn.execute('SELECT air_date FROM tmdb_episode_cache WHERE tmdb_id=? AND season=? AND episode=?',
-                      tuple(binding[k] for k in ('output_tmdb_id','output_season','output_episode'))).fetchone()
+    snapshot=conn.execute('SELECT manifest_json FROM episode_index_snapshot WHERE id=?',(current.snapshot_id,)).fetchone()
+    if snapshot and json.loads(snapshot['manifest_json']).get('schema') == 2:
+        date=conn.execute('''SELECT p.air_date FROM episode_provider_head h JOIN episode_provider_episode p
+            ON p.snapshot_id=h.snapshot_id AND p.tmdb_id=h.tmdb_id
+            JOIN episode_external_alias a ON a.tmdb_id=p.tmdb_id AND a.season=p.season AND a.episode=p.episode
+            WHERE p.tmdb_id=? AND p.season=? AND p.episode=? AND p.state='observed'
+              AND a.state='active' AND a.tmdb_episode_id=p.provider_id AND a.episode_id=?''',
+            (*tuple(binding[k] for k in ('output_tmdb_id','output_season','output_episode')),binding['episode_id'])).fetchone()
+    else:
+        date=conn.execute('SELECT air_date FROM tmdb_episode_cache WHERE tmdb_id=? AND season=? AND episode=?',
+                          tuple(binding[k] for k in ('output_tmdb_id','output_season','output_episode'))).fetchone()
     if schedule_state(date['air_date'] if date else None)!=AirState.DUE:
         raise EpisodeIdentityError('identity_episode_not_due')
     expected=tuple(binding[k] for k in ('output_tmdb_id','output_season','output_episode'))

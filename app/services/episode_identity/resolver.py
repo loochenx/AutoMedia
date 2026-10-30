@@ -69,6 +69,13 @@ class EpisodeResolver:
         members={r['tmdb_id'] for r in self.conn.execute('SELECT tmdb_id FROM episode_external_series WHERE series_id=?',(claim.series_id,))}
         fetched=datetime.fromisoformat(snapshot['fetched_at'])
         fresh=fetched.tzinfo is not None and timedelta(0)<=now-fetched<=MAX_METADATA_AGE
+        if manifest.get('schema') == 2:
+            from .provider_resolution import resolve_variants
+            status,reason,provider_matches=resolve_variants(self.conn,claim,snapshot,manifest,
+                                                  primary=series['primary_tmdb_id'],members=members,fresh=fresh)
+            return self._result(claim,status,reason,snapshot,provider_matches)
+        if claim.variant_id is not None:
+            return self._result(claim,ResolutionStatus.INCOMPLETE,'index_variant_not_ready',snapshot,())
         counts:dict[int,dict[str,int]]={}
         for r in self.conn.execute("""SELECT a.tmdb_id,a.season,count(*) count FROM episode_external_alias a
             JOIN episode_external_series s ON s.tmdb_id=a.tmdb_id

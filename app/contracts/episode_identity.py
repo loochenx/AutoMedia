@@ -61,11 +61,14 @@ class SourceClaim:
     mode: NumberingMode = 'auto'
     excluded: bool = False
     source_tmdb_id: int | None = None
+    variant_id: str | None = None
 
     def __post_init__(self) -> None:
         if (not self.series_id or not self.origin_id or len(self.source_sha256) != 64
                 or any(c not in '0123456789abcdef' for c in self.source_sha256)
                 or self.mode not in ('auto', 'native', 'continuous', 'seasonal')
+                or self.variant_id is not None and (not isinstance(self.variant_id,str) or not self.variant_id
+                    or len(self.variant_id)>300 or self.mode not in ('continuous','seasonal'))
                 or type(self.excluded) is not bool
                 or self.source_tmdb_id is not None and (type(self.source_tmdb_id) is not int or self.source_tmdb_id<1 or self.mode!='native')
                 or self.season is not None and (type(self.season) is not int or self.season < 0)
@@ -80,6 +83,7 @@ class EpisodeMatch:
     declared_episode: int
     episode_ids: tuple[str, ...]
     output: NativeCoordinate | None
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -95,7 +99,7 @@ class Resolution:
     @property
     def targets(self) -> tuple[str, ...]:
         return tuple(sorted({m.episode_ids[0] for m in self.matches
-                             if len(m.episode_ids) == 1 and m.output is not None}))
+                             if len(m.episode_ids) == 1 and m.output is not None and m.reason is None}))
 
     def payload(self) -> dict:
         return asdict(self)
@@ -103,8 +107,11 @@ class Resolution:
 
 def resolution_dependency(claim: SourceClaim, status: ResolutionStatus, reason: str,
                           matches: tuple[EpisodeMatch,...]) -> str:
-    return digest({'claim':asdict(claim),'status':status.value,'reason':reason,
-                   'matches':[asdict(m) for m in matches]})
+    # Preserve the first protocol's proof for unaffected coordinates.
+    projected = [{k:v for k,v in asdict(m).items() if k != 'reason' or v is not None} for m in matches]
+    source = {k:v for k,v in asdict(claim).items() if k != 'variant_id' or v is not None}
+    return digest({'claim':source,'status':status.value,'reason':reason,
+                   'matches':projected})
 
 
 def resolution_leaf(resolution: Resolution, number: int) -> Resolution:
@@ -114,7 +121,8 @@ def resolution_leaf(resolution: Resolution, number: int) -> Resolution:
     status,reason=resolution.status,resolution.reason
     if matches:
         match=matches[0]
-        if len(match.episode_ids)>1:status,reason=ResolutionStatus.AMBIGUOUS,'multiple_episode_identities'
+        if match.reason:status,reason=ResolutionStatus.INCOMPLETE,match.reason
+        elif len(match.episode_ids)>1:status,reason=ResolutionStatus.AMBIGUOUS,'multiple_episode_identities'
         elif not match.episode_ids:status,reason=ResolutionStatus.CONFLICT,'episode_not_indexed'
         elif match.output is None:status,reason=ResolutionStatus.CONFLICT,'native_output_coordinate_missing'
         else:status,reason=ResolutionStatus.RESOLVED,'resolved'

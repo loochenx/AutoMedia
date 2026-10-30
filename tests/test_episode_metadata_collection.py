@@ -95,3 +95,26 @@ def test_invalid_episode_does_not_erase_other_observed_native_ids():
     result=asyncio.run(collect_metadata(source,229192,lambda:None))
     assert [e.provider_id for e in result.seasons[0].episodes]==[555,557]
     assert not result.complete and result.seasons[0].error=='episode_observation_invalid'
+
+
+def test_sdk_filtered_rows_and_missing_manifest_do_not_look_complete():
+    source = provider()
+    source.media_details.return_value['seasonRowsComplete'] = False
+    original = source.season_details.side_effect
+    def read(tmdb,season):
+        value = original(tmdb,season)
+        if season == 1:
+            value['rawEpisodeCount'] = 3
+        return value
+    source.season_details.side_effect = read
+    value = asyncio.run(collect_metadata(source,229192,lambda:None))
+    assert not value.coverage_complete and not value.complete
+    assert len(value.seasons[0].episodes) == 2
+    assert value.seasons[0].error == 'episode_observation_filtered'
+
+
+def test_unknown_group_count_cannot_masquerade_as_complete_empty_catalog():
+    source = provider()
+    source.episode_groups.return_value[0]['countsKnown'] = False
+    value = asyncio.run(collect_metadata(source,229192,lambda:None))
+    assert not value.coverage_complete and value.groups_error == 'group_catalog_invalid'

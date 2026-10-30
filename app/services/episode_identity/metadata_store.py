@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from collections import defaultdict
 from datetime import datetime, timezone
 import sqlite3
 from uuid import uuid4
@@ -9,7 +10,7 @@ from uuid import uuid4
 from pydantic import TypeAdapter, ValidationError
 
 from app.contracts.episode_identity import EpisodeIdentityError, canonical_json, digest, utc_stamp
-from app.contracts.episode_metadata import ProviderSnapshot
+from app.contracts.episode_metadata import ProviderEpisode, ProviderSnapshot
 from .store import EpisodeIdentityStore
 
 _ADAPTER = TypeAdapter(ProviderSnapshot)
@@ -57,6 +58,19 @@ class EpisodeMetadataStore:
             self.conn.execute('''INSERT INTO episode_provider_head VALUES(?,?,?) ON CONFLICT(tmdb_id)
                 DO UPDATE SET revision=excluded.revision,snapshot_id=excluded.snapshot_id''',
                               (value.tmdb_id,current+1,identifier))
+            observed: dict[tuple[int,int],list[ProviderEpisode]] = defaultdict(list)
+            for season in value.seasons:
+                for episode in season.episodes:
+                    if episode.native.season == season.season:
+                        observed[season.season,episode.native.episode].append(episode)
+            facts = []
+            for (season_number,number),episodes in observed.items():
+                episode = episodes[0]
+                unique = len(episodes) == 1
+                facts.append((identifier,value.tmdb_id,season_number,number,episode.provider_id if unique else None,
+                              episode.title if unique else None,episode.air_date if unique else None,
+                              'observed' if unique else 'conflict'))
+            self.conn.executemany('INSERT INTO episode_provider_episode VALUES(?,?,?,?,?,?,?,?)',facts)
             return identifier
 
     def current(self, tmdb_id: int) -> tuple[int, ProviderSnapshot] | None:

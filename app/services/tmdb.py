@@ -305,16 +305,22 @@ class TMDBClient:
             response.raise_for_status()
         row = response.json()
         number = row.get("season_number")
+        raw_episodes = row.get("episodes")
         return {
             "season": int(number) if number is not None else int(season),
             "name": row.get("name") or "",
             "overview": row.get("overview"),
             "posterPath": row.get("poster_path"),
             "airDate": row.get("air_date"),
+            "rawEpisodeCount": len(raw_episodes) if isinstance(raw_episodes, list) else None,
+            "episodeRowsComplete": isinstance(raw_episodes, list) and all(
+                isinstance(item, dict) and type(item.get("season_number")) is int
+                and type(item.get("episode_number")) is int and item["episode_number"] > 0
+                for item in raw_episodes),
             "episodes": [
                 {
-                    "id": int(item["id"]),
-                    "season": int(item.get("season_number") or season),
+                    "id": int(item["id"]) if item.get("id") is not None else None,
+                    "season": int(item["season_number"]) if item.get("season_number") is not None else int(season),
                     "episode": int(item.get("episode_number") or 0),
                     "title": item.get("name") or "",
                     "overview": item.get("overview"),
@@ -322,7 +328,7 @@ class TMDBClient:
                     "rating": round(float(item.get("vote_average") or 0.0), 1) or None,
                 }
                 for item in row.get("episodes", []) or []
-                if item.get("id") is not None and int(item.get("episode_number") or 0) > 0
+                if int(item.get("episode_number") or 0) > 0
             ],
         }
 
@@ -351,9 +357,9 @@ class TMDBClient:
                 "type": int(row.get("type") or 0),
                 "groupCount": int(row.get("group_count") or 0),
                 "episodeCount": int(row.get("episode_count") or 0),
+                "countsKnown": type(row.get("group_count")) is int and type(row.get("episode_count")) is int,
             }
             for row in response.json().get("results", []) or []
-            if row.get("id")
         ]
 
     async def episode_group(self, group_id: str) -> List[Dict[str, Any]]:
@@ -389,6 +395,7 @@ class TMDBClient:
                 "providerOrder": int(row["order"]) if row.get("order") is not None else None,
                 "order": int(row.get("order") or 0),
                 "name": row.get("name") or "",
+                "rawEpisodeCount": len(row["episodes"]) if isinstance(row.get("episodes"), list) else None,
                 "episodes": episodes,
             })
         return groups
@@ -411,10 +418,14 @@ class TMDBClient:
             "posterPath": row.get("poster_path"),
             "backdropPath": row.get("backdrop_path"),
             "releaseDate": row.get("release_date") or row.get("first_air_date"),
+            "firstAirDate": row.get("first_air_date"),
             "status": row.get("status"),
             "rating": round(float(row.get("vote_average") or 0.0), 1) or None,
             "runtime": _first_runtime(row),
             "genres": [item.get("name") for item in row.get("genres", []) if item.get("name")],
+            "seasonRowsComplete": isinstance(row.get("seasons"), list) and all(
+                isinstance(item, dict) and type(item.get("season_number")) is int
+                and item["season_number"] >= 0 for item in row["seasons"]),
             "seasons": [
                 {
                     "season": int(item.get("season_number") or 0),
