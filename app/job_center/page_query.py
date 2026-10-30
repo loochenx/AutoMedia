@@ -5,7 +5,7 @@ import sqlite3
 import threading
 
 from app.contracts.api_responses import JobPage
-from app.file_work import filesystem_work
+from app.file_work import READ_QUERY_PROGRESS_OPCODES, filesystem_work
 
 
 @dataclass(frozen=True)
@@ -24,7 +24,7 @@ async def job_page_json(conn: sqlite3.Connection, filters: JobPageFilters) -> by
         from app.job_center.store import JobStore
 
         own.execute("PRAGMA query_only=ON")
-        own.set_progress_handler(lambda: int(stop.is_set()), 1000)
+        own.set_progress_handler(lambda: int(stop.is_set()), READ_QUERY_PROGRESS_OPCODES)
         own.execute("BEGIN")
         try:
             page = JobReadModel(own, JobStore(own)).list(

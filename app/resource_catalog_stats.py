@@ -6,7 +6,7 @@ import threading
 from typing import Any
 
 from app.domain import transfer_type_for_url
-from app.file_work import filesystem_work
+from app.file_work import READ_QUERY_PROGRESS_OPCODES, filesystem_work
 from app.pipeline_store import iso, utcnow
 from app.services.resource_health import health_is_current, resource_link_state
 
@@ -19,7 +19,8 @@ class ResourceCatalogStats:
         """HTTP aggregates own a read snapshot and never borrow a request connection."""
 
         def read(own: sqlite3.Connection, stop: threading.Event) -> dict[str, Any]:
-            own.set_progress_handler(lambda: int(stop.is_set()), 1000)
+            own.execute("PRAGMA query_only=ON")
+            own.set_progress_handler(lambda: int(stop.is_set()), READ_QUERY_PROGRESS_OPCODES)
             own.execute("BEGIN")
             try:
                 return ResourceCatalogStats(own).snapshot()
@@ -46,7 +47,11 @@ class ResourceCatalogStats:
         try:
             groups = self.conn.execute(
                 """WITH items AS (
-                SELECT id,COALESCE(NULLIF(transfer_type,''),_ma_transfer_type(share_url)) AS kind,
+                SELECT id,COALESCE(NULLIF(transfer_type,''),
+                       CASE WHEN substr(share_url,1,8)='https://' OR substr(share_url,1,7)='http://' THEN 'share'
+                            WHEN lower(substr(share_url,1,7))='magnet:' THEN 'magnet'
+                            WHEN lower(substr(share_url,1,5))='ed2k:' THEN 'ed2k'
+                            ELSE _ma_transfer_type(share_url) END) AS kind,
                        permanent_state,suspected_state,last_recheck_result FROM resource_item INDEXED BY resource_statistics_cover
               ), active_origins AS MATERIALIZED (
                 SELECT origin.resource_id,

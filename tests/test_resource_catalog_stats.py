@@ -243,3 +243,58 @@ def test_latest_resource_matches_legacy_aggregate_across_nulls_and_reposts(tmp_p
             assert any('COVERING INDEX resource_statistics_cover' in row for row in plans)
             plans = [row['detail'] for row in conn.execute('EXPLAIN QUERY PLAN ' + statements[3])]
             assert any('resource_origin_latest' in row for row in plans)
+
+
+def test_canonical_protocols_do_not_reenter_python_for_each_legacy_row(tmp_path, monkeypatch):
+    import app.resource_catalog_stats as statistics
+    from app.domain import transfer_type_for_url
+    conn = database(tmp_path)
+    urls = ['https://115.com/s/a','http://115.com/s/b','magnet:?xt=example','MAGNET:bad',
+            'ed2k://|file|[字幕组]','ED2K:bad','\u3000magnet:?xt=example','other:unknown','']
+    conn.executemany('''INSERT INTO resource_item
+        (id,share_hash,share_url,title,normalized_title,first_seen_at,last_seen_at,updated_at,transfer_type)
+        VALUES(?,?,?,'测试','测试','2026-01-01','2026-01-01','2026-01-01','')''',
+        ((f'item-{i}',f'hash-{i}',url) for i,url in enumerate(urls)))
+    conn.commit()
+    seen = []
+    def infer(value):
+        seen.append(value)
+        return transfer_type_for_url(value)
+    monkeypatch.setattr(statistics,'transfer_type_for_url',infer)
+    result = ResourceCatalogStats(conn).snapshot()
+    assert result['transferTypeCounts'] == dict(Counter(transfer_type_for_url(url) for url in urls))
+    assert set(seen) == set(urls[-3:])
+
+
+def test_cancellation_interrupts_real_statistics_sql_with_readonly_owner(tmp_path, monkeypatch):
+    import sqlite3
+    catalog=ResourceCatalog(database(tmp_path))
+    entered,closed=threading.Event(),threading.Event()
+    original_connect=sqlite3.connect
+    class Tracked(sqlite3.Connection):
+        def close(self):
+            super().close();closed.set()
+    def connect(path):
+        own=original_connect(path,factory=Tracked);own.row_factory=sqlite3.Row
+        return own
+    monkeypatch.setattr('app.file_work.catalog_connection',connect)
+    def slow(statistics):
+        assert statistics.conn.execute('PRAGMA query_only').fetchone()[0]==1
+        with pytest.raises(sqlite3.OperationalError,match='readonly'):
+            statistics.conn.execute("UPDATE resource_item SET title='changed'")
+        entered.set()
+        statistics.conn.execute('''WITH RECURSIVE many(n) AS (
+            VALUES(1) UNION ALL SELECT n+1 FROM many WHERE n<100000000)
+            SELECT SUM(n) FROM many''').fetchone()
+        pytest.fail('long query ignored cancellation')
+    monkeypatch.setattr(ResourceCatalogStats,'snapshot',slow)
+    async def scenario():
+        task=asyncio.create_task(catalog.stats_async())
+        for _ in range(100):
+            if entered.is_set():break
+            await asyncio.sleep(.01)
+        assert entered.is_set()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):await asyncio.wait_for(task,2)
+    asyncio.run(scenario())
+    assert closed.is_set() and not catalog.conn.in_transaction

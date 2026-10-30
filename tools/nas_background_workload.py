@@ -36,9 +36,10 @@ PATHS = (
 )
 RESOURCE_COUNT = 13000
 FILE_COUNT = 800
+SQL_DIAGNOSTICS = os.environ.get("MEDIAAUTO_PERFORMANCE_SQL_TRACE") == "1"
 PROFILE = os.environ.get("MEDIAAUTO_PERFORMANCE_PROFILE", "steady")
-MESSAGE_COUNT = 400 if PROFILE == "steady" else 96
-REQUESTS_PER_PATH = 100
+MESSAGE_COUNT = 400
+REQUESTS_PER_PATH = 400 if PROFILE == "isolated" else 200
 FIXTURE_TIME = datetime(2026, 10, 29, tzinfo=timezone.utc)
 ROOT_WALL = []
 ROOT_CPU = []
@@ -51,7 +52,7 @@ SCAN_GATE = threading.Event()
 
 
 def guard() -> None:
-    if PROFILE not in {"steady", "closed"}:
+    if PROFILE not in {"steady", "closed", "isolated"}:
         raise RuntimeError("unknown_performance_profile")
     if (
         os.environ.get("MEDIAAUTO_SYNTHETIC_PERFORMANCE") != "network-none-private-data"
@@ -221,6 +222,16 @@ def io_counters() -> dict[str, int]:
     }
 
 
+def cpu_throttle() -> dict[str, int]:
+    path = Path('/sys/fs/cgroup/cpu.stat')
+    if path.exists():
+        values = dict(line.split() for line in path.read_text().splitlines())
+        return {key:int(values[key]) for key in ('nr_periods','nr_throttled','throttled_usec')}
+    values = dict(line.split() for line in Path('/sys/fs/cgroup/cpu/cpu.stat').read_text().splitlines())
+    return {'nr_periods':int(values['nr_periods']),'nr_throttled':int(values['nr_throttled']),
+            'throttled_usec':int(values['throttled_time'])//1000}
+
+
 def rss_bytes() -> int:
     return int(Path("/proc/self/statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
 
@@ -229,9 +240,9 @@ def distribution(values: list[float]) -> dict:
     ordered = sorted(values)
     return {
         "count": len(values),
-        "p50": statistics.median(values),
-        "p95": ordered[__import__("math").ceil(len(values) * 0.95) - 1],
-        "max": ordered[-1],
+        "p50": statistics.median(values) if values else None,
+        "p95": ordered[__import__("math").ceil(len(values) * 0.95) - 1] if values else None,
+        "max": ordered[-1] if values else None,
     }
 
 
@@ -274,25 +285,39 @@ async def main():
   ended=time.perf_counter()
   rows.append({'path':settings['paths'][0],'start':mark,'end':ended,'latencyMs':(ended-mark)*1000})
   await ready.wait()
-  epoch=time.perf_counter()+.1
-  async def requests(worker):
-   paths=settings['paths']
-   origin=epoch+worker*.1;index=0
-   for _ in range(settings['requests']//4):
-    for path in paths[worker:]+paths[:worker]:
-     if worker==0 and index==0:
-      index+=1;continue
-     if path.startswith('/api/v1/library'):await ready.wait()
-     if settings['profile']=='steady':await asyncio.sleep(max(0,origin+index*.4-time.perf_counter()))
-     index+=1
-     mark=time.perf_counter()
-     response=await client.get(path)
-     response.raise_for_status()
-     assert isinstance(response.json(),(dict,list))
-     ended=time.perf_counter()
-     rows.append({'path':path,'start':mark,'end':ended,'latencyMs':(ended-mark)*1000})
-     if settings['profile']=='closed':await asyncio.sleep(.02)
-  await asyncio.gather(*(requests(worker) for worker in range(4)))
+  if settings['profile']=='isolated':
+   for path in settings['paths']:
+    remaining=settings['requests']-int(path==settings['paths'][0])
+    async def phase(worker):
+     amount=remaining//4+int(worker<remaining%4)
+     for _ in range(amount):
+      mark=time.perf_counter()
+      response=await client.get(path)
+      response.raise_for_status()
+      assert isinstance(response.json(),(dict,list))
+      ended=time.perf_counter()
+      rows.append({'path':path,'start':mark,'end':ended,'latencyMs':(ended-mark)*1000})
+    await asyncio.gather(*(phase(worker) for worker in range(4)))
+  else:
+   epoch=time.perf_counter()+.1
+   async def requests(worker):
+    paths=settings['paths']
+    origin=epoch+worker*.1;index=0
+    for _ in range(settings['requests']//4):
+     for path in paths[worker:]+paths[:worker]:
+      if worker==0 and index==0:
+       index+=1;continue
+      if path.startswith('/api/v1/library'):await ready.wait()
+      if settings['profile']=='steady':await asyncio.sleep(max(0,origin+index*.4-time.perf_counter()))
+      index+=1
+      mark=time.perf_counter()
+      response=await client.get(path)
+      response.raise_for_status()
+      assert isinstance(response.json(),(dict,list))
+      ended=time.perf_counter()
+      rows.append({'path':path,'start':mark,'end':ended,'latencyMs':(ended-mark)*1000})
+      if settings['profile']=='closed':await asyncio.sleep(.02)
+   await asyncio.gather(*(requests(worker) for worker in range(4)))
  await signal
  print(json.dumps({'requests':rows}),flush=True)
 asyncio.run(main())
@@ -303,6 +328,8 @@ async def measure(services, root_id: str, round_number: int) -> dict:
     assert services.pipeline.worker_task and not services.pipeline.worker_task.done()
     assert all(not task.done() for group in services.jobs.worker_tasks.values() for task in group)
     assert services.scheduler.task and not services.scheduler.task.done()
+    budget_seconds=600 if PROFILE=="isolated" else 180
+    previous_throttle = cpu_throttle()
     previous_root = len(ROOT_WALL)
     previous_summary = len(SUMMARY_WALL)
     previous_io, previous_cpu = io_counters(), time.process_time()
@@ -316,7 +343,7 @@ async def measure(services, root_id: str, round_number: int) -> dict:
     finished: list[float | None] = [None, None]
     running = True
     client = await asyncio.create_subprocess_exec(sys.executable, '-c', CLIENT,
-        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, limit=1024*1024)
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, limit=8*1024*1024)
     assert client.stdin and client.stdout
     client.stdin.write((json.dumps({'paths':PATHS,'requests':REQUESTS_PER_PATH,'profile':PROFILE})+'\n').encode())
     await client.stdin.drain()
@@ -353,7 +380,7 @@ async def measure(services, root_id: str, round_number: int) -> dict:
         client.stdin.write(b'start\n')
         await client.stdin.drain()
         reading = asyncio.create_task(client.stdout.readline())
-        done, _ = await asyncio.wait({reading, monitoring}, timeout=180, return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait({reading, monitoring}, timeout=budget_seconds, return_when=asyncio.FIRST_COMPLETED)
         if monitoring in done:
             await monitoring
         if reading not in done:
@@ -365,7 +392,7 @@ async def measure(services, root_id: str, round_number: int) -> dict:
         while states() != ['succeeded', 'succeeded']:
             if any(value in {'failed','cancelled','waiting_user','waiting_retry'} for value in states()):
                 raise RuntimeError('background_workload_failed')
-            if time.perf_counter()-start > 180:
+            if time.perf_counter()-start > budget_seconds:
                 raise RuntimeError('background_workload_timed_out')
             await asyncio.sleep(.05)
     finally:
@@ -378,6 +405,7 @@ async def measure(services, root_id: str, round_number: int) -> dict:
             await client.wait()
         client.stdin.close()
     final_io = io_counters()
+    final_throttle = cpu_throttle()
     latencies = {path:[row['latencyMs'] for row in rows if row['path']==path] for path in PATHS}
     assert all(len(values)==REQUESTS_PER_PATH for values in latencies.values())
     overlap = {name:sum(row['start'] <= finished[index] and row['end'] >= start for row in rows)
@@ -392,10 +420,10 @@ async def measure(services, root_id: str, round_number: int) -> dict:
             'cacheState':'cold_application_then_warming' if round_number==1 else 'warm',
             'paths':{path:distribution(values) for path,values in latencies.items()},'rawLatencyMs':latencies,
             'loopLagMs':distribution(lags),'rawLoopLagMs':lags,'cpuSeconds':time.process_time()-previous_cpu,
-            'wallSeconds':time.perf_counter()-start,'rssBeforeBytes':before_rss,'rssAfterBytes':rss_bytes(),
-            'peakSampledRssBytes':max(rss),'sqlStatements':dict(SQL_COUNTS-previous_sql),
+            'cpuThrottle':{key:final_throttle[key]-previous_throttle[key] for key in final_throttle},'wallSeconds':time.perf_counter()-start,'rssBeforeBytes':before_rss,'rssAfterBytes':rss_bytes(),
+            'peakSampledRssBytes':max(rss),'sqlInstrumentationEnabled':SQL_DIAGNOSTICS,'sqlStatements':dict(SQL_COUNTS-previous_sql) if SQL_DIAGNOSTICS else None,
             'fileIO':{key:final_io[key]-previous_io[key] for key in final_io},'backgroundStates':states(),
-            'requestsOverlappingBackground':overlap,'counts':facts,'protocolErrors':0,'clientProcessExcluded':True,'profile':PROFILE,'clientCount':4,'requestsPerPath':REQUESTS_PER_PATH,'messagesPerRound':MESSAGE_COUNT,'arrivalSchedule':'400ms per client' if PROFILE=='steady' else '20ms after each response',
+            'requestsOverlappingBackground':overlap,'counts':facts,'protocolErrors':0,'clientProcessExcluded':True,'profile':PROFILE,'clientCount':4,'requestsPerPath':REQUESTS_PER_PATH,'messagesPerRound':MESSAGE_COUNT,'arrivalSchedule':'4 concurrent clients per endpoint, no delay' if PROFILE=='isolated' else '400ms per client' if PROFILE=='steady' else '20ms after each response',
             'workerConfiguration':'pipeline=1;system=1;resources=1;sync=2;scheduler=enabled'}
 
 
@@ -411,7 +439,8 @@ async def run(root_id: str) -> None:
         finally:
             SUMMARY_WALL.append((time.perf_counter()-started)*1000)
             SUMMARY_CPU.append((time.thread_time()-cpu)*1000)
-    JobReadModel.summary = timed_summary
+    if SQL_DIAGNOSTICS:
+        JobReadModel.summary = timed_summary
     from app.services.filesystem_catalog.query import CatalogQuery
     original_root = CatalogQuery.root
     def timed_root(query, *args, **kwargs):
@@ -422,7 +451,8 @@ async def run(root_id: str) -> None:
             if kwargs.get("include_local_changes", True):
                 ROOT_WALL.append((time.perf_counter()-started)*1000)
                 ROOT_CPU.append((time.thread_time()-cpu)*1000)
-    CatalogQuery.root = timed_root
+    if SQL_DIAGNOSTICS:
+        CatalogQuery.root = timed_root
 
     from app.services.filesystem_catalog.reader import RootReader
     original_files = RootReader.files
@@ -477,7 +507,8 @@ def main() -> None:
     guard()
     deterministic_fixture_ids()
     logging.disable(logging.CRITICAL)
-    instrument_connections()
+    if SQL_DIAGNOSTICS:
+        instrument_connections()
     asyncio.run(run(seed()))
 
 

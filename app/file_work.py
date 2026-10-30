@@ -20,6 +20,10 @@ def catalog_connection(path: str) -> sqlite3.Connection:
     return conn
 
 
+# Avoid thousands of GIL crossings per aggregate read. Cancellation still
+# checks regularly within SQLite; callers always drain and close the owner.
+READ_QUERY_PROGRESS_OPCODES = 10000
+
 T = TypeVar("T")
 
 
