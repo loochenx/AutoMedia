@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from app.application.asset_delivery import AssetDelivery
 from app.application.asset_inventory import register_root, scan_root
-from app.migrations import v76_asset_scan_schedule, v78_asset_delivery, v80_pipeline_delivery_context, v87_local_mutations
+from app.migrations import v76_asset_scan_schedule, v78_asset_delivery, v80_pipeline_delivery_context, v87_local_mutations, v94_inventory_quarantine_index
 from app.services.filesystem_catalog.provenance import version_provenance
 from app.services.filesystem_catalog.query import CatalogQuery
 from app.services.local_media import LocalMediaWrites
@@ -19,6 +19,7 @@ def evidence_database(tmp_path):
         v78_asset_delivery.apply(conn)
         v80_pipeline_delivery_context.apply(conn)
         v87_local_mutations.apply(conn)
+        v94_inventory_quarantine_index.apply(conn)
         conn.execute("CREATE TABLE job_run(id TEXT PRIMARY KEY,kind TEXT)")
     root = tmp_path / "media"
     root.mkdir()

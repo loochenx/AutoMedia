@@ -18,7 +18,7 @@ def projection_digest(row: dict) -> str:
 
 
 def reparse_page(conn: sqlite3.Connection, stop: threading.Event, *, limit: int = 100) -> int:
-    rows = conn.execute("SELECT * FROM resource_origin WHERE parser_version<? ORDER BY id LIMIT ?",
+    rows = conn.execute("SELECT * FROM resource_origin WHERE parser_version<? ORDER BY parser_version,id LIMIT ?",
                         (PARSER_VERSION, min(max(limit, 1), 100))).fetchall()
     count = 0
     catalog = ResourceCatalog(conn)

@@ -1,9 +1,10 @@
 from typing import Any, List, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 
 from app.api_utils import redacted_http_error
 from app.contracts.api_responses import ClearFailedResponse, JobDetail, JobPage, JobSummaryResponse, JobTrack
+from app.job_center.page_query import JobPageFilters, job_page_json
 
 
 def create_router(services: Any) -> APIRouter:
@@ -40,10 +41,11 @@ def create_router(services: Any) -> APIRouter:
         }
         if invalid:
             raise HTTPException(400, "任务状态无效")
-        return services.job_read_model.list(
+        body = await job_page_json(services.db_conn.connection(), JobPageFilters(
             module=module, function=function, source=source,
-            cursor=cursor, limit=limit, states=selected,
-        )
+            cursor=cursor, limit=limit, states=tuple(selected),
+        ))
+        return Response(content=body, media_type="application/json")
 
     @router.post("/clear-completed")
     async def clear_completed():

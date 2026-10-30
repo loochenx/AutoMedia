@@ -16,6 +16,7 @@ from app.contracts.assets import AssetObservation, MediaIdentity
 from app.contracts.strm import redirect_signature
 from app.migrations.v75_shadow_asset_catalog import apply
 from app.migrations import v76_asset_scan_schedule
+from app.migrations import v94_inventory_quarantine_index
 from app.services.filesystem_catalog.binding import MARKER, register_binding
 from app.services.filesystem_catalog.query import CatalogQuery
 from app.services.filesystem_catalog.reader import CatalogReadError, RootReader
@@ -43,6 +44,7 @@ def catalog(tmp_path):
         conn.execute("CREATE TABLE schema_migration (version TEXT PRIMARY KEY, applied_at TEXT)")
         apply(conn)
         v76_asset_scan_schedule.apply(conn)
+        v94_inventory_quarantine_index.apply(conn)
     yield conn
     conn.close()
 
@@ -597,3 +599,51 @@ def test_asset_api_is_authenticated_read_only_paginated_and_request_scoped(tmp_p
         assert client.get("/api/v1/assets/roots/not-found").status_code == 404
         assert "sig=" not in response.text and KEY.decode() not in response.text
         assert client.get("/api/v1/assets/roots").status_code == 200
+
+
+def test_quarantine_index_tracks_current_versions_and_rolls_back_atomically(catalog, tmp_path):
+    root = media(tmp_path)
+    root_id = registered(catalog, root)
+    publish(catalog, root_id, FilesystemScanner(root, signing_key=KEY).scan())
+    asset = catalog.execute('SELECT * FROM media_asset').fetchone()
+    version = dict(catalog.execute('SELECT * FROM asset_version WHERE id=?', (asset['current_version_id'],)).fetchone())
+    query = CatalogQuery(catalog)
+    assert query.root(root_id, now=TIME)['quarantined_count'] == 0
+    changed = {**json.loads(version['observation_json']), 'status': 'foreign'}
+    with catalog:
+        catalog.execute('INSERT INTO asset_version VALUES (?,?,?,?,?,?)', ('foreign-version',asset['id'],'foreign-fingerprint',json.dumps(changed),version['scan_id'],version['created_at']))
+    # Historical evidence alone never quarantines the current good version.
+    assert query.root(root_id, now=TIME)['quarantined_count'] == 0
+    with catalog:
+        catalog.execute('UPDATE media_asset SET current_version_id=? WHERE id=?', ('foreign-version',asset['id']))
+    assert query.root(root_id, now=TIME)['quarantined_count'] == 1
+    catalog.execute('BEGIN')
+    catalog.execute('UPDATE asset_version SET observation_json=? WHERE id=?', (version['observation_json'],'foreign-version'))
+    assert query.root(root_id, now=TIME)['quarantined_count'] == 0
+    catalog.rollback()
+    assert query.root(root_id, now=TIME)['quarantined_count'] == 1
+    with catalog:
+        catalog.execute("UPDATE asset_version SET observation_json='broken-json' WHERE id='foreign-version'")
+    result = query.root(root_id, now=TIME)
+    assert result['quarantined_count'] == 1 and result['inventory_state'] == 'unknown'
+
+
+def test_quarantine_index_preserves_valid_json_projection(catalog, tmp_path):
+    root = media(tmp_path, count=6)
+    root_id = registered(catalog, root)
+    publish(catalog, root_id, FilesystemScanner(root, signing_key=KEY).scan())
+    observations = [
+        {'status':'verified','identity':{'kind':'movie','tmdbId':1}},
+        {'status':'foreign','identity':{'kind':'movie','tmdbId':2}},
+        {'status':'unknown','identity':None},
+        {'identity':{'kind':'movie','tmdbId':4}},
+        {'status':'verified'},
+        {},
+    ]
+    with catalog:
+        for version, observation in zip(catalog.execute('SELECT id FROM asset_version ORDER BY id').fetchall(), observations, strict=True):
+            catalog.execute('UPDATE asset_version SET observation_json=? WHERE id=?', (json.dumps(observation),version['id']))
+    expected = catalog.execute("""SELECT COUNT(*) FROM media_asset a JOIN asset_version v ON v.id=a.current_version_id
+        WHERE a.root_id=? AND a.state='present' AND (json_extract(v.observation_json,'$.status')!='verified'
+        OR json_extract(v.observation_json,'$.identity') IS NULL)""", (root_id,)).fetchone()[0]
+    assert CatalogQuery(catalog).root(root_id, now=TIME)['quarantined_count'] == expected

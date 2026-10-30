@@ -33,10 +33,14 @@ class CatalogQuery:
             (root_id,),
         )}
         quarantine = self.conn.execute(
-            """SELECT COUNT(*) FROM media_asset a JOIN asset_version v ON v.id = a.current_version_id
-                WHERE a.root_id = ? AND a.state = 'present' AND (
-                json_extract(v.observation_json, '$.status') != 'verified' OR
-                json_extract(v.observation_json, '$.identity') IS NULL)""", (root_id,),
+            """SELECT COUNT(*) FROM media_asset a
+                WHERE a.root_id = ? AND a.state = 'present' AND EXISTS (
+                    SELECT 1 FROM asset_version v INDEXED BY asset_version_quarantine
+                    WHERE v.id = a.current_version_id AND
+                    CASE WHEN json_valid(v.observation_json) THEN
+                        (json_extract(v.observation_json, '$.status') != 'verified'
+                         OR json_extract(v.observation_json, '$.identity') IS NULL)
+                        ELSE 1 END)""", (root_id,),
         ).fetchone()[0]
         issues = self.conn.execute(
             "SELECT COUNT(*) FROM asset_scan_issue WHERE scan_id = ?", (root["published_scan_id"],),
