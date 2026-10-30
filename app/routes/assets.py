@@ -74,11 +74,15 @@ def create_router(services: Any) -> APIRouter:
                     WHERE kind IN ('asset_root_register', 'asset_inventory_scan')
                     ORDER BY created_at DESC LIMIT 20""",
             )]
-        return to_camel({"configured_path": configured, "roots": roots,
+        payload = to_camel({"configured_path": configured, "roots": roots,
                          "active_jobs": jobs, "recent_jobs": recent,
                          "mode": "filesystem", "automation_enabled": bool(getattr(services.config, "assetDelivery", {}).get("enabled")),
                          "inventory_source": getattr(services.config, "inventory", {}).get("source", "filesystem"),
                          "video_size_maintenance_available": True})
+        # Validate and encode once with the same wire model used by OpenAPI.
+        return Response(InventoryOverview.model_validate(payload).model_dump_json(
+            by_alias=True, exclude_unset=True,
+        ), media_type="application/json")
 
     @router.post("/register")
     async def register(payload: RegisterRequest, response: Response):
