@@ -3472,10 +3472,10 @@ def test_the_season_alias_probe_lets_the_dates_pick_the_offset(tmp_path):
     asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
 
     aliases = SeasonAliasStore(connection).list_for(107371)
-    assert len(aliases) == 1
+    assert [(row["publisher_episode_from"], row["episode_span"]) for row in aliases] == [(16, 1), (49, 1), (59, 1)]
     assert aliases[0]["publisher_season"] == 3
     assert aliases[0]["episode_offset"] == 106
-    assert aliases[0]["episode_span"] == 59
+    assert aliases[0]["episode_span"] == 1
     assert aliases[0]["state"] == "active"
     # 判得死就当场生效：``decide`` 说的「没有第二个说得通的方案」就是「不用再问人」。
     assert aliases[0]["applied_at"] is not None
@@ -3703,21 +3703,21 @@ def test_mapping_from_a_sibling_takes_over_what_the_machine_or_this_entry_left(t
         for season, row in rows.items()
     } == {
         2: (331477, "user", "active"),
-        # 落点和本订阅已经生效的别名一模一样：还记在本订阅名下，331477 记进 sameAs。
-        3: (None, "auto", "active"),
+        # 旧自动记录没有来源证据，不能阻止本次人工确认。
+        3: (331477, "user", "active"),
         # 这个条目自己被否决过的季号，这一次点击推得翻。
         4: (331477, "user", "active"),
     }
-    assert alias_same_as(rows[3]) == [331477]
+    assert alias_same_as(rows[3]) == []
     assert (rows[3]["episode_offset"], rows[3]["episode_span"]) == (106, 59)
     assert (rows[4]["episode_offset"], rows[4]["episode_span"]) == (165, 30)
     detail = center.store.events(job["jobId"])[-1]["detail"]
-    assert "2 个季号的映射已生效" in detail and "1 个季号与本订阅的别名一致" in detail
+    assert "3 个季号的映射已生效" in detail
     assert "未覆盖" not in detail
 
 
 def test_the_only_episode_group_is_this_subscriptions_second_numbering(tmp_path):
-    """《一念永恒》只有一个「分季」组：它就是本订阅的第二套编号，整组直接用。
+    """人明确选择的剧集组可以作为第二套编号，自动判断不据唯一性推断。
 
     人早先按 331477 映射过的 S02/S04 和剧集组落点一模一样——重新探测后记在本订阅
     名下，331477 记进 sameAs；人把剧集组关掉，它们还给 331477。
@@ -3780,6 +3780,7 @@ def test_the_only_episode_group_is_this_subscriptions_second_numbering(tmp_path)
     pipeline = _alias_pipeline(connection, subscription_repo=repo, resources=resources, tmdb=tmdb)
     center = JobCenter(connection, pipeline_double(connection, pipeline), SimpleNamespace())
 
+    AliasRuleStore(connection).choose(107371, "grp-1", "user", "你选了这个剧集组")
     job = center.enqueue_season_alias_probe(subscription["id"], "manual")
     asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
     rows = {row["publisher_season"]: row for row in aliases.list_for(107371)}
@@ -3794,7 +3795,7 @@ def test_the_only_episode_group_is_this_subscriptions_second_numbering(tmp_path)
     assert "分季（Seasons）" in rows[3]["evidence_json"]
     rule = AliasRuleStore(connection).get(107371)
     assert (rule["group_id"], rule["chosen_by"], rule["reason"]) == (
-        "grp-1", "auto", "只有这一个剧集组",
+        "grp-1", "user", "你选了这个剧集组",
     )
     detail = center.store.events(job["jobId"])[-1]["detail"]
     assert "按剧集组「分季（Seasons）」翻译了 3 个季号" in detail
@@ -3851,9 +3852,8 @@ def test_a_manual_probe_is_not_swallowed_by_a_pending_automatic_one(tmp_path):
         seen.add(chosen["jobId"])
 
 
-def test_only_a_manual_reprobe_reopens_a_season_the_machine_applied(tmp_path):
-    """机器判死、自动生效的季号，人点「重新探测」要重判——新证据推翻了就跟着改。
-    分类循环一天一轮排的自动探测不掀它：那样每轮都在重开已经判死的结论。"""
+def test_new_evidence_automatically_reopens_old_machine_mapping(tmp_path):
+    """自动结论随来源和日期证据刷新；人工重探同一证据保持幂等。"""
 
     connection = database(tmp_path)
     subscription = {
@@ -3907,12 +3907,12 @@ def test_only_a_manual_reprobe_reopens_a_season_the_machine_applied(tmp_path):
 
     job = center.enqueue_season_alias_probe(subscription["id"], "auto")
     asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
-    assert aliases.applied_map(107371)[3][0]["episode_offset"] == 0
+    assert aliases.applied_map(107371)[3][0]["episode_offset"] == 106
 
     job = center.enqueue_season_alias_probe(subscription["id"], "manual")
     asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
     rows = aliases.list_for(107371)
-    assert [(row["episode_offset"], row["episode_span"]) for row in rows] == [(106, 59)]
+    assert [(row["publisher_episode_from"], row["episode_offset"], row["episode_span"]) for row in rows] == [(16, 106, 1), (49, 106, 1), (59, 106, 1)]
     assert (rows[0]["state"], rows[0]["applied_by"]) == ("active", "auto")
 
 
@@ -3972,7 +3972,7 @@ def test_the_season_alias_probe_also_fires_when_the_episode_number_overshoots(tm
         (row["publisher_season"], row["publisher_episode_from"], row["tmdb_season"],
          row["episode_offset"], row["episode_span"], row["state"])
         for row in aliases
-    ] == [(1, 1, 1, 0, 15, "active"), (1, 16, 2, -15, 15, "active")]
+    ] == [(1, 18, 2, -15, 1, "active"), (1, 22, 2, -15, 1, "active")]
     # 生效是整季一起的：半截生效等于把覆盖写成一半。
     assert all(row["applied_at"] is not None for row in aliases)
     assert len(SeasonAliasStore(connection).applied_map(259231)[1]) == 2
@@ -4050,9 +4050,9 @@ def test_a_sibling_tmdb_entry_supplies_the_offset_the_episode_groups_could_not(t
     aliases = SeasonAliasStore(connection).list_for(259231)
     assert [
         (row["publisher_season"], row["tmdb_season"], row["episode_offset"],
-         row["episode_span"], row["state"], row["source"], row["source_tmdb_id"])
+         row["publisher_episode_from"], row["episode_span"], row["state"], row["source"], row["source_tmdb_id"])
         for row in aliases
-    ] == [(2, 1, 15, 12, "active", "tmdb_sibling", 326935)]
+    ] == [(2, 1, 15, 3, 1, "active", "tmdb_sibling", 326935), (2, 1, 15, 7, 1, "active", "tmdb_sibling", 326935)]
     # 自动挑中的同族候选也是机器判的，记 ``auto``——人指的那种才钉死不给覆盖。
     assert all(row["applied_at"] is not None for row in aliases)
     assert all(row["applied_by"] == "auto" for row in aliases)

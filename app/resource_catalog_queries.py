@@ -26,6 +26,10 @@ from app.services.resource_labels import (
 
 from app.security import redact_sensitive
 from app.services.resource_health import health_is_current, resource_link_state
+from app.services.resource_parsing import PARSER_VERSION
+from app.services.episode_evidence import origin_fingerprint
+from app.services.resource_numbering import source_covers, belongs_to_title
+from app.services.season_alias import SeasonAliasStore, SiblingStore
 
 
 @dataclass(frozen=True)
@@ -90,7 +94,8 @@ class ResourceCatalogQueries:
                        origin.published_at, origin.trust_score,
                        origin.coverage_kind AS origin_coverage_kind,
                        origin.structured_season, origin.structured_episodes_json,
-                       origin.season_guessed
+                       origin.season_guessed,origin.observed_coverage_json,origin.structured_works_json,
+                       origin.structured_title AS origin_structured_title
                 FROM resource_media_binding binding
                 JOIN catalog_media media ON media.id = binding.media_id
                 JOIN resource_item item ON item.id = binding.resource_id
@@ -99,6 +104,7 @@ class ResourceCatalogQueries:
                   AND binding.match_state IN ('auto', 'confirmed')
                   AND binding.confidence >= 90
                   AND item.permanent_state IS NULL AND origin.enabled = 1
+                  AND (binding.match_state='confirmed' OR origin.parser_version={PARSER_VERSION})
                   AND (origin.stale_at IS NULL OR origin.stale_at > ?)
                   {coverage_clause}
                 ORDER BY CASE WHEN item.suspected_state IS NULL THEN 0
@@ -107,9 +113,21 @@ class ResourceCatalogQueries:
                          item.last_seen_at DESC LIMIT 1000""",
             params,
         ).fetchall()
+        if media_kind == "tv":
+            media = self.conn.execute("SELECT title,original_title FROM catalog_media WHERE tmdb_id=? AND media_kind='tv'", (tmdb_id,)).fetchone()
+            titles = [value for value in media if value] if media else []
+            for sub in self.conn.execute("SELECT aliases FROM subscription WHERE tmdb_id=? AND kind='tv'", (tmdb_id,)):
+                titles.extend(value.strip() for value in str(sub["aliases"] or "").replace("，", ",").split(",") if value.strip())
+            aliases = SeasonAliasStore(self.conn).applied_map(tmdb_id)
+            blocking = SiblingStore(self.conn).blocking_titles(tmdb_id)
+            rows = [row for row in rows if row["match_state"] == "confirmed"
+                    or source_covers(dict(row), titles, aliases, season, episode, row["origin_id"], blocking=blocking)]
+            rows = [*rows, *self._unseasoned_rows(tmdb_id, episode, blocking)]
         grouped: Dict[str, Dict[str, Any]] = {}
         for raw in rows:
             row = dict(raw)
+            verified = row["binding_id"] is not None
+            origin_proof = origin_fingerprint({**row, "title": row["origin_title"], "work_title": row["origin_work_title"]})
             item = grouped.setdefault(
                 row["id"],
                 {
@@ -123,6 +141,7 @@ class ResourceCatalogQueries:
                     or "share",
                     "published_at": row.get("published_at"),
                     "origin_id": row["origin_id"],
+                    "origin_evidence_sha256": origin_proof,
                     "source": row.get("source_name") or row["provider"],
                     "sources": [],
                     "source_count": 0,
@@ -135,17 +154,18 @@ class ResourceCatalogQueries:
                     ),
                     "trust_score": 0,
                     "title_matched": True,
-                    "season_matched": True,
+                    "season_matched": verified,
                     "episode_matched": True,
-                    "high_confidence": True,
+                    "high_confidence": verified,
+                    "auto_excluded": False,
                     # 一条资源可以有好几个来源，标题各写各的。只要**有一个**来源的季号
                     # 是解析猜出来的，这条就算存疑——转存前那道闸宁可多问一句。
                     "season_guessed": False,
-                    "match_reasons": ["已绑定 TMDB 媒体", "已结构化覆盖季集"],
+                    "match_reasons": ["已绑定 TMDB 媒体", "已结构化覆盖季集"] if verified else ["标题声明集号，转存前核对分享文件；尚未确认季号"],
                     "coverage_kind": self.coverage.for_task(
                         row["binding_id"], media_kind, season, episode
-                    ),
-                    "coverage_episode_count": self.coverage.count(row["binding_id"]),
+                    ) if verified else "unverified_episode",
+                    "coverage_episode_count": self.coverage.count(row["binding_id"]) if verified else 0,
                     **CandidateQuality.score(
                         " ".join(
                             value
@@ -179,6 +199,11 @@ class ResourceCatalogQueries:
                 }
             )
             item["source_count"] += 1
+            item["auto_excluded"] = item["auto_excluded"] or has_auto_exclusion(
+                " ".join(str(value) for value in (row.get("origin_title"), row.get("origin_work_title")) if value)
+            )
+            if item["auto_excluded"]:
+                item["high_confidence"] = False
             item["season_guessed"] = item["season_guessed"] or bool(row.get("season_guessed"))
             item["access_code_configured"] = item["access_code_configured"] or bool(
                 row.get("access_code")
@@ -188,6 +213,7 @@ class ResourceCatalogQueries:
             if int(row.get("trust_score") or 0) > item["trust_score"]:
                 item["trust_score"] = int(row.get("trust_score") or 0)
                 item["origin_id"] = row["origin_id"]
+                item["origin_evidence_sha256"] = origin_proof
                 item["access_code"] = str(row.get("access_code") or "") or None
                 item["health_url"] = resource_url_with_access(
                     row["share_url"], row.get("access_code")
@@ -229,6 +255,7 @@ class ResourceCatalogQueries:
         return sorted(
             grouped.values(),
             key=lambda item: (
+                item["high_confidence"],
                 item["quality_score"],
                 item["source_count"],
                 item["trust_score"],
@@ -236,6 +263,41 @@ class ResourceCatalogQueries:
             ),
             reverse=True,
         )[: max(1, min(int(limit), 100))]
+
+    def _unseasoned_rows(self, tmdb_id: int, episode: int, blocking: list[dict]) -> list[sqlite3.Row]:
+        """Tentative share claims, never canonical coverage or an offline write."""
+        media = self.conn.execute("SELECT * FROM catalog_media WHERE tmdb_id=? AND media_kind='tv'", (tmdb_id,)).fetchone()
+        if not media:
+            return []
+        if self.conn.execute("SELECT COUNT(*) FROM catalog_media WHERE media_kind='tv' AND normalized_title=?",
+                             (media["normalized_title"],)).fetchone()[0] != 1:
+            return []
+        titles = {media["title"], media["original_title"]} - {None}
+        for sub in self.conn.execute("SELECT title,original_title,aliases FROM subscription WHERE tmdb_id=? AND kind='tv'", (tmdb_id,)):
+            titles.update(value for value in [sub["title"], sub["original_title"], *str(sub["aliases"] or "").replace("，", ",").split(",")] if value)
+        rows = self.conn.execute(
+            """SELECT item.*, NULL AS binding_id, 'tentative' AS match_state, 0 AS binding_confidence,
+                media.title AS media_title,media.tmdb_id,origin.id AS origin_id,origin.provider,
+                origin.source_name,origin.source_url,origin.title AS origin_title,origin.work_title AS origin_work_title,
+                origin.access_code,origin.access_code_state,origin.transfer_type AS origin_transfer_type,
+                origin.published_at,origin.trust_score,origin.coverage_kind AS origin_coverage_kind,
+                origin.structured_season,origin.structured_episodes_json,origin.season_guessed,
+                origin.observed_coverage_json,origin.structured_works_json,origin.structured_title AS origin_structured_title
+            FROM resource_origin origin JOIN resource_item item ON item.id=origin.resource_id
+            JOIN catalog_media media ON media.id=?
+            WHERE (origin.structured_kind='tv' OR origin.structured_kind IS NULL) AND origin.structured_season IS NULL
+              AND origin.parser_version=? AND origin.enabled=1 AND origin.transfer_type='share'
+              AND origin.season_guessed=1 AND item.permanent_state IS NULL
+              AND (origin.stale_at IS NULL OR origin.stale_at>?)
+              AND (""" + " OR ".join("origin.structured_title LIKE ?" for _ in titles) + """ )
+              AND json_valid(origin.structured_episodes_json)
+              AND EXISTS (SELECT 1 FROM json_each(origin.structured_episodes_json) WHERE value=?)
+              AND NOT EXISTS (SELECT 1 FROM resource_media_binding b WHERE b.resource_id=item.id
+                              AND b.match_state='confirmed' AND b.media_id!=media.id)
+            ORDER BY origin.trust_score DESC,origin.last_seen_at DESC LIMIT 100""",
+            (media["id"], PARSER_VERSION, iso(), *["%" + t + "%" for t in sorted(titles)], episode),
+        ).fetchall()
+        return [row for row in rows if belongs_to_title(row["origin_structured_title"], list(titles), blocking)]
 
     def search(
         self,

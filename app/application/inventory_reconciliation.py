@@ -10,6 +10,7 @@ from app.services.filesystem_catalog.reader import RootReader
 from app.services.filesystem_catalog.store import CatalogStore
 from app.services.library_inventory import FilesystemLibrary, InventoryUnavailable
 from pathlib import Path
+from app.contracts.episodes import AirState, schedule_state
 
 
 def missing_plan(conn: sqlite3.Connection, library: FilesystemLibrary, subscription: dict) -> dict:
@@ -33,12 +34,13 @@ def missing_plan(conn: sqlite3.Connection, library: FilesystemLibrary, subscript
 def subscription_counts(conn: sqlite3.Connection, library: FilesystemLibrary, subscriptions: list[dict]) -> list[dict]:
     with library.catalog.snapshot():
         state, presence, posters = library.presence_snapshot({(sub["kind"], sub["tmdb_id"]) for sub in subscriptions})
-        tasks: dict[str, list[str]] = {}
-        for row in conn.execute("SELECT subscription_id,state FROM pipeline_task"):
-            tasks.setdefault(row["subscription_id"], []).append(row["state"])
+        tasks: dict[str, list[tuple[str, bool]]] = {}
+        for row in conn.execute("SELECT subscription_id,state,episode_hold_reason FROM pipeline_task"):
+            tasks.setdefault(row["subscription_id"], []).append((row["state"], bool(row["episode_hold_reason"])))
         aired: dict[int, set[tuple[int, int]]] = {}
-        for row in conn.execute("SELECT tmdb_id,season,episode FROM tmdb_episode_cache WHERE aired=1"):
-            aired.setdefault(row["tmdb_id"], set()).add((row["season"], row["episode"]))
+        for row in conn.execute("SELECT tmdb_id,season,episode,air_date FROM tmdb_episode_cache"):
+            if schedule_state(row["air_date"]) == AirState.DUE:
+                aired.setdefault(row["tmdb_id"], set()).add((row["season"], row["episode"]))
         result = []
         for subscription in subscriptions:
             movie = subscription["kind"] == "movie"
@@ -48,7 +50,7 @@ def subscription_counts(conn: sqlite3.Connection, library: FilesystemLibrary, su
                 and key[1] >= (subscription.get("start_episode") or 1)}
             states = tasks.get(subscription["id"], [])
             result.append({**subscription, "task_count": len(states),
-                "active_count": sum(state not in FINISHED_STATE_VALUES for state in states),
+                "active_count": sum(state not in FINISHED_STATE_VALUES and not held for state, held in states),
                 "expected_count": len(expected) if not movie else 0,
                 "missing_count": len(expected - present) if not movie else 0,
                 "movie_present": int(bool(present)) if movie else 0,

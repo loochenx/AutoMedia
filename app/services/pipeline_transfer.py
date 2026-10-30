@@ -28,6 +28,8 @@ from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
 from app.resource_catalog import PERMANENT_SHARE_CODES, ResourceCatalog
 from app.services.notify import season_line
 from app.services.organizer import VIDEO_EXTENSIONS
+from app.services.episode_eligibility import EpisodeEligibility
+from app.services.candidate_evidence import require_candidate_evidence
 from app.services.pan115 import (
     Pan115AccessCodeError,
     Pan115Client,
@@ -322,6 +324,8 @@ class TransferStage:
     async def _submit_transfer_impl(
         self, task: Dict[str, Any], delivery_context: Any | None
     ) -> None:
+        if not EpisodeEligibility(self.conn).allow(self.store.get_task(task["id"]), owned=True):
+            return
         if not self._context_text(delivery_context, "temp_root"):
             self._fail_reserved_task(
                 task, "reservation_temp_root_missing", "任务冻结的 115 临时目录缺失，已停止转存"
@@ -339,6 +343,8 @@ class TransferStage:
             )
             return
         transfer_type = transfer_type_for_url(candidate["transfer_url"])
+        if not require_candidate_evidence(self.store, task, candidate):
+            return
         health = (
             None
             if transfer_type in {"ed2k", "magnet"}
@@ -395,7 +401,7 @@ class TransferStage:
         drive, client = self.dependencies.drive(drive_id)
         target_dir = self._reserved_target_dir(task, delivery_context)
         if (
-            not forced
+            (not forced or candidate.get("coverage_kind") == "unverified_episode")
             and transfer_type == "share"
             and self.dependencies.season_is_guessed(task, candidate)
             and (not await self.dependencies.check_season(task, candidate, client))
@@ -541,6 +547,10 @@ class TransferStage:
                         )
                     return
             target_dir = str(transfer.get("target_dir") or "").strip()
+            if not require_candidate_evidence(self.store, self.store.get_task(task["id"]), candidate):
+                return
+            if not EpisodeEligibility(self.conn).allow(self.store.get_task(task["id"]), owned=True):
+                return
             await client.ensure_dir_id(target_dir)
             baseline = await self._snapshot_temp(client, target_dir)
             try:
@@ -552,6 +562,10 @@ class TransferStage:
                 self._fail_reserved_task(task, str(exc), "转存提交前任务冻结配置已变化，未请求 115")
                 return
             now = utcnow()
+            if not require_candidate_evidence(self.store, self.store.get_task(task["id"]), candidate):
+                return
+            if not EpisodeEligibility(self.conn).allow(self.store.get_task(task["id"]), owned=True):
+                return
             transfer = self.store.update_transfer(
                 transfer["id"],
                 state="submitting",

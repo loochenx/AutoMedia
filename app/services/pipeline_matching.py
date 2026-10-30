@@ -93,11 +93,14 @@ class PipelineFileMatcher:
     def alias_coordinates(self, task: Row) -> list[tuple[int, int]]:
         if not task.get("tmdb_id"):
             return []
-        return untranslate(
-            self.applied_aliases(task), int(task["season"] or 0), int(task["episode"] or 0)
-        )
+        candidate = self.conn.execute("SELECT origin_id FROM resource_candidate WHERE id=? AND task_id=?",
+                                      (task.get("selected_candidate_id"), task.get("id"))).fetchone()
+        return untranslate(self.applied_aliases(task), int(task["season"] or 0), int(task["episode"] or 0),
+                           origin_id=str(candidate["origin_id"]) if candidate and candidate["origin_id"] else None)
 
     def season_is_guessed(self, task: Row, candidate: Row) -> bool:
+        if candidate.get("coverage_kind") == "unverified_episode":
+            return True
         if not candidate.get("season_guessed"):
             return False
         title = str(candidate.get("title") or "")

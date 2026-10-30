@@ -1,10 +1,10 @@
 import httpx
 import logging
 import asyncio
-from datetime import date
 from typing import List, Dict, Any, Optional
 
 from app.config import DEFAULT_TMDB_API_BASE_URL
+from app.contracts.episodes import AirState, schedule_state
 
 logger = logging.getLogger("tmdb")
 
@@ -221,21 +221,6 @@ class TMDBClient:
                 next_aired_e = next_ep_info.get("episode_number") if next_ep_info else None
                 next_air_date = next_ep_info.get("air_date") if next_ep_info else None
 
-                if next_aired_s and next_aired_e and next_air_date:
-                    try:
-                        from datetime import date
-                        air_d = date.fromisoformat(next_air_date)
-                        if air_d <= date.today():
-                            last_ep_str = next_ep_str
-                            next_ep_str = None
-                            last_aired_s = next_aired_s
-                            last_aired_e = next_aired_e
-                            next_aired_s = None
-                            next_aired_e = None
-                            next_air_date = None
-                    except Exception:
-                        pass
-
                 result = TMDBTVDetailsResult(
                     expected_episodes=expected_episodes,
                     last_episode_to_air=last_ep_str,
@@ -290,15 +275,9 @@ class TMDBClient:
             )
             response.raise_for_status()
         result = []
-        today = date.today()
         for row in response.json().get("episodes", []) or []:
             air_date = row.get("air_date")
-            aired = False
-            if air_date:
-                try:
-                    aired = date.fromisoformat(air_date) <= today
-                except ValueError:
-                    aired = False
+            aired = schedule_state(air_date) == AirState.DUE
             result.append({
                 "season": int(row.get("season_number") or season),
                 "episode": int(row.get("episode_number") or 0),

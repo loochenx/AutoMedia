@@ -1,6 +1,4 @@
 from __future__ import annotations
-from dataclasses import dataclass
-from typing import Callable
 import json
 import sqlite3
 import uuid
@@ -10,6 +8,7 @@ from app.domain import (
     normalize_title,
     observed_coverage_json,
     origin_works,
+    has_auto_exclusion,
 )
 from app.services.season_alias import SeasonAliasStore, SiblingStore, translate_groups
 from app.pipeline_store import iso
@@ -17,22 +16,18 @@ from app.services.resource_coverage import ResourceCoverage
 from app.services.resource_labels import (
     evidence_label as evidence_label,
 )
-
-
-@dataclass(frozen=True)
-class ResourceCatalogCoverageDependencies:
-    _origin_coverage_groups: Callable[..., Dict[str, List[Dict[str, Any]]]]
+from app.services.episode_evidence import ALIAS_POLICY_VERSION, rule_digest, origin_fingerprint
+from app.services.resource_parsing import PARSER_VERSION
+from app.services.resource_numbering import declared_groups
 
 
 class ResourceCatalogCoverage:
     def __init__(
         self,
         conn: sqlite3.Connection,
-        dependencies: ResourceCatalogCoverageDependencies,
         coverage: ResourceCoverage | None = None,
     ):
         self.conn = conn
-        self.dependencies = dependencies
         self.coverage = coverage if coverage is not None else ResourceCoverage(conn)
 
     def ensure_media_for_subscription(self, subscription: Dict[str, Any]) -> Dict[str, Any]:
@@ -148,20 +143,24 @@ class ResourceCatalogCoverage:
         if not reach:
             return []
         tmdb_id = int(subscription.get("tmdb_id") or 0)
-        known = {
-            int(row["publisher_season"])
-            for row in self.conn.execute(
-                "SELECT publisher_season FROM season_alias WHERE tmdb_id = ?",
-                (tmdb_id,),
-            ).fetchall()
-        }
+        records = SeasonAliasStore(self.conn).list_for(tmdb_id)
+        evidence = self._alias_sources(subscription)
+        known = set()
+        for row in records:
+            payload = json.loads(row.get("evidence_json") or "{}")
+            season = int(row["publisher_season"])
+            if row["applied_by"] == "user" or row["state"] == "rejected" or (
+                payload.get("policyVersion") == ALIAS_POLICY_VERSION
+                and payload.get("inputDigest") == rule_digest(self.conn, tmdb_id, (e for e in evidence if e["season"] == season))
+            ):
+                known.add(season)
         lengths = self.tmdb_season_lengths(tmdb_id)
         targets = []
         for season, top in reach.items():
             if season in known:
                 continue
             length = lengths.get(season)
-            if season > 1 and length is None:
+            if season > 1 and length is None or any(int(r["publisher_season"]) == season and r["state"] == "active" for r in records):
                 targets.append(season)
             elif length and top > length:
                 targets.append(season)
@@ -251,14 +250,14 @@ class ResourceCatalogCoverage:
             f"""SELECT origin.id AS origin_id, origin.title, origin.work_title,
                        origin.structured_title, origin.structured_season,
                        origin.structured_episodes_json, origin.structured_works_json,
-                       origin.published_at
+                       origin.published_at, origin.observed_coverage_json, origin.parser_version
                   FROM resource_item item
                   JOIN resource_origin origin ON origin.resource_id = item.id
                  WHERE item.permanent_state IS NULL AND origin.enabled = 1
-                   AND origin.structured_kind = 'tv'
+                   AND origin.structured_kind = 'tv' AND origin.parser_version = ?
                    AND ({title_clause})
                  ORDER BY origin.published_at DESC LIMIT 500""",
-            patterns,
+            [PARSER_VERSION, *patterns],
         ).fetchall()
         # 同族条目的资源不能替订阅作证：《完美世界合集篇》是重剪版，它的发布
         # 日期和正片的播出日期差着十万八千里，混进来直接把日期评分带偏。
@@ -266,48 +265,9 @@ class ResourceCatalogCoverage:
         kept = []
         for row in rows:
             source = dict(row)
-            works = origin_works(source.get("structured_works_json"))
-            if works:
-                segments = [
-                    work
-                    for work in works
-                    if self._title_matches(work["title"], titles)
-                    and not self._sibling_blocked(work["title"], titles, blocking)
-                ]
-                if not segments:
-                    continue
-                groups = [group for work in segments for group in work["coverage"]]
-            else:
-                # 只认解析出来的作品名。``origin.title`` 是整条 TG 原文，简介里
-                # 随口一句「创造完美世界的宏伟愿景」就足以让《人生复本》替
-                # 《完美世界》的季号作证——证据要喂给一条自动判定，宁可漏也
-                # 不能错。
-                searchable = " ".join(
-                    value
-                    for value in (
-                        source.get("structured_title"),
-                        source.get("work_title"),
-                    )
-                    if value
-                )
-                if not self._title_matches(searchable, titles):
-                    continue
-                if self._sibling_blocked(searchable, titles, blocking):
-                    continue
-                try:
-                    legacy = [
-                        int(value)
-                        for value in json.loads(source.get("structured_episodes_json") or "[]")
-                        if int(value) > 0
-                    ]
-                except (TypeError, ValueError, json.JSONDecodeError):
-                    legacy = []
-                groups = [
-                    {
-                        "season": int(source.get("structured_season") or 0),
-                        "episodes": legacy,
-                    }
-                ]
+            if has_auto_exclusion("\n".join(str(source.get(key) or "") for key in ("title", "work_title"))):
+                continue
+            groups = declared_groups(source, titles, blocking=blocking)
             for group in groups:
                 season = int(group.get("season") or 0)
                 episodes = sorted(
@@ -322,6 +282,7 @@ class ResourceCatalogCoverage:
                         "published_at": source["published_at"],
                         "season": season,
                         "episodes": episodes,
+                        "fingerprint": origin_fingerprint(source),
                     }
                 )
         return kept
@@ -352,18 +313,15 @@ class ResourceCatalogCoverage:
                        origin.structured_kind, origin.structured_title,
                        origin.structured_year, origin.structured_season,
                        origin.structured_episodes_json, origin.structured_works_json,
-                       origin.coverage_kind, origin.structure_confidence
+                       origin.coverage_kind, origin.structure_confidence, origin.parser_version,origin.observed_coverage_json
                 FROM resource_item item
                 JOIN resource_origin origin ON origin.resource_id = item.id
-                WHERE item.permanent_state IS NULL AND origin.enabled = 1
+                WHERE item.permanent_state IS NULL AND origin.enabled = 1 AND origin.parser_version = ?
                   AND ({title_clause})
                 ORDER BY origin.structure_confidence DESC, origin.trust_score DESC,
                          origin.last_seen_at DESC LIMIT 500""",
-            patterns,
+            [PARSER_VERSION, *patterns],
         ).fetchall()
-        coverage_by_origin = self.dependencies._origin_coverage_groups(
-            [str(row["origin_id"]) for row in rows]
-        )
         # 发布组的季号和 TMDB 的不是一套编号。已经被人应用过的对照在这里生效：
         # 资源写着 S03E01，翻成 TMDB 的 S01E107 再往下比，订阅要的那一集才找得到
         # 源。没有对照就原样放行——翻译不了就保持现状。
@@ -429,34 +387,8 @@ class ResourceCatalogCoverage:
                     continue
                 coverage = [(0, 0, "movie")]
             else:
-                if segments is not None:
-                    # 同一个作品名可能出现在不止一段里（``work_title`` 会被接在
-                    # 标题后面一起解析），这几段的覆盖并起来才是这部作品在这个包
-                    # 里拿到的集。覆盖表存的是整串合并后的那一份，不能读。
-                    groups = [group for work in segments for group in work["coverage"]]
-                else:
-                    groups = coverage_by_origin.get(str(source["origin_id"]), [])
-                    if not groups:
-                        season = int(source.get("structured_season") or 0)
-                        try:
-                            legacy_episodes = [
-                                int(value)
-                                for value in json.loads(
-                                    source.get("structured_episodes_json") or "[]"
-                                )
-                                if int(value) > 0
-                            ]
-                        except (TypeError, ValueError, json.JSONDecodeError):
-                            legacy_episodes = []
-                        if season:
-                            groups = [
-                                {
-                                    "season": season,
-                                    "episodes": legacy_episodes,
-                                    "coverageKind": source.get("coverage_kind") or "episode",
-                                }
-                            ]
-                groups = translate_groups(groups, aliases)
+                groups = declared_groups(source, titles, blocking=blocking)
+                groups = translate_groups(groups, aliases, origin_id=str(source["origin_id"]))
                 selected_groups = [
                     group
                     for group in groups
@@ -785,9 +717,11 @@ class ResourceCatalogCoverage:
     ) -> Dict[str, Any]:
         now = iso()
         existing = self.conn.execute(
-            "SELECT id FROM resource_media_binding WHERE resource_id = ? AND media_id = ?",
+            "SELECT * FROM resource_media_binding WHERE resource_id = ? AND media_id = ?",
             (resource_id, media_id),
         ).fetchone()
+        if existing and existing["match_state"] == "confirmed" and match_state == "auto":
+            return dict(existing)
         binding_id = existing["id"] if existing else str(uuid.uuid4())
         with self.conn:
             self.conn.execute(

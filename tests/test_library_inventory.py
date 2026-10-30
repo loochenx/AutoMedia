@@ -213,7 +213,7 @@ def test_changed_file_cannot_be_adopted_from_old_scan(inventory):
 
 def test_missing_plan_keeps_s00_separate_and_is_read_only(inventory):
     conn, engine, library, target, nfo = inventory
-    library.replace_tmdb_episodes(202, [{'season':0,'episode':1,'aired':True}, {'season':1,'episode':1,'aired':True}])
+    library.replace_tmdb_episodes(202, [{'season':0,'episode':1,'aired':True,'air_date':'2000-01-01'}, {'season':1,'episode':1,'aired':True,'air_date':'2000-01-01'}])
     subscription = {'id':'preview','tmdb_id':202,'kind':'tv','season':0,'start_episode':1}
     before = conn.total_changes
     assert missing_plan(conn, library, subscription)['missing'] == []
@@ -225,8 +225,8 @@ def test_missing_plan_keeps_s00_separate_and_is_read_only(inventory):
 def test_subscription_counts_batch_preserves_media_namespaces_and_episode_scopes(inventory):
     conn, engine, library, target, nfo = inventory
     library.replace_tmdb_episodes(202, [
-        {'season':0,'episode':1,'aired':True}, {'season':0,'episode':2,'aired':True},
-        {'season':1,'episode':1,'aired':True}, {'season':1,'episode':2,'aired':True},
+        {'season':0,'episode':1,'aired':True,'air_date':'2000-01-01'}, {'season':0,'episode':2,'aired':True,'air_date':'2000-01-01'},
+        {'season':1,'episode':1,'aired':True,'air_date':'2000-01-01'}, {'season':1,'episode':2,'aired':True,'air_date':'2000-01-01'},
     ])
     subscriptions = [
         {'id':'movie','kind':'movie','tmdb_id':901,'season':None},
@@ -281,8 +281,8 @@ def test_media_grouping_keeps_all_episodes_and_deduplicates_versions(inventory):
     assert scan_root(conn, library.root_id, signing_key=AppPaths.STRM_KEY.read_bytes())['status'] == 'published'
     engine.subscription_repo.add({**movie_subscription('tv-sub'), 'kind':'tv', 'tmdb_id':202, 'season':1})
     library.replace_tmdb_episodes(202, [
-        {'season':0,'episode':1,'aired':True},
-        *[{'season':1,'episode':episode,'aired':True} for episode in range(1,4)],
+        {'season':0,'episode':1,'aired':True,'air_date':'2000-01-01'},
+        *[{'season':1,'episode':episode,'aired':True,'air_date':'2000-01-01'} for episode in range(1,4)],
     ])
     page = library.media_page(kind='tv')
     assert page['total'] == 1

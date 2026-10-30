@@ -443,7 +443,7 @@ const LIBRARY_STATES = new Set(["completed", "adopted"]);
 // 有按钮可按的都算「需要处理」，这一档存在的理由就是它。失败要人来重试，待选源
 // 要人来挑，等待资源是资源库里压根没有——将夜就在这一档上卡了一个多月。
 const ATTENTION_STATES = new Set(["failed", "awaiting_selection", "waiting_resource", "waiting_user"]);
-const IDLE_STATES = new Set(["not_aired", "not_in_library", "cancelled"]);
+const IDLE_STATES = new Set(["not_aired", "air_date_unknown", "not_in_library", "cancelled"]);
 
 export function episodeBucket(episode: SubscriptionEpisode): string {
   if (LIBRARY_STATES.has(episode.status)) return "library";
@@ -560,6 +560,7 @@ function EpisodeCard({
       {/* 这部剧的资源全按发布组的季号命名，为什么某个包能对上，只看 S01E155
           是看不出来的。有对照才写这一行，没有就什么都不加。 */}
       {aliasLabel && <p className="episode-alias">{aliasLabel}</p>}
+      {episode.airDate && <p className="episode-alias">计划播出：{episode.airDate}</p>}
       {episode.functionLabel && <p>{episode.functionLabel}{episode.failureStage ? ` · ${pipelineStageLabel(episode.failureStage)}` : ""}</p>}
       {episode.failure?.message && <EpisodeFailure message={episode.failure.message} />}
       {/* 没有任务就没有可按的东西：这四个按钮全都要拿 taskId 去发请求。 */}

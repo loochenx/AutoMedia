@@ -46,7 +46,8 @@ export const pipelineStageLabels: Record<string, string> = {
 };
 
 export const episodeStatusLabels: Record<string, string> = {
-  not_aired: "未播出",
+  not_aired: "待播出",
+  air_date_unknown: "播出日期待确认",
   not_in_library: "未入库",
   pending_search: "待检索",
   searching: "检索中",

@@ -9,6 +9,7 @@ from app.domain import STATE_LABELS, TaskState
 
 
 _DELIVERY_HOLD_REASONS = {
+    "resource_evidence_changed": "资源编号证据已变化，请核对已有转存记录后恢复",
     "delivery_maintenance_hold": "交付已暂停，维护完成后可恢复",
     "delivery_configuration_changed": "交付配置已变化，请核对后恢复",
     "delivery_context_changed": "交付配置已变化，请核对后恢复",
@@ -33,7 +34,7 @@ def _legacy_label(state: str) -> str:
 def can_select_task_candidate(task: Mapping[str, Any]) -> bool:
     """Allow source correction only before any transfer has started."""
     if (str(task.get("completion_policy") or "").startswith("legacy_")
-            or task.get("delivery_hold_reason")):
+            or task.get("delivery_hold_reason") or task.get("episode_hold_reason")):
         return False
     return task.get("state") == "awaiting_selection" or (
         task.get("state") == "failed"
@@ -126,6 +127,10 @@ def task_status_fields(
         # never as an in-flight or completed delivery.
         state_label = "交付已暂停"
 
+    episode_held = bool(task.get("episode_hold_reason")) and state not in {"completed", "adopted", "cancelled"}
+    if episode_held:
+        state_label = "待播出" if task.get("episode_hold_reason") == "scheduled" else "播出日期待确认"
+
     return {
         "stateLabel": state_label,
         "completionPolicy": policy,
@@ -140,4 +145,6 @@ def task_status_fields(
         "deliveryHoldCode": hold_code if delivery_held else None,
         "deliveryHoldReason": hold_reason,
         "deliveryHeldAt": held_at if delivery_held else None,
+        **({"episodeHeld": True, "episodeHoldReason": task.get("episode_hold_reason")}
+           if episode_held else {}),
     }

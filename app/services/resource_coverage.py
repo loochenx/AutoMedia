@@ -11,7 +11,7 @@ class ResourceCoverage:
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
 
-    def apply_observed(self, resource_id: str) -> bool:
+    def apply_observed(self, resource_id: str, *, preserve_confirmed: bool = False) -> bool:
         """把观测到的季集压回标题解析的结果上。
 
         解析每次重新入库都会重跑，观测一份分享只发生一次。原先两边共用
@@ -51,7 +51,7 @@ class ResourceCoverage:
             return False
         bindings = [
             str(row["id"]) for row in self.conn.execute(
-                "SELECT id FROM resource_media_binding WHERE resource_id = ?", (resource_id,)
+                "SELECT id FROM resource_media_binding WHERE resource_id = ? AND (?=0 OR match_state!='confirmed')", (resource_id, int(preserve_confirmed))
             ).fetchall()
         ]
         rows = [
@@ -65,7 +65,7 @@ class ResourceCoverage:
             self.conn.execute(
                 """UPDATE resource_origin
                       SET structured_season = ?, structured_episodes_json = ?,
-                          coverage_kind = ?
+                          coverage_kind = ?, structured_kind=COALESCE(structured_kind,'tv')
                     WHERE id = ?""",
                 (
                     primary, json.dumps(groups[primary]),

@@ -71,8 +71,8 @@ class SearchStage:
             return NO_LOCAL_RESOURCE
         label = "、".join(f"第 {season} 季" for season in seasons)
         return (
-            f"资源库有 {count} 条标着{label}的资源，编号还没和 TMDB 对上；"
-            f"去「更多 → 剧集映射」指一个 TMDB 条目"
+            f"尚无该集经过核对的资源。本剧另有 {count} 条标着{label}的来源待核对编号，"
+            f"不代表覆盖本集；可在「更多 → 剧集映射」核对"
         )
 
     def wait_for_link_verdicts(self, task: Task, verdicts: Sequence[Task]) -> None:

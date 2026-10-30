@@ -4,6 +4,8 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+from app.contracts.episodes import AirState, schedule_state
+
 
 def iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -29,19 +31,21 @@ class EpisodeCache:
                     (
                         int(tmdb_id), int(episode["season"]), int(episode["episode"]),
                         episode.get("title"), episode.get("air_date"),
-                        int(bool(episode.get("aired"))), episode.get("fetched_at") or iso(),
+                        int(schedule_state(episode.get("air_date")) == AirState.DUE), episode.get("fetched_at") or iso(),
                     ),
                 )
 
     def aired_episodes(self, tmdb_id: int) -> Set[Tuple[int, int]]:
         rows = self.conn.execute(
-            "SELECT season, episode FROM tmdb_episode_cache WHERE tmdb_id = ? AND aired = 1",
+            "SELECT season, episode, air_date FROM tmdb_episode_cache WHERE tmdb_id = ?",
             (int(tmdb_id),),
         ).fetchall()
-        return {(int(row["season"]), int(row["episode"])) for row in rows}
+        return {(int(row["season"]), int(row["episode"])) for row in rows
+                if schedule_state(row["air_date"]) == AirState.DUE}
 
     def cached_episodes(self, tmdb_id: int) -> List[Dict[str, Any]]:
-        return [dict(row) for row in self.conn.execute(
+        return [{**dict(row), "aired": schedule_state(row["air_date"]) == AirState.DUE}
+                for row in self.conn.execute(
             """SELECT season, episode, title, air_date, aired, fetched_at
                FROM tmdb_episode_cache WHERE tmdb_id = ?
                ORDER BY season, episode""",

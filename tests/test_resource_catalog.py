@@ -185,7 +185,7 @@ def test_resource_structure_supports_cumulative_chinese_episode_marker():
     assert parsed.kind == "tv"
     assert parsed.title == "凡人修仙传 年番4 幕兰之战"
     assert parsed.year == 2026
-    assert parsed.season == 1
+    assert parsed.season is None
     assert parsed.episodes[0] == 1
     assert parsed.episodes[-1] == 182
     assert len(parsed.episodes) == 182
@@ -200,7 +200,7 @@ def test_resource_structure_supports_cumulative_chinese_episode_marker():
     assert len(with_links.episodes) == 182
 
     updated = parse_resource_structure("凡人修仙传（2026）更新至第182集")
-    assert updated.coverage_groups[0].episodes[-1] == 182
+    assert updated.episodes[-1] == 182
 
 
 def test_a_season_number_the_title_never_wrote_is_marked_as_a_guess():
@@ -213,7 +213,7 @@ def test_a_season_number_the_title_never_wrote_is_marked_as_a_guess():
     """
 
     guessed = parse_resource_structure("一念永恒 更新至59集")
-    assert guessed.season == 1 and guessed.season_guessed
+    assert guessed.season is None and guessed.season_guessed
 
     # 标题真写了季号的，一个都不能算猜。
     for raw, season in [
@@ -240,7 +240,7 @@ def test_a_season_number_the_title_never_wrote_is_marked_as_a_guess():
 
     # 压根没读出季集的不算「猜错了季号」，那是两回事。
     assert not parse_resource_structure("纯文字没有集号").season_guessed
-    assert not parse_resource_structure("凡人修仙传 E01-E20").season_guessed
+    assert parse_resource_structure("凡人修仙传 E01-E20").season_guessed
 
 
 def test_a_bracketed_number_is_the_episode_the_fansub_meant():
@@ -343,7 +343,7 @@ def test_fansub_naming_yields_an_episode_even_without_a_season(tmp_path):
         ("[BonoboSubs][4k]Renegade Immortal - 仙逆 Xian Ni - 151", 151),
     ]:
         parsed = parse_resource_structure(raw)
-        assert parsed.season == 1, raw
+        assert parsed.season is None, raw
         assert parsed.episodes == (episode,), raw
 
     # 破折号后面的三位数不一定是集号，画质标记也长这样。
@@ -382,7 +382,7 @@ def test_a_season_spelled_out_in_chinese_is_still_a_season(tmp_path):
     assert parse_resource_structure("某剧 第十季 全12集").season == 10
     assert parse_resource_structure("某剧 第十二季 更3集").season == 12
     # 季号只到两位数，再往上的写法宁可不认，也不猜。
-    assert parse_resource_structure("某剧 第千季 更3集").season == 1
+    assert parse_resource_structure("某剧 第千季 更3集").season is None
 
 
 def test_a_fansub_release_reaches_task_selection(tmp_path):
@@ -399,7 +399,10 @@ def test_a_fansub_release_reaches_task_selection(tmp_path):
         "id": "sub-fansub", "tmdb_id": 9941, "kind": "tv",
         "title": "将夜", "season": 1, "aliases": "", "enabled": True,
     }
-    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.classify_for_subscription(subscription) == 0
+    assert catalog.structured_search(9941, "tv", 1, 19) == []
+    rid = connection.execute("SELECT id FROM resource_item").fetchone()[0]
+    catalog.bind_resource_to_media(rid, tmdb_id=9941, media_kind="tv", title="将夜", season=1, episodes=[19])
     assert [row["coverage_kind"] for row in catalog.structured_search(9941, "tv", 1, 19)]
     assert catalog.structured_search(9941, "tv", 1, 18) == []
 
@@ -469,16 +472,24 @@ def test_v48_reparses_the_titles_the_old_parser_gave_up_on(tmp_path):
         )
         apply_v48(connection)
 
+    # Historical v48 requires a canonical season. The current resumable repair
+    # retains unseasoned numbers without manufacturing season-one coverage.
+    import threading
+    from app.services.resource_reparse import reparse_page
+    with connection:
+        connection.execute("UPDATE resource_origin SET parser_version=0 WHERE resource_id=?", (fansub,))
+    assert reparse_page(connection, threading.Event()) == 1
+
     row = connection.execute(
         """SELECT structured_season, structured_episodes_json FROM resource_origin
            WHERE resource_id = ?""", (fansub,),
     ).fetchone()
-    assert row["structured_season"] == 1
+    assert row["structured_season"] is None
     assert json.loads(row["structured_episodes_json"]) == [19]
     assert connection.execute(
         """SELECT season, episode FROM resource_origin_coverage WHERE origin_id IN
            (SELECT id FROM resource_origin WHERE resource_id = ?)""", (fansub,),
-    ).fetchall()[0]["episode"] == 19
+    ).fetchall() == []
     # 旧解析器读得懂的条目一个字都不许改。
     assert json.loads(connection.execute(
         "SELECT structured_episodes_json FROM resource_origin WHERE resource_id = ?",
@@ -1137,7 +1148,8 @@ def test_offline_link_coverage_comes_from_its_own_filename(tmp_path):
         )
 
     assert coverage(ed_origin) == [184]
-    assert coverage(share_origin) == list(range(1, 185))
+    assert coverage(share_origin) == []
+    assert len(json.loads(connection.execute("SELECT structured_episodes_json FROM resource_origin WHERE id=?", (share_origin,)).fetchone()[0])) == 184
     assert connection.execute(
         "SELECT structured_episode_count FROM resource_item WHERE id = ?",
         (ed_id,),
@@ -1187,7 +1199,8 @@ def test_share_keeps_the_cumulative_span_a_link_would_lose(tmp_path):
     assert connection.execute(
         "SELECT COUNT(*) FROM resource_origin_coverage WHERE origin_id = ?",
         (origin_id,),
-    ).fetchone()[0] == 183
+    ).fetchone()[0] == 0
+    assert len(json.loads(connection.execute("SELECT structured_episodes_json FROM resource_origin WHERE id=?", (origin_id,)).fetchone()[0])) == 183
 
 
 def test_magnet_coverage_comes_from_its_display_name(tmp_path):
@@ -1291,7 +1304,8 @@ def test_v44_leaves_share_resources_alone(tmp_path):
     assert connection.execute(
         "SELECT COUNT(*) FROM resource_origin_coverage WHERE origin_id = ?",
         (origin_id,),
-    ).fetchone()[0] == 184
+    ).fetchone()[0] == 0
+    assert len(json.loads(connection.execute("SELECT structured_episodes_json FROM resource_origin WHERE id=?", (origin_id,)).fetchone()[0])) == 184
     assert connection.execute(
         "SELECT share_url FROM resource_item WHERE id = ?", (resource_id,),
     ).fetchone()[0] == "https://115cdn.com/s/swzkeep"
@@ -1440,7 +1454,7 @@ def test_the_season_a_transfer_saw_replaces_the_one_the_title_implied(tmp_path):
         "title": "一念永恒", "season": 1, "aliases": "", "enabled": True,
     }
     # 兜底季号让第 1 季的订阅认下了这份包。
-    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.classify_for_subscription(subscription) == 0
     assert catalog.structured_search(107371, "tv", 1, 1)
 
     observed = list(range(1, 17))
@@ -1461,7 +1475,7 @@ def test_the_season_a_transfer_saw_replaces_the_one_the_title_implied(tmp_path):
         row["season"] for row in connection.execute(
             "SELECT DISTINCT season FROM resource_episode_coverage"
         ).fetchall()
-    } == {3}
+    } == set()
     origin = connection.execute(
         "SELECT structured_season, structured_episodes_json FROM resource_origin"
     ).fetchone()
@@ -1490,7 +1504,7 @@ def test_a_season_nobody_recognised_is_not_written_back(tmp_path):
     assert catalog.record_observed_season("no-such-hash", {3: [1]}, "找不到") is False
     assert connection.execute(
         "SELECT structured_season FROM resource_origin"
-    ).fetchone()["structured_season"] == 1
+    ).fetchone()["structured_season"] is None
 
 
 MIXED_PACKS = [
@@ -1514,17 +1528,17 @@ MIXED_PACKS = [
     ),
     (
         "名称: 一念永恒S03E59+遮天119",
-        [("一念永恒", [(3, (59,))]), ("遮天", [(1, (119,))])],
+        [("一念永恒", [(3, (59,))]), ("遮天", [(None, (119,))])],
     ),
     (
         "名称: 遮天 EP121+紫川S02E04｜老太婆姬慧终于下线了",
-        [("遮天 EP121", [(1, (121,))]), ("紫川", [(2, (4,))]),
+        [("遮天", [(None, (121,))]), ("紫川", [(2, (4,))]),
          ("老太婆姬慧终于下线了", [])],
     ),
-    ("名称: 遮天128+紫川11", [("遮天", [(1, (128,))]), ("紫川", [(1, (11,))])]),
+    ("名称: 遮天128+紫川11", [("遮天", [(None, (128,))]), ("紫川", [(None, (11,))])]),
     (
         "名称: 凡人修仙传 EP150，诡秘之主S01E03，云深不知梦S01E01-02｜均为高码版本，115链接可跳转",
-        [("凡人修仙传 EP150", [(1, (150,))]), ("诡秘之主", [(1, (3,))]),
+        [("凡人修仙传", [(None, (150,))]), ("诡秘之主", [(1, (3,))]),
          ("云深不知梦", [(1, (1, 2))]), ("均为高码版本", []), ("115链接可跳转", [])],
     ),
 ]
@@ -1541,7 +1555,8 @@ def test_a_share_holding_two_shows_gives_each_its_own_episodes():
     for title, expected in MIXED_PACKS:
         structure = parse_resource_structure(title)
         assert [
-            (work.title, [(group.season, group.episodes) for group in work.coverage_groups])
+            (work.title, [(group.season, group.episodes) for group in work.coverage_groups]
+             or ([(None, work.unseasoned_episodes)] if work.unseasoned_episodes else []))
             for work in structure.works
         ] == expected, title
 
@@ -1720,7 +1735,7 @@ def test_v59_corrects_the_season_of_packs_that_already_failed(tmp_path):
         "title": "一念永恒", "season": 1, "aliases": "", "enabled": True,
     }
     # 标题不写季号，解析兜底记成第 1 季，第 1 季的订阅就认下了它。
-    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.classify_for_subscription(subscription) == 0
     assert catalog.structured_search(107371, "tv", 1, 1)
 
     task = _failed_unmatched_task(connection, url, 1, [
@@ -1807,7 +1822,7 @@ def test_a_reingest_no_longer_wipes_what_the_files_said(tmp_path):
         source_key="pansou:sticks", access_code="1234",
     )
     subscription = _eternal_subscription()
-    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.classify_for_subscription(subscription) == 0
 
     assert catalog.record_observed_season(
         resource_share_hash(url), {3: list(range(1, 17))},
@@ -1936,10 +1951,10 @@ def test_an_observed_season_reaches_the_subscription_through_the_mapping(tmp_pat
     store.record(107371, 3, {
         "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段「质子篇」"),
         "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
-    })
+    }, applied_by="user")
 
     # 还没观测之前，这份包自称第 1 季，对照根本轮不到它头上。
-    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.classify_for_subscription(subscription) == 0
     assert catalog.structured_search(107371, "tv", 1, 107) == []
 
     assert catalog.record_observed_season(
@@ -1975,7 +1990,7 @@ def test_v64_puts_back_the_correction_that_reingest_had_wiped(tmp_path):
         source_key="pansou:v64", access_code="1234",
     )
     subscription = _eternal_subscription("sub-backfill")
-    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.classify_for_subscription(subscription) == 0
     task = _failed_unmatched_task(connection, url, 1, [
         {"name": f"一念永恒.S03E{number:02d}.1080p.mp4", "id": f"f{number}"}
         for number in range(1, 17)
@@ -1991,7 +2006,7 @@ def test_v64_puts_back_the_correction_that_reingest_had_wiped(tmp_path):
         apply_v59(connection)
     assert connection.execute(
         "SELECT structured_season FROM resource_origin"
-    ).fetchone()["structured_season"] == 1
+    ).fetchone()["structured_season"] is None
 
     with connection:
         connection.execute(
@@ -2088,7 +2103,9 @@ def test_a_resource_whose_own_name_matches_still_binds(tmp_path):
         "id": "sub-xianni", "tmdb_id": 223911, "kind": "tv",
         "title": "仙逆", "season": 1, "aliases": "", "enabled": True,
     }
-    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.classify_for_subscription(subscription) == 0
+    rid = connection.execute("SELECT id FROM resource_item").fetchone()[0]
+    catalog.bind_resource_to_media(rid, tmdb_id=223911, media_kind="tv", title="仙逆", season=1, episodes=[114])
     assert catalog.structured_search(223911, "tv", 1, 114)
 
 
@@ -2194,7 +2211,7 @@ def test_v65_splits_the_pack_that_used_a_comma_between_shows(tmp_path):
         "SELECT structured_works_json FROM resource_origin WHERE id = ?", (origin_id,)
     ).fetchone()["structured_works_json"])
     assert [work["title"] for work in works][:3] == [
-        "凡人修仙传 EP150", "诡秘之主", "云深不知梦",
+        "凡人修仙传", "诡秘之主", "云深不知梦",
     ]
     assert connection.execute(
         "SELECT id FROM resource_item WHERE id = ?", (resource_id,)
@@ -2227,7 +2244,7 @@ def test_an_applied_alias_lets_the_subscription_find_the_season_it_asked_for(tmp
     store.record(107371, 3, {
         "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段「质子篇」"),
         "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
-    })
+    }, applied_by="user")
     # 判得死就当场生效，没有「算出来了却翻不动」这一档。
     assert catalog.unmapped_publisher_seasons(subscription) == []
     assert catalog.classify_for_subscription(subscription) == 1
@@ -2275,12 +2292,12 @@ def test_a_mapping_that_could_not_be_computed_still_counts_as_not_translated(tmp
         "state": "pending", "reason": "另一个方案也只差 3 天", "matches": [],
         "alternatives": [],
     }
-    store.record(202020, 2, decision)
+    store.record(202020, 2, decision, applied_by="user")
     # 排队口径在这里就闭嘴了——有行就算已知。闸还举着，因为翻译确实没生效。
-    assert catalog.unmapped_publisher_seasons(subscription) == []
+    assert catalog.unmapped_publisher_seasons(subscription) == [2]
     assert catalog.pending_publisher_seasons(subscription) == [2]
 
-    store.record(202020, 2, {**decision, "state": "active", "reason": "日期逐条对上"})
+    store.record(202020, 2, {**decision, "state": "active", "reason": "日期逐条对上"}, applied_by="user")
     assert catalog.pending_publisher_seasons(subscription) == []
     # 条数只管数，「还没对上的是哪几季」由上面那个判据说了算——两处同源，不会
     # 出现「这里说有 10 条、那里说一条没有」。
@@ -2384,9 +2401,9 @@ def test_v62_drops_the_undecided_aliases_but_keeps_what_a_person_touched(tmp_pat
                "reason": "对上了", "alternatives": [], "matches": []}
     thin = {"candidate": AliasCandidate.plain(1, 283, 4, "柳暗花明"), "state": "pending",
             "reason": "只有 1 份资源能对上日期", "alternatives": [], "matches": []}
-    aliases.record(107371, 3, settled)
-    aliases.record(124003, 2, thin)
-    aliases.record(229192, 2, thin)
+    aliases.record(107371, 3, settled, applied_by="user")
+    aliases.record(124003, 2, thin, applied_by="user")
+    aliases.record(229192, 2, thin, applied_by="user")
     aliases.reject(229192, 2)
 
     with connection:
@@ -2426,7 +2443,7 @@ def test_v61_scrubs_the_share_links_already_written_into_the_evidence(tmp_path):
              "publisherEpisode": 49, "days": 1},
             {"title": "一念永恒S03E59+遮天119", "publisherEpisode": 59, "days": 1},
         ],
-    })
+    }, applied_by="user")
     before = connection.execute("SELECT applied_at FROM season_alias").fetchone()
     with connection:
         connection.execute(
@@ -2507,7 +2524,7 @@ def test_a_publisher_season_that_spans_two_tmdb_seasons_splits_the_coverage(tmp_
             "集号是全剧连续编号",
         ),
         "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
-    })
+    }, applied_by="user")
 
     assert catalog.classify_for_subscription(subscription) == 1
     assert catalog.structured_search(259231, "tv", 2, 1)
@@ -2680,7 +2697,7 @@ def test_v68_only_marks_the_guessed_seasons_and_writes_nothing_else(tmp_path):
 
     after = snapshot()
     assert {key: row["season_guessed"] for key, row in after.items()} == {
-        "pansou:v68-guessed": 1,
+        "pansou:v68-guessed": 0,
         "pansou:v68-explicit": 0,
         "pansou:v68-chinese": 0,
     }

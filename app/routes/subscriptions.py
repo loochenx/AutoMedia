@@ -15,6 +15,8 @@ from app.application.subscriptions import (
 from app.contracts.subscriptions import SubscriptionCommand
 from app.contracts.task_status import can_select_task_candidate
 from app.contracts.api_responses import SubscriptionListItem, SubscriptionDetail
+from app.contracts.episodes import AirState, schedule_state
+from app.services.episode_eligibility import PRE_TRANSFER
 from app.domain import (
     FINISHED_STATE_VALUES, SETTLED_STATE_VALUES, library_status,
 )
@@ -117,6 +119,7 @@ def _mapping_seasons(
 
 def _alias_view(
     rows: List[Dict[str, Any]], sibling_names: Optional[Dict[int, str]] = None,
+    effective: Optional[set[int]] = None,
 ) -> Dict[str, Any]:
     """一条对照在界面上剩下的全部内容：**它是谁算的、现在算不算数。**
 
@@ -137,18 +140,20 @@ def _alias_view(
 
     head = rows[0]
     source_tmdb_id = head.get("source_tmdb_id")
-    applied = bool(head["applied_at"])
+    applied = bool(head["applied_at"]) and (effective is None or int(head["publisher_season"]) in effective)
     reason = None
     if not applied:
         try:
             reason = json.loads(head.get("evidence_json") or "{}").get("reason")
         except (TypeError, ValueError):
             reason = None
+        if head["applied_at"]:
+            reason = "编号证据已失效，等待重新核对"
     return {
         "publisherSeason": int(head["publisher_season"]),
         "sourceTmdbId": int(source_tmdb_id) if source_tmdb_id else None,
         "sourceTitle": (sibling_names or {}).get(int(source_tmdb_id)) if source_tmdb_id else None,
-        "state": head["state"],
+        "state": "pending" if head["applied_at"] and not applied else head["state"],
         "applied": applied,
         "reason": reason,
         "basis": alias_basis(head),
@@ -330,17 +335,22 @@ def create_router(services: Any) -> APIRouter:
         def alias_rows(season: int, episode: int) -> List[Dict[str, int]]:
             return [
                 {"season": alias_season, "episode": alias_episode}
-                for alias_season, alias_episode in untranslate(applied, season, episode)
+                for alias_season, alias_episode in untranslate(applied, season, episode, aggregate=True)
             ]
 
         by_key: Dict[tuple, Dict[str, Any]] = {}
         for episode in cached:
             key = (int(episode["season"]), int(episode["episode"]))
+            air_state = schedule_state(episode.get("air_date"))
             by_key[key] = {
                 "season": key[0], "episode": key[1], "title": episode.get("title"),
                 "aliases": alias_rows(key[0], key[1]),
-                "airDate": episode.get("air_date"), "aired": bool(episode.get("aired")),
-                "status": "completed" if key in present else ("not_in_library" if episode.get("aired") else "not_aired"),
+                "airDate": episode.get("air_date"), "aired": air_state == AirState.DUE,
+                "airState": air_state.value, "airEvidence": "tmdb_schedule",
+                "inventoryState": "present" if key in present else "missing",
+                "status": "completed" if key in present else (
+                    "not_in_library" if air_state == AirState.DUE else
+                    "not_aired" if air_state == AirState.SCHEDULED else "air_date_unknown"),
                 "taskId": None, "pipelineState": None, "function": None,
                 "functionLabel": None, "failureStage": None, "retryable": False,
                 "canRetry": False, "canCancel": False, "canSelectCandidate": False,
@@ -353,7 +363,8 @@ def create_router(services: Any) -> APIRouter:
             row = by_key.setdefault(key, {
                 "season": key[0], "episode": key[1], "title": None,
                 "aliases": alias_rows(key[0], key[1]),
-                "airDate": None, "aired": True, "status": "not_in_library",
+                "airDate": None, "aired": False, "airState": "unknown",
+                "airEvidence": "tmdb_schedule", "inventoryState": "missing", "status": "air_date_unknown",
                 "taskId": None, "pipelineState": None, "function": None,
                 "functionLabel": None, "failureStage": None, "retryable": False,
                 "canRetry": False, "canCancel": False,
@@ -361,8 +372,14 @@ def create_router(services: Any) -> APIRouter:
                 "canConfirmFile": False, "failure": None,
             })
             if row["status"] != "completed":
-                row.update({"status": task["state"], **_task_episode_fields(services, task)})
-        active = [task for task in tasks if task["state"] not in FINISHED_STATE_VALUES]
+                held_by_schedule = row["airState"] != "due" and task["state"] in PRE_TRANSFER
+                fields = _task_episode_fields(services, task)
+                if held_by_schedule:
+                    fields.update(canRetry=False, canResearch=False, canSelectCandidate=False)
+                    row.update(fields)
+                else:
+                    row.update({"status": task["state"], **fields})
+        active = [task for task in tasks if task["state"] not in FINISHED_STATE_VALUES and not task.get("episode_hold_reason")]
         return {
             **to_camel(subscription),
             "posterURL": subscription_poster(subscription),
@@ -552,6 +569,7 @@ def create_router(services: Any) -> APIRouter:
         item = _subscription_or_404(subscription_id)
         tmdb_id = int(item["tmdb_id"])
         aliases = SeasonAliasStore(services.db_conn).list_for(tmdb_id)
+        effective = set(SeasonAliasStore(services.db_conn).applied_map(tmdb_id))
         names = _sibling_names(tmdb_id)
         catalog = ResourceCatalog(services.db_conn)
         siblings = SiblingStore(services.db_conn).list_for(tmdb_id)
@@ -562,7 +580,7 @@ def create_router(services: Any) -> APIRouter:
         rules = AliasRuleStore(services.db_conn)
         rule = rules.get(tmdb_id) or {}
         return {
-            "aliases": [_alias_view(rows, names) for rows in _alias_groups(aliases)],
+            "aliases": [_alias_view(rows, names, effective) for rows in _alias_groups(aliases)],
             "siblings": [_sibling_view(row) for row in siblings],
             "self": {
                 "tmdbId": tmdb_id,

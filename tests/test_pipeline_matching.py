@@ -116,7 +116,7 @@ def test_applied_alias_changes_are_visible_to_an_existing_matcher(matcher):
     matcher.aliases.record(907, 3, {
         "candidate": AliasCandidate.plain(1, 106, 59, "已确认分季"),
         "state": "active", "reason": "测试已应用规则", "matches": [], "alternatives": [],
-    })
+    }, applied_by="user")
     with reads_only(matcher.conn):
         assert matcher.select_file(requested, [matching]) is matching
         assert matcher.observed_wrong_season(requested, partial) is None

@@ -329,6 +329,8 @@ class MediaJobProjection:
                     "message": "历史任务仅供查阅，请通过当前订阅创建任务",
                 },
             )
+        if result.get("episodeHeld"):
+            result.update(canRetry=False, canSelectCandidate=False, canResubmit=False)
         return result
 
     def detail(self, task_id: str) -> Dict[str, Any]:

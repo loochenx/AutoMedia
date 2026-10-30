@@ -11,13 +11,32 @@ from app.contracts.resources import (
     ResourceStructure, ResourceWorkCoverage, download_link_filename, normalize_title,
 )
 
+PARSER_VERSION = 2
+
+
+def claim_text(value: str) -> str:
+    """Only media declarations contribute numbering, never links or credits."""
+    text = unicodedata.normalize("NFKC", value or "")
+    lines = []
+    for line in text.splitlines():
+        # A post can contain useful filenames after its synopsis. Remove the
+        # metadata line itself instead of truncating the rest of the post.
+        line = re.split(
+            r"(?:评分|类型|题材|地区|语言|主演|简介|链接|访问码|提取码|投稿人|频道|投稿)\s*[:：]",
+            line, maxsplit=1,
+        )[0]
+        lines.append(line)
+    text = "\n".join(lines)
+    text = _RESOURCE_URL_RE.sub(" ", text)
+    return re.sub(r"(?<!\w)@[A-Za-z0-9_]+", " ", text)
+
 _RESOURCE_SEASON_RE = re.compile(r"(?:\bs\s*0*(\d{1,2})\b|第\s*(\d{1,2})\s*季)", re.I)
 _RESOURCE_SEASON_RANGE_RE = re.compile(
     r"\bs\s*0*(\d{1,2})\s*[-~至到]\s*s?\s*0*(\d{1,2})\b",
     re.I,
 )
 _RESOURCE_EPISODE_RANGE_RE = re.compile(
-    r"(?:s\s*0*(\d{1,2})\s*)?e\s*0*(\d{1,3})\s*[-~至到]\s*(?:e\s*)?0*(\d{1,3})",
+    r"(?<![A-Za-z0-9@])(?:s\s*0*(\d{1,2})\s*)?e\s*0*(\d{1,3})\s*[-~至到]\s*(?:e\s*)?0*(\d{1,3})(?![A-Za-z0-9])",
     re.I,
 )
 _RESOURCE_CHINESE_EPISODE_RANGE_RE = re.compile(
@@ -32,10 +51,11 @@ _RESOURCE_URL_RE = re.compile(
     rf"https?://\S+|{ED2K_LINK_PATTERN}|{MAGNET_LINK_PATTERN}", re.I,
 )
 _RESOURCE_EPISODE_RE = re.compile(
-    r"(?:s\s*0*(\d{1,2})\s*)?e\s*0*(\d{1,3})\b|第\s*0*(\d{1,3})\s*[集话]",
+    r"(?<![A-Za-z0-9@])(?:s\s*0*(\d{1,2})\s*)?e\s*0*(\d{1,3})\b|第\s*0*(\d{1,3})\s*[集话]",
     re.I,
 )
 _RESOURCE_CHINESE_EPISODE_RE = re.compile(r"第\s*0*(\d{1,3})\s*[集话]")
+_RESOURCE_UNSEASONED_EPISODE_RE = re.compile(r"(?<![\d第])0*(\d{1,3})\s*[集话](?!全)")
 _RESOURCE_CHINESE_SEASON_RE = re.compile(r"第\s*([一二三四五六七八九十]{1,3})\s*季")
 _CHINESE_DIGITS = {
     "一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
@@ -224,21 +244,21 @@ def parse_resource_structure(value: str) -> ResourceStructure:
         return replace(
             whole,
             works=(ResourceWorkCoverage(
-                whole.title, whole.coverage_groups, whole.season_guessed,
+                whole.title, whole.coverage_groups, whole.season_guessed, whole.episodes if whole.season is None else (),
             ),),
         )
     parsed = [_read_work_segment(segment) for segment in segments]
     named = [
         structure for structure in parsed
         if normalize_title(structure.title)
-        and any(group.episodes for group in structure.coverage_groups)
+        and bool(structure.episodes)
     ]
     if len(named) < 2:
         whole = _parse_one_work(value)
         return replace(
             whole,
             works=(ResourceWorkCoverage(
-                whole.title, whole.coverage_groups, whole.season_guessed,
+                whole.title, whole.coverage_groups, whole.season_guessed, whole.episodes if whole.season is None else (),
             ),),
         )
     # 顶层各列描述的是「第一部作品」——第一段若连集号都没有（``4K+沧元图S02E63
@@ -249,6 +269,7 @@ def parse_resource_structure(value: str) -> ResourceStructure:
         works=tuple(
             ResourceWorkCoverage(
                 structure.title, structure.coverage_groups, structure.season_guessed,
+                structure.episodes if structure.season is None else (),
             )
             for structure in parsed
         ),
@@ -277,7 +298,7 @@ def _read_work_segment(segment: str) -> ResourceStructure:
 def _parse_one_work(value: str) -> ResourceStructure:
     """一部作品的解析。整串标题、或多作品标题里的一段，走的都是这里。"""
 
-    raw = unicodedata.normalize("NFKC", value or "").strip()
+    raw = claim_text(value).strip()
     season_match = _RESOURCE_SEASON_RE.search(raw)
     default_season = (
         int(next((part for part in season_match.groups() if part), "0"))
@@ -310,13 +331,9 @@ def _parse_one_work(value: str) -> ResourceStructure:
     # Chinese resource posts commonly use “更182集” / “更新至第182集”
     # without an explicit season.  Treat that as the first season's cumulative
     # coverage; “年番4” is an arc label, not a TMDB season marker.
-    if default_season is None and up_to_matches:
-        default_season = 1
     # 「第 19 话」和「更 182 集」是同一类中文写法，季号一样从不写出来。后者
     # 早就兜底到第一季了，前者却连集号一起丢掉——单集帖因此在覆盖表里是空的，
     # 而没有季号的资源在 classify 那一步会被整条跳过。
-    if default_season is None and _RESOURCE_CHINESE_EPISODE_RE.search(raw):
-        default_season = 1
     grouped: dict[int, set[int]] = {}
     group_kinds: dict[int, str] = {}
     url_spans = [match.span() for match in _RESOURCE_URL_RE.finditer(raw)]
@@ -339,9 +356,7 @@ def _parse_one_work(value: str) -> ResourceStructure:
         if overlaps_url(match.span()):
             continue
         episode_range_spans.append(match.span())
-        resolved_season = int(match.group(1)) if match.group(1) else default_season
-        if not resolved_season:
-            continue
+        resolved_season = int(match.group(1)) if match.group(1) else (default_season or 0)
         if not match.group(1) and not declared_season:
             guessed_seasons.add(resolved_season)
         start, end = int(match.group(2)), int(match.group(3))
@@ -353,20 +368,19 @@ def _parse_one_work(value: str) -> ResourceStructure:
 
     for match in _RESOURCE_CHINESE_EPISODE_RANGE_RE.finditer(raw):
         episode_range_spans.append(match.span())
-        if not default_season:
-            continue
+        resolved_season = default_season or 0
         if not declared_season:
-            guessed_seasons.add(default_season)
+            guessed_seasons.add(resolved_season)
         start, end = int(match.group(1)), int(match.group(2))
         if abs(end - start) <= 200:
-            grouped.setdefault(default_season, set()).update(
+            grouped.setdefault(resolved_season, set()).update(
                 range(min(start, end), max(start, end) + 1)
             )
-            group_kinds.setdefault(default_season, "episodes")
+            group_kinds.setdefault(resolved_season, "episodes")
 
     for match in up_to_matches:
         episode_range_spans.append(match.span())
-        resolved_season = default_season or 1
+        resolved_season = default_season or 0
         if not declared_season:
             guessed_seasons.add(resolved_season)
         end = int(match.group(1))
@@ -380,9 +394,9 @@ def _parse_one_work(value: str) -> ResourceStructure:
         if any(start <= match.start() and match.end() <= end for start, end in episode_range_spans):
             continue
         explicit_season, english_episode, chinese_episode = match.groups()
-        resolved_season = int(explicit_season) if explicit_season else default_season
+        resolved_season = int(explicit_season) if explicit_season else (default_season or 0)
         number = english_episode or chinese_episode
-        if resolved_season and number:
+        if number:
             if not explicit_season and not declared_season:
                 guessed_seasons.add(resolved_season)
             grouped.setdefault(resolved_season, set()).add(int(number))
@@ -395,14 +409,14 @@ def _parse_one_work(value: str) -> ResourceStructure:
             number = int(match.group(1) or match.group(2))
             if not number or number in _RESOURCE_ANIME_EPISODE_FALSE_FRIENDS:
                 continue
-            resolved_season = default_season or 1
+            resolved_season = default_season or 0
             if not declared_season:
                 guessed_seasons.add(resolved_season)
             grouped.setdefault(resolved_season, set()).add(number)
             group_kinds.setdefault(resolved_season, "episodes")
 
     if not any(grouped.values()):
-        bracket_season = default_season or 1
+        bracket_season = default_season or 0
         for match in _RESOURCE_BRACKET_EPISODE_RANGE_RE.finditer(raw):
             if overlaps_url(match.span()):
                 continue
@@ -433,13 +447,14 @@ def _parse_one_work(value: str) -> ResourceStructure:
             group_kinds[resolved_season] = "season_pack"
 
     full = _RESOURCE_FULL_SEASON_RE.search(raw)
-    if full and default_season and default_season not in grouped:
+    if full and (default_season or 0) not in grouped:
+        resolved_season = default_season or 0
         count = int(full.group(1))
         if count <= _MAX_ENUMERATED_EPISODES and not declared_season:
-            guessed_seasons.add(default_season)
+            guessed_seasons.add(resolved_season)
         if count <= _MAX_ENUMERATED_EPISODES:
-            grouped[default_season] = set(range(1, count + 1))
-            group_kinds[default_season] = "season_pack"
+            grouped[resolved_season] = set(range(1, count + 1))
+            group_kinds[resolved_season] = "season_pack"
 
     for match in _RESOURCE_SEASON_RE.finditer(raw):
         resolved_season = int(next(part for part in match.groups() if part))
@@ -452,13 +467,16 @@ def _parse_one_work(value: str) -> ResourceStructure:
             episodes=tuple(sorted(episode for episode in grouped[value] if episode > 0)),
             coverage_kind=group_kinds.get(value, "episodes" if grouped[value] else "season"),
         )
-        for value in sorted(grouped)
+        for value in sorted(grouped) if value > 0
     )
     # 有任何一段的季号是造出来的，这一份就算「季号存疑」。没解析出覆盖的不算：
     # 那不是「猜错了季号」，是「压根没读出季集」，两回事。
-    season_guessed = bool(guessed_seasons) and bool(coverage_groups)
+    season_guessed = bool(guessed_seasons) and bool(grouped)
     season = coverage_groups[0].season if coverage_groups else None
-    episodes = coverage_groups[0].episodes if coverage_groups else ()
+    unseasoned = tuple(sorted(grouped.get(0, set()) | {int(m.group(1)) for m in _RESOURCE_UNSEASONED_EPISODE_RE.finditer(raw)
+                              if int(m.group(1)) > 0})) if not coverage_groups else ()
+    season_guessed = season_guessed or bool(unseasoned)
+    episodes = coverage_groups[0].episodes if coverage_groups else unseasoned
     coverage_kind = (
         coverage_groups[0].coverage_kind
         if len(coverage_groups) == 1
@@ -469,7 +487,13 @@ def _parse_one_work(value: str) -> ResourceStructure:
     year_matches = list(_RESOURCE_YEAR_RE.finditer(raw))
     year_match = year_matches[-1] if year_matches else None
     year = int(year_match.group(1)) if year_match else None
-    kind = "tv" if coverage_groups or full else ("movie" if _RESOURCE_MOVIE_RE.search(raw) else None)
+    kind = "tv" if coverage_groups or full or unseasoned else ("movie" if _RESOURCE_MOVIE_RE.search(raw) else None)
+    # Preserve a bare numeric suffix as an unqualified claim. TV identity is
+    # resolved at selection, so ingestion does not query subscriptions per row
+    # or permanently lose claims collected before a subscription exists.
+    if not episodes and kind is None and (claim := number_claim(raw)):
+        episodes = (claim[1],)
+        season_guessed = True
     title_source = re.sub(
         r"^(?:📺|🎬|📽️?)?\s*(?:(?:电视剧|剧集|电影|动漫|综艺)\s*[:：]\s*|(?:名称|标题)\s*[:：]\s*)",
         "",
@@ -483,6 +507,9 @@ def _parse_one_work(value: str) -> ResourceStructure:
         _RESOURCE_UP_TO_EPISODE_RE,
         _RESOURCE_SEASON_RE,
         _RESOURCE_EPISODE_RE,
+        _RESOURCE_ANIME_EPISODE_RE,
+        _RESOURCE_FULL_SEASON_RE,
+        _RESOURCE_UNSEASONED_EPISODE_RE,
         _RESOURCE_TITLE_STOP_RE,
         _RESOURCE_TITLE_BOUNDARY_RE,
     ):
@@ -535,6 +562,7 @@ def origin_works_json(structure: ResourceStructure) -> Optional[str]:
         [
             {
                 "title": work.title,
+                "unseasonedEpisodes": list(work.unseasoned_episodes),
                 "coverage": [
                     {
                         "season": int(group.season),
@@ -553,6 +581,16 @@ def origin_works_json(structure: ResourceStructure) -> Optional[str]:
     )
 
 
+def number_claim(value: str) -> tuple[str, int] | None:
+    """A bare suffix is only a claim; the catalog must first know the TV title."""
+    head = claim_text(value).split("\n", 1)[0]
+    head = _RESOURCE_TITLE_BOUNDARY_RE.split(head, maxsplit=1)[0].strip(" ._-")
+    match = re.fullmatch(r"(.+?[\u3400-\u9fff])\s*(\d{1,3})(?:\s*[集话])?", head)
+    if not match or not 0 < int(match.group(2)) < 1000:
+        return None
+    return match.group(1).strip(), int(match.group(2))
+
+
 def origin_works(value: Optional[str]) -> List[Dict[str, Any]]:
     """读回分段结果。写坏了就当没有，退回单作品那条路，不要让分类整个停下来。"""
 
@@ -569,6 +607,7 @@ def origin_works(value: Optional[str]) -> List[Dict[str, Any]]:
         groups = entry.get("coverage")
         works.append({
             "title": str(entry.get("title") or ""),
+            "unseasonedEpisodes": [int(n) for n in entry.get("unseasonedEpisodes", []) if 0 < int(n) < 1000],
             "coverage": [
                 {
                     "season": int(group.get("season") or 0),
@@ -651,7 +690,7 @@ def parse_download_link_structure(value: str, url: str) -> ResourceStructure:
     base = parse_resource_structure(value)
     name = download_link_filename(url)
     source = parse_resource_structure(name) if name else None
-    if source is None or not source.coverage_groups:
+    if source is None or not (source.coverage_groups or source.episodes):
         source = parse_resource_structure(_RESOURCE_UP_TO_EPISODE_RE.sub(" ", value))
     return replace(
         base,
@@ -659,7 +698,9 @@ def parse_download_link_structure(value: str, url: str) -> ResourceStructure:
         episodes=source.episodes,
         coverage_kind=source.coverage_kind,
         coverage_groups=source.coverage_groups,
+        season_guessed=source.season_guessed,
         # 一条离线链接就是一个文件，一个文件只属于一部作品——caption 里并排提到
         # 的另一部跟它没有关系。
-        works=(ResourceWorkCoverage(base.title, source.coverage_groups),),
+        works=(ResourceWorkCoverage(base.title, source.coverage_groups, source.season_guessed,
+                                   source.episodes if source.season is None else ()),),
     )

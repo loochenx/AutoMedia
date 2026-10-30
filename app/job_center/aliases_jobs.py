@@ -8,6 +8,9 @@ from app.pipeline_store import PipelineStore
 from app.resource_catalog import ResourceCatalog
 from app.services.season_alias import SeasonAliasStore
 from app.services.tmdb import TMDBClient
+from app.episode_store import EpisodeCache
+from app.services.episode_eligibility import EpisodeEligibility
+from app.services.episode_evidence import ALIAS_POLICY_VERSION, rule_digest
 from app.job_center.store import JobStore
 if TYPE_CHECKING:
     pass
@@ -264,12 +267,19 @@ class AliasJobs:
         # 推翻了它就跟着改或撤回——让着它，判错的那条就再也没有出口。分类循环排
         # 的自动探测只补还没对上的季号：它一天一轮，不该每轮都把判死的结论再掀开。
         manual = str(job.get("source") or "") == "manual"
+        evidence: Dict[int, List[Dict[str, Any]]] = {}
+
+        def digest(season: int) -> str:
+            if season not in evidence:
+                evidence[season] = self.dependencies.resources.alias_evidence(subscription, season)
+            return rule_digest(self.dependencies.conn, tmdb_id, evidence[season])
 
         def settled() -> set:
             return {
                 int(row["publisher_season"]) for row in aliases.list_for(tmdb_id)
                 if row["applied_by"] == "user" or row["state"] == "rejected"
-                or (row["applied_at"] and not manual)
+                or (not manual and _json(row.get("evidence_json")).get("policyVersion") == ALIAS_POLICY_VERSION
+                    and _json(row.get("evidence_json")).get("inputDigest") == digest(int(row["publisher_season"])))
             }
 
         # 同族名单在没有季号错位的剧上也要建——它同时是「已知兄弟」的黑名单，
@@ -289,14 +299,15 @@ class AliasJobs:
         # 按篇章分季，一念永恒的「质子篇」写作 S03），**集号超出 TMDB 该季的长度**
         # （发布组把整部剧当第一季，S01E107 一路排下去）。两者都不占的剧，季号本来
         # 就对得上，没什么可翻译的。
-        needing = sorted(
+        needing = sorted({
             season for season in reach
             if (season > 1 and season not in tmdb_seasons)
             or (
                 length_by_season.get(season)
                 and reach[season] > length_by_season[season]
             )
-        )
+        } | {int(row["publisher_season"]) for row in aliases.list_for(tmdb_id)
+             if row["state"] == "active" and row["applied_by"] != "user"})
         # 自动探测只看还没人处理、也还没对上的季号；人点的重新探测连本订阅剧集组
         # 管到的季号一起过一遍——换了组、或者人映射过的同族条目落点和剧集组一致，
         # 都要在这一轮理顺，护栏交给 ``record``。
@@ -320,11 +331,14 @@ class AliasJobs:
         rules.save_groups(tmdb_id, groups)
         air_dates: Dict[Tuple[int, int], str] = {}
         for season in sorted(tmdb_seasons or {1}):
-            for episode in await tmdb.season_episodes(tmdb_id, season):
+            episodes = await tmdb.season_episodes(tmdb_id, season)
+            EpisodeCache(self.dependencies.conn).replace_tmdb_episodes(tmdb_id, episodes)
+            for episode in episodes:
                 if episode.get("air_date"):
                     air_dates[(int(episode["season"]), int(episode["episode"]))] = str(
                         episode["air_date"]
                     )
+        EpisodeEligibility(self.dependencies.conn).reconcile(subscription["id"])
         evidence = {
             season: self.dependencies.resources.alias_evidence(subscription, season)
             for season in needing
@@ -359,9 +373,14 @@ class AliasJobs:
             self.dependencies.checkpoint(job["id"])
             # 剧集组管得到的季号不再交给后备去判，哪怕 ``record`` 让着人的决定没写：
             # 人否决过、或映射到了落点不同的同族条目，那就是人的答案。
-            covered.add(season)
             scored = score_candidates([candidate], evidence[season], air_dates)
+            if chosen_by != "user":
+                qualified = decide(scored)
+                if not qualified or qualified["state"] != "active":
+                    continue
+            covered.add(season)
             rows = aliases.record(tmdb_id, season, {
+                "inputDigest": digest(season),
                 "candidate": candidate,
                 "state": "active",
                 "reason": reason,
@@ -388,8 +407,11 @@ class AliasJobs:
                 )
             )
             if decision:
-                aliases.record(tmdb_id, season, decision, source="pattern")
-                decided += 1
+                decision["inputDigest"] = digest(season)
+                rows = aliases.record(tmdb_id, season, decision, source="pattern")
+                decided += int(bool(rows) and all(row["state"] == "active" for row in rows))
+            else:
+                aliases.release(tmdb_id, season)
             self.dependencies.jobs.progress(
                 job["id"], "tmdb", f"已对照资源第 {season} 季", index, len(targets),
             )

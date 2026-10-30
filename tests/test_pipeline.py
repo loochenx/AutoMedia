@@ -210,7 +210,7 @@ def test_snapshot_exposes_all_cached_episode_metadata(tmp_path):
     snapshots = EpisodeCache(conn)
     snapshots.replace_tmdb_episodes(100, [
         {"season": 1, "episode": 1, "title": "已播出", "air_date": "2026-01-01", "aired": True},
-        {"season": 1, "episode": 2, "title": "待播出", "air_date": "2026-08-01", "aired": False},
+        {"season": 1, "episode": 2, "title": "待播出", "air_date": "2099-08-01", "aired": False},
     ])
     rows = snapshots.cached_episodes(100)
     assert [(row["episode"], row["title"], bool(row["aired"])) for row in rows] == [

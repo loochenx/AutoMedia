@@ -13,7 +13,6 @@ from app.resource_catalog_common import (
 from app.resource_catalog_origins import ResourceCatalogOrigins, ResourceCatalogOriginsDependencies
 from app.resource_catalog_coverage import (
     ResourceCatalogCoverage,
-    ResourceCatalogCoverageDependencies,
 )
 from app.resource_catalog_queries import ResourceCatalogQueries, ResourceCatalogQueriesDependencies
 from app.resource_catalog_validation import (
@@ -41,11 +40,6 @@ class ResourceCatalog:
         )
         self._coverage = ResourceCatalogCoverage(
             conn,
-            ResourceCatalogCoverageDependencies(
-                _origin_coverage_groups=lambda *args, **kwargs: self._origin_coverage_groups(
-                    *args, **kwargs
-                )
-            ),
             self.coverage,
         )
         self._queries = ResourceCatalogQueries(

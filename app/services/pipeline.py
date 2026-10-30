@@ -426,6 +426,9 @@ class PipelineEngine:
             self.store.hold_delivery_task(task["id"], "delivery_maintenance_hold")
             return
         state = TaskState(task["state"])
+        from app.services.episode_eligibility import EpisodeEligibility
+        if not EpisodeEligibility(self.conn).allow(task, owned=True):
+            return
         self._asset_delivery_context(task)
         # 按进入时的状态计时，不是按推进后的状态：这里量的是「从这个状态
         # 往前走一步要多久」，一部剧集会在各状态上分别累计。
@@ -552,6 +555,9 @@ class PipelineEngine:
         return SearchStage(SearchDependencies(self.store, self.resources, self._subscription))
 
     async def _search(self, task: Dict[str, Any]) -> None:
+        from app.services.episode_eligibility import EpisodeEligibility
+        if not EpisodeEligibility(self.conn).allow(self.store.get_task(task["id"]), owned=True):
+            return
         await self.search.run(task)
 
     def _local_catalog_candidates(
@@ -591,6 +597,9 @@ class PipelineEngine:
         """
 
         task = self.store.get_task(task_id)
+        from app.services.episode_eligibility import EpisodeEligibility
+        if not EpisodeEligibility(self.conn).allow(task):
+            raise ValueError("尚未到播出日期或日期未知，请先核对排期")
         allowed = {
             TaskState.WAITING_RESOURCE.value,
             TaskState.AWAITING_SELECTION.value,
@@ -743,6 +752,9 @@ class PipelineEngine:
     SNAPSHOT_MAX_DIRECTORIES = TransferStage.SNAPSHOT_MAX_DIRECTORIES
 
     async def _submit_transfer(self, task: Dict[str, Any]) -> None:
+        from app.services.episode_eligibility import EpisodeEligibility
+        if not EpisodeEligibility(self.conn).allow(self.store.get_task(task["id"]), owned=True):
+            return
         return await self.transfer._submit_transfer(task)
 
     async def _confirm_transfer(self, task: Dict[str, Any]) -> None:

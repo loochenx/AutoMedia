@@ -16,3 +16,17 @@ def configure_delivery(engine, directory: Path) -> None:
     engine.drive_repo.add({'id': 'drive', 'name': '115 fixture', 'kind': 'pan115', 'configs': {'cookie': 'test-cookie'}})
     engine.config.inventory = {'source': 'filesystem', 'rootId': root['id'], 'bindingVersion': root['binding_version']}
     engine.config.assetDelivery = {'enabled': True, 'scope': 'all', 'rootId': root['id'], 'driveId': 'drive'}
+    capture = engine.store.delivery_context_factory
+
+    def scheduled_fixture(subscription, season, episode):
+        # Business-stage fixtures represent already-due episodes. Tests of
+        # missing/future schedules supply their own row and are never replaced.
+        if subscription.get('kind') == 'tv':
+            with engine.conn:
+                engine.conn.execute("""INSERT OR IGNORE INTO tmdb_episode_cache
+                    (tmdb_id,season,episode,air_date,aired,fetched_at)
+                    VALUES (?,?,?,'2000-01-01',1,'2000-01-01T00:00:00+00:00')""",
+                    (subscription['tmdb_id'], season, episode))
+        return capture(subscription, season, episode)
+
+    engine.store.delivery_context_factory = scheduled_fixture

@@ -219,7 +219,7 @@ def test_a_guessed_season_is_no_longer_stopped_at_search(tmp_path):
             )
     stored = dict(engine.subscription_repo.fetch_all(True)[0])
     # 这部剧确实还有对不上号的季——曾经就是这个信号在拦人。
-    assert engine.resources.pending_publisher_seasons(stored) == [1]
+    assert engine.resources.pending_publisher_seasons(stored) == []
 
     task, _ = engine.store.create_task(stored, 1, 7)
     asyncio.run(engine._search(engine.store.get_task(task["id"])))
@@ -302,7 +302,7 @@ def test_a_season_the_alias_explains_is_not_a_mismatch(tmp_path):
                 tmdb_season, episode_offset, episode_span, state, source,
                 applied_at, applied_by, created_at, updated_at)
                VALUES ('alias', 107371, 'tv', 3, 1, 1, 106, 59, 'active',
-                       'tmdb_group', ?, 'auto', ?, ?)""",
+                       'tmdb_group', ?, 'user', ?, ?)""",
             (now, now, now),
         )
     stored = dict(engine.subscription_repo.fetch_all(True)[0])
@@ -330,7 +330,7 @@ def test_a_mismatch_under_an_alias_says_which_episodes_the_pack_really_holds(tmp
                 tmdb_season, episode_offset, episode_span, state, source,
                 applied_at, applied_by, created_at, updated_at)
                VALUES ('alias', 107371, 'tv', 3, 1, 1, 106, 59, 'active',
-                       'tmdb_group', ?, 'auto', ?, ?)""",
+                       'tmdb_group', ?, 'user', ?, ?)""",
             (now, now, now),
         )
     stored = dict(engine.subscription_repo.fetch_all(True)[0])
@@ -482,7 +482,7 @@ def test_waiting_says_the_resources_are_there_but_unmapped(tmp_path):
         TaskState.WAITING_RESOURCE.value
     detail = engine.store.events(task["id"])[-1]["detail"]
     assert detail != engine._NO_LOCAL_RESOURCE
-    assert "1 条标着第 2 季的资源" in detail
+    assert "1 条标着第 2 季的来源" in detail
     assert "剧集映射" in detail
 
     # 这句仍走原来那条去重：一条任务只说一次，不重演 pipeline_event 被复读撑到
@@ -910,6 +910,9 @@ def test_a_guessed_season_that_reads_wrong_never_reaches_offload(monkeypatch, tm
         share_root_names=AsyncMock(return_value=[
             "一念永恒.Yi.Nian.Yong.Heng.S03E07.2024.2160p.WEB-DL.H265.mkv",
         ]),
+        walk_share=AsyncMock(return_value={"files": [{
+            "name": "一念永恒.S03E07.mkv", "parents": [],
+        }]}),
         ensure_dir_id=AsyncMock(), list=AsyncMock(), offload=AsyncMock(),
     )
     monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
@@ -3892,7 +3895,7 @@ def _applied_alias(engine, tmdb_id=907, publisher_season=3, offset=106, span=59)
     return engine.season_aliases.record(tmdb_id, publisher_season, {
         "candidate": AliasCandidate.plain(1, offset, span, "剧集组第 3 段「质子篇」"),
         "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
-    })
+    }, applied_by="user")
 
 
 def test_a_file_named_the_publisher_way_is_claimed_by_the_tmdb_task(tmp_path):
@@ -4484,3 +4487,20 @@ def test_a_rejected_submission_lands_the_transfer_record_too(tmp_path, monkeypat
     assert transfer["failure_code"] == "provider_rejected"
     assert transfer["provider_terminal_at"]
     conn.close()
+
+
+def test_an_unseasoned_share_preview_file_cannot_prove_the_full_episode(tmp_path):
+    conn, engine, _ = _guessed_season_setup(tmp_path)
+    try:
+        sub = dict(engine.subscription_repo.fetch_all(True)[0])
+        task, _ = engine.store.create_task(sub, 1, 7)
+        engine.store.set_fields(task['id'], state='pending_transfer')
+        client = SimpleNamespace(
+            share_root_names=AsyncMock(return_value=['一念永恒 S01E07 预告.mkv']),
+            walk_share=AsyncMock(return_value={'files': [{'name': '一念永恒 S01E07-trailer.mkv', 'parents': []}]}),
+        )
+        candidate = {**_guessed_candidate(conn), 'coverage_kind': 'unverified_episode'}
+        assert not asyncio.run(engine._season_reads_right(engine.store.get_task(task['id']), candidate, client))
+        assert engine.store.get_task(task['id'])['failure_code'] == 'season_unknown'
+    finally:
+        conn.close()

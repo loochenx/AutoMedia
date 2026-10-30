@@ -343,6 +343,8 @@ def test_episode_reservations_share_one_season_pack_submit(monkeypatch, tmp_path
         "start_episode": 1, "category": "剧集", "aliases": "",
     }
     engine.subscription_repo.add(subscription)
+    with conn:
+        conn.executemany("INSERT INTO tmdb_episode_cache(tmdb_id,season,episode,air_date,aired,fetched_at) VALUES (777,1,?,'2000-01-01',1,'2000-01-01')", [(1,), (2,)])
     tasks = [engine.store.create_task(subscription, 1, episode)[0] for episode in (1, 2)]
     url = "https://115cdn.com/s/season-pack"
     for task in tasks:

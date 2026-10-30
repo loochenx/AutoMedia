@@ -1027,6 +1027,26 @@
             ],
             "title": "Episode"
           },
+          "episodeHeld": {
+            "default": false,
+            "title": "Episodeheld",
+            "type": "boolean"
+          },
+          "episodeHoldReason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "scheduled",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episodeholdreason"
+          },
           "error": {
             "anyOf": [
               {
@@ -1946,6 +1966,26 @@
               }
             ],
             "title": "Episode"
+          },
+          "episodeHeld": {
+            "default": false,
+            "title": "Episodeheld",
+            "type": "boolean"
+          },
+          "episodeHoldReason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "scheduled",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episodeholdreason"
           },
           "error": {
             "anyOf": [
@@ -3164,6 +3204,22 @@
             ],
             "title": "Airdate"
           },
+          "airEvidence": {
+            "const": "tmdb_schedule",
+            "default": "tmdb_schedule",
+            "title": "Airevidence",
+            "type": "string"
+          },
+          "airState": {
+            "default": "unknown",
+            "enum": [
+              "unknown",
+              "scheduled",
+              "due"
+            ],
+            "title": "Airstate",
+            "type": "string"
+          },
           "aired": {
             "title": "Aired",
             "type": "boolean"
@@ -3242,6 +3298,15 @@
             ],
             "title": "Functionlabel"
           },
+          "inventoryState": {
+            "default": "missing",
+            "enum": [
+              "present",
+              "missing"
+            ],
+            "title": "Inventorystate",
+            "type": "string"
+          },
           "pipelineState": {
             "anyOf": [
               {
@@ -3268,7 +3333,8 @@
               {
                 "enum": [
                   "not_in_library",
-                  "not_aired"
+                  "not_aired",
+                  "air_date_unknown"
                 ],
                 "type": "string"
               }
@@ -3855,6 +3921,26 @@
           "episode": {
             "title": "Episode",
             "type": "integer"
+          },
+          "episodeHeld": {
+            "default": false,
+            "title": "Episodeheld",
+            "type": "boolean"
+          },
+          "episodeHoldReason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "scheduled",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episodeholdreason"
           },
           "failureCode": {
             "anyOf": [
@@ -4606,7 +4692,7 @@
   },
   "info": {
     "title": "MediaAuto API contracts",
-    "version": "4.0.12"
+    "version": "4.0.13"
   },
   "openapi": "3.1.0",
   "paths": {

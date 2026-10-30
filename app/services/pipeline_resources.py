@@ -173,6 +173,8 @@ class ResourceSupply:
         missing: List[Dict[str, Any]] = []
         waiting = 0
         for task in self.store.list_tasks(subscription_id=subscription["id"], limit=500):
+            if task.get("episode_hold_reason"):
+                continue
             if task["state"] not in self._RESOURCE_SEARCH_STATES:
                 continue
             if season is not None and int(task.get("season") or 0) != int(season):

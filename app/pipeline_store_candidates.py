@@ -44,6 +44,10 @@ class PipelineStoreCandidates:
         with self.conn:
             self.conn.execute("DELETE FROM resource_candidate WHERE task_id = ?", (task_id,))
             for candidate in candidates:
+                proof = candidate.get("origin_evidence_sha256")
+                if "origin_evidence_sha256" not in candidate and candidate.get("origin_id"):
+                    from app.services.candidate_evidence import current_origin_fingerprint
+                    proof = current_origin_fingerprint(self.conn, candidate["origin_id"])
                 self.conn.execute(
                     """INSERT OR IGNORE INTO resource_candidate
                        (id, task_id, title, url, transfer_type, url_hash, source, title_matched,
@@ -51,9 +55,9 @@ class PipelineStoreCandidates:
                         resolution, video_codec, dynamic_range, quality_score,
                         published_at, work_title, resource_id, origin_id, share_hash,
                         sources_json, match_reasons_json, auto_excluded, source_count,
-                        coverage_kind, covered_episode_count, selected, created_at)
+                        coverage_kind, covered_episode_count, selected, created_at, origin_evidence_sha256)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                               ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+                               ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""",
                     (
                         candidate.get("id") or str(uuid.uuid4()),
                         task_id,
@@ -85,6 +89,7 @@ class PipelineStoreCandidates:
                         candidate.get("coverage_kind"),
                         int(candidate.get("coverage_episode_count") or 0),
                         now,
+                        proof,
                     ),
                 )
         return self.candidates(task_id)
@@ -97,6 +102,7 @@ class PipelineStoreCandidates:
         clauses = [
             "state = 'waiting_resource'",
             "delivery_hold_reason IS NULL",
+            "episode_hold_reason IS NULL",
             "tmdb_id = ?",
             "media_kind = ?",
         ]
@@ -188,6 +194,7 @@ class PipelineStoreCandidates:
                 item["linkState"] = "not_applicable"
             if not internal:
                 item.pop("_access_code", None)
+                item.pop("origin_evidence_sha256", None)
             result.append(item)
         if not internal:
             # Only the UI needs the normalized name; the engine matches on

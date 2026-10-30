@@ -12,6 +12,7 @@ from app.api_utils import public_poster_url
 from app.domain import FINISHED_STATE_VALUES, library_snapshot_status
 from app.pipeline_store import iso, utcnow
 from app.episode_store import EpisodeCache
+from app.contracts.episodes import AirState, schedule_state
 from app.services.filesystem_catalog.binding import verify_binding
 from app.services.filesystem_catalog.library import library_source
 from app.services.filesystem_catalog.projection import ObservationProjection, project_observation
@@ -269,14 +270,15 @@ class FilesystemLibrary(EpisodeCache):
             for row in files:
                 if row["kind"] == "tv":
                     present_by_id[row["tmdb_id"]] = row["episodes"]
-            for row in self.conn.execute("SELECT tmdb_id,season,episode FROM tmdb_episode_cache WHERE aired=1"):
-                aired_by_id.setdefault(row["tmdb_id"], set()).add((row["season"], row["episode"]))
+            for row in self.conn.execute("SELECT tmdb_id,season,episode,air_date FROM tmdb_episode_cache"):
+                if schedule_state(row["air_date"]) == AirState.DUE:
+                    aired_by_id.setdefault(row["tmdb_id"], set()).add((row["season"], row["episode"]))
             for row in self.conn.execute("SELECT * FROM subscription WHERE enabled=1 AND archived_at IS NULL"):
                 subscriptions_by_id.setdefault((row["kind"], row["tmdb_id"]), []).append(dict(row))
             active: dict[tuple, int] = {}
-            for row in self.conn.execute("SELECT tmdb_id,media_kind,state FROM pipeline_task"):
+            for row in self.conn.execute("SELECT tmdb_id,media_kind,state,episode_hold_reason FROM pipeline_task"):
                 key = (row["media_kind"], row["tmdb_id"])
-                active[key] = active.get(key, 0) + int(row["state"] not in FINISHED_STATE_VALUES)
+                active[key] = active.get(key, 0) + int(row["state"] not in FINISHED_STATE_VALUES and not row["episode_hold_reason"])
             statuses = {row["tmdb_id"]: row["status"] for row in self.conn.execute("SELECT tmdb_id,status FROM tmdb_series_status")}
             for item in items:
                 tmdb = item["tmdb_id"]

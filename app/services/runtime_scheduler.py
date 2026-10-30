@@ -44,6 +44,7 @@ class SchedulerJobs(Protocol):
     def enqueue_automation(self, automation_id: str, source: str) -> dict: ...
     def enqueue_telegram_sync(self, channel_id: str, mode: str, source: str = "manual") -> dict: ...
     def enqueue_runtime_maintenance(self) -> dict: ...
+    def enqueue_resource_reparse(self) -> dict: ...
 
 
 class RuntimeScheduler:
@@ -105,6 +106,8 @@ class RuntimeScheduler:
             except Exception:
                 logger.exception("Automation enqueue failed: %s", row["id"])
         try:
+            if self.conn.execute("SELECT 1 FROM resource_parse_state WHERE complete=0 LIMIT 1").fetchone():
+                self.jobs.enqueue_resource_reparse()
             periodic_due = self._maintenance_enqueued_at is None or (
                 current - self._maintenance_enqueued_at >= timedelta(minutes=5)
             )

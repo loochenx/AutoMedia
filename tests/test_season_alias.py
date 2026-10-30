@@ -4,6 +4,8 @@ import json
 import sqlite3
 from datetime import date, timedelta
 
+from alias_fixtures import record_evidence
+
 from app.db import Database
 from app.migrations.v66_tmdb_siblings import (
     VERSION as V66_VERSION,
@@ -352,7 +354,7 @@ def test_a_judgement_that_holds_up_takes_effect_on_the_spot(tmp_path):
 
     connection = database(tmp_path)
     store = SeasonAliasStore(connection)
-    rows = store.record(107371, 3, {
+    rows = record_evidence(store, 107371, 3, {
         "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段「质子篇」"),
         "state": "active",
         "reason": "发布日期与播出日期逐条对上",
@@ -377,8 +379,8 @@ def test_a_judgement_that_does_not_hold_up_takes_the_coverage_back(tmp_path):
         "matches": [{"days": 2}],
         "alternatives": [],
     }
-    store.record(107371, 3, decision)
-    rows = store.record(107371, 3, {
+    record_evidence(store, 107371, 3, decision)
+    rows = record_evidence(store, 107371, 3, {
         **decision, "state": "pending", "reason": "另一个方案也只差 3 天",
     })
     assert rows[0]["applied_at"] is None
@@ -395,8 +397,8 @@ def test_a_machine_judgement_gives_way_to_new_evidence(tmp_path):
         "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段「质子篇」"),
         "state": "active", "reason": "对上了", "matches": [], "alternatives": [],
     }
-    store.record(107371, 3, decision)
-    store.record(107371, 3, {
+    record_evidence(store, 107371, 3, decision)
+    record_evidence(store, 107371, 3, {
         **decision, "candidate": AliasCandidate.plain(1, 52, 59, "改判成第 2 段"),
     })
     assert store.applied_map(107371)[3][0]["episode_offset"] == 52
@@ -414,17 +416,17 @@ def test_what_a_person_settled_is_not_overwritten_by_the_next_probe(tmp_path):
         "matches": [{"days": 2}],
         "alternatives": [],
     }
-    rows = store.record(107371, 3, decision, applied_by="user")
+    rows = record_evidence(store, 107371, 3, decision, applied_by="user")
     assert rows[0]["applied_by"] == "user"
     assert store.applied_map(107371)[3][0]["episode_offset"] == 106
 
     # 换个偏移再判一次，人指的那条纹丝不动。
-    store.record(107371, 3, {**decision, "candidate": AliasCandidate.plain(1, 0, None, "别的")})
+    record_evidence(store, 107371, 3, {**decision, "candidate": AliasCandidate.plain(1, 0, None, "别的")})
     assert store.applied_map(107371)[3][0]["episode_offset"] == 106
 
     store.reject(107371, 3)
     assert store.applied_map(107371) == {}
-    store.record(107371, 3, decision)
+    record_evidence(store, 107371, 3, decision)
     assert store.list_for(107371)[0]["state"] == "rejected"
 
 
@@ -441,24 +443,24 @@ def test_a_person_mapping_again_only_yields_to_their_decisions_on_other_entries(
 
     # 生产上《一念永恒》S03 就是这样卡住的：机器先判给了本订阅，人再按 331477 映射。
     # （落点一样的不算推翻，见下一条测试；这里机器判的落点不同。）
-    store.record(107371, 3, {**base, "candidate": group})
-    rows = store.record(107371, 3, {**base, "candidate": sibling}, applied_by="user")
+    record_evidence(store, 107371, 3, {**base, "candidate": group})
+    rows = record_evidence(store, 107371, 3, {**base, "candidate": sibling}, applied_by="user")
     assert [(row["source_tmdb_id"], row["applied_by"]) for row in rows] == [(331477, "user")]
 
     # 人否决了 331477 的这一季，再点一次 331477 的「重新映射」：推得翻。
     store.reject(107371, 3)
-    rows = store.record(107371, 3, {**base, "candidate": sibling}, applied_by="user")
+    rows = record_evidence(store, 107371, 3, {**base, "candidate": sibling}, applied_by="user")
     assert (rows[0]["state"], rows[0]["applied_by"]) == ("active", "user")
 
     # 按 261597 映射同一季：331477 那条是人对别的条目做过的决定，让着。
-    rows = store.record(107371, 3, {**base, "candidate": other}, applied_by="user")
+    rows = record_evidence(store, 107371, 3, {**base, "candidate": other}, applied_by="user")
     assert (rows[0]["source_tmdb_id"], rows[0]["episode_offset"]) == (331477, 106)
 
     # 别的条目上的否决同样让着；机器照旧谁的决定都推不翻。
     store.reject(107371, 3)
-    rows = store.record(107371, 3, {**base, "candidate": other}, applied_by="user")
+    rows = record_evidence(store, 107371, 3, {**base, "candidate": other}, applied_by="user")
     assert (rows[0]["state"], rows[0]["source_tmdb_id"]) == ("rejected", 331477)
-    assert store.record(107371, 3, {**base, "candidate": group})[0]["state"] == "rejected"
+    assert record_evidence(store, 107371, 3, {**base, "candidate": group})[0]["state"] == "rejected"
 
 
 def test_a_reprobe_can_change_how_many_segments_a_season_has(tmp_path):
@@ -469,10 +471,10 @@ def test_a_reprobe_can_change_how_many_segments_a_season_has(tmp_path):
     base = {
         "state": "active", "reason": "先这样", "matches": [], "alternatives": [],
     }
-    store.record(259231, 1, {**base, "candidate": AliasCandidate.plain(1, 0, None, "一段")})
+    record_evidence(store, 259231, 1, {**base, "candidate": AliasCandidate.plain(1, 0, None, "一段")})
     assert len(store.segments_for(259231, 1)) == 1
 
-    store.record(259231, 1, {**base, "candidate": AliasCandidate(
+    record_evidence(store, 259231, 1, {**base, "candidate": AliasCandidate(
         (AliasSegment(1, 15, 1, 0), AliasSegment(16, 15, 2, -15)), "两段",
     )})
     rows = store.segments_for(259231, 1)
@@ -481,7 +483,7 @@ def test_a_reprobe_can_change_how_many_segments_a_season_has(tmp_path):
     ]
 
     # 生效是整季一起的：半截生效等于把覆盖写成一半。
-    assert len(store.applied_map(259231)[1]) == 2
+    assert len({(row["publisher_episode_from"], row["tmdb_season"]) for row in store.applied_map(259231)[1]}) == 2
 
 
 def test_the_evidence_is_written_down_so_a_person_can_check_it(tmp_path):
@@ -489,7 +491,7 @@ def test_the_evidence_is_written_down_so_a_person_can_check_it(tmp_path):
 
     connection = database(tmp_path)
     store = SeasonAliasStore(connection)
-    rows = store.record(107371, 3, {
+    rows = record_evidence(store, 107371, 3, {
         "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段「质子篇」"),
         "state": "active",
         "reason": "发布日期与播出日期逐条对上，且没有第二个说得通的方案",
@@ -814,7 +816,7 @@ def test_v66_adds_the_two_things_and_touches_nothing_else(tmp_path):
 
     connection = database(tmp_path)
     store = SeasonAliasStore(connection)
-    store.record(107371, 3, {
+    record_evidence(store, 107371, 3, {
         "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段「质子篇」"),
         "state": "active", "reason": "逐条对上", "matches": [], "alternatives": [],
     })
@@ -938,8 +940,8 @@ def test_the_same_numbering_stays_under_this_subscription_and_goes_back_on_relea
     sibling = AliasCandidate.plain(1, 52, 54, "同族条目《一念永恒》(331477)", 331477)
 
     # 人先按 331477 映射，本订阅的剧集组后算出一模一样的：接过来。
-    store.record(107371, 2, {**base, "candidate": sibling}, applied_by="user")
-    rows = store.record(107371, 2, {
+    record_evidence(store, 107371, 2, {**base, "candidate": sibling}, applied_by="user")
+    rows = record_evidence(store, 107371, 2, {
         **base, "candidate": group_candidate(seasons, 2), "groupId": "grp-seasons",
     }, source="tmdb_group")
     assert (rows[0]["source"], rows[0]["source_tmdb_id"]) == ("tmdb_group", None)
@@ -947,18 +949,18 @@ def test_the_same_numbering_stays_under_this_subscription_and_goes_back_on_relea
     assert alias_basis(rows[0]) == "TMDB 剧集组「分季」"
 
     # 再点一次 331477 的「重新映射」：落点一样，一行不写，sameAs 也不重复记。
-    again = store.record(107371, 2, {**base, "candidate": sibling}, applied_by="user")
+    again = record_evidence(store, 107371, 2, {**base, "candidate": sibling}, applied_by="user")
     assert (again[0]["source_tmdb_id"], alias_same_as(again[0])) == (None, [331477])
     # 机器按别的落点重判推不翻：sameAs 里是人的决定。
-    store.record(107371, 2, {
+    record_evidence(store, 107371, 2, {
         **base, "candidate": AliasCandidate.plain(1, 0, None, "季标签只是装饰"),
     }, source="pattern")
     assert store.applied_map(107371)[2][0]["episode_offset"] == 52
 
     # 反过来，本订阅先有、人再按落点一样的同族条目映射：还是本订阅的，条目记进 sameAs。
-    store.record(107371, 4, {**base, "candidate": group_candidate(seasons, 4)},
+    record_evidence(store, 107371, 4, {**base, "candidate": group_candidate(seasons, 4)},
                  source="tmdb_group")
-    rows = store.record(107371, 4, {
+    rows = record_evidence(store, 107371, 4, {
         **base, "candidate": AliasCandidate.plain(1, 165, 35, "同族条目", 331477),
     }, applied_by="user")
     assert (rows[0]["source_tmdb_id"], alias_same_as(rows[0])) == (None, [331477])
@@ -972,7 +974,7 @@ def test_the_same_numbering_stays_under_this_subscription_and_goes_back_on_relea
     # 同族条目名下的行不归 release 管。
     assert store.release(107371, 2)[0]["source_tmdb_id"] == 331477
     # 没人映射过的，撤下就是删掉，让后备重新去判。
-    store.record(107371, 3, {**base, "candidate": group_candidate(seasons, 3)},
+    record_evidence(store, 107371, 3, {**base, "candidate": group_candidate(seasons, 3)},
                  source="tmdb_group")
     assert store.release(107371, 3) == []
 
@@ -985,16 +987,16 @@ def test_v71_tells_the_pattern_rows_apart_from_the_episode_group_rows(tmp_path):
     connection = database(tmp_path)
     store = SeasonAliasStore(connection)
     base = {"state": "active", "reason": "对上了", "matches": [], "alternatives": []}
-    store.record(107371, 3, {**base, "candidate": AliasCandidate.plain(
+    record_evidence(store, 107371, 3, {**base, "candidate": AliasCandidate.plain(
         1, 106, 59, "剧集组第 3 段「质子篇」",
     )})
-    store.record(107371, 5, {**base, "candidate": AliasCandidate.plain(
+    record_evidence(store, 107371, 5, {**base, "candidate": AliasCandidate.plain(
         1, 0, None, "季标签只是装饰，集号直接就是 TMDB 集号",
     )})
-    store.record(107371, 6, {**base, "candidate": AliasCandidate.plain(
+    record_evidence(store, 107371, 6, {**base, "candidate": AliasCandidate.plain(
         1, 0, None, "坏掉的证据",
     )})
-    store.record(107371, 2, {**base, "candidate": AliasCandidate.plain(
+    record_evidence(store, 107371, 2, {**base, "candidate": AliasCandidate.plain(
         1, 52, 54, "同族条目", 331477,
     )}, applied_by="user")
     with connection:

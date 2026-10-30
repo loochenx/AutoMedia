@@ -1495,6 +1495,13 @@ export interface components {
             elapsedSeconds?: number | null;
             /** Episode */
             episode?: number | null;
+            /**
+             * Episodeheld
+             * @default false
+             */
+            episodeHeld?: boolean;
+            /** Episodeholdreason */
+            episodeHoldReason?: ("scheduled" | "unknown") | null;
             error?: components["schemas"]["Failure"] | null;
             /** Events */
             events: components["schemas"]["JobEvent"][];
@@ -1726,6 +1733,13 @@ export interface components {
             elapsedSeconds?: number | null;
             /** Episode */
             episode?: number | null;
+            /**
+             * Episodeheld
+             * @default false
+             */
+            episodeHeld?: boolean;
+            /** Episodeholdreason */
+            episodeHoldReason?: ("scheduled" | "unknown") | null;
             error?: components["schemas"]["Failure"] | null;
             /** Function */
             function?: ("search" | "transfer" | "organize" | "strm" | "delivery" | "sync" | "system") | null;
@@ -2047,6 +2061,18 @@ export interface components {
         SubscriptionEpisode: {
             /** Airdate */
             airDate?: string | null;
+            /**
+             * Airevidence
+             * @default tmdb_schedule
+             * @constant
+             */
+            airEvidence?: "tmdb_schedule";
+            /**
+             * Airstate
+             * @default unknown
+             * @enum {string}
+             */
+            airState?: "unknown" | "scheduled" | "due";
             /** Aired */
             aired: boolean;
             /** Aliases */
@@ -2070,13 +2096,19 @@ export interface components {
             function?: string | null;
             /** Functionlabel */
             functionLabel?: string | null;
+            /**
+             * Inventorystate
+             * @default missing
+             * @enum {string}
+             */
+            inventoryState?: "present" | "missing";
             pipelineState?: components["schemas"]["TaskState"] | null;
             /** Retryable */
             retryable: boolean;
             /** Season */
             season: number;
             /** Status */
-            status: components["schemas"]["TaskState"] | ("not_in_library" | "not_aired");
+            status: components["schemas"]["TaskState"] | ("not_in_library" | "not_aired" | "air_date_unknown");
             /** Taskid */
             taskId?: string | null;
             /** Title */
@@ -2216,6 +2248,13 @@ export interface components {
             deliveryHoldReason?: string | null;
             /** Episode */
             episode: number;
+            /**
+             * Episodeheld
+             * @default false
+             */
+            episodeHeld?: boolean;
+            /** Episodeholdreason */
+            episodeHoldReason?: ("scheduled" | "unknown") | null;
             /** Failurecode */
             failureCode?: string | null;
             /** Failuredetail */

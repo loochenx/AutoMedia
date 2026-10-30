@@ -39,6 +39,8 @@ class TaskStatus(TransportModel):
     deliveryHoldCode: str | None = None
     deliveryHoldReason: str | None = None
     deliveryHeldAt: str | None = None
+    episodeHeld: bool = False
+    episodeHoldReason: Literal["scheduled", "unknown"] | None = None
 
 
 class TaskResponse(TaskStatus):
@@ -269,7 +271,10 @@ class SubscriptionEpisode(TransportModel):
     aliases: list[EpisodeAlias] = Field(default_factory=list)
     airDate: str | None = None
     aired: bool
-    status: TaskState | Literal["not_in_library", "not_aired"]
+    airState: Literal["unknown", "scheduled", "due"] = "unknown"
+    airEvidence: Literal["tmdb_schedule"] = "tmdb_schedule"
+    inventoryState: Literal["present", "missing"] = "missing"
+    status: TaskState | Literal["not_in_library", "not_aired", "air_date_unknown"]
     taskId: str | None = None
     pipelineState: TaskState | None = None
     function: str | None = None

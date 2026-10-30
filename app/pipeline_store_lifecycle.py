@@ -357,7 +357,7 @@ class PipelineStoreLifecycle:
         row = self.conn.execute(
             f"""SELECT * FROM pipeline_task
                 WHERE state IN ({states})
-                  AND delivery_hold_reason IS NULL
+                  AND delivery_hold_reason IS NULL AND episode_hold_reason IS NULL
                   AND completion_policy = 'asset_delivery_v1'
                   AND (state != 'pending_search' OR EXISTS (
                     SELECT 1 FROM subscription sub
@@ -383,7 +383,7 @@ class PipelineStoreLifecycle:
         with self.conn:
             updated = self.conn.execute(
                 """UPDATE pipeline_task SET lease_until = ?, updated_at = ?
-                   WHERE id = ? AND delivery_hold_reason IS NULL
+                   WHERE id = ? AND delivery_hold_reason IS NULL AND episode_hold_reason IS NULL
                      AND state = ?
                      AND (lease_until IS NULL OR lease_until <= ?)""",
                 (lease_until, now, row["id"], row["state"], now),
@@ -405,7 +405,7 @@ class PipelineStoreLifecycle:
         rows = self.conn.execute(
             """SELECT * FROM pipeline_task
                WHERE state = 'pending_organize'
-                 AND delivery_hold_reason IS NULL
+                 AND delivery_hold_reason IS NULL AND episode_hold_reason IS NULL
                  AND cloud_drive_id = ?
                  AND id != ?
                  AND (next_run_at IS NULL OR next_run_at <= ?)
@@ -422,7 +422,7 @@ class PipelineStoreLifecycle:
         with self.conn:
             updated = self.conn.execute(
                 """UPDATE pipeline_task SET lease_until = ?, updated_at = ?
-                   WHERE id = ? AND delivery_hold_reason IS NULL
+                   WHERE id = ? AND delivery_hold_reason IS NULL AND episode_hold_reason IS NULL
                      AND (lease_until IS NULL OR lease_until <= ?)""",
                 (lease_until, now, task_id, now),
             )
@@ -454,7 +454,7 @@ class PipelineStoreLifecycle:
             rows = self.conn.execute(
                 """SELECT * FROM pipeline_task
                    WHERE state IN ('searching', 'organizing', 'generating_strm')
-                     AND delivery_hold_reason IS NULL"""
+                     AND delivery_hold_reason IS NULL AND episode_hold_reason IS NULL"""
             ).fetchall()
             for row in rows:
                 target = interrupted[row["state"]]
@@ -476,14 +476,14 @@ class PipelineStoreLifecycle:
             runnable = ",".join("?" for _ in self.RUNNABLE_STATES)
             leased = self.conn.execute(
                 f"""SELECT id FROM pipeline_task WHERE lease_until IS NOT NULL
-                    AND state IN ({runnable}) AND delivery_hold_reason IS NULL""",
+                    AND state IN ({runnable}) AND delivery_hold_reason IS NULL AND episode_hold_reason IS NULL""",
                 self.RUNNABLE_STATES,
             ).fetchall()
             recovered.update(row["id"] for row in leased)
             self.conn.execute(
                 f"""UPDATE pipeline_task SET lease_until = NULL, next_run_at = ?, updated_at = ?
                     WHERE lease_until IS NOT NULL AND state IN ({runnable})
-                      AND delivery_hold_reason IS NULL""",
+                      AND delivery_hold_reason IS NULL AND episode_hold_reason IS NULL""",
                 (now, now, *self.RUNNABLE_STATES),
             )
         return len(recovered)
@@ -663,7 +663,7 @@ class PipelineStoreLifecycle:
                    lease_until=NULL, updated_at=?
                    WHERE id=? AND completion_policy NOT IN ('legacy_emby','legacy_dual')
                      AND state NOT IN ('completed','adopted','cancelled')
-                     AND delivery_hold_reason IS NULL RETURNING *""",
+                     AND delivery_hold_reason IS NULL AND episode_hold_reason IS NULL RETURNING *""",
                 (reason, now, now, task_id),
             ).fetchone()
             if row is not None:
@@ -707,6 +707,8 @@ class PipelineStoreLifecycle:
 
     def retry(self, task_id: str) -> Dict[str, Any]:
         task = self.get_task(task_id)
+        if task.get("episode_hold_reason"):
+            raise ValueError("尚未到播出日期或日期未知，请先核对排期")
         if task.get("delivery_hold_reason"):
             raise ValueError("交付任务已暂停，请先核对冻结配置后恢复")
         if task["state"] != TaskState.FAILED.value or not task["retryable"]:

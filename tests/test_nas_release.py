@@ -546,3 +546,47 @@ def test_failed_local_promotion_restores_that_source_entry(prepared, monkeypatch
     assert (prepared.root / 'app/main.py').read_text() == 'old'
     assert (prepared.backup / 'previous-source/app/main.py').read_text() == 'old'
     assert (prepared.staging / 'app/main.py').read_text() == 'new'
+
+
+@pytest.mark.parametrize('mutation', [None, 'receipt', 'user_alias', 'auto_alias', 'auto_coverage', 'task'])
+def test_v93_is_additive_and_passes_the_deployed_updaters_exact_fact_gate(tmp_path, mutation):
+    import shutil
+    from app.migrations.v93_episode_evidence_boundaries import apply
+    before_path, after_path = tmp_path / 'before.sqlite', tmp_path / 'after.sqlite'
+    with sqlite3.connect(before_path) as conn:
+        conn.executescript('''
+            CREATE TABLE schema_migration(version TEXT PRIMARY KEY, applied_at TEXT);
+            CREATE TABLE resource_origin(id TEXT PRIMARY KEY,structured_title TEXT,structured_kind TEXT,
+                structured_season INTEGER,enabled INTEGER,transfer_type TEXT);
+            INSERT INTO resource_origin(id) VALUES('origin');
+            CREATE TABLE pipeline_task(id TEXT PRIMARY KEY,state TEXT);
+            INSERT INTO pipeline_task VALUES('task','waiting_resource');
+            CREATE TABLE resource_candidate(id TEXT PRIMARY KEY);
+            INSERT INTO resource_candidate VALUES('candidate');
+            CREATE TABLE resource_media_binding(id TEXT PRIMARY KEY,match_state TEXT);
+            INSERT INTO resource_media_binding VALUES('auto','auto'),('human','confirmed');
+            CREATE TABLE resource_episode_coverage(binding_id TEXT,episode INTEGER);
+            INSERT INTO resource_episode_coverage VALUES('auto',100),('human',51);
+            CREATE TABLE season_alias(id TEXT PRIMARY KEY,state TEXT,applied_by TEXT,applied_at TEXT);
+            INSERT INTO season_alias VALUES('auto','active','auto','old'),('human','active','user','old');
+            CREATE TABLE asset_delivery_receipt(id TEXT PRIMARY KEY,proof TEXT);
+            INSERT INTO asset_delivery_receipt VALUES('receipt','real delivery');
+        ''')
+    shutil.copy2(before_path, after_path)
+    columns, facts = release.database_facts(before_path)
+    with sqlite3.connect(after_path) as conn:
+        apply(conn)
+        assert conn.execute('SELECT parser_version FROM resource_origin').fetchall() == [(0,)]
+        assert conn.execute('SELECT episode_hold_reason,episode_held_at FROM pipeline_task').fetchall() == [(None, None)]
+        assert conn.execute('SELECT origin_evidence_sha256 FROM resource_candidate').fetchall() == [(None,)]
+        assert conn.execute('SELECT version,complete FROM resource_parse_state').fetchall() == [(2, 0)]
+        statements = {
+            'receipt': "UPDATE asset_delivery_receipt SET proof='changed'",
+            'user_alias': "UPDATE season_alias SET state='pending' WHERE id='human'",
+            'auto_alias': "UPDATE season_alias SET state='pending' WHERE id='auto'",
+            'auto_coverage': "DELETE FROM resource_episode_coverage WHERE binding_id='auto'",
+            'task': "UPDATE pipeline_task SET state='cancelled'",
+        }
+        if mutation:
+            conn.execute(statements[mutation])
+    assert release.migration_preserves_facts(before_path, after_path, columns, facts) is (mutation is None)

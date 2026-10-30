@@ -21,7 +21,7 @@ from typing import (
     Callable,
 )
 
-from app.pipeline_store import iso, utcnow
+from app.pipeline_store import PipelineStore, iso, utcnow
 from .pipeline_dependencies import JobPipeline
 from app.services.telegram_source import TelegramSourceService
 from app.profiling import aspan
@@ -364,6 +364,58 @@ class JobCenter:
                 progress_unit="阶段",
             )
         )
+
+    def enqueue_resource_reparse(self) -> dict:
+        from app.pipeline_store_common import parse_iso
+        recent = self.store.recent_for_target("resource_reparse", "2", limit=1)
+        if recent:
+            last = recent[0]
+            updated = parse_iso(last.get("updated_at"))
+            # A cancelled repair stays available for explicit retry. Persistent
+            # failure cooldown also survives worker and NAS restarts.
+            if last["state"] == "cancelled" or (
+                last["state"] == "failed" and updated and updated > utcnow() - timedelta(hours=1)
+            ):
+                return self._public({"job": last, "deduplicated": True})
+        return self._public(self.store.enqueue(
+            module="resources", kind="resource_reparse", title="校正资源编号", source="scheduled",
+            target_type="parser", target_id="2", mode="repair", priority=10, progress_unit="来源"))
+
+    async def _resource_reparse(self, job: dict) -> None:
+        from app.file_work import filesystem_work
+        from app.resource_catalog import ResourceCatalog
+        from app.services.resource_reparse import reparse_page
+        from app.services.episode_eligibility import EpisodeEligibility
+        from app.services.resource_parsing import PARSER_VERSION
+        processed = 0
+        while True:
+            count = await filesystem_work(self.conn, lambda: self._checkpoint(job["id"]), reparse_page)
+            processed += count
+            self.store.progress(job["id"], "parse", "按来源核对资源编号", processed, None)
+            if not count:
+                break
+
+        def finish(conn, stop):
+            catalog = ResourceCatalog(conn)
+            needs_alias = []
+            for row in conn.execute("SELECT * FROM subscription WHERE enabled=1 AND archived_at IS NULL").fetchall():
+                if stop.is_set():
+                    return []
+                subscription = dict(row)
+                catalog.classify_for_subscription(subscription)
+                EpisodeEligibility(conn).reconcile(subscription["id"])
+                PipelineStore(conn).wake_waiting_resources(subscription["tmdb_id"], subscription["kind"])
+                if catalog.unmapped_publisher_seasons(subscription):
+                    needs_alias.append(subscription["id"])
+            return needs_alias
+
+        needs_alias = await filesystem_work(self.conn, lambda: self._checkpoint(job["id"]), finish)
+        for subscription_id in needs_alias:
+            self.enqueue_season_alias_probe(subscription_id, "auto")
+        self._checkpoint(job["id"])
+        with self.conn:
+            self.conn.execute("UPDATE resource_parse_state SET complete=1,updated_at=? WHERE version=?",
+                              (iso(), PARSER_VERSION))
 
     async def _runtime_maintenance(self, job: dict) -> None:
         self._checkpoint(job["id"])
@@ -1244,6 +1296,7 @@ class JobCenter:
     async def _execute(self, job: Dict[str, Any]) -> None:
         handlers = {
             "runtime_maintenance": self._runtime_maintenance,
+            "resource_reparse": self._resource_reparse,
             "asset_root_register": self.asset_catalog.register,
             "asset_inventory_scan": self.asset_catalog.scan,
             "strm_video_sizes": self.video_sizes.execute,

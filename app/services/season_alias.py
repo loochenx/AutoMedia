@@ -15,8 +15,8 @@
 方式，段序号就是那套编号的季号：《一念永恒》唯一的「分季」组里第 3 段「质子篇」
 从 S01E107 起，发布组的 S03E01 就是它。一部剧只认**一个**组、整组生效，不跨组拼
 季——TMDB 上的组是用户建的，《凡人修仙传》有 9 个，S03E01 在两个「分季」组里分别
-落在 E47 和 E73。只有一个非空组时直接用；有好几个时拿资源日期挑出唯一对得上的
-那个，挑不出来就不用。选择记在 ``season_alias_rule``，人可以换组或关掉。
+落在 E47 和 E73。自动选择的组仍须有至少两个不同集号的资源日期证据；只有一个组也不能
+直接证明发布组采用它的编号。人明确选择的组按确认范围使用。选择记在 ``season_alias_rule``，人可以换组或关掉。
 
 剧集组覆盖不到的季号走后备：「季标签只是装饰」「全剧连续编号」两种规律（也记在
 本订阅名下），加上同族条目，**判据是日期**：把资源里最大的那个集号按候选翻成
@@ -26,10 +26,12 @@ TMDB 集号，看它的播出日期和资源的发布日期差几天。对得上
 留在本订阅名下，那个条目记进 ``sameAs``——它不占季号，界面上说「与本订阅剧集组
 一致」。
 
-**判得死就直接生效。** ``decide`` 给出 ``active`` 的条件就是「每条证据都在 7 天内，
+**自动结论必须有界。** ``decide`` 给出 ``active`` 的条件是「至少两个不同集号、每条证据都在 7 天内，
 且没有第二个说得通的方案」——那句话的意思正是「不需要人再判断」，所以 ``record`` 连
 ``applied_at`` 一起写。判不死的记成 ``pending``：它是一个**失败结论**，不是等人点头
 的中间态，覆盖一个字节都不动，出口只有重新映射。
+
+自动结果只应用于原来源明确声明的集号，不外推整季；来源指纹或相关播出日期变化即失效。
 
 护栏认的是**人的决定**（``applied_by='user'`` 或 ``rejected``），不是「谁先写的」。
 机器自己的判定必须能被新证据刷新，否则「重新映射」在最需要它的时候失灵。
@@ -47,6 +49,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from app.domain import normalize_title
+from app.services.episode_evidence import ALIAS_POLICY_VERSION, origin_fingerprint
 
 logger = logging.getLogger(__name__)
 
@@ -710,6 +713,9 @@ def score_candidates(
             if days is None:
                 continue
             diffs.append({
+                "originId": row.get("origin_id"),
+                "originFingerprint": row.get("fingerprint"),
+                "publisherEpisodes": episodes,
                 "title": row.get("title"),
                 "publisherEpisode": publisher_episode,
                 "tmdbSeason": tmdb_season,
@@ -740,7 +746,7 @@ def decide(scored: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if not usable:
         return None
     winner = usable[0]
-    if len(winner["matches"]) < _MIN_EVIDENCE:
+    if len({match["publisherEpisode"] for match in winner["matches"]}) < _MIN_EVIDENCE:
         state = "pending"
         reason = f"只有 {len(winner['matches'])} 份资源能对上日期，不足以判定"
     elif winner["worst"] is not None and winner["worst"] > _MATCH_TOLERANCE_DAYS:
@@ -785,16 +791,56 @@ class SeasonAliasStore:
 
         rows = self.conn.execute(
             """SELECT publisher_season, publisher_episode_from, tmdb_season,
-                      episode_offset, episode_span
+                      episode_offset, episode_span, source, applied_by, evidence_json
                  FROM season_alias
                 WHERE tmdb_id = ? AND media_kind = ? AND state = 'active'
                   AND applied_at IS NOT NULL
                 ORDER BY publisher_season, publisher_episode_from""",
             (int(tmdb_id), media_kind),
         ).fetchall()
+        # A heuristic is evidence for this origin's explicit numbers only.
+        # Formal episode-group and human decisions retain their bounded rules.
+        origin_ids = {str(match.get("originId")) for row in rows
+                      for match in alias_evidence(dict(row)).get("matches", []) if match.get("originId")}
+        origins = {}
+        for start in range(0, len(origin_ids), 400):
+            page = sorted(origin_ids)[start:start + 400]
+            origins.update({str(r["id"]): origin_fingerprint(dict(r)) for r in self.conn.execute(
+                "SELECT id,title,work_title,published_at,observed_coverage_json,structured_works_json,structured_season,structured_episodes_json FROM resource_origin WHERE id IN ("
+                + ",".join("?" for _ in page) + ") AND enabled=1", page)})
         applied: Dict[int, List[Dict[str, Any]]] = {}
+        dates = {(int(r["season"]), int(r["episode"])): r["air_date"] for r in self.conn.execute(
+            "SELECT season,episode,air_date FROM tmdb_episode_cache WHERE tmdb_id=?", (tmdb_id,))}
         for row in rows:
-            applied.setdefault(int(row["publisher_season"]), []).append(dict(row))
+            value = dict(row)
+            evidence = alias_evidence(value)
+            if row["applied_by"] != "user":
+                if evidence.get("policyVersion") != ALIAS_POLICY_VERSION:
+                    continue
+                segment = AliasSegment(int(row["publisher_episode_from"]), row["episode_span"],
+                                       int(row["tmdb_season"]), int(row["episode_offset"]))
+                for match in evidence.get("matches", []):
+                    origin = str(match.get("originId") or "")
+                    if not origin or origins.get(origin) != match.get("originFingerprint"):
+                        continue
+                    if dates.get((int(match["tmdbSeason"]), int(match["tmdbEpisode"]))) != match.get("airDate"):
+                        continue
+                    numbers = sorted({int(number) for number in match.get("publisherEpisodes", []) if segment.contains(int(number))})
+                    runs: List[List[int]] = []
+                    for number in numbers:
+                        if not runs or number != runs[-1][-1] + 1:
+                            runs.append([])
+                        runs[-1].append(number)
+                    for run in runs:
+                        applied.setdefault(int(row["publisher_season"]), []).append({
+                            **value, "publisher_episode_from": run[0], "episode_span": len(run), "origin_id": origin})
+            elif row["episode_span"]:
+                applied.setdefault(int(row["publisher_season"]), []).append(value)
+            elif row["applied_by"] == "user":
+                end = max((ep - int(row["episode_offset"]) for s, ep in dates if s == row["tmdb_season"]), default=0)
+                if end >= row["publisher_episode_from"]:
+                    applied.setdefault(int(row["publisher_season"]), []).append({**value,
+                        "episode_span": end - int(row["publisher_episode_from"]) + 1})
         return applied
 
     def list_for(self, tmdb_id: int, media_kind: str = "tv") -> List[Dict[str, Any]]:
@@ -849,12 +895,31 @@ class SeasonAliasStore:
         """
 
         candidate: AliasCandidate = decision["candidate"]
+        if applied_by == "auto":
+            proven = {int(number) for match in decision.get("matches", [])
+                      if match.get("originId") and match.get("originFingerprint")
+                      for number in match.get("publisherEpisodes", [])}
+            segments: List[AliasSegment] = []
+            for segment in candidate.segments:
+                runs: List[List[int]] = []
+                for number in sorted(n for n in proven if segment.contains(n)):
+                    if not runs or number != runs[-1][-1] + 1:
+                        runs.append([])
+                    runs[-1].append(number)
+                segments.extend(AliasSegment(run[0], len(run), segment.tmdb_season, segment.episode_offset) for run in runs)
+            if not segments:
+                return self.segments_for(tmdb_id, publisher_season, media_kind)
+            candidate = AliasCandidate(tuple(segments), candidate.label, candidate.source_tmdb_id, candidate.basis)
         now = datetime.now().isoformat()
         existing = self.segments_for(tmdb_id, publisher_season, media_kind)
         own = not candidate.source_tmdb_id
         coincide = bool(existing) and all(
             row["state"] == "active" and row["applied_at"] for row in existing
-        ) and rows_landing(existing) == candidate_landing(candidate)
+        ) and bool(self.applied_map(tmdb_id, media_kind).get(publisher_season)) and sorted(
+            (int(row["publisher_episode_from"]), int(row["tmdb_season"]), int(row["episode_offset"]), row["episode_span"] or 0)
+            for row in existing
+        ) == sorted((segment.publisher_from, segment.tmdb_season, segment.episode_offset, segment.episode_span or 0)
+                    for segment in candidate.segments)
         owner = existing[0]["source_tmdb_id"] if existing else None
         same_as = alias_same_as(existing[0]) if existing else []
         if coincide and not owner and not own:
@@ -887,6 +952,8 @@ class SeasonAliasStore:
                 return existing
             same_as = []
         evidence = json.dumps({
+            "policyVersion": ALIAS_POLICY_VERSION,
+            "inputDigest": decision.get("inputDigest"),
             "reason": decision["reason"],
             "label": candidate.label,
             "basis": candidate.basis if own else "",
@@ -1269,11 +1336,13 @@ class SiblingStore:
 
 
 def translate(
-    aliases: Dict[int, List[Dict[str, Any]]], season: int, episode: int
+    aliases: Dict[int, List[Dict[str, Any]]], season: int, episode: int, *, origin_id: str | None = None
 ) -> Optional[Tuple[int, int]]:
     """发布组坐标 → TMDB 坐标。没有映射、或者集号落在所有分段之外，返回 None。"""
 
     for row in aliases.get(int(season)) or []:
+        if row.get("origin_id") and row["origin_id"] != origin_id:
+            continue
         start = int(row["publisher_episode_from"])
         if int(episode) < start:
             continue
@@ -1298,7 +1367,7 @@ def _alias_episode_reach(rows: Sequence[Dict[str, Any]]) -> List[int]:
 
 
 def translate_groups(
-    groups: Sequence[Dict[str, Any]], aliases: Dict[int, List[Dict[str, Any]]]
+    groups: Sequence[Dict[str, Any]], aliases: Dict[int, List[Dict[str, Any]]], *, origin_id: str | None = None
 ) -> List[Dict[str, Any]]:
     """把一份资源的季集覆盖整体翻译到 TMDB 坐标。
 
@@ -1332,7 +1401,7 @@ def translate_groups(
             if not episodes:
                 continue
         mapped = [
-            pair for pair in (translate(aliases, season, episode) for episode in episodes)
+            pair for pair in (translate(aliases, season, episode, origin_id=origin_id) for episode in episodes)
             if pair is not None
         ]
         if not mapped:
@@ -1351,13 +1420,15 @@ def translate_groups(
 
 
 def untranslate(
-    aliases: Dict[int, List[Dict[str, Any]]], season: int, episode: int
+    aliases: Dict[int, List[Dict[str, Any]]], season: int, episode: int, *, origin_id: str | None = None, aggregate: bool = False
 ) -> List[Tuple[int, int]]:
     """TMDB 坐标 → 发布组可能写成的样子。一集可能落在不止一个别名里。"""
 
     found = []
     for publisher_season, rows in aliases.items():
         for row in rows:
+            if row.get("origin_id") and not aggregate and row["origin_id"] != origin_id:
+                continue
             segment = AliasSegment(
                 int(row["publisher_episode_from"]),
                 int(row["episode_span"]) if row.get("episode_span") else None,
@@ -1367,4 +1438,4 @@ def untranslate(
             publisher_episode = segment.from_tmdb(int(season), int(episode))
             if publisher_episode is not None:
                 found.append((int(publisher_season), publisher_episode))
-    return found
+    return sorted(set(found))

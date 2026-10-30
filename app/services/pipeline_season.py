@@ -3,7 +3,7 @@
 import logging
 from typing import Any, Dict, List
 
-from app.domain import TaskState, resource_share_hash
+from app.domain import TaskState, resource_share_hash, has_auto_exclusion
 from app.pipeline_store import PipelineStore
 from app.resource_catalog import ResourceCatalog
 from app.services.notify import season_line
@@ -16,6 +16,9 @@ from app.services.pan115 import (
 from app.services.pipeline_matching import PipelineFileMatcher, subscription_titles
 from app.services.season_alias import translate
 from app.services.share_pick import SHARE_WALK_NOTES, coverage_from_names, names_work
+from app.services.organizer import VIDEO_EXTENSIONS, is_movie_extra
+from pathlib import Path
+from app.services.candidate_evidence import candidate_current, current_origin_fingerprint
 
 logger = logging.getLogger("pipeline")
 
@@ -39,9 +42,11 @@ class ShareSeasonVerifier:
         titles = subscription_titles(self.matcher.subscription(task["subscription_id"]))
         partial = False
         try:
-            names = await client.share_root_names(candidate["transfer_url"])
+            names = [name for name in await client.share_root_names(candidate["transfer_url"])
+                     if not has_auto_exclusion(name) and not is_movie_extra(name)]
             coverage, why = coverage_from_names(names, titles)
-            if coverage is None:
+            if coverage is None or candidate.get("coverage_kind") == "unverified_episode":
+                coverage = None
                 walk = await client.walk_share(
                     candidate["transfer_url"],
                     names_work=lambda name: names_work(name, titles),
@@ -51,6 +56,8 @@ class ShareSeasonVerifier:
                 nested_names = [
                     "/".join([*entry.get("parents", []), entry["name"]])
                     for entry in walk["files"]
+                    if Path(entry["name"]).suffix.lower() in VIDEO_EXTENSIONS
+                    and not has_auto_exclusion(entry["name"]) and not is_movie_extra(entry["name"])
                 ]
                 if nested_names:
                     coverage, why = coverage_from_names(nested_names, titles)
@@ -71,6 +78,9 @@ class ShareSeasonVerifier:
         if coverage is None:
             self.park(task, why)
             return False
+        if not candidate_current(self.store.conn, candidate):
+            self.park(task, "读取期间资源编号证据发生变化，请重新匹配")
+            return False
         season = int(coverage["season"])
         episodes = [int(value) for value in coverage["episodes"]]
         # 包自称的是发布组坐标，任务要的是 TMDB 坐标。**解析完当场翻**，往下就
@@ -80,11 +90,20 @@ class ShareSeasonVerifier:
         translated: Dict[int, List[int]] = {}
         covered = {(season, episode) for episode in episodes}
         for episode in episodes:
-            mapped = translate(aliases, season, episode)
+            mapped = translate(aliases, season, episode, origin_id=candidate.get("origin_id"))
             if mapped:
                 covered.add(mapped)
                 translated.setdefault(mapped[0], []).append(mapped[1])
         if (int(task["season"] or 0), int(task["episode"] or 0)) in covered:
+            if candidate.get("share_hash") and candidate.get("coverage_kind") == "unverified_episode":
+                self.resources.record_observed_season(str(candidate["share_hash"]), {season: episodes},
+                                                      "转存前已核对分享文件的季集", source="share_names")
+                if candidate.get("origin_id"):
+                    proof = current_origin_fingerprint(self.store.conn, candidate["origin_id"])
+                    with self.store.conn:
+                        self.store.conn.execute("UPDATE resource_candidate SET origin_evidence_sha256=? WHERE id=? AND task_id=?",
+                                                (proof, candidate["id"], task["id"]))
+                    candidate["origin_evidence_sha256"] = proof
             return True
         if partial:
             self.park(task, why)

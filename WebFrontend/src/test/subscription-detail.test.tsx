@@ -807,3 +807,25 @@ describe("订阅详情的分集定位", () => {
     expect(screen.queryByRole("menuitem", { name: "剧集映射" })).toBeNull();
   });
 });
+
+it("排期、处理状态和库存分别显示，未知排期不显示为等待资源", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => response({
+    ...detail,
+    episodes: [
+      { season: 1, episode: 100, status: "not_aired", airDate: "2099-01-01", airState: "scheduled", airEvidence: "tmdb_schedule", inventoryState: "missing", pipelineState: "waiting_resource", aliases: [], canResearch: false, canRetry: false, canSelectCandidate: false },
+      { season: 1, episode: 101, status: "air_date_unknown", airDate: null, airState: "unknown", inventoryState: "missing", pipelineState: "waiting_resource", aliases: [], canResearch: false, canRetry: false, canSelectCandidate: false },
+    ],
+  })));
+  try {
+    renderPage("/subscriptions/sub-1?ep=all");
+    expect(await screen.findByText("S01E100")).toBeInTheDocument();
+    expect(screen.getByText("待播出")).toBeInTheDocument();
+    expect(screen.getByText("播出日期待确认")).toBeInTheDocument();
+    expect(screen.getByText("计划播出：2099-01-01")).toBeInTheDocument();
+    expect(screen.queryByText("S02E100")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "重新匹配" })).not.toBeInTheDocument();
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+  }
+});

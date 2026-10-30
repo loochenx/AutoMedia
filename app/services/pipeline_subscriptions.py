@@ -19,6 +19,7 @@ from app.services.pipeline_transfer import (
     TRANSFER_RECEIVE_MAX_CHECKS as TRANSFER_RECEIVE_MAX_CHECKS,
 )
 from app.services.pipeline_search import SearchStage
+from app.services.episode_eligibility import EpisodeEligibility
 
 
 logger = logging.getLogger("pipeline.subscriptions")
@@ -148,6 +149,7 @@ class SubscriptionReconciliation:
                         episode["fetched_at"] = fetched_at
                     self.snapshots.replace_tmdb_episodes(tmdb_id, episodes)
             present = self.snapshots.present_episodes(tmdb_id)
+            EpisodeEligibility(self.conn).reconcile(subscription["id"])
             missing = MissingEpisodeCalculator.calculate(
                 self.snapshots.aired_episodes(tmdb_id),
                 present,

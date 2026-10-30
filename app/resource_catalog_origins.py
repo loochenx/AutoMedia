@@ -22,6 +22,7 @@ from app.domain import (
 )
 from app.pipeline_store import iso, utcnow
 from app.services.resource_coverage import ResourceCoverage
+from app.services.resource_parsing import PARSER_VERSION
 from app.services.resource_labels import (
     evidence_label as evidence_label,
     source_key as _source_key,
@@ -73,7 +74,7 @@ class ResourceCatalogOrigins:
         )
         if transfer_type != "share":
             access_code = None
-        caption = " ".join(value for value in (title, work_title) if value)
+        caption = "\n".join(value for value in (title, work_title) if value)
         # An offline-download link delivers exactly the one file it names; it
         # must not inherit the surrounding caption's season-wide span.
         structure = (
@@ -187,8 +188,8 @@ class ResourceCatalogOrigins:
                     health_url_hash, structured_kind, structured_title,
                     structured_year, structured_season, structured_episodes_json,
                     structured_works_json, coverage_kind, structure_confidence,
-                    season_guessed, classified_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    season_guessed, classified_at, parser_version)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(provider, source_key) DO UPDATE SET
                      resource_id=excluded.resource_id,
                      source_name=COALESCE(NULLIF(excluded.source_name, ''), resource_origin.source_name),
@@ -218,6 +219,7 @@ class ResourceCatalogOrigins:
                      structure_confidence=excluded.structure_confidence,
                      season_guessed=excluded.season_guessed,
                      classified_at=excluded.classified_at,
+                     parser_version=excluded.parser_version,
                      failure_code=NULL, failure_detail=NULL""",
                 (
                     origin_id,
@@ -253,12 +255,13 @@ class ResourceCatalogOrigins:
                     structure.confidence,
                     int(structure.season_guessed),
                     now,
+                    PARSER_VERSION,
                 ),
             )
             self.coverage.replace_origin(origin_id, structure)
             # 解析刚刚又跑了一遍。这份分享要是已经被转存回来的文件打过脸，观测
             # 结论必须重新压上去，否则同一个包每被 PanSou 发现一次就复活一次。
-            self.coverage.apply_observed(resource_id)
+            self.coverage.apply_observed(resource_id, preserve_confirmed=True)
             self.dependencies._refresh_structured_profile_locked(resource_id)
         return resource_id, origin_id
 

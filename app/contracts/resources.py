@@ -96,6 +96,7 @@ class ResourceWorkCoverage:
     # 「我要转的这一段可不可信」——``一念永恒S03E59+遮天119`` 里遮天没写季号，
     # 一念永恒那段却写着 S03，两段不该共担一个答案。
     season_guessed: bool = False
+    unseasoned_episodes: Tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)

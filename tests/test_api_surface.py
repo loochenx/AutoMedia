@@ -1323,7 +1323,7 @@ def test_a_mapping_reaches_the_catalog_without_a_second_click(monkeypatch):
             alias_store.record(unique, publisher_season, {
                 "candidate": AliasCandidate.plain(1, offset, span, "剧集组"),
                 "state": "active", "reason": "逐条对上", "matches": [], "alternatives": [],
-            })
+            }, applied_by="user")
         # 记下来就生效了，中间没有任何一次点击。
         assert all(row["applied_at"] for row in alias_store.list_for(unique))
         # 那条路由已经不在了：整条删掉，不是留个 404 的壳。
@@ -1345,7 +1345,7 @@ def test_a_mapping_reaches_the_catalog_without_a_second_click(monkeypatch):
             "candidate": AliasCandidate.plain(1, 200, 20, "剧集组"),
             "state": "pending", "reason": "另一个方案也只差 3 天",
             "matches": [], "alternatives": [],
-        })
+        }, applied_by="user")
         unresolved = next(
             row for row in client.get(
                 f"/api/v1/subscriptions/{subscription_id}/season-aliases"
@@ -1504,5 +1504,38 @@ def test_the_telegram_row_follows_the_live_service_not_the_boot_snapshot(monkeyp
         component = client.get("/api/v1/system/status").json()["components"]["telegram"]
         assert component["ready"] is True
         assert component["lastError"] is None
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_subscription_detail_does_not_overlay_waiting_task_on_unknown_or_future_schedule(monkeypatch):
+    from app.episode_store import EpisodeCache
+    client, _ = _client(monkeypatch)
+    engine = main.services.pipeline
+    sub = {'id': str(uuid.uuid4()), 'title': '排期保护' + unique_token(), 'tmdb_id': 989123,
+           'kind': 'tv', 'enabled': True, 'season': 1, 'first_air_date': '2020-01-01'}
+    try:
+        engine.subscription_repo.add(sub)
+        cache = EpisodeCache(engine.conn)
+        cache.replace_tmdb_episodes(989123, [
+            {'season': 1, 'episode': 100, 'air_date': '2099-01-01', 'aired': True},
+            {'season': 1, 'episode': 101, 'air_date': None, 'aired': True},
+        ])
+        ids = []
+        for episode in (100, 101, 102):
+            task, _ = engine.store.create_task(sub, 1, episode)
+            engine.store.set_fields(task['id'], state='waiting_resource')
+            ids.append(task['id'])
+        with engine.conn:
+            engine.conn.execute('DELETE FROM tmdb_episode_cache WHERE tmdb_id=989123 AND episode=102')
+        response = client.get('/api/v1/subscriptions/' + sub['id'])
+        assert response.status_code == 200
+        rows = {row['episode']: row for row in response.json()['episodes']}
+        assert rows[100]['status'] == 'not_aired' and rows[100]['airState'] == 'scheduled'
+        assert rows[101]['status'] == rows[102]['status'] == 'air_date_unknown'
+        for row in rows.values():
+            assert row['pipelineState'] == 'waiting_resource' and row['inventoryState'] == 'missing'
+            assert row['taskId'] in ids and not row['aired']
+            assert not any(row[key] for key in ('canRetry', 'canResearch', 'canSelectCandidate'))
     finally:
         client.__exit__(None, None, None)

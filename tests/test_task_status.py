@@ -141,3 +141,8 @@ def test_legacy_or_terminal_rows_do_not_render_as_delivery_holds():
 
     assert legacy["deliveryHeld"] is False
     assert completed["deliveryHeld"] is False
+
+
+def test_new_nullable_columns_do_not_expand_unchanged_legacy_status_contract():
+    original = {'state': 'completed', 'completion_policy': 'legacy_emby'}
+    assert task_status_fields({**original, 'episode_hold_reason': None}) == task_status_fields(original)
