@@ -31,3 +31,18 @@ def test_performance_fixture_refuses_any_existing_database(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="empty_marked_private_data_required"):
         workload.guard()
+
+
+def test_synthetic_uuid_sequence_is_repeatable_and_remains_version_four(monkeypatch):
+    import uuid
+    original = uuid.uuid4
+    # The replacement lives only in a guarded, disposable fixture process.
+    # Restore the module attribute even if an assertion fails in this test.
+    monkeypatch.setattr(uuid, 'uuid4', original)
+    workload.deterministic_fixture_ids()
+    first = [uuid.uuid4() for _ in range(100)]
+    workload.deterministic_fixture_ids()
+    second = [uuid.uuid4() for _ in range(100)]
+    assert first == second and len(set(first)) == 100
+    assert all(value.version == 4 for value in first)
+    assert first != sorted(first)

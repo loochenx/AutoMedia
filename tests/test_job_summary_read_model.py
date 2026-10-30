@@ -56,3 +56,23 @@ def test_summary_one_job_aggregation_keeps_hidden_active_queue_and_clearable_rul
     assert len(reads) == 3
     assert sum('FROM job_run' in query for query in reads) == 1
     conn.close()
+
+
+def test_series_status_batch_is_bounded_and_preserves_unknown_values(tmp_path):
+    from app.episode_store import EpisodeCache
+    from app.db import Database
+    import sqlite3
+    conn = sqlite3.connect(tmp_path / 'status.sqlite')
+    conn.row_factory = sqlite3.Row
+    try:
+        Database.run_migrations(conn)
+        conn.executemany("INSERT INTO tmdb_series_status VALUES(?,?,'2026-01-01')", ((i, 'Ended' if i % 2 else '') for i in range(1, 806)))
+        conn.commit()
+        traced = []
+        conn.set_trace_callback(traced.append)
+        result = EpisodeCache(conn).series_statuses([*range(1, 807), 1])
+        assert len(result) == 805 and 806 not in result
+        assert result[1] == 'Ended' and result[2] is None
+        assert len([sql for sql in traced if sql.startswith('SELECT')]) == 3
+    finally:
+        conn.close()

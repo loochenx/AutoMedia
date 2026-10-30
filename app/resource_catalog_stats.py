@@ -47,7 +47,7 @@ class ResourceCatalogStats:
             groups = self.conn.execute(
                 """WITH items AS (
                 SELECT id,COALESCE(NULLIF(transfer_type,''),_ma_transfer_type(share_url)) AS kind,
-                       permanent_state,suspected_state,last_recheck_result FROM resource_item
+                       permanent_state,suspected_state,last_recheck_result FROM resource_item INDEXED BY resource_statistics_cover
               ), active_origins AS MATERIALIZED (
                 SELECT origin.resource_id,
                     CASE WHEN COALESCE(NULLIF(origin.transfer_type,''),item.kind)!='share' THEN 'not_applicable'
@@ -106,15 +106,21 @@ class ResourceCatalogStats:
             "SELECT COUNT(*) FROM resource_fetch_job WHERE state IN ('pending','running')"
         ).fetchone()[0]
         latest = self.conn.execute("""
-            WITH resource_latest AS (
-              SELECT item.id,COALESCE(MAX(NULLIF(origin.published_at,'')),item.first_seen_at) AS latest_at
-                FROM resource_item item LEFT JOIN resource_origin origin ON origin.resource_id=item.id
-               GROUP BY item.id
-            )
+            WITH published AS (
+              SELECT origin.resource_id AS id,origin.published_at AS latest_at
+                FROM resource_origin origin JOIN resource_item item ON item.id=origin.resource_id
+               WHERE NULLIF(origin.published_at,'') IS NOT NULL
+               ORDER BY origin.published_at DESC,origin.resource_id LIMIT 1
+            ), unpublished AS (
+              SELECT item.id,item.first_seen_at AS latest_at FROM resource_item item
+               WHERE NOT EXISTS(SELECT 1 FROM resource_origin origin WHERE origin.resource_id=item.id
+                                AND NULLIF(origin.published_at,'') IS NOT NULL)
+               ORDER BY item.first_seen_at DESC,item.id LIMIT 1
+            ), candidates AS (SELECT * FROM published UNION ALL SELECT * FROM unpublished)
             SELECT latest.id,latest.latest_at,
                    (SELECT origin.provider FROM resource_origin origin WHERE origin.resource_id=latest.id
                     ORDER BY NULLIF(origin.published_at,'') DESC,origin.enabled DESC,origin.last_seen_at DESC LIMIT 1) AS provider
-              FROM resource_latest latest ORDER BY latest.latest_at DESC,latest.id LIMIT 1
+              FROM candidates latest ORDER BY latest.latest_at DESC,latest.id LIMIT 1
         """).fetchone()
         telegram = self.conn.execute("SELECT MAX(last_synced_at) FROM telegram_channel").fetchone()[
             0

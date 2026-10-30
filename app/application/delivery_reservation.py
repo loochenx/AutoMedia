@@ -475,6 +475,7 @@ class DeliveryReservationService:
             ).fetchone()
             if linked is None:
                 raise DeliveryReservationError("reservation_transfer_missing")
+            self._assert_identity_permit(reservation_id,task_id,new_authorization=True)
             self.conn.execute(
                 """INSERT INTO delivery_transfer_submit_guard
                    (transfer_job_id,leader_reservation_id,authorized_at)
@@ -512,6 +513,15 @@ class DeliveryReservationService:
             return ReservationDecision(
                 reservation=self.get(reservation_id), task_id=task_id, action="submit_once",
             )
+
+    def _assert_identity_permit(self, reservation_id: str, task_id: str, *, new_authorization: bool) -> None:
+        from app.services.episode_identity.permit import assert_identity_permit
+        from app.contracts.episode_identity import EpisodeIdentityError
+        try:
+            assert_identity_permit(self.conn,reservation_id,task_id,new_authorization=new_authorization)
+        except (EpisodeIdentityError,ValueError,KeyError,TypeError) as exc:
+            code=str(exc) if isinstance(exc,EpisodeIdentityError) else 'identity_submit_proof_invalid'
+            raise DeliveryReservationError(code) from None
 
     def assert_submit_active(self, reservation_id: str, task_id: str) -> None:
         """Verify every durable permit fact immediately before provider submit."""
@@ -564,6 +574,7 @@ class DeliveryReservationService:
                 or linked is None
             ):
                 raise DeliveryReservationError("reservation_submit_inactive")
+            self._assert_identity_permit(reservation_id,task_id,new_authorization=False)
 
     def record_outcome(
         self, reservation_id: str, transfer_job_id: str, callback_id: str, outcome: str,

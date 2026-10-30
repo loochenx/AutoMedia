@@ -232,6 +232,13 @@ def main():
     delivery = {"new_delivery_verified": False, "new_delivery_skipped": "compatible_hold"}
     conn = Database.connect()
     try:
+        from app.services.episode_identity import EpisodeIdentityStore
+        protocol=conn.execute('SELECT protocol FROM episode_identity_runtime WHERE singleton=1').fetchone()
+        assert protocol is not None and protocol[0]==1, '剧集身份兼容协议缺失'
+        # Reading compatibility must not enable creation or start new workers.
+        before=conn.total_changes
+        EpisodeIdentityStore(conn).execution_enabled()
+        assert conn.total_changes==before
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
         if hold:
@@ -292,7 +299,7 @@ def main():
     finally:
         conn.close()
     print(json.dumps({"ready": True, "authenticated_api": True, "integrity": "ok",
-                      "worker_disabled": True, "compatible_hold": hold, **delivery}))
+                      "worker_disabled": True, "compatible_hold": hold, "episode_identity_protocol": 1, **delivery}))
 
 
 if __name__ == "__main__":

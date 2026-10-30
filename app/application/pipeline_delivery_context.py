@@ -122,6 +122,83 @@ class FrozenDeliveryContext:
         return _json(asdict(self))
 
 
+@dataclass(frozen=True)
+class FrozenDeliveryContextV2(FrozenDeliveryContext):
+    episode_identity_id: str
+    mapping_revision: int
+    output_tmdb_id: int
+    output_season: int
+    output_episode: int
+    quality_policy_sha256: str
+
+
+def freeze_episode_context(
+    conn: sqlite3.Connection, context: FrozenDeliveryContext, episode_id: str,
+    snapshot_id: str, *, output_naming: dict, quality_policy: dict,
+) -> FrozenDeliveryContextV2:
+    """Create a new V2 envelope; never rewrite a pre-existing task here."""
+    from app.services.episode_identity import EpisodeIdentityStore
+    if not conn.in_transaction:
+        raise RuntimeError('episode_context_requires_caller_transaction')
+    identities=EpisodeIdentityStore(conn)
+    if not identities.execution_enabled():
+        raise DeliveryContextError('identity_execution_not_enabled')
+    output=identities.output(episode_id)
+    snapshot=conn.execute("SELECT * FROM episode_index_snapshot WHERE id=? AND state='published'",(snapshot_id,)).fetchone()
+    identity=conn.execute('SELECT series_id FROM episode_identity WHERE id=?',(episode_id,)).fetchone()
+    request=conn.execute("SELECT episode_id FROM episode_external_alias WHERE tmdb_id=? AND season=? AND episode=? AND state='active'",
+                         (context.tmdb_id,context.season,context.episode)).fetchone()
+    if (context.schema!=1 or context.media_kind!='tv' or not snapshot or not identity
+            or snapshot['series_id']!=identity['series_id'] or not request or request['episode_id']!=episode_id
+            or output is None or output_naming.get('tmdb_id')!=output.tmdb_id
+            or not isinstance(output_naming.get('title'),str) or not output_naming['title'].strip()):
+        raise DeliveryContextError('episode_output_not_ready')
+    naming={key:output_naming.get(key) for key in ('title','release_date','first_air_date','tmdb_id','category')}
+    values={**asdict(context),'schema':2,'naming_json':_json(naming),
+            'transfer_target_dir':f"{context.temp_root}/{identity_title(naming,naming)}"}
+    return FrozenDeliveryContextV2(**values,episode_identity_id=episode_id,mapping_revision=snapshot['revision'],
+                                   output_tmdb_id=output.tmdb_id,output_season=output.season,
+                                   output_episode=output.episode,quality_policy_sha256=_digest(quality_policy))
+
+
+def output_task_projection(task: dict, context: FrozenDeliveryContext) -> dict:
+    """Only the renderer sees export coordinates; request identity stays frozen."""
+    if not isinstance(context,FrozenDeliveryContextV2):
+        return dict(task)
+    naming=json.loads(context.naming_json)
+    return {**task,**{k:naming.get(k) for k in ('title','release_date','first_air_date','category')},
+            'tmdb_id':context.output_tmdb_id,'season':context.output_season,'episode':context.output_episode}
+
+
+def _validate_episode_context(conn: sqlite3.Connection, task: dict, context: FrozenDeliveryContextV2) -> None:
+    from app.services.episode_identity import EpisodeIdentityStore
+    from uuid import UUID
+    try:
+        if str(UUID(context.episode_identity_id))!=context.episode_identity_id:
+            raise ValueError
+    except (ValueError,TypeError,AttributeError):
+        raise DeliveryContextError('delivery_episode_identity_invalid') from None
+    try:
+        naming=json.loads(context.naming_json)
+        if not isinstance(naming,dict) or set(naming)-{'title','release_date','first_air_date','tmdb_id','category'}:
+            raise ValueError
+    except (ValueError,TypeError):
+        raise DeliveryContextError('delivery_context_invalid') from None
+    binding=conn.execute("""SELECT b.*,s.revision,s.state FROM episode_task_binding b
+        JOIN episode_index_snapshot s ON s.id=b.snapshot_id WHERE b.task_id=?""",(task['id'],)).fetchone()
+    output=EpisodeIdentityStore(conn).output(context.episode_identity_id)
+    expected=(context.output_tmdb_id,context.output_season,context.output_episode)
+    request=conn.execute("SELECT episode_id FROM episode_external_alias WHERE tmdb_id=? AND season=? AND episode=? AND state='active'",
+                         (context.tmdb_id,context.season,context.episode)).fetchone()
+    if (not binding or binding['episode_id']!=context.episode_identity_id or binding['revision']!=context.mapping_revision
+            or binding['state']!='published' or output is None
+            or (output.tmdb_id,output.season,output.episode)!=expected
+            or tuple(binding[k] for k in ('output_tmdb_id','output_season','output_episode'))!=expected
+            or not request or request['episode_id']!=context.episode_identity_id
+            or naming.get('tmdb_id')!=context.output_tmdb_id):
+        raise DeliveryContextError('delivery_episode_mapping_changed')
+
+
 def _root(conn: sqlite3.Connection, root_id: str) -> dict:
     row = conn.execute("SELECT * FROM asset_root WHERE id=?", (root_id,)).fetchone()
     if row is None:
@@ -188,14 +265,15 @@ def validate_delivery_context(
         raise DeliveryContextError("delivery_policy_unknown")
     try:
         value = json.loads(task["delivery_context_json"])
-        context = FrozenDeliveryContext(**value)
+        context = (FrozenDeliveryContextV2(**value) if value.get("schema")==2 else FrozenDeliveryContext(**value))
+        integer_fields={"schema","binding_version","tmdb_id","season","episode"}
+        if isinstance(context,FrozenDeliveryContextV2):
+            integer_fields.update({"mapping_revision","output_tmdb_id","output_season","output_episode"})
         if (
-            type(context.schema) is not int or context.schema != 1
-            or any(type(value[field]) is not int for field in ("binding_version", "tmdb_id", "season", "episode"))
+            type(context.schema) is not int or context.schema not in (1,2)
+            or any(type(value[field]) is not int for field in integer_fields)
             or context.binding_version < 1 or context.tmdb_id <= 0
-            or any(not isinstance(v, str) or not v for k, v in value.items() if k not in {
-                "schema", "binding_version", "tmdb_id", "season", "episode",
-            })
+            or any(not isinstance(v, str) or not v for k, v in value.items() if k not in integer_fields)
             or any(re.fullmatch(r"[0-9a-f]{64}", value[field]) is None for field in (
                 "root_binding_sha256", "credentials_sha256", "signing_key_sha256", "settings_sha256",
             ))
@@ -203,6 +281,11 @@ def validate_delivery_context(
             raise ValueError
     except (ValueError, TypeError, KeyError):
         raise DeliveryContextError("delivery_context_invalid") from None
+    if isinstance(context,FrozenDeliveryContextV2):
+        if (context.mapping_revision<1 or context.output_tmdb_id<1 or context.output_season<0
+                or context.output_episode<1 or re.fullmatch(r'[0-9a-f]{64}',context.quality_policy_sha256) is None):
+            raise DeliveryContextError('delivery_context_invalid')
+        _validate_episode_context(conn,task,context)
     if (task["tmdb_id"], task["media_kind"], task["season"], task["episode"]) != (
         context.tmdb_id, context.media_kind, context.season, context.episode,
     ) or task.get("frozen_cloud_root") != context.cloud_root:

@@ -187,6 +187,10 @@ class PipelineEngine:
         )
         if context is None:
             raise DeliveryContextError("delivery_policy_retired")
+        from app.application.pipeline_delivery_context import FrozenDeliveryContextV2
+        from app.services.episode_identity import EXECUTION_SUPPORTED
+        if isinstance(context,FrozenDeliveryContextV2) and not EXECUTION_SUPPORTED:
+            raise DeliveryContextError('identity_execution_not_enabled')
         return context
 
     def retry_task(self, task_id: str) -> dict:

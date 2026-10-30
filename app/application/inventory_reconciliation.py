@@ -41,6 +41,7 @@ def subscription_counts(conn: sqlite3.Connection, library: FilesystemLibrary, su
         for row in conn.execute("SELECT tmdb_id,season,episode,air_date FROM tmdb_episode_cache"):
             if schedule_state(row["air_date"]) == AirState.DUE:
                 aired.setdefault(row["tmdb_id"], set()).add((row["season"], row["episode"]))
+        statuses = library.series_statuses([sub["tmdb_id"] for sub in subscriptions])
         result = []
         for subscription in subscriptions:
             movie = subscription["kind"] == "movie"
@@ -55,7 +56,8 @@ def subscription_counts(conn: sqlite3.Connection, library: FilesystemLibrary, su
                 "missing_count": len(expected - present) if not movie else 0,
                 "movie_present": int(bool(present)) if movie else 0,
                 "inventory_poster_url": posters.get((subscription["kind"], subscription["tmdb_id"])),
-                "inventory_source": "filesystem", "inventory_scan_id": state["published_scan_id"]})
+                "inventory_source": "filesystem", "inventory_scan_id": state["published_scan_id"],
+                "inventory_series_status": statuses.get(subscription["tmdb_id"])})
         return result
 
 

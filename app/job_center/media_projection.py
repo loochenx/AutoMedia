@@ -30,6 +30,17 @@ _DELIVERY_COLUMNS = (
 
 
 class MediaJobProjection:
+    # List cards never consume provider responses or frozen context payloads.
+    # Keep those large values out of SQLite row conversion and page allocation.
+    LIST_COLUMNS = (
+        "id", "subscription_id", "tmdb_id", "media_kind", "title", "season", "episode",
+        "state", "created_at", "updated_at", "completed_at", "next_run_at", "lease_until",
+        "completion_policy", "business_stage", "asset_delivery_status",
+        "delivery_hold_reason", "delivery_held_at", "episode_hold_reason", "delivery_receipt_id",
+        "delivery_reservation_id", "retryable", "failure_stage", "failure_code", "failure_detail",
+        "transfer_job_id", "cloud_file_id", "local_strm_path",
+    )
+
     def __init__(self, conn: sqlite3.Connection, tasks: PipelineStore):
         self.conn, self.tasks = conn, tasks
 

@@ -123,3 +123,16 @@ class EpisodeCache:
             (int(tmdb_id),),
         ).fetchone()
         return row["status"] if row and row["status"] else None
+
+    def series_statuses(self, tmdb_ids: Sequence[int]) -> Dict[int, Optional[str]]:
+        """Bounded batch lookup for list projections, including unknown values."""
+        values = sorted(set(int(value) for value in tmdb_ids))
+        result: Dict[int, Optional[str]] = {}
+        for offset in range(0, len(values), 400):
+            group = values[offset:offset + 400]
+            for row in self.conn.execute(
+                f"SELECT tmdb_id,status FROM tmdb_series_status WHERE tmdb_id IN ({','.join('?' for _ in group)})",
+                group,
+            ):
+                result[row["tmdb_id"]] = row["status"] or None
+        return result

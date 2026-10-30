@@ -290,6 +290,7 @@ def create_router(services: Any) -> APIRouter:
             missing_count = int(subscription.pop("missing_count"))
             movie_present = int(subscription.pop("movie_present"))
             local_poster = subscription.pop("inventory_poster_url", None)
+            series_status = subscription.pop("inventory_series_status", None)
             if subscription["kind"] == "movie":
                 present = movie_present
                 missing = 1 - present
@@ -302,9 +303,7 @@ def create_router(services: Any) -> APIRouter:
                     if subscription.get("inventory_source") == "filesystem" else subscription_poster(subscription),
                 "status": library_status(
                     subscription["kind"], present, missing,
-                    services.library().series_status(
-                        subscription.get("tmdb_id")
-                    ),
+                    series_status,
                 ),
                 "taskCount": task_count,
                 "activeTaskCount": active_count,

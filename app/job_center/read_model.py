@@ -370,7 +370,7 @@ class JobReadModel:
             where = " WHERE " + " AND ".join(filters) if filters else ""
             rows = self.conn.execute(
                 f"""WITH base AS (
-                      SELECT task.*,
+                      SELECT {", ".join("task." + name for name in MediaJobProjection.LIST_COLUMNS)},
                              CASE WHEN task.state='cancelled' THEN (SELECT event.stage FROM pipeline_event event
                                 WHERE event.task_id = task.id
                                 ORDER BY event.created_at DESC, event.id DESC

@@ -195,3 +195,51 @@ def test_statistics_classify_equivalent_health_groups_once(tmp_path, monkeypatch
     result = catalog.stats()
     assert result['resourceCount'] == result['uncheckedCount'] == 100
     assert len(calls) == 1
+
+
+def test_latest_resource_matches_legacy_aggregate_across_nulls_and_reposts(tmp_path):
+    import random
+    conn = database(tmp_path)
+    randomizer = random.Random(229192)
+    for index in range(80):
+        conn.execute('''INSERT INTO resource_item(id,share_hash,share_url,title,normalized_title,first_seen_at,last_seen_at,updated_at)
+            VALUES(?,?,?,'合成','合成',?,?,?)''', (f'item-{index}',f'hash-{index}',f'https://115.com/s/test{index}',*['2026-10-30']*3))
+        for origin in range(randomizer.randrange(5)):
+            conn.execute('''INSERT INTO resource_origin(id,resource_id,provider,source_key,title,published_at,enabled,first_seen_at,last_seen_at)
+                VALUES(?,?,?,?,'合成',?,?,'2026-01-01',?)''',
+                (f'origin-{index}-{origin}',f'item-{index}','telegram' if origin % 2 else 'pansou',f'key-{index}-{origin}',
+                 randomizer.choice([None,'','2026-01-01','2026-09-01','2026-12-01']),origin % 2,f'2026-01-{origin+1:02d}'))
+    conn.commit()
+    legacy = '''WITH resource_latest AS (
+        SELECT item.id,COALESCE(MAX(NULLIF(origin.published_at,'')),item.first_seen_at) AS latest_at
+        FROM resource_item item LEFT JOIN resource_origin origin ON origin.resource_id=item.id GROUP BY item.id)
+        SELECT latest.id,latest.latest_at,(SELECT provider FROM resource_origin origin WHERE origin.resource_id=latest.id
+        ORDER BY NULLIF(origin.published_at,'') DESC,origin.enabled DESC,origin.last_seen_at DESC LIMIT 1) AS provider
+        FROM resource_latest latest ORDER BY latest.latest_at DESC,latest.id LIMIT 1'''
+    for mutation in (
+        None,
+        "UPDATE resource_origin SET published_at=NULL",
+        "UPDATE resource_origin SET published_at=''",
+        "DELETE FROM resource_origin",
+        "DELETE FROM resource_item",
+    ):
+        if mutation:
+            conn.execute(mutation); conn.commit()
+        expected = conn.execute(legacy).fetchone()
+        before = conn.total_changes
+        statements = []
+        conn.set_trace_callback(statements.append)
+        try:
+            actual = ResourceCatalogStats(conn).snapshot()
+        finally:
+            conn.set_trace_callback(None)
+        assert actual['latestResourceAt'] == (expected['latest_at'] if expected else None)
+        assert actual['latestResourceProvider'] == (expected['provider'] if expected else None)
+        assert conn.total_changes == before
+        if expected:
+            conn.create_function('_ma_transfer_type',1,lambda _: 'share')
+            conn.create_function('_ma_health_current',1,lambda _: True)
+            plans = [row['detail'] for row in conn.execute('EXPLAIN QUERY PLAN ' + statements[0])]
+            assert any('COVERING INDEX resource_statistics_cover' in row for row in plans)
+            plans = [row['detail'] for row in conn.execute('EXPLAIN QUERY PLAN ' + statements[3])]
+            assert any('resource_origin_latest' in row for row in plans)

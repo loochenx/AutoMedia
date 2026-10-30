@@ -14,6 +14,9 @@ from datetime import datetime, timezone
 import json
 import logging
 import os
+import random
+import uuid
+import hashlib
 from pathlib import Path
 import sqlite3
 import statistics
@@ -35,8 +38,12 @@ RESOURCE_COUNT = 13000
 FILE_COUNT = 800
 PROFILE = os.environ.get("MEDIAAUTO_PERFORMANCE_PROFILE", "steady")
 MESSAGE_COUNT = 400 if PROFILE == "steady" else 96
-REQUESTS_PER_PATH = 50
+REQUESTS_PER_PATH = 100
 FIXTURE_TIME = datetime(2026, 10, 29, tzinfo=timezone.utc)
+ROOT_WALL = []
+ROOT_CPU = []
+SUMMARY_WALL = []
+SUMMARY_CPU = []
 SQL_COUNTS: Counter[str] = Counter()
 SQL_LOCK = threading.Lock()
 SCAN_STARTED = threading.Event()
@@ -58,6 +65,35 @@ def guard() -> None:
     routes = Path("/proc/net/route").read_text().splitlines()[1:]
     if any(line.split()[0] != "lo" for line in routes):
         raise RuntimeError("network_none_required")
+
+
+def deterministic_fixture_ids() -> None:
+    # Only after guard(): deterministic random UUIDs keep real B-tree insertion
+    # layouts equivalent across the two disposable databases.
+    generator = random.Random(229192115)
+    identifier_lock = threading.Lock()
+    def identifier():
+        with identifier_lock:
+            return uuid.UUID(int=generator.getrandbits(128), version=4)
+    uuid.uuid4 = identifier
+
+
+def fixture_identity_digest() -> str:
+    from app.db import Database
+    conn = Database.connect()
+    try:
+        fields = {
+            'media_asset':'id,root_id,path,current_version_id,last_seen_scan_id',
+            'asset_version':'id,asset_id',
+            'resource_item':'id,share_hash,share_url',
+            'resource_origin':'id,resource_id,source_key',
+            'pipeline_task':'id,subscription_id,season,episode',
+        }
+        facts = {table:[tuple(row) for row in conn.execute(f'SELECT {columns} FROM {table} ORDER BY id')]
+                 for table,columns in fields.items()}
+        return hashlib.sha256(json.dumps(facts,sort_keys=True).encode()).hexdigest()
+    finally:
+        conn.close()
 
 
 def instrument_connections() -> None:
@@ -105,6 +141,9 @@ def seed() -> str:
     conn = Database.connect()
     try:
         stamp = FIXTURE_TIME.isoformat()
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='resource_parse_state'").fetchone():
+            with conn:
+                conn.execute("UPDATE resource_parse_state SET complete=1")
         with conn:
             conn.executemany(
                 """INSERT INTO resource_item
@@ -230,11 +269,19 @@ async def main():
   print(json.dumps({'event':'client-ready'}),flush=True)
   assert (await asyncio.to_thread(sys.stdin.readline)).strip()=='start'
   signal=asyncio.create_task(barrier())
+  mark=time.perf_counter()
+  bootstrap=await client.get(settings['paths'][0]);bootstrap.raise_for_status()
+  ended=time.perf_counter()
+  rows.append({'path':settings['paths'][0],'start':mark,'end':ended,'latencyMs':(ended-mark)*1000})
+  await ready.wait()
+  epoch=time.perf_counter()+.1
   async def requests(worker):
    paths=settings['paths']
-   origin=time.perf_counter();index=0
-   for _ in range(settings['requests']//2):
+   origin=epoch+worker*.1;index=0
+   for _ in range(settings['requests']//4):
     for path in paths[worker:]+paths[:worker]:
+     if worker==0 and index==0:
+      index+=1;continue
      if path.startswith('/api/v1/library'):await ready.wait()
      if settings['profile']=='steady':await asyncio.sleep(max(0,origin+index*.4-time.perf_counter()))
      index+=1
@@ -245,7 +292,7 @@ async def main():
      ended=time.perf_counter()
      rows.append({'path':path,'start':mark,'end':ended,'latencyMs':(ended-mark)*1000})
      if settings['profile']=='closed':await asyncio.sleep(.02)
-  await asyncio.gather(requests(0),requests(1))
+  await asyncio.gather(*(requests(worker) for worker in range(4)))
  await signal
  print(json.dumps({'requests':rows}),flush=True)
 asyncio.run(main())
@@ -256,6 +303,8 @@ async def measure(services, root_id: str, round_number: int) -> dict:
     assert services.pipeline.worker_task and not services.pipeline.worker_task.done()
     assert all(not task.done() for group in services.jobs.worker_tasks.values() for task in group)
     assert services.scheduler.task and not services.scheduler.task.done()
+    previous_root = len(ROOT_WALL)
+    previous_summary = len(SUMMARY_WALL)
     previous_io, previous_cpu = io_counters(), time.process_time()
     previous_sql = SQL_COUNTS.copy()
     before_rss = rss_bytes()
@@ -267,7 +316,7 @@ async def measure(services, root_id: str, round_number: int) -> dict:
     finished: list[float | None] = [None, None]
     running = True
     client = await asyncio.create_subprocess_exec(sys.executable, '-c', CLIENT,
-        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, limit=1024*1024)
     assert client.stdin and client.stdout
     client.stdin.write((json.dumps({'paths':PATHS,'requests':REQUESTS_PER_PATH,'profile':PROFILE})+'\n').encode())
     await client.stdin.drain()
@@ -311,7 +360,7 @@ async def measure(services, root_id: str, round_number: int) -> dict:
             raise RuntimeError('workload_client_timeout')
         output = reading.result()
         if not output or await client.wait() != 0:
-            raise RuntimeError('workload_client_failed')
+            raise RuntimeError('workload_client_failed:'+(await client.stderr.read()).decode()[-2000:])
         rows = json.loads(output)['requests']
         while states() != ['succeeded', 'succeeded']:
             if any(value in {'failed','cancelled','waiting_user','waiting_retry'} for value in states()):
@@ -338,20 +387,42 @@ async def measure(services, root_id: str, round_number: int) -> dict:
     assert facts == {'resource_item':RESOURCE_COUNT+round_number*MESSAGE_COUNT,
                      'media_asset':FILE_COUNT,'telegram_message':round_number*MESSAGE_COUNT,'asset_delivery_receipt':0,'subscription':16,'pipeline_task':200}
     assert all(overlap.values())
-    return {'event':'round','round':round_number,
+    return {'event':'round','round':round_number,'rootQueries':{'count':len(ROOT_WALL)-previous_root,'wallMs':distribution(ROOT_WALL[previous_root:]),'cpuMs':distribution(ROOT_CPU[previous_root:])},
+            'summaryQueries':{'count':len(SUMMARY_WALL)-previous_summary,'wallMs':distribution(SUMMARY_WALL[previous_summary:]),'cpuMs':distribution(SUMMARY_CPU[previous_summary:])},
             'cacheState':'cold_application_then_warming' if round_number==1 else 'warm',
             'paths':{path:distribution(values) for path,values in latencies.items()},'rawLatencyMs':latencies,
             'loopLagMs':distribution(lags),'rawLoopLagMs':lags,'cpuSeconds':time.process_time()-previous_cpu,
             'wallSeconds':time.perf_counter()-start,'rssBeforeBytes':before_rss,'rssAfterBytes':rss_bytes(),
             'peakSampledRssBytes':max(rss),'sqlStatements':dict(SQL_COUNTS-previous_sql),
             'fileIO':{key:final_io[key]-previous_io[key] for key in final_io},'backgroundStates':states(),
-            'requestsOverlappingBackground':overlap,'counts':facts,'protocolErrors':0,'clientProcessExcluded':True,'profile':PROFILE,'arrivalSchedule':'400ms per client' if PROFILE=='steady' else '20ms after each response',
+            'requestsOverlappingBackground':overlap,'counts':facts,'protocolErrors':0,'clientProcessExcluded':True,'profile':PROFILE,'clientCount':4,'requestsPerPath':REQUESTS_PER_PATH,'messagesPerRound':MESSAGE_COUNT,'arrivalSchedule':'400ms per client' if PROFILE=='steady' else '20ms after each response',
             'workerConfiguration':'pipeline=1;system=1;resources=1;sync=2;scheduler=enabled'}
 
 
 async def run(root_id: str) -> None:
     import uvicorn
     from app.main import app, services
+    from app.job_center.read_model import JobReadModel
+    original_summary = JobReadModel.summary
+    def timed_summary(query, *args, **kwargs):
+        started, cpu = time.perf_counter(), time.thread_time()
+        try:
+            return original_summary(query, *args, **kwargs)
+        finally:
+            SUMMARY_WALL.append((time.perf_counter()-started)*1000)
+            SUMMARY_CPU.append((time.thread_time()-cpu)*1000)
+    JobReadModel.summary = timed_summary
+    from app.services.filesystem_catalog.query import CatalogQuery
+    original_root = CatalogQuery.root
+    def timed_root(query, *args, **kwargs):
+        started, cpu = time.perf_counter(), time.thread_time()
+        try:
+            return original_root(query, *args, **kwargs)
+        finally:
+            if kwargs.get("include_local_changes", True):
+                ROOT_WALL.append((time.perf_counter()-started)*1000)
+                ROOT_CPU.append((time.thread_time()-cpu)*1000)
+    CatalogQuery.root = timed_root
 
     from app.services.filesystem_catalog.reader import RootReader
     original_files = RootReader.files
@@ -390,7 +461,7 @@ async def run(root_id: str) -> None:
                 raise RuntimeError("server_not_started")
             await asyncio.sleep(0.02)
         print(
-            json.dumps({"event": "ready", "resources": RESOURCE_COUNT, "files": FILE_COUNT}),
+            json.dumps({"event": "ready", "resources": RESOURCE_COUNT, "files": FILE_COUNT, "fixtureIdentitySha256": fixture_identity_digest()}),
             flush=True,
         )
         for number in (1, 2):
@@ -404,6 +475,7 @@ async def run(root_id: str) -> None:
 
 def main() -> None:
     guard()
+    deterministic_fixture_ids()
     logging.disable(logging.CRITICAL)
     instrument_connections()
     asyncio.run(run(seed()))

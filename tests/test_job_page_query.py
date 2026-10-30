@@ -99,3 +99,29 @@ def test_cancel_interrupts_sql_and_drains_the_read_owner(conn, monkeypatch, owne
 
     asyncio.run(scenario())
     assert owner_closed.is_set()
+
+
+def test_list_projection_matches_full_rows_for_every_task_state(conn):
+    from app.domain import TaskState
+    conn.execute("INSERT INTO subscription(id,title,tmdb_id,kind,enabled,created_at) VALUES('projection','剧集',229192,'tv',1,'2026-01-01')")
+    for index, state in enumerate(TaskState):
+        for variant, policy in enumerate(('asset_delivery_v1', 'legacy_emby', 'unknown_policy')):
+            task = {
+                'id': f'projection-{index}-{variant}', 'subscription_id': 'projection',
+                'tmdb_id': 229192, 'title': '剧集', 'media_kind': 'tv', 'season': 1, 'episode': index * 3 + variant + 1,
+                'state': state.value, 'created_at': '2026-01-01', 'updated_at': '2026-01-02',
+                'completed_at': '2026-01-02' if state.value in {'adopted','completed'} else None,
+                'completion_policy': policy, 'business_stage': 'asset_delivery',
+                'delivery_hold_reason': 'delivery_key_changed' if variant == 1 else None,
+                'episode_hold_reason': 'scheduled' if variant == 2 else None,
+                'failure_stage': 'transfer', 'failure_code': 'season_unknown', 'failure_detail': '等待确认',
+                'retryable': 1, 'next_run_at': '2026-01-03',
+                # These potentially large fields must not be needed to render a card.
+                'delivery_context_json': json.dumps({'unused': 'x' * 65536}),
+            }
+            conn.execute(f"INSERT INTO pipeline_task({','.join(task)}) VALUES({','.join('?' for _ in task)})", tuple(task.values()))
+    conn.commit()
+    reader = JobReadModel(conn, JobStore(conn))
+    expected = {f"media:{row['id']}": reader.media.item(dict(row)) for row in conn.execute('SELECT * FROM pipeline_task')}
+    page = reader.list(module='media', limit=200)
+    assert {item['id']: item for item in page['items']} == expected

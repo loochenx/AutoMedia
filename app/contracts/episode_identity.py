@@ -1,0 +1,123 @@
+"""Identity values are independent of runtime configuration and credentials."""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timezone
+from enum import StrEnum
+import hashlib
+import json
+from typing import Literal
+
+Scheme = Literal['continuous', 'seasonal']
+NumberingMode = Literal['auto', 'native', 'continuous', 'seasonal']
+
+
+class ResolutionStatus(StrEnum):
+    RESOLVED = 'resolved'
+    AMBIGUOUS = 'ambiguous'
+    INCOMPLETE = 'metadata_incomplete'
+    CONFLICT = 'conflict'
+    EXCLUDED = 'excluded'
+
+
+class EpisodeIdentityError(ValueError):
+    pass
+
+
+def canonical_json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
+
+
+def digest(value: object) -> str:
+    return hashlib.sha256(canonical_json(value).encode()).hexdigest()
+
+
+def utc_stamp() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+@dataclass(frozen=True)
+class NativeCoordinate:
+    tmdb_id: int
+    season: int
+    episode: int
+
+
+@dataclass(frozen=True)
+class IndexEntry:
+    scheme: Scheme
+    season: int
+    episode: int
+    episode_id: str
+
+
+@dataclass(frozen=True)
+class SourceClaim:
+    series_id: str
+    origin_id: str
+    source_sha256: str
+    episodes: tuple[int, ...]
+    season: int | None = None
+    mode: NumberingMode = 'auto'
+    excluded: bool = False
+    source_tmdb_id: int | None = None
+
+    def __post_init__(self) -> None:
+        if (not self.series_id or not self.origin_id or len(self.source_sha256) != 64
+                or any(c not in '0123456789abcdef' for c in self.source_sha256)
+                or self.mode not in ('auto', 'native', 'continuous', 'seasonal')
+                or type(self.excluded) is not bool
+                or self.source_tmdb_id is not None and (type(self.source_tmdb_id) is not int or self.source_tmdb_id<1 or self.mode!='native')
+                or self.season is not None and (type(self.season) is not int or self.season < 0)
+                or not self.episodes or len(self.episodes) > 100000
+                or len(set(self.episodes)) != len(self.episodes)
+                or any(type(n) is not int or n <= 0 for n in self.episodes)):
+            raise EpisodeIdentityError('episode_claim_invalid')
+
+
+@dataclass(frozen=True)
+class EpisodeMatch:
+    declared_episode: int
+    episode_ids: tuple[str, ...]
+    output: NativeCoordinate | None
+
+
+@dataclass(frozen=True)
+class Resolution:
+    claim: SourceClaim
+    status: ResolutionStatus
+    reason: str
+    snapshot_id: str | None
+    revision: int
+    matches: tuple[EpisodeMatch, ...]
+    dependency_sha256: str
+
+    @property
+    def targets(self) -> tuple[str, ...]:
+        return tuple(sorted({m.episode_ids[0] for m in self.matches
+                             if len(m.episode_ids) == 1 and m.output is not None}))
+
+    def payload(self) -> dict:
+        return asdict(self)
+
+
+def resolution_dependency(claim: SourceClaim, status: ResolutionStatus, reason: str,
+                          matches: tuple[EpisodeMatch,...]) -> str:
+    return digest({'claim':asdict(claim),'status':status.value,'reason':reason,
+                   'matches':[asdict(m) for m in matches]})
+
+
+def resolution_leaf(resolution: Resolution, number: int) -> Resolution:
+    if number not in resolution.claim.episodes:
+        raise EpisodeIdentityError('episode_claim_not_present')
+    matches=tuple(m for m in resolution.matches if m.declared_episode==number)
+    status,reason=resolution.status,resolution.reason
+    if matches:
+        match=matches[0]
+        if len(match.episode_ids)>1:status,reason=ResolutionStatus.AMBIGUOUS,'multiple_episode_identities'
+        elif not match.episode_ids:status,reason=ResolutionStatus.CONFLICT,'episode_not_indexed'
+        elif match.output is None:status,reason=ResolutionStatus.CONFLICT,'native_output_coordinate_missing'
+        else:status,reason=ResolutionStatus.RESOLVED,'resolved'
+    claim=replace(resolution.claim,episodes=(number,))
+    return Resolution(claim,status,reason,resolution.snapshot_id,resolution.revision,matches,
+                      resolution_dependency(claim,status,reason,matches))

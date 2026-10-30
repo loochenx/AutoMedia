@@ -93,14 +93,15 @@ class SubscriptionRepo:
         return subs
 
     def fetch_with_counts(self, include_archived: bool = False) -> List[Dict[str, Any]]:
-        if not self.fetch_all(include_archived):
+        subscriptions = self.fetch_all(include_archived)
+        if not subscriptions:
             return []
         from app.services.library_inventory import LibraryInventory
         from app.application.inventory_reconciliation import subscription_counts
         from app.config import AppConfig
         connection = self.conn if isinstance(self.conn, sqlite3.Connection) else self.conn.connection()
         inventory = LibraryInventory(connection, self.inventory_config or AppConfig.load)
-        return subscription_counts(connection, inventory.local_reader(), self.fetch_all(include_archived))
+        return subscription_counts(connection, inventory.local_reader(), subscriptions)
 
     def add(self, sub: Dict[str, Any], *, commit: bool = True, source: Optional[str] = "native") -> Dict[str, Any]:
         if sub["kind"] == "movie":
