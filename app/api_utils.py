@@ -1,4 +1,5 @@
 from typing import Any, Optional
+from functools import lru_cache
 import re
 
 from fastapi import HTTPException
@@ -56,13 +57,24 @@ def redacted_http_error(status_code: int, exc: BaseException) -> HTTPException:
     return HTTPException(status_code, redact_sensitive(str(exc)))
 
 
+def _camel_key_uncached(key: str) -> str:
+    parts = key.split('_')
+    camel = parts[0] + ''.join(part.capitalize() for part in parts[1:])
+    return 'posterURL' if camel == 'posterUrl' else camel
+
+
+@lru_cache(maxsize=1024)
+def _camel_key_cached(key: str) -> str:
+    return _camel_key_uncached(key)
+
+
 def to_camel(value: Any) -> Any:
     if isinstance(value, dict):
         result = {}
         for key, item in value.items():
-            camel = key.split("_")[0] + "".join(part.capitalize() for part in key.split("_")[1:])
-            if camel == "posterUrl":
-                camel = "posterURL"
+            # Cache only bounded schema-like keys, never response values.
+            camel = (_camel_key_cached(key) if isinstance(key, str) and len(key) <= 128
+                     else _camel_key_uncached(key))
             result[camel] = to_camel(item)
         return result
     if isinstance(value, list):

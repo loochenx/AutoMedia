@@ -526,3 +526,31 @@ def test_root_detail_and_overview_keep_complete_live_local_changes(inventory):
             conn.execute("UPDATE local_mutation_intent SET state='no_change' WHERE state='prepared'")
         refreshed = client.get(f'/api/v1/assets/roots/{library.root_id}')
         assert refreshed.json()['localChanges'] == {**expected, 'pendingCount': 0}
+
+
+def test_overview_native_json_preserves_canonical_nulls_defaults_and_extra_fields(inventory):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api_utils import to_camel
+    from app.contracts.api_responses import InventoryOverview
+    from app.routes.assets import create_router
+    from app.services.filesystem_catalog.query import CatalogQuery
+    from app.job_center.store import JobStore
+    conn,engine,_library,_target,_nfo=inventory
+    JobStore(conn).enqueue(module='system',kind='asset_inventory_scan',title='扫描',source='manual',target_type='asset_root',target_id=None)
+    query=CatalogQuery(conn)
+    with query.snapshot():
+        raw={'configured_path':str(Path(engine.config.localMediaRoot).absolute()),'roots':query.roots(),
+             'active_jobs':[dict(row) for row in conn.execute("SELECT id,kind,state,target_id FROM job_run WHERE kind IN ('asset_root_register','asset_inventory_scan') AND state IN ('queued','running','waiting_retry') ORDER BY created_at")],
+             'recent_jobs':[dict(row) for row in conn.execute("SELECT id,kind,state,target_id,failure_code FROM job_run WHERE kind IN ('asset_root_register','asset_inventory_scan') ORDER BY created_at DESC LIMIT 20")],
+             'mode':'filesystem','automation_enabled':True,'inventory_source':'filesystem',
+             'video_size_maintenance_available':True}
+    expected=InventoryOverview.model_validate(to_camel(raw)).model_dump(mode='json',by_alias=True,exclude_unset=True)
+    application=FastAPI()
+    application.include_router(create_router(SimpleNamespace(config=engine.config,db_conn=SimpleNamespace(connection=lambda:conn))))
+    with TestClient(application) as client:
+        response=client.get('/api/v1/assets/overview')
+    assert response.status_code==200 and response.json()==expected
+    assert response.json()['recentJobs'][0]['failureCode'] is None
+    assert response.json()['activeJobs'][0]['targetId'] is None

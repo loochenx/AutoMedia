@@ -33,3 +33,31 @@ def test_tmdb_poster_path_accepts_only_what_belongs_in_that_column():
     assert tmdb_poster_path("") is None
     assert tmdb_poster_path(None) is None
     assert tmdb_poster_path(123) is None
+
+
+def test_camel_projection_preserves_nested_values_and_historical_key_rules():
+    from app.api_utils import to_camel
+    def legacy(value):
+        if isinstance(value,dict):
+            result={}
+            for key,item in value.items():
+                name=key.split('_')[0]+''.join(part.capitalize() for part in key.split('_')[1:])
+                result['posterURL' if name=='posterUrl' else name]=legacy(item)
+            return result
+        if isinstance(value,list):return [legacy(item) for item in value]
+        return value
+    value={'poster_url':None,'alreadyCamel':False,'_leading_name':0,'UPPER_CASE':1,
+           'nested_list':[{'posterUrl':'x','empty__part_':[],'counts_map':{'missing_candidate':2}}],
+           ('long_'*100):{'unchanged_value':''}}
+    assert to_camel(value)==legacy(value)
+    assert value['poster_url'] is None and value['alreadyCamel'] is False
+
+
+def test_camel_key_cache_is_bounded_and_does_not_retain_large_keys():
+    from app.api_utils import _camel_key_cached,to_camel
+    _camel_key_cached.cache_clear()
+    to_camel({f'synthetic_key_{index}':index for index in range(2000)})
+    assert _camel_key_cached.cache_info().currsize==1024
+    before=_camel_key_cached.cache_info()
+    assert to_camel({'large_'*100:None})=={'large'+('Large'*99):None}
+    assert _camel_key_cached.cache_info()==before
