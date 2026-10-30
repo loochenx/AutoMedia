@@ -279,7 +279,8 @@ class TMDBClient:
             air_date = row.get("air_date")
             aired = schedule_state(air_date) == AirState.DUE
             result.append({
-                "season": int(row.get("season_number") or season),
+                "id": int(row["id"]) if row.get("id") is not None else None,
+                "season": int(row["season_number"]) if row.get("season_number") is not None else int(season),
                 "episode": int(row.get("episode_number") or 0),
                 "title": row.get("name"),
                 "air_date": air_date,
@@ -374,6 +375,8 @@ class TMDBClient:
         for row in response.json().get("groups", []) or []:
             episodes = [
                 {
+                    "id": int(item["id"]) if item.get("id") is not None else None,
+                    "order": int(item["order"]) if item.get("order") is not None else None,
                     "season": int(item.get("season_number") or 0),
                     "episode": int(item.get("episode_number") or 0),
                     "airDate": item.get("air_date"),
@@ -382,13 +385,15 @@ class TMDBClient:
                 if int(item.get("episode_number") or 0) > 0
             ]
             groups.append({
+                "id": str(row["id"]) if row.get("id") is not None else None,
+                "providerOrder": int(row["order"]) if row.get("order") is not None else None,
                 "order": int(row.get("order") or 0),
                 "name": row.get("name") or "",
                 "episodes": episodes,
             })
         return groups
 
-    async def media_details(self, media_type: str, tmdb_id: int) -> Dict[str, Any]:
+    async def media_details(self, media_type: str, tmdb_id: int, *, include_specials: bool = False) -> Dict[str, Any]:
         kind = "movie" if media_type == "movie" else "tv"
         params = {"api_key": self.api_key, "language": "zh-CN"}
         async with self._httpx_client() as client:
@@ -414,10 +419,11 @@ class TMDBClient:
                 {
                     "season": int(item.get("season_number") or 0),
                     "episodeCount": int(item.get("episode_count") or 0),
+                    "episodeCountKnown": type(item.get("episode_count")) is int and item["episode_count"] >= 0,
                     "name": item.get("name"),
                 }
                 for item in row.get("seasons", [])
-                if int(item.get("season_number") or 0) > 0
+                if int(item.get("season_number") or 0) > 0 or include_specials and item.get("season_number") == 0
             ],
         }
 

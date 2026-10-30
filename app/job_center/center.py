@@ -66,10 +66,26 @@ from .temp_import_jobs import TempImportJobs, TempImportJobsDependencies
 from .temp_organize_jobs import TempOrganizeJobs, TempOrganizeJobsDependencies
 from .strm_jobs import StrmJobs, StrmJobsDependencies
 from .aliases_jobs import AliasJobs, AliasJobsDependencies
+from .episode_identity_jobs import EpisodeIdentityJobs, EpisodeIdentityJobDependencies
 from .execution_utils import _run_with_progress_timeout as _run_with_progress_timeout
 
 
 class JobCenter:
+    @property
+    def episode_identity_jobs(self) -> EpisodeIdentityJobs:
+        return EpisodeIdentityJobs(EpisodeIdentityJobDependencies(
+            self.conn,self.store,self._checkpoint,self.pipeline.tmdb,
+        ))
+
+    def enqueue_episode_metadata(self, tmdb_id: int, source: str = 'scheduled') -> dict:
+        if type(tmdb_id) is not int or tmdb_id < 1:
+            raise ValueError('metadata_job_target_invalid')
+        return self._public(self.store.enqueue(
+            module='resources',kind='episode_metadata_sync',title='同步剧集编号资料',source=source,
+            target_type='episode_tmdb',target_id=str(tmdb_id),mode='identity_metadata',priority=35,
+            progress_unit='季',indeterminate=True,
+        ))
+
     @property
     def local_writes(self) -> LocalMediaWrites:
         return LocalMediaWrites(self.conn, self.pipeline.config)
@@ -1325,6 +1341,7 @@ class JobCenter:
             "resource_permanent_recheck": self._resource_permanent_recheck,
             "share_cherry_pick": self._share_cherry_pick,
             "season_alias_probe": self._season_alias_probe,
+            "episode_metadata_sync": self._episode_metadata_sync,
         }
         handler = handlers.get(job["kind"])
         if not handler:
@@ -1534,6 +1551,9 @@ class JobCenter:
 
     def _alias_took_effect(self, subscription: Dict[str, Any]) -> Tuple[int, int]:
         return self.aliases_jobs.alias_took_effect(subscription)
+
+    async def _episode_metadata_sync(self, job: dict) -> None:
+        return await self.episode_identity_jobs.execute(job)
 
     async def _season_alias_probe(self, job: Dict[str, Any]) -> None:
         return await self.aliases_jobs.season_alias_probe(job)
