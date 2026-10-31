@@ -22,6 +22,7 @@ def apply(conn: sqlite3.Connection) -> None:
             revision INTEGER NOT NULL CHECK(revision>0),active INTEGER NOT NULL CHECK(active IN(0,1)),
             updated_at TEXT NOT NULL,PRIMARY KEY(origin_id,series_id,work_scope,claim_season))''',
         'CREATE UNIQUE INDEX episode_statement_active_id ON episode_source_statement_head(statement_id)',
+        'CREATE INDEX episode_statement_scope ON episode_source_statement_head(series_id,active,origin_id)',
         '''CREATE TABLE episode_statement_choice(
             statement_id TEXT NOT NULL REFERENCES episode_source_statement(id),claim_episode INTEGER NOT NULL CHECK(claim_episode>0),
             mode TEXT NOT NULL CHECK(mode IN('auto','native','continuous','seasonal')),

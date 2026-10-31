@@ -36,17 +36,36 @@ def _reconcile(conn: sqlite3.Connection, series: str, observations: dict[int, Pr
                 for e in season.episodes if e.native.season == season.season]
     coordinates = Counter(e.native for e in episodes)
     providers = Counter(e.provider_id for e in episodes if e.provider_id is not None)
-    # The existing provider constraint is intentionally conservative until an
-    # explicit cross-entry association has approved the other native namespace.
-    provider_owner = {}
+    # Sharing across native namespaces is possible only inside a work whose
+    # membership was explicitly associated. Across unrelated works, keep the
+    # conflict instead of silently choosing a primary TMDB.
+    provider_owner: dict[int,list[sqlite3.Row]] = {}
     provider_ids = list(providers)
     for offset in range(0,len(provider_ids),400):
         batch = provider_ids[offset:offset+400]
         placeholders = ','.join('?' for _ in batch)
-        for row in conn.execute(f"SELECT * FROM episode_external_alias WHERE state='active' AND tmdb_episode_id IN ({placeholders})",batch):
-            provider_owner[row['tmdb_episode_id']] = NativeCoordinate(row['tmdb_id'],row['season'],row['episode'])
+        for row in conn.execute(f"""SELECT a.*,e.series_id FROM episode_external_alias a
+            JOIN episode_external_series e ON e.tmdb_id=a.tmdb_id
+            WHERE a.state='active' AND a.tmdb_episode_id IN ({placeholders})""",batch):
+            provider_owner.setdefault(row['tmdb_episode_id'],[]).append(row)
+    observed_namespaces=Counter((e.provider_id,e.native.tmdb_id) for e in episodes if e.provider_id is not None)
+    duplicate_providers={identifier for (identifier,_),count in observed_namespaces.items() if count>1}
+    provider_kinds: dict[int,set[bool]]={}
+    for episode in episodes:
+        if episode.provider_id is not None:provider_kinds.setdefault(episode.provider_id,set()).add(episode.native.season==0)
+    shared={}
+    for provider in providers:
+        owners=provider_owner.get(provider,[])
+        identifiers={row['episode_id'] for row in owners}
+        if (any(row['series_id']!=series for row in owners) or len(identifiers)>1
+                or provider in duplicate_providers or len(provider_kinds[provider]|{row['season']==0 for row in owners})>1):
+            continue
+        if identifiers:shared[provider]=next(iter(identifiers))
+        elif providers[provider]>1:shared[provider]=identity_id('provider',f'{series}:{provider}')
     now = utc_stamp()
     identities, inserts, updates, issues = [], [], [], []
+    created_ids=set()
+    existing_ids={row['id'] for row in conn.execute('SELECT id FROM episode_identity WHERE series_id=?',(series,))}
     result: dict[NativeCoordinate,str] = {}
     for episode in episodes:
         coord = episode.native
@@ -56,7 +75,8 @@ def _reconcile(conn: sqlite3.Connection, series: str, observations: dict[int, Pr
             reason = 'native_coordinate_observed_twice'
         elif episode.provider_id is None:
             reason = 'provider_episode_id_missing'
-        elif providers[episode.provider_id] != 1 or provider_owner.get(episode.provider_id,coord) != coord:
+        elif ((providers[episode.provider_id]>1 or provider_owner.get(episode.provider_id))
+              and episode.provider_id not in shared):
             reason = 'provider_episode_coordinate_conflict'
         elif prior and (prior['state'] == 'conflict' or prior['tmdb_episode_id'] not in (None,episode.provider_id)):
             reason = 'native_provider_identity_changed'
@@ -66,14 +86,20 @@ def _reconcile(conn: sqlite3.Connection, series: str, observations: dict[int, Pr
             if prior and prior['state'] != 'conflict' and reason != 'provider_episode_id_missing':
                 updates.append(('conflict',prior['tmdb_episode_id'],now,coord.tmdb_id,coord.season,coord.episode))
             continue
-        identifier = prior['episode_id'] if prior else identity_id('native',f'{coord.tmdb_id}:{coord.season}:{coord.episode}')
+        assert episode.provider_id is not None
+        identifier = prior['episode_id'] if prior else shared.get(episode.provider_id) or identity_id('native',f'{coord.tmdb_id}:{coord.season}:{coord.episode}')
+        if episode.provider_id in shared and identifier!=shared[episode.provider_id]:
+            issues.append((coord.tmdb_id,coord.season,coord.episode,series,observation_ids[coord.tmdb_id],identifier,'provider_episode_requires_explicit_relink',now))
+            continue
         result[coord] = identifier
         if prior:
             if prior['state'] != 'active' or prior['tmdb_episode_id'] != episode.provider_id:
                 updates.append(('active',episode.provider_id,now,coord.tmdb_id,coord.season,coord.episode))
         else:
-            identities.append((identifier,series,'special' if coord.season == 0 else 'main',now))
-            inserts.append((coord.tmdb_id,coord.season,coord.episode,episode.provider_id,identifier,now))
+            if identifier not in created_ids and identifier not in existing_ids:
+                identities.append((identifier,series,'special' if coord.season == 0 else 'main',now));created_ids.add(identifier)
+            inserts.append((coord.tmdb_id,coord.season,coord.episode,episode.provider_id,identifier,
+                'external_id' if identifier in existing_ids or providers[episode.provider_id]>1 else 'native',now))
     # Only a complete list can prove absence; partial lists retain old aliases.
     present = {e.native for e in episodes}
     for value in observations.values():
@@ -83,7 +109,7 @@ def _reconcile(conn: sqlite3.Connection, series: str, observations: dict[int, Pr
                     and coord not in present and prior['state'] == 'active'):
                 updates.append(('withdrawn',prior['tmdb_episode_id'],now,coord.tmdb_id,coord.season,coord.episode))
     conn.executemany('INSERT INTO episode_identity VALUES(?,?,?,?)',identities)
-    conn.executemany("INSERT INTO episode_external_alias VALUES(?,?,?,?,?,'active','native',?)",inserts)
+    conn.executemany("INSERT INTO episode_external_alias VALUES(?,?,?,?,?,'active',?,?)",inserts)
     conn.executemany('''UPDATE episode_external_alias SET state=?,tmdb_episode_id=?,updated_at=?
                         WHERE tmdb_id=? AND season=? AND episode=?''',updates)
     conn.executemany('''INSERT INTO episode_mapping_issue

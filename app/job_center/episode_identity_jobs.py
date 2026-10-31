@@ -78,7 +78,12 @@ class EpisodeIdentityJobs:
             AND (p.series_id IS NULL OR p.index_revision!=s.revision OR p.completed_at IS NULL OR EXISTS(
                 SELECT 1 FROM resource_origin o JOIN resource_media_binding b ON b.resource_id=o.resource_id
                 JOIN catalog_media m ON m.id=b.media_id JOIN episode_external_series e ON e.tmdb_id=m.tmdb_id
-                WHERE e.series_id=s.id AND o.last_seen_at>p.completed_at AND b.match_state IN('auto','confirmed')))
+                WHERE e.series_id=s.id AND (o.last_seen_at>p.completed_at OR b.updated_at>p.completed_at) AND b.match_state IN('auto','confirmed'))
+              OR EXISTS(SELECT 1 FROM episode_source_statement_head h JOIN resource_origin o ON o.id=h.origin_id
+                WHERE h.series_id=s.id AND h.active=1 AND NOT EXISTS(
+                  SELECT 1 FROM resource_media_binding b JOIN catalog_media m ON m.id=b.media_id
+                  JOIN episode_external_series e ON e.tmdb_id=m.tmdb_id WHERE b.resource_id=o.resource_id
+                  AND e.series_id=s.id AND m.media_kind='tv' AND b.match_state IN('auto','confirmed'))))
             AND NOT EXISTS(SELECT 1 FROM job_run j WHERE j.kind='episode_source_projection' AND j.target_type='episode_series'
                 AND j.target_id=s.id AND (j.state IN('queued','running','waiting_user','waiting_retry')
                   OR j.state IN('failed','cancelled') AND j.updated_at>?)) ORDER BY s.updated_at,s.id LIMIT 25''',(cutoff,)).fetchall()

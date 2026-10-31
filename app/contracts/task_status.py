@@ -28,6 +28,7 @@ _DELIVERY_HOLD_REASONS = {
     "identity_library_asset_unconfirmed": "已有文件的资产身份尚未核实，请核对库存",
     "identity_candidate_source_changed": "所选来源已变化，请重新核对编号",
     "identity_candidate_not_resolved": "所选来源编号尚未确认，请核对后恢复",
+    "identity_mapping_changed": "剧集对应关系已变化，原执行结果需要核对",
 }
 
 

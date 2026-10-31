@@ -36,12 +36,13 @@ def project_source_page(conn: sqlite3.Connection,series_id: str, *, checkpoint: 
             state=conn.execute('SELECT * FROM episode_source_projection WHERE series_id=?',(series_id,)).fetchone()
         assert state is not None
         origins=conn.execute('''SELECT o.id FROM resource_origin o WHERE o.id>? AND o.first_seen_at<=?
-            AND (? IS NULL OR o.last_seen_at>?) AND EXISTS(
+            AND (? IS NULL OR o.last_seen_at>?) AND (EXISTS(
               SELECT 1 FROM resource_media_binding b JOIN catalog_media m ON m.id=b.media_id
               JOIN episode_external_series e ON e.tmdb_id=m.tmdb_id
               WHERE b.resource_id=o.resource_id AND e.series_id=? AND m.media_kind='tv' AND b.match_state IN('auto','confirmed'))
+              OR EXISTS(SELECT 1 FROM episode_source_statement_head h WHERE h.origin_id=o.id AND h.series_id=? AND h.active=1))
             ORDER BY o.id LIMIT ?''',
-            (state['after_origin_id'] or '',state['started_at'],state['since_at'],state['since_at'],series_id,SOURCE_PAGE_SIZE+1)).fetchall()
+            (state['after_origin_id'] or '',state['started_at'],state['since_at'],state['since_at'],series_id,series_id,SOURCE_PAGE_SIZE+1)).fetchall()
         statements=issues=0
         sources=EpisodeSourceStore(conn)
         for row in origins[:SOURCE_PAGE_SIZE]:

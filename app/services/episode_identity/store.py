@@ -147,6 +147,8 @@ class EpisodeIdentityStore:
             return identifier
 
     def output(self, episode_id: str) -> NativeCoordinate | None:
+        from .associations import canonical_episode
+        episode_id=canonical_episode(self.conn,episode_id)
         rows = self.conn.execute("""SELECT a.tmdb_id,a.season,a.episode FROM episode_identity e
             JOIN episode_series s ON s.id=e.series_id JOIN episode_external_alias a ON a.episode_id=e.id
             WHERE e.id=? AND a.tmdb_id=s.primary_tmdb_id AND a.state='active'""", (episode_id,)).fetchall()
