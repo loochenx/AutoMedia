@@ -42,10 +42,14 @@ def _validate(conn: sqlite3.Connection, task_id: str, payload: dict) -> tuple[st
     if origin is None or origin['resource_id']!=candidate['resource_id']:
         raise EpisodeIdentityError('identity_source_changed')
     # A caller cannot turn the unchanged E99 source into an E100 proof.
-    declared=json.loads(origin['structured_episodes_json'] or '[]')
-    if origin['structured_season']!=claim.season or not set(claim.episodes)<=set(declared):
-        raise EpisodeIdentityError('identity_source_claim_changed')
-    if conn.execute("""SELECT 1 FROM resource_media_binding b JOIN catalog_media m ON m.id=b.media_id
+    if claim.declaration_id is not None:
+        from .source_store import EpisodeSourceStore
+        EpisodeSourceStore(conn).validate(claim)
+    else:
+        declared=json.loads(origin['structured_episodes_json'] or '[]')
+        if origin['structured_season']!=claim.season or not set(claim.episodes)<=set(declared):
+            raise EpisodeIdentityError('identity_source_claim_changed')
+    if claim.declaration_id is None and conn.execute("""SELECT 1 FROM resource_media_binding b JOIN catalog_media m ON m.id=b.media_id
         LEFT JOIN episode_external_series es ON es.tmdb_id=m.tmdb_id AND m.media_kind='tv'
         WHERE b.resource_id=? AND b.match_state='confirmed' AND (es.series_id IS NULL OR es.series_id!=?) LIMIT 1""",
         (origin['resource_id'],claim.series_id)).fetchone():
@@ -53,10 +57,14 @@ def _validate(conn: sqlite3.Connection, task_id: str, payload: dict) -> tuple[st
     owners={row['series_id'] for row in conn.execute("""SELECT DISTINCT es.series_id FROM resource_media_binding b
         JOIN catalog_media m ON m.id=b.media_id JOIN episode_external_series es ON es.tmdb_id=m.tmdb_id
         WHERE b.resource_id=? AND m.media_kind='tv' AND b.match_state IN ('auto','confirmed')""",(origin['resource_id'],))}
-    if owners!={claim.series_id}:
+    if claim.declaration_id is None and owners!={claim.series_id}:
         raise EpisodeIdentityError('identity_work_binding_required')
-    saved=conn.execute('SELECT * FROM episode_source_resolution WHERE origin_id=? AND series_id=? AND claim_season=? AND claim_episode=?',
-                       (claim.origin_id,claim.series_id,claim.season if claim.season is not None else -1,claim.episodes[0])).fetchone()
+    if claim.declaration_id is not None:
+        saved=conn.execute('SELECT * FROM episode_statement_resolution WHERE statement_id=? AND claim_episode=?',
+                           (claim.declaration_id,claim.episodes[0])).fetchone()
+    else:
+        saved=conn.execute('SELECT * FROM episode_source_resolution WHERE origin_id=? AND series_id=? AND claim_season=? AND claim_episode=?',
+                           (claim.origin_id,claim.series_id,claim.season if claim.season is not None else -1,claim.episodes[0])).fetchone()
     if not saved or saved['state']!='resolved' or len(saved['proof_json'].encode())>1048576:
         raise EpisodeIdentityError('identity_resolution_not_confirmed')
     saved_payload=json.loads(saved['proof_json'])

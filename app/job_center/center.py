@@ -1342,6 +1342,7 @@ class JobCenter:
             "share_cherry_pick": self._share_cherry_pick,
             "season_alias_probe": self._season_alias_probe,
             "episode_metadata_sync": self._episode_metadata_sync,
+            "episode_source_projection": self._episode_source_projection,
         }
         handler = handlers.get(job["kind"])
         if not handler:
@@ -1554,6 +1555,9 @@ class JobCenter:
 
     async def _episode_metadata_sync(self, job: dict) -> None:
         return await self.episode_identity_jobs.execute(job)
+
+    async def _episode_source_projection(self,job: dict) -> None:
+        return await self.episode_identity_jobs.project_sources(job)
 
     async def _season_alias_probe(self, job: Dict[str, Any]) -> None:
         return await self.aliases_jobs.season_alias_probe(job)

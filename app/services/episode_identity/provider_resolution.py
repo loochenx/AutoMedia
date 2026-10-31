@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import sqlite3
 
-from app.contracts.episode_identity import EpisodeMatch, NativeCoordinate, ResolutionStatus, SourceClaim
+from app.contracts.episode_identity import CoordinateQuery, EpisodeMatch, NativeCoordinate, ResolutionStatus, SourceClaim
 
 
-def resolve_variants(conn: sqlite3.Connection, claim: SourceClaim, snapshot: sqlite3.Row,
+def resolve_variants(conn: sqlite3.Connection, claim: SourceClaim | CoordinateQuery, snapshot: sqlite3.Row,
                      manifest: dict, *, primary: int, members: set[int], fresh: bool
                      ) -> tuple[ResolutionStatus,str,tuple[EpisodeMatch,...]]:
     sources = manifest.get('sources')

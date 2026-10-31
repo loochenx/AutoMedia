@@ -16,6 +16,7 @@ from app.services.episode_identity.metadata_store import EpisodeMetadataStore
 from app.services.episode_identity.publication import publish_observations
 from .constants import _JobDeferred, _CancelledAtCheckpoint
 from .store import JobStore
+from app.services.episode_identity.source_projection import SourceProjectionPage,project_source_page
 
 
 @dataclass(frozen=True)
@@ -59,7 +60,60 @@ class EpisodeIdentityJobs:
                 progress_unit='季',indeterminate=True,
             )
             identifiers.append(result['job']['id'])
+        identifiers.extend(self.enqueue_source_due(current))
         return identifiers
+
+    def enqueue_source_projection(self,series_id: str) -> str:
+        result=self.dependencies.jobs.enqueue(module='resources',kind='episode_source_projection',title='核对资源剧集身份',
+            source='scheduled',target_type='episode_series',target_id=series_id,mode='identity_sources',priority=30,
+            progress_unit='来源',indeterminate=True)
+        return result['job']['id']
+
+    def enqueue_source_due(self,now: datetime) -> list[str]:
+        cutoff=iso(now-timedelta(hours=6))
+        rows=self.dependencies.conn.execute('''SELECT s.id FROM episode_series s
+            LEFT JOIN episode_source_projection p ON p.series_id=s.id WHERE s.active_snapshot_id IS NOT NULL
+            AND EXISTS(SELECT 1 FROM subscription sub JOIN episode_external_series e ON e.tmdb_id=sub.tmdb_id
+                WHERE e.series_id=s.id AND sub.kind='tv' AND sub.enabled=1 AND sub.archived_at IS NULL)
+            AND (p.series_id IS NULL OR p.index_revision!=s.revision OR p.completed_at IS NULL OR EXISTS(
+                SELECT 1 FROM resource_origin o JOIN resource_media_binding b ON b.resource_id=o.resource_id
+                JOIN catalog_media m ON m.id=b.media_id JOIN episode_external_series e ON e.tmdb_id=m.tmdb_id
+                WHERE e.series_id=s.id AND o.last_seen_at>p.completed_at AND b.match_state IN('auto','confirmed')))
+            AND NOT EXISTS(SELECT 1 FROM job_run j WHERE j.kind='episode_source_projection' AND j.target_type='episode_series'
+                AND j.target_id=s.id AND (j.state IN('queued','running','waiting_user','waiting_retry')
+                  OR j.state IN('failed','cancelled') AND j.updated_at>?)) ORDER BY s.updated_at,s.id LIMIT 25''',(cutoff,)).fetchall()
+        return [self.enqueue_source_projection(row['id']) for row in rows]
+
+    async def project_sources(self,job: dict) -> None:
+        deps=self.dependencies
+        if deps.conn.in_transaction:
+            raise RuntimeError('source_projection_requires_idle_connection')
+        if job.get('target_type')!='episode_series' or not isinstance(job.get('target_id'),str):
+            raise ValueError('source_projection_target_invalid')
+        deps.checkpoint(job['id'])
+        def project(own: sqlite3.Connection,stop: threading.Event) -> SourceProjectionPage:
+            def checkpoint():
+                if stop.is_set():raise InterruptedError('source_projection_cancelled')
+            own.set_progress_handler(lambda:int(stop.is_set()),1000)
+            own.execute('BEGIN IMMEDIATE')
+            try:
+                result=project_source_page(own,job['target_id'],checkpoint=checkpoint)
+                checkpoint();own.commit()
+                return result
+            finally:
+                own.rollback();own.set_progress_handler(None,0)
+        try:
+            result=await filesystem_work(deps.conn,lambda:deps.checkpoint(job['id']),project)
+        except EpisodeIdentityError as exc:
+            if str(exc) != 'index_not_ready':
+                raise
+            self._defer(job,'episode_index_not_ready')
+            return
+        deps.jobs.update_metadata(job['id'],{'processed':result.processed,'statements':result.statements,'issues':result.issues})
+        if result.remaining:
+            deps.jobs.finish(job['id'],'waiting_retry','本页核对完成，继续下一页',next_run_at=iso(utcnow()+timedelta(seconds=1)))
+            raise _JobDeferred
+        deps.jobs.finish(job['id'],'succeeded','资源剧集身份核对完成')
 
     def _defer(self, job: dict, code: str) -> None:
         delay=min(21600,60*2**min(9,max(0,int(job.get('attempt_count') or 1)-1)))
@@ -112,6 +166,9 @@ class EpisodeIdentityJobs:
             return
         deps.checkpoint(job['id'])
         deps.jobs.update_metadata(job['id'],{'tmdbId':tmdb_id,'observationId':identifier,'complete':value.complete})
+        series=deps.conn.execute('SELECT series_id FROM episode_external_series WHERE tmdb_id=?',(tmdb_id,)).fetchone()
+        if series:
+            self.enqueue_source_projection(series['series_id'])
         if not value.complete:
             self._defer(job,'episode_metadata_incomplete')
         deps.jobs.finish(job['id'],'succeeded','已保存编号资料并发布逐集索引')

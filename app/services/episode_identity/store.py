@@ -191,6 +191,14 @@ class EpisodeIdentityStore:
                 raw=canonical_json(leaf.payload())
                 if leaf.snapshot_id is None or len(raw.encode())>1048576:
                     raise EpisodeIdentityError('episode_proof_invalid')
+                if leaf.claim.declaration_id is not None:
+                    from .source_store import EpisodeSourceStore
+                    EpisodeSourceStore(self.conn).validate(leaf.claim)
+                    self.conn.execute('''INSERT INTO episode_statement_resolution VALUES(?,?,?,?,?,?,?,?)
+                        ON CONFLICT(statement_id,claim_episode) DO UPDATE SET snapshot_id=excluded.snapshot_id,state=excluded.state,
+                        confirmed_by=excluded.confirmed_by,proof_json=excluded.proof_json,proof_sha256=excluded.proof_sha256,updated_at=excluded.updated_at''',
+                        (leaf.claim.declaration_id,number,leaf.snapshot_id,leaf.status.value,confirmed_by,raw,digest(leaf.payload()),utc_stamp()))
+                    continue
                 self.conn.execute("""INSERT INTO episode_source_resolution
                     (origin_id,series_id,claim_season,claim_episode,snapshot_id,source_sha256,confirmed_by,proof_json,proof_sha256,state,updated_at)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(origin_id,series_id,claim_season,claim_episode) DO UPDATE SET

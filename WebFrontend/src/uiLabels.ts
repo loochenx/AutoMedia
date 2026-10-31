@@ -67,6 +67,18 @@ export const episodeStatusLabels: Record<string, string> = {
   cancelled: "已取消",
 };
 
+export function numberingStatusLabel(status: string, reason: string, unseasoned = false): string {
+  if (reason === "file_observation_conflict") return "文件观测冲突";
+  if (["primary_tmdb_required", "native_output_coordinate_missing"].includes(reason)) return "主 TMDB／输出坐标待确认";
+  if (reason === "source_changed") return "原始声明已变化";
+  if (status === "resolved") return unseasoned ? "唯一匹配推断" : "编号已对应";
+  return ({ ambiguous: "编号多解", metadata_incomplete: "元数据待补齐", conflict: "编号待核对", excluded: "已排除" } as Record<string, string>)[status] || "待核对";
+}
+
+export function episodeCoordinateLabel(season: number, episode: number): string {
+  return `S${String(season).padStart(2, "0")}E${String(episode).padStart(2, "0")}`;
+}
+
 // 手动补集的预览表：每一行说的是「这一集在这个包里是什么处境」。
 export const packRowStatusLabels: Record<string, string> = {
   matched: "已对上",

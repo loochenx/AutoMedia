@@ -2,6 +2,12 @@ import type { components } from "./generated/api";
 
 export type SystemUpdateStatus = components["schemas"]["SystemUpdateStatus"];
 export type UpdateAccepted = components["schemas"]["UpdateAccepted"];
+export type EpisodeResolutionPage = components["schemas"]["EpisodeResolutionPage"];
+export type EpisodeSourceResolution = components["schemas"]["EpisodeSourceResolution"];
+export type EpisodeResolutionCommand = components["schemas"]["EpisodeResolutionCommand"];
+export type EpisodeResolutionAccepted = components["schemas"]["EpisodeResolutionAccepted"];
+export type NumberingChoice = components["schemas"]["NumberingChoice"];
+export type NumberingOption = components["schemas"]["NumberingOption"];
 
 export type JobState = components["schemas"]["JobSummary"]["state"];
 

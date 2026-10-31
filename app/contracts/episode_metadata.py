@@ -45,6 +45,7 @@ class ProviderSegment:
     order: int | None
     episodes: tuple[ProviderEpisode, ...]
     raw_count: int | None = None
+    name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,7 @@ class ProviderGroup:
     segments: tuple[ProviderSegment, ...]
     synced_at: str | None
     error: str | None
+    name: str | None = None
 
     @property
     def observed(self) -> bool:

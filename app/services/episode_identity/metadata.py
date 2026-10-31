@@ -127,7 +127,7 @@ async def collect_metadata(provider: EpisodeMetadataProvider, tmdb_id: int,
         try:
             segment_rows = _rows(await provider.episode_group(group_id), MAX_SEASONS)
         except Exception:
-            groups.append(ProviderGroup(group_id, kind, count, episode_count, (), None, 'group_sync_failed'))
+            groups.append(ProviderGroup(group_id, kind, count, episode_count, (), None, 'group_sync_failed',_text(row.get('name'))))
             continue
         segments = []
         error = None
@@ -143,8 +143,8 @@ async def collect_metadata(provider: EpisodeMetadataProvider, tmdb_id: int,
             raw_count = _integer(raw.get('rawEpisodeCount')) if 'rawEpisodeCount' in raw else consumed
             if raw_count != consumed:
                 error = error or 'group_observation_filtered'
-            segments.append(ProviderSegment(_text(raw.get('id')), _integer(raw.get('providerOrder')), episodes, raw_count))
-        groups.append(ProviderGroup(group_id, kind, count, episode_count, tuple(segments), utc_stamp(), error))
+            segments.append(ProviderSegment(_text(raw.get('id')), _integer(raw.get('providerOrder')), episodes, raw_count,_text(raw.get('name'))))
+        groups.append(ProviderGroup(group_id, kind, count, episode_count, tuple(segments), utc_stamp(), error,_text(row.get('name'))))
         checkpoint()
         await asyncio.sleep(0)
     return ProviderSnapshot(tmdb_id, started, _text(details.get('title')), _text(details.get('firstAirDate')),

@@ -310,6 +310,347 @@
         "title": "EpisodeAlias",
         "type": "object"
       },
+      "EpisodeConfirmationTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "declaredEpisode": {
+            "exclusiveMinimum": 0.0,
+            "title": "Declaredepisode",
+            "type": "integer"
+          },
+          "episodeId": {
+            "title": "Episodeid",
+            "type": "string"
+          },
+          "output": {
+            "$ref": "#/components/schemas/NativeEpisodeOutput"
+          }
+        },
+        "required": [
+          "declaredEpisode",
+          "episodeId",
+          "output"
+        ],
+        "title": "EpisodeConfirmationTarget",
+        "type": "object"
+      },
+      "EpisodeCoordinate": {
+        "additionalProperties": false,
+        "properties": {
+          "episode": {
+            "minimum": 1.0,
+            "title": "Episode",
+            "type": "integer"
+          },
+          "season": {
+            "minimum": 0.0,
+            "title": "Season",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "season",
+          "episode"
+        ],
+        "title": "EpisodeCoordinate",
+        "type": "object"
+      },
+      "EpisodeNumberingTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "continuous": {
+            "items": {
+              "$ref": "#/components/schemas/EpisodeCoordinate"
+            },
+            "title": "Continuous",
+            "type": "array"
+          },
+          "episodeId": {
+            "title": "Episodeid",
+            "type": "string"
+          },
+          "output": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeEpisodeOutput"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seasonal": {
+            "items": {
+              "$ref": "#/components/schemas/EpisodeCoordinate"
+            },
+            "title": "Seasonal",
+            "type": "array"
+          }
+        },
+        "required": [
+          "episodeId"
+        ],
+        "title": "EpisodeNumberingTarget",
+        "type": "object"
+      },
+      "EpisodeResolutionAccepted": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "statementId": {
+            "title": "Statementid",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ResolutionStatus"
+          }
+        },
+        "required": [
+          "statementId",
+          "revision",
+          "status"
+        ],
+        "title": "EpisodeResolutionAccepted",
+        "type": "object"
+      },
+      "EpisodeResolutionCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "episodes": {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Episodes",
+            "type": "array"
+          },
+          "expectedRevision": {
+            "minimum": 1.0,
+            "title": "Expectedrevision",
+            "type": "integer"
+          },
+          "expectedTargets": {
+            "items": {
+              "$ref": "#/components/schemas/EpisodeConfirmationTarget"
+            },
+            "maxItems": 1000,
+            "title": "Expectedtargets",
+            "type": "array"
+          },
+          "mode": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "native",
+              "continuous",
+              "seasonal"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "originId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Originid",
+            "type": "string"
+          },
+          "sourceTmdbId": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sourcetmdbid"
+          },
+          "statementId": {
+            "maxLength": 36,
+            "minLength": 36,
+            "title": "Statementid",
+            "type": "string"
+          },
+          "variantId": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Variantid"
+          }
+        },
+        "required": [
+          "originId",
+          "statementId",
+          "episodes",
+          "expectedRevision"
+        ],
+        "title": "EpisodeResolutionCommand",
+        "type": "object"
+      },
+      "EpisodeResolutionPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EpisodeSourceResolution"
+            },
+            "maxItems": 50,
+            "title": "Items",
+            "type": "array"
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextcursor"
+          },
+          "pending": {
+            "default": false,
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "preview": {
+            "default": false,
+            "title": "Preview",
+            "type": "boolean"
+          },
+          "seriesOptions": {
+            "items": {
+              "$ref": "#/components/schemas/EpisodeSeriesOptions"
+            },
+            "title": "Seriesoptions",
+            "type": "array"
+          }
+        },
+        "title": "EpisodeResolutionPage",
+        "type": "object"
+      },
+      "EpisodeSeriesOptions": {
+        "additionalProperties": false,
+        "properties": {
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/NumberingOption"
+            },
+            "maxItems": 512,
+            "title": "Options",
+            "type": "array"
+          },
+          "seriesId": {
+            "title": "Seriesid",
+            "type": "string"
+          },
+          "truncated": {
+            "default": false,
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "seriesId"
+        ],
+        "title": "EpisodeSeriesOptions",
+        "type": "object"
+      },
+      "EpisodeSourceResolution": {
+        "additionalProperties": false,
+        "properties": {
+          "declaredEpisode": {
+            "title": "Declaredepisode",
+            "type": "integer"
+          },
+          "declaredSeason": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Declaredseason"
+          },
+          "originId": {
+            "title": "Originid",
+            "type": "string"
+          },
+          "primaryTmdbId": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primarytmdbid"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "selected": {
+            "$ref": "#/components/schemas/NumberingChoice"
+          },
+          "seriesId": {
+            "title": "Seriesid",
+            "type": "string"
+          },
+          "statementId": {
+            "title": "Statementid",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ResolutionStatus"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/EpisodeNumberingTarget"
+            },
+            "title": "Targets",
+            "type": "array"
+          },
+          "workTitle": {
+            "title": "Worktitle",
+            "type": "string"
+          }
+        },
+        "required": [
+          "statementId",
+          "originId",
+          "seriesId",
+          "workTitle",
+          "primaryTmdbId",
+          "declaredSeason",
+          "declaredEpisode",
+          "revision",
+          "status",
+          "reason",
+          "selected"
+        ],
+        "title": "EpisodeSourceResolution",
+        "type": "object"
+      },
       "Failure": {
         "additionalProperties": true,
         "properties": {
@@ -2576,6 +2917,124 @@
         "title": "LocalMutationConflict",
         "type": "object"
       },
+      "NativeEpisodeOutput": {
+        "additionalProperties": false,
+        "properties": {
+          "episode": {
+            "minimum": 1.0,
+            "title": "Episode",
+            "type": "integer"
+          },
+          "season": {
+            "minimum": 0.0,
+            "title": "Season",
+            "type": "integer"
+          },
+          "tmdbId": {
+            "exclusiveMinimum": 0.0,
+            "title": "Tmdbid",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "season",
+          "episode",
+          "tmdbId"
+        ],
+        "title": "NativeEpisodeOutput",
+        "type": "object"
+      },
+      "NumberingChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "native",
+              "continuous",
+              "seasonal"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "sourceTmdbId": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sourcetmdbid"
+          },
+          "variantId": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Variantid"
+          }
+        },
+        "title": "NumberingChoice",
+        "type": "object"
+      },
+      "NumberingOption": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "mode": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "native",
+              "continuous",
+              "seasonal"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "sourceTmdbId": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sourcetmdbid"
+          },
+          "variantId": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Variantid"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "title": "NumberingOption",
+        "type": "object"
+      },
       "PackCommit": {
         "properties": {
           "selections": {
@@ -2639,6 +3098,22 @@
         "title": "PackSelection",
         "type": "object"
       },
+      "PermanentRecheckCommand": {
+        "properties": {
+          "resourceIds": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Resourceids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "resourceIds"
+        ],
+        "title": "PermanentRecheckCommand",
+        "type": "object"
+      },
       "RegisterRequest": {
         "properties": {
           "configuredPath": {
@@ -2655,6 +3130,123 @@
           "mountConfirmed"
         ],
         "title": "RegisterRequest",
+        "type": "object"
+      },
+      "ResolutionStatus": {
+        "enum": [
+          "resolved",
+          "ambiguous",
+          "metadata_incomplete",
+          "conflict",
+          "excluded"
+        ],
+        "title": "ResolutionStatus",
+        "type": "string"
+      },
+      "ResourceBindMediaCommand": {
+        "properties": {
+          "coverageKind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coveragekind"
+          },
+          "episodes": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Episodes",
+            "type": "array"
+          },
+          "firstAirDate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Firstairdate"
+          },
+          "mediaKind": {
+            "title": "Mediakind",
+            "type": "string"
+          },
+          "originalTitle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Originaltitle"
+          },
+          "releaseDate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Releasedate"
+          },
+          "season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "tmdbId": {
+            "title": "Tmdbid",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tmdbId",
+          "mediaKind",
+          "title"
+        ],
+        "title": "ResourceBindMediaCommand",
+        "type": "object"
+      },
+      "ResourceCheckCommand": {
+        "properties": {
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          },
+          "resourceIds": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Resourceids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "resourceIds"
+        ],
+        "title": "ResourceCheckCommand",
         "type": "object"
       },
       "ResourceRefresh": {
@@ -6428,6 +7020,620 @@
           }
         },
         "summary": "Subscribe Library"
+      }
+    },
+    "/api/v1/resources": {
+      "get": {
+        "operationId": "resources_api_v1_resources_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Query"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cloudType",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cloudtype"
+            }
+          },
+          {
+            "in": "query",
+            "name": "transferType",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Transfertype"
+            }
+          },
+          {
+            "in": "query",
+            "name": "provider",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Provider"
+            }
+          },
+          {
+            "in": "query",
+            "name": "linkState",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Linkstate"
+            }
+          },
+          {
+            "in": "query",
+            "name": "accessCode",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Accesscode"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sourceState",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sourcestate"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "latest_published",
+              "title": "Sort",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resources"
+      }
+    },
+    "/api/v1/resources/check": {
+      "post": {
+        "operationId": "check_links_api_v1_resources_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResourceCheckCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Check Links"
+      }
+    },
+    "/api/v1/resources/media-options": {
+      "get": {
+        "operationId": "media_options_api_v1_resources_media_options_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Query"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Media Options"
+      }
+    },
+    "/api/v1/resources/recheck-permanent": {
+      "post": {
+        "operationId": "recheck_permanent_api_v1_resources_recheck_permanent_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PermanentRecheckCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Recheck Permanent"
+      }
+    },
+    "/api/v1/resources/stats": {
+      "get": {
+        "operationId": "stats_api_v1_resources_stats_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Stats"
+      }
+    },
+    "/api/v1/resources/{resource_id}": {
+      "get": {
+        "operationId": "detail_api_v1_resources__resource_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "title": "Resource Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Detail"
+      }
+    },
+    "/api/v1/resources/{resource_id}/bind-media": {
+      "post": {
+        "operationId": "bind_media_api_v1_resources__resource_id__bind_media_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "title": "Resource Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResourceBindMediaCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Bind Media"
+      }
+    },
+    "/api/v1/resources/{resource_id}/episode-resolution": {
+      "get": {
+        "operationId": "read_api_v1_resources__resource_id__episode_resolution_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "title": "Resource Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "originId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Originid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "statementId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Statementid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "declaredEpisode",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Declaredepisode"
+            }
+          },
+          {
+            "in": "query",
+            "name": "previewMode",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "auto",
+                    "native",
+                    "continuous",
+                    "seasonal"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Previewmode"
+            }
+          },
+          {
+            "in": "query",
+            "name": "previewVariantId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 300,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Previewvariantid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "previewSourceTmdbId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Previewsourcetmdbid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EpisodeResolutionPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read"
+      },
+      "put": {
+        "operationId": "confirm_api_v1_resources__resource_id__episode_resolution_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "title": "Resource Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EpisodeResolutionCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EpisodeResolutionAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm"
       }
     },
     "/api/v1/subscriptions": {

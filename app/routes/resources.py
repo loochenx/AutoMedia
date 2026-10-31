@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from app.api_utils import redacted_http_error
 from app.pipeline_store import PipelineStore
 from app.resource_catalog import ResourceCatalog
+from app.routes.episode_resources import create_router as episode_resolution_router
 
 
 class ResourceCheckCommand(BaseModel):
@@ -40,6 +41,7 @@ def _unique_ids(values: List[str], maximum: int) -> List[str]:
 
 def create_router(services: Any) -> APIRouter:
     router = APIRouter(prefix="/api/v1/resources")
+    router.include_router(episode_resolution_router(services))
 
     @router.get("")
     async def resources(
