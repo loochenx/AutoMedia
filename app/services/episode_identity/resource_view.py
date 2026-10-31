@@ -8,11 +8,12 @@ import json
 import sqlite3
 
 from app.contracts.episode_api import (
-    EpisodeCoordinate,EpisodeNumberingTarget,EpisodeResolutionPage,EpisodeSeriesOptions,
-    EpisodeSourceResolution,NativeEpisodeOutput,NumberingChoice,NumberingOption,
+    EpisodeResolutionPage,EpisodeSeriesOptions,
+    EpisodeSourceResolution,NumberingChoice,NumberingOption,
 )
 from app.contracts.episode_identity import EpisodeIdentityError,Resolution,ResolutionStatus,canonical_json,digest,resolution_leaf
 from .resolver import EpisodeResolver
+from .projection import project_targets
 from .source_store import EpisodeSourceStore
 
 
@@ -101,39 +102,14 @@ def resource_resolution_page(conn: sqlite3.Connection,resource_id: str, *, curso
         except EpisodeIdentityError:
             failures[identifier]='source_changed'
     targets={target for value in resolutions.values() for match in value.matches for target in match.episode_ids}
-    native: dict[str,list[NativeEpisodeOutput]]=defaultdict(list)
-    indices: dict[str,list[sqlite3.Row]]=defaultdict(list)
-    target_ids=sorted(targets)
-    for offset in range(0,len(target_ids),400):
-        batch=target_ids[offset:offset+400];placeholders=','.join('?' for _ in batch)
-        for value in conn.execute(f'''SELECT a.episode_id,a.tmdb_id,a.season,a.episode FROM episode_external_alias a
-            JOIN episode_identity e ON e.id=a.episode_id JOIN episode_series s ON s.id=e.series_id
-            WHERE a.episode_id IN({placeholders}) AND a.tmdb_id=s.primary_tmdb_id AND a.state='active' ''',batch):
-            native[value['episode_id']].append(NativeEpisodeOutput(tmdbId=value['tmdb_id'],season=value['season'],episode=value['episode']))
-        for value in conn.execute(f'''SELECT v.* FROM episode_index_variant v JOIN episode_index_snapshot snap ON snap.id=v.snapshot_id
-            JOIN episode_series s ON s.active_snapshot_id=snap.id WHERE v.episode_id IN({placeholders})''',batch):
-            indices[value['episode_id']].append(value)
-        missing=[target for target in batch if target not in indices]
-        if missing:
-            absent_placeholders=','.join('?' for _ in missing)
-            for value in conn.execute(f'''SELECT v.*,'approved' variant_id FROM episode_index_entry v
-                JOIN episode_series s ON s.active_snapshot_id=v.snapshot_id WHERE v.episode_id IN({absent_placeholders})''',missing):
-                indices[value['episode_id']].append(value)
+    projected_targets=project_targets(conn,targets)
     items=[];options={}
     for row in rows:
         value=resolutions.get((row['id'],row['number']))
         projected=[]
         if value:
             for target in sorted({target for match in value.matches for target in match.episode_ids}):
-                by_scheme={}
-                for scheme in ('continuous','seasonal'):
-                    positions=[v for v in indices.get(target,[]) if v['scheme']==scheme]
-                    if scheme=='seasonal' and any(not v['variant_id'].startswith('native:') for v in positions):
-                        positions=[v for v in positions if not v['variant_id'].startswith('native:')]
-                    by_scheme[scheme]=[EpisodeCoordinate(season=s,episode=e) for s,e in sorted({(v['season'],v['episode']) for v in positions})]
-                outputs=native.get(target,[])
-                projected.append(EpisodeNumberingTarget(episodeId=target,output=outputs[0] if len(outputs)==1 else None,
-                    continuous=by_scheme['continuous'],seasonal=by_scheme['seasonal']))
+                projected.append(projected_targets[target])
         items.append(EpisodeSourceResolution(statementId=row['id'],originId=row['origin_id'],seriesId=row['series_id'],
             workTitle=row['title'],primaryTmdbId=row['primary_tmdb_id'],declaredSeason=row['claim_season'] if row['claim_season']>=0 else None,
             declaredEpisode=row['number'],revision=row['revision'],status=value.status if value else ResolutionStatus.CONFLICT,

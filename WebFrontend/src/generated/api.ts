@@ -447,6 +447,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/episode-identities/{tmdb_id}/episodes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Episodes */
+        get: operations["episodes_api_v1_episode_identities__tmdb_id__episodes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/episode-identities/{tmdb_id}/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Synchronize */
+        post: operations["synchronize_api_v1_episode_identities__tmdb_id__sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs": {
         parameters: {
             query?: never;
@@ -1700,6 +1734,15 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** IdentityMetadataAccepted */
+        IdentityMetadataAccepted: {
+            /** Deduplicated */
+            deduplicated: boolean;
+            /** Jobid */
+            jobId: string;
+            /** State */
+            state: string;
+        };
         /** InventoryAsset */
         InventoryAsset: {
             /** Id */
@@ -2316,6 +2359,22 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** NativeEpisodeItem */
+        NativeEpisodeItem: {
+            /** Airdate */
+            airDate: string | null;
+            /**
+             * Mappingstate
+             * @enum {string}
+             */
+            mappingState: "mapped" | "unmapped" | "conflict" | "pending";
+            native: components["schemas"]["NativeEpisodeOutput"];
+            /** Reason */
+            reason: string;
+            target?: components["schemas"]["EpisodeNumberingTarget"] | null;
+            /** Title */
+            title: string | null;
+        };
         /** NativeEpisodeOutput */
         NativeEpisodeOutput: {
             /** Episode */
@@ -2324,6 +2383,25 @@ export interface components {
             season: number;
             /** Tmdbid */
             tmdbId: number;
+        };
+        /** NativeEpisodePage */
+        NativeEpisodePage: {
+            /** Items */
+            items?: components["schemas"]["NativeEpisodeItem"][];
+            /** Metadatacomplete */
+            metadataComplete: boolean;
+            /** Metadatafresh */
+            metadataFresh: boolean;
+            /** Metadatarevision */
+            metadataRevision: number;
+            /** Nextcursor */
+            nextCursor?: string | null;
+            /** Primarytmdbid */
+            primaryTmdbId: number | null;
+            /** Tmdbid */
+            tmdbId: number;
+            /** Workrevision */
+            workRevision: number;
         };
         /** NumberingChoice */
         NumberingChoice: {
@@ -3894,6 +3972,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EpisodeWorkView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    episodes_api_v1_episode_identities__tmdb_id__episodes_get: {
+        parameters: {
+            query?: {
+                cursor?: string | null;
+                limit?: number;
+                season?: number | null;
+                episode?: number | null;
+            };
+            header?: never;
+            path: {
+                tmdb_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NativeEpisodePage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    synchronize_api_v1_episode_identities__tmdb_id__sync_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tmdb_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityMetadataAccepted"];
                 };
             };
             /** @description Validation Error */

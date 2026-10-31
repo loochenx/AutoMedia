@@ -330,15 +330,18 @@
         "properties": {
           "confirmedPrimaryTmdbId": {
             "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
             "title": "Confirmedprimarytmdbid",
             "type": "integer"
           },
           "expectedPrimaryRevision": {
+            "maximum": 9.223372036854776e+18,
             "minimum": 0.0,
             "title": "Expectedprimaryrevision",
             "type": "integer"
           },
           "expectedSecondaryRevision": {
+            "maximum": 9.223372036854776e+18,
             "minimum": 0.0,
             "title": "Expectedsecondaryrevision",
             "type": "integer"
@@ -353,11 +356,13 @@
           },
           "primaryTmdbId": {
             "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
             "title": "Primarytmdbid",
             "type": "integer"
           },
           "secondaryTmdbId": {
             "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
             "title": "Secondarytmdbid",
             "type": "integer"
           }
@@ -377,16 +382,19 @@
         "properties": {
           "episode": {
             "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
             "title": "Episode",
             "type": "integer"
           },
           "season": {
+            "maximum": 9.223372036854776e+18,
             "minimum": 0.0,
             "title": "Season",
             "type": "integer"
           },
           "tmdbId": {
             "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
             "title": "Tmdbid",
             "type": "integer"
           }
@@ -458,6 +466,7 @@
         "additionalProperties": false,
         "properties": {
           "expectedRevision": {
+            "maximum": 9.223372036854776e+18,
             "minimum": 1.0,
             "title": "Expectedrevision",
             "type": "integer"
@@ -1017,6 +1026,30 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "IdentityMetadataAccepted": {
+        "additionalProperties": false,
+        "properties": {
+          "deduplicated": {
+            "title": "Deduplicated",
+            "type": "boolean"
+          },
+          "jobId": {
+            "title": "Jobid",
+            "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobId",
+          "state",
+          "deduplicated"
+        ],
+        "title": "IdentityMetadataAccepted",
         "type": "object"
       },
       "InventoryAsset": {
@@ -3243,6 +3276,69 @@
         "title": "LocalMutationConflict",
         "type": "object"
       },
+      "NativeEpisodeItem": {
+        "additionalProperties": false,
+        "properties": {
+          "airDate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Airdate"
+          },
+          "mappingState": {
+            "enum": [
+              "mapped",
+              "unmapped",
+              "conflict",
+              "pending"
+            ],
+            "title": "Mappingstate",
+            "type": "string"
+          },
+          "native": {
+            "$ref": "#/components/schemas/NativeEpisodeOutput"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EpisodeNumberingTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "native",
+          "title",
+          "airDate",
+          "mappingState",
+          "reason"
+        ],
+        "title": "NativeEpisodeItem",
+        "type": "object"
+      },
       "NativeEpisodeOutput": {
         "additionalProperties": false,
         "properties": {
@@ -3268,6 +3364,71 @@
           "tmdbId"
         ],
         "title": "NativeEpisodeOutput",
+        "type": "object"
+      },
+      "NativeEpisodePage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NativeEpisodeItem"
+            },
+            "maxItems": 50,
+            "title": "Items",
+            "type": "array"
+          },
+          "metadataComplete": {
+            "title": "Metadatacomplete",
+            "type": "boolean"
+          },
+          "metadataFresh": {
+            "title": "Metadatafresh",
+            "type": "boolean"
+          },
+          "metadataRevision": {
+            "title": "Metadatarevision",
+            "type": "integer"
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextcursor"
+          },
+          "primaryTmdbId": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primarytmdbid"
+          },
+          "tmdbId": {
+            "title": "Tmdbid",
+            "type": "integer"
+          },
+          "workRevision": {
+            "title": "Workrevision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tmdbId",
+          "primaryTmdbId",
+          "workRevision",
+          "metadataRevision",
+          "metadataFresh",
+          "metadataComplete"
+        ],
+        "title": "NativeEpisodePage",
         "type": "object"
       },
       "NumberingChoice": {
@@ -7069,6 +7230,7 @@
             "required": true,
             "schema": {
               "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
               "title": "Tmdb Id",
               "type": "integer"
             }
@@ -7097,6 +7259,153 @@
           }
         },
         "summary": "Read"
+      }
+    },
+    "/api/v1/episode-identities/{tmdb_id}/episodes": {
+      "get": {
+        "operationId": "episodes_api_v1_episode_identities__tmdb_id__episodes_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tmdb_id",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Tmdb Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "season",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 9223372036854775807,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Season"
+            }
+          },
+          {
+            "in": "query",
+            "name": "episode",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "maximum": 9223372036854775807,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Episode"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeEpisodePage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Episodes"
+      }
+    },
+    "/api/v1/episode-identities/{tmdb_id}/sync": {
+      "post": {
+        "operationId": "synchronize_api_v1_episode_identities__tmdb_id__sync_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tmdb_id",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Tmdb Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityMetadataAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Synchronize"
       }
     },
     "/api/v1/jobs": {

@@ -354,6 +354,13 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .episode-numbering-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s-3); }
 .episode-numbering-targets { display: grid; gap: var(--s-3); padding-left: var(--s-4); overflow-wrap: anywhere; }
 .episode-numbering-targets li { display: grid; gap: var(--s-2); }
+.episode-identity-panel { display: grid; gap: var(--s-3); min-width: 0; }
+.episode-native-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: var(--s-4); }
+.episode-native-picker { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-2); padding: var(--s-3); }
+.episode-native-picker ul { max-height: 360px; overflow: auto; list-style: none; padding: 0; }
+.episode-native-picker li { display: grid; gap: var(--s-2); border-top: 1px solid var(--line); padding: var(--s-3) 0; overflow-wrap: anywhere; }
+.episode-native-picker input { max-width: 90px; }
+.episode-association { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-3); }
 
 .resource-original-title summary { color: var(--accent); cursor: pointer; }
 

@@ -100,6 +100,7 @@ def test_episode_identity_commands_require_management_csrf(monkeypatch):
         base=f'/api/v1/episode-identities/associations/{uuid.uuid4()}'
         assert client.put(base,json={}).status_code==403
         assert client.put(base+'/withdraw',json={'expectedRevision':1}).status_code==403
+        assert client.post('/api/v1/episode-identities/229192/sync').status_code==403
         # The authenticated request reaches validation, without executing any
         # command or creating an association on the runtime's database.
         assert client.put(base,json={},headers={'X-CSRF-Token':csrf}).status_code==422

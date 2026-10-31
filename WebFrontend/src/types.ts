@@ -8,6 +8,11 @@ export type EpisodeResolutionCommand = components["schemas"]["EpisodeResolutionC
 export type EpisodeResolutionAccepted = components["schemas"]["EpisodeResolutionAccepted"];
 export type NumberingChoice = components["schemas"]["NumberingChoice"];
 export type NumberingOption = components["schemas"]["NumberingOption"];
+export type EpisodeWorkView = components["schemas"]["EpisodeWorkView"];
+export type NativeEpisodePage = components["schemas"]["NativeEpisodePage"];
+export type NativeEpisodeItem = components["schemas"]["NativeEpisodeItem"];
+export type AssociationCommand = components["schemas"]["AssociationCommand"];
+export type AssociationAccepted = components["schemas"]["AssociationAccepted"];
 
 export type JobState = components["schemas"]["JobSummary"]["state"];
 

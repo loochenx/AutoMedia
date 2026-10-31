@@ -66,7 +66,7 @@ from .temp_import_jobs import TempImportJobs, TempImportJobsDependencies
 from .temp_organize_jobs import TempOrganizeJobs, TempOrganizeJobsDependencies
 from .strm_jobs import StrmJobs, StrmJobsDependencies
 from .aliases_jobs import AliasJobs, AliasJobsDependencies
-from .episode_identity_jobs import EpisodeIdentityJobs, EpisodeIdentityJobDependencies
+from .episode_identity_jobs import EpisodeIdentityJobs, EpisodeIdentityJobDependencies,enqueue_metadata_job
 from .execution_utils import _run_with_progress_timeout as _run_with_progress_timeout
 
 
@@ -78,13 +78,7 @@ class JobCenter:
         ))
 
     def enqueue_episode_metadata(self, tmdb_id: int, source: str = 'scheduled') -> dict:
-        if type(tmdb_id) is not int or tmdb_id < 1:
-            raise ValueError('metadata_job_target_invalid')
-        return self._public(self.store.enqueue(
-            module='resources',kind='episode_metadata_sync',title='同步剧集编号资料',source=source,
-            target_type='episode_tmdb',target_id=str(tmdb_id),mode='identity_metadata',priority=35,
-            progress_unit='季',indeterminate=True,
-        ))
+        return self._public(enqueue_metadata_job(self.store,tmdb_id,source))
 
     @property
     def local_writes(self) -> LocalMediaWrites:

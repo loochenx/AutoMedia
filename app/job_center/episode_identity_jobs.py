@@ -19,6 +19,13 @@ from .store import JobStore
 from app.services.episode_identity.source_projection import SourceProjectionPage,project_source_page
 
 
+def enqueue_metadata_job(jobs: JobStore,tmdb_id: int,source: str='scheduled') -> dict:
+    if type(tmdb_id) is not int or not 0<tmdb_id<2**63:raise ValueError('metadata_job_target_invalid')
+    return jobs.enqueue(module='resources',kind='episode_metadata_sync',title='同步剧集编号资料',source=source,
+        target_type='episode_tmdb',target_id=str(tmdb_id),mode='identity_metadata',priority=35,
+        progress_unit='季',indeterminate=True)
+
+
 @dataclass(frozen=True)
 class EpisodeIdentityJobDependencies:
     conn: sqlite3.Connection
@@ -58,11 +65,7 @@ class EpisodeIdentityJobs:
           ORDER BY COALESCE(p.fetched_at,''),t.tmdb_id LIMIT 25""",(cutoff,cutoff)).fetchall()
         identifiers=[]
         for row in rows:
-            result=self.dependencies.jobs.enqueue(
-                module='resources',kind='episode_metadata_sync',title='同步剧集编号资料',source='scheduled',
-                target_type='episode_tmdb',target_id=str(row['tmdb_id']),mode='identity_metadata',priority=35,
-                progress_unit='季',indeterminate=True,
-            )
+            result=enqueue_metadata_job(self.dependencies.jobs,row['tmdb_id'])
             identifiers.append(result['job']['id'])
         identifiers.extend(self.enqueue_source_due(current))
         return identifiers

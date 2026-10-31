@@ -4,10 +4,11 @@ import { type RefObject, useEffect, useRef } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { PosterImage } from "../components/PosterImage";
+import { EpisodeIdentityMapping } from "../components/EpisodeIdentityPanel";
 import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, FilterBar, type HeaderAction, Loading, PageHeader, SegmentedFilter, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import type { components } from "../generated/api";
-import type { EpisodeMappingOverview, SubscriptionDetail, SubscriptionEpisode, TaskCandidate } from "../types";
+import type { EpisodeMappingOverview, EpisodeWorkView, SubscriptionDetail, SubscriptionEpisode, TaskCandidate } from "../types";
 import { dateTimeLabel, episodeAliasLabel, episodeStatusLabel, fileSizeLabel, pipelineStageLabel } from "../uiLabels";
 import { CandidateCard } from "./candidateParts";
 import { EpisodeMappingDialog, mappingSummary, probeRunning } from "./mappingParts";
@@ -55,12 +56,17 @@ export function SubscriptionDetailPage() {
   });
   // 对照和同族名单是同一件事的两半，所以是一个读模型、一个请求：探测跑起来时
   // 要轮询，两个 query 各自轮询会互相打架。电影没有季号，这一整块都不出现。
+  const episodeWork = useQuery({
+    queryKey: ["episode-work", detail.data?.tmdbId],
+    queryFn: () => api<EpisodeWorkView>(`/api/v1/episode-identities/${detail.data!.tmdbId}`),
+    enabled: detail.data?.kind === "tv",
+  });
   const mapping = useQuery({
     queryKey: ["season-aliases", subscriptionId],
     queryFn: () => api<EpisodeMappingOverview>(
       `/api/v1/subscriptions/${subscriptionId}/season-aliases`,
     ),
-    enabled: Boolean(subscriptionId),
+    enabled: Boolean(subscriptionId) && episodeWork.isFetched && !episodeWork.error && !episodeWork.data?.executionSupported,
     refetchInterval: (query) => (
       probeRunning(query.state.data as EpisodeMappingOverview | undefined) ? 3000 : false
     ),
@@ -331,7 +337,7 @@ export function SubscriptionDetailPage() {
               <>
                 <dt>剧集映射</dt>
                 <dd>
-                  {mappingLine.tone
+                  {episodeWork.data?.executionSupported ? `主 TMDB ${episodeWork.data.primaryTmdbId || "待确认"} · 统一编号对应` : mappingLine.tone
                     ? <Status value={mappingLine.tone} label={mappingLine.text} />
                     : mappingLine.text}
                 </dd>
@@ -343,9 +349,9 @@ export function SubscriptionDetailPage() {
       {params.get("action") === "mapping" && (
         <Dialog
           title="剧集映射"
-          actions={
-            // 这是这个功能唯一的启动方式：自动排队隔一天才肯再探一次，手动这条
-            // 不受节流。排进去之后 refetchInterval 自己会盯着，不用人再点一次。
+          onClose={closeCandidates}
+        >
+          <EpisodeIdentityMapping tmdbId={detail.data.tmdbId}>
             <button
               disabled={mappingAction.busy || probeRunning(mapping.data)}
               onClick={() => void mappingAction.run(async () => {
@@ -358,9 +364,6 @@ export function SubscriptionDetailPage() {
             >
               {probeRunning(mapping.data) ? "正在探测" : "重新探测"}
             </button>
-          }
-          onClose={closeCandidates}
-        >
           {mapping.isLoading ? <Loading /> : mapping.error ? (
             <ErrorState error={mapping.error} />
           ) : (
@@ -378,6 +381,7 @@ export function SubscriptionDetailPage() {
               }}
             />
           )}
+          </EpisodeIdentityMapping>
         </Dialog>
       )}
       {params.get("action") === "pack" && (

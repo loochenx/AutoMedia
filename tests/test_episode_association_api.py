@@ -104,3 +104,31 @@ def test_source_and_output_coordinate_types_are_strict(published,client):
     body['pairs'][0]['source']['season']=False
     assert client.put(f"/api/v1/episode-identities/associations/{request['command_id']}",json=body).status_code==422
     assert json.loads(conn.execute('SELECT manifest_json FROM episode_index_snapshot WHERE id=(SELECT active_snapshot_id FROM episode_series WHERE id=?)',(published[1],)).fetchone()[0])['schema']==2
+
+
+def test_native_episode_pages_are_typed_bounded_and_read_only(published,client):
+    response=client.get('/api/v1/episode-identities/229192/episodes?limit=2')
+    assert response.status_code==200
+    body=response.json()
+    assert len(body['items'])==2 and body['nextCursor'] and body['metadataFresh']
+    assert body['items'][0]['target']['output']=={'tmdbId':229192,'season':1,'episode':1}
+    assert not any(key in response.text for key in ('sha256','provider_id','observation_json'))
+    assert client.get('/api/v1/episode-identities/229192/episodes?limit=51').status_code==422
+    assert client.get('/api/v1/episode-identities/229192/episodes?cursor=broken').status_code==409
+    assert client.get('/api/v1/episode-identities/99999999999999999999').status_code==422
+    assert client.get('/api/v1/episode-identities/229192/episodes?season=99999999999999999999').status_code==422
+
+
+def test_sync_only_queues_deduplicated_work_and_pause_blocks_it(published,client,monkeypatch):
+    conn=published[0]
+    first=client.post('/api/v1/episode-identities/555555/sync')
+    assert first.status_code==202
+    repeated=client.post('/api/v1/episode-identities/555555/sync')
+    assert repeated.json()['jobId']==first.json()['jobId'] and repeated.json()['deduplicated']
+    job=conn.execute('SELECT * FROM job_run WHERE id=?',(first.json()['jobId'],)).fetchone()
+    assert job['kind']=='episode_metadata_sync' and job['source']=='manual' and job['target_id']=='555555'
+    assert not conn.execute('SELECT 1 FROM episode_provider_head WHERE tmdb_id=555555').fetchone()
+    assert client.post('/api/v1/episode-identities/99999999999999999999/sync').status_code==422
+    monkeypatch.setenv('MEDIAAUTO_ASSET_DELIVERY_HOLD','true')
+    assert client.post('/api/v1/episode-identities/666666/sync').status_code==409
+    assert not conn.execute("SELECT 1 FROM job_run WHERE target_id='666666'").fetchone()

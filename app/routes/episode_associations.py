@@ -4,13 +4,14 @@ import sqlite3
 from typing import TypeVar
 from uuid import UUID
 
-from fastapi import APIRouter,HTTPException,Path
+from fastapi import APIRouter,HTTPException,Path,Query
 
 from app.config import env_setting
-from app.contracts.episode_associations import AssociationAccepted,AssociationCommand,AssociationWithdrawal,EpisodeWorkView
+from app.contracts.episode_associations import AssociationAccepted,AssociationCommand,AssociationWithdrawal,EpisodeWorkView,NativeEpisodePage,MAX_SQLITE_INT,IdentityMetadataAccepted
 from app.contracts.episode_identity import EpisodeIdentityError,NativeCoordinate
 from app.services.episode_identity.associations import EpisodePair,associate_series,withdraw_association
 from app.services.episode_identity.work_view import work_view
+from app.services.episode_identity.native_view import native_page
 from app.routes.identity_work import IdentityRequestServices,run_identity_work
 
 
@@ -38,9 +39,25 @@ def create_router(services: IdentityRequestServices) -> APIRouter:
             raise HTTPException(409,reasons.get(str(exc),'剧集资料或关联已变化，请刷新后重新核对')) from None
 
     @router.get('/{tmdb_id}',response_model=EpisodeWorkView,response_model_exclude_unset=True)
-    async def read(tmdb_id: int=Path(gt=0)):
+    async def read(tmdb_id: int=Path(gt=0,le=MAX_SQLITE_INT)):
         from app.services.episode_identity import EXECUTION_SUPPORTED
         return await work(lambda own:work_view(own,tmdb_id,commands_enabled=commands_enabled(),execution_supported=EXECUTION_SUPPORTED))
+
+    @router.get('/{tmdb_id}/episodes',response_model=NativeEpisodePage,response_model_exclude_unset=True)
+    async def episodes(tmdb_id: int=Path(gt=0,le=MAX_SQLITE_INT),cursor: str | None=Query(default=None,max_length=512),
+                       limit: int=Query(default=20,ge=1,le=50),season: int | None=Query(default=None,ge=0,le=MAX_SQLITE_INT),
+                       episode: int | None=Query(default=None,gt=0,le=MAX_SQLITE_INT)):
+        return await work(lambda own:native_page(own,tmdb_id,cursor=cursor,limit=limit,season=season,episode=episode))
+
+    @router.post('/{tmdb_id}/sync',response_model=IdentityMetadataAccepted,status_code=202)
+    async def synchronize(tmdb_id: int=Path(gt=0,le=MAX_SQLITE_INT)):
+        if env_setting('ASSET_DELIVERY_HOLD').lower() in {'true','1'}:raise HTTPException(409,'兼容暂停环境不能启动资料同步')
+        from app.job_center.episode_identity_jobs import enqueue_metadata_job
+        from app.job_center.store import JobStore
+        def enqueue(own: sqlite3.Connection) -> IdentityMetadataAccepted:
+            result=enqueue_metadata_job(JobStore(own),tmdb_id,'manual')
+            return IdentityMetadataAccepted(jobId=result['job']['id'],state=result['job']['state'],deduplicated=result['deduplicated'])
+        return await run_identity_work(services,enqueue,write=True)
 
     @router.put('/associations/{association_id}',response_model=AssociationAccepted,response_model_exclude_unset=True)
     async def associate(association_id: UUID,payload: AssociationCommand):

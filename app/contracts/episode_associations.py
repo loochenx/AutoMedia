@@ -1,6 +1,9 @@
 """Finite native-coordinate associations; no internal evidence in responses."""
 from typing import Literal
 from pydantic import BaseModel,ConfigDict,Field,model_validator
+from .episode_api import EpisodeNumberingTarget,NativeEpisodeOutput
+
+MAX_SQLITE_INT=2**63-1
 
 
 class AssociationAPIModel(BaseModel):
@@ -8,9 +11,9 @@ class AssociationAPIModel(BaseModel):
 
 
 class AssociationCoordinate(AssociationAPIModel):
-    tmdbId: int=Field(gt=0,strict=True)
-    season: int=Field(ge=0,strict=True)
-    episode: int=Field(gt=0,strict=True)
+    tmdbId: int=Field(gt=0,le=MAX_SQLITE_INT,strict=True)
+    season: int=Field(ge=0,le=MAX_SQLITE_INT,strict=True)
+    episode: int=Field(gt=0,le=MAX_SQLITE_INT,strict=True)
 
 
 class AssociationEpisodePair(AssociationAPIModel):
@@ -19,11 +22,11 @@ class AssociationEpisodePair(AssociationAPIModel):
 
 
 class AssociationCommand(AssociationAPIModel):
-    primaryTmdbId: int=Field(gt=0,strict=True)
-    secondaryTmdbId: int=Field(gt=0,strict=True)
-    confirmedPrimaryTmdbId: int=Field(gt=0,strict=True)
-    expectedPrimaryRevision: int=Field(ge=0,strict=True)
-    expectedSecondaryRevision: int=Field(ge=0,strict=True)
+    primaryTmdbId: int=Field(gt=0,le=MAX_SQLITE_INT,strict=True)
+    secondaryTmdbId: int=Field(gt=0,le=MAX_SQLITE_INT,strict=True)
+    confirmedPrimaryTmdbId: int=Field(gt=0,le=MAX_SQLITE_INT,strict=True)
+    expectedPrimaryRevision: int=Field(ge=0,le=MAX_SQLITE_INT,strict=True)
+    expectedSecondaryRevision: int=Field(ge=0,le=MAX_SQLITE_INT,strict=True)
     pairs: list[AssociationEpisodePair]=Field(default_factory=list,max_length=10000)
 
     @model_validator(mode='after')
@@ -34,7 +37,7 @@ class AssociationCommand(AssociationAPIModel):
 
 
 class AssociationWithdrawal(AssociationAPIModel):
-    expectedRevision: int=Field(ge=1,strict=True)
+    expectedRevision: int=Field(ge=1,le=MAX_SQLITE_INT,strict=True)
 
 
 class AssociationAccepted(AssociationAPIModel):
@@ -77,3 +80,29 @@ class EpisodeWorkView(AssociationAPIModel):
     members: list[AssociatedTMDB]=Field(default_factory=list,max_length=100)
     associations: list[AssociationSummary]=Field(default_factory=list,max_length=100)
     associationsTruncated: bool=False
+
+
+class NativeEpisodeItem(AssociationAPIModel):
+    native: NativeEpisodeOutput
+    title: str | None
+    airDate: str | None
+    mappingState: Literal['mapped','unmapped','conflict','pending']
+    reason: str
+    target: EpisodeNumberingTarget | None=None
+
+
+class NativeEpisodePage(AssociationAPIModel):
+    tmdbId: int
+    primaryTmdbId: int | None
+    workRevision: int
+    metadataRevision: int
+    metadataFresh: bool
+    metadataComplete: bool
+    items: list[NativeEpisodeItem]=Field(default_factory=list,max_length=50)
+    nextCursor: str | None=None
+
+
+class IdentityMetadataAccepted(AssociationAPIModel):
+    jobId: str
+    state: str
+    deduplicated: bool

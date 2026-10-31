@@ -463,3 +463,6 @@ export function updateVersionLabel(value?: string | null): string {
   if (value?.match(/^Tag (?:latest|main|master|stable|edge|nightly|dev|beta|alpha|rc|release)(?: · 构建 \d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))?$/)) return value;
   return version ? `v${version[1]}` : "未标注版本";
 }
+export function nativeMappingLabel(state: "mapped" | "unmapped" | "conflict" | "pending"): string {
+  return { mapped: "已有输出对应", unmapped: "输出坐标待确认", conflict: "原生身份冲突", pending: "身份资料待补齐" }[state];
+}
