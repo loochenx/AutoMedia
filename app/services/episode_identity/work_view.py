@@ -15,7 +15,7 @@ def work_view(conn: sqlite3.Connection,tmdb_id: int, *, commands_enabled: bool,e
     rows=conn.execute('''SELECT e.tmdb_id,p.complete,p.fetched_at,
         COALESCE((SELECT m.title FROM catalog_media m WHERE m.media_kind='tv' AND m.tmdb_id=e.tmdb_id LIMIT 1),
           (SELECT sub.title FROM subscription sub WHERE sub.kind='tv' AND sub.tmdb_id=e.tmdb_id ORDER BY sub.id LIMIT 1)) title,
-        (SELECT count(*) FROM episode_external_alias a WHERE a.tmdb_id=e.tmdb_id AND a.state='active') native_count,
+        (SELECT count(*) FROM episode_provider_episode f WHERE f.snapshot_id=h.snapshot_id AND f.tmdb_id=e.tmdb_id) native_count,
         (SELECT count(*) FROM episode_external_alias a WHERE a.tmdb_id=e.tmdb_id AND a.state='active' AND (
           SELECT count(*) FROM episode_external_alias target WHERE target.episode_id=a.episode_id AND target.tmdb_id=? AND target.state='active')=1) mapped_count
         FROM episode_external_series e LEFT JOIN episode_provider_head h ON h.tmdb_id=e.tmdb_id

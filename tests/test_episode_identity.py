@@ -110,7 +110,8 @@ def test_incomplete_and_expired_metadata_never_proves_uniqueness(indexed,change)
     republish(indexed,**change)
     with reading(indexed[0]) as resolver:
         assert resolver.resolve(replace(indexed[-1],season=None,episodes=(100,))).status==ResolutionStatus.INCOMPLETE
-        assert resolver.resolve(replace(indexed[-1],season=1,episodes=(100,),mode='native')).status==ResolutionStatus.RESOLVED
+        expected=ResolutionStatus.INCOMPLETE if 'fetched_at' in change else ResolutionStatus.RESOLVED
+        assert resolver.resolve(replace(indexed[-1],season=1,episodes=(100,),mode='native')).status==expected
 
 
 def test_unrelated_index_changes_do_not_revoke_proof_but_relevant_changes_do(indexed):

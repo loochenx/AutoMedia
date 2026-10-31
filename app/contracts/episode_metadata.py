@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timedelta
 
 from app.contracts.episode_identity import NativeCoordinate
+
+MAX_METADATA_AGE=timedelta(hours=6)
 
 
 @dataclass(frozen=True)

@@ -11,7 +11,7 @@ from app.services.episode_identity.files import (
     capture_original_files,record_acquisition_conflict,record_original_observation,resolve_original_files,
 )
 from app.services.episode_identity.source_store import EpisodeSourceStore
-from test_episode_provider_publication import published as published
+from test_episode_provider_publication import published as published,observation,republish
 from test_episode_source_store import prepare
 
 
@@ -55,6 +55,22 @@ def test_confirmed_split_numbering_applies_to_same_explicit_file_but_not_an_inve
     assert matches[0].episode_ids == matches[1].episode_ids
     assert matches[0].query.mode == 'seasonal' and matches[1].query.mode == 'auto'
     assert matches[2].state == 'ambiguous'
+    conn.rollback()
+
+
+def test_confirmed_positive_file_does_not_depend_on_an_unrelated_unknown_episode(published):
+    conn,_,_,_=published
+    _,_,ids=prepare(published,'沧元图S02E01')
+    conn.execute('BEGIN IMMEDIATE')
+    store=EpisodeSourceStore(conn)
+    store.confirm(ids[0],expected_revision=1,mode='seasonal',variant_id='group:split')
+    source=store.claim(ids[0]);conn.commit()
+    republish(conn,observation(missing_id=100))
+    conn.execute('BEGIN')
+    matches=resolve_original_files(conn,source,[OriginalFileObservation('known','真实包/沧元图 S02E01.mkv',5),
+        OriginalFileObservation('unknown','真实包/沧元图 S02E100.mkv',5)])
+    assert matches[0].state=='resolved' and matches[0].query.mode=='seasonal'
+    assert matches[1].state!='resolved'
     conn.rollback()
 
 

@@ -7,14 +7,12 @@ import json
 import sqlite3
 
 from app.contracts.episode_identity import (
-    CoordinateQuery, CoordinateResolution, EpisodeIdentityError, EpisodeMatch, Resolution, ResolutionStatus, SourceClaim, NativeCoordinate, digest, resolution_dependency, resolution_leaf,
+    CoordinateQuery, CoordinateResolution, EpisodeIdentityError, EpisodeMatch, Resolution, ResolutionStatus, SourceClaim, NativeCoordinate, digest, resolution_dependency, coordinate_leaf,
 )
 from app.services.episode_evidence import origin_fingerprint
 from app.services.resource_parsing import PARSER_VERSION
+from app.contracts.episode_metadata import MAX_METADATA_AGE
 from .store import EpisodeIdentityStore, coverage_complete
-
-MAX_METADATA_AGE = timedelta(hours=6)
-
 
 def source_fingerprint(conn: sqlite3.Connection, origin_id: str) -> str | None:
     row = conn.execute("""SELECT o.*,i.share_url,i.permanent_state FROM resource_origin o
@@ -72,10 +70,8 @@ class EpisodeResolver:
                 result.append(self._result(claim,ResolutionStatus.EXCLUDED if claim.excluded else ResolutionStatus.CONFLICT,
                     'source_excluded' if claim.excluded else 'source_changed',snapshot,(),conflicts=set()))
                 continue
-            matches=tuple(m for m in numeric.matches if m.declared_episode==claim.episodes[0])
-            raw=Resolution(claim,numeric.status,numeric.reason,numeric.snapshot_id,numeric.revision,matches,'')
-            leaf=resolution_leaf(raw,claim.episodes[0])
-            result.append(self._result(claim,leaf.status,leaf.reason,snapshot,matches,conflicts=conflicts.get(claim.origin_id,set())))
+            leaf=coordinate_leaf(numeric,claim.episodes[0])
+            result.append(self._result(claim,leaf.status,leaf.reason,snapshot,leaf.matches,conflicts=conflicts.get(claim.origin_id,set())))
         return result
 
     def _active_rows(self,series_id: str) -> tuple[sqlite3.Row | None,sqlite3.Row | None]:
@@ -142,7 +138,9 @@ class EpisodeResolver:
         if manifest.get('schema') == 2:
             from .provider_resolution import resolve_variants
             return resolve_variants(self.conn,claim,snapshot,manifest,
-                                    primary=series['primary_tmdb_id'],members=members,fresh=fresh)
+                                    primary=series['primary_tmdb_id'],members=members,now=now)
+        if not fresh:
+            return ResolutionStatus.INCOMPLETE,'metadata_incomplete_or_stale',()
         if claim.variant_id is not None:
             return ResolutionStatus.INCOMPLETE,'index_variant_not_ready',()
         counts:dict[int,dict[str,int]]={}

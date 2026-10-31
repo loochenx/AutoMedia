@@ -44,7 +44,11 @@ class EpisodeIdentityJobs:
           ) SELECT t.tmdb_id FROM targets t
           LEFT JOIN episode_provider_head h ON h.tmdb_id=t.tmdb_id
           LEFT JOIN episode_provider_snapshot p ON p.id=h.snapshot_id
-          WHERE (p.id IS NULL OR p.complete=0 OR p.fetched_at<=?)
+          WHERE (p.id IS NULL OR p.complete=0 OR p.fetched_at<=? OR EXISTS(
+            SELECT 1 FROM episode_external_series member JOIN episode_series s ON s.id=member.series_id
+            JOIN episode_index_snapshot idx ON idx.id=s.active_snapshot_id
+            WHERE member.tmdb_id=t.tmdb_id AND json_extract(idx.manifest_json,'$.schema')=2
+              AND NOT EXISTS(SELECT 1 FROM episode_index_derivation d WHERE d.snapshot_id=idx.id AND d.protocol=1)))
             AND NOT EXISTS(SELECT 1 FROM job_run j WHERE j.kind='episode_metadata_sync'
               AND j.target_type='episode_tmdb' AND j.target_id=CAST(t.tmdb_id AS TEXT)
               AND j.state IN ('queued','running','waiting_user','waiting_retry'))

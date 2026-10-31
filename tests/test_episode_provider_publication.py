@@ -129,7 +129,7 @@ def test_cache_and_index_have_one_atomic_boundary_and_stale_cache_cannot_infer(p
     republish(conn,replace(observation(),fetched_at=past))
     assert resolve(conn,claim).status == ResolutionStatus.INCOMPLETE
     explicit = resolve(conn,replace(claim,season=1,mode='native'))
-    assert explicit.status == ResolutionStatus.RESOLVED
+    assert explicit.status == ResolutionStatus.INCOMPLETE
 
 
 def test_full_native_list_can_withdraw_but_partial_observation_cannot_prove_absence(published):

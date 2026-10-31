@@ -15,6 +15,9 @@ from app.contracts.episode_metadata import ProviderSnapshot
 from .metadata_store import EpisodeMetadataStore
 from .store import EpisodeIdentityStore, identity_id
 
+MAX_PUBLISHED_OBSERVATION_BYTES=16*1024*1024
+MAX_PUBLISHED_VARIANTS=100000
+
 
 @dataclass(frozen=True)
 class VariantRow:
@@ -190,6 +193,10 @@ def publish_observations(conn: sqlite3.Connection, tmdb_id: int) -> str:
         owner = conn.execute('SELECT * FROM episode_series WHERE id=?',(series,)).fetchone()
         assert owner is not None
         members = [r['tmdb_id'] for r in conn.execute('SELECT tmdb_id FROM episode_external_series WHERE series_id=? ORDER BY tmdb_id',(series,))]
+        total=conn.execute('''SELECT COALESCE(sum(length(CAST(p.observation_json AS BLOB))),0) FROM episode_external_series e
+            JOIN episode_provider_head h ON h.tmdb_id=e.tmdb_id JOIN episode_provider_snapshot p ON p.id=h.snapshot_id
+            WHERE e.series_id=?''',(series,)).fetchone()[0]
+        if total>MAX_PUBLISHED_OBSERVATION_BYTES:raise EpisodeIdentityError('provider_publication_limit')
         observations, identifiers, sources = {}, {}, []
         for member in members:
             cached = EpisodeMetadataStore(conn).current(member)
@@ -207,7 +214,11 @@ def publish_observations(conn: sqlite3.Connection, tmdb_id: int) -> str:
         if not observations:
             raise EpisodeIdentityError('provider_observation_required')
         identities = _reconcile(conn,series,observations,identifiers)
-        rows = [row for value in observations.values() for row in _variants(value,identities)]
+        rows: list[VariantRow]=[];variant_owners: set[tuple[str,int]]=set()
+        for value in observations.values():
+            batch=_variants(value,identities)
+            if len(rows)+len(batch)>MAX_PUBLISHED_VARIANTS:raise EpisodeIdentityError('provider_publication_limit')
+            rows.extend(batch);variant_owners.update((row.variant,value.tmdb_id) for row in batch)
         # Duplicate coordinates in a provider variant remain explicitly pending.
         buckets: dict[tuple[str,Scheme,int,int],list[VariantRow]] = defaultdict(list)
         for row in rows:
@@ -225,5 +236,7 @@ def publish_observations(conn: sqlite3.Connection, tmdb_id: int) -> str:
                                  fetched_at=min(value.fetched_at for value in observations.values()))
         conn.executemany('INSERT INTO episode_index_variant VALUES(?,?,?,?,?,?,?)',
                          [(snapshot,row.variant,row.scheme,row.season,row.episode,row.episode_id,row.reason) for row in unique])
+        conn.executemany('INSERT INTO episode_index_variant_owner VALUES(?,?,?)',[(snapshot,variant,tmdb) for variant,tmdb in variant_owners])
+        conn.execute('INSERT INTO episode_index_derivation VALUES(?,1)',(snapshot,))
         store.record_event(series,'provider_index_published',{'snapshotId':snapshot,'observations':identifiers})
         return snapshot

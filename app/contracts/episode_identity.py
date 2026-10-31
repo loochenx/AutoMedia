@@ -155,11 +155,8 @@ def resolution_dependency(claim: SourceClaim, status: ResolutionStatus, reason: 
                    'matches':projected})
 
 
-def resolution_leaf(resolution: Resolution, number: int) -> Resolution:
-    if number not in resolution.claim.episodes:
-        raise EpisodeIdentityError('episode_claim_not_present')
-    matches=tuple(m for m in resolution.matches if m.declared_episode==number)
-    status,reason=resolution.status,resolution.reason
+def _leaf_status(matches: tuple[EpisodeMatch,...],status: ResolutionStatus,reason: str) -> tuple[ResolutionStatus,str]:
+    if len(matches)>1:raise EpisodeIdentityError('episode_number_resolved_twice')
     if matches:
         match=matches[0]
         if match.reason:status,reason=match.status or ResolutionStatus.INCOMPLETE,match.reason
@@ -167,6 +164,23 @@ def resolution_leaf(resolution: Resolution, number: int) -> Resolution:
         elif not match.episode_ids:status,reason=ResolutionStatus.CONFLICT,'episode_not_indexed'
         elif match.output is None:status,reason=ResolutionStatus.CONFLICT,'native_output_coordinate_missing'
         else:status,reason=ResolutionStatus.RESOLVED,'resolved'
+    return status,reason
+
+
+def coordinate_leaf(resolution: CoordinateResolution,number: int) -> CoordinateResolution:
+    if number not in resolution.query.episodes:raise EpisodeIdentityError('episode_claim_not_present')
+    matches=tuple(m for m in resolution.matches if m.declared_episode==number)
+    status,reason=_leaf_status(matches,resolution.status,resolution.reason)
+    query=replace(resolution.query,episodes=(number,))
+    return CoordinateResolution(query,status,reason,resolution.snapshot_id,resolution.revision,matches,
+        digest([asdict(query),status.value,reason,[asdict(m) for m in matches]]))
+
+
+def resolution_leaf(resolution: Resolution, number: int) -> Resolution:
+    if number not in resolution.claim.episodes:
+        raise EpisodeIdentityError('episode_claim_not_present')
+    matches=tuple(m for m in resolution.matches if m.declared_episode==number)
+    status,reason=_leaf_status(matches,resolution.status,resolution.reason)
     claim=replace(resolution.claim,episodes=(number,))
     return Resolution(claim,status,reason,resolution.snapshot_id,resolution.revision,matches,
                       resolution_dependency(claim,status,reason,matches))

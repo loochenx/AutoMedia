@@ -1,11 +1,10 @@
 """The new task, native output envelope and identity binding commit together."""
 import json
 import sqlite3
-from datetime import datetime,timezone
 
 from app.application.pipeline_delivery_context import DeliveryContextError,FrozenDeliveryContext,freeze_episode_context
 from app.contracts.episode_identity import CoordinateQuery,ResolutionStatus
-from .resolver import EpisodeResolver,MAX_METADATA_AGE
+from .resolver import EpisodeResolver
 from .store import EpisodeIdentityStore
 
 
@@ -25,9 +24,6 @@ def initialize_task_identity(conn: sqlite3.Connection,task_id: str,context: Froz
         mode='native',source_tmdb_id=context.tmdb_id))
     if result.status!=ResolutionStatus.RESOLVED or len(result.matches)!=1 or result.snapshot_id is None:
         raise DeliveryContextError('episode_output_not_ready')
-    snapshot=conn.execute('SELECT fetched_at FROM episode_index_snapshot WHERE id=?',(result.snapshot_id,)).fetchone()
-    if not snapshot or datetime.now(timezone.utc)-datetime.fromisoformat(snapshot['fetched_at'])>MAX_METADATA_AGE:
-        raise DeliveryContextError('identity_metadata_sync_required')
     observation=conn.execute('''SELECT p.observation_json FROM episode_provider_head h
         JOIN episode_provider_snapshot p ON p.id=h.snapshot_id WHERE h.tmdb_id=?''',(row['primary_tmdb_id'],)).fetchone()
     if observation is None:

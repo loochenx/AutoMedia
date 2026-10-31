@@ -13,7 +13,7 @@ import re
 import sqlite3
 from uuid import uuid4
 
-from app.contracts.episode_identity import CoordinateQuery, EpisodeIdentityError, ResolutionStatus, SourceClaim, canonical_json, digest, utc_stamp
+from app.contracts.episode_identity import CoordinateQuery, EpisodeIdentityError, ResolutionStatus, SourceClaim, canonical_json, digest, utc_stamp,coordinate_leaf
 from app.contracts.episode_source import ObservedFileMatch, OriginalFileObservation
 from app.services.organizer import VIDEO_EXTENSIONS
 from app.services.share_pick import names_work
@@ -131,7 +131,8 @@ def resolve_original_files(conn: sqlite3.Connection,source: SourceClaim,files: S
         # A confirmed source interpretation may disambiguate the exact same
         # explicit file coordinate. It cannot invent a missing season or turn
         # a differently numbered file into the caption's expected episode.
-        if (entry and len(entry[1].episode_ids)>1 and source.mode!='auto' and query.season==source.season
+        unresolved=entry is None or len(entry[1].episode_ids)!=1 or entry[1].output is None or entry[1].reason is not None
+        if (unresolved and source.mode!='auto' and query.season==source.season
                 and query.episodes[0] in confirmed):
             fallback.setdefault(query.season,set()).add(query.episodes[0])
     for season,numbers in fallback.items():
@@ -145,6 +146,7 @@ def resolve_original_files(conn: sqlite3.Connection,source: SourceClaim,files: S
         if entry is None:
             continue
         value,match=entry
+        value=coordinate_leaf(value,query.episodes[0])
         resolved=len(match.episode_ids)==1 and match.output is not None and match.reason is None
         selected=replace(value.query,episodes=query.episodes)
         dependency=digest([asdict(selected),asdict(match)])

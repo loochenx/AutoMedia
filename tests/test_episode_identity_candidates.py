@@ -45,9 +45,8 @@ def test_no_season_offline_candidate_resolves_only_from_complete_finite_metadata
     assert len(ranked)==1 and ranked[0]['origin_id']==claim.origin_id
     assert ranked[0]['transfer_type']=='magnet' and not ranked[0]['link_check_applicable']
     assert claim.season is None
-    row=conn.execute('SELECT * FROM episode_index_snapshot WHERE id=(SELECT active_snapshot_id FROM episode_series WHERE id=?)',(series,)).fetchone()
     # The saved target cannot mask expiration or incomplete current metadata.
-    with conn:conn.execute('UPDATE episode_index_snapshot SET fetched_at=? WHERE id=?',('2000-01-01T00:00:00+00:00',row['id']))
+    with conn:conn.execute('UPDATE episode_provider_snapshot SET fetched_at=? WHERE id=(SELECT snapshot_id FROM episode_provider_head WHERE tmdb_id=229192)',('2000-01-01T00:00:00+00:00',))
     assert ResourceCatalog(conn).structured_search(229192,'tv',1,100,episode_identity_id=episode(conn,100))==[]
 
 
