@@ -21,6 +21,13 @@ _DELIVERY_HOLD_REASONS = {
     "delivery_organizer_source_changed": "整理后的源文件已变化，请核对后恢复",
     "delivery_file_changed_after_verification": "待交付文件已变化，请核对后恢复",
     "delivery_policy_unknown": "交付策略无法确认，请核对后恢复",
+    "original_file_mapping_changed": "原文件编号对应关系已变化，请核对后恢复",
+    "original_file_content_changed": "原转存文件已变化，请核对文件后恢复",
+    "original_file_target_unconfirmed": "原文件尚未唯一对应目标剧集，请核对编号",
+    "original_file_interpretation_withdrawn": "原文件依赖的编号方案已撤回，请重新核对",
+    "identity_library_asset_unconfirmed": "已有文件的资产身份尚未核实，请核对库存",
+    "identity_candidate_source_changed": "所选来源已变化，请重新核对编号",
+    "identity_candidate_not_resolved": "所选来源编号尚未确认，请核对后恢复",
 }
 
 

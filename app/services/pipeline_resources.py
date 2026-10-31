@@ -1,6 +1,7 @@
 from __future__ import annotations
 from typing import Callable
 import sqlite3
+import json
 from app.config import AppConfig
 from app.db import SubscriptionRepo
 from app.services.pipeline_capabilities import PipelineJobs
@@ -187,6 +188,8 @@ class ResourceSupply:
                 subscription.get("resolution"),
                 subscription.get("quality"),
                 1,
+                episode_identity_id=(json.loads(task.get('delivery_context_json') or '{}').get('episode_identity_id')
+                    if json.loads(task.get('delivery_context_json') or '{}').get('schema')==2 else None),
             )
             invalid = self.store.known_invalid_resources(
                 [item["url"] for item in ranked if item.get("transfer_type") == "share"]

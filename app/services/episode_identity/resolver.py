@@ -7,7 +7,7 @@ import json
 import sqlite3
 
 from app.contracts.episode_identity import (
-    CoordinateQuery, CoordinateResolution, EpisodeIdentityError, EpisodeMatch, Resolution, ResolutionStatus, SourceClaim, NativeCoordinate, digest, resolution_dependency,
+    CoordinateQuery, CoordinateResolution, EpisodeIdentityError, EpisodeMatch, Resolution, ResolutionStatus, SourceClaim, NativeCoordinate, digest, resolution_dependency, resolution_leaf,
 )
 from app.services.episode_evidence import origin_fingerprint
 from app.services.resource_parsing import PARSER_VERSION
@@ -38,6 +38,45 @@ class EpisodeResolver:
     def __init__(self, conn: sqlite3.Connection):
         self.conn=conn
         self.store=EpisodeIdentityStore(conn)
+
+    def resolve_many(self,claims: list[SourceClaim]) -> list[Resolution]:
+        """Batch single-coordinate statements without per-origin SQL reads."""
+        from .source_store import EpisodeSourceStore
+        if len(claims)>1000 or any(len(c.episodes)!=1 or c.declaration_id is None for c in claims):
+            raise EpisodeIdentityError('source_batch_invalid')
+        current=EpisodeSourceStore(self.conn).validate_many(claims)
+        grouped: dict[tuple,list[SourceClaim]]={}
+        for claim in claims:
+            key=(claim.series_id,claim.season,claim.mode,claim.variant_id,claim.source_tmdb_id)
+            grouped.setdefault(key,[]).append(claim)
+        coordinates={};snapshots={}
+        for key,group in grouped.items():
+            representative=group[0]
+            query=CoordinateQuery(representative.series_id,tuple(sorted({c.episodes[0] for c in group})),
+                representative.season,representative.mode,source_tmdb_id=representative.source_tmdb_id,variant_id=representative.variant_id)
+            coordinates[key]=self.resolve_coordinates(query)
+            snapshots[key]=self._active_rows(representative.series_id)[1]
+        conflicts: dict[str,set[str]]={}
+        origins=list({c.origin_id for c in claims})
+        for offset in range(0,len(origins),400):
+            ids=origins[offset:offset+400];marks=','.join('?' for _ in ids)
+            for row in self.conn.execute(f'''SELECT o.id,c.episode_id FROM resource_origin o
+                JOIN episode_acquisition_conflict c ON c.resource_id=o.resource_id
+                WHERE o.id IN({marks}) AND c.state='open' ''',ids):
+                conflicts.setdefault(row['id'],set()).add(row['episode_id'])
+        result=[]
+        for claim in claims:
+            key=(claim.series_id,claim.season,claim.mode,claim.variant_id,claim.source_tmdb_id)
+            numeric=coordinates[key];snapshot=snapshots[key]
+            if claim.excluded or not current[claim]:
+                result.append(self._result(claim,ResolutionStatus.EXCLUDED if claim.excluded else ResolutionStatus.CONFLICT,
+                    'source_excluded' if claim.excluded else 'source_changed',snapshot,(),conflicts=set()))
+                continue
+            matches=tuple(m for m in numeric.matches if m.declared_episode==claim.episodes[0])
+            raw=Resolution(claim,numeric.status,numeric.reason,numeric.snapshot_id,numeric.revision,matches,'')
+            leaf=resolution_leaf(raw,claim.episodes[0])
+            result.append(self._result(claim,leaf.status,leaf.reason,snapshot,matches,conflicts=conflicts.get(claim.origin_id,set())))
+        return result
 
     def _active_rows(self,series_id: str) -> tuple[sqlite3.Row | None,sqlite3.Row | None]:
         if not self.conn.in_transaction:
@@ -159,12 +198,13 @@ class EpisodeResolver:
         return status,reason,tuple(matches)
 
     def _result(self, claim: SourceClaim, status: ResolutionStatus, reason: str,
-                snapshot: sqlite3.Row | None, matches: tuple[EpisodeMatch,...]) -> Resolution:
+                snapshot: sqlite3.Row | None, matches: tuple[EpisodeMatch,...], *, conflicts: set[str] | None=None) -> Resolution:
         # Revision/fetch time are deliberately absent: unrelated growth can
         # renew a proof, but changed candidate identities or output cannot.
         if claim.declaration_id is not None and matches:
-            conflicts={r['episode_id'] for r in self.conn.execute('''SELECT c.episode_id FROM episode_acquisition_conflict c
-                JOIN resource_origin o ON o.resource_id=c.resource_id WHERE o.id=? AND c.state='open' ''',(claim.origin_id,))}
+            if conflicts is None:
+                conflicts={r['episode_id'] for r in self.conn.execute('''SELECT c.episode_id FROM episode_acquisition_conflict c
+                    JOIN resource_origin o ON o.resource_id=c.resource_id WHERE o.id=? AND c.state='open' ''',(claim.origin_id,))}
             if any(conflicts.intersection(m.episode_ids) for m in matches):
                 matches=tuple(replace(m,reason='file_observation_conflict',status=ResolutionStatus.CONFLICT)
                               if conflicts.intersection(m.episode_ids) else m for m in matches)

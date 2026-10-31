@@ -62,6 +62,8 @@ def format_ingest_batch(rows: Sequence[Dict[str, Any]]) -> str:
 
     if not rows:
         return ""
+    from app.application.pipeline_delivery_context import frozen_output_task
+    rows=[frozen_output_task(row) for row in rows]
     asset_delivery = all(row.get("completion_policy") == "asset_delivery_v1" for row in rows)
     if asset_delivery and any(row.get("asset_delivery_status") != "delivered" for row in rows):
         return "资产交付待核对"

@@ -10,7 +10,7 @@ from pathlib import PurePosixPath
 import sqlite3
 from typing import Any, Protocol
 
-from app.application.pipeline_delivery_context import DeliveryContextError, FrozenDeliveryContext
+from app.application.pipeline_delivery_context import DeliveryContextError, FrozenDeliveryContext, FrozenDeliveryContextV2
 from app.application.completed_transfer_adoption import CompletedTransferAdoption
 from app.domain import TaskState
 from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
@@ -121,7 +121,7 @@ class CompletedTransferRecovery:
 
     def _state(self, task_id: str) -> tuple[Row, Row, FrozenDeliveryContext]:
         task = self.store.get_task(task_id)
-        if task["state"] != "failed" or task.get("failure_code") != "file_not_matched":
+        if task["state"] != "failed" or task.get("failure_code") not in {"file_not_matched","file_identity_unconfirmed"}:
             raise ValueError("任务当前不在原转存文件恢复边界")
         if task.get("delivery_hold_reason") or task.get("history_hidden_at"):
             raise ValueError("任务已暂停或归档，请先核对后恢复")
@@ -306,6 +306,10 @@ class CompletedTransferRecovery:
                 )
             except sqlite3.IntegrityError:
                 raise ValueError("该任务或原文件已有恢复记录，请重新核对") from None
+            if isinstance(context,FrozenDeliveryContextV2):
+                from app.services.episode_identity.execution_files import settle_received_files
+                settle_received_files(self.conn,task_id,checkpoint=lambda:None,selected_file_id=file_id)
+                return self.store.get_task(task_id)
             return self.store.transition(
                 task_id, TaskState.PENDING_ORGANIZE, "transfer", "已核对原转存文件，继续整理交付",
                 {"cloud_drive_id": context.drive_id, "cloud_file_id": file_id,

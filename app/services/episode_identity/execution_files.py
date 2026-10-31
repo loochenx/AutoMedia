@@ -1,0 +1,184 @@
+"""Resolve received files off the event loop, then settle facts atomically.
+
+This boundary reads the consumed permit's original declaration. A changed
+caption cannot rewrite an already received file's provenance. Current finite
+indices and frozen native output must still agree before organizing it.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+import json
+import sqlite3
+import threading
+
+from app.contracts.episode_identity import EpisodeIdentityError, SourceClaim, digest
+from app.application.pipeline_delivery_context import FrozenDeliveryContextV2, validate_episode_binding, frozen_output_task
+from app.domain import TaskState
+from app.domain import resource_share_hash,transfer_type_for_url
+from app.file_work import filesystem_work
+from app.pipeline_store import PipelineStore
+from .files import (
+    MAX_FILE_OBSERVATION_BYTES, attach_task_file_evidence, capture_original_files,
+    record_acquisition_conflict, record_original_observation, resolve_original_files,
+    assert_task_file_evidence,
+)
+from .source_store import EpisodeSourceStore
+
+
+def validated_output_task(conn: sqlite3.Connection,task: dict) -> dict:
+    """Validate the mapping and original file inside a caller's snapshot."""
+    if not conn.in_transaction:
+        raise RuntimeError('identity_output_requires_snapshot')
+    value=json.loads(task.get('delivery_context_json') or '{}')
+    if value.get('schema')==2:
+        context=FrozenDeliveryContextV2(**value)
+        validate_episode_binding(conn,task,context)
+        assert_task_file_evidence(conn,task['id'])
+    return frozen_output_task(task)
+
+
+def consumed_source(conn: sqlite3.Connection, task: dict) -> SourceClaim:
+    if not conn.in_transaction:
+        raise RuntimeError('original_file_requires_read_snapshot')
+    raw=conn.execute('''SELECT p.proof_json,p.proof_sha256 FROM episode_reservation_proof p
+        JOIN delivery_reservation r ON r.id=p.reservation_id
+        JOIN delivery_transfer_submit_guard g ON g.transfer_job_id=r.transfer_job_id
+        WHERE p.task_id=? AND r.id=? AND r.transfer_job_id=?''',
+        (task['id'],task.get('delivery_reservation_id'),task.get('transfer_job_id'))).fetchone()
+    if raw is None or len(raw['proof_json'].encode())>1048576:
+        raise EpisodeIdentityError('identity_consumed_proof_missing')
+    value=json.loads(raw['proof_json'])
+    if digest(value)!=raw['proof_sha256']:
+        raise EpisodeIdentityError('identity_consumed_proof_invalid')
+    claim=dict(value['claim']);claim['episodes']=tuple(claim['episodes']);source=SourceClaim(**claim)
+    candidate=conn.execute('SELECT resource_id,origin_id FROM resource_candidate WHERE id=? AND task_id=?',
+                           (task.get('selected_candidate_id'),task['id'])).fetchone()
+    origin=conn.execute('SELECT resource_id FROM resource_origin WHERE id=?',(source.origin_id,)).fetchone()
+    if (source.declaration_id is None or candidate is None or origin is None
+            or candidate['origin_id']!=source.origin_id or candidate['resource_id']!=origin['resource_id']):
+        raise EpisodeIdentityError('identity_consumed_source_changed')
+    EpisodeSourceStore(conn).frozen_statement(source)
+    return source
+
+
+def settle_received_files(conn: sqlite3.Connection, task_id: str, *, checkpoint: Callable[[],None],selected_file_id: str | None=None) -> bool:
+    """Caller owns the write transaction, including observation and transition."""
+    if not conn.in_transaction:
+        raise RuntimeError('received_files_requires_caller_transaction')
+    store=PipelineStore(conn);task=store.get_task(task_id)
+    recovery=(selected_file_id is not None and task['state']=='failed' and task['failure_code']=='file_identity_unconfirmed')
+    if (task['state']!='transferring' and not recovery) or task.get('delivery_hold_reason'):
+        raise EpisodeIdentityError('identity_task_not_active')
+    context=json.loads(task['delivery_context_json'] or '{}')
+    if context.get('schema')!=2:
+        raise EpisodeIdentityError('identity_context_v2_required')
+    transfer=conn.execute('SELECT * FROM transfer_job WHERE id=?',(task['transfer_job_id'],)).fetchone()
+    if (not transfer or transfer['state']!='completed' or transfer['receive_phase']!='completed'
+            or transfer['drive_id']!=context['drive_id'] or transfer['target_dir']!=context['transfer_target_dir']):
+        raise EpisodeIdentityError('original_file_transfer_scope_changed')
+    raw=transfer['discovered_files_json'] or '[]'
+    if len(raw.encode())>MAX_FILE_OBSERVATION_BYTES:
+        raise EpisodeIdentityError('original_file_limit')
+    listed=json.loads(raw)
+    if not isinstance(listed,list):
+        raise EpisodeIdentityError('original_file_evidence_corrupt')
+    source=consumed_source(conn,task)
+    files=capture_original_files(listed,transfer['target_dir'])
+    matches=resolve_original_files(conn,source,files,checkpoint=checkpoint)
+    target=context['episode_identity_id']
+    winners=[match for match in matches if match.state=='resolved' and match.episode_ids==(target,)]
+    if selected_file_id is not None:
+        winners=[match for match in winners if match.file.file_id==selected_file_id]
+        if len(winners)!=1:
+            raise EpisodeIdentityError('original_file_target_unconfirmed')
+    result=json.loads(transfer['submit_result_json'] or '{}')
+    # Missing legacy completeness evidence cannot become an absence proof.
+    complete=result.get('snapshotTruncated') is False
+    observation=record_original_observation(conn,source,files,stage='received',complete=complete,transfer_job_id=transfer['id'])
+    checkpoint()
+    if len(winners)==1:
+        selected=next(item for item in listed if item['id']==winners[0].file.file_id)
+        if not isinstance(selected.get('pickcode'),str) or not selected['pickcode']:
+            raise EpisodeIdentityError('original_file_provider_identity_missing')
+        attach_task_file_evidence(conn,task_id,observation,selected['id'])
+        store.transition(task_id,TaskState.PENDING_ORGANIZE,'transfer','已用原始文件证据核对剧集身份，继续整理',
+            {'cloud_file_id':selected['id'],'transferred_cloud_file_id':selected['id'],
+             'pickcode':selected['pickcode'],'cloud_path':selected['path'],'attempt_count':0},commit=False)
+        return True
+    videos=[match for match in matches if match.reason!='not_a_video']
+    absent=complete and bool(videos) and all(match.state=='resolved' and target not in match.episode_ids for match in videos)
+    if absent:
+        record_acquisition_conflict(conn,observation,target,'complete_files_do_not_contain_target')
+    code='file_target_conflict' if absent else 'file_identity_unconfirmed'
+    message='原转存文件与目标剧集不符，已保留证据，未重新下载' if absent else '原转存文件尚不能唯一证明目标剧集，已暂停核对，未重新下载'
+    store.transition(task_id,TaskState.FAILED,'transfer',message,
+        {'failure_stage':'transfer','failure_code':code,'failure_detail':message,'retryable':0,
+         'resume_state':TaskState.PENDING_TRANSFER.value},commit=False)
+    return False
+
+
+def select_received_file(conn: sqlite3.Connection,task: dict,files: list[dict],transfer: dict) -> dict | None:
+    """Read-only review of original files, including recovery previews."""
+    own=not conn.in_transaction
+    if own:conn.execute('BEGIN')
+    try:
+        source=consumed_source(conn,task)
+        observed=capture_original_files(files,transfer['target_dir'])
+        target=json.loads(task['delivery_context_json'])['episode_identity_id']
+        matches=resolve_original_files(conn,source,observed)
+        winners=[m.file.file_id for m in matches if m.state=='resolved' and m.episode_ids==(target,)]
+        return next((file for file in files if file['id']==winners[0]),None) if len(winners)==1 else None
+    finally:
+        if own:conn.rollback()
+
+
+async def settle_received_files_async(conn: sqlite3.Connection, task_id: str, checkpoint: Callable[[],None]) -> bool:
+    if conn.in_transaction:
+        raise RuntimeError('received_files_requires_idle_owner')
+    def settle(own: sqlite3.Connection,stop: threading.Event) -> bool:
+        def check():
+            if stop.is_set():raise InterruptedError('received_files_cancelled')
+        own.set_progress_handler(lambda:int(stop.is_set()),1000)
+        own.execute('BEGIN IMMEDIATE')
+        try:
+            value=settle_received_files(own,task_id,checkpoint=check)
+            check();own.commit()
+            return value
+        finally:
+            own.rollback();own.set_progress_handler(None,0)
+    return await filesystem_work(conn,checkpoint,settle)
+
+
+async def completed_identity_transfer(conn: sqlite3.Connection,task_id: str,url: str,drive_id: str,target_dir: str) -> tuple[bool,str | None]:
+    """Bounded pack reuse uses original names and never the legacy scorer."""
+    from .candidates import candidate_proof
+    def inspect(own,stop):
+        own.execute('BEGIN')
+        try:
+            store=PipelineStore(own);task=store.get_task(task_id)
+            candidate=store.selected_candidate(task_id)
+            if candidate is None:raise EpisodeIdentityError('identity_candidate_proof_required')
+            source=candidate_proof(own,task,candidate).claim
+            episode=json.loads(task['delivery_context_json'])['episode_identity_id']
+            rows=own.execute('''SELECT t.* FROM transfer_job t JOIN delivery_transfer_submit_guard g ON g.transfer_job_id=t.id
+                WHERE COALESCE(t.share_hash,t.url_hash)=? AND t.drive_id=? AND t.target_dir=? AND t.transfer_type=?
+                AND t.state='completed' AND t.receive_phase='completed' ORDER BY t.updated_at DESC,t.id LIMIT 25''',
+                (resource_share_hash(url),drive_id,target_dir,transfer_type_for_url(url))).fetchall()
+            def check():
+                if stop.is_set():raise InterruptedError('received_files_cancelled')
+            for row in rows:
+                check()
+                # Once this content already consumed a permit, an empty or
+                # ambiguous result is reconciliation, never another receive.
+                prior=own.execute('''SELECT 1 FROM episode_reservation_binding b JOIN delivery_reservation r ON r.id=b.reservation_id
+                    WHERE b.episode_id=? AND r.transfer_job_id=? AND r.submit_attempt_count>0 LIMIT 1''',(episode,row['id'])).fetchone()
+                if prior:return True,row['id']
+                raw=row['discovered_files_json'] or '[]'
+                if len(raw.encode())>MAX_FILE_OBSERVATION_BYTES:continue
+                files=capture_original_files(json.loads(raw),row['target_dir'])
+                matches=resolve_original_files(own,source,files,checkpoint=check)
+                if any(match.state=='resolved' and match.episode_ids==(episode,) for match in matches):
+                    return True,row['id']
+            return (True,None) if not rows else (False,None)
+        finally:own.rollback()
+    return await filesystem_work(conn,lambda:None,inspect)

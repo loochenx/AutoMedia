@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 from pathlib import Path
 import sqlite3
+import json
 from typing import Any
 
 from app.domain import (
@@ -131,6 +132,10 @@ class PipelineFileMatcher:
     def select_file(
         self, task: Row, files: Sequence[Row], transfer: Row | None = None
     ) -> Row | None:
+        if json.loads(task.get('delivery_context_json') or '{}').get('schema')==2:
+            from app.services.episode_identity.execution_files import select_received_file
+            if transfer is None:return None
+            return select_received_file(self.conn,task,list(files),transfer)
         videos = [item for item in files if Path(item["name"]).suffix.lower() in VIDEO_EXTENSIONS]
         titles = subscription_titles(self.subscription(task["subscription_id"]))
         target_dir = str((transfer or {}).get("target_dir") or "")

@@ -10,6 +10,7 @@ from app.application.transfer_recovery import CompletedTransferRecovery
 from app.services.runtime_scheduler import next_local_cron as next_local_cron
 
 from app.application.asset_delivery import AssetDeliveryError
+from app.contracts.episode_identity import EpisodeIdentityError
 from app.application.pipeline_delivery_context import (
     DeliveryContextError,
     FrozenDeliveryContext,
@@ -96,7 +97,9 @@ class PipelineEngine:
         self.config = config
         self.tmdb = tmdb_client
         self.notify = notify_router
-        self.store = PipelineStore(conn, delivery_context_factory=self._capture_delivery_context)
+        from app.services.episode_identity.task_creation import initialize_task_identity
+        self.store = PipelineStore(conn, delivery_context_factory=self._capture_delivery_context,
+            identity_initializer=lambda identifier,context:initialize_task_identity(self.conn,identifier,context))
         self.snapshots = LibraryInventory(conn, lambda: self.config)
         self.subscription_repo.inventory_config = lambda config=config: config
         self.resources = ResourceCatalog(conn)
@@ -282,6 +285,8 @@ class PipelineEngine:
             current = self.store.get_task(task["id"])
             if isinstance(exc, DeliveryContextError):
                 self.store.hold_delivery_task(task["id"], exc.code)
+            elif isinstance(exc, EpisodeIdentityError):
+                self.store.hold_delivery_task(task['id'],str(exc))
             elif isinstance(exc, (ValueError, FileExistsError, KeyError)):
                 self.store.fail(
                     task["id"],

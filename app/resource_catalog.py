@@ -253,9 +253,11 @@ class ResourceCatalog:
         preferred_resolution: Optional[str] = None,
         preferred_quality: Optional[str] = None,
         limit: int = 100,
+        *, episode_identity_id: str | None = None,
     ) -> List[Dict[str, Any]]:
         return self._queries.structured_search(
-            tmdb_id, media_kind, season, episode, preferred_resolution, preferred_quality, limit
+            tmdb_id, media_kind, season, episode, preferred_resolution, preferred_quality, limit,
+            episode_identity_id=episode_identity_id,
         )
 
     def search(

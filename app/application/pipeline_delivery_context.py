@@ -170,7 +170,28 @@ def output_task_projection(task: dict, context: FrozenDeliveryContext) -> dict:
             'tmdb_id':context.output_tmdb_id,'season':context.output_season,'episode':context.output_episode}
 
 
-def _validate_episode_context(conn: sqlite3.Connection, task: dict, context: FrozenDeliveryContextV2) -> None:
+def frozen_output_task(task: dict) -> dict:
+    """Project an already settled record without consulting live metadata.
+
+    Notifications and scrape jobs must retain the committed output even when
+    an administrator later withdraws the current numbering relationship.
+    """
+    value=json.loads(task.get('delivery_context_json') or '{}')
+    if value.get('schema')!=2:
+        return dict(task)
+    try:
+        context=FrozenDeliveryContextV2(**value)
+        if ((task['tmdb_id'],task['media_kind'],task['season'],task['episode'])!=
+                (context.tmdb_id,context.media_kind,context.season,context.episode)
+                or context.output_tmdb_id<1 or context.output_season<0 or context.output_episode<1
+                or json.loads(context.naming_json).get('tmdb_id')!=context.output_tmdb_id):
+            raise ValueError
+    except (ValueError,KeyError,TypeError,AttributeError):
+        raise DeliveryContextError('delivery_context_invalid') from None
+    return output_task_projection(task,context)
+
+
+def validate_episode_binding(conn: sqlite3.Connection, task: dict, context: FrozenDeliveryContextV2) -> None:
     from app.services.episode_identity import EpisodeIdentityStore
     from uuid import UUID
     try:
@@ -285,7 +306,7 @@ def validate_delivery_context(
         if (context.mapping_revision<1 or context.output_tmdb_id<1 or context.output_season<0
                 or context.output_episode<1 or re.fullmatch(r'[0-9a-f]{64}',context.quality_policy_sha256) is None):
             raise DeliveryContextError('delivery_context_invalid')
-        _validate_episode_context(conn,task,context)
+        validate_episode_binding(conn,task,context)
     if (task["tmdb_id"], task["media_kind"], task["season"], task["episode"]) != (
         context.tmdb_id, context.media_kind, context.season, context.episode,
     ) or task.get("frozen_cloud_root") != context.cloud_root:

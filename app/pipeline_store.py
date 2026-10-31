@@ -35,6 +35,7 @@ class PipelineStore:
         conn: sqlite3.Connection,
         *,
         delivery_context_factory: Optional[Callable[..., FrozenDeliveryContext]] = None,
+        identity_initializer: Callable[[str,FrozenDeliveryContext],FrozenDeliveryContext] | None = None,
     ):
         self.conn = conn
         self._catalog: Optional[ResourceCatalog] = None
@@ -44,6 +45,7 @@ class PipelineStore:
                 _add_event_locked=lambda *args, **kwargs: self._add_event_locked(*args, **kwargs)
             ),
             delivery_context_factory,
+            identity_initializer,
         )
         self._events = PipelineStoreEvents(conn)
         self._candidates = PipelineStoreCandidates(

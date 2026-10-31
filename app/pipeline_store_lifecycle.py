@@ -6,9 +6,9 @@ if TYPE_CHECKING:
     from app.application.pipeline_delivery_context import FrozenDeliveryContext
 import sqlite3
 import uuid
-from contextlib import nullcontext
+from contextlib import nullcontext,contextmanager
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 from app.domain import (
     SETTLED_STATE_SQL,
@@ -39,10 +39,28 @@ class PipelineStoreLifecycle:
         conn: sqlite3.Connection,
         dependencies: PipelineStoreLifecycleDependencies,
         delivery_context_factory: Optional[Callable[..., FrozenDeliveryContext]] = None,
+        identity_initializer: Callable[[str,FrozenDeliveryContext],FrozenDeliveryContext] | None = None,
     ):
         self.conn = conn
         self.dependencies = dependencies
         self.delivery_context_factory = delivery_context_factory
+        self.identity_initializer=identity_initializer
+
+    @contextmanager
+    def _create_transaction(self) -> Iterator[None]:
+        own=not self.conn.in_transaction
+        savepoint='task_create_'+uuid.uuid4().hex
+        self.conn.execute('BEGIN IMMEDIATE' if own else f'SAVEPOINT {savepoint}')
+        try:
+            yield
+            if own:self.conn.commit()
+            else:self.conn.execute(f'RELEASE SAVEPOINT {savepoint}')
+        except BaseException:
+            if own:self.conn.rollback()
+            else:
+                self.conn.execute(f'ROLLBACK TO SAVEPOINT {savepoint}')
+                self.conn.execute(f'RELEASE SAVEPOINT {savepoint}')
+            raise
 
     def create_task(
         self,
@@ -69,7 +87,11 @@ class PipelineStoreLifecycle:
                 if self.delivery_context_factory
                 else None
             )
-            with self.conn:
+            with self._create_transaction():
+                existing=self.conn.execute('''SELECT * FROM pipeline_task WHERE subscription_id=? AND season=? AND episode=?
+                    AND state NOT IN('adopted','cancelled','completed') ORDER BY created_at DESC LIMIT 1''',
+                    (subscription['id'],int(season),int(episode))).fetchone()
+                if existing is not None:return _task_dict(existing),False
                 self.conn.execute(
                     """INSERT INTO pipeline_task
                        (id, subscription_id, tmdb_id, media_kind, title, season,
@@ -95,6 +117,9 @@ class PipelineStoreLifecycle:
                         context.serialize() if context else None,
                     ),
                 )
+                if context is not None and self.identity_initializer is not None:
+                    context=self.identity_initializer(task_id,context)
+                    self.conn.execute('UPDATE pipeline_task SET delivery_context_json=? WHERE id=?',(context.serialize(),task_id))
                 self.dependencies._add_event_locked(
                     task_id,
                     subscription["id"],

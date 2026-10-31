@@ -2,6 +2,7 @@
 
 import sqlite3
 import uuid
+import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -25,7 +26,13 @@ class EpisodeEligibility:
         if (task.get("media_kind") != "tv" or task.get("state") not in PRE_TRANSFER
                 or str(task.get("completion_policy") or "").startswith("legacy_")):
             return True
-        state = self.state(int(task["tmdb_id"]), int(task["season"]), int(task["episode"]))
+        context=json.loads(task.get('delivery_context_json') or '{}')
+        if context.get('schema')==2:
+            from app.services.episode_identity.schedule import episode_air_state
+            state=episode_air_state(self.conn,context['episode_identity_id'],context['output_tmdb_id'],
+                                    context['output_season'],context['output_episode'])
+        else:
+            state = self.state(int(task["tmdb_id"]), int(task["season"]), int(task["episode"]))
         reason = None if state == AirState.DUE else state.value
         previous = task.get("episode_hold_reason")
         lease = parse_iso(task.get("lease_until"))

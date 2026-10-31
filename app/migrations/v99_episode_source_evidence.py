@@ -40,6 +40,12 @@ def apply(conn: sqlite3.Connection) -> None:
             files_json TEXT NOT NULL CHECK(json_valid(files_json)),files_sha256 TEXT NOT NULL,
             source_claim_json TEXT NOT NULL CHECK(json_valid(source_claim_json)),
             complete INTEGER NOT NULL CHECK(complete IN(0,1)),created_at TEXT NOT NULL)''',
+        '''CREATE TABLE episode_statement_target(
+            statement_id TEXT NOT NULL,claim_episode INTEGER NOT NULL,
+            episode_id TEXT NOT NULL REFERENCES episode_identity(id),
+            PRIMARY KEY(statement_id,claim_episode),
+            FOREIGN KEY(statement_id,claim_episode) REFERENCES episode_statement_resolution(statement_id,claim_episode))''',
+        'CREATE INDEX episode_statement_content ON episode_statement_target(episode_id,statement_id,claim_episode)',
         '''CREATE TABLE episode_acquisition_conflict(
             resource_id TEXT NOT NULL REFERENCES resource_item(id),episode_id TEXT NOT NULL REFERENCES episode_identity(id),
             observation_id TEXT NOT NULL REFERENCES episode_original_file_observation(id),

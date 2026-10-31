@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from app.application.pipeline_asset_delivery import deliver_pipeline_asset
+from app.application.pipeline_delivery_context import frozen_output_task
 from app.config import AppPaths
 from app.pipeline_store import PipelineStore
 
@@ -42,6 +43,7 @@ class DeliveryStage:
         self.enqueue_metadata(d.store.get_task(task["id"]), local_path)
 
     def enqueue_metadata(self, task: dict, local_path: Path) -> None:
+        task=frozen_output_task(task)
         enqueue = self.dependencies.metadata_enqueue
         tmdb_id = task.get("tmdb_id")
         if enqueue is None or not tmdb_id:

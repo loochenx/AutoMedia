@@ -72,19 +72,9 @@ def _validate(conn: sqlite3.Connection, task_id: str, payload: dict) -> tuple[st
             or saved_payload.get('dependency_sha256')!=payload.get('dependency_sha256')
             or claim.mode!='auto' and saved['confirmed_by'] not in ('user','file')):
         raise EpisodeIdentityError('identity_resolution_not_confirmed')
-    from app.contracts.episodes import AirState, schedule_state
-    snapshot=conn.execute('SELECT manifest_json FROM episode_index_snapshot WHERE id=?',(current.snapshot_id,)).fetchone()
-    if snapshot and json.loads(snapshot['manifest_json']).get('schema') == 2:
-        date=conn.execute('''SELECT p.air_date FROM episode_provider_head h JOIN episode_provider_episode p
-            ON p.snapshot_id=h.snapshot_id AND p.tmdb_id=h.tmdb_id
-            JOIN episode_external_alias a ON a.tmdb_id=p.tmdb_id AND a.season=p.season AND a.episode=p.episode
-            WHERE p.tmdb_id=? AND p.season=? AND p.episode=? AND p.state='observed'
-              AND a.state='active' AND a.tmdb_episode_id=p.provider_id AND a.episode_id=?''',
-            (*tuple(binding[k] for k in ('output_tmdb_id','output_season','output_episode')),binding['episode_id'])).fetchone()
-    else:
-        date=conn.execute('SELECT air_date FROM tmdb_episode_cache WHERE tmdb_id=? AND season=? AND episode=?',
-                          tuple(binding[k] for k in ('output_tmdb_id','output_season','output_episode'))).fetchone()
-    if schedule_state(date['air_date'] if date else None)!=AirState.DUE:
+    from app.contracts.episodes import AirState
+    from .schedule import episode_air_state
+    if episode_air_state(conn,binding['episode_id'],binding['output_tmdb_id'],binding['output_season'],binding['output_episode'])!=AirState.DUE:
         raise EpisodeIdentityError('identity_episode_not_due')
     expected=tuple(binding[k] for k in ('output_tmdb_id','output_season','output_episode'))
     if tuple(ctx.get(k) for k in ('output_tmdb_id','output_season','output_episode'))!=expected:
@@ -104,12 +94,24 @@ def attach_identity_proof(conn: sqlite3.Connection, reservation_id: str, task_id
         episode,scope,policy=_validate(conn,task_id,payload)
         reservation=conn.execute('SELECT * FROM delivery_reservation WHERE id=?',(reservation_id,)).fetchone()
         claim=conn.execute("SELECT 1 FROM delivery_reservation_claim WHERE reservation_id=? AND task_id=? AND state='active'",(reservation_id,task_id)).fetchone()
-        if not reservation or not claim or reservation['submit_attempt_count'] or reservation['phase'] not in ('reserved','bound'):
+        if not reservation or not claim:
             raise EpisodeIdentityError('identity_reservation_not_prepared')
         policy=digest([policy,reservation['version_intent']])
         previous=conn.execute('SELECT * FROM episode_reservation_binding WHERE reservation_id=?',(reservation_id,)).fetchone()
         if previous and (previous['episode_id'],previous['scope_sha256'],previous['policy_sha256'])!=(episode,scope,policy):
             raise EpisodeIdentityError('identity_reservation_frozen')
+        saved=conn.execute('SELECT proof_json FROM episode_reservation_proof WHERE reservation_id=? AND task_id=?',(reservation_id,task_id)).fetchone()
+        if reservation['submit_attempt_count'] or reservation['phase'] not in ('reserved','bound'):
+            if saved:
+                # Keep the first frozen envelope, including its original
+                # snapshot reference, when only unrelated metadata grew.
+                if json.loads(saved['proof_json']).get('dependency_sha256')!=payload['dependency_sha256']:
+                    raise EpisodeIdentityError('identity_reservation_frozen')
+                return
+            shared=(previous is not None and reservation['phase']=='completed' and conn.execute(
+                'SELECT 1 FROM delivery_transfer_submit_guard WHERE transfer_job_id=?',(reservation['transfer_job_id'],)).fetchone())
+            if not shared:
+                raise EpisodeIdentityError('identity_reservation_not_prepared')
         if not previous:
             conn.execute('INSERT INTO episode_reservation_binding VALUES(?,?,?,?)',(reservation_id,episode,scope,policy))
         from app.contracts.episode_identity import canonical_json

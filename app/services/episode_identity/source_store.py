@@ -19,12 +19,19 @@ from .store import EpisodeIdentityStore
 def original_source(conn: sqlite3.Connection, origin_id: str) -> tuple[sqlite3.Row,str] | None:
     row = conn.execute('''SELECT o.*,i.share_url,i.permanent_state FROM resource_origin o
         JOIN resource_item i ON i.id=o.resource_id WHERE o.id=? AND o.enabled=1''',(origin_id,)).fetchone()
-    if row is None or row['permanent_state']:
+    if row is None:
+        return None
+    fingerprint=original_fingerprint(dict(row))
+    return (row,fingerprint) if fingerprint is not None else None
+
+
+def original_fingerprint(row: dict, *, now: datetime | None = None) -> str | None:
+    if not row['enabled'] or row['permanent_state']:
         return None
     if row['stale_at']:
         try:
             expiry=datetime.fromisoformat(row['stale_at'].replace('Z','+00:00'))
-            if expiry.tzinfo is None or expiry <= datetime.now(timezone.utc):
+            if expiry.tzinfo is None or expiry <= (now or datetime.now(timezone.utc)):
                 return None
         except (ValueError,TypeError):
             return None
@@ -32,34 +39,78 @@ def original_source(conn: sqlite3.Connection, origin_id: str) -> tuple[sqlite3.R
     text=filename or '\n'.join(str(row[k] or '') for k in ('title','work_title'))
     fingerprint=digest([CLAIM_PARSER_VERSION,row['id'],row['resource_id'],row['share_url'],
                         row['transfer_type'],claim_text(text)])
-    return row,fingerprint
+    return fingerprint
+
+
+def binding_titles_many(conn: sqlite3.Connection,resource_ids: list[str]) -> dict[str,dict[str,list[str]]]:
+    result: dict[str,dict[str,list[str]]]={}
+    for offset in range(0,len(resource_ids),400):
+        ids=resource_ids[offset:offset+400];marks=','.join('?' for _ in ids)
+        rows=conn.execute(f'''SELECT b.resource_id,m.title,m.original_title,es.series_id FROM resource_media_binding b
+            JOIN catalog_media m ON m.id=b.media_id JOIN episode_external_series es ON es.tmdb_id=m.tmdb_id
+            WHERE b.resource_id IN({marks}) AND m.media_kind='tv' AND b.match_state IN('auto','confirmed')''',ids).fetchall()
+        for row in rows:
+            result.setdefault(row['resource_id'],{}).setdefault(row['series_id'],[]).extend(
+                str(row[k]) for k in ('title','original_title') if row[k])
+    series=list({series for works in result.values() for series in works})
+    names: dict[str,list[str]]={}
+    for offset in range(0,len(series),400):
+        ids=series[offset:offset+400];marks=','.join('?' for _ in ids)
+        for row in conn.execute(f'''SELECT e.series_id,s.title,s.original_title,s.aliases FROM subscription s
+            JOIN episode_external_series e ON e.tmdb_id=s.tmdb_id WHERE s.kind='tv' AND e.series_id IN({marks})''',ids):
+            target=names.setdefault(row['series_id'],[])
+            target.extend(str(row[k]) for k in ('title','original_title') if row[k])
+            target.extend(s.strip() for s in str(row['aliases'] or '').replace('，',',').split(',') if s.strip())
+    for works in result.values():
+        for series_id,values in works.items():values.extend(names.get(series_id,[]))
+    return result
 
 
 def binding_titles(conn: sqlite3.Connection,resource_id: str) -> dict[str,list[str]]:
-    rows=conn.execute('''SELECT m.title,m.original_title,es.series_id FROM resource_media_binding b
-        JOIN catalog_media m ON m.id=b.media_id JOIN episode_external_series es ON es.tmdb_id=m.tmdb_id
-        WHERE b.resource_id=? AND m.media_kind='tv' AND b.match_state IN('auto','confirmed')''',(resource_id,)).fetchall()
-    titles: dict[str,list[str]]={}
-    for row in rows:
-        titles.setdefault(row['series_id'],[]).extend(str(row[k]) for k in ('title','original_title') if row[k])
     # A confirmed member can be called "第二季" in the old subscription while
     # its original source names the work without that suffix. Only already
     # associated members contribute names; this never merges works by title.
-    related=conn.execute('''SELECT e.series_id,s.title,s.original_title,s.aliases FROM subscription s
-        JOIN episode_external_series e ON e.tmdb_id=s.tmdb_id WHERE s.kind='tv' AND e.series_id IN(
-          SELECT es.series_id FROM resource_media_binding b JOIN catalog_media m ON m.id=b.media_id
-          JOIN episode_external_series es ON es.tmdb_id=m.tmdb_id WHERE b.resource_id=? AND m.media_kind='tv'
-            AND b.match_state IN('auto','confirmed'))''',(resource_id,)).fetchall()
-    for row in related:
-        if row['series_id'] in titles:
-            titles[row['series_id']].extend(str(row[k]) for k in ('title','original_title') if row[k])
-            titles[row['series_id']].extend(s.strip() for s in str(row['aliases'] or '').replace('，',',').split(',') if s.strip())
-    return titles
+    return binding_titles_many(conn,[resource_id]).get(resource_id,{})
 
 
 class EpisodeSourceStore:
     def __init__(self,conn: sqlite3.Connection):
         self.conn=conn
+
+    def validate_many(self,claims: list[SourceClaim]) -> dict[SourceClaim,bool]:
+        """Validate a bounded set with batch reads, retaining each work scope."""
+        if not self.conn.in_transaction:
+            raise RuntimeError('source_statement_requires_read_snapshot')
+        if len(claims)>1000 or any(c.declaration_id is None for c in claims):
+            raise EpisodeIdentityError('source_batch_invalid')
+        statements: dict[str,sqlite3.Row]={};origins: dict[str,dict]={}
+        identifiers=list({c.declaration_id for c in claims if c.declaration_id is not None})
+        for offset in range(0,len(identifiers),400):
+            ids=identifiers[offset:offset+400];marks=','.join('?' for _ in ids)
+            statements.update((r['id'],r) for r in self.conn.execute(f'''SELECT s.* FROM episode_source_statement s
+                JOIN episode_source_statement_head h ON h.statement_id=s.id AND h.active=1 WHERE s.id IN({marks})''',ids))
+        origin_ids=list({c.origin_id for c in claims})
+        for offset in range(0,len(origin_ids),400):
+            ids=origin_ids[offset:offset+400];marks=','.join('?' for _ in ids)
+            origins.update((r['id'],dict(r)) for r in self.conn.execute(f'''SELECT o.*,i.share_url,i.permanent_state
+                FROM resource_origin o JOIN resource_item i ON i.id=o.resource_id WHERE o.id IN({marks})''',ids))
+        titles=binding_titles_many(self.conn,list({r['resource_id'] for r in origins.values()}))
+        now=datetime.now(timezone.utc)
+        fingerprints={key:original_fingerprint(row,now=now) for key,row in origins.items()}
+        result={}
+        for claim in claims:
+            assert claim.declaration_id is not None
+            row=statements.get(claim.declaration_id);origin=origins.get(claim.origin_id)
+            valid=(row is not None and origin is not None and fingerprints.get(claim.origin_id)==claim.source_sha256
+                and row['source_sha256']==claim.source_sha256 and row['series_id']==claim.series_id
+                and row['origin_id']==claim.origin_id and row['claim_season']==(claim.season if claim.season is not None else -1)
+                and bool(row['excluded'])==claim.excluded and set(claim.episodes)<=set(json.loads(row['episodes_json'])))
+            if valid:
+                assert row is not None and origin is not None
+                owners={series for series,names in titles.get(origin['resource_id'],{}).items() if names_work(row['title'],names)}
+                valid=owners=={claim.series_id}
+            result[claim]=bool(valid)
+        return result
 
     def prepare(self, origin_id: str, series_id: str) -> list[str]:
         """Bind individual original work declarations to an already bound work."""
@@ -157,6 +208,14 @@ class EpisodeSourceStore:
                 or bool(row['excluded'])!=claim.excluded or not set(claim.episodes)<=set(json.loads(row['episodes_json']))):
             raise EpisodeIdentityError('identity_source_claim_changed')
         return row
+
+    def confirmed_coordinates(self,claim: SourceClaim) -> set[int]:
+        """A withdrawn interpretation must not keep disambiguating new writes."""
+        self.frozen_statement(claim)
+        return {row['claim_episode'] for row in self.conn.execute(
+            'SELECT * FROM episode_statement_choice WHERE statement_id=?',(claim.declaration_id,))
+            if row['claim_episode'] in claim.episodes
+            and (row['mode'],row['variant_id'],row['source_tmdb_id'])==(claim.mode,claim.variant_id,claim.source_tmdb_id)}
 
     def validate(self,claim: SourceClaim) -> None:
         row=self.frozen_statement(claim)

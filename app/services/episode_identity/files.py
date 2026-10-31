@@ -123,6 +123,7 @@ def resolve_original_files(conn: sqlite3.Connection,source: SourceClaim,files: S
         value=resolver.resolve_coordinates(CoordinateQuery(source.series_id,tuple(sorted(numbers)),season))
         lookup.update({(season,m.declared_episode):(value,m) for m in value.matches})
     fallback: dict[int | None,set[int]]={}
+    confirmed=EpisodeSourceStore(conn).confirmed_coordinates(source) if source.mode!='auto' else set()
     for query in prepared:
         if query is None:
             continue
@@ -131,7 +132,7 @@ def resolve_original_files(conn: sqlite3.Connection,source: SourceClaim,files: S
         # explicit file coordinate. It cannot invent a missing season or turn
         # a differently numbered file into the caption's expected episode.
         if (entry and len(entry[1].episode_ids)>1 and source.mode!='auto' and query.season==source.season
-                and query.episodes[0] in source.episodes):
+                and query.episodes[0] in confirmed):
             fallback.setdefault(query.season,set()).add(query.episodes[0])
     for season,numbers in fallback.items():
         value=resolver.resolve_coordinates(CoordinateQuery(source.series_id,tuple(sorted(numbers)),season,
@@ -192,7 +193,8 @@ def attach_task_file_evidence(conn: sqlite3.Connection,task_id: str,observation_
     with EpisodeIdentityStore(conn).write():
         observation,source,files=_read_observation(conn,observation_id)
         task=conn.execute('SELECT * FROM pipeline_task WHERE id=?',(task_id,)).fetchone()
-        if task is None or task['state'] not in ('transferring','pending_organize') or task['delivery_hold_reason']:
+        recovery=task is not None and task['state']=='failed' and task['failure_code']=='file_identity_unconfirmed'
+        if task is None or (task['state'] not in ('transferring','pending_organize') and not recovery) or task['delivery_hold_reason']:
             raise EpisodeIdentityError('identity_task_not_active')
         context=json.loads(task['delivery_context_json'] or '{}')
         candidate=conn.execute('SELECT * FROM resource_candidate WHERE id=? AND task_id=?',(task['selected_candidate_id'],task_id)).fetchone()
@@ -231,6 +233,10 @@ def assert_task_file_evidence(conn: sqlite3.Connection,task_id: str) -> Original
         raise EpisodeIdentityError('original_file_evidence_corrupt')
     context=json.loads(row['delivery_context_json'])
     raw=dict(value['query']);raw['episodes']=tuple(raw['episodes']);query=CoordinateQuery(**raw)
+    if query.mode!='auto':
+        _,source,_=_read_observation(conn,row['observation_id'])
+        if (source.mode,source.variant_id,source.source_tmdb_id,source.season)!=(query.mode,query.variant_id,query.source_tmdb_id,query.season) or not set(query.episodes)<=EpisodeSourceStore(conn).confirmed_coordinates(source):
+            raise EpisodeIdentityError('original_file_interpretation_withdrawn')
     current=EpisodeResolver(conn).resolve_coordinates(query)
     if (current.status!=ResolutionStatus.RESOLVED or len(current.matches)!=1
             or current.matches[0].episode_ids!=(row['episode_id'],)

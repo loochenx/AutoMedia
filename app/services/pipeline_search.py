@@ -3,6 +3,7 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
+import json
 from typing import Any
 
 from app.domain import TaskState, resource_url_hash
@@ -32,7 +33,9 @@ class SearchStage:
     def candidates_and_dead_links(
         self, task: Task, subscription: Task, *, classify: bool = True
     ) -> tuple[list[Task], list[Task]]:
-        if classify:
+        context=json.loads(task.get('delivery_context_json') or '{}')
+        identity=context.get('episode_identity_id') if context.get('schema')==2 else None
+        if classify and identity is None:
             self.resources.classify_for_subscription(subscription)
         ranked = self.resources.structured_search(
             int(task["tmdb_id"]),
@@ -42,6 +45,7 @@ class SearchStage:
             subscription.get("resolution"),
             subscription.get("quality"),
             100,
+            episode_identity_id=identity,
         )
         shares = [item for item in ranked if item.get("transfer_type") == "share"]
         invalid = self.store.known_invalid_resources([item["url"] for item in shares])

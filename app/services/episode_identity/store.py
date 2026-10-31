@@ -8,7 +8,7 @@ from typing import Iterator, Sequence
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from app.contracts.episode_identity import (
-    EpisodeIdentityError, IndexEntry, NativeCoordinate, Resolution, canonical_json, digest, resolution_leaf, utc_stamp,
+    EpisodeIdentityError, IndexEntry, NativeCoordinate, Resolution, ResolutionStatus, canonical_json, digest, resolution_leaf, utc_stamp,
 )
 
 
@@ -198,6 +198,11 @@ class EpisodeIdentityStore:
                         ON CONFLICT(statement_id,claim_episode) DO UPDATE SET snapshot_id=excluded.snapshot_id,state=excluded.state,
                         confirmed_by=excluded.confirmed_by,proof_json=excluded.proof_json,proof_sha256=excluded.proof_sha256,updated_at=excluded.updated_at''',
                         (leaf.claim.declaration_id,number,leaf.snapshot_id,leaf.status.value,confirmed_by,raw,digest(leaf.payload()),utc_stamp()))
+                    self.conn.execute('DELETE FROM episode_statement_target WHERE statement_id=? AND claim_episode=?',
+                                      (leaf.claim.declaration_id,number))
+                    if leaf.status==ResolutionStatus.RESOLVED and len(leaf.targets)==1:
+                        self.conn.execute('INSERT INTO episode_statement_target VALUES(?,?,?)',
+                                          (leaf.claim.declaration_id,number,leaf.targets[0]))
                     continue
                 self.conn.execute("""INSERT INTO episode_source_resolution
                     (origin_id,series_id,claim_season,claim_episode,snapshot_id,source_sha256,confirmed_by,proof_json,proof_sha256,state,updated_at)

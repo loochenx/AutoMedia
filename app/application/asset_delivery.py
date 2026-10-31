@@ -361,6 +361,8 @@ class AssetDelivery:
         ):
             raise AssetDeliveryError("delivery_transfer_not_confirmed")
         self._validate_transfer_source(task, transfer, request.transfer_job_id)
+        from app.services.episode_identity.execution_files import validated_output_task
+        validated_output_task(self.conn,task)
         return task, transfer
 
     def prepare(self, request: DeliveryRequest, *, now: datetime | None = None) -> DeliveryIntent:
@@ -583,10 +585,12 @@ class AssetDelivery:
             intent, read.data, read.size, read.mtime_ns, signing_key, drive_ids, now,
         )
 
-    @staticmethod
-    def _identity(tasks: list[dict]) -> dict:
+    def _identity(self,tasks: list[dict]) -> dict:
+        from app.services.episode_identity.execution_files import validated_output_task
         identities = []
+        boundaries = []
         for task in tasks:
+            task=validated_output_task(self.conn,task)
             if task["media_kind"] == "movie":
                 value = {"kind": "movie", "tmdb_id": int(task["tmdb_id"]),
                          "season": None, "episode": None}
@@ -594,8 +598,15 @@ class AssetDelivery:
                 value = {"kind": "tv", "tmdb_id": int(task["tmdb_id"]),
                          "season": int(task["season"]), "episode": int(task["episode"])}
             identities.append(value)
+            context=json.loads(task.get('delivery_context_json') or '{}')
+            boundaries.append({key:context.get(key) for key in (
+                'schema','episode_identity_id','root_id','binding_version','drive_id','naming_json',
+                'cloud_root','settings_sha256','quality_policy_sha256',
+            )})
         if any(value != identities[0] for value in identities[1:]):
             raise AssetDeliveryError("delivery_identity_conflict")
+        if any(b['schema']==2 for b in boundaries) and any(boundary!=boundaries[0] for boundary in boundaries[1:]):
+            raise AssetDeliveryError('delivery_output_scope_conflict')
         return identities[0]
 
     def _advance_task(self, task: dict, target: str, stage: str,
@@ -846,6 +857,8 @@ class AssetDelivery:
                 )
                 receipt_rows.append(receipt_id)
 
+            from app.services.episode_identity.asset_binding import bind_delivered_version
+            bind_delivered_version(self.conn,version_id,tasks,receipt_rows)
             source_receipt = receipt_rows[0]
             size_intent_id = str(uuid5(NAMESPACE_URL, f"mediaauto:size:{version_id}"))
             self.conn.execute(
