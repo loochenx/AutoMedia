@@ -41,6 +41,11 @@ def _validate(conn: sqlite3.Connection, task_id: str, payload: dict) -> tuple[st
     origin=conn.execute('SELECT * FROM resource_origin WHERE id=?',(claim.origin_id,)).fetchone()
     if origin is None or origin['resource_id']!=candidate['resource_id']:
         raise EpisodeIdentityError('identity_source_changed')
+    scoped=conn.execute('SELECT task_id FROM episode_manual_source_scope WHERE origin_id=?',(claim.origin_id,)).fetchone()
+    if scoped is not None and scoped['task_id']!=task_id:
+        raise EpisodeIdentityError('identity_manual_source_scope_changed')
+    if claim.declaration_id is not None and candidate['origin_evidence_sha256']!=claim.source_sha256:
+        raise EpisodeIdentityError('identity_selected_source_changed')
     # A caller cannot turn the unchanged E99 source into an E100 proof.
     if claim.declaration_id is not None:
         from .source_store import EpisodeSourceStore

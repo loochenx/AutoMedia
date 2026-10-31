@@ -23,6 +23,10 @@ def received(bound, names=('沧元图 S02E01.mkv',), *, complete=False):
     identifier=sources.prepare(proof.claim.origin_id,proof.claim.series_id)[0]
     sources.confirm(identifier,expected_revision=1,mode='seasonal',episodes=(1,))
     proof=EpisodeResolver(conn).resolve(sources.claim(identifier,episodes=(1,)))
+    # This fixture now selects the immutable V2 statement, rather than the
+    # older mutable-origin fingerprint used by the compatibility fixture.
+    conn.execute('''UPDATE resource_candidate SET origin_evidence_sha256=?
+        WHERE id=(SELECT selected_candidate_id FROM pipeline_task WHERE id=?)''',(proof.claim.source_sha256,task['id']))
     attach_identity_proof(conn,reservation,task['id'],proof)
     conn.commit()
     service.authorize_submit(reservation,task['id'],'received-test',lease_until=datetime.now(timezone.utc)+timedelta(minutes=2))

@@ -239,6 +239,32 @@ def test_message_preview_matches_stable_identity_across_native_request_coordinat
     assert engine.store.selected_candidate(task['id'])['title']=='沧元图.S01E54.mkv'
 
 
+@pytest.mark.parametrize('changed',['selection','scope'])
+def test_submit_boundary_rechecks_manual_demand_and_the_selected_original_statement(waiting,changed):
+    from app.application.delivery_reservation import DeliveryReservationService
+    from app.contracts.delivery_reservation import ReservationRequest
+    from app.domain import resource_share_hash
+    from app.services.episode_identity.permit import attach_identity_proof
+    conn,engine,task,subscription,_=waiting;scan(waiting)
+    result=engine.commit_manual_pack(subscription['id'],URL,[{'taskId':task['id'],'fileId':'f54'}])
+    task=engine.store.get_task(task['id']);candidate=engine.store.selected_candidate(task['id'])
+    context=json.loads(task['delivery_context_json'])
+    conn.execute('BEGIN');proof=candidate_proof(conn,task,candidate);conn.rollback()
+    service=DeliveryReservationService(conn)
+    reserved=service.reserve(ReservationRequest(task['id'],context['root_id'],context['binding_version'],context['drive_id'],
+        'tv',task['tmdb_id'],task['season'],task['episode'],resource_share_hash(URL)))
+    service.bind_transfer(reserved.reservation.id,task['id'],result['transferId'])
+    conn.execute('BEGIN IMMEDIATE')
+    if changed=='selection':conn.execute("UPDATE resource_candidate SET origin_evidence_sha256='changed' WHERE id=?",(candidate['id'],))
+    else:
+        old=conn.execute("SELECT id FROM pipeline_task WHERE state='cancelled' LIMIT 1").fetchone()[0]
+        conn.execute('UPDATE episode_manual_source_scope SET task_id=? WHERE origin_id=?',(old,candidate['origin_id']))
+    with pytest.raises(EpisodeIdentityError,match='identity_selected_source_changed' if changed=='selection' else 'identity_manual_source_scope_changed'):
+        attach_identity_proof(conn,reserved.reservation.id,task['id'],proof)
+    assert not conn.execute('SELECT 1 FROM delivery_transfer_submit_guard').fetchone()
+    conn.rollback()
+
+
 def test_failed_message_batch_does_not_leave_earlier_tasks_scheduled(waiting):
     conn,engine,task,subscription,_=waiting
     link='ed2k://|file|沧元图.S01E54.mkv|54|'+'a'*32+'|/'
