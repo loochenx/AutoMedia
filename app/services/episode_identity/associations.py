@@ -45,6 +45,27 @@ def _aliases(conn: sqlite3.Connection,tmdb_id: int) -> list[dict]:
     return [dict(row) for row in rows]
 
 
+def _observed_aliases(conn: sqlite3.Connection,aliases: Sequence[dict]) -> dict[NativeCoordinate,int | None]:
+    coordinates=list({(a['tmdb_id'],a['season'],a['episode']) for a in aliases})
+    result={}
+    for offset in range(0,len(coordinates),400):
+        raw=canonical_json(coordinates[offset:offset+400])
+        for row in conn.execute('''WITH requested AS(SELECT json_extract(value,'$[0]') tmdb_id,
+            json_extract(value,'$[1]') season,json_extract(value,'$[2]') episode FROM json_each(?))
+            SELECT p.tmdb_id,p.season,p.episode,p.provider_id FROM requested r
+            JOIN episode_provider_head h ON h.tmdb_id=r.tmdb_id JOIN episode_provider_episode p
+            ON p.snapshot_id=h.snapshot_id AND p.tmdb_id=h.tmdb_id AND p.season=r.season AND p.episode=r.episode
+            WHERE p.state='observed' ''',(raw,)):
+            result[NativeCoordinate(row['tmdb_id'],row['season'],row['episode'])]=row['provider_id']
+    return result
+
+
+def _assert_observed_alias(observed: dict[NativeCoordinate,int | None],alias: dict) -> None:
+    coordinate=NativeCoordinate(alias['tmdb_id'],alias['season'],alias['episode'])
+    if coordinate not in observed or alias['tmdb_episode_id'] is not None and alias['tmdb_episode_id']!=observed[coordinate]:
+        raise EpisodeIdentityError('identity_association_alias_changed')
+
+
 def _scope_preparing(conn: sqlite3.Connection,series: str) -> None:
     conn.execute('''INSERT INTO episode_execution_scope VALUES(?,'preparing',1,NULL,?) ON CONFLICT(series_id)
         DO UPDATE SET state='preparing',revision=episode_execution_scope.revision+1,updated_at=excluded.updated_at''',(series,utc_stamp()))
@@ -124,7 +145,8 @@ def associate_series(conn: sqlite3.Connection, *, command_id: str,primary_tmdb_i
         prior=conn.execute('SELECT * FROM episode_series_association WHERE id=?',(command_id,)).fetchone()
         if prior:
             if prior['request_sha256']!=request:raise EpisodeIdentityError('identity_association_command_conflict')
-            return {'id':prior['id'],'state':prior['state'],'revision':prior['revision'],'idempotent':True}
+            return {'id':prior['id'],'state':prior['state'],'revision':prior['revision'],'idempotent':True,
+                    **json.loads(prior['applied_json']).get('tasks',{})}
         primary=conn.execute('SELECT s.* FROM episode_series s JOIN episode_external_series e ON e.series_id=s.id WHERE e.tmdb_id=?',(primary_tmdb_id,)).fetchone()
         secondary=conn.execute('SELECT s.* FROM episode_series s JOIN episode_external_series e ON e.series_id=s.id WHERE e.tmdb_id=?',(secondary_tmdb_id,)).fetchone()
         if (not primary or not secondary or primary['id']==secondary['id'] or primary['primary_tmdb_id']!=primary_tmdb_id
@@ -137,8 +159,11 @@ def associate_series(conn: sqlite3.Connection, *, command_id: str,primary_tmdb_i
             raise EpisodeIdentityError('identity_association_limit')
         aliases=_aliases(conn,secondary_tmdb_id)
         source={NativeCoordinate(r['tmdb_id'],r['season'],r['episode']):r for r in aliases}
-        targets={NativeCoordinate(r['tmdb_id'],r['season'],r['episode']):dict(r) for r in conn.execute('''SELECT a.* FROM episode_external_alias a
-            JOIN episode_external_series e ON e.tmdb_id=a.tmdb_id WHERE e.series_id=? AND a.state='active' ''',(primary['id'],))}
+        target_rows=conn.execute('''SELECT a.* FROM episode_external_alias a JOIN episode_external_series e ON e.tmdb_id=a.tmdb_id
+            WHERE e.series_id=? AND a.state='active' LIMIT ?''',(primary['id'],MAX_ASSOCIATED_EPISODES+1)).fetchall()
+        if len(target_rows)>MAX_ASSOCIATED_EPISODES:raise EpisodeIdentityError('identity_association_limit')
+        targets={NativeCoordinate(r['tmdb_id'],r['season'],r['episode']):dict(r) for r in target_rows}
+        observed=_observed_aliases(conn,[*aliases,*targets.values()])
         mapping: dict[str,str]={};used: set[str]=set();dependencies=set()
         for pair in pairs:
             left=source.get(pair.source);right=targets.get(pair.target)
@@ -147,6 +172,7 @@ def associate_series(conn: sqlite3.Connection, *, command_id: str,primary_tmdb_i
                     or not left or left['state']!='active' or not right or pair.source.tmdb_id!=secondary_tmdb_id
                     or (pair.source.season==0)!=(pair.target.season==0)):
                 raise EpisodeIdentityError('identity_episode_pair_invalid')
+            _assert_observed_alias(observed,left);_assert_observed_alias(observed,right)
             target=canonical_episode(conn,right['episode_id'])
             if left['episode_id'] in mapping or target in used:
                 raise EpisodeIdentityError('identity_non_one_to_one_pair')
@@ -159,15 +185,19 @@ def associate_series(conn: sqlite3.Connection, *, command_id: str,primary_tmdb_i
         for left in aliases:
             exact=by_provider.get(left['tmdb_episode_id'],set())
             if left['state']=='active' and len(exact)==1 and left['episode_id'] not in mapping:
+                coordinate=NativeCoordinate(left['tmdb_id'],left['season'],left['episode'])
+                if observed.get(coordinate)!=left['tmdb_episode_id']:continue
                 target=canonical_episode(conn,next(iter(exact)))
                 if target in used:raise EpisodeIdentityError('identity_non_one_to_one_pair')
                 matching=[r for r in targets.values() if r['tmdb_episode_id']==left['tmdb_episode_id'] and r['episode_id']==target]
+                if not any(observed.get(NativeCoordinate(r['tmdb_id'],r['season'],r['episode']))==left['tmdb_episode_id'] for r in matching):continue
                 if any((r['season']==0)!=(left['season']==0) for r in matching):
                     raise EpisodeIdentityError('identity_episode_pair_invalid')
                 if not any(r['tmdb_id']==primary_tmdb_id for r in matching):
                     dependencies.update(r['tmdb_id'] for r in matching)
                 mapping[left['episode_id']]=target;used.add(target)
-        identities=[dict(row) for row in conn.execute('SELECT * FROM episode_identity WHERE series_id=?',(secondary['id'],))]
+        identities=[dict(row) for row in conn.execute('SELECT * FROM episode_identity WHERE series_id=? LIMIT ?',
+            (secondary['id'],MAX_ASSOCIATED_EPISODES+1))]
         if len(identities)>MAX_ASSOCIATED_EPISODES:raise EpisodeIdentityError('identity_association_limit')
         before={'primary':dict(primary),'secondary':dict(secondary),'aliases':aliases,'identities':identities}
         if len(canonical_json(before).encode())>8*1024*1024:raise EpisodeIdentityError('identity_association_limit')
@@ -196,6 +226,8 @@ def associate_series(conn: sqlite3.Connection, *, command_id: str,primary_tmdb_i
                  'pairs':[asdict(pair) for pair in pairs],'dependsOnTmdbIds':sorted(dependencies)}
         conn.execute('UPDATE episode_series_association SET applied_json=? WHERE id=?',(canonical_json(applied),command_id))
         result=_reconcile_tasks(conn,command_id,(primary['id'],secondary['id']))
+        conn.execute('UPDATE episode_series_association SET applied_json=? WHERE id=?',
+            (canonical_json({**applied,'tasks':result}),command_id))
         store.record_event(primary['id'],'series_associated',{'associationId':command_id,'secondaryTmdbId':secondary_tmdb_id,
             'primaryTmdbId':primary_tmdb_id,'confirmedPairs':len(mapping),'tasks':result})
         return {'id':command_id,'state':'active','revision':1,'idempotent':False,**result}
@@ -205,6 +237,9 @@ def withdraw_association(conn: sqlite3.Connection,association_id: str, *, expect
     store=EpisodeIdentityStore(conn)
     with store.write():
         link=conn.execute('SELECT * FROM episode_series_association WHERE id=?',(association_id,)).fetchone()
+        if link and link['state']=='withdrawn' and link['revision']==expected_revision+1:
+            return {'id':association_id,'state':'withdrawn','revision':link['revision'],'idempotent':True,
+                    **json.loads(link['applied_json']).get('withdrawalTasks',{})}
         if not link or link['revision']!=expected_revision or link['state']!='active':
             raise EpisodeIdentityError('identity_association_revision_conflict')
         if conn.execute('''SELECT 1 FROM episode_series_association a,json_each(a.applied_json,'$.dependsOnTmdbIds') d
@@ -251,5 +286,7 @@ def withdraw_association(conn: sqlite3.Connection,association_id: str, *, expect
         _scope_preparing(conn,link['primary_series_id']);_scope_preparing(conn,link['secondary_series_id'])
         _publish_if_cached(conn,link['primary_series_id']);_publish_if_cached(conn,link['secondary_series_id'])
         result=_reconcile_tasks(conn,association_id,(link['primary_series_id'],link['secondary_series_id']))
+        conn.execute('UPDATE episode_series_association SET applied_json=? WHERE id=?',
+            (canonical_json({**applied,'withdrawalTasks':result}),association_id))
         store.record_event(link['primary_series_id'],'series_association_withdrawn',{'associationId':association_id,'tasks':result})
         return {'id':association_id,'state':'withdrawn','revision':expected_revision+1,**result}

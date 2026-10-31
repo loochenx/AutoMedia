@@ -221,6 +221,254 @@
         "title": "AssetProvenance",
         "type": "object"
       },
+      "AssociatedTMDB": {
+        "additionalProperties": false,
+        "properties": {
+          "mappedEpisodeCount": {
+            "title": "Mappedepisodecount",
+            "type": "integer"
+          },
+          "metadataComplete": {
+            "title": "Metadatacomplete",
+            "type": "boolean"
+          },
+          "metadataFetchedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadatafetchedat"
+          },
+          "metadataFresh": {
+            "title": "Metadatafresh",
+            "type": "boolean"
+          },
+          "nativeEpisodeCount": {
+            "title": "Nativeepisodecount",
+            "type": "integer"
+          },
+          "primary": {
+            "title": "Primary",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "tmdbId": {
+            "title": "Tmdbid",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tmdbId",
+          "title",
+          "primary",
+          "metadataComplete",
+          "metadataFresh",
+          "metadataFetchedAt",
+          "nativeEpisodeCount",
+          "mappedEpisodeCount"
+        ],
+        "title": "AssociatedTMDB",
+        "type": "object"
+      },
+      "AssociationAccepted": {
+        "additionalProperties": false,
+        "properties": {
+          "held": {
+            "default": 0,
+            "title": "Held",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "idempotent": {
+            "default": false,
+            "title": "Idempotent",
+            "type": "boolean"
+          },
+          "rematch": {
+            "default": 0,
+            "title": "Rematch",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "active",
+              "withdrawn"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "unchanged": {
+            "default": 0,
+            "title": "Unchanged",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "revision"
+        ],
+        "title": "AssociationAccepted",
+        "type": "object"
+      },
+      "AssociationCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmedPrimaryTmdbId": {
+            "exclusiveMinimum": 0.0,
+            "title": "Confirmedprimarytmdbid",
+            "type": "integer"
+          },
+          "expectedPrimaryRevision": {
+            "minimum": 0.0,
+            "title": "Expectedprimaryrevision",
+            "type": "integer"
+          },
+          "expectedSecondaryRevision": {
+            "minimum": 0.0,
+            "title": "Expectedsecondaryrevision",
+            "type": "integer"
+          },
+          "pairs": {
+            "items": {
+              "$ref": "#/components/schemas/AssociationEpisodePair"
+            },
+            "maxItems": 10000,
+            "title": "Pairs",
+            "type": "array"
+          },
+          "primaryTmdbId": {
+            "exclusiveMinimum": 0.0,
+            "title": "Primarytmdbid",
+            "type": "integer"
+          },
+          "secondaryTmdbId": {
+            "exclusiveMinimum": 0.0,
+            "title": "Secondarytmdbid",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "primaryTmdbId",
+          "secondaryTmdbId",
+          "confirmedPrimaryTmdbId",
+          "expectedPrimaryRevision",
+          "expectedSecondaryRevision"
+        ],
+        "title": "AssociationCommand",
+        "type": "object"
+      },
+      "AssociationCoordinate": {
+        "additionalProperties": false,
+        "properties": {
+          "episode": {
+            "exclusiveMinimum": 0.0,
+            "title": "Episode",
+            "type": "integer"
+          },
+          "season": {
+            "minimum": 0.0,
+            "title": "Season",
+            "type": "integer"
+          },
+          "tmdbId": {
+            "exclusiveMinimum": 0.0,
+            "title": "Tmdbid",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tmdbId",
+          "season",
+          "episode"
+        ],
+        "title": "AssociationCoordinate",
+        "type": "object"
+      },
+      "AssociationEpisodePair": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/AssociationCoordinate"
+          },
+          "target": {
+            "$ref": "#/components/schemas/AssociationCoordinate"
+          }
+        },
+        "required": [
+          "source",
+          "target"
+        ],
+        "title": "AssociationEpisodePair",
+        "type": "object"
+      },
+      "AssociationSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "primaryTmdbId": {
+            "title": "Primarytmdbid",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "secondaryTmdbId": {
+            "title": "Secondarytmdbid",
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "active",
+              "withdrawn"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "primaryTmdbId",
+          "secondaryTmdbId",
+          "revision",
+          "state"
+        ],
+        "title": "AssociationSummary",
+        "type": "object"
+      },
+      "AssociationWithdrawal": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "minimum": 1.0,
+            "title": "Expectedrevision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expectedRevision"
+        ],
+        "title": "AssociationWithdrawal",
+        "type": "object"
+      },
       "BatchTaskCommand": {
         "properties": {
           "taskIds": {
@@ -649,6 +897,84 @@
           "selected"
         ],
         "title": "EpisodeSourceResolution",
+        "type": "object"
+      },
+      "EpisodeWorkView": {
+        "additionalProperties": false,
+        "properties": {
+          "associations": {
+            "items": {
+              "$ref": "#/components/schemas/AssociationSummary"
+            },
+            "maxItems": 100,
+            "title": "Associations",
+            "type": "array"
+          },
+          "associationsTruncated": {
+            "default": false,
+            "title": "Associationstruncated",
+            "type": "boolean"
+          },
+          "commandsEnabled": {
+            "title": "Commandsenabled",
+            "type": "boolean"
+          },
+          "executionState": {
+            "enum": [
+              "disabled",
+              "preparing",
+              "enabled",
+              "blocked"
+            ],
+            "title": "Executionstate",
+            "type": "string"
+          },
+          "executionSupported": {
+            "title": "Executionsupported",
+            "type": "boolean"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/AssociatedTMDB"
+            },
+            "maxItems": 100,
+            "title": "Members",
+            "type": "array"
+          },
+          "primaryTmdbId": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primarytmdbid"
+          },
+          "requestedTmdbId": {
+            "title": "Requestedtmdbid",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "seriesId": {
+            "title": "Seriesid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seriesId",
+          "requestedTmdbId",
+          "primaryTmdbId",
+          "revision",
+          "executionState",
+          "executionSupported",
+          "commandsEnabled"
+        ],
+        "title": "EpisodeWorkView",
         "type": "object"
       },
       "Failure": {
@@ -6631,6 +6957,146 @@
           }
         },
         "summary": "Versions"
+      }
+    },
+    "/api/v1/episode-identities/associations/{association_id}": {
+      "put": {
+        "operationId": "associate_api_v1_episode_identities_associations__association_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "association_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Association Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssociationCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssociationAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Associate"
+      }
+    },
+    "/api/v1/episode-identities/associations/{association_id}/withdraw": {
+      "put": {
+        "operationId": "withdraw_api_v1_episode_identities_associations__association_id__withdraw_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "association_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Association Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssociationWithdrawal"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssociationAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Withdraw"
+      }
+    },
+    "/api/v1/episode-identities/{tmdb_id}": {
+      "get": {
+        "operationId": "read_api_v1_episode_identities__tmdb_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tmdb_id",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "title": "Tmdb Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EpisodeWorkView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read"
       }
     },
     "/api/v1/jobs": {

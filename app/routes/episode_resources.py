@@ -1,47 +1,27 @@
 """Read-only preview and CAS source confirmation under the management boundary."""
 from collections.abc import Callable
 import sqlite3
-import threading
-from typing import Protocol,TypeVar
+from typing import TypeVar
 
 from fastapi import APIRouter,HTTPException,Query
 from pydantic import ValidationError
 
 from app.contracts.episode_api import EpisodeResolutionAccepted,EpisodeResolutionCommand,EpisodeResolutionPage,NumberingChoice
 from app.contracts.episode_identity import EpisodeIdentityError,ExpectedEpisodeTarget,NativeCoordinate,NumberingMode
-from app.file_work import filesystem_work,READ_QUERY_PROGRESS_OPCODES
+from app.routes.identity_work import IdentityRequestServices,run_identity_work
 from app.services.episode_identity.resource_view import resource_resolution_page
 from app.services.episode_identity.source_store import EpisodeSourceStore
-
-
-class RequestDatabase(Protocol):
-    def connection(self) -> sqlite3.Connection: ...
-
-
-class EpisodeResourceServices(Protocol):
-    db_conn: RequestDatabase
 
 
 T=TypeVar('T')
 
 
-def create_router(services: EpisodeResourceServices) -> APIRouter:
+def create_router(services: IdentityRequestServices) -> APIRouter:
     router=APIRouter()
 
     async def work(operation: Callable[[sqlite3.Connection],T], *, write: bool=False) -> T:
-        def execute(own: sqlite3.Connection,stop: threading.Event) -> T:
-            own.set_progress_handler(lambda:int(stop.is_set()),READ_QUERY_PROGRESS_OPCODES)
-            if not write:own.execute('PRAGMA query_only=ON')
-            own.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
-            try:
-                result=operation(own)
-                if stop.is_set():raise InterruptedError('resource_resolution_cancelled')
-                if write:own.commit()
-                return result
-            finally:
-                own.rollback();own.set_progress_handler(None,0)
         try:
-            return await filesystem_work(services.db_conn.connection(),lambda:None,execute)
+            return await run_identity_work(services,operation,write=write)
         except KeyError:
             raise HTTPException(404,'资源不存在') from None
         except EpisodeIdentityError as exc:

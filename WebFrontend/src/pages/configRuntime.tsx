@@ -108,7 +108,9 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
       return result;
     }, "TMDB API Key 已清除"),
   });
-  if (settings.isLoading) return <Loading />;
+  // The query may finish a render before the draft effect seeds form/original.
+  // Keep that frame pending instead of briefly offering editable defaults.
+  if (settings.isLoading || (settings.data && original.current !== settings.data)) return <Loading />;
   if (settings.error) return <ErrorState error={settings.error} />;
   return (
     <>

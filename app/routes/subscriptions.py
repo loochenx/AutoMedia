@@ -65,7 +65,7 @@ def _task_episode_fields(services: Any, task: Dict[str, Any]) -> Dict[str, Any]:
     # 「一个文件也对不上」是唯一一条能靠人指认文件走出去的失败：包已经完整收在
     # 手里，缺的只是「哪一个是这一集」这个答案。
     can_confirm_file = (
-        state == "failed" and task.get("failure_code") == "file_not_matched"
+        state == "failed" and task.get("failure_code") in {"file_not_matched","file_identity_unconfirmed"}
     )
     retryable = bool(task.get("retryable")) and not (
         DeliveryReservationService.requires_manual_reconciliation(task)
@@ -804,4 +804,6 @@ def create_router(services: Any) -> APIRouter:
         except ValueError as exc:
             raise redacted_http_error(409, exc) from None
 
+    from app.routes.episode_associations import create_router as identity_router
+    router.include_router(identity_router(services))
     return router
