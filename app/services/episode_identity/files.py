@@ -71,9 +71,24 @@ def resolve_original_files(conn: sqlite3.Connection,source: SourceClaim,files: S
         JOIN episode_source_statement s ON s.id=h.statement_id WHERE h.origin_id=? AND h.active=1''',(source.origin_id,))}
     source_only=owners=={source.series_id}
     titles=[statement['title']]
-    for row in conn.execute('''SELECT m.title,m.original_title FROM catalog_media m
-        JOIN episode_external_series e ON e.tmdb_id=m.tmdb_id WHERE e.series_id=? AND m.media_kind='tv' ''',(source.series_id,)):
+    for row in conn.execute('''SELECT m.title,m.original_title,NULL aliases FROM catalog_media m
+        JOIN episode_external_series e ON e.tmdb_id=m.tmdb_id WHERE e.series_id=? AND m.media_kind='tv'
+        UNION ALL SELECT sub.title,sub.original_title,sub.aliases FROM subscription sub
+        JOIN episode_external_series e ON e.tmdb_id=sub.tmdb_id WHERE e.series_id=? AND sub.kind='tv' ''',(source.series_id,source.series_id)):
         titles.extend(row[k] for k in ('title','original_title') if row[k])
+        titles.extend(title.strip() for title in str(row['aliases'] or '').replace('，',',').split(',') if title.strip())
+    return resolve_file_coordinates(conn,source.series_id,files,titles,source_only=source_only,source=source,checkpoint=checkpoint)
+
+
+def resolve_file_coordinates(conn: sqlite3.Connection,series_id: str,files: Sequence[OriginalFileObservation],titles: Sequence[str],
+                             *, source_only: bool=False,source: SourceClaim | None=None,
+                             checkpoint: Callable[[],None]=lambda:None) -> tuple[ObservedFileMatch,...]:
+    """Interpret observed names in an explicitly selected work; never synthesize one."""
+    if not conn.in_transaction:raise RuntimeError('original_file_requires_read_snapshot')
+    if len(files)>MAX_ORIGINAL_FILES:raise EpisodeIdentityError('original_file_limit')
+    if source is not None:
+        EpisodeSourceStore(conn).frozen_statement(source)
+        if source.series_id!=series_id:raise EpisodeIdentityError('original_file_work_scope_changed')
     prepared: list[CoordinateQuery | None]=[];results=[]
     query: CoordinateQuery | None
     grouped: dict[int | None,set[int]]={}
@@ -113,17 +128,17 @@ def resolve_original_files(conn: sqlite3.Connection,source: SourceClaim,files: S
         if declaration.season is not None and seasons and declaration.season not in seasons:
             prepared.append(None);results.append(ObservedFileMatch(file,(),'conflict','original_path_season_conflict'))
             continue
-        query=CoordinateQuery(source.series_id,declaration.episodes,season)
+        query=CoordinateQuery(series_id,declaration.episodes,season)
         prepared.append(query);results.append(ObservedFileMatch(file,(),'metadata_incomplete','file_not_resolved'))
         grouped.setdefault(season,set()).update(query.episodes)
     resolver=EpisodeResolver(conn)
     lookup={}
     for season,numbers in grouped.items():
         checkpoint()
-        value=resolver.resolve_coordinates(CoordinateQuery(source.series_id,tuple(sorted(numbers)),season))
+        value=resolver.resolve_coordinates(CoordinateQuery(series_id,tuple(sorted(numbers)),season))
         lookup.update({(season,m.declared_episode):(value,m) for m in value.matches})
     fallback: dict[int | None,set[int]]={}
-    confirmed=EpisodeSourceStore(conn).confirmed_coordinates(source) if source.mode!='auto' else set()
+    confirmed=EpisodeSourceStore(conn).confirmed_coordinates(source) if source is not None and source.mode!='auto' else set()
     for query in prepared:
         if query is None:
             continue
@@ -132,11 +147,12 @@ def resolve_original_files(conn: sqlite3.Connection,source: SourceClaim,files: S
         # explicit file coordinate. It cannot invent a missing season or turn
         # a differently numbered file into the caption's expected episode.
         unresolved=entry is None or len(entry[1].episode_ids)!=1 or entry[1].output is None or entry[1].reason is not None
-        if (unresolved and source.mode!='auto' and query.season==source.season
+        if (unresolved and source is not None and source.mode!='auto' and query.season==source.season
                 and query.episodes[0] in confirmed):
             fallback.setdefault(query.season,set()).add(query.episodes[0])
     for season,numbers in fallback.items():
-        value=resolver.resolve_coordinates(CoordinateQuery(source.series_id,tuple(sorted(numbers)),season,
+        assert source is not None
+        value=resolver.resolve_coordinates(CoordinateQuery(series_id,tuple(sorted(numbers)),season,
             source.mode,source.source_tmdb_id,source.variant_id))
         lookup.update({(season,m.declared_episode):(value,m) for m in value.matches})
     for offset,query in enumerate(prepared):

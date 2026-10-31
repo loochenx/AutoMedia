@@ -1,7 +1,9 @@
 from __future__ import annotations
 from typing import Callable
 import sqlite3
-from app.services.pipeline_capabilities import PipelineJobs
+from app.transactions import repository_write
+from dataclasses import dataclass
+from typing import Protocol
 import logging
 from typing import Any, Dict, Iterable, List, Sequence
 from app.services.runtime_scheduler import next_local_cron as next_local_cron
@@ -29,6 +31,16 @@ from app.services.pipeline_matching import (
 logger = logging.getLogger("pipeline.intake")
 
 
+@dataclass(frozen=True)
+class MessageLinkFills:
+    items: list[dict]
+    identity_confirmed: bool=False
+
+
+class ShareScanQueue(Protocol):
+    def enqueue_share_scan(self,subscription_id: str,url: str,source: str) -> dict: ...
+
+
 class MessageIntake:
     def __init__(
         self,
@@ -37,7 +49,8 @@ class MessageIntake:
         subscription: Callable[[str], dict],
         movie_gap: Callable[[str], dict | None],
         pack_gaps: Callable[[str], list[dict]],
-        jobs: Callable[[], PipelineJobs | None],
+        jobs: Callable[[], ShareScanQueue | None],
+        *,checkpoint: Callable[[],None]=lambda:None,
     ):
         self.conn, self.store = conn, store
         self._subscription, self.manual_movie_gap, self.manual_pack_gaps = (
@@ -46,9 +59,10 @@ class MessageIntake:
             pack_gaps,
         )
         self._jobs = jobs
+        self.checkpoint=checkpoint
 
     @property
-    def job_center(self) -> PipelineJobs | None:
+    def job_center(self) -> ShareScanQueue | None:
         return self._jobs()
 
     def _message_link_fills(
@@ -56,7 +70,8 @@ class MessageIntake:
         subscription: Dict[str, Any],
         structure: Any,
         transfer_type: str,
-    ) -> List[Dict[str, Any]]:
+        url: str,
+    ) -> MessageLinkFills:
         """Which of this subscription's gaps one pasted link could fill.
 
         The two link families are answered with different confidence on
@@ -78,33 +93,36 @@ class MessageIntake:
         if subscription.get("kind") == "movie":
             # 一个点名了季的链接不会是这部电影。
             if structure.kind == "tv":
-                return []
+                return MessageLinkFills([])
             # 名字对不上就不补。剧集那条路上还有一次目录扫描兜底——文件名的
             # 集号对不上就自动落空；电影这条路一次外部核对都没有：确认之后直
             # 接转存，包里是什么文件就被改名成这部电影的正式名字。所以标题在
             # 这里不是提示，是闸门。读不出名字也算对不上：要补一部电影，消息
             # 里说出它叫什么不算苛求，而「不知道」正是最该停下的时候。
             if not self._title_agrees(structure, subscription):
-                return []
+                return MessageLinkFills([])
             gap = self.manual_movie_gap(subscription["id"])
-            return [gap] if gap else []
+            return MessageLinkFills([gap] if gap else [])
 
         gaps = self.manual_pack_gaps(subscription["id"])
         if not gaps:
-            return []
+            return MessageLinkFills([])
+        from app.services.episode_identity.manual_preview import message_identity_gaps
+        identity_ids,identity_gaps=message_identity_gaps(self.conn,subscription,url,transfer_type,gaps)
+        gaps=[gap for gap in gaps if gap['taskId'] not in identity_ids]
         if transfer_type == "share":
             season = int(structure.season or 0)
             if season and target_season and season != target_season:
-                return []
-            return gaps
+                return MessageLinkFills(identity_gaps)
+            return MessageLinkFills([*identity_gaps,*gaps])
         wanted = {
             (int(group.season or 0) or target_season, int(episode))
             for group in structure.coverage_groups
             for episode in group.episodes
         }
         if not wanted:
-            return []
-        return [gap for gap in gaps if (int(gap["season"]), int(gap["episode"])) in wanted]
+            return MessageLinkFills(identity_gaps,bool(identity_gaps))
+        return MessageLinkFills([*identity_gaps,*[gap for gap in gaps if (int(gap['season']),int(gap['episode'])) in wanted]],bool(identity_gaps))
 
     def preview_message_links(
         self,
@@ -130,15 +148,18 @@ class MessageIntake:
         known = self._known_resources(reference.url for reference in references)
         rows: List[Dict[str, Any]] = []
         for reference in references:
+            self.checkpoint()
             structure = self._message_link_structure(text, reference, subscriptions)
             matches = []
             for subscription in subscriptions:
+                self.checkpoint()
                 fills = self._message_link_fills(
                     subscription,
                     structure,
                     reference.transfer_type,
+                    reference.url,
                 )
-                if not fills:
+                if not fills.items:
                     continue
                 matches.append(
                     {
@@ -149,8 +170,8 @@ class MessageIntake:
                         # 每一部各自判断标题对不对得上。合成一个全局的布尔值会说
                         # 谎：一段消息同时命中两部时，另一部对得上并不能替这一部
                         # 作证——而「贴错了」恰恰是逐部发生的。
-                        "titleAgrees": self._title_agrees(structure, subscription),
-                        "fills": fills,
+                        "titleAgrees": fills.identity_confirmed or self._title_agrees(structure, subscription),
+                        "fills": fills.items,
                     }
                 )
             rows.append(
@@ -284,7 +305,9 @@ class MessageIntake:
         file is which episode.  Everything else goes through
         ``attach_manual_candidate``: task-local, forced past candidate ranking,
         and deliberately not written to the catalog -- a link chosen for one
-        episode must not be offered to episodes nobody chose it for.
+        episode must not be offered to episodes nobody chose it for. V2
+        records real source proof in a demand-scoped sidecar instead of
+        claiming that a manually selected title proved its identity.
 
         The original message comes back with the confirmation on purpose.  A
         115 share is useless without its access code, and the code was written
@@ -295,61 +318,65 @@ class MessageIntake:
         references = {
             normalize_share_url(item.url): item for item in extract_resource_references(text)
         }
-        scan_jobs: List[Dict[str, Any]] = []
-        attached: List[Dict[str, Any]] = []
-        for selection in selections:
-            url = str(selection.get("url") or "").strip()
-            subscription_id = str(selection.get("subscriptionId") or "").strip()
-            if not url or not subscription_id:
-                raise ValueError("缺少链接或订阅")
-            reference = references.get(normalize_share_url(url))
-            if reference is None:
-                raise ValueError("这条链接不在刚才那段消息里，请重新预览")
-            subscription = self._subscription(subscription_id)
-            transfer_type = reference.transfer_type
-            url = (
-                resource_url_with_access(reference.url, reference.access_code)
-                if transfer_type == "share"
-                else reference.url
-            )
-            if transfer_type == "share" and subscription.get("kind") != "movie":
-                if not self.job_center:
-                    raise ValueError("作业中心未就绪，无法扫描分享链接")
-                job = self.job_center.enqueue_share_scan(subscription_id, url, "manual")
-                scan_jobs.append(
-                    {
-                        "subscriptionId": subscription_id,
-                        "title": subscription["title"],
-                        "jobId": job["jobId"],
-                    }
+        with repository_write(self.conn):
+            scan_jobs: List[Dict[str, Any]] = []
+            attached: List[Dict[str, Any]] = []
+            for selection in selections:
+                self.checkpoint()
+                url = str(selection.get("url") or "").strip()
+                subscription_id = str(selection.get("subscriptionId") or "").strip()
+                if not url or not subscription_id:
+                    raise ValueError("缺少链接或订阅")
+                reference = references.get(normalize_share_url(url))
+                if reference is None:
+                    raise ValueError("这条链接不在刚才那段消息里，请重新预览")
+                subscription = self._subscription(subscription_id)
+                transfer_type = reference.transfer_type
+                url = (
+                    resource_url_with_access(reference.url, reference.access_code)
+                    if transfer_type == "share"
+                    else reference.url
                 )
-                continue
-            task_ids = [
-                str(item) for item in (selection.get("taskIds") or []) if str(item or "").strip()
-            ]
-            if not task_ids:
-                raise ValueError("这一条没有可以补的任务，请重新预览")
-            open_gaps = {
-                gap["taskId"]
-                for gap in (
-                    [self.manual_movie_gap(subscription_id)]
-                    if subscription.get("kind") == "movie"
-                    else self.manual_pack_gaps(subscription_id)
-                )
-                if gap
+                if transfer_type == "share" and subscription.get("kind") != "movie":
+                    if not self.job_center:
+                        raise ValueError("作业中心未就绪，无法扫描分享链接")
+                    job = self.job_center.enqueue_share_scan(subscription_id, url, "manual")
+                    scan_jobs.append(
+                        {
+                            "subscriptionId": subscription_id,
+                            "title": subscription["title"],
+                            "jobId": job["jobId"],
+                        }
+                    )
+                    continue
+                task_ids = [
+                    str(item) for item in (selection.get("taskIds") or []) if str(item or "").strip()
+                ]
+                if not task_ids:
+                    raise ValueError("这一条没有可以补的任务，请重新预览")
+                open_gaps = {
+                    gap["taskId"]
+                    for gap in (
+                        [self.manual_movie_gap(subscription_id)]
+                        if subscription.get("kind") == "movie"
+                        else self.manual_pack_gaps(subscription_id)
+                    )
+                    if gap
+                }
+                for task_id in task_ids:
+                    self.checkpoint()
+                    if task_id not in open_gaps:
+                        raise ValueError("这一集已经不在等待资源，请重新预览")
+                    self.store.attach_manual_candidate(
+                        task_id,
+                        url,
+                        subscription["title"],
+                        work_title=subscription.get("title"),
+                    )
+                    attached.append({"taskId": task_id, "subscriptionId": subscription_id})
+            self.checkpoint()
+            return {
+                "scanJobs": scan_jobs,
+                "attachedTaskCount": len(attached),
+                "attachedTasks": attached,
             }
-            for task_id in task_ids:
-                if task_id not in open_gaps:
-                    raise ValueError("这一集已经不在等待资源，请重新预览")
-                self.store.attach_manual_candidate(
-                    task_id,
-                    url,
-                    subscription["title"],
-                    work_title=subscription.get("title"),
-                )
-                attached.append({"taskId": task_id, "subscriptionId": subscription_id})
-        return {
-            "scanJobs": scan_jobs,
-            "attachedTaskCount": len(attached),
-            "attachedTasks": attached,
-        }

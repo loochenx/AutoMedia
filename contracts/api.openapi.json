@@ -3528,6 +3528,7 @@
             "items": {
               "$ref": "#/components/schemas/PackSelection"
             },
+            "maxItems": 1000,
             "title": "Selections",
             "type": "array"
           },
@@ -3559,12 +3560,15 @@
       "PackSelection": {
         "properties": {
           "fileId": {
+            "maxLength": 256,
+            "minLength": 1,
             "title": "Fileid",
             "type": "string"
           },
           "fileName": {
             "anyOf": [
               {
+                "maxLength": 4096,
                 "type": "string"
               },
               {
@@ -3574,6 +3578,8 @@
             "title": "Filename"
           },
           "taskId": {
+            "maxLength": 128,
+            "minLength": 1,
             "title": "Taskid",
             "type": "string"
           }

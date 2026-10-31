@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json
 import sqlite3
+from app.transactions import repository_write
 import uuid
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -51,7 +52,7 @@ class ResourceCatalogCoverage:
         title = str(subscription.get("title") or "").strip()
         if not title:
             raise ValueError("订阅缺少媒体标题")
-        with self.conn:
+        with repository_write(self.conn):
             self.conn.execute(
                 """INSERT INTO catalog_media
                    (id, tmdb_id, media_kind, title, original_title,
@@ -444,6 +445,12 @@ class ResourceCatalogCoverage:
             bound += 1
         return bound
 
+    def bind_work_identity(self,resource_id: str,subscription: Dict[str,Any]) -> Dict[str,Any]:
+        """Confirm work ownership without asserting any season/episode coverage."""
+        if not self.conn.execute('SELECT 1 FROM resource_item WHERE id=?',(resource_id,)).fetchone():raise KeyError(resource_id)
+        media=self.ensure_media_for_subscription(subscription)
+        return self._upsert_binding(resource_id,media['id'],'confirmed',100,'manual',{'manualWork':True},[])
+
     def bind_resource_to_media(
         self,
         resource_id: str,
@@ -723,7 +730,7 @@ class ResourceCatalogCoverage:
         if existing and existing["match_state"] == "confirmed" and match_state == "auto":
             return dict(existing)
         binding_id = existing["id"] if existing else str(uuid.uuid4())
-        with self.conn:
+        with repository_write(self.conn):
             self.conn.execute(
                 """INSERT INTO resource_media_binding
                    (id, resource_id, media_id, match_state, confidence,

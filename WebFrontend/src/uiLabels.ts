@@ -81,6 +81,7 @@ export function episodeCoordinateLabel(season: number, episode: number): string 
 
 // 手动补集的预览表：每一行说的是「这一集在这个包里是什么处境」。
 export const packRowStatusLabels: Record<string, string> = {
+  identity_review: "剧集身份待核对",
   matched: "已对上",
   season_unknown: "季号不明",
   merged: "多集合并",

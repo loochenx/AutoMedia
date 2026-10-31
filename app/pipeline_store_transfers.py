@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Callable
 import json
 import sqlite3
+from app.transactions import repository_write
 import uuid
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -122,7 +123,7 @@ class PipelineStoreTransfers:
         if not selected:
             raise ValueError("没有选择任何文件")
         now = iso()
-        with self.conn:
+        with repository_write(self.conn):
             if row is None:
                 transfer_id = str(uuid.uuid4())
                 self.conn.execute(
@@ -191,6 +192,9 @@ class PipelineStoreTransfers:
     ) -> Dict[str, Any]:
         """Point one waiting episode at a hand-pasted link and queue its receive.
 
+        V2 delegates to the identity source boundary and scopes real source
+        evidence to this demand. The behavior below remains the V1 boundary.
+
         The candidate row exists so the rest of the transfer path -- which
         reads the link, the access code and the transfer type off the selected
         candidate -- keeps working unchanged.  It is task-local: no resource
@@ -210,98 +214,106 @@ class PipelineStoreTransfers:
         这不挡任何事——候选是被指定选中的——只是不再谎称比对过。
         """
 
-        digest = resource_url_hash(url)
-        share_digest = resource_share_hash(url)
-        transfer_type = transfer_type_for_url(url)
-        row = self.conn.execute(
-            "SELECT id FROM resource_candidate WHERE task_id = ? AND url_hash = ?",
-            (task_id, digest),
-        ).fetchone()
-        candidate_id = row["id"] if row else str(uuid.uuid4())
-        task_row = self.dependencies.get_task(task_id)
-        titles = [value for value in (work_title, task_row.get("title")) if value]
-        verdict = (
-            CandidateMatcher.evaluate(
-                evidence_title,
-                titles,
-                int(task_row.get("season") or 0),
-                int(task_row.get("episode") or 0),
-                str(task_row.get("media_kind") or "tv"),
-            )
-            if evidence_title and titles
-            else {
-                "title_matched": False,
-                "season_matched": False,
-                "episode_matched": False,
-                "high_confidence": False,
-            }
-        )
-        flags = tuple(
-            int(bool(verdict[key]))
-            for key in (
-                "title_matched",
-                "season_matched",
-                "episode_matched",
-                "high_confidence",
-            )
-        )
-        now = iso()
-        with self.conn:
-            if row is None:
-                self.conn.execute(
-                    """INSERT INTO resource_candidate
-                       (id, task_id, title, url, transfer_type, url_hash,
-                        share_hash, source, title_matched, season_matched,
-                        episode_matched, high_confidence, work_title,
-                        selected, created_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, '人工链接', ?, ?, ?, ?, ?, 1, ?)""",
-                    (
-                        candidate_id,
-                        task_id,
-                        title[:200],
-                        url,
-                        transfer_type,
-                        digest,
-                        share_digest,
-                        *flags,
-                        work_title,
-                        now,
-                    ),
+        with repository_write(self.conn):
+            digest = resource_url_hash(url)
+            share_digest = resource_share_hash(url)
+            transfer_type = transfer_type_for_url(url)
+            row = self.conn.execute(
+                "SELECT id FROM resource_candidate WHERE task_id = ? AND url_hash = ?",
+                (task_id, digest),
+            ).fetchone()
+            candidate_id = row["id"] if row else str(uuid.uuid4())
+            task_row = self.dependencies.get_task(task_id)
+            if json.loads(task_row.get('delivery_context_json') or '{}').get('schema')==2:
+                from app.contracts.resources import download_link_filename
+                from app.services.episode_identity.manual_sources import attach_manual_source
+                external_name=download_link_filename(url) if transfer_type!='share' else None
+                if not external_name:raise ValueError('新身份任务的分享文件必须先通过原始目录扫描核对')
+                with repository_write(self.conn):
+                    return attach_manual_source(self.conn,task_id,url,external_name)
+            titles = [value for value in (work_title, task_row.get("title")) if value]
+            verdict = (
+                CandidateMatcher.evaluate(
+                    evidence_title,
+                    titles,
+                    int(task_row.get("season") or 0),
+                    int(task_row.get("episode") or 0),
+                    str(task_row.get("media_kind") or "tv"),
                 )
-            else:
-                self.conn.execute(
-                    """UPDATE resource_candidate
-                       SET title = ?, selected = 1, title_matched = ?,
-                           season_matched = ?, episode_matched = ?,
-                           high_confidence = ?
-                       WHERE id = ?""",
-                    (title[:200], *flags, candidate_id),
-                )
-            self.conn.execute(
-                "UPDATE resource_candidate SET selected = 0 WHERE task_id = ? AND id != ?",
-                (task_id, candidate_id),
+                if evidence_title and titles
+                else {
+                    "title_matched": False,
+                    "season_matched": False,
+                    "episode_matched": False,
+                    "high_confidence": False,
+                }
             )
-        if TaskState(task_row["state"]) == TaskState.WAITING_RESOURCE:
-            # 等待资源 cannot reach 待转存 in one step, and the intermediate
-            # state is the honest description of what just happened: a source
-            # is on the table and someone picked it.
-            self.dependencies.transition(
+            flags = tuple(
+                int(bool(verdict[key]))
+                for key in (
+                    "title_matched",
+                    "season_matched",
+                    "episode_matched",
+                    "high_confidence",
+                )
+            )
+            now = iso()
+            with repository_write(self.conn):
+                if row is None:
+                    self.conn.execute(
+                        """INSERT INTO resource_candidate
+                           (id, task_id, title, url, transfer_type, url_hash,
+                            share_hash, source, title_matched, season_matched,
+                            episode_matched, high_confidence, work_title,
+                            selected, created_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, '人工链接', ?, ?, ?, ?, ?, 1, ?)""",
+                        (
+                            candidate_id,
+                            task_id,
+                            title[:200],
+                            url,
+                            transfer_type,
+                            digest,
+                            share_digest,
+                            *flags,
+                            work_title,
+                            now,
+                        ),
+                    )
+                else:
+                    self.conn.execute(
+                        """UPDATE resource_candidate
+                           SET title = ?, selected = 1, title_matched = ?,
+                               season_matched = ?, episode_matched = ?,
+                               high_confidence = ?
+                           WHERE id = ?""",
+                        (title[:200], *flags, candidate_id),
+                    )
+                self.conn.execute(
+                    "UPDATE resource_candidate SET selected = 0 WHERE task_id = ? AND id != ?",
+                    (task_id, candidate_id),
+                )
+            if TaskState(task_row["state"]) == TaskState.WAITING_RESOURCE:
+                # 等待资源 cannot reach 待转存 in one step, and the intermediate
+                # state is the honest description of what just happened: a source
+                # is on the table and someone picked it.
+                self.dependencies.transition(
+                    task_id,
+                    TaskState.AWAITING_SELECTION,
+                    "search",
+                    "已收到手动提供的分享链接", commit=False,
+                )
+            return self.dependencies.transition(
                 task_id,
-                TaskState.AWAITING_SELECTION,
+                TaskState.PENDING_TRANSFER,
                 "search",
-                "已收到手动提供的分享链接",
+                f"手动指定分享中的文件：{title}"[:200],
+                {
+                    "selected_candidate_id": candidate_id,
+                    "forced_candidate_id": candidate_id,
+                },
+                utcnow(), commit=False,
             )
-        return self.dependencies.transition(
-            task_id,
-            TaskState.PENDING_TRANSFER,
-            "search",
-            f"手动指定分享中的文件：{title}"[:200],
-            {
-                "selected_candidate_id": candidate_id,
-                "forced_candidate_id": candidate_id,
-            },
-            utcnow(),
-        )
 
     def find_or_create_transfer(
         self,

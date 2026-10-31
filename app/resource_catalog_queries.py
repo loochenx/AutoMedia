@@ -110,6 +110,7 @@ class ResourceCatalogQueries:
                   AND binding.match_state IN ('auto', 'confirmed')
                   AND binding.confidence >= 90
                   AND item.permanent_state IS NULL AND origin.enabled = 1
+                  AND origin.provider!='manual_identity'
                   AND (binding.match_state='confirmed' OR origin.parser_version={PARSER_VERSION})
                   AND (origin.stale_at IS NULL OR origin.stale_at > ?)
                   {coverage_clause}

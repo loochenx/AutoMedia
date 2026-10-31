@@ -1,28 +1,28 @@
 from typing import Any, List
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel,Field
 
 from app.api_utils import redacted_http_error
 from app.pipeline_store import TransferAlreadySubmittedError
 
 
 class MessagePreview(BaseModel):
-    text: str
-    subscriptionIds: List[str]
+    text: str=Field(max_length=131072)
+    subscriptionIds: List[str]=Field(max_length=100)
 
 
 class MessageSelection(BaseModel):
-    url: str
-    subscriptionId: str
-    taskIds: List[str] = []
+    url: str=Field(min_length=1,max_length=8192)
+    subscriptionId: str=Field(min_length=1,max_length=128)
+    taskIds: List[str] = Field(default_factory=list,max_length=1000)
 
 
 class MessageCommit(BaseModel):
     # 原文跟着确认一起回来：访问码写在链接旁边的正文里，服务端重新读一遍就
     # 能把它补回链接上，不用为了这件事把码送进浏览器再送回来。
-    text: str
-    selections: List[MessageSelection]
+    text: str=Field(max_length=131072)
+    selections: List[MessageSelection]=Field(max_length=100)
 
 
 def create_router(services: Any) -> APIRouter:
@@ -33,7 +33,7 @@ def create_router(services: Any) -> APIRouter:
         """读一段消息，说它能补什么。只读，不碰 115，不写任何东西。"""
 
         try:
-            return services.api_pipeline.preview_message_links(
+            return await services.api_pipeline.preview_message_links_async(
                 payload.text, payload.subscriptionIds,
             )
         except KeyError:
@@ -46,7 +46,7 @@ def create_router(services: Any) -> APIRouter:
         if not payload.selections:
             raise HTTPException(400, "没有选择任何链接")
         try:
-            return services.api_pipeline.commit_message_links(
+            return await services.api_pipeline.commit_message_links_async(
                 payload.text,
                 [selection.model_dump() for selection in payload.selections],
             )

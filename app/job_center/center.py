@@ -130,6 +130,7 @@ class JobCenter:
                 resources=self.pipeline.resources,
                 subscriptions=self.pipeline.subscription_repo,
                 titles=self.pipeline.titles,
+                drive=lambda identifier:self.pipeline.drive(identifier),
             )
         )
 
@@ -1047,40 +1048,13 @@ class JobCenter:
     ) -> Dict[str, Any]:
         """Read a hand-pasted pack and work out which missing episode is which.
 
-        The scan only reads.  Nothing is received, and no resource record is
-        written -- the job exists to produce the table a person confirms, and
-        its result lives in the job's own metadata until they do.
+        The job only reads the provider. V2 retains the original listing on
+        its own connection; no receive or library file write occurs here.
         """
 
-        title = "手动补集扫描"
-        subscription = next(
-            (
-                item
-                for item in self.pipeline.subscription_repo.fetch_all(True)
-                if item["id"] == subscription_id
-            ),
-            None,
-        )
-        if subscription:
-            title = f"手动补集扫描 · {subscription['title']}"
-        return self._public(
-            self.store.enqueue(
-                module="resources",
-                kind="share_cherry_pick",
-                title=title,
-                source=source,
-                target_type="subscription",
-                target_id=subscription_id,
-                # Pasting a second link while the first is still being read is a
-                # new question, not a repeat of the old one.
-                mode=str(uuid.uuid5(uuid.NAMESPACE_URL, url)),
-                priority=10,
-                metadata={"url": url, "subscriptionId": subscription_id},
-                progress_total=None,
-                progress_unit="目录",
-                indeterminate=True,
-            )
-        )
+        from .resources_enqueue import enqueue_share_scan
+        subscription=next((item for item in self.pipeline.subscription_repo.fetch_all(True) if item['id']==subscription_id),None)
+        return enqueue_share_scan(self.store,subscription or {'id':subscription_id,'title':None},url,source)
 
     def enqueue_season_alias_probe(
         self,

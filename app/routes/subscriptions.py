@@ -244,14 +244,14 @@ class PackScan(BaseModel):
 
 
 class PackSelection(BaseModel):
-    taskId: str
-    fileId: str
-    fileName: Optional[str] = None
+    taskId: str=Field(min_length=1,max_length=128)
+    fileId: str=Field(min_length=1,max_length=256)
+    fileName: Optional[str] = Field(default=None,max_length=4096)
 
 
 class PackCommit(BaseModel):
     url: str
-    selections: List[PackSelection]
+    selections: List[PackSelection]=Field(max_length=1000)
 
 
 def create_router(services: Any) -> APIRouter:
@@ -793,7 +793,7 @@ def create_router(services: Any) -> APIRouter:
         if not item:
             raise HTTPException(404, "订阅不存在")
         try:
-            return services.api_pipeline.commit_manual_pack(
+            return await services.api_pipeline.commit_manual_pack_async(
                 subscription_id, payload.url.strip(),
                 [selection.model_dump() for selection in payload.selections],
             )
