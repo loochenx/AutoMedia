@@ -18,7 +18,7 @@ from app.domain import resource_share_hash,transfer_type_for_url
 from app.file_work import filesystem_work
 from app.pipeline_store import PipelineStore
 from .files import (
-    MAX_FILE_OBSERVATION_BYTES, attach_task_file_evidence, capture_original_files,
+    MAX_FILE_OBSERVATION_BYTES,MAX_ORIGINAL_FILES, attach_task_file_evidence, capture_original_files,
     record_acquisition_conflict, record_original_observation, resolve_original_files,
     assert_task_file_evidence,
 )
@@ -93,7 +93,18 @@ def settle_received_files(conn: sqlite3.Connection, task_id: str, *, checkpoint:
             raise EpisodeIdentityError('original_file_target_unconfirmed')
     result=json.loads(transfer['submit_result_json'] or '{}')
     # Missing legacy completeness evidence cannot become an absence proof.
-    complete=result.get('snapshotTruncated') is False
+    selected_raw=transfer['selected_file_ids_json'] or '[]'
+    if len(selected_raw.encode())>MAX_FILE_OBSERVATION_BYTES:
+        raise EpisodeIdentityError('original_file_transfer_selection_invalid')
+    try:selected_ids=json.loads(selected_raw)
+    except (ValueError,TypeError):raise EpisodeIdentityError('original_file_transfer_selection_invalid') from None
+    if (not isinstance(selected_ids,list) or len(selected_ids)>MAX_ORIGINAL_FILES
+            or any(not isinstance(value,str) or not value or len(value)>256 for value in selected_ids)):
+        raise EpisodeIdentityError('original_file_transfer_selection_invalid')
+    selected_ids=set(selected_ids)
+    # Enumerating all *received* files is not a complete observation of a
+    # resource when only a selected subset was requested from that resource.
+    complete=result.get('snapshotTruncated') is False and not selected_ids
     observation=record_original_observation(conn,source,files,stage='received',complete=complete,transfer_job_id=transfer['id'])
     checkpoint()
     if len(winners)==1:
@@ -107,10 +118,13 @@ def settle_received_files(conn: sqlite3.Connection, task_id: str, *, checkpoint:
         return True
     videos=[match for match in matches if match.reason!='not_a_video']
     absent=complete and bool(videos) and all(match.state=='resolved' and target not in match.episode_ids for match in videos)
+    contradicted=(len(selected_ids)==1 and len(videos)==1 and videos[0].state=='resolved' and target not in videos[0].episode_ids)
     if absent:
         record_acquisition_conflict(conn,observation,target,'complete_files_do_not_contain_target')
-    code='file_target_conflict' if absent else 'file_identity_unconfirmed'
-    message='原转存文件与目标剧集不符，已保留证据，未重新下载' if absent else '原转存文件尚不能唯一证明目标剧集，已暂停核对，未重新下载'
+    elif contradicted:
+        record_acquisition_conflict(conn,observation,target,'file_target_conflict',selected_file_id=videos[0].file.file_id)
+    code='file_target_conflict' if absent or contradicted else 'file_identity_unconfirmed'
+    message='原转存文件与目标剧集不符，已保留证据，未重新下载' if absent or contradicted else '原转存文件尚不能唯一证明目标剧集，已暂停核对，未重新下载'
     store.transition(task_id,TaskState.FAILED,'transfer',message,
         {'failure_stage':'transfer','failure_code':code,'failure_detail':message,'retryable':0,
          'resume_state':TaskState.PENDING_TRANSFER.value},commit=False)

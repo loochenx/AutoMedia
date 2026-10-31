@@ -16,7 +16,7 @@ from test_episode_identity_context import bound as bound, prepared_permit
 from test_pipeline_delivery_context import delivery as delivery
 
 
-def received(bound, names=('沧元图 S02E01.mkv',), *, complete=False):
+def received(bound, names=('沧元图 S02E01.mkv',), *, complete=False,selected_file_ids=()):
     conn,service,task,reservation,proof=prepared_permit(bound)
     conn.execute('BEGIN IMMEDIATE')
     sources=EpisodeSourceStore(conn)
@@ -29,6 +29,8 @@ def received(bound, names=('沧元图 S02E01.mkv',), *, complete=False):
         WHERE id=(SELECT selected_candidate_id FROM pipeline_task WHERE id=?)''',(proof.claim.source_sha256,task['id']))
     attach_identity_proof(conn,reservation,task['id'],proof)
     conn.commit()
+    if selected_file_ids:
+        with conn:conn.execute('UPDATE transfer_job SET selected_file_ids_json=? WHERE id=?',(json.dumps(selected_file_ids),service.get(reservation).transfer_job_id))
     service.authorize_submit(reservation,task['id'],'received-test',lease_until=datetime.now(timezone.utc)+timedelta(minutes=2))
     transfer=service.get(reservation).transfer_job_id
     root=json.loads(task['delivery_context_json'])['transfer_target_dir']
@@ -146,3 +148,40 @@ def test_withdrawn_interpretation_cannot_disambiguate_received_files_after_permi
     assert not asyncio.run(settle_received_files_async(conn,task['id'],lambda:None))
     assert conn.execute('SELECT count(*) FROM episode_task_file_evidence').fetchone()[0]==0
     assert conn.execute('SELECT count(*) FROM delivery_transfer_submit_guard').fetchone()[0]==1
+
+
+@pytest.mark.parametrize('selected_count',[1,2])
+def test_selected_subset_never_becomes_an_absence_proof_for_the_whole_share(bound,selected_count):
+    from app.contracts.episode_identity import IndexEntry,NativeCoordinate,utc_stamp
+    from app.services.episode_identity import EpisodeIdentityStore
+    conn,task,_,_=received(bound,('沧元图 S01E55.mkv',),complete=True,selected_file_ids=tuple(f'source-{n}' for n in range(selected_count)))
+    store=EpisodeIdentityStore(conn)
+    conn.execute('BEGIN IMMEDIATE')
+    context=json.loads(task['delivery_context_json']);ep54=context['episode_identity_id']
+    series=conn.execute('SELECT series_id FROM episode_identity WHERE id=?',(ep54,)).fetchone()[0]
+    current=conn.execute('SELECT * FROM episode_series WHERE id=?',(series,)).fetchone()
+    manifest=json.loads(conn.execute('SELECT manifest_json FROM episode_index_snapshot WHERE id=?',(current['active_snapshot_id'],)).fetchone()[0])
+    manifest['sources'][0]['expectedEpisodeCounts']={'1':2};manifest['sources'][0]['receivedEpisodeCounts']={'1':2}
+    ep55=store.register_native(NativeCoordinate(229192,1,55),tmdb_episode_id=1055)
+    store.publish(series,current['revision'],[IndexEntry('continuous',1,54,ep54),IndexEntry('continuous',1,55,ep55),
+        IndexEntry('seasonal',2,1,ep54),IndexEntry('seasonal',1,55,ep55)],manifest=manifest,fetched_at=utc_stamp())
+    conn.commit()
+    assert not asyncio.run(settle_received_files_async(conn,task['id'],lambda:None))
+    observation=conn.execute("SELECT complete FROM episode_original_file_observation WHERE stage='received'").fetchone()
+    assert observation['complete']==0
+    conflict=conn.execute('SELECT * FROM episode_acquisition_conflict').fetchone()
+    if selected_count==1:
+        assert conflict and conflict['error_code']=='file_target_conflict'
+    else:
+        assert conflict is None
+    assert conn.execute('SELECT count(*) FROM episode_task_file_evidence').fetchone()[0]==0
+    assert conn.execute('SELECT count(*) FROM delivery_transfer_submit_guard').fetchone()[0]==1
+
+
+@pytest.mark.parametrize('raw',['null','{}','"file"','[false]','[""]'])
+def test_unknown_receive_selection_scope_cannot_become_a_whole_resource_observation(bound,raw):
+    conn,task,transfer,_=received(bound)
+    with conn:conn.execute('UPDATE transfer_job SET selected_file_ids_json=? WHERE id=?',(raw,transfer))
+    with pytest.raises(EpisodeIdentityError,match='selection_invalid'):
+        asyncio.run(settle_received_files_async(conn,task['id'],lambda:None))
+    assert conn.execute('SELECT count(*) FROM episode_original_file_observation').fetchone()[0]==0
