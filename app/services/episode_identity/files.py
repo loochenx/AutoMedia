@@ -229,6 +229,8 @@ def attach_task_file_evidence(conn: sqlite3.Connection,task_id: str,observation_
         episode=context['episode_identity_id']
         if match is None or match.state!='resolved' or match.episode_ids!=(episode,):
             raise EpisodeIdentityError('original_file_target_unconfirmed')
+        if conflicting_file_identity(conn,transfer['id'],file_id,episode):
+            raise EpisodeIdentityError('original_file_identity_claim_conflict')
         payload=canonical_json(asdict(match))
         prior=conn.execute('SELECT * FROM episode_task_file_evidence WHERE task_id=?',(task_id,)).fetchone()
         if prior:
@@ -279,9 +281,23 @@ def assert_same_received_content(expected: OriginalFileObservation,current: Mapp
         raise EpisodeIdentityError('original_file_content_changed')
 
 
+def conflicting_file_identity(conn: sqlite3.Connection,transfer_job_id: str,file_id: str,episode_id: str) -> bool:
+    """An account-scoped physical file cannot become two different episodes."""
+    if not conn.in_transaction:raise RuntimeError('original_file_requires_read_snapshot')
+    from .associations import canonical_episode
+    expected=canonical_episode(conn,episode_id)
+    rows=conn.execute('''SELECT DISTINCT evidence.episode_id FROM episode_task_file_evidence evidence
+        JOIN episode_original_file_observation observation ON observation.id=evidence.observation_id
+        JOIN transfer_job previous ON previous.id=observation.transfer_job_id
+        WHERE evidence.file_id=? AND previous.drive_id=(SELECT drive_id FROM transfer_job WHERE id=?)
+        ORDER BY evidence.episode_id LIMIT 1001''',(file_id,transfer_job_id)).fetchall()
+    if len(rows)>1000:raise EpisodeIdentityError('original_file_claim_limit')
+    return any(canonical_episode(conn,row['episode_id'])!=expected for row in rows)
+
+
 def record_acquisition_conflict(conn: sqlite3.Connection,observation_id: str,episode_id: str,code: str,
                                 *, selected_file_id: str | None = None) -> None:
-    if code not in ('file_target_conflict','complete_files_do_not_contain_target'):
+    if code not in ('file_target_conflict','complete_files_do_not_contain_target','file_identity_claim_conflict'):
         raise EpisodeIdentityError('file_conflict_code_invalid')
     with EpisodeIdentityStore(conn).write():
         observation,source,files=_read_observation(conn,observation_id)
@@ -289,7 +305,13 @@ def record_acquisition_conflict(conn: sqlite3.Connection,observation_id: str,epi
             raise EpisodeIdentityError('partial_files_cannot_prove_absence')
         matches=resolve_original_files(conn,source,files)
         videos=[m for m in matches if m.reason!='not_a_video']
-        if code=='file_target_conflict':
+        if code=='file_identity_claim_conflict':
+            selected=next((m for m in videos if m.file.file_id==selected_file_id),None)
+            if (observation['stage']!='received' or selected is None or selected.state!='resolved'
+                    or selected.episode_ids!=(episode_id,) or not observation['transfer_job_id']
+                    or not conflicting_file_identity(conn,observation['transfer_job_id'],selected.file.file_id,episode_id)):
+                raise EpisodeIdentityError('file_conflict_requires_positive_evidence')
+        elif code=='file_target_conflict':
             selected=next((m for m in videos if m.file.file_id==selected_file_id),None)
             if selected is None or selected.state!='resolved' or episode_id in selected.episode_ids:
                 raise EpisodeIdentityError('file_conflict_requires_positive_evidence')

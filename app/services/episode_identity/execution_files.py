@@ -111,7 +111,14 @@ def settle_received_files(conn: sqlite3.Connection, task_id: str, *, checkpoint:
         selected=next(item for item in listed if item['id']==winners[0].file.file_id)
         if not isinstance(selected.get('pickcode'),str) or not selected['pickcode']:
             raise EpisodeIdentityError('original_file_provider_identity_missing')
-        attach_task_file_evidence(conn,task_id,observation,selected['id'])
+        try:attach_task_file_evidence(conn,task_id,observation,selected['id'])
+        except EpisodeIdentityError as exc:
+            if str(exc)!='original_file_identity_claim_conflict':raise
+            record_acquisition_conflict(conn,observation,target,'file_identity_claim_conflict',selected_file_id=selected['id'])
+            store.transition(task_id,TaskState.FAILED,'transfer','同一个云端文件已有不同剧集身份的证据，已暂停核对，未整理或重复下载',
+                {'failure_stage':'transfer','failure_code':'file_target_conflict','failure_detail':'同一个云端文件对应了不同的剧集身份，请核对原始编号证据',
+                 'retryable':0,'resume_state':TaskState.PENDING_TRANSFER.value},commit=False)
+            return False
         store.transition(task_id,TaskState.PENDING_ORGANIZE,'transfer','已用原始文件证据核对剧集身份，继续整理',
             {'cloud_file_id':selected['id'],'transferred_cloud_file_id':selected['id'],
              'pickcode':selected['pickcode'],'cloud_path':selected['path'],'attempt_count':0},commit=False)
