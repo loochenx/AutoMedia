@@ -1311,6 +1311,7 @@ class JobCenter:
             "season_alias_probe": self._season_alias_probe,
             "episode_metadata_sync": self._episode_metadata_sync,
             "episode_source_projection": self._episode_source_projection,
+            "episode_inventory_backfill": self._episode_inventory_backfill,
         }
         handler = handlers.get(job["kind"])
         if not handler:
@@ -1526,6 +1527,9 @@ class JobCenter:
 
     async def _episode_source_projection(self,job: dict) -> None:
         return await self.episode_identity_jobs.project_sources(job)
+
+    async def _episode_inventory_backfill(self, job: dict) -> None:
+        return await self.episode_identity_jobs.project_inventory(job)
 
     async def _season_alias_probe(self, job: Dict[str, Any]) -> None:
         return await self.aliases_jobs.season_alias_probe(job)

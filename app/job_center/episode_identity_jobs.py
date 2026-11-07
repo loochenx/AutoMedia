@@ -11,10 +11,11 @@ import threading
 from app.contracts.episode_identity import EpisodeIdentityError
 from app.file_work import filesystem_work
 from app.pipeline_store import iso, utcnow
+from app.services.episode_identity.inventory_backfill import InventoryBackfillPage, backfill_inventory_page
 from app.services.episode_identity.metadata import EpisodeMetadataProvider, collect_metadata
 from app.services.episode_identity.metadata_store import EpisodeMetadataStore
 from app.services.episode_identity.publication import publish_observations
-from .constants import _JobDeferred, _CancelledAtCheckpoint
+from .constants import _JobDeferred, _CancelledAtCheckpoint, _json
 from .store import JobStore
 from app.services.episode_identity.source_projection import SourceProjectionPage,project_source_page
 
@@ -68,7 +69,55 @@ class EpisodeIdentityJobs:
             result=enqueue_metadata_job(self.dependencies.jobs,row['tmdb_id'])
             identifiers.append(result['job']['id'])
         identifiers.extend(self.enqueue_source_due(current))
+        identifiers.extend(self.enqueue_inventory_due(current))
         return identifiers
+
+    def enqueue_inventory_due(self, now: datetime) -> list[str]:
+        """Follow published generations even when periodic scans are disabled."""
+        deps = self.dependencies
+        rows = deps.conn.execute('''SELECT r.id,s.id scan_id FROM asset_root r
+            JOIN asset_scan s ON s.id=r.published_scan_id AND s.root_id=r.id
+            LEFT JOIN episode_inventory_backfill b ON b.root_id=r.id
+            WHERE EXISTS (SELECT 1 FROM episode_execution_scope WHERE state IN ('preparing','enabled'))
+            AND r.health='healthy' AND s.status='published' AND s.binding_version=r.binding_version
+            AND s.base_change_seq=r.change_seq AND s.finished_at>? AND s.finished_at<=?
+            AND NOT EXISTS (SELECT 1 FROM asset_scan_issue i WHERE i.scan_id=s.id)
+            AND (b.scan_id IS NULL OR b.scan_id!=s.id OR b.completed_at IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM job_run j WHERE j.kind='episode_inventory_backfill'
+                AND j.target_type='asset_root' AND j.target_id=r.id AND (j.state IN('queued','running','waiting_retry')
+                OR j.state IN('failed','cancelled') AND j.updated_at>?
+                   AND json_extract(j.metadata_json,'$.scanId')=s.id))
+            ORDER BY s.finished_at,r.id LIMIT 5''', (iso(now-timedelta(minutes=30)), iso(now), iso(now-timedelta(minutes=10)))).fetchall()
+        return [deps.jobs.enqueue(module='system',kind='episode_inventory_backfill',title='核对库存剧集身份',
+            source='scheduled',target_type='asset_root',target_id=row['id'],mode='identity_inventory',priority=40,
+            metadata={'scanId':row['scan_id']},progress_unit='文件',indeterminate=True)['job']['id'] for row in rows]
+
+    async def project_inventory(self, job: dict) -> None:
+        deps = self.dependencies
+        scan_id = _json(job['metadata_json']).get('scanId')
+        if job.get('target_type') != 'asset_root' or not isinstance(scan_id, str):
+            raise ValueError('identity_inventory_job_invalid')
+
+        def project(own: sqlite3.Connection, stop: threading.Event) -> InventoryBackfillPage:
+            def checkpoint() -> None:
+                if stop.is_set():
+                    raise InterruptedError('identity_inventory_cancelled')
+            own.set_progress_handler(lambda: int(stop.is_set()), 10000)
+            return backfill_inventory_page(own, job['target_id'], scan_id, checkpoint=checkpoint)
+
+        try:
+            page = await filesystem_work(deps.conn, lambda: deps.checkpoint(job['id']), project)
+        except EpisodeIdentityError as exc:
+            if str(exc) != 'identity_inventory_scan_changed':
+                raise
+            deps.jobs.finish(job['id'], 'succeeded', '扫描已变化，等待核对当前扫描')
+            raise _JobDeferred from None
+        previous = _json(job['metadata_json'])
+        deps.jobs.update_metadata(job['id'], {'scanId': scan_id, 'scanned': int(previous.get('scanned', 0))+page.scanned,
+                                               'recorded': int(previous.get('recorded', 0))+page.recorded})
+        if page.remaining:
+            deps.jobs.finish(job['id'], 'waiting_retry', '已保存当前进度，继续核对下一页', next_run_at=iso(utcnow()+timedelta(seconds=1)))
+            raise _JobDeferred
 
     def enqueue_source_projection(self,series_id: str) -> str:
         result=self.dependencies.jobs.enqueue(module='resources',kind='episode_source_projection',title='核对资源剧集身份',

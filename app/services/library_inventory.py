@@ -19,12 +19,14 @@ from app.services.filesystem_catalog.projection import ObservationProjection, pr
 from app.services.filesystem_catalog.query import CatalogQuery
 from app.services.filesystem_catalog.reader import CatalogReadError, RootReader
 from app.services.filesystem_catalog.store import CatalogStateError, CatalogStore
+from app.services.episode_identity.inventory_projection import catalog_coordinates, inventory_projection, projection_enabled, projection_ready
 
 
 class InventoryUnavailable(ValueError):
     def __init__(self, code: str):
         self.code = code
-        super().__init__("本地库存暂不可用，请检查媒体目录并重新扫描")
+        super().__init__('正在核对当前库存的剧集编号，请稍后重试' if code == 'identity_inventory_backfill_pending'
+                         else '本地库存暂不可用，请检查媒体目录并重新扫描')
 
 
 def inventory_config(value: Any) -> dict:
@@ -92,8 +94,27 @@ class FilesystemLibrary(EpisodeCache):
             WHERE {where} ORDER BY path,id
         """, {"root": self.root_id, **values})]
 
-    def verified_files(self, kind: str, tmdb_id: int) -> list[dict]:
-        return self._files(kind, tmdb_id)
+    def verified_files(self, kind: str, tmdb_id: int, *, use_episode_identity: bool = False) -> list[dict]:
+        if not use_episode_identity:
+            return self._files(kind,tmdb_id)
+        with self.catalog.snapshot():
+            self.require_current()
+            projected = self._projected_files(kind,tmdb_id)
+            return projected if projected is not None else self._query_files(kind,tmdb_id)
+
+    def _projected_files(self, kind: str | None = None, tmdb_id: int | None = None,
+                         *, all_request_coordinates: bool = False) -> list[dict] | None:
+        if kind == 'movie' or not projection_enabled(self.conn, None if all_request_coordinates else tmdb_id):
+            return None
+        if not projection_ready(self.conn, self.root_id):
+            raise InventoryUnavailable('identity_inventory_backfill_pending')
+        values = {key: value for key, value in {'kind':kind, 'tmdb_id':tmdb_id}.items() if value is not None}
+        where = ' AND '.join(f'{key}=:{key}' for key in values) or '1=1'
+        source = library_source(identity_filters=('kind',) if kind else (),related_tmdb_filter=tmdb_id is not None) + inventory_projection(
+            request_coordinates=all_request_coordinates or tmdb_id is not None, filter_tmdb=tmdb_id is not None,
+        )
+        return [dict(row) for row in self.conn.execute(source + f'''SELECT * FROM inventory WHERE {where}
+            ORDER BY native_tmdb_id!=output_tmdb_id,path,id''', {'root':self.root_id, **values})]
 
     def presence_snapshot(self, poster_keys: set[tuple[str, int]]) -> tuple[dict, dict[tuple[str, int], set[tuple[int, int]]], dict[tuple[str, int], str]]:
         """Read presence and representative posters from one healthy generation."""
@@ -101,14 +122,21 @@ class FilesystemLibrary(EpisodeCache):
             state = self.require_current()
             presence: dict[tuple[str, int], set[tuple[int, int]]] = {}
             representatives: dict[tuple, dict] = {}
-            for row, data in self._presence_rows():
-                assert data.identity is not None
-                kind, tmdb, season, episode = data.identity
-                key = kind, tmdb
-                if key in poster_keys:
-                    if key not in representatives:
+            projected = self._projected_files(all_request_coordinates=True)
+            if projected is None:
+                for row, data in self._presence_rows():
+                    assert data.identity is not None
+                    kind, tmdb, season, episode = data.identity
+                    key = kind, tmdb
+                    if key in poster_keys and key not in representatives:
                         representatives[key] = self._display_row(row, data)
-                presence.setdefault(key, set()).add((season or 0, episode or 0))
+                    presence.setdefault(key, set()).add((season or 0, episode or 0))
+            else:
+                for file in projected:
+                    key = file['kind'], file['tmdb_id']
+                    if key in poster_keys and key not in representatives:
+                        representatives[key] = file
+                    presence.setdefault(key, set()).add((file['season'] or 0, file['episode'] or 0))
             posters = {(item['kind'], item['tmdb_id']):item['poster_url']
                 for item in self._media_rows(list(representatives.values()), state)}
             return state, presence, posters
@@ -169,22 +197,31 @@ class FilesystemLibrary(EpisodeCache):
 
     def _query_media(self, kind: str | None = None, tmdb_id: int | None = None) -> list[dict]:
         groups: dict[tuple, dict] = {}
-        if tmdb_id is not None:
-            for file in self._query_files(kind, tmdb_id):
-                key = file["kind"], file["tmdb_id"]
+        files = self._projected_files(kind, tmdb_id)
+        if files is None and tmdb_id is not None:
+            files = self._query_files(kind, tmdb_id)
+        if files is None:
+            for row, data in self._presence_rows():
+                assert data.identity is not None
+                media_kind, tmdb, season, episode = data.identity
+                if kind is not None and media_kind != kind:
+                    continue
+                key = media_kind, tmdb
                 if key not in groups:
-                    groups[key] = {**file, "episodes":set()}
-                if file["kind"] == "tv":
-                    groups[key]["episodes"].add((file["season"], file["episode"]))
+                    groups[key] = {**self._display_row(row, data), 'episodes':set()}
+                if media_kind == 'tv':
+                    groups[key]['episodes'].add((season, episode))
             return list(groups.values())
-        for row, data in self._presence_rows():
-            assert data.identity is not None
-            media_kind, tmdb, season, episode = data.identity
+        for file in files:
+            media_kind = file['kind']
             if kind is not None and media_kind != kind:
                 continue
+            tmdb = file.get('output_tmdb_id',file['tmdb_id'])
+            season = file.get('output_season',file['season'])
+            episode = file.get('output_episode',file['episode'])
             key = media_kind, tmdb
             if key not in groups:
-                groups[key] = {**self._display_row(row, data), "episodes":set()}
+                groups[key] = {**file, 'tmdb_id':tmdb, 'season':season, 'episode':episode, 'episodes':set()}
             if media_kind == "tv":
                 groups[key]["episodes"].add((season, episode))
         return list(groups.values())
@@ -226,7 +263,14 @@ class FilesystemLibrary(EpisodeCache):
         return list(groups.values())
 
     def media_item(self, item_id: str) -> dict | None:
-        return next((item for item in self.media() if item["id"] == item_id), None)
+        item = next((item for item in self.media() if item['id'] == item_id), None)
+        if item is not None:
+            return item
+        prefix = f'asset:{self.root_id}:tv:'
+        old_tmdb = item_id[len(prefix):] if item_id.startswith(prefix) else ''
+        if len(old_tmdb) <= 19 and old_tmdb.isascii() and old_tmdb.isdigit() and 0 < int(old_tmdb) < 2**63 and projection_enabled(self.conn,int(old_tmdb)):
+            return self.media_by_tmdb(int(old_tmdb),'tv')
+        return None
 
     def media_by_tmdb(self, tmdb_id: int, kind: str | None = None) -> dict | None:
         with self.catalog.snapshot():
@@ -235,23 +279,37 @@ class FilesystemLibrary(EpisodeCache):
             return items[0] if items else None
 
     def present_episodes(self, tmdb_id: int) -> set[tuple[int, int]]:
-        return {(row["season"], row["episode"]) for row in self._files("tv", tmdb_id)}
+        with self.catalog.snapshot():
+            self.require_current()
+            rows = self._projected_files('tv',tmdb_id)
+            return {(row['season'],row['episode']) for row in (rows if rows is not None else self._query_files('tv',tmdb_id))}
 
     def episodes_for_item(self, item: dict) -> list[dict]:
-        rows: dict[tuple, dict] = {}
-        for row in self._files("tv", item["tmdb_id"]):
-            key = (row["season"], row["episode"])
-            rows.setdefault(key, {"season": key[0], "episode": key[1],
-                "title": self._metadata(row).get("episode_title"),
-                "asset_id": row["id"], "asset_version_id": row["version_id"],
-                "path": str(Path(self.configured_path) / row["path"]), "source": "filesystem"})
-        return [rows[key] for key in sorted(rows)]
+        with self.catalog.snapshot():
+            self.require_current()
+            tmdb_id = item['tmdb_id']
+            projected = self._projected_files('tv',tmdb_id)
+            rows: dict[tuple, dict] = {}
+            for row in projected if projected is not None else self._query_files('tv',tmdb_id):
+                key = (row['season'],row['episode'])
+                rows.setdefault(key, {'season':key[0], 'episode':key[1], 'title':self._metadata(row).get('episode_title'),
+                    'asset_id':row['id'], 'asset_version_id':row['version_id'],
+                    'path':str(Path(self.configured_path) / row['path']), 'source':'filesystem'})
+            return [rows[key] for key in sorted(rows)]
 
     def latest_episode(self, tmdb_id: int) -> dict | None:
         aired = sorted(key for key in self.aired_episodes(tmdb_id) if key[0] > 0)
         present = sorted(key for key in self.present_episodes(tmdb_id) if key[0] > 0)
         keys, source = (aired, "tmdb") if aired else (present, "filesystem")
         return {"season": keys[-1][0], "episode": keys[-1][1], "source": source} if keys else None
+
+    def catalog_coordinates(self, tmdb_id: int | None = None) -> dict[tuple[int,int,int],tuple[int,int,int]]:
+        return catalog_coordinates(self.conn,tmdb_id)
+
+    def catalog_episode_cache(self, tmdb_ids: tuple[int,...]) -> list[dict]:
+        return [{**dict(row),'aired':schedule_state(row['air_date']) == AirState.DUE} for row in self.conn.execute('''
+            SELECT tmdb_id,season,episode,title,air_date FROM tmdb_episode_cache WHERE tmdb_id IN (SELECT value FROM json_each(?))
+            ORDER BY tmdb_id,season,episode''', (json.dumps(tmdb_ids),))]
 
     def media_page(self, *, query: str | None = None, kind: str | None = None,
                    library_id: str | None = None, status: str | None = None,
@@ -267,6 +325,9 @@ class FilesystemLibrary(EpisodeCache):
             present_by_id: dict[int, set] = {}
             aired_by_id: dict[int, set] = {}
             subscriptions_by_id: dict[tuple, list] = {}
+            expected_by_id: dict[int,set[tuple[int,int]]] = {}
+            coordinates = self.catalog_coordinates() if kind != 'movie' else {}
+            works = {source[0]:output[0] for source,output in coordinates.items()}
             for row in files:
                 if row["kind"] == "tv":
                     present_by_id[row["tmdb_id"]] = row["episodes"]
@@ -274,10 +335,24 @@ class FilesystemLibrary(EpisodeCache):
                 if schedule_state(row["air_date"]) == AirState.DUE:
                     aired_by_id.setdefault(row["tmdb_id"], set()).add((row["season"], row["episode"]))
             for row in self.conn.execute("SELECT * FROM subscription WHERE enabled=1 AND archived_at IS NULL"):
-                subscriptions_by_id.setdefault((row["kind"], row["tmdb_id"]), []).append(dict(row))
+                tmdb = row['tmdb_id']
+                subscriptions_by_id.setdefault((row['kind'],tmdb),[]).append(dict(row))
+                if not coordinates or row['kind'] != 'tv':
+                    continue
+                primary = works.get(tmdb,tmdb)
+                if primary != tmdb:
+                    subscriptions_by_id.setdefault(('tv',primary),[]).append(dict(row))
+                for season,episode in aired_by_id.get(tmdb,()):
+                    if (row['season'] is None or row['season'] == season) and episode >= (row['start_episode'] or 1):
+                        out_tmdb,out_season,out_episode = coordinates.get((tmdb,season,episode),(tmdb,season,episode))
+                        expected_by_id.setdefault(out_tmdb,set()).add((out_season,out_episode))
             active: dict[tuple, int] = {}
-            for row in self.conn.execute("SELECT tmdb_id,media_kind,state,episode_hold_reason FROM pipeline_task"):
-                key = (row["media_kind"], row["tmdb_id"])
+            task_fields = 'tmdb_id,media_kind,state,episode_hold_reason' + (',season,episode' if coordinates else '')
+            for row in self.conn.execute(f'SELECT {task_fields} FROM pipeline_task'):
+                tmdb = row['tmdb_id']
+                if coordinates and row['media_kind'] == 'tv':
+                    tmdb = coordinates.get((tmdb,row['season'],row['episode']),(tmdb,0,0))[0]
+                key = (row['media_kind'],tmdb)
                 active[key] = active.get(key, 0) + int(row["state"] not in FINISHED_STATE_VALUES and not row["episode_hold_reason"])
             statuses = {row["tmdb_id"]: row["status"] for row in self.conn.execute("SELECT tmdb_id,status FROM tmdb_series_status")}
             for item in items:
@@ -285,10 +360,11 @@ class FilesystemLibrary(EpisodeCache):
                 present = present_by_id.get(tmdb, set()) if item["kind"] == "tv" else set()
                 subscriptions = subscriptions_by_id.get((item["kind"], tmdb), [])
                 expected = None
-                if item["kind"] == "tv" and subscriptions:
-                    expected = {key for key in aired_by_id.get(tmdb, ()) if any(
-                        (sub["season"] is None or sub["season"] == key[0])
-                        and key[1] >= (sub["start_episode"] or 1) for sub in subscriptions)}
+                if item['kind'] == 'tv' and subscriptions:
+                    expected = expected_by_id.get(tmdb,set()) if coordinates else {
+                        key for key in aired_by_id.get(tmdb, ()) if any(
+                            (sub['season'] is None or sub['season'] == key[0])
+                            and key[1] >= (sub['start_episode'] or 1) for sub in subscriptions)}
                 airing = statuses.get(tmdb) if item["kind"] == "tv" else None
                 aired = sorted(key for key in aired_by_id.get(tmdb, ()) if key[0] > 0)
                 normal = sorted(key for key in present if key[0] > 0)

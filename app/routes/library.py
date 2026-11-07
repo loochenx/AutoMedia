@@ -27,25 +27,53 @@ def _library_context(services: Any, item: Dict[str, Any]) -> Dict[str, Any]:
         }
 
     snapshots = services.library()
-    present = snapshots.present_episodes(int(tmdb_id))
+    tmdb_id = int(tmdb_id)
+    present = snapshots.present_episodes(tmdb_id)
+    coordinates = snapshots.catalog_coordinates(tmdb_id)
+    related = tuple(sorted({source[0] for source in coordinates if source[0]!=tmdb_id}))
     subscriptions = [
         sub for sub in services.db_subscription_repo.fetch_all()
         if sub.get("kind") == "tv"
-        and int(sub.get("tmdb_id") or 0) == int(tmdb_id)
+        and int(sub.get("tmdb_id") or 0) in (tmdb_id,*related)
     ]
-    tasks = services.api_pipeline.store.tasks_for_media(int(tmdb_id))
+    store = services.api_pipeline.store
+    tasks = store.tasks_for_media(tmdb_id,related_tmdb_ids=related) if related else store.tasks_for_media(tmdb_id)
+    cached = None
+    aired_by_tmdb: dict[int,set[tuple[int,int]]] = {}
+    if related:
+        projected_tasks = []
+        for task in tasks:
+            position = (task['tmdb_id'],task['season'],task['episode'])
+            target = coordinates.get(position,position)
+            if target[0] == tmdb_id:
+                projected_tasks.append({**task,'tmdb_id':target[0],'season':target[1],'episode':target[2]})
+        tasks = projected_tasks
+        episodes: dict[tuple[int,int],dict] = {}
+        for row in snapshots.catalog_episode_cache((tmdb_id,*related)):
+            source = row['tmdb_id'],row['season'],row['episode']
+            target = coordinates.get(source,source)
+            if target[0] != tmdb_id:
+                continue
+            if row['aired']:
+                aired_by_tmdb.setdefault(source[0],set()).add(source[1:])
+            if source[0] == tmdb_id or target[1:] not in episodes:
+                episodes[target[1:]] = {**row,'season':target[1],'episode':target[2]}
+        cached = list(episodes.values())
+    elif subscriptions:
+        aired_by_tmdb[tmdb_id] = snapshots.aired_episodes(tmdb_id)
     active = [task for task in tasks if task["state"] not in FINISHED_STATE_VALUES]
     expected: Optional[set[tuple[int, int]]] = None
     if subscriptions:
         expected = set()
-        aired = snapshots.aired_episodes(int(tmdb_id))
         for sub in subscriptions:
             season = sub.get("season")
             start = max(1, int(sub.get("start_episode") or 1))
-            expected.update(
-                (s, e) for s, e in aired
-                if (season is None or s == int(season)) and e >= start
-            )
+            namespace = int(sub['tmdb_id'])
+            for s,e in aired_by_tmdb.get(namespace,()):
+                if (season is None or s == int(season)) and e >= start:
+                    target = coordinates.get((namespace,s,e),(namespace,s,e))
+                    if target[0] == tmdb_id:
+                        expected.add(target[1:])
     missing = set() if expected is None else expected - present
     latest = snapshots.latest_episode(int(tmdb_id))
     return {
@@ -63,6 +91,7 @@ def _library_context(services: Any, item: Dict[str, Any]) -> Dict[str, Any]:
         "latestEpisodeSource": latest["source"] if latest else None,
         "expected": expected,
         "tasks": tasks,
+        'cached': cached,
     }
 
 
@@ -71,7 +100,9 @@ def _episode_rows(services: Any, item: Dict[str, Any], context: Dict[str, Any]) 
     if item.get("kind") != "tv":
         return []
     present_episodes = services.library().episodes_for_item(item)
-    cached = services.library().cached_episodes(int(tmdb_id)) if tmdb_id else []
+    cached = context.get('cached')
+    if cached is None:
+        cached = services.library().cached_episodes(int(tmdb_id)) if tmdb_id else []
     by_key: Dict[tuple, Dict[str, Any]] = {}
     for episode in cached:
         key = (int(episode["season"]), int(episode["episode"]))
@@ -158,17 +189,19 @@ def create_router(services: Any) -> APIRouter:
 
     @router.get("/library/{item_id}")
     async def library_detail(item_id: str):
-        item = services.library().media_item(item_id)
-        if not item:
-            raise HTTPException(404, "媒体项目不存在")
-        context = _library_context(services, item)
-        public_context = {key: value for key, value in context.items() if key not in {"expected", "tasks"}}
-        return {
-            **to_camel(item),
-            **public_context,
-            "episodes": _episode_rows(services, item, context),
-            "prewarm": _prewarm_for_media(services, item),
-        }
+        library = services.library()
+        with library.catalog.snapshot():
+            item = library.media_item(item_id)
+            if not item:
+                raise HTTPException(404, "媒体项目不存在")
+            context = _library_context(services, item)
+            public_context = {key: value for key, value in context.items() if key not in {"expected", "tasks", "cached"}}
+            return {
+                **to_camel(item),
+                **public_context,
+                "episodes": _episode_rows(services, item, context),
+                "prewarm": _prewarm_for_media(services, item),
+            }
 
     @router.post("/library/{item_id}/prewarm")
     async def prewarm_library(item_id: str, response: Response):

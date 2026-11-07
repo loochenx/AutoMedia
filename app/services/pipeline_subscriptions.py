@@ -13,8 +13,10 @@ from app.domain import (
     series_ended,
 )
 from app.api_utils import tmdb_poster_path
+from app.application.pipeline_delivery_context import DeliveryContextError
 from app.pipeline_store import PipelineStore, iso, utcnow
 from app.services.library_inventory import LibraryInventory
+from app.services.episode_identity.inventory_projection import projection_enabled
 from app.services.pipeline_transfer import (
     TRANSFER_RECEIVE_MAX_CHECKS as TRANSFER_RECEIVE_MAX_CHECKS,
 )
@@ -164,18 +166,33 @@ class SubscriptionReconciliation:
                 "first_air_date": subscription.get("first_air_date") or first_air_date,
             }
             for key in missing:
-                _, was_created = self.store.create_task(
-                    naming_subscription, key.season, key.episode
-                )
+                try:
+                    _, was_created = self.store.create_task(naming_subscription,key.season,key.episode)
+                except DeliveryContextError as exc:
+                    if exc.code != 'episode_output_not_ready':
+                        raise
+                    continue  # Partial work coverage must not block its other episodes.
                 created += int(was_created)
         # Adoption runs after creation so a task created moments ago for an
         # episode the snapshot already holds is settled in the same pass
         # rather than surviving until the next one.
         from app.application.inventory_reconciliation import adopt_local_assets
 
-        adopted = adopt_local_assets(
-            self.conn, self.store, self.snapshots.local_reader(), subscription
-        )
+        library = self.snapshots.local_reader()
+        if subscription['kind'] == 'tv' and projection_enabled(self.conn,tmdb_id):
+            from app.file_work import filesystem_work
+            from app.services.library_inventory import FilesystemLibrary
+
+            def adopt(own, stop) -> int:
+                def checkpoint() -> None:
+                    if stop.is_set():
+                        raise InterruptedError('identity_inventory_reuse_cancelled')
+                reader = FilesystemLibrary(own,library.root_id,library.binding_version,library.configured_path)
+                return adopt_local_assets(own,PipelineStore(own),reader,subscription,checkpoint=checkpoint)
+
+            adopted = await filesystem_work(self.conn,lambda:None,adopt)
+        else:
+            adopted = adopt_local_assets(self.conn,self.store,library,subscription)
         with self.conn:
             # 整理 names the library folder from this date and looks nothing up
             # itself, so a subscription that arrived without one -- everything

@@ -114,8 +114,8 @@ class PipelineStore:
     ) -> List[Dict[str, Any]]:
         return self._lifecycle.list_tasks(state, subscription_id, limit, failure_stage)
 
-    def tasks_for_media(self, tmdb_id: int) -> List[Dict[str, Any]]:
-        return self._lifecycle.tasks_for_media(tmdb_id)
+    def tasks_for_media(self, tmdb_id: int, *, related_tmdb_ids: tuple[int,...] = ()) -> List[Dict[str, Any]]:
+        return self._lifecycle.tasks_for_media(tmdb_id,related_tmdb_ids=related_tmdb_ids)
 
     def counts(self) -> Dict[str, int]:
         return self._lifecycle.counts()

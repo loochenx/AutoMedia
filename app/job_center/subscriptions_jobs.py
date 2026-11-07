@@ -7,7 +7,7 @@ from typing import Callable, Awaitable, TYPE_CHECKING
 from app.db import SubscriptionRepo
 from app.pipeline_store import PipelineStore
 from app.resource_catalog import ResourceCatalog
-from app.services.library_inventory import LibraryInventory
+from app.services.library_inventory import InventoryUnavailable, LibraryInventory
 from app.job_center.store import JobStore
 if TYPE_CHECKING:
     pass
@@ -145,7 +145,14 @@ class SubscriptionJobs:
                 subscription_id=subscription["id"], limit=500
             )
         }
-        result = await self.dependencies.reconcile_subscription(subscription, force=force)
+        try:
+            result = await self.dependencies.reconcile_subscription(subscription, force=force)
+        except InventoryUnavailable as exc:
+            if exc.code != 'identity_inventory_backfill_pending' or int(job['attempt_count']) >= 5:
+                raise
+            self.dependencies.jobs.finish(job['id'],'waiting_retry','等待当前库存编号核对完成',
+                failure_code=exc.code,next_run_at=iso(utcnow()+timedelta(seconds=30*int(job['attempt_count']))))
+            raise _JobDeferred from None
         after = self.dependencies.task_store.list_tasks(
             subscription_id=subscription["id"], limit=500
         )

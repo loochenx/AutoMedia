@@ -26,7 +26,7 @@ LANE_KINDS = {
         "subscription_reconcile", "subscription_restart", "batch_retry", "runtime_maintenance",
         "strm_rebuild", "strm_generate", "metadata_scrape", "temp_organize",
         "temp_import_preview", "temp_import_apply", "temp_import_run",
-        "series_status", "asset_root_register", "asset_inventory_scan",
+        "series_status", "asset_root_register", "asset_inventory_scan", "episode_inventory_backfill",
         "strm_video_sizes", "strm_video_size_maintain",
     },
     "resources": {

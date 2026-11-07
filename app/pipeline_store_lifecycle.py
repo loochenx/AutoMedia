@@ -23,6 +23,7 @@ from app.pipeline_store_common import (
     _RETRY_FROM_SEARCH_CODES,
     utcnow,
     iso,
+    parse_iso,
     _task_dict,
 )
 
@@ -330,12 +331,14 @@ class PipelineStoreLifecycle:
         ).fetchall()
         return [_task_dict(row) for row in rows]
 
-    def tasks_for_media(self, tmdb_id: int) -> List[Dict[str, Any]]:
-        rows = self.conn.execute(
-            """SELECT * FROM pipeline_task WHERE tmdb_id = ? AND history_hidden_at IS NULL
-               ORDER BY updated_at DESC""",
-            (int(tmdb_id),),
-        ).fetchall()
+    def tasks_for_media(self, tmdb_id: int, *, related_tmdb_ids: tuple[int,...] = ()) -> List[Dict[str, Any]]:
+        if related_tmdb_ids:
+            rows = self.conn.execute('''SELECT * FROM pipeline_task WHERE tmdb_id IN (SELECT value FROM json_each(?))
+                AND media_kind='tv' AND history_hidden_at IS NULL ORDER BY updated_at DESC''',
+                (json.dumps([int(tmdb_id),*related_tmdb_ids]),))
+        else:
+            rows = self.conn.execute('''SELECT * FROM pipeline_task WHERE tmdb_id=? AND history_hidden_at IS NULL
+                ORDER BY updated_at DESC''', (int(tmdb_id),))
         return [_task_dict(row) for row in rows]
 
     def counts(self) -> Dict[str, int]:
@@ -593,8 +596,8 @@ class PipelineStoreLifecycle:
                 envelope = json.loads(task.get('delivery_context_json') or '{}')
             except (TypeError, ValueError):
                 return False
-            if not isinstance(envelope, dict) or envelope.get('schema') == 2:
-                return False  # V2 needs evidence by stable identity before reusing a file.
+            if not isinstance(envelope, dict):
+                return False
             if task["state"] not in {
                 "pending_search",
                 "waiting_resource",
@@ -611,7 +614,20 @@ class PipelineStoreLifecycle:
                 )
             ):
                 return False
-            row = self.conn.execute(
+            episode_id = None
+            if envelope.get('schema') == 2:
+                from app.application.pipeline_delivery_context import FrozenDeliveryContextV2
+                from app.services.episode_identity.inventory_reuse import check_reuse_policy, validate_reuse
+
+                context = FrozenDeliveryContextV2(**envelope)
+                lease = parse_iso(task.get('lease_until'))
+                if (lease is not None and lease > utcnow() or any(task.get(key) for key in (
+                    'episode_hold_reason','organizer_intent_json','organizer_proof_json','cloud_file_id','transferred_cloud_file_id',
+                )) or not check_reuse_policy(self.conn,task,context)):
+                    return False
+                validate_reuse(self.conn,task,context,proof)
+                episode_id = context.episode_identity_id
+            elif not self.conn.execute(
                 """SELECT 1 FROM media_asset a
                 JOIN asset_version v ON v.id=a.current_version_id
                 JOIN asset_root r ON r.id=a.root_id
@@ -631,8 +647,7 @@ class PipelineStoreLifecycle:
                     "season": task["season"],
                     "episode": task["episode"],
                 },
-            ).fetchone()
-            if row is None:
+            ).fetchone():
                 raise ValueError("本地资产证据已变化，请重新扫描")
             self.conn.execute(
                 """INSERT INTO local_adoption_receipt VALUES
@@ -640,6 +655,9 @@ class PipelineStoreLifecycle:
                  :binding_version,:change_seq,:verified_at)""",
                 {**proof, "verified_at": iso()},
             )
+            if episode_id is not None:
+                self.conn.execute('INSERT INTO episode_inventory_reuse VALUES(?,?,?,?)',
+                                  (task['id'],episode_id,proof['asset_version_id'],proof['binding_version']))
             self.conn.execute(
                 """UPDATE pipeline_task SET state='adopted',completed_at=?,updated_at=?,
                 lease_until=NULL,next_run_at=NULL,retryable=0 WHERE id=?""",
