@@ -427,6 +427,12 @@ class TransferStage:
             )
         reservation_decision = None
         try:
+            proof = None
+            if isinstance(delivery_context,FrozenDeliveryContextV2):
+                from app.services.episode_identity.candidates import candidate_proof
+                with self.conn:
+                    self.conn.execute('BEGIN')
+                    proof = candidate_proof(self.conn, self.store.get_task(task['id']), candidate)
             reservation_decision = DeliveryReservationService(self.conn).reserve(
                 ReservationRequest(
                     task_id=task["id"],
@@ -444,18 +450,9 @@ class TransferStage:
                     source_sha256=resource_share_hash(candidate["transfer_url"]),
                     version_intent=self._context_text(delivery_context, "version_intent")
                     or "default",
-                )
+                ),
+                identity_proof=proof,
             )
-            if isinstance(delivery_context,FrozenDeliveryContextV2):
-                from app.services.episode_identity.candidates import candidate_proof
-                from app.services.episode_identity.permit import attach_identity_proof
-                with self.conn:
-                    self.conn.execute('BEGIN IMMEDIATE')
-                    current=self.store.get_task(task['id'])
-                    selected=self.store.selected_candidate(task['id'])
-                    if selected is None:raise ValueError('identity_candidate_proof_required')
-                    proof=candidate_proof(self.conn,current,selected)
-                    attach_identity_proof(self.conn,reservation_decision.reservation.id,task['id'],proof)
         except (DeliveryReservationError, TypeError, ValueError) as exc:
             code = getattr(exc, "code", "reservation_context_invalid")
             self._fail_reserved_task(task, str(code), "转存预留校验失败，已停止自动提交")
@@ -550,7 +547,10 @@ class TransferStage:
                         )
                         action = reservation_decision.action
                     except DeliveryReservationError as exc:
-                        self._fail_reserved_task(task, exc.code, "转存提交授权失败，已停止自动提交")
+                        detail = ("同一 115 来源已有重叠的转存，请先核对原结果"
+                                  if exc.code == "identity_prior_acquisition_requires_reconciliation"
+                                  else "转存提交授权失败，已停止自动提交")
+                        self._fail_reserved_task(task, exc.code, detail)
                         return
                 if action != "submit_once":
                     if action in {"wait_owner", "wait_shared_transfer"}:
@@ -608,20 +608,26 @@ class TransferStage:
                 last_receive_checked_at=None,
                 receive_check_count=0,
             )
+            submission_url = candidate["transfer_url"]
+            file_ids = transfer.get("selected_file_ids") or None
             if reservation_decision is not None:
                 try:
-                    DeliveryReservationService(self.conn).assert_submit_active(
+                    submission = DeliveryReservationService(self.conn).assert_submit_active(
                         reservation_decision.reservation.id, task["id"]
                     )
                 except DeliveryReservationError as exc:
                     if exc.code != "reservation_task_held":
                         self._fail_reserved_task(task, exc.code, "转存提交许可已失效，未请求 115")
                     return
+                if submission is not None:
+                    submission_url = submission.url
+                    target_dir = submission.target_dir
+                    file_ids = list(submission.selected_file_ids) or None
             try:
                 result = await client.offload(
-                    candidate["transfer_url"],
+                    submission_url,
                     target_dir,
-                    file_ids=transfer.get("selected_file_ids") or None,
+                    file_ids=file_ids,
                 )
             except Pan115AccessCodeError as exc:
                 if candidate.get("origin_id"):

@@ -3,7 +3,9 @@ import asyncio
 from dataclasses import replace
 from datetime import datetime,timedelta,timezone
 import json
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
 
 import pytest
 
@@ -16,7 +18,7 @@ from test_episode_identity_context import bound as bound, prepared_permit
 from test_pipeline_delivery_context import delivery as delivery
 
 
-def received(bound, names=('沧元图 S02E01.mkv',), *, complete=False,selected_file_ids=()):
+def prepared_statement_permit(bound):
     conn,service,task,reservation,proof=prepared_permit(bound)
     conn.execute('BEGIN IMMEDIATE')
     sources=EpisodeSourceStore(conn)
@@ -29,6 +31,11 @@ def received(bound, names=('沧元图 S02E01.mkv',), *, complete=False,selected_
         WHERE id=(SELECT selected_candidate_id FROM pipeline_task WHERE id=?)''',(proof.claim.source_sha256,task['id']))
     attach_identity_proof(conn,reservation,task['id'],proof)
     conn.commit()
+    return conn,service,task,reservation
+
+
+def received(bound, names=('沧元图 S02E01.mkv',), *, complete=False,selected_file_ids=()):
+    conn,service,task,reservation=prepared_statement_permit(bound)
     if selected_file_ids:
         with conn:conn.execute('UPDATE transfer_job SET selected_file_ids_json=? WHERE id=?',(json.dumps(selected_file_ids),service.get(reservation).transfer_job_id))
     service.authorize_submit(reservation,task['id'],'received-test',lease_until=datetime.now(timezone.utc)+timedelta(minutes=2))
@@ -91,7 +98,7 @@ def test_cancel_before_settlement_rolls_back_observation_evidence_and_transition
 
 def test_consumed_proof_tampering_cannot_select_or_renew_permission(bound):
     conn,task,_,_=received(bound)
-    with conn:conn.execute("UPDATE episode_reservation_proof SET proof_sha256='tampered' WHERE task_id=?",(task['id'],))
+    with conn:conn.execute("UPDATE episode_transfer_submission SET proof_sha256='tampered' WHERE task_id=?",(task['id'],))
     with pytest.raises(EpisodeIdentityError,match='consumed_proof_invalid'):
         asyncio.run(settle_received_files_async(conn,task['id'],lambda:None))
     assert conn.execute('SELECT count(*) FROM episode_original_file_observation').fetchone()[0]==0
@@ -118,6 +125,34 @@ def test_transfer_stage_uses_identity_evidence_without_calling_legacy_file_selec
     assert conn.execute('SELECT count(*) FROM episode_task_file_evidence').fetchone()[0]==1
 
 
+@pytest.mark.parametrize('changed', [False,True])
+def test_transfer_stage_uses_frozen_provider_request_after_preflight(bound,monkeypatch,changed):
+    from app.services import episode_identity
+    monkeypatch.setattr(episode_identity,'EXECUTION_SUPPORTED',True)
+    conn,service,task,reservation=prepared_statement_permit(bound)
+    engine=bound[1]
+    engine.store.set_fields(task['id'],forced_candidate_id='identity-candidate')
+    transfer=service.get(reservation).transfer_job_id
+    with conn:conn.execute('UPDATE transfer_job SET selected_file_ids_json=? WHERE id=?',('["original"]',transfer))
+
+    async def ensure(_target):
+        if changed:
+            with conn:conn.execute('UPDATE transfer_job SET selected_file_ids_json=? WHERE id=?',('["different"]',transfer))
+        return 'incoming'
+
+    client=SimpleNamespace(ensure_dir_id=AsyncMock(side_effect=ensure),list=AsyncMock(return_value=[]),
+        offload=AsyncMock(return_value={'provider_state':'pending','provider_receive_id':'one','target_cid':'incoming'}))
+    monkeypatch.setattr(engine,'_drive',lambda drive_id: ({'id':drive_id},client))
+    asyncio.run(engine._submit_transfer(engine.store.get_task(task['id'])))
+    if changed:
+        client.offload.assert_not_awaited()
+        assert engine.store.get_task(task['id'])['failure_code']=='identity_submit_request_changed'
+    else:
+        client.offload.assert_awaited_once_with('https://115.com/s/identity-v2',
+            json.loads(task['delivery_context_json'])['transfer_target_dir'],file_ids=['original'])
+    assert conn.execute('SELECT count(*) FROM delivery_transfer_submit_guard').fetchone()[0]==1
+
+
 def test_manual_selection_can_choose_one_proven_version_without_bypassing_identity(bound):
     conn,task,_,files=received(bound,('沧元图 S02E01 1080p.mkv','沧元图 S02E01 2160p.mkv'))
     assert not asyncio.run(settle_received_files_async(conn,task['id'],lambda:None))
@@ -126,6 +161,66 @@ def test_manual_selection_can_choose_one_proven_version_without_bypassing_identi
     conn.commit()
     assert conn.execute('SELECT file_id FROM episode_task_file_evidence').fetchone()[0]==files[1]['id']
     assert conn.execute('SELECT count(*) FROM delivery_transfer_submit_guard').fetchone()[0]==1
+
+
+def test_conflict_recovery_requires_original_file_positive_proof_and_keeps_the_permit(bound,monkeypatch):
+    from app.application.delivery_reservation import DeliveryReservationService
+    from app.contracts.episode_identity import IndexEntry,NativeCoordinate,utc_stamp
+    from app.services import episode_identity
+    from app.services.episode_identity import EpisodeIdentityStore
+
+    monkeypatch.setattr(episode_identity,'EXECUTION_SUPPORTED',True)
+    conn,task,transfer,files=received(bound,('沧元图 S03E08.mkv',),complete=True)
+    engine=bound[1]
+    target=bound[-2]
+    identities=EpisodeIdentityStore(conn)
+    series=conn.execute('SELECT series_id FROM episode_identity WHERE id=?',(target,)).fetchone()[0]
+    with conn:
+        conn.execute('BEGIN IMMEDIATE')
+        other=identities.register_native(NativeCoordinate(229192,1,55),tmdb_episode_id=1055)
+
+    def publish(s03_target):
+        with conn:
+            conn.execute('BEGIN IMMEDIATE')
+            head=conn.execute('''SELECT * FROM episode_index_snapshot
+                WHERE id=(SELECT active_snapshot_id FROM episode_series WHERE id=?)''',(series,)).fetchone()
+            manifest=json.loads(head['manifest_json'])
+            manifest['sources'][0]['expectedEpisodeCounts']['1']=2
+            manifest['sources'][0]['receivedEpisodeCounts']['1']=2
+            other_slot=IndexEntry('seasonal',1,55,other) if s03_target==target else IndexEntry('seasonal',2,1,target)
+            identities.publish(series,head['revision'],[IndexEntry('continuous',1,54,target),IndexEntry('continuous',1,55,other),
+                other_slot,IndexEntry('seasonal',3,8,s03_target)],
+                manifest=manifest,fetched_at=utc_stamp())
+
+    publish(other)
+    assert not asyncio.run(settle_received_files_async(conn,task['id'],lambda:None))
+    original=conn.execute('SELECT * FROM episode_acquisition_conflict').fetchone()
+    assert original['state']=='open'
+    reservation=engine.store.get_task(task['id'])['delivery_reservation_id']
+    service=DeliveryReservationService(conn)
+    service.record_outcome(reservation,transfer,str(uuid4()),'completed')
+    with conn:conn.execute('UPDATE delivery_reservation SET lease_until=NULL WHERE id=?',(reservation,))
+    remote=SimpleNamespace(list=AsyncMock(return_value=[SimpleNamespace(**files[0],is_directory=False)]),offload=AsyncMock())
+    monkeypatch.setattr(engine,'_drive',lambda drive_id: ({'id':drive_id},remote))
+    recovery=engine.transfer_recovery
+    assert recovery.review(task['id']).status=='choose_file'
+    with pytest.raises(EpisodeIdentityError,match='original_file_target_unconfirmed'):
+        asyncio.run(recovery.confirm(task['id'],files[0]['id']))
+    assert conn.execute('SELECT count(*) FROM completed_transfer_recovery').fetchone()[0]==0
+
+    publish(target)
+    review=recovery.review(task['id'])
+    assert review.status=='ready'
+    result=asyncio.run(recovery.confirm(task['id'],files[0]['id'],task_version=review.task_version,
+                                       transfer_version=review.transfer_version))
+    assert result['state']=='pending_organize'
+    conflict=conn.execute('SELECT * FROM episode_acquisition_conflict').fetchone()
+    assert (conflict['state'],conflict['revision'],conflict['observation_id'])==('resolved',original['revision']+1,original['observation_id'])
+    audit=json.loads(conn.execute("SELECT detail_json FROM episode_identity_event WHERE kind='acquisition_conflict_resolved'").fetchone()[0])
+    assert audit['previousObservationId']==original['observation_id']
+    assert audit['confirmedObservationId']!=original['observation_id']
+    assert conn.execute('SELECT count(*) FROM delivery_transfer_submit_guard').fetchone()[0]==1
+    remote.offload.assert_not_awaited()
 
 
 def test_withdrawn_interpretation_cannot_disambiguate_received_files_after_permission(bound):

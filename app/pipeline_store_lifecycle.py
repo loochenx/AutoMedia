@@ -4,6 +4,7 @@ from typing import Callable, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from app.application.pipeline_delivery_context import FrozenDeliveryContext
+import json
 import sqlite3
 import uuid
 from contextlib import nullcontext,contextmanager
@@ -588,6 +589,12 @@ class PipelineStoreLifecycle:
         with self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
             task = self.get_task(proof["task_id"])
+            try:
+                envelope = json.loads(task.get('delivery_context_json') or '{}')
+            except (TypeError, ValueError):
+                return False
+            if not isinstance(envelope, dict) or envelope.get('schema') == 2:
+                return False  # V2 needs evidence by stable identity before reusing a file.
             if task["state"] not in {
                 "pending_search",
                 "waiting_resource",

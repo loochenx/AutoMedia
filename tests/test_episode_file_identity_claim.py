@@ -1,6 +1,9 @@
 """Contradictory source numbering cannot assign one cloud file to two episodes."""
 import asyncio
 import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
 
 from app.application.delivery_reservation import DeliveryReservationService
 from app.application.pipeline_delivery_context import freeze_episode_context
@@ -19,8 +22,9 @@ from test_episode_identity_context import bound as bound
 from test_pipeline_delivery_context import delivery as delivery
 
 
-def test_conflicting_manual_source_interpretations_stop_before_a_second_file_binding(bound):
-    conn,first,transfer,files=received(bound)
+@pytest.mark.parametrize('shared', [True, False])
+def test_conflicting_manual_source_interpretations_stop_before_a_second_file_binding(bound, shared):
+    conn,first,transfer,files=received(bound, complete=True)
     engine=bound[1];identities=EpisodeIdentityStore(conn)
     ep54=json.loads(first['delivery_context_json'])['episode_identity_id']
     conn.execute('BEGIN IMMEDIATE')
@@ -43,7 +47,7 @@ def test_conflicting_manual_source_interpretations_stop_before_a_second_file_bin
     identities.bind_task(second['id'],ep1,snapshot)
     conn.execute("UPDATE pipeline_task SET delivery_context_json=?,state='pending_transfer' WHERE id=?",(v2.serialize(),second['id']))
     conn.commit()
-    url=engine.store.get_transfer(transfer)['url']
+    url=engine.store.get_transfer(transfer)['url'] if shared else 'https://115.com/s/identity-v2-other'
     catalog=ResourceCatalog(conn)
     resource,origin=catalog.ingest('telegram','沧元图 S02E01',url,source_key='second-numbering-interpretation')
     catalog.bind_work_identity(resource,primary)
@@ -61,10 +65,17 @@ def test_conflicting_manual_source_interpretations_stop_before_a_second_file_bin
     reservation=service.reserve(ReservationRequest(second['id'],v2.root_id,v2.binding_version,v2.drive_id,
         'tv',229192,1,1,resource_share_hash(url))).reservation.id
     conn.execute('BEGIN IMMEDIATE');attach_identity_proof(conn,reservation,second['id'],proof);conn.commit()
-    with conn:
-        conn.execute('INSERT INTO transfer_job_task VALUES(?,?)',(transfer,second['id']))
-        conn.execute("UPDATE pipeline_task SET transfer_job_id=?,state='transferring' WHERE id=?",(transfer,second['id']))
-    service.bind_transfer(reservation,second['id'],transfer)
+    if shared:
+        with conn:
+            conn.execute('INSERT INTO transfer_job_task VALUES(?,?)',(transfer,second['id']))
+            conn.execute("UPDATE pipeline_task SET transfer_job_id=?,state='transferring' WHERE id=?",(transfer,second['id']))
+        service.bind_transfer(reservation,second['id'],transfer)
+    else:
+        other=engine.store.find_or_create_transfer(second['id'],url,v2.drive_id,v2.transfer_target_dir)
+        with conn:conn.execute('UPDATE resource_candidate SET selected=1 WHERE task_id=?',(second['id'],))
+        service.bind_transfer(reservation,second['id'],other['id'])
+        service.authorize_submit(reservation,second['id'],'second-worker',lease_until=datetime.now(timezone.utc)+timedelta(minutes=2))
+        engine.store.update_transfer(other['id'],state='completed',receive_phase='completed',discovered_files=files)
 
     assert not asyncio.run(settle_received_files_async(conn,second['id'],lambda:None))
     stopped=engine.store.get_task(second['id'])
@@ -72,8 +83,12 @@ def test_conflicting_manual_source_interpretations_stop_before_a_second_file_bin
     assert tuple(conn.execute('SELECT * FROM episode_task_file_evidence WHERE task_id=?',(first['id'],)).fetchone())==first_evidence
     assert conn.execute('SELECT count(*) FROM episode_task_file_evidence').fetchone()[0]==1
     conflict=conn.execute('SELECT error_code,episode_id FROM episode_acquisition_conflict').fetchone()
-    assert tuple(conflict)==('file_identity_claim_conflict',ep1)
-    assert conn.execute('SELECT count(*) FROM delivery_transfer_submit_guard').fetchone()[0]==1
+    assert tuple(conflict)==('complete_files_do_not_contain_target' if shared else 'file_identity_claim_conflict',ep1)
+    assert conn.execute('SELECT count(*) FROM delivery_transfer_submit_guard').fetchone()[0]==(1 if shared else 2)
+    if shared:
+        observation=conn.execute('''SELECT o.source_claim_json FROM episode_acquisition_conflict c
+            JOIN episode_original_file_observation o ON o.id=c.observation_id''').fetchone()[0]
+        assert json.loads(observation)['origin_id']!=origin
     conn.execute('BEGIN')
     assert not conflicting_file_identity(conn,transfer,files[0]['id'],ep54)
     plan=conn.execute('EXPLAIN QUERY PLAN SELECT * FROM episode_task_file_evidence WHERE file_id=?',(files[0]['id'],)).fetchall()

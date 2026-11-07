@@ -211,12 +211,12 @@ def attach_task_file_evidence(conn: sqlite3.Connection,task_id: str,observation_
     with EpisodeIdentityStore(conn).write():
         observation,source,files=_read_observation(conn,observation_id)
         task=conn.execute('SELECT * FROM pipeline_task WHERE id=?',(task_id,)).fetchone()
-        recovery=task is not None and task['state']=='failed' and task['failure_code']=='file_identity_unconfirmed'
+        recovery=(task is not None and task['state']=='failed'
+                  and task['failure_code'] in ('file_identity_unconfirmed','file_target_conflict'))
         if task is None or (task['state'] not in ('transferring','pending_organize') and not recovery) or task['delivery_hold_reason']:
             raise EpisodeIdentityError('identity_task_not_active')
         context=json.loads(task['delivery_context_json'] or '{}')
-        candidate=conn.execute('SELECT * FROM resource_candidate WHERE id=? AND task_id=?',(task['selected_candidate_id'],task_id)).fetchone()
-        if (context.get('schema')!=2 or not candidate or candidate['resource_id']!=observation['resource_id']
+        if (context.get('schema')!=2
                 or observation['stage']!='received' or observation['transfer_job_id']!=task['transfer_job_id']):
             raise EpisodeIdentityError('original_file_transfer_scope_changed')
         transfer=conn.execute('''SELECT t.* FROM transfer_job t JOIN delivery_transfer_submit_guard g ON g.transfer_job_id=t.id
@@ -225,6 +225,10 @@ def attach_task_file_evidence(conn: sqlite3.Connection,task_id: str,observation_
         if (transfer is None or claim is None or transfer['drive_id']!=context['drive_id']
                 or transfer['target_dir']!=context['transfer_target_dir']):
             raise EpisodeIdentityError('original_file_transfer_scope_changed')
+        from .submission import received_submission
+        actual_source,_=received_submission(conn,transfer)
+        if actual_source!=source:
+            raise EpisodeIdentityError('identity_consumed_source_changed')
         match=next((m for m in resolve_original_files(conn,source,files) if m.file.file_id==file_id),None)
         episode=context['episode_identity_id']
         if match is None or match.state!='resolved' or match.episode_ids!=(episode,):

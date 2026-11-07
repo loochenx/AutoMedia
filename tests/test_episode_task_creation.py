@@ -74,3 +74,12 @@ def test_caller_transaction_remains_open_and_can_rollback_all_creation_facts(bou
     conn.rollback()
     assert conn.execute('SELECT 1 FROM pipeline_task WHERE id=?',(task['id'],)).fetchone() is None
     assert conn.execute('SELECT 1 FROM episode_task_binding WHERE task_id=?',(task['id'],)).fetchone() is None
+
+
+def test_unenrolled_work_keeps_legacy_task_creation_when_other_works_use_v2(bound,monkeypatch):
+    conn,engine,_old,subscription,_=enable(bound,monkeypatch)
+    unrelated={**subscription,'id':'unrelated-tv','tmdb_id':78901,'title':'另一部剧','season':1}
+    engine.subscription_repo.add(unrelated)
+    task,created=engine.store.create_task(unrelated,1,1)
+    assert created and json.loads(task['delivery_context_json'])['schema']==1
+    assert conn.execute('SELECT 1 FROM episode_task_binding WHERE task_id=?',(task['id'],)).fetchone() is None

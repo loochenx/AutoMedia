@@ -18,7 +18,9 @@ def initialize_task_identity(conn: sqlite3.Connection,task_id: str,context: Froz
     row=conn.execute('''SELECT s.*,x.state execution_state FROM episode_external_series e
         JOIN episode_series s ON s.id=e.series_id LEFT JOIN episode_execution_scope x ON x.series_id=s.id
         WHERE e.tmdb_id=?''',(context.tmdb_id,)).fetchone()
-    if row is None or row['execution_state']!='enabled' or not row['primary_tmdb_id']:
+    if row is None or row['execution_state'] is None:
+        return context
+    if row['execution_state']!='enabled' or not row['primary_tmdb_id']:
         raise DeliveryContextError('identity_work_not_ready')
     result=EpisodeResolver(conn).resolve_coordinates(CoordinateQuery(row['id'],(context.episode,),context.season,
         mode='native',source_tmdb_id=context.tmdb_id))

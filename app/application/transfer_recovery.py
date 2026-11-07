@@ -121,7 +121,7 @@ class CompletedTransferRecovery:
 
     def _state(self, task_id: str) -> tuple[Row, Row, FrozenDeliveryContext]:
         task = self.store.get_task(task_id)
-        if task["state"] != "failed" or task.get("failure_code") not in {"file_not_matched","file_identity_unconfirmed"}:
+        if task["state"] != "failed" or task.get("failure_code") not in {"file_not_matched","file_identity_unconfirmed","file_target_conflict"}:
             raise ValueError("任务当前不在原转存文件恢复边界")
         if task.get("delivery_hold_reason") or task.get("history_hidden_at"):
             raise ValueError("任务已暂停或归档，请先核对后恢复")
@@ -134,6 +134,8 @@ class CompletedTransferRecovery:
         if subscription is None or not subscription["enabled"] or subscription["archived_at"]:
             raise ValueError("订阅已暂停或归档，请先恢复订阅")
         context = self.context(task)
+        if task.get('failure_code') == 'file_target_conflict' and not isinstance(context, FrozenDeliveryContextV2):
+            raise ValueError('该任务缺少可核对的原始剧集身份')
         if not task.get("transfer_job_id"):
             raise ValueError("没有原转存结果可以恢复")
         transfer = self.store.get_transfer(task["transfer_job_id"])

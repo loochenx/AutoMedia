@@ -10,7 +10,7 @@ from .resolver import EpisodeResolver
 from .store import EpisodeIdentityStore
 
 
-def _context(conn: sqlite3.Connection, task_id: str) -> tuple[sqlite3.Row, dict] | None:
+def task_identity_context(conn: sqlite3.Connection, task_id: str) -> tuple[sqlite3.Row, dict] | None:
     task=conn.execute('SELECT * FROM pipeline_task WHERE id=?',(task_id,)).fetchone()
     if task is None:
         raise EpisodeIdentityError('identity_task_missing')
@@ -22,7 +22,7 @@ def _context(conn: sqlite3.Connection, task_id: str) -> tuple[sqlite3.Row, dict]
 
 
 def _validate(conn: sqlite3.Connection, task_id: str, payload: dict) -> tuple[str, str, str]:
-    context=_context(conn,task_id)
+    context=task_identity_context(conn,task_id)
     if context is None:
         raise EpisodeIdentityError('identity_context_v2_required')
     task,ctx=context
@@ -128,12 +128,12 @@ def attach_identity_proof(conn: sqlite3.Connection, reservation_id: str, task_id
 
 
 def assert_identity_permit(conn: sqlite3.Connection, reservation_id: str, task_id: str,
-                           *, new_authorization: bool) -> None:
+                           *, new_authorization: bool) -> sqlite3.Row | None:
     if not conn.in_transaction:
         raise RuntimeError('identity_permit_requires_submit_transaction')
-    context=_context(conn,task_id)
+    context=task_identity_context(conn,task_id)
     if context is None:
-        return
+        return None
     if new_authorization and not EpisodeIdentityStore(conn).execution_enabled():
         raise EpisodeIdentityError('identity_execution_not_enabled')
     if new_authorization and not conn.execute("""SELECT 1 FROM delivery_reservation_claim c
@@ -151,3 +151,4 @@ def assert_identity_permit(conn: sqlite3.Connection, reservation_id: str, task_i
     version=conn.execute('SELECT version_intent FROM delivery_reservation WHERE id=?',(reservation_id,)).fetchone()
     if (episode,scope,digest([policy,version['version_intent']]))!=(binding['episode_id'],binding['scope_sha256'],binding['policy_sha256']):
         raise EpisodeIdentityError('identity_submit_scope_changed')
+    return proof

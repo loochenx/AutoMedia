@@ -62,10 +62,10 @@ def _task_episode_fields(services: Any, task: Dict[str, Any]) -> Dict[str, Any]:
         DeliveryReservationService.requires_manual_reconciliation(task)
     )
     can_research = state == "waiting_resource"
-    # 「一个文件也对不上」是唯一一条能靠人指认文件走出去的失败：包已经完整收在
-    # 手里，缺的只是「哪一个是这一集」这个答案。
+    # 原文件已在手里，可用当前剧集对应关系重新核对。
     can_confirm_file = (
-        state == "failed" and task.get("failure_code") in {"file_not_matched","file_identity_unconfirmed"}
+        state == "failed" and task.get("failure_code") in {"file_not_matched","file_identity_unconfirmed","file_target_conflict"}
+        and not task.get('delivery_hold_reason')
     )
     retryable = bool(task.get("retryable")) and not (
         DeliveryReservationService.requires_manual_reconciliation(task)

@@ -5,7 +5,7 @@ import json
 import pytest
 
 from app.contracts.episode_identity import EpisodeIdentityError
-from app.services.episode_identity import EpisodeIdentityStore
+from app.services.episode_identity import EpisodeIdentityStore, EpisodeResolver
 from app.services.episode_identity.files import (
     assert_same_received_content,assert_task_file_evidence,attach_task_file_evidence,
     record_original_observation,
@@ -19,12 +19,17 @@ from test_pipeline_delivery_context import delivery as delivery
 
 def prepared(bound):
     conn,service,task,reservation,proof=prepared_permit(bound)
-    conn.execute('BEGIN IMMEDIATE');attach_identity_proof(conn,reservation,task['id'],proof);conn.commit()
+    conn.execute('BEGIN IMMEDIATE')
+    sources=EpisodeSourceStore(conn)
+    identifier=sources.prepare(proof.claim.origin_id,proof.claim.series_id)[0]
+    sources.confirm(identifier,expected_revision=1,mode='seasonal',episodes=(1,))
+    source=sources.claim(identifier)
+    conn.execute('UPDATE resource_candidate SET origin_evidence_sha256=? WHERE task_id=?',(source.source_sha256,task['id']))
+    attach_identity_proof(conn,reservation,task['id'],EpisodeResolver(conn).resolve(source))
+    conn.commit()
     service.authorize_submit(reservation,task['id'],'file-test',lease_until=datetime.now(timezone.utc)+timedelta(minutes=2))
     transfer=service.get(reservation).transfer_job_id
     conn.execute('BEGIN IMMEDIATE')
-    ids=EpisodeSourceStore(conn).prepare(proof.claim.origin_id,proof.claim.series_id)
-    source=EpisodeSourceStore(conn).claim(ids[0])
     files=[OriginalFileObservation('file54','真正原始目录/沧元图 S02E01.mkv',100,'a'*40)]
     observation=record_original_observation(conn,source,files,stage='received',complete=False,transfer_job_id=transfer)
     conn.execute("UPDATE transfer_job SET state='completed',receive_phase='completed' WHERE id=?",(transfer,))

@@ -265,6 +265,35 @@ def test_submit_boundary_rechecks_manual_demand_and_the_selected_original_statem
     conn.rollback()
 
 
+def test_manual_file_selection_must_still_match_the_observation_before_permission(waiting):
+    from datetime import timedelta
+    from app.application.delivery_reservation import DeliveryReservationError, DeliveryReservationService
+    from app.contracts.delivery_reservation import ReservationRequest
+    from app.domain import resource_share_hash
+    from app.pipeline_store import utcnow
+
+    conn,engine,task,subscription,_=waiting
+    scan(waiting)
+    result=engine.commit_manual_pack(subscription['id'],URL,[{'taskId':task['id'],'fileId':'f54'}])
+    task=engine.store.get_task(task['id'])
+    candidate=engine.store.selected_candidate(task['id'])
+    context=json.loads(task['delivery_context_json'])
+    conn.execute('BEGIN');proof=candidate_proof(conn,task,candidate);conn.rollback()
+    service=DeliveryReservationService(conn)
+    request=ReservationRequest(task['id'],context['root_id'],context['binding_version'],context['drive_id'],
+        'tv',task['tmdb_id'],task['season'],task['episode'],resource_share_hash(URL))
+    reservation=service.reserve(request,identity_proof=proof).reservation.id
+    service.bind_transfer(reservation,task['id'],result['transferId'])
+    with conn:conn.execute('UPDATE transfer_job SET selected_file_ids_json=? WHERE id=?',('["wrong"]',result['transferId']))
+    deadline=utcnow()+timedelta(minutes=2)
+    with pytest.raises(DeliveryReservationError,match='identity_manual_file_selection_changed'):
+        service.authorize_submit(reservation,task['id'],'manual-worker',lease_until=deadline)
+    assert not conn.execute('SELECT 1 FROM delivery_transfer_submit_guard').fetchone()
+    with conn:conn.execute('UPDATE transfer_job SET selected_file_ids_json=? WHERE id=?',('["f54"]',result['transferId']))
+    assert service.authorize_submit(reservation,task['id'],'manual-worker',lease_until=deadline).action=='submit_once'
+    assert service.assert_submit_active(reservation,task['id']).selected_file_ids==('f54',)
+
+
 def test_failed_message_batch_does_not_leave_earlier_tasks_scheduled(waiting):
     conn,engine,task,subscription,_=waiting
     link='ed2k://|file|沧元图.S01E54.mkv|54|'+'a'*32+'|/'

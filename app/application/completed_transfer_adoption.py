@@ -8,7 +8,7 @@ import sqlite3
 import threading
 from urllib.parse import parse_qs, urlsplit
 
-from app.application.pipeline_delivery_context import FrozenDeliveryContext, read_delivery_key
+from app.application.pipeline_delivery_context import FrozenDeliveryContext, FrozenDeliveryContextV2, read_delivery_key
 from app.config import AppPaths
 from app.contracts.strm import verify_redirect_signature
 from app.domain import TaskState
@@ -40,6 +40,8 @@ class CompletedTransferAdoption:
     def candidate(
         self, task: dict, context: FrozenDeliveryContext, *, conn: sqlite3.Connection | None = None
     ) -> dict | None:
+        if isinstance(context, FrozenDeliveryContextV2):
+            return None  # This read model matches legacy coordinates only.
         own = conn if conn is not None else self.conn
         root = CatalogStore(own).root(context.root_id)
         current = CatalogQuery(own).root(context.root_id, include_local_changes=False)
