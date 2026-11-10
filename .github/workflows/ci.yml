@@ -51,6 +51,11 @@ jobs:
 
   e2e:
     runs-on: ubuntu-24.04
+    container:
+      # Match the Playwright version in package-lock.json. The official image
+      # already contains Chromium, WebKit and their system dependencies.
+      image: mcr.microsoft.com/playwright:v1.62.0-noble@sha256:baed2032d533817f3dbe6425de795788430ba345e819a1201337009ba17c9d07
+      options: --ipc=host
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -60,18 +65,9 @@ jobs:
           cache-dependency-path: WebFrontend/package-lock.json
       - run: npm ci
         working-directory: WebFrontend
-      # 浏览器二进制按 playwright 的版本缓存。命中时仍要装系统库——缓存的是
-      # ~/.cache 里的 chromium，不是 runner 上的 .so。
-      - uses: actions/cache@v4
-        id: browsers
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-ubuntu24-${{ runner.arch }}-${{ hashFiles('WebFrontend/package-lock.json') }}
-      - if: steps.browsers.outputs.cache-hit == 'true'
-        run: npx playwright install-deps chromium webkit
-        working-directory: WebFrontend
-      - if: steps.browsers.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps chromium webkit
+      - name: Verify browser image matches the locked Playwright version
+        run: |
+          node -e 'const {existsSync} = require("node:fs"); const {chromium, webkit} = require("playwright"); for (const browser of [chromium, webkit]) { if (!existsSync(browser.executablePath())) throw new Error("Update the CI image for " + browser.executablePath()); }'
         working-directory: WebFrontend
       - run: npm run test:e2e
         working-directory: WebFrontend
