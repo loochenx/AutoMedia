@@ -197,21 +197,20 @@ describe("两套编号", () => {
   });
 });
 
-describe("订阅详情的页头", () => {
+describe("订阅详情的操作", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-  it("页头只留缺集核对，其余的收进更多并各带一句说明", async () => {
+  it("主操作区只留缺集核对，其余的收进更多并各带一句说明", async () => {
     renderPage("/subscriptions/sub-1", {
       ...detail,
       episodes: [{ season: 1, episode: 9, status: "waiting_resource", taskId: "task-9", canResearch: true }],
     });
     await screen.findByRole("heading", { level: 1, name: "将夜" });
 
-    const header = screen.getByRole("banner");
-    // 页头上只剩这一个真按钮，右边那个是「更多」的开关。
-    expect(Array.from(header.querySelectorAll(".page-actions > button"), (node) => node.textContent))
+    const actions = screen.getByRole("region", { name: "订阅操作" });
+    expect(Array.from(actions.querySelectorAll(".page-actions > button"), (node) => node.textContent))
       .toEqual(["缺集核对"]);
-    expect(header.querySelector(".more-menu")).toBeInTheDocument();
+    expect(actions.querySelector(".more-menu")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
     const items = screen.getAllByRole("menuitem");

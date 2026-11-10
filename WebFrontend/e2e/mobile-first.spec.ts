@@ -96,9 +96,10 @@ test("返回订阅列表恢复筛选、已加载内容和滚动位置", async ({
   const previous = await page.evaluate(() => window.scrollY);
   expect(previous).toBeGreaterThan(300);
   await card.click();
-  await expect(page.locator(".subscription-overview")).toBeVisible();
+  await expect(page.getByRole("region", { name: "订阅概况" })).toBeVisible();
   await page.getByRole("link", { name: "返回我的订阅", exact: true }).click();
   await expect(page.getByRole("searchbox")).toHaveValue("将夜");
   await expect(page.locator(".poster-card")).toHaveCount(40);
+  await expect(card).toBeFocused();
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(previous - 10);
 });

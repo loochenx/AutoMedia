@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight } from "lucide-react";
+import { Activity, CalendarClock, ChevronRight, ClipboardList, Database, Download, FolderInput, ScanSearch, Settings2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import { ErrorState, Loading, PageHeader, Status } from "../components/UI";
@@ -8,9 +8,20 @@ import type { DashboardDrive, DashboardResponse, JobSummaryResponse, SystemStatu
 
 const componentLabels: Record<string, string> = { database: "数据库", pipeline: "媒体流程", jobWorker: "作业执行器", scheduler: "定时计划", redirect: "重定向服务", redirectSupervisor: "重定向服务", telegram: "Telegram", job: "作业执行器", agentPlayback: "播放代理" };
 const groups = [
-  { title: "资源与入库", items: [{ to: "/resources", label: "资源检索", hint: "查看与筛选可用资源。" }, { to: "/maintenance/temp-import", label: "人工入库", hint: "从临时目录整理并入库。" }] },
-  { title: "计划与维护", items: [{ to: "/maintenance", label: "计划与维护", hint: "管理定时计划和维护任务。" }, { to: "/maintenance/assets", label: "本地资产", hint: "查看扫描状态与本地资产。" }, { to: "/jobs?view=logs", label: "运行日志", hint: "查看运行过程中的日志记录。" }] },
-  { title: "配置", items: [{ to: "/config", label: "配置中心", hint: "管理服务连接与运行参数。" }, { to: "/manage/updates", label: "系统更新", hint: "检查新版本，一键更新服务。" }] },
+  { title: "资源与入库", items: [
+    { to: "/resources", label: "资源检索", hint: "查找和筛选资源", icon: ScanSearch },
+    { to: "/maintenance/temp-import", label: "人工入库", hint: "整理临时目录中的文件", icon: FolderInput },
+    { to: "/maintenance/assets", label: "本地资产", hint: "查看文件和扫描状态", icon: Database },
+  ] },
+  { title: "系统与维护", items: [
+    { to: "/dashboard", label: "概览", hint: "查看订阅进度和最近入库", icon: Activity },
+    { to: "/maintenance", label: "计划与维护", hint: "管理定时计划和维护作业", icon: CalendarClock },
+    { to: "/jobs?view=logs", label: "运行日志", hint: "查找日志和异常记录", icon: ClipboardList },
+  ] },
+  { title: "配置与更新", items: [
+    { to: "/config", label: "配置中心", hint: "管理服务连接与运行参数", icon: Settings2 },
+    { to: "/manage/updates", label: "系统更新", hint: "检查版本与更新服务", icon: Download },
+  ] },
 ];
 
 export function ManagePage() {
@@ -28,7 +39,18 @@ export function ManagePage() {
   const jobSummary = jobs.isLoading ? "作业状态加载中" : jobs.error ? "作业状态查询失败" : !jobs.data?.modules ? "作业状态未知" : queued ? `${queued} 个作业正在运行或排队` : "当前没有运行或排队中的作业";
   return <>
     <PageHeader title="管理" />
-    <div className="manage-groups">{groups.map((group) => <section className="manage-group" key={group.title}><h2>{group.title}</h2><div className="manage-link-list">{group.items.map((item) => <Link to={item.to} key={item.to}><div><strong>{item.label}</strong><p>{item.hint}</p></div><ChevronRight size={18} /></Link>)}</div></section>)}</div>
+    <div className="manage-groups">{groups.map((group) => (
+      <section className="manage-group" key={group.title}>
+        <h2>{group.title}</h2>
+        <div className="manage-link-list">{group.items.map(({ to, label, hint, icon: Icon }) => (
+          <Link to={to} key={to}>
+            <span className="manage-link-icon"><Icon size={18} aria-hidden="true" /></span>
+            <div><strong>{label}</strong><p>{hint}</p></div>
+            <ChevronRight size={16} aria-hidden="true" />
+          </Link>
+        ))}</div>
+      </section>
+    ))}</div>
     <section className="manage-service-status" aria-labelledby="service-status-heading">
       <div className="section-heading"><h2 id="service-status-heading">服务状态</h2></div>
       {status.isLoading ? <Loading /> : status.error ? <ErrorState error={status.error} /> : Object.keys(components).length ? <div className="manage-status-list">{Object.entries(components).map(([name, component]) => <article key={name} className="list-row"><div><strong>{componentLabels[name] || name}</strong><p>{component.lastError || (component.disabled ? "已停用" : component.ready ? "已就绪" : "未就绪")}</p></div><Status value={component.disabled ? "warning" : component.ready ? "ok" : "failed"} label={component.disabled ? "已停用" : component.ready ? "正常" : "异常"} /></article>)}</div> : <p className="muted">服务状态未知。</p>}

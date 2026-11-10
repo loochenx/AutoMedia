@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -30,7 +30,7 @@ function renderPage() {
 }
 
 describe("资源检索读模型", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
   it("读取规范统计字段并提示 Telegram 停更", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
@@ -91,8 +91,10 @@ describe("资源检索读模型", () => {
 
     renderPage();
 
-    expect(await screen.findByText("统计不可用")).toBeInTheDocument();
-    expect(screen.getAllByText("—")).toHaveLength(4);
+    fireEvent.click(screen.getByText("资源统计", { exact: true }));
+    expect(await screen.findByText("统计不可用")).toBeVisible();
+    expect(screen.queryByText("资源总数")).not.toBeInTheDocument();
+    expect(screen.getByRole("searchbox", { name: "标题或分享链接" })).toBeEnabled();
   });
 
   it("详情按资源信息、来源、媒体归类和验证记录分层", async () => {

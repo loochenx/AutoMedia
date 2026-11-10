@@ -89,6 +89,24 @@ const trackedJob = {
   canCancel: true,
 };
 
+const sampleTitles = ["繁花", "沿海列车", "明日长街", "无声海岸", "白昼来信", "山川行记", "北方来客", "冬日回声", "空港纪事", "夜色之下", "无人岛", "远山邮局"];
+const sampleColors = [
+  ["#26334a", "#f8c276"], ["#163934", "#94c9b3"], ["#55384e", "#f0a09d"], ["#213550", "#9bbce4"],
+  ["#5b402d", "#f1be8b"], ["#23374b", "#bdd0af"], ["#38384d", "#baa3d7"], ["#3b272d", "#e1a5ad"],
+];
+const sampleLibrary = sampleTitles.map((title, index) => {
+  const [bg, fg] = sampleColors[index % sampleColors.length];
+  const tv = index % 3 !== 1;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 360"><rect width="240" height="360" fill="${bg}"/><circle cx="${64 + (index * 25) % 110}" cy="125" r="57" fill="${fg}"/><path d="M0 270 75 157 129 218 196 169 240 245V360H0Z" fill="#141721"/><path d="M0 304 84 255 160 288 240 222V360H0Z" fill="${fg}" opacity=".2"/><text x="120" y="320" text-anchor="middle" fill="${fg}" font-size="20" font-family="sans-serif">${title}</text></svg>`;
+  return {
+    id: `media-${index + 1}`, title, kind: tv ? "tv" : "movie", productionYear: 2026 - (index % 6),
+    status: tv ? (index % 2 ? "partial" : "current_complete") : "complete",
+    posterURL: index === sampleTitles.length - 1 ? null : `data:image/svg+xml,${encodeURIComponent(svg)}`,
+    presentEpisodeCount: tv ? 8 : 0, expectedEpisodeCount: tv ? 12 : 0, expectedEpisodeCountKnown: tv,
+    missingEpisodeCount: tv && index % 2 ? 4 : 0, subscriptionTracked: tv && index % 4 === 0,
+  };
+});
+
 const settings = {
   tempDir: "/MediaTemp",
   targetDir: "/Media",
@@ -131,6 +149,7 @@ export type MobileFixtureState = {
   failSystemStatus: boolean;
   longTitles: boolean;
   manySubscriptions: boolean;
+  showcase: boolean;
 };
 
 function json(route: Route, body: unknown, status = 200) {
@@ -146,6 +165,7 @@ export async function installMobileFixtures(page: Page): Promise<MobileFixtureSt
     failSystemStatus: false,
     longTitles: false,
     manySubscriptions: false,
+    showcase: false,
   };
 
   await page.addInitScript(({ job }) => {
@@ -213,7 +233,7 @@ export async function installMobileFixtures(page: Page): Promise<MobileFixtureSt
       if (state.failSystemStatus) return json(route, { detail: "服务状态暂时不可用" }, 503);
       return json(route, { components: { database: { ready: true, disabled: false }, scheduler: { ready: true, disabled: false } } });
     }
-    if (path === "/api/v1/settings" && method === "GET") return json(route, settings);
+    if (path === "/api/v1/settings" && method === "GET") return json(route, Object.assign({}, settings, ...state.settingsBodies));
     if (path === "/api/v1/settings" && method === "PATCH") {
       const body = request.postDataJSON() as Record<string, unknown>;
       state.settingsBodies.push(body);
@@ -244,11 +264,15 @@ export async function installMobileFixtures(page: Page): Promise<MobileFixtureSt
     if (path === "/api/v1/telegram/index/status") return json(route, { state: "idle", channels: [] });
     if (path.startsWith("/api/v1/telegram/access-codes/") && path.endsWith("/status")) return json(route, { state: "idle", missingOrigins: 0 });
     if (path === "/api/v1/jobs/job:mobile-1") return json(route, { ...trackedJob, events: [], children: [], relatedTasks: [] });
-    if (path === "/api/v1/library/media-1") return json(route, { id: "media-1", title: "繁花", kind: "tv", status: "current_complete", presentEpisodeCount: 8, expectedEpisodeCount: 8, subscriptionTracked: true, episodes: [{ season: 1, episode: 8, title: "第八集", status: "in_library" }] });
+    if (path === "/api/v1/library/media-1") return json(route, {
+      ...sampleLibrary[0], expectedEpisodeCount: 8, subscriptionTracked: true,
+      overview: "在城市灯火与四季更迭之间，一群老朋友重新相遇，寻找各自的归途。",
+      episodes: [{ season: 1, episode: 8, title: "第八集", status: "in_library" }],
+    });
 
-    if (path === "/api/v1/library") return json(route, { items: [], nextCursor: null, total: 0 });
+    if (path === "/api/v1/library") return json(route, { items: state.showcase ? sampleLibrary : [], nextCursor: null, total: state.showcase ? sampleLibrary.length : 0 });
     if (path === "/api/v1/library/options") return json(route, []);
-    if (path === "/api/v1/jobs") return json(route, { items: [], nextCursor: null, total: 0 });
+    if (path === "/api/v1/jobs") return json(route, { items: state.showcase ? [trackedJob] : [], nextCursor: null, total: state.showcase ? 1 : 0 });
     if (path === "/api/v1/logs") return json(route, { items: [], nextCursor: null, total: 0 });
     if (path === "/api/v1/servers") return json(route, []);
     if (path === "/api/v1/telegram/account") return json(route, { status: "authorized" });

@@ -130,13 +130,6 @@ export function ResourcesPage() {
           <button type="button" onClick={() => navigate("/config?tab=channels")}>检查资源频道</button>
         </aside>
       )}
-      {stats.error && <ErrorState error={stats.error} />}
-      <section className="stat-grid compact">
-        <Stat label="资源总数" value={stats.error ? "—" : stats.data?.resourceCount ?? 0} icon={<Database size={16} />} />
-        <Stat label="当前可用" value={stats.error ? "—" : stats.data?.availableCount ?? 0} tone="success" icon={<CircleCheck size={16} />} />
-        <Stat label="待检测 / 复核" value={stats.error ? "—" : (stats.data?.uncheckedCount || 0) + (stats.data?.suspectedCount || 0)} tone="warning" icon={<CircleHelp size={16} />} />
-        <Stat label="永久失效" value={stats.error ? "—" : stats.data?.permanentInvalidCount ?? 0} tone="danger" icon={<Ban size={16} />} />
-      </section>
       <FilterBar
         search={{
           value: filters.query,
@@ -149,14 +142,25 @@ export function ResourcesPage() {
           { key: "provider", label: "资源来源", value: filters.provider, onChange: (value) => update("provider", value), options: [["", "全部来源"], ["pansou", "PanSou"], ["telegram", "Telegram"]] },
           { key: "linkState", label: "链接状态", value: filters.linkState, onChange: (value) => update("linkState", value), options: [["", "全部状态"], ["ok", "可用"], ["unchecked", "待检测"], ["suspected_invalid", "疑似失效"], ["permanent_invalid", "永久失效"]] },
         ]}
+        showApplied
       />
-      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty hint="资源来自 PanSou 检索与 Telegram 频道索引，换个筛选条件再看看。">没有符合条件的资源</Empty> : (
+      <details className="secondary-details resource-statistics">
+        <summary>资源统计</summary>
+        {stats.error ? <ErrorState error={stats.error} /> : stats.isLoading ? <Loading /> : <div className="stat-grid compact">
+          <Stat label="资源总数" value={stats.data?.resourceCount ?? 0} icon={<Database size={16} />} />
+          <Stat label="当前可用" value={stats.data?.availableCount ?? 0} tone="success" icon={<CircleCheck size={16} />} />
+          <Stat label="待检测 / 复核" value={(stats.data?.uncheckedCount || 0) + (stats.data?.suspectedCount || 0)} tone="warning" icon={<CircleHelp size={16} />} />
+          <Stat label="永久失效" value={stats.data?.permanentInvalidCount ?? 0} tone="danger" icon={<Ban size={16} />} />
+        </div>}
+      </details>
+      {list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty hint="资源来自 PanSou 检索与 Telegram 频道索引，换个筛选条件再看看。">没有符合条件的资源</Empty> : (
         <ResourceResults items={items} onOpen={openResource} />
       )}
       <LoadMore
         loaded={items.length}
         total={list.data?.pages[0]?.total}
         loading={list.isFetchingNextPage}
+        failed={list.isFetchNextPageError}
         onMore={list.hasNextPage ? () => void list.fetchNextPage() : undefined}
       />
       {params.get("action") === "message" && (

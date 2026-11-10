@@ -10,25 +10,25 @@
   /* 调色板。收编前 91 个裸色值散在 134 处，同一个灰写了八遍。 */
 
   /* 文字 */
-  --text: #e8eaed;
-  --text-2: #c5ccd6;
-  --muted: #b2bac6;
-  --muted-2: #9ba5b3;
-  --muted-3: #939eae;
+  --text: #f4f4f5;
+  --text-2: #d0d0d4;
+  --muted: #b1b1b8;
+  --muted-2: #a3a3ac;
+  --muted-3: #9696a0;
 
   /* 面 */
-  --bg: #0b0d10;
-  --well: #0e1115;
-  --surface: #12151a;
-  --surface-2: #181c22;
-  --surface-3: #20242b;
-  --raised: #242a33;
+  --bg: #0a0a0b;
+  --well: #101011;
+  --surface: #151517;
+  --surface-2: #1b1b1e;
+  --surface-3: #222226;
+  --raised: #2a2a30;
 
   /* 线 */
-  --line: #282d35;
-  --line-soft: #232832;
-  --line-2: #343b46;
-  --line-strong: #3f4857;
+  --line: #2a2a2e;
+  --line-soft: #222225;
+  --line-2: #38383e;
+  --line-strong: #4a4a53;
 
   /* 危险 */
   --danger: #e27c82;
@@ -59,23 +59,21 @@
   --accent-ring: #7fa4ff1d;
 
   /* 主按钮 */
-  --primary: #31599e;
-  --primary-hover: #3a65ad;
-  --primary-line: #416bb2;
-  --primary-fg: #f5f8ff;
-  --primary-deep: #223964;
+  --primary: #f5f5f6;
+  --primary-hover: #e2e2e6;
+  --primary-line: #f5f5f6;
+  --primary-fg: #141417;
+  --primary-deep: #cacacf;
 
   /* 遮罩与阴影 */
   --scrim: #0009;              /* 抽屉与弹窗遮罩 */
   --scrim-strong: #05070ac2;   /* dialog::backdrop */
   --shadow-1: #0005;
   --shadow-2: #04060ab8;       /* 浮层投影 */
-  --glass: #101318f2;          /* 吸顶与浮窗的半透明底 */
-  --glass-soft: #11151bd9;
-
-  /* 一次性场景 */
-  --login-bg: #17223a;         /* 登录页渐变端 */
-  --brand-glow: #22457d55;     /* 品牌方块辉光 */
+  --glass: #151517f2;          /* 吸顶与浮窗的半透明底 */
+  --brand: #31599e;
+  --brand-line: #5275ba;
+  --brand-deep: #223964;
 
   --sidebar: 224px;
 

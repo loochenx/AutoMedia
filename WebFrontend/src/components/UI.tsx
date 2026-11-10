@@ -1,7 +1,8 @@
-import { ArrowLeft, MoreHorizontal, Search, SlidersHorizontal, X } from "lucide-react";
+import { ArrowLeft, LoaderCircle, MoreHorizontal, Search, SlidersHorizontal, X } from "lucide-react";
 import { type ChangeEvent, type InputHTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useCompactHeader } from "../hooks";
+import { posterReturnKey } from "./posterReturn";
 import { useFormDrafts } from "./useFormDrafts";
 
 let overlayCount = 0;
@@ -94,6 +95,17 @@ export function PageHeader({
     document.title = `${title} · MediaAuto`;
   }, [title]);
 
+  return (
+    <header className={`page-header${title.length > 8 ? " page-header-long" : ""}`}>
+      <div>
+        <h1>{title}</h1>
+      </div>
+      <PageActions actions={actions} extra={extra} />
+    </header>
+  );
+}
+
+export function PageActions({ actions, extra }: { actions: HeaderAction[]; extra?: ReactNode }) {
   const compact = useCompactHeader();
   const open = actions.filter((action) => !action.overflow);
   // 没有哪个自称主操作时，留下最后一个：页头的按钮本来就是从左到右由轻到重排的。
@@ -103,29 +115,23 @@ export function PageHeader({
   const inline = compact ? open.filter((action) => action === keep) : open;
   const folded = actions.filter((action) => !inline.includes(action));
 
+  if (!extra && !actions.length) return null;
   return (
-    <header className={`page-header${title.length > 8 ? " page-header-long" : ""}`}>
-      <div>
-        <h1>{title}</h1>
-      </div>
-      {(extra || actions.length > 0) && (
-        <div className="page-actions">
-          {extra}
-          {inline.map((action) => (
-            <button
-              key={action.key}
-              type="button"
-              className={action.danger ? "danger" : action.primary ? "primary" : undefined}
-              disabled={action.disabled}
-              onClick={action.onSelect}
-            >
-              {action.icon}{action.label}
-            </button>
-          ))}
-          {folded.length > 0 && <MoreMenu items={folded} />}
-        </div>
-      )}
-    </header>
+    <div className="page-actions">
+      {extra}
+      {inline.map((action) => (
+        <button
+          key={action.key}
+          type="button"
+          className={action.danger ? "danger" : action.primary ? "primary" : undefined}
+          disabled={action.disabled}
+          onClick={action.onSelect}
+        >
+          {action.icon}{action.label}
+        </button>
+      ))}
+      {folded.length > 0 && <MoreMenu items={folded} />}
+    </div>
   );
 }
 
@@ -174,7 +180,7 @@ export function Dialog({
     if (initialFocus && !window.matchMedia?.("(pointer: coarse)").matches) node.querySelector<HTMLElement>(initialFocus)?.focus();
     return () => {
       unlock();
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+      if (previous instanceof HTMLElement && previous !== document.body && previous.isConnected) previous.focus({ preventScroll: true });
     };
   }, [initialFocus]);
 
@@ -185,6 +191,12 @@ export function Dialog({
       aria-label={title}
       onClose={onClose}
       onCancel={(event) => { event.preventDefault(); requestClose(); }}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        requestClose();
+      }}
       // A backdrop click lands on the dialog element itself; anything inside
       // reports one of the children as the target.
       onClick={(event) => { if (event.target === ref.current) requestClose(); }}
@@ -308,13 +320,24 @@ const FOLD_AFTER = 3;
 export function FilterBar({
   search,
   filters = [],
+  compactFilters = [],
+  showApplied = false,
+  onApplyFilters,
   children,
 }: {
   search?: { value: string; placeholder: string; onChange: (value: string) => void };
   filters?: FilterSelect[];
+  compactFilters?: FilterSelect[];
+  showApplied?: boolean;
+  onApplyFilters?: (values: Record<string, string>) => void;
   children?: ReactNode;
 }) {
   const compact = useCompactHeader();
+  const visible = compact ? [...filters, ...compactFilters] : filters;
+  const applied = visible.flatMap(filter => {
+    const option = filter.options.find(([value]) => value === filter.value);
+    return option && option !== filter.options[0] ? [{ filter, label: option[1] }] : [];
+  });
   return (
     <div className="filter-bar">
       {search && (
@@ -332,9 +355,18 @@ export function FilterBar({
         </label>
       )}
       {children}
-      {filters.length > 0 && (compact || filters.length > FOLD_AFTER)
-        ? <MoreFilters filters={filters} />
-        : filters.map((filter) => <FilterField key={filter.key} filter={filter} />)}
+      {visible.length > 0 && (compact || visible.length > FOLD_AFTER)
+        ? <MoreFilters filters={visible} onApply={onApplyFilters} />
+        : visible.map((filter) => <FilterField key={filter.key} filter={filter} />)}
+      {showApplied && compact && applied.length > 0 && (
+        <div className="applied-filters" role="group" aria-label="已生效的筛选">
+          {applied.map(({ filter, label }) => (
+            <button type="button" key={filter.key} aria-label={`移除筛选：${label}`} onClick={() => filter.onChange(filter.options[0]?.[0] ?? "")}>
+              {label}<X size={14} aria-hidden="true" />
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -355,13 +387,17 @@ function FilterField({ filter }: { filter: FilterSelect }) {
  * 折起来的次级筛选。按钮上带一个「几条在生效」的计数：收起来的条件要是看不出
  * 它在起作用，下一次搜不到东西时没人想得起这里还压着四个筛选。
  */
-function MoreFilters({ filters }: { filters: FilterSelect[] }) {
+function MoreFilters({ filters, onApply }: { filters: FilterSelect[]; onApply?: (values: Record<string, string>) => void }) {
   const [open, setOpen] = useState(false);
   const compact = useCompactHeader();
   const trigger = useRef<HTMLButtonElement>(null);
   const [draft, setDraft] = useState<Record<string, string>>({});
   const box = useRef<HTMLDivElement | null>(null);
-  const active = filters.filter((filter) => filter.value !== (filter.options[0]?.[0] ?? ""));
+  const active = filters.filter(filter => filter.options.slice(1).some(([value]) => value === filter.value));
+  const closeSheet = () => {
+    setOpen(false);
+    requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }));
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -377,7 +413,7 @@ function MoreFilters({ filters }: { filters: FilterSelect[] }) {
       className="more-filters"
       ref={box}
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || !open) return;
+        if (event.key !== "Escape" || !open || compact) return;
         setOpen(false);
         (box.current?.querySelector("button") as HTMLButtonElement | null)?.focus();
       }}
@@ -388,16 +424,25 @@ function MoreFilters({ filters }: { filters: FilterSelect[] }) {
         aria-expanded={open}
         aria-haspopup="dialog"
         ref={trigger}
-        onClick={() => { setDraft(Object.fromEntries(filters.map(filter => [filter.key, filter.value]))); setOpen(!open); }}
+        onClick={(event) => {
+          if (compact) event.currentTarget.focus({ preventScroll: true });
+          setDraft(Object.fromEntries(filters.map(filter => [filter.key, filter.value])));
+          setOpen(!open);
+        }}
       >
         <SlidersHorizontal size={16} />
         更多筛选{active.length ? `（${active.length}）` : ""}
       </button>
-      {open && compact ? <Dialog title="筛选" presentation="sheet" onClose={() => { setOpen(false); trigger.current?.focus(); }}>
+      {open && compact ? <Dialog title="筛选" presentation="sheet" onClose={closeSheet}>
         <div className="filter-sheet-fields">{filters.map(filter => <label key={filter.key}><span>{filter.label}</span><FilterField filter={{ ...filter, value: draft[filter.key] ?? filter.value, onChange: value => setDraft(current => ({ ...current, [filter.key]: value })) }} /></label>)}</div>
         <div className="button-row dialog-footer">
           <button type="button" onClick={() => setDraft(Object.fromEntries(filters.map(filter => [filter.key, filter.options[0]?.[0] ?? ""])))}>重置</button>
-          <button type="button" className="primary" onClick={() => { filters.forEach(filter => { const value = draft[filter.key] ?? filter.value; if (value !== filter.value) filter.onChange(value); }); setOpen(false); trigger.current?.focus(); }}>查看结果</button>
+          <button type="button" className="primary" onClick={() => {
+            const changed = filters.filter(filter => draft[filter.key] !== undefined && draft[filter.key] !== filter.value);
+            if (changed.length && onApply) onApply(Object.fromEntries(changed.map(filter => [filter.key, draft[filter.key]])));
+            else changed.forEach(filter => filter.onChange(draft[filter.key]));
+            closeSheet();
+          }}>查看结果</button>
         </div>
       </Dialog> : open && (
         <div className="more-filters-panel" role="group" aria-label="更多筛选">
@@ -439,6 +484,7 @@ export function MoreMenu({
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement | null>(null);
   const list = useRef<HTMLDivElement | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   // 副标题挂成 description 而不是名字的一部分：aria-hidden 把它从「这一项叫什么」
   // 里摘出去（否则名字会变成「归档 停止派新任务，……」），aria-describedby 再把
   // 同一段文字作为说明交回给读屏。
@@ -457,8 +503,10 @@ export function MoreMenu({
 
   const move = (from: HTMLElement, step: number) => {
     const buttons = Array.from(list.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") || []);
-    const next = buttons[(buttons.indexOf(from as HTMLButtonElement) + step + buttons.length) % buttons.length];
-    next?.focus();
+    if (!buttons.length) return;
+    const index = buttons.indexOf(from as HTMLButtonElement);
+    const next = index < 0 ? (step > 0 ? 0 : buttons.length - 1) : (index + step + buttons.length) % buttons.length;
+    buttons[next]?.focus();
   };
 
   return (
@@ -466,19 +514,33 @@ export function MoreMenu({
       className="more-menu"
       ref={box}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && open) {
+        if (event.key === "Escape" && open && !compact) {
           setOpen(false);
-          (box.current?.querySelector("button") as HTMLButtonElement | null)?.focus();
+          trigger.current?.focus({ preventScroll: true });
         }
         if (!open || !(event.target instanceof HTMLElement)) return;
         if (event.key === "ArrowDown") { event.preventDefault(); move(event.target, 1); }
         if (event.key === "ArrowUp") { event.preventDefault(); move(event.target, -1); }
       }}
     >
-      <button aria-expanded={open} aria-haspopup="menu" aria-label={label} onClick={() => setOpen(!open)}>
+      <button ref={trigger} aria-expanded={open} aria-haspopup="menu" aria-label={label} onClick={(event) => {
+        if (compact) event.currentTarget.focus({ preventScroll: true });
+        setOpen(!open);
+      }}>
         <MoreHorizontal size={16} />
       </button>
-      {open && compact ? <Dialog title={label} presentation="sheet" onClose={() => setOpen(false)}><div className="action-sheet" role="menu">{items.map(item => <button key={item.key} type="button" role="menuitem" className={item.danger ? "danger" : undefined} disabled={item.disabled} onClick={() => { setOpen(false); item.onSelect(); }}>{item.icon}<span>{item.label}{item.hint && <small>{item.hint}</small>}</span></button>)}</div></Dialog> : open && (
+      {open && compact ? (
+        <Dialog title={label} presentation="sheet" onClose={() => {
+          setOpen(false);
+          requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }));
+        }}>
+          <div ref={list} className="action-sheet" role="menu">{items.map(item => (
+            <button key={item.key} type="button" role="menuitem" className={item.danger ? "danger" : undefined} disabled={item.disabled} onClick={() => { setOpen(false); item.onSelect(); }}>
+              {item.icon}<span>{item.label}{item.hint && <small>{item.hint}</small>}</span>
+            </button>
+          ))}</div>
+        </Dialog>
+      ) : open && (
         <div
           className={`more-menu-list${items.some((item) => item.hint) ? " has-hints" : ""}`}
           role="menu"
@@ -517,20 +579,23 @@ export function LoadMore({
   loaded,
   total,
   loading,
+  failed,
   onMore,
 }: {
   loaded: number;
   total?: number;
   loading?: boolean;
+  failed?: boolean;
   /** 没有下一页时不传，底边只剩计数。 */
   onMore?: () => void;
 }) {
   if (!loaded) return null;
   return (
     <div className="load-more">
+      {failed && <span role="alert">下一页加载失败，已加载的内容仍可查看。</span>}
       {onMore && (
         <button type="button" disabled={loading} onClick={onMore}>
-          {loading ? "加载中…" : "加载更多"}
+          {loading ? "加载中…" : failed ? "重试加载" : "加载更多"}
         </button>
       )}
       <span>
@@ -543,8 +608,10 @@ export function LoadMore({
 }
 
 export function DetailBackLink({ to, children }: { to: string; children: ReactNode }) {
+  const { state } = useLocation();
+  const key = posterReturnKey(state, to);
   return (
-    <Link className="detail-back" to={to}>
+    <Link className="detail-back" to={to} state={key ? { posterReturnKey: key } : undefined}>
       <ArrowLeft size={15} />{children}
     </Link>
   );
@@ -599,7 +666,9 @@ export function Empty({ children, hint }: { children: ReactNode; hint?: ReactNod
  * 视觉中心、真正在动的那行字挤在框外面，是把层级说反了。
  */
 export function Loading({ children }: { children?: ReactNode }) {
-  return <div className="empty">{children || "正在加载…"}</div>;
+  return <div className="empty loading-state" aria-live="polite">
+    <div><LoaderCircle size={18} aria-hidden="true" /><span>{children || "正在加载…"}</span></div>
+  </div>;
 }
 
 export function ErrorState({ error }: { error: unknown }) {

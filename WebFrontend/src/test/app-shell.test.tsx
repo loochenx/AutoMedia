@@ -108,10 +108,11 @@ describe("侧栏折叠", () => {
 });
 
 describe("移动端导航", () => {
-  it("五个固定入口与侧栏一致，管理是独立页面", () => {
+  it("四个固定入口与侧栏一致，概览保留在管理工具", () => {
     const { container } = renderShell();
     const bar = container.querySelector(".mobile-nav") as HTMLElement;
-    expect([...bar.children].map(cell => cell.textContent)).toEqual(["首页", "订阅", "媒体库", "任务", "管理"]);
+    expect([...bar.children].map(cell => cell.textContent)).toEqual(["媒体库", "订阅", "任务", "管理"]);
+    expect(screen.getByRole("link", { name: "概览" })).toHaveAttribute("href", "/dashboard");
     expect(within(bar).getByRole("link", { name: "管理" })).toHaveAttribute("href", "/manage");
     expect(screen.queryByRole("button", { name: /更多导航/ })).toBeNull();
     const sidebar = container.querySelector(".sidebar nav") as HTMLElement;
