@@ -4,6 +4,7 @@ import { installMobileFixtures } from "./mobileFixtures";
 for (const width of [320, 390, 430, 768, 1024, 1440]) {
   test(`${width}px 的核心页面与触控区域`, async ({ page }, testInfo) => {
     const state = await installMobileFixtures(page);
+    state.showcase = true;
     await page.setViewportSize({ width, height: width >= 768 ? 900 : 844 });
     for (const [name, path] of [
       ["home", "/dashboard"], ["subscriptions", "/subscriptions"], ["add", "/subscriptions/add"],
@@ -19,7 +20,9 @@ for (const width of [320, 390, 430, 768, 1024, 1440]) {
       expect(overflow.scroll, `${name} ${width}px 页面横向溢出`).toBeLessThanOrEqual(overflow.width);
       if (width < 768) {
         await expect(page.getByRole("navigation", { name: "底部导航" })).toBeVisible();
-        expect(await page.locator(".mobile-nav a").allTextContents()).toEqual(["首页", "订阅", "媒体库", "任务", "管理"]);
+        expect(await page.locator(".mobile-nav a").allTextContents()).toEqual(["媒体库", "订阅", "任务", "管理"]);
+        const navBottom = await page.locator(".mobile-nav").evaluate(nav => nav.getBoundingClientRect().bottom);
+        expect(navBottom).toBeLessThanOrEqual(await page.evaluate(() => window.innerHeight));
       }
       for (const button of await page.locator("button:visible").all()) {
         const box = await button.boundingBox();
@@ -28,7 +31,9 @@ for (const width of [320, 390, 430, 768, 1024, 1440]) {
       }
       const undersized = await page.locator('input:not([type="checkbox"]):not([type="radio"]), select, textarea').evaluateAll(fields => fields.filter(field => field.getClientRects().length && parseFloat(getComputedStyle(field).fontSize) < 16).length);
       expect(undersized, `${name} 输入框字号`).toBe(0);
-      if (["home", "subscriptions", "add", "confirm", "manage", "config", "subscription", "maintenance", "import"].includes(name)) await page.screenshot({ path: testInfo.outputPath(`${width}-${name}.png`), fullPage: true });
+      if (["library", "media-detail", "jobs", "job-detail", "subscriptions", "manage", "config", "subscription"].includes(name)) {
+        await page.screenshot({ path: testInfo.outputPath(`${width}-${name}.png`), fullPage: true });
+      }
     }
     state.longTitles = true;
     await page.goto("/subscriptions/sub-1");
@@ -42,3 +47,29 @@ for (const width of [320, 390, 430, 768, 1024, 1440]) {
     await page.screenshot({ path: testInfo.outputPath(`${width}-login.png`), fullPage: true });
   });
 }
+
+test("媒体库加载、空白和错误状态", async ({ page }, testInfo) => {
+  await installMobileFixtures(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  let finishLoading!: () => void;
+  const loading = new Promise<void>(resolve => { finishLoading = resolve; });
+  await page.route(/\/api\/v1\/library\?/, async route => {
+    const keyword = new URL(route.request().url()).searchParams.get("query");
+    if (keyword === "等待") await loading;
+    return keyword === "出错"
+      ? route.fulfill({ status: 503, json: { detail: "测试媒体库暂不可用" } })
+      : route.fulfill({ json: { items: [], total: 0, nextCursor: null } });
+  });
+  try {
+    await page.goto("/library?query=等待");
+    await expect(page.getByText("正在加载…", { exact: true })).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("390-library-loading.png") });
+  } finally {
+    finishLoading();
+  }
+  await expect(page.getByText("没有匹配的媒体")).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("390-library-empty.png") });
+  await page.goto("/library?query=出错");
+  await expect(page.getByRole("alert")).toContainText("测试媒体库暂不可用");
+  await page.screenshot({ path: testInfo.outputPath("390-library-error.png") });
+});

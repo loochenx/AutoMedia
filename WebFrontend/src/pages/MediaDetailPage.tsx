@@ -1,6 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
+import { MediaOverview } from "../components/MediaOverview";
+import { useRetainPosterPages } from "../components/posterReturn";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import { episodeStatusLabel } from "../uiLabels";
@@ -11,9 +13,11 @@ import type { LibraryDetail } from "../types";
 export function MediaDetailPage() {
   const { mediaId = "" } = useParams();
   const [params] = useSearchParams();
+  const returnUrl = listUrl("/library", params);
+  useRetainPosterPages(returnUrl);
   const client = useQueryClient();
   const action = useActionFeedback();
-  const back = <DetailBackLink to={listUrl("/library", params)}>返回媒体库</DetailBackLink>;
+  const back = <DetailBackLink to={returnUrl}>返回媒体库</DetailBackLink>;
   const detail = useQuery({
     queryKey: ["library-item", mediaId],
     queryFn: () => api<LibraryDetail>(`/api/v1/library/${mediaId}`),
@@ -25,32 +29,49 @@ export function MediaDetailPage() {
   if (!detail.data) return <>{back}<Empty>媒体不存在或已被移除</Empty></>;
 
   const media = detail.data;
+  const seasons = new Map<number, NonNullable<LibraryDetail["episodes"]>>();
+  for (const episode of media.episodes || []) {
+    if (!seasons.has(episode.season)) seasons.set(episode.season, []);
+    seasons.get(episode.season)!.push(episode);
+  }
+  const seasonNumbers = [...seasons.keys()].sort((a, b) => a - b);
   return (
     <>
       {back}
       <PageHeader title={media.title || "媒体详情"} />
       <ActionNotice feedback={action.feedback} />
       <div className="detail-stack">
-        <section className="media-overview" aria-label="媒体概况">
-          <Status value={media.status || "in_library"} label={mediaStatus(media)} />
-          {media.kind === "tv" && <strong>{episodeProgress(media)}</strong>}
+        <MediaOverview label="媒体概况" title={media.title} poster={media.posterURL}>
+          <div className="media-overview-meta">
+            <Status value={media.status || "in_library"} label={mediaStatus(media)} />
+            {media.kind === "tv" && <strong>{episodeProgress(media)}</strong>}
+            {media.productionYear && <span>{media.productionYear}</span>}
+          </div>
           <p>{media.overview || "暂无简介"}</p>
-        </section>
+        </MediaOverview>
         {media.kind === "tv" && (
           <section className="media-episodes">
             <div className="section-head">
               <h2>每集状态</h2>
               <span className="muted">{media.subscriptionTracked ? "已订阅追更" : "未订阅追更"}</span>
             </div>
-            <div className="episode-grid">
-              {(media.episodes || []).map((episode) => (
+            {!seasonNumbers.length && <Empty>还没有分集记录</Empty>}
+            {seasonNumbers.map((season) => {
+              const rows = seasons.get(season)!;
+              const episodes = <div className="episode-grid">{rows.map((episode) => (
                 <div className="episode" key={`${episode.season}-${episode.episode}`}>
                   <strong>S{String(episode.season).padStart(2, "0")}E{String(episode.episode).padStart(2, "0")}</strong>
                   <span>{episode.title || "未命名"}</span>
                   <Status value={episode.status} label={episodeStatusLabel(episode.status)} />
                 </div>
-              ))}
-            </div>
+              ))}</div>;
+              return seasonNumbers.length === 1 ? <div key={season}>{episodes}</div> : (
+                <details className="episode-season" key={season} open={season === seasonNumbers[0]}>
+                  <summary><strong><span aria-hidden="true" />{season === 0 ? "特别篇" : `第 ${season} 季`}</strong><span>{rows.length} 集</span></summary>
+                  {episodes}
+                </details>
+              );
+            })}
           </section>
         )}
         <div className="button-row">

@@ -181,18 +181,16 @@ test("弹窗点击遮罩关闭，点击内容不关闭", async ({ page }) => {
   await expect(dialog).toBeHidden();
 });
 
-test("页头只留缺集核对，其余订阅操作收进更多菜单", async ({ page }) => {
+test("分集后的主操作区只留缺集核对，其余操作收进更多菜单", async ({ page }) => {
   await page.goto("/subscriptions/sub-1");
 
-  // The page header sits inside <main>, so it carries no banner role.
-  const header = page.locator(".page-header");
-  // 一部剧只有一件事常做——核对缺集。其余四件事都不该占着页头，任何宽度下都一样。
-  await expect(header.getByRole("button", { name: "缺集核对" })).toBeVisible();
+  const actions = page.getByRole("region", { name: "订阅操作" });
+  await expect(actions.getByRole("button", { name: "缺集核对" })).toBeVisible();
   for (const label of ["资源刷新", "剧集映射", "重跑整条订阅", "归档"]) {
-    await expect(header.getByRole("button", { name: label })).toHaveCount(0);
+    await expect(actions.getByRole("button", { name: label })).toHaveCount(0);
   }
 
-  await header.getByRole("button", { name: "更多操作" }).click();
+  await actions.getByRole("button", { name: "更多操作" }).click();
   const menu = page.getByRole("menu");
   // 危险操作排最后，别的按「常做程度」排；剧集映射是偶尔要人定夺的一件事。
   await expect(menu.getByRole("menuitem")).toHaveText([
@@ -203,9 +201,13 @@ test("页头只留缺集核对，其余订阅操作收进更多菜单", async ({
   ]);
   // 菜单项各带一句人话，说清楚这一下动的是哪一部、动到哪一步。
   await expect(menu.getByText("只为这一部向 PanSou 查一轮，补充候选资源；不动 115。")).toBeVisible();
+  await menu.getByRole("menuitem", { name: "资源刷新" }).focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(menu.getByRole("menuitem", { name: "剧集映射" })).toBeFocused();
 
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(actions.getByRole("button", { name: "更多操作" })).toBeFocused();
 });
 
 test("剧集映射一行一个 TMDB 条目，一个状态、一次点击", async ({ page }) => {
@@ -220,7 +222,7 @@ test("剧集映射一行一个 TMDB 条目，一个状态、一次点击", async
   await expect(page.getByText("别名：剧集组第 3 段「质子篇」 · 同族 1 条")).toBeVisible();
   await expect(page.locator(".mapping-entry")).toHaveCount(0);
 
-  await page.locator(".page-header").getByRole("button", { name: "更多操作" }).click();
+  await page.getByRole("region", { name: "订阅操作" }).getByRole("button", { name: "更多操作" }).click();
   await page.getByRole("menuitem", { name: "剧集映射" }).click();
 
   const dialog = page.getByRole("dialog");

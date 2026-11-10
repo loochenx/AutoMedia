@@ -302,22 +302,24 @@ export function JobsPage() {
           <section className="job-list">
             {list.data.items.map((job) => (
               <article className="job-card" key={job.id}>
-                <button className="job-card-main" onClick={() => navigate(jobDetailUrl(job.id))}>
-                  <div className="job-title"><Status value={job.state} label={taskStateLabel(job)} /><strong>{job.title}</strong></div>
+                <div className="job-card-body">
+                  <button type="button" className="job-card-main job-title" onClick={() => navigate(jobDetailUrl(job.id))}>
+                    <Status value={job.state} label={taskStateLabel(job)} /><strong>{job.title}</strong>
+                  </button>
                   {taskSemanticsSummary(job) && <p className="muted">{taskSemanticsSummary(job)}</p>}
                   {jobReason(job) && <p className="job-failure">{jobReason(job)}</p>}
                   <p className="job-next-step"><span>下一步</span>{jobNextStep(job)}</p>
                   <JobProgress job={job} />
-                </button>
+                </div>
+                <div className="job-actions">
+                  {job.canRetry && <button className="primary" disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`)}><RefreshCw size={15} />{job.deliveryHeld ? "恢复交付" : "重试"}</button>}
+                  {job.canCancel && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}><Pause size={15} />取消</button>}
+                  {job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job))}>查看订阅</button>}
+                </div>
                 <details className="job-card-details">
                   <summary>任务信息</summary>
                   <p>{[job.functionLabel || "任务", pipelineStageLabel(job.stage), sourceLabel(job.source)].filter(Boolean).join(" · ")}</p>
                 </details>
-                <div className="job-actions">
-                  {job.canRetry && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`)}><RefreshCw size={15} />{job.deliveryHeld ? "恢复交付" : "重试"}</button>}
-                  {job.canCancel && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}><Pause size={15} />取消</button>}
-                  {job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job))}>查看订阅</button>}
-                </div>
               </article>
             ))}
           </section>

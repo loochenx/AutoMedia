@@ -104,42 +104,47 @@ export function LoginPage() {
 
   return (
     <main className="login-shell">
-      <form className="login-card" onSubmit={submit}>
-        <div className="brand-mark">M</div>
-        <h1>MediaAuto</h1>
-        <div className="login-field">
-          <label htmlFor="login-password">管理员密码</label>
-          <div className="login-password">
-            <input
-              autoFocus={typeof window.matchMedia === "function" && window.matchMedia("(hover: hover) and (pointer: fine)").matches}
-              id="login-password"
-              type={reveal ? "text" : "password"}
-              autoComplete="current-password"
-              enterKeyHint="go"
-              aria-invalid={error ? true : undefined}
-              aria-describedby="login-error"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-            />
-            {/* 长密码里错一个字符，密码框自己说不出来；看得见才好排查。 */}
-            <button
-              type="button"
-              className="quiet"
-              aria-label={reveal ? "隐藏密码" : "显示密码"}
-              aria-pressed={reveal}
-              onClick={() => setReveal((current) => !current)}
-            >
-              {reveal ? <EyeOff size={16} /> : <Eye size={16} />}
-            </button>
+      <div className="login-content">
+        <header className="login-brand">
+          <div className="brand-mark" aria-hidden="true">M</div>
+          <h1>MediaAuto</h1>
+          <p>登录你的媒体工作台</p>
+        </header>
+        <form className="login-card" onSubmit={submit}>
+          <div className="login-field">
+            <label htmlFor="login-password">管理员密码</label>
+            <div className="login-password">
+              <input
+                autoFocus={typeof window.matchMedia === "function" && window.matchMedia("(hover: hover) and (pointer: fine)").matches}
+                id="login-password"
+                type={reveal ? "text" : "password"}
+                autoComplete="current-password"
+                enterKeyHint="go"
+                aria-invalid={error ? true : undefined}
+                aria-describedby="login-error"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+              {/* 长密码里错一个字符，密码框自己说不出来；看得见才好排查。 */}
+              <button
+                type="button"
+                className="quiet"
+                aria-label={reveal ? "隐藏密码" : "显示密码"}
+                aria-pressed={reveal}
+                onClick={() => setReveal((current) => !current)}
+              >
+                {reveal ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
+            {/* 这一行常驻，平时是空的：live region 要先在 DOM 里、后填内容，读屏才
+                播得出来；顺带它占的位置不会随着报错出现把整张卡往上顶一格。 */}
+            <span className="form-error" id="login-error" role="alert">{error}</span>
           </div>
-          {/* 这一行常驻，平时是空的：live region 要先在 DOM 里、后填内容，读屏才
-              播得出来；顺带它占的位置不会随着报错出现把整张卡往上顶一格。 */}
-          <span className="form-error" id="login-error" role="alert">{error}</span>
-        </div>
-        <button className="button primary" disabled={busy}>
-          {busy ? "正在登录…" : "登录"}
-        </button>
-      </form>
+          <button className="button primary" disabled={busy}>
+            {busy ? "正在登录…" : "登录"}
+          </button>
+        </form>
+      </div>
     </main>
   );
 }

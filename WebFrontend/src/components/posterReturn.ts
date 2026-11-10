@@ -1,0 +1,69 @@
+import { type QueryKey, QueryObserver, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { type Location, useLocation, useNavigate } from "react-router-dom";
+
+type PosterPosition = { url: string; id: string; top: number; queryKey?: QueryKey };
+const positions = new Map<string, PosterPosition>();
+const maxPositions = 24;
+
+// The URL carries filters, React Query owns pages, and the history entry owns
+// the viewport. A fresh navigation to the same URL should still start at the top.
+export function usePosterListReturn(url: string, itemCount: number, queryKey?: QueryKey) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const grid = useRef<HTMLElement>(null);
+  const restored = useRef<string | null>(null);
+  const position = posterListPosition(location, url);
+
+  useLayoutEffect(() => {
+    if (!itemCount || !position || restored.current === location.key) return;
+    const card = Array.from(grid.current?.querySelectorAll<HTMLElement>("[data-poster-id]") ?? [])
+      .find(node => node.dataset.posterId === position.id);
+    // Let the route commit and the browser finish its history scroll first.
+    const frame = requestAnimationFrame(() => {
+      restored.current = location.key;
+      card?.focus({ preventScroll: true });
+      window.scrollTo({ top: position.top, behavior: "instant" });
+      const bounds = card?.getBoundingClientRect();
+      if (card && bounds && (bounds.bottom <= 0 || bounds.top >= window.innerHeight)) card.scrollIntoView({ block: "nearest", behavior: "instant" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [location.key, itemCount, position]);
+
+  function open(id: string, destination: string) {
+    positions.delete(location.key);
+    positions.set(location.key, { id, url, top: window.scrollY, queryKey });
+    if (positions.size > maxPositions) {
+      const oldest = positions.keys().next().value;
+      if (oldest !== undefined) positions.delete(oldest);
+    }
+    navigate(destination, { state: { posterReturnKey: location.key } });
+  }
+
+  return { grid, open };
+}
+
+export function posterListPosition(location: Location, url: string) {
+  const position = positions.get(posterReturnKey(location.state, url) ?? location.key);
+  return position?.url === url ? position : undefined;
+}
+
+export function posterReturnKey(state: unknown, url: string) {
+  if (!state || typeof state !== "object" || !("posterReturnKey" in state)) return;
+  const key = state.posterReturnKey;
+  if (typeof key === "string" && positions.get(key)?.url === url) return key;
+}
+
+// A disabled observer retains precisely the page cache that opened this
+// detail, even if the detail stays open longer than the normal cache lifetime.
+export function useRetainPosterPages(list: string) {
+  const client = useQueryClient();
+  const { state } = useLocation();
+  const key = posterReturnKey(state, list);
+  const queryKey = key ? positions.get(key)?.queryKey : undefined;
+  useEffect(() => {
+    if (!queryKey) return;
+    const observer = new QueryObserver(client, { queryKey, enabled: false });
+    return observer.subscribe(() => {});
+  }, [client, queryKey]);
+}

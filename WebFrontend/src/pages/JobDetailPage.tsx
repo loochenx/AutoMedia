@@ -63,8 +63,7 @@ export function JobDetailPage() {
         </div>
         {job.error && (
           <section className="failure-panel" role="alert">
-            <p className="failure-message">{job.error.message || "作业执行失败"}</p>
-            {job.error.code && <p className="failure-code">错误标识 {job.error.code}</p>}
+            <p className="failure-message">{job.error.message || (job.error.code ? `作业执行失败（${job.error.code}）` : "作业执行失败")}</p>
           </section>
         )}
         {!job.error && currentReason && <p className="job-current-reason">{currentReason}</p>}
@@ -119,14 +118,16 @@ export function JobDetailPage() {
           </div>
         </section>}
         {job.kind === "media_pipeline" && <PipelineSteps current={job.pipelineState || undefined} completionPolicy={job.completionPolicy} assetDeliveryStatus={job.assetDeliveryStatus} />}
+        <details className="secondary-details job-log-details">
+          <summary>运行日志</summary>
+          {windowStart ? <Link className="button-link" to={`/jobs?${logWindow}`}>查看相关日志</Link> : <p className="muted">这项任务还没有可定位的日志时间。</p>}
+        </details>
         <details className="secondary-details job-run-details">
           <summary>执行记录与任务信息</summary>
           <p className="muted">功能：{job.functionLabel || "系统作业"}</p>
+          {job.error?.code && <p className="failure-code">错误标识 {job.error.code}</p>}
           <div className="timeline-head">
             <h3>执行时间线</h3>
-            {windowStart && (
-              <Link className="button-link" to={`/jobs?${logWindow}`}>查看相关日志</Link>
-            )}
           </div>
           <ol className="timeline">
             {(job.events || []).map((event) => (

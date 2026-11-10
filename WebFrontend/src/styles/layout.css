@@ -12,9 +12,9 @@
 .brand strong { font-size: var(--fs-4); }
 
 .brand-mark {
-  display: grid; width: 50px; height: 50px; place-items: center; border: 1px solid var(--primary-line);
-  border-radius: var(--r-3); color: white; background: linear-gradient(145deg, var(--primary-line), var(--primary-deep));
-  font-size: var(--fs-6); font-weight: 800; box-shadow: 0 10px 30px var(--brand-glow);
+  display: grid; width: 50px; height: 50px; place-items: center; border: 1px solid var(--brand-line);
+  border-radius: var(--r-3); color: white; background: linear-gradient(145deg, var(--brand), var(--brand-deep));
+  font-size: var(--fs-6); font-weight: 800;
 }
 
 .brand-mark.small { width: 34px; height: 34px; border-radius: var(--r-2); font-size: var(--fs-4); }
@@ -31,15 +31,13 @@
   font-size: var(--fs-3); text-decoration: none;
 }
 
-.nav-group a.active { color: var(--primary-fg); background: var(--surface-2); }
+.nav-group a.active { color: var(--text); background: var(--raised); }
 
 @media (hover: hover) and (pointer: fine) {
-.nav-group a:hover { color: var(--primary-fg); background: var(--surface-2); }
+.nav-group a:hover { color: var(--text); background: var(--surface-2); }
 }
 
 .logout { justify-content: flex-start; }
-
-.nav-group a.active { box-shadow: inset 2px 0 var(--accent); }
 
 @media (hover: hover) and (pointer: fine) {
 .logout:hover { color: var(--danger); background: var(--danger-bg); }
@@ -52,7 +50,7 @@
 .notify-bell { position: relative; justify-content: flex-start; font-size: var(--fs-3); }
 
 @media (hover: hover) and (pointer: fine) {
-.notify-bell:hover { color: var(--primary-fg); background: var(--surface-2); }
+.notify-bell:hover { color: var(--text); background: var(--surface-2); }
 }
 
 /* 点里不写数字：一个 7px 的圆塞不下两位数还看得清，数目交给 aria-label 念。

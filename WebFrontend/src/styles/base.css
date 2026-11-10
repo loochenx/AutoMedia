@@ -40,7 +40,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 /* 输入框有设计过的焦点环，按钮和链接却还用浏览器默认的琥珀色——它没进
    token 体系，而且和 --warning 是同一族颜色，键盘走到一个危险按钮上时读
    起来像状态而不像焦点。统一到 accent。 */
-button:focus-visible, a:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:focus-visible, a:focus-visible, summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* 上面那条 width: 100% 是给文本框写的。复选框也吃到了它，之前全靠 flex 收缩才
    没撑满一行——排除掉伪装成开关的那一类，其余复选框就是 16px 见方。 */
@@ -92,6 +92,7 @@ p { line-height: 1.55; }
 .filter-search { display: flex; flex: 1; align-items: center; gap: var(--s-3); min-width: 220px; padding: 0 var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); background: var(--well); }
 
 .filter-search input { border: 0; padding-inline: 0; box-shadow: none; }
+.filter-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 
 .more-filters { position: relative; min-width: 0; }
 
@@ -118,6 +119,13 @@ p { line-height: 1.55; }
 .empty { display: grid; min-height: 180px; place-items: center; padding: var(--s-7); color: var(--muted); border: 1px dashed var(--line); border-radius: var(--r-2); text-align: center; }
 
 .empty-hint { max-width: 46ch; margin: var(--s-3) auto 0; color: var(--muted-2); font-size: var(--fs-2); }
+.loading-state { border-style: solid; background: var(--well); }
+.loading-state > div { display: flex; align-items: center; gap: var(--s-3); }
+.loading-state svg { flex: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .loading-state svg { animation: loading-turn .85s linear infinite; }
+}
+@keyframes loading-turn { to { transform: rotate(360deg); } }
 
 .empty.error, .form-error, .error-text { color: var(--danger); }
 
@@ -143,9 +151,10 @@ p { line-height: 1.55; }
 
 .progress-row span { min-width: 85px; color: var(--muted); font-size: var(--fs-1); }
 
-.load-more { display: flex; align-items: center; justify-content: center; gap: var(--s-4); margin-top: var(--s-5); }
+.load-more { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--s-4); margin-top: var(--s-5); }
 
 .load-more span { color: var(--muted-2); font-size: var(--fs-2); font-variant-numeric: tabular-nums; }
+.load-more [role="alert"] { flex-basis: 100%; color: var(--danger-fg-2); text-align: center; }
 
 .icon-button { width: 34px; padding: 0; }
 

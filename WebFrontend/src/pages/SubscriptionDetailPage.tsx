@@ -1,11 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, Layers, PackagePlus, RefreshCw, RotateCcw, Search } from "lucide-react";
 import { type RefObject, useEffect, useRef } from "react";
-import { useParams, useSearchParams } from "react-router-dom";
+import { useLocation, useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
-import { PosterImage } from "../components/PosterImage";
+import { MediaOverview } from "../components/MediaOverview";
 import { EpisodeIdentityMapping } from "../components/EpisodeIdentityPanel";
-import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, FilterBar, type HeaderAction, Loading, PageHeader, SegmentedFilter, Status, useConfirm } from "../components/UI";
+import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, FilterBar, type HeaderAction, Loading, PageActions, PageHeader, SegmentedFilter, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import type { components } from "../generated/api";
 import type { EpisodeMappingOverview, EpisodeWorkView, SubscriptionDetail, SubscriptionEpisode, TaskCandidate } from "../types";
@@ -33,7 +33,9 @@ function refreshResultLabel(value?: string | null): string {
 
 export function SubscriptionDetailPage() {
   const { subscriptionId = "" } = useParams();
-  const [params, setParams] = useSearchParams();
+  const [params, setSearchParams] = useSearchParams();
+  const { state: returnState } = useLocation();
+  const setParams: typeof setSearchParams = (next, options) => setSearchParams(next, { ...options, state: returnState });
   const client = useQueryClient();
   const action = useActionFeedback();
   const confirmation = useConfirm();
@@ -73,6 +75,7 @@ export function SubscriptionDetailPage() {
   });
   const mappingAction = useActionFeedback();
   const grid = useRef<HTMLDivElement | null>(null);
+  const actionSection = useRef<HTMLElement>(null);
   const scrolledTo = useRef<string | null>(null);
   const episodesLoaded = Boolean(detail.data);
   useEffect(() => {
@@ -83,7 +86,7 @@ export function SubscriptionDetailPage() {
     const card = grid.current?.querySelector(`[data-episode="${CSS.escape(focusEpisode)}"]`);
     if (!card) return;
     scrolledTo.current = focusEpisode;
-    card.scrollIntoView({ block: "center", behavior: "smooth" });
+    card.scrollIntoView({ block: "center", behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   }, [focusEpisode, episodesLoaded]);
   const refresh = async () => {
     await Promise.all([
@@ -258,19 +261,22 @@ export function SubscriptionDetailPage() {
   return (
     <>
       {back}
-      <PageHeader title={detail.data.title || "订阅详情"} actions={actions} />
+      <PageHeader title={detail.data.title || "订阅详情"} extra={
+        <a className="button-link" href="#subscription-actions" onClick={(event) => {
+          event.preventDefault();
+          actionSection.current?.scrollIntoView({ block: "start" });
+          actionSection.current?.focus({ preventScroll: true });
+        }}>订阅操作</a>
+      } />
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
       <div className="detail-stack">
-        <section className="subscription-overview" aria-label="订阅概况">
-          <div className="subscription-artwork">
-            <PosterImage src={detail.data.posterURL} title={detail.data.title} variant="card" />
-          </div>
-          <div className="subscription-overview-main">
-            <div>
+        <MediaOverview label="订阅概况" title={detail.data.title} poster={detail.data.posterURL}>
+            <div className="media-overview-meta">
               <Status value={archived ? "archived" : detail.data.enabled ? "running" : "paused"} label={archived ? "已归档" : detail.data.enabled ? "追更中" : "已暂停"} />
-              <p className="muted">{subscriptionRange}</p>
+              <span>{subscriptionRange}</span>
             </div>
+            {typeof detail.data.overview === "string" && detail.data.overview && <p>{detail.data.overview}</p>}
             {isSeries && (
               <dl className="subscription-counts">
                 <div><dt>已入库</dt><dd>{importedEpisodes} 集</dd></div>
@@ -278,8 +284,7 @@ export function SubscriptionDetailPage() {
                 <div><dt>已播范围</dt><dd>{airedEpisodes.length} 集</dd></div>
               </dl>
             )}
-          </div>
-        </section>
+        </MediaOverview>
         <section className="subscription-episodes">
           <h2>分集状态</h2>
         <EpisodeSection
@@ -325,6 +330,10 @@ export function SubscriptionDetailPage() {
             return next;
           })}
         />
+        </section>
+        <section ref={actionSection} className="subscription-actions" id="subscription-actions" aria-labelledby="subscription-actions-heading" tabIndex={-1}>
+          <h2 id="subscription-actions-heading">订阅操作</h2>
+          <PageActions actions={actions} />
         </section>
         <details className="secondary-details subscription-settings">
           <summary>订阅设置与资源状态</summary>

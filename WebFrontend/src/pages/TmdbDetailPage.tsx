@@ -2,7 +2,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
-import { ActionNotice, DetailBackLink, Empty, ErrorState, type HeaderAction, Loading, PageHeader } from "../components/UI";
+import { MediaOverview } from "../components/MediaOverview";
+import { ActionNotice, DetailBackLink, Empty, ErrorState, type HeaderAction, Loading, PageActions, PageHeader } from "../components/UI";
 import { useUnsavedChanges } from "../contexts/NavigationContext";
 import { useActionFeedback, useCompactHeader } from "../hooks";
 import { mediaTypeLabel } from "../uiLabels";
@@ -45,9 +46,7 @@ type SubscriptionCreateResult = {
 };
 
 /**
- * 一个还没被订阅的 TMDB 条目。它和订阅详情是同一种页面——同样的返回链接、同样
- * 的页头动作、同样的字段表——区别只在页头那颗按钮是「创建订阅」而不是「重新执行
- * 订阅」。订阅成功后直接落到那条订阅的详情，这一页的使命就结束了。
+ * TMDB 搜索结果的详情。先展示作品和订阅范围，创建后进入新订阅的详情。
  */
 export function TmdbDetailPage() {
   const { mediaType = "tv", tmdbId = "" } = useParams();
@@ -153,7 +152,7 @@ export function TmdbDetailPage() {
   return (
     <>
       {back}
-      <PageHeader title={media.title || media.name || "媒体详情"} actions={compact && !subscribed ? [] : actions} />
+      <PageHeader title={media.title || media.name || "媒体详情"} />
       <ActionNotice feedback={action.feedback} />
       <div className="detail-stack tmdb-subscription-detail">
         {fromAdd && !subscribed && (
@@ -163,7 +162,10 @@ export function TmdbDetailPage() {
             <li className="is-active">确认订阅</li>
           </ol>
         )}
-        <p>{media.overview || "暂无简介"}</p>
+        <MediaOverview label="作品概况" title={media.title} poster={media.posterURL}>
+          <div className="media-overview-meta"><span>{mediaTypeLabel(kind)}</span><span>{media.firstAirDate || media.releaseDate}</span></div>
+          <p>{media.overview || "暂无简介"}</p>
+        </MediaOverview>
         {!subscribed && kind === "tv" && (
           <section className="subscription-confirmation" aria-labelledby="subscription-confirmation-title">
             <h2 id="subscription-confirmation-title">确认订阅范围</h2>
@@ -203,14 +205,18 @@ export function TmdbDetailPage() {
             </div>
           </section>
         )}
-        <dl className="detail-grid">
-          <dt>类型</dt><dd>{mediaTypeLabel(kind)}</dd>
-          <dt>TMDB ID</dt><dd>{media.tmdbId || tmdbId}</dd>
-          <dt>首播</dt><dd>{media.firstAirDate || media.releaseDate || "—"}</dd>
-          {media.genres?.length ? <><dt>类型标签</dt><dd>{media.genres.join("、")}</dd></> : null}
-          <dt>媒体库</dt><dd>{media.inLibrary ? "已入库" : "未入库"}</dd>
-          <dt>订阅</dt><dd>{subscribed ? "已订阅" : "未订阅"}</dd>
-        </dl>
+        {(!compact || subscribed) && <PageActions actions={actions} />}
+        <details className="secondary-details">
+          <summary>作品信息</summary>
+          <dl className="detail-grid">
+            <dt>类型</dt><dd>{mediaTypeLabel(kind)}</dd>
+            <dt>TMDB ID</dt><dd>{media.tmdbId || tmdbId}</dd>
+            <dt>首播</dt><dd>{media.firstAirDate || media.releaseDate || "—"}</dd>
+            {media.genres?.length ? <><dt>类型标签</dt><dd>{media.genres.join("、")}</dd></> : null}
+            <dt>媒体库</dt><dd>{media.inLibrary ? "已入库" : "未入库"}</dd>
+            <dt>订阅</dt><dd>{subscribed ? "已订阅" : "未订阅"}</dd>
+          </dl>
+        </details>
       </div>
       {compact && !subscribed && <div className="subscription-create-footer">{actions.map(action => <button type="button" key={action.key} className="primary" disabled={action.disabled} onClick={action.onSelect}>{action.label}</button>)}</div>}
     </>

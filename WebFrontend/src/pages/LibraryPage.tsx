@@ -1,11 +1,12 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { Navigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { PosterImage } from "../components/PosterImage";
 import { Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, SegmentedFilter, Status } from "../components/UI";
-import { useFilters } from "../hooks";
+import { usePosterListReturn } from "../components/posterReturn";
+import { useCompactHeader, useFilters } from "../hooks";
 import type { CursorPage, LibraryItem, LibraryOption } from "../types";
-import { detailUrl, legacyDetailUrl } from "./detailNav";
+import { detailUrl, legacyDetailUrl, listUrl } from "./detailNav";
 import { episodeSummary, mediaBadges } from "./libraryParts";
 
 const kinds: Array<[string, string]> = [["", "全部类型"], ["movie", "电影"], ["tv", "剧集"]];
@@ -19,7 +20,7 @@ const airing: Array<[string, string]> = [
 
 export function LibraryPage() {
   const [params, setParams] = useSearchParams();
-  const navigate = useNavigate();
+  const compact = useCompactHeader();
   const [filters, update] = useFilters({
     query: "",
     kind: "",
@@ -35,8 +36,9 @@ export function LibraryPage() {
   }
   // 加载过的页留在 react-query 的缓存里，所以进详情再返回时整张列表还在，
   // 不用像以前那样把游标写进地址栏再原样带回来。
+  const queryKey = ["library", search.toString()];
   const list = useInfiniteQuery({
-    queryKey: ["library", search.toString()],
+    queryKey,
     initialPageParam: "",
     queryFn: ({ pageParam }) => {
       const page = new URLSearchParams(search);
@@ -46,6 +48,7 @@ export function LibraryPage() {
     getNextPageParam: (last) => last.nextCursor || undefined,
   });
   const items = list.data?.pages.flatMap((page) => page.items) || [];
+  const wall = usePosterListReturn(listUrl("/library", params), items.length, queryKey);
   const libraries = useQuery({
     queryKey: ["library-options"],
     queryFn: () => api<LibraryOption[]>("/api/v1/library/options"),
@@ -92,16 +95,29 @@ export function LibraryPage() {
               [library.libraryId, `${library.libraryName}（${library.itemCount}）`]),
           ],
         }]}
+        compactFilters={filters.kind === "tv" ? [{
+          key: "status", label: "追剧状态", value: filters.status, options: airing,
+          onChange: (value) => update("status", value),
+        }] : []}
+        showApplied
+        onApplyFilters={(values) => updateParams(next => {
+          for (const key of ["libraryId", "status"]) {
+            if (values[key] === undefined) continue;
+            if (values[key]) next.set(key, values[key]);
+            else next.delete(key);
+          }
+          next.delete("cursor");
+        })}
       >
         <SegmentedFilter label="类型" value={filters.kind} options={kinds} onChange={changeKind} />
-        {filters.kind === "tv" && (
+        {!compact && filters.kind === "tv" && (
           <SegmentedFilter label="追剧状态" value={filters.status} options={airing} onChange={(value) => update("status", value)} />
         )}
       </FilterBar>
-      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty hint="媒体入库后将自动显示。">暂无媒体</Empty> : (
-        <section className="poster-grid library-poster-grid" aria-label="媒体列表">
+      {list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty hint={search.size > 1 ? "试试其他标题或调整筛选条件。" : "媒体入库后将自动显示。"}>{search.size > 1 ? "没有匹配的媒体" : "暂无媒体"}</Empty> : (
+        <section className="poster-grid" aria-label="媒体列表" ref={wall.grid}>
           {items.map((item) => (
-            <button className="poster-card" key={item.id} onClick={() => navigate(detailUrl("/library", item.id, params))}>
+            <button className="poster-card" type="button" key={item.id} data-poster-id={item.id} onClick={() => wall.open(item.id, detailUrl("/library", item.id, params))}>
               <div className="poster">
                 <PosterImage src={item.posterURL} title={item.title} variant="card" />
                 <div className="poster-badges">
@@ -120,6 +136,7 @@ export function LibraryPage() {
         loaded={items.length}
         total={list.data?.pages[0]?.total}
         loading={list.isFetchingNextPage}
+        failed={list.isFetchNextPageError}
         onMore={list.hasNextPage ? () => void list.fetchNextPage() : undefined}
       />
     </>

@@ -8,15 +8,15 @@ import { GlobalProgress } from "./GlobalProgress";
 import { NotificationBell, NotificationPanel } from "./NotificationBell";
 
 const mainItems = [
-  { to: "/dashboard", label: "首页", icon: House },
-  { to: "/subscriptions", label: "订阅", icon: Clapperboard },
   { to: "/library", label: "媒体库", icon: Library },
+  { to: "/subscriptions", label: "订阅", icon: Clapperboard },
   { to: "/jobs", label: "任务", icon: ListTodo },
   { to: "/manage", label: "管理", icon: Settings2 },
 ];
 const tools = [
-  { to: "/maintenance", label: "计划与维护", icon: CalendarClock },
+  { to: "/dashboard", label: "概览", icon: House },
   { to: "/resources", label: "资源检索", icon: ScanSearch },
+  { to: "/maintenance", label: "计划与维护", icon: CalendarClock },
   { to: "/config", label: "配置中心", icon: Boxes },
 ];
 const COLLAPSED_KEY = "mediaauto.sidebarCollapsed.v1";
@@ -24,7 +24,7 @@ function readCollapsed() {
   try { return window.localStorage.getItem(COLLAPSED_KEY) === "true"; } catch { return false; }
 }
 function isManagement(path: string) {
-  return ["/manage", "/config", "/maintenance", "/resources"].some(prefix => path === prefix || path.startsWith(prefix + "/"));
+  return ["/manage", ...tools.map(item => item.to)].some(prefix => path === prefix || path.startsWith(prefix + "/"));
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
@@ -42,7 +42,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     <a className="skip-link" href="#main-content">跳到页面内容</a>
     <GlobalProgress />
     <aside className="sidebar">
-      <NavLink className="brand" to="/dashboard" aria-label="MediaAuto 首页"><span className="brand-mark small">M</span><strong>MediaAuto</strong></NavLink>
+      <Link className="brand" to="/library" aria-label="MediaAuto 首页"><span className="brand-mark small" aria-hidden="true">M</span><strong>MediaAuto</strong></Link>
       <nav aria-label="主导航">
         <section className="nav-group">{mainItems.map(({ to, label, icon: Icon }) => <NavLink key={to} to={to} title={label} aria-label={label}><Icon size={20} aria-hidden="true" /><span>{label}</span></NavLink>)}</section>
         <section className="nav-group"><p>管理工具</p>{tools.map(({ to, label, icon: Icon }) => <NavLink key={to} to={to} title={label} aria-label={label}><Icon size={20} aria-hidden="true" /><span>{label}</span></NavLink>)}</section>
@@ -50,7 +50,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <button className="sidebar-toggle" onClick={toggle} title={collapsed ? "展开侧栏" : "收起侧栏"} aria-label={collapsed ? "展开侧栏" : "收起侧栏"}>{collapsed ? <PanelLeftOpen size={20} /> : <PanelLeftClose size={20} />}<span>收起侧栏</span></button>
       <button className="logout" onClick={() => void logout()} title="退出登录"><LogOut size={20} /><span>退出登录</span></button>
     </aside>
-    <div className="app-topbar"><NavLink to="/dashboard" className="topbar-brand">MediaAuto</NavLink><NotificationBell onOpen={() => setNotifications(true)} /></div>
+    <div className="app-topbar"><Link to="/library" className="topbar-brand">MediaAuto</Link><NotificationBell onOpen={() => setNotifications(true)} /></div>
     <main ref={main} className="main-content" id="main-content" tabIndex={-1}>
       <ConnectionAlert />
       {children}

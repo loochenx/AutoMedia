@@ -32,6 +32,7 @@ export function App() {
     <AppShell>
       <Suspense fallback={<div className="empty" role="status">正在加载页面…</div>}>
       <Routes>
+        <Route path="/" element={<Navigate to="/library" replace />} />
         <Route path="/dashboard" element={<DashboardPage />} />
         {/* 媒体发现已经并进订阅页，旧地址还在书签和外链里。 */}
         <Route path="/discover" element={<LegacyDiscoveryRedirect />} />

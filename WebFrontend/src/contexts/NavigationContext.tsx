@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { type BlockerFunction, useBeforeUnload, useBlocker, useLocation } from "react-router-dom";
 import { Dialog } from "../components/UI";
+import { posterListPosition } from "../components/posterReturn";
 import { DraftContext, type DraftRegistry } from "./DraftContext";
 export { useUnsavedChanges } from "./DraftContext";
 
@@ -34,6 +35,8 @@ const positions = new Map<string, number>();
 function RouteScroll() {
   const location = useLocation();
   const key = location.pathname + location.search;
+  const search = new URLSearchParams(location.search).toString();
+  const posterReturn = posterListPosition(location, location.pathname + (search ? `?${search}` : ""));
   const current = useRef(key);
   const previousPath = useRef(location.pathname);
   useEffect(() => {
@@ -50,6 +53,7 @@ function RouteScroll() {
     current.current = key;
     if (previousPath.current === location.pathname) return;
     previousPath.current = location.pathname;
+    if (posterReturn) return; // The poster wall restores its position when its cards have mounted.
     const target = positions.get(key) || 0;
     let frame = 0;
     const restore = () => {
@@ -67,6 +71,6 @@ function RouteScroll() {
       observer.disconnect(); cancelAnimationFrame(frame); window.clearTimeout(timer);
       window.removeEventListener("pointerdown", stop); window.removeEventListener("wheel", stop);
     };
-  }, [key, location.pathname]);
+  }, [key, location.pathname, posterReturn]);
   return null;
 }

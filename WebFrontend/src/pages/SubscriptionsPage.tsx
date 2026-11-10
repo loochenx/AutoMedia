@@ -2,10 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { PosterImage } from "../components/PosterImage";
+import { usePosterListReturn } from "../components/posterReturn";
 import { Empty, ErrorState, FilterBar, Loading, PageHeader, SegmentedFilter, Status } from "../components/UI";
 import { useFilters } from "../hooks";
 import type { SubscriptionListItem } from "../types";
-import { detailUrl, legacyDetailUrl } from "./detailNav";
+import { detailUrl, legacyDetailUrl, listUrl } from "./detailNav";
 import { subscriptionDone } from "./libraryParts";
 
 // 只列真会挂出来的那几个。完结、当前完整、追更中、已入库都不走这张表——
@@ -99,14 +100,15 @@ export function SubscriptionsPage() {
     enabled: !discover,
   });
 
-  if (legacyId) return <Navigate replace to={legacyDetailUrl("/subscriptions", params)} />;
-  if (discover) return <Navigate replace to={addSubscriptionUrl(params)} />;
-
   const items = (list.data || []).filter((item) => {
     if (!archived && item.archivedAt) return false;
     if (filters.status && subscriptionSegment(item) !== filters.status) return false;
     return matchesKeyword(item, keyword);
   });
+  const wall = usePosterListReturn(listUrl("/subscriptions", params), items.length);
+
+  if (legacyId) return <Navigate replace to={legacyDetailUrl("/subscriptions", params)} />;
+  if (discover) return <Navigate replace to={addSubscriptionUrl(params)} />;
 
   return (
     <>
@@ -136,12 +138,14 @@ export function SubscriptionsPage() {
       {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : (
         <>
           {items.length ? (
-            <section className="poster-grid">
+            <section className="poster-grid" aria-label="订阅列表" ref={wall.grid}>
               {items.map((item) => (
                 <button
                   className="poster-card"
                   key={item.id}
-                  onClick={() => navigate(detailUrl("/subscriptions", item.id, params))}
+                  type="button"
+                  data-poster-id={item.id}
+                  onClick={() => wall.open(item.id, detailUrl("/subscriptions", item.id, params))}
                 >
                   <div className="poster">
                     <PosterImage src={item.posterURL} title={item.title} variant="card" />
