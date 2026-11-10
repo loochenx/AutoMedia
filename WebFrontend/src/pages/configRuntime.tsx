@@ -77,14 +77,20 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
     );
     if (done) setAddressStale(false);
   };
-  const save = async (event: FormEvent) => {
+  const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!Object.keys(payload).length) return;
+    const submittedForm = event.currentTarget;
     const changedAddress = "redirectBaseURL" in payload;
     const result = await action.run(
-      () => patch<SettingsSaveResult>("/api/v1/settings", payload),
+      async () => {
+        const saved = await patch<SettingsSaveResult>("/api/v1/settings", payload);
+        submittedForm.dispatchEvent(new CustomEvent("mediaauto:form-saved", { bubbles: true }));
+        await settings.refetch();
+        markSaved();
+        return saved;
+      },
       "设置已生效",
-      { commitDraft: true },
     );
     if (!result) return;
     setTmdbKey("");
@@ -94,8 +100,6 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
     if (result.status === "warning" && result.message) {
       action.report({ tone: "warning", message: result.message });
     }
-    await settings.refetch();
-    markSaved();
   };
   const clearTmdbKey = () => confirmation.ask({
     title: "清除 TMDB API Key",
@@ -108,7 +112,8 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
       return result;
     }, "TMDB API Key 已清除"),
   });
-  if (settings.isLoading) return <Loading />;
+  // Wait for the draft to reflect the returned settings before allowing edits.
+  if (settings.isLoading || (settings.data && original.current !== settings.data)) return <Loading />;
   if (settings.error) return <ErrorState error={settings.error} />;
   return (
     <>
