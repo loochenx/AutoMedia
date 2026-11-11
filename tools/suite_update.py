@@ -498,7 +498,7 @@ class SuiteUpdate:
                     Release(main).recover()
             self.switch_relay(self.plan['previous']['drivemby-size-relay'])
             for service in ('mediaauto', 'drivemby-size-relay'):
-                self.step(service, 'recovered', '恢复兼容服务，未回灌数据库')
+                self.step(service, 'recovered', '沿用当前数据')
             self.owner.save_transaction(None)
             if self.plan.get('legacyProtocol') == 1:
                 self.restore_legacy()
@@ -622,7 +622,7 @@ class SuiteUpdate:
         owner.suite_mode = False
         owner.state['transaction'] = None
         owner.refresh(pull=False)
-        owner.finish(not failed, '整套更新完成并通过验收' if not failed else '部分更新未完成；请查看分项结果，当前数据已保留')
+        owner.finish(not failed, '整套更新完成并通过验收' if not failed else '请查看分项结果，当前数据已保留')
         if not failed:
             shutil.rmtree(self.batch)
         else:

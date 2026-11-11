@@ -12,9 +12,9 @@ import { tmdbHostLabel, tmdbHostOptions } from "../uiLabels";
 
 // 这三档决定的是「MediaAuto 自己会不会去检索」，手动预热按钮不受它约束。
 const prewarmHints: Record<string, string> = {
-  subscriptions: "本地库存发现新缺集或新建订阅时，自动检索 PanSou。",
-  missing: "仅在 本地库存发现新缺集时自动检索。",
-  disabled: "关闭自动检索，仍可手动预热。",
+  subscriptions: "新建订阅或发现缺集时检索。",
+  missing: "仅发现新缺集时检索。",
+  disabled: "仅手动检索。",
 };
 
 // 配置页按页签 key 隔离草稿，确认放弃后再返回会重新读取已保存值。
@@ -40,8 +40,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
   const drives = useQuery({ queryKey: ["drives"], queryFn: () => api<Drive[]>("/api/v1/drives") });
   const [form, setForm] = useState<Partial<Settings>>({});
   const [picking, setPicking] = useState<"tempDir" | "targetDir" | null>(null);
-  // 密钥不进 form：form 是 GET 回来的设置文档，而密钥永远不在里面。它只往
-  // 外写，写完就清空。
+  // 密钥只写入，不进入设置响应。
   const [tmdbKey, setTmdbKey] = useState("");
   const original = useRef<Partial<Settings>>({});
   const action = useActionFeedback();
@@ -159,14 +158,14 @@ function PathsTab({ form, set, canChoose115Folder, drivesLoading, onPick }: TabP
 }) {
   return (
     <>
-      <FormSection title="115 网盘目录" hint="文件先转存到临时目录，再整理到媒体目录。">
+      <FormSection title="115 网盘目录" hint="先转存，再整理到媒体目录。">
         <CloudPathField label="115 临时目录" value={form.tempDir} disabled={!canChoose115Folder} onChoose={() => onPick("tempDir")} onClear={() => set("tempDir", "")} />
         <CloudPathField label="115 媒体目录" value={form.targetDir} disabled={!canChoose115Folder} onChoose={() => onPick("targetDir")} onClear={() => set("targetDir", "")} />
         {!canChoose115Folder && !drivesLoading && (
           <p className="form-hint">先在 <Link to="/config?tab=115">115 网盘</Link> 添加默认云盘。</p>
         )}
       </FormSection>
-      <FormSection title="本地与外部地址" hint="本地目录存放 STRM，播放链接使用重定向地址。">
+      <FormSection title="本地与外部地址" hint="本地存 STRM，播放使用重定向地址。">
         <Field label="NAS 本地根目录" value={form.localMediaRoot} onChange={(value) => set("localMediaRoot", value)} />
         <Field label="公开重定向地址" value={form.redirectBaseURL} onChange={(value) => set("redirectBaseURL", value)} />
       </FormSection>
@@ -181,17 +180,11 @@ function NetworkTab({ form, set, tmdbKey, onTmdbKey, onClearTmdbKey }: TabProps 
 }) {
   return (
     <>
-      <FormSection title="出站代理" hint="供 TMDB、Telegram 等外部请求使用。">
+      <FormSection title="出站代理" hint="用于 TMDB、Telegram 等服务。">
         <Field label="HTTP 代理" value={form.httpProxy} onChange={(value) => set("httpProxy", value)} placeholder="留空不使用" />
       </FormSection>
-      {/* 凭证状态原本挤在一个「安全状态」页签里：四个只读徽章排成一排，离
-          各自的设置都很远，而其中三个在服务连接的对应页里还各有一份。TMDB
-          这一份没有别处可去，就贴在 TMDB 自己的设置上——就近显示才有用。 */}
       <FormSection title="TMDB 元数据">
         <div className="field-group">
-          {/* 这里以前只有一行只读状态：界面点名了一个它不让你修的问题。后端
-              一直收 tmdbAPIKey、也一直有 clearTMDBAPIKey，缺的只是入口。密钥
-              仍然不回显——输入框是只写的，填了就换，留空就保持原样。 */}
           <label>TMDB API Key
             <input
               type="password"
@@ -203,8 +196,8 @@ function NetworkTab({ form, set, tmdbKey, onTmdbKey, onClearTmdbKey }: TabProps 
           </label>
           <p className="form-hint">
             {form.tmdbAPIKeyConfigured
-              ? "已配置；密钥不回显，保存时验证连接。"
-              : "用于刮削标题、简介和海报，可在 TMDB 账号设置中申请。"}
+              ? "已配置；保存时验证，不回显。"
+              : "从 TMDB 账号申请，用于刮削元数据。"}
           </p>
           {form.tmdbAPIKeyConfigured && (
             <div className="button-row">
@@ -217,12 +210,11 @@ function NetworkTab({ form, set, tmdbKey, onTmdbKey, onClearTmdbKey }: TabProps 
             options={tmdbHostOptions(form.tmdbAPIBaseURLChoices, form.tmdbAPIBaseURL)}
             onChange={(value) => set("tmdbAPIBaseURL", value)}
           />
-          <p className="form-hint">连接失败时可切换接口地址或启用代理。</p>
+          <p className="form-hint">连接失败可切换接口或代理。</p>
           <SwitchField label="TMDB 请求走 HTTP 代理" checked={Boolean(form.tmdbUseProxy)} disabled={!form.httpProxy} onChange={(value) => set("tmdbUseProxy", value)} />
-          <p className="form-hint">{form.httpProxy ? "关闭后 TMDB 直连，不依赖代理。" : "未配置 HTTP 代理，TMDB 使用直连。"}</p>
+          <p className="form-hint">{form.httpProxy ? "关闭后直连。" : "未配置代理，使用直连。"}</p>
         </div>
       </FormSection>
-      <p className="form-hint">在 <Link to="/config?tab=pansou">PanSou</Link> 配置地址、Token 并测试连接。</p>
     </>
   );
 }
@@ -230,7 +222,7 @@ function NetworkTab({ form, set, tmdbKey, onTmdbKey, onClearTmdbKey }: TabProps 
 function ResourcesTab({ form, set }: TabProps) {
   return (
     <>
-      <FormSection title="自动检索">
+      <FormSection title="PanSou 检索">
         <div className="field-group">
           <label>资源预热范围
             <select value={form.resourcePrewarmScope || "subscriptions"} onChange={(event) => set("resourcePrewarmScope", event.target.value)}>
@@ -272,9 +264,8 @@ function RetentionTab({ form, set }: TabProps) {
             format={retentionLabel}
             onChange={(value) => set("jobRetentionDays", value)}
           />
-          {/* 中文文案不断行：JSX 的换行会当成一个空格渲染出来。 */}
           <p className="form-hint">
-            仅清理成功和已取消的作业记录；失败记录需在任务中心手动清理。
+            成功与取消记录自动清理；失败记录手动清理。
           </p>
         </div>
       </FormSection>
@@ -287,10 +278,8 @@ function RetentionTab({ form, set }: TabProps) {
             format={retentionLabel}
             onChange={(value) => set("taskEventRetentionDays", value)}
           />
-          {/* 这一档此前根本不存在（时间线从不清理），所以默认是永久：升级那天
-              不该有人的历史被悄悄删掉。要开由这里开。 */}
           <p className="form-hint">
-            仅清理已完成或已取消任务的时间线，保留任务状态、云端路径和完成时间。
+            仅清理完成或取消的事件，保留任务与交付信息。
           </p>
         </div>
       </FormSection>
@@ -304,7 +293,7 @@ function RetentionTab({ form, set }: TabProps) {
             onChange={(value) => set("logBufferSize", value)}
           />
           <p className="form-hint">
-            设置内存中保留的日志条数，重启后清空。
+            仅保存在内存，重启清空。
           </p>
         </div>
       </FormSection>

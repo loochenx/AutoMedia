@@ -74,7 +74,7 @@ FUNCTION_LABELS = {
     "transfer": "转存",
     "organize": "整理",
     "strm": "STRM",
-    "delivery": "资产交付",
+    "delivery": "交付",
     "sync": "同步与索引",
     "system": "系统作业",
 }

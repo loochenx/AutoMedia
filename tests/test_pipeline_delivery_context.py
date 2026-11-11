@@ -160,7 +160,7 @@ def test_pipeline_file_commit_completes_without_presentation_and_preserves_audit
     asyncio.run(engine.process(task))
     completed = engine.store.get_task(task['id'])
     assert completed['state'] == 'completed' and completed['asset_delivery_status'] == 'delivered'
-    assert completed['stateLabel'] == '资产已交付'
+    assert completed['stateLabel'] == '已交付'
     assert Path(completed['local_strm_path']).is_file()
     assert conn.execute('SELECT COUNT(*) FROM asset_delivery_receipt').fetchone()[0] == 1
     assert conn.execute("SELECT COUNT(*) FROM presentation_observation WHERE state='pending'").fetchone()[0] == 1

@@ -117,7 +117,7 @@ describe("Telegram 频道面板", () => {
     const first = details.querySelector("dl > div");
     expect(first?.querySelector("dt")?.textContent).toBe("正文命中");
     expect(first?.querySelector("dd")?.textContent).toBe("263");
-    expect(details).toHaveTextContent("同一链接可计入多个来源，合计可能超过总数");
+    expect(details).toHaveTextContent("来源可重复计数");
   });
 
   it("没登录、零频道的时候，不说频道正常", async () => {

@@ -26,10 +26,10 @@ export function SystemUpdatesPage() {
       : await post<UpdateAccepted>(`${path}/${operation}`, body);
     client.setQueryData<SystemUpdateStatus>(queryKey, current => current ? {
       ...current,
-      run: { id: accepted.requestId, phase: "queued", services: operation === "run" ? eligible : [], startedAt: new Date().toISOString(), message: "请求已排队" },
+      run: { id: accepted.requestId, phase: "queued", services: operation === "run" ? eligible : [], startedAt: new Date().toISOString() },
     } : current);
     return accepted;
-  }, operation === "run" ? "更新已提交" : operation === "check" ? "版本检查已提交" : "自动更新设置已提交");
+  }, operation === "run" ? "更新已提交" : operation === "check" ? "检查已提交" : "设置已提交");
 
   return <>
     <Link to="/manage" className="detail-back">返回管理</Link>
@@ -39,29 +39,35 @@ export function SystemUpdatesPage() {
     ]} />
     <ActionNotice feedback={action.feedback} />
     {status.isPending ? <Loading /> : status.isError && !value ? <ErrorState error={status.error} /> : value && <div className="detail-stack">
-      {status.isError && <p role="status" className="form-callout">连接暂时中断，正在重新连接。下方保留最后一次更新进度。</p>}
+      {status.isError && <p role="status" className="form-callout">连接中断，正在重连；已保留当前进度。</p>}
       {!value.available && <p role="status" className="form-callout">{value.reason || "更新服务暂不可用"}</p>}
       <section className="panel">
-        <SwitchField label="自动更新上游组件" checked={value.automatic ?? true} disabled={!value.available || status.isError || running || action.busy}
+        <SwitchField label="官方组件自动更新" checked={value.automatic ?? true} disabled={!value.available || status.isError || running || action.busy}
           onChange={(automatic) => submit("policy", { automatic })} />
-        <p className="muted">每天检查上游组件，发现新版本后自动更新。自建套件（MediaAuto、中继、更新控制器）由你点击确认并统一更新。</p>
-        <p className="muted">更新会等待当前任务结束，服务重启时页面可能短暂断开。</p>
+        <p className="muted">Agent、PanSou 每日检查；自建套件手动更新。</p>
+        <p className="muted">更新时服务会短暂断开。</p>
         <p className="muted">最近检查：{value.checkedAt ? dateTimeLabel(value.checkedAt) : "尚未检查"}</p>
       </section>
       {value.targetVersion && <p className="muted">自建套件：{updateVersionLabel(value.suiteVersion)} · 最新：{updateVersionLabel(value.targetVersion)}</p>}
       {value.run && <section className="panel" aria-live="polite">
         <h2>{updatePhaseLabel(value.run.phase)}</h2>
-        <p>{value.run.message}</p>
+        {value.run.message && value.run.message !== updatePhaseLabel(value.run.phase) && <p>{value.run.message}</p>}
         {!!value.run.steps?.length && <ul>{value.run.steps.map(step => <li key={step.service}>{updateComponentLabel(step.service)}：{updateStepLabel(step.state || "pending")}{step.message ? ` · ${step.message}` : ""}</li>)}</ul>}
         {value.run.finishedAt && <p className="muted">{dateTimeLabel(value.run.finishedAt)}</p>}
-        {value.run.phase === "succeeded" && <button type="button" onClick={() => window.location.reload()}>刷新到当前版本</button>}
+        {value.run.phase === "succeeded" && <button type="button" onClick={() => window.location.reload()}>刷新页面</button>}
       </section>}
       <section className="panel">
         <h2>组件版本</h2>
-        <div className="list">{(value.components || []).map(component => <article className="list-row update-component" key={component.id}>
-          <div><strong>{component.name}</strong><p>当前：{updateVersionLabel(component.currentVersion)} · 最新：{component.latestVersion ? updateVersionLabel(component.latestVersion) : "尚未检查"}</p>{component.reason && <p>{component.reason}</p>}</div>
-          <Status value={component.updateAvailable ? "warning" : "ok"} label={component.reason && !component.canUpdate ? "暂不可更新" : component.updateAvailable ? "有新版本" : component.latestVersion ? "已是最新" : "待检查"} />
-        </article>)}</div>
+        <div className="list">{(value.components || []).map(component => {
+          const current = updateVersionLabel(component.currentVersion);
+          const latest = updateVersionLabel(component.latestVersion);
+          const checked = !!component.latestVersion && latest !== "未知版本" && current !== "未知版本";
+          const label = !component.canUpdate ? "不可更新" : component.updateAvailable ? "有更新" : checked ? "最新" : "待检查";
+          return <article className="list-row update-component" key={component.id}>
+            <div><strong>{component.name}</strong><p>{current}{component.latestVersion && latest !== current ? ` → ${latest}` : ""}</p>{component.reason && <p>{component.reason}</p>}</div>
+            <Status value={label === "最新" ? "ok" : "warning"} label={label} />
+          </article>;
+        })}</div>
       </section>
     </div>}
   </>;

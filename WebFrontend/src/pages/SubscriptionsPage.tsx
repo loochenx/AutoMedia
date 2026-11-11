@@ -161,10 +161,10 @@ export function SubscriptionsPage() {
               ))}
             </section>
           ) : keyword ? (
-            <Empty hint="这里只查找已经订阅的内容。需要添加新内容，请使用页头的“添加订阅”。">没有匹配的订阅</Empty>
+            <Empty hint="查找新内容请用「添加订阅」。">没有匹配的订阅</Empty>
           ) : (
-            <Empty hint="订阅之后会自动检索资源、转存到 115 并生成 STRM。">
-              {filters.status ? "这一档里暂时没有订阅" : "暂无订阅"}
+            <Empty hint="添加订阅后自动检索和入库。">
+              {filters.status ? "此分类暂无订阅" : "暂无订阅"}
             </Empty>
           )}
         </>

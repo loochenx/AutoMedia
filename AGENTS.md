@@ -9,7 +9,7 @@
 
 - Python、Node 版本分别以 `.python-version`、`.nvmrc` 为准。依赖由 `requirements-dev.txt` 和 `WebFrontend/package-lock.json` 重建，不复制其他设备的虚拟环境。
 - `make setup` 初始化；`make check` 执行现有完整门禁；`make e2e` 执行浏览器回归。具体命令见 README。
-- 前端文案遵循 `WebFrontend/AGENTS.md`，状态名称复用 `src/uiLabels.ts`。
+- 页面和后端用户提示遵循 `WebFrontend/AGENTS.md`，状态名称与 `src/uiLabels.ts` 对齐。
 
 ## 业务边界
 

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 const cases = [
-  { name: "已交付仍单独等待识别", policy: "asset_delivery_v1", delivery: "delivered", presentation: "pending", label: "资产已交付", step: "资产交付" },
+  { name: "已交付仍单独等待识别", policy: "asset_delivery_v1", delivery: "delivered", presentation: "pending", label: "已交付", step: "交付" },
   { name: "识别成功不能替代交付回执", policy: "asset_delivery_v1", delivery: "pending", presentation: "indexed", label: "交付待核对", step: "交付待核对" },
   { name: "旧任务保留入库语义", policy: "legacy_emby", delivery: undefined, presentation: undefined, label: "已入库", step: "历史入库" },
 ];

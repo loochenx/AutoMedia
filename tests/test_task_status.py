@@ -1,4 +1,20 @@
-from app.contracts.task_status import task_status_fields
+import pytest
+
+from app.contracts.task_status import task_failure_message, task_status_fields
+
+
+@pytest.mark.parametrize("code, detail, expected", [
+    ("file_not_matched", "转存完成后，未找到与本任务季集明确匹配的视频文件：S01E08", "未匹配到本集视频，请核对文件或换源。"),
+    ("share_receive_rejected", "115 拒绝了转存请求，错误码：4200045。请查看目录。", "115 拒绝转存，请检查云盘目录和登录状态（4200045）。"),
+    ("offline_unconfirmed", "115 离线任务结果未确认，任务可能已提交。", "下载结果未确认，请核对 115 任务和目录，勿重复提交。"),
+    ("transfer_timeout", "115 下载 超过等待时间", "下载超时，请核对 115 任务和目录，勿重复提交。"),
+    ("file_not_matched", "管理员补充的具体原因", "管理员补充的具体原因"),
+    ("future_failure", "外部错误需原样保留", "外部错误需原样保留"),
+    ("file_not_matched", None, None),
+    ("file_not_matched", "", ""),
+])
+def test_failure_projection_preserves_custom_reasons_and_uncertain_submit_warning(code, detail, expected):
+    assert task_failure_message(code, detail) == expected
 
 
 def test_legacy_task_keeps_original_completion_semantics():
@@ -32,7 +48,7 @@ def test_asset_delivery_is_labelled_without_claiming_presentation():
         }
     )
 
-    assert fields["stateLabel"] == "资产已交付"
+    assert fields["stateLabel"] == "已交付"
     assert fields["presentationStatus"] == "unknown"
     assert fields["assetDeliveredAt"] == "2026-10-17T10:00:00+00:00"
 
@@ -95,8 +111,8 @@ def test_asset_delivery_progress_does_not_mention_emby():
         }
     )
 
-    assert verifying["stateLabel"] == "正在验证资产"
-    assert committing["stateLabel"] == "正在提交资产"
+    assert verifying["stateLabel"] == "验证中"
+    assert committing["stateLabel"] == "交付中"
 
 
 def test_held_asset_delivery_is_visible_as_waiting_for_recovery():
@@ -109,7 +125,7 @@ def test_held_asset_delivery_is_visible_as_waiting_for_recovery():
         }
     )
 
-    assert fields["stateLabel"] == "交付已暂停"
+    assert fields["stateLabel"] == "交付暂停"
     assert fields["deliveryHeld"] is True
     assert fields["deliveryHoldReason"] == "交付已暂停，维护完成后可恢复"
 
@@ -123,10 +139,10 @@ def test_held_unknown_policy_uses_readable_reason_but_keeps_machine_code():
         }
     )
 
-    assert fields["stateLabel"] == "交付已暂停"
+    assert fields["stateLabel"] == "交付暂停"
     assert fields["deliveryHeld"] is True
     assert fields["deliveryHoldCode"] == "delivery_configuration_changed"
-    assert fields["deliveryHoldReason"] == "交付配置已变化，请核对后恢复"
+    assert fields["deliveryHoldReason"] == "交付配置已变，待核对"
 
 
 def test_legacy_or_terminal_rows_do_not_render_as_delivery_holds():

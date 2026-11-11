@@ -53,7 +53,7 @@ afterEach(() => {
 });
 
 describe("任务中心分段", () => {
-  it("卡片优先显示当前状态、原因和下一步，功能信息降到展开层", async () => {
+  it("卡片保留状态、原因和操作，不重复下一步，技术信息收起", async () => {
     mount({ functions: { search: { waitingUser: 1 } } }, [{
       id: "job-1", title: "将夜 S02E06", kind: "media_pipeline", module: "media",
       state: "waiting_user", source: "manual", stage: "search", functionLabel: "检索",
@@ -64,8 +64,21 @@ describe("任务中心分段", () => {
 
     expect(await screen.findByText("将夜 S02E06")).toBeInTheDocument();
     expect(screen.getByText("需要选择可用资源")).toBeInTheDocument();
-    expect(screen.getByText("下一步").parentElement).toHaveTextContent("重试");
+    expect(screen.queryByText("下一步")).toBeNull();
+    expect(screen.getByRole("button", { name: "重试" })).toBeEnabled();
     expect(document.querySelector("details.job-card-details")).not.toHaveAttribute("open");
+  });
+
+  it("交付状态只显示一次，播放端状态独立保留", async () => {
+    mount({ functions: { delivery: { succeeded: 1 } } }, [{
+      id: "delivered-1", title: "已交付测试", kind: "media_pipeline", module: "media",
+      state: "completed", source: "subscription", stage: "completed",
+      completionPolicy: "asset_delivery_v1", assetDeliveryStatus: "delivered",
+      presentationStatus: "pending", canRetry: false, canCancel: false,
+    }], "/jobs?state=done");
+
+    expect(await screen.findAllByText("已交付")).toHaveLength(1);
+    expect(screen.getByText("播放端待识别")).toBeInTheDocument();
   });
 
   it("浏览器拒绝本地存储时仍可打开页面和切换分段", async () => {
@@ -117,7 +130,7 @@ describe("任务中心分段", () => {
     const chip = await screen.findByRole("button", { name: "系统作业 2" });
     expect(screen.getByRole("button", { name: "检索 1" })).toBeInTheDocument();
     // 这一段里 资产交付一条都没有，不给它留一个点了也没结果的位置。
-    expect(screen.queryByRole("button", { name: /^资产交付/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^交付/ })).toBeNull();
     fireEvent.click(chip);
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       "/api/v1/jobs?states=waiting_user,failed&limit=100&function=system",

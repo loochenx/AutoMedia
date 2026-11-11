@@ -31,7 +31,7 @@ describe("任务详情", () => {
     const { container } = render(<PipelineSteps current="transferring" completionPolicy="asset_delivery_v1" />);
     const steps = [...container.querySelectorAll(".stepper li")];
     expect(steps.map((step) => step.textContent)).toEqual([
-      "检索", "转存", "整理", "生成 STRM", "资产交付",
+      "检索", "转存", "整理", "生成 STRM", "交付",
     ]);
     expect(steps[0].className).toBe("done");
     expect(steps[1].className).toBe("current");
@@ -51,10 +51,10 @@ describe("任务详情", () => {
       assetDeliveryStatus: "delivered", assetDeliveredAt: "2026-10-17T08:00:00Z",
       presentationStatus: "pending", presentationReason: "等待播放端索引", events: [],
     });
-    expect((await screen.findAllByText("资产已交付")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("已交付")).length).toBeGreaterThan(0);
     expect(screen.getByText("待识别")).toBeInTheDocument();
     expect(screen.getByText("等待播放端索引")).toBeInTheDocument();
-    expect([...container.querySelectorAll(".stepper li")].at(-1)?.textContent).toBe("资产交付");
+    expect([...container.querySelectorAll(".stepper li")].at(-1)?.textContent).toBe("交付");
     expect(screen.queryByText("已入库")).toBeNull();
 
     cleanup();
@@ -80,7 +80,7 @@ describe("任务详情", () => {
     });
     expect((await screen.findAllByText("交付待核对")).length).toBeGreaterThan(0);
     expect(screen.getByText("已识别")).toBeInTheDocument();
-    expect(screen.queryByText("资产已交付")).toBeNull();
+    expect(screen.queryByText("已交付")).toBeNull();
     expect([...container.querySelectorAll(".stepper li")].at(-1)?.textContent).toBe("交付待核对");
     expect([...container.querySelectorAll(".stepper li")].at(-1)?.className).toBe("current");
   });
@@ -92,7 +92,7 @@ describe("任务详情", () => {
       deliveryHeld: true, deliveryHoldReason: "交付流程维护中，可在维护完成后恢复",
       canRetry: true, canCancel: false, events: [],
     });
-    expect((await screen.findAllByText("交付已暂停")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("交付暂停")).length).toBeGreaterThan(0);
     expect(screen.getByText("交付流程维护中，可在维护完成后恢复")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "恢复交付" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "安全取消" })).toBeNull();

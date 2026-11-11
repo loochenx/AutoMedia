@@ -6,7 +6,7 @@ import sqlite3
 from datetime import datetime
 from typing import Any, Dict, Optional
 from app.application.delivery_reservation import DeliveryReservationService
-from app.contracts.task_status import can_select_task_candidate, task_status_fields
+from app.contracts.task_status import can_select_task_candidate, task_failure_message, task_status_fields
 from app.domain import transfer_label, transfer_type_for_url
 from app.pipeline_store import PipelineStore, utcnow
 from .constants import (
@@ -271,7 +271,7 @@ class MediaJobProjection:
             "error": (
                 {
                     "code": task.get("failure_code"),
-                    "message": _safe(task.get("failure_detail")),
+                    "message": task_failure_message(task.get("failure_code"), _safe(task.get("failure_detail"))),
                 }
                 if task.get("failure_code") or task.get("failure_detail")
                 else None

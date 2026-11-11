@@ -53,13 +53,13 @@ for (const mode of ["resume", "timeout", "adopt"] as const) {
       expect(confirms).toBe(0);
     } else if (adoption) {
       await page.getByRole("button", { name: "核验并收编已有文件", exact: true }).click();
-      await expect(page.getByText("已核验已有文件，任务已收编")).toBeVisible();
+      await expect(page.getByText("已核验并收编")).toBeVisible();
       expect(adoptions).toBe(1);
       expect(confirms).toBe(0);
     } else {
       await expect(page.getByRole("dialog")).toContainText("与本集匹配");
       await page.getByRole("button", { name: "就是这个" }).click();
-      await expect(page.getByText("已指认文件，正在整理入库")).toBeVisible();
+      await expect(page.getByText("文件已确认，整理中")).toBeVisible();
       expect(confirms).toBe(1);
     }
     expect(checks).toBe(1);

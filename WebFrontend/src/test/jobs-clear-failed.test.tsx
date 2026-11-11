@@ -86,7 +86,7 @@ describe("清除失败记录", () => {
     const fetchMock = mount([], { clearableFailedCount: 26 }, 22);
     fireEvent.click(await screen.findByRole("button", { name: "更多操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "清除失败记录" }));
-    expect(await screen.findByText(/媒体任务仅从任务中心隐藏，订阅历史与重试能力保留/)).toBeInTheDocument();
+    expect(await screen.findByText(/媒体历史和重试保留；系统作业记录删除后不可重试/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "确认清除" }));
     expect(await screen.findByText("已清除 26 条失败记录，媒体历史与重试能力保留")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith("/api/v1/jobs/clear-failed", expect.objectContaining({ method: "POST" }));
