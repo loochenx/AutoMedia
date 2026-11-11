@@ -63,12 +63,15 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: WebFrontend/package-lock.json
-      - run: make setup-frontend
+      # The browser image has Node but no Make; use the same locked npm scripts.
+      - run: npm ci --no-audit --no-fund
+        working-directory: WebFrontend
       - name: Verify browser image matches the locked Playwright version
         run: |
           node -e 'const {existsSync} = require("node:fs"); const {chromium, webkit} = require("playwright"); for (const browser of [chromium, webkit]) { if (!existsSync(browser.executablePath())) throw new Error("Update the CI image for " + browser.executablePath()); }'
         working-directory: WebFrontend
-      - run: make e2e
+      - run: npm run test:e2e
+        working-directory: WebFrontend
 
   docker:
     runs-on: ubuntu-24.04
