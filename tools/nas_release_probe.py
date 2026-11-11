@@ -1,5 +1,6 @@
 """Inside a network-isolated, worker-disabled container with a private database."""
 import asyncio
+from contextlib import closing
 import hashlib
 import http.cookiejar
 import json
@@ -51,6 +52,51 @@ def assert_runtime_files(app_root: Path, manifest: Path) -> None:
     actual.update({str(p.relative_to(app_root)): hashlib.sha256(p.read_bytes()).hexdigest()
                    for p in (app_root / "WebFrontend/dist").rglob("*") if p.is_file()})
     assert actual == json.loads(manifest.read_text()), "运行文件与上传清单不符"
+
+
+def assert_library_api(client, baseline: sqlite3.Connection, config: AppConfig) -> dict:
+    """Only accept unavailability already explained by the frozen source data.
+
+    Workers cannot refresh an expired or rejected inventory in an offline probe.
+    Do not infer the expected failure from the candidate's mutable database, or
+    tolerate arbitrary 503 responses. A healthy baseline still requires success.
+    The independent fresh-delivery fixture checks a usable inventory separately.
+    """
+    from app.services.library_inventory import InventoryUnavailable, LibraryInventory
+
+    expected = None
+    try:
+        reader = LibraryInventory(baseline, lambda: config).reader()
+    except InventoryUnavailable as error:
+        if error.code != "inventory_not_configured":
+            raise
+        expected = error.code
+    else:
+        root = reader.catalog.root(reader.root_id, include_local_changes=False)
+        if (root["inventory_state"] != "current" or root["health"] != "healthy"
+                or root["binding_version"] != reader.binding_version
+                or root["path"] != reader.configured_path):
+            expected = "inventory_not_current"
+
+    request = urllib.request.Request("http://127.0.0.1:1158/api/v1/library?limit=1")
+    try:
+        with client.open(request, timeout=5) as response:
+            page = json.load(response)
+    except urllib.error.HTTPError as error:
+        error.add_note("release_probe_endpoint=/api/v1/library")
+        if error.code != 503 or expected is None:
+            raise
+        try:
+            actual = json.loads(error.read(4096)).get("code")
+        except (ValueError, AttributeError):
+            raise error from None
+        if actual != expected:
+            raise error
+        return {"state": "unavailable", "code": expected, "baselineVerified": True}
+    assert isinstance(page.get("items"), list), "媒体库响应缺少列表"
+    assert type(page.get("total")) is int and page["total"] >= len(page["items"]), "媒体库数量无效"
+    assert page.get("inventory", {}).get("state") == "current", "媒体库响应缺少有效库存"
+    return {"state": "current", "baselineVerified": True}
 
 
 def assert_new_delivery(source: sqlite3.Connection, *, signing_key_path: Path,
@@ -165,6 +211,11 @@ def assert_new_delivery(source: sqlite3.Connection, *, signing_key_path: Path,
             assert asset["observation"]["identity"]["tmdb_id"] == tmdb_id
             assert any(proof["kind"] == "subscription_delivery" and proof["record_id"] == receipt["id"]
                        for proof in asset["provenance"])
+            from app.services.library_inventory import FilesystemLibrary
+            library = FilesystemLibrary(private, root["id"], root["binding_version"], str(media))
+            page = library.media_page(limit=1)
+            assert page["total"] == 1 and page["items"][0]["tmdb_id"] == tmdb_id
+            assert page["inventory"]["state"] == "current"
             assert private.execute("""SELECT 1 FROM video_size_collection_intent
                 WHERE source_receipt_id=? AND asset_version_id=? AND state='pending'""",
                 (receipt["id"], asset["version_id"])).fetchone()
@@ -184,6 +235,7 @@ def assert_new_delivery(source: sqlite3.Connection, *, signing_key_path: Path,
                 "tracked_nfo": True, "receipt_committed": True, "scan_published": True,
                 "receipt_version_preserved": True, "provenance": "subscription_delivery",
                 "size_intent": "pending", "presentation_job": "queued", "relay_ack_verified": False,
+                "library_query_verified": True,
             }}
         finally:
             private.close()
@@ -225,9 +277,13 @@ def main():
     with client.open(probe, timeout=5) as response:
         assert json.load(response)["ready"]
     login = request("/api/v1/auth/login", {"password": os.environ["MEDIAAUTO_ADMIN_PASSWORD"]})
-    for path in ("/api/v1/library?limit=1", "/api/v1/resources?limit=1", "/api/v1/jobs/summary",
+    for path in ("/api/v1/resources?limit=1", "/api/v1/jobs/summary",
                  "/api/v1/assets/overview"):
         request(path)
+    original = Path("/release/data/mediaauto.sqlite")
+    with closing(sqlite3.connect(original.as_uri() + "?mode=ro", uri=True)) as baseline:
+        baseline.row_factory = sqlite3.Row
+        library = assert_library_api(client, baseline, AppConfig.load())
     assert_runtime_files(Path("/app"), Path("/release/runtime-files.json"))
     delivery = {"new_delivery_verified": False, "new_delivery_skipped": "compatible_hold"}
     conn = Database.connect()
@@ -299,7 +355,8 @@ def main():
     finally:
         conn.close()
     print(json.dumps({"ready": True, "authenticated_api": True, "integrity": "ok",
-                      "worker_disabled": True, "compatible_hold": hold, "episode_identity_protocol": 1, **delivery}))
+                      "worker_disabled": True, "compatible_hold": hold, "episode_identity_protocol": 1,
+                      "library": library, **delivery}))
 
 
 if __name__ == "__main__":

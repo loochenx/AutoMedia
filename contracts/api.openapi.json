@@ -4692,7 +4692,7 @@
   },
   "info": {
     "title": "MediaAuto API contracts",
-    "version": "4.0.16"
+    "version": "4.0.17"
   },
   "openapi": "3.1.0",
   "paths": {
