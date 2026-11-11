@@ -407,6 +407,50 @@ def test_search_backoff_rejects_unknown_old_schema():
     assert not release.safe_search_backoff({'state':'pending_search','next_run_at':'2099-01-01T00:00:00+00:00'})
 
 
+@pytest.mark.parametrize("hold", ["delivery_hold_reason", "episode_hold_reason"])
+@pytest.mark.parametrize("clear_before_switch", [False, True])
+def test_held_untouched_search_survives_cutover_unchanged(prepared, hold, clear_before_switch):
+    path = prepared.root / "data/mediaauto.sqlite"
+    with sqlite3.connect(path) as conn:
+        for field in (*release.SEARCH_EXTERNAL_FIELDS, "next_run_at", "delivery_hold_reason", "episode_hold_reason"):
+            conn.execute("ALTER TABLE pipeline_task ADD COLUMN " + field + " TEXT")
+        conn.execute(f"INSERT INTO pipeline_task(id,state,next_run_at,{hold}) VALUES(?,?,?,?)",
+                     ("held", "pending_search", "2020-01-01T00:00:00+00:00",
+                      "delivery_root_binding_invalid" if hold == "delivery_hold_reason" else "scheduled"))
+        before = conn.execute("SELECT * FROM pipeline_task WHERE id='held'").fetchone()
+    subject = verified(prepared)
+    if clear_before_switch:
+        with sqlite3.connect(path) as conn:
+            conn.execute(f"UPDATE pipeline_task SET {hold}=NULL WHERE id='held'")
+        with pytest.raises(release.ReleaseBusy):
+            subject.switch()
+        assert ("use", "candidate") not in subject.events
+        return
+    subject.switch()
+    with sqlite3.connect(path) as conn:
+        # The synthetic migration appends its own column; all old facts persist.
+        after = conn.execute("SELECT * FROM pipeline_task WHERE id='held'").fetchone()
+        assert after[:len(before)] == before
+
+
+@pytest.mark.parametrize("field,value", [
+    ("state", "pending_transfer"), ("lease_until", "lease"), ("transfer_job_id", "transfer"),
+    ("delivery_reservation_id", "reservation"), ("cloud_file_id", "file"),
+    ("delivery_intent_id", "intent"), ("delivery_receipt_id", "receipt"),
+    ("pickcode", "pick"), ("cloud_path", "/Media/test.mkv"), ("drivemby_gate_json", "{}"),
+    ("delivery_hold_reason", None),
+])
+def test_held_search_with_external_work_or_no_hold_blocks_release(field, value):
+    task = dict.fromkeys(release.SEARCH_EXTERNAL_FIELDS)
+    task.update(state="pending_search", delivery_hold_reason="delivery_root_binding_invalid")
+    task[field] = value
+    assert not release.safe_held_search(task)
+
+
+def test_held_search_requires_complete_external_work_fields():
+    assert not release.safe_held_search({"state": "pending_search", "delivery_hold_reason": "invalid"})
+
+
 def test_retirement_verification_allows_only_exact_upgrade_changes(tmp_path, monkeypatch):
     from test_retirement import v85_database
     from app.migrations.v86_retire_remote_inventory import apply

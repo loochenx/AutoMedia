@@ -23,6 +23,40 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def provider_message_text(payload: Any) -> str:
+    """115 自己说的话，不含它列出来的内容。
+
+    风控和掉登录读取响应的诊断字段（``error``、``msg``……），文件名和
+    分享标题不参与判断。以前
+    是把整份载荷 ``str()`` 之后搜关键字，于是目录里一个叫「金融风控实战」的
+    文件就能把账号熔断半小时，一个叫「未登录的访客」的剧集能把凭证标成失效。
+    """
+    if isinstance(payload, str):
+        return payload[:2000]
+    if not isinstance(payload, dict):
+        return ""
+    # Some endpoints return user-controlled names at the top level as well.
+    # Only documented diagnostic fields are provider messages.
+    fields = ("error", "error_msg", "error_message", "msg", "message", "errmsg", "error_description", "detail")
+    parts = []
+    for name in fields:
+        value = payload.get(name)
+        if isinstance(value, str):
+            parts.append(value[:512])
+        elif name == "error" and isinstance(value, dict):
+            parts.extend(value[key][:512] for key in fields if isinstance(value.get(key), str))
+    return " ".join(parts)[:2000]
+
+
+def _response_message_text(response: httpx.Response) -> str:
+    """同上，但从一个原始响应出发：不是 JSON 的（拦截页、网关报错）整段都算。"""
+    try:
+        payload = response.json()
+    except ValueError:
+        return response.text[:2000]
+    return provider_message_text(payload)
+
+
 class Pan115CircuitOpenError(RuntimeError):
     def __init__(self, retry_after: int):
         self.retry_after = max(1, int(retry_after))
@@ -181,6 +215,7 @@ class Pan115RequestCoordinator:
         self.risk_count = 0
         self.last_risk_at: Optional[datetime] = None
         self.closed = False
+        self._current: Optional[_QueueItem] = None
         self._ensure_runtime_table()
         self._load_state()
 
@@ -385,6 +420,7 @@ class Pan115RequestCoordinator:
     async def _worker(self) -> None:
         while not self.closed:
             item = await self.queue.get()
+            self._current = item
             try:
                 retry_after = self.retry_after()
                 if retry_after:
@@ -452,7 +488,14 @@ class Pan115RequestCoordinator:
                     item.future.set_exception(exc)
             finally:
                 self.queue.task_done()
-                self._persist_state()
+                if self._current is item and item.future.done():
+                    self._current = None
+                try:
+                    self._persist_state()
+                except sqlite3.Error:
+                    # 状态落库只是给面板看的；它失败不该把这个账号的请求队列
+                    # 一起带走。
+                    logger.exception("115 请求保护状态写入失败")
 
     def _inspect_response(self, response: Any) -> None:
         """把一个响应判成四类之一：正常、凭证没了、风控、坏了但可以再试。
@@ -477,7 +520,7 @@ class Pan115RequestCoordinator:
         if status >= 500:
             # 5xx 配风控文案的情况没见过，但真出现了就得按风控收——退避重试
             # 只会把限流撞得更紧。
-            if RISK_PATTERN.search(response.text[:1000]):
+            if RISK_PATTERN.search(_response_message_text(response)):
                 raise Pan115RiskError("115 返回风控提示", retry_after)
             raise Pan115TransientError(
                 f"115 服务端暂时不可用（HTTP {status}）",
@@ -496,11 +539,11 @@ class Pan115RequestCoordinator:
         # 503 一律当风控，一次网关抽风就能换来 30 分钟熔断。
         if retry_after is not None:
             raise Pan115RiskError("115 返回请求频率限制", retry_after)
-        if RISK_PATTERN.search(response.text[:1000]):
+        if RISK_PATTERN.search(_response_message_text(response)):
             raise Pan115RiskError("115 返回风控提示")
 
     def inspect_payload(self, payload: Any, check_credentials: bool = True) -> None:
-        text = str(payload)[:2000]
+        text = provider_message_text(payload)
         if RISK_PATTERN.search(text):
             retry_after = self._trip_circuit()
             raise Pan115CircuitOpenError(retry_after)
@@ -532,6 +575,12 @@ class Pan115RequestCoordinator:
                 await self.worker_task
             except asyncio.CancelledError:
                 pass
+        # 被取消的那一个请求还有人在等：worker 是在 ``await item.operation()``
+        # 里被掐断的，``CancelledError`` 不走上面任何一个 ``except``，future
+        # 就永远悬着——改一次云盘配置就能让流水线挂死在这里。
+        current, self._current = self._current, None
+        if current is not None and not current.future.done():
+            current.future.set_exception(RuntimeError("115 coordinator stopped"))
         while not self.queue.empty():
             item = self.queue.get_nowait()
             if not item.future.done():
@@ -546,9 +595,15 @@ class Pan115GuardRegistry:
 
     @classmethod
     def get(cls, drive_id: str, conn: Optional[sqlite3.Connection] = None) -> Pan115RequestCoordinator:
+        """按账号取单例。``conn`` 只为兼容旧调用方保留，不再使用。
+
+        协调器比任何一个调用方活得久，也被所有调用方共用：谁先来就借谁的连接，
+        等于让流水线、作业和 HTTP 请求互相在对方的连接上 ``commit``，借到的
+        若是请求级连接，请求一结束它就是关着的。所以它只用自己的连接。
+        """
         coordinator = cls._coordinators.get(drive_id)
         if coordinator is None or coordinator.closed:
-            coordinator = Pan115RequestCoordinator(drive_id, conn=conn)
+            coordinator = Pan115RequestCoordinator(drive_id)
             cls._coordinators[drive_id] = coordinator
         return coordinator
 
@@ -559,19 +614,17 @@ class Pan115GuardRegistry:
     @classmethod
     async def reset(cls, drive_id: str) -> None:
         coordinator = cls._coordinators.pop(drive_id, None)
-        conn = coordinator.conn if coordinator else Database.connect()
-        owns_conn = bool(coordinator and coordinator._owns_conn)
         if coordinator:
             await coordinator.close()
-            if owns_conn:
-                conn = Database.connect()
-        with conn:
-            conn.execute(
-                "UPDATE pan115_runtime_state SET credential_valid = NULL, circuit_state = 'closed', "
-                "circuit_until = NULL, updated_at = ? WHERE drive_id = ?",
-                (utcnow().isoformat(), drive_id),
-            )
-        if coordinator is None:
+        conn = Database.connect()
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE pan115_runtime_state SET credential_valid = NULL, circuit_state = 'closed', "
+                    "circuit_until = NULL, updated_at = ? WHERE drive_id = ?",
+                    (utcnow().isoformat(), drive_id),
+                )
+        finally:
             conn.close()
 
     @classmethod

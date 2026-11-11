@@ -155,18 +155,37 @@ def source_hashes(root: Path) -> dict:
             for path in sorted(files) if path.is_file() and "__pycache__" not in path.parts}
 
 
+SEARCH_EXTERNAL_FIELDS = (
+    "lease_until", "transfer_job_id", "cloud_file_id", "cloud_path", "pickcode",
+    "delivery_reservation_id", "delivery_intent_id", "delivery_receipt_id", "drivemby_gate_json",
+)
+
+
+def untouched_search(task: dict) -> bool:
+    return (task.get("state") == "pending_search"
+            and all(field in task for field in SEARCH_EXTERNAL_FIELDS)
+            and not any(task[field] for field in SEARCH_EXTERNAL_FIELDS))
+
+
+def safe_held_search(task: dict) -> bool:
+    """A held search without a lease or external work cannot run during cutover.
+
+    Preserve its hold, schedule and history. The stopped-database check repeats
+    this test before migration, so clearing a hold cannot race into a release.
+    """
+    return untouched_search(task) and (
+        bool(task.get("delivery_hold_reason"))
+        or task.get("episode_hold_reason") in {"unknown", "scheduled"}
+    )
+
+
 def safe_search_backoff(task: dict, *, now: datetime | None = None) -> bool:
     """Only untouched search backoff, at least five minutes away, is quiescent.
 
     Never move its schedule or release a lease. Both pre-stop and post-stop
     checks must pass; all other queued work keeps blocking the release.
     """
-    external_fields = (
-        "lease_until", "transfer_job_id", "cloud_file_id", "cloud_path", "pickcode",
-        "delivery_reservation_id", "delivery_intent_id", "delivery_receipt_id", "drivemby_gate_json",
-    )
-    if (task.get("state") != "pending_search" or not all(field in task for field in external_fields)
-            or any(task[field] for field in external_fields)):
+    if not untouched_search(task):
         return False
     try:
         following = datetime.fromisoformat(str(task.get("next_run_at") or ""))
@@ -225,7 +244,7 @@ class Release:
             conn.row_factory = sqlite3.Row
             pending = conn.execute("SELECT * FROM pipeline_task WHERE state NOT IN "
                                    "('completed','adopted','cancelled','failed','waiting_resource')").fetchall()
-            tasks = sum(not safe_search_backoff(dict(row)) for row in pending)
+            tasks = sum(not (safe_search_backoff(dict(row)) or safe_held_search(dict(row))) for row in pending)
             jobs = conn.execute("SELECT COUNT(*) FROM job_run WHERE state IN "
                                 "('running','queued','waiting_retry')").fetchone()[0]
         if tasks or jobs:

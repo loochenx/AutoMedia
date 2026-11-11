@@ -2206,6 +2206,21 @@ def test_worker_loop_releases_the_task_and_reraises_on_cancellation(tmp_path):
     conn.close()
 
 
+def test_pipeline_cancellation_survives_failed_lease_cleanup(tmp_path, monkeypatch):
+    import sqlite3
+    from unittest.mock import Mock
+
+    conn, engine = engine_for(tmp_path)
+    sub = movie_subscription("cancel-cleanup-fails")
+    engine.subscription_repo.add(sub)
+    engine.store.create_task(sub, 0, 0)
+    engine.process = AsyncMock(side_effect=asyncio.CancelledError())
+    monkeypatch.setattr(engine.store, "release", Mock(side_effect=sqlite3.OperationalError("locked")))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(engine._worker_loop())
+    conn.close()
+
+
 def test_worker_loop_records_a_non_retryable_error_against_the_current_state(tmp_path):
     """``_search`` 一进门就转到 SEARCHING；失败要记在这个当下状态上，不是
     worker 拿到手时那份 PENDING_SEARCH 的旧快照。"""
@@ -4504,3 +4519,53 @@ def test_an_unseasoned_share_preview_file_cannot_prove_the_full_episode(tmp_path
         assert engine.store.get_task(task['id'])['failure_code'] == 'season_unknown'
     finally:
         conn.close()
+
+
+def test_a_failed_pre_submit_read_does_not_consume_the_submit_permit(monkeypatch, tmp_path):
+    """建目录、读基线出错时什么都还没提交：任务必须留在可以自动重试的位置。
+
+    这两次 115 请求原来排在提交许可之后，一次读超时就把转存钉成 submitting、
+    任务钉成 transferring，只能走人工核对。
+    """
+    from app.services.pan115_guard import Pan115TransientError
+
+    conn, engine = engine_for(tmp_path)
+    task, _candidate = _ready_for_submit(monkeypatch, engine, "pre-submit-read-fails")
+    drive_client = SimpleNamespace(
+        ensure_dir_id=AsyncMock(side_effect=Pan115TransientError("115 服务端暂时不可用")),
+        list=AsyncMock(return_value=[]),
+        offload=AsyncMock(),
+    )
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
+    with pytest.raises(Pan115TransientError):
+        asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
+    drive_client.offload.assert_not_awaited()
+    after = engine.store.get_task(task["id"])
+    assert after["state"] == TaskState.PENDING_TRANSFER.value
+    transfers = conn.execute("SELECT state FROM transfer_job").fetchall()
+    assert [row["state"] for row in transfers] == ["pending"]
+    assert conn.execute("SELECT COUNT(*) FROM delivery_transfer_submit_guard").fetchone()[0] == 0
+    conn.close()
+
+
+def test_a_fault_in_the_worker_loop_itself_does_not_stop_the_pipeline(monkeypatch, tmp_path):
+    """认领任务时 SQLite 忙等超时，循环得接着转，而不是从此停工。"""
+    import sqlite3 as _sqlite3
+
+    conn, engine = engine_for(tmp_path)
+    monkeypatch.setattr(engine, "WORKER_FAULT_BACKOFF_SECONDS", 0)
+    calls = {"count": 0}
+
+    def acquire_next(lease_seconds=180):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise _sqlite3.OperationalError("database is locked")
+        engine.closed = True
+        return None
+
+    monkeypatch.setattr(engine.store, "acquire_next", acquire_next)
+    monkeypatch.setattr("app.services.pipeline.asyncio.sleep", AsyncMock())
+    engine.closed = False
+    asyncio.run(engine._worker_loop())
+    assert calls["count"] == 2
+    conn.close()

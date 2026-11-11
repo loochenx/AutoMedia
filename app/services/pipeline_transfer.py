@@ -520,6 +520,36 @@ class TransferStage:
             )
             return
         if transfer["state"] == "pending":
+            target_dir = str(transfer.get("target_dir") or "").strip()
+            # 提交前要用到的两次 115 请求（建目录、读基线）放在许可**之前**。
+            # 许可一旦消费，这条转存就只许核对、不许再自动提交；以前这两次请求
+            # 排在许可之后，于是一次读超时或者熔断就能把一条什么都没提交的任务
+            # 送进「需人工核对」。只有即将拿到许可的所有者才做：等待别人提交的
+            # 任务仍然一次 115 都不碰。从基线到真正提交之间没有别的 await，
+            # 基线并不会因为提前而变旧。
+            baseline: Optional[TempSnapshot] = None
+            if reservation_decision is None or reservation_decision.action == "authorize_submit":
+                if not require_candidate_evidence(self.store, self.store.get_task(task["id"]), candidate):
+                    return
+                if not EpisodeEligibility(self.conn).allow(self.store.get_task(task["id"]), owned=True):
+                    return
+                await client.ensure_dir_id(target_dir)
+                baseline = await self._snapshot_temp(client, target_dir)
+                current = self.store.get_task(task["id"])
+                if current["state"] == TaskState.CANCELLED.value or current.get("delivery_hold_reason"):
+                    return
+                try:
+                    delivery_context = self._revalidate_delivery_context(task, delivery_context)
+                except DeliveryContextError as exc:
+                    self._hold_delivery_context(task, exc)
+                    return
+                except (TypeError, ValueError) as exc:
+                    self._fail_reserved_task(task, str(exc), "转存提交前任务冻结配置已变化，未请求 115")
+                    return
+                if not require_candidate_evidence(self.store, current, candidate):
+                    return
+                if not EpisodeEligibility(self.conn).allow(current, owned=True):
+                    return
             if reservation_decision is not None:
                 action = reservation_decision.action
                 if action == "authorize_submit":
@@ -546,26 +576,16 @@ class TransferStage:
                             "原转存需要人工核对，未重复请求 115",
                         )
                     return
-            target_dir = str(transfer.get("target_dir") or "").strip()
-            if not require_candidate_evidence(self.store, self.store.get_task(task["id"]), candidate):
-                return
-            if not EpisodeEligibility(self.conn).allow(self.store.get_task(task["id"]), owned=True):
-                return
-            await client.ensure_dir_id(target_dir)
-            baseline = await self._snapshot_temp(client, target_dir)
-            try:
-                delivery_context = self._revalidate_delivery_context(task, delivery_context)
-            except DeliveryContextError as exc:
-                self._hold_delivery_context(task, exc)
-                return
-            except (TypeError, ValueError) as exc:
-                self._fail_reserved_task(task, str(exc), "转存提交前任务冻结配置已变化，未请求 115")
+            if baseline is None:
+                # 走到这里而没有基线，说明许可不是按上面预期的路径拿到的。
+                # 没有基线就分不清哪些文件是这次转存带来的，不提交。
+                self._fail_reserved_task(
+                    task,
+                    "reservation_reconciliation_required",
+                    "转存提交前缺少目录基线，未请求 115",
+                )
                 return
             now = utcnow()
-            if not require_candidate_evidence(self.store, self.store.get_task(task["id"]), candidate):
-                return
-            if not EpisodeEligibility(self.conn).allow(self.store.get_task(task["id"]), owned=True):
-                return
             transfer = self.store.update_transfer(
                 transfer["id"],
                 state="submitting",

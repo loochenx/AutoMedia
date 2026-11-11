@@ -10,7 +10,7 @@ from app.application.subscription_commands import SubscriptionConflict
 from app.application.delivery_reservation import DeliveryReservationService
 from app.application.subscriptions import (
     SubscriptionAlreadyExists,
-    SubscriptionNotFound, SubscriptionValidationError, validate_preferences,
+    SubscriptionNotFound, SubscriptionValidationError,
 )
 from app.contracts.subscriptions import SubscriptionCommand
 from app.contracts.task_status import can_select_task_candidate
@@ -38,13 +38,6 @@ from app.services.season_alias import (
 
 
 logger = logging.getLogger("product")  # 日志名沿用拆分前的 "product"：这次只是搬文件，日志输出不跟着变。
-
-
-def _validate_preferences(resolution: Optional[str], quality: Optional[str]) -> None:
-    try:
-        validate_preferences(resolution, quality)
-    except SubscriptionValidationError as exc:
-        raise redacted_http_error(400, exc) from exc
 
 
 def _task_episode_fields(services: Any, task: Dict[str, Any]) -> Dict[str, Any]:

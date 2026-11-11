@@ -1,7 +1,5 @@
 import {
-  createContext,
   type ReactNode,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -26,12 +24,6 @@ interface Tracked {
   id: string;
   addedAt: number;
 }
-
-interface TrackerState {
-  track: (job: AsyncJobResponse) => void;
-}
-
-const JobTrackerContext = createContext<TrackerState | null>(null);
 
 function loadTracked(): Tracked[] {
   try {
@@ -187,7 +179,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <JobTrackerContext.Provider value={{ track }}>
+    <>
       {children}
       {/* 浮窗只跟这台浏览器上刚刚亲手触发的那几个作业，任务中心才是全部——
           它过去就叫「任务」，和侧栏的「任务中心」重名，于是「N 待处理」到底
@@ -258,14 +250,8 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
           )}
         </aside>
       )}
-    </JobTrackerContext.Provider>
+    </>
   );
-}
-
-export function useJobTracker() {
-  const value = useContext(JobTrackerContext);
-  if (!value) throw new Error("JobTrackerProvider 缺失");
-  return value;
 }
 
 export function stateLabel(state: string) {

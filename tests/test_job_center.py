@@ -8,7 +8,7 @@ import json
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -52,6 +52,18 @@ def database(tmp_path):
     connection.execute("PRAGMA foreign_keys = ON")
     Database.run_migrations(connection)
     return connection
+
+
+def test_job_cancellation_survives_failed_lease_cleanup(tmp_path, monkeypatch):
+    connection = database(tmp_path)
+    center = JobCenter(connection, pipeline_double(connection, SimpleNamespace(config=AppConfig())), SimpleNamespace())
+    job = {"id": "cancel-cleanup-fails", "state": "running"}
+    monkeypatch.setattr(center.store, "acquire_for_lane", lambda lane: job)
+    monkeypatch.setattr(center, "_execute", AsyncMock(side_effect=asyncio.CancelledError()))
+    monkeypatch.setattr(center.store, "get", Mock(side_effect=sqlite3.OperationalError("locked")))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(center._worker())
+    connection.close()
 
 
 def test_telegram_sync_timeout_measures_stalled_progress_not_total_runtime():

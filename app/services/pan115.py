@@ -807,9 +807,11 @@ class Pan115Client:
         # ``raise_for_status``——它抛的是裸 httpx 异常，文本带整条 URL，上层也
         # 认不出该不该重试，正是这两件事让「重试」变成了白等。
         try:
-            self.guard.inspect_payload(response.json())
-        except json.JSONDecodeError:
-            pass
+            payload = response.json()
+        except ValueError:
+            # 不只是 JSONDecodeError：二进制响应解码失败抛的是 UnicodeDecodeError。
+            return response
+        self.guard.inspect_payload(payload)
         return response
 
     async def list(

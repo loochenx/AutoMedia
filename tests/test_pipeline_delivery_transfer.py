@@ -8,10 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.application.delivery_reservation import (
-    DeliveryReservationError,
-    DeliveryReservationService,
-)
+from app.application.delivery_reservation import DeliveryReservationService
 from app.application.pipeline_delivery_context import DeliveryContextError
 from app.config import AppConfig, AppPaths
 from app.contracts.delivery_reservation import ReservationRequest
@@ -268,8 +265,15 @@ def test_restart_after_authorization_never_repeats_provider_write(monkeypatch, t
     conn, engine = _engine(tmp_path)
     task = _ready_task(engine, "restart", "https://115cdn.com/s/restart")
     _enable_new_policy(engine, task["id"])
-    client = _client(ensure_side_effect=RuntimeError("process stopped after authorization"))
+    client = _client()
     _install_provider(monkeypatch, engine, client, _context())
+    authorize = DeliveryReservationService.authorize_submit
+
+    def stop_after_authorization(service, *args, **kwargs):
+        authorize(service, *args, **kwargs)
+        raise RuntimeError("process stopped after authorization")
+
+    monkeypatch.setattr(DeliveryReservationService, "authorize_submit", stop_after_authorization)
 
     with pytest.raises(RuntimeError, match="process stopped"):
         asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
@@ -446,7 +450,7 @@ def test_untyped_revalidation_error_is_nonretryable_instead_of_recoverable_hold(
 @pytest.mark.parametrize(
     "reason", ["delivery_binding_changed", "delivery_account_changed"],
 )
-def test_context_rotation_after_authorization_stops_before_offload(
+def test_context_rotation_during_preparation_holds_without_consuming_permit(
     monkeypatch, tmp_path, rotation_window, reason,
 ):
     conn, engine = _engine(tmp_path)
@@ -492,10 +496,10 @@ def test_context_rotation_after_authorization_stops_before_offload(
     assert client.ensure_dir_id.await_count == 1
     assert client.list.await_count == 1
     assert client.offload.await_count == 0
-    assert reservation.submit_attempt_count == 1
-    assert reservation.phase == "reconcile_required"
-    assert engine.store.get_transfer(current["transfer_job_id"])["state"] == "submitting"
-    assert current["state"] == TaskState.TRANSFERRING.value
+    assert reservation.submit_attempt_count == 0
+    assert reservation.phase == "bound"
+    assert engine.store.get_transfer(current["transfer_job_id"])["state"] == "pending"
+    assert current["state"] == TaskState.PENDING_TRANSFER.value
     assert current["delivery_hold_reason"] == reason
     assert current["failure_code"] is None
 
@@ -503,10 +507,10 @@ def test_context_rotation_after_authorization_stops_before_offload(
     client.ensure_dir_id.side_effect = None
     client.list.side_effect = None
     resumed = engine.retry_task(task["id"])
-    assert resumed["state"] == TaskState.TRANSFERRING.value
+    assert resumed["state"] == TaskState.PENDING_TRANSFER.value
     assert resumed["delivery_hold_reason"] is None
     asyncio.run(engine.process(resumed))
-    assert client.offload.await_count == 0
+    assert client.offload.await_count == 1
     after = DeliveryReservationService(conn).get(current["delivery_reservation_id"])
     assert after.submit_attempt_count == 1
     assert engine.store.get_transfer(current["transfer_job_id"])["state"] in {
@@ -518,19 +522,14 @@ def test_context_rotation_after_authorization_stops_before_offload(
     conn.close()
 
 
-def test_cancel_during_snapshot_is_rejected_after_atomic_submit_authorization(
+def test_cancel_during_pre_submit_snapshot_does_not_consume_authorization(
     monkeypatch, tmp_path,
 ):
     conn, engine = _engine(tmp_path)
     task = _ready_task(engine, "cancel-window", "https://115cdn.com/s/cancel-window")
     _enable_new_policy(engine, task["id"])
-    rejected: list[str] = []
-
     async def cancel_during_snapshot(_target):
-        try:
-            engine.store.cancel(task["id"])
-        except DeliveryReservationError as exc:
-            rejected.append(exc.code)
+        engine.store.cancel(task["id"])
         return []
 
     client = _client()
@@ -543,14 +542,14 @@ def test_cancel_during_snapshot_is_rejected_after_atomic_submit_authorization(
     reservation = DeliveryReservationService(conn).get(
         current["delivery_reservation_id"],
     )
-    assert rejected == ["reservation_task_cancel_unsafe"]
-    assert current["state"] == TaskState.TRANSFERRING.value
+    assert current["state"] == TaskState.CANCELLED.value
     assert conn.execute(
         "SELECT state FROM delivery_reservation_claim WHERE task_id=?",
         (task["id"],),
-    ).fetchone()[0] == "active"
-    assert client.offload.await_count == 1
-    assert reservation.phase == "submitted"
+    ).fetchone()[0] == "cancelled"
+    assert client.offload.await_count == 0
+    assert reservation.submit_attempt_count == 0
+    assert conn.execute("SELECT COUNT(*) FROM delivery_transfer_submit_guard").fetchone()[0] == 0
     conn.close()
 
 
@@ -580,9 +579,10 @@ def test_last_submit_check_blocks_inactive_claim_after_snapshot(monkeypatch, tmp
     )
     assert client.offload.await_count == 0
     assert current["state"] == TaskState.FAILED.value
-    assert current["failure_code"] == "reservation_submit_inactive"
-    assert reservation.phase == "reconcile_required"
-    assert reservation.submit_attempt_count == 1
+    assert current["failure_code"] == "reservation_owner_required"
+    assert reservation.phase == "bound"
+    assert reservation.submit_attempt_count == 0
+    assert conn.execute("SELECT COUNT(*) FROM delivery_transfer_submit_guard").fetchone()[0] == 0
     conn.close()
 
 
@@ -606,8 +606,9 @@ def test_last_submit_check_stops_when_task_is_held_during_snapshot(monkeypatch, 
         current["delivery_reservation_id"],
     )
     assert client.offload.await_count == 0
-    assert current["state"] == TaskState.TRANSFERRING.value
+    assert current["state"] == TaskState.PENDING_TRANSFER.value
     assert current["delivery_hold_reason"] == "delivery_maintenance_hold"
-    assert reservation.phase == "reconcile_required"
-    assert reservation.submit_attempt_count == 1
+    assert reservation.phase == "bound"
+    assert reservation.submit_attempt_count == 0
+    assert conn.execute("SELECT COUNT(*) FROM delivery_transfer_submit_guard").fetchone()[0] == 0
     conn.close()

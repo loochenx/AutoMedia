@@ -109,7 +109,9 @@ def sign(cloud_path: str, pickcode: str, drive_id: str) -> str:
 def verify_signature(
     cloud_path: str, pickcode: str, drive_id: str, signature: str
 ) -> bool:
-    if not signature:
+    if not signature or not signature.isascii():
+        # ``compare_digest`` 对非 ASCII 的 str 抛 TypeError；/redirect 是公开端点，
+        # 一个乱写的 sig 应当是 403，不是 500。
         return False
     return hmac.compare_digest(sign(cloud_path, pickcode, drive_id), signature)
 

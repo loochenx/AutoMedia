@@ -168,10 +168,6 @@ class CredentialStore:
             del data[key]
             cls.save(data)
 
-    @classmethod
-    def delete_all(cls):
-        cls.save({})
-
 
 class AppConfig:
     def __init__(self,

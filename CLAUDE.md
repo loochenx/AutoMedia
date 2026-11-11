@@ -113,7 +113,7 @@ React Router + TanStack Query。`src/api.ts` 集中处理 CSRF header、401 回�
 
 配置中心是 `/config?tab=<页签>`（`115`/`player`/`pansou`/`telegram`/`channels`/`bot`/`paths`/`network`/`resources`/`retention`）；旧的 `?section=` 与 `/integrations`、`/settings` 只保留重定向。
 
-数据路由在 `main.tsx` 装配；`NavigationProvider` 负责未保存离开提醒与返回滚动恢复。真实保存使用 `useActionFeedback().run(operation, message, { commitDraft: true })`，测试连接与预览不清除草稿。无原生 form 的编辑器使用 `useUnsavedChanges`。手机五入口为首页、订阅、媒体库、任务、管理；`/manage`、`/subscriptions/add` 是独立页面，`/config` 根路径显示目录。样式分层从 `src/styles.css` 统一导入。实现与验收说明见 `docs/frontend-mobile.md`。
+数据路由在 `main.tsx` 装配；`NavigationProvider` 负责未保存离开提醒与返回滚动恢复。真实保存使用 `useActionFeedback().run(operation, message, { commitDraft: true })`，测试连接与预览不清除草稿。无原生 form 的编辑器使用 `useUnsavedChanges`。手机四入口为媒体库、订阅、任务、管理；概览保留在 `/dashboard`。`/manage`、`/subscriptions/add` 是独立页面，`/config` 根路径显示目录。样式分层从 `src/styles.css` 统一导入。实现与验收说明见 `docs/frontend-mobile.md`。
 
 ## 上线原则
 

@@ -119,4 +119,4 @@
 
 .global-progress::after { display: block; width: 38%; height: 100%; animation: global-progress 1.1s linear infinite; background: linear-gradient(90deg, transparent, var(--accent), transparent); content: ""; }
 
-.mobile-nav, .mobile-more { display: none; }
+.mobile-nav { display: none; }

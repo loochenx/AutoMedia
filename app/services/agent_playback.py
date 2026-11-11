@@ -392,10 +392,3 @@ class AgentPlaybackService:
 
 class _BodyTooLarge(Exception):
     pass
-
-
-def create_agent_playback_app(
-    config: AgentPlaybackConfig, *, resolver: Resolver, limiter: Limiter | None = None,
-    transport: httpx.AsyncBaseTransport | None = None,
-) -> Starlette:
-    return AgentPlaybackService(config, resolver=resolver, limiter=limiter, transport=transport).app

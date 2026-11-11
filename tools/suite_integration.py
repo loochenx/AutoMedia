@@ -116,7 +116,21 @@ def setup(catalog, config):
     (ROOT/'data/strm-sign.key').chmod(0o600)
     for path in [ROOT,WORK,MEDIA]:
         subprocess.run(['chown','-R','1000:1001',str(path)],check=True)
-    init='from app.db import Database;Database.initialize()'
+    init = """
+from app.db import Database, SubscriptionRepo
+from app.pipeline_store import PipelineStore
+Database.initialize()
+conn = Database.connect()
+repo = SubscriptionRepo(conn)
+sub = {'id':'suite-held-sub','title':'Synthetic held search','tmdb_id':991991,'kind':'tv','enabled':True,'season':1,'start_episode':1}
+repo.add(sub)
+store = PipelineStore(conn)
+for episode in range(1, 5):
+    task, _ = store.create_task(sub, 1, episode)
+    store.set_fields(task['id'], delivery_hold_reason='delivery_root_binding_invalid',
+                     next_run_at='2000-01-01T00:00:00+00:00')
+conn.close()
+"""
     docker('run','--rm','--network','none','--tmpfs','/tmp:size=8m','-v',str(ROOT/'data')+':/data','-e','MEDIAAUTO_ADMIN_PASSWORD=integration-only-password','--entrypoint','python',images['normal'],'-c',init)
     with closing(sqlite3.connect(ROOT/'data/mediaauto.sqlite')) as connection:
         connection.execute('CREATE TABLE suite_test_fact(id INTEGER PRIMARY KEY,value TEXT)')
@@ -261,6 +275,12 @@ def run_case(images, fault=None):
     assert final['phase']==('failed' if fault else 'succeeded'),final
     with closing(sqlite3.connect(ROOT/'data/mediaauto.sqlite')) as connection:
         facts=connection.execute('SELECT * FROM suite_test_fact ORDER BY id').fetchall()
+        held = connection.execute(
+            "SELECT episode,state,delivery_hold_reason,next_run_at,transfer_job_id,lease_until "
+            "FROM pipeline_task WHERE subscription_id='suite-held-sub' ORDER BY episode"
+        ).fetchall()
+    assert held == [(episode, 'pending_search', 'delivery_root_binding_invalid',
+                     '2000-01-01T00:00:00+00:00', None, None) for episode in range(1, 5)]
     assert len(facts)==(2 if fault=='kill' else 3)
     if not fault:
         for role,name in [('normal','mediaauto'),('relay','mediaauto-drivemby-size-relay'),('updater','mediaauto-update-controller')]:assert inspect(name)['Image']==images[role]

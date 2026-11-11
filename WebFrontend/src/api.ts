@@ -1,10 +1,4 @@
 import type { AsyncJobResponse } from "./types";
-import type { paths } from "./generated/api";
-
-/** Route-specific GET result; requests still use the same authenticated wrapper. */
-export type ApiGetResponse<Path extends keyof paths> = paths[Path] extends {
-  get: { responses: { 200: { content: { "application/json": infer Body } } } };
-} ? Body : never;
 
 let csrfToken: string | null = null;
 let unauthorizedHandler: (() => void) | null = null;
