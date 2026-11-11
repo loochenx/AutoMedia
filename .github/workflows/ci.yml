@@ -10,12 +10,17 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   backend:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
+        id: python
         with:
           python-version-file: .python-version
           cache: pip
@@ -25,7 +30,7 @@ jobs:
         id: venv
         with:
           path: .venv
-          key: venv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.python-version', 'requirements-dev.txt') }}
+          key: venv-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('requirements-dev.txt') }}
       - if: steps.venv.outputs.cache-hit != 'true'
         run: make setup-backend
       # mypy 增量缓存。key 带上源码 hash 是为了改完代码能存新的一份，restore-keys
