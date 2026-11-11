@@ -8,7 +8,6 @@ import time
 import uuid
 from contextlib import suppress
 from datetime import timedelta
-from pathlib import Path
 from typing import (
     Any,
     Dict,
@@ -16,7 +15,6 @@ from typing import (
     List,
     Optional,
     Sequence,
-    Set,
     Tuple,
     Callable,
 )
@@ -30,10 +28,8 @@ from app.services.pan115_guard import (
     safe_error_text,
 )
 from app.job_center.operations import OPERATIONS_BY_ID
-from app.services.pansou import PansouSearchError
 from app.services.local_media import LocalMediaWrites
 from app.services.season_alias import (
-    AliasCandidate,
     AliasRuleStore,
 )
 from app.services.temp_import import (
@@ -1229,45 +1225,57 @@ class JobCenter:
         days = int(self.pipeline.config.jobRetentionDays)
         self.store.prune(days)
 
+    WORKER_FAULT_BACKOFF_SECONDS = 5.0
+
     async def _worker(self, lane: Optional[str] = None) -> None:
+        """一条 lane 的循环。单圈出错只记日志、退避，不让这条 lane 永久停工。"""
         while not self.closed:
-            job = self.store.acquire_for_lane(lane)
-            if not job:
-                self._prune_if_due()
-                await asyncio.sleep(1)
-                continue
             try:
-                await self._execute(job)
-                current = self.store.get(job["id"])
-                if current["state"] == "running":
-                    self.store.finish(job["id"], "succeeded", "作业执行完成")
-            except _CancelledAtCheckpoint:
-                continue
-            except _JobDeferred:
-                continue
+                await self._worker_step(lane)
             except asyncio.CancelledError:
-                current = self.store.get(job["id"])
-                if current["state"] == "running":
-                    self.store.finish(
-                        job["id"],
-                        "waiting_retry",
-                        "服务正在停止，作业稍后继续",
-                        next_run_at=iso(utcnow() + timedelta(seconds=5)),
-                    )
                 raise
-            except Exception as exc:
-                if self._defer_reconcile_network_error(job, exc):
-                    continue
-                logger.exception("Unified job %s failed", job["id"])
+            except Exception:
+                logger.exception("Job worker %s loop fault; continuing", lane or "all")
+                await asyncio.sleep(self.WORKER_FAULT_BACKOFF_SECONDS)
+
+    async def _worker_step(self, lane: Optional[str]) -> None:
+        job = self.store.acquire_for_lane(lane)
+        if not job:
+            self._prune_if_due()
+            await asyncio.sleep(1)
+            return
+        try:
+            await self._execute(job)
+            current = self.store.get(job["id"])
+            if current["state"] == "running":
+                self.store.finish(job["id"], "succeeded", "作业执行完成")
+        except _CancelledAtCheckpoint:
+            return
+        except _JobDeferred:
+            return
+        except asyncio.CancelledError:
+            current = self.store.get(job["id"])
+            if current["state"] == "running":
                 self.store.finish(
                     job["id"],
-                    "failed",
-                    "作业执行失败",
-                    failure_code=failure_code_for(exc),
-                    # 不是 ``str(exc)``：httpx 的异常文本带整条 URL，而这一行
-                    # 会原样出现在作业中心的失败详情里。
-                    failure_detail=safe_error_text(exc),
+                    "waiting_retry",
+                    "服务正在停止，作业稍后继续",
+                    next_run_at=iso(utcnow() + timedelta(seconds=5)),
                 )
+            raise
+        except Exception as exc:
+            if self._defer_reconcile_network_error(job, exc):
+                return
+            logger.exception("Unified job %s failed", job["id"])
+            self.store.finish(
+                job["id"],
+                "failed",
+                "作业执行失败",
+                failure_code=failure_code_for(exc),
+                # 不是 ``str(exc)``：httpx 的异常文本带整条 URL，而这一行
+                # 会原样出现在作业中心的失败详情里。
+                failure_detail=safe_error_text(exc),
+            )
 
     def _defer_reconcile_network_error(self, job: dict, exc: Exception) -> bool:
         code = failure_code_for(exc)
@@ -1384,46 +1392,17 @@ class JobCenter:
     async def _restart_subscription(self, job: Dict[str, Any]) -> None:
         return await self.subscriptions_jobs.restart_subscription(job)
 
-    async def _reconcile_subscription(
-        self,
-        job: Dict[str, Any],
-        subscription: Dict[str, Any],
-        *,
-        force: bool = False,
-    ) -> str:
-        return await self.subscriptions_jobs.reconcile_subscription(job, subscription, force=force)
-
     async def _prewarm(self, job: Dict[str, Any]) -> None:
         return await self.subscriptions_jobs.prewarm(job)
 
-    async def _run_prewarm(
-        self,
-        job: Dict[str, Any],
-        subscription: Dict[str, Any],
-        *,
-        force: bool,
-        reason: str,
-    ) -> None:
-        return await self.subscriptions_jobs.run_prewarm(
-            job, subscription, force=force, reason=reason
-        )
-
     async def _resource_refresh(self, job: Dict[str, Any]) -> None:
         return await self.resources_jobs.resource_refresh(job)
-
-    @staticmethod
-    def _query_retry_after(expires_at: Optional[str]) -> Optional[int]:
-        return ResourceJobs.query_retry_after(expires_at)
 
     async def _telegram_sync(self, job: Dict[str, Any]) -> None:
         return await self.telegram_jobs.telegram_sync(job)
 
     def _guard_telegram_attempts(self, child: str, row: Dict[str, Any]) -> None:
         return self.telegram_jobs.guard_telegram_attempts(child, row)
-
-    @staticmethod
-    def _stalled_seconds(row: Dict[str, Any]) -> float:
-        return TelegramJobs.stalled_seconds(row)
 
     async def _index_clear(self, job: Dict[str, Any]) -> None:
         return await self.telegram_jobs.index_clear(job)
@@ -1436,9 +1415,6 @@ class JobCenter:
 
     async def _strm_generate(self, job: Dict[str, Any]) -> None:
         return await self.strm_jobs.strm_generate(job)
-
-    def _scrape_targets(self, root: Path) -> List[Dict[str, Any]]:
-        return self.metadata_jobs.scrape_targets(root)
 
     # A temp root deep or wide beyond this is not the directory this sweep was
     # written for; stopping is safer than deleting on a half-read picture.
@@ -1455,9 +1431,6 @@ class JobCenter:
     # 只会把摘要淹掉。
     TEMP_ORGANIZE_REPORT_LIMIT = 20
     _SEASON_DIR_RE = re.compile(r"^season\s*0*(\d{1,3})$", re.I)
-
-    def _temp_reserved(self) -> Tuple[List[str], Set[str]]:
-        return self.temp_organize_jobs.temp_reserved()
 
     def _temp_claim(
         self, name: str, subscriptions: Sequence[Dict[str, Any]]
@@ -1482,16 +1455,6 @@ class JobCenter:
     async def _temp_organize(self, job: Dict[str, Any]) -> None:
         return await self.temp_organize_jobs.temp_organize(job)
 
-    def _temp_episode_space(
-        self, subscriptions: Sequence[Dict[str, Any]]
-    ) -> Tuple[Dict[int, Set[int]], Dict[int, int]]:
-        return self.temp_organize_jobs.temp_episode_space(subscriptions)
-
-    async def _temp_sweep(
-        self, job: Dict[str, Any], client: Any, root: str, root_id: str
-    ) -> Tuple[int, int]:
-        return await self.temp_organize_jobs.temp_sweep(job, client, root, root_id)
-
     # 一天问一次够了：一部剧从连载变完结不是分钟级的事。留 12 小时而不是 24，
     # 是为了让一次手动同步能在当天第二次真的问到 TMDB，而不是空跑一轮。
     SERIES_STATUS_MAX_AGE = timedelta(hours=12)
@@ -1502,15 +1465,6 @@ class JobCenter:
     async def _metadata_scrape(self, job: Dict[str, Any]) -> None:
         return await self.metadata_jobs.metadata_scrape(job)
 
-    async def _refresh_after_scrape(
-        self,
-        changed: Sequence[Dict[str, Any]] = (),
-        handled: Sequence[Dict[str, Any]] = (),
-        *,
-        force: bool = False,
-    ) -> None:
-        return await self.metadata_jobs.refresh_after_scrape(changed, handled, force=force)
-
     async def _share_cherry_pick(self, job: Dict[str, Any]) -> None:
         return await self.resources_jobs.share_cherry_pick(job)
 
@@ -1519,59 +1473,14 @@ class JobCenter:
 
     _MAX_SIBLINGS = 8
 
-    async def _discover_tmdb_siblings(
-        self, job: Dict[str, Any], subscription: Dict[str, Any], tmdb_id: int
-    ) -> int:
-        return await self.aliases_jobs.discover_tmdb_siblings(job, subscription, tmdb_id)
-
-    async def _fill_sibling_seasons(self, job: Dict[str, Any], tmdb_id: int) -> None:
-        return await self.aliases_jobs.fill_sibling_seasons(job, tmdb_id)
-
-    async def _sibling_candidates(
-        self, job: Dict[str, Any], tmdb_id: int, air_dates: Dict[Tuple[int, int], str]
-    ) -> List[AliasCandidate]:
-        return await self.aliases_jobs.sibling_candidates(job, tmdb_id, air_dates)
-
-    def _alias_took_effect(self, subscription: Dict[str, Any]) -> Tuple[int, int]:
-        return self.aliases_jobs.alias_took_effect(subscription)
-
     async def _season_alias_probe(self, job: Dict[str, Any]) -> None:
         return await self.aliases_jobs.season_alias_probe(job)
-
-    def _alias_group(
-        self,
-        tmdb_id: int,
-        rules: AliasRuleStore,
-        groups: List[Dict[str, Any]],
-        seasons: List[int],
-        evidence: Dict[int, List[Dict[str, Any]]],
-        air_dates: Dict[Tuple[int, int], str],
-        manual: bool,
-    ) -> Tuple[Optional[Dict[str, Any]], str, str]:
-        return self.aliases_jobs.alias_group(
-            tmdb_id, rules, groups, seasons, evidence, air_dates, manual
-        )
-
-    async def _all_episodes(self, tmdb_id: int) -> List[Dict[str, Any]]:
-        return await self.aliases_jobs.all_episodes(tmdb_id)
-
-    async def _map_from_sibling(
-        self,
-        job: Dict[str, Any],
-        subscription: Dict[str, Any],
-        tmdb_id: int,
-        sibling_tmdb_id: int,
-    ) -> None:
-        return await self.aliases_jobs.map_from_sibling(job, subscription, tmdb_id, sibling_tmdb_id)
 
     async def _resource_permanent_recheck(self, job: Dict[str, Any]) -> None:
         return await self.resources_jobs.resource_permanent_recheck(job)
 
     def _record_resource_refresh(self, subscription_id: str, **values: Any) -> None:
         return self.resources_jobs.record_resource_refresh(subscription_id, **values)
-
-    def _defer_pansou(self, job: Dict[str, Any], exc: PansouSearchError) -> None:
-        return self.resources_jobs.defer_pansou(job, exc)
 
     def _checkpoint(self, job_id: str) -> None:
         if self.store.cancelled(job_id):

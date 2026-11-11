@@ -146,7 +146,7 @@ class SecurityManager:
         return f"{encoded}.{signature}", csrf_token
 
     def verify_session(self, token: Optional[str]) -> Optional[Dict[str, Any]]:
-        if not token or "." not in token:
+        if not token or "." not in token or not token.isascii():
             return None
         encoded, signature = token.rsplit(".", 1)
         expected = _b64encode(
@@ -188,7 +188,10 @@ class SecurityManager:
     @staticmethod
     def check_csrf(request: Request, session: Dict[str, Any]) -> bool:
         provided = request.headers.get("X-CSRF-Token", "")
-        return bool(provided) and hmac.compare_digest(provided, str(session["csrf"]))
+        return (
+            bool(provided) and provided.isascii()
+            and hmac.compare_digest(provided, str(session["csrf"]))
+        )
 
 
 def apply_security_headers(response: Response) -> None:

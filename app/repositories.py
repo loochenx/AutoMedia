@@ -199,16 +199,6 @@ class SubscriptionRepo:
                 self.player_id(id, commit=False)
         return cursor.rowcount > 0
 
-    def update_settings(self, id: str, best_version: bool, quality: Optional[str], resolution: Optional[str], start_episode: Optional[int], category: Optional[str] = None, aliases: Optional[str] = None):
-        with self.conn:
-            self.conn.execute(
-                """UPDATE subscription
-                   SET best_version = ?, quality = ?, resolution = ?, start_episode = ?,
-                       category = COALESCE(?, category), aliases = COALESCE(?, aliases)
-                   WHERE id = ?""",
-                (1 if best_version else 0, quality, resolution, start_episode, category, aliases, id)
-            )
-
 
 class StrmOrphanRepo:
     """The local ``.strm`` files a full generate found no cloud file behind.

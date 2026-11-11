@@ -52,18 +52,6 @@ class EpisodeCache:
             (int(tmdb_id),),
         ).fetchall()]
 
-    def tmdb_cache_fetched_at(self, tmdb_id: int) -> Optional[datetime]:
-        row = self.conn.execute(
-            "SELECT MAX(fetched_at) AS fetched_at FROM tmdb_episode_cache WHERE tmdb_id = ?",
-            (int(tmdb_id),),
-        ).fetchone()
-        if not row or not row["fetched_at"]:
-            return None
-        try:
-            return datetime.fromisoformat(row["fetched_at"])
-        except ValueError:
-            return None
-
     def tmdb_episodes_fetched_at(
         self, tmdb_id: int, season: Optional[int] = None,
     ) -> Optional[datetime]:

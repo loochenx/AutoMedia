@@ -102,6 +102,8 @@ schema 导出不得导入 `app.main`、初始化数据库或读取凭据。`chec
 
 ## 前端约定
 
+页面文案遵循 `WebFrontend/AGENTS.md`。
+
 React Router + TanStack Query。`src/api.ts` 集中处理 CSRF header、401 回调和异步作业回调，**所有请求走这个 `api()` 包装**，不要裸用 `fetch`。
 
 有两组测试会对源码做静态断言，改 UI 时容易踩：

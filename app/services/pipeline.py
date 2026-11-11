@@ -28,6 +28,7 @@ from app.services.telegram_source import TelegramSourceService
 from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
 from app.profiling import aspan
 from app.resource_catalog import ResourceCatalog
+from app.security import redact_sensitive
 from app.services.notify import format_ingest_batch
 from app.services.pansou import PansouSearchEngine, PansouSearchError
 from app.services.library_inventory import LibraryInventory
@@ -234,41 +235,59 @@ class PipelineEngine:
                     pass
         self.worker_task = None
 
+    # 循环本身出错（多半是 ``database is locked``）之后等多久再转下一圈。
+    WORKER_FAULT_BACKOFF_SECONDS = 5.0
+
     async def _worker_loop(self) -> None:
+        """一直转到 ``stop()``；任何一圈出的错都不许把循环本身带走。
+
+        以前只有 ``process`` 抛出的异常有人接。认领任务、或者下面那几个善后
+        分支自己再抛一次——SQLite 忙等超时就够了——异常就直接穿出协程，
+        流水线从此停工，只有重启容器才回得来。
+        """
         while not self.closed:
-            task = self.store.acquire_next(lease_seconds=180)
-            if not task:
-                await asyncio.sleep(1)
-                continue
             try:
-                await self.process(task)
-            except Pan115CircuitOpenError as exc:
-                current = self.store.get_task(task["id"])
-                resume = self._resume_state(current["state"])
-                if current["state"] == resume.value:
-                    self.store.release(task["id"], utcnow() + timedelta(seconds=exc.retry_after))
-                else:
-                    self.store.transition(
-                        task["id"],
-                        resume,
-                        "risk_control",
-                        f"115 风控保护暂停任务，将在 {exc.retry_after} 秒后继续",
-                        next_run_at=utcnow() + timedelta(seconds=exc.retry_after),
-                    )
-            except Pan115CredentialError as exc:
-                self.store.fail(
-                    task["id"],
-                    "transfer",
-                    "credential_invalid",
-                    str(exc),
-                    True,
-                    self._resume_state(task["state"]),
-                )
+                await self._worker_step()
             except asyncio.CancelledError:
-                self.store.release(task["id"], utcnow())
                 raise
-            except Exception as exc:
-                self._persist_task_failure(task, exc)
+            except Exception:
+                logger.exception("Pipeline worker loop fault; continuing")
+                await asyncio.sleep(self.WORKER_FAULT_BACKOFF_SECONDS)
+
+    async def _worker_step(self) -> None:
+        task = self.store.acquire_next(lease_seconds=180)
+        if not task:
+            await asyncio.sleep(1)
+            return
+        try:
+            await self.process(task)
+        except Pan115CircuitOpenError as exc:
+            current = self.store.get_task(task["id"])
+            resume = self._resume_state(current["state"])
+            if current["state"] == resume.value:
+                self.store.release(task["id"], utcnow() + timedelta(seconds=exc.retry_after))
+            else:
+                self.store.transition(
+                    task["id"],
+                    resume,
+                    "risk_control",
+                    f"115 风控保护暂停任务，将在 {exc.retry_after} 秒后继续",
+                    next_run_at=utcnow() + timedelta(seconds=exc.retry_after),
+                )
+        except Pan115CredentialError as exc:
+            self.store.fail(
+                task["id"],
+                "transfer",
+                "credential_invalid",
+                str(exc),
+                True,
+                self._resume_state(task["state"]),
+            )
+        except asyncio.CancelledError:
+            self.store.release(task["id"], utcnow())
+            raise
+        except Exception as exc:
+            self._persist_task_failure(task, exc)
 
     def _persist_task_failure(self, task: Dict[str, Any], exc: Exception) -> None:
         """把一次执行失败记到这条任务头上。
@@ -276,6 +295,9 @@ class PipelineEngine:
         整理阶段会一次认领一批同目标目录的任务，其中一条出错不该拖垮整批，
         也不该记到 worker 当时拿在手里的那条上——所以这段从 worker 循环里
         拆出来，按任务 id 复用。
+
+        异常文本原样进任务时间线，再经接口和通知出去，所以这里统一脱敏：
+        第三方库的报错里夹着整条带 query 的 URL 并不少见。
         """
         logger.exception("Pipeline task %s failed at state %s", task["id"], task["state"])
         try:
@@ -287,7 +309,7 @@ class PipelineEngine:
                     task["id"],
                     self._stage(current["state"]),
                     "non_retryable_error",
-                    str(exc),
+                    redact_sensitive(str(exc)),
                     False,
                     self._resume_state(current["state"]),
                 )
@@ -311,9 +333,9 @@ class PipelineEngine:
                     "provider_unavailable",
                 )
             elif isinstance(exc, Pan115DirectoryError):
-                self._schedule_business_retry(current, str(exc), exc.code)
+                self._schedule_business_retry(current, redact_sensitive(str(exc)), exc.code)
             else:
-                self._schedule_business_retry(current, str(exc))
+                self._schedule_business_retry(current, redact_sensitive(str(exc)))
         except Exception:
             logger.exception("Could not persist failure for task %s", task["id"])
 
@@ -777,11 +799,6 @@ class PipelineEngine:
             candidates, force=force
         )
 
-    def _wait_for_link_verdicts(
-        self, task: Dict[str, Any], verdicts: Sequence[Dict[str, Any]]
-    ) -> None:
-        self.search.wait_for_link_verdicts(task, verdicts)
-
     @property
     def organize(self) -> OrganizeStage:
         return OrganizeStage(
@@ -855,9 +872,6 @@ class PipelineEngine:
         self, task: Dict[str, Any], candidate: Dict[str, Any], client: Pan115Client
     ) -> bool:
         return await self.season_verifier.verify(task, candidate, client)
-
-    def _applied_aliases(self, task: Dict[str, Any]) -> Dict[int, List[Dict[str, Any]]]:
-        return self.file_matcher.applied_aliases(task)
 
     def _observed_wrong_season(
         self,

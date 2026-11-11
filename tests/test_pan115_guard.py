@@ -484,3 +484,81 @@ def test_business_failures_stay_out_of_the_cache(tmp_path):
     assert first["state"] is False
     assert second["state"] is True, "第二次是真的重新问了一遍"
     assert calls == 2
+
+
+def test_file_names_in_a_listing_never_read_as_risk_or_logout(tmp_path):
+    """风控和掉登录只看 115 自己说的话，不看它列出来的文件名。"""
+    connection = database(tmp_path)
+
+    async def scenario():
+        coordinator = Pan115RequestCoordinator("drive-names", connection)
+        request = httpx.Request("GET", "https://webapi.115.com/files")
+        listing = {
+            "state": True,
+            "error": "",
+            "data": [{"n": "金融风控实战.E01.mkv"}, {"n": "未登录的访客.S01E01.mkv"}],
+            "path": [{"name": "Risk Control 2024"}],
+        }
+        response = await coordinator.execute(
+            # ensure_ascii=False：正文里是原样的中文，原来的整段搜索正中这里。
+            lambda: asyncio.sleep(0, result=httpx.Response(
+                200, request=request,
+                content=__import__("json").dumps(listing, ensure_ascii=False).encode(),
+                headers={"content-type": "application/json"},
+            ))
+        )
+        coordinator.inspect_payload(response.json())
+        assert coordinator.retry_after() == 0
+        assert coordinator.credential_valid is True
+
+        with pytest.raises(Pan115CircuitOpenError):
+            coordinator.inspect_payload({"state": False, "error": "操作过于频繁，请稍后再试"})
+        await coordinator.close()
+
+    asyncio.run(scenario())
+
+
+def test_a_provider_logout_message_still_marks_the_credential_invalid(tmp_path):
+    from app.services.pan115_guard import Pan115CredentialError
+
+    coordinator = Pan115RequestCoordinator("drive-logout", database(tmp_path))
+    with pytest.raises(Pan115CredentialError):
+        coordinator.inspect_payload({"state": False, "error": "登录已失效，请重新登录"})
+    assert coordinator.credential_valid is False
+
+
+def test_closing_the_coordinator_releases_the_request_in_flight(tmp_path):
+    """改云盘配置会 reset 协调器；正在路上的那个请求不能永远等下去。"""
+
+    async def scenario():
+        coordinator = Pan115RequestCoordinator("drive-close", database(tmp_path))
+        started = asyncio.Event()
+
+        async def slow():
+            started.set()
+            await asyncio.sleep(60)
+
+        caller = asyncio.create_task(coordinator.execute(slow, kind="write"))
+        await started.wait()
+        await coordinator.close()
+        with pytest.raises(RuntimeError, match="coordinator stopped"):
+            await asyncio.wait_for(caller, 2)
+
+    asyncio.run(scenario())
+
+
+def test_the_registry_never_borrows_a_callers_connection(tmp_path):
+    """协调器比调用方活得久：借来的请求级连接在请求结束时就关了。"""
+    from app.services.pan115_guard import Pan115GuardRegistry
+
+    async def scenario():
+        borrowed = database(tmp_path)
+        coordinator = Pan115GuardRegistry.get("drive-own-conn", conn=borrowed)
+        try:
+            assert coordinator.conn is not borrowed
+            borrowed.close()
+            assert await coordinator.execute(lambda: asyncio.sleep(0, result="ok")) == "ok"
+        finally:
+            await Pan115GuardRegistry.reset("drive-own-conn")
+
+    asyncio.run(scenario())

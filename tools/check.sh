@@ -51,7 +51,7 @@ if wants backend; then
 
     echo "==> 1. Ruff"
     "$PYTHON" -m ruff check app tests tools/nas_release.py tools/nas_release_probe.py \
-        tools/nas_runtime_build.py tools/nas_runtime_migration.py tools/nas_runtime_admin.py \
+        tools/nas_runtime_build.py \
         tools/nas_compose_guard.py tools/nas_offline_boot.py tools/export_api_contracts.py \
         tools/nas_refactor_probe.py tools/nas_refactor_cold.py \
         tools/release_bundle.py tools/system_update_controller.py tools/nas_update_install.py \

@@ -182,3 +182,16 @@ def test_a_stack_dump_is_redacted_too():
     record.stack_info = 'File "x.py", line 1\n    fetch("...?api_key=leakedkey")'
     SensitiveDataFilter().filter(record)
     assert "leakedkey" not in record.stack_info
+
+
+def test_non_ascii_session_and_csrf_values_are_refused_not_raised():
+    """乱写的 Cookie / CSRF 头该是 401/403；compare_digest 对非 ASCII 的 str 会抛 TypeError。"""
+    from types import SimpleNamespace
+
+    manager = SecurityManager()
+    token, csrf = manager.create_session()
+    assert manager.verify_session("会话.签名") is None
+    assert manager.verify_session(token.rsplit(".", 1)[0] + ".签名") is None
+    request = SimpleNamespace(headers={"X-CSRF-Token": "令牌é"})
+    assert SecurityManager.check_csrf(request, {"csrf": csrf}) is False
+    assert SecurityManager.check_csrf(SimpleNamespace(headers={"X-CSRF-Token": csrf}), {"csrf": csrf})

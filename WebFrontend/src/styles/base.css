@@ -339,11 +339,11 @@ p { line-height: 1.55; }
 
 .form-footer p { margin: 0; color: var(--success); font-size: var(--fs-2); }
 
-.cloud-path-field, .readonly-field { display: grid; gap: var(--s-3); min-width: 0; }
+.cloud-path-field { display: grid; gap: var(--s-3); min-width: 0; }
 
-.cloud-path-field > span, .readonly-field > span { color: var(--muted); font-size: var(--fs-2); }
+.cloud-path-field > span { color: var(--muted); font-size: var(--fs-2); }
 
-.cloud-path-field > strong, .readonly-field > strong { min-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-3); }
+.cloud-path-field > strong { min-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-3); }
 
 .cloud-path-field > div { display: flex; gap: var(--s-3); }
 
@@ -394,8 +394,6 @@ p { line-height: 1.55; }
 .inline-error p { margin: 0; }
 
 .inline-error button { flex: none; }
-
-.text-success { color: var(--success); }
 
 .text-warning { color: var(--warning); }
 

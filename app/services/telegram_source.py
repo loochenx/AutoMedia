@@ -23,8 +23,7 @@ except ImportError:  # pragma: no cover - the production image installs it.
 from app.config import AppConfig, AppPaths, CredentialStore
 from app.domain import (
     ACCESS_CODE_RE, URL_BOUNDARY_RE,
-    clean_link_text, extract_resource_references, extract_share_references,
-    is_115_share, resource_share_hash, safe_urlsplit,
+    clean_link_text, extract_resource_references, is_115_share, resource_share_hash, safe_urlsplit,
     standalone_access_code, unresolved_115_values,
 )
 # The reference itself says nothing about Telegram -- it is a link, a code and
@@ -1439,10 +1438,6 @@ class TelegramSourceService:
         # backoff. Only explicit auth/channel errors may permanently pause.
         return "temporary", f"telegram_{type(exc).__name__.lower()}"
 
-    @classmethod
-    def _is_temporary_sync_error(cls, exc: BaseException) -> bool:
-        return cls._classify_sync_error(exc)[0] == "temporary"
-
     async def _sync_channel(
         self,
         job: Dict[str, Any],
@@ -1713,16 +1708,6 @@ class TelegramSourceService:
     @staticmethod
     def _clean_link_text(value: Any) -> str:
         return clean_link_text(value)
-
-    @classmethod
-    def _share_values(cls, value: Any) -> List[str]:
-        return [item.url for item in extract_share_references(value, "body")]
-
-    @classmethod
-    def _share_references(
-        cls, value: Any, carrier: str,
-    ) -> List[TelegramShareReference]:
-        return extract_share_references(value, carrier)
 
     @classmethod
     def _resource_references(cls, value: Any, carrier: str) -> List[TelegramShareReference]:

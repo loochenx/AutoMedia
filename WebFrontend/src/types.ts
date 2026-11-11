@@ -5,8 +5,6 @@ export type UpdateAccepted = components["schemas"]["UpdateAccepted"];
 
 export type JobState = components["schemas"]["JobSummary"]["state"];
 
-export type JobFunction = NonNullable<components["schemas"]["JobSummary"]["function"]>;
-
 export type JobSummary = components["schemas"]["JobSummary"];
 
 /**
@@ -108,12 +106,6 @@ export interface EpisodeMappingOverview {
     jobId?: string | null;
     lastRunAt?: string | null;
   };
-}
-
-export interface TransferFile {
-  fileId: string;
-  name: string;
-  size: number;
 }
 
 export type SubscriptionDetail = components["schemas"]["SubscriptionDetail"];
@@ -519,4 +511,3 @@ export type InventoryAssetPage = components["schemas"]["InventoryAssetPage"];
 export type InventoryVersion = components["schemas"]["InventoryVersion"];
 export type AssetObservation = components["schemas"]["AssetObservationResponse"];
 export type AssetProvenance = components["schemas"]["AssetProvenance"];
-export type PipelineTask = components["schemas"]["TaskResponse"];

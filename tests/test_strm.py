@@ -129,3 +129,8 @@ def test_concurrent_bootstrap_publishes_one_complete_key(tmp_path, monkeypatch):
         values = list(pool.map(lambda _: strm.initialize_signing_key(), range(8)))
     assert len(set(values)) == 1 and values[0] == AppPaths.STRM_KEY.read_bytes()
     assert len(values[0]) == 32
+
+
+def test_a_non_ascii_signature_is_refused_rather_than_raising(tmp_path):
+    """/redirect 是公开端点：乱写的 sig 该是 403，不是 compare_digest 的 TypeError。"""
+    assert not strm.verify_signature("/电视剧/Show S01E01.mkv", "pick1", "drive-a", "签名é")
