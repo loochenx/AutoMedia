@@ -196,7 +196,7 @@ function NetworkTab({ form, set, tmdbKey, onTmdbKey, onClearTmdbKey }: TabProps 
           </label>
           <p className="form-hint">
             {form.tmdbAPIKeyConfigured
-              ? "已配置；保存时验证，不回显。"
+              ? "已配置，不回显。"
               : "从 TMDB 账号申请，用于刮削元数据。"}
           </p>
           {form.tmdbAPIKeyConfigured && (
