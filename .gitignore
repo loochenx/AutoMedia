@@ -1,4 +1,5 @@
 .DS_Store
+*.log
 
 # Python
 __pycache__/
@@ -6,7 +7,8 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-.coverage
+.coverage*
+coverage.xml
 htmlcov/
 .venv/
 venv/
@@ -20,12 +22,17 @@ WebFrontend/playwright-report/
 
 # Local configuration and persistent runtime data
 .env
-.env.nas
+.env.*
+!.env.example
+!.env.*.example
 *.local
 data/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+*.sqlite3
+*.db
+*.db-*
 :memory:
 :memory:-shm
 :memory:-wal
@@ -36,4 +43,10 @@ dist/
 output/
 .idea/
 .vscode/
-.claude/
+.worktrees/
+.runtime/
+.tmp/
+.claude/*
+!.claude/agents/
+.claude/agents/*
+!.claude/agents/*.md

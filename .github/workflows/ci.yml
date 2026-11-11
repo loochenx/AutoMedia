@@ -7,7 +7,12 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   backend:
@@ -15,8 +20,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
+        id: python
         with:
-          python-version: "3.12"
+          python-version-file: .python-version
           cache: pip
       # 整个 .venv 一起缓存，不只是 pip 的下载缓存：requirements-dev.txt 是带 hash
       # 的锁文件，内容没变就一定是同一套包，重装一遍纯属仪式。
@@ -24,9 +30,9 @@ jobs:
         id: venv
         with:
           path: .venv
-          key: venv-ubuntu24-${{ runner.arch }}-py312-${{ hashFiles('requirements-dev.txt') }}
+          key: venv-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('requirements-dev.txt') }}
       - if: steps.venv.outputs.cache-hit != 'true'
-        run: python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+        run: make setup-backend
       # mypy 增量缓存。key 带上源码 hash 是为了改完代码能存新的一份，restore-keys
       # 让它退回上一次的——增量检查要的就是那份旧的。
       - uses: actions/cache@v4
@@ -34,7 +40,7 @@ jobs:
           path: .mypy_cache
           key: mypy-${{ runner.os }}-${{ hashFiles('app/**/*.py') }}
           restore-keys: mypy-${{ runner.os }}-
-      - run: bash tools/check.sh backend
+      - run: make check-backend
 
   frontend:
     runs-on: ubuntu-24.04
@@ -42,12 +48,11 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: WebFrontend/package-lock.json
-      - run: npm ci
-        working-directory: WebFrontend
-      - run: bash tools/check.sh frontend
+      - run: make setup-frontend
+      - run: make check-frontend
 
   e2e:
     runs-on: ubuntu-24.04
@@ -60,10 +65,11 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: WebFrontend/package-lock.json
-      - run: npm ci
+      # The browser image has Node but no Make; use the same locked npm scripts.
+      - run: npm ci --no-audit --no-fund
         working-directory: WebFrontend
       - name: Verify browser image matches the locked Playwright version
         run: |
@@ -84,6 +90,6 @@ jobs:
           push: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - run: bash tools/check.sh compose
+      - run: make check-compose
         env:
           MEDIAAUTO_ADMIN_PASSWORD: check-only-password

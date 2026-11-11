@@ -1,7 +1,6 @@
 name: Publish runtime
 
-# Only a successful CI push on main can move the update pointer. PR workflows
-# cannot publish; the two immutable roles must exist before latest is changed.
+# Publish only an explicit release after successful main CI.
 on:
   workflow_run:
     workflows: [CI]
@@ -21,7 +20,9 @@ jobs:
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (contains(github.event.workflow_run.head_commit.message, '[release]') ||
+       startsWith(github.event.workflow_run.head_commit.message, 'Release v'))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
