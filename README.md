@@ -1,60 +1,70 @@
 # MediaAuto
 
-自托管媒体订阅与资产交付服务。FastAPI、SQLite WAL、React 19、Docker 单实例运行。
+自托管媒体订阅与资产交付服务：FastAPI、SQLite WAL、React、Docker。
 
-TMDB 订阅 → 本地库存核对 → PanSou / Telegram 资源 → 115 转存预留与确认 → 文件整理 → STRM 原子交付 → 视频大小维护与播放端独立识别。o
+TMDB 订阅 → 库存核对 → 资源匹配 → 115 转存 → 整理与 STRM 交付 → 播放器识别。
 
-媒体目录和已签名资产是库存依据；交付凭据是任务完成依据。播放端识别单独重试。
+## 开发
 
-## 部署
-
-当前 NAS 使用一个 `mediaauto` Compose 项目，包含 MediaAuto、Drivemby Agent、大小中继和 PanSou，沿用现有 `bridge`。需要支持 `env_file.format: raw` 的 Docker Compose v2。根目录 `docker-compose.yml` 是不含密钥的运行模板，与 `deploy/mediaauto-runtime.compose.yml` 保持一致。
-
-运行前需具备原外部卷、媒体目录、已验收的固定镜像和私有 `.env`；输入示例见 [runtime.env.example](deploy/runtime.env.example)。已有 NAS 的普通代码发布使用：
+安装 Python 3.12、Node.js 22 和 Git；版本分别记录在 `.python-version`、`.nvmrc`。
 
 ```sh
-NAS_RECOVERY_IMAGE=sha256:经验证的兼容暂停镜像 ./tools/deploy-nas.sh
+git clone https://github.com/loochenx/MediaAuto.git
+cd MediaAuto
+make setup
 ```
 
-管理入口 `http://192.168.0.4:1158`，Agent/播放入口 `http://192.168.0.4:8097`，外网入口 `https://drivemby.fn.250410.xyz`；保留 `11580/redirect` 兼容签名 STRM。
-媒体挂载为 `/vol1/1000/Media:/media`，主数据位于 `/vol1/1000/Docker/mediaauto/data`；MediaAuto 用户为 `1000:1001`。
-HTTPS 代理部署请设置 `MEDIAAUTO_COOKIE_SECURE=true`。
+私有仓库需先配置 GitHub 登录。`make setup` 按锁文件重建本机依赖，并为当前仓库设置快进拉取。请勿复制其他设备的 `.venv` 或 `node_modules`。
 
-在配置中心连接 115、TMDB、PanSou 和需要的 Telegram 服务，选择云端临时目录与媒体目录。进入「本地资产」登记并扫描已挂载的媒体目录，再按[运行配置](docs/operations.md)启用库存和全范围交付。
-
-MediaAuto 原生播放监听接管 `8097`，由私有 Agent 校验文件令牌后验证 STRM 签名并解析直链。Agent 只读访问媒体，大小中继保留真实视频大小和 ACK；Agent 使用官方镜像，自定义网络适配放在大小中继中。配置与权限边界见[运行配置](docs/operations.md)，恢复入口见[发布与恢复](docs/nas-release-recovery.md)。
-
-## 系统更新
-
-管理 → 系统更新可一键更新 MediaAuto、大小中继、更新控制器的兼容套件，并检查全部五个组件版本。Agent 和 PanSou 使用官方 latest 并默认每天自动更新；新增的独立更新控制器负责跨主服务重启完成验证，常驻服务中只有该控制器持有 Docker 权限；自身更新由同权限的临时执行器完成，结束后删除。原有四个业务服务及 bridge 保持不变，详情见[系统更新](docs/system-updates.md)。
-
-## Rex 订阅
-
-Rex 自建订阅服务填写 MediaAuto 管理地址，例如 `http://192.168.0.4:1158`，用户名 `luochen`，密码为管理员密码。配置中心「播放器订阅」可启用接口及取消权限。
-
-播放器显示所有启用且未归档的订阅。允许取消后，Rex 的取消同步停止订阅和未执行任务；已交付文件和历史凭据保留。订阅外部 ID 在恢复订阅后保持稳定。
-
-## 开发与检查
-
-Python 3.12、Node.js 22。安装后端和前端依赖：
+分别在两个终端启动：
 
 ```sh
-python3.12 -m venv .venv
-.venv/bin/pip install -r requirements-dev.txt
-npm --prefix WebFrontend ci
-./tools/check.sh
-npm --prefix WebFrontend run test:e2e
+export MEDIAAUTO_ADMIN_PASSWORD='本机开发密码'
+make backend
 ```
-
-`check.sh` 包含 Shell、Ruff、Mypy、Pytest、API 契约、Vitest、构建和 Compose 校验；支持 `backend`、`frontend`、`compose` 分段。
-
-修改任务、作业、订阅或库存响应后更新规范模型并重新生成：
 
 ```sh
-.venv/bin/python tools/export_api_contracts.py
-npm --prefix WebFrontend run contracts:generate
+make frontend
 ```
 
-导出仅装配路由，不启动服务、不读取生产数据或凭据。前端使用生成类型，继续复用统一请求、查询缓存和作业跟踪。
+本地后端使用 `data/dev`，默认关闭后台 worker；需要执行本机作业时显式设置 `MEDIAAUTO_DISABLE_WORKER=false`。
 
-[业务与技术架构](docs/architecture.md) · [运行与配置](docs/operations.md) · [发布与恢复](docs/nas-release-recovery.md)
+```sh
+make check       # 后端、前端、契约和 Compose
+make browsers    # 首次运行浏览器测试时安装
+make e2e         # 浏览器回归
+make contracts   # 修改响应模型后更新类型
+make clean       # 清理缓存与构建产物，保留依赖和数据
+```
+
+## 多设备协作
+
+每台设备独立 clone，同一时间使用不同功能分支。开始工作先同步：
+
+```sh
+git switch main
+git pull --ff-only
+git switch -c codex/设备名-任务名
+```
+
+完成修改并验证后：
+
+```sh
+git add <本次修改的文件>
+git commit -m '描述变更'
+git push -u origin HEAD
+```
+
+通过 PR 合入 `main`。切换设备前先提交并推送，另一台设备 `git fetch` 后检出对应分支；不要通过网盘同步整个工作目录，也不要强推共享分支。
+
+GitHub 同步源码、文档、配置模板、依赖锁文件和开发规范。数据库、密钥、账号会话、依赖目录和缓存由各设备独立维护。
+
+未完成的剧集身份执行保存在 `codex/episode-identity-execution`；归档分支保留历史工作区，不作为开发基线。
+
+## 发布与部署
+
+普通提交只运行 CI。正式发版先统一递增 `app/version.py`、`pyproject.toml`、前端包及锁文件中的版本，再更新契约；提交或 PR 标题包含 `[release]`，也兼容 `Release v...` 提交。完整 CI 与镜像恢复验收通过后才更新发布指针。
+
+NAS 沿用五个容器、现有 bridge 和数据卷。MediaAuto、大小中继、更新控制器组成同提交套件，由用户在「管理 → 系统更新」手动升级；官方 Agent、PanSou 按既有策略更新。部署配置使用 `deploy/runtime.env.example`，私有值不提交 Git。
+
+[架构](docs/architecture.md) · [运维](docs/operations.md) · [更新](docs/system-updates.md) · [恢复](docs/nas-release-recovery.md) · [剧集身份计划](docs/episode-identity-implementation.md)

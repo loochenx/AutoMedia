@@ -14,8 +14,7 @@ from pathlib import Path
 
 import pytest
 
-# v39 及之前有迁移已经踩过这两个坑，且已经上线、不可修改（见 CLAUDE.md「数据迁移只
-# 增不删」）；从 v40 开始才要求全部合规，本守卫也只从这里查起。
+# v39 及之前的已上线迁移按 AGENTS.md 保留；从 v40 开始检查事务约束。
 GUARDED_FROM_VERSION = 40
 
 _MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "app" / "migrations"
