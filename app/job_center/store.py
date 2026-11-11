@@ -94,6 +94,26 @@ class JobStore:
             raise KeyError(job_id)
         return dict(row)
 
+    def recent_for_target(
+        self, kind: str, target_id: str, limit: int = 5,
+    ) -> List[Dict[str, Any]]:
+        """The newest jobs of one kind aimed at one thing, newest first.
+
+        ``idx_job_run_kind_created`` is exactly this shape: v55 put kind and
+        created_at in the index and left target_id out on the grounds that it
+        only ever narrows within a kind, which is what happens here.
+        """
+
+        return [
+            dict(row) for row in self.conn.execute(
+                """SELECT * FROM job_run
+                     WHERE kind = ? AND target_id = ?
+                     ORDER BY created_at DESC
+                     LIMIT ?""",
+                (kind, target_id, max(1, int(limit))),
+            ).fetchall()
+        ]
+
     def acquire(self, lease_seconds: int = 300) -> Optional[Dict[str, Any]]:
         return self.acquire_for_lane(None, lease_seconds)
 

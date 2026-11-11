@@ -24,6 +24,8 @@ from app.migrations.v49_auto_select_parked_tasks import VERSION as VERSION_V49
 from app.migrations.v49_auto_select_parked_tasks import apply as apply_v49
 from app.migrations.v53_clear_stale_failure_notes import VERSION as VERSION_V53
 from app.migrations.v53_clear_stale_failure_notes import apply as apply_v53
+from app.migrations.v57_task_notified import VERSION as VERSION_V57
+from app.migrations.v57_task_notified import apply as apply_v57
 
 
 def test_legacy_tmdb_key_is_migrated_and_files_are_private(tmp_path, monkeypatch):
@@ -343,4 +345,48 @@ def test_v53_takes_the_old_failure_note_off_tasks_that_moved_on():
     assert conn.execute(
         "SELECT COUNT(*) FROM schema_migration WHERE version = ?", (VERSION_V53,)
     ).fetchone()[0] == 1
+    conn.close()
+
+
+def test_v57_does_not_announce_the_whole_history_on_upgrade():
+    """升级之后第一件事，不能是把几个月的入库记录当新消息推一遍。
+
+    通知从「一集一条、就地发」改成「一部一条、调度循环扫」之后，判据变成了
+    ``notified_at IS NULL``。历史上那些集是真发过的，只是当时没地方记——所以
+    回填 ``updated_at``，也就是它们各自入库的那一刻。还没入库的一列不填：它们
+    将来入库时本来就该被播报。
+    """
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    Database.run_migrations(conn)
+    conn.execute("DELETE FROM schema_migration WHERE version = ?", (VERSION_V57,))
+    conn.execute("UPDATE pipeline_task SET notified_at = NULL")
+    conn.execute(
+        """INSERT INTO subscription(id, tmdb_id, kind, title, created_at)
+           VALUES('sub', 271016, 'tv', '遮天', '2026-08-20T00:00:00+00:00')"""
+    )
+    conn.executemany(
+        """INSERT INTO pipeline_task(
+               id, subscription_id, tmdb_id, media_kind, title, season, episode,
+               state, retryable, created_at, updated_at
+           ) VALUES(?, 'sub', 271016, 'tv', '遮天', 1, ?, ?, 0,
+                    '2026-08-20T00:00:00+00:00', ?)""",
+        [
+            ("老的", 175, "completed", "2026-08-21T03:00:00+00:00"),
+            ("也老的", 177, "completed", "2026-08-21T03:00:30+00:00"),
+            ("还没入库", 179, "waiting_resource", "2026-08-21T03:01:00+00:00"),
+        ],
+    )
+    apply_v57(conn)
+
+    marks = {
+        row["id"]: row["notified_at"]
+        for row in conn.execute("SELECT id, notified_at FROM pipeline_task")
+    }
+    assert marks == {
+        "老的": "2026-08-21T03:00:00+00:00",
+        "也老的": "2026-08-21T03:00:30+00:00",
+        "还没入库": None,
+    }
     conn.close()

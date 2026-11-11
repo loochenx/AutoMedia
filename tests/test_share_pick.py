@@ -13,7 +13,12 @@ from app.domain import TaskState
 from app.pipeline_store import TransferAlreadySubmittedError
 from app.services.pan115 import Pan115Client
 from app.services.pipeline import PipelineEngine
-from app.services.share_pick import build_preview, episode_span, names_work
+from app.services.share_pick import (
+    build_preview,
+    coverage_from_names,
+    episode_span,
+    names_work,
+)
 
 
 TITLES = ["吞噬星空", "Swallowed Star"]
@@ -146,6 +151,136 @@ def test_several_seasons_leave_the_season_to_a_person_and_default_to_unchecked()
     assert [row["status"] for row in rows] == ["season_unknown", "season_unknown"]
     assert not any(row["selected"] for row in rows)
     assert all(row["fileId"] == "fid-吞噬星空 第85集.mp4" for row in rows)
+
+
+# 发布组的第 3 季从 TMDB 第 1 季的第 107 集开始——生产库里《一念永恒》就是
+# 这么一条已生效的对照，而它名下的资源全按发布组的季号命名。
+PUBLISHER_S3 = {
+    3: [{
+        "publisher_episode_from": 1, "episode_span": 59,
+        "tmdb_season": 1, "episode_offset": 106,
+    }],
+}
+
+
+def test_a_pack_named_by_the_publishers_season_still_fills_the_episode():
+    """``S03E49`` 就是 TMDB 的第 155 集，翻译一下才认得出来。
+
+    这条路原先拿任务的 TMDB 坐标直接比文件名里的发布组坐标，一部靠对照才搜得
+    到源的剧扫出来必然是「一集都没对上」——而那句话读起来像「这个包没用」。
+    """
+
+    rows = build_preview(
+        [video("吞噬星空 S03E49.mp4")], wanted(155), TITLES, PUBLISHER_S3,
+    )
+    assert rows[0]["status"] == "matched"
+    assert rows[0]["fileName"] == "吞噬星空 S03E49.mp4"
+
+
+def test_without_an_applied_alias_nothing_gets_translated():
+    """没有对照就不翻译：第 3 季的文件不能凭空算成第 1 季的某一集。"""
+
+    rows = build_preview([video("吞噬星空 S03E49.mp4")], wanted(155), TITLES)
+    assert rows[0]["status"] == "missing"
+    assert rows[0]["note"] == "这个包里没有这一集"
+
+
+def test_an_unnumbered_name_becomes_a_question_once_the_show_has_an_alias():
+    """「第 49 集」有了对照就不再只有一种读法，那就别替人决定。
+
+    只有一季要填时，不写季号的名字本来可以直接归给那一季——季号只有一个可能。
+    对照一生效，这个前提就没了：它既可能是 TMDB 的第 49 集，也可能是发布组的
+    第 49 集，也就是 TMDB 的第 155 集。两种都提，都提成问题。
+    """
+
+    rows = build_preview(
+        [video("吞噬星空 第49集.mp4")], wanted(49, 155), TITLES, PUBLISHER_S3,
+    )
+    assert [row["status"] for row in rows] == ["season_unknown", "season_unknown"]
+    assert not any(row["selected"] for row in rows)
+    assert all(row["fileId"] == "fid-吞噬星空 第49集.mp4" for row in rows)
+
+
+# 生产库里《沧元图》就是这个形状：两条对照都是 ``offset=0``、``episode_span``
+# 为空——发布组的季标签只是装饰，集号从头到尾连着数。不封顶的段一直有效。
+DECORATIVE_SEASONS = {
+    2: [{
+        "publisher_episode_from": 1, "episode_span": None,
+        "tmdb_season": 1, "episode_offset": 0,
+    }],
+    3: [{
+        "publisher_episode_from": 1, "episode_span": None,
+        "tmdb_season": 1, "episode_offset": 0,
+    }],
+}
+
+
+def test_a_decorative_season_label_does_not_move_the_episode_number():
+    """不封顶的段没有末集号，第 49 集和第 490 集一样翻得动。
+
+    偏移是 0，所以 ``S02E49``、``S03E49`` 和 ``第 49 集`` 说的是同一集。
+    """
+
+    rows = build_preview(
+        [video("吞噬星空 S03E490.mp4")], wanted(490), TITLES, DECORATIVE_SEASONS,
+    )
+    assert rows[0]["status"] == "matched"
+    assert rows[0]["fileName"] == "吞噬星空 S03E490.mp4"
+
+
+def test_the_same_file_reaching_one_episode_twice_is_still_one_version():
+    """一个文件挂在两个键上，行上不能写成「2 个版本」。
+
+    偏移是 0 的对照会让原坐标和翻过去的坐标落到同一处。数的是版本，不是键。
+    """
+
+    rows = build_preview(
+        [video("吞噬星空 S02E49.mp4")], wanted(49), TITLES, DECORATIVE_SEASONS,
+    )
+    assert rows[0]["status"] == "matched"
+    assert rows[0]["note"] is None
+
+
+def test_a_publisher_coordinate_keeps_its_own_reading_too():
+    """``S03E49`` 翻过去是第 155 集，可它也可能就是本剧的 S03E49。
+
+    一部 TMDB 真有第 3 季的剧，两读都得提——只翻不留，本来对得上的那一集
+    就没人认领了。
+    """
+
+    rows = build_preview(
+        [video("吞噬星空 S03E49.mp4"), video("吞噬星空 S03E50.mp4")],
+        [*wanted(155), *wanted(49, season=3)],
+        TITLES,
+        PUBLISHER_S3,
+    )
+    assert [row["status"] for row in rows] == ["matched", "matched"]
+    # 同一个文件，两套编号各认一次。
+    assert rows[0]["fileName"] == rows[1]["fileName"] == "吞噬星空 S03E49.mp4"
+
+
+def test_an_unnumbered_name_asks_once_per_publisher_season():
+    """没写季号的文件，每一条对照都是一种读法，一种一问。
+
+    ``第 49 集`` 在两条装饰性对照下都还是第 49 集，加上「就是本剧第 49 集」
+    那一读，三种读法指向同一集——问一次就够，不是三次。
+    """
+
+    rows = build_preview(
+        [video("吞噬星空 第49集.mp4")], wanted(49), TITLES, DECORATIVE_SEASONS,
+    )
+    assert [row["status"] for row in rows] == ["season_unknown"]
+    assert rows[0]["note"] == "文件名没写季号，请确认是否属于这一季"
+
+
+def test_a_whole_publisher_season_in_one_file_is_still_unsplittable():
+    """整季合并包也要翻译过再判——否则它连「拆不开」都说不出来。"""
+
+    rows = build_preview(
+        [video("吞噬星空 S03E01-E59 合集.mkv")], wanted(155), TITLES, PUBLISHER_S3,
+    )
+    assert rows[0]["status"] == "merged"
+    assert "无法拆分" in rows[0]["note"]
 
 
 def test_an_episode_the_pack_does_not_carry_is_still_a_row():
@@ -574,3 +709,130 @@ def test_a_selection_made_for_someone_else_is_not_carried_over(tmp_path):
     assert replacement["id"] != narrow["transferId"]
     # 宁可整包收下，也好过照着别人的名单收。
     assert not replacement["selected_file_ids"]
+
+
+def test_a_hand_picked_file_gets_compared_not_rubber_stamped(tmp_path):
+    """人工链接的四个匹配标志从前是硬写的 1，现在照实比对。
+
+    标志描述的是「自动比对得出了什么」。硬写 1 等于替一次没发生的比对签字，
+    界面上一排勾——八仙那次正是这么一路绿灯，转存回来一部《遮天》。
+    """
+
+    _, engine = engine_for(tmp_path)
+    subscription, tasks = waiting_subscription(engine)
+    engine.commit_manual_pack(
+        subscription["id"], "https://115.com/s/pack?password=1234",
+        [
+            {"taskId": tasks[0]["id"], "fileId": "fid-85",
+             "fileName": "吞噬星空.S01E85.2160p.mp4"},
+            {"taskId": tasks[1]["id"], "fileId": "fid-86",
+             "fileName": "遮天.2023.S01E179.mp4"},
+        ],
+    )
+
+    named = engine.store.selected_candidate(tasks[0]["id"])
+    assert (named["title_matched"], named["episode_matched"]) == (1, 1)
+    assert named["high_confidence"] == 1
+
+    # 名字明说是另一部剧的第 179 集：剧名和集号都对不上，高可信自然也没有。
+    # 季号那一栏照实记 1——文件名确实写着 S01，标志说的是比对结果，不是结论。
+    stranger = engine.store.selected_candidate(tasks[1]["id"])
+    assert (stranger["title_matched"], stranger["episode_matched"]) == (0, 0)
+    assert stranger["high_confidence"] == 0
+    # 拦不住转存——是人指定的——但记录里不再谎称比对过。
+    assert engine.store.get_task(tasks[1]["id"])["state"] == (
+        TaskState.PENDING_TRANSFER.value
+    )
+
+
+def test_a_whole_share_with_no_file_names_claims_no_match(tmp_path):
+    """整条链接补集时手上没有任何文件名，没有证据就四个都记 0。"""
+
+    _, engine = engine_for(tmp_path)
+    subscription, tasks = waiting_subscription(engine)
+    engine.store.attach_manual_candidate(
+        tasks[0]["id"], "https://115.com/s/whole?password=1234",
+        subscription["title"], work_title=subscription["title"],
+    )
+
+    candidate = engine.store.selected_candidate(tasks[0]["id"])
+    assert (candidate["title_matched"], candidate["season_matched"]) == (0, 0)
+    assert (candidate["episode_matched"], candidate["high_confidence"]) == (0, 0)
+
+
+def test_a_pack_that_writes_its_season_answers_before_the_transfer():
+    """包里的文件名写着 S03E09——转存前就问得出「这是第几季」。
+
+    生产上那 759 MB 就是这么白转的：标题只有「一念永恒（第9集）」，季号是系
+    统填的第 1 季，而包里的文件名一直写着 S03E09，转存前读得到。
+    """
+
+    coverage, why = coverage_from_names(
+        ["一念永恒.Yi.Nian.Yong.Heng.S03E09.2024.2160p.WEB-DL.H265.DDP2.0-ZeroTV.mkv"],
+        ["一念永恒"],
+    )
+    assert coverage == {"season": 3, "episodes": [9]}
+    assert "第 3 季" in why
+
+
+def test_a_name_without_a_season_stays_unknown():
+    """名字给了集号却没给季号——那就还是不知道，一个字都不补。
+
+    标题解析当初就是在这一步编出第 1 季的，实测三次全错。``episode_span``
+    返回 ``None`` 而不是 1，这里原样保留那个「不知道」。
+    """
+
+    coverage, why = coverage_from_names(["一念永恒 第9集.mkv"], ["一念永恒"])
+    assert coverage is None
+    assert "没写季号" in why
+
+
+def test_a_pack_whose_files_disagree_answers_nothing():
+    """一个包里的文件各说各的季——这种答案不能用，交给人。"""
+
+    coverage, why = coverage_from_names(
+        ["一念永恒 S01E09.mkv", "一念永恒 S03E09.mkv"], ["一念永恒"],
+    )
+    assert coverage is None
+    assert "各说各的" in why
+
+
+def test_another_show_in_the_same_pack_does_not_answer_for_this_one():
+    """一个分享装两部剧时，别人的季号不能替这部剧作证。"""
+
+    coverage, _ = coverage_from_names(
+        ["遮天 S02E119.mkv", "一念永恒 S03E09.mkv"], ["一念永恒"],
+    )
+    assert coverage == {"season": 3, "episodes": [9]}
+
+
+def test_a_traditional_spelling_is_the_same_show():
+    """分享里写繁体、订阅写简体，差一个字也是同一部剧。
+
+    生产上 2026-09-08：包里是 ``一念永恆 S03E59.mp4``，订阅叫「一念永恒」。
+    ``episode_span`` 把 S03E59 读得一点不差，标题这一关却判它「不是这部剧」，
+    于是整个包被当成读不出季集，任务停在了转存前。
+    """
+
+    assert names_work("一念永恆 S03E59.mp4", ["一念永恒"])
+    assert names_work("一念永恒 S03E59.mp4", ["一念永恒"])
+    # 简体订阅名折过之后还是自己，别的剧照旧不认。
+    assert not names_work("遮天 EP119.mp4", ["一念永恒"])
+    assert names_work("swallowed.star.s01e85.mkv", ["swallowed star"])
+
+
+def test_a_pack_holding_only_another_show_says_so():
+    """「包里的视频都不是这部剧」和「名字里读不出季集」是两回事。
+
+    停下来问人的时候，人要看的正是这个区别：前者说明选错了源，后者说明这个包
+    的名字不够写。
+    """
+
+    coverage, why = coverage_from_names(["遮天 EP119.mp4"], ["一念永恒"])
+    assert coverage is None
+    assert why == "包里 1 个视频文件，名字都不是这部剧"
+
+    # 混装时，本剧那个文件仍旧作数——繁体也一样。
+    assert coverage_from_names(
+        ["一念永恆 S03E59.mp4", "遮天 EP119.mp4"], ["一念永恒"],
+    )[0] == {"season": 3, "episodes": [59]}

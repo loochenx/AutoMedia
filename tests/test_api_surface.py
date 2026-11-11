@@ -29,6 +29,28 @@ def _client(monkeypatch):
     return client, {"X-CSRF-Token": login.json()["csrfToken"]}
 
 
+# 发布名解析器会把标题里任何一处 ``e`` 加数字当成集号，这是它的本分——
+# ``EP12``、``E12`` 都得认。麻烦的是 ``uuid4().hex`` 迟早会自己拼出这个形状。
+_TOKEN_ALPHABET = "abcdfghijkmnpqrtuvwxyz"
+
+
+def unique_token(length: int = 10) -> str:
+    """随机后缀，但不会被发布名解析器读成别的意思。
+
+    ``候选刷新剧319cdfe550 S01E06`` 里的 ``e550`` 就被读成了第二个集号，资源的
+    覆盖从 ``{6}`` 变成 ``{6, 550}``，人工刷新于是选不出第 6 集的候选。600 次
+    抽样里中了 42 次——CI 上就是每十几趟无缘无故挂一次，本地还很难重现。
+    数字和 ``e``/``s`` 全避开，唯一性由 uuid 的熵保证。
+    """
+
+    value = uuid.uuid4().int
+    token = []
+    for _ in range(length):
+        value, index = divmod(value, len(_TOKEN_ALPHABET))
+        token.append(_TOKEN_ALPHABET[index])
+    return "".join(token)
+
+
 def test_management_read_models_and_validation_branches(monkeypatch):
     monkeypatch.setattr(
         integration_routes.Pan115Client,
@@ -756,6 +778,82 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
         assert episode["canRetry"] is False
         assert episode["canCancel"] is True
         assert episode["canSelectCandidate"] is False
+        assert episode["canConfirmFile"] is False
+        # 没被「一个文件也对不上」拦下的任务没什么可指认，清单是空的，
+        # 指认本身要被回绝。
+        files = client.get(f"/api/v1/tasks/{task['id']}/transfer-files")
+        assert files.status_code == 200
+        assert files.json()["files"] == []
+        assert client.post(
+            f"/api/v1/tasks/{task['id']}/confirm-file",
+            headers=headers, json={"fileId": "whatever"},
+        ).status_code == 409
+        assert client.get(
+            "/api/v1/tasks/missing/transfer-files"
+        ).status_code == 404
+        # 剧集映射：对照、同族名单和探测下落是一个读模型——界面按 TMDB 条目分组
+        # 摆，而且探测跑起来时要轮询，拆成两个请求会互相打架。没记过的那个季号
+        # 要回 404。
+        aliases = client.get(f"/api/v1/subscriptions/{subscription_id}/season-aliases")
+        assert aliases.status_code == 200
+        assert aliases.json()["aliases"] == []
+        assert aliases.json()["siblings"] == []
+        # 本订阅自己的季集结构也在这个读模型里——同族那几行要挨着它比对才有意义。
+        # 从本地集表读，这个接口每次开弹窗都会走，不能为一行说明文字打 TMDB。
+        assert aliases.json()["self"]["tmdbId"] == unique
+        assert aliases.json()["self"]["seasons"] == [{"season": 1, "episodeCount": 3}]
+        assert aliases.json()["self"]["seasonCount"] == 1
+        # 没有翻不动的发布组季号，详情页那一行就不该亮。
+        assert aliases.json()["pendingSeasons"] == []
+        # 没探过：三个字段都是空的。「探过了没差异」和「从没探过」是两件事，
+        # 界面全靠这个分。
+        assert aliases.json()["probe"] == {"state": None, "jobId": None, "lastRunAt": None}
+        assert client.get("/api/v1/subscriptions/missing/season-aliases").status_code == 404
+        # 一行一个 TMDB 条目，推翻按条目走：没算出过对照的条目要回 404。
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/episode-mapping/9/reject",
+            headers=headers,
+        ).status_code == 404
+        probe = client.post(
+            f"/api/v1/subscriptions/{subscription_id}/season-aliases/probe",
+            headers=headers,
+        )
+        assert probe.status_code == 202
+        # 排进去之后读模型里立刻看得见它，前端拿这个决定还要不要接着轮询；
+        # 只排队还没跑完，``lastRunAt`` 仍然是空的。
+        queued = client.get(
+            f"/api/v1/subscriptions/{subscription_id}/season-aliases"
+        ).json()["probe"]
+        assert queued["jobId"] == probe.json()["jobId"]
+        assert queued["state"] == "queued"
+        assert queued["lastRunAt"] is None
+        # 同族条目：名单由探测作业填，这会儿还是空的；状态只认那三种，
+        # 不在名单里的号改不动，订阅自己的号更不能当自己的兄弟。
+        siblings = client.get(f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings")
+        assert siblings.status_code == 200
+        assert siblings.json()["siblings"] == []
+        assert client.get("/api/v1/subscriptions/missing/tmdb-siblings").status_code == 404
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings/292312",
+            headers=headers, json={"state": "allowed"},
+        ).status_code == 404
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings/292312",
+            headers=headers, json={"state": "whatever"},
+        ).status_code == 400
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings",
+            headers=headers, json={"tmdbId": unique},
+        ).status_code == 400
+        # 「映射到订阅」和「重新探测」共用一个 kind，换了 mode 才不会互相顶掉；
+        # 名单里没有的号点不了。
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings/292312/map",
+            headers=headers,
+        ).status_code == 404
+        assert client.post(
+            "/api/v1/subscriptions/missing/tmdb-siblings/292312/map", headers=headers,
+        ).status_code == 404
         assert client.post(
             f"/api/v1/tasks/{task['id']}/retry", headers=headers
         ).status_code == 409
@@ -814,7 +912,7 @@ def test_discovery_library_task_and_automation_edges(monkeypatch):
 
 def test_manual_candidate_refresh_api_reads_only_the_structured_catalog(monkeypatch):
     client, headers = _client(monkeypatch)
-    unique = uuid.uuid4().hex[:10]
+    unique = unique_token()
     subscription = {
         "id": f"candidate-refresh-{unique}", "title": f"候选刷新剧{unique}",
         "original_title": f"Candidate Refresh {unique}", "tmdb_id": 700000000,
@@ -1319,5 +1417,408 @@ def test_dashboard_reports_the_next_scheduled_run(monkeypatch):
         with conn:
             conn.execute("UPDATE automation_schedule SET enabled = 0")
         assert client.get("/api/v1/dashboard").json()["nextRun"] is None
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_bell_does_not_call_a_logged_in_telegram_account_logged_out():
+    """现状条说的是「现在不对劲」，一条永远为真的现状就是噪音。
+
+    成功登录写的是 "completed"，代码里没有任何地方写过 "authorized"，
+    所以 ``status != "authorized"`` 恒成立——账号好好的，铃铛每次轮询
+    都在喊「Telegram 未登录，频道索引已停」。
+    """
+    from app.services.telegram_source import TelegramSourceService
+
+    def bell(status):
+        services = SimpleNamespace(
+            pipeline=SimpleNamespace(worker_task=None, scheduler_task=None),
+            jobs=SimpleNamespace(worker_tasks={}),
+            db_conn=SimpleNamespace(
+                execute=lambda _sql: SimpleNamespace(fetchall=lambda: [])
+            ),
+            db_cloud_repo=SimpleNamespace(fetch_all=lambda: []),
+            telegram_source=SimpleNamespace(
+                account_state=lambda: {"configured": True, "status": status},
+                is_logged_in=TelegramSourceService.is_logged_in,
+            ),
+        )
+        return [item["id"] for item in notification_routes._conditions(services)]
+
+    assert "telegram" not in bell("completed")
+    assert "telegram" not in bell("authorized")
+    assert "telegram" in bell("logged_out")
+    assert "telegram" in bell("failed")
+
+
+def test_message_intake_api_previews_then_commits_through_the_existing_paths(monkeypatch):
+    """贴一段消息的两条接口：预览只读，确认走已有的落地路径。"""
+
+    client, headers = _client(monkeypatch)
+    tmdb_id = int(uuid.uuid4().int % 1_000_000_000)
+    magnet = (
+        "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+        "&dn=%E6%8E%A5%E5%8F%A3%E7%94%B5%E5%BD%B1.2024.2160p.mkv"
+    )
+    text = f"接口电影 2024 4K\n{magnet}"
+    try:
+        created = client.post(
+            "/api/v1/subscriptions",
+            headers=headers,
+            json={
+                "title": "接口电影", "tmdbId": tmdb_id, "kind": "movie",
+                "category": "电影",
+            },
+        )
+        subscription_id = created.json()["id"]
+        subscription = next(
+            item for item in main.services.db_subscription_repo.fetch_all()
+            if item["id"] == subscription_id
+        )
+        task, _ = main.services.pipeline.store.create_task(subscription, 0, 0)
+        store = main.services.pipeline.store
+        store.transition(task["id"], TaskState.SEARCHING, "search", "开始检索")
+        store.transition(task["id"], TaskState.WAITING_RESOURCE, "search", "没有资源")
+
+        # 作用域必须由人给出，不回退到全量。
+        assert client.post(
+            "/api/v1/message/preview", headers=headers,
+            json={"text": text, "subscriptionIds": []},
+        ).status_code == 400
+        assert client.post(
+            "/api/v1/message/preview", headers=headers,
+            json={"text": text, "subscriptionIds": ["nope"]},
+        ).status_code == 404
+
+        preview = client.post(
+            "/api/v1/message/preview", headers=headers,
+            json={"text": text, "subscriptionIds": [subscription_id]},
+        )
+        assert preview.status_code == 200
+        row = preview.json()["rows"][0]
+        assert row["transferType"] == "magnet"
+        assert row["matches"][0]["subscriptionId"] == subscription_id
+
+        assert client.post(
+            "/api/v1/message/commit", headers=headers,
+            json={"text": text, "selections": []},
+        ).status_code == 400
+        # 链接得来自刚才那段消息，否则访问码无从补起。
+        assert client.post(
+            "/api/v1/message/commit", headers=headers,
+            json={"text": text, "selections": [{
+                "url": "magnet:?xt=urn:btih:ffffffffffffffffffffffffffffffffffffffff",
+                "subscriptionId": subscription_id, "taskIds": [task["id"]],
+            }]},
+        ).status_code == 400
+
+        commit = client.post(
+            "/api/v1/message/commit", headers=headers,
+            json={"text": text, "selections": [{
+                "url": row["url"], "subscriptionId": subscription_id,
+                "taskIds": [row["matches"][0]["fills"][0]["taskId"]],
+            }]},
+        )
+        assert commit.status_code == 200
+        assert commit.json()["attachedTaskCount"] == 1
+        assert store.get_task(task["id"])["state"] == TaskState.PENDING_TRANSFER.value
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_resumable_pack_scan_endpoint_answers_null_when_there_is_nothing(monkeypatch):
+    """「上次扫描还剩什么」是一次查询，没有也要明确地说没有。"""
+
+    client, headers = _client(monkeypatch)
+    tmdb_id = int(uuid.uuid4().int % 1_000_000_000)
+    try:
+        assert client.get(
+            "/api/v1/subscriptions/nope/pack/scan", headers=headers,
+        ).status_code == 404
+
+        created = client.post(
+            "/api/v1/subscriptions",
+            headers=headers,
+            json={
+                "title": "接续剧", "tmdbId": tmdb_id, "kind": "tv",
+                "season": 1, "category": "动漫",
+            },
+        )
+        subscription_id = created.json()["id"]
+        answer = client.get(
+            f"/api/v1/subscriptions/{subscription_id}/pack/scan", headers=headers,
+        )
+        assert answer.status_code == 200
+        # 从没扫过就是 null，不是空对象——界面靠它决定要不要显示「接着挑」。
+        assert answer.json() == {"scan": None}
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_the_alias_read_model_only_carries_who_computed_it_and_whether_it_counts():
+    """对照在读模型里只剩两件事：谁算的、算不算数。
+
+    「第 2 季 → TMDB 第 1 季第 53 集起（54 集）」那种落点是词典的内部结构，映射完
+    才产生，供翻译时查。界面上一行是一个 TMDB 条目、一个状态、一次点击——落点、
+    证据、分了几段都不该传上去让人琢磨。一个季号占好几行时仍然只算一条。
+
+    唯一的例外是 ``reason``，而且**只在没生效时给**：那一行写的是「没能算出映射」，
+    人有权知道为什么。生效的行不带它——那又成了请人琢磨词典的内部长相。
+    """
+
+    def row(publisher_season, start, tmdb_season, offset, span, source=None,
+            applied="2026-09-07T10:00:00"):
+        return {
+            "id": f"a{start}", "publisher_season": publisher_season,
+            "publisher_episode_from": start, "tmdb_season": tmdb_season,
+            "episode_offset": offset, "episode_span": span, "state": "active",
+            "source": "tmdb_group", "applied_at": applied, "source_tmdb_id": source,
+            "evidence_json": '{"reason": "对上了", "label": "剧集组第 3 段"}',
+        }
+
+    single = product_routes._alias_view([row(3, 1, 1, 106, 59)])
+    assert single == {
+        "publisherSeason": 3, "sourceTmdbId": None, "sourceTitle": None,
+        "state": "active", "applied": True, "reason": None,
+    }
+
+    # 没生效的那一行反过来：理由是它在界面上仅有的内容。
+    unresolved = product_routes._alias_view([row(3, 1, 1, 106, 59, applied=None)])
+    assert (unresolved["applied"], unresolved["reason"]) == (False, "对上了")
+
+    # 出处记在哪个同族条目上，界面就把它挂在哪一行底下；名字用来兜底那一行的标题。
+    borrowed = product_routes._alias_view(
+        [row(4, 1, 1, 15, 12, source=326935)], {326935: "斩神 第2季"},
+    )
+    assert borrowed["sourceTmdbId"] == 326935
+    assert borrowed["sourceTitle"] == "斩神 第2季"
+
+    # 一个季号占好几行，分组之后是一条对照，不是两条。
+    grouped = product_routes._alias_groups(
+        [row(1, 1, 1, 0, 15), row(1, 16, 2, -15, 15), row(3, 1, 1, 106, 59)]
+    )
+    assert [len(rows) for rows in grouped] == [2, 1]
+
+
+def test_a_mapping_reaches_the_catalog_without_a_second_click(monkeypatch):
+    """算完就生效，「应用到资源库」那条路由整条删掉了。
+
+    判据给出 ``active`` 的意思正是「没有第二个说得通的方案」，人点「映射到订阅」
+    说的正是「按它的编号来」——两句话都已经是结论，再要一次点击等于把它作废，
+    而且那一次点击面前根本没有可看的证据。
+
+    剩下的按钮只有「这是错的」，它要连已经生效的一起退回去。
+    """
+
+    from app.pipeline_store import PipelineStore
+    from app.services.season_alias import AliasCandidate, SeasonAliasStore
+
+    unique = int(uuid.uuid4().int % 1_000_000_000)
+    client, headers = _client(monkeypatch)
+    try:
+        created = client.post(
+            "/api/v1/subscriptions",
+            headers=headers,
+            json={"title": "一念永恒", "tmdbId": unique, "season": 1, "kind": "tv"},
+        )
+        subscription_id = created.json()["id"]
+        subscription = next(
+            item for item in main.services.db_subscription_repo.fetch_all(True)
+            if item["id"] == subscription_id
+        )
+        store = PipelineStore(main.services.db_conn)
+        waiting, _ = store.create_task(dict(subscription), 1, 107)
+        store.transition(waiting["id"], TaskState.SEARCHING, "search", "检索")
+        store.transition(waiting["id"], TaskState.WAITING_RESOURCE, "search", "等资源")
+        stuck, _ = store.create_task(dict(subscription), 1, 108)
+        store.transition(stuck["id"], TaskState.SEARCHING, "search", "检索")
+        store.transition(stuck["id"], TaskState.FAILED, "search", "转存失败")
+
+        alias_store = SeasonAliasStore(main.services.db_conn)
+        for publisher_season, offset, span in ((3, 106, 59), (4, 165, 35)):
+            alias_store.record(unique, publisher_season, {
+                "candidate": AliasCandidate.plain(1, offset, span, "剧集组"),
+                "state": "active", "reason": "逐条对上", "matches": [], "alternatives": [],
+            })
+        # 记下来就生效了，中间没有任何一次点击。
+        assert all(row["applied_at"] for row in alias_store.list_for(unique))
+        # 那条路由已经不在了：整条删掉，不是留个 404 的壳。
+        assert not any(
+            "episode-mapping" in getattr(route, "path", "")
+            and route.path.endswith("/apply")
+            for route in main.app.routes
+        )
+
+        # 读模型：生效的行不给理由，那又成了请人琢磨词典的内部长相。
+        rows = client.get(
+            f"/api/v1/subscriptions/{subscription_id}/season-aliases"
+        ).json()["aliases"]
+        assert [row["applied"] for row in rows] == [True, True]
+        assert [row["reason"] for row in rows] == [None, None]
+
+        # 算不准的那一行反过来：它是失败结论，人有权知道为什么。
+        alias_store.record(unique, 5, {
+            "candidate": AliasCandidate.plain(1, 200, 20, "剧集组"),
+            "state": "pending", "reason": "另一个方案也只差 3 天",
+            "matches": [], "alternatives": [],
+        })
+        unresolved = next(
+            row for row in client.get(
+                f"/api/v1/subscriptions/{subscription_id}/season-aliases"
+            ).json()["aliases"] if row["publisherSeason"] == 5
+        )
+        assert unresolved["applied"] is False
+        assert unresolved["reason"] == "另一个方案也只差 3 天"
+
+        # 分集卡片上只有 S01E107，可这部剧的资源全按 S03E01 命名——两个号都得
+        # 在读模型里，界面才写得出「资源里写作 S03E01」。
+        episodes = client.get(
+            f"/api/v1/subscriptions/{subscription_id}"
+        ).json()["episodes"]
+        translated = next(
+            row for row in episodes
+            if row["season"] == 1 and row["episode"] == 107
+        )
+        assert translated["aliases"] == [{"season": 3, "episode": 1}]
+
+        # 推翻要连已生效的一起退回去，整个条目一次。
+        rejected = client.post(
+            f"/api/v1/subscriptions/{subscription_id}/episode-mapping/{unique}/reject",
+            headers=headers,
+        )
+        assert rejected.status_code == 200
+        assert rejected.json()["rejectedCount"] == 3
+        assert all(row["state"] == "rejected" for row in alias_store.list_for(unique))
+        # ``waiting_resource`` 的任务照旧只由对账循环推进；``failed`` 的一条不动。
+        assert store.get_task(stuck["id"])["state"] == TaskState.FAILED.value
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_pasting_a_sibling_keeps_its_poster_and_season_shape(monkeypatch):
+    """手工粘号这条路本来就拉了 ``media_details``，海报和季集结构白给，别丢。
+
+    「映射到订阅」接着就能点：它和「重新探测」共用一个 kind，换了 ``mode`` 才不会
+    互相顶掉。
+    """
+
+    unique = int(uuid.uuid4().int % 1_000_000_000)
+    monkeypatch.setattr(main.services, "tmdb_client", SimpleNamespace(
+        search_tv=AsyncMock(return_value=[]),
+        search_movie=AsyncMock(return_value=[]),
+        media_details=AsyncMock(return_value={
+            "id": unique + 1, "title": "一念永恒", "originalTitle": None,
+            "releaseDate": "2020-08-12", "posterPath": "/one.jpg",
+            "seasons": [
+                {"season": 1, "episodeCount": 52}, {"season": 2, "episodeCount": 54},
+            ],
+        }),
+    ))
+    client, headers = _client(monkeypatch)
+    try:
+        created = client.post(
+            "/api/v1/subscriptions",
+            headers=headers,
+            json={"title": "一念永恒", "tmdbId": unique, "season": 1, "kind": "tv"},
+        )
+        subscription_id = created.json()["id"]
+        added = client.post(
+            f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings",
+            headers=headers, json={"tmdbId": unique + 1},
+        )
+        assert added.status_code == 200
+        entry = added.json()["siblings"][0]
+        assert entry["seasons"] == [
+            {"season": 1, "episodeCount": 52}, {"season": 2, "episodeCount": 54},
+        ]
+        assert entry["seasonCount"] == 2
+        # 海报一律过 ``public_poster_url`` 的白名单。
+        assert entry["posterURL"] == "https://image.tmdb.org/t/p/w342/one.jpg"
+
+        mapped = client.post(
+            f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings/{unique + 1}/map",
+            headers=headers,
+        )
+        assert mapped.status_code == 202
+        probe = client.get(
+            f"/api/v1/subscriptions/{subscription_id}/season-aliases"
+        ).json()["probe"]
+        assert probe["jobId"] == mapped.json()["jobId"]
+
+        # 作业还没跑，这个条目底下一条对照都没有，推翻是 404。
+        assert client.post(
+            f"/api/v1/subscriptions/{subscription_id}/episode-mapping/{unique + 1}/reject",
+            headers=headers,
+        ).status_code == 404
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_a_tmdb_id_that_does_not_exist_is_a_400_not_a_500(monkeypatch):
+    """手工粘号是这功能的主路，粘错一位得给句人话。
+
+    换了主名的兄弟（《斩神 第2季》之于《斩神之凡尘神域》）按订阅标题搜不出来，
+    只能人工粘 TMDB ID。``media_details`` 一路 ``raise_for_status``，从前查不到
+    就直接 500，而它抛的 ``HTTPStatusError`` 字符串里带着完整请求 URL——
+    ``api_key=`` 就在里面，**绝不能原样回给前端**。
+    """
+    unique = int(uuid.uuid4().int % 1_000_000_000)
+    request = httpx.Request(
+        "GET", f"https://api.themoviedb.org/3/tv/{unique + 1}?api_key=leakedkey"
+    )
+    monkeypatch.setattr(main.services, "tmdb_client", SimpleNamespace(
+        search_tv=AsyncMock(return_value=[]),
+        search_movie=AsyncMock(return_value=[]),
+        media_details=AsyncMock(side_effect=httpx.HTTPStatusError(
+            f"Client error '404 Not Found' for url '{request.url}'",
+            request=request,
+            response=httpx.Response(404, request=request),
+        )),
+    ))
+    client, headers = _client(monkeypatch)
+    try:
+        created = client.post(
+            "/api/v1/subscriptions",
+            headers=headers,
+            json={"title": "粘错号的订阅", "tmdbId": unique, "season": 1, "kind": "tv"},
+        )
+        assert created.status_code == 200
+        subscription_id = created.json()["id"]
+
+        refused = client.post(
+            f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings",
+            headers=headers, json={"tmdbId": unique + 1},
+        )
+        assert refused.status_code == 400
+        assert refused.json()["detail"] == "TMDB 上查不到这个剧集 ID"
+        assert "leakedkey" not in refused.text
+        # 名单没被写进一条空壳。
+        listed = client.get(f"/api/v1/subscriptions/{subscription_id}/tmdb-siblings")
+        assert listed.json()["siblings"] == []
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_the_telegram_row_follows_the_live_service_not_the_boot_snapshot(monkeypatch):
+    """代理断一会儿又回来，这一行得跟着回来。
+
+    它以前读的是 ``AppServices`` 上一份开机时抄下的副本，全进程只在 ``bootstrap``
+    里写过一次。生产上就撞见过：容器起来时代理没通，之后每次同步前的 ``restore``
+    都成功了，面板上那句红字还挂了将近一小时——而前端每 15 秒就问了一次。
+    """
+
+    client, _ = _client(monkeypatch)
+    try:
+        source = main.services.telegram_source
+        source.restore_error = "无法连接 Telegram，请检查系统设置中的代理地址"
+        component = client.get("/api/v1/system/status").json()["components"]["telegram"]
+        assert component["ready"] is False
+        assert component["lastError"] == "无法连接 Telegram，请检查系统设置中的代理地址"
+
+        # 代理回来了：``restore`` 开头就把它清成 None，面板下一轮就该是好的。
+        source.restore_error = None
+        component = client.get("/api/v1/system/status").json()["components"]["telegram"]
+        assert component["ready"] is True
+        assert component["lastError"] is None
     finally:
         client.__exit__(None, None, None)

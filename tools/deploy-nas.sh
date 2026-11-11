@@ -355,6 +355,72 @@ print(
     + "、".join(f"{table} {after_counts[table]} 行" for table, _ in ADDED)
     + " 未变"
 )
+
+# v68 重新解析每一条 resource_origin 的标题，只为了记下「这条的季号是解析兜底猜
+# 出来的」。重解析是它最危险的地方——一旦顺手写回了别的列，事后再也分不清哪一笔
+# 是谁写的（v64 就是这么留下的坑）。所以这里逐行比 structured_season：允许出现的
+# 变化只有 season_guessed 这一列本身。
+
+
+def guessed(path):
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(resource_origin)")}
+    seasons = {
+        row[0]: row[1]
+        for row in conn.execute("SELECT id, structured_season FROM resource_origin")
+    }
+    flagged = (
+        conn.execute(
+            "SELECT count(*) FROM resource_origin WHERE season_guessed = 1"
+        ).fetchone()[0]
+        if "season_guessed" in columns else None
+    )
+    conn.close()
+    return columns, seasons, flagged
+
+
+_, before_seasons, _ = guessed(sys.argv[1])
+origin_columns, after_seasons, flagged = guessed(sys.argv[2])
+if "season_guessed" not in origin_columns:
+    raise SystemExit("v68 未生效：resource_origin 缺少 season_guessed 列")
+if len(before_seasons) != len(after_seasons):
+    raise SystemExit(
+        f"迁移改动了 resource_origin 的行数：{len(before_seasons)} -> {len(after_seasons)}"
+    )
+moved = [
+    row_id for row_id, season in after_seasons.items()
+    if before_seasons.get(row_id) != season
+]
+if moved:
+    raise SystemExit(f"v68 动了 structured_season：{len(moved)} 行，例如 {moved[0]}")
+print(
+    f"迁移校验: v68 在 {len(after_seasons)} 条资源里标出 {flagged} 条兜底季号，"
+    "structured_season 逐行未变"
+)
+
+# v67 只在同族名单上挂两个空列，等探测作业去填。它唯一可能出的事就是把名单弄丢。
+SIBLING = ("seasons_json", "poster_path")
+
+
+def siblings(path):
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(tmdb_sibling)")}
+    total = (
+        conn.execute("SELECT count(*) FROM tmdb_sibling").fetchone()[0]
+        if columns else None
+    )
+    conn.close()
+    return columns, total
+
+
+before_sibling, before_total = siblings(sys.argv[1])
+after_sibling, after_total = siblings(sys.argv[2])
+missing = [column for column in SIBLING if column not in after_sibling]
+if missing:
+    raise SystemExit(f"v67 未生效：tmdb_sibling 缺少 {'、'.join(missing)}")
+if before_total is not None and before_total != after_total:
+    raise SystemExit(f"迁移改动了同族名单的行数：{before_total} -> {after_total}")
+print(f"迁移校验: v67 两列已就位，同族名单 {after_total} 行未变")
 MIGRATION_CHECK
 set -a
 . "$STAGING/.env"

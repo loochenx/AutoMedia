@@ -1,5 +1,7 @@
 import sqlite3
 import asyncio
+import json
+import time
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -24,7 +26,9 @@ from app.services.organizer import AutoOrganizer
 from app.resource_catalog import ResourceCatalog
 from app.services.pan115 import CloudFile
 from app.services.pipeline import PipelineEngine
+from app.services.season_alias import AliasCandidate, SeasonAliasStore, SiblingStore
 from app.services.strm import build_strm_url, parse_redirect_url, verify_signature
+from app.services.tmdb import TMDBCandidate
 
 
 def database(tmp_path):
@@ -1265,6 +1269,46 @@ def test_telegram_sync_fails_once_the_retry_budget_is_used_up(tmp_path):
     connection.close()
 
 
+def test_a_sync_that_crashed_in_our_own_code_does_not_blame_the_proxy(tmp_path):
+    """认不出来的异常照样会攒满重试预算，但它不是「连不上」。
+
+    ``_classify_sync_error`` 的兜底是 ``telegram_<类名>``，按暂时失败重试——对未知
+    错误这是对的。可触顶那条消息从前一律写「请检查代理到 Telegram 的出口」，于是
+    生产上两条 ``telegram_valueerror``（解析分享链接时抛的）把人指去查一条根本没坏
+    的代理。错误码里已经带着异常类型名了，把它交给日志比甩给网络有用。
+    """
+
+    connection = database(tmp_path)
+    abandoned = []
+
+    class Telegram:
+        def abandon_sync_job(self, job_id, failure_code):
+            abandoned.append((job_id, failure_code))
+
+    center = JobCenter(connection, SimpleNamespace(), Telegram())
+    # 次数和时长都得满足，否则守卫直接返回。
+    row = {
+        "attempt_count": TELEGRAM_SYNC_MAX_ATTEMPTS,
+        "created_at": iso(utcnow() - timedelta(hours=3)),
+        "failure_code": "telegram_valueerror",
+    }
+
+    with pytest.raises(_JobExecutionError) as raised:
+        center._guard_telegram_attempts("child-crash", row)
+    assert raised.value.code == "telegram_sync_failed"
+    assert "代理" not in str(raised.value)
+    assert "telegram_valueerror" in str(raised.value)
+    # 不论哪种原因，子作业都要退出 pending，否则它会永远挂在队列里。
+    assert abandoned == [("child-crash", "telegram_valueerror")]
+
+    row["failure_code"] = "telegram_connection_error"
+    with pytest.raises(_JobExecutionError) as raised:
+        center._guard_telegram_attempts("child-offline", row)
+    assert raised.value.code == "telegram_unreachable"
+    assert "代理" in str(raised.value)
+    connection.close()
+
+
 def test_telegram_sync_keeps_retrying_while_the_outage_is_still_young(tmp_path):
     """超时重排是三十秒一轮，光数次数会把一次代理重启也判成永久故障。"""
 
@@ -2443,7 +2487,7 @@ def test_strm_generate_rejects_an_unknown_mode(tmp_path):
     connection.close()
 
 
-def _cherry_pick_center(connection, walk):
+def _cherry_pick_center(connection, walk, aliases=None):
     """A center whose only job is to read one hand-pasted pack."""
 
     class Client:
@@ -2469,6 +2513,9 @@ def _cherry_pick_center(connection, walk):
         ],
         _titles=lambda item: ["吞噬星空", "Swallowed Star"],
         _default_drive=lambda: ({"id": "drive-1", "name": "115"}, client),
+        season_aliases=SimpleNamespace(
+            applied_map=lambda *args, **kwargs: dict(aliases or {}),
+        ),
     )
     return JobCenter(connection, pipeline, SimpleNamespace()), client
 
@@ -2533,6 +2580,42 @@ def test_the_dialog_reads_the_scan_result_off_the_job_it_started(tmp_path):
     # 一次扫描只属于开它的那条订阅，别的订阅问不出来。
     with pytest.raises(KeyError):
         read_model.pack_scan(job["jobId"], "sub-other")
+    connection.close()
+
+
+def test_a_pack_named_by_the_publishers_season_is_translated_before_matching(tmp_path):
+    """缺集写 TMDB 坐标，包里的文件写发布组坐标，中间那道翻译得递进去。
+
+    《一念永恒》的资源全是 ``S03E49`` 这种命名，而它的对照说发布组第 3 季就是
+    TMDB 第 1 季的第 107 集起。不翻译的话这条路对它永远是「158 个缺集对上 0
+    集」——一句听起来像「这个包没用」、其实是「这把尺子读不了这个包」的话。
+    """
+
+    connection = database(tmp_path)
+    center, _ = _cherry_pick_center(
+        connection,
+        {
+            "files": [
+                {"fileId": "f155", "name": "吞噬星空 S03E49.mp4", "size": 900,
+                 "parents": ["吞噬星空 4K"]},
+            ],
+            "directoriesVisited": 1,
+            "truncated": None,
+        },
+        aliases={3: [{
+            "publisher_episode_from": 1, "episode_span": 59,
+            "tmdb_season": 1, "episode_offset": 106,
+        }]},
+    )
+    center.pipeline.manual_pack_gaps = lambda subscription_id: [
+        {"taskId": "task-155", "season": 1, "episode": 155, "title": None},
+    ]
+    job = center.enqueue_share_scan("sub-pack", "https://115.com/s/pack?password=1234")
+    asyncio.run(center._execute(center.store.acquire_for_lane("resources")))
+
+    preview = json.loads(center.store.get(job["jobId"])["metadata_json"])["preview"]
+    assert preview["matchedCount"] == 1
+    assert preview["rows"][0]["fileId"] == "f155"
     connection.close()
 
 
@@ -2686,3 +2769,621 @@ def test_unknown_operation_is_rejected_before_anything_is_queued(tmp_path):
     with pytest.raises(KeyError):
         center.enqueue_operation("strm.generate.takeover", "manual")
     assert connection.execute("SELECT COUNT(*) FROM job_run").fetchone()[0] == 0
+
+
+def test_first_prune_runs_on_a_freshly_booted_machine(tmp_path, monkeypatch):
+    """开机后头五分钟也要清理，而 CI 的机器永远处在头五分钟里。
+
+    time.monotonic() 数的是开机以来的秒数，不是纪元时间。拿 0.0 当
+    「还没清理过」的哨兵，在一台刚起来的机器上就等于说「刚清理过」，
+    第一次清理被跳过。本地跑不出来——笔记本的开机时长以天计，这个减法
+    永远够大。CI runner 是新起的虚拟机，`assert [] == [30]` 就是它。
+    """
+    connection = database(tmp_path)
+    center = _cleanup_center(connection, None)
+    calls = []
+    center.store = SimpleNamespace(prune=lambda days: calls.append(days))
+    # 开机 12 秒：一台刚拉起来的 runner。
+    monkeypatch.setattr(time, "monotonic", lambda: 12.0)
+
+    center._prune_if_due()
+    assert calls == [30]
+    # 节流本身仍然成立：紧接着的第二次不跑。
+    center._prune_if_due()
+    assert calls == [30]
+
+
+def _scanned_pack(tmp_path):
+    """一次读完的扫描：85 集对上了文件，86 集没有。"""
+
+    connection = database(tmp_path)
+    center, _ = _cherry_pick_center(connection, {
+        "files": [
+            {"fileId": "f85", "name": "吞噬星空 第85集.mp4", "size": 900,
+             "parents": ["吞噬星空 4K"]},
+        ],
+        "directoriesVisited": 2,
+        "truncated": None,
+    })
+    job = center.enqueue_share_scan("sub-pack", "https://115.com/s/pack?password=1234")
+    asyncio.run(center._execute(center.store.acquire_for_lane("resources")))
+    center.store.finish(job["jobId"], "succeeded", "作业执行完成")
+    return connection, center, job
+
+
+def test_a_scan_stops_offering_the_episodes_that_left_waiting(tmp_path):
+    connection, center, job = _scanned_pack(tmp_path)
+    read_model = JobReadModel(connection, center.pipeline, center.store)
+    assert len(read_model.pack_scan(job["jobId"], "sub-pack")["preview"]["rows"]) == 2
+
+    # 85 被转存走了，缺口只剩 86。照片没变，缺口变了——听缺口的。
+    center.pipeline.manual_pack_gaps = lambda subscription_id: [
+        {"taskId": "task-86", "season": 1, "episode": 86, "title": None},
+    ]
+    preview = read_model.pack_scan(job["jobId"], "sub-pack")["preview"]
+    assert [row["taskId"] for row in preview["rows"]] == ["task-86"]
+    # 计数跟着剩下的行走，不然表格说一套、表头说另一套。
+    assert (preview["wantedCount"], preview["matchedCount"]) == (1, 0)
+    connection.close()
+
+
+def test_a_half_picked_scan_is_still_resumable_and_a_finished_one_is_not(tmp_path):
+    connection, center, job = _scanned_pack(tmp_path)
+    read_model = JobReadModel(connection, center.pipeline, center.store)
+
+    resumable = read_model.resumable_pack_scan("sub-pack")
+    assert resumable["jobId"] == job["jobId"]
+    assert resumable["state"] == "succeeded"
+    # 两行里只有 85 有文件可挑，86 是空手的，接回去也挑不了它。
+    assert resumable["remainingCount"] == 1
+    # 展示用的地址不带访问码。
+    assert resumable["url"] == "https://115.com/s/pack"
+
+    center.pipeline.manual_pack_gaps = lambda subscription_id: []
+    assert read_model.resumable_pack_scan("sub-pack") is None
+    connection.close()
+
+
+def test_a_scan_still_reading_is_the_one_most_worth_getting_back_to(tmp_path):
+    connection = database(tmp_path)
+    center, _ = _cherry_pick_center(connection, {
+        "files": [], "directoriesVisited": 0, "truncated": None,
+    })
+    job = center.enqueue_share_scan("sub-pack", "https://115.com/s/pack?password=1234")
+    read_model = JobReadModel(connection, center.pipeline, center.store)
+
+    # 还没有表格可数，但 115 的时间已经花出去了，这一个最不能丢。
+    resumable = read_model.resumable_pack_scan("sub-pack")
+    assert (resumable["jobId"], resumable["state"]) == (job["jobId"], "queued")
+    assert resumable["remainingCount"] == 0
+
+    center.store.finish(job["jobId"], "failed", "读不出来", failure_code="share_invalid")
+    assert read_model.resumable_pack_scan("sub-pack") is None
+    connection.close()
+
+
+def test_the_newest_usable_scan_wins_over_an_older_one(tmp_path):
+    connection, center, first = _scanned_pack(tmp_path)
+    read_model = JobReadModel(connection, center.pipeline, center.store)
+    second = center.enqueue_share_scan("sub-pack", "https://115.com/s/later?password=9")
+    center.store.finish(second["jobId"], "cancelled", "取消了")
+
+    # 最近的那次被取消了，接着往下找上一次——它还剩得下东西。
+    assert read_model.resumable_pack_scan("sub-pack")["jobId"] == first["jobId"]
+    connection.close()
+
+
+def test_a_running_task_is_not_reported_as_waiting_for_a_retry(tmp_path):
+    """「转存中」的卡片上却挂着「等待重试」，而这条任务一次失败都没有。
+
+    对 pipeline_task 来说 next_run_at 是**排期**不是退避——store.release() 每轮
+    结束都会写它，转存阶段就是 30 或 120 秒后再来一次。它原来排在运行中那条
+    分支前面，于是所有正在跑的任务一律被投影成 waiting_retry。同一段 SQL 上面
+    的注释里已经为终态记过这个坑，运行中的状态当时漏了。
+    """
+
+    from app.job_center.constants import PIPELINE_STATE_SQL
+
+    connection = database(tmp_path)
+    subscription = {
+        "id": "retry-label-sub", "title": "标签测试剧", "tmdb_id": 91002,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    SubscriptionRepo(connection).add(subscription)
+    store = PipelineStore(connection)
+    later = iso(utcnow() + timedelta(seconds=120))
+
+    def projected(episode, **fields):
+        task, _ = store.create_task(subscription, 1, episode)
+        store.set_fields(task["id"], **fields)
+        return connection.execute(
+            f"SELECT {PIPELINE_STATE_SQL} FROM pipeline_task WHERE id = ?",
+            (task["id"],),
+        ).fetchone()[0]
+
+    # 正在跑的每一个阶段都带着下一轮的排期，一个都不该报成等待重试。
+    for index, state in enumerate((
+        "searching", "transferring", "organizing", "generating_strm", "awaiting_emby",
+    )):
+        assert projected(10 + index, state=state, next_run_at=later) == "running"
+
+    # 真正的退避仍旧是等待重试：pending_transfer 上那条「PanSou 链接检测暂时
+    # 不可用，将在缓存过期后重试」就是这一档。
+    assert projected(20, state="pending_transfer", next_run_at=later) == "waiting_retry"
+    # 租约在手同样算在跑。
+    assert projected(21, state="pending_organize",
+                     lease_until=iso(utcnow() + timedelta(seconds=60))) == "running"
+    # 终态原来就修好了，别改回去。
+    assert projected(22, state="completed", next_run_at=later) == "completed"
+
+
+def _alias_pipeline(connection, **fields):
+    """探测作业跑完会重新分类、唤醒等资源的任务——假 pipeline 得接得住这两下。"""
+
+    return SimpleNamespace(
+        store=PipelineStore(connection), config=AppConfig(),
+        refresh_awaiting_selection_candidates=lambda subscription, **_: 0,
+        **fields,
+    )
+
+
+def test_the_season_alias_probe_lets_the_dates_pick_the_offset(tmp_path):
+    """发布组的「第 3 季」是 TMDB 的第 107 集起——候选来自剧集组，判据是日期。
+
+    判得死就当场生效：``applied_at`` 跟着写上，资源库的覆盖当轮就跟着重算。
+    """
+
+    connection = database(tmp_path)
+    subscription = {
+        "id": "sub-alias-probe", "title": "一念永恒", "tmdb_id": 107371,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    repo = SubscriptionRepo(connection)
+    repo.add(subscription)
+    resources = ResourceCatalog(connection)
+    air = {
+        number: (datetime(2024, 9, 10) + timedelta(days=7 * (number - 107))).date().isoformat()
+        for number in range(1, 201)
+    }
+    for episode, published in ((16, air[122]), (49, air[155]), (59, air[165])):
+        resources.ingest(
+            "pansou", f"一念永恒 S03E{episode:02d}",
+            f"https://115cdn.com/s/eternal-{episode}",
+            source_key=f"pansou:eternal-{episode}", published_at=f"{published}T10:00:00",
+        )
+
+    tmdb = SimpleNamespace(
+        media_details=AsyncMock(return_value={"seasons": [{"season": 1, "episodeCount": 200}]}),
+        episode_groups=AsyncMock(return_value=[
+            {"id": "grp-1", "name": "分季（Seasons）", "type": 6,
+             "groupCount": 4, "episodeCount": 200},
+            # 空组要被跳过：沧元图有两组集数为 0。
+            {"id": "grp-empty", "name": "人物篇", "type": 2,
+             "groupCount": 0, "episodeCount": 0},
+        ]),
+        episode_group=AsyncMock(return_value=[
+            {"order": order, "name": name, "episodes": [
+                {"season": 1, "episode": number} for number in range(start, stop)
+            ]}
+            for order, name, start, stop in (
+                (1, "磨砺篇", 1, 53), (2, "传承篇", 53, 107),
+                (3, "质子篇", 107, 166), (4, "最终篇", 166, 201),
+            )
+        ]),
+        season_episodes=AsyncMock(return_value=[
+            {"season": 1, "episode": number, "air_date": air[number], "aired": True}
+            for number in range(1, 201)
+        ]),
+        # 搜不到同族条目：这部剧的候选只能来自它自己的剧集组。
+        search_tv=AsyncMock(return_value=[]),
+    )
+    pipeline = _alias_pipeline(connection, subscription_repo=repo, resources=resources, tmdb=tmdb)
+    center = JobCenter(connection, pipeline, SimpleNamespace())
+    job = center.enqueue_season_alias_probe(subscription["id"], "manual")
+    asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
+
+    aliases = SeasonAliasStore(connection).list_for(107371)
+    assert len(aliases) == 1
+    assert aliases[0]["publisher_season"] == 3
+    assert aliases[0]["episode_offset"] == 106
+    assert aliases[0]["episode_span"] == 59
+    assert aliases[0]["state"] == "active"
+    # 判得死就当场生效：``decide`` 说的「没有第二个说得通的方案」就是「不用再问人」。
+    assert aliases[0]["applied_at"] is not None
+    assert aliases[0]["applied_by"] == "auto"
+    assert SeasonAliasStore(connection).applied_map(107371)[3][0]["episode_offset"] == 106
+    assert center.store.get(job["jobId"])["state"] == "succeeded"
+    assert "season_alias_probe" in LANE_KINDS["resources"]
+
+
+def test_mapping_from_a_named_sibling_skips_the_three_judgements(tmp_path):
+    """人指着一个 TMDB 条目说「按它来」，就不必再在几个候选之间挑了。
+
+    对撞本身不需要资源证据——同一天播出的两集就是同一集，那是 TMDB 自己的两份
+    记录在互相印证。``score_candidates`` 仍跑一次，但只当摆出来的佐证。
+    """
+
+    connection = database(tmp_path)
+    subscription = {
+        "id": "sub-map-sibling", "title": "一念永恒", "tmdb_id": 107371,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    repo = SubscriptionRepo(connection)
+    repo.add(subscription)
+    air = {
+        number: (datetime(2020, 8, 12) + timedelta(days=7 * (number - 1))).date().isoformat()
+        for number in range(1, 201)
+    }
+    SiblingStore(connection).upsert_many(107371, [{
+        "sibling_tmdb_id": 331477, "title": "一念永恒", "marker": "",
+        "state": "duplicate",
+    }])
+    # 同族条目把这 200 集切成四季：52 + 54 + 59 + 35。
+    shape = [(1, 1, 52), (2, 53, 54), (3, 107, 59), (4, 166, 35)]
+
+    async def season_episodes(tmdb_id, season):
+        if int(tmdb_id) == 107371:
+            return [
+                {"season": 1, "episode": number, "air_date": air[number], "aired": True}
+                for number in range(1, 201)
+            ]
+        first, count = next((f, c) for s, f, c in shape if s == season)
+        return [
+            {"season": season, "episode": number,
+             "air_date": air[first + number - 1], "aired": True}
+            for number in range(1, count + 1)
+        ]
+
+    async def media_details(media_kind, tmdb_id):
+        if int(tmdb_id) == 107371:
+            return {"seasons": [{"season": 1, "episodeCount": 200}]}
+        return {"seasons": [
+            {"season": season, "episodeCount": count} for season, _, count in shape
+        ]}
+
+    tmdb = SimpleNamespace(
+        media_details=AsyncMock(side_effect=media_details),
+        season_episodes=AsyncMock(side_effect=season_episodes),
+    )
+    pipeline = _alias_pipeline(
+        connection, subscription_repo=repo, resources=ResourceCatalog(connection), tmdb=tmdb,
+    )
+    center = JobCenter(connection, pipeline, SimpleNamespace())
+    job = center.enqueue_season_alias_probe(
+        subscription["id"], "manual", sibling_tmdb_id=331477,
+    )
+    # 换了 mode，才不会和正在跑的「重新探测」互相顶掉。
+    assert center.store.get(job["jobId"])["mode"] == "tmdb_sibling:331477"
+    assert "《一念永恒》" in center.store.get(job["jobId"])["title"]
+    asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
+
+    aliases = SeasonAliasStore(connection).list_for(107371)
+    # 第 1 季在两边一模一样（偏移 0、同一个季号），记下来只是添一行永远不生效的
+    # 东西，所以跳过。
+    assert [row["publisher_season"] for row in aliases] == [2, 3, 4]
+    assert [row["episode_offset"] for row in aliases] == [52, 106, 165]
+    assert {row["source"] for row in aliases} == {"tmdb_sibling"}
+    assert {row["source_tmdb_id"] for row in aliases} == {331477}
+    # 你点这个按钮说的就是「按它的编号来」，算完当场生效，不再问第二遍。
+    assert all(row["applied_at"] is not None for row in aliases)
+    assert all(row["applied_by"] == "user" for row in aliases)
+    assert all(row["state"] == "active" for row in aliases)
+    assert center.store.get(job["jobId"])["state"] == "succeeded"
+
+
+def test_mapping_from_a_sibling_leaves_what_a_person_already_settled(tmp_path):
+    """人应用过或否决过的季号，按钮点第二次也推不翻。"""
+
+    connection = database(tmp_path)
+    subscription = {
+        "id": "sub-map-settled", "title": "一念永恒", "tmdb_id": 107371,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    repo = SubscriptionRepo(connection)
+    repo.add(subscription)
+    aliases = SeasonAliasStore(connection)
+    aliases.record(107371, 2, {
+        "candidate": AliasCandidate.plain(1, 999, 54, "人自己定的"),
+        "state": "active", "reason": "人定的", "matches": [], "alternatives": [],
+    }, applied_by="user")
+    air = {
+        number: (datetime(2020, 8, 12) + timedelta(days=7 * (number - 1))).date().isoformat()
+        for number in range(1, 201)
+    }
+    SiblingStore(connection).upsert_many(107371, [{
+        "sibling_tmdb_id": 331477, "title": "一念永恒", "marker": "",
+        "state": "duplicate",
+    }])
+    shape = [(1, 1, 52), (2, 53, 54)]
+
+    async def season_episodes(tmdb_id, season):
+        if int(tmdb_id) == 107371:
+            return [
+                {"season": 1, "episode": number, "air_date": air[number], "aired": True}
+                for number in range(1, 108)
+            ]
+        first, count = next((f, c) for s, f, c in shape if s == season)
+        return [
+            {"season": season, "episode": number,
+             "air_date": air[first + number - 1], "aired": True}
+            for number in range(1, count + 1)
+        ]
+
+    async def media_details(media_kind, tmdb_id):
+        if int(tmdb_id) == 107371:
+            return {"seasons": [{"season": 1, "episodeCount": 107}]}
+        return {"seasons": [
+            {"season": season, "episodeCount": count} for season, _, count in shape
+        ]}
+
+    tmdb = SimpleNamespace(
+        media_details=AsyncMock(side_effect=media_details),
+        season_episodes=AsyncMock(side_effect=season_episodes),
+    )
+    pipeline = _alias_pipeline(
+        connection, subscription_repo=repo, resources=ResourceCatalog(connection), tmdb=tmdb,
+    )
+    center = JobCenter(connection, pipeline, SimpleNamespace())
+    job = center.enqueue_season_alias_probe(
+        subscription["id"], "manual", sibling_tmdb_id=331477,
+    )
+    asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
+
+    rows = aliases.list_for(107371)
+    assert [row["publisher_season"] for row in rows] == [2]
+    assert rows[0]["episode_offset"] == 999, "人定的那条一个字都不能动"
+    assert center.store.get(job["jobId"])["state"] == "succeeded"
+    detail = center.store.events(job["jobId"])[-1]["detail"]
+    assert "你已处理过" in detail
+
+
+def test_the_season_alias_probe_also_fires_when_the_episode_number_overshoots(tmp_path):
+    """发布组写着 S01E18，而 TMDB 第 1 季只有 15 集——集号才是那个特征。
+
+    季号写的就是 1，「季号超出季数」这一条根本不占。触发靠的是集号越界，
+    判出来的对照跨了两季：第 1–15 集在 TMDB 第 1 季，第 16 集起在第 2 季。
+    """
+
+    connection = database(tmp_path)
+    subscription = {
+        "id": "sub-absolute-probe", "title": "斩神之凡尘神域", "tmdb_id": 259231,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    repo = SubscriptionRepo(connection)
+    repo.add(subscription)
+    resources = ResourceCatalog(connection)
+    air = {}
+    for season, count, base in ((1, 15, 0), (2, 15, 15)):
+        for number in range(1, count + 1):
+            air[(season, number)] = (
+                datetime(2025, 1, 1) + timedelta(days=7 * (base + number - 1))
+            ).date().isoformat()
+    for episode, aired in ((18, air[(2, 3)]), (22, air[(2, 7)])):
+        resources.ingest(
+            "pansou", f"斩神之凡尘神域 S01E{episode}",
+            f"https://115cdn.com/s/zhanshen-{episode}",
+            source_key=f"pansou:zhanshen-{episode}", published_at=f"{aired}T10:00:00",
+        )
+
+    async def season_episodes(tmdb_id, season):
+        return [
+            {"season": season, "episode": number, "air_date": air[(season, number)],
+             "aired": True}
+            for number in range(1, 16)
+        ]
+
+    tmdb = SimpleNamespace(
+        media_details=AsyncMock(return_value={"seasons": [
+            {"season": 1, "episodeCount": 15}, {"season": 2, "episodeCount": 15},
+        ]}),
+        # 这部剧 TMDB 上没有剧集组，候选只能来自各季长度。
+        episode_groups=AsyncMock(return_value=[]),
+        episode_group=AsyncMock(return_value=[]),
+        season_episodes=season_episodes,
+        search_tv=AsyncMock(return_value=[]),
+    )
+    pipeline = _alias_pipeline(connection, subscription_repo=repo, resources=resources, tmdb=tmdb)
+    center = JobCenter(connection, pipeline, SimpleNamespace())
+    job = center.enqueue_season_alias_probe(subscription["id"], "manual")
+    asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
+
+    aliases = SeasonAliasStore(connection).list_for(259231)
+    assert [
+        (row["publisher_season"], row["publisher_episode_from"], row["tmdb_season"],
+         row["episode_offset"], row["episode_span"], row["state"])
+        for row in aliases
+    ] == [(1, 1, 1, 0, 15, "active"), (1, 16, 2, -15, 15, "active")]
+    # 生效是整季一起的：半截生效等于把覆盖写成一半。
+    assert all(row["applied_at"] is not None for row in aliases)
+    assert len(SeasonAliasStore(connection).applied_map(259231)[1]) == 2
+    assert center.store.get(job["jobId"])["state"] == "succeeded"
+
+
+def _zhanshen_tmdb(air, sibling_air):
+    """本号只有一季 27 集且没有剧集组；兄弟《斩神 第2季》是 S01E16 起的那 12 集。"""
+
+    async def media_details(media_type, tmdb_id):
+        if int(tmdb_id) == 326935:
+            return {"seasons": [{"season": 1, "episodeCount": 12}]}
+        return {"seasons": [{"season": 1, "episodeCount": 27}]}
+
+    async def season_episodes(tmdb_id, season):
+        table = sibling_air if int(tmdb_id) == 326935 else air
+        return [
+            {"season": 1, "episode": number, "air_date": date, "aired": True}
+            for number, date in sorted(table.items())
+        ]
+
+    return SimpleNamespace(
+        media_details=media_details,
+        episode_groups=AsyncMock(return_value=[]),
+        episode_group=AsyncMock(return_value=[]),
+        season_episodes=season_episodes,
+        search_tv=AsyncMock(return_value=[TMDBCandidate(
+            id=326935, title="斩神 第2季", original_title="Zhan Shen 2",
+            year=2026, poster_path=None, origin_country=["CN"],
+            original_language="zh", first_air_date="2026-04-19",
+        )]),
+    )
+
+
+def _zhanshen_subscription(connection, publisher_episodes, air):
+    subscription = {
+        "id": "sub-sibling", "title": "斩神之凡尘神域", "tmdb_id": 259231,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    SubscriptionRepo(connection).add(subscription)
+    resources = ResourceCatalog(connection)
+    for episode in publisher_episodes:
+        resources.ingest(
+            "pansou", f"斩神之凡尘神域 S02E{episode:02d}",
+            f"https://115cdn.com/s/zhanshen-sib-{episode}",
+            source_key=f"pansou:zhanshen-sib-{episode}",
+            published_at=f"{air[15 + episode]}T10:00:00",
+        )
+    return subscription, resources
+
+
+def test_a_sibling_tmdb_entry_supplies_the_offset_the_episode_groups_could_not(tmp_path):
+    """本号没有剧集组，偏移只能从同族条目《斩神 第2季》的播出日期里来。
+
+    落点仍然记在本号的坐标下——兄弟号只当翻译词典，``source_tmdb_id`` 记的是
+    这条对照凭谁算出来的。
+    """
+
+    connection = database(tmp_path)
+    air = {
+        number: (datetime(2026, 1, 4) + timedelta(days=7 * (number - 1))).date().isoformat()
+        for number in range(1, 28)
+    }
+    sibling_air = {number: air[15 + number] for number in range(1, 13)}
+    subscription, resources = _zhanshen_subscription(connection, (3, 7), air)
+    pipeline = _alias_pipeline(
+        connection, subscription_repo=SubscriptionRepo(connection), resources=resources,
+        tmdb=_zhanshen_tmdb(air, sibling_air),
+    )
+    center = JobCenter(connection, pipeline, SimpleNamespace())
+    job = center.enqueue_season_alias_probe(subscription["id"], "manual")
+    asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
+
+    aliases = SeasonAliasStore(connection).list_for(259231)
+    assert [
+        (row["publisher_season"], row["tmdb_season"], row["episode_offset"],
+         row["episode_span"], row["state"], row["source"], row["source_tmdb_id"])
+        for row in aliases
+    ] == [(2, 1, 15, 12, "active", "tmdb_sibling", 326935)]
+    # 自动挑中的同族候选也是机器判的，记 ``auto``——人指的那种才钉死不给覆盖。
+    assert all(row["applied_at"] is not None for row in aliases)
+    assert all(row["applied_by"] == "auto" for row in aliases)
+    assert "《斩神 第2季》(326935)" in json.loads(aliases[0]["evidence_json"])["label"]
+
+    # 名单默认不绑：发现一个兄弟不等于授权它往订阅里塞集号。
+    siblings = SiblingStore(connection).list_for(259231)
+    assert [(row["sibling_tmdb_id"], row["state"]) for row in siblings] == [
+        (326935, "blocked")
+    ]
+
+
+def test_the_probe_builds_the_sibling_list_even_with_no_season_to_translate(tmp_path):
+    """季号本来就对得上的剧也要有名单——隔离那一头等着用它。"""
+
+    connection = database(tmp_path)
+    air = {
+        number: (datetime(2026, 1, 4) + timedelta(days=7 * (number - 1))).date().isoformat()
+        for number in range(1, 28)
+    }
+    subscription = {
+        "id": "sub-nosiblingtarget", "title": "斩神之凡尘神域", "tmdb_id": 259231,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    SubscriptionRepo(connection).add(subscription)
+    resources = ResourceCatalog(connection)
+    resources.ingest(
+        "pansou", "斩神之凡尘神域 S01E05", "https://115cdn.com/s/zhanshen-plain",
+        source_key="pansou:zhanshen-plain", published_at=f"{air[5]}T10:00:00",
+    )
+    pipeline = _alias_pipeline(
+        connection, subscription_repo=SubscriptionRepo(connection), resources=resources,
+        tmdb=_zhanshen_tmdb(air, {}),
+    )
+    center = JobCenter(connection, pipeline, SimpleNamespace())
+    job = center.enqueue_season_alias_probe(subscription["id"], "manual")
+    asyncio.run(center._season_alias_probe(center.store.get(job["jobId"])))
+
+    assert SeasonAliasStore(connection).list_for(259231) == []
+    assert [row["sibling_tmdb_id"] for row in SiblingStore(connection).list_for(259231)] == [
+        326935
+    ]
+    assert center.store.get(job["jobId"])["state"] == "succeeded"
+    assert "1 个同族条目" in center.store.events(job["jobId"])[-1]["detail"]
+
+
+@pytest.mark.parametrize(
+    "collected, should_classify", [(0, False), (3, True)],
+)
+def test_a_sync_that_collected_nothing_does_not_pay_for_classification(
+    tmp_path, collected, should_classify,
+):
+    """一条新分享都没收到，就别为它停半秒。
+
+    ``classify_collected_resources`` 是一整段同步代码（``def`` 不是
+    ``async def``），生产采样上一次约 490ms，整段按住事件循环——同期
+    ``loop.lag`` 的 max 568ms 和它的 max 570ms 是同一件事。而近 7 天
+    2629 次增量同步里只有 100 次真收到了新资源，剩下 97% 是拿半秒的停顿
+    换一个零。旁边的 telegram_recent_index 一直守着 chunkResourceCount，
+    这里守的是同一个口径的 resource_count。
+    """
+    connection = database(tmp_path)
+    now = iso()
+    with connection:
+        connection.execute(
+            """INSERT INTO telegram_channel
+               (id, channel_id, title, kind, trust_score, enabled,
+                access_state, created_at, updated_at)
+               VALUES ('channel-quiet', '123456', '测试频道', 'public', 50, 1,
+                       'available', ?, ?)""",
+            (now, now),
+        )
+        connection.execute(
+            """INSERT INTO telegram_sync_job
+               (id, channel_id, mode, state, priority, limit_count,
+                next_run_at, created_at, updated_at, completed_at)
+               VALUES ('child-quiet', 'channel-quiet', 'incremental',
+                       'completed', 50, 500, ?, ?, ?, ?)""",
+            (now, now, now, now),
+        )
+        connection.execute(
+            """INSERT INTO telegram_sync_event
+               (id, channel_id, kind, status, message_count,
+                resource_count, created_at)
+               VALUES ('event-quiet', 'channel-quiet', 'incremental',
+                       'success', 41, ?, ?)""",
+            (collected, now),
+        )
+
+    calls = []
+
+    class Pipeline:
+        def classify_collected_resources(self):
+            calls.append("classified")
+            return {"bindings": 7}
+
+    class Telegram:
+        def enqueue_sync(self, channel_id, mode):
+            return {"id": "child-quiet", "created": False}
+
+    center = JobCenter(connection, Pipeline(), Telegram())
+    job_id = center.enqueue_telegram_sync("123456", "incremental")["jobId"]
+    asyncio.run(center._execute(center.store.acquire()))
+
+    assert bool(calls) is should_classify
+    # 不管分不分类，进度照旧按扫过的消息数报——守卫挡掉的是分类，不是收尾。
+    assert center.store.get(job_id)["progress_current"] == 41
+    connection.close()

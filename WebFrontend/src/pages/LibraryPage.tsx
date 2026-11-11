@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { PosterImage } from "../components/PosterImage";
 import { Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, SegmentedFilter, Status } from "../components/UI";
@@ -95,7 +95,7 @@ export function LibraryPage() {
           <SegmentedFilter label="追剧状态" value={filters.status} options={airing} onChange={(value) => update("status", value)} />
         )}
       </FilterBar>
-      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty hint="这一页是 Emby 媒体库的镜像。订阅入库后条目会自动出现，也可以在「配置中心 → 服务连接」里手动同步一次。">暂无媒体</Empty> : (
+      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty hint={<>这一页是 Emby 媒体库的镜像。订阅入库后条目会自动出现，也可以在 <Link to="/maintenance">计划与维护</Link> 里手动同步一次。</>}>暂无媒体</Empty> : (
         <section className="poster-grid">
           {items.map((item: any) => (
             <button className="poster-card" key={item.id} onClick={() => navigate(detailUrl("/library", item.id, params))}>

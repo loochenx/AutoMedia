@@ -1,0 +1,384 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { ResourcesPage } from "../pages/ResourcesPage";
+
+function response(payload: unknown, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+const subscriptions = [
+  { id: "sub-tv", title: "凡人修仙传", kind: "tv", season: 1, missingCount: 3 },
+  { id: "sub-movie", title: "流浪地球2", kind: "movie", season: null, missingCount: 1 },
+  { id: "sub-done", title: "斗破苍穹", kind: "tv", season: 1, missingCount: 0 },
+];
+
+const previewBody = {
+  linkCount: 2,
+  subscriptionCount: 1,
+  rows: [
+    {
+      url: "https://115.com/s/swzpack",
+      transferType: "share",
+      transferLabel: "转存",
+      hasAccessCode: true,
+      structuredTitle: "凡人修仙传 第一季",
+      season: 1,
+      titleAgrees: true,
+      state: "matched",
+      matches: [{
+        subscriptionId: "sub-tv",
+        title: "凡人修仙传",
+        kind: "tv",
+        season: 1,
+        titleAgrees: true,
+        fills: [
+          { taskId: "task-12", season: 1, episode: 12, title: null },
+          { taskId: "task-14", season: 1, episode: 14, title: null },
+          { taskId: "task-15", season: 1, episode: 15, title: null },
+        ],
+      }],
+    },
+    {
+      url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+      transferType: "magnet",
+      transferLabel: "115 离线下载",
+      hasAccessCode: false,
+      structuredTitle: "别的作品",
+      season: 1,
+      titleAgrees: false,
+      state: "matched",
+      matches: [{
+        subscriptionId: "sub-tv",
+        title: "凡人修仙传",
+        kind: "tv",
+        season: 1,
+        titleAgrees: false,
+        fills: [{ taskId: "task-15", season: 1, episode: 15, title: null }],
+      }],
+    },
+  ],
+};
+
+// 一条整包分享同时对上一部剧和一部电影——摊平成两行就看不出它们是同一条链接。
+const twoWayPreview = {
+  linkCount: 1,
+  subscriptionCount: 2,
+  rows: [{
+    url: "https://115.com/s/swzboth?password=1234",
+    transferType: "share",
+    transferLabel: "转存",
+    hasAccessCode: true,
+    structuredTitle: "合集",
+    season: 1,
+    titleAgrees: false,
+    state: "matched",
+    matches: [
+      {
+        subscriptionId: "sub-tv",
+        title: "凡人修仙传",
+        kind: "tv",
+        season: 1,
+        titleAgrees: false,
+        fills: [
+          { taskId: "task-12", season: 1, episode: 12, title: null },
+          { taskId: "task-14", season: 1, episode: 14, title: null },
+        ],
+      },
+      {
+        subscriptionId: "sub-movie",
+        title: "流浪地球2",
+        kind: "movie",
+        season: 1,
+        titleAgrees: true,
+        fills: [{ taskId: "task-99", season: 1, episode: 1, title: null }],
+      },
+    ],
+  }],
+};
+
+const packScan = {
+  state: "succeeded",
+  detail: null,
+  error: null,
+  preview: {
+    url: "https://115.com/s/swzpack?password=1234",
+    wantedCount: 3,
+    matchedCount: 1,
+    seasonUnknownCount: 0,
+    rows: [{
+      taskId: "task-12",
+      season: 1,
+      episode: 12,
+      title: null,
+      status: "matched",
+      fileId: "file-12",
+      fileName: "S01E12.mkv",
+      path: "凡人修仙传/S01E12.mkv",
+      size: 1024,
+      note: null,
+      selected: true,
+      options: [{
+        fileId: "file-12",
+        name: "S01E12.mkv",
+        size: 1024,
+        path: "凡人修仙传/S01E12.mkv",
+      }],
+    }],
+  },
+};
+
+function Address() {
+  const location = useLocation();
+  return <span data-testid="address">{location.pathname}{location.search}</span>;
+}
+
+function renderPage(entry = "/resources") {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[entry]}>
+        <Routes>
+          <Route path="/resources" element={<><ResourcesPage /><Address /></>} />
+          <Route path="/subscriptions/:subscriptionId" element={<Address />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+function stubFetch(handlers: Record<string, any> = {}, calls: any[] = []) {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+    if (url.includes("/message/preview")) {
+      return response(handlers.preview ?? previewBody);
+    }
+    if (url.includes("/message/commit")) {
+      return response(handlers.commit ?? { scanJobs: [], attachedTaskCount: 1 });
+    }
+    // 带作业号的是那次扫描的答案，不带的是「这部还剩什么可挑」——前者更具体，
+    // 得先认。
+    const detail = /\/subscriptions\/([^/]+)\/pack\/scan\/(.+)$/.exec(url);
+    if (detail) return response(handlers.packScan ?? packScan);
+    const resume = /\/subscriptions\/([^/]+)\/pack\/scan$/.exec(url);
+    if (resume) return response({ scan: (handlers.resume || {})[resume[1]] ?? null });
+    if (url.includes("/api/v1/subscriptions")) return response(subscriptions);
+    if (url.includes("/resources/stats")) return response({ resourceCount: 0 });
+    if (url.includes("/telegram/stats")) return response({ channelCount: 0 });
+    return response({ items: [], total: 0, nextCursor: null });
+  }));
+  return calls;
+}
+
+async function openCompose() {
+  fireEvent.click(await screen.findByRole("button", { name: "批量补集" }));
+  return screen.findByLabelText("消息原文");
+}
+
+async function toPreview(text = "一段消息") {
+  const textarea = await openCompose();
+  fireEvent.change(textarea, { target: { value: text } });
+  fireEvent.click(await screen.findByLabelText("比对 凡人修仙传 第 1 季"));
+  fireEvent.click(screen.getByRole("button", { name: "看看能补什么" }));
+}
+
+describe("批量补集", () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it("没选订阅就不能往下走", async () => {
+    stubFetch();
+    renderPage();
+    const textarea = await openCompose();
+    fireEvent.change(textarea, { target: { value: "凡人修仙传 https://115.com/s/x" } });
+
+    const next = screen.getByRole("button", { name: "看看能补什么" });
+    expect(next).toBeDisabled();
+    fireEvent.click(await screen.findByLabelText("比对 凡人修仙传 第 1 季"));
+    expect(next).toBeEnabled();
+  });
+
+  it("默认只列有缺口的订阅，搜索能够到其余的", async () => {
+    stubFetch();
+    renderPage();
+    await openCompose();
+
+    expect(await screen.findByLabelText("比对 凡人修仙传 第 1 季")).toBeInTheDocument();
+    // 不缺集的那部不在默认这份名单上——贴消息是为了补东西。
+    expect(screen.queryByLabelText("比对 斗破苍穹 第 1 季")).toBeNull();
+    fireEvent.change(screen.getByLabelText("比对哪几部"), { target: { value: "斗破" } });
+    expect(await screen.findByLabelText("比对 斗破苍穹 第 1 季")).toBeInTheDocument();
+  });
+
+  it("预览把两条链接和它们能补的地方摆出来", async () => {
+    const calls = stubFetch();
+    renderPage();
+    await toPreview();
+
+    expect(await screen.findByText("115 分享")).toBeInTheDocument();
+    expect(screen.getByText("磁力")).toBeInTheDocument();
+    // 分享读目录之前说不清哪个文件是哪一集，所以这里不点集。
+    expect(screen.getByText("先扫描目录，再从还缺的 3 集里挑")).toBeInTheDocument();
+    // 离线链接自己的文件名写着是第几集，直接点名。
+    expect(screen.getByText("S01E15")).toBeInTheDocument();
+    expect(screen.getByText("带访问码")).toBeInTheDocument();
+    // 地址原文不再整行铺开，认得出是哪一条靠尾巴那一段。
+    expect(screen.getByText("swzpack")).toBeInTheDocument();
+    expect(screen.queryByText("https://115.com/s/swzpack")).toBeNull();
+
+    const preview = calls.find((call) => call.url.includes("/message/preview"));
+    expect(preview.body).toEqual({ text: "一段消息", subscriptionIds: ["sub-tv"] });
+  });
+
+  it("资源库早就收录过的那条链接，扫描之前先说一声", async () => {
+    // 深包的目录扫描每秒只发一个请求，烧的是 115 账号的限速预算。系统早就
+    // 知道的东西，值得在花掉这笔预算之前提一句。
+    const known = JSON.parse(JSON.stringify(previewBody));
+    known.rows[0].knownResource = {
+      resourceId: "res-1",
+      title: "凡人修仙传 第一季",
+      firstSeenAt: "2026-07-14T08:30:00+00:00",
+      permanentState: null,
+    };
+    stubFetch({ preview: known });
+    renderPage();
+    await toPreview();
+
+    expect(await screen.findByText("资源库已有（2026-07-14 收录）")).toBeInTheDocument();
+    // 没收录过的那条不跟着标——两条都标等于一条都没标。
+    expect(screen.getAllByText(/资源库已有/)).toHaveLength(1);
+  });
+
+  it("一条链接的两个去处摆在同一张卡里", async () => {
+    stubFetch({ preview: twoWayPreview });
+    renderPage();
+    await toPreview();
+
+    const tail = await screen.findByText("swzboth");
+    const card = tail.closest(".link-card");
+    expect(card).not.toBeNull();
+    // 两个勾选框，一张卡——「这两行是同一条链接」是这一屏最要说清楚的事。
+    expect(card!.querySelectorAll("input[type=checkbox]")).toHaveLength(2);
+    expect(screen.getAllByText(/^(凡人修仙传|流浪地球2)$/)).toHaveLength(2);
+    // 链接自己声称的作品挂在卡头上，不跟某一部并排。
+    expect(card!.textContent).toContain("消息里写的是《合集》");
+  });
+
+  it("页脚按后果分类报账，不混着数", async () => {
+    stubFetch({ preview: twoWayPreview });
+    renderPage();
+    await toPreview();
+
+    expect(await screen.findByText("确认后立即收下 1 部电影；1 部先扫描目录再挑集"))
+      .toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("用 115 分享 swzboth 补 流浪地球2"));
+    expect(screen.getByText("1 部先扫描目录再挑集")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("用 115 分享 swzboth 补 凡人修仙传"));
+    expect(screen.getByText("还没有勾选任何一条")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认" })).toBeDisabled();
+  });
+
+  it("标题对不上只提示，仍然可以勾", async () => {
+    stubFetch();
+    renderPage();
+    await toPreview();
+
+    expect(await screen.findByText("标题对不上，确认一下别贴错了")).toBeInTheDocument();
+    // 提示归提示，它默认就是勾上的：作用域是你指定的，字符串比不过你。
+    const checkboxes = screen.getAllByLabelText(/^用 (115 分享|磁力) .+ 补 凡人修仙传$/);
+    expect(checkboxes).toHaveLength(2);
+    checkboxes.forEach((box) => expect(box).toBeChecked());
+  });
+
+  it("对不上缺口的链接列出来，但没有可勾的东西", async () => {
+    stubFetch({
+      preview: {
+        linkCount: 1,
+        subscriptionCount: 1,
+        rows: [{
+          url: "https://115.com/s/other",
+          transferType: "share",
+          transferLabel: "转存",
+          hasAccessCode: false,
+          structuredTitle: "别的作品",
+          season: null,
+          titleAgrees: false,
+          state: "unmatched",
+          matches: [],
+        }],
+      },
+    });
+    renderPage();
+    await toPreview();
+
+    expect(await screen.findByText("对不上你选的任何一部的缺口，这一条不会动。")).toBeInTheDocument();
+    // 一个什么都管不着的勾选框比没有勾选框更难解释。
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.getByRole("button", { name: "确认" })).toBeDisabled();
+  });
+
+  it("确认时把原文一起送回去，分享不带任务号，离线链接带", async () => {
+    const calls = stubFetch();
+    renderPage();
+    await toPreview();
+    fireEvent.click(await screen.findByRole("button", { name: "确认" }));
+
+    await waitFor(() => {
+      expect(calls.some((call) => call.url.includes("/message/commit"))).toBe(true);
+    });
+    const commit = calls.find((call) => call.url.includes("/message/commit"));
+    // 访问码写在正文里，服务端重读原文才补得回链接上——所以原文要跟着回去。
+    expect(commit.body.text).toBe("一段消息");
+    expect(commit.body.selections).toEqual([
+      { url: "https://115.com/s/swzpack", subscriptionId: "sub-tv", taskIds: [] },
+      {
+        url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+        subscriptionId: "sub-tv",
+        taskIds: ["task-15"],
+      },
+    ]);
+  });
+
+  it("分享扫起来之后就地挑集，不跳去订阅页", async () => {
+    stubFetch({
+      commit: {
+        scanJobs: [{ subscriptionId: "sub-tv", title: "凡人修仙传", jobId: "job-1" }],
+        attachedTaskCount: 0,
+      },
+      resume: {
+        "sub-tv": { jobId: "job-1", state: "succeeded", remainingCount: 3, url: "https://115.com/s/swzpack" },
+      },
+    });
+    renderPage();
+    await toPreview();
+    fireEvent.click(await screen.findByRole("button", { name: "确认" }));
+
+    // 核对表就在这一页里长出来，地址还停在资源检索上。
+    expect(await screen.findByLabelText("选中 S01E12")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId("address")).toHaveTextContent(
+        "/resources?action=message&works=sub-tv&sub=sub-tv&scan=job-1",
+      );
+    });
+  });
+
+  it("带 works 直接进来就在挑集，切换条列出这一批", async () => {
+    stubFetch({
+      resume: {
+        "sub-tv": { jobId: "job-1", state: "succeeded", remainingCount: 3, url: "https://115.com/s/a" },
+        "sub-movie": { jobId: "job-2", state: "running", remainingCount: 0, url: "https://115.com/s/b" },
+      },
+    });
+    renderPage("/resources?action=message&works=sub-tv,sub-movie&sub=sub-tv&scan=job-1");
+
+    expect(await screen.findByLabelText("选中 S01E12")).toBeInTheDocument();
+    // 几个扫描不会同时读完，切换条得说清楚谁到了哪一步。
+    expect(screen.getByRole("button", { name: /凡人修仙传 · 还剩 3 集/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /流浪地球2 · 扫描中/ })).toBeInTheDocument();
+  });
+});

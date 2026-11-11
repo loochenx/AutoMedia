@@ -23,6 +23,13 @@ type PackRow = {
 
 type Choice = { fileId: string; checked: boolean };
 
+export type Resumable = {
+  jobId: string;
+  state: string;
+  remainingCount: number;
+  url: string;
+};
+
 export function episodeCode(season: number, episode: number) {
   return `S${String(season).padStart(2, "0")}E${String(episode).padStart(2, "0")}`;
 }
@@ -66,10 +73,17 @@ export function PackFillDialog({
   subscriptionId,
   onClose,
   onDone,
+  onRestart,
 }: {
   subscriptionId: string;
   onClose: () => void;
   onDone: () => Promise<void>;
+  /**
+   * 「换个链接」在批量补集里是死路：它落回「贴一个分享链接」那一屏，而那是另
+   * 一个功能的入口。宿主给了出口就用它的，没给就还是原来的行为——订阅详情页
+   * 那条路径一个字都不用改。
+   */
+  onRestart?: { label: string; run: () => void };
 }) {
   const [params, setParams] = useSearchParams();
   const jobId = params.get("scan") || "";
@@ -100,7 +114,23 @@ export function PackFillDialog({
 
   const preview = scan.data?.preview;
   const rows: PackRow[] = preview?.rows || [];
-  const restart = () => { setScan(null); setChoices({}); };
+  const backLabel = onRestart?.label || "换个链接";
+  const restart = () => {
+    if (onRestart) return onRestart.run();
+    setScan(null);
+    setChoices({});
+  };
+
+  // 上一次扫描剩下的东西。扫描是分钟级的 115 目录读取，走开一次就再也回不去
+  // 才是原来的样子——作业还在，只是没有门。
+  const resumable = useQuery({
+    queryKey: ["pack-resume", subscriptionId],
+    queryFn: () => api<{ scan: Resumable | null }>(
+      `/api/v1/subscriptions/${subscriptionId}/pack/scan`,
+    ),
+    enabled: !jobId,
+  });
+  const previous = resumable.data?.scan;
 
   useEffect(() => {
     if (!rows.length) return;
@@ -126,6 +156,18 @@ export function PackFillDialog({
   if (!jobId) {
     return (
       <section className="pack-panel">
+        {previous && (
+          <>
+            <p className="form-hint">
+              {previous.state === "succeeded"
+                ? `上次扫描还有 ${previous.remainingCount} 集没挑，不用再读一遍目录。`
+                : "上次的扫描还在读目录，读完就能挑。"}
+            </p>
+            <div className="button-row">
+              <button type="button" onClick={() => setScan(previous.jobId)}>接着挑</button>
+            </div>
+          </>
+        )}
         <label className="field-group">
           <span>分享链接</span>
           <input
@@ -170,7 +212,7 @@ export function PackFillDialog({
       <section className="pack-panel">
         <ErrorState error={scan.error} />
         <div className="pack-foot">
-          <button onClick={restart}>换个链接</button>
+          <button onClick={restart}>{backLabel}</button>
         </div>
       </section>
     );
@@ -183,7 +225,7 @@ export function PackFillDialog({
           {state === "cancelled" ? "扫描已取消" : "这个分享没有读出来"}
         </Empty>
         <div className="pack-foot">
-          <button onClick={restart}>换个链接</button>
+          <button onClick={restart}>{backLabel}</button>
         </div>
       </section>
     );
@@ -293,7 +335,7 @@ export function PackFillDialog({
         })}
       </div>
       <div className="pack-foot">
-        <button disabled={action.busy} onClick={restart}>换个链接</button>
+        <button disabled={action.busy} onClick={restart}>{backLabel}</button>
         <button
           className="primary"
           disabled={action.busy || !selected.length}

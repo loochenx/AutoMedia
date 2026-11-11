@@ -189,6 +189,7 @@ class AppConfig:
                  localMediaRoot: str = "/media",
                  scrapeMode: str = "emby",
                  enableTgNotify: bool = True,
+                 enableTgIntake: bool = False,
                  resourcePrewarmScope: str = "subscriptions",
                  organizeDedupeRule: str = DEFAULT_ORGANIZE_DEDUPE_RULE,
                  jobRetentionDays: int = DEFAULT_JOB_RETENTION_DAYS,
@@ -209,6 +210,9 @@ class AppConfig:
         self.localMediaRoot = localMediaRoot
         self.scrapeMode = scrapeMode
         self.enableTgNotify = enableTgNotify
+        # 收消息和发通知是两件事。发通知只写到你自己的聊天里；收消息意味着
+        # 有一条从聊天窗口通到 115 转存的路，所以它自己一道开关，默认关。
+        self.enableTgIntake = enableTgIntake
         self.resourcePrewarmScope = resourcePrewarmScope
         self.organizeDedupeRule = (
             organizeDedupeRule
@@ -243,6 +247,7 @@ class AppConfig:
             "localMediaRoot": self.localMediaRoot,
             "scrapeMode": self.scrapeMode,
             "enableTgNotify": self.enableTgNotify,
+            "enableTgIntake": self.enableTgIntake,
             "resourcePrewarmScope": self.resourcePrewarmScope,
             "organizeDedupeRule": self.organizeDedupeRule,
             "jobRetentionDays": self.jobRetentionDays,
@@ -306,6 +311,7 @@ class AppConfig:
                 localMediaRoot=data.get("localMediaRoot", "/media"),
                 scrapeMode=data.get("scrapeMode", "emby"),
                 enableTgNotify=data.get("enableTgNotify", True),
+                enableTgIntake=bool(data.get("enableTgIntake", False)),
                 resourcePrewarmScope=data.get("resourcePrewarmScope", "subscriptions"),
                 organizeDedupeRule=data.get(
                     "organizeDedupeRule", DEFAULT_ORGANIZE_DEDUPE_RULE

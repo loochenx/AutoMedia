@@ -130,14 +130,45 @@ class Timings:
             },
         }
 
-    def summary_lines(self, limit: int = 8) -> List[str]:
-        """按累计耗时排序的可读摘要，进运行日志用。"""
-        ranked = sorted(self._timers.items(), key=lambda item: -item[1].total)[:limit]
+    def counters(self) -> Dict[str, Tuple[int, float]]:
+        """各计时器此刻的累计值，给要打增量的调用方存基线用。"""
+        return {name: (timer.count, timer.total) for name, timer in self._timers.items()}
+
+    def summary_lines(
+        self,
+        # 限制在这里是为了别让偶发的计时器把常看的那几个（``loop.lag``、
+        # ``job.*``）挤出去，不是为了省字。排查期间一段会带一份 ``.cpu``
+        # 影子计时器，项数翻倍，所以留得宽。
+        limit: int = 20,
+        baseline: Optional[Dict[str, Tuple[int, float]]] = None,
+    ) -> List[str]:
+        """按本轮耗时排序的可读摘要，进运行日志用。
+
+        ``baseline`` 是上一轮的 :meth:`counters`。次数和累计打的是相对它的
+        **增量**——日志说「最近 N 分钟」，这两个数就得真的只算这段时间。
+
+        p50/p95 来自定长滑窗（最近 ``_SAMPLE_LIMIT`` 次），``maximum`` 是进程
+        启动至今，两者都收窄不到这一轮。调用方必须在日志里写明这三种口径，
+        否则一行里三个窗口混在一起，读的人会当成同一段时间。
+        """
+        base = baseline or {}
+        rows = []
+        for name, timer in self._timers.items():
+            was_count, was_total = base.get(name, (0, 0.0))
+            if timer.count < was_count:
+                # 中途 reset 过，基线比现在还大；这一轮当从零算起。
+                was_count, was_total = 0, 0.0
+            delta_count = timer.count - was_count
+            if not delta_count:
+                # 这一轮没动过的计时器不占位置，它不属于「最近 N 分钟」。
+                continue
+            rows.append((name, timer, delta_count, timer.total - was_total))
+        rows.sort(key=lambda row: -row[3])
         lines = []
-        for name, timer in ranked:
+        for name, timer, delta_count, delta_total in rows[:limit]:
             ordered = sorted(timer.samples)
             lines.append(
-                f"{name} ×{timer.count} 累计{timer.total:.1f}s "
+                f"{name} ×{delta_count} 累计{delta_total:.1f}s "
                 f"p50={_percentile(ordered, 0.5) * 1000:.0f}ms "
                 f"p95={_percentile(ordered, 0.95) * 1000:.0f}ms "
                 f"max={timer.maximum * 1000:.0f}ms"
@@ -166,6 +197,32 @@ def span(name: str) -> Iterator[None]:
         yield
     finally:
         TIMINGS.record(name, time.perf_counter() - started)
+
+
+@contextmanager
+def blocking_span(name: str) -> Iterator[None]:
+    """墙上时间之外再记一份 CPU 时间，用来分辨「在等」和「在算」。
+
+    ``loop.lag`` 说得出事件循环被占住了多久，说不出被谁占住；光看墙上时间也
+    答不了——同样是 400ms，等网络的那 400ms 对循环毫无影响，闷头算的那 400ms
+    把整个进程按住了。两者之差就是分界：CPU 时间贴着墙上时间走的那一段才是
+    元凶，差得远的那一段是清白的。
+
+    ``thread_time`` 是整条线程的时钟，这一段让出去的工夫里别的协程烧掉的 CPU
+    也会记到它头上。所以它是用来缩小范围的，不是精确到微秒的账本。
+
+    ``with`` 里包一个 ``await`` 是有意的：要量的就是跨越挂起点的那一整段。
+    """
+    if not TIMINGS.enabled:
+        yield
+        return
+    started = time.perf_counter()
+    cpu_started = time.thread_time()
+    try:
+        yield
+    finally:
+        TIMINGS.record(name, time.perf_counter() - started)
+        TIMINGS.record(f"{name}.cpu", time.thread_time() - cpu_started)
 
 
 @asynccontextmanager
@@ -326,11 +383,14 @@ class SummaryReporter:
     def __init__(self, interval: float = INTERVAL_SECONDS) -> None:
         self.interval = interval
         self.task: Optional[asyncio.Task] = None
+        # 上一轮的累计值。留着它，这一轮才打得出「最近 N 分钟」的增量。
+        self.baseline: Dict[str, Tuple[int, float]] = {}
 
     async def _run(self) -> None:
         while True:
             await asyncio.sleep(self.interval)
-            lines = TIMINGS.summary_lines()
+            lines = TIMINGS.summary_lines(baseline=self.baseline)
+            self.baseline = TIMINGS.counters()
             memory = memory_probe.snapshot()
             if memory.get("available"):
                 trend = (
@@ -340,7 +400,15 @@ class SummaryReporter:
                 lines.append(f"常驻内存 {memory['currentMB']:.0f}MB（峰值 {memory['peakMB']:.0f}MB）{trend}")
             if not lines:
                 continue
-            logger.info("耗时采样 · 最近 %d 分钟: %s", int(self.interval / 60), " | ".join(lines))
+            # 三个统计量三种窗口，口径必须写在标签里：只写「最近 N 分钟」，
+            # 读的人会把 max 也当成这一轮出现的。
+            logger.info(
+                "耗时采样 · 最近 %d 分钟（次数与累计为本轮增量，p50/p95 取最近 %d 次采样，"
+                "max 为启动至今）: %s",
+                int(self.interval / 60),
+                _SAMPLE_LIMIT,
+                " | ".join(lines),
+            )
 
     def start(self) -> None:
         if not TIMINGS.enabled:

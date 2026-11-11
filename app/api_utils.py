@@ -1,6 +1,6 @@
 import re
 from typing import Any, Optional
-from urllib.parse import urlparse
+from app.domain import safe_urlsplit
 
 
 TMDB_POSTER_BASE_URL = "https://image.tmdb.org/t/p/w342"
@@ -36,7 +36,7 @@ def public_poster_url(value: Any) -> Optional[str]:
     if not poster:
         return None
 
-    parsed = urlparse(poster)
+    parsed = safe_urlsplit(poster)
     if not parsed.scheme and not parsed.netloc:
         if (
             parsed.path.startswith("/api/v1/library/poster/")

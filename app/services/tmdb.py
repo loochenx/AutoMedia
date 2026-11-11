@@ -346,6 +346,69 @@ class TMDBClient:
             ],
         }
 
+    async def episode_groups(self, tmdb_id: int) -> List[Dict[str, Any]]:
+        """这部剧有哪些「剧集组」——发布组的季，多半就在里面。
+
+        TMDB 的剧集组是编号的第二套说法：一念永恒 TMDB 只有一季 200 集，而
+        「分季（Seasons）」这一组把它切成磨砺篇 52 集、传承篇 54 集、质子篇
+        59 集、最终篇 35 集——发布组说的「第 3 季」就是质子篇。
+
+        只报形状，不下判断：``episode_count`` 为 0 的空组照样返回，由调用方
+        决定信不信。沧元图那 6 组里就有两组是空的。
+        """
+
+        params = {"api_key": self.api_key, "language": "zh-CN"}
+        async with self._httpx_client() as client:
+            response = await client.get(
+                f"{self.base_url}/tv/{int(tmdb_id)}/episode_groups",
+                params=params, timeout=10.0,
+            )
+            response.raise_for_status()
+        return [
+            {
+                "id": str(row["id"]),
+                "name": row.get("name") or "",
+                "type": int(row.get("type") or 0),
+                "groupCount": int(row.get("group_count") or 0),
+                "episodeCount": int(row.get("episode_count") or 0),
+            }
+            for row in response.json().get("results", []) or []
+            if row.get("id")
+        ]
+
+    async def episode_group(self, group_id: str) -> List[Dict[str, Any]]:
+        """一个剧集组里各段的分界：每段第一集在 TMDB 本体的什么位置。
+
+        ``order`` 是段序号，``episodes`` 里每一集都带着它自己的
+        ``season_number`` / ``episode_number``——那是 TMDB 本体的坐标，正是
+        我们要的偏移。
+        """
+
+        params = {"api_key": self.api_key, "language": "zh-CN"}
+        async with self._httpx_client() as client:
+            response = await client.get(
+                f"{self.base_url}/tv/episode_group/{group_id}",
+                params=params, timeout=10.0,
+            )
+            response.raise_for_status()
+        groups = []
+        for row in response.json().get("groups", []) or []:
+            episodes = [
+                {
+                    "season": int(item.get("season_number") or 0),
+                    "episode": int(item.get("episode_number") or 0),
+                    "airDate": item.get("air_date"),
+                }
+                for item in row.get("episodes", []) or []
+                if int(item.get("episode_number") or 0) > 0
+            ]
+            groups.append({
+                "order": int(row.get("order") or 0),
+                "name": row.get("name") or "",
+                "episodes": episodes,
+            })
+        return groups
+
     async def media_details(self, media_type: str, tmdb_id: int) -> Dict[str, Any]:
         kind = "movie" if media_type == "movie" else "tv"
         params = {"api_key": self.api_key, "language": "zh-CN"}

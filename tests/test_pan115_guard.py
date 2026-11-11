@@ -1,5 +1,6 @@
 import asyncio
 import sqlite3
+import time
 
 import httpx
 import pytest
@@ -103,6 +104,31 @@ def test_guard_cache_can_be_invalidated_after_write(tmp_path):
         return first, cached, refreshed
 
     assert asyncio.run(scenario()) == (1, 1, 2)
+
+
+def test_expired_entries_leave_the_cache_instead_of_sitting_there_forever(tmp_path):
+    """过期只让缓存不再命中，条目本身还占着内存。
+
+    ``invalidate_*`` 是这里唯一的删除路径，而它们只删被写操作弄脏的那几个键。
+    剩下的每一条都留着一整份 API 响应——一次目录列表最多 1000 个文件。目录换
+    一个 cid、分享换一个 hash 就是一个新键，键空间跟着盘的内容只增不减。
+    """
+
+    async def scenario():
+        coordinator = Pan115RequestCoordinator("drive-evict", database(tmp_path))
+        coordinator.cache["list:old:0"] = (time.monotonic() - 1.0, ["过期了"])
+        coordinator.cache["list:fresh:0"] = (time.monotonic() + 600.0, ["还新鲜"])
+
+        async def operation():
+            return "新结果"
+
+        await coordinator.execute(operation, cache_key="list:new:0", cache_ttl=120)
+        keys = sorted(coordinator.cache)
+        await coordinator.close()
+        return keys
+
+    # 过期的那条被顺手清掉，没过期的和刚写进去的都还在。
+    assert asyncio.run(scenario()) == ["list:fresh:0", "list:new:0"]
 
 
 def test_dropping_a_directory_drops_every_page_of_it_and_only_it(tmp_path):

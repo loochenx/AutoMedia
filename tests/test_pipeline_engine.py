@@ -1,14 +1,24 @@
 import asyncio
+import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from app.config import AppConfig, AppPaths
 from app.db import CloudDriveRepo, Database, MediaServerRepo, SubscriptionRepo
-from app.domain import STATE_LABELS, TaskState, resource_url_hash
+from app.domain import (
+    STATE_LABELS,
+    TaskState,
+    observed_season_from_files,
+    resource_url_hash,
+)
 from app.job_center import JobCenter
+from app.profiling import TIMINGS
+from app.services.season_alias import AliasCandidate
 from app.pipeline_store import iso, utcnow
 from app.services.pan115 import (
     CloudFile,
@@ -16,6 +26,7 @@ from app.services.pan115 import (
     Pan115ShareInvalidError,
     Pan115ShareNotReceivableError,
     Pan115ShareReceiveRejectedError,
+    Pan115ShareUncertainError,
 )
 import app.services.pipeline as pipeline_module
 from app.services.pipeline import PipelineEngine, next_local_cron, parse_iso
@@ -79,8 +90,8 @@ def park_at_manual_selection(engine, task, subscription):
     """把任务摆到待人工选源，带着一份完整的候选快照。
 
     ``_search`` 现在一律自动选排序第一名，不再有停在这里的路径。人工选源这个
-    状态本身还在——转存失败会退回来，人也可以自己点刷新——所以要测它就得自己
-    把状态摆好，而不是指望检索停下来。
+    状态本身还在——候选全被自动排除时检索会停在这里，人也可以自己点刷新——所以
+    要测它就得自己把状态摆好，而不是指望检索停下来。
     """
 
     engine.store.replace_candidates(
@@ -122,6 +133,430 @@ def test_selected_event_uses_current_cdn_share_url_with_access_code(tmp_path):
     assert event["shareUrl"] == "https://115cdn.com/s/old-share?password=8888"
     assert event["accessCode"] == "8888"
     assert "115.com/s/old-share" not in (event["detail"] or "")
+    conn.close()
+
+
+def test_waiting_for_a_resource_says_so_once_however_long_it_waits(tmp_path):
+    """一直没资源，时间线上就只有一句「资源库暂无」。
+
+    唤醒—重查—还是没有，这一圈状态确实动了，但对着时间线的人来说什么都没发
+    生。原来每圈记 3 条，等一部周更番的下一集能等几十天：正式库里这三句话占
+    了 pipeline_event 全表的 99.5%（43.5 万行里的 43.4 万行），单个任务最多的
+    有 16713 行，光索引就吃掉 200 MB。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("patient")
+    subscription.update({"kind": "tv", "tmdb_id": 904, "category": "剧集"})
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 1, 7)
+
+    for _ in range(6):
+        asyncio.run(engine._search(engine.store.get_task(task["id"])))
+        assert engine.store.get_task(task["id"])["state"] == \
+            TaskState.WAITING_RESOURCE.value
+        # 资源库进了新东西，把等着的任务都叫起来再看一眼。
+        engine.store.wake_waiting_resources(904, "tv", 1)
+
+    details = [event["detail"] for event in engine.store.events(task["id"])]
+    assert details.count(engine._NO_LOCAL_RESOURCE) == 1
+    assert "开始检索本地统一资源库" not in details
+    assert "资源库已新增或完成分类，重新匹配本地资源" not in details
+    conn.close()
+
+
+def _guessed_season_setup(tmp_path):
+    """一部有「翻不动的发布组季号」的剧，外加一条季号靠兜底猜出来的候选。"""
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("gate")
+    subscription.update({
+        "kind": "tv", "tmdb_id": 107371, "title": "一念永恒",
+        "original_title": None, "season": 1, "category": "剧集",
+    })
+    engine.subscription_repo.add(subscription)
+    # 「更新至59集」——标题里一个季号都没写，第 1 季是解析凭空造的。生产上这
+    # 一份包里装的是第 3 季，8.5 GB 转回来一集也对不上。
+    engine.resources.ingest(
+        "pansou", "一念永恒 更新至59集",
+        "https://115cdn.com/s/gate-guessed?password=1234",
+        source_key="pipeline:gate", access_code="1234",
+    )
+    engine.resources.classify_for_subscription(
+        dict(engine.subscription_repo.fetch_all(True)[0])
+    )
+    return conn, engine, subscription
+
+
+def test_a_guessed_season_is_no_longer_stopped_at_search(tmp_path):
+    """季号是系统填的，选源阶段不再拦——判据挪到了转存前。
+
+    这里曾经拦过一道，判据是「这部剧还有没跟 TMDB 对上号的季」。那个条件挂错
+    了地方：一部剧的季号刚全部对上号的那一刻，恰恰证明它两套编号不是一回事，
+    最不该在这时候放行——生产上正是这么塌的，一次迁移让四段对照同时生效，五
+    分钟后就转错了一个包；而八部一条对照都没有的剧反倒一路畅通。
+
+    现在选源照常选，真正的判据在转存前：那时候读一眼包里的文件名就有答案，用
+    不着在这里猜。
+    """
+
+    conn, engine, subscription = _guessed_season_setup(tmp_path)
+    with conn:
+        for episode in range(1, 53):
+            conn.execute(
+                """INSERT INTO tmdb_episode_cache
+                   (tmdb_id, season, episode, air_date, aired, fetched_at)
+                   VALUES (?, ?, ?, ?, 1, ?)""",
+                (107371, 1, episode, "2020-08-12", iso(utcnow())),
+            )
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    # 这部剧确实还有对不上号的季——曾经就是这个信号在拦人。
+    assert engine.resources.pending_publisher_seasons(stored) == [1]
+
+    task, _ = engine.store.create_task(stored, 1, 7)
+    asyncio.run(engine._search(engine.store.get_task(task["id"])))
+
+    task = engine.store.get_task(task["id"])
+    assert task["state"] == TaskState.PENDING_TRANSFER.value
+    assert engine.store.selected_candidate(task["id"]) is not None
+    conn.close()
+
+
+def _guessed_candidate(conn):
+    """一条季号靠系统填出来的候选，share_hash 取库里那份真的。"""
+
+    row = conn.execute("SELECT share_hash FROM resource_item").fetchone()
+    url = "https://115cdn.com/s/gate-guessed?password=1234"
+    return {
+        "url": url, "transfer_url": url,
+        "share_hash": str(row["share_hash"]), "season_guessed": 1,
+    }
+
+
+def _reads_right(engine, conn, task, names, error=None):
+    """真实路径上这一步发生在「待转存」，测试也从那一格出发。"""
+
+    engine.store.transition(task["id"], TaskState.SEARCHING, "search", "", quiet=True)
+    engine.store.transition(
+        task["id"], TaskState.PENDING_TRANSFER, "search", "", quiet=True,
+    )
+    client = SimpleNamespace(share_root_names=AsyncMock(
+        side_effect=error, return_value=list(names or []),
+    ))
+    return asyncio.run(engine._season_reads_right(
+        engine.store.get_task(task["id"]), _guessed_candidate(conn), client,
+    ))
+
+
+def test_the_pack_names_its_own_season_before_a_byte_is_spent(tmp_path):
+    """转存前读一眼文件名：包里写着第 3 季，这一集就不该由它来填。
+
+    生产上这一幕演过一遍——标题只写「一念永恒（第9集）」，系统当成第 1 季第 9
+    集转了 759 MB 回来，包里是 S03E09，任务失败，文件留在 115 上没人认领。而
+    那个 S03E09 就写在文件名里，转存**前**读得到：``share/snap`` 读回来的行既
+    带 id 也带名字，转存那条路只要了 id。
+    """
+
+    conn, engine, _ = _guessed_season_setup(tmp_path)
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    task, _ = engine.store.create_task(stored, 1, 7)
+
+    assert _reads_right(engine, conn, task, [
+        "一念永恒.Yi.Nian.Yong.Heng.S03E07.2024.2160p.WEB-DL.H265.mkv",
+    ]) is False
+
+    task = engine.store.get_task(task["id"])
+    assert task["state"] == TaskState.PENDING_SEARCH.value
+    assert "转存前读到包里是第 3 季" in engine.store.events(task["id"])[-1]["detail"]
+    # 真实季号记回了资源库，下一轮分类会把这条资源送去它真正该去的那几集——
+    # 而不是等下一个任务再撞一次。
+    origin = conn.execute(
+        "SELECT observed_source, observed_coverage_json FROM resource_origin"
+    ).fetchone()
+    assert origin["observed_source"] == "share_names"
+    assert '"season": 3' in origin["observed_coverage_json"]
+    conn.close()
+
+
+def test_a_season_the_alias_explains_is_not_a_mismatch(tmp_path):
+    """包里第 3 季第 7 集、任务要第 1 季第 113 集——对照说这是同一集，照转。
+
+    这道检查拦的是对不上的季号，不是「不一样」的季号。发布组的第 3 季就是
+    TMDB 第 1 季的第 107 集起，两个坐标说的是同一集片子。
+    """
+
+    conn, engine, _ = _guessed_season_setup(tmp_path)
+    now = iso(utcnow())
+    with conn:
+        conn.execute(
+            """INSERT INTO season_alias
+               (id, tmdb_id, media_kind, publisher_season, publisher_episode_from,
+                tmdb_season, episode_offset, episode_span, state, source,
+                applied_at, applied_by, created_at, updated_at)
+               VALUES ('alias', 107371, 'tv', 3, 1, 1, 106, 59, 'active',
+                       'tmdb_group', ?, 'auto', ?, ?)""",
+            (now, now, now),
+        )
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    task, _ = engine.store.create_task(stored, 1, 113)
+
+    assert _reads_right(engine, conn, task, [
+        "一念永恒.Yi.Nian.Yong.Heng.S03E07.2024.2160p.WEB-DL.H265.mkv",
+    ]) is True
+    conn.close()
+
+
+def test_a_mismatch_under_an_alias_says_which_episodes_the_pack_really_holds(tmp_path):
+    """对照说得通、可包里就是没有这一集——那句话得写成人看得懂的编号。
+
+    发布组第 3 季第 20 集是本剧第 126 集，任务要第 113 集。只写「包里是第 3 季」
+    等于让人自己去算偏移；把翻过来的编号也写上，一眼就知道差在哪儿。
+    """
+
+    conn, engine, _ = _guessed_season_setup(tmp_path)
+    now = iso(utcnow())
+    with conn:
+        conn.execute(
+            """INSERT INTO season_alias
+               (id, tmdb_id, media_kind, publisher_season, publisher_episode_from,
+                tmdb_season, episode_offset, episode_span, state, source,
+                applied_at, applied_by, created_at, updated_at)
+               VALUES ('alias', 107371, 'tv', 3, 1, 1, 106, 59, 'active',
+                       'tmdb_group', ?, 'auto', ?, ?)""",
+            (now, now, now),
+        )
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    task, _ = engine.store.create_task(stored, 1, 113)
+
+    assert _reads_right(engine, conn, task, [
+        "一念永恒.Yi.Nian.Yong.Heng.S03E20.2024.2160p.WEB-DL.H265.mkv",
+    ]) is False
+
+    detail = engine.store.events(task["id"])[-1]["detail"]
+    assert "转存前读到包里是第 3 季（S03E20）" in detail
+    assert "按已生效的对照相当于 S01E126" in detail
+
+
+def test_without_an_alias_the_line_stays_as_short_as_it_was(tmp_path):
+    """没有对照就没什么可翻的，那半句话不该凭空长出来。"""
+
+    conn, engine, _ = _guessed_season_setup(tmp_path)
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    task, _ = engine.store.create_task(stored, 1, 7)
+
+    assert _reads_right(engine, conn, task, [
+        "一念永恒.Yi.Nian.Yong.Heng.S03E07.2024.2160p.WEB-DL.H265.mkv",
+    ]) is False
+
+    detail = engine.store.events(task["id"])[-1]["detail"]
+    assert "按已生效的对照" not in detail
+
+
+def test_a_pack_that_never_says_its_season_goes_to_a_person(tmp_path):
+    """文件名也没写季号——那就还是不知道，交给人，别接着猜。
+
+    ``episode_span`` 在名字没写季号时返回 ``None`` 而不是 1，这里原样保留那个
+    「不知道」。标题解析当初就是在这一步编出第 1 季的，实测三次全错。
+    """
+
+    conn, engine, _ = _guessed_season_setup(tmp_path)
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    task, _ = engine.store.create_task(stored, 1, 7)
+
+    assert _reads_right(engine, conn, task, ["一念永恒 第7集.mkv"]) is False
+
+    task = engine.store.get_task(task["id"])
+    assert task["state"] == TaskState.FAILED.value
+    assert task["failure_code"] == "season_unknown"
+    # 人一点重试，落在重新检索那一格——「待选源」从失败到不了，写进去只会让
+    # 重试当场抛错。真要换一条源是另一条路：在这一集里指定，直奔待转存。
+    assert task["resume_state"] == TaskState.PENDING_SEARCH.value
+    detail = engine.store.events(task["id"])[-1]["detail"]
+    assert "没写季号" in detail and "剧集映射" in detail
+    conn.close()
+
+
+def test_a_share_that_cannot_be_read_is_not_a_licence_to_transfer(tmp_path):
+    """读不出分享内容，不等于「可以转」。
+
+    这条资源的坐标本来就是系统填的，唯一能推翻它的证据又读不到，那就没有任何
+    理由接着往下走。
+    """
+
+    conn, engine, _ = _guessed_season_setup(tmp_path)
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    task, _ = engine.store.create_task(stored, 1, 7)
+
+    assert _reads_right(
+        engine, conn, task, None,
+        error=Pan115ShareUncertainError("115 未明确确认分享内容"),
+    ) is False
+    assert engine.store.get_task(task["id"])["state"] == TaskState.FAILED.value
+    conn.close()
+
+
+def test_a_title_that_states_its_season_is_never_read_twice(monkeypatch, tmp_path):
+    """标题自己写了季号的资源，转存前不读分享——那笔请求没有理由花。
+
+    这道检查只对「季号是系统填的」那一类生效。全库 1726 条 tv 资源里 136 条属
+    于这一类，其余的坐标是资源自己写的，零回归。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("stated")
+    subscription.update({
+        "kind": "tv", "tmdb_id": 229192, "title": "沧元图",
+        "original_title": None, "season": 1, "category": "剧集",
+    })
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou", "沧元图 S01E07",
+        "https://115cdn.com/s/stated-season?password=1234",
+        source_key="pipeline:stated", access_code="1234",
+    )
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    engine.resources.classify_for_subscription(stored)
+    task, _ = engine.store.create_task(stored, 1, 7)
+    asyncio.run(engine._search(engine.store.get_task(task["id"])))
+    candidate = engine.store.selected_candidate(task["id"])
+    assert not candidate["season_guessed"]
+
+    monkeypatch.setattr(engine, "_pansou_check", AsyncMock(return_value={
+        candidate["url_hash"]: {
+            "state": "ok", "expires_at": iso(utcnow() + timedelta(hours=1)),
+        }
+    }))
+    client = SimpleNamespace(
+        share_root_names=AsyncMock(return_value=[]),
+        ensure_dir_id=AsyncMock(return_value="incoming"),
+        list=AsyncMock(return_value=[]),
+        offload=AsyncMock(return_value={"accepted": True}),
+    )
+    monkeypatch.setattr(
+        engine, "_default_drive", lambda: ({"id": "drive", "name": "115"}, client),
+    )
+    monkeypatch.setattr(
+        engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, client),
+    )
+    asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
+    client.share_root_names.assert_not_awaited()
+    conn.close()
+
+
+def test_waiting_says_the_resources_are_there_but_unmapped(tmp_path):
+    """库里明明有，只是编号对不上——这时候还说「资源库暂无」，是在撒谎。
+
+    《沧元图》那 10 条标着第 2 季的资源就躺在库里，``structured_search`` 按
+    ``coverage.season = task.season`` 找，永远找不到它们。页面上一个字不提，人
+    看不出该去点哪里。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("unmapped")
+    subscription.update({
+        "kind": "tv", "tmdb_id": 202020, "title": "沧元图",
+        "original_title": None, "season": 1, "category": "剧集",
+    })
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou", "沧元图 S02E01-E10",
+        "https://115cdn.com/s/unmapped-season?password=1234",
+        source_key="pipeline:unmapped", access_code="1234",
+    )
+    stored = dict(engine.subscription_repo.fetch_all(True)[0])
+    engine.resources.classify_for_subscription(stored)
+    assert engine.resources.pending_publisher_seasons(stored) == [2]
+
+    task, _ = engine.store.create_task(stored, 1, 7)
+    asyncio.run(engine._search(engine.store.get_task(task["id"])))
+
+    assert engine.store.get_task(task["id"])["state"] == \
+        TaskState.WAITING_RESOURCE.value
+    detail = engine.store.events(task["id"])[-1]["detail"]
+    assert detail != engine._NO_LOCAL_RESOURCE
+    assert "1 条标着第 2 季的资源" in detail
+    assert "剧集映射" in detail
+
+    # 这句仍走原来那条去重：一条任务只说一次，不重演 pipeline_event 被复读撑到
+    # 99.5% 那件事。
+    engine.store.wake_waiting_resources(202020, "tv", 1)
+    asyncio.run(engine._search(engine.store.get_task(task["id"])))
+    assert [event["detail"] for event in engine.store.events(task["id"])].count(detail) == 1
+    conn.close()
+
+
+def test_confirmation_speeds_up_once_the_file_is_actually_there(monkeypatch, tmp_path):
+    """文件没出现时 120 秒一轮，出现之后 30 秒一轮。
+
+    这两轮问的不是同一件事。文件还没出现时问的是「115 认不认这单」，那要分钟
+    级才看得出来——把这一档缩短过一次，三次检查落在十秒内，十分钟的窗口根本
+    没打开，同一个季包上的每一集都跟着失败了。文件出现之后问的只是「大小还变
+    不变」，那是本地目录快照的比对，而这几轮直接压在「这一集什么时候能看」
+    上：正式环境上量过，发现文件之后还固定等了 4 分钟。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("cadence")
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou", "测试电影 Test Movie 2026 1080p",
+        "https://115.com/s/cadence-share",
+        source_key="pipeline:cadence", source_name="PanSou",
+    )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    asyncio.run(engine._search(task))
+    task = engine.store.get_task(task["id"])
+    candidate = engine.store.selected_candidate(task["id"])
+    monkeypatch.setattr(engine, "_pansou_check", AsyncMock(return_value={
+        candidate["url_hash"]: {
+            "state": "ok", "expires_at": iso(utcnow() + timedelta(hours=1)),
+        }
+    }))
+    found = CloudFile(
+        "cloud-file", "测试电影 2026.mkv", "/incoming/测试电影 2026.mkv",
+        1024, False, pickcode="pick",
+    )
+    drive_client = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="incoming"),
+        list=AsyncMock(side_effect=[[], [], [found], [found], [found]]),
+        offload=AsyncMock(return_value={"accepted": True}),
+    )
+    monkeypatch.setattr(
+        engine, "_default_drive",
+        lambda: ({"id": "drive", "name": "115"}, drive_client),
+    )
+    monkeypatch.setattr(
+        engine, "_drive",
+        lambda _drive_id: ({"id": "drive", "name": "115"}, drive_client),
+    )
+    asyncio.run(engine._submit_transfer(task))
+    transfer_id = engine.store.get_task(task["id"])["transfer_job_id"]
+
+    def poll(back_off_seconds):
+        engine.store.update_transfer(
+            transfer_id,
+            last_checked_at=iso(utcnow() - timedelta(seconds=back_off_seconds)),
+        )
+        before = utcnow()
+        asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
+        due = parse_iso(engine.store.get_task(task["id"])["next_run_at"])
+        return round((due - before).total_seconds())
+
+    # 目录还是空的：慢档。
+    assert poll(121) == pytest.approx(120, abs=2)
+    assert engine.store.get_transfer(transfer_id)["receive_phase"] != "discovered"
+
+    # 这一轮看见文件了，下一轮就该 30 秒后。
+    assert poll(121) == pytest.approx(30, abs=2)
+    assert engine.store.get_transfer(transfer_id)["receive_phase"] == "discovered"
+
+    # 只隔了 31 秒也照跑——下限跟着阶段降下来了，没有被顶回去。
+    assert poll(31) == pytest.approx(30, abs=2)
+    assert engine.store.get_transfer(transfer_id)["stable_observations"] == 1
+
+    # 第三轮凑满两次一致，转存收尾。
+    poll(31)
+    assert engine.store.get_task(task["id"])["state"] == TaskState.PENDING_ORGANIZE.value
     conn.close()
 
 
@@ -1166,7 +1601,7 @@ def _tv_for_adoption(engine, slug, episodes):
     engine.subscription_repo.add(tv)
     engine.tmdb = SimpleNamespace(
         tv_show_details=AsyncMock(return_value=SimpleNamespace(
-            expected_episodes={1: len(episodes)}, first_air_date="2024-03-08",
+            expected_episodes={1: len(episodes)}, first_air_date="2024-03-08", poster_path=None,
         )),
         season_episodes=AsyncMock(return_value=episodes),
     )
@@ -1410,7 +1845,7 @@ def test_pipeline_reconcile_dispatch_helpers_and_retry(monkeypatch, tmp_path):
     engine.subscription_repo.add(tv)
     engine.tmdb = SimpleNamespace(
         tv_show_details=AsyncMock(return_value=SimpleNamespace(
-            expected_episodes={1: 2}, first_air_date="2024-03-08",
+            expected_episodes={1: 2}, first_air_date="2024-03-08", poster_path=None,
         )),
         season_episodes=AsyncMock(return_value=[
             {"season": 1, "episode": 1, "title": "第一集", "air_date": "2026-01-01", "aired": True},
@@ -1886,7 +2321,7 @@ def test_reconcile_fills_in_the_air_date_the_library_folder_is_named_after(tmp_p
     engine.subscription_repo.add(tracked)
     engine.tmdb = SimpleNamespace(
         tv_show_details=AsyncMock(return_value=SimpleNamespace(
-            expected_episodes={1: 1}, first_air_date="2026-04-23",
+            expected_episodes={1: 1}, first_air_date="2026-04-23", poster_path=None,
         )),
         season_episodes=AsyncMock(return_value=[
             {"season": 1, "episode": 1, "title": "第一集",
@@ -1903,7 +2338,7 @@ def test_reconcile_fills_in_the_air_date_the_library_folder_is_named_after(tmp_p
 
     # A date the subscriber already supplied is theirs, not ours to overwrite.
     engine.tmdb.tv_show_details = AsyncMock(return_value=SimpleNamespace(
-        expected_episodes={1: 1}, first_air_date="1999-09-09",
+        expected_episodes={1: 1}, first_air_date="1999-09-09", poster_path=None,
     ))
     asyncio.run(engine.reconcile_subscription(tracked))
     assert conn.execute(
@@ -2019,31 +2454,187 @@ def test_stub_repair_needs_a_known_season_item(tmp_path):
     conn.close()
 
 
-def test_confirmation_probes_for_a_stub_then_syncs_the_snapshot(tmp_path):
+def test_the_sync_that_finds_the_episode_finishes_it_on_the_same_poll(tmp_path):
+    """同步刚把快照写新，就当场再看一眼，不再白等 60 秒。
+
+    确认这一步读的是本地快照，而快照只有库同步才会变。第 4 轮的顺序原来是
+    「查快照（必然落空）→ 同步 → 等下一轮」，于是同步取回来的新数据要放满一
+    分钟才有人读。正式环境上量过：快照 11:10:51 就写进了那一集，任务等到
+    11:11:52 才确认。
+    """
+
     conn, engine = engine_for(tmp_path)
-    subscription = movie_subscription("stub-probe")
+    subscription = movie_subscription("sync-then-see")
+    subscription.update({"kind": "tv", "tmdb_id": 903, "category": "剧集"})
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 1, 5)
+    strm = "/media/剧集/某剧/Season 1/某剧.S01E05.strm"
+    engine.store.set_fields(
+        task["id"], state=TaskState.AWAITING_EMBY.value, attempt_count=3,
+        media_server_id="server", media_library_id="library",
+        local_strm_path=strm, strm_written_at="2026-09-04T03:06:50+00:00",
+    )
+    engine._repair_emby_stub = AsyncMock()
+
+    async def sync_all():
+        conn.execute(
+            """INSERT INTO emby_episode_snapshot
+               (id, server_id, library_id, series_item_id, emby_item_id,
+                tmdb_id, season, episode, path, synced_at)
+               VALUES ('s1','server','library','series','ep-5',903,1,5,?,?)""",
+            (strm, "2026-09-04T03:10:51+00:00"),
+        )
+        conn.commit()
+        return {}
+
+    engine.library_sync.sync_all = AsyncMock(side_effect=sync_all)
+
+    asyncio.run(engine._confirm_emby(engine.store.get_task(task["id"])))
+
+    done = engine.store.get_task(task["id"])
+    assert engine.library_sync.sync_all.await_count == 1
+    assert done["state"] == TaskState.COMPLETED.value
+    assert done["emby_item_id"] == "ep-5"
+    conn.close()
+
+
+def _awaiting_task(engine, identifier, *, episode=2, strm=None, snapshot=True):
+    """一个停在 awaiting_emby 上的剧集任务。"""
+
+    subscription = movie_subscription(identifier)
     subscription.update({"kind": "tv", "tmdb_id": 902, "category": "剧集"})
     engine.subscription_repo.add(subscription)
-    task, _ = engine.store.create_task(subscription, 1, 2)
+    task, _ = engine.store.create_task(subscription, 1, episode)
+    if snapshot:
+        engine.snapshots.replace_emby_snapshot("server", [], [_episode_snapshot_row()])
     engine.store.set_fields(
         task["id"], state=TaskState.AWAITING_EMBY.value,
         media_server_id="server", media_library_id="library",
-        local_strm_path="/media/剧集/某剧/Season 1/某剧.S01E02.strm",
+        local_strm_path=strm or f"/media/剧集/某剧/Season 1/某剧.S01E{episode:02d}.strm",
     )
-    engine._repair_emby_stub = AsyncMock()
+    return task
+
+
+def test_a_numbered_item_is_confirmed_straight_from_emby_without_a_sync(tmp_path):
+    """Emby 两秒就报出了新文件，确认不该再等快照。
+
+    正式环境量过：STRM 写下去 2.2 秒 Emby 就有了这一集，任务却等到 241.4 秒才
+    确认——确认只读快照，快照只有 sync_all 会刷新，而 sync_all 排在第 4 轮。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    task = _awaiting_task(engine, "probe-hit")
+    engine.library_sync.season_episodes = AsyncMock(return_value=[
+        SimpleNamespace(id="ep-2", sort_meta={"IndexNumber": "2"},
+                        path="/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E02.strm"),
+    ])
     engine.library_sync.sync_all = AsyncMock(return_value={})
 
-    probed = []
-    for attempt in range(0, 5):
+    asyncio.run(engine._confirm_emby(engine.store.get_task(task["id"])))
+
+    done = engine.store.get_task(task["id"])
+    assert done["state"] == TaskState.COMPLETED.value
+    assert done["emby_item_id"] == "ep-2"
+    engine.library_sync.sync_all.assert_not_awaited()
+    conn.close()
+
+
+def test_a_stub_is_repaired_on_the_first_poll_and_rechecked_soon(tmp_path):
+    """没有集号的那一版：当场修，而且下一轮排在 15 秒后，不是 60 秒。"""
+
+    conn, engine = engine_for(tmp_path)
+    task = _awaiting_task(engine, "probe-stub")
+    engine.library_sync.season_episodes = AsyncMock(return_value=[
+        SimpleNamespace(id="ep-stub", sort_meta={},
+                        path="/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E02.strm"),
+    ])
+    engine.library_sync.refresh = AsyncMock()
+    engine.library_sync.sync_all = AsyncMock(return_value={})
+
+    asyncio.run(engine._confirm_emby(engine.store.get_task(task["id"])))
+
+    engine.library_sync.refresh.assert_awaited_once_with(
+        "server", "ep-stub", metadata_mode="FullRefresh",
+    )
+    engine.library_sync.sync_all.assert_not_awaited()
+    waiting = engine.store.get_task(task["id"])
+    assert waiting["state"] == TaskState.AWAITING_EMBY.value
+    gap = datetime.fromisoformat(waiting["next_run_at"]) - utcnow()
+    assert gap.total_seconds() <= 16
+    conn.close()
+
+
+def test_an_item_emby_numbered_as_another_episode_is_not_accepted(tmp_path):
+    """同一季里别人的那一集，名字对不上就不能认——和快照那条判据一致。"""
+
+    conn, engine = engine_for(tmp_path)
+    task = _awaiting_task(engine, "probe-wrong")
+    engine.library_sync.season_episodes = AsyncMock(return_value=[
+        SimpleNamespace(id="ep-9", sort_meta={"IndexNumber": "9"},
+                        path="/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E02.strm"),
+    ])
+    engine.library_sync.sync_all = AsyncMock(return_value={})
+
+    asyncio.run(engine._confirm_emby(engine.store.get_task(task["id"])))
+
+    assert engine.store.get_task(task["id"])["state"] == TaskState.AWAITING_EMBY.value
+    conn.close()
+
+
+def test_one_season_listing_serves_a_whole_batch_of_episodes(tmp_path):
+    """整季转存的一批集共用一次列季请求，别一集问 Emby 一遍。"""
+
+    conn, engine = engine_for(tmp_path)
+    engine.library_sync.season_episodes = AsyncMock(return_value=[
+        SimpleNamespace(id=f"ep-{number}", sort_meta={"IndexNumber": str(number)},
+                        path=f"/vol1/1000/Media/剧集/某剧/Season 1/某剧.S01E{number:02d}.strm")
+        for number in range(2, 6)
+    ])
+    engine.library_sync.sync_all = AsyncMock(return_value={})
+    subscription = movie_subscription("batch")
+    subscription.update({"kind": "tv", "tmdb_id": 902, "category": "剧集"})
+    engine.subscription_repo.add(subscription)
+    engine.snapshots.replace_emby_snapshot("server", [], [_episode_snapshot_row()])
+
+    for episode in range(2, 6):
+        task, _ = engine.store.create_task(subscription, 1, episode)
+        engine.store.set_fields(
+            task["id"], state=TaskState.AWAITING_EMBY.value,
+            media_server_id="server", media_library_id="library",
+            local_strm_path=f"/media/剧集/某剧/Season 1/某剧.S01E{episode:02d}.strm",
+        )
+        asyncio.run(engine._confirm_emby(engine.store.get_task(task["id"])))
+        assert engine.store.get_task(task["id"])["state"] == TaskState.COMPLETED.value
+
+    assert engine.library_sync.season_episodes.await_count == 1
+    conn.close()
+
+
+def test_without_a_season_to_open_confirmation_falls_back_to_the_snapshot(tmp_path):
+    """电影，或这一季在快照里还没有 season_item_id——直查无从下手。
+
+    这条回落保留原来的节奏：第 2、6 轮补一次媒体库扫描，第 4、12 轮同步快照。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    task = _awaiting_task(engine, "no-season", snapshot=False)
+    engine.library_sync.season_episodes = AsyncMock()
+    engine.library_sync.sync_all = AsyncMock(return_value={})
+    engine.library_sync.refresh = AsyncMock()
+
+    ladder = []
+    for attempt in range(0, 6):
         engine.store.set_fields(task["id"], attempt_count=attempt)
         asyncio.run(engine._confirm_emby(engine.store.get_task(task["id"])))
-        probed.append((
+        ladder.append((
             attempt + 1,
-            engine._repair_emby_stub.await_count,
+            engine.library_sync.refresh.await_count,
             engine.library_sync.sync_all.await_count,
         ))
-    # Probe on the third poll, sync on the fourth so the repair can land.
-    assert probed == [(1, 0, 0), (2, 0, 0), (3, 1, 0), (4, 1, 1), (5, 1, 1)]
+
+    engine.library_sync.season_episodes.assert_not_awaited()
+    # 第 2 轮补扫描，第 4 轮同步快照，第 6 轮再补一次扫描。
+    assert ladder == [(1, 0, 0), (2, 1, 0), (3, 1, 0), (4, 1, 1), (5, 1, 1), (6, 2, 1)]
     conn.close()
 
 
@@ -2381,3 +2972,1202 @@ def test_a_stranger_in_our_own_directory_does_not_block_the_episode(tmp_path):
     anonymous = [{"id": "5", "name": "S01E173.mp4", "path": f"{target}/S01E173.mp4"},
                  {"id": "6", "name": "S01E173.4K.mp4", "path": f"{target}/S01E173.4K.mp4"}]
     assert engine._select_discovered_file(task, anonymous, transfer) is None
+
+
+def test_task_event_prune_also_runs_on_a_freshly_booted_machine(
+    tmp_path, monkeypatch
+):
+    """同 JobCenter._pruned_at：0.0 在刚开机的机器上会被读成「刚跑过」。"""
+    conn, engine = engine_for(tmp_path)
+    engine.config.taskEventRetentionDays = 30
+    calls = []
+    engine.store = SimpleNamespace(prune_task_events=lambda days: calls.append(days))
+    monkeypatch.setattr(time, "monotonic", lambda: 12.0)
+
+    engine._prune_task_events_if_due()
+    assert calls == [30]
+    engine._prune_task_events_if_due()
+    assert calls == [30]
+    conn.close()
+
+
+def test_cache_prunes_are_throttled_instead_of_running_every_scheduler_tick(
+    tmp_path, monkeypatch
+):
+    """调度循环 30 秒一圈，这两条删的却是 30 天前的行——跟着转是白开两个写事务。"""
+    conn, engine = engine_for(tmp_path)
+    link_calls: list[int] = []
+    resource_calls: list[int] = []
+    engine.store = SimpleNamespace(prune_link_health=lambda: link_calls.append(1))
+    engine.resources = SimpleNamespace(prune=lambda: resource_calls.append(1))
+
+    now = 12.0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+
+    # 刚开机（monotonic 还很小）也要真跑一次，不能被当成「刚清理过」。
+    engine._prune_caches_if_due()
+    assert (link_calls, resource_calls) == ([1], [1])
+
+    # 一个间隔之内，调度循环转多少圈都不再开事务。
+    for _ in range(9):  # 30 秒一圈，9 圈还没到 300 秒
+        now += 30.0
+        engine._prune_caches_if_due()
+    assert (link_calls, resource_calls) == ([1], [1])
+
+    # 过了间隔才真跑第二次，而且两条一起。
+    now += 30.0
+    engine._prune_caches_if_due()
+    assert (link_calls, resource_calls) == ([1, 1], [1, 1])
+    conn.close()
+
+
+def _landed(engine, subscription, season, episode, seconds_ago):
+    """摆一集已经入库的任务，入库时间在 ``seconds_ago`` 秒前。
+
+    直接改状态而不是走一遍状态机：这里要测的是攒批播报，不是流转白名单。
+    """
+
+    task, _ = engine.store.create_task(subscription, season, episode)
+    with engine.conn:
+        engine.conn.execute(
+            "UPDATE pipeline_task SET state = ?, updated_at = ? WHERE id = ?",
+            (
+                TaskState.COMPLETED.value,
+                iso(utcnow() - timedelta(seconds=seconds_ago)),
+                task["id"],
+            ),
+        )
+    return task
+
+
+def _tv_sub(engine, slug, title, poster=None):
+    tv = {
+        **movie_subscription(slug), "title": title, "tmdb_id": abs(hash(slug)) % 9000,
+        "kind": "tv", "season": 1, "category": "剧集", "poster_path": poster,
+    }
+    engine.subscription_repo.add(tv)
+    return tv
+
+
+def test_a_pack_landing_four_episodes_sends_one_notice_not_four(tmp_path):
+    """通知曾经写在 _confirm_emby 里，一集一条。
+
+    九门整包入库那天，一分钟内推了 16 条，每条只差两个数字。攒批的判据是
+    「这一批安静下来了」——生产库里同一部相邻两集的完成间隔有 106/112 次落在
+    60 秒内，再往上直接跳到 6 分半，所以 2 分钟的静默窗既不会切开一批，也不
+    会把两批粘在一起。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    nine = _tv_sub(engine, "tv-nine", "九门", "/bkyBY4EYv1htCkgmgVNfVrJ7qqW.jpg")
+    for episode in range(1, 5):
+        _landed(engine, nine, 1, episode, 30)
+
+    # 30 秒前还在往里掉集，这一批没完。
+    asyncio.run(engine._flush_ingest_notices())
+    engine.notify.send.assert_not_awaited()
+
+    with conn:
+        conn.execute(
+            "UPDATE pipeline_task SET updated_at = ?",
+            (iso(utcnow() - timedelta(seconds=180)),),
+        )
+    asyncio.run(engine._flush_ingest_notices())
+    assert engine.notify.send.await_count == 1
+    assert engine.notify.send.await_args.args[0] == (
+        "🎬 九门 · 入库 4 集\nS01E01–E04\n刚刚 · Emby 已识别"
+    )
+    assert engine.notify.send.await_args.kwargs["photo"] == (
+        "https://image.tmdb.org/t/p/w342/bkyBY4EYv1htCkgmgVNfVrJ7qqW.jpg"
+    )
+
+    # 发过的不再发。
+    asyncio.run(engine._flush_ingest_notices())
+    assert engine.notify.send.await_count == 1
+
+
+def test_two_works_landing_together_get_a_notice_each(tmp_path):
+    """攒批是按作品攒的，不是按时间窗攒的。
+
+    没有海报的那部照发——海报是锦上添花，不是发通知的前提。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    for slug, title, poster in (
+        ("tv-a", "将夜", "/xS1jaBgymz4Smc3IUNDwh9uYxhX.jpg"),
+        # v42 已经把这种指回自家代理的路径清过一遍；真混进来也不能当海报发，
+        # 因为去取图的是 Telegram 的服务器，那条路径它根本访问不到。
+        ("tv-b", "凡人修仙传", "/api/v1/library/poster/abc"),
+    ):
+        subscription = _tv_sub(engine, slug, title, poster)
+        for episode in (186, 188) if slug == "tv-b" else (1, 2):
+            _landed(engine, subscription, 1, episode, 300)
+
+    asyncio.run(engine._flush_ingest_notices())
+    sent = {
+        call.args[0].splitlines()[0]: call.kwargs["photo"]
+        for call in engine.notify.send.await_args_list
+    }
+    assert sent == {
+        "🎬 将夜 · 入库 2 集": "https://image.tmdb.org/t/p/w342/xS1jaBgymz4Smc3IUNDwh9uYxhX.jpg",
+        "🎬 凡人修仙传 · 入库 2 集": None,
+    }
+    assert conn.execute(
+        "SELECT COUNT(*) FROM pipeline_task WHERE notified_at IS NULL"
+    ).fetchone()[0] == 0
+
+
+def test_switching_the_bot_off_still_burns_through_the_backlog(tmp_path):
+    """关着开关也要打「已播报」。
+
+    不打的话，哪天把开关拨回来，攒了几个月的历史会当成新消息一次全推出来。
+    v57 回填要挡的是同一件事，只是那次挡的是升级。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    engine.config.enableTgNotify = False
+    subscription = _tv_sub(engine, "tv-quiet", "仙逆")
+    for episode in (1, 2, 3):
+        _landed(engine, subscription, 1, episode, 300)
+
+    asyncio.run(engine._flush_ingest_notices())
+    engine.notify.send.assert_not_awaited()
+    assert conn.execute(
+        "SELECT COUNT(*) FROM pipeline_task WHERE notified_at IS NULL"
+    ).fetchone()[0] == 0
+
+    engine.config.enableTgNotify = True
+    asyncio.run(engine._flush_ingest_notices())
+    engine.notify.send.assert_not_awaited()
+
+
+def test_a_batch_that_never_goes_quiet_is_sent_anyway(tmp_path):
+    """兜底：一直以略短于静默窗的节奏滴入，也不能永远攒下去。"""
+
+    _, engine = engine_for(tmp_path)
+    subscription = _tv_sub(engine, "tv-drip", "遮天")
+    _landed(engine, subscription, 1, 175, 900)
+    _landed(engine, subscription, 1, 177, 30)
+
+    asyncio.run(engine._flush_ingest_notices())
+    assert engine.notify.send.await_args.args[0] == (
+        "🎬 遮天 · 入库 2 集\nS01E175、S01E177\n刚刚 · Emby 已识别"
+    )
+
+
+def test_reconcile_keeps_the_poster_it_already_fetched(tmp_path):
+    """12 部订阅里只有 5 部有海报，可 reconcile 每次都取到了又扔掉。
+
+    追更订阅不经过 TMDB 搜索，海报那一列就一直空着；入库通知要拿它配图。
+    详情本来就在手上，补进那条已有的 UPDATE 即可，不多打一次 TMDB。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    tracked = {
+        **movie_subscription("no-poster"),
+        "title": "凡人修仙传", "tmdb_id": 96795, "kind": "tv", "season": 1,
+        "category": "剧集", "poster_path": None,
+    }
+    engine.subscription_repo.add(tracked)
+    engine.tmdb = SimpleNamespace(
+        tv_show_details=AsyncMock(return_value=SimpleNamespace(
+            expected_episodes={1: 1}, first_air_date="2020-07-25",
+            poster_path="/kK2mFVCoNCFaBaTsxvJLakhNZ.jpg",
+        )),
+        season_episodes=AsyncMock(return_value=[
+            {"season": 1, "episode": 1, "title": "第一集",
+             "air_date": "2020-07-25", "aired": True},
+        ]),
+    )
+
+    asyncio.run(engine.reconcile_subscription(tracked))
+    assert conn.execute(
+        "SELECT poster_path FROM subscription WHERE id = ?", (tracked["id"],)
+    ).fetchone()[0] == "/kK2mFVCoNCFaBaTsxvJLakhNZ.jpg"
+
+    # 已经有的不覆盖，而 v42 清掉的那种自家代理路径也别被重新写回去。
+    engine.tmdb.tv_show_details = AsyncMock(return_value=SimpleNamespace(
+        expected_episodes={1: 1}, first_air_date="2020-07-25",
+        poster_path="/api/v1/library/poster/abc",
+    ))
+    asyncio.run(engine.reconcile_subscription(tracked))
+    assert conn.execute(
+        "SELECT poster_path FROM subscription WHERE id = ?", (tracked["id"],)
+    ).fetchone()[0] == "/kK2mFVCoNCFaBaTsxvJLakhNZ.jpg"
+    conn.close()
+
+
+def _wrong_season_pack(count=16, season=3):
+    return [
+        {
+            "id": f"f{number}",
+            "name": f"一念永恒.S{season:02d}E{number:02d}.1080p.mkv",
+            "path": f"/incoming/一念永恒.S{season:02d}E{number:02d}.1080p.mkv",
+            "size": 10,
+        }
+        for number in range(1, count + 1)
+    ]
+
+
+def _eternal_moment(engine, identifier="eternal-moment"):
+    subscription = movie_subscription(identifier)
+    subscription.update({
+        "kind": "tv", "season": 1, "tmdb_id": 907, "title": "一念永恒",
+        "original_title": "A Will Eternal",
+    })
+    engine.subscription_repo.add(subscription)
+    return subscription
+
+
+def _transferring_task(engine, subscription, season=1, episode=1):
+    """一条已经选好资源、正在转存的任务——失败只能从这里发生。"""
+
+    task, _ = engine.store.create_task(subscription, season, episode)
+    engine.store.replace_candidates(task["id"], [{
+        "title": "一念永恒 (2020) 更新至16集",
+        "url": "https://115cdn.com/s/eternal?password=1234",
+        "high_confidence": True, "season_matched": True, "episode_matched": True,
+    }])
+    engine.store.transition(task["id"], TaskState.SEARCHING, "search", "测试")
+    engine.store.select_candidate(
+        task["id"], engine.store.candidates(task["id"])[0]["id"],
+    )
+    engine.store.transition(task["id"], TaskState.TRANSFERRING, "transfer", "测试")
+    return engine.store.get_task(task["id"])
+
+
+def test_a_pack_from_another_season_says_which_season_it_holds(tmp_path):
+    """整包是第 3 季，任务要第 1 季第 1 集——失败原因得说出这件事。
+
+    发布组按自己的编号切包，TMDB 那边一念永恒只有一季 200 集。标题不写季号，
+    解析兜底记成第 1 季，第 1 季的订阅照单全收，转存回来 16 个文件一集也对不
+    上。原来只有一句「未找到与本任务季集明确匹配的视频文件」，看不出这一层。
+    """
+
+    _, engine = engine_for(tmp_path)
+    task = _transferring_task(engine, _eternal_moment(engine))
+    transfer = {"discovered_files": _wrong_season_pack(), "url": ""}
+
+    engine._fail_unmatched_transfer(task, transfer, "转存")
+
+    failed = engine.store.get_task(task["id"])
+    assert failed["failure_code"] == "file_not_matched"
+    assert "第 3 季" in failed["failure_detail"]
+    assert "S03E01–E16" in failed["failure_detail"]
+    assert "本任务要第 1 季第 1 集" in failed["failure_detail"]
+    assert "未找到" not in failed["failure_detail"]
+
+
+def test_a_truncated_directory_walk_says_so_instead_of_just_not_finding(tmp_path):
+    """「没找到」和「没读完」是两回事，失败原因里得分得出来。
+
+    临时目录的展开有层数上限，撞上限就停。原来停下来和「这个包里就这些文件」
+    在返回值上一模一样，人看到的只有一句「未找到匹配文件」，只会当成这份包
+    不对，白换一个源。
+    """
+
+    _, engine = engine_for(tmp_path)
+    task = _transferring_task(engine, _eternal_moment(engine, "deep-pack"))
+
+    engine._fail_unmatched_transfer(
+        task,
+        {"discovered_files": [], "url": "",
+         "submit_result": {"snapshotTruncated": True}},
+        "转存",
+    )
+
+    detail = engine.store.get_task(task["id"])["failure_detail"]
+    assert f"超过 {engine.SNAPSHOT_MAX_DIRECTORIES} 层" in detail
+    assert "可能有文件没读到" in detail
+
+
+def test_a_complete_directory_walk_adds_no_caveat(tmp_path):
+    """走完了就别加那句话——每加一次都是在教人怀疑一个正确的结论。"""
+
+    _, engine = engine_for(tmp_path)
+    task = _transferring_task(engine, _eternal_moment(engine, "shallow-pack"))
+
+    engine._fail_unmatched_transfer(
+        task,
+        {"discovered_files": [], "url": "",
+         "submit_result": {"snapshotTruncated": False}},
+        "转存",
+    )
+
+    assert "没读到" not in engine.store.get_task(task["id"])["failure_detail"]
+
+
+def test_snapshot_reports_whether_the_directory_walk_ran_out_of_budget(tmp_path):
+    """一层一次 115 读，上限不动——但走没走完必须带出来。"""
+
+    _, engine = engine_for(tmp_path)
+
+    class DeepDrive:
+        """每个目录里都还有一个子目录，永远走不到头。"""
+
+        async def list(self, path, **_options):
+            return [SimpleNamespace(
+                id=f"d:{path}", name="更深一层", path=f"{path}/更深一层",
+                size=0, is_directory=True, pickcode=None,
+            )]
+
+    truncated = asyncio.run(engine._snapshot_temp(DeepDrive(), "/incoming"))
+    assert truncated.truncated is True
+    assert truncated.files == []
+
+    class ShallowDrive:
+        async def list(self, path, **_options):
+            return [SimpleNamespace(
+                id="f1", name="第 1 集.mp4", path=f"{path}/第 1 集.mp4",
+                size=10, is_directory=False, pickcode="pc1",
+            )]
+
+    complete = asyncio.run(engine._snapshot_temp(ShallowDrive(), "/incoming"))
+    assert complete.truncated is False
+    assert [item["name"] for item in complete.files] == ["第 1 集.mp4"]
+
+
+def test_a_pack_that_never_says_a_season_keeps_the_old_wording(tmp_path):
+    """平铺、只写集号的包说不清是第几季，就别替它编一个。"""
+
+    _, engine = engine_for(tmp_path)
+    task = _transferring_task(engine, _eternal_moment(engine, "flat-pack"))
+    flat = [
+        {"id": "f1", "name": "第 174 集.mp4", "path": "/incoming/第 174 集.mp4", "size": 10},
+        {"id": "f2", "name": "第 175 集.mp4", "path": "/incoming/第 175 集.mp4", "size": 10},
+    ]
+
+    engine._fail_unmatched_transfer(task, {"discovered_files": flat, "url": ""}, "转存")
+
+    failed = engine.store.get_task(task["id"])
+    assert "未找到与本任务季集明确匹配的视频文件" in failed["failure_detail"]
+
+
+def test_a_pack_holding_this_very_season_is_not_reported_as_a_mismatch(tmp_path):
+    """季号对得上却选不出文件，是另一码事——别扣到季号头上。"""
+
+    _, engine = engine_for(tmp_path)
+    task = _transferring_task(engine, _eternal_moment(engine, "same-season"))
+    same = _wrong_season_pack(count=2, season=1)
+
+    engine._fail_unmatched_transfer(task, {"discovered_files": same, "url": ""}, "转存")
+
+    failed = engine.store.get_task(task["id"])
+    assert "未找到与本任务季集明确匹配的视频文件" in failed["failure_detail"]
+
+
+def test_the_season_a_pack_turned_out_to_hold_is_written_back(tmp_path):
+    """认出错季之后要写回资源库，否则下一轮还会选中同一份包。"""
+
+    _, engine = engine_for(tmp_path)
+    task = _transferring_task(engine, _eternal_moment(engine, "written-back"))
+    recorded = Mock(return_value=True)
+    engine.resources.record_observed_season = recorded
+    transfer = {
+        "discovered_files": _wrong_season_pack(),
+        "share_hash": "hash-eternal",
+        "url": "https://115cdn.com/s/eternal?password=1234",
+    }
+
+    engine._fail_unmatched_transfer(task, transfer, "转存")
+
+    share_hash, observed, detail = recorded.call_args.args
+    assert share_hash == "hash-eternal"
+    assert observed == {3: list(range(1, 17))}
+    assert "第 3 季" in detail
+
+
+def test_a_pack_speaks_with_one_voice_or_it_says_nothing(tmp_path):
+    """判据本身：众口一词才算数，含糊的一律不判。
+
+    引擎在转存收尾时用它，v59 迁移在存量的失败任务上也用它——所以它得是一个
+    不碰数据库的纯函数。
+    """
+
+    assert observed_season_from_files(_wrong_season_pack(), 1) == (3, list(range(1, 17)))
+    # 两种季号各说各的，说不清就不说。
+    assert observed_season_from_files(
+        _wrong_season_pack(count=2, season=3) + _wrong_season_pack(count=2, season=4), 1
+    ) is None
+    # 就是本任务这一季，没什么可更正的。
+    assert observed_season_from_files(_wrong_season_pack(count=2, season=1), 1) is None
+    # 平铺的分享把季号洗光了，``identify`` 说不清是第几季，这里也不猜。
+    assert observed_season_from_files(
+        [{"name": "179 4K.mp4"}, {"name": "180 4K.mp4"}], 1
+    ) is None
+    # 目录名里的 (2020) 和 {tmdb-107371} 不是季集号，只读文件名这一段。
+    assert observed_season_from_files(
+        [{
+            "name": "一念永恒.S03E01.mkv",
+            "path": "/MediaTemp/一念永恒 (2020) {tmdb-107371}/一念永恒.S03E01.mkv",
+        }], 1,
+    ) == (3, [1])
+    # 非视频文件不参与表决。
+    assert observed_season_from_files(
+        _wrong_season_pack(count=1, season=3) + [{"name": "一念永恒.S05E01.txt"}], 1
+    ) == (3, [1])
+
+
+def test_the_directory_we_built_does_not_vouch_for_a_movie(tmp_path):
+    """电影分支不能拿我们自己造的那层目录当片名证据。
+
+    转存把分享收进 ``/MediaTemp/八仙！ (2026) {tmdb-1633056}/``，这层目录是
+    ``_transfer_target_dir`` 按订阅拼出来的。原来整条路径被喂给
+    ``CandidateMatcher``，片名于是永远匹配——里面装的是《遮天》和《一念永恆》
+    的剧集，照样一路绿灯当电影入库。
+    """
+
+    _, engine = engine_for(tmp_path)
+    engine.subscription_repo.add({
+        **movie_subscription("eight-immortals"), "tmdb_id": 1633056,
+        "title": "八仙！", "original_title": "The Eight Immortals",
+    })
+    target = "/MediaTemp/八仙！ (2026) {tmdb-1633056}"
+    task = {"media_kind": "movie", "season": None, "episode": None,
+            "subscription_id": "eight-immortals"}
+    transfer = {"target_dir": target}
+    strangers = [
+        {"id": "1", "name": "遮天.2023.S01E179.mp4", "size": 900,
+         "path": f"{target}/遮天.2023.S01E179.mp4"},
+        {"id": "2", "name": "一念永恆.2020.S01E174.mp4", "size": 800,
+         "path": f"{target}/一念永恆.2020.S01E174.mp4"},
+    ]
+    assert engine._select_discovered_file(task, strangers, transfer) is None
+
+    # 片名写在文件名上的那个仍然照收。
+    mine = {"id": "3", "name": "八仙！.2026.2160p.mp4", "size": 10,
+            "path": f"{target}/八仙！.2026.2160p.mp4"}
+    assert engine._select_discovered_file(task, [*strangers, mine], transfer) is mine
+
+    # 分享自带的目录名是别人写的，作数。
+    inner = {"id": "4", "name": "movie.mp4", "size": 10,
+             "path": f"{target}/八仙！ 2026 4K/movie.mp4"}
+    assert engine._select_discovered_file(task, [inner], transfer) is inner
+
+    # 只有一个视频的老兜底不受影响：分享把文件名洗成 1080P.mp4 是常态。
+    lone = {"id": "5", "name": "1080P.mp4", "size": 10, "path": f"{target}/1080P.mp4"}
+    assert engine._select_discovered_file(task, [lone], transfer) is lone
+
+
+def _unmatched_pack(engine, subscription, files, target="/MediaTemp/一念永恒"):
+    """把一条任务摆到「转存回来一个文件也对不上」的失败上。"""
+
+    task = _transferring_task(engine, subscription)
+    transfer = engine.store.find_or_create_transfer(
+        task["id"], "https://115cdn.com/s/eternal", "drive-1", target,
+    )
+    engine.store.update_transfer(transfer["id"], discovered_files=files)
+    engine._fail_unmatched_transfer(
+        engine.store.get_task(task["id"]),
+        engine.store.get_transfer(transfer["id"]),
+        "转存",
+    )
+    return engine.store.get_task(task["id"]), transfer
+
+
+def test_an_unmatched_pack_offers_two_ways_out(tmp_path):
+    """对不上时给两条出路：重试换个源，或者由人指认包里的文件。
+
+    重收同一份包收到的还是同样几个文件，所以重试要回到换源；而人往往看一眼
+    文件名就知道哪个是这一集，指认比换源快得多。
+    """
+
+    _, engine = engine_for(tmp_path)
+    files = [
+        {"id": "f1", "name": "一念永恒.S03E01.mkv", "size": 300,
+         "path": "/MediaTemp/一念永恒/一念永恒.S03E01.mkv"},
+        {"id": "f2", "name": "一念永恒.S03E02.mkv", "size": 900,
+         "path": "/MediaTemp/一念永恒/一念永恒.S03E02.mkv"},
+        {"id": "f3", "name": "说明.txt", "size": 10,
+         "path": "/MediaTemp/一念永恒/说明.txt"},
+    ]
+    failed, _ = _unmatched_pack(engine, _eternal_moment(engine, "two-ways"), files)
+
+    assert failed["failure_code"] == "file_not_matched"
+    assert "指认" in failed["failure_detail"]
+    # 重试是第一条出路，落点是换源，不是把同一份包再收一遍。
+    assert engine.store.retry(failed["id"])["state"] == TaskState.PENDING_SEARCH.value
+
+
+def test_only_the_videos_of_this_very_receive_can_be_pointed_at(tmp_path):
+    """给人挑的清单只有这一单转存回来的视频，大的排前面。"""
+
+    _, engine = engine_for(tmp_path)
+    files = [
+        {"id": "f1", "name": "一念永恒.S03E01.mkv", "size": 300,
+         "path": "/MediaTemp/一念永恒/一念永恒.S03E01.mkv"},
+        {"id": "f2", "name": "一念永恒.S03E02.mkv", "size": 900,
+         "path": "/MediaTemp/一念永恒/一念永恒.S03E02.mkv"},
+        {"id": "f3", "name": "说明.txt", "size": 10,
+         "path": "/MediaTemp/一念永恒/说明.txt"},
+    ]
+    failed, _ = _unmatched_pack(engine, _eternal_moment(engine, "pick-list"), files)
+
+    listed = engine.unmatched_transfer_files(failed["id"])
+    assert [item["fileId"] for item in listed] == ["f2", "f1"]
+    assert [item["name"] for item in listed] == [
+        "一念永恒.S03E02.mkv", "一念永恒.S03E01.mkv",
+    ]
+
+
+def test_pointing_at_a_file_sends_the_episode_on_to_organizing(tmp_path):
+    """人指认之后从整理接着走，命名仍按任务的季集，不看原文件名。"""
+
+    _, engine = engine_for(tmp_path)
+    files = [
+        {"id": "f1", "name": "一念永恒.S03E01.mkv", "size": 300, "pickcode": "pc-1",
+         "path": "/MediaTemp/一念永恒/一念永恒.S03E01.mkv"},
+        {"id": "f2", "name": "一念永恒.S03E02.mkv", "size": 900, "pickcode": "pc-2",
+         "path": "/MediaTemp/一念永恒/一念永恒.S03E02.mkv"},
+    ]
+    failed, _ = _unmatched_pack(engine, _eternal_moment(engine, "confirmed"), files)
+
+    task = engine.confirm_transfer_file(failed["id"], "f1")
+
+    assert task["state"] == TaskState.PENDING_ORGANIZE.value
+    assert task["cloud_file_id"] == "f1"
+    assert task["cloud_path"] == "/MediaTemp/一念永恒/一念永恒.S03E01.mkv"
+    assert task["pickcode"] == "pc-1"
+    # 失败痕迹要一起收干净，否则界面上还挂着「等待重试」。
+    assert task["failure_code"] is None
+    assert task["failure_detail"] is None
+    assert int(task["attempt_count"] or 0) == 0
+
+
+def test_a_file_from_somewhere_else_cannot_be_pointed_at(tmp_path):
+    """指认是这次转存回来的文件里挑一个，不是随便填个 ID 就放行。"""
+
+    _, engine = engine_for(tmp_path)
+    files = [
+        {"id": "f1", "name": "一念永恒.S03E01.mkv", "size": 300,
+         "path": "/MediaTemp/一念永恒/一念永恒.S03E01.mkv"},
+        {"id": "f2", "name": "一念永恒.S03E02.mkv", "size": 900,
+         "path": "/MediaTemp/一念永恒/一念永恒.S03E02.mkv"},
+        {"id": "f3", "name": "说明.txt", "size": 10,
+         "path": "/MediaTemp/一念永恒/说明.txt"},
+    ]
+    subscription = _eternal_moment(engine, "outsider")
+    failed, _ = _unmatched_pack(engine, subscription, files)
+
+    with pytest.raises(ValueError):
+        engine.confirm_transfer_file(failed["id"], "别处的文件")
+    # 非视频也不行——指认的是「哪一个是这一集」，不是「随便收哪个文件」。
+    with pytest.raises(ValueError):
+        engine.confirm_transfer_file(failed["id"], "f3")
+
+    # 没被拦下的任务本来就不需要指认。
+    healthy = _transferring_task(engine, subscription, episode=2)
+    with pytest.raises(ValueError):
+        engine.confirm_transfer_file(healthy["id"], "f1")
+
+
+def _applied_alias(engine, tmdb_id=907, publisher_season=3, offset=106, span=59):
+    """一条已经生效的对照：发布组第 3 季 = TMDB 第 1 季第 107 集起。"""
+
+    return engine.season_aliases.record(tmdb_id, publisher_season, {
+        "candidate": AliasCandidate.plain(1, offset, span, "剧集组第 3 段「质子篇」"),
+        "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
+    })
+
+
+def test_a_file_named_the_publisher_way_is_claimed_by_the_tmdb_task(tmp_path):
+    """任务要 TMDB 的 S01E107，包里写的是 ``一念永恒.S03E01.mkv``。
+
+    对照应用之后，任务的坐标反着翻一次就认得出它——这一步不做的话，转存回来
+    的文件永远对不上，任务卡在「未找到匹配文件」。
+    """
+
+    _, engine = engine_for(tmp_path)
+    subscription = _eternal_moment(engine, "alias-claim")
+    task = _transferring_task(engine, subscription, season=1, episode=107)
+    item = {
+        "id": "f1", "name": "一念永恒.S03E01.1080p.mkv",
+        "path": "/incoming/一念永恒.S03E01.1080p.mkv", "size": 10,
+    }
+
+    # 没有对照时它不是这一集：S03E01 和 S01E107 是两个坐标。
+    assert engine._select_discovered_file(task, [item]) is None
+
+    _applied_alias(engine)
+    assert engine._select_discovered_file(task, [item]) is item
+
+
+def test_a_pack_the_alias_explains_is_not_reported_as_the_wrong_season(tmp_path):
+    """包里是第 3 季、任务要第 1 季，对照说得通就不是错季。
+
+    不挡这一道的话，一份好资源会被「更正」成第 3 季写回资源库——那是把对的
+    改坏。
+    """
+
+    _, engine = engine_for(tmp_path)
+    subscription = _eternal_moment(engine, "alias-observed")
+    task = _transferring_task(engine, subscription, season=1, episode=107)
+    files = _wrong_season_pack(count=16, season=3)
+
+    # 判据本身照旧认出「包里是第 3 季」。
+    assert engine._observed_season_pack(task, files) == (3, list(range(1, 17)))
+    # 但对照解释得了这件事，就不往资源库里写更正。
+    _applied_alias(engine)
+    assert engine._observed_wrong_season(task, files) is None
+
+
+def test_a_pack_that_simply_lacks_this_episode_is_not_the_wrong_season(tmp_path):
+    """包里是第 3 季第 1–16 集，任务要第 140 集——季号说得通，只是没装到。
+
+    这一道问的是「资源方第 3 季这个**季号**对本剧算不算说得通」，不是「包里有
+    没有我要的那一集」。所以它反着翻，不像转存前那道闸那样正向。要是改成逐集
+    正向翻，这个包会被判成错季，「第 3 季」写回一条本来正确的资源——就是上面
+    那条测试要防的事，只是换了个入口。这一条把那个入口也堵上。
+    """
+
+    _, engine = engine_for(tmp_path)
+    subscription = _eternal_moment(engine, "alias-partial")
+    task = _transferring_task(engine, subscription, season=1, episode=140)
+    files = _wrong_season_pack(count=16, season=3)
+
+    _applied_alias(engine)
+    # 第 140 集是发布组的 S03E34，这个包里没有——可这不代表它是错季。
+    assert engine._observed_wrong_season(task, files) is None
+
+
+def test_the_other_show_in_the_title_does_not_make_this_season_a_guess(tmp_path):
+    """``一念永恒S03E59+遮天119``：遮天没写季号，一念永恒那段写着 S03。
+
+    资源那一列 ``season_guessed`` 按段取或，说的是「这条标题里有没有哪一段的
+    季号是造出来的」。闸问的是另一件事——「我要转的这一段可不可信」。生产上
+    2026-09-08 拿整条的答案回答，对着一个白纸黑字的 S03 举了闸，任务停在了
+    转存前。
+    """
+
+    conn, engine, subscription = _guessed_season_setup(tmp_path)
+    task, _ = engine.store.create_task(subscription, 1, 165)
+
+    def guessed_here(title):
+        candidate = dict(_guessed_candidate(conn), title=title)
+        return engine._season_is_guessed_here(
+            engine.store.get_task(task["id"]), candidate,
+        )
+
+    # 本剧那一段写了季号——不举闸，别人那半句不算数。
+    assert not guessed_here("名称: 一念永恒S03E59+遮天119")
+    # 本剧那一段没写季号——照旧举闸。
+    assert guessed_here("一念永恒 更新至59集")
+    # 认不出哪一段是本剧，就退回整条的答案：多读一页文件名比默认可信便宜。
+    assert guessed_here("遮天119+完美世界E284")
+    assert guessed_here("")
+
+
+def test_a_candidate_whose_season_was_written_down_is_never_read_again(tmp_path):
+    """整条标题都没有可疑季号时，闸连问都不问——不该多打一次 115。"""
+
+    conn, engine, subscription = _guessed_season_setup(tmp_path)
+    task, _ = engine.store.create_task(subscription, 1, 165)
+    candidate = dict(_guessed_candidate(conn), season_guessed=0,
+                     title="名称: 一念永恒S03E59")
+    assert not engine._season_is_guessed_here(
+        engine.store.get_task(task["id"]), candidate,
+    )
+
+
+def test_a_task_the_gate_stopped_can_still_be_retried(tmp_path):
+    """闸停下的任务，人点重试必须真的能重试。
+
+    生产上 2026-09-08：恢复态写的是「待选源」，可 ``TRANSITIONS[FAILED]`` 里
+    没有它——``fail`` 写进去的时候不响，等到人点重试才抛 ``ValueError``，任务
+    就此卡死在失败那一格，界面上按什么都没用。
+    """
+
+    conn, engine, subscription = _guessed_season_setup(tmp_path)
+    task, _ = engine.store.create_task(subscription, 1, 7)
+
+    assert not _reads_right(engine, conn, task, ["一念永恒 第7集.mkv"])
+    stopped = engine.store.get_task(task["id"])
+    assert stopped["state"] == TaskState.FAILED.value
+    assert stopped["failure_code"] == "season_unknown"
+
+    resumed = engine.store.retry(task["id"])
+    assert resumed["state"] == TaskState.PENDING_SEARCH.value
+
+
+def test_a_resume_state_failed_cannot_reach_is_refused_on_the_spot(tmp_path):
+    """恢复态从「失败」到不了的地方，写的时候就该被拦住。
+
+    不拦的话，``ValueError`` 会推迟到人点重试的那一刻，落在一个已经恢复不了的
+    任务上——写错的人早就走了，收到报错的是用户。
+    """
+
+    conn, engine, subscription = _guessed_season_setup(tmp_path)
+    task, _ = engine.store.create_task(subscription, 1, 7)
+    with pytest.raises(ValueError, match="failed 恢复不到 awaiting_selection"):
+        engine.store.fail(
+            task["id"], "transfer", "season_unknown", "读不出季号",
+            True, TaskState.AWAITING_SELECTION,
+        )
+    # 拦住之后任务原地没动，没有被写成一个恢复不了的失败。
+    assert engine.store.get_task(task["id"])["state"] != TaskState.FAILED.value
+
+
+def test_a_dead_share_hands_the_task_back_to_search_not_to_a_person(tmp_path):
+    """所选分享被判失效、手上还有别的候选——回检索重挑，不是停在待选源。
+
+    「待转存 → 待选源」这条边 ``TRANSITIONS`` 根本不认，原来那句 ``transition``
+    一走到就抛 ``ValueError``：一条明明还有别的源可用的任务，会卡死在 worker
+    里，谁也救不回来。而排名早就排出了第二名，也没有请人再挑一次的道理——
+    「115 拒收这个分享」那条路上早就是这么处理的。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("dead-link-alternatives")
+    engine.subscription_repo.add(subscription)
+    for index in (1, 2):
+        engine.resources.ingest(
+            "pansou", f"测试电影 Test Movie 2026 1080p 第{index}版",
+            f"https://115.com/s/dead-link-{index}",
+            source_key=f"pipeline:dead-link-{index}", source_name="PanSou",
+        )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    asyncio.run(engine._search(task))
+    assert len(engine.store.candidates(task["id"], internal=True)) == 2
+    doomed = engine.store.selected_candidate(task["id"])
+    engine.store.cache_link_health([{
+        "url": doomed["transfer_url"], "state": "bad",
+        "summary": "分享已失效",
+        "expires_at": iso(utcnow() + timedelta(hours=1)),
+    }])
+
+    asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
+
+    parked = engine.store.get_task(task["id"])
+    assert parked["state"] == TaskState.PENDING_SEARCH.value
+    assert parked["selected_candidate_id"] is None
+    assert engine.store.last_event_detail(task["id"]) == (
+        "所选分享链接已失效，另有候选，重新检索换一条"
+    )
+    # 判死的那条不会再被端上来，所以下一轮检索选的是另一条——不需要任何人点击。
+    asyncio.run(engine._search(parked))
+    picked = engine.store.selected_candidate(task["id"])
+    assert picked is not None and picked["url"] != doomed["url"]
+    assert engine.store.get_task(task["id"])["state"] == TaskState.PENDING_TRANSFER.value
+    conn.close()
+
+
+def test_a_link_verdict_stops_hiding_the_share_once_it_expires(tmp_path):
+    """判死是有期限的：判定一过期，这条分享就回到排名里。
+
+    ``select_candidate`` 拒收已判失效的分享，所以排名先把它滤掉；但滤的依据是
+    一次会过期的检测结论，不是「永久失效」那份名单——后者要 PanSou 和 115 都
+    说话才算。混为一谈，就会因为一次模糊的检测把唯一的源永久埋掉。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("dead-link-expiry")
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou", "测试电影 Test Movie 2026 1080p",
+        "https://115.com/s/expiring-verdict",
+        source_key="pipeline:expiring-verdict", source_name="PanSou",
+    )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+
+    engine.store.cache_link_health([{
+        "url": "https://115.com/s/expiring-verdict", "state": "bad",
+        "summary": "分享已失效",
+        "expires_at": iso(utcnow() + timedelta(hours=1)),
+    }])
+    assert engine._local_catalog_candidates(task, subscription) == []
+
+    engine.store.cache_link_health([{
+        "url": "https://115.com/s/expiring-verdict", "state": "bad",
+        "summary": "分享已失效",
+        "expires_at": iso(utcnow() - timedelta(seconds=1)),
+    }])
+    assert len(engine._local_catalog_candidates(task, subscription)) == 1
+    conn.close()
+
+
+def test_a_wait_caused_by_a_dead_link_does_not_claim_the_catalog_is_empty(tmp_path):
+    """候选一条不剩，得说清是哪种「不剩」。
+
+    「资源库暂无」和「有，只是链接刚被判失效」是两种处境：前者要人去补资源，
+    后者什么都不用做——判定会过期，到时自己再试。混成一句话，人会去找一份
+    其实早就躺在库里的资源。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("dead-link-wording")
+    engine.subscription_repo.add(subscription)
+    engine.resources.ingest(
+        "pansou", "测试电影 Test Movie 2026 1080p",
+        "https://115.com/s/wording-verdict",
+        source_key="pipeline:wording-verdict", source_name="PanSou",
+    )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    engine.store.cache_link_health([{
+        "url": "https://115.com/s/wording-verdict", "state": "bad",
+        "summary": "分享已失效",
+        "expires_at": iso(utcnow() + timedelta(hours=1)),
+    }])
+
+    asyncio.run(engine._search(task))
+
+    parked = engine.store.get_task(task["id"])
+    # 不是「等待资源」：那一格醒来要等新资源绑上来，而这里等的是判定自己过期。
+    assert parked["state"] == TaskState.PENDING_SEARCH.value
+    detail = engine.store.last_event_detail(task["id"])
+    assert detail != engine._NO_LOCAL_RESOURCE
+    assert "1 条能对上的资源" in detail and "链接刚被判定失效" in detail
+    # 闹钟定在判定过期那一刻，不用等任何人、任何新资源。
+    assert parse_iso(parked["next_run_at"]) == parse_iso(
+        engine.store.active_link_health("https://115.com/s/wording-verdict")["expires_at"]
+    )
+
+    # 判定一过期，这条资源回到排名里，话也跟着变回「选中了」。
+    engine.store.cache_link_health([{
+        "url": "https://115.com/s/wording-verdict", "state": "bad",
+        "summary": "分享已失效",
+        "expires_at": iso(utcnow() - timedelta(seconds=1)),
+    }])
+    asyncio.run(engine._search(engine.store.get_task(task["id"])))
+    assert engine.store.get_task(task["id"])["state"] == TaskState.PENDING_TRANSFER.value
+    conn.close()
+
+
+def test_an_empty_catalog_still_says_the_catalog_is_empty(tmp_path):
+    """库里是真没有的时候，别顺嘴说成「链接失效」。"""
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("empty-catalog-wording")
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription, 0, 0)
+
+    asyncio.run(engine._search(task))
+
+    assert engine.store.get_task(task["id"])["state"] == TaskState.WAITING_RESOURCE.value
+    assert engine.store.last_event_detail(task["id"]) == engine._NO_LOCAL_RESOURCE
+    conn.close()
+
+
+def test_candidates_dying_one_after_another_still_come_to_rest(tmp_path):
+    """候选一条条被判死，任务也要停得下来。
+
+    换源是靠「回检索重挑」实现的，而检索每绕一圈都会把刚判死的那条滤掉——所以
+    每一圈至少少一条候选，绕不成死循环。这一条守的就是那个「至少」：候选耗尽
+    时任务落在待搜索上、闹钟定在判定过期那一刻，而不是接着转。
+    """
+
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription("candidates-dying")
+    engine.subscription_repo.add(subscription)
+    for index in (1, 2):
+        engine.resources.ingest(
+            "pansou", f"测试电影 Test Movie 2026 1080p 第{index}版",
+            f"https://115.com/s/dying-{index}",
+            source_key=f"pipeline:dying-{index}", source_name="PanSou",
+        )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    asyncio.run(engine._search(task))
+
+    tried = []
+    settled = False
+    for _ in range(12):
+        current = engine.store.get_task(task["id"])
+        if current["state"] == TaskState.PENDING_TRANSFER.value:
+            picked = engine.store.selected_candidate(task["id"])
+            tried.append(picked["url"])
+            # 每一条刚被选中就判死，逼它一路换下去。
+            engine.store.cache_link_health([{
+                "url": picked["transfer_url"], "state": "bad",
+                "summary": "分享已失效",
+                "expires_at": iso(utcnow() + timedelta(hours=1)),
+            }])
+            asyncio.run(engine._submit_transfer(current))
+            continue
+        assert current["state"] == TaskState.PENDING_SEARCH.value
+        run_at = parse_iso(current["next_run_at"])
+        if run_at is not None and run_at > utcnow():
+            settled = True
+            break
+        asyncio.run(engine._search(current))
+
+    assert settled, "两条候选都判死之后没有停下来"
+    # 每条只试一次：滤掉的那条不会被重新选回来。
+    assert sorted(tried) == [
+        "https://115.com/s/dying-1", "https://115.com/s/dying-2",
+    ]
+    conn.close()
+
+
+def batch_subscription(identifier="batch-sub"):
+    return {
+        "id": identifier,
+        "title": "凡人修仙传",
+        "original_title": "",
+        "tmdb_id": 106449,
+        "season": 1,
+        "kind": "tv",
+        "enabled": True,
+        "start_episode": 1,
+        "category": "动漫",
+        "aliases": "",
+        "first_air_date": "2020-07-25",
+    }
+
+
+def organize_drive(landed=None, incoming=None, moves_that_land=None):
+    """一个会记账的 115 替身：谁被改了名，move 一次收到了哪几个文件。
+
+    ``moves_that_land`` 让批量 move「只搬走一部分」——115 的批量语义没法在不发
+    写请求的前提下证实，没搬到位这条路必须能测。
+    """
+
+    library = list(landed or [])
+    temp = list(incoming or [])
+    calls = {"renames": [], "batches": [], "singles": [], "deletes": []}
+
+    def arrive(fid):
+        library.append(CloudFile(fid, f"{fid}.bin", f"/Media/{fid}.bin", 1, False))
+
+    async def rename_file(fid, name):
+        calls["renames"].append((fid, name))
+
+    async def move_file_ids(fids, cid):
+        fids = list(fids)
+        calls["batches"].append((fids, cid))
+        for fid in fids if moves_that_land is None else moves_that_land(fids):
+            arrive(fid)
+
+    async def move_file_id(fid, cid):
+        calls["singles"].append((fid, cid))
+        arrive(fid)
+
+    async def delete_file_id(fid, cid=None):
+        calls["deletes"].append(fid)
+        library[:] = [item for item in library if item.id != fid]
+
+    drive = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="target-cid"),
+        get_dir_id=AsyncMock(return_value="target-cid"),
+        list=AsyncMock(side_effect=lambda path, strict=False: (
+            list(temp) if str(path).startswith("/incoming") else list(library)
+        )),
+        delete_file_id=delete_file_id,
+        rename_file=rename_file,
+        move_file_id=move_file_id,
+        move_file_ids=move_file_ids,
+        invalidate_directory_cache=lambda _cid: None,
+    )
+    return drive, calls
+
+
+def organize_batch(tmp_path, monkeypatch, episodes=3, **drive_options):
+    conn, engine = engine_for(tmp_path)
+    subscription = batch_subscription()
+    engine.subscription_repo.add(subscription)
+    names = {
+        f"file-{episode}": f"凡人修仙传.S01E{episode:02d}.2160p.mkv"
+        for episode in range(1, episodes + 1)
+    }
+    drive, calls = organize_drive(
+        incoming=[
+            # 转存件的体积，去重比较要用；任务行上不带这个字段，只能回盘里读。
+            CloudFile(fid, name, f"/incoming/{name}", 5_000, False)
+            for fid, name in names.items()
+        ],
+        **drive_options,
+    )
+    monkeypatch.setattr(
+        engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, drive)
+    )
+    tasks = []
+    for episode in range(1, episodes + 1):
+        task, _ = engine.store.create_task(subscription, 1, episode)
+        tasks.append(engine.store.set_fields(
+            task["id"],
+            state=TaskState.PENDING_ORGANIZE.value,
+            cloud_drive_id="drive",
+            cloud_file_id=f"file-{episode}",
+            cloud_path=f"/incoming/{names[f'file-{episode}']}",
+        ))
+    return engine, tasks, drive, calls
+
+
+def test_a_whole_season_shares_one_move_and_still_gets_renamed_one_by_one(
+    tmp_path, monkeypatch
+):
+    """一集一次 move 是整理阶段最贵的一笔：写请求之间要隔 3 秒。
+
+    157 集的整季包光是搬运就 8 分钟。改名合并不了（``files/edit`` 一次只收一个
+    文件），搬运可以——同一个目标目录的一批文件一次 ``files/move`` 就够。
+    """
+
+    engine, tasks, _drive, calls = organize_batch(tmp_path, monkeypatch, episodes=3)
+
+    asyncio.run(engine._organize(tasks[0]))
+
+    assert len(calls["batches"]) == 1
+    assert calls["batches"][0] == (["file-1", "file-2", "file-3"], "target-cid")
+    assert calls["singles"] == []
+    assert len(calls["renames"]) == 3
+    for task in tasks:
+        settled = engine.store.get_task(task["id"])
+        assert settled["state"] == TaskState.PENDING_STRM.value
+        assert settled["cloud_path"].startswith(
+            "/Media/动漫/凡人修仙传 (2020) {tmdb-106449}/Season 1/"
+        )
+
+
+def test_files_the_batch_move_left_behind_are_moved_one_at_a_time(tmp_path, monkeypatch):
+    """115 的批量语义我没法在不发一次写请求的前提下证实。
+
+    所以批量 move 之后要列一次目标目录核对，没到位的逐个补——猜错了会自愈，
+    而不是悄悄把文件丢在临时目录里。
+    """
+
+    engine, tasks, _drive, calls = organize_batch(
+        tmp_path, monkeypatch, episodes=3,
+        moves_that_land=lambda fids: fids[:1],
+    )
+
+    asyncio.run(engine._organize(tasks[0]))
+
+    assert len(calls["batches"]) == 1
+    assert calls["singles"] == [("file-2", "target-cid"), ("file-3", "target-cid")]
+    for task in tasks:
+        assert engine.store.get_task(task["id"])["state"] == TaskState.PENDING_STRM.value
+
+
+def test_a_dedupe_loser_inside_a_batch_costs_only_its_own_task(tmp_path, monkeypatch):
+    """去重判负的那条不参与搬运——它的文件已经进回收站了。
+
+    整批一起搬的时候这条最容易被搞错：把一个已经删掉的 id 塞进 move，
+    整次请求都可能被 115 打回。
+    """
+
+    incumbent = CloudFile(
+        "library-2", "凡人修仙传.2020.S01E02.第2集.2160p.mkv",
+        "/Media/动漫/凡人修仙传 (2020) {tmdb-106449}/Season 1/"
+        "凡人修仙传.2020.S01E02.第2集.2160p.mkv",
+        9_000, False, pickcode="pc-old",
+    )
+    engine, tasks, _drive, calls = organize_batch(
+        tmp_path, monkeypatch, episodes=3, landed=[incumbent],
+    )
+    # 体积比不过媒体库里那一份：留原文件，删本次转存件。
+    engine.config.organizeDedupeRule = "size"
+
+    asyncio.run(engine._organize(tasks[0]))
+
+    assert calls["batches"] == [(["file-1", "file-3"], "target-cid")]
+    assert calls["deletes"] == ["file-2"]
+    loser = engine.store.get_task(tasks[1]["id"])
+    assert loser["state"] == TaskState.PENDING_STRM.value
+    # 后面几步得指着留下来的那个文件，不是刚被删掉的那个。
+    assert loser["cloud_file_id"] == "library-2"
+    for task in (tasks[0], tasks[2]):
+        assert engine.store.get_task(task["id"])["state"] == TaskState.PENDING_STRM.value
+
+
+def test_a_rename_that_never_got_moved_is_not_renamed_again(tmp_path, monkeypatch):
+    """攒批把「改完名」和「搬过去」之间的空档拉开了。
+
+    任务的 ``cloud_path`` 得跟着文件走，否则中途崩一次，重跑时手里的旧名字
+    对不上盘里的文件——改名会白发一次，去重比较也会拿错名字去打分。
+    """
+
+    engine, tasks, drive, calls = organize_batch(tmp_path, monkeypatch, episodes=2)
+    original = [task["cloud_path"] for task in tasks]
+
+    async def move_died(_fids, _cid):
+        raise RuntimeError("115 断在这里了")
+
+    drive.move_file_ids = move_died
+    with pytest.raises(RuntimeError):
+        asyncio.run(engine._organize(tasks[0]))
+
+    renamed = [engine.store.get_task(task["id"])["cloud_path"] for task in tasks]
+    assert all(path.startswith("/incoming/") for path in renamed)
+    assert renamed != original
+    assert len(calls["renames"]) == 2
+
+    # 进程崩了：启动恢复把 organizing 拨回 pending_organize，然后重跑。
+    for task in tasks:
+        current = engine.store.get_task(task["id"])
+        if current["state"] == TaskState.ORGANIZING.value:
+            engine.store.transition(
+                task["id"], TaskState.PENDING_ORGANIZE, "organize", "恢复",
+            )
+    drive.move_file_ids = organize_drive()[0].move_file_ids
+    calls["renames"].clear()
+    asyncio.run(engine._organize(engine.store.get_task(tasks[0]["id"])))
+
+    assert calls["renames"] == []
+
+
+def test_a_lone_task_organizes_exactly_the_way_it_did_before(tmp_path, monkeypatch):
+    """只有一条任务时不该走批量那条路——回归保护。"""
+
+    engine, tasks, _drive, calls = organize_batch(tmp_path, monkeypatch, episodes=1)
+
+    asyncio.run(engine._organize(tasks[0]))
+
+    assert calls["batches"] == []
+    assert calls["singles"] == [("file-1", "target-cid")]
+    assert engine.store.get_task(tasks[0]["id"])["state"] == TaskState.PENDING_STRM.value
+
+
+def test_siblings_pulled_into_a_batch_that_dies_go_back_to_the_queue(
+    tmp_path, monkeypatch
+):
+    """认领了就得还回去。
+
+    兄弟任务是被这一轮租走的，不是 worker 自己那条——出错时 worker 循环
+    管不到它们，卡在 organizing 就得等下次重启才动得了。
+    """
+
+    engine, tasks, drive, _calls = organize_batch(tmp_path, monkeypatch, episodes=3)
+
+    async def rename_died(_fid, _name):
+        raise RuntimeError("改名断了")
+
+    drive.rename_file = rename_died
+    with pytest.raises(RuntimeError):
+        asyncio.run(engine._organize(tasks[0]))
+
+    for task in tasks[1:]:
+        settled = engine.store.get_task(task["id"])
+        assert settled["state"] == TaskState.PENDING_ORGANIZE.value
+        assert settled["lease_until"] is None
+
+
+def test_resource_classification_is_timed_as_one_synchronous_block(tmp_path, monkeypatch):
+    """资源分类是一整段同步代码，得让采样看得见它。
+
+    生产上每个 telegram_sync 作业收尾时都无条件跑一遍这个函数，一轮三次；
+    同期 loop.lag 涨 1.5-1.8 秒，而整条 Telegram 取数路径一轮只烧 0.2 秒
+    CPU——凑不出那个数，剩下的账在这里。它是 ``def`` 不是 ``async def``，
+    函数体里不可能有 await，所以墙上时间就等于它按住事件循环的时间。
+    """
+    conn, engine = engine_for(tmp_path)
+    for index, title in enumerate(("将夜", "遮天"), start=1):
+        engine.subscription_repo.add({
+            "id": f"classify-timing-{index}", "title": title, "original_title": title,
+            "tmdb_id": 282130 + index, "season": 1, "kind": "tv", "enabled": True,
+            "start_episode": 1, "category": "剧集", "aliases": "",
+        })
+
+    monkeypatch.setattr(TIMINGS, "enabled", True)
+    before = TIMINGS.counters()
+    engine.classify_collected_resources()
+    counted = {
+        name: after_count - before.get(name, (0, 0.0))[0]
+        for name, (after_count, _total) in TIMINGS.counters().items()
+    }
+
+    # 整段一次，同族名单一次。
+    assert counted["pipeline.classify"] == 1
+    assert counted["classify.siblings"] == 1
+    # 里面两段按订阅数走：不带 query 时一个都不筛，全部订阅每轮都要过一遍。
+    # 这正是它贵的原因，采样得能看出「贵在按订阅数摊开」。
+    assert counted["classify.match"] == 2
+    assert counted["classify.seasons"] == 2
+    conn.close()

@@ -3,7 +3,7 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 from croniter import croniter
 
 from app.domain import (
@@ -12,22 +12,32 @@ from app.domain import (
     MissingEpisodeCalculator,
     TaskState,
     download_link_size,
+    extract_resource_references,
+    link_captions,
+    normalize_share_url,
     normalize_title,
+    observed_season_from_files,
+    parse_download_link_structure,
+    parse_resource_structure,
     resource_access_code,
     resource_share_hash,
     resource_url_hash,
     resource_url_with_access,
     series_ended,
+    transfer_label,
     transfer_type_for_url,
 )
+from app.api_utils import TMDB_POSTER_BASE_URL, tmdb_poster_path
 from app.config import CredentialStore
 from app.pipeline_store import PipelineStore, SnapshotStore, iso, utcnow
-from app.profiling import aspan
+from app.profiling import aspan, span
 from app.resource_catalog import PERMANENT_SHARE_CODES, ResourceCatalog
+from app.services.notify import format_ingest_batch, season_line
 from app.services.pansou import PansouSearchEngine, PansouSearchError
 from app.services.library_sync import EmbyLibrarySyncService
 from app.services.organizer import (
     AutoOrganizer,
+    MediaNaming,
     VIDEO_EXTENSIONS,
     decision_lines,
     identity_title,
@@ -39,26 +49,52 @@ from app.services.pan115 import (
     Pan115DirectoryError,
 )
 from app.services.pan115_guard import Pan115CircuitOpenError, Pan115CredentialError
+from app.services.season_alias import (
+    SeasonAliasStore, SiblingStore, translate, untranslate,
+)
+from app.services.share_pick import coverage_from_names, names_work
 from app.services.strm import atomic_write_text, build_strm_url
+from app.services.telegram_source import INCREMENTAL_SYNC_INTERVAL
 
 
 logger = logging.getLogger("pipeline")
 
-# Confirmation polls once a minute.  Probe for an unnumbered Emby item twice
-# inside the 20-minute budget, then sync on the following poll so the repaired
-# item reaches the snapshot the poll after that.  Two probes keep a burst of
-# new episodes from turning into a refresh storm.
-_EMBY_STUB_REPAIR_ATTEMPTS = frozenset({3, 11})
+# 确认走「直接问 Emby 那一季」，读不到才回落到快照。正式环境量过：STRM 写下去
+# 2.2 秒 Emby 就报出了那一集，而任务等了 241.4 秒才确认——因为确认只读本地快照，
+# 快照又只有 sync_all 才刷新，而 sync_all 只在第 4、12 轮跑。240 秒是结构性下限，
+# 不是 Emby 慢。直查一季是 1 次请求 / 24ms，sync_all 是 74 次 / 1.4s。
+#
+# 回落仍留在第 4、12 轮：电影没有季，全新剧集的快照里还没有 season_item_id，
+# 这两种情况直查无从下手。
 _EMBY_STUB_SYNC_ATTEMPTS = frozenset({4, 12})
+# 直查没找到自己那个文件，多半是合并后的那次扫描早于 STRM 落盘。补发一次扫描，
+# 它自己也是合并的，所以一批里只会真发一次。
+_EMBY_RESCAN_ATTEMPTS = frozenset({2, 6})
+# 同一季的列表在这个窗口内共用一次请求：整季转存的 16 集因此只问 Emby 一次。
+_EMBY_PROBE_CACHE_SECONDS = 10.0
+# Emby 首次报出新文件只要两三秒，60 秒的首轮纯属空等。
+_EMBY_FIRST_POLL_SECONDS = 15
+_EMBY_POLL_SECONDS = 60
+# 残件的 FullRefresh 几秒就回来，不必等满一轮。
+_EMBY_REPAIR_POLL_SECONDS = 15
+_EMBY_MAX_ATTEMPTS = 20
 
 TRANSFER_CONFIRMATION_GRACE_SECONDS = 15 * 60
 TRANSFER_CONFIRMATION_DEADLINE_SECONDS = 90 * 60
 TRANSFER_UNCONFIRMED_MAX_CHECKS = 3
 TRANSFER_UNCONFIRMED_WINDOW_SECONDS = 10 * 60
 # Backstop for a provider that keeps answering "pending" forever.  The
-# confirmation loop re-checks every 120 seconds, so this bounds a single
-# transfer to roughly the same wall clock as the deadline above.
+# confirmation loop re-checks every 120 seconds while it is still waiting for
+# files to appear, so this bounds a single transfer to roughly the same wall
+# clock as the deadline above.
 TRANSFER_RECEIVE_MAX_CHECKS = 45
+# 转存确认有两种节奏。文件还没出现时慢一点没关系：115 在后台写，催也催不快,
+# 而这一段要一直跑到 deadline，间隔短了只是白发请求。文件一出现，剩下的就只
+# 是「确认它不再变」——这几轮是实打实压在「这一集什么时候能看」上的，所以收
+# 紧到 30 秒。列目录走 Pan115RequestCoordinator，后台读的最小间隔是 1 秒，30
+# 秒一轮远在预算内。
+TRANSFER_DISCOVERY_POLL_SECONDS = 120
+TRANSFER_STABILITY_POLL_SECONDS = 30
 
 
 def parse_iso(value: Optional[str]) -> Optional[datetime]:
@@ -86,6 +122,17 @@ def next_local_cron(cron_expression: str, now: Optional[datetime] = None) -> dat
 AUTOMATIC_PREWARM_REASONS = {"emby_new_missing", "subscription_initial"}
 
 
+class TempSnapshot(NamedTuple):
+    """一次临时目录巡查的结果。
+
+    ``truncated`` 是这个类型存在的全部理由：目录展开有上限，走到上限就停，
+    而停下来和「这个包里就这些文件」在返回值上原本一模一样。
+    """
+
+    files: List[Dict[str, Any]]
+    truncated: bool
+
+
 class PipelineEngine:
     """Single-process persistent ingestion worker with restart-safe stage boundaries."""
 
@@ -109,13 +156,20 @@ class PipelineEngine:
         self.store = PipelineStore(conn)
         self.snapshots = SnapshotStore(conn)
         self.resources = ResourceCatalog(conn)
+        self.season_aliases = SeasonAliasStore(conn)
         self.library_sync = EmbyLibrarySyncService(media_repo, self.snapshots)
         self.organizer = AutoOrganizer()
         self.worker_task: Optional[asyncio.Task] = None
         self.scheduler_task: Optional[asyncio.Task] = None
         self.closed = False
         self._last_pansou_fetch_at: Optional[datetime] = None
-        self._pruned_events_at: float = 0.0
+        # 同 JobCenter._pruned_at：monotonic() 是开机以来的秒数，0.0 在
+        # 刚开机的机器上会被误读成「刚清理过」。
+        self._pruned_events_at: float = float("-inf")
+        self._pruned_caches_at: float = float("-inf")
+        # (server_id, season_item_id) -> (读到的时刻, 这一季的 Emby item)。整季
+        # 转存的一批集共用同一次列季请求，别一集问一遍。
+        self._season_probe_cache: Dict[Tuple[str, str], Tuple[float, List[Any]]] = {}
         self.telegram_source: Any = None
         self.job_center: Any = None
 
@@ -195,28 +249,79 @@ class PipelineEngine:
                 self.store.release(task["id"], utcnow())
                 raise
             except Exception as exc:
-                logger.exception("Pipeline task %s failed at state %s", task["id"], task["state"])
-                try:
-                    current = self.store.get_task(task["id"])
-                    if isinstance(exc, (ValueError, FileExistsError, KeyError)):
-                        self.store.fail(
-                            task["id"], self._stage(current["state"]), "non_retryable_error",
-                            str(exc), False, self._resume_state(current["state"]),
-                        )
-                    elif isinstance(exc, Pan115DirectoryError):
-                        self._schedule_business_retry(current, str(exc), exc.code)
-                    else:
-                        self._schedule_business_retry(current, str(exc))
-                except Exception:
-                    logger.exception("Could not persist failure for task %s", task["id"])
+                self._persist_task_failure(task, exc)
+
+    def _persist_task_failure(self, task: Dict[str, Any], exc: Exception) -> None:
+        """把一次执行失败记到这条任务头上。
+
+        整理阶段会一次认领一批同目标目录的任务，其中一条出错不该拖垮整批，
+        也不该记到 worker 当时拿在手里的那条上——所以这段从 worker 循环里
+        拆出来，按任务 id 复用。
+        """
+        logger.exception("Pipeline task %s failed at state %s", task["id"], task["state"])
+        try:
+            current = self.store.get_task(task["id"])
+            if isinstance(exc, (ValueError, FileExistsError, KeyError)):
+                self.store.fail(
+                    task["id"], self._stage(current["state"]), "non_retryable_error",
+                    str(exc), False, self._resume_state(current["state"]),
+                )
+            elif isinstance(exc, Pan115DirectoryError):
+                self._schedule_business_retry(current, str(exc), exc.code)
+            else:
+                self._schedule_business_retry(current, str(exc))
+        except Exception:
+            logger.exception("Could not persist failure for task %s", task["id"])
 
     EVENT_PRUNE_INTERVAL_SECONDS = 300
+
+    async def _flush_ingest_notices(self) -> None:
+        """把安静下来的入库批次各发一条 Telegram 通知。
+
+        这件事原本写在 ``_confirm_emby`` 里，Emby 认出一集就发一条——一个整包
+        落地就是一分钟 16 条，每条只差两个数字。挪到调度循环之后，一部作品
+        一批只发一条；批次攒在库里而不是内存里，重启也不会把它丢掉。
+        """
+
+        try:
+            batches = self.store.ingest_notices_due()
+        except Exception:
+            logger.exception("待播报的入库批次读取失败")
+            return
+        for rows in batches:
+            subscription_id = rows[0]["subscription_id"]
+            try:
+                if self.config.enableTgNotify:
+                    await self.notify.send(
+                        format_ingest_batch(rows),
+                        photo=self._ingest_poster(subscription_id),
+                    )
+                # 开关关着也要标。不标的话，哪天打开就会把积压的历史当成新
+                # 消息一次全推出来。
+                self.store.mark_ingest_notified([row["id"] for row in rows])
+            except Exception:
+                logger.exception("入库通知处理失败：订阅 %s", subscription_id)
+
+    def _ingest_poster(self, subscription_id: str) -> Optional[str]:
+        """通知配图的地址，没有就 None。
+
+        只认 TMDB 的图：取图的是 Telegram 的服务器，不是浏览器。
+        ``public_poster_url`` 同时放行自家的 ``/api/v1/library/poster/``，那条
+        路径只在本机可达，发过去只会让 Telegram 回 400。
+        """
+
+        try:
+            subscription = self._subscription(subscription_id)
+        except KeyError:
+            return None
+        poster = tmdb_poster_path(subscription.get("poster_path"))
+        return f"{TMDB_POSTER_BASE_URL}{poster}" if poster else None
 
     def _prune_task_events_if_due(self) -> None:
         """调度循环每 30 秒转一圈，但这一条不必跟着转。
 
-        它比旁边两条缓存清理贵得多——要拿 pipeline_event 去连 pipeline_task
-        筛已终结的任务。而且默认是「永久保留」，那种情况下连库都不碰。
+        它是三条清理里最贵的——要拿 pipeline_event 去连 pipeline_task 筛已终结
+        的任务。而且默认是「永久保留」，那种情况下连库都不碰。
         """
         now = time.monotonic()
         if now - self._pruned_events_at < self.EVENT_PRUNE_INTERVAL_SECONDS:
@@ -225,6 +330,20 @@ class PipelineEngine:
         self.store.prune_task_events(
             int(getattr(self.config, "taskEventRetentionDays", 0))
         )
+
+    def _prune_caches_if_due(self) -> None:
+        """链接体检和资源缓存的过期清理，跟事件清理一个节奏。
+
+        两条删的都是 30 天前的行，30 秒跑一次和 5 分钟跑一次删掉的是同一批。
+        差别只在写事务：生产上这两张表分别只有几十行，常年 0 命中，却每 30 秒
+        往一个单写者的 SQLite 上压两个空事务。
+        """
+        now = time.monotonic()
+        if now - self._pruned_caches_at < self.EVENT_PRUNE_INTERVAL_SECONDS:
+            return
+        self._pruned_caches_at = now
+        self.store.prune_link_health()
+        self.resources.prune()
 
     async def _scheduler_loop(self) -> None:
         # Let the HTTP service become ready before migration-triggered external work starts.
@@ -252,13 +371,13 @@ class PipelineEngine:
                 except Exception:
                     logger.exception("Automation %s failed", row["id"])
             await self._refresh_pansou_health_if_due(now)
-            self.store.prune_link_health()
-            self.resources.prune()
+            self._prune_caches_if_due()
             self._prune_task_events_if_due()
+            await self._flush_ingest_notices()
             if self.telegram_source:
                 try:
                     if self.job_center:
-                        cutoff = iso(utcnow() - timedelta(minutes=10))
+                        cutoff = iso(utcnow() - INCREMENTAL_SYNC_INTERVAL)
                         due_channels = self.conn.execute(
                             """SELECT id FROM telegram_channel
                                WHERE enabled = 1 AND access_state IN ('available', 'retrying')
@@ -675,10 +794,25 @@ class PipelineEngine:
         This is a local SQLite operation.  A successful PanSou/TG collection
         wakes matching waiting tasks, but does not enqueue another provider
         request or retry any historical failure.
-        """
 
+        整段是同步的——``def`` 而不是 ``async def``，函数体里不可能有 await。
+        所以它的墙上时间就是它按住事件循环的时间，不用再拿 CPU 时间去分辨
+        「在等」还是「在算」。三个调用点都从这层壳走，埋在这里一次管全部。
+        """
+        with span("pipeline.classify"):
+            return self._classify_collected_resources(query)
+
+    def _classify_collected_resources(
+        self, query: Optional[str] = None
+    ) -> Dict[str, int]:
         target = normalize_title(query or "")
         bound = woken = refreshed = checked = 0
+        needs_alias: List[str] = []
+        # 同族名单还没建过的剧也要探一次——季号对得上不代表 TMDB 没把它拆成
+        # 好几条，「完美世界合集篇」正是这么被吸进《完美世界》的。
+        needs_siblings: List[str] = []
+        with span("classify.siblings"):
+            known_siblings = SiblingStore(self.conn).known_owners()
         for subscription in self.subscription_repo.fetch_all():
             if not subscription.get("enabled"):
                 continue
@@ -689,7 +823,15 @@ class PipelineEngine:
             ):
                 continue
             checked += 1
-            added = self.resources.classify_for_subscription(subscription)
+            with span("classify.match"):
+                added = self.resources.classify_for_subscription(subscription)
+            if subscription.get("kind") == "tv":
+                with span("classify.seasons"):
+                    unmapped = self.resources.unmapped_publisher_seasons(subscription)
+                if unmapped:
+                    needs_alias.append(str(subscription["id"]))
+                elif int(subscription["tmdb_id"]) not in known_siblings:
+                    needs_siblings.append(str(subscription["id"]))
             if not added:
                 continue
             bound += added
@@ -701,12 +843,44 @@ class PipelineEngine:
                 subscription,
                 season=int(subscription.get("season") or 0) or None,
             )
+        # 分类循环走完了才排队：``classify_for_subscription`` 里绝不能打 TMDB。
+        self._enqueue_season_alias_probes(needs_alias)
+        # 只为建名单的那一批放到一周一次：名单建起来就基本不变了，而季号对照
+        # 是每天都值得再试一次的事。
+        self._enqueue_season_alias_probes(needs_siblings, days=7)
         return {
             "subscriptions": checked,
             "bindings": bound,
             "woken": woken,
             "refreshed": refreshed,
         }
+
+    def _enqueue_season_alias_probes(
+        self, subscription_ids: Sequence[str], days: int = 1
+    ) -> None:
+        """给还没对照过的剧排一个探测作业，``days`` 天最多一次。
+
+        探不出结果的剧（证据不够，比如资源都没有发布日期）不会留下任何一行
+        ``season_alias``——没有节流的话，每一轮分类都会替它再打一遍 TMDB。
+        """
+
+        if not subscription_ids or not self.job_center:
+            return
+        cutoff = (utcnow() - timedelta(days=days)).isoformat()
+        for subscription_id in dict.fromkeys(subscription_ids):
+            recent = self.conn.execute(
+                """SELECT 1 FROM job_run
+                    WHERE kind = 'season_alias_probe' AND target_id = ?
+                      AND COALESCE(completed_at, created_at) > ?
+                    LIMIT 1""",
+                (subscription_id, cutoff),
+            ).fetchone()
+            if recent:
+                continue
+            try:
+                self.job_center.enqueue_season_alias_probe(subscription_id, "auto")
+            except Exception:
+                logger.exception("排队剧集映射探测失败：%s", subscription_id)
 
     # 收工的订阅不再刷新 TMDB 剧集缓存，所以这个结论不能永久有效。一周一次
     # 全量重算，是「几乎不再打扰 TMDB」和「不会永远错下去」之间的取舍。
@@ -770,6 +944,7 @@ class PipelineEngine:
         created = 0
         present: Set[Tuple[int, int]] = set()
         first_air_date: Optional[str] = None
+        poster_path: Optional[str] = None
         if subscription.get("kind") == "movie":
             if self.snapshots.media_by_tmdb(tmdb_id, "movie"):
                 # A movie task carries season 0, episode 0.
@@ -782,6 +957,7 @@ class PipelineEngine:
                 raise RuntimeError("TMDB API Key 未配置，无法计算已播出缺集")
             details = await self.tmdb.tv_show_details(tmdb_id)
             first_air_date = details.first_air_date
+            poster_path = tmdb_poster_path(details.poster_path)
             seasons = [int(subscription["season"])] if subscription.get("season") else [
                 int(season) for season in details.expected_episodes if int(season) > 0
             ]
@@ -813,18 +989,59 @@ class PipelineEngine:
             # created by 追更订阅, and everything predating the column -- would
             # file the show with no year at all, which Emby then fails to match.
             # COALESCE keeps whatever the subscriber already supplied.
+            # poster_path comes along for the ride: 入库通知 puts the poster on
+            # the card, and the details call above already carries one.  Only
+            # TV reaches this branch, which is exactly where the gap was --
+            # a movie subscription stores its poster when it is created.
             self.conn.execute(
                 "UPDATE subscription SET last_reconciled_at = ?, "
-                "first_air_date = COALESCE(first_air_date, ?) WHERE id = ?",
-                (iso(), first_air_date, subscription["id"]),
+                "first_air_date = COALESCE(first_air_date, ?), "
+                "poster_path = COALESCE(poster_path, ?) WHERE id = ?",
+                (iso(), first_air_date, poster_path, subscription["id"]),
             )
         # Reconciliation only computes the local missing-media state.  Provider
         # retrieval is initiated explicitly by creation/recovery, new Emby
         # misses, a manual prewarm, or the conservative 12-hour refresh job.
         return {"created": created, "adopted": adopted, "prewarmQueued": 0, "settled": False}
 
+    # 「资源库里没有」这句话，一条任务只说一次。等一部周更番的下一集可以等上
+    # 几十天，期间每隔几分钟就被唤醒重查一遍——结论一次没变过。
+    _NO_LOCAL_RESOURCE = (
+        "资源库暂无已结构化且覆盖目标季集的资源；可在订阅详情预热或在资源库完成分类"
+    )
+
+    def _waiting_resource_detail(self, subscription: Dict[str, Any]) -> str:
+        """为什么等——库里真没有，还是有但翻不动。
+
+        《沧元图》那 10 条标着第 2 季的资源就在库里躺着，``structured_search`` 按
+        ``coverage.season = task.season`` 找，永远找不到它们。这时候还说「资源库
+        暂无」，是在撒谎；人看不出该去点哪里。
+
+        第三种「有，只是链接刚被判失效」不走这里：那种等的不是资源，是一个到点
+        自己失效的判定，落点也不该是「等待资源」——见 ``_wait_for_link_verdicts``。
+        """
+
+        if subscription.get("kind") != "tv":
+            return self._NO_LOCAL_RESOURCE
+        seasons = self.resources.pending_publisher_seasons(subscription)
+        if not seasons:
+            return self._NO_LOCAL_RESOURCE
+        count = self.resources.pending_season_resource_count(subscription, seasons)
+        if not count:
+            return self._NO_LOCAL_RESOURCE
+        label = "、".join(f"第 {season} 季" for season in seasons)
+        return (
+            f"资源库有 {count} 条标着{label}的资源，编号还没和 TMDB 对上；"
+            f"去「更多 → 剧集映射」指一个 TMDB 条目"
+        )
+
     async def _search(self, task: Dict[str, Any]) -> None:
-        self.store.transition(task["id"], TaskState.SEARCHING, "search", "开始检索本地统一资源库")
+        # 进入 searching 不记事件：它和紧随其后的结论之间只隔几十毫秒，说的还
+        # 是同一件事的上半句。真正有信息的是结论——选中了哪条，或者还是没有。
+        self.store.transition(
+            task["id"], TaskState.SEARCHING, "search", "开始检索本地统一资源库",
+            quiet=True,
+        )
         subscription = self._subscription(task["subscription_id"])
         if not subscription.get("enabled"):
             self.store.transition(
@@ -835,12 +1052,26 @@ class PipelineEngine:
         # A pipeline task never calls PanSou/Telegram directly.  Collection and
         # classification happen before this point; here we choose only from the
         # local, canonical resource catalog.
-        ranked = self._local_catalog_candidates(task, subscription)
+        ranked, dead_links = self._catalog_candidates_and_dead_links(
+            task, subscription,
+        )
+        # 「季号是解析兜底猜出来的」那几条候选，这里不再排除。曾经排除过，判据
+        # 是「这部剧还有没跟 TMDB 对上号的季」——那个条件挂错了地方：一部剧的
+        # 季号刚全部对上号的那一刻，恰恰证明它两套编号不是一回事，最不该在这时
+        # 候放行；而八部一条对照都没有的剧反倒一路畅通。真正的判据在转存前
+        # （``_season_reads_right``）：那时候读一眼包里的文件名就有答案，不必在
+        # 这里猜。
         candidates = self.store.replace_candidates(task["id"], ranked)
         if not candidates:
+            if dead_links:
+                self._wait_for_link_verdicts(task, dead_links)
+                return
+            # 已经是时间线上最后一句了就不再说第二遍。第一次要说：那是这条任务
+            # 停在这里的原因；之后每一次都只是同一句话的复读。
+            detail = self._waiting_resource_detail(subscription)
             self.store.transition(
-                task["id"], TaskState.WAITING_RESOURCE, "search",
-                "资源库暂无已结构化且覆盖目标季集的资源；可在订阅详情预热或在资源库完成分类",
+                task["id"], TaskState.WAITING_RESOURCE, "search", detail,
+                quiet=self.store.last_event_detail(task["id"]) == detail,
             )
             return
         # 名次是算出来的：画质、来源数、发布时间依次决定，可信度在
@@ -850,8 +1081,18 @@ class PipelineEngine:
         # high_confidence 一律为真——它筛的只是「候选恰好只有一条」。于是同一集
         # 有两个字幕组发布，反倒比只有一个源更走不动：资源在库里，任务却停在
         # 待选源上等一次点击。
+        # 自动排除掉的不能拿来自动选中。一条都不剩时不是「没有资源」——资源就
+        # 在眼前，只是认不准它是不是这部剧；交给人。
+        usable = [item for item in candidates if not item.get("auto_excluded")]
+        if not usable:
+            self.store.transition(
+                task["id"], TaskState.AWAITING_SELECTION, "search",
+                f"这 {len(candidates)} 条候选都被自动排除了（标题含排除词，或者"
+                f"同一条消息里有多个链接、认不准哪个是这部剧）；请在这里指定一条",
+            )
+            return
         self.store.set_fields(task["id"], attempt_count=0)
-        self.store.select_candidate(task["id"], candidates[0]["id"])
+        self.store.select_candidate(task["id"], usable[0]["id"])
 
     def _local_catalog_candidates(
         self,
@@ -867,6 +1108,24 @@ class PipelineEngine:
         snapshot from hiding resources collected or classified later.
         """
 
+        return self._catalog_candidates_and_dead_links(
+            task, subscription, classify=classify,
+        )[0]
+
+    def _catalog_candidates_and_dead_links(
+        self,
+        task: Dict[str, Any],
+        subscription: Dict[str, Any],
+        *,
+        classify: bool = True,
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """可用的候选，以及挡下了另外几条的那些失效判定。
+
+        第二份不是给挑选用的，是给交代用的：候选一条不剩时，「库里根本没有」和
+        「有，只是链接刚被判失效」是两种完全不同的处境——人要去点的地方不同，
+        任务该在什么时候再醒来也不同。判定行里带着过期时间，两件事都靠它。
+        """
+
         if classify:
             self.resources.classify_for_subscription(subscription)
         ranked = self.resources.structured_search(
@@ -874,13 +1133,32 @@ class PipelineEngine:
             int(task.get("season") or 0), int(task.get("episode") or 0),
             subscription.get("resolution"), subscription.get("quality"), 100,
         )
+        shares = [item for item in ranked if item.get("transfer_type") == "share"]
         invalid_hashes = self.store.known_invalid_resources(
-            [item["url"] for item in ranked if item.get("transfer_type") == "share"]
+            [item["url"] for item in shares]
         )
-        return [
-            item for item in ranked
-            if item.get("transfer_type") != "share" or item["share_hash"] not in invalid_hashes
-        ]
+        # 刚被判失效的那条也别端上来。``select_candidate`` 本来就会拒收它，端上来
+        # 的下场是排序第一名一选就抛错；而这道过滤是会过期的——判定一过期它自己
+        # 就回到队列里，和「永久失效」那份名单不是一回事。
+        verdicts = self.store.dead_link_verdicts(
+            [item.get("health_url") or item["url"] for item in shares]
+        )
+        usable: List[Dict[str, Any]] = []
+        dead: List[Dict[str, Any]] = []
+        for item in ranked:
+            if item.get("transfer_type") != "share":
+                usable.append(item)
+                continue
+            if item["share_hash"] in invalid_hashes:
+                continue
+            verdict = verdicts.get(
+                resource_url_hash(item.get("health_url") or item["url"])
+            )
+            if verdict is not None:
+                dead.append(verdict)
+                continue
+            usable.append(item)
+        return usable, dead
 
     def refresh_task_candidates(self, task_id: str) -> Dict[str, Any]:
         """Refresh one manual-selection snapshot from the local resource catalog.
@@ -1057,7 +1335,18 @@ class PipelineEngine:
                     if item["id"] != candidate["id"]
                 ]
                 if alternatives:
-                    self.store.transition(task["id"], TaskState.AWAITING_SELECTION, "link_check", "所选分享链接已失效，请选择其他候选", {"selected_candidate_id": None, "forced_candidate_id": None})
+                    # 回检索重挑，不是停在待选源：「待转存 → 待选源」这条边
+                    # ``TRANSITIONS`` 根本不认，写下去只会在这一刻抛 ``ValueError``，
+                    # 把一条本来还有别的源可用的任务卡死在 worker 里。何况排名早
+                    # 就排出了第二名——同一件事在「115 拒收这个分享」那条路上也
+                    # 是这么处理的（``SHARED_TRANSFER_RESUME``），没有请人再挑一
+                    # 次的道理。刚判死的这条已经被排名过滤掉，不会又被选回来。
+                    self.store.transition(
+                        task["id"], TaskState.PENDING_SEARCH, "link_check",
+                        "所选分享链接已失效，另有候选，重新检索换一条",
+                        {"selected_candidate_id": None, "forced_candidate_id": None},
+                        utcnow(),
+                    )
                 else:
                     self._schedule_search_after_link_expiry(task, health)
                 return
@@ -1080,6 +1369,15 @@ class PipelineEngine:
                 self._delay_link_recheck(task, health.get("summary") or "分享链接状态未确定", health.get("expires_at"))
                 return
         drive, client = self._default_drive()
+        # 季号是系统填出来的，就先读一眼包里的文件名再决定要不要花这 8 GB。
+        # 人工强制指定的那条除外——那是人已经替它作过证。
+        if (
+            not forced
+            and transfer_type == "share"
+            and self._season_is_guessed_here(task, candidate)
+            and not await self._season_reads_right(task, candidate, client)
+        ):
+            return
         retry_transfer_id = task.get("retry_transfer_id")
         if retry_transfer_id:
             await self._rearm_retry_transfer(task, client, str(retry_transfer_id))
@@ -1123,7 +1421,11 @@ class PipelineEngine:
             baseline = await self._snapshot_temp(client, target_dir)
             now = utcnow()
             transfer = self.store.update_transfer(
-                transfer["id"], state="submitting", submit_result={"baselineIds": [item["id"] for item in baseline]},
+                transfer["id"], state="submitting",
+                submit_result={
+                    "baselineIds": [item["id"] for item in baseline.files],
+                    "snapshotTruncated": baseline.truncated,
+                },
                 submitted_at=iso(now), deadline_at=iso(now + timedelta(seconds=TRANSFER_CONFIRMATION_DEADLINE_SECONDS)), last_checked_at=iso(now),
                 receive_phase="submitted", provider_receive_state=None,
                 provider_receive_id=None, provider_code=None, provider_progress=None,
@@ -1287,7 +1589,11 @@ class PipelineEngine:
             )
             transfer = self.store.update_transfer(
                 transfer["id"], state="transferring",
-                submit_result={"result": result, "baselineIds": [item["id"] for item in baseline]},
+                submit_result={
+                    "result": result,
+                    "baselineIds": [item["id"] for item in baseline.files],
+                    "snapshotTruncated": baseline.truncated,
+                },
                 discovered_files=refs, stable_observations=0,
                 receive_phase=phase, deadline_at=iso(provider_deadline),
                 provider_unconfirmed_checks=0,
@@ -1373,7 +1679,7 @@ class PipelineEngine:
         )
         files = await self._snapshot_temp(client, target_dir)
         baseline = set(result.get("baselineIds") or [])
-        discovered = [item for item in files if item["id"] not in baseline]
+        discovered = [item for item in files.files if item["id"] not in baseline]
         reusable_state = status.get("state")
         if reusable_state == "duplicate" and status.get("providerReceiveId"):
             reusable_state = "pending"
@@ -1471,6 +1777,41 @@ class PipelineEngine:
         if run_at <= utcnow():
             run_at = utcnow() + timedelta(minutes=30)
         self.store.transition(task["id"], TaskState.PENDING_TRANSFER, "link_check", f"{detail}；将在链接检测缓存过期后重试", next_run_at=run_at)
+
+    def _wait_for_link_verdicts(
+        self, task: Dict[str, Any], verdicts: Sequence[Dict[str, Any]],
+    ) -> None:
+        """能对上的资源都在，只是链接刚被判失效——等判定过期再搜一次。
+
+        不落到「等待资源」：那一格醒来靠的是「有新资源绑上了这个订阅」
+        （``wake_waiting_resources`` 只在分类真绑上东西时才叫醒它），而这里等的
+        是一个到点自己失效的判定，没有任何新资源需要出现。挂在待搜索上、把闹钟
+        定在判定过期那一刻，才是这件事真实的样子——转存前发现分享失效时
+        （``_schedule_search_after_link_expiry``）走的也是这条路。
+
+        说清楚也同样要紧：「资源库暂无」会让人去补一份其实早就躺在库里的资源。
+        """
+
+        expiries = [
+            moment for moment in (
+                parse_iso(verdict.get("expires_at")) for verdict in verdicts
+            ) if moment is not None
+        ]
+        run_at = min(expiries) if expiries else utcnow() + timedelta(minutes=30)
+        if run_at <= utcnow():
+            run_at = utcnow() + timedelta(minutes=30)
+        detail = (
+            f"资源库有 {len(verdicts)} 条能对上的资源，链接刚被判定失效；"
+            f"等这次判定过期后会自动重试，也可以在这一集里手动指定别的来源"
+        )
+        self.store.transition(
+            task["id"], TaskState.PENDING_SEARCH, "link_check", detail,
+            {"selected_candidate_id": None, "forced_candidate_id": None},
+            run_at,
+            # 正常只说一次：闹钟一响判定就过期了。真被人提前叫醒、又撞上同一个
+            # 判定，那是同一句话的复读，不该再往时间线上摞一行。
+            quiet=self.store.last_event_detail(task["id"]) == detail,
+        )
 
     def _schedule_search_after_link_expiry(self, task: Dict[str, Any], health: Dict[str, Any]) -> None:
         run_at = parse_iso(health.get("expires_at")) or (utcnow() + timedelta(minutes=30))
@@ -1639,19 +1980,31 @@ class PipelineEngine:
             # the ten-minute window never opened, and every sibling episode
             # riding the same season pack failed with it.  115 needs minutes,
             # not seconds, to make a duplicate receive visible.
+            # 这道下限按阶段分两档，理由和上面那段是同一件事的两面：文件还
+            # 没出现时问的是「115 那边认不认这单」，那需要分钟级才看得出来；
+            # 文件出现之后问的只是「大小还变不变」，那是本地目录快照的比对，
+            # 30 秒足够，而这几轮直接压在入库总时长上。
+            floor = timedelta(seconds=(
+                TRANSFER_STABILITY_POLL_SECONDS
+                if phase_before == "discovered"
+                else TRANSFER_DISCOVERY_POLL_SECONDS
+            ))
             if (
                 last_checked
-                and utcnow() - last_checked < timedelta(seconds=120)
+                and utcnow() - last_checked < floor
                 and phase_before != "provider_completed"
             ):
-                self.store.release(task["id"], last_checked + timedelta(seconds=120))
+                self.store.release(task["id"], last_checked + floor)
                 return
             deadline = parse_iso(transfer.get("deadline_at"))
             deadline_expired = bool(deadline and utcnow() >= deadline)
             snapshot = await self._snapshot_temp(client, target_dir)
             baseline_ids = set((transfer.get("submit_result") or {}).get("baselineIds") or [])
-            discovered = [item for item in snapshot if item["id"] not in baseline_ids]
+            discovered = [item for item in snapshot.files if item["id"] not in baseline_ids]
             submit_result = dict(transfer.get("submit_result") or {})
+            # 这一轮走完了就把标志抹掉：目录可能刚被整理过，上一轮的截断不该
+            # 一直挂在这条转存上。
+            submit_result["snapshotTruncated"] = snapshot.truncated
             receive_result = submit_result.get("result") or {}
             provider_id = str(
                 transfer.get("provider_receive_id")
@@ -1712,10 +2065,16 @@ class PipelineEngine:
                 # older in-memory submit result.
                 transfer = self.store.get_transfer(transfer["id"])
                 submit_result = dict(transfer.get("submit_result") or {})
+                # 重载会把这一轮刚算出来的巡查结果盖掉，标志要补回去。
+                submit_result["snapshotTruncated"] = snapshot.truncated
                 receive_result = submit_result.get("result") or receive_result
                 if recovered:
-                    snapshot = recovered
-                    discovered = [item for item in snapshot if item["id"] not in baseline_ids]
+                    # 这条补救路径自己去 115 找过文件，走的不是目录展开，
+                    # 所以它找回来的东西不受层级上限影响。
+                    submit_result["snapshotTruncated"] = False
+                    discovered = [
+                        item for item in recovered if item["id"] not in baseline_ids
+                    ]
             # A provider response is authoritative for the receive state.  A
             # history lookup is only a read-only reconciliation step when the
             # submission did not include the files or a usable task id.
@@ -1849,7 +2208,8 @@ class PipelineEngine:
             previous = transfer.get("discovered_files") or []
             # The first poll that finds files has no previous sizes to compare
             # against, so completion needs three polls in total: one discovery
-            # plus two consecutive matches (>= 120 seconds apart each).
+            # plus two consecutive matches, the latter two a stability poll
+            # apart.
             same_sizes = bool(discovered) and self._file_sizes(discovered) == self._file_sizes(previous)
             stable = int(transfer.get("stable_observations") or 0) + 1 if same_sizes else 0
             phase = transfer.get("receive_phase") or "submitted"
@@ -1865,20 +2225,23 @@ class PipelineEngine:
                 transfer["id"], discovered_files=discovered, stable_observations=stable,
                 last_checked_at=iso(), receive_phase=phase,
                 state="completed" if stable >= 2 else "transferring",
+                # 带上这一轮的巡查是否走完。对不上文件时，失败原因要说得出
+                # 「可能是没读到」还是「包里确实没有」。
+                submit_result=submit_result,
             )
             if transfer["state"] != "completed":
-                self.store.release(task["id"], utcnow() + timedelta(seconds=120))
+                delay = (
+                    TRANSFER_STABILITY_POLL_SECONDS if discovered
+                    else TRANSFER_DISCOVERY_POLL_SECONDS
+                )
+                self.store.release(task["id"], utcnow() + timedelta(seconds=delay))
                 return
 
         selected = self._select_discovered_file(
             task, transfer.get("discovered_files") or [], transfer,
         )
         if not selected:
-            self.store.fail(
-                task["id"], "transfer", "file_not_matched",
-                f"{completion_term}完成后，未找到与本任务季集明确匹配的视频文件",
-                True, TaskState.PENDING_TRANSFER,
-            )
+            self._fail_unmatched_transfer(task, transfer, completion_term)
             return
         self.store.transition(
             task["id"], TaskState.PENDING_ORGANIZE, "transfer",
@@ -1888,14 +2251,153 @@ class PipelineEngine:
             utcnow(),
         )
 
+    # 一轮整理最多认领这么多条同目标目录的任务。每条要 2 次读（1 秒一次）加
+    # 1 次改名（3 秒一次），批尾再加一次合并搬运和一次核对，25 条约 129 秒，
+    # 对 acquire_next 的 180 秒租约还留着余量，也不至于让一个整季包把 worker
+    # 独占十几分钟。
+    ORGANIZE_BATCH_LIMIT = 25
+
     async def _organize(self, task: Dict[str, Any]) -> None:
         if not self._require_cloud_path(
             task, "targetDir", "organize", TaskState.PENDING_ORGANIZE
         ):
             return
+        _, client = self._drive(task["cloud_drive_id"])
+        batch = [task, *self._claim_organize_siblings(task)]
+        # 攒着一起搬。同一批的任务不可能是同一集（pipeline_task 上有
+        # (subscription_id, season, episode) 唯一索引），目标文件名两两不同，
+        # 各自的去重比较互不干扰，可以对着同一份目录清单各自定案。
+        deferred: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+        unfinished = {member["id"] for member in batch[1:]}
+        wait = timedelta(0)
+        try:
+            for member in batch:
+                try:
+                    result = await self._organize_one(
+                        member, client, defer_move=len(batch) > 1,
+                    )
+                except (Pan115CircuitOpenError, Pan115CredentialError):
+                    # 账号级的问题，剩下的做不下去，整批退回去等下一轮。
+                    raise
+                except Exception as exc:
+                    if member is task:
+                        raise
+                    # 一条任务的业务失败不该拖垮整批，也不该记到 worker 当时
+                    # 拿在手里的那条头上。
+                    unfinished.discard(member["id"])
+                    self._persist_task_failure(member, exc)
+                    continue
+                deferred.append((member, result))
+            await self._flush_organize_moves(client, deferred)
+            for member, result in deferred:
+                self._finish_organize(member, result)
+                unfinished.discard(member["id"])
+        except Pan115CircuitOpenError as exc:
+            # 闸已经落下来了，兄弟任务立刻回队只会一条条撞上去。
+            wait = timedelta(seconds=exc.retry_after)
+            raise
+        finally:
+            self._return_organize_siblings(unfinished, utcnow() + wait)
+
+    def _return_organize_siblings(
+        self, task_ids: Iterable[str], next_run_at: datetime
+    ) -> None:
+        """把这一批没走完的兄弟任务交回队列。"""
+        for task_id in task_ids:
+            if self.store.get_task(task_id)["state"] == TaskState.ORGANIZING.value:
+                # 已经开工了：可能名字改完了、文件还没搬。放回待整理即可，
+                # 重跑时改名是幂等的，冲突检查照旧重做一遍。
+                self.store.transition(
+                    task_id, TaskState.PENDING_ORGANIZE, "organize",
+                    "本批整理未走完，稍后重新整理", next_run_at=next_run_at,
+                )
+            else:
+                # 还没轮到它，什么都没发生过——只把租约还回去，别往时间线里
+                # 写一行「什么都没发生」。
+                self.store.release(task_id, next_run_at)
+
+    def _claim_organize_siblings(self, task: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """租下同一个目标目录里其它等着整理的任务。
+
+        115 的写请求之间要隔 3 秒。一集要一次改名加一次搬运，157 集的整季包
+        光是这两步就是 16 分钟纯等待。改名合并不了（``files/edit`` 一次只收一个
+        文件），搬运可以——同一个目标目录的一批文件一次 ``files/move`` 就够。
+        """
+        room = self.ORGANIZE_BATCH_LIMIT - 1
+        try:
+            target_folder = self._organize_target_folder(task)
+        except Exception:
+            # 连自己的目标目录都算不出来，就别去凑一批：这条任务照旧单独跑，
+            # 真正的报错留给 organize_task_file 抛，文案和今天一模一样。
+            return []
+        siblings: List[Dict[str, Any]] = []
+        # 目标目录得靠命名规则算，SQL 里筛不掉，所以多取一些候选再逐条比对。
+        for row in self.store.pending_organize_siblings(
+            task["id"], task["cloud_drive_id"], room * 2,
+        ):
+            if len(siblings) >= room:
+                break
+            try:
+                if self._organize_target_folder(row) != target_folder:
+                    continue
+            except Exception:
+                continue
+            if self.store.claim_lease(row["id"], lease_seconds=180):
+                siblings.append(self.store.get_task(row["id"]))
+        return siblings
+
+    def _organize_target_folder(self, task: Dict[str, Any]) -> str:
+        """这条任务的文件将要落到哪个目录。纯本地计算，不碰 115。"""
+        subscription = self._subscription(task["subscription_id"])
+        source = CloudFile(
+            task["cloud_file_id"], Path(task["cloud_path"] or "").name,
+            task["cloud_path"] or "", 0, False,
+        )
+        return MediaNaming.build(
+            source, task, self._category(subscription), self.config.targetDir,
+            {
+                "title": subscription.get("title"),
+                "release_date": subscription.get("release_date"),
+                "first_air_date": subscription.get("first_air_date"),
+                "tmdb_id": subscription.get("tmdb_id"),
+            },
+        )["targetFolder"]
+
+    async def _flush_organize_moves(
+        self, client: Any, deferred: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]],
+    ) -> None:
+        """把这一批攒下的搬运合成一次请求，然后核对到底到没到位。
+
+        115 的批量语义我没法在不发一次写请求的前提下证实，所以这里不假设它
+        成功：搬完列一次目标目录，没到位的逐个用单文件 move 补上。猜错了会
+        自愈，而不是悄悄把文件丢在临时目录里。
+        """
+        pending = [
+            (result["pendingMove"], str(result["targetFolder"]))
+            for _member, result in deferred if result.get("pendingMove")
+        ]
+        if not pending:
+            return
+        target_cid = pending[0][0]["targetCid"]
+        target_folder = pending[0][1]
+        fids = [item["fileId"] for item, _folder in pending]
+        await client.move_file_ids(fids, target_cid)
+        arrived = {item.id for item in await client.list(target_folder, strict=True)}
+        stragglers = [fid for fid in fids if fid not in arrived]
+        if not stragglers:
+            return
+        logger.warning(
+            "115 批量搬运有 %d/%d 个文件没落到 %s，改为逐个搬运",
+            len(stragglers), len(fids), target_folder,
+        )
+        for fid in stragglers:
+            await client.move_file_id(fid, target_cid)
+
+    async def _organize_one(
+        self, task: Dict[str, Any], client: Any, *, defer_move: bool,
+    ) -> Dict[str, Any]:
         self.store.transition(task["id"], TaskState.ORGANIZING, "organize", "开始整理本任务文件")
         subscription = self._subscription(task["subscription_id"])
-        _, client = self._drive(task["cloud_drive_id"])
         source = CloudFile(
             task["cloud_file_id"], Path(task["cloud_path"]).name, task["cloud_path"], 0, False,
             pickcode=task.get("pickcode"),
@@ -1917,7 +2419,17 @@ class PipelineEngine:
                 "tmdb_id": subscription.get("tmdb_id"),
             },
             rule=self.config.organizeDedupeRule,
+            defer_move=defer_move,
         )
+        move = result.get("pendingMove")
+        if move:
+            # 立一条不变量：任务的 cloud_path 永远指着文件此刻真实的位置和名字。
+            # 攒批把「改完名」和「搬过去」之间的空档拉开了，中途崩一次，重跑时
+            # 手里的旧名字就对不上盘里的文件了。
+            self.store.set_fields(task["id"], cloud_path=move["currentPath"])
+        return result
+
+    def _finish_organize(self, task: Dict[str, Any], result: Dict[str, Any]) -> None:
         removed = list(result.get("removed") or [])
         self._remove_local_strm(removed)
         payload: Dict[str, Any] = {"cloud_path": result["cloudPath"], "attempt_count": 0}
@@ -2035,48 +2547,177 @@ class PipelineEngine:
         self.store.transition(
             task["id"], TaskState.AWAITING_EMBY, "emby", "已刷新 Emby 媒体库，等待识别",
             {"media_server_id": mapping["server_id"], "media_library_id": mapping["library_id"], "attempt_count": 0},
-            utcnow() + timedelta(seconds=60),
+            utcnow() + timedelta(seconds=_EMBY_FIRST_POLL_SECONDS),
         )
 
-    async def _confirm_emby(self, task: Dict[str, Any]) -> None:
-        # The preceding pending_emby stage refreshes the mapped library once.
-        # Confirmation must read the local snapshot only; a full sync here is
-        # repeated for every waiting episode and can enqueue unrelated work.
+    def _emby_snapshot_candidates(self, task: Dict[str, Any]) -> Sequence[Any]:
         if task["media_kind"] == "movie":
-            candidates = self.conn.execute(
+            return self.conn.execute(
                 """SELECT emby_item_id, path, synced_at FROM emby_media_snapshot
                    WHERE tmdb_id = ? AND kind = 'movie'""",
                 (int(task["tmdb_id"]),),
             ).fetchall()
-        else:
-            candidates = self.conn.execute(
-                """SELECT emby_item_id, path, synced_at FROM emby_episode_snapshot
-                   WHERE tmdb_id = ? AND season = ? AND episode = ?""",
-                (int(task["tmdb_id"]), int(task["season"]), int(task["episode"])),
-            ).fetchall()
-        found = self._snapshot_evidence(task, candidates)
-        if found:
-            item_id = found.get("emby_item_id")
-            self.store.transition(
-                task["id"], TaskState.COMPLETED, "emby", "Emby 已确认入库",
-                {"emby_item_id": item_id},
-            )
-            if self.config.enableTgNotify:
-                label = task["title"] if task["media_kind"] == "movie" else f"{task['title']} S{int(task['season']):02d}E{int(task['episode']):02d}"
-                await self.notify.send("MediaAuto 入库完成", f"{label} 已被 Emby 识别。")
+        return self.conn.execute(
+            """SELECT emby_item_id, path, synced_at FROM emby_episode_snapshot
+               WHERE tmdb_id = ? AND season = ? AND episode = ?""",
+            (int(task["tmdb_id"]), int(task["season"]), int(task["episode"])),
+        ).fetchall()
+
+    def _confirmed_by_snapshot(self, task: Dict[str, Any]) -> bool:
+        found = self._snapshot_evidence(task, self._emby_snapshot_candidates(task))
+        if not found:
+            return False
+        self.store.transition(
+            task["id"], TaskState.COMPLETED, "emby", "Emby 已确认入库",
+            {"emby_item_id": found.get("emby_item_id")},
+        )
+        return True
+
+    async def _confirm_emby(self, task: Dict[str, Any]) -> None:
+        # 先问 Emby 本人。快照是缓存，只有 sync_all 才会变，而 sync_all 一轮
+        # 要 74 次请求，所以它排得很稀——确认因此被压在 240 秒的地板上，哪怕
+        # Emby 两秒前就把这一集索引好了。直查一季只要 1 次请求。
+        outcome = await self._confirm_by_emby_probe(task)
+        if outcome == "confirmed":
             return
         attempts = int(task.get("attempt_count") or 0) + 1
-        if attempts in _EMBY_STUB_SYNC_ATTEMPTS:
-            # A repaired item only reaches the snapshot on the next library
-            # sync, and the scheduled one is far too infrequent to unblock a
-            # waiting task.  sync_all coalesces a burst of episodes into one.
-            await self.library_sync.sync_all()
-        elif attempts in _EMBY_STUB_REPAIR_ATTEMPTS:
-            await self._repair_emby_stub(task)
-        if attempts >= 20:
+        if outcome is None:
+            # 直查不可用（电影，或这一季在快照里还没有 season_item_id），只能
+            # 走快照那条老路。
+            if self._confirmed_by_snapshot(task):
+                return
+            if attempts in _EMBY_STUB_SYNC_ATTEMPTS:
+                # A repaired item only reaches the snapshot on the next library
+                # sync, and the scheduled one is far too infrequent to unblock a
+                # waiting task.  sync_all coalesces a burst of episodes into one.
+                await self.library_sync.sync_all()
+                # 同步刚把快照写新，当场再看一眼。少了这一句，这一轮取回来的新数据
+                # 要白放 60 秒才有人读：正式环境上量过一次，快照 11:10:51 就已经写
+                # 进了那一集，任务却等到 11:11:52 的下一轮才确认。
+                if self._confirmed_by_snapshot(task):
+                    return
+            elif attempts in _EMBY_RESCAN_ATTEMPTS:
+                # 一集都没看见，多半是那次被合并掉的扫描早于 STRM 落盘。补一次，
+                # 补的这次同样会被合并，所以一批里只真发一遍。
+                await self._rescan_emby_library(task)
+        if attempts >= _EMBY_MAX_ATTEMPTS:
             self.store.fail(task["id"], "emby", "emby_timeout", "Emby 20 分钟内未识别新 STRM", True, TaskState.PENDING_EMBY)
-        else:
-            self.store.set_fields(task["id"], attempt_count=attempts, lease_until=None, next_run_at=iso(utcnow() + timedelta(seconds=60)))
+            return
+        delay = (
+            _EMBY_REPAIR_POLL_SECONDS if outcome == "repaired" else _EMBY_POLL_SECONDS
+        )
+        self.store.set_fields(
+            task["id"], attempt_count=attempts, lease_until=None,
+            next_run_at=iso(utcnow() + timedelta(seconds=delay)),
+        )
+
+    async def _confirm_by_emby_probe(self, task: Dict[str, Any]) -> Optional[str]:
+        """直接问 Emby 这一集在不在，不经过快照。
+
+        回 ``"confirmed"``（当场认完）、``"repaired"``（找到了但没有集号，已经
+        要求 Emby 重读）、或 ``None``（这条路走不通，交给快照那条回落）。
+
+        判据和 ``_snapshot_evidence`` 是同一条：Emby 报的是宿主机路径，只有文
+        件名可比；集号还得真的等于本任务这一集，免得把同一季的另一集认成自己。
+        """
+
+        local_path = str(task.get("local_strm_path") or "").strip()
+        if not local_path:
+            return None
+        episodes = await self._emby_season_items(task)
+        if episodes is None:
+            return None
+        item = self._emby_item_for_strm(episodes, local_path)
+        if item is None:
+            return None
+        index = item.sort_meta.get("IndexNumber")
+        if not index:
+            await self._refresh_emby_item(task, item)
+            return "repaired"
+        try:
+            numbered = int(index)
+        except (TypeError, ValueError):
+            return None
+        if numbered != int(task["episode"]):
+            # Emby 把这个文件挂在了别的集号上。快照那条路会因为 basename 对不
+            # 上而拦住它，这里也不能认。
+            return None
+        self.store.transition(
+            task["id"], TaskState.COMPLETED, "emby", "Emby 已确认入库",
+            {"emby_item_id": item.id},
+        )
+        return "confirmed"
+
+    async def _emby_season_items(self, task: Dict[str, Any]) -> Optional[List[Any]]:
+        """列出这一季在 Emby 里的所有集；这一季无从定位时回 ``None``。
+
+        整季转存会让一批集在同一分钟里各查一次同一个季，所以结果按季记忆 10 秒。
+        """
+
+        server_id = str(task.get("media_server_id") or "").strip()
+        if not server_id or task.get("media_kind") == "movie":
+            return None
+        row = self.conn.execute(
+            """SELECT season_item_id FROM emby_episode_snapshot
+                WHERE tmdb_id = ? AND season = ? AND season_item_id IS NOT NULL
+                LIMIT 1""",
+            (int(task["tmdb_id"]), int(task["season"])),
+        ).fetchone()
+        if not row:
+            # Nothing of this season is in Emby yet, so there is no season to
+            # look inside; the snapshot path is all that is left.
+            return None
+        key = (server_id, str(row["season_item_id"]))
+        now = time.monotonic()
+        for stale, (seen_at, _) in list(self._season_probe_cache.items()):
+            if now - seen_at >= _EMBY_PROBE_CACHE_SECONDS:
+                self._season_probe_cache.pop(stale, None)
+        cached = self._season_probe_cache.get(key)
+        if cached is not None:
+            return cached[1]
+        try:
+            episodes = await self.library_sync.season_episodes(*key)
+        except Exception:
+            logger.exception("Listing Emby season %s failed", key[1])
+            return None
+        self._season_probe_cache[key] = (now, episodes)
+        return episodes
+
+    @staticmethod
+    def _emby_item_for_strm(episodes: Sequence[Any], local_path: str) -> Optional[Any]:
+        """这一季里承载本任务 STRM 的那个 item。
+
+        只有文件名可比：Emby 报的是宿主机看到的路径，我们是在容器里写的。
+        """
+
+        target = Path(local_path).name
+        for episode in episodes:
+            if Path(str(getattr(episode, "path", "") or "")).name == target:
+                return episode
+        return None
+
+    async def _refresh_emby_item(self, task: Dict[str, Any], item: Any) -> None:
+        server_id = str(task.get("media_server_id") or "").strip()
+        logger.info(
+            "Emby item %s holds %s without an episode number; refreshing it",
+            item.id, Path(str(task.get("local_strm_path") or "")).name,
+        )
+        try:
+            await self.library_sync.refresh(
+                server_id, item.id, metadata_mode="FullRefresh",
+            )
+        except Exception:
+            logger.exception("Refreshing Emby item %s failed", item.id)
+
+    async def _rescan_emby_library(self, task: Dict[str, Any]) -> None:
+        server_id = str(task.get("media_server_id") or "").strip()
+        library_id = str(task.get("media_library_id") or "").strip()
+        if not server_id or not library_id:
+            return
+        try:
+            await self.library_sync.refresh(server_id, library_id)
+        except Exception:
+            logger.exception("Rescanning Emby library %s failed", library_id)
 
     def _snapshot_evidence(
         self, task: Dict[str, Any], candidates: Sequence[Any],
@@ -2130,52 +2771,30 @@ class PipelineEngine:
         and a library-wide FullRefresh would be far too heavy.
         """
         local_path = str(task.get("local_strm_path") or "").strip()
-        server_id = str(task.get("media_server_id") or "").strip()
-        if not local_path or not server_id:
+        if not local_path or not str(task.get("media_server_id") or "").strip():
             return
-        row = self.conn.execute(
-            """SELECT season_item_id FROM emby_episode_snapshot
-                WHERE tmdb_id = ? AND season = ? AND season_item_id IS NOT NULL
-                LIMIT 1""",
-            (int(task["tmdb_id"]), int(task["season"])),
-        ).fetchone()
-        if not row:
-            # Nothing of this season is in Emby yet, so there is no season to
-            # look inside; the plain retry is all that is left.
+        episodes = await self._emby_season_items(task)
+        if episodes is None:
             return
-        target = Path(local_path).name
-        try:
-            episodes = await self.library_sync.season_episodes(
-                server_id, str(row["season_item_id"])
-            )
-        except Exception:
-            logger.exception("Listing Emby season %s failed", row["season_item_id"])
+        item = self._emby_item_for_strm(episodes, local_path)
+        if item is None or item.sort_meta.get("IndexNumber"):
             return
-        for episode in episodes:
-            if episode.sort_meta.get("IndexNumber"):
-                continue
-            if Path(str(getattr(episode, "path", "") or "")).name != target:
-                continue
-            logger.info(
-                "Emby item %s holds %s without an episode number; refreshing it",
-                episode.id, target,
-            )
-            try:
-                await self.library_sync.refresh(
-                    server_id, episode.id, metadata_mode="FullRefresh",
-                )
-            except Exception:
-                logger.exception("Refreshing Emby item %s failed", episode.id)
-            return
+        await self._refresh_emby_item(task, item)
 
-    async def _snapshot_temp(self, client: Pan115Client, target_dir: Optional[str] = None) -> List[Dict[str, Any]]:
+    # 走完一个临时目录最多展开这么多层子目录。每展开一层就是一次 115 读，
+    # 调高它是拿风控换深度，所以上限不动——但走没走完必须说出来。
+    SNAPSHOT_MAX_DIRECTORIES = 20
+
+    async def _snapshot_temp(
+        self, client: Pan115Client, target_dir: Optional[str] = None
+    ) -> "TempSnapshot":
         root = str(target_dir or self.config.tempDir or "").strip()
         if not root:
             raise ValueError("未选择 115 临时目录")
         queue = [root]
         files: List[Dict[str, Any]] = []
         expanded = 0
-        while queue and expanded < 20:
+        while queue and expanded < self.SNAPSHOT_MAX_DIRECTORIES:
             path = queue.pop(0)
             expanded += 1
             for item in await client.list(path):
@@ -2186,7 +2805,9 @@ class PipelineEngine:
                         "id": item.id, "name": item.name, "path": item.path,
                         "size": int(item.size), "pickcode": item.pickcode,
                     })
-        return files
+        # 队列还剩东西就是没走完。原来这里直接 return，漏掉的文件后面表现为
+        # 「未找到匹配文件」，看不出是包里真没有还是根本没读到那一层。
+        return TempSnapshot(files, bool(queue))
 
     async def _recover_duplicate_received_files(
         self,
@@ -2306,6 +2927,274 @@ class PipelineEngine:
                 return True, transfer["id"]
         return False, None
 
+    def _fail_unmatched_transfer(
+        self,
+        task: Dict[str, Any],
+        transfer: Dict[str, Any],
+        completion_term: str,
+    ) -> None:
+        """转存回来一集也对不上——说清楚为什么，并且别再选中同一份包。
+
+        原来只有一句「未找到与本任务季集明确匹配的视频文件」。真实场景里最常见
+        的原因是季号错配：发布组按自己的编号切包（第 3 季），TMDB 那边只有一季
+        200 集，标题里又不写季号，于是解析兜底记成第 1 季，第 1 季的订阅照单全
+        收。界面上看不出这一层，人只能一遍遍重试同一份错包。
+        """
+
+        detail = f"{completion_term}完成后，未找到与本任务季集明确匹配的视频文件"
+        truncated = bool(
+            (transfer.get("submit_result") or {}).get("snapshotTruncated")
+        )
+        observed = self._observed_wrong_season(
+            task, transfer.get("discovered_files") or []
+        )
+        if observed:
+            season, episodes = observed
+            detail = (
+                f"{completion_term}完成后，包里是第 {season} 季"
+                f"（{season_line(season, episodes)}），"
+                f"本任务要第 {int(task['season'] or 0)} 季"
+                f"第 {int(task['episode'] or 0)} 集"
+            )
+            share_hash = transfer.get("share_hash") or (
+                resource_share_hash(transfer["url"]) if transfer.get("url") else None
+            )
+            if share_hash:
+                try:
+                    self.resources.record_observed_season(
+                        str(share_hash), {season: episodes}, detail
+                    )
+                except Exception:
+                    # 写不回去只是「下次还会再选中它」，不该把这条任务的失败
+                    # 原因换成一句资源库的报错。
+                    logger.exception("记录资源实际季号失败：%s", task["id"])
+        if truncated:
+            # 「没找到」和「没读完」是两回事。目录展开撞了上限，包里可能还有
+            # 没读到的一层——不说出来，人只会当成这份包不对，白换一个源。
+            detail += (
+                f"（临时目录层级超过 {self.SNAPSHOT_MAX_DIRECTORIES} 层，"
+                "只走了前面这些，可能有文件没读到）"
+            )
+        # 出路有两条，都写在失败里：包已经完整收在手里了，重收一次收到的还是同样
+        # 几个文件，所以重试走的是换源（见 pipeline_store._RETRY_FROM_SEARCH_CODES），
+        # 而人如果看得出包里哪个文件就是这一集，直接指认它。
+        self.store.fail(
+            task["id"], "transfer", "file_not_matched",
+            f"{detail}。可在这一集里指认包中的文件，或重试换个源",
+            True, TaskState.PENDING_SEARCH,
+        )
+
+    @staticmethod
+    def _observed_season_pack(
+        task: Dict[str, Any], files: Sequence[Dict[str, Any]]
+    ) -> Optional[Tuple[int, List[int]]]:
+        """包里的文件自称第几季——众口一词、且不是本任务那一季，才算数。
+
+        判据本身在 ``domain.observed_season_from_files``：存量那批已经失败的
+        任务要靠迁移补记同一件事，两边不能各判各的。
+        """
+
+        return observed_season_from_files(files, int(task["season"] or 0))
+
+    def _season_is_guessed_here(
+        self, task: Dict[str, Any], candidate: Dict[str, Any],
+    ) -> bool:
+        """本任务这部剧那一段的季号，是不是系统填出来的。
+
+        资源那一列 ``season_guessed`` 按段取或，说的是「这条标题里有没有任何一段
+        的季号是造出来的」。``一念永恒S03E59+遮天119`` 因此整条存疑——可存疑的是
+        遮天，一念永恒那段白纸黑字写着 S03。闸问的是「我要转的这一段可不可信」，
+        拿整条的答案来回答，就会对着一个写得清清楚楚的季号举闸。
+
+        认不出是哪一段（标题为空、或没有一段叫得出这部剧的名字）就退回整条的
+        答案：看不清的时候多读一页文件名，比默认可信便宜得多。
+        """
+
+        if not candidate.get("season_guessed"):
+            return False
+        title = str(candidate.get("title") or "")
+        if not title:
+            return True
+        try:
+            titles = self._titles(self._subscription(task["subscription_id"]))
+        except KeyError:
+            return True
+        mine = [
+            work for work in parse_resource_structure(title).works
+            if work.title and names_work(work.title, titles)
+        ]
+        if not mine:
+            return True
+        return any(work.season_guessed for work in mine)
+
+    async def _season_reads_right(
+        self,
+        task: Dict[str, Any],
+        candidate: Dict[str, Any],
+        client: Pan115Client,
+    ) -> bool:
+        """转存前先看一眼包里的文件名——别拿猜出来的季号去换 8 GB。
+
+        标题只写「一念永恒（第9集）」时，解析层读不出季号，兜底当成第 1 季。
+        发布组按自己的编号切包时这个兜底就是错的，而且实测**三次全错**：换回
+        来的是第 3 季的片子，任务失败，文件留在 115 上没人认领。
+
+        但包里的文件名往往写着 ``S03E09``，转存**前**就看得见——``share/snap``
+        读回来的行既带 id 也带名字，只是转存那条路只要了 id。这里把被扔掉的
+        那半捡回来，问一句「这个包自称第几季」：答得上来就按它的答案办，答不
+        上来就停下来问人。整件事的分寸在于最后半句——``episode_span`` 在名字
+        没写季号时返回 ``None`` 而不是 1，这里原样保留那个「不知道」。
+
+        返回 ``True`` 表示可以接着转；``False`` 表示这条任务已经被送去别处了，
+        调用方直接收手。
+        """
+
+        titles = self._titles(self._subscription(task["subscription_id"]))
+        try:
+            names = await client.share_root_names(candidate["transfer_url"])
+        except (
+            Pan115AccessCodeError,
+            Pan115ShareInvalidError,
+            Pan115ShareUncertainError,
+        ) as exc:
+            # 读不出来不等于「可以转」。这条资源的坐标本来就是编的，唯一能推翻
+            # 它的证据又读不到，那就没有任何理由接着往下走。
+            self._park_guessed_season(task, f"也读不到分享里的文件名（{exc}）")
+            return False
+        coverage, why = coverage_from_names(names, titles)
+        if coverage is None:
+            self._park_guessed_season(task, why)
+            return False
+        season = int(coverage["season"])
+        episodes = [int(value) for value in coverage["episodes"]]
+        # 包自称的是发布组坐标，任务要的是 TMDB 坐标。**解析完当场翻**，往下就
+        # 只剩一套编号在比。原坐标保留成另一读——两套编号本来就一致的剧没有对照，
+        # 那就是它自己。
+        aliases = self._applied_aliases(task)
+        translated: Dict[int, List[int]] = {}
+        covered = {(season, episode) for episode in episodes}
+        for episode in episodes:
+            mapped = translate(aliases, season, episode)
+            if mapped:
+                covered.add(mapped)
+                translated.setdefault(mapped[0], []).append(mapped[1])
+        if (int(task["season"] or 0), int(task["episode"] or 0)) in covered:
+            return True
+        # 翻过之后写的是本剧的坐标，人一眼看得懂「资源方第 3 季」到底是哪几集。
+        # 走到这儿说明翻出来的那几集里没有任务要的那一集，所以这句话是有用的。
+        reads_as = "、".join(
+            season_line(mapped_season, numbers)
+            for mapped_season, numbers in sorted(translated.items())
+        )
+        detail = (
+            f"转存前读到包里是第 {season} 季（{season_line(season, episodes)}）"
+            + (f"，按已生效的对照相当于 {reads_as}" if reads_as else "")
+            + f"，本任务要第 {int(task['season'] or 0)} 季"
+            f"第 {int(task['episode'] or 0)} 集"
+        )
+        # 这是不花钱就能拿到真实季号的唯一时机。写回资源库，② 下一轮重新分类
+        # 就会把这条资源送去它真正该去的那几集——而不是等下一个任务再撞一次。
+        share_hash = candidate.get("share_hash") or (
+            resource_share_hash(candidate["url"]) if candidate.get("url") else None
+        )
+        recorded = False
+        if share_hash:
+            try:
+                recorded = self.resources.record_observed_season(
+                    str(share_hash), {season: episodes}, detail,
+                    source="share_names",
+                )
+            except Exception:
+                logger.exception("转存前回写资源实际季号失败：%s", task["id"])
+        if recorded:
+            # 资源库已经改对了，重新检索不会再选中它。这不是失败——它正是这道
+            # 检查该有的样子：一个字节都没花就避开了一次错转存。
+            self.store.transition(
+                task["id"], TaskState.PENDING_SEARCH, "transfer",
+                f"{detail}。没有转存，已把真实季号记回资源库，重新检索会避开它",
+            )
+        else:
+            # 写不回去，重新检索就还会选中同一条——那是一个转不完的圈。停下来。
+            self.store.fail(
+                task["id"], "transfer", "season_mismatch",
+                f"{detail}。没有转存；真实季号没能记回资源库，"
+                f"请在这里指定一条，或去「更多 → 剧集映射」把编号对上",
+                True, TaskState.PENDING_SEARCH,
+            )
+        return False
+
+    def _park_guessed_season(self, task: Dict[str, Any], why: str) -> None:
+        """季号信不过，又问不出答案——交给人，别把 8 GB 押在猜出来的坐标上。
+
+        走 ``fail`` 而不是直接转去待选源：待转存只通向重搜、转存中、失败和取消
+        四个去处（``TRANSITIONS``）。恢复态给「待搜索」——「待选源」从失败那一格
+        也到不了，写进去只会让人点重试时收到一个 ``ValueError``。
+
+        真正的出路不在重试上：在这一集里指定一条别的资源，从失败直接落到待转存
+        （``PipelineStore`` 手动指定那条路），不必先经过待选源。重试则是「资源库
+        后来变了没有」的那一问——别名补上了，同一条候选下一轮就读得通了。
+        """
+
+        self.store.fail(
+            task["id"], "transfer", "season_unknown",
+            f"这条资源的标题里没写第几季，{why}，"
+            f"所以没有转存——不确定是哪一季就转，换回来的很可能不是这一集。"
+            f"可以在这一集里指定一条别的资源，或去「更多 → 剧集映射」把编号对上",
+            True, TaskState.PENDING_SEARCH,
+        )
+
+    def _applied_aliases(self, task: Dict[str, Any]) -> Dict[int, List[Dict[str, Any]]]:
+        """这部剧已生效的对照。文件名解析出发布组坐标之后，就地翻成 TMDB 那套。"""
+
+        tmdb_id = task.get("tmdb_id")
+        if not tmdb_id:
+            return {}
+        return self.season_aliases.applied_map(int(tmdb_id))
+
+    def _alias_coordinates(self, task: Dict[str, Any]) -> List[Tuple[int, int]]:
+        """这一集在发布组那边可能写成什么样——没有已应用的对照时是空的。
+
+        反着翻只剩两个调用点，两个都不是「这个文件是哪一集」那类问题：
+
+        * ``_observed_wrong_season`` 问的是「资源方第 3 季这个**季号**对本剧算不算
+          一个说得通的别名」。逐集正向翻会把「标着第 3 季、只是没装到你要那一集」
+          的包判成错季写回资源库——那正是把好资源改坏。
+        * ``_select_discovered_file`` 用的是 ``EpisodeFileMatcher.score``，它是把目标
+          季集拼进正则去搜的**模糊打分器**，不是解析器。平铺分享里文件名可能只剩
+          ``182 4K.mp4``，解析器读不出来，它还能给 65 分。
+
+        其余地方（转存前那道闸、补集扫描）都已经改成解析完当场正向翻。
+        """
+
+        tmdb_id = task.get("tmdb_id")
+        if not tmdb_id:
+            return []
+        return untranslate(
+            self.season_aliases.applied_map(int(tmdb_id)),
+            int(task["season"] or 0), int(task["episode"] or 0),
+        )
+
+    def _observed_wrong_season(
+        self, task: Dict[str, Any], files: Sequence[Dict[str, Any]]
+    ) -> Optional[Tuple[int, List[int]]]:
+        """包里是第 3 季、任务要第 1 季——这不一定是错季。
+
+        发布组的第 3 季就是 TMDB 第 1 季的第 107 集起。已经被人应用过的对照在
+        这里挡一道：说得通的季号差别不该被写回资源库，那是把好资源改坏。
+
+        这里比的是**季号**，不比集号——所以它反着翻，不像转存前那道闸那样正向。
+        问的是「资源方第 3 季这个季号对本剧算不算说得通」，而不是「这个包里有没有
+        我要的那一集」。逐集正向翻会把「标着第 3 季、只是没装到第 155 集」的包判成
+        错季，把「第 3 季」写回一条本来正确的资源上——正是上面那句要防的事。
+        """
+
+        observed = self._observed_season_pack(task, files)
+        if not observed:
+            return None
+        if any(season == observed[0] for season, _ in self._alias_coordinates(task)):
+            return None
+        return observed
+
     def _select_discovered_file(
         self,
         task: Dict[str, Any],
@@ -2315,9 +3204,13 @@ class PipelineEngine:
         videos = [item for item in files if Path(item["name"]).suffix.lower() in VIDEO_EXTENSIONS]
         titles = self._titles(self._subscription(task["subscription_id"]))
         if task["media_kind"] == "movie":
-            matched = [item for item in videos if CandidateMatcher.evaluate(
-                item.get("path") or item["name"], titles, 0, 0, "movie"
-            )["high_confidence"]]
+            matched = [
+                item for item in videos
+                if self._names_the_movie(
+                    item.get("path") or item["name"], titles,
+                    str((transfer or {}).get("target_dir") or ""),
+                )
+            ]
             if matched:
                 return max(matched, key=lambda item: int(item.get("size") or 0))
             return max(videos, key=lambda item: int(item.get("size") or 0)) if len(videos) == 1 else None
@@ -2350,10 +3243,19 @@ class PipelineEngine:
                 if not self._path_names_series(item.get("path") or item["name"], others)
             ]
 
+        # 发布组按自己的编号命名：任务要的是 TMDB 的 S01E107，包里写的是
+        # ``一念永恒.S03E01.mkv``。已经被人应用过的对照在这里反着用一次，把任务
+        # 的坐标翻回发布组可能写成的样子，逐个打分取最高。没有对照就只有原坐标
+        # 一个，跟以前一模一样。
+        coordinates = [(int(task["season"]), int(task["episode"]))]
+        coordinates.extend(self._alias_coordinates(task))
         ranked = []
         for item in named:
             value = item.get("path") or item["name"]
-            score = EpisodeFileMatcher.score(value, int(task["season"]), int(task["episode"]))
+            score = max(
+                EpisodeFileMatcher.score(value, season, episode)
+                for season, episode in coordinates
+            )
             if score:
                 ranked.append((score, item))
         if ranked:
@@ -2378,6 +3280,29 @@ class PipelineEngine:
             if len(winners) == 1:
                 return winners[0]
         return self._file_the_link_declares(transfer, videos)
+
+    @staticmethod
+    def _names_the_movie(path: str, titles: Sequence[str], root: str = "") -> bool:
+        """片名有没有写在文件名、或分享自己的目录名里——我们造的那层不算数。
+
+        剧集那边的 ``_path_names_series`` 特意把本次转存的根目录也算作证据，
+        因为平铺的分享会把剧名从文件名里洗光。电影这边的毛病恰恰相反：转存收进
+        ``/MediaTemp/八仙！ (2026) {tmdb-1633056}/``，而这层目录是我们自己按订阅
+        拼出来的（见 ``_transfer_target_dir``）。把整条路径喂给
+        ``CandidateMatcher.evaluate``，片名于是永远匹配——分享里装的是
+        ``遮天.2023.S01E179.mp4`` 也照样算「高可信」，转存回来直接当电影入库。
+
+        所以先把根目录那一层整个剔掉，再从剩下的路径里取文件名和它上面两层。
+        分享自带的目录名仍旧作数：那是别人写的，不是我们写的。
+        """
+
+        value = str(path)
+        base = str(root or "").rstrip("/")
+        relative = (
+            value[len(base) + 1:] if base and value.startswith(base + "/") else value
+        )
+        parts = [part for part in relative.split("/") if part][-3:]
+        return any(CandidateMatcher.title_matched(part, titles) for part in parts)
 
     @staticmethod
     def _path_names_series(path: str, titles: Sequence[str], root: str = "") -> bool:
@@ -2482,6 +3407,85 @@ class PipelineEngine:
             return root
         return f"{root}/{identity}"
 
+    def unmatched_transfer_files(self, task_id: str) -> List[Dict[str, Any]]:
+        """这次转存回来的视频文件，给人指认用。
+
+        自动比对已经说过「一个也对不上」了，所以这里不再筛：整包的视频文件原样
+        列出来，人看得见文件名和体积才判断得了。按体积从大到小排——正片通常是
+        最大的那个，花絮和预告排在后面。
+        """
+
+        task = self.store.get_task(task_id)
+        transfer_id = task.get("transfer_job_id")
+        if not transfer_id:
+            return []
+        transfer = self.store.get_transfer(transfer_id)
+        files: List[Dict[str, Any]] = [
+            {
+                "fileId": str(item.get("id") or ""),
+                "name": Path(item.get("path") or item.get("name") or "").name,
+                "size": int(item.get("size") or 0),
+            }
+            for item in (transfer.get("discovered_files") or [])
+            if str(item.get("id") or "")
+            and Path(item.get("name") or "").suffix.lower() in VIDEO_EXTENSIONS
+        ]
+        files.sort(key=lambda item: int(item["size"]), reverse=True)
+        return files
+
+    def confirm_transfer_file(self, task_id: str, file_id: str) -> Dict[str, Any]:
+        """人指认包里的哪个文件就是这一集，任务从这里接着走整理。
+
+        比对拦下来的东西只能由人放行，而放行必须落到**具体某个文件**上——
+        「这个包是对的」不是一个能执行的答案，整理要的是一个 115 文件 ID。
+        文件必须出现在本次转存自己记下的清单里：那份清单是 115 回给我们的，
+        不是请求里带来的，所以指认改不了「转存收到了什么」，只能在其中挑一个。
+
+        入库的名字不受这次指认影响——``organize_task_file`` 一直按**任务**的
+        季集重命名，发布组把文件叫 ``S03E01`` 也照样落成 ``S01E107``。
+        """
+
+        task = self.store.get_task(task_id)
+        if (
+            task["state"] != TaskState.FAILED.value
+            or task.get("failure_code") != "file_not_matched"
+        ):
+            raise ValueError("这一集现在不需要指认文件")
+        transfer_id = task.get("transfer_job_id")
+        if not transfer_id:
+            raise ValueError("这一集没有转存记录可以指认")
+        transfer = self.store.get_transfer(transfer_id)
+        chosen = next(
+            (
+                item for item in (transfer.get("discovered_files") or [])
+                if str(item.get("id") or "") == str(file_id)
+                and Path(item.get("name") or "").suffix.lower() in VIDEO_EXTENSIONS
+            ),
+            None,
+        )
+        if chosen is None:
+            raise ValueError("这个文件不在本次转存回来的视频文件里")
+        name = Path(chosen.get("path") or chosen["name"]).name
+        target = (
+            season_line(int(task["season"] or 0), [int(task["episode"] or 0)])
+            if task["media_kind"] == "tv" else "影片"
+        )
+        return self.store.transition(
+            task["id"], TaskState.PENDING_ORGANIZE, "transfer",
+            f"人工指认「{name}」就是本集，按 {target} 入库"[:200],
+            {
+                "cloud_file_id": chosen["id"],
+                "pickcode": chosen.get("pickcode"),
+                "cloud_path": chosen["path"],
+                "attempt_count": 0,
+                "failure_stage": None,
+                "failure_code": None,
+                "failure_detail": None,
+                "retryable": 0,
+            },
+            utcnow(),
+        )
+
     def manual_pack_gaps(self, subscription_id: str) -> List[Dict[str, Any]]:
         """The episodes a hand-pasted pack is allowed to fill.
 
@@ -2556,12 +3560,324 @@ class PipelineEngine:
             self.store.attach_manual_candidate(
                 item["taskId"], url, item["fileName"],
                 work_title=subscription.get("title"),
+                # 人在预览表上挑中的那个文件名是外面给的，可以拿来实打实比一次。
+                evidence_title=item["fileName"],
             )
         return {
             "transferId": transfer["id"],
             "targetDir": target_dir,
             "episodeCount": len(chosen),
             "fileCount": len(transfer.get("selected_file_ids") or []),
+        }
+
+    def manual_movie_gap(self, subscription_id: str) -> Optional[Dict[str, Any]]:
+        """The one task a hand-pasted movie link is allowed to fill.
+
+        ``manual_pack_gaps`` cannot answer this: it requires season and episode
+        to be present, and a movie task carries neither.  That is why 手动补集
+        has never worked for films -- the entry point checked a list that was
+        empty by construction.  Kept as a sibling rather than folded in, so the
+        per-episode checklist keeps its exact meaning.
+        """
+
+        subscription = self._subscription(subscription_id)
+        if subscription.get("kind") != "movie":
+            return None
+        for task in self.store.list_tasks(subscription_id=subscription_id, limit=100):
+            if task["state"] == TaskState.WAITING_RESOURCE.value:
+                return {
+                    "taskId": task["id"],
+                    "season": 0,
+                    "episode": 0,
+                    "title": subscription.get("title"),
+                }
+        return None
+
+    def _message_link_fills(
+        self,
+        subscription: Dict[str, Any],
+        structure: Any,
+        transfer_type: str,
+    ) -> List[Dict[str, Any]]:
+        """Which of this subscription's gaps one pasted link could fill.
+
+        The two link families are answered with different confidence on
+        purpose:
+
+        A 115 share's real contents are only knowable by reading its directory,
+        which is what 手动补集 already does.  So a share is judged on the season
+        alone and the per-episode question is deferred to that scan -- guessing
+        here would only produce a table the scan then contradicts.
+
+        An offline link is the opposite: it delivers exactly the one file it
+        names, ``parse_download_link_structure`` reads the episode off the
+        link's own filename, and the commit submits it straight to 115.  A file
+        whose name states no episode has nowhere to land, so it fills nothing
+        rather than being guessed into the first gap.
+        """
+
+        target_season = int(subscription.get("season") or 0)
+        if subscription.get("kind") == "movie":
+            # 一个点名了季的链接不会是这部电影。
+            if structure.kind == "tv":
+                return []
+            # 名字对不上就不补。剧集那条路上还有一次目录扫描兜底——文件名的
+            # 集号对不上就自动落空；电影这条路一次外部核对都没有：确认之后直
+            # 接转存，包里是什么文件就被改名成这部电影的正式名字。所以标题在
+            # 这里不是提示，是闸门。读不出名字也算对不上：要补一部电影，消息
+            # 里说出它叫什么不算苛求，而「不知道」正是最该停下的时候。
+            if not self._title_agrees(structure, subscription):
+                return []
+            gap = self.manual_movie_gap(subscription["id"])
+            return [gap] if gap else []
+
+        gaps = self.manual_pack_gaps(subscription["id"])
+        if not gaps:
+            return []
+        if transfer_type == "share":
+            season = int(structure.season or 0)
+            if season and target_season and season != target_season:
+                return []
+            return gaps
+        wanted = {
+            (int(group.season or 0) or target_season, int(episode))
+            for group in structure.coverage_groups
+            for episode in group.episodes
+        }
+        if not wanted:
+            return []
+        return [
+            gap for gap in gaps
+            if (int(gap["season"]), int(gap["episode"])) in wanted
+        ]
+
+    def preview_message_links(
+        self, text: str, subscription_ids: Sequence[str],
+    ) -> Dict[str, Any]:
+        """Read a pasted message and say what it could fill. Reads only.
+
+        Nothing here talks to 115 and nothing is written -- not a resource, not
+        a candidate, not a transfer.  The scope is the subscriptions the person
+        named: matching against the whole library would make「认错作品」a
+        judgement the system makes silently, and that is the only way this
+        feature can go badly wrong.
+        """
+
+        wanted_ids = list(dict.fromkeys(str(value) for value in subscription_ids if str(value or "").strip()))
+        if not wanted_ids:
+            raise ValueError("请先选择要比对的订阅")
+        subscriptions = [self._subscription(value) for value in wanted_ids]
+        references = extract_resource_references(text)
+        known = self._known_resources(reference.url for reference in references)
+        rows: List[Dict[str, Any]] = []
+        for reference in references:
+            structure = self._message_link_structure(text, reference, subscriptions)
+            matches = []
+            for subscription in subscriptions:
+                fills = self._message_link_fills(
+                    subscription, structure, reference.transfer_type,
+                )
+                if not fills:
+                    continue
+                matches.append({
+                    "subscriptionId": subscription["id"],
+                    "title": subscription["title"],
+                    "kind": subscription.get("kind"),
+                    "season": int(subscription.get("season") or 0),
+                    # 每一部各自判断标题对不对得上。合成一个全局的布尔值会说
+                    # 谎：一段消息同时命中两部时，另一部对得上并不能替这一部
+                    # 作证——而「贴错了」恰恰是逐部发生的。
+                    "titleAgrees": self._title_agrees(structure, subscription),
+                    "fills": fills,
+                })
+            rows.append({
+                # 回给界面的是分享的身份，不带访问码——normalize_share_url 摘掉
+                # password 一类的参数，ed2k/magnet 原样透传。确认那一步会拿同
+                # 一段原文重新提取，把码在服务端补回去，它一次都不用过网线。
+                "url": normalize_share_url(reference.url),
+                "transferType": reference.transfer_type,
+                "transferLabel": transfer_label(reference.transfer_type),
+                # 访问码只回一个「有没有」。它不回显，和资源库里那条早就移除的
+                # reveal-access 接口是同一个决定。
+                "hasAccessCode": bool(reference.access_code),
+                "structuredTitle": structure.title,
+                "season": structure.season,
+                # 一条链接和你选的每一部都对不上名字：多半是这段消息里夹带的
+                # 别的作品。仍然让勾——是你指名的作用域，不是系统的判断。
+                "titleAgrees": any(match["titleAgrees"] for match in matches),
+                "matches": matches,
+                "state": "matched" if matches else "unmatched",
+                # 这条链接资源库早就有了的话，说出来。分享的目录扫描每秒只发
+                # 一个请求，一个深包要烧掉账号几分钟的限速预算——花在系统已经
+                # 知道的东西上是纯粹的浪费。仍然让确认，是你指名的作用域。
+                "knownResource": known.get(resource_share_hash(reference.url)),
+            })
+        return {
+            "linkCount": len(rows),
+            "subscriptionCount": len(subscriptions),
+            "rows": rows,
+        }
+
+    def _known_resources(
+        self, urls: Iterable[str],
+    ) -> Dict[str, Dict[str, Any]]:
+        """这些链接里，哪些资源库已经收录过了。
+
+        认的是 ``resource_share_hash``：它先摘掉访问码，再把 115.com 和
+        115cdn.com 这对别名归一。所以「同一个分享，这次带了码」不会被当成一条
+        新链接——那正是转发补集最常见的形状。
+        """
+
+        hashes = list(dict.fromkeys(resource_share_hash(url) for url in urls))
+        if not hashes:
+            return {}
+        slots = ", ".join("?" for _ in hashes)
+        return {
+            row["share_hash"]: {
+                "resourceId": row["id"],
+                "title": row["title"],
+                "firstSeenAt": row["first_seen_at"],
+                # 判过永久失效的也要说。资源库里有它，不等于它还能用。
+                "permanentState": row["permanent_state"],
+            }
+            for row in self.conn.execute(
+                f"""SELECT id, share_hash, title, first_seen_at, permanent_state
+                      FROM resource_item WHERE share_hash IN ({slots})""",
+                hashes,
+            ).fetchall()
+        }
+
+    def _message_link_structure(
+        self,
+        text: str,
+        reference: Any,
+        subscriptions: Sequence[Dict[str, Any]],
+    ) -> Any:
+        """Read one link against the piece of the message that describes it.
+
+        The channel indexer parses a link against the whole caption because a
+        channel post is about one work.  A pasted message often is not, and a
+        shared caption then makes every link claim the first work in the text.
+
+        Which slice describes a given link cannot be decided by looking at the
+        text alone -- 「第14集补链」 and 「另外 流浪地球2 2023」 are both the
+        link's own line, and only one of them names a work.  The subscriptions
+        settle it: they were named by a person, so the reading that agrees with
+        one of them is the reading that was meant.  Nothing agrees -- a link
+        for something not on the list -- and the most specific slice stands, so
+        the row still says what it saw.
+        """
+
+        parse = (
+            parse_resource_structure if reference.transfer_type == "share"
+            else lambda caption: parse_download_link_structure(caption, reference.url)
+        )
+        # 整段消息只有链接时一条描述都挑不出来，那就照「什么都没说」解析：
+        # 空标题在电影那条路上等于闸门关上，在剧集那条路上交给目录扫描。
+        structures = [
+            parse(caption) for caption in link_captions(text, reference.url)
+        ] or [parse("")]
+        return next(
+            (
+                structure for structure in structures
+                if any(
+                    self._title_agrees(structure, subscription)
+                    for subscription in subscriptions
+                )
+            ),
+            structures[0],
+        )
+
+    @staticmethod
+    def _title_agrees(structure: Any, subscription: Dict[str, Any]) -> bool:
+        """Whether the pasted text names the work the person picked.
+
+        Only a hint.  They named the subscription explicitly, so a string
+        comparison does not get to overrule them -- but a paste that landed on
+        the wrong show is worth one line of warning before it is confirmed.
+        """
+
+        haystack = normalize_title(structure.title or "")
+        if not haystack:
+            return False
+        return any(
+            normalize_title(title) and normalize_title(title) in haystack
+            for title in PipelineEngine._titles(subscription)
+        )
+
+    def commit_message_links(
+        self, text: str, selections: Sequence[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Act on the rows a person confirmed, through the paths that exist.
+
+        Nothing new is invented here.  A 115 share bound for a series is handed
+        to the same scan 手动补集 uses, because only that scan can say which
+        file is which episode.  Everything else goes through
+        ``attach_manual_candidate``: task-local, forced past candidate ranking,
+        and deliberately not written to the catalog -- a link chosen for one
+        episode must not be offered to episodes nobody chose it for.
+
+        The original message comes back with the confirmation on purpose.  A
+        115 share is useless without its access code, and the code was written
+        beside the link in prose, not inside it -- re-reading the same text
+        here recovers it without ever having sent it to a browser.
+        """
+
+        references = {
+            normalize_share_url(item.url): item
+            for item in extract_resource_references(text)
+        }
+        scan_jobs: List[Dict[str, Any]] = []
+        attached: List[Dict[str, Any]] = []
+        for selection in selections:
+            url = str(selection.get("url") or "").strip()
+            subscription_id = str(selection.get("subscriptionId") or "").strip()
+            if not url or not subscription_id:
+                raise ValueError("缺少链接或订阅")
+            reference = references.get(normalize_share_url(url))
+            if reference is None:
+                raise ValueError("这条链接不在刚才那段消息里，请重新预览")
+            subscription = self._subscription(subscription_id)
+            transfer_type = reference.transfer_type
+            url = (
+                resource_url_with_access(reference.url, reference.access_code)
+                if transfer_type == "share" else reference.url
+            )
+            if transfer_type == "share" and subscription.get("kind") != "movie":
+                if not self.job_center:
+                    raise ValueError("作业中心未就绪，无法扫描分享链接")
+                job = self.job_center.enqueue_share_scan(subscription_id, url, "manual")
+                scan_jobs.append({
+                    "subscriptionId": subscription_id,
+                    "title": subscription["title"],
+                    "jobId": job["jobId"],
+                })
+                continue
+            task_ids = [
+                str(item) for item in (selection.get("taskIds") or [])
+                if str(item or "").strip()
+            ]
+            if not task_ids:
+                raise ValueError("这一条没有可以补的任务，请重新预览")
+            open_gaps = {
+                gap["taskId"] for gap in (
+                    [self.manual_movie_gap(subscription_id)]
+                    if subscription.get("kind") == "movie"
+                    else self.manual_pack_gaps(subscription_id)
+                ) if gap
+            }
+            for task_id in task_ids:
+                if task_id not in open_gaps:
+                    raise ValueError("这一集已经不在等待资源，请重新预览")
+                self.store.attach_manual_candidate(
+                    task_id, url, subscription["title"],
+                    work_title=subscription.get("title"),
+                )
+                attached.append({"taskId": task_id, "subscriptionId": subscription_id})
+        return {
+            "scanJobs": scan_jobs,
+            "attachedTaskCount": len(attached),
+            "attachedTasks": attached,
         }
 
     def _default_drive(self) -> Tuple[Dict[str, Any], Pan115Client]:

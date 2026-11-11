@@ -91,7 +91,8 @@ def _conditions(services: Any) -> List[Dict[str, Any]]:
             })
 
     telegram = services.telegram_source.account_state()
-    if telegram.get("configured") and telegram.get("status") != "authorized":
+    logged_in = services.telegram_source.is_logged_in(telegram.get("status"))
+    if telegram.get("configured") and not logged_in:
         conditions.append({
             "id": "telegram",
             "tone": "warning",

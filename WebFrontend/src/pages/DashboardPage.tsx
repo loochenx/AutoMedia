@@ -16,6 +16,7 @@ const componentLabels: Record<string, string> = {
   scheduler: "定时计划",
   redirect: "重定向服务",
   redirectSupervisor: "重定向服务",
+  telegram: "Telegram",
   job: "作业执行器",
 };
 

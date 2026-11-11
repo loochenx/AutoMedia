@@ -7,8 +7,8 @@ import hashlib
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable, List, Dict, Any, Optional, Sequence, Tuple
-from urllib.parse import urlparse, parse_qs
-from app.domain import download_link_hash
+from urllib.parse import parse_qs
+from app.domain import download_link_hash, safe_urlsplit
 from app.services import pan115_cipher
 from app.services.pan115_guard import (
     Pan115CircuitOpenError,
@@ -1129,8 +1129,26 @@ class Pan115Client:
                 self.guard.invalidate_cache(f"dir-id:{clean_p}")
 
     async def move_file_id(self, fid: str, to_cid: str):
+        await self.move_file_ids([fid], to_cid)
+
+    async def move_file_ids(self, fids: Sequence[str], to_cid: str):
+        """把若干个文件搬进同一个目录，一次请求。
+
+        写请求之间要隔 3 秒（``Pan115RequestCoordinator.WRITE_INTERVAL``），
+        所以一个 157 集的整季包逐个搬就是 8 分钟纯等待。``files/move`` 收的是
+        ``fid[0]``、``fid[1]``…… 的下标形式——单文件时本来就是这么发的，
+        ``rb/delete`` 也是同一套约定。
+
+        调用方**必须**自己核对文件到没到位：批量语义没法在不发写请求的前提下
+        证实，所以这里只负责发一次，谁没搬过去由调用方逐个补。
+        """
+        ids = [str(fid) for fid in fids if str(fid)]
+        if not ids:
+            return
         headers = self._apply_cookie({"Content-Type": "application/x-www-form-urlencoded"})
-        data = {"fid[0]": fid, "pid": to_cid, "files_id": fid}
+        data: Dict[str, Any] = {"pid": to_cid, "files_id": ",".join(ids)}
+        for index, fid in enumerate(ids):
+            data[f"fid[{index}]"] = fid
         await self._request(
             "POST", "https://webapi.115.com/files/move", data=data, headers=headers,
             kind="write", priority=30,
@@ -1140,7 +1158,7 @@ class Pan115Client:
     @staticmethod
     def _share_api_base(url: str = "") -> str:
         """Use the same API host as a CDN share page when possible."""
-        host = urlparse(url or "").netloc.lower()
+        host = safe_urlsplit(url or "").netloc.lower()
         if host == "115cdn.com" or host.endswith(".115cdn.com"):
             return "https://115cdn.com/webapi"
         return "https://webapi.115.com"
@@ -1362,6 +1380,35 @@ class Pan115Client:
             "truncated": truncated,
         }
 
+    async def share_root_names(self, url: str) -> List[str]:
+        """分享根目录那一页里，每个条目自己的名字。
+
+        转存本来就要读这一页去拿 file id（``_share_file_ids``），而
+        ``share/snap`` 读回来的行既带 id 也带名字——那条路只取了 id，把名字
+        扔了。这里读的是同一页、同一个缓存键，60 秒内的第二次读命中缓存，所以
+        「转存前先看一眼文件名」对根目录直接摆着文件的分享几乎不额外花钱。
+
+        只读根目录，不往下走：``walk_share`` 每开一个目录就是一次请求、一秒
+        间隔，那是「从整包里挑单集」才值得付的价钱。这里要回答的问题小得多
+        ——这个包自称是第几季——根目录的名字答不上来就算答不上来，交给人。
+        """
+
+        share_code, receive_code = self._share_credentials(url)
+        if not share_code:
+            raise Pan115ShareUncertainError("无法识别 115 分享码")
+        if not receive_code and "#" in url:
+            fragment = url.split("#")[-1]
+            receive_code = fragment.split("=")[-1] if "=" in fragment else fragment
+        rows, _ = await self._share_snap_page(
+            self._share_api_base(url), share_code, receive_code, "0", 0,
+        )
+        names = []
+        for row in rows:
+            name = _share_row_name(row)
+            if name:
+                names.append(name)
+        return names
+
     async def share_receive(
         self,
         share_code: str,
@@ -1525,7 +1572,7 @@ class Pan115Client:
 
     @staticmethod
     def _share_credentials(url: str) -> tuple[str, str]:
-        parsed = urlparse(url)
+        parsed = safe_urlsplit(url)
         if parsed.scheme.lower() == "code115":
             share_code = (parsed.netloc or parsed.path).strip("/")
         else:
@@ -1592,7 +1639,7 @@ class Pan115Client:
         file_ids: Optional[Sequence[str]] = None,
     ):
         # Check if 115 share URL
-        parsed = urlparse(url)
+        parsed = safe_urlsplit(url)
         netloc_lower = parsed.netloc.lower()
         is_code_link = parsed.scheme.lower() == "code115"
         is_115_share = is_code_link or (

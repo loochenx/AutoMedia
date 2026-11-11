@@ -30,6 +30,7 @@ LANE_KINDS = {
     "resources": {
         "resource_prewarm", "subscription_resource_refresh", "pansou_search",
         "resource_link_check", "resource_permanent_recheck", "share_cherry_pick",
+        "season_alias_probe",
     },
     "sync": {
         "emby_sync", "telegram_sync", "telegram_recent_index",
@@ -51,6 +52,19 @@ TELEGRAM_SYNC_TIMEOUT_SECONDS = 120
 # 次数和时长要同时满足：至少试过六次，而且这一轮同步已经卡了一小时以上。
 TELEGRAM_SYNC_MAX_ATTEMPTS = 6
 TELEGRAM_SYNC_MIN_STALL_SECONDS = 3600
+# 触顶之后那条失败消息要说人话，而「出不去」和「自家代码炸了」的下一步动作完全
+# 不同。``_classify_sync_error`` 认不出来的异常一律落到 ``telegram_<类名>`` 并按
+# 「暂时失败」重试——这个兜底对重试策略是对的（未知错误不该永久停掉一个频道），
+# 但它同样会攒满六次触顶，于是一个 ``ValueError`` 也照样报成「请检查代理到
+# Telegram 的出口」。生产上真发生过：09-05 那两条 ``telegram_valueerror`` 是解析
+# 分享链接时抛的，代理一直是好的，照这句话去查等于白查一天。
+TELEGRAM_EGRESS_FAILURE_CODES = frozenset({
+    "telegram_unreachable",
+    "telegram_connection_error",
+    "telegram_server_error",
+    "telegram_sync_timeout",
+    "flood_wait",
+})
 FUNCTION_LABELS = {
     "search": "检索",
     "transfer": "转存",
@@ -132,11 +146,17 @@ CASE
   -- 自己会把它叫醒。
   WHEN state = 'awaiting_selection' THEN 'waiting_user'
   WHEN state = 'waiting_resource' THEN 'waiting_resource'
-  WHEN next_run_at IS NOT NULL THEN 'waiting_retry'
+  -- 运行中的状态同样要排在 next_run_at 前面，和上面的终态是同一个道理，只是
+  -- 当时只修了终态那一半。store.release() 每轮结束都写 next_run_at——转存阶段
+  -- 就是 30 或 120 秒后再来一次——所以它是排期，不是退避。放在后面判，正在转
+  -- 存的一集会被报成「等待重试」，界面上看起来像出了错，其实一次失败都没有。
   WHEN state IN (
     'searching', 'transferring', 'organizing',
     'generating_strm', 'awaiting_emby'
   ) OR lease_until IS NOT NULL THEN 'running'
+  -- 剩下带 next_run_at 的才是真退避：pending_transfer 上那条「PanSou 链接检测
+  -- 暂时不可用，将在缓存过期后重试」就是这一档。
+  WHEN next_run_at IS NOT NULL THEN 'waiting_retry'
   ELSE 'queued'
 END
 """

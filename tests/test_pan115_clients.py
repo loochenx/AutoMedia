@@ -1044,3 +1044,46 @@ def test_validate_share_cannot_certify_a_share_it_only_browsed(monkeypatch):
     assert asyncio.run(
         client.validate_share("https://115cdn.com/s/share?password=1234")
     )["state"] == "ok"
+
+
+def test_a_whole_batch_of_files_moves_in_one_request(monkeypatch):
+    """115 的 ``files/move`` 收的是 ``fid[0]``、``fid[1]``…… 的下标形式。
+
+    单文件时本来就是这么发的（外加一个逗号连接的 ``files_id``），所以铺开下标
+    是把现有的写法用满，不是换一套协议。写请求之间要隔 3 秒，一个 157 集的
+    整季包逐个搬就是 8 分钟纯等待。
+    """
+
+    sent = {}
+
+    async def request(method, url, **kwargs):
+        sent.update({"method": method, "url": url, **kwargs})
+        return httpx.Response(
+            200, request=httpx.Request(method, url), json={"state": True},
+        )
+
+    client = Pan115Client("drive-batch-move", "115", {"cookie": "UID=test"})
+    monkeypatch.setattr(client, "_request", request)
+    client.guard.cache["list:target-cid:0"] = (float("inf"), ["搬之前的清单"])
+
+    asyncio.run(client.move_file_ids(["f1", "f2", "f3"], "target-cid"))
+
+    assert sent["url"].endswith("/files/move")
+    assert sent["kind"] == "write"
+    assert sent["data"] == {
+        "pid": "target-cid", "files_id": "f1,f2,f3",
+        "fid[0]": "f1", "fid[1]": "f2", "fid[2]": "f3",
+    }
+    # 搬完目标目录的清单就过期了，下一个读它的人不能拿到搬之前那份。
+    assert "list:target-cid:0" not in client.guard.cache
+
+
+def test_moving_nothing_sends_nothing(monkeypatch):
+    """空批次别去占那 3 秒的写窗口。"""
+
+    async def request(*_args, **_kwargs):
+        raise AssertionError("不该发请求")
+
+    client = Pan115Client("drive-empty-move", "115", {"cookie": "UID=test"})
+    monkeypatch.setattr(client, "_request", request)
+    asyncio.run(client.move_file_ids([], "target-cid"))

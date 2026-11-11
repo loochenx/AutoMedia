@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from app.domain import (
+    CandidateMatcher,
     FINISHED_STATE_SQL, SERIES_ENDED_SQL, SETTLED_STATE_SQL, STATE_LABELS,
     TRANSITIONS, TaskState, advancing_events,
     resource_access_code, resource_share_hash, canonical_share_url,
@@ -25,6 +26,10 @@ SHARED_RETRY_SIBLING_DELAY = timedelta(seconds=120)
 # 「115 拒绝转存这个分享」这句结论能替同批任务挡多久。短了省不下几次写操作，
 # 长了就把一个后来又能收的分享一直摁在失败上。
 SHARED_NOT_RECEIVABLE_WINDOW = timedelta(hours=6)
+# 重试这两类失败时，要回到「换个源」而不是「把同一份包再收一次」：115 拒收过的
+# 分享再问一遍多半还是拒收；已经完整收在手里、一个文件也对不上的包，再收一次收到
+# 的还是同样几个文件。
+_RETRY_FROM_SEARCH_CODES = {"share_not_receivable", "file_not_matched"}
 
 
 class TransferAlreadySubmittedError(RuntimeError):
@@ -372,6 +377,40 @@ class PipelineStore:
             return None
         return self.get_task(row["id"])
 
+    def pending_organize_siblings(
+        self, task_id: str, cloud_drive_id: str, limit: int
+    ) -> List[Dict[str, Any]]:
+        """还在等整理、和这条任务用同一个云盘的其它任务。
+
+        整理阶段会把同一个目标目录的一批任务合并成一次搬运。目标目录要靠命名
+        规则算出来，SQL 里表达不了，所以这里只做能索引的那部分筛选，剩下的交
+        给调用方逐条比对——因此多取一些候选，别让筛掉的那几条占了名额。
+        """
+        now = iso()
+        rows = self.conn.execute(
+            """SELECT * FROM pipeline_task
+               WHERE state = 'pending_organize'
+                 AND cloud_drive_id = ?
+                 AND id != ?
+                 AND (next_run_at IS NULL OR next_run_at <= ?)
+                 AND (lease_until IS NULL OR lease_until <= ?)
+               ORDER BY created_at ASC LIMIT ?""",
+            (cloud_drive_id, task_id, now, now, max(int(limit), 0)),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def claim_lease(self, task_id: str, lease_seconds: int) -> bool:
+        """租下一条没人拿着的任务。拿到返回 True，被别人抢先了返回 False。"""
+        now = iso()
+        lease_until = iso(utcnow() + timedelta(seconds=lease_seconds))
+        with self.conn:
+            updated = self.conn.execute(
+                """UPDATE pipeline_task SET lease_until = ?, updated_at = ?
+                   WHERE id = ? AND (lease_until IS NULL OR lease_until <= ?)""",
+                (lease_until, now, task_id, now),
+            )
+        return updated.rowcount == 1
+
     def release(self, task_id: str, next_run_at: Optional[datetime] = None) -> None:
         with self.conn:
             self.conn.execute(
@@ -433,7 +472,14 @@ class PipelineStore:
         detail: str,
         fields: Optional[Dict[str, Any]] = None,
         next_run_at: Optional[datetime] = None,
+        quiet: bool = False,
     ) -> Dict[str, Any]:
+        """``quiet`` 只改状态，不往时间线里写一行。
+
+        留给「原地打转」的那几步：状态确实动了，但对着时间线的人来说什么都
+        没发生，把它记下来只是把真正的线索埋进重复里。
+        """
+
         task = self.get_task(task_id)
         current = TaskState(task["state"])
         if target != current and target not in TRANSITIONS.get(current, set()):
@@ -471,15 +517,16 @@ class PipelineStore:
                 f"UPDATE pipeline_task SET {columns} WHERE id = ?",
                 (*values.values(), task_id),
             )
-            self._add_event_locked(
-                task_id,
-                task["subscription_id"],
-                stage,
-                current.value,
-                target.value,
-                detail,
-                "error" if target == TaskState.FAILED else "info",
-            )
+            if not quiet:
+                self._add_event_locked(
+                    task_id,
+                    task["subscription_id"],
+                    stage,
+                    current.value,
+                    target.value,
+                    detail,
+                    "error" if target == TaskState.FAILED else "info",
+                )
         return self.get_task(task_id)
 
     def adopt_present_episodes(
@@ -525,6 +572,14 @@ class PipelineStore:
         retryable: bool,
         resume_state: TaskState,
     ) -> Dict[str, Any]:
+        # ``retry`` 就是拿这一列去 ``transition``，所以从「失败」到不了的地方，
+        # 这里写进去也没用——只会把 ``ValueError`` 推迟到人点重试的那一刻，
+        # 落在一个恢复不了的任务上。当场拦住，让写的人立刻知道。
+        if resume_state not in TRANSITIONS[TaskState.FAILED]:
+            raise ValueError(
+                f"failed 恢复不到 {resume_state.value}，"
+                f"能去的是 {sorted(item.value for item in TRANSITIONS[TaskState.FAILED])}"
+            )
         return self.transition(
             task_id,
             TaskState.FAILED,
@@ -565,7 +620,11 @@ class PipelineStore:
             # 要接着这个意思走：回到搜索，先试别的来源。带上 retry_transfer_id
             # 是为了让这一次别去读那条还新鲜的拒绝记录——那是给同批任务省请求
             # 用的，不该把用户亲手点的这一次也一起挡掉。
-            refused = task.get("failure_code") == "share_not_receivable"
+            #
+            # 「转存回来一个文件也对不上」是同一类：那份包已经完整收在手里了，
+            # 再收一次收到的还是同样几个文件，对不上的仍旧对不上。要么换个源，
+            # 要么由人指认包里的哪个文件就是这一集（confirm-file）——重转不是出路。
+            refused = task.get("failure_code") in _RETRY_FROM_SEARCH_CODES
             resume = (
                 TaskState.PENDING_SEARCH if refused else TaskState.PENDING_TRANSFER
             )
@@ -774,6 +833,16 @@ class PipelineStore:
             )
         return detail
 
+    def last_event_detail(self, task_id: str) -> str:
+        """这条任务时间线上最后一句话。走 (task_id, created_at DESC) 索引。"""
+
+        row = self.conn.execute(
+            """SELECT detail FROM pipeline_event WHERE task_id = ?
+               ORDER BY created_at DESC LIMIT 1""",
+            (task_id,),
+        ).fetchone()
+        return str(row["detail"] or "") if row else ""
+
     def _add_event_locked(
         self,
         task_id: Optional[str],
@@ -860,10 +929,11 @@ class PipelineStore:
                        lease_until = NULL, updated_at = ? WHERE id = ?""",
                     (now, now, row["id"]),
                 )
-                self._add_event_locked(
-                    row["id"], row["subscription_id"], "search", "waiting_resource",
-                    "pending_search", "资源库已新增或完成分类，重新匹配本地资源",
-                )
+        # 这里不记事件。资源库每进一批新东西就唤醒一次，而绝大多数唤醒的结局
+        # 是「还是没有」——记下来就是每隔几分钟往时间线里塞一句「重新匹配本地
+        # 资源」。它说的是「我们又看了一眼」，不是「情况变了」，情况真变了下一
+        # 步自己会说。这一句连同它前后那两句，曾经占了 pipeline_event 全表的
+        # 99.5%（43.5 万行里的 43.4 万行）。
         return len(rows)
 
     def attach_transfer_for_covered_tasks(
@@ -1079,6 +1149,78 @@ class PipelineStore:
                AND (expires_at IS NULL OR expires_at > ?)""", (resource_url_hash(url), iso())
         ).fetchone()
         return dict(row) if row else None
+
+    def dead_link_verdicts(self, urls: Sequence[str]) -> Dict[str, Dict[str, Any]]:
+        """这几条链接里，哪些刚被判定失效——只算判定还没过期的。
+
+        ``select_candidate`` 拿这一列挡下已确认失效的分享，所以排名也不该把它们
+        端上来：排出来的第一名如果正好是刚被判死的那条，自动选中当场抛错。判定
+        自己会过期，过期之后这里就不再拦——这和「永久失效」是两件事，后者要
+        PanSou 和 115 都说话才算。
+
+        整行返回而不只是一个名单，是因为判定什么时候过期决定了任务什么时候该再
+        醒来：等的是一个到点自己失效的结论，就该把闹钟定在那个点上。
+        """
+
+        hashes = list(dict.fromkeys(resource_url_hash(url) for url in urls))
+        if not hashes:
+            return {}
+        marks = ",".join("?" for _ in hashes)
+        rows = self.conn.execute(
+            f"""SELECT * FROM resource_link_health
+                 WHERE url_hash IN ({marks}) AND state = 'bad'
+                   AND (expires_at IS NULL OR expires_at > ?)""",
+            (*hashes, iso()),
+        ).fetchall()
+        return {row["url_hash"]: dict(row) for row in rows}
+
+    def ingest_notices_due(
+        self, quiet_seconds: int = 120, max_hold_seconds: int = 600,
+    ) -> List[List[Dict[str, Any]]]:
+        """还没播报过的入库任务，按作品分组，只交出已经安静下来的那几组。
+
+        一部作品的集是成批到的——生产库里同一部作品相邻两集的完成间隔有
+        106/112 次落在 60 秒内，再往上直接跳到 6 分半，中间是空的。所以
+        「这一批到齐了」的判据就是它安静了：最后一集入库满 ``quiet_seconds``
+        才播报，还在往里掉集就再等一轮。
+
+        ``max_hold_seconds`` 是兜底。万一哪部作品一直以略短于静默窗的节奏
+        滴入，这一批不能就此永远攒下去。真实数据上它不会触发。
+        """
+        quiet = iso(utcnow() - timedelta(seconds=quiet_seconds))
+        hold = iso(utcnow() - timedelta(seconds=max_hold_seconds))
+        state = TaskState.COMPLETED.value
+        groups: Dict[str, List[Dict[str, Any]]] = {}
+        for row in self.conn.execute(
+            """SELECT * FROM pipeline_task
+                WHERE state = ? AND notified_at IS NULL
+                  AND subscription_id IN (
+                      SELECT subscription_id FROM pipeline_task
+                       WHERE state = ? AND notified_at IS NULL
+                       GROUP BY subscription_id
+                      HAVING MAX(updated_at) <= ? OR MIN(updated_at) <= ?
+                  )
+                ORDER BY subscription_id, season, episode""",
+            (state, state, quiet, hold),
+        ).fetchall():
+            groups.setdefault(row["subscription_id"], []).append(dict(row))
+        return list(groups.values())
+
+    def mark_ingest_notified(self, task_ids: Sequence[str]) -> int:
+        """把这一批标成已播报——发没发出去都要标。
+
+        通知开关关着的时候也标。否则等哪天打开，攒了几个月的历史会被当成新
+        消息一次涌出来，而那正是 v57 回填已经挡过一次的事。
+        """
+        ids = [str(value) for value in task_ids]
+        if not ids:
+            return 0
+        slots = ", ".join("?" for _ in ids)
+        with self.conn:
+            return self.conn.execute(
+                f"UPDATE pipeline_task SET notified_at = ? WHERE id IN ({slots})",
+                (iso(), *ids),
+            ).rowcount
 
     def prune_task_events(self, days: int) -> int:
         """删掉过了保留期的任务时间线。``days <= 0`` 表示永久保留。
@@ -1311,7 +1453,8 @@ class PipelineStore:
 
     def selected_candidate(self, task_id: str) -> Optional[Dict[str, Any]]:
         row = self.conn.execute(
-            """SELECT candidate.*, origin.access_code AS _access_code
+            """SELECT candidate.*, origin.access_code AS _access_code,
+                      origin.season_guessed AS season_guessed
                FROM resource_candidate candidate
                LEFT JOIN resource_origin origin ON origin.id = candidate.origin_id
                WHERE candidate.task_id = ? AND candidate.selected = 1 LIMIT 1""",
@@ -1472,7 +1615,7 @@ class PipelineStore:
         title: str,
         *,
         work_title: Optional[str] = None,
-        season_matched: bool = True,
+        evidence_title: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Point one waiting episode at a hand-pasted link and queue its receive.
 
@@ -1486,6 +1629,13 @@ class PipelineStore:
         ``forced_candidate_id`` is set for the same reason it exists: a person
         looked at the pack's contents and said yes, so the PanSou link gate has
         nothing left to decide.
+
+        四个匹配标志从前是硬写的 1。它们描述的是「自动比对得出了什么」，人工
+        链接上没有比对过任何东西，写 1 就是替一次没发生的比对签字——界面上一
+        排勾，八仙那次正是这么一路绿灯转存回一部《遮天》的。现在只认
+        ``evidence_title``：那是**外面**给的名字（手动补集里人挑中的那个文件
+        名），拿它跟订阅标题和本集季集实打实比一次。没有外部证据就四个都记 0，
+        这不挡任何事——候选是被指定选中的——只是不再谎称比对过。
         """
 
         digest = resource_url_hash(url)
@@ -1496,6 +1646,25 @@ class PipelineStore:
             (task_id, digest),
         ).fetchone()
         candidate_id = row["id"] if row else str(uuid.uuid4())
+        task_row = self.get_task(task_id)
+        titles = [value for value in (work_title, task_row.get("title")) if value]
+        verdict = (
+            CandidateMatcher.evaluate(
+                evidence_title, titles,
+                int(task_row.get("season") or 0), int(task_row.get("episode") or 0),
+                str(task_row.get("media_kind") or "tv"),
+            )
+            if evidence_title and titles
+            else {
+                "title_matched": False, "season_matched": False,
+                "episode_matched": False, "high_confidence": False,
+            }
+        )
+        flags = tuple(
+            int(bool(verdict[key])) for key in (
+                "title_matched", "season_matched", "episode_matched", "high_confidence",
+            )
+        )
         now = iso()
         with self.conn:
             if row is None:
@@ -1505,26 +1674,26 @@ class PipelineStore:
                         share_hash, source, title_matched, season_matched,
                         episode_matched, high_confidence, work_title,
                         selected, created_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, '人工链接', 1, ?, 1, 1, ?, 1, ?)""",
+                       VALUES (?, ?, ?, ?, ?, ?, ?, '人工链接', ?, ?, ?, ?, ?, 1, ?)""",
                     (
                         candidate_id, task_id, title[:200], url, transfer_type,
-                        digest, share_digest, int(bool(season_matched)),
-                        work_title, now,
+                        digest, share_digest, *flags, work_title, now,
                     ),
                 )
             else:
                 self.conn.execute(
                     """UPDATE resource_candidate
-                       SET title = ?, selected = 1, season_matched = ?
+                       SET title = ?, selected = 1, title_matched = ?,
+                           season_matched = ?, episode_matched = ?,
+                           high_confidence = ?
                        WHERE id = ?""",
-                    (title[:200], int(bool(season_matched)), candidate_id),
+                    (title[:200], *flags, candidate_id),
                 )
             self.conn.execute(
                 "UPDATE resource_candidate SET selected = 0 WHERE task_id = ? AND id != ?",
                 (task_id, candidate_id),
             )
-        task = self.get_task(task_id)
-        if TaskState(task["state"]) == TaskState.WAITING_RESOURCE:
+        if TaskState(task_row["state"]) == TaskState.WAITING_RESOURCE:
             # 等待资源 cannot reach 待转存 in one step, and the intermediate
             # state is the honest description of what just happened: a source
             # is on the table and someone picked it.

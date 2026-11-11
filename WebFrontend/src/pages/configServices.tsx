@@ -3,7 +3,7 @@ import { Check, LogOut, Plus, QrCode, RefreshCw } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, patch, post } from "../api";
-import { ActionNotice, Dialog, Empty, ErrorState, Loading, MoreMenu, Status, useConfirm } from "../components/UI";
+import { ActionNotice, Dialog, Empty, ErrorState, Loading, MoreMenu, Status, SwitchField, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import { operationName } from "../uiLabels";
 
@@ -171,12 +171,12 @@ export function Drives() {
         </div>
       )}
       {adding && (
-        <Dialog title="添加 115 网盘" onClose={() => setAdding(false)}>
+        <Dialog title="添加 115 网盘" initialFocus="input" onClose={() => setAdding(false)}>
           <DriveForm onDone={() => { setAdding(false); void refresh(); }} />
         </Dialog>
       )}
       {transferFor && (
-        <Dialog title={`${transferFor.name} · 转存/离线测试`} onClose={() => setTransferFor(null)}>
+        <Dialog title={`${transferFor.name} · 转存/离线测试`} initialFocus="input" onClose={() => setTransferFor(null)}>
           <TransferTestForm drive={transferFor} />
         </Dialog>
       )}
@@ -204,7 +204,7 @@ export function Emby() {
       </div>
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
-      {servers.isLoading ? <Loading /> : servers.error ? <ErrorState error={servers.error} /> : !configured ? <Empty hint="在「运行设置 → 网络与代理」里填好 Emby 地址，媒体库页才有数据。">尚未配置 Emby</Empty> : (
+      {servers.isLoading ? <Loading /> : servers.error ? <ErrorState error={servers.error} /> : !configured ? <Empty hint={<>在 <Link to="/config?tab=network">网络与代理</Link> 里填好 Emby 地址，媒体库页才有数据。</>}>尚未配置 Emby</Empty> : (
         <>
           <div className="list">
             {servers.data!.map((server) => (
@@ -240,12 +240,12 @@ export function Emby() {
         </>
       )}
       {adding && (
-        <Dialog title="添加 Emby" onClose={() => setAdding(false)}>
+        <Dialog title="添加 Emby" initialFocus="input" onClose={() => setAdding(false)}>
           <ServerForm onDone={() => { setAdding(false); void client.invalidateQueries({ queryKey: ["servers"] }); }} />
         </Dialog>
       )}
       {editing && (
-        <Dialog title={`编辑 ${editing.name}`} onClose={() => setEditing(null)}>
+        <Dialog title={`编辑 ${editing.name}`} initialFocus="input" onClose={() => setEditing(null)}>
           <ServerForm server={editing} onDone={() => { setEditing(null); void client.invalidateQueries({ queryKey: ["servers"] }); }} />
         </Dialog>
       )}
@@ -330,7 +330,7 @@ export function Pansou() {
         <label>服务地址<input value={address} onChange={(event) => setAddress(event.target.value)} /></label>
         <label>Bearer Token<input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder={settings.data?.pansouTokenConfigured ? "留空保留" : "可留空"} /></label>
         <div className="button-row">
-          <button className="primary" disabled={action.busy}>保存 PanSou 配置</button>
+          <button className="primary" disabled={action.busy}>保存设置</button>
           {settings.data?.pansouTokenConfigured && (
             <button type="button" className="danger" disabled={action.busy} onClick={() => confirmation.ask({
               title: "清除 PanSou Token",
@@ -425,7 +425,11 @@ export function TelegramChannels() {
   const [addingChannel, setAddingChannel] = useState(false);
   const channelStateLabels: Record<string, string> = { available: "正常", retrying: "重试中", error: "异常" };
   const channelHealthLabels: Record<string, string> = { ok: "频道正常", retrying: "频道重试中", error: "频道同步异常" };
-  const channelHealth = account.data?.channelHealth || "ok";
+  // 以前这里是 || "ok"：取不到就当正常。于是没登录、零频道的时候页头挂着
+  // 绿色的「频道正常」，正下方写着「请先登录」，旁边还是个灰掉的「添加频
+  // 道」——三个信号互相矛盾。健康度是关于「已经在读的频道」的判断，没有频
+  // 道可读时它没有内容可说，就别说。
+  const channelHealth = account.data?.channelHealth || "unknown";
   const enabledCount = channels.data?.filter((channel) => channel.enabled).length || 0;
   // 索引快照过去自己列一遍频道，于是同一批频道在一屏里出现两次：一次带进度、
   // 一次带按钮，名字一样数字不一样，看的人得先分清哪个是哪个。改成把进度回填
@@ -446,11 +450,16 @@ export function TelegramChannels() {
           <h2>频道白名单</h2>
           <div className="button-row">
             <span className="muted">{enabledCount} 已启用</span>
-            <Status value={channelHealth === "error" ? "failed" : channelHealth === "retrying" ? "warning" : "ok"} label={channelHealthLabels[channelHealth] || "频道状态未知"} />
+            {authorized && enabledCount > 0 && (
+              <Status value={channelHealth === "error" ? "failed" : channelHealth === "retrying" ? "warning" : channelHealth === "ok" ? "ok" : "unknown"} label={channelHealthLabels[channelHealth] || "频道状态未知"} />
+            )}
             <button className="primary" disabled={!authorized} onClick={() => setAddingChannel(true)}><Plus size={16} />添加频道</button>
           </div>
         </div>
-        {channelHealth !== "ok" && (
+        {/* 只有 error / retrying 两支有话可说；unknown 和 ok 落进来就会渲染出
+            一句「0 个频道不可访问」——未登录那一页上，它正好压在「请先登录」
+            头上。条件跟上面的徽标对齐：有频道在读，才谈得上读得好不好。 */}
+        {authorized && enabledCount > 0 && (channelHealth === "error" || channelHealth === "retrying") && (
           <p className="form-hint">
             {channelHealth === "retrying"
               ? `${account.data?.channelRetryingCount || 0} 个频道等待自动重试${account.data?.nextRetryAt ? ` · ${new Date(account.data.nextRetryAt).toLocaleString("zh-CN")}` : ""}`
@@ -458,7 +467,7 @@ export function TelegramChannels() {
           </p>
         )}
         {!authorized ? (
-          <Empty hint="频道要用 Telegram 账号去读，先在「Telegram 账号」里扫码登录。">请先登录</Empty>
+          <Empty hint={<>频道要用 Telegram 账号去读，先在 <Link to="/config?tab=telegram">Telegram 账号</Link> 里扫码登录。</>}>请先登录</Empty>
         ) : !channels.data?.length ? (
           <Empty hint="添加频道后，系统会索引里面的分享链接，作为检索资源的补充来源。">还没有频道</Empty>
         ) : (
@@ -513,7 +522,7 @@ export function TelegramChannels() {
         )}
         <ActionNotice feedback={action.feedback} />
         {addingChannel && (
-          <Dialog title="添加频道" onClose={() => setAddingChannel(false)}>
+          <Dialog title="添加频道" initialFocus="textarea" onClose={() => setAddingChannel(false)}>
             <ChannelForm onDone={() => { setAddingChannel(false); void client.invalidateQueries({ queryKey: ["telegram-channels"] }); }} />
           </Dialog>
         )}
@@ -816,7 +825,7 @@ function TelegramCredentials({ onDone }: { onDone: () => void | Promise<void> })
     }}>
       <label>Telegram API ID<input inputMode="numeric" value={apiId} onChange={(event) => setApiId(event.target.value)} /></label>
       <label>Telegram API Hash<input type="password" value={apiHash} onChange={(event) => setApiHash(event.target.value)} /></label>
-      <button disabled={action.busy || !apiId || !apiHash}>保存凭证</button>
+      <button disabled={action.busy || !apiId || !apiHash}>保存设置</button>
       <ActionNotice feedback={action.feedback} />
     </form>
   );
@@ -848,7 +857,12 @@ export function TelegramBot() {
   const confirmation = useConfirm();
   const [token, setToken] = useState("");
   const [chat, setChat] = useState("");
-  useEffect(() => { if (settings.data) setChat(settings.data.tgChatId || ""); }, [settings.data]);
+  const [intake, setIntake] = useState(false);
+  useEffect(() => {
+    if (!settings.data) return;
+    setChat(settings.data.tgChatId || "");
+    setIntake(Boolean(settings.data.enableTgIntake));
+  }, [settings.data]);
   if (settings.isLoading) return <Loading />;
   if (settings.error) return <ErrorState error={settings.error} />;
   return (
@@ -860,7 +874,10 @@ export function TelegramBot() {
       <form className="stack-form" onSubmit={(event) => {
         event.preventDefault();
         void action.run(async () => {
-          const result = await patch("/api/v1/settings", { tgBotToken: token, tgChatId: chat });
+          const result = await patch("/api/v1/settings", {
+            tgBotToken: token, tgChatId: chat,
+            enableTgIntake: intake,
+          });
           setToken("");
           await settings.refetch();
           return result;
@@ -868,8 +885,16 @@ export function TelegramBot() {
       }}>
         <label>Bot Token<input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder={settings.data?.tgBotTokenConfigured ? "留空保留" : "输入 Token"} /></label>
         <label>Chat ID<input value={chat} onChange={(event) => setChat(event.target.value)} /></label>
+        {/* 发通知只写进你自己的聊天；收消息意味着有一条从聊天窗口通到 115
+            转存的路。所以它自己一道开关，默认关着。 */}
+        <SwitchField
+          label="接收转发的消息并补集"
+          checked={intake}
+          disabled={!chat}
+          onChange={setIntake}
+        />
         <div className="button-row">
-          <button className="primary" disabled={action.busy}>保存</button>
+          <button className="primary" disabled={action.busy}>保存设置</button>
           {settings.data?.tgBotTokenConfigured && (
             <button type="button" className="danger" disabled={action.busy} onClick={() => confirmation.ask({
               title: "清除 Bot Token",

@@ -1,20 +1,18 @@
 import asyncio
 import hashlib
-import html
 import json
 import logging
 import os
 import re
 import sqlite3
 import time
-import unicodedata
 import uuid
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional
-from urllib.parse import unquote, urlsplit
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set
+from urllib.parse import unquote
 
 try:
     from cryptography.fernet import Fernet, InvalidToken
@@ -24,11 +22,18 @@ except ImportError:  # pragma: no cover - the production image installs it.
 
 from app.config import AppConfig, AppPaths, CredentialStore
 from app.domain import (
-    ED2K_LINK_PATTERN, MAGNET_LINK_PATTERN,
-    is_115_share, resource_access_code, resource_share_hash,
+    ACCESS_CODE_RE, URL_BOUNDARY_RE,
+    clean_link_text, extract_resource_references, extract_share_references,
+    is_115_share, resource_share_hash, safe_urlsplit,
+    standalone_access_code, unresolved_115_values,
 )
-from app.domain import transfer_type_for_url
+# The reference itself says nothing about Telegram -- it is a link, a code and
+# where in the message they were found.  It lives in app.domain now so a
+# hand-pasted message reaches exactly the same parser; the old name stays
+# because every call site in this module reads better with it.
+from app.domain import ResourceLinkReference as TelegramShareReference
 from app.pipeline_store import iso, utcnow
+from app.profiling import TIMINGS, blocking_span, span
 from app.resource_catalog import ResourceCatalog
 from app.security import redact_sensitive
 
@@ -51,53 +56,52 @@ TG_URL_RE = re.compile(
     r"tg://resolve\?[^\s<>'\"]+|^-100\d+$|^@\w+$",
     re.I,
 )
-SHARE_RE = re.compile(
-    r"(?:https?://)?(?:www\.)?(?:115\.com|115\.cn|115cdn\.com|115p\.com|"
-    r"115cdn\.cn|anxia\.com)/s/[A-Za-z0-9_-]+(?:\?[^\s<>'\"]*)?|code115://[A-Za-z0-9_-]+",
-    re.I,
-)
-# A whitespace-terminated match truncated every ed2k link whose filename holds
-# a space or apostrophe down to "ed2k://|file|A".  The shared patterns anchor
-# on the URI's pipe structure instead, so the same boundaries apply here and in
-# the structure parser.
-DOWNLOAD_RE = re.compile(
-    f"{ED2K_LINK_PATTERN}|{MAGNET_LINK_PATTERN}", re.I,
-)
-URL_BOUNDARY_RE = re.compile(
-    r"(?:https?://|code115://)[^\s<>'\"]+",
-    re.I,
-)
-HOSTED_115_RE = re.compile(
-    r"(?:https?://)?(?:www\.)?(?:115\.com|115\.cn|115cdn\.com|115p\.com|"
-    r"115cdn\.cn|anxia\.com)(?:/[^\s<>'\"]*)?",
-    re.I,
-)
-ACCESS_RE = re.compile(
-    r"(?:提取码|访问码|密码|口令|pwd|password)\s*[:：=]?\s*([A-Za-z0-9]{4,12})",
-    re.I,
-)
 URL_ACCESS_RE = re.compile(
     r"(?i)([?&](?:password|pwd|passcode|access[_-]?code|accesscode|p)=)[^&#\s]+"
 )
 RECENT_INDEX_BATCH_SIZE = 100
 RECENT_INDEX_PAGE_DELAY_SECONDS = 2
 CHANNEL_ENTITY_CACHE_SECONDS = 600
+# 增量同步多久轮一次。最初是 10 分钟，实测太密：近 7 天 2629 次增量同步里只有
+# 100 次（3%）真收到了新资源，其余每一次都照付一遍解频道实体、抢 Telegram 锁
+# 和收尾入库的开销——一天 432 轮，光 ``lock.telegram`` 就占住约 300 秒。1 小时
+# 把这笔开销砍到六分之一，同时让最忙那个频道的峰值小时刚好关在单轮里。
+INCREMENTAL_SYNC_INTERVAL = timedelta(hours=1)
+# 一轮增量同步最多读多少条。**间隔一拉长这个数就必须跟着涨**：最忙的那个频道
+# 日产 9546 条消息，500 条的老上限在 10 分钟一轮时就已经撞满过 14 次；改成一
+# 小时一轮，单轮就得独自吞下一整个小时的产量，而峰值小时是 3006 条。
+#
+# 所以 5000 按的是**峰值**不是日均——给更凶的突发留四成余量。一轮真读满 5000
+# 条约要 3 分钟，其中 100 秒是每 100 条一次的限速退避（那是在等不是在卡），
+# 对 telegram_sync_job 十分钟的租约还有余量。
+INCREMENTAL_SYNC_LIMIT = 5000
+BACKFILL_SYNC_LIMIT = 1000
 # A transient Telegram/proxy outage must not permanently disable a channel.
 # Keep retries sparse so a broken proxy does not create a request storm.
 TELEGRAM_SYNC_RETRY_DELAYS_SECONDS = (300, 900, 1800, 3600, 21600)
 TERMINAL_CHANNEL_ERROR_CODES = {
     "channel_inaccessible", "channel_invalid", "channel_removed", "channel_banned",
 }
+# 逐条处理消息的循环里一个 await 都碰不到：解析是正则，落库是同步 SQLite，
+# 取访问码那次 await 常规路径立刻就返回。telethon 一次送来 100 条，整批就是
+# 一段不间断的同步代码。生产采样能直接看出后果：有 telegram_sync 的 5 分钟窗口
+# loop.lag 涨 1.5-1.8 秒，没有的窗口涨 0.0-0.1 秒，而同期更耗时的
+# subscription_reconcile 一点不加——它是真在等 I/O。
+# 每这么多条主动让一次，最坏阻塞从半秒回到几十毫秒。
+YIELD_EVERY_MESSAGES = 10
 
 
-@dataclass(frozen=True)
-class TelegramShareReference:
-    """One normalized 115 share observed in a Telegram message."""
+async def _yield_to_event_loop(scanned: int) -> None:
+    """扫过 ``YIELD_EVERY_MESSAGES`` 条就把控制权交回事件循环。
 
-    url: str
-    access_code: Optional[str] = None
-    carrier: str = "body"
-    transfer_type: str = "share"
+    别和这些循环里原有的 ``asyncio.sleep(2)`` 混为一谈：那句是给 Telegram 的
+    限速退避，隔 100 条才走一次，是在**降速**；这句睡的是 0，不降速，只是让
+    HTTP 接口、流水线 worker 和 115 协调器的节流计时器有机会插进来跑。
+    """
+    if scanned % YIELD_EVERY_MESSAGES == 0:
+        await asyncio.sleep(0)
+
+
 
 
 @dataclass(frozen=True)
@@ -197,6 +201,17 @@ class TelegramSourceService:
         except (ValueError, TypeError):
             return False
 
+    #: A successful login only ever writes "completed" (see
+    #: ``_persist_authorized``); "authorized" is a legacy value kept so an
+    #: old row still reads as logged in. Nothing writes it any more, which
+    #: is why a check spelled ``status != "authorized"`` was true forever
+    #: and made the bell warn 「Telegram 未登录」 at every poll.
+    LOGGED_IN_STATUSES = frozenset({"authorized", "completed"})
+
+    @classmethod
+    def is_logged_in(cls, status: Any) -> bool:
+        return status in cls.LOGGED_IN_STATUSES
+
     def account_state(self) -> Dict[str, Any]:
         row = self.conn.execute(
             "SELECT * FROM telegram_account_state WHERE id = 1"
@@ -294,7 +309,7 @@ class TelegramSourceService:
         raw = (raw_url or "").strip()
         if not raw:
             return None
-        parsed = urlsplit(raw)
+        parsed = safe_urlsplit(raw)
         scheme = parsed.scheme.lower()
         proxy_type = {
             "http": "http",
@@ -327,9 +342,15 @@ class TelegramSourceService:
                 self._save_state(status="failed", last_error_code=self.restore_error)
             return False
         async with self._lock:
-            if self.client and await self.client.is_user_authorized():
+            if await self._client_ready():
                 return True
-            client = await self._make_client()
+            try:
+                client = await self._make_client()
+            except Exception as exc:
+                # 连不上不是「会话坏了」，可这句话得有地方落——状态面板读的就是
+                # ``restore_error``，不记下来，代理断掉的那一段界面上是全绿的。
+                self.restore_error = redact_sensitive(str(exc))
+                raise
             if not await client.is_user_authorized():
                 await client.disconnect()
                 self.sessions.clear()
@@ -495,9 +516,33 @@ class TelegramSourceService:
             await self.client.disconnect()
             self.client = None
 
+    async def _client_ready(self) -> bool:
+        """Whether ``self.client`` can actually carry a request right now.
+
+        ``is_user_authorized`` caches its verdict, so a client whose socket
+        has already died still answers True without touching the network.
+        Asking about the connection first is what stops a dead client from
+        being handed out to fail every request instantly.
+        """
+        client = self.client
+        if not client or not client.is_connected():
+            return False
+        return bool(await client.is_user_authorized())
+
     async def _authorized_client(self) -> Any:
-        if self.client and await self.client.is_user_authorized():
+        if await self._client_ready():
             return self.client
+        # Telethon stops retrying after ``connection_retries`` attempts and
+        # then stays disconnected for good, so a proxy that blinked once
+        # leaves the client dead until something reconnects it. One
+        # deliberate attempt here is that something; if it fails, fall back
+        # to rebuilding the session from disk.
+        client = self.client
+        if client and not client.is_connected():
+            with suppress(asyncio.TimeoutError, ConnectionError, OSError):
+                await asyncio.wait_for(client.connect(), timeout=15)
+            if await self._client_ready():
+                return self.client
         if await self.restore():
             return self.client
         raise ValueError("Telegram 用户账号未登录")
@@ -515,12 +560,12 @@ class TelegramSourceService:
         if raw.startswith("@"):
             return {"kind": "username", "value": raw[1:]}
         if raw.lower().startswith("tg://resolve"):
-            query = urlsplit(raw).query
+            query = safe_urlsplit(raw).query
             match = re.search(r"(?:^|&)domain=([^&]+)", query)
             if match:
                 return {"kind": "username", "value": match.group(1)}
         prepared = raw if "://" in raw else f"https://{raw}"
-        parts = urlsplit(prepared)
+        parts = safe_urlsplit(prepared)
         if parts.netloc.lower() in {"t.me", "www.t.me", "telegram.me", "www.telegram.me"}:
             bits = [bit for bit in parts.path.split("/") if bit]
             if not bits:
@@ -677,7 +722,7 @@ class TelegramSourceService:
                 (
                     job_id, row["id"], mode, 20 if mode == "backfill" else 50,
                     iso(utcnow() - timedelta(days=30)) if mode == "backfill" else None,
-                    1000 if mode == "backfill" else 500,
+                    BACKFILL_SYNC_LIMIT if mode == "backfill" else INCREMENTAL_SYNC_LIMIT,
                     now, now, now,
                 ),
             )
@@ -784,7 +829,7 @@ class TelegramSourceService:
         return bool(changed)
 
     def enqueue_due_incremental(self) -> int:
-        cutoff = iso(utcnow() - timedelta(minutes=10))
+        cutoff = iso(utcnow() - INCREMENTAL_SYNC_INTERVAL)
         rows = self.conn.execute(
             """SELECT id FROM telegram_channel
                WHERE enabled = 1 AND access_state IN ('available', 'retrying')
@@ -992,9 +1037,12 @@ class TelegramSourceService:
             oldest_message_at = run.get("oldest_message_at")
             next_cursor = cursor
             reached_cutoff = False
+            scanned = 0
             async for message in client.iter_messages(
                 entity, limit=RECENT_INDEX_BATCH_SIZE, max_id=cursor or 0,
             ):
+                scanned += 1
+                await _yield_to_event_loop(scanned)
                 if self._is_deleted_message(message):
                     self._mark_explicitly_deleted_message(run["channel_id"], message)
                     continue
@@ -1155,6 +1203,13 @@ class TelegramSourceService:
         except ValueError:
             raise
         except Exception as exc:
+            # 这条分支从前只往表里写一个 last_error_code 就完事，日志里一个字都
+            # 没有。频道于是安安静静地停在「重试中」，而运行日志翻遍也说不出它
+            # 为什么停——``process_one_sync`` 那边的同款失败是有堆栈的，两条路
+            # 得一样。文件日志的 formatter 会脱敏。
+            logger.exception(
+                "Telegram 最近索引分块失败：%s", type(exc).__name__,
+            )
             failure_kind, failure_code = self._classify_sync_error(exc)
             failures = int(run.get("channel_failures") or 0) + 1
             delay = TELEGRAM_SYNC_RETRY_DELAYS_SECONDS[
@@ -1265,7 +1320,11 @@ class TelegramSourceService:
                 )
             return True
         except Exception as exc:
-            logger.warning("Telegram channel sync failed: %s", type(exc).__name__)
+            # 带上堆栈。类型名单独一行说明不了任何事——2026-09-05 那个
+            # ValueError 就是这么查不下去的。文件日志的 formatter 会脱敏。
+            logger.exception(
+                "Telegram channel sync failed: %s", type(exc).__name__,
+            )
             attempt = int(job.get("attempt_count") or 0) + 1
             failure_kind, failure_code = self._classify_sync_error(exc)
             if failure_kind == "temporary":
@@ -1359,8 +1418,12 @@ class TelegramSourceService:
         progress: Optional[Callable[[int], None]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> None:
-        client = await self._authorized_client()
-        entity = await self._channel_entity(client, str(job["telegram_id"]))
+        # 分开记：取客户端多半是现成的，解频道实体过了 10 分钟缓存就得再问
+        # 一次 Telegram。两件事的量级和性质都不一样，合在一起看不出谁在花钱。
+        with blocking_span("telegram.client"):
+            client = await self._authorized_client()
+        with blocking_span("telegram.resolve"):
+            entity = await self._channel_entity(client, str(job["telegram_id"]))
         live_title = str(getattr(entity, "title", None) or job["title"])
         live_username = str(getattr(entity, "username", None) or "").strip() or None
         with self.conn:
@@ -1376,67 +1439,90 @@ class TelegramSourceService:
         processed = resources = 0
         max_message_id = min_id
         seen_ids = set()
+        skipped: List[int] = []
         iterator_options: Dict[str, Any] = {"limit": int(job["limit_count"])}
         # Once a high-water mark exists, read oldest unseen messages first.
         # This advances safely through high-volume channels instead of setting
         # the watermark to the newest page and silently skipping a backlog.
         if job["mode"] == "incremental" and min_id:
             iterator_options.update({"min_id": min_id, "reverse": True})
+        scanned = 0
+        # 这一轮同步拆成三段各记各的：等 telethon 送下一条、处理这一条、收尾
+        # 入库。三个数都是墙上时间，里头既有真正的 await 也可能有卡着不放的
+        # 同步块——所以单看谁大说明不了问题，要拿各自的 max 去对 ``loop.lag``
+        # 的 max，才说得清那几个半秒的大块落在哪一段。
+        handed_over_at = handed_over_cpu = 0.0
+
+        def hand_over() -> None:
+            """交还控制权：下一条的「等」从这一刻起算。"""
+            nonlocal handed_over_at, handed_over_cpu
+            handed_over_at = time.perf_counter()
+            handed_over_cpu = time.thread_time()
+
+        hand_over()
         async for message in client.iter_messages(entity, **iterator_options):
-            if self._is_deleted_message(message):
-                self._mark_explicitly_deleted_message(job["channel_id"], message)
-                continue
-            if since_at and message.date < since_at:
-                break
-            processed += 1
-            seen_ids.add(int(message.id))
-            max_message_id = max(max_message_id, int(message.id))
-            text = str(
-                getattr(message, "message", None)
-                or getattr(message, "raw_text", None)
-                or getattr(message, "text", None)
-                or ""
-            )
-            extracted = self._extract_links(message, text)
-            urls = extracted.share_urls
-            if not urls:
-                if processed % 100 == 0:
-                    if progress:
-                        progress(processed)
-                    if cancel_check and cancel_check():
-                        break
-                    await asyncio.sleep(2)
-                continue
-            references = await self._references_with_fallback_code(
-                client, entity, message, text, extracted,
-            )
-            message_row_id = self._save_message(job["channel_id"], message, text, len(urls))
-            for reference in references:
-                share_url = reference.url
-                source_url = (
-                    f"https://t.me/{live_username}/{message.id}"
-                    if live_username else None
-                )
-                self.catalog.ingest(
-                    "telegram", text[:512] or live_title, share_url,
-                    source_key=f"{job['telegram_id']}:{message.id}:{resource_share_hash(share_url)}",
-                    source_name=live_title, source_url=source_url,
-                    access_code=reference.access_code,
-                    transfer_type=reference.transfer_type,
-                    published_at=message.date.isoformat(),
-                    trust_score=int(job.get("trust_score") or 50),
-                    metadata={
-                        "telegramMessageId": message_row_id,
-                        "multiLinkAmbiguous": len(urls) > 1,
-                    },
-                )
-                resources += 1
+            # telethon 按批取回，同一批里的下一条是现成的；花时间的是取下一批
+            # 那次——网络往返之外还有整批的解密和解析，后半段是同步的，
+            # 而且是这个模块够不着的第三方代码。CPU 时间就是用来分辨这两半的。
+            TIMINGS.record("telegram.fetch", time.perf_counter() - handed_over_at)
+            TIMINGS.record("telegram.fetch.cpu", time.thread_time() - handed_over_cpu)
+            # 数的是扫过几条而不是处理了几条：被跳过的删除消息也要写一次库。
+            scanned += 1
+            await _yield_to_event_loop(scanned)
+            handling_started = time.perf_counter()
+            try:
+                if self._is_deleted_message(message):
+                    self._mark_explicitly_deleted_message(job["channel_id"], message)
+                    continue
+                if since_at and message.date < since_at:
+                    break
+                processed += 1
+                seen_ids.add(int(message.id))
+                max_message_id = max(max_message_id, int(message.id))
+                try:
+                    resources += await self._index_message(
+                        job, client, entity, message, live_title, live_username,
+                    )
+                except Exception as exc:
+                    if not self._is_message_level_error(exc):
+                        raise
+                    skipped.append(int(message.id))
+                    logger.exception(
+                        "Indexing Telegram message %s of channel %s failed",
+                        message.id, job["channel_id"],
+                    )
+            finally:
+                # 正常走完、continue、break 都从这里交还控制权。
+                hand_over()
+                TIMINGS.record("telegram.index", handed_over_at - handling_started)
             if processed % 100 == 0:
                 if progress:
                     progress(processed)
                 if cancel_check and cancel_check():
                     break
                 await asyncio.sleep(2)
+                # 这 2 秒是给 Telegram 的限速退避，不是在等下一条，别记到
+                # ``telegram.fetch`` 头上——一条 2 秒的假样本能把 p95 彻底带偏。
+                hand_over()
+        with span("telegram.commit"):
+            self._commit_sync_result(
+                job, seen_ids, max_message_id, processed, resources, skipped,
+            )
+
+    def _commit_sync_result(
+        self,
+        job: Dict[str, Any],
+        seen_ids: Set[int],
+        max_message_id: int,
+        processed: int,
+        resources: int,
+        skipped: List[int],
+    ) -> None:
+        """一轮同步的收尾：补记删除、推进水位、写一条同步事件。
+
+        整段是同步 SQLite，没有一个 await——所以它的墙上时间就是它占住事件
+        循环的时间，不像上面两段那样需要再分辨。
+        """
         if seen_ids:
             lower, upper = min(seen_ids), max(seen_ids)
             present_rows = self.conn.execute(
@@ -1460,12 +1546,95 @@ class TelegramSourceService:
                 """INSERT INTO telegram_sync_event
                    (id, channel_id, kind, status, detail, message_count,
                     resource_count, created_at)
-                   VALUES (?, ?, ?, 'success', NULL, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     str(uuid.uuid4()), job["channel_id"], job["mode"],
+                    "partial" if skipped else "success",
+                    self._skipped_detail(skipped),
                     processed, resources, iso(),
                 ),
             )
+
+    async def _index_message(
+        self,
+        job: Dict[str, Any],
+        client: Any,
+        entity: Any,
+        message: Any,
+        live_title: str,
+        live_username: Optional[str],
+    ) -> int:
+        """把一条消息里的分享收进资源库，返回收了几条。
+
+        单独拆出来，是为了让调用方能围着它写一层 try：一条消息解析不了，跳过它
+        就行，不该让整个频道的索引停在原地。
+        """
+        text = str(
+            getattr(message, "message", None)
+            or getattr(message, "raw_text", None)
+            or getattr(message, "text", None)
+            or ""
+        )
+        extracted = self._extract_links(message, text)
+        urls = extracted.share_urls
+        if not urls:
+            return 0
+        references = await self._references_with_fallback_code(
+            client, entity, message, text, extracted,
+        )
+        message_row_id = self._save_message(job["channel_id"], message, text, len(urls))
+        resources = 0
+        for reference in references:
+            share_url = reference.url
+            source_url = (
+                f"https://t.me/{live_username}/{message.id}"
+                if live_username else None
+            )
+            self.catalog.ingest(
+                "telegram", text[:512] or live_title, share_url,
+                source_key=f"{job['telegram_id']}:{message.id}:{resource_share_hash(share_url)}",
+                source_name=live_title, source_url=source_url,
+                access_code=reference.access_code,
+                transfer_type=reference.transfer_type,
+                published_at=message.date.isoformat(),
+                trust_score=int(job.get("trust_score") or 50),
+                metadata={
+                    "telegramMessageId": message_row_id,
+                    "multiLinkAmbiguous": len(urls) > 1,
+                },
+            )
+            resources += 1
+        return resources
+
+    @classmethod
+    def _is_message_level_error(cls, exc: BaseException) -> bool:
+        """这是这一条消息的问题，还是整条链路的问题？
+
+        连不上、被限流、会话失效、频道没权限——都是链路的问题，必须原样抛出去交
+        给外面那套重试和退避，跳过再多条消息也换不回一个能用的连接。剩下的都算
+        这一条消息自己的问题：解析炸了、字段不是预期的形状。跳过它，往下走。
+
+        为什么非得能跳：水位 ``last_message_id`` 只在整轮跑完之后才写，一条消息
+        抛异常就整轮作废，下次重试从同一个位置开始，再撞同一条。2026-09-05 一条
+        消息就这么把「LEO网盘搜集」钉了二十小时，退避一路涨到六小时上限，界面上
+        还写着「Telegram 连接暂时失败」——它明明连上了，还拉回来一百条。
+        """
+        if isinstance(exc, FloodWaitError):
+            return False
+        kind, code = cls._classify_sync_error(exc)
+        if kind != "temporary":
+            return False
+        return code not in {"telegram_connection_error", "telegram_server_error"}
+
+    @staticmethod
+    def _skipped_detail(skipped: Sequence[int]) -> Optional[str]:
+        """跳过要留痕，否则「少了几条」永远没人发现。"""
+        if not skipped:
+            return None
+        preview = "、".join(str(message_id) for message_id in skipped[:5])
+        if len(skipped) > 5:
+            preview += " 等"
+        return f"跳过 {len(skipped)} 条无法索引的消息（{preview}），详情见运行日志"
 
     async def _channel_entity(self, client: Any, telegram_id: str) -> Any:
         """Reuse one resolved entity per channel for bounded index chunks."""
@@ -1478,100 +1647,29 @@ class TelegramSourceService:
         )
         return entity
 
+    # 这几个都只是转调 app.domain。留着壳是因为本模块内有十几处调用点读起来
+    # 更顺，而且它们曾经是这里的实现——测试和调用方都还按这个名字找。
     @staticmethod
     def _clean_link_text(value: Any) -> str:
-        """Normalize only presentation artifacts; never resolve external URLs."""
-        normalized = unicodedata.normalize("NFKC", html.unescape(str(value or "")))
-        return re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", normalized)
+        return clean_link_text(value)
 
     @classmethod
     def _share_values(cls, value: Any) -> List[str]:
-        return [item.url for item in cls._share_references(value, "body")]
-
-    @staticmethod
-    def _trim_share_url(value: str) -> str:
-        # Telegram captions frequently put a closing punctuation mark right
-        # after a hidden URL.  It is presentation text, not part of the
-        # share/password query.
-        return str(value or "").rstrip("\u3002，；、,.!?！？:：;)]}>")
-
-    @classmethod
-    def _nearby_access_code(
-        cls, clean: str, start: int, end: int, next_start: int,
-        previous_end: int = 0,
-    ) -> Optional[str]:
-        """Find an explicitly-labelled code adjacent to one share only."""
-        direct = resource_access_code(clean[start:end])
-        if direct:
-            return direct
-        after = clean[end:next_start][:96]
-        before = clean[max(previous_end, start - 96):start]
-        match = ACCESS_RE.search(after)
-        if match:
-            return match.group(1)
-        # A code before a link is only unambiguous when it is the final
-        # labelled token immediately before that link.  This prevents the
-        # code belonging to the previous URL from leaking to the next one.
-        match = re.search(
-            rf"{ACCESS_RE.pattern}\s*$", before,
-        )
-        if match:
-            return match.group(1)
-        return None
+        return [item.url for item in extract_share_references(value, "body")]
 
     @classmethod
     def _share_references(
         cls, value: Any, carrier: str,
     ) -> List[TelegramShareReference]:
-        clean = cls._clean_link_text(value)
-        matches = list(SHARE_RE.finditer(clean))
-        url_boundaries = list(URL_BOUNDARY_RE.finditer(clean))
-        references: List[TelegramShareReference] = []
-        for index, match in enumerate(matches):
-            raw = cls._trim_share_url(match.group(0))
-            url = raw if raw.lower().startswith(("http://", "https://", "code115://")) else f"https://{raw}"
-            next_start = len(clean)
-            previous_end = 0
-            for boundary in url_boundaries:
-                if boundary.start() > match.start():
-                    next_start = min(next_start, boundary.start())
-                elif boundary.end() <= match.start():
-                    previous_end = max(previous_end, boundary.end())
-            references.append(TelegramShareReference(
-                url=url,
-                access_code=(
-                    resource_access_code(url)
-                    or cls._nearby_access_code(
-                        clean, match.start(), match.end(), next_start, previous_end,
-                    )
-                ),
-                carrier=carrier,
-                transfer_type="share",
-            ))
-        return references
+        return extract_share_references(value, carrier)
 
     @classmethod
     def _resource_references(cls, value: Any, carrier: str) -> List[TelegramShareReference]:
-        """Extract 115 shares and 115 offline-download URLs together."""
-        references = cls._share_references(value, carrier)
-        clean = cls._clean_link_text(value)
-        for match in DOWNLOAD_RE.finditer(clean):
-            raw = cls._trim_share_url(match.group(0))
-            transfer_type = transfer_type_for_url(raw)
-            if transfer_type not in {"ed2k", "magnet"}:
-                continue
-            references.append(TelegramShareReference(
-                url=raw, carrier=carrier, transfer_type=transfer_type,
-            ))
-        return references
+        return extract_resource_references(value, carrier)
 
     @classmethod
     def _unresolved_115_values(cls, value: Any) -> List[str]:
-        clean = cls._clean_link_text(value)
-        return [
-            match.group(0) for match in HOSTED_115_RE.finditer(clean)
-            if not cls._share_values(match.group(0))
-        ]
+        return unresolved_115_values(value)
 
     @staticmethod
     def _entity_text(text: str, entity: Any) -> str:
@@ -1655,13 +1753,7 @@ class TelegramSourceService:
 
     @classmethod
     def _extract_access_code(cls, text: str) -> Optional[str]:
-        clean = cls._clean_link_text(text)
-        url_spans = [match.span() for match in URL_BOUNDARY_RE.finditer(clean)]
-        for match in ACCESS_RE.finditer(clean):
-            if any(start <= match.start() and match.end() <= end for start, end in url_spans):
-                continue
-            return match.group(1)
-        return None
+        return standalone_access_code(text)
 
     async def _references_with_fallback_code(
         self, client: Any, entity: Any, message: Any, text: str,
@@ -1760,7 +1852,7 @@ class TelegramSourceService:
             # share hash or query Telegram for a search.
             if not message and row["source_url"]:
                 try:
-                    bits = [part for part in urlsplit(row["source_url"]).path.split("/") if part]
+                    bits = [part for part in safe_urlsplit(row["source_url"]).path.split("/") if part]
                     message_id = int(bits[-1]) if bits and bits[-1].isdigit() else 0
                     channel_hint = bits[-2] if len(bits) > 1 else ""
                 except (TypeError, ValueError):
@@ -1828,7 +1920,7 @@ class TelegramSourceService:
                     (message_row_id,),
                 ).fetchone()
             if not message and row["source_url"]:
-                parts = [part for part in urlsplit(row["source_url"]).path.split("/") if part]
+                parts = [part for part in safe_urlsplit(row["source_url"]).path.split("/") if part]
                 message_id = int(parts[-1]) if parts and parts[-1].isdigit() else 0
                 hint = parts[-2] if len(parts) > 1 else ""
                 if message_id:
@@ -1958,7 +2050,10 @@ class TelegramSourceService:
                         int(getattr(message, "id")): message
                         for message in fetched if getattr(message, "id", None) is not None
                     }
+                    scanned = 0
                     for item in group:
+                        scanned += 1
+                        await _yield_to_event_loop(scanned)
                         message = by_id.get(int(item["messageId"]))
                         stats["processed"] += 1
                         if not message or self._is_deleted_message(message):
@@ -2118,7 +2213,7 @@ class TelegramSourceService:
         ).fetchone()
         record_id = row["id"] if row else str(uuid.uuid4())
         now = iso()
-        excerpt = re.sub(ACCESS_RE, lambda m: m.group(0).replace(m.group(1), "****"), text)
+        excerpt = re.sub(ACCESS_CODE_RE, lambda m: m.group(0).replace(m.group(1), "****"), text)
         excerpt = URL_ACCESS_RE.sub(r"\1[REDACTED]", excerpt)
         excerpt = redact_sensitive(excerpt)[:4096]
         message_date = getattr(message, "date", None)

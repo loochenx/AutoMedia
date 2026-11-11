@@ -41,6 +41,7 @@ def test_runtime_owners_use_distinct_sqlite_connections():
         main.services.pipeline_conn,
         main.services.telegram_conn,
         main.services.job_conn,
+        main.services.bot_conn,
     ]
     assert len({id(connection) for connection in owners}) == len(owners)
     for connection in owners:

@@ -2,7 +2,7 @@ import asyncio
 import re
 from datetime import date, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 
@@ -10,7 +10,7 @@ from app.config import CredentialStore
 from app.pipeline_store import SnapshotStore
 from app.services.emby import EmbyClient, MediaItem, MediaLibrary, MediaUser
 from app.services.library_sync import EmbyLibrarySyncService
-from app.services.notify import NotifyRouter
+from app.services.notify import NotifyRouter, format_ingest_batch
 from app.services.organizer import AutoOrganizer, MediaNaming, decision_lines
 from app.services.pan115 import CloudFile
 from app.services.tmdb import TMDBClient
@@ -318,10 +318,10 @@ def test_library_sync_organizer_and_telegram_notification(monkeypatch, tmp_path)
     notifier = NotifyRouter()
     posted = FakeAsyncClient(lambda *_: response())
     monkeypatch.setattr(notifier, "_httpx_client", lambda: posted)
-    asyncio.run(notifier.send("完成", "已入库"))
+    asyncio.run(notifier.send("已入库"))
     assert posted.requests[0][2]["json"]["chat_id"] == "chat-id"
     CredentialStore.save({})
-    asyncio.run(notifier.send("跳过", "未配置"))
+    asyncio.run(notifier.send("未配置"))
     conn.close()
 
 
@@ -753,3 +753,157 @@ def test_emby_refresh_keeps_the_bare_scan_and_forwards_explicit_modes(monkeypatc
         "MetadataRefreshMode": "FullRefresh", "ImageRefreshMode": "FullRefresh",
         "Recursive": "true", "ReplaceAllMetadata": "true", "ReplaceAllImages": "true",
     })
+
+
+def test_a_burst_of_plain_library_scans_collapses_into_one(monkeypatch):
+    """入库收尾一集要一次扫描，整季转存的 16 集就是 16 次，全打在几分钟里。
+
+    正在跑的扫描会顺带收走跑的过程中出现的文件，所以合并不丢东西；真漏了，
+    确认轮询自己会补发一次。定点刷新（残件修复、NFO 重读）不合并——那是冲着
+    某个 item 去的，丢一次就等于跳过了它要的修复。
+    """
+
+    server = {"id": "s1", "name": "Emby", "url": "http://emby.invalid/", "api_key": "k"}
+    service = EmbyLibrarySyncService(
+        SimpleNamespace(fetch_all=lambda: [server]), Mock(),
+    )
+    client = Mock()
+    client.refresh = AsyncMock()
+    service.client_for = lambda _server: client
+
+    for _ in range(16):
+        asyncio.run(service.refresh("s1", "lib-tv"))
+    assert client.refresh.await_count == 1
+
+    # 另一个库是另一条队，不该被上一条压掉。
+    asyncio.run(service.refresh("s1", "lib-movie"))
+    assert client.refresh.await_count == 2
+
+    # 定点刷新每一次都要真发出去。
+    for _ in range(3):
+        asyncio.run(service.refresh("s1", "item-9", metadata_mode="FullRefresh"))
+    assert client.refresh.await_count == 5
+
+
+def test_one_message_per_work_says_which_episodes_landed():
+    """整包入库那天，九门在一分钟里推了 16 条，每条只差两个数字。
+
+    这三种形状都是生产库里真出现过的：一段连续的、补集打出来的洞
+    （186 和 188，中间那集不在这一批里），以及跨两季的一批——季与季之间
+    写成一个区间毫无意义，所以一季一行。
+    """
+
+    assert format_ingest_batch([
+        {"title": "将夜", "media_kind": "tv", "season": 1, "episode": episode}
+        for episode in range(1, 7)
+    ]) == "🎬 将夜 · 入库 6 集\nS01E01–E06\n刚刚 · Emby 已识别"
+
+    assert format_ingest_batch([
+        {"title": "凡人修仙传", "media_kind": "tv", "season": 1, "episode": episode}
+        for episode in (186, 188)
+    ]) == "🎬 凡人修仙传 · 入库 2 集\nS01E186、S01E188\n刚刚 · Emby 已识别"
+
+    assert format_ingest_batch([
+        {"title": "九门", "media_kind": "tv", "season": season, "episode": episode}
+        for season in (1, 2) for episode in (5, 6, 7, 8, 10, 21, 23)
+    ]) == (
+        "🎬 九门 · 入库 14 集\n"
+        "S01E05–E08、S01E10、S01E21、S01E23\n"
+        "S02E05–E08、S02E10、S02E21、S02E23\n"
+        "刚刚 · Emby 已识别"
+    )
+
+    # 电影没有集号，那一行就不该出现。
+    assert format_ingest_batch([
+        {"title": "流浪地球2", "media_kind": "movie", "season": 0, "episode": 0},
+    ]) == "🎬 流浪地球2 · 已入库\n刚刚 · Emby 已识别"
+
+    assert format_ingest_batch([]) == ""
+
+
+def test_a_wall_of_episode_codes_is_folded_and_the_caption_stays_sendable():
+    """Telegram 一条 caption 超过 1024 字符就整条拒收。
+
+    宁可让集号列表少一截，也不能因为它把整条通知弄丢。
+    """
+
+    scattered = format_ingest_batch([
+        {"title": "长剧", "media_kind": "tv", "season": 1, "episode": episode}
+        for episode in range(1, 200, 2)
+    ])
+    assert scattered.startswith("🎬 长剧 · 入库 100 集\n")
+    assert "S01E01、S01E03、S01E05、S01E07、S01E09、S01E11、S01E13、S01E15、等 92 集" in scattered
+    assert len(scattered) < 1024
+
+    flooded = format_ingest_batch([
+        {"title": "长" * 1000, "media_kind": "tv", "season": 1, "episode": 1},
+    ])
+    assert len(flooded) == 900
+
+
+def test_the_poster_rides_along_but_never_takes_the_notice_down_with_it(monkeypatch):
+    """海报是锦上添花：图挂了要退回纯文本，不能连通知一起丢。"""
+
+    CredentialStore.save({
+        "telegram.bot.token": "bot-token",
+        "telegram.bot.chat.default": "chat-id",
+    })
+    notifier = NotifyRouter()
+
+    posted = FakeAsyncClient(lambda *_: response())
+    monkeypatch.setattr(notifier, "_httpx_client", lambda: posted)
+    asyncio.run(notifier.send("已入库", photo="https://image.tmdb.org/t/p/w342/a.jpg"))
+    assert len(posted.requests) == 1
+    assert posted.requests[0][1].endswith("/sendPhoto")
+    assert posted.requests[0][2]["json"]["caption"] == "已入库"
+    # 去掉 parse_mode 之后，标题里的下划线和星号不会再把整条请求打成 400。
+    assert "parse_mode" not in posted.requests[0][2]["json"]
+
+    refused = FakeAsyncClient(
+        lambda _method, url, _kwargs: response(400 if "sendPhoto" in url else 200)
+    )
+    monkeypatch.setattr(notifier, "_httpx_client", lambda: refused)
+    asyncio.run(notifier.send("已入库", photo="https://image.tmdb.org/t/p/w342/gone.jpg"))
+    assert [url.rsplit("/", 1)[-1] for _m, url, _k in refused.requests] == [
+        "sendPhoto", "sendMessage",
+    ]
+    assert refused.requests[1][2]["json"]["text"] == "已入库"
+    CredentialStore.save({})
+
+
+def test_moving_a_file_in_does_not_forget_where_the_target_folder_is():
+    """把文件搬进一个目录，改不了这个目录自己的 cid。
+
+    整理的每一集开头都要 ensure_dir_id(target_folder) 拿目标目录的 cid。上一集
+    收尾时连着路径缓存一起丢掉，下一集这一步必然落空——一次 115 读，1 秒，
+    一整季 157 集就是两分半，全花在重新问同一个答案上。
+
+    目录清单（``list:{cid}:{offset}``）该丢，而且必须丢：下一集要靠它看目标
+    文件名有没有被占。丢的是清单，不是这个目录在哪。
+    """
+
+    from app.services.pan115 import Pan115Client
+
+    client = Pan115Client("drive-dir-id-keep", "115", {"cookie": "UID=test"})
+    target_folder = "/Media/剧集/测试剧 (2024) {tmdb-777}/Season 1"
+    client.guard.cache[f"dir-id:{target_folder}"] = (float("inf"), "target-cid")
+    client.guard.cache["list:target-cid:0"] = (float("inf"), [])
+
+    client.ensure_dir_id = AsyncMock(return_value="target-cid")
+    client.list = AsyncMock(return_value=[])
+    client.rename_file = AsyncMock()
+    client.move_file_id = AsyncMock()
+
+    asyncio.run(AutoOrganizer().organize_task_file(
+        client,
+        CloudFile("f1", "raw.mkv", "/incoming/raw.mkv", 10, False),
+        {"title": "测试剧", "media_kind": "tv", "season": 1, "episode": 1,
+         "tmdb_id": 777},
+        "剧集",
+        "/Media",
+        {"release_date": "2024-01-01", "tmdb_id": 777},
+    ))
+
+    client.move_file_id.assert_awaited_once()
+    assert f"dir-id:{target_folder}" in client.guard.cache
+    assert "list:target-cid:0" not in client.guard.cache

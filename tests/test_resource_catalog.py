@@ -8,6 +8,7 @@ from app.domain import (
     TaskState,
     download_link_hash,
     download_link_size,
+    origin_works_json,
     parse_resource_structure,
     resource_share_hash,
     resource_url_hash,
@@ -18,8 +19,42 @@ from app.migrations.v29_115_share_aliases import apply as apply_v29_aliases
 from app.migrations.v39_unified_resource_types import apply as apply_v39_types, _type_for_url
 from app.migrations.v44_ed2k_link_repair import VERSION as V44_VERSION, apply as apply_v44
 from app.migrations.v48_fansub_episode_backfill import apply as apply_v48
+from app.migrations.v58_resource_origin_works import (
+    VERSION as V58_VERSION,
+    apply as apply_v58,
+)
+from app.migrations.v59_observed_season_backfill import (
+    VERSION as V59_VERSION,
+    apply as apply_v59,
+)
+from app.migrations.v61_season_alias_evidence_label import (
+    VERSION as V61_VERSION,
+    apply as apply_v61,
+)
+from app.migrations.v62_drop_pending_aliases_from_loose_evidence import (
+    VERSION as V62_VERSION,
+    apply as apply_v62,
+)
+from app.migrations.v64_origin_observed_coverage import (
+    VERSION as V64_VERSION,
+    apply as apply_v64,
+)
+from app.migrations.v65_binding_titles_from_parsed_names import (
+    VERSION as V65_VERSION,
+    apply as apply_v65,
+)
+from app.migrations.v68_origin_season_guessed import (
+    VERSION as V68_VERSION,
+    apply as apply_v68,
+)
 from app.pipeline_store import PipelineStore, iso
-from app.resource_catalog import ResourceCatalog
+from app.resource_catalog import ResourceCatalog, evidence_label
+from app.services.season_alias import (
+    AliasCandidate,
+    AliasSegment,
+    SeasonAliasStore,
+    SiblingStore,
+)
 from app.services.pansou import ResourceHit
 
 
@@ -164,6 +199,66 @@ def test_resource_structure_supports_cumulative_chinese_episode_marker():
 
     updated = parse_resource_structure("凡人修仙传（2026）更新至第182集")
     assert updated.coverage_groups[0].episodes[-1] == 182
+
+
+def test_a_season_number_the_title_never_wrote_is_marked_as_a_guess():
+    """「更新至59集」的第 1 季是解析凭空造的，得留下记号。
+
+    2026-08 生产上那 8.5 GB：一份写着「一念永恒 更新至59集」的包，解析出来和
+    一份真正的 S01E01-59 完全同形，可包里装的是第 3 季，转回来一集也对不上。
+    标题本身分不出这两者——唯一的区别是季号有没有被**写出来**，所以只能在解析
+    的时候记下来，转存前那道闸才有人可认。
+    """
+
+    guessed = parse_resource_structure("一念永恒 更新至59集")
+    assert guessed.season == 1 and guessed.season_guessed
+
+    # 标题真写了季号的，一个都不能算猜。
+    for raw, season in [
+        ("一念永恒 第三季 更59集", 3),
+        ("斩神之凡尘神域 S01E01-E15", 1),
+        ("完美世界 第二季 全26集", 2),
+        ("遮天 第3季全59集", 3),
+        ("将夜 S01-S03", 1),
+    ]:
+        parsed = parse_resource_structure(raw)
+        assert parsed.season == season, raw
+        assert not parsed.season_guessed, raw
+
+    # ``\b`` 在 CJK 紧邻拉丁字母处不成立，``沧元图S02E63`` 三条显式写法一条都读
+    # 不出来——季号是 ``_RESOURCE_EPISODE_RE`` 自带的显式组补上的，那是真写出来
+    # 的。只看「有没有走兜底赋值」会把它误判成猜的。
+    stuck = parse_resource_structure("沧元图S02E63")
+    assert stuck.season == 2 and not stuck.season_guessed
+
+    # 一条标题装两部剧时按段取或：后半段的季号照样是猜的，闸门要看得见。
+    mixed = parse_resource_structure("灵笼S02E09+沧元图更65集")
+    assert mixed.season == 2 and mixed.season_guessed
+    assert not parse_resource_structure("沧元图S02E63+灵笼S02E09").season_guessed
+
+    # 压根没读出季集的不算「猜错了季号」，那是两回事。
+    assert not parse_resource_structure("纯文字没有集号").season_guessed
+    assert not parse_resource_structure("凡人修仙传 E01-E20").season_guessed
+
+
+def test_each_work_in_one_title_answers_for_its_own_season():
+    """顶层那一列按段取或，可每一段还得说得清自己。
+
+    生产上 2026-09-08：``一念永恒S03E59+遮天119`` 整条算季号存疑——存疑的是
+    遮天那半句，一念永恒那半句白纸黑字写着 S03。转存前那道闸拿整条的答案去问
+    「我要转的这一段可不可信」，于是对着一个写得清清楚楚的季号举了闸。
+    """
+
+    parsed = parse_resource_structure("名称: 一念永恒S03E59+遮天119")
+    assert parsed.season_guessed
+    by_title = {work.title: work.season_guessed for work in parsed.works}
+    assert by_title == {"一念永恒": False, "遮天": True}
+
+    # 单作品的那一段就是整条自己，两个口径必须对得上。
+    single = parse_resource_structure("一念永恒（第9集）")
+    assert single.season_guessed
+    assert [work.season_guessed for work in single.works] == [True]
+    assert not parse_resource_structure("沧元图S02E63").works[0].season_guessed
 
 
 def test_a_long_running_show_keeps_its_episode_list_past_two_hundred(tmp_path):
@@ -1197,3 +1292,1277 @@ def test_clearing_suspicion_never_touches_a_retired_share(tmp_path):
     assert connection.execute(
         "SELECT permanent_state FROM resource_item WHERE id = ?", (resource_id,)
     ).fetchone()["permanent_state"] == "share_cancelled"
+
+
+def test_the_season_a_transfer_saw_replaces_the_one_the_title_implied(tmp_path):
+    """转存回来的文件名说了实话，标题的兜底季号就该让位。
+
+    「一念永恒 (2020) 更新至16集」不写季号，解析兜底记成第 1 季；包里其实是
+    ``一念永恒.S03E01.mkv``…``S03E16.mkv``。不更正的话，第 1 季的订阅每一轮
+    都会重新选中它，转存 8.5 GB 回来一集也对不上。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/eternal-pack?password=1234"
+    resource_id, _ = catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url,
+        source_key="pansou:eternal", source_name="频道 A", access_code="1234",
+    )
+    subscription = {
+        "id": "sub-eternal", "tmdb_id": 107371, "kind": "tv",
+        "title": "一念永恒", "season": 1, "aliases": "", "enabled": True,
+    }
+    # 兜底季号让第 1 季的订阅认下了这份包。
+    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.structured_search(107371, "tv", 1, 1)
+
+    observed = list(range(1, 17))
+    assert catalog.record_observed_season(
+        resource_share_hash(url), {3: observed},
+        "转存完成后，包里是第 3 季（S03E01–E16），本任务要第 1 季第 1 集",
+    ) is True
+
+    # 覆盖落到 origin 上，所以下一轮分类不会把第 1 季重新写回来。
+    catalog.classify_for_subscription(subscription)
+    assert catalog.structured_search(107371, "tv", 1, 1) == []
+    assert {
+        row["season"] for row in connection.execute(
+            "SELECT DISTINCT season FROM resource_origin_coverage"
+        ).fetchall()
+    } == {3}
+    assert {
+        row["season"] for row in connection.execute(
+            "SELECT DISTINCT season FROM resource_episode_coverage"
+        ).fetchall()
+    } == {3}
+    origin = connection.execute(
+        "SELECT structured_season, structured_episodes_json FROM resource_origin"
+    ).fetchone()
+    assert origin["structured_season"] == 3
+    assert json.loads(origin["structured_episodes_json"]) == observed
+    event = connection.execute(
+        "SELECT kind, detail FROM resource_classification_event ORDER BY created_at DESC"
+    ).fetchone()
+    assert event["kind"] == "auto"
+    assert "第 3 季" in event["detail"]
+
+
+def test_a_season_nobody_recognised_is_not_written_back(tmp_path):
+    """没有分享对得上、或者一集都没数出来时，什么都别改。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/nothing-observed?password=1234"
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url, source_key="pansou:nothing",
+    )
+
+    assert catalog.record_observed_season(
+        resource_share_hash(url), {0: [1, 2]}, "空的",
+    ) is False
+    assert catalog.record_observed_season("no-such-hash", {3: [1]}, "找不到") is False
+    assert connection.execute(
+        "SELECT structured_season FROM resource_origin"
+    ).fetchone()["structured_season"] == 1
+
+
+MIXED_PACKS = [
+    (
+        "名称: 沧元图S02E63+灵笼S02E09｜高码2.6G无台标",
+        [("沧元图", [(2, (63,))]), ("灵笼", [(2, (9,))]), ("高码2.6G无台标", [])],
+    ),
+    (
+        "名称: 灵笼S02E11+龙族S02E04+沧元图S02E65+苍兰诀S02E04",
+        [("灵笼", [(2, (11,))]), ("龙族", [(2, (4,))]),
+         ("沧元图", [(2, (65,))]), ("苍兰诀", [(2, (4,))])],
+    ),
+    (
+        "名称: 灵笼 S02E12+沧元图S03E66+龙族S02E05",
+        [("灵笼", [(2, (12,))]), ("沧元图", [(3, (66,))]), ("龙族", [(2, (5,))])],
+    ),
+    (
+        "名称: 灵笼S02E10+沧元图S03E64+龙族+苍兰诀最新",
+        [("灵笼", [(2, (10,))]), ("沧元图", [(3, (64,))]),
+         ("龙族", []), ("苍兰诀最新", [])],
+    ),
+    (
+        "名称: 一念永恒S03E59+遮天119",
+        [("一念永恒", [(3, (59,))]), ("遮天", [(1, (119,))])],
+    ),
+    (
+        "名称: 遮天 EP121+紫川S02E04｜老太婆姬慧终于下线了",
+        [("遮天 EP121", [(1, (121,))]), ("紫川", [(2, (4,))]),
+         ("老太婆姬慧终于下线了", [])],
+    ),
+    ("名称: 遮天128+紫川11", [("遮天", [(1, (128,))]), ("紫川", [(1, (11,))])]),
+    (
+        "名称: 凡人修仙传 EP150，诡秘之主S01E03，云深不知梦S01E01-02｜均为高码版本，115链接可跳转",
+        [("凡人修仙传 EP150", [(1, (150,))]), ("诡秘之主", [(1, (3,))]),
+         ("云深不知梦", [(1, (1, 2))]), ("均为高码版本", []), ("115链接可跳转", [])],
+    ),
+]
+
+
+def test_a_share_holding_two_shows_gives_each_its_own_episodes():
+    """资源库里真实存在的七条混合包，逐条断言谁拿到了哪几集。
+
+    从前作品名只取最前面那一段，集号却把整串的正则命中合并成一份：
+    ``灵笼S02E11+龙族S02E04+沧元图S02E65`` 记成灵笼的第 4、11、65 集，于是资源
+    库相信灵笼的第 4 集有源可用——那个文件其实是龙族的。
+    """
+
+    for title, expected in MIXED_PACKS:
+        structure = parse_resource_structure(title)
+        assert [
+            (work.title, [(group.season, group.episodes) for group in work.coverage_groups])
+            for work in structure.works
+        ] == expected, title
+
+
+def test_a_single_work_title_is_never_carved_up():
+    """分隔符两边说不出作品和集号的，就不是两部作品——一个字都不许切。"""
+
+    for title in (
+        "云秀行(2026)全36集 4K SDR 60帧 高码率(DTS环绕声+杜比环绕声)",
+        "名称:揭秘日(2026)【4K.DV&HDR10+ 双版本】【高码率】【内封简繁英】",
+        "凡人修仙传 年番4 慕兰之战(2026)【更190集】【4K.高码率】【内嵌简中】",
+        "沧元图 S02E54.4K|群战新歌上线,燃起来!",
+        "4K+HDR10",
+        "国语+粤语",
+        # 逗号现在也切，但拦得住的是那道两段闸：「有你」「你好」这半截数不出集号。
+        "📺 电视剧：有你，我不怕 (2026) - S01E01-E06(完结)",
+        "📺 电视剧：说了不打算爱我的公爵继承人，不知为何对我宠爱有加 (2026) 更新至2集",
+        "你好，之华 (2018) 1080P",
+    ):
+        structure = parse_resource_structure(title)
+        assert len(structure.works) == 1, title
+        # 单作品资源的顶层结果就是整串的解析结果，分类走的还是原来那条路。
+        assert structure.works[0].coverage_groups == structure.coverage_groups
+        assert origin_works_json(structure) is None
+
+
+def test_a_mixed_pack_only_offers_each_show_its_own_segment(tmp_path):
+    """分类按段各归各家：沧元图只拿到第 65 集，第 4、11 集是别人的。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    resource_id, _ = catalog.ingest(
+        "telegram", "名称: 灵笼S02E11+龙族S02E04+沧元图S02E65+苍兰诀S02E04",
+        "https://115.com/s/mixed-pack", source_key="tg:mixed",
+    )
+    canyuan = {
+        "id": "sub-canyuan", "tmdb_id": 9911, "kind": "tv", "title": "沧元图",
+        "season": 2, "aliases": "", "enabled": True,
+    }
+    linglong = {
+        "id": "sub-linglong", "tmdb_id": 9912, "kind": "tv", "title": "灵笼",
+        "season": 2, "aliases": "", "enabled": True,
+    }
+    assert catalog.classify_for_subscription(canyuan) == 1
+    assert catalog.classify_for_subscription(linglong) == 1
+
+    assert [row["episode"] for row in connection.execute(
+        """SELECT coverage.episode FROM resource_episode_coverage coverage
+             JOIN resource_media_binding binding ON binding.id = coverage.binding_id
+             JOIN catalog_media media ON media.id = binding.media_id
+            WHERE media.tmdb_id = 9911 ORDER BY coverage.episode""",
+    ).fetchall()] == [65]
+    assert [row["episode"] for row in connection.execute(
+        """SELECT coverage.episode FROM resource_episode_coverage coverage
+             JOIN resource_media_binding binding ON binding.id = coverage.binding_id
+             JOIN catalog_media media ON media.id = binding.media_id
+            WHERE media.tmdb_id = 9912 ORDER BY coverage.episode""",
+    ).fetchall()] == [11]
+    # 选源那一步也只看得见自己的那一集。
+    assert catalog.structured_search(9911, "tv", 2, 65)
+    assert catalog.structured_search(9911, "tv", 2, 11) == []
+    assert catalog.structured_search(9911, "tv", 2, 4) == []
+    assert resource_id
+
+
+def test_a_show_the_pack_only_names_gets_no_episodes(tmp_path):
+    """段里只有名字、没有集号，就是「这包里有它，但说不清哪几集」。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "telegram", "名称: 灵笼S02E10+沧元图S03E64+龙族+苍兰诀最新",
+        "https://115.com/s/named-only", source_key="tg:named-only",
+    )
+    dragon = {
+        "id": "sub-dragon", "tmdb_id": 9913, "kind": "tv", "title": "龙族",
+        "season": 2, "aliases": "", "enabled": True,
+    }
+    catalog.ensure_media_for_subscription(dragon)
+    assert catalog.classify_for_subscription(dragon) == 0
+    assert catalog.structured_search(9913, "tv", 2, 10) == []
+
+
+def test_v58_splits_the_mixed_packs_already_in_the_library(tmp_path):
+    """存量的混合包按段重写，单作品资源一个字节都不动。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    mixed, _ = catalog.ingest(
+        "telegram", "名称: 沧元图S02E63+灵笼S02E09｜高码2.6G无台标",
+        "https://115.com/s/v58-mixed", source_key="tg:v58-mixed",
+    )
+    plain, _ = catalog.ingest(
+        "telegram", "📺 电视剧：吞噬星空 (2020) - S01E228",
+        "https://115.com/s/v58-plain", source_key="tg:v58-plain",
+    )
+    # 回到升级前的样子：整串合并成一份覆盖，分段结果还不存在。
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V58_VERSION,)
+        )
+        connection.execute(
+            """UPDATE resource_origin SET structured_works_json = NULL,
+                   structured_episodes_json = '[9, 63]'
+               WHERE resource_id = ?""",
+            (mixed,),
+        )
+        connection.executemany(
+            """INSERT OR REPLACE INTO resource_origin_coverage
+               (origin_id, season, episode, coverage_kind, created_at)
+               SELECT id, 2, ?, 'episode', ? FROM resource_origin WHERE resource_id = ?""",
+            [(9, iso(), mixed), (63, iso(), mixed)],
+        )
+        apply_v58(connection)
+
+    row = connection.execute(
+        """SELECT structured_works_json, structured_episodes_json
+             FROM resource_origin WHERE resource_id = ?""", (mixed,),
+    ).fetchone()
+    assert json.loads(row["structured_episodes_json"]) == [63]
+    assert [work["title"] for work in json.loads(row["structured_works_json"])] == [
+        "沧元图", "灵笼", "高码2.6G无台标",
+    ]
+    assert [dict(row)["episode"] for row in connection.execute(
+        """SELECT episode FROM resource_origin_coverage WHERE origin_id IN
+           (SELECT id FROM resource_origin WHERE resource_id = ?)""", (mixed,),
+    ).fetchall()] == [63]
+    # 单作品资源不写这一列，覆盖也原样留着。
+    plain_row = connection.execute(
+        """SELECT structured_works_json, structured_episodes_json
+             FROM resource_origin WHERE resource_id = ?""", (plain,),
+    ).fetchone()
+    assert plain_row["structured_works_json"] is None
+    assert json.loads(plain_row["structured_episodes_json"]) == [228]
+
+
+def _failed_unmatched_task(connection, url, season, files):
+    """一条早就停在「未找到匹配文件」上的任务，连着它那次转存的清单。
+
+    v59 上线之前失败的任务就是这个样子：转存把整包收回来了，文件名写着
+    第 3 季，任务要第 1 季，于是失败——但没人把这件事写回资源库。
+    """
+
+    store = PipelineStore(connection)
+    subscription = {
+        "id": "sub-backfill", "title": "一念永恒", "tmdb_id": 107371,
+        "kind": "tv", "season": season,
+    }
+    SubscriptionRepo(connection).add(dict(subscription))
+    task, _ = store.create_task(subscription, season, 1)
+    transfer = store.find_or_create_transfer(task["id"], url, "drive-1", "/MediaTemp/一念永恒")
+    store.update_transfer(transfer["id"], discovered_files=files)
+    for state in (
+        TaskState.SEARCHING, TaskState.PENDING_TRANSFER, TaskState.TRANSFERRING,
+    ):
+        store.transition(task["id"], state, "transfer", "走到转存")
+    store.fail(
+        task["id"], "transfer", "file_not_matched", "未找到与本任务季集明确匹配的视频文件",
+        True, TaskState.PENDING_SEARCH,
+    )
+    return task
+
+
+def test_v59_corrects_the_season_of_packs_that_already_failed(tmp_path):
+    """存量的失败任务把包里的季号补记回资源库，任务本身一个字不动。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/v59-eternal?password=1234"
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url,
+        source_key="pansou:v59", access_code="1234",
+    )
+    subscription = {
+        "id": "sub-backfill", "tmdb_id": 107371, "kind": "tv",
+        "title": "一念永恒", "season": 1, "aliases": "", "enabled": True,
+    }
+    # 标题不写季号，解析兜底记成第 1 季，第 1 季的订阅就认下了它。
+    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.structured_search(107371, "tv", 1, 1)
+
+    task = _failed_unmatched_task(connection, url, 1, [
+        {"name": f"一念永恒.S03E{number:02d}.1080p.mp4", "id": f"f{number}"}
+        for number in range(1, 17)
+    ])
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V59_VERSION,)
+        )
+        apply_v59(connection)
+
+    origin = connection.execute(
+        "SELECT structured_season, structured_episodes_json FROM resource_origin"
+    ).fetchone()
+    assert origin["structured_season"] == 3
+    assert json.loads(origin["structured_episodes_json"]) == list(range(1, 17))
+    assert {row["season"] for row in connection.execute(
+        "SELECT DISTINCT season FROM resource_origin_coverage"
+    ).fetchall()} == {3}
+    # 更正在资源库界面上看得见。
+    event = connection.execute(
+        "SELECT kind, detail FROM resource_classification_event ORDER BY created_at DESC"
+    ).fetchone()
+    assert event["kind"] == "auto"
+    assert "S03E01–E16" in event["detail"]
+    # 覆盖既然改了，第 1 季就再也选不中它。
+    catalog.classify_for_subscription(subscription)
+    assert catalog.structured_search(107371, "tv", 1, 1) == []
+    # 任务留在原地：重试只会把同一份 8.5 GB 的包再转一遍。
+    after = connection.execute(
+        "SELECT state, failure_code FROM pipeline_task WHERE id = ?", (task["id"],)
+    ).fetchone()
+    assert after["state"] == "failed"
+    assert after["failure_code"] == "file_not_matched"
+
+
+def test_v59_leaves_alone_the_packs_that_never_said_which_season(tmp_path):
+    """平铺的分享一个季号都不写，就不该被凭空判成某一季。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/v59-flat?password=1234"
+    catalog.ingest("pansou", "遮天 (2023) 更新至179集", url, source_key="pansou:v59-flat")
+    _failed_unmatched_task(connection, url, 1, [
+        {"name": "179 4K.mp4", "id": "f1"}, {"name": "180 4K.mp4", "id": "f2"},
+    ])
+    before = connection.execute(
+        "SELECT structured_season FROM resource_origin"
+    ).fetchone()["structured_season"]
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V59_VERSION,)
+        )
+        apply_v59(connection)
+    assert connection.execute(
+        "SELECT structured_season FROM resource_origin"
+    ).fetchone()["structured_season"] == before
+    assert connection.execute(
+        "SELECT COUNT(*) AS total FROM resource_classification_event"
+    ).fetchone()["total"] == 0
+
+
+def _eternal_subscription(identifier="sub-observed"):
+    return {
+        "id": identifier, "tmdb_id": 107371, "kind": "tv",
+        "title": "一念永恒", "season": 1, "aliases": "", "enabled": True,
+    }
+
+
+def test_a_reingest_no_longer_wipes_what_the_files_said(tmp_path):
+    """同一份分享再被发现一次，观测结论不能跟着标题解析一起被重置。
+
+    生产现场：止血把《一念永恒 (2020) 更新至16集》更正成第 3 季，PanSou 隔天又
+    发现同一个分享，``ingest`` 的 upsert 把 ``structured_season`` 整列按标题重写，
+    第 3 季被碾回兜底的第 1 季，16 条任务把同一份 8.5 GB 又转了一遍。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/observed-sticks?password=1234"
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url,
+        source_key="pansou:sticks", access_code="1234",
+    )
+    subscription = _eternal_subscription()
+    assert catalog.classify_for_subscription(subscription) == 1
+
+    assert catalog.record_observed_season(
+        resource_share_hash(url), {3: list(range(1, 17))},
+        "转存完成后，包里是第 3 季（S03E01–E16），本任务要第 1 季第 1 集",
+    ) is True
+
+    # 标题一个字都没变，解析照旧兜底到第 1 季——但观测压在它上面。
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url,
+        source_key="pansou:sticks", access_code="1234",
+    )
+    origin = connection.execute(
+        """SELECT structured_season, observed_source, observed_coverage_json
+             FROM resource_origin"""
+    ).fetchone()
+    assert origin["structured_season"] == 3
+    assert origin["observed_source"] == "transfer_files"
+    assert json.loads(origin["observed_coverage_json"]) == [
+        {"season": 3, "episodes": list(range(1, 17))}
+    ]
+    assert {row["season"] for row in connection.execute(
+        "SELECT DISTINCT season FROM resource_origin_coverage"
+    ).fetchall()} == {3}
+    catalog.classify_for_subscription(subscription)
+    assert catalog.structured_search(107371, "tv", 1, 1) == []
+
+
+def test_another_channel_posting_the_same_share_inherits_the_correction(tmp_path):
+    """换个频道再发一次同一份分享，新 origin 不能带着错季号重新上岗。
+
+    生产库里 ``tg:QukanMovie`` 就是这样加进来的：新 origin 天生带着标题解析的
+    第 1 季，第 1 季的订阅立刻又认下了这份包。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/observed-second-channel?password=1234"
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url,
+        source_key="pansou:chan-a", source_name="频道 A", access_code="1234",
+    )
+    assert catalog.record_observed_season(
+        resource_share_hash(url), {3: list(range(1, 17))}, "包里是第 3 季",
+    ) is True
+
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url,
+        source_key="pansou:chan-b", source_name="频道 B", access_code="1234",
+    )
+    seasons = [
+        row["structured_season"] for row in connection.execute(
+            "SELECT structured_season FROM resource_origin ORDER BY source_key"
+        ).fetchall()
+    ]
+    assert seasons == [3, 3]
+    assert {row["season"] for row in connection.execute(
+        "SELECT DISTINCT season FROM resource_origin_coverage"
+    ).fetchall()} == {3}
+    assert catalog.classify_for_subscription(_eternal_subscription()) == 0
+
+
+def test_a_mixed_pack_keeps_its_own_segments_when_a_transfer_disagrees(tmp_path):
+    """带分段的混合包不压观测——观测的是整包，压上去就是替别人认领集号。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115.com/s/observed-mixed"
+    catalog.ingest(
+        "telegram", "灵笼S02E11+龙族S02E04+沧元图S02E65", url,
+        source_key="tg:observed-mixed",
+    )
+    before = connection.execute(
+        "SELECT structured_season, structured_works_json FROM resource_origin"
+    ).fetchone()
+
+    assert catalog.record_observed_season(
+        resource_share_hash(url), {2: [4, 11, 65]}, "包里是第 2 季",
+    ) is False
+
+    after = connection.execute(
+        "SELECT structured_season, structured_works_json FROM resource_origin"
+    ).fetchone()
+    assert after["structured_season"] == before["structured_season"]
+    assert after["structured_works_json"] == before["structured_works_json"]
+
+
+def test_the_same_correction_is_only_written_down_once(tmp_path):
+    """一份包失败几条任务就报几次，同一句话记一次就够了。
+
+    生产库里这句话攒了 32 行——两轮各 16 条任务，一字不差。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/observed-once?password=1234"
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url, source_key="pansou:once",
+    )
+    detail = "转存完成后，包里是第 3 季（S03E01–E16），本任务要第 1 季第 1 集"
+    for _ in range(3):
+        assert catalog.record_observed_season(
+            resource_share_hash(url), {3: list(range(1, 17))}, detail,
+        ) is True
+    assert connection.execute(
+        """SELECT COUNT(*) AS total FROM resource_classification_event
+            WHERE detail = ?""", (detail,),
+    ).fetchone()["total"] == 1
+
+
+def test_an_observed_season_reaches_the_subscription_through_the_mapping(tmp_path):
+    """包里写着 S03E01，对照说 S03 就是 TMDB S01 第 107 集起——两件事要连起来。
+
+    标题只写「更新至16集」，季号得靠转存回来的文件名才说得清；说清之后还要过一遍
+    发布组季号对照，订阅要的 TMDB 第 107 集才找得到源。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/observed-alias?password=1234"
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url,
+        source_key="pansou:observed-alias", access_code="1234",
+    )
+    subscription = _eternal_subscription("sub-observed-alias")
+    store = SeasonAliasStore(connection)
+    store.record(107371, 3, {
+        "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段「质子篇」"),
+        "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
+    })
+
+    # 还没观测之前，这份包自称第 1 季，对照根本轮不到它头上。
+    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.structured_search(107371, "tv", 1, 107) == []
+
+    assert catalog.record_observed_season(
+        resource_share_hash(url), {3: list(range(1, 17))}, "包里是第 3 季",
+    ) is True
+    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.structured_search(107371, "tv", 1, 107)
+    assert catalog.structured_search(107371, "tv", 1, 122)
+    assert catalog.structured_search(107371, "tv", 1, 1) == []
+
+    # 再被发现一次也还在——这才是这次修的东西。
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url,
+        source_key="pansou:observed-alias", access_code="1234",
+    )
+    catalog.classify_for_subscription(subscription)
+    assert catalog.structured_search(107371, "tv", 1, 107)
+
+
+def test_v64_puts_back_the_correction_that_reingest_had_wiped(tmp_path):
+    """v59 的更正被碾掉了，v64 直接从转存清单重算，这次存得住。
+
+    那 16 条任务后来被重试过，``transfer_job_id`` 换成了新的空单，v59 那条
+    「失败任务 join 转存单」的查询因此一条都找不到。v64 改成直接扫
+    ``transfer_job`` 自己的清单。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/v64-eternal?password=1234"
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集", url,
+        source_key="pansou:v64", access_code="1234",
+    )
+    subscription = _eternal_subscription("sub-backfill")
+    assert catalog.classify_for_subscription(subscription) == 1
+    task = _failed_unmatched_task(connection, url, 1, [
+        {"name": f"一念永恒.S03E{number:02d}.1080p.mp4", "id": f"f{number}"}
+        for number in range(1, 17)
+    ])
+    with connection:
+        connection.execute(
+            """UPDATE pipeline_task SET transfer_job_id = NULL,
+                   failure_code = 'share_receive_rejected'"""
+        )
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V59_VERSION,)
+        )
+        apply_v59(connection)
+    assert connection.execute(
+        "SELECT structured_season FROM resource_origin"
+    ).fetchone()["structured_season"] == 1
+
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V64_VERSION,)
+        )
+        apply_v64(connection)
+
+    origin = connection.execute(
+        "SELECT structured_season, observed_coverage_json FROM resource_origin"
+    ).fetchone()
+    assert origin["structured_season"] == 3
+    assert json.loads(origin["observed_coverage_json"]) == [
+        {"season": 3, "episodes": list(range(1, 17))}
+    ]
+    catalog.classify_for_subscription(subscription)
+    assert catalog.structured_search(107371, "tv", 1, 1) == []
+    # 任务留在原地：重试只会把同一份 8.5 GB 的包再转一遍。
+    after = connection.execute(
+        "SELECT state, failure_code FROM pipeline_task WHERE id = ?", (task["id"],)
+    ).fetchone()
+    assert after["state"] == "failed"
+    assert after["failure_code"] == "share_receive_rejected"
+
+
+def test_v64_leaves_alone_the_packs_whose_files_agree_with_the_title(tmp_path):
+    """文件名和资源库记的是同一季，就什么都别动。
+
+    生产库上 71 份有转存清单的分享里，只有一念永恒这一份对不上。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/v64-agree?password=1234"
+    catalog.ingest("pansou", "测试剧 S02E01-E03", url, source_key="pansou:v64-agree")
+    _failed_unmatched_task(connection, url, 2, [
+        {"name": f"测试剧.S02E{number:02d}.mp4", "id": f"f{number}"}
+        for number in range(1, 4)
+    ])
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V64_VERSION,)
+        )
+        apply_v64(connection)
+    origin = connection.execute(
+        "SELECT structured_season, observed_coverage_json FROM resource_origin"
+    ).fetchone()
+    assert origin["structured_season"] == 2
+    assert origin["observed_coverage_json"] is None
+    assert connection.execute(
+        "SELECT COUNT(*) AS total FROM resource_classification_event"
+    ).fetchone()["total"] == 0
+
+
+# 生产库里那条真的：简介第 240 个字符撞上了订阅名。
+_LIFE_AFTER_LIFE = (
+    "名称：人生复本 1-2季(2026)【更01集】【4K.HDR10+】【高码率】【内封简繁英】\n\n"
+    "描述：在第二季中，Dessen 一家终于在一个看似安全的世界里安顿下来。"
+    "而在另一条时间线上，一心想阻止自己的 Blair，"
+    "Leighton 执着地追逐着创造完美世界的宏伟愿景。"
+)
+
+
+def test_a_plot_summary_that_names_another_show_does_not_bind_it(tmp_path):
+    """整条 TG 原文不能替资源作证。
+
+    《人生复本》的简介里有一句「执着地追逐着创造完美世界的宏伟愿景」，从前这就
+    足以让它被绑到《完美世界》名下，还声明《完美世界》S02E01 有源可用。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "telegram", _LIFE_AFTER_LIFE, "https://115.com/s/dark-matter",
+        source_key="tg:dark-matter",
+    )
+    perfect_world = {
+        "id": "sub-perfect", "tmdb_id": 124003, "kind": "tv",
+        "title": "完美世界", "season": 2, "aliases": "", "enabled": True,
+    }
+    assert catalog.classify_for_subscription(perfect_world) == 0
+    assert catalog.structured_search(124003, "tv", 2, 1) == []
+
+
+def test_a_resource_whose_own_name_matches_still_binds(tmp_path):
+    """收紧的是「谁能作证」，不是「还认不认」——名字自己对得上的照旧绑得上。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "telegram", "🐾 动漫｜仙逆 (2023) 更新至114集 4K【161.57GB】",
+        "https://115.com/s/xianni", source_key="tg:xianni",
+    )
+    subscription = {
+        "id": "sub-xianni", "tmdb_id": 223911, "kind": "tv",
+        "title": "仙逆", "season": 1, "aliases": "", "enabled": True,
+    }
+    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.structured_search(223911, "tv", 1, 114)
+
+
+def test_v65_drops_the_binding_that_only_the_caption_supported(tmp_path):
+    """存量的错绑要靠迁移清——分类只 upsert，不会自己把绑定收回去。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    resource_id, _ = catalog.ingest(
+        "telegram", _LIFE_AFTER_LIFE, "https://115.com/s/v65-dark-matter",
+        source_key="tg:v65-dark-matter",
+    )
+    media = catalog.ensure_media_for_subscription({
+        "tmdb_id": 124003, "kind": "tv", "title": "完美世界",
+    })
+    # 老口径下建立的绑定：整条原文里撞上了「完美世界」才成立的。
+    catalog._upsert_binding(
+        resource_id, media["id"], "auto", 100, "subscription_match",
+        {"matchedTitles": ["完美世界"], "structuredTitle": "人生复本 1-2季"},
+        [(2, 1, "episode")],
+    )
+    # 人点过的那条不许碰，哪怕名字一样对不上。
+    keeper = catalog.ensure_media_for_subscription({
+        "tmdb_id": 999001, "kind": "tv", "title": "另一部剧",
+    })
+    catalog._upsert_binding(
+        resource_id, keeper["id"], "confirmed", 100, "manual", {"manual": True},
+        [(1, 1, "episode")],
+    )
+    assert connection.execute(
+        "SELECT COUNT(*) AS n FROM resource_media_binding"
+    ).fetchone()["n"] == 2
+
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V65_VERSION,)
+        )
+        apply_v65(connection)
+
+    remaining = connection.execute(
+        """SELECT m.tmdb_id, b.match_state FROM resource_media_binding b
+             JOIN catalog_media m ON m.id = b.media_id"""
+    ).fetchall()
+    assert [(r["tmdb_id"], r["match_state"]) for r in remaining] == [(999001, "confirmed")]
+    assert connection.execute(
+        """SELECT COUNT(*) AS n FROM resource_episode_coverage
+            WHERE season = 2 AND episode = 1"""
+    ).fetchone()["n"] == 0
+    event = connection.execute(
+        """SELECT resource_id, binding_id, detail FROM resource_classification_event
+            WHERE detail LIKE '解除%'"""
+    ).fetchone()
+    assert event["resource_id"] == resource_id
+    assert event["binding_id"] is None
+    assert "完美世界" in event["detail"]
+
+
+def test_v65_splits_the_pack_that_used_a_comma_between_shows(tmp_path):
+    """逗号分隔的混合包，集号各归各家；凡人修仙传拿回自己的 EP150。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    title = "名称: 凡人修仙传 EP150，诡秘之主S01E03，云深不知梦S01E01-02｜均为高码版本"
+    resource_id, origin_id = catalog.ingest(
+        "telegram", title, "https://115.com/s/v65-comma", source_key="tg:v65-comma",
+    )
+    subscription = {
+        "id": "sub-fanren", "tmdb_id": 106449, "kind": "tv",
+        "title": "凡人修仙传", "season": 1, "aliases": "", "enabled": True,
+    }
+    # 老口径：整串当一部作品，别人的集号全记在凡人修仙传名下。
+    with connection:
+        connection.execute(
+            """UPDATE resource_origin SET structured_works_json = NULL,
+                   structured_title = '凡人修仙传 EP150,诡秘之主',
+                   structured_season = 1, structured_episodes_json = '[1, 2, 3]'
+                WHERE id = ?""", (origin_id,),
+        )
+        connection.execute(
+            "DELETE FROM resource_origin_coverage WHERE origin_id = ?", (origin_id,)
+        )
+        connection.executemany(
+            """INSERT INTO resource_origin_coverage
+               (origin_id, season, episode, coverage_kind, created_at)
+               VALUES (?, 1, ?, 'episode', ?)""",
+            [(origin_id, episode, iso()) for episode in (1, 2, 3)],
+        )
+    catalog.classify_for_subscription(subscription)
+    assert catalog.structured_search(106449, "tv", 1, 1)
+
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V65_VERSION,)
+        )
+        apply_v65(connection)
+    catalog.classify_for_subscription(subscription)
+
+    assert catalog.structured_search(106449, "tv", 1, 1) == []
+    assert catalog.structured_search(106449, "tv", 1, 2) == []
+    assert catalog.structured_search(106449, "tv", 1, 3) == []
+    assert catalog.structured_search(106449, "tv", 1, 150)
+    works = json.loads(connection.execute(
+        "SELECT structured_works_json FROM resource_origin WHERE id = ?", (origin_id,)
+    ).fetchone()["structured_works_json"])
+    assert [work["title"] for work in works][:3] == [
+        "凡人修仙传 EP150", "诡秘之主", "云深不知梦",
+    ]
+    assert connection.execute(
+        "SELECT id FROM resource_item WHERE id = ?", (resource_id,)
+    ).fetchone() is not None
+
+
+def test_an_applied_alias_lets_the_subscription_find_the_season_it_asked_for(tmp_path):
+    """发布组的 S03E01 就是 TMDB 的 S01E107，翻译之后订阅才找得到源。
+
+    这是 158 条 waiting_resource 的出口：它们等的是一份早就躺在库里的资源，
+    只是双方用的不是一套编号。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    url = "https://115cdn.com/s/alias-eternal?password=1234"
+    catalog.ingest(
+        "pansou", "一念永恒 S03E01-E16", url, source_key="pansou:alias", access_code="1234",
+    )
+    subscription = {
+        "id": "sub-alias", "tmdb_id": 107371, "kind": "tv",
+        "title": "一念永恒", "season": 1, "aliases": "", "enabled": True,
+    }
+    # 没有对照时，第 3 季的资源和第 1 季的订阅碰不到一起。
+    assert catalog.classify_for_subscription(subscription) == 0
+    assert catalog.structured_search(107371, "tv", 1, 107) == []
+    assert catalog.unmapped_publisher_seasons(subscription) == [3]
+
+    store = SeasonAliasStore(connection)
+    store.record(107371, 3, {
+        "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段「质子篇」"),
+        "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
+    })
+    # 判得死就当场生效，没有「算出来了却翻不动」这一档。
+    assert catalog.unmapped_publisher_seasons(subscription) == []
+    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.structured_search(107371, "tv", 1, 107)
+    assert catalog.structured_search(107371, "tv", 1, 122)
+    # 出了这一段的集不该被认领：E16 是磨砺篇的，这份包里没有。
+    assert catalog.structured_search(107371, "tv", 1, 16) == []
+    assert {row["season"] for row in connection.execute(
+        "SELECT DISTINCT season FROM resource_episode_coverage"
+    ).fetchall()} == {1}
+    reasons = json.loads(connection.execute(
+        "SELECT evidence_json FROM resource_media_binding"
+    ).fetchone()["evidence_json"])
+    assert reasons["aliasedSeasons"] == [3]
+
+
+def test_a_mapping_that_could_not_be_computed_still_counts_as_not_translated(tmp_path):
+    """算不准的对照留在库里，可一条资源都翻不动——闸不能因为「算过了」就撤。
+
+    ``unmapped_publisher_seasons`` 问的是「这一季**有没有** ``season_alias``
+    行」，它是给探测排队用的：行一没就该重新排队，口径不能动。算不准的那一行
+    照旧留着（否则每天白探一次 TMDB），于是它一算就是 ``[]``——而
+    ``translate_groups`` 只认生效的那些，这一季的资源仍旧一条都翻不动。
+    转存前那道闸读的必须是后一个判据。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "pansou", "沧元图 S02E01-E10",
+        "https://115cdn.com/s/pending-alias?password=1234",
+        source_key="pansou:pending", access_code="1234",
+    )
+    subscription = {
+        "id": "sub-pending", "tmdb_id": 202020, "kind": "tv",
+        "title": "沧元图", "season": 1, "aliases": "", "enabled": True,
+    }
+    assert catalog.declared_season_reach(subscription) == {2: 10}
+    assert catalog.pending_publisher_seasons(subscription) == [2]
+    assert catalog.pending_season_resource_count(subscription, [2]) == 1
+
+    store = SeasonAliasStore(connection)
+    decision = {
+        "candidate": AliasCandidate.plain(1, 52, 54, "同族条目的日期对撞"),
+        "state": "pending", "reason": "另一个方案也只差 3 天", "matches": [],
+        "alternatives": [],
+    }
+    store.record(202020, 2, decision)
+    # 排队口径在这里就闭嘴了——有行就算已知。闸还举着，因为翻译确实没生效。
+    assert catalog.unmapped_publisher_seasons(subscription) == []
+    assert catalog.pending_publisher_seasons(subscription) == [2]
+
+    store.record(202020, 2, {**decision, "state": "active", "reason": "日期逐条对上"})
+    assert catalog.pending_publisher_seasons(subscription) == []
+    # 条数只管数，「还没对上的是哪几季」由上面那个判据说了算——两处同源，不会
+    # 出现「这里说有 10 条、那里说一条没有」。
+    assert catalog.pending_season_resource_count(subscription, []) == 0
+
+
+def test_the_ingest_writes_down_whether_the_season_was_a_guess(tmp_path):
+    """兜底季号这件事要落到 ``resource_origin`` 上，转存前那道闸才读得到。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "pansou", "一念永恒 更新至59集",
+        "https://115cdn.com/s/guessed-season?password=1234",
+        source_key="pansou:guessed", access_code="1234",
+    )
+    catalog.ingest(
+        "pansou", "一念永恒 第三季 更59集",
+        "https://115cdn.com/s/declared-season?password=1234",
+        source_key="pansou:declared", access_code="1234",
+    )
+    rows = {
+        str(row["title"]): int(row["season_guessed"]) for row in connection.execute(
+            "SELECT title, season_guessed FROM resource_origin"
+        ).fetchall()
+    }
+    assert rows == {"一念永恒 更新至59集": 1, "一念永恒 第三季 更59集": 0}
+
+
+def test_the_evidence_for_an_alias_only_counts_this_show_s_own_segment(tmp_path):
+    """混合包里别人的集号不能替这部剧作证。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "telegram", "一念永恒S03E59+遮天119",
+        "https://115.com/s/alias-mixed", source_key="tg:alias-mixed",
+        published_at="2025-07-22T10:00:00",
+    )
+    subscription = {
+        "id": "sub-alias-mixed", "tmdb_id": 107371, "kind": "tv",
+        "title": "一念永恒", "season": 1, "aliases": "", "enabled": True,
+    }
+    evidence = catalog.alias_evidence(subscription, 3)
+    assert [row["episodes"] for row in evidence] == [[59]]
+    # 遮天那 119 集属于遮天，不属于一念永恒的第 3 季。
+    assert catalog.declared_seasons(subscription) == {3: 1}
+
+
+def test_the_evidence_label_stops_at_the_first_share_link(tmp_path):
+    """证据要写进 season_alias 再渲染到页面上，原文里的分享链接不能跟过去。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "telegram",
+        "名称：一念永恒 S03E49\n\n描述：轰动皇城\n夸克：https://pan.quark.cn/s/abcdef\n"
+        "百度：https://pan.baidu.com/s/1ISJ?pwd=Yu66",
+        "https://115.com/s/alias-label", source_key="tg:alias-label",
+        published_at="2025-05-13T10:00:00",
+    )
+    subscription = {
+        "id": "sub-alias-label", "tmdb_id": 107371, "kind": "tv",
+        "title": "一念永恒", "season": 1, "aliases": "", "enabled": True,
+    }
+    evidence = catalog.alias_evidence(subscription, 3)
+    assert [row["title"] for row in evidence] == ["一念永恒 S03E49"]
+
+
+def test_a_word_in_the_synopsis_does_not_make_a_show_testify_for_another(tmp_path):
+    """《人生复本》的简介里提了一句「完美世界」，它就不能替《完美世界》作证。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "telegram",
+        "人生复本 S02E01\n\n描述：Leighton 执着地追逐着创造完美世界的宏伟愿景。",
+        "https://115.com/s/alias-synopsis", source_key="tg:alias-synopsis",
+        published_at="2026-09-03T10:00:00",
+    )
+    subscription = {
+        "id": "sub-perfect-world", "tmdb_id": 124003, "kind": "tv",
+        "title": "完美世界", "season": 1, "aliases": "", "enabled": True,
+    }
+    assert catalog.alias_evidence(subscription, 2) == []
+    assert catalog.declared_seasons(subscription) == {}
+    # 它自己那部剧照样作得了证。
+    own = {
+        "id": "sub-dark-matter", "tmdb_id": 999001, "kind": "tv",
+        "title": "人生复本", "season": 1, "aliases": "", "enabled": True,
+    }
+    assert [row["episodes"] for row in catalog.alias_evidence(own, 2)] == [[1]]
+
+
+def test_v62_drops_the_undecided_aliases_but_keeps_what_a_person_touched(tmp_path):
+    """按老口径算的待确认对照重来，判定成立的和人点过的都留着。"""
+
+    connection = database(tmp_path)
+    aliases = SeasonAliasStore(connection)
+    settled = {"candidate": AliasCandidate.plain(1, 106, 59, "质子篇"), "state": "active",
+               "reason": "对上了", "alternatives": [], "matches": []}
+    thin = {"candidate": AliasCandidate.plain(1, 283, 4, "柳暗花明"), "state": "pending",
+            "reason": "只有 1 份资源能对上日期", "alternatives": [], "matches": []}
+    aliases.record(107371, 3, settled)
+    aliases.record(124003, 2, thin)
+    aliases.record(229192, 2, thin)
+    aliases.reject(229192, 2)
+
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V62_VERSION,)
+        )
+        apply_v62(connection)
+
+    remaining = connection.execute(
+        "SELECT tmdb_id, state FROM season_alias ORDER BY tmdb_id"
+    ).fetchall()
+    assert [(row["tmdb_id"], row["state"]) for row in remaining] == [
+        (107371, "active"), (229192, "rejected"),
+    ]
+
+
+def test_an_evidence_label_keeps_a_plain_title_whole():
+    """没有链接、也不算长的标题原样留着，别把能认人的信息也砍掉。"""
+
+    assert evidence_label("一念永恒S03E59+遮天119") == "一念永恒S03E59+遮天119"
+    assert evidence_label(None) == ""
+    assert evidence_label("名称: 遮天 EP121+紫川S02E04") == "遮天 EP121+紫川S02E04"
+
+
+def test_v61_scrubs_the_share_links_already_written_into_the_evidence(tmp_path):
+    """v60 之后写下的那几行证据，链接得跟着一起收窄。"""
+
+    connection = database(tmp_path)
+    aliases = SeasonAliasStore(connection)
+    aliases.record(107371, 3, {
+        "candidate": AliasCandidate.plain(1, 106, 59, "剧集组第 3 段"),
+        "state": "active",
+        "reason": "对上了",
+        "alternatives": [],
+        "matches": [
+            {"title": "名称：一念永恒 S03E49\n\n夸克：https://pan.quark.cn/s/abcdef",
+             "publisherEpisode": 49, "days": 1},
+            {"title": "一念永恒S03E59+遮天119", "publisherEpisode": 59, "days": 1},
+        ],
+    })
+    before = connection.execute("SELECT applied_at FROM season_alias").fetchone()
+    with connection:
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V61_VERSION,)
+        )
+        apply_v61(connection)
+
+    evidence = json.loads(connection.execute(
+        "SELECT evidence_json FROM season_alias"
+    ).fetchone()["evidence_json"])
+    assert [match["title"] for match in evidence["matches"]] == [
+        "一念永恒 S03E49", "一念永恒S03E59+遮天119",
+    ]
+    # 判定本身一个字不动，生效时间也不动。
+    row = connection.execute(
+        "SELECT state, episode_offset, applied_at FROM season_alias"
+    ).fetchone()
+    assert (row["state"], row["episode_offset"]) == ("active", 106)
+    assert row["applied_at"] == before["applied_at"] is not None
+
+
+def test_an_episode_number_past_the_end_of_the_tmdb_season_asks_for_a_mapping(tmp_path):
+    """发布组写着 S01E20，TMDB 第 1 季只有 15 集——也是两套编号并存。
+
+    这一档不占「季号超出季数」那个特征：季号写的就是 1。发现它靠的是集号
+    ——发布组把整部剧当第一季，集号一路连续排了下去。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    with connection:
+        for season, count in ((1, 15), (2, 15)):
+            for number in range(1, count + 1):
+                connection.execute(
+                    """INSERT INTO tmdb_episode_cache
+                       (tmdb_id, season, episode, title, air_date, aired, fetched_at)
+                       VALUES (259231, ?, ?, '', '2025-01-01', 1, '2026-09-06')""",
+                    (season, number),
+                )
+    subscription = {
+        "id": "sub-absolute", "tmdb_id": 259231, "kind": "tv",
+        "title": "斩神之凡尘神域", "season": 1, "aliases": "", "enabled": True,
+    }
+    catalog.ingest(
+        "pansou", "斩神之凡尘神域 S01E12", "https://115cdn.com/s/zhanshen-12",
+        source_key="pansou:zhanshen-12",
+    )
+    # 还没越界：第 12 集在 TMDB 第 1 季里真的存在，没什么可翻译的。
+    assert catalog.declared_season_reach(subscription) == {1: 12}
+    assert catalog.unmapped_publisher_seasons(subscription) == []
+
+    catalog.ingest(
+        "pansou", "斩神之凡尘神域 S01E20", "https://115cdn.com/s/zhanshen-20",
+        source_key="pansou:zhanshen-20",
+    )
+    assert catalog.declared_season_reach(subscription) == {1: 20}
+    assert catalog.tmdb_season_lengths(259231) == {1: 15, 2: 15}
+    assert catalog.unmapped_publisher_seasons(subscription) == [1]
+
+
+def test_a_publisher_season_that_spans_two_tmdb_seasons_splits_the_coverage(tmp_path):
+    """一份 S01E14–E17 的包，翻完之后一半算第 1 季、一半算第 2 季。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "pansou", "斩神之凡尘神域 S01E14-E17", "https://115cdn.com/s/zhanshen-pack",
+        source_key="pansou:zhanshen-pack",
+    )
+    subscription = {
+        "id": "sub-split", "tmdb_id": 259231, "kind": "tv",
+        "title": "斩神之凡尘神域", "season": 2, "aliases": "", "enabled": True,
+    }
+    store = SeasonAliasStore(connection)
+    store.record(259231, 1, {
+        "candidate": AliasCandidate(
+            (AliasSegment(1, 15, 1, 0), AliasSegment(16, 15, 2, -15)),
+            "集号是全剧连续编号",
+        ),
+        "state": "active", "reason": "日期逐条对上", "matches": [], "alternatives": [],
+    })
+
+    assert catalog.classify_for_subscription(subscription) == 1
+    assert catalog.structured_search(259231, "tv", 2, 1)
+    assert catalog.structured_search(259231, "tv", 2, 2)
+    # E17 之后这份包里就没有了，别替第 3 集打包票。
+    assert catalog.structured_search(259231, "tv", 2, 3) == []
+    assert sorted(
+        (row["season"], row["episode"]) for row in connection.execute(
+            "SELECT season, episode FROM resource_episode_coverage"
+        ).fetchall()
+    ) == [(2, 1), (2, 2)]
+
+    # 另外半截归第 1 季的订阅——同一份包，两边各拿各的。
+    assert catalog.classify_for_subscription({
+        **subscription, "id": "sub-split-s1", "season": 1,
+    }) == 1
+    assert catalog.structured_search(259231, "tv", 1, 14)
+    assert catalog.structured_search(259231, "tv", 1, 15)
+    assert catalog.structured_search(259231, "tv", 1, 13) == []
+
+
+def _perfect_world(catalog):
+    """《完美世界》和它那条重剪版《完美世界合集篇》，各发一份资源。"""
+
+    catalog.ingest(
+        "telegram", "完美世界 S01E01-E12 1080p",
+        "https://115.com/s/perfect-main", source_key="tg:perfect-main",
+    )
+    # 重剪版自己也从第 1 集数起，季号拦不住它——只有名字能。
+    catalog.ingest(
+        "telegram", "完美世界合集篇 S01E01-E06 1080p",
+        "https://115.com/s/perfect-omnibus", source_key="tg:perfect-omnibus",
+    )
+    return {
+        "id": "sub-perfect", "tmdb_id": 124003, "kind": "tv", "title": "完美世界",
+        "original_title": "Perfect World", "season": 1, "aliases": "", "enabled": True,
+    }
+
+
+def test_a_known_sibling_entry_does_not_get_absorbed_into_the_subscription(tmp_path):
+    """「完美世界合集篇」是重剪版，它的集号不该记成正片的。
+
+    ``_title_matches`` 是子串匹配，名单是空的时候两份资源都绑得上。名单一填，
+    更具体的那个名字说明标题写的是兄弟那一条，默认不绑。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    subscription = _perfect_world(catalog)
+    assert catalog.classify_for_subscription(subscription) == 2
+
+    SiblingStore(connection).upsert_many(124003, [
+        {"sibling_tmdb_id": 292312, "title": "完美世界合集篇", "marker": "合集篇"},
+    ])
+    assert catalog.classify_for_subscription(subscription) == 1
+    omnibus = connection.execute(
+        "SELECT id FROM resource_item WHERE share_hash = ?",
+        (resource_share_hash("https://115.com/s/perfect-omnibus"),),
+    ).fetchone()["id"]
+    detail = catalog.resource_detail(omnibus)
+    assert any(
+        "同族条目《完美世界合集篇》(292312)" in event["detail"]
+        for event in detail["classificationEvents"]
+    )
+
+    # 人说这一条也算，就照绑。
+    SiblingStore(connection).set_state(124003, 292312, "allowed")
+    assert catalog.classify_for_subscription(subscription) == 2
+
+
+def test_a_same_named_duplicate_entry_never_blocks_the_subscription_itself(tmp_path):
+    """331477 的名字和订阅一模一样，拿它当判别器等于把订阅自己封死。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    catalog.ingest(
+        "telegram", "一念永恒 S01E01-E12", "https://115.com/s/eternal-dup",
+        source_key="tg:eternal-dup",
+    )
+    subscription = {
+        "id": "sub-eternal", "tmdb_id": 107371, "kind": "tv", "title": "一念永恒",
+        "original_title": None, "season": 1, "aliases": "", "enabled": True,
+    }
+    SiblingStore(connection).upsert_many(107371, [
+        {"sibling_tmdb_id": 331477, "title": "一念永恒", "state": "duplicate"},
+    ])
+    assert catalog.classify_for_subscription(subscription) == 1
+
+
+def test_the_sibling_list_leaves_ordinary_titles_exactly_where_they_were(tmp_path):
+    """名单里的名字要整个出现在标题里才算数——别的写法一条都不能少绑。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    for index, title in enumerate((
+        "动漫|仙逆",
+        "Renegade Immortal - 仙逆 Xian Ni - 151",
+        "仙逆 第151集",
+    )):
+        catalog.ingest(
+            "telegram", title, f"https://115.com/s/xianni-{index}",
+            source_key=f"tg:xianni-{index}",
+        )
+    subscription = {
+        "id": "sub-xianni", "tmdb_id": 223911, "kind": "tv", "title": "仙逆",
+        "original_title": None, "season": 1, "aliases": "", "enabled": True,
+    }
+    before = catalog.classify_for_subscription(subscription)
+    SiblingStore(connection).upsert_many(223911, [
+        {"sibling_tmdb_id": 292307, "title": "仙逆合集篇", "marker": "合集篇"},
+    ])
+    assert catalog.classify_for_subscription(subscription) == before
+
+
+def test_a_sibling_release_never_gets_to_vouch_for_the_season_alias(tmp_path):
+    """重剪版的发布日期和正片的播出日期差着十万八千里，混进证据就把评分带偏。"""
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    subscription = _perfect_world(catalog)
+    SiblingStore(connection).upsert_many(124003, [
+        {"sibling_tmdb_id": 292312, "title": "完美世界合集篇", "marker": "合集篇"},
+    ])
+    titles = [row["title"] for row in catalog._alias_sources(subscription)]
+    assert titles and all("合集篇" not in title for title in titles)
+
+
+def test_v68_only_marks_the_guessed_seasons_and_writes_nothing_else(tmp_path):
+    """回填是一次纯本地重读：只写 ``season_guessed`` 这一列，别的逐行未变。
+
+    v64 的教训就在这儿——迁移顺手改了别的列，事后分不出哪一笔是谁写的。这条
+    把整张 ``resource_origin`` 前后逐字段比一遍，允许变的只有那一列。
+    """
+
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    # 「更 N 集」不写季号，解析兜底当成第 1 季——8.5 GB 那份包正是这个形状。
+    catalog.ingest(
+        "pansou", "一念永恒 (2020) 更新至16集",
+        "https://115cdn.com/s/v68-guessed?password=1234",
+        source_key="pansou:v68-guessed", access_code="1234",
+    )
+    # 标题自己写着季号的，一个都不许标。
+    catalog.ingest(
+        "pansou", "测试剧 S02E01-E03", "https://115cdn.com/s/v68-explicit",
+        source_key="pansou:v68-explicit",
+    )
+    catalog.ingest(
+        "pansou", "沧元图 第二季 更65集", "https://115cdn.com/s/v68-chinese",
+        source_key="pansou:v68-chinese",
+    )
+
+    def snapshot():
+        return {
+            row["source_key"]: dict(row)
+            for row in connection.execute(
+                "SELECT * FROM resource_origin ORDER BY source_key"
+            )
+        }
+
+    before = snapshot()
+    assert before["pansou:v68-guessed"]["season_guessed"] == 1
+
+    with connection:
+        connection.execute("ALTER TABLE resource_origin DROP COLUMN season_guessed")
+        connection.execute(
+            "DELETE FROM schema_migration WHERE version = ?", (V68_VERSION,)
+        )
+        apply_v68(connection)
+
+    after = snapshot()
+    assert {key: row["season_guessed"] for key, row in after.items()} == {
+        "pansou:v68-guessed": 1,
+        "pansou:v68-explicit": 0,
+        "pansou:v68-chinese": 0,
+    }
+    for key, row in after.items():
+        assert {name: value for name, value in row.items() if name != "season_guessed"} \
+            == {name: value for name, value in before[key].items()
+                if name != "season_guessed"}, key
+    # 覆盖行和分类事件都不是这条迁移的事。
+    assert connection.execute(
+        "SELECT COUNT(*) AS total FROM resource_classification_event"
+    ).fetchone()["total"] == 0

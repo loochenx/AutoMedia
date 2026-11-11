@@ -163,6 +163,34 @@ describe("Telegram 频道面板", () => {
     expect(details).toHaveTextContent("加起来会大于链接总数");
   });
 
+  it("没登录、零频道的时候，不说频道正常", async () => {
+    renderPanel(<TelegramChannels />, {
+      "/api/v1/telegram/account": { configured: true, status: "unauthorized" },
+      "/api/v1/telegram/channels": [],
+    });
+    expect(await screen.findByText("请先登录")).toBeInTheDocument();
+
+    // 以前健康度取不到就当 ok，页头挂着绿色的「频道正常」，正下方写着「请先
+    // 登录」，旁边是个灰掉的「添加频道」——三个信号互相矛盾。没有频道可读的
+    // 时候，健康度没有内容可说。
+    expect(screen.queryByText("频道正常")).toBeNull();
+    expect(screen.queryByText("频道状态未知")).toBeNull();
+    // 那句提示只有 error / retrying 两支有话可说，落到别的分支会渲染成一句
+    // 凭空的「0 个频道不可访问」。
+    expect(screen.queryByText(/个频道不可访问/)).toBeNull();
+  });
+
+  it("有频道在读，出问题才既挂徽标又给数目", async () => {
+    renderPanel(<TelegramChannels />, {
+      ...authorized,
+      "/api/v1/telegram/account": {
+        configured: true, status: "authorized", channelHealth: "error", channelErrorCount: 2,
+      },
+    });
+    expect(await screen.findByText("频道同步异常")).toBeInTheDocument();
+    expect(screen.getByText("2 个频道不可访问")).toBeInTheDocument();
+  });
+
   it("六位数分位，不用一位一位数", async () => {
     renderPanel(<TelegramChannels />, indexed);
     expect(await screen.findByText(/92,748 条/)).toBeInTheDocument();

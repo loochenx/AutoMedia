@@ -1,11 +1,15 @@
 import hashlib
+import html
+import json
 import re
 import unicodedata
 from dataclasses import dataclass, replace
 from enum import Enum
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from urllib.parse import (
-    parse_qsl, unquote, unquote_plus, urlencode, urlsplit, urlunsplit,
+    SplitResult, parse_qsl, unquote, unquote_plus, urlencode, urlsplit,
+    urlunsplit,
 )
 
 
@@ -57,6 +61,43 @@ _115_SHARE_HOSTS = {
 }
 
 
+def safe_urlsplit(value: Any) -> SplitResult:
+    """``urlsplit`` 不会抛异常的那一版。
+
+    我们喂给它的「URL」几乎全是从别人的帖子里正则抠出来的，本来就不保证合法。
+    而 ``urlsplit`` 见到 netloc 里有方括号就当 IPv6 地址校验，不合格直接抛
+    ``ValueError``——偏偏中文资源圈的 ed2k 链接几乎都长成
+    ``ed2k://|file|[某某字幕组]片名.mkv|...|/``，字幕组名就写在方括号里，而
+    ``//`` 后面到第一个 ``/`` 之间的东西全被当成 netloc。
+
+    2026-09-06 为这件事付出的代价：LEO 频道的增量同步撞上这样一条消息，异常
+    一路冒到 ``_sync_channel`` 外面，整个频道的索引被钉在同一条消息上二十小时，
+    重试六次全败。解析不出来的链接就是解析不出来，返回空的各段，调用方现有的
+    「这不是我要的链接」分支自然会接住它。
+    """
+
+    try:
+        return urlsplit(str(value or ""))
+    except ValueError:
+        return SplitResult("", "", "", "", "")
+
+
+_URL_SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*):")
+
+
+def url_scheme(value: Any) -> str:
+    """链接的协议名。
+
+    协议写在第一个冒号之前，读它不需要整条 URL 合法——而 ed2k 链接偏偏经常不
+    合法（见 :func:`safe_urlsplit`）。走 ``safe_urlsplit`` 的话，一条
+    ``ed2k://|file|[字幕组]…`` 会因为解析失败被当成 115 分享去转存，那是比
+    抛异常更糟的结局。
+    """
+
+    match = _URL_SCHEME_RE.match(str(value or "").strip())
+    return match.group(1).lower() if match else ""
+
+
 def _coerce_known_115_url(value: str) -> str:
     raw = (value or "").strip()
     if raw.startswith("//"):
@@ -65,10 +106,7 @@ def _coerce_known_115_url(value: str) -> str:
         candidate = "https://" + raw
     else:
         return raw
-    try:
-        host = (urlsplit(candidate).hostname or "").lower()
-    except ValueError:
-        return raw
+    host = (safe_urlsplit(candidate).hostname or "").lower()
     return candidate if host in _115_SHARE_HOSTS else raw
 
 
@@ -226,7 +264,7 @@ def normalize_title(value: str) -> str:
 def normalize_resource_url(value: str) -> str:
     raw = _coerce_known_115_url(value)
     try:
-        parts = urlsplit(raw)
+        parts = safe_urlsplit(raw)
         if not parts.scheme:
             return raw
         if parts.scheme.lower() in {"ed2k", "magnet"}:
@@ -248,7 +286,7 @@ def normalize_share_url(value: str) -> str:
     """Return the stable identity of a cloud share, excluding its access code."""
     raw = _coerce_known_115_url(value)
     try:
-        parts = urlsplit(raw)
+        parts = safe_urlsplit(raw)
         if not parts.scheme:
             return raw
         if parts.scheme.lower() in {"ed2k", "magnet"}:
@@ -279,7 +317,7 @@ def is_115_share(value: str, *, allow_code115: bool = False) -> bool:
     accept the ``code115:`` deep link pass ``allow_code115=True``.
     """
     try:
-        parts = urlsplit((value or "").strip())
+        parts = safe_urlsplit((value or "").strip())
     except ValueError:
         return False
     if allow_code115 and parts.scheme.lower() == "code115":
@@ -302,8 +340,8 @@ def preferred_share_url(current: str, incoming: str) -> str:
     current_clean = normalize_share_url(current)
     incoming_clean = normalize_share_url(incoming)
     try:
-        current_host = (urlsplit(current_clean).hostname or "").lower()
-        incoming_host = (urlsplit(incoming_clean).hostname or "").lower()
+        current_host = (safe_urlsplit(current_clean).hostname or "").lower()
+        incoming_host = (safe_urlsplit(incoming_clean).hostname or "").lower()
     except ValueError:
         return current_clean or incoming_clean
     if not current_clean:
@@ -316,8 +354,8 @@ def preferred_share_url(current: str, incoming: str) -> str:
         "115p.com", "www.115p.com", "anxia.com", "www.anxia.com",
     }
     if current_host in legacy_hosts and current_host != "115cdn.com":
-        return urlunsplit(("https", "115cdn.com", urlsplit(current_clean).path,
-                           urlsplit(current_clean).query, ""))
+        return urlunsplit(("https", "115cdn.com", safe_urlsplit(current_clean).path,
+                           safe_urlsplit(current_clean).query, ""))
     if incoming_host in {"115cdn.com", "www.115cdn.com", "115cdn.cn", "www.115cdn.cn"}:
         if current_host not in {"115cdn.com", "www.115cdn.com", "115cdn.cn", "www.115cdn.cn"}:
             return incoming_clean
@@ -330,29 +368,28 @@ def resource_share_hash(value: str) -> str:
         # 115.com and 115cdn.com are aliases for one share.  Keeping the
         # hostname in the identity created duplicate resources and made an
         # otherwise valid CDN share appear as a different candidate.
-        parts = urlsplit(clean)
+        parts = safe_urlsplit(clean)
         query = urlencode(sorted(parse_qsl(parts.query, keep_blank_values=True)))
         identity = f"115:{parts.path.rstrip('/')}?{query}"
         return hashlib.sha256(identity.encode("utf-8")).hexdigest()
-    if (urlsplit(clean).scheme or "").lower() == "code115":
-        parts = urlsplit(clean)
+    if (safe_urlsplit(clean).scheme or "").lower() == "code115":
+        parts = safe_urlsplit(clean)
         identity = f"115:{(parts.netloc or parts.path).strip('/')}"
         return hashlib.sha256(identity.encode("utf-8")).hexdigest()
     return hashlib.sha256(clean.encode("utf-8")).hexdigest()
 
 
 def resource_access_code(value: str) -> Optional[str]:
-    try:
-        pairs = parse_qsl(urlsplit(_coerce_known_115_url(value)).query, keep_blank_values=True)
-    except ValueError:
-        return None
+    pairs = parse_qsl(
+        safe_urlsplit(_coerce_known_115_url(value)).query, keep_blank_values=True
+    )
     keys = {"password", "pwd", "passcode", "code", "access_code", "accesscode", "p"}
     return next((item.strip() for key, item in pairs if key.lower() in keys and item.strip()), None)
 
 
 def transfer_type_for_url(value: str) -> str:
     """Return the safe 115 ingestion mode for a resource URL."""
-    scheme = (urlsplit(str(value or "")).scheme or "").lower()
+    scheme = url_scheme(value)
     if scheme == "ed2k":
         return "ed2k"
     if scheme == "magnet":
@@ -370,7 +407,7 @@ def download_link_filename(value: str) -> Optional[str]:
     """
 
     raw = str(value or "").strip()
-    scheme = (urlsplit(raw).scheme or "").lower()
+    scheme = url_scheme(raw)
     if scheme == "ed2k":
         # ed2k://|file|<name>|<size>|<hash>|/ -- the name is the third field
         # and may itself contain spaces, apostrophes and dots.
@@ -379,7 +416,7 @@ def download_link_filename(value: str) -> Optional[str]:
             return unquote(parts[2]).strip() or None
         return None
     if scheme == "magnet":
-        for key, item in parse_qsl(urlsplit(raw).query, keep_blank_values=True):
+        for key, item in parse_qsl(safe_urlsplit(raw).query, keep_blank_values=True):
             if key.lower() == "dn" and item.strip():
                 return unquote_plus(item).strip()
     return None
@@ -399,7 +436,7 @@ def download_link_hash(value: str) -> Optional[str]:
     """
 
     raw = str(value or "").strip()
-    scheme = (urlsplit(raw).scheme or "").lower()
+    scheme = url_scheme(raw)
     if scheme == "ed2k":
         # ed2k://|file|<name>|<size>|<hash>|/ -- same fields as the name above,
         # and the hash is the fifth of them.
@@ -409,7 +446,7 @@ def download_link_hash(value: str) -> Optional[str]:
                 return parts[4].strip().lower()
         return None
     if scheme == "magnet":
-        for key, item in parse_qsl(urlsplit(raw).query, keep_blank_values=True):
+        for key, item in parse_qsl(safe_urlsplit(raw).query, keep_blank_values=True):
             if key.lower() != "xt":
                 continue
             token = item.strip()
@@ -431,7 +468,7 @@ def download_link_size(value: str) -> Optional[int]:
     """
 
     raw = str(value or "").strip()
-    scheme = (urlsplit(raw).scheme or "").lower()
+    scheme = url_scheme(raw)
     if scheme == "ed2k":
         # ed2k://|file|<name>|<size>|<hash>|/ -- the size is the fourth field.
         parts = raw.split("|")
@@ -443,7 +480,7 @@ def download_link_size(value: str) -> Optional[int]:
             return size if size > 0 else None
         return None
     if scheme == "magnet":
-        for key, item in parse_qsl(urlsplit(raw).query, keep_blank_values=True):
+        for key, item in parse_qsl(safe_urlsplit(raw).query, keep_blank_values=True):
             if key.lower() != "xl":
                 continue
             try:
@@ -463,7 +500,7 @@ def resource_url_with_access(value: str, access_code: Optional[str]) -> str:
     clean = normalize_share_url(value)
     if not access_code:
         return clean
-    parts = urlsplit(clean)
+    parts = safe_urlsplit(clean)
     query = parse_qsl(parts.query, keep_blank_values=True)
     query.append(("password", access_code))
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ""))
@@ -504,6 +541,24 @@ class ResourceCoverageGroup:
 
 
 @dataclass(frozen=True)
+class ResourceWorkCoverage:
+    """标题里的一段：这一段自己的作品名，和这一段自己的季集覆盖。
+
+    一个分享装两部剧是常事——``沧元图S02E63+灵笼S02E09``。整串标题一起解析
+    时，作品名只取最前面那一段，集号却把整串的正则命中合并成一份，于是灵笼的
+    第 9 集被算进了沧元图的覆盖里。两个口径必须一致：谁的名字，就只带谁的集号。
+    """
+
+    title: str
+    coverage_groups: Tuple[ResourceCoverageGroup, ...]
+    # 这一段自己的季号是不是系统填出来的。顶层那一列按段取或，回答的是「整条
+    # 标题里有没有可疑的季号」；转存前要决定花不花这几个 GB 时问的是另一件事:
+    # 「我要转的这一段可不可信」——``一念永恒S03E59+遮天119`` 里遮天没写季号，
+    # 一念永恒那段却写着 S03，两段不该共担一个答案。
+    season_guessed: bool = False
+
+
+@dataclass(frozen=True)
 class ResourceStructure:
     """Conservative structural facts extracted from a collected share title.
 
@@ -520,6 +575,13 @@ class ResourceStructure:
     coverage_kind: str
     confidence: int
     coverage_groups: Tuple[ResourceCoverageGroup, ...]
+    # 分段结果。单作品资源只有一段（= 整串），分类时走的还是原来的路径；
+    # 认定为多作品时每段一条，分类按段各归各家。
+    works: Tuple[ResourceWorkCoverage, ...] = ()
+    # 季号是标题里没写、由解析兜底造出来的吗。「更新至59集」和「第一季 更59集」
+    # 解析完长得一模一样，事后分不出——可前者的第 1 季是凭空来的，发布组按自己
+    # 的编号切包时它十有八九是错的。存下来，转存前那道闸靠它认人。
+    season_guessed: bool = False
 
 
 # An ed2k filename carries spaces and apostrophes, so it cannot be matched by
@@ -531,6 +593,216 @@ ED2K_LINK_PATTERN = (
     r"(?:[A-Za-z]=[^|\s<>]*\|)*/?"
 )
 MAGNET_LINK_PATTERN = r"magnet:\?[^\s<>'\"]+"
+
+
+# 一条链接从一段文字里被认出来，和这段文字是从 Telegram 抓的还是从人手里
+# 贴进来的没有关系。这几个正则和它们的边界规则原本私有在 telegram_source
+# 里，而 ED2K/MAGNET 的模式一直在这里——同一件事的正则劈成两半，谁改都得
+# 先找齐。搬到一起，Telegram 那边只留 entities / buttons / 按 carrier 去重
+# 这些真正属于它的部分。
+_SHARE_URL_RE = re.compile(
+    r"(?:https?://)?(?:www\.)?(?:115\.com|115\.cn|115cdn\.com|115p\.com|"
+    r"115cdn\.cn|anxia\.com)/s/[A-Za-z0-9_-]+(?:\?[^\s<>'\"]*)?|code115://[A-Za-z0-9_-]+",
+    re.I,
+)
+# A whitespace-terminated match truncated every ed2k link whose filename holds
+# a space or apostrophe down to "ed2k://|file|A".  The shared patterns anchor
+# on the URI's pipe structure instead, so the same boundaries apply here and in
+# the structure parser.
+_DOWNLOAD_LINK_RE = re.compile(f"{ED2K_LINK_PATTERN}|{MAGNET_LINK_PATTERN}", re.I)
+URL_BOUNDARY_RE = re.compile(r"(?:https?://|code115://)[^\s<>'\"]+", re.I)
+_HOSTED_115_RE = re.compile(
+    r"(?:https?://)?(?:www\.)?(?:115\.com|115\.cn|115cdn\.com|115p\.com|"
+    r"115cdn\.cn|anxia\.com)(?:/[^\s<>'\"]*)?",
+    re.I,
+)
+ACCESS_CODE_RE = re.compile(
+    r"(?:提取码|访问码|密码|口令|pwd|password)\s*[:：=]?\s*([A-Za-z0-9]{4,12})",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class ResourceLinkReference:
+    """One normalized resource link observed in a block of text."""
+
+    url: str
+    access_code: Optional[str] = None
+    carrier: str = "body"
+    transfer_type: str = "share"
+
+
+def clean_link_text(value: Any) -> str:
+    """Normalize only presentation artifacts; never resolve external URLs."""
+    normalized = unicodedata.normalize("NFKC", html.unescape(str(value or "")))
+    return re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", normalized)
+
+
+def _trim_link_url(value: str) -> str:
+    # Captions frequently put a closing punctuation mark right after a hidden
+    # URL.  It is presentation text, not part of the share/password query.
+    return str(value or "").rstrip("\u3002，；、,.!?！？:：;)]}>")
+
+
+def nearby_access_code(
+    clean: str, start: int, end: int, next_start: int, previous_end: int = 0,
+) -> Optional[str]:
+    """Find an explicitly-labelled code adjacent to one share only."""
+    direct = resource_access_code(clean[start:end])
+    if direct:
+        return direct
+    after = clean[end:next_start][:96]
+    before = clean[max(previous_end, start - 96):start]
+    match = ACCESS_CODE_RE.search(after)
+    if match:
+        return match.group(1)
+    # A code before a link is only unambiguous when it is the final labelled
+    # token immediately before that link.  This prevents the code belonging to
+    # the previous URL from leaking to the next one.
+    match = re.search(rf"{ACCESS_CODE_RE.pattern}\s*$", before)
+    if match:
+        return match.group(1)
+    return None
+
+
+def extract_share_references(
+    value: Any, carrier: str = "body",
+) -> List[ResourceLinkReference]:
+    """Every 115 share link in ``value``, each with the code written beside it."""
+    clean = clean_link_text(value)
+    matches = list(_SHARE_URL_RE.finditer(clean))
+    url_boundaries = list(URL_BOUNDARY_RE.finditer(clean))
+    references: List[ResourceLinkReference] = []
+    for match in matches:
+        raw = _trim_link_url(match.group(0))
+        url = (
+            raw if raw.lower().startswith(("http://", "https://", "code115://"))
+            else f"https://{raw}"
+        )
+        next_start = len(clean)
+        previous_end = 0
+        for boundary in url_boundaries:
+            if boundary.start() > match.start():
+                next_start = min(next_start, boundary.start())
+            elif boundary.end() <= match.start():
+                previous_end = max(previous_end, boundary.end())
+        references.append(ResourceLinkReference(
+            url=url,
+            access_code=(
+                resource_access_code(url)
+                or nearby_access_code(
+                    clean, match.start(), match.end(), next_start, previous_end,
+                )
+            ),
+            carrier=carrier,
+            transfer_type="share",
+        ))
+    return references
+
+
+_LINK_TOKEN_RE = re.compile(
+    r"(?:https?://|code115://|ed2k://|magnet:\?)\S+", re.I,
+)
+
+
+def _describing_text(line: str) -> str:
+    """What a line says about a resource once the machinery is taken out.
+
+    A line is left with the words a person wrote -- the title, the season, the
+    episode count.  The link itself and the access code beside it describe
+    nothing: parsed as a title they produce「https://115.com/s/swzabc 访问码:a1b2」,
+    which matches no work and agrees with no subscription.
+    """
+
+    cleaned = _LINK_TOKEN_RE.sub(" ", str(line or ""))
+    cleaned = ACCESS_CODE_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" \t·|-—:：、,，。")
+    return cleaned if len(re.sub(r"[\W_]+", "", cleaned, flags=re.UNICODE)) >= 2 else ""
+
+
+def link_captions(text: str, url: str) -> List[str]:
+    """Every part of a pasted message that might describe one link, best first.
+
+    A channel post is about one work, so the indexer hands the whole caption to
+    the structure parser and is right to.  A message pasted by hand is not
+    bound by that: 「凡人修仙传 …链接… / 另外 流浪地球2 …链接…」 is an ordinary
+    thing to paste, and one shared caption makes the second link claim to be
+    the first work.
+
+    Which candidate is right cannot be settled here -- 「第14集补链」 is the
+    link's own line and describes only the episode, while 「另外 流浪地球2
+    2023」 is also the link's own line and names the work.  So this returns all
+    of them in order of how specific they are, and the caller, which knows
+    which subscriptions the person named, picks the one that agrees.
+    """
+
+    body = str(text or "")
+    lines = body.splitlines()
+    index = next((i for i, line in enumerate(lines) if url in line), None)
+    candidates = []
+    if index is not None:
+        candidates.append(_describing_text(lines[index]))
+        above = lines[:index]
+        # 先找上面最近的一行「只有描述、没有链接」的字——那是最常见的写法：
+        # 作品名单独一行，底下挂着一串链接。再退一步，才轮到带链接的行。
+        candidates.append(next((
+            described for described in (
+                _describing_text(line) for line in reversed(above)
+                if not _LINK_TOKEN_RE.search(line)
+            ) if described
+        ), ""))
+        candidates.append(next((
+            described for described in (
+                _describing_text(line) for line in reversed(above)
+            ) if described
+        ), ""))
+    # 兜底这一条以前是原文照搬，于是「整段消息只有一条链接」时，认出来的
+    # 「作品名」就是那条链接本身——它既冒充不了任何作品（对谁都对不上），又
+    # 把带访问码的地址原样带进了回给界面的字段里。和上面几条一样过一次清洗：
+    # 一句话都没写就是没写，不该硬凑出一个名字来。
+    candidates.append(_describing_text(body[:512]))
+    return list(dict.fromkeys(value for value in candidates if value))
+
+
+def extract_resource_references(
+    value: Any, carrier: str = "body",
+) -> List[ResourceLinkReference]:
+    """Extract 115 shares and 115 offline-download links together.
+
+    An offline link carries no access code: 115 fetches it by hash, and any
+    code standing nearby belongs to a share, not to this.
+    """
+    references = extract_share_references(value, carrier)
+    clean = clean_link_text(value)
+    for match in _DOWNLOAD_LINK_RE.finditer(clean):
+        raw = _trim_link_url(match.group(0))
+        transfer_type = transfer_type_for_url(raw)
+        if transfer_type not in {"ed2k", "magnet"}:
+            continue
+        references.append(ResourceLinkReference(
+            url=raw, carrier=carrier, transfer_type=transfer_type,
+        ))
+    return references
+
+
+def unresolved_115_values(value: Any) -> List[str]:
+    """115 URLs that are not shares -- counted, never followed."""
+    clean = clean_link_text(value)
+    return [
+        match.group(0) for match in _HOSTED_115_RE.finditer(clean)
+        if not extract_share_references(match.group(0))
+    ]
+
+
+def standalone_access_code(value: Any) -> Optional[str]:
+    """A labelled code written in the prose rather than inside a URL."""
+    clean = clean_link_text(value)
+    url_spans = [match.span() for match in URL_BOUNDARY_RE.finditer(clean)]
+    for match in ACCESS_CODE_RE.finditer(clean):
+        if any(start <= match.start() and match.end() <= end for start, end in url_spans):
+            continue
+        return match.group(1)
+    return None
 
 
 _RESOURCE_SEASON_RE = re.compile(r"(?:\bs\s*0*(\d{1,2})\b|第\s*(\d{1,2})\s*季)", re.I)
@@ -634,13 +906,112 @@ _RESOURCE_NOISE_RE = re.compile(
 )
 
 
+# 一条标题里并排放两部作品时，中间总有一个分隔符。逗号也算——中文标题里它确实
+# 是正文（《你好，之华》），但拦它的是下面那道两段闸，不是这里：「你好」这一段
+# 数不出集号，切了也不算多作品，整串照旧当一部解析。真正需要它的是
+# ``凡人修仙传 EP150，诡秘之主S01E03，云深不知梦S01E01-02`` 这种——不切逗号，
+# 三部剧的集号会一起记在凡人修仙传名下，而它自己的 EP150 反倒丢了。
+# 全角 ``，``(U+FF0C) 在 ``parse_resource_structure`` 开头的 NFKC 里已经变成半角，
+# 这里只写半角就够。
+_RESOURCE_WORK_SPLIT_RE = re.compile(r"[+&|丨、,]")
+# ``遮天119``：作品名后面直接跟集号，中间什么都不写。这种写法只在分段之后才敢
+# 认——中文字紧挨着数字，把 ``HDR10``、``x265``、``2.6G`` 这些技术标记挡在外面
+# （它们的数字前面是拉丁字母），而整串标题上「名字后面的数字」还可能是季号或者
+# 年番编号，猜错就把集号写进资源库了。
+_RESOURCE_TRAILING_EPISODE_RE = re.compile(r"(?<=[\u3400-\u9fff])\s?0*(\d{1,3})$")
+
+
+def _work_segments(raw: str) -> List[str]:
+    """标题第一行按分隔符切成段。
+
+    只切第一行：网盘帖的正文里 ``、`` 是顿号（「仙、妖、魔三族」）、``&`` 出现在
+    ``Sci-Fi & Fantasy`` 这类 TMDB 类型名里，而并排的两部作品一定写在开头那行。
+    链接内部的分隔符也不切——ed2k 的 ``|`` 是它自己的字段边界。
+    """
+
+    head = raw.split("\n", 1)[0]
+    url_spans = [match.span() for match in _RESOURCE_URL_RE.finditer(head)]
+    parts: List[str] = []
+    start = 0
+    for match in _RESOURCE_WORK_SPLIT_RE.finditer(head):
+        if any(begin <= match.start() < end for begin, end in url_spans):
+            continue
+        parts.append(head[start:match.start()])
+        start = match.end()
+    parts.append(head[start:])
+    return [part.strip() for part in parts if part.strip()]
+
+
 def parse_resource_structure(value: str) -> ResourceStructure:
     """Extract season/episode coverage without guessing a media identity.
 
     A declared ``全 N 集`` pack retains both its ``season_pack`` marker and the
     explicit 1..N coverage bound, so it can be shared safely without claiming
     later specials or episodes that were not present in the title.
+
+    一条标题里并排装着两部作品时，按段分别解析，每段只带自己的季集——判定刻意
+    保守：至少两段各自解析出「叫得出名字 + 数得出集号」才算多作品，否则整串仍
+    按一部作品处理，单作品资源的解析结果一个字节都不变。
     """
+
+    segments = _work_segments(unicodedata.normalize("NFKC", value or "").strip())
+    if len(segments) < 2:
+        whole = _parse_one_work(value)
+        return replace(
+            whole,
+            works=(ResourceWorkCoverage(
+                whole.title, whole.coverage_groups, whole.season_guessed,
+            ),),
+        )
+    parsed = [_read_work_segment(segment) for segment in segments]
+    named = [
+        structure for structure in parsed
+        if normalize_title(structure.title)
+        and any(group.episodes for group in structure.coverage_groups)
+    ]
+    if len(named) < 2:
+        whole = _parse_one_work(value)
+        return replace(
+            whole,
+            works=(ResourceWorkCoverage(
+                whole.title, whole.coverage_groups, whole.season_guessed,
+            ),),
+        )
+    # 顶层各列描述的是「第一部作品」——第一段若连集号都没有（``4K+沧元图S02E63
+    # +灵笼S02E09``），就退到第一段说得出集号的，免得整条资源的覆盖凭空消失。
+    head = named[0]
+    return replace(
+        head,
+        works=tuple(
+            ResourceWorkCoverage(
+                structure.title, structure.coverage_groups, structure.season_guessed,
+            )
+            for structure in parsed
+        ),
+        # 顶层这一列的意思是「这条标题里有没有凭空造出来的季号」，所以按段取或：
+        # 一条 ``灵笼S02E09+沧元图更65集`` 里后半段的季号照样是猜的，闸门要看得见。
+        season_guessed=any(structure.season_guessed for structure in parsed),
+    )
+
+
+def _read_work_segment(segment: str) -> ResourceStructure:
+    """多作品标题里的一段。集号一个都没读出来时，再看看名字后面那串数字。"""
+
+    structure = _parse_one_work(segment)
+    if any(group.episodes for group in structure.coverage_groups):
+        return structure
+    trailing = _RESOURCE_TRAILING_EPISODE_RE.search(segment)
+    if not trailing:
+        return structure
+    # 写成中文集号而不是 ``E119``：季号没人写出来，而「第 N 集」这种写法在
+    # ``_parse_one_work`` 里本来就兜底到第 1 季，和 ``更 N 集`` 是同一条规矩。
+    return _parse_one_work(
+        _RESOURCE_TRAILING_EPISODE_RE.sub(f" 第{trailing.group(1)}集", segment)
+    )
+
+
+def _parse_one_work(value: str) -> ResourceStructure:
+    """一部作品的解析。整串标题、或多作品标题里的一段，走的都是这里。"""
 
     raw = unicodedata.normalize("NFKC", value or "").strip()
     season_match = _RESOURCE_SEASON_RE.search(raw)
@@ -661,6 +1032,16 @@ def parse_resource_structure(value: str) -> ResourceStructure:
         chinese_season = _RESOURCE_CHINESE_SEASON_RE.search(raw)
         if chinese_season:
             default_season = _chinese_number(chinese_season.group(1))
+    # 到这里为止读到的季号，才是标题**真写出来**的那个。下面两条兜底会凭空造一个
+    # 第 1 季出来，造完就和真写的混在同一个变量里，事后再也分不出。所以在造之前
+    # 先记下来：往下凡是拿 ``default_season`` 当季号的落点，季号都是猜的。
+    #
+    # 只看这一个标志不够。``\b`` 在 CJK 紧邻拉丁字母处不成立，``沧元图S02E63`` 的
+    # 季号在上面三条里一条都读不出来，却由 ``_RESOURCE_EPISODE_RE`` 自带的显式季号
+    # 补上了——那是真写出来的，不能算猜。所以逐个落点记：自带显式季号的不记，
+    # 拿兜底值的才记。
+    declared_season = default_season is not None
+    guessed_seasons: set[int] = set()
     up_to_matches = list(_RESOURCE_UP_TO_EPISODE_RE.finditer(raw))
     # Chinese resource posts commonly use “更182集” / “更新至第182集”
     # without an explicit season.  Treat that as the first season's cumulative
@@ -697,6 +1078,8 @@ def parse_resource_structure(value: str) -> ResourceStructure:
         resolved_season = int(match.group(1)) if match.group(1) else default_season
         if not resolved_season:
             continue
+        if not match.group(1) and not declared_season:
+            guessed_seasons.add(resolved_season)
         start, end = int(match.group(2)), int(match.group(3))
         if abs(end - start) <= 200:
             grouped.setdefault(resolved_season, set()).update(
@@ -708,6 +1091,8 @@ def parse_resource_structure(value: str) -> ResourceStructure:
         episode_range_spans.append(match.span())
         if not default_season:
             continue
+        if not declared_season:
+            guessed_seasons.add(default_season)
         start, end = int(match.group(1)), int(match.group(2))
         if abs(end - start) <= 200:
             grouped.setdefault(default_season, set()).update(
@@ -718,6 +1103,8 @@ def parse_resource_structure(value: str) -> ResourceStructure:
     for match in up_to_matches:
         episode_range_spans.append(match.span())
         resolved_season = default_season or 1
+        if not declared_season:
+            guessed_seasons.add(resolved_season)
         end = int(match.group(1))
         if end <= _MAX_ENUMERATED_EPISODES:
             grouped.setdefault(resolved_season, set()).update(range(1, end + 1))
@@ -732,6 +1119,8 @@ def parse_resource_structure(value: str) -> ResourceStructure:
         resolved_season = int(explicit_season) if explicit_season else default_season
         number = english_episode or chinese_episode
         if resolved_season and number:
+            if not explicit_season and not declared_season:
+                guessed_seasons.add(resolved_season)
             grouped.setdefault(resolved_season, set()).add(int(number))
             group_kinds.setdefault(resolved_season, "episodes")
 
@@ -743,6 +1132,8 @@ def parse_resource_structure(value: str) -> ResourceStructure:
             if not number or number in _RESOURCE_ANIME_EPISODE_FALSE_FRIENDS:
                 continue
             resolved_season = default_season or 1
+            if not declared_season:
+                guessed_seasons.add(resolved_season)
             grouped.setdefault(resolved_season, set()).add(number)
             group_kinds.setdefault(resolved_season, "episodes")
 
@@ -756,6 +1147,8 @@ def parse_resource_structure(value: str) -> ResourceStructure:
     full = _RESOURCE_FULL_SEASON_RE.search(raw)
     if full and default_season and default_season not in grouped:
         count = int(full.group(1))
+        if count <= _MAX_ENUMERATED_EPISODES and not declared_season:
+            guessed_seasons.add(default_season)
         if count <= _MAX_ENUMERATED_EPISODES:
             grouped[default_season] = set(range(1, count + 1))
             group_kinds[default_season] = "season_pack"
@@ -773,6 +1166,9 @@ def parse_resource_structure(value: str) -> ResourceStructure:
         )
         for value in sorted(grouped)
     )
+    # 有任何一段的季号是造出来的，这一份就算「季号存疑」。没解析出覆盖的不算：
+    # 那不是「猜错了季号」，是「压根没读出季集」，两回事。
+    season_guessed = bool(guessed_seasons) and bool(coverage_groups)
     season = coverage_groups[0].season if coverage_groups else None
     episodes = coverage_groups[0].episodes if coverage_groups else ()
     coverage_kind = (
@@ -834,8 +1230,114 @@ def parse_resource_structure(value: str) -> ResourceStructure:
         title=title[:512], kind=kind, year=year, season=season,
         episodes=episodes,
         coverage_kind=coverage_kind, confidence=min(confidence, 100),
-        coverage_groups=coverage_groups,
+        coverage_groups=coverage_groups, season_guessed=season_guessed,
     )
+
+
+def origin_works_json(structure: ResourceStructure) -> Optional[str]:
+    """多作品资源的分段结果，写进 ``resource_origin.structured_works_json``。
+
+    单作品资源写 NULL——这一列的意思就是「这条资源装了不止一部作品」，分类看见
+    NULL 就照原来那条路走，2618 条现存资源一个字节都不动。
+    """
+
+    if len(structure.works) < 2:
+        return None
+    return json.dumps(
+        [
+            {
+                "title": work.title,
+                "coverage": [
+                    {
+                        "season": int(group.season),
+                        "episodes": [int(value) for value in group.episodes],
+                        "coverageKind": (
+                            "season_pack" if group.coverage_kind == "season_pack"
+                            else ("episode" if group.episodes else "season")
+                        ),
+                    }
+                    for group in work.coverage_groups
+                ],
+            }
+            for work in structure.works
+        ],
+        ensure_ascii=False,
+    )
+
+
+def origin_works(value: Optional[str]) -> List[Dict[str, Any]]:
+    """读回分段结果。写坏了就当没有，退回单作品那条路，不要让分类整个停下来。"""
+
+    try:
+        parsed = json.loads(value or "null")
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list) or len(parsed) < 2:
+        return []
+    works: List[Dict[str, Any]] = []
+    for entry in parsed:
+        if not isinstance(entry, dict):
+            return []
+        groups = entry.get("coverage")
+        works.append({
+            "title": str(entry.get("title") or ""),
+            "coverage": [
+                {
+                    "season": int(group.get("season") or 0),
+                    "episodes": [int(number) for number in group.get("episodes") or []],
+                    "coverageKind": str(group.get("coverageKind") or "episode"),
+                }
+                for group in (groups if isinstance(groups, list) else [])
+                if isinstance(group, dict) and int(group.get("season") or 0) > 0
+            ],
+        })
+    return works
+
+
+def observed_coverage_json(groups: Dict[int, Sequence[int]]) -> str:
+    """转存回来的文件写着的季集，存进 ``resource_origin.observed_coverage_json``。
+
+    单独存一列，而不是就地改 ``structured_season``：解析每次重新入库都重跑，
+    观测一份分享只发生一次，挤在同一组列里抢，观测必然被碾掉。
+    """
+
+    return json.dumps(
+        [
+            {
+                "season": int(season),
+                "episodes": sorted({int(number) for number in episodes if int(number) > 0}),
+            }
+            for season, episodes in sorted(groups.items())
+            if int(season) > 0
+        ],
+        ensure_ascii=False,
+    )
+
+
+def observed_coverage(value: Optional[str]) -> Dict[int, List[int]]:
+    """读回观测结果。写坏了就当没观测过，退回解析那条路，别让入库整个停下来。"""
+
+    try:
+        parsed = json.loads(value or "null")
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(parsed, list):
+        return {}
+    groups: Dict[int, List[int]] = {}
+    for entry in parsed:
+        if not isinstance(entry, dict):
+            return {}
+        try:
+            season = int(entry.get("season") or 0)
+            episodes = sorted({
+                int(number) for number in entry.get("episodes") or []
+                if int(number) > 0
+            })
+        except (TypeError, ValueError):
+            return {}
+        if season > 0:
+            groups[season] = episodes
+    return groups
 
 
 def parse_download_link_structure(value: str, url: str) -> ResourceStructure:
@@ -869,6 +1371,9 @@ def parse_download_link_structure(value: str, url: str) -> ResourceStructure:
         episodes=source.episodes,
         coverage_kind=source.coverage_kind,
         coverage_groups=source.coverage_groups,
+        # 一条离线链接就是一个文件，一个文件只属于一部作品——caption 里并排提到
+        # 的另一部跟它没有关系。
+        works=(ResourceWorkCoverage(base.title, source.coverage_groups),),
     )
 
 
@@ -1172,6 +1677,46 @@ class EpisodeFileMatcher:
                 elif current == best:
                     winners.append((season, episode))
         return winners[0] if len(winners) == 1 else None
+
+
+# 视频扩展名原本住在 ``app/services/organizer.py``，那个模块要 import
+# ``pan115``，而 ``pan115`` 又 import 本模块——判据要给引擎和迁移共用，只能
+# 落到最底下这一层。``organizer`` 仍旧导出同名常量，调用方一处不用改。
+VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".flv", ".wmv", ".m2ts", ".ts", ".rmvb"}
+
+OBSERVED_SEASON_SCAN = 20
+
+
+def observed_season_from_files(
+    files: Sequence[Dict[str, Any]], exclude_season: int
+) -> Optional[Tuple[int, List[int]]]:
+    """包里的文件自称第几季——众口一词、且不是 ``exclude_season``，才算数。
+
+    判据只用文件名，不用整条路径：临时目录名里带着 ``(2020)``、
+    ``{tmdb-107371}`` 这类数字，喂进去只会凭空造出季集号。
+
+    ``EpisodeFileMatcher.identify`` 对「第 174 集」这种不写季号的名字会回
+    None（每一季得分相同，说不清），所以平铺的分享不会误报成某一季。
+
+    引擎在转存收尾时调它，v59 迁移在存量的失败任务上也调它——同一份判据，
+    不能有两套。
+    """
+
+    seasons: Dict[int, Set[int]] = {}
+    for item in files:
+        name = Path(item.get("path") or item.get("name") or "").name
+        if Path(name).suffix.lower() not in VIDEO_EXTENSIONS:
+            continue
+        identified = EpisodeFileMatcher.identify(name, range(1, OBSERVED_SEASON_SCAN + 1))
+        if identified:
+            seasons.setdefault(identified[0], set()).add(identified[1])
+    if len(seasons) != 1:
+        return None
+    season, episodes = next(iter(seasons.items()))
+    if season == int(exclude_season or 0):
+        return None
+    return season, sorted(episodes)
+
 
 
 def library_status(

@@ -227,6 +227,18 @@ export function episodeStatusLabel(value?: string | null): string {
   return (value && episodeStatusLabels[value]) || "状态未知";
 }
 
+/** 这一集在资源里叫什么。没有对照就什么都不写——「无」也是一句要读的话。 */
+export function episodeAliasLabel(
+  aliases?: { season: number; episode: number }[] | null,
+): string {
+  if (!aliases?.length) return "";
+  const spelled = aliases.map(
+    ({ season, episode }) =>
+      `S${String(season).padStart(2, "0")}E${String(episode).padStart(2, "0")}`,
+  );
+  return `资源里写作 ${spelled.join(" 或 ")}`;
+}
+
 export function packRowStatusLabel(value?: string | null): string {
   return (value && packRowStatusLabels[value]) || "状态未知";
 }
@@ -298,6 +310,19 @@ export function sourceLabel(value?: string | null): string {
   if (value.startsWith("manual")) return "手动";
   if (value.startsWith("scheduled")) return "定时";
   return sourceLabels[value] || value;
+}
+
+// 一条链接是什么，和系统拿它做什么，是两句话：这里说前者（115 分享 / 电驴 /
+// 磁力），resourceParts 的 transferLabel 说后者（转存 / 115 离线下载）。贴进
+// 一段消息的时候要先认出手里是什么，才谈得上它会被怎么处理。
+const LINK_KIND_LABELS: Record<string, string> = {
+  share: "115 分享",
+  ed2k: "电驴",
+  magnet: "磁力",
+};
+
+export function linkKindLabel(value?: string | null): string {
+  return LINK_KIND_LABELS[value || ""] || "未知链接";
 }
 
 export function mediaTypeLabel(value?: string | null): string {

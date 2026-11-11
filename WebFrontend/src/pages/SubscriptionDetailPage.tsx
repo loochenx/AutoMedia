@@ -1,13 +1,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, PackagePlus, RefreshCw, RotateCcw, Search } from "lucide-react";
-import { type RefObject, useEffect, useRef } from "react";
+import { Archive, Layers, PackagePlus, RefreshCw, RotateCcw, Search } from "lucide-react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, FilterBar, type HeaderAction, Loading, PageHeader, SegmentedFilter, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
-import type { SubscriptionDetail, SubscriptionEpisode } from "../types";
-import { dateTimeLabel, episodeStatusLabel, pipelineStageLabel } from "../uiLabels";
+import type { EpisodeMappingOverview, SubscriptionDetail, SubscriptionEpisode, TransferFile } from "../types";
+import { dateTimeLabel, episodeAliasLabel, episodeStatusLabel, fileSizeLabel, pipelineStageLabel } from "../uiLabels";
 import { CandidateCard } from "./candidateParts";
+import { EpisodeMappingDialog, mappingSummary, probeRunning } from "./mappingParts";
 import { PackFillDialog } from "./packParts";
 import { listUrl } from "./detailNav";
 
@@ -50,6 +51,19 @@ export function SubscriptionDetailPage() {
     queryFn: () => api<SubscriptionDetail>(`/api/v1/subscriptions/${subscriptionId}`),
     enabled: Boolean(subscriptionId),
   });
+  // 对照和同族名单是同一件事的两半，所以是一个读模型、一个请求：探测跑起来时
+  // 要轮询，两个 query 各自轮询会互相打架。电影没有季号，这一整块都不出现。
+  const mapping = useQuery({
+    queryKey: ["season-aliases", subscriptionId],
+    queryFn: () => api<EpisodeMappingOverview>(
+      `/api/v1/subscriptions/${subscriptionId}/season-aliases`,
+    ),
+    enabled: Boolean(subscriptionId),
+    refetchInterval: (query) => (
+      probeRunning(query.state.data as EpisodeMappingOverview | undefined) ? 3000 : false
+    ),
+  });
+  const mappingAction = useActionFeedback();
   const grid = useRef<HTMLDivElement | null>(null);
   const scrolledTo = useRef<string | null>(null);
   const episodesLoaded = Boolean(detail.data);
@@ -111,6 +125,9 @@ export function SubscriptionDetailPage() {
   if (!detail.data) return <>{back}<Empty>订阅不存在或已被清理</Empty></>;
 
   const archived = Boolean(detail.data.archivedAt);
+  // 电影没有季号，也就没有映射可言。
+  const isSeries = (detail.data.kind || "tv") === "tv";
+  const mappingLine = mappingSummary(mapping.data);
   // 手动补集只对「等待资源」有意义：再往后的集已经有自己的来源和转存了。
   const waitingResource = (detail.data.episodes || []).filter(
     (episode) => episode.status === "waiting_resource",
@@ -161,6 +178,18 @@ export function SubscriptionDetailPage() {
       overflow: true,
       disabled: action.busy,
       onSelect: openPack,
+    }] : []),
+    ...(isSeries ? [{
+      key: "mapping",
+      label: "剧集映射",
+      icon: <Layers size={16} />,
+      hint: "资源里的季号和集号怎么翻成 TMDB 坐标；哪些同族条目的资源不归本订阅。",
+      overflow: true,
+      onSelect: () => setParams((current) => {
+        const next = new URLSearchParams(current);
+        next.set("action", "mapping");
+        return next;
+      }),
     }] : []),
     ...(!archived && detail.data.enabled ? [{
       key: "restart",
@@ -224,6 +253,16 @@ export function SubscriptionDetailPage() {
           <dt>任务</dt><dd>{detail.data.activeTaskCount || 0}</dd>
           <dt>资源刷新</dt><dd>{refreshResultLabel(detail.data.resourceRefresh?.lastResult)}</dd>
           <dt>下次可刷新</dt><dd>{dateTimeLabel(detail.data.resourceRefresh?.nextEligibleAt)}</dd>
+          {isSeries && (
+            <>
+              <dt>剧集映射</dt>
+              <dd>
+                {mappingLine.tone
+                  ? <Status value={mappingLine.tone} label={mappingLine.text} />
+                  : mappingLine.text}
+              </dd>
+            </>
+          )}
         </dl>
         <h3>分集状态</h3>
         <EpisodeSection
@@ -261,8 +300,55 @@ export function SubscriptionDetailPage() {
             next.set("action", "candidates");
             return next;
           })}
+          onConfirmFile={(episode) => setParams((current) => {
+            const next = new URLSearchParams(current);
+            next.set("episode", `${episode.season}x${episode.episode}`);
+            next.set("task", episode.taskId!);
+            next.set("action", "files");
+            return next;
+          })}
         />
       </div>
+      {params.get("action") === "mapping" && (
+        <Dialog
+          title="剧集映射"
+          actions={
+            // 这是这个功能唯一的启动方式：自动排队隔一天才肯再探一次，手动这条
+            // 不受节流。排进去之后 refetchInterval 自己会盯着，不用人再点一次。
+            <button
+              disabled={mappingAction.busy || probeRunning(mapping.data)}
+              onClick={() => void mappingAction.run(async () => {
+                const result = await post(
+                  `/api/v1/subscriptions/${subscriptionId}/season-aliases/probe`,
+                );
+                await mapping.refetch();
+                return result;
+              }, "探测已开始")}
+            >
+              {probeRunning(mapping.data) ? "正在探测" : "重新探测"}
+            </button>
+          }
+          onClose={closeCandidates}
+        >
+          {mapping.isLoading ? <Loading /> : mapping.error ? (
+            <ErrorState error={mapping.error} />
+          ) : (
+            <EpisodeMappingDialog
+              subscriptionId={subscriptionId}
+              tmdbId={detail.data.tmdbId}
+              title={detail.data.title}
+              posterURL={detail.data.posterURL}
+              firstAirDate={detail.data.firstAirDate}
+              data={mapping.data}
+              action={mappingAction}
+              onChanged={async () => {
+                await mapping.refetch();
+                await refresh();
+              }}
+            />
+          )}
+        </Dialog>
+      )}
       {params.get("action") === "pack" && (
         <Dialog
           title={`手动补集 · 还缺 ${waitingResource} 集`}
@@ -278,6 +364,18 @@ export function SubscriptionDetailPage() {
               action.report({ tone: "success", message: "已排入转存，进度在任务中心" });
             }}
             onDone={refresh}
+          />
+        </Dialog>
+      )}
+      {params.get("action") === "files" && candidateTaskId && (
+        <Dialog title={filesDialogTitle(focusEpisode)} onClose={closeCandidates}>
+          <TransferFilePicker
+            taskId={candidateTaskId}
+            onDone={refresh}
+            onConfirmed={() => {
+              closeCandidates();
+              action.report({ tone: "success", message: "已指认文件，正在整理入库" });
+            }}
           />
         </Dialog>
       )}
@@ -330,7 +428,7 @@ export function episodeBucket(episode: SubscriptionEpisode): string {
  */
 function EpisodeSection({
   episodes, bucket, onBucket, focusEpisode, gridRef, busy,
-  onRetry, onCancel, onResearch, onSelectSource,
+  onRetry, onCancel, onResearch, onSelectSource, onConfirmFile,
 }: {
   episodes: SubscriptionEpisode[];
   bucket: string;
@@ -342,6 +440,7 @@ function EpisodeSection({
   onCancel: (taskId: string) => void;
   onResearch: (taskId: string) => void;
   onSelectSource: (episode: SubscriptionEpisode) => void;
+  onConfirmFile: (episode: SubscriptionEpisode) => void;
 }) {
   const visible = bucket === "all"
     ? episodes
@@ -368,6 +467,7 @@ function EpisodeSection({
           onCancel={onCancel}
           onResearch={onResearch}
           onSelectSource={onSelectSource}
+          onConfirmFile={onConfirmFile}
         />
       ))}
     </div>
@@ -402,7 +502,7 @@ function EpisodeSection({
 }
 
 function EpisodeCard({
-  episode, focused, busy, onRetry, onCancel, onResearch, onSelectSource,
+  episode, focused, busy, onRetry, onCancel, onResearch, onSelectSource, onConfirmFile,
 }: {
   episode: SubscriptionEpisode;
   focused: boolean;
@@ -411,8 +511,10 @@ function EpisodeCard({
   onCancel: (taskId: string) => void;
   onResearch: (taskId: string) => void;
   onSelectSource: (episode: SubscriptionEpisode) => void;
+  onConfirmFile: (episode: SubscriptionEpisode) => void;
 }) {
   const taskId = episode.taskId;
+  const aliasLabel = episodeAliasLabel(episode.aliases);
   return (
     <div
       className={`episode${focused ? " is-focused" : ""}`}
@@ -422,11 +524,17 @@ function EpisodeCard({
         <strong>S{String(episode.season).padStart(2, "0")}E{String(episode.episode).padStart(2, "0")}</strong>
         <Status value={episode.status} label={episodeStatusLabel(episode.status)} />
       </div>
+      {/* 这部剧的资源全按发布组的季号命名，为什么某个包能对上，只看 S01E155
+          是看不出来的。有对照才写这一行，没有就什么都不加。 */}
+      {aliasLabel && <p className="episode-alias">{aliasLabel}</p>}
       {episode.functionLabel && <p>{episode.functionLabel}{episode.failureStage ? ` · ${pipelineStageLabel(episode.failureStage)}` : ""}</p>}
       {episode.failure?.message && <EpisodeFailure message={episode.failure.message} />}
       {/* 没有任务就没有可按的东西：这四个按钮全都要拿 taskId 去发请求。 */}
-      {taskId && (episode.canRetry || episode.canCancel || episode.canSelectCandidate || episode.canResearch) && (
+      {taskId && (episode.canRetry || episode.canCancel || episode.canSelectCandidate || episode.canResearch || episode.canConfirmFile) && (
         <div className="episode-actions">
+          {/* 指认排在重试前面：转存已经把包收回来了，看一眼文件名往往当场就能
+              定夺，比换个源重收一遍快得多。 */}
+          {episode.canConfirmFile && <button className="primary subtle" onClick={() => onConfirmFile(episode)}>指认文件</button>}
           {episode.canRetry && <button disabled={busy} onClick={() => onRetry(taskId)}>重试</button>}
           {episode.canCancel && <button disabled={busy} onClick={() => onCancel(taskId)}>取消</button>}
           {episode.canSelectCandidate && <button className="primary subtle" onClick={() => onSelectSource(episode)}>选源</button>}
@@ -461,6 +569,70 @@ function candidateDialogTitle(episode: string | null) {
   return `为 S${season.padStart(2, "0")}E${number.padStart(2, "0")} 选择资源`;
 }
 
+function filesDialogTitle(episode: string | null) {
+  const [season, number] = (episode || "").split("x");
+  if (!season || !number) return "指认转存回来的文件";
+  return `为 S${season.padStart(2, "0")}E${number.padStart(2, "0")} 指认文件`;
+}
+
+/**
+ * 自动比对说「一个文件也对不上」之后，这里是唯一的放行口。
+ *
+ * 列的是这次转存自己记下的清单，所以指认改不了「115 给了我们什么」，只能在
+ * 其中挑一个。挑中之后按这一集的季集重命名入库——发布组把文件叫 S03E01，落进
+ * 媒体库仍然是这一集自己的编号。
+ */
+function TransferFilePicker({
+  taskId,
+  onDone,
+  onConfirmed,
+}: {
+  taskId: string;
+  onDone: () => Promise<void>;
+  onConfirmed: () => void;
+}) {
+  const files = useQuery({
+    queryKey: ["transfer-files", taskId],
+    queryFn: () => api<{ files: TransferFile[] }>(`/api/v1/tasks/${taskId}/transfer-files`),
+  });
+  const action = useActionFeedback();
+  if (files.isLoading) return <Loading />;
+  if (files.error) return <ErrorState error={files.error} />;
+  const rows = files.data?.files || [];
+  if (!rows.length) {
+    return <Empty hint="重试会换个源再找一次。">这次转存没有收到视频文件</Empty>;
+  }
+  return (
+    <section className="candidate-section">
+      <p>指认后按这一集的季集重命名入库，原文件名不参与命名。</p>
+      {rows.map((file) => (
+        <article className="candidate" key={file.fileId}>
+          <div>
+            <strong>{file.name}</strong>
+            <p>{fileSizeLabel(file.size)}</p>
+          </div>
+          <button
+            className="primary"
+            disabled={action.busy}
+            onClick={() => void (async () => {
+              // 成功提示会随对话框一起消失，所以这里只报失败；成功由页面来说。
+              const outcome = await action.run(async () => {
+                await post(`/api/v1/tasks/${taskId}/confirm-file`, { fileId: file.fileId });
+                await onDone();
+                return true;
+              });
+              if (outcome) onConfirmed();
+            })()}
+          >
+            就是这个
+          </button>
+        </article>
+      ))}
+      <ActionNotice feedback={action.feedback} />
+    </section>
+  );
+}
+
 function SubscriptionCandidates({
   taskId,
   onDone,
@@ -484,7 +656,7 @@ function SubscriptionCandidates({
         {/* Refreshing is what an empty list needs most, so it stays regardless
             of whether there is anything here to check. */}
         <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/refresh`); await candidates.refetch(); await onDone(); return result; }, "候选已刷新")}><RefreshCw size={15} />从资源库刷新</button>
-        {hasCheckable && <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测分享链接</button>}
+        {hasCheckable && <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测链接有效性</button>}
       </div>
       {!candidates.data?.length ? <Empty hint="还没有检索到可用资源，可以手动触发一次检索。">暂无候选资源</Empty> : candidates.data.map((item: any) => (
         <CandidateCard

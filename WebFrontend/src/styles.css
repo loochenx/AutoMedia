@@ -1,4 +1,8 @@
 :root {
+  /* 只做深色一种外观是有意的，但得说出来：不声明的话浏览器按浅色渲染原生
+     部件——768px 的截图里右边那条白色滚动条就是这么来的，而配置中心还是
+     8 个以上 <select> 的密集区，弹层同样会是浅色。 */
+  color-scheme: dark;
   font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: var(--text);
   background: var(--bg);
@@ -119,6 +123,10 @@ input, select, textarea {
   border-radius: var(--r-1); outline: none; padding: var(--s-4) var(--s-4);
 }
 input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+/* 输入框有设计过的焦点环，按钮和链接却还用浏览器默认的琥珀色——它没进
+   token 体系，而且和 --warning 是同一族颜色，键盘走到一个危险按钮上时读
+   起来像状态而不像焦点。统一到 accent。 */
+button:focus-visible, a:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* 上面那条 width: 100% 是给文本框写的。复选框也吃到了它，之前全靠 flex 收缩才
    没撑满一行——排除掉伪装成开关的那一类，其余复选框就是 16px 见方。 */
 input[type="checkbox"]:not(.switch) { flex: none; width: 16px; height: 16px; padding: 0; accent-color: var(--accent); }
@@ -271,6 +279,7 @@ p { line-height: 1.55; }
 .empty.error, .form-error, .error-text { color: var(--danger); }
 .action-notice { margin: var(--s-4) 0 0; padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); font-size: var(--fs-2); }
 .action-notice.success { color: var(--success-fg); border-color: var(--success-line); background: var(--success-bg); }.action-notice.error { color: var(--danger-fg-2); border-color: var(--danger-line); background: var(--danger-bg); }
+.action-notice.warning { color: var(--warning-fg); border-color: var(--warning-line); background: var(--warning-bg-2); }
 .media-list, .job-list { display: grid; gap: var(--s-3); }
 .media-row { display: flex; align-items: center; min-height: 72px; padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); }
 button.media-row { width: 100%; color: inherit; text-align: left; }
@@ -280,17 +289,30 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .episode-progress { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .episode-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
 .episode > p { margin: 0; color: var(--muted); }
+/* 两套编号并排。集号是答案，「资源里写作 S03E49」是它为什么对得上，
+   轻一档摆在底下。 */
+.episode-alias { font-size: var(--fs-2); font-variant-numeric: tabular-nums; }
 .episode-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-1); }
 .episode-actions button { padding: var(--s-2) var(--s-3); font-size: var(--fs-1); }
 /* 配置中心的目录竖着排：九个分区横着放在 390pt 上必定溢出，而横向溢出是没
    有提示的——上一版第 4 项只露出一个「T」，第 5 项根本不存在。 */
 .config-layout { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: var(--s-6); align-items: start; }
-.config-nav-toggle { display: none; }
+/* 这条规则必须带上 .config-nav：下面那条 .config-nav button 是 (0,1,1)，
+   比裸类名高一级，而媒体查询不加权重——上一版把边框、底色和 space-between
+   写在 (0,1,0) 的 .config-nav-toggle 上，整条被通用按钮规则吃掉，手机上
+   展开目录的唯一入口就渲染成了一行灰字。 */
+.config-nav .config-nav-toggle { display: none; align-items: center; justify-content: space-between; width: 100%; min-height: 44px; padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); background: var(--raised); color: var(--text); font-size: var(--fs-3); font-weight: 600; text-align: left; }
+.config-nav .config-nav-toggle svg { flex: none; transition: transform 160ms ease; }
+.config-nav.open .config-nav-toggle svg { transform: rotate(180deg); }
 .config-nav-list { display: grid; gap: var(--s-2); }
 .config-nav section { display: grid; gap: var(--s-1); }
 .config-nav section + section { margin-top: var(--s-5); }
 .config-nav p { margin: 0 0 var(--s-2); padding-left: var(--s-3); color: var(--muted-2); font-size: var(--fs-1); letter-spacing: 0.08em; }
 .config-nav button { justify-content: flex-start; width: 100%; padding: var(--s-3); border: 0; background: transparent; color: var(--muted); font-size: var(--fs-3); text-align: left; }
+/* 通用的 button:hover 也是 (0,1,1)，和上面那条 .config-nav button 平级，
+   靠后的赢——于是整个目录十个条目一个都没有 hover。带上父类压回来。 */
+.config-nav button:hover { background: var(--well); color: var(--text-2); }
+.config-nav .config-nav-toggle:hover { background: var(--surface-2); }
 .config-nav button.active { background: var(--raised); color: var(--text); font-weight: 600; }
 .config-panel { min-width: 0; }
 
@@ -464,6 +486,9 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .more-menu-list.has-hints { min-width: 264px; }
 .more-menu-list small { color: var(--muted-2); font-size: var(--fs-1); font-weight: 400; line-height: 1.5; }
 .candidate-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-3); margin-bottom: var(--s-3); }
+/* 输入框默认 width:100%，会把同排的按钮顶到下一行去——「粘一个 ID」和「加进去」
+   是一件事的两半，不该分两行站。 */
+.candidate-tools input { flex: 1 1 200px; width: auto; }
 .candidate-section { display: grid; gap: var(--s-3); }
 .candidate { display: flex; align-items: center; justify-content: space-between; gap: var(--s-5); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
 .candidate p { margin: var(--s-2) 0; color: var(--muted); font-size: var(--fs-1); }
@@ -472,6 +497,19 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
    per line. */
 .candidate > div { display: grid; gap: var(--s-2); min-width: 0; overflow-wrap: anywhere; }
 .candidate > button { flex: none; }
+/* 季号对照一行有两个动作：应用和推翻。窄屏上让它们竖着排，别把摘要挤没。 */
+.candidate-actions { display: flex; flex: none; flex-wrap: wrap; gap: var(--s-3); }
+/* 剧集映射：一行一个 TMDB 条目、一个状态、一次点击。季号对照是映射完才产生的
+   词典内部结构，界面上不摆，所以这一行没有第二层。 */
+.mapping-list { display: grid; gap: var(--s-3); }
+.mapping-entry { display: grid; gap: var(--s-3); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
+.mapping-entry > header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s-3) var(--s-5); }
+.mapping-entry > header > .mapping-headline { display: grid; flex: 1 1 240px; gap: var(--s-2); min-width: 0; overflow-wrap: anywhere; }
+/* 三条同名的《一念永恒》，能一眼分开它们的只有海报。48px 够认出画面又不抢版面；
+   flex 不许它被压扁，缺图时 PosterImage 自己画占位。 */
+.mapping-poster { flex: none; width: 48px; aspect-ratio: 2 / 3; overflow: hidden; border-radius: var(--r-1); background: var(--surface-2); }
+.mapping-entry > header strong { font-size: var(--fs-4); }
+.mapping-entry p { margin: 0; color: var(--muted); font-size: var(--fs-2); }
 .candidate-quality { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
 /* Only the channel name may be shortened; the time and trust score wrap to a
    second line rather than disappear behind the ellipsis. */
@@ -495,8 +533,22 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .pack-file span { color: var(--muted); }
 .pack-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pack-meta { display: grid; justify-items: end; gap: var(--s-2); font-size: var(--fs-1); }
-.pack-foot { display: flex; justify-content: flex-end; gap: var(--s-3); }
+.pack-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-3); }
 .pack-warn { margin: 0; color: var(--warning); font-size: var(--fs-2); }
+/* 一条链接一张卡，卡内每行是它的一个去处。摊成平表也能勾，但会丢掉「这两行
+   是同一条链接」——而那正是一段消息的真实结构。卡内的行复用 .pack-row，窄屏
+   那套重排就跟着一起来了，不用为弹窗再写一遍。 */
+.link-card { display: grid; gap: var(--s-2); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
+.link-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-2) var(--s-3); min-width: 0; font-size: var(--fs-2); }
+.link-head .link-tail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-head .muted { font-size: var(--fs-1); }
+.link-card .pack-row { border: 0; padding: var(--s-2) var(--s-3); }
+/* 几个扫描不会同时读完，谁先好就先挑谁——所以是一排可切换的作品，不是队列。 */
+.work-tabs { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.work-tabs button { color: var(--muted); background: transparent; }
+.work-tabs button.is-current { color: var(--text); border-color: var(--line-strong); background: var(--raised); }
+/* 总账靠左，按钮靠右：读的是「会发生什么」，按的是「做不做」。 */
+.pack-tally { flex: 1 1 20em; margin-right: auto; align-self: center; }
 .status-matched { color: var(--success-fg); background: var(--success-bg); }
 .status-season_unknown, .status-merged { color: var(--warning-fg); background: var(--warning-bg); }
 .origin-card { display: grid; grid-template-columns: 1fr auto auto auto; align-items: center; gap: var(--s-4); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
@@ -531,7 +583,11 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
    哪句是配置、哪句是进度。选择器要压过 .list-row p，否则这两句一模一样。 */
 .list-row p.channel-index { color: var(--muted-2); font-size: var(--fs-2); font-variant-numeric: tabular-nums; }
 .qr-login { display: grid; justify-items: start; gap: var(--s-5); }.qr-login img { width: 220px; max-width: 100%; border-radius: var(--r-2); background: white; }
-.form-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--s-5); }
+/* auto-fit 会把没有内容的轨道收掉：一个 section 里只有一个 field-group 时，
+   它拿到整幅宽度，而不是占着左半、右半恒空。两个及以上照旧并排。280px 这个
+   下限决定了并排的临界点——表单本身封顶 700px，窄到放不下两个 280 就换行，
+   于是平板上自动变成一列，不必再为它单开一条断点。 */
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: var(--s-5); }
 /* Groups inside a settings form: lifted a step off the panel so each block of
    fields reads as one subject rather than a wall of inputs. */
 .form-section { display: grid; gap: var(--s-4); padding: var(--s-5); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface-2); }
@@ -570,7 +626,6 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .inline-error { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); padding: var(--s-4); border: 1px solid var(--danger-line); border-radius: var(--r-2); color: var(--danger-fg); background: var(--danger-bg); }
 .inline-error p { margin: 0; }
 .inline-error button { flex: none; }
-.credential-state { display: flex; justify-content: space-between; gap: var(--s-4); padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); font-size: var(--fs-2); }
 .text-success { color: var(--success); }
 .text-warning { color: var(--warning); }
 .log-view { overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -615,6 +670,7 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 @keyframes global-progress { from { transform: translateX(-100%); } to { transform: translateX(360%); } }
 @media (prefers-reduced-motion: reduce) {
   .global-progress::after { width: 100%; animation: none; background: var(--accent); }
+  .config-nav .config-nav-toggle svg { transition: none; }
 }
 
 .mobile-nav, .mobile-more { display: none; }
@@ -623,6 +679,19 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
   :root { --sidebar: 190px; }
   .main-content { padding-inline: var(--s-6); }
   .media-main { grid-template-columns: minmax(160px, 1fr) auto auto auto; }
+}
+/* 面板最窄的时候不是手机，是平板：主侧栏 190 + 配置目录 190 加上间距吃掉
+   452px，768 宽的 iPad 竖屏只给内容剩三百出头，中文按钮从词中间断开。而
+   700 以下侧栏整个隐藏，面板反而拿回全宽——响应曲线是反的。目录在这里就
+   收进标题，把宽度让给内容。 */
+@media (max-width: 1000px) {
+  /* 目录折进标题里：展开才是一列，收起时只留当前分区那一行。 */
+  .config-layout { grid-template-columns: 1fr; gap: var(--s-5); }
+  .config-nav .config-nav-toggle { display: flex; }
+  .config-nav .config-nav-list { display: none; }
+  .config-nav.open .config-nav-list { display: grid; margin-top: var(--s-3); }
+  /* 展开后是一列可点的行，触控目标向底部导航的 48px 看齐，不再是 36px。 */
+  .config-nav .config-nav-list button { min-height: 44px; }
 }
 @media (max-width: 700px) {
   .sidebar { display: none; }
@@ -637,7 +706,7 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
      into a sheet that rises from the bottom edge. */
   .dialog { width: 100%; max-height: 88vh; margin: auto 0 0; border-width: 1px 0 0; border-radius: var(--r-2) var(--r-2) 0 0; }
   .dialog-body { max-height: calc(88vh - 58px); padding: var(--s-5) var(--s-5) var(--s-6); }
-  .two-column, .form-grid { grid-template-columns: 1fr; }
+  .two-column { grid-template-columns: 1fr; }
   .folder-picker-current, .inline-error { align-items: stretch; flex-direction: column; }.folder-picker-current > button, .inline-error > button { width: 100%; }
   /* 手机上一行一个：两列排下来，最后总有一格是空的。 */
   .filter-bar { display: grid; grid-template-columns: 1fr; }
@@ -646,11 +715,6 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
   .poster-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-4); }
   .media-row { align-items: flex-start; }.media-main { grid-template-columns: 1fr auto; }.media-main > button { grid-column: 1 / -1; }.episode-progress { white-space: normal; }
   .job-card { align-items: stretch; flex-direction: column; }.job-actions { justify-content: flex-end; }
-  /* 手机上目录折进标题里：展开才是一列，收起时只留当前分区那一行。 */
-  .config-layout { grid-template-columns: 1fr; gap: var(--s-5); }
-  .config-nav-toggle { display: flex; align-items: center; justify-content: space-between; width: 100%; border: 1px solid var(--line); border-radius: var(--r-1); background: var(--raised); color: var(--text); font-weight: 600; }
-  .config-nav .config-nav-list { display: none; }
-  .config-nav.open .config-nav-list { display: grid; margin-top: var(--s-3); }
   /* 390px 宽里三列并排，只给文件名剩下一百多像素——而它正是核对时唯一要看的
      东西。集号与状态并成一行，文件独占下面一整行。 */
   .pack-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "pick meta" "file file"; gap: var(--s-3); }
@@ -658,6 +722,8 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
   .pack-meta { grid-area: meta; grid-auto-flow: column; align-items: center; }
   .pack-file { grid-area: file; }
   .pack-rows { max-height: max(200px, calc(88vh - 260px)); }
+  /* 总账和按钮抢同一行的话，按钮会被挤成竖排的两个字。它自己占一行。 */
+  .pack-tally { flex-basis: 100%; }
   /* 同一行改成一张卡：标题独占一行，三个属性并排，状态与日期收在底边。 */
   .resource-list { display: grid; gap: var(--s-3); overflow: visible; border: 0; background: transparent; }
   .resource-head { display: none; }

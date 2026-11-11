@@ -37,6 +37,18 @@ from app.services.organizer import (
 from app.job_center.operations import OPERATIONS_BY_ID
 from app.services.pansou import PansouSearchError
 from app.services.share_pick import SHARE_WALK_NOTES, build_preview, names_work
+from app.services.season_alias import (
+    AliasCandidate,
+    SeasonAliasStore,
+    SiblingStore,
+    candidate_offsets,
+    decide,
+    family_marker,
+    score_candidates,
+    sibling_candidates,
+    sibling_relation,
+    sibling_season_candidates,
+)
 from app.services.scraper import (
     MetadataScraper,
     scrape_many,
@@ -57,6 +69,7 @@ from app.services.strm_plan import (
 )
 
 from .constants import (
+    TELEGRAM_EGRESS_FAILURE_CODES,
     TELEGRAM_SYNC_MAX_ATTEMPTS,
     TELEGRAM_SYNC_MIN_STALL_SECONDS,
     TELEGRAM_SYNC_TIMEOUT_SECONDS,
@@ -67,6 +80,19 @@ from .constants import (
     logger,
 )
 from .store import JobStore
+
+
+def _identity_mapping(publisher_season: int, candidate: AliasCandidate) -> bool:
+    """这条映射说的是「原样照抄」吗。
+
+    每一段都落在同名同号的季、偏移为 0，就是说发布组第 N 集就是本订阅第 N 季
+    第 N 集——两边编号本来一致，记下来只会添一行永远不改变任何坐标的东西。
+    """
+
+    return all(
+        segment.episode_offset == 0 and segment.tmdb_season == publisher_season
+        for segment in candidate.segments
+    )
 
 
 def _as_datetime(value: Any) -> Optional[datetime]:
@@ -90,7 +116,10 @@ class JobCenter:
         self.worker_tasks: Dict[str, List[asyncio.Task]] = {}
         self._pansou_lock = asyncio.Lock()
         self._telegram_lock = asyncio.Lock()
-        self._pruned_at: float = 0.0
+        # 不能用 0.0 当「还没清理过」：time.monotonic() 数的是开机以来的
+        # 秒数，一台刚起来的机器读出来就是个小数字，减 0 之后小于间隔，
+        # 于是「从没跑过」被当成「刚跑过」，开机后头五分钟一次都不清。
+        self._pruned_at: float = float("-inf")
         self.closed = False
 
     def start(self) -> None:
@@ -499,6 +528,61 @@ class JobCenter:
             progress_total=None, progress_unit="目录", indeterminate=True,
         ))
 
+    def enqueue_season_alias_probe(
+        self,
+        subscription_id: str,
+        source: str = "auto",
+        sibling_tmdb_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """去查一部剧的发布组季号该怎么翻译成 TMDB 的坐标。
+
+        ``classify_for_subscription`` 里绝不能直接打 TMDB——它在分类循环里跑，
+        一次要过几百条资源。缺映射时那边只记一个标记，由这个作业收尾。
+
+        带 ``sibling_tmdb_id`` 是另一回事：人在弹窗里指着一个同族条目说「按它的
+        编号来」。**换个 ``mode``**——去重键是 ``kind:target_type:target_id:mode``，
+        不换的话它会和正在跑的「重新探测」互相顶掉，映射两个不同条目也会串成
+        一个。
+        """
+
+        title = "剧集映射探测"
+        subscription = next(
+            (
+                item for item in self.pipeline.subscription_repo.fetch_all(True)
+                if item["id"] == subscription_id
+            ),
+            None,
+        )
+        if subscription:
+            title = f"剧集映射探测 · {subscription['title']}"
+        metadata: Dict[str, Any] = {"subscriptionId": subscription_id}
+        mode = "tmdb_group"
+        if sibling_tmdb_id:
+            metadata["siblingTmdbId"] = int(sibling_tmdb_id)
+            mode = f"tmdb_sibling:{int(sibling_tmdb_id)}"
+            title = f"剧集映射 · 按《{self._sibling_title(subscription, sibling_tmdb_id)}》的编号"
+        return self._public(self.store.enqueue(
+            module="resources", kind="season_alias_probe", title=title,
+            source=source, target_type="subscription", target_id=subscription_id,
+            mode=mode, priority=30,
+            metadata=metadata,
+            progress_total=None, progress_unit="季", indeterminate=True,
+        ))
+
+    def _sibling_title(
+        self, subscription: Optional[Dict[str, Any]], sibling_tmdb_id: int
+    ) -> str:
+        """作业标题里那个书名号。名单里查不到就退回 TMDB ID——标题是给人看的，
+        为它多打一次 TMDB 不值当。"""
+
+        if not subscription:
+            return str(sibling_tmdb_id)
+        rows = SiblingStore(self.conn).list_for(int(subscription["tmdb_id"]))
+        for row in rows:
+            if int(row["sibling_tmdb_id"]) == int(sibling_tmdb_id):
+                return str(row["title"] or sibling_tmdb_id)
+        return str(sibling_tmdb_id)
+
     def enqueue_permanent_recheck(
         self, resource_ids: Iterable[str], source: str = "manual"
     ) -> Dict[str, Any]:
@@ -631,6 +715,7 @@ class JobCenter:
             "resource_link_check": self._resource_link_check,
             "resource_permanent_recheck": self._resource_permanent_recheck,
             "share_cherry_pick": self._share_cherry_pick,
+            "season_alias_probe": self._season_alias_probe,
         }
         handler = handlers.get(job["kind"])
         if not handler:
@@ -1277,15 +1362,26 @@ class JobCenter:
             if not row:
                 raise RuntimeError("Telegram 同步记录不存在")
             if row["state"] == "completed":
-                classifier = getattr(self.pipeline, "classify_collected_resources", None)
-                classified = classifier() if callable(classifier) else {"bindings": 0}
                 event = self.conn.execute(
-                    """SELECT message_count FROM telegram_sync_event
+                    """SELECT message_count, resource_count FROM telegram_sync_event
                        WHERE channel_id = ? AND kind = ?
                        ORDER BY created_at DESC LIMIT 1""",
                     (row["channel_id"], row["mode"]),
                 ).fetchone()
                 processed = int(event["message_count"]) if event else 0
+                collected = int(event["resource_count"] or 0) if event else 0
+                classified = {"bindings": 0}
+                # 一条新分享都没收到就没有东西可分类。分类是一整段同步代码
+                # （``def`` 不是 ``async def``），一次约 0.5 秒全程按住事件
+                # 循环——生产上近 7 天 2629 次增量同步里只有 100 次真收到了
+                # 新资源，剩下 97% 是拿半秒的停顿换一个零。上面
+                # ``_telegram_recent_index`` 一直是这么守的，这里补齐。
+                if collected:
+                    classifier = getattr(
+                        self.pipeline, "classify_collected_resources", None
+                    )
+                    if callable(classifier):
+                        classified = classifier()
                 self.store.progress(
                     job["id"], "index",
                     "频道消息索引完成" + (
@@ -1357,7 +1453,7 @@ class JobCenter:
             await asyncio.sleep(0.2)
 
     def _guard_telegram_attempts(self, child: str, row: Dict[str, Any]) -> None:
-        """Fail a channel that has been unreachable for a whole backoff cycle.
+        """Fail a channel whose sync has been failing for a whole backoff cycle.
 
         Retrying forever is the wrong answer to a broken egress: the job stays
         in the queue looking like it is merely waiting its turn, and nothing
@@ -1376,10 +1472,17 @@ class JobCenter:
         abandon = getattr(self.telegram, "abandon_sync_job", None)
         if callable(abandon):
             abandon(child, code)
+        if code in TELEGRAM_EGRESS_FAILURE_CODES:
+            raise _JobExecutionError(
+                "telegram_unreachable",
+                f"连续 {attempts} 次未能连上 Telegram（{code}），已停止重试。"
+                "请检查代理到 Telegram 的出口是否可用；出口恢复后会自动重新排期。",
+            )
         raise _JobExecutionError(
-            "telegram_unreachable",
-            f"连续 {attempts} 次未能连上 Telegram（{code}），已停止重试。"
-            "请检查代理到 Telegram 的出口是否可用；出口恢复后会自动重新排期。",
+            "telegram_sync_failed",
+            f"连续 {attempts} 次同步都出错（{code}），已停止重试。"
+            "连得上 Telegram，是同步过程本身失败了——错误码里的类型名就是抛出的"
+            "异常，去运行日志里查它；修好之后会自动重新排期。",
         )
 
     @staticmethod
@@ -2413,7 +2516,14 @@ class JobCenter:
         except Pan115ShareUncertainError as exc:
             raise _JobExecutionError("share_uncertain", str(exc)) from exc
 
-        rows = build_preview(walk["files"], gaps, titles)
+        # 包里的文件名按发布组的季号写，缺集按 TMDB 的季号写。已生效的对照是
+        # 两者之间唯一的桥：不递进去，一部靠对照才搜得到源的剧扫出来必然是
+        # 「一集都没对上」，而那句话读起来像「这个包没用」。
+        aliases = (
+            self.pipeline.season_aliases.applied_map(int(subscription["tmdb_id"]))
+            if subscription.get("kind") == "tv" else {}
+        )
+        rows = build_preview(walk["files"], gaps, titles, aliases)
         matched = [row for row in rows if row["status"] == "matched"]
         unknown = [row for row in rows if row["status"] == "season_unknown"]
         self.store.progress(
@@ -2494,6 +2604,377 @@ class JobCenter:
             self.store.relate(
                 job["id"], "resource_item", resource_id, "related", "资源链接"
             )
+
+    _MAX_SIBLINGS = 8
+
+    async def _discover_tmdb_siblings(
+        self, job: Dict[str, Any], subscription: Dict[str, Any], tmdb_id: int
+    ) -> int:
+        """按订阅的名字搜 TMDB，把同一部剧的其它条目记进名单。
+
+        TMDB 的目录本身就把这些国漫拆成了好几条，而发布组的帖子里从来不写这些号。
+        搜出来的先一律 ``blocked``——发现一个兄弟不等于授权它往订阅里塞集号，
+        放行是人在订阅详情页的「更多 → 剧集映射」里点的。
+
+        搜不到换了主名的那种（《斩神 第2季》之于《斩神之凡尘神域》）也不奇怪：
+        订阅的 ``aliases`` 里加个短名重探，或者在界面上直接粘 TMDB ID。
+        """
+
+        tmdb = self.pipeline.tmdb
+        if not tmdb:
+            return 0
+        # 分类那一头判「这条资源是不是在说兄弟」用的就是这几个名字，搜的口径
+        # 必须和它一致，否则名单里的东西拦不住真正会被吸进来的标题。
+        titles = self.pipeline.resources._subscription_titles(subscription)
+        seen: Dict[int, Dict[str, Any]] = {}
+        for title in titles:
+            for candidate in await tmdb.search_tv(title):
+                sibling_id = int(candidate.id)
+                if sibling_id == tmdb_id or sibling_id in seen:
+                    continue
+                relation = sibling_relation(
+                    titles, candidate.title, candidate.original_title
+                )
+                if relation is None:
+                    continue
+                seen[sibling_id] = {
+                    "sibling_tmdb_id": sibling_id,
+                    "title": candidate.title,
+                    "original_title": candidate.original_title,
+                    "first_air_date": candidate.first_air_date,
+                    # 搜索这一路白给的海报。三条同名的《一念永恒》摆在弹窗里，
+                    # 除了海报没有任何东西能一眼把它们分开——顺手存下，零额外请求。
+                    "poster_path": candidate.poster_path,
+                    "marker": family_marker(candidate.title)
+                    or family_marker(candidate.original_title or ""),
+                    "state": "duplicate" if relation == "duplicate" else "blocked",
+                }
+            await asyncio.sleep(0)
+        if seen:
+            SiblingStore(self.conn).upsert_many(tmdb_id, list(seen.values()))
+        await self._fill_sibling_seasons(job, tmdb_id)
+        self.store.progress(
+            job["id"], "tmdb", f"同族条目 {len(seen)} 条", 0, len(seen) or 1,
+        )
+        return len(seen)
+
+    async def _fill_sibling_seasons(
+        self, job: Dict[str, Any], tmdb_id: int
+    ) -> None:
+        """给名单里还没有季集结构的条目各补一次 ``media_details``。
+
+        搜索那一路给得出海报，给不出「共几季、每季多少集」——而弹窗里两行摆在
+        一起能不能看出编号差异，全靠这一列：``S01E52/S02E54/S03E59/S04E35`` 挨着
+        本订阅的 ``S01E200``，「发布组第 3 季就是本订阅第 107 集起」这句话自己
+        就跳出来了。
+
+        一轮最多补 ``_MAX_SIBLINGS`` 条，拉不动的下一轮再来：这是界面上的说明
+        文字，不值得为它拖垮整轮探测。
+        """
+
+        tmdb = self.pipeline.tmdb
+        if not tmdb:
+            return
+        store = SiblingStore(self.conn)
+        pending = [
+            row for row in store.list_for(tmdb_id) if not row.get("seasons_json")
+        ][: self._MAX_SIBLINGS]
+        for row in pending:
+            self._checkpoint(job["id"])
+            sibling_id = int(row["sibling_tmdb_id"])
+            try:
+                details = await tmdb.media_details("tv", sibling_id)
+            except Exception as error:  # noqa: BLE001 - 补说明文字，拉不动就算了
+                logger.warning(
+                    "同族条目 %s 的季集结构没取到：%s", sibling_id, repr(error)
+                )
+                continue
+            store.set_seasons(tmdb_id, sibling_id, details.get("seasons") or [])
+            await asyncio.sleep(0)
+
+    async def _sibling_candidates(
+        self, job: Dict[str, Any], tmdb_id: int, air_dates: Dict[Tuple[int, int], str]
+    ) -> List[AliasCandidate]:
+        """同族条目的播出日期，对撞成「发布组集号 → 本号坐标」的候选。
+
+        只挑得出来的那几条（见 :meth:`SiblingStore.date_sources`）——搜回来的名单
+        里大半是「素手遮天」这种撞名的别的剧，当黑名单有用，当日期表是噪音。
+        挑中的和它是不是 ``blocked`` 无关：「默认不绑」管的是资源标题，和这里拿
+        日期算偏移是两件事。
+        """
+
+        tmdb = self.pipeline.tmdb
+        if not tmdb or not air_dates:
+            return []
+        rows = SiblingStore(self.conn).date_sources(tmdb_id, self._MAX_SIBLINGS)
+        candidates: List[AliasCandidate] = []
+        for index, row in enumerate(rows, 1):
+            self._checkpoint(job["id"])
+            sibling_id = int(row["sibling_tmdb_id"])
+            try:
+                details = await tmdb.media_details("tv", sibling_id)
+                episodes: List[Dict[str, Any]] = []
+                for season in sorted(
+                    int(item["season"]) for item in details.get("seasons") or []
+                ) or [1]:
+                    episodes.extend(await tmdb.season_episodes(sibling_id, season))
+            except Exception as error:  # noqa: BLE001 - 一个兄弟拉不动不该拖垮整轮
+                logger.warning(
+                    "同族条目 %s 的播出日期没取到：%s", sibling_id, repr(error)
+                )
+                continue
+            candidates.extend(
+                sibling_candidates(
+                    episodes, air_dates, str(row["title"] or ""), sibling_id
+                )
+            )
+            self.store.progress(
+                job["id"], "tmdb", f"已读同族条目《{row['title']}》", index, len(rows),
+            )
+            await asyncio.sleep(0)
+        return candidates
+
+    def _alias_took_effect(self, subscription: Dict[str, Any]) -> Tuple[int, int]:
+        """对照刚生效（或刚被新证据撤回），资源库和等资源的任务当轮就跟上。
+
+        从前这个作业只写判定、不碰 ``applied_at``，所以什么都不用做。现在判得死的
+        当场生效，覆盖跟着变，那批任务等的就是这一下——没有理由让人再干等一个调度
+        周期。
+
+        ``season`` 传 ``None``：对照里那个季号是**资源方**写的，和
+        ``pipeline_task.season``（TMDB 坐标）不是一套编号，拿它去过滤一条都唤不醒。
+        WHERE 只认 ``waiting_resource``，``failed`` 的任务一条不动。
+        """
+
+        self.pipeline.resources.classify_for_subscription(subscription)
+        woken = self.pipeline.store.wake_waiting_resources(
+            int(subscription["tmdb_id"]), "tv",
+        )
+        refreshed = self.pipeline.refresh_awaiting_selection_candidates(subscription)
+        return woken, refreshed
+
+    async def _season_alias_probe(self, job: Dict[str, Any]) -> None:
+        """发布组说的那个季号，在 TMDB 上是第几季第几集起。
+
+        候选来自 TMDB 剧集组和各季长度，**判据是日期**：把资源里最大的那个集号
+        按候选翻成 TMDB 集号，看播出日期与资源发布日期差几天。剧集组本身不能
+        盲信——沧元图有两组是空的，遮天的「年番」组停在 E157 而文件已经到 E179。
+
+        一个发布组季号算出来可能是好几段：发布组把整部剧当第一季、集号一路连续
+        排下去时，第 1–15 集在 TMDB 第 1 季，第 16 集起就是第 2 季了。
+
+        判得死的**当场生效**——那一档的定义就是「没有第二个说得通的方案」，再要人
+        点一次确认，等于把已经做出的判断作废。判不死的记成「没能算出映射」，覆盖一
+        个字节不动，出口只有重新映射。
+        """
+
+        tmdb = self.pipeline.tmdb
+        if not tmdb:
+            raise RuntimeError("请先在配置中心填写 TMDB API Key")
+        subscription_id = str(_json(job["metadata_json"]).get("subscriptionId") or "")
+        subscription = next(
+            (
+                item for item in self.pipeline.subscription_repo.fetch_all(True)
+                if item["id"] == subscription_id
+            ),
+            None,
+        )
+        if not subscription or str(subscription.get("kind") or "tv") != "tv":
+            self.store.finish(job["id"], "succeeded", "订阅不存在或不是剧集，未做对照")
+            return
+        tmdb_id = int(subscription["tmdb_id"])
+        sibling_tmdb_id = int(_json(job["metadata_json"]).get("siblingTmdbId") or 0)
+        if sibling_tmdb_id:
+            await self._map_from_sibling(job, subscription, tmdb_id, sibling_tmdb_id)
+            return
+        aliases = SeasonAliasStore(self.conn)
+        settled = {
+            int(row["publisher_season"]) for row in aliases.list_for(tmdb_id)
+            if row["applied_at"] or row["state"] == "rejected"
+        }
+        # 同族名单在没有季号错位的剧上也要建——它同时是「已知兄弟」的黑名单，
+        # 分类那一头等着用，所以放在下面的早退之前。
+        found = await self._discover_tmdb_siblings(job, subscription, tmdb_id)
+        reach = self.pipeline.resources.declared_season_reach(subscription)
+        details = await tmdb.media_details("tv", tmdb_id)
+        season_lengths = [
+            (int(item["season"]), int(item.get("episodeCount") or 0))
+            for item in sorted(
+                details.get("seasons") or [], key=lambda item: int(item["season"])
+            )
+        ]
+        tmdb_seasons = {season for season, _ in season_lengths}
+        length_by_season = dict(season_lengths)
+        # 两套编号并存有两个特征，各管一种写法：**季号超出 TMDB 的季数**（发布组
+        # 按篇章分季，一念永恒的「质子篇」写作 S03），**集号超出 TMDB 该季的长度**
+        # （发布组把整部剧当第一季，S01E107 一路排下去）。两者都不占的剧，季号本来
+        # 就对得上，没什么可翻译的。
+        targets = sorted(
+            season for season in reach
+            if season not in settled and (
+                (season > 1 and season not in tmdb_seasons)
+                or (
+                    length_by_season.get(season)
+                    and reach[season] > length_by_season[season]
+                )
+            )
+        )
+        if not targets:
+            self.store.finish(
+                job["id"], "succeeded",
+                f"发现 {found} 个同族条目，资源里的季号不需要对照" if found
+                else "资源里的季号不需要对照",
+            )
+            return
+        self.store.progress(
+            job["id"], "tmdb", f"{len(targets)} 个资源季号待对照", 0, len(targets),
+        )
+        groups: List[Dict[str, Any]] = []
+        for record in await tmdb.episode_groups(tmdb_id):
+            if record["groupCount"] <= 0:
+                continue
+            groups.extend(await tmdb.episode_group(record["id"]))
+        air_dates: Dict[Tuple[int, int], str] = {}
+        for season in sorted(tmdb_seasons or {1}):
+            for episode in await tmdb.season_episodes(tmdb_id, season):
+                if episode.get("air_date"):
+                    air_dates[(int(episode["season"]), int(episode["episode"]))] = str(
+                        episode["air_date"]
+                    )
+        siblings = await self._sibling_candidates(job, tmdb_id, air_dates)
+        before = set(aliases.applied_map(tmdb_id))
+        decided = 0
+        for index, season in enumerate(targets, 1):
+            self._checkpoint(job["id"])
+            evidence = self.pipeline.resources.alias_evidence(subscription, season)
+            decision = decide(
+                score_candidates(
+                    candidate_offsets(groups, season, season_lengths, siblings),
+                    evidence, air_dates,
+                )
+            )
+            if decision:
+                aliases.record(tmdb_id, season, decision)
+                decided += 1
+            self.store.progress(
+                job["id"], "tmdb", f"已对照资源第 {season} 季", index, len(targets),
+            )
+            await asyncio.sleep(0)
+        # 生效的季号变了才重新分类：这一轮可能一条都没判死，也可能把上一轮自动生效
+        # 的行按新证据撤了回来——两种都要让资源库跟着重算。
+        woken = 0
+        if set(aliases.applied_map(tmdb_id)) != before:
+            woken, _ = self._alias_took_effect(subscription)
+        unresolved = len(targets) - decided
+        self.store.finish(
+            job["id"], "succeeded",
+            f"{decided}/{len(targets)} 个资源季号算出映射并已生效"
+            + (f"，{unresolved} 个没能算出" if unresolved else "")
+            + (f"；唤醒了 {woken} 个等资源的任务" if woken else ""),
+        )
+
+    async def _all_episodes(self, tmdb_id: int) -> List[Dict[str, Any]]:
+        """一个 TMDB 条目的全部剧集。季号从 ``media_details`` 来，别硬猜。
+
+        没有 ``seasons`` 的条目退回 ``[1]``——TMDB 上偶尔有只建了主条目没建季的
+        记录，第 1 季照样拉得出来。
+        """
+
+        tmdb = self.pipeline.tmdb
+        if not tmdb:
+            return []
+        details = await tmdb.media_details("tv", tmdb_id)
+        rows: List[Dict[str, Any]] = []
+        for season in sorted(
+            int(item["season"]) for item in details.get("seasons") or []
+        ) or [1]:
+            rows.extend(await tmdb.season_episodes(tmdb_id, season))
+            await asyncio.sleep(0)
+        return rows
+
+    async def _map_from_sibling(
+        self,
+        job: Dict[str, Any],
+        subscription: Dict[str, Any],
+        tmdb_id: int,
+        sibling_tmdb_id: int,
+    ) -> None:
+        """人指着一个 TMDB 条目说「按它的编号来」，照办。
+
+        自动探测要在剧集组、绝对编号、几个同族条目之间挑一个，所以得过 ``decide``
+        的三道判据。这里没什么可挑的：对撞**本身不需要资源证据**——同一天播出的
+        两集就是同一集，那是 TMDB 自己的两份记录在互相印证。``score_candidates``
+        仍跑一次，但只当摆出来的佐证，不当判据。
+
+        **算完直接生效。** 你点「映射到订阅」时说的就是「按它的编号来」，算完再问
+        一遍「真要按它的编号来吗」，是把同一个意图拆成两次点击。已经被人应用或否决
+        的季号一个不碰（``record`` 自己也守着这条，这里先跳掉只是为了把话说清楚）。
+        """
+
+        tmdb = self.pipeline.tmdb
+        if not tmdb:
+            raise RuntimeError("请先在配置中心填写 TMDB API Key")
+        title = self._sibling_title(subscription, sibling_tmdb_id)
+        self.store.progress(job["id"], "tmdb", f"正在读《{title}》的播出日期", 0, 3)
+        own_episodes = await self._all_episodes(tmdb_id)
+        air_dates: Dict[Tuple[int, int], str] = {
+            (int(row["season"]), int(row["episode"])): str(row["air_date"])
+            for row in own_episodes if row.get("air_date")
+        }
+        sibling_episodes = await self._all_episodes(sibling_tmdb_id)
+        self.store.progress(job["id"], "tmdb", "正在按播出日期对撞编号", 1, 3)
+        pairs = sibling_season_candidates(
+            sibling_episodes, air_dates, title, sibling_tmdb_id
+        )
+        # 恒等段不记。同族第 1 季正好落在本订阅 S01E01、偏移 0，说明这一季的编号
+        # 两边本来就一样——记下来只是添一行永远不改变任何坐标的东西，还要占掉
+        # 弹窗里一行位置，让人以为「这里有个映射」。
+        usable = [
+            (season, candidate) for season, candidate in pairs
+            if not _identity_mapping(season, candidate)
+        ]
+        if not usable:
+            self.store.finish(
+                job["id"], "succeeded",
+                f"《{title}》的播出日期和本订阅对不上，没能算出映射" if not pairs
+                else f"《{title}》的编号和本订阅本来就一致，无需映射",
+            )
+            return
+        aliases = SeasonAliasStore(self.conn)
+        settled = {
+            int(row["publisher_season"]) for row in aliases.list_for(tmdb_id)
+            if row["applied_at"] or row["state"] == "rejected"
+        }
+        recorded = 0
+        for index, (season, candidate) in enumerate(usable, 1):
+            self._checkpoint(job["id"])
+            if season in settled:
+                continue
+            evidence = self.pipeline.resources.alias_evidence(subscription, season)
+            scored = score_candidates([candidate], evidence, air_dates)
+            aliases.record(tmdb_id, season, {
+                "candidate": candidate,
+                "state": "active",
+                "reason": f"人工指定按同族条目《{title}》({sibling_tmdb_id}) 的编号"
+                          f"映射，播出日期逐集对撞得出",
+                "matches": scored[0]["matches"] if scored else [],
+                "alternatives": [],
+            }, applied_by="user")
+            recorded += 1
+            self.store.progress(
+                job["id"], "tmdb", f"已映射资源第 {season} 季", index, len(usable),
+            )
+            await asyncio.sleep(0)
+        skipped = len(usable) - recorded
+        woken = 0
+        if recorded:
+            woken, _ = self._alias_took_effect(subscription)
+        self.store.finish(
+            job["id"], "succeeded",
+            f"已按《{title}》的编号翻译资源库，{recorded} 个季号的映射已生效"
+            + (f"，唤醒了 {woken} 个等资源的任务" if woken else "")
+            + (f"；另有 {skipped} 个季号你已处理过，未覆盖" if skipped else ""),
+        )
 
     async def _resource_permanent_recheck(self, job: Dict[str, Any]) -> None:
         resource_ids = list(_json(job["metadata_json"]).get("resourceIds") or [])
