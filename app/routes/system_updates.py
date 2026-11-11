@@ -31,9 +31,9 @@ def create_router(services: UpdateServices) -> APIRouter:
                 services.system_updates.submit, operation, selected, automatic=automatic,
             )
         except UpdateConflict as exc:
-            raise HTTPException(409, detail="已有更新正在执行或排队") from exc
+            raise HTTPException(409, detail="更新已排队或执行中") from exc
         except (UpdateUnavailable, OSError) as exc:
-            raise HTTPException(503, detail="更新执行器不可用或更新源尚未配置") from exc
+            raise HTTPException(503, detail="更新服务或更新源不可用") from exc
 
     @router.post("/system/updates/check", status_code=202, response_model=UpdateAccepted,
                  response_model_exclude_unset=True)

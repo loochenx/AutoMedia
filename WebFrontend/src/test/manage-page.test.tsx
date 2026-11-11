@@ -29,6 +29,6 @@ describe("管理页", () => {
     render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><ManagePage /></MemoryRouter></QueryClientProvider>);
     expect(await screen.findByRole("link", { name: /配置中心/ })).toHaveAttribute("href", "/config");
     expect(await screen.findByText("PanSou 状态未知")).toBeInTheDocument();
-    expect(screen.getByText("作业状态未知")).toBeInTheDocument();
+    expect(screen.getByText("任务状态未知")).toBeInTheDocument();
   });
 });

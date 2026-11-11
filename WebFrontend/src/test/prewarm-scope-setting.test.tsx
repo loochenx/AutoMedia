@@ -44,13 +44,13 @@ describe("资源预热范围", () => {
   it("每一档都说清楚 MediaAuto 自己会在什么时候去检索", async () => {
     renderResourcesTab();
     const select = await screen.findByLabelText("资源预热范围");
-    expect(screen.getByText(/本地库存发现新缺集或新建订阅时，自动检索 PanSou/)).toBeTruthy();
+    expect(screen.getByText(/新建订阅或发现缺集时检索/)).toBeTruthy();
 
     fireEvent.change(select, { target: { value: "missing" } });
-    expect(screen.getByText(/仅在 本地库存发现新缺集时自动检索/)).toBeTruthy();
+    expect(screen.getByText(/仅发现新缺集时检索/)).toBeTruthy();
 
     fireEvent.change(select, { target: { value: "disabled" } });
     // 停用不等于按钮消失，这一句是为了不让人以为功能没了。
-    expect(screen.getByText(/仍可手动预热/)).toBeTruthy();
+    expect(screen.getByText(/仅手动检索/)).toBeTruthy();
   });
 });

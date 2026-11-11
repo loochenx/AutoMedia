@@ -163,7 +163,7 @@ describe("计划与维护", () => {
     fireEvent.click(within(row("整理 115 临时目录")).getByRole("button", { name: "立即运行" }));
     expect(calls).not.toContain("POST /api/v1/operations/temp.organize/run");
     const dialog = within(await screen.findByRole("dialog"));
-    expect(dialog.getByText(/进入 115 回收站/)).toBeTruthy();
+    expect(dialog.getByText(/移入 115 回收站/)).toHaveTextContent("清理对应 STRM/NFO");
     fireEvent.click(dialog.getByRole("button", { name: "确认执行" }));
     await waitFor(() => expect(calls).toContain("POST /api/v1/operations/temp.organize/run"));
   });

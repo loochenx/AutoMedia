@@ -45,9 +45,9 @@ class TaskState(str, Enum):
 
 
 STATE_LABELS = {
-    TaskState.PENDING_SEARCH: "待搜索",
-    TaskState.SEARCHING: "搜索中",
-    TaskState.WAITING_RESOURCE: "等待资源入库",
+    TaskState.PENDING_SEARCH: "待检索",
+    TaskState.SEARCHING: "检索中",
+    TaskState.WAITING_RESOURCE: "等待资源",
     TaskState.AWAITING_SELECTION: "待选源",
     TaskState.PENDING_TRANSFER: "待转存",
     TaskState.TRANSFERRING: "转存中",
@@ -56,10 +56,8 @@ STATE_LABELS = {
     TaskState.PENDING_STRM: "待生成 STRM",
     TaskState.GENERATING_STRM: "生成中",
     TaskState.PENDING_DELIVERY: "待交付",
-    TaskState.AWAITING_DELIVERY: "入库确认中",
+    TaskState.AWAITING_DELIVERY: "待确认",
     TaskState.COMPLETED: "已入库",
-    # 收编和自己跑完，看的人只关心一件事：这一集在不在库里。在，就都叫「已入
-    # 库」。是谁把它放进去的，任务时间线上写着，不必占着一个状态名去说。
     TaskState.ADOPTED: "已入库",
     TaskState.FAILED: "失败",
     TaskState.CANCELLED: "已取消",

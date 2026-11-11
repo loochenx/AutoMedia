@@ -7,7 +7,7 @@ import { useActionFeedback } from "../hooks";
 import type { components } from "../generated/api";
 import { readStored, writeStored } from "../storage";
 import type { CursorPage, JobCounts, JobSummary, JobSummaryResponse } from "../types";
-import { pipelineStageLabel, sourceLabel } from "../uiLabels";
+import { dateTimeLabel, pipelineStageLabel, sourceLabel } from "../uiLabels";
 import { jobDetailUrl, subscriptionUrl, taskSemanticsSummary, taskStateLabel } from "./jobParts";
 import { LogsPanel } from "./logsParts";
 
@@ -16,14 +16,12 @@ const functions = [
   ["transfer", "转存"],
   ["organize", "整理"],
   ["strm", "STRM"],
-  ["delivery", "资产交付"],
+  ["delivery", "交付"],
   ["sync", "同步与索引"],
   ["system", "系统作业"],
 ] as const;
 
-// 一级分类问的是「这件事现在归谁管」：等着你处理的、机器正在跑的、在等外部
-// 条件的、已经结束的。按功能分才是原来那七个标签页，可转存、整理、STRM 都是
-// 一闪而过的中间态，七个标签里有五个常年是空的。功能降成二级筛选。
+// 先按处理状态分组，再按功能筛选。
 const buckets = [
   { key: "attention", label: "需要处理", states: "waiting_user,failed", counts: ["waitingUser", "failed"] },
   { key: "running", label: "进行中", states: "running,queued", counts: ["running", "queued"] },
@@ -31,16 +29,12 @@ const buckets = [
   { key: "done", label: "已完成", states: "succeeded,cancelled", counts: ["succeeded", "cancelled"] },
 ] as const;
 
-// 一次失败会同时写进作业事件和运行日志，而运行日志过去是个平级的顶级入口，
-// 界面上没有一句话交代该看哪个。两者合成任务中心的两个页签：左边是「发生了
-// 什么」，右边是「当时机器在说什么」，从作业详情还能带着时间窗跳过来。
 const views = [
   { key: "jobs", label: "作业队列" },
   { key: "logs", label: "运行日志" },
 ] as const;
 
-// 队列里排着队不是新闻，排了很久还轮不到才是。三张常驻的队列卡片写着「0 运行 ·
-// 0 排队」时占了一整行，真出事的那一行反而混在里面看不出来。
+// 仅提示持续积压的队列。
 const BACKLOG_SECONDS = 600;
 
 function waitLabel(seconds: number): string {
@@ -50,9 +44,7 @@ function waitLabel(seconds: number): string {
   return hours < 24 ? `${hours} 小时` : `${Math.floor(hours / 24)} 天`;
 }
 
-// 进度条的含义是「这件事正在往前走」。终态作业的条停在执行中断的位置，
-// 排队中的作业根本还没开始——两者画出来都像在跑。只给真正在跑的作业留条，
-// 半途失败的作业改说一句话：停在哪里是信息，进度条不是。
+// 运行中显示进度条；中断状态仅显示已完成数量。
 function JobProgress({ job }: { job: JobSummary }) {
   const total = job.progress?.total ?? null;
   const current = job.progress?.current ?? 0;
@@ -76,17 +68,6 @@ function JobProgress({ job }: { job: JobSummary }) {
 function jobReason(job: JobSummary): string {
   return job.error?.message || job.error?.code || job.deliveryHoldReason
     || job.providerMessage || job.assetDeliveryReason || job.presentationReason || "";
-}
-
-function jobNextStep(job: JobSummary): string {
-  if (job.canSelectCandidate) return "选择资源";
-  if (job.canRetry) return job.deliveryHeld ? "恢复交付" : job.canResubmit ? "重新提交转存" : "重试";
-  if (job.canCancel) return "等待完成，也可以取消";
-  if (job.state === "waiting_resource") return "等待匹配到资源";
-  if (job.state === "waiting_retry") return "系统将自动重试";
-  if (job.state === "queued") return "等待执行";
-  if (job.state === "running") return "等待当前步骤完成";
-  return "无需处理";
 }
 
 export function JobsPage() {
@@ -232,7 +213,7 @@ export function JobsPage() {
             disabled: action.busy || !summary.data?.clearableFailedCount,
             onSelect: () => confirmation.ask({
               title: "清除失败记录",
-              message: `清除 ${summary.data?.clearableFailedCount || 0} 条失败记录？媒体任务仅从任务中心隐藏，订阅历史与重试能力保留；系统作业记录删除后不可重试。后续出现新变化的媒体任务会重新显示。`,
+              message: `清除 ${summary.data?.clearableFailedCount || 0} 条失败记录？媒体历史和重试保留；系统作业记录删除后不可重试。`,
               confirmLabel: "确认清除",
               onConfirm: clearFailed,
             }),
@@ -298,7 +279,7 @@ export function JobsPage() {
         ))}
         {confirmation.element}
         <ActionNotice feedback={action.feedback} />
-        {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty hint="切换分类查看其他任务；定时任务在「计划与维护」设置。">暂无任务</Empty> : (
+        {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty>暂无任务</Empty> : (
           <section className="job-list">
             {list.data.items.map((job) => (
               <article className="job-card" key={job.id}>
@@ -308,17 +289,17 @@ export function JobsPage() {
                   </button>
                   {taskSemanticsSummary(job) && <p className="muted">{taskSemanticsSummary(job)}</p>}
                   {jobReason(job) && <p className="job-failure">{jobReason(job)}</p>}
-                  <p className="job-next-step"><span>下一步</span>{jobNextStep(job)}</p>
+                  {job.state === "waiting_retry" && job.nextRunAt && <p className="job-next-step">重试时间：{dateTimeLabel(job.nextRunAt)}</p>}
                   <JobProgress job={job} />
                 </div>
                 <div className="job-actions">
                   {job.canRetry && <button className="primary" disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`)}><RefreshCw size={15} />{job.deliveryHeld ? "恢复交付" : "重试"}</button>}
                   {job.canCancel && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}><Pause size={15} />取消</button>}
-                  {job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job))}>查看订阅</button>}
+                  {job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job, { candidates: Boolean(job.canSelectCandidate) }))}>{job.canSelectCandidate ? "选择资源" : "查看订阅"}</button>}
                 </div>
                 <details className="job-card-details">
                   <summary>任务信息</summary>
-                  <p>{[job.functionLabel || "任务", pipelineStageLabel(job.stage), sourceLabel(job.source)].filter(Boolean).join(" · ")}</p>
+                  <p>{[...new Set([job.functionLabel || "任务", pipelineStageLabel(job.stage), sourceLabel(job.source)].filter(Boolean))].join(" · ")}</p>
                 </details>
               </article>
             ))}

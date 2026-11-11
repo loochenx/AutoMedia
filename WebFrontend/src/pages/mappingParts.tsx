@@ -257,7 +257,7 @@ export function mappingSummary(
   // 说的是某个条目算不出映射。数的是条目，不是底下那些季号对照——那是词典的内部
   // 结构，一个字都不该漏到这一行来。
   if ((data?.pendingSeasons?.length || 0) > 0) {
-    return { tone: "warning", text: "资源编号还没和 TMDB 对上" };
+    return { tone: "warning", text: "资源编号待匹配" };
   }
   const sources = new Set<number | null>();
   const appliedSources = new Set<number | null>();
@@ -268,7 +268,7 @@ export function mappingSummary(
   }
   const unresolved = [...sources].filter((owner) => !appliedSources.has(owner)).length;
   if (unresolved > 0) {
-    return { tone: "warning", text: `${unresolved} 个条目没能算出映射` };
+    return { tone: "warning", text: `${unresolved} 个条目待映射` };
   }
   // 本订阅和同族是两件不同的事，分开说：前者报一句依据，后者数几个条目借了它的
   // 编号。都数的是条目，不是底下拆出来的季号对照——那是词典的内部结构。

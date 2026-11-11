@@ -43,9 +43,9 @@ const presentationLabels: Record<string, string> = {
   pending: "待识别", waiting: "待识别", unidentified: "待识别",
   indexed: "已识别", identified: "已识别", recognized: "已识别", verified: "已识别",
   not_configured: "待配置", needs_configuration: "待配置",
-  reauth_required: "需重新认证", needs_reauth: "需重新认证",
-  binding_changed: "绑定已变更，待核对",
-  manual_review: "需人工核对", needs_review: "需人工核对", failed: "需人工核对", unknown: "需人工核对",
+  reauth_required: "需重登", needs_reauth: "需重登",
+  binding_changed: "绑定待核对",
+  manual_review: "待核对", needs_review: "待核对", failed: "待核对", unknown: "未核对",
 };
 
 type DeliverySummary = Pick<JobSummary,
@@ -54,9 +54,9 @@ type DeliverySummary = Pick<JobSummary,
 >;
 
 export function taskStateLabel(job: Pick<JobSummary, "state" | "kind" | "completionPolicy" | "assetDeliveryStatus" | "deliveryHeld">) {
-  if (job.deliveryHeld) return "交付已暂停";
+  if (job.deliveryHeld) return "交付暂停";
   if (job.completionPolicy === "asset_delivery_v1" && job.state === "completed") {
-    return job.assetDeliveryStatus === "delivered" ? "资产已交付" : "交付待核对";
+    return job.assetDeliveryStatus === "delivered" ? "已交付" : "交付待核对";
   }
   if (job.completionPolicy && !["asset_delivery_v1", "legacy_emby", "legacy_dual"].includes(job.completionPolicy) && job.state === "completed") return "策略待核对";
   if (job.kind === "media_pipeline" && ["completed", "adopted"].includes(job.state)) return "已入库";
@@ -66,13 +66,13 @@ export function taskStateLabel(job: Pick<JobSummary, "state" | "kind" | "complet
 /** 交付回执与播放端索引状态独立呈现。 */
 export function taskSemantics(job: DeliverySummary) {
   if (job.deliveryHeld) {
-    return { delivery: "交付已暂停", presentation: null, deliveryAt: undefined,
+    return { delivery: "交付暂停", presentation: null, deliveryAt: undefined,
       deliveryReason: job.deliveryHoldReason, presentationAt: undefined, presentationReason: undefined };
   }
   if (job.completionPolicy === "asset_delivery_v1") {
     const delivered = job.state === "completed" && job.assetDeliveryStatus === "delivered";
     const delivery = delivered
-      ? "资产已交付"
+      ? "已交付"
       : "交付待核对";
     const presentation = presentationLabels[job.presentationStatus || ""] || "状态待核对";
     return { delivery, presentation, deliveryAt: job.assetDeliveredAt, deliveryReason: job.assetDeliveryReason,
@@ -87,7 +87,10 @@ export function taskSemantics(job: DeliverySummary) {
 
 export function taskSemanticsSummary(job: DeliverySummary) {
   const semantics = taskSemantics(job);
-  return semantics ? [semantics.delivery, semantics.presentation].filter(Boolean).join(" · ") : "";
+  if (!semantics) return "";
+  const label = taskStateLabel({ ...job, kind: "media_pipeline" });
+  return [semantics.delivery !== label ? semantics.delivery : null,
+    semantics.presentation ? `播放端${semantics.presentation}` : null].filter(Boolean).join(" · ");
 }
 
 export function PipelineSteps({ current, completionPolicy, assetDeliveryStatus }: {
@@ -101,7 +104,7 @@ export function PipelineSteps({ current, completionPolicy, assetDeliveryStatus }
     if (finished || position < index) return "done";
     return position === index ? "current" : "";
   };
-  const finalLabel = completionPolicy === "asset_delivery_v1" ? current === "completed" && !assetDelivered ? "交付待核对" : "资产交付"
+  const finalLabel = completionPolicy === "asset_delivery_v1" ? current === "completed" && !assetDelivered ? "交付待核对" : "交付"
     : completionPolicy && !["legacy_emby", "legacy_dual"].includes(completionPolicy) ? "策略待核对"
       : "历史入库";
   return <ol className="stepper">{phases.map((phase, position) => <li className={stepClass(position)} key={phase.stage}>{phase.stage === "delivery" ? finalLabel : pipelineStageLabel(phase.stage)}</li>)}</ol>;

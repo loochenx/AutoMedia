@@ -51,7 +51,7 @@ it("显示五组件、控制器交接和分项结果，阻止重复更新", asyn
     ...base.components,
     ...["mediaauto", "drivemby-size-relay", "update-controller", "drivemby-agent"].map(id => ({ id, name: id, currentVersion: "old", latestVersion: "new", source: "private release", canUpdate: true, updateAvailable: true })),
   ], run: { id: "10000000-0000-0000-0000-000000000001", phase: "handing_over", services: ["mediaauto", "drivemby-size-relay", "update-controller"], startedAt: base.checkedAt, message: "等待新实例接管", steps: [{ service: "mediaauto", state: "succeeded" }, { service: "update-controller", state: "running" }] } });
-  expect(await screen.findByRole("heading", { name: "交接更新控制器" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "交接控制器" })).toBeInTheDocument();
   expect(screen.getByText("更新控制器：执行中")).toBeInTheDocument();
   expect(screen.getByText("MediaAuto：已完成")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
@@ -71,8 +71,8 @@ it("展示正式版本号，不展示旧提交哈希或镜像摘要", async () =
     { ...base.components[0], id: "drivemby-agent", currentVersion: commit, latestVersion: digest },
   ] });
   expect(await screen.findByText("自建套件：v4.0.1 · 最新：v4.0.2")).toBeInTheDocument();
-  expect(screen.getByText("当前：v4.0.1 · 最新：v4.0.2")).toBeInTheDocument();
-  expect(screen.getByText("当前：未标注版本 · 最新：未标注版本")).toBeInTheDocument();
+  expect(screen.getByText("v4.0.1 → v4.0.2")).toBeInTheDocument();
+  expect(screen.getByText("未知版本")).toBeInTheDocument();
   expect(document.body.textContent).not.toContain(commit);
   expect(document.body.textContent).not.toContain(digest);
   expect(document.body.textContent).not.toContain("ghcr.io");
@@ -83,7 +83,19 @@ it("官方组件显示真实程序版本或滚动构建日期，不伪造版本�
     { ...base.components[0], id: "drivemby-agent", name: "Drivemby Agent", currentVersion: "v0.3.5", latestVersion: "v0.3.5" },
     { ...base.components[0], id: "pansou", name: "PanSou", currentVersion: "Tag latest · 构建 2026-10-08", latestVersion: "Tag latest · 构建 2026-10-10" },
   ] });
-  expect(await screen.findByText("当前：v0.3.5 · 最新：v0.3.5")).toBeInTheDocument();
-  expect(screen.getByText("当前：Tag latest · 构建 2026-10-08 · 最新：Tag latest · 构建 2026-10-10")).toBeInTheDocument();
-  expect(screen.queryByText(/未标注版本/)).toBeNull();
+  expect(await screen.findByText("v0.3.5")).toBeInTheDocument();
+  expect(screen.getAllByText("v0.3.5")).toHaveLength(1);
+  expect(screen.getByText("Tag latest · 构建 2026-10-08 → Tag latest · 构建 2026-10-10")).toBeInTheDocument();
+  expect(screen.queryByText(/未知版本/)).toBeNull();
+});
+
+it("未知版本或不可更新时不显示最新", async () => {
+  mount({ ...base, components: [
+    { ...base.components[0], currentVersion: "a".repeat(40), latestVersion: "b".repeat(40), updateAvailable: false },
+    { ...base.components[0], id: "drivemby-agent", currentVersion: "v0.3.5", latestVersion: "v0.3.5", updateAvailable: false, canUpdate: false },
+  ] });
+  expect(await screen.findByText("待检查")).toHaveClass("status-warning");
+  expect(screen.getByText("不可更新")).toHaveClass("status-warning");
+  expect(screen.queryByText("最新")).toBeNull();
+  expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
 });

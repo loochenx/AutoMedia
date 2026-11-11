@@ -213,7 +213,7 @@ export function SubscriptionDetailPage() {
       disabled: action.busy,
       onSelect: () => confirmation.ask({
         title: "重跑整条订阅",
-        message: "将清除当前订阅的历史任务和记录，再核对媒体库存并刷新资源；不影响其他订阅、媒体库和资源库。",
+        message: "清理本订阅历史并重新执行；保留媒体、资源和交付凭据。",
         confirmLabel: "重跑",
         onConfirm: () => void action.run(async () => {
           const result = await post(`/api/v1/subscriptions/${subscriptionId}/restart`);
@@ -241,7 +241,7 @@ export function SubscriptionDetailPage() {
       overflow: true,
       onSelect: () => confirmation.ask({
         title: "归档订阅",
-        message: "归档将停止新任务，历史保留。",
+        message: "停止新任务，保留历史。",
         confirmLabel: "归档",
         onConfirm: () => void action.run(async () => {
           const result = await api(`/api/v1/subscriptions/${subscriptionId}`, { method: "DELETE" });
@@ -401,7 +401,7 @@ export function SubscriptionDetailPage() {
             subscriptionId={subscriptionId}
             onClose={() => {
               finishPack();
-              action.report({ tone: "success", message: "已排入转存，进度在任务中心" });
+              action.report({ tone: "success", message: "已排队转存" });
             }}
             onDone={refresh}
           />
@@ -415,7 +415,7 @@ export function SubscriptionDetailPage() {
             onDone={refresh}
             onConfirmed={(adopted) => {
               closeCandidates();
-              action.report({ tone: "success", message: adopted ? "已核验已有文件，任务已收编" : "已指认文件，正在整理入库" });
+              action.report({ tone: "success", message: adopted ? "已核验并收编" : "文件已确认，整理中" });
             }}
           />
         </Dialog>
@@ -521,7 +521,7 @@ function EpisodeSection({
       </FilterBar>
       <div ref={gridRef}>
         {!visible.length ? (
-          <Empty hint="换一档看看，或者用「全部」看这一部的完整分集表。">
+          <Empty hint="可切换筛选或查看全部。">
             {BUCKET_EMPTY[bucket] || "还没有分集记录"}
           </Empty>
         ) : seasons.length < 2 ? grid(visible) : seasons.map((season) => {
@@ -676,7 +676,7 @@ function TransferFilePicker({
     </section>;
   }
   if (!rows.length) {
-    return <Empty hint={recovery?.reason || "重试会换个源再找一次。"}>这次转存没有收到视频文件</Empty>;
+    return <Empty hint={recovery?.reason || "请核对原结果或换源。"}>未收到视频文件</Empty>;
   }
   return (
     <section className="candidate-section">
@@ -739,7 +739,7 @@ function SubscriptionCandidates({
         <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/refresh`); await candidates.refetch(); await onDone(); return result; }, "候选已刷新")}><RefreshCw size={15} />从资源库刷新</button>
         {hasCheckable && <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测链接有效性</button>}
       </div>
-      {!candidates.data?.length ? <Empty hint="还没有检索到可用资源，可以手动触发一次检索。">暂无候选资源</Empty> : candidates.data.map((item) => (
+      {!candidates.data?.length ? <Empty hint="可重新检索或添加来源。">暂无候选资源</Empty> : candidates.data.map((item) => (
         <CandidateCard
           key={item.id}
           item={item}

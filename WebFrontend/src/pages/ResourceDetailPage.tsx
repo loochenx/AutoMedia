@@ -147,7 +147,7 @@ export function ResourceDetailPage() {
         {activeTab === "history" && (
           <section className="resource-tab-panel">
             {!events.length ? (
-              <Empty hint="每次校验分享链接是否仍然有效，都会在这里留下一条记录。">暂无验证记录</Empty>
+              <Empty>暂无验证记录</Empty>
             ) : (
               <ol className="timeline">
                 {events.map((event) => (
@@ -277,7 +277,7 @@ function ClassificationPanel(props: {
             </label>
           </div>
           <label>覆盖集数<input value={props.episodes} onChange={(event) => props.setEpisodes(event.target.value)} placeholder="例如 1-12,15" /></label>
-          <p className="form-hint">保存前请确认季度和覆盖集数，避免资源关联到错误分集。</p>
+          <p className="form-hint">请核对季号与覆盖集数。</p>
           <div className="button-row"><button className="quiet" onClick={() => props.setEditing(false)}>取消</button><button disabled={props.busy || !props.mediaId} onClick={props.onBind}>确认归类</button></div>
         </div>
       )}

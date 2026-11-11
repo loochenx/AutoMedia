@@ -13,7 +13,7 @@ from app.application.subscriptions import (
     SubscriptionNotFound, SubscriptionValidationError,
 )
 from app.contracts.subscriptions import SubscriptionCommand
-from app.contracts.task_status import can_select_task_candidate
+from app.contracts.task_status import can_select_task_candidate, task_failure_message
 from app.contracts.api_responses import SubscriptionListItem, SubscriptionDetail
 from app.contracts.episodes import AirState, schedule_state
 from app.services.episode_eligibility import PRE_TRANSFER
@@ -67,7 +67,7 @@ def _task_episode_fields(services: Any, task: Dict[str, Any]) -> Dict[str, Any]:
     if task.get("failure_code") or task.get("failure_detail"):
         failure = {
             "code": task.get("failure_code"),
-            "message": redact_sensitive(str(task.get("failure_detail") or ""))[:500],
+            "message": task_failure_message(task.get("failure_code"), redact_sensitive(str(task.get("failure_detail") or ""))[:500]),
         }
     return {
         "taskId": task["id"],

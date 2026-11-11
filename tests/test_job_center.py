@@ -744,6 +744,31 @@ def test_media_pipeline_is_adapted_without_copying(tmp_path):
     assert read.detail(item["id"])["canSelectCandidate"] is False
 
 
+def test_compact_failure_projection_keeps_raw_task_and_events(tmp_path):
+    connection = database(tmp_path)
+    subscription = {
+        "id": "sub-compact-failure", "title": "文案测试", "tmdb_id": 10006,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
+        "category": "剧集",
+    }
+    SubscriptionRepo(connection).add(subscription)
+    pipeline = PipelineStore(connection)
+    task, _ = pipeline.create_task(subscription, 1, 8)
+    pipeline.transition(task["id"], TaskState.SEARCHING, "search", "检索")
+    reason = "转存完成后，未找到与本任务季集明确匹配的视频文件：S01E08，请核对分享包。"
+    pipeline.fail(task["id"], "transfer", "file_not_matched", reason, True, TaskState.PENDING_SEARCH)
+    read = JobReadModel(connection, JobStore(connection), tasks=pipeline)
+
+    detail = read.detail(f"media:{task['id']}")
+    listed = read.list(module="media")["items"][0]
+    assert listed["error"] == detail["error"] == {
+        "code": "file_not_matched", "message": "未匹配到本集视频，请核对文件或换源。",
+    }
+    assert pipeline.get_task(task["id"])["failure_detail"] == reason
+    assert pipeline.events(task["id"])[-1]["detail"] == reason
+    connection.close()
+
+
 def test_held_delivery_renders_as_recoverable_attention(tmp_path):
     connection = database(tmp_path)
     subscription = {
@@ -765,7 +790,7 @@ def test_held_delivery_renders_as_recoverable_attention(tmp_path):
     item = read.detail(f"media:{task['id']}")
 
     assert item["state"] == "waiting_user"
-    assert item["stateLabel"] == "交付已暂停"
+    assert item["stateLabel"] == "交付暂停"
     assert item["canRetry"] is True
     assert item["canCancel"] is False
     assert item["deliveryHeld"] is True
@@ -851,7 +876,7 @@ def test_unknown_policy_hold_hides_candidate_selection_and_machine_code(tmp_path
     assert item["canSelectCandidate"] is False
     assert item["error"] == {
         "code": "delivery_configuration_changed",
-        "message": "交付配置已变化，请核对后恢复",
+        "message": "交付配置已变，待核对",
     }
 
 

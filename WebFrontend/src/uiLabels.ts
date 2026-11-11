@@ -1,26 +1,25 @@
 export const stateLabels: Record<string, string> = {
   queued: "排队中",
   running: "执行中",
-  waiting_user: "等待人工",
+  waiting_user: "待处理",
   waiting_resource: "等待资源",
-  waiting_retry: "等待重试",
+  waiting_retry: "待重试",
   succeeded: "成功",
   completed: "已完成",
-  // 收编的任务也是入库了，界面上跟自己跑完的不作区分。
   adopted: "已完成",
   failed: "失败",
   cancelled: "已取消",
 };
 
 export const pipelineStageLabels: Record<string, string> = {
-  asset_register: "登记媒体目录",
-  asset_scan: "扫描本地资产",
-  asset_publish: "发布资产索引",
+  asset_register: "目录登记",
+  asset_scan: "资产扫描",
+  asset_publish: "索引更新",
   search: "检索",
   transfer: "转存",
   organize: "整理",
   strm: "生成 STRM",
-  delivery: "资产交付",
+  delivery: "交付",
   pending_search: "待检索",
   searching: "检索中",
   waiting_resource: "等待资源",
@@ -31,8 +30,8 @@ export const pipelineStageLabels: Record<string, string> = {
   organizing: "整理中",
   pending_strm: "待生成 STRM",
   generating_strm: "生成 STRM",
-  pending_delivery: "待 资产交付",
-  awaiting_delivery: "确认 资产交付",
+  pending_delivery: "待交付",
+  awaiting_delivery: "待确认",
   completed: "已入库",
   adopted: "已入库",
   queued: "排队中",
@@ -47,7 +46,7 @@ export const pipelineStageLabels: Record<string, string> = {
 
 export const episodeStatusLabels: Record<string, string> = {
   not_aired: "待播出",
-  air_date_unknown: "播出日期待确认",
+  air_date_unknown: "排期待确认",
   not_in_library: "未入库",
   pending_search: "待检索",
   searching: "检索中",
@@ -59,48 +58,47 @@ export const episodeStatusLabels: Record<string, string> = {
   organizing: "整理中",
   pending_strm: "待生成 STRM",
   generating_strm: "生成 STRM",
-  pending_delivery: "待 资产交付",
-  awaiting_delivery: "确认 资产交付",
+  pending_delivery: "待交付",
+  awaiting_delivery: "待确认",
   completed: "已入库",
   adopted: "已入库",
   failed: "失败",
   cancelled: "已取消",
 };
 
-// 手动补集的预览表：每一行说的是「这一集在这个包里是什么处境」。
 export const packRowStatusLabels: Record<string, string> = {
-  matched: "已对上",
+  matched: "已匹配",
   season_unknown: "季号不明",
   merged: "多集合并",
-  missing: "包里没有",
+  missing: "未找到",
 };
 
 export const linkStateLabels: Record<string, string> = {
   ok: "可用",
   unchecked: "待检测",
   bad: "临时失效",
-  locked: "需要访问码",
-  uncertain: "状态不确定",
-  unsupported: "格式不支持",
+  locked: "缺访问码",
+  uncertain: "待核对",
+  unsupported: "不支持",
   suspected_invalid: "疑似失效",
   permanent_invalid: "永久失效",
-  no_active_source: "无有效来源",
+  no_active_source: "无可用源",
   not_applicable: "无需检测",
 };
 
 export const transferStateLabels: Record<string, string> = {
   submitted: "提交成功",
-  waiting_confirmation: "等待 115 确认",
+  waiting_confirmation: "待 115 确认",
   discovered: "已发现文件",
   completed: "转存完成",
   failed: "转存失败",
   timed_out: "转存超时",
-  reconciling: "核验转存结果",
-  duplicate_unresolved: "已提示转存过，未找到文件",
-  superseded: "已由新转存替代",
-  already_received: "115 已提示转存过",
-  provider_completed: "115 已完成，等待目录文件",
-  pending: "等待转存",
+  reconciling: "结果核对",
+  duplicate_unresolved: "提示重复，文件未确认",
+  superseded: "已替代",
+  already_received: "提示已转存",
+  provider_completed: "已完成，待查文件",
+  pending: "待转存",
   submitting: "提交转存",
   transferring: "转存中",
 };
@@ -109,10 +107,10 @@ export const providerStateLabels: Record<string, string> = {
   pending: "处理中",
   completed: "已完成",
   failed: "失败",
-  not_found: "暂未找到记录",
-  unknown: "等待确认",
-  duplicate: "结果待确认，正在核验",
-  already_received: "已提示转存过，正在核验",
+  not_found: "未找到记录",
+  unknown: "待确认",
+  duplicate: "核对中",
+  already_received: "重复待核对",
   processing: "处理中",
   queued: "排队中",
 };
@@ -125,11 +123,7 @@ export const sourceLabels: Record<string, string> = {
   migration: "迁移",
 };
 
-// 可触发作业的显示名与一句话说明。后端 app/job_center/operations.py 里的
-// 目录表定义「有哪些作业」，这里定义「它们在界面上叫什么」——两边的 id
-// 必须一一对应，tests/test_frontend_security.py 守着这条。
-// 「计划与维护」分三段，问的是「这件事动的是什么」：先把三边对上，再补料，
-// 最后才是会真的改文件的那些。危险动作排在最后一段不是巧合。
+// Operation ID 与后端目录保持一致。
 export const operationGroupLabels: Record<string, { name: string; hint: string }> = {
   media: { name: "媒体库", hint: "核对本地库存与订阅缺集。" },
   resources: { name: "资源", hint: "补充检索候选资源。" },
@@ -139,39 +133,39 @@ export const operationGroupLabels: Record<string, { name: string; hint: string }
 export const operationLabels: Record<string, { name: string; hint: string }> = {
   "subscription.reconcile": {
     name: "订阅缺集核对",
-    hint: "比对订阅、TMDB 与媒体库，将缺集排入检索。",
+    hint: "核对库存，检索缺集。",
   },
   "resource.refresh": {
     name: "订阅资源刷新",
-    hint: "按预算查询 PanSou，补充候选资源。",
+    hint: "从 PanSou 补充候选。",
   },
   "temp.organize.preview": {
     name: "整理 115 临时目录（预演）",
-    hint: "列出将搬移、删除和跳过的文件，不改文件。",
+    hint: "预览整理结果，不改文件。",
   },
   "temp.organize": {
     name: "整理 115 临时目录",
-    hint: "比对残留与库中同集；需淘汰的版本进入 115 回收站，并清理杂项和空目录。",
+    hint: "淘汰版本移入 115 回收站；清理对应 STRM/NFO、杂项和空目录。",
   },
   "strm.rebuild": {
     name: "重建 STRM",
-    hint: "按任务记录重写已有 .strm 地址，不新增文件。",
+    hint: "按任务记录更新已有 STRM 地址。",
   },
   "strm.generate.preview": {
     name: "全量生成 STRM（预览）",
-    hint: "比对 115 媒体目录与本地，仅报告差异，不写盘。",
+    hint: "对比 115 目录，不写文件。",
   },
   "strm.generate.apply": {
     name: "全量生成 STRM（写入）",
-    hint: "补齐缺失 .strm 并修正过期地址；不改其他工具写入的文件。",
+    hint: "补齐缺失 STRM 并更新地址，保留其他工具的文件。",
   },
   "metadata.rebuild": {
     name: "重建元数据",
-    hint: "补齐媒体目录缺失的 NFO 或海报。",
+    hint: "补齐缺失 NFO 与海报。",
   },
   "metadata.force": {
     name: "强制重刮元数据",
-    hint: "覆盖所有媒体目录已有的 NFO 与海报。",
+    hint: "覆盖现有 NFO 与海报。",
   },
   "telegram.index.recent": {
     name: "索引最近消息",
@@ -179,11 +173,11 @@ export const operationLabels: Record<string, { name: string; hint: string }> = {
   },
   "telegram.accesscode.backfill": {
     name: "访问码回填",
-    hint: "读取缺访问码的资源来源并回填。",
+    hint: "补全缺失访问码。",
   },
   "telegram.accesscode.reconcile": {
     name: "访问码对账",
-    hint: "复核多网盘来源的访问码并纠错。",
+    hint: "核对多网盘访问码。",
   },
 };
 
@@ -199,9 +193,9 @@ export const validationResultLabels: Record<string, string> = {
   completed: "检测完成",
   ok: "链接可用",
   bad: "链接失效",
-  locked: "需要访问码",
-  uncertain: "状态不确定",
-  unsupported: "格式不支持",
+  locked: "缺访问码",
+  uncertain: "待核对",
+  unsupported: "不支持",
   restored: "已恢复",
   share_expired: "分享已过期",
   share_cancelled: "分享已取消",
@@ -216,7 +210,7 @@ export const validationResultLabels: Record<string, string> = {
 };
 
 export function stateLabel(value?: string | null): string {
-  return (value && stateLabels[value]) || value || "未知状态";
+  return (value && stateLabels[value]) || value || "未知";
 }
 
 export function pipelineStageLabel(value?: string | null): string {
@@ -224,10 +218,10 @@ export function pipelineStageLabel(value?: string | null): string {
 }
 
 export function episodeStatusLabel(value?: string | null): string {
-  return (value && episodeStatusLabels[value]) || "状态未知";
+  return (value && episodeStatusLabels[value]) || "未知";
 }
 
-/** 这一集的别名：资源里写的另一套编号。没有就什么都不写——「无」也是一句要读的话。 */
+/** 资源使用的另一套编号。 */
 export function episodeAliasLabel(
   aliases?: { season: number; episode: number }[] | null,
 ): string {
@@ -240,7 +234,7 @@ export function episodeAliasLabel(
 }
 
 export function packRowStatusLabel(value?: string | null): string {
-  return (value && packRowStatusLabels[value]) || "状态未知";
+  return (value && packRowStatusLabels[value]) || "未知";
 }
 
 export function fileSizeLabel(bytes?: number | null): string {
@@ -256,15 +250,15 @@ export function fileSizeLabel(bytes?: number | null): string {
 }
 
 export function linkStateLabel(value?: string | null): string {
-  return (value && linkStateLabels[value]) || "状态未知";
+  return (value && linkStateLabels[value]) || "未知";
 }
 
 export function transferStateLabel(value?: string | null): string {
-  return (value && transferStateLabels[value]) || "等待确认";
+  return (value && transferStateLabels[value]) || "待确认";
 }
 
 export function providerStateLabel(value?: string | null): string {
-  return (value && providerStateLabels[value]) || "等待确认";
+  return (value && providerStateLabels[value]) || "待确认";
 }
 
 export function operationName(id: string): string {
@@ -320,10 +314,7 @@ export function operationHint(id: string): string {
 
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
-/**
- * Cron 表达式给人看。只翻译我们自己排得出来的那几种式子——「每天 04:40」
- * 「每 30 分钟」——别的原样显示：猜错一个周期比不翻译更糟。
- */
+/** 只翻译支持的 Cron 格式，其余原样显示。 */
 export function cronLabel(value?: string | null): string {
   if (!value) return "未设定";
   const parts = value.trim().split(/\s+/);
@@ -355,9 +346,7 @@ export function sourceLabel(value?: string | null): string {
   return sourceLabels[value] || value;
 }
 
-// 一条链接是什么，和系统拿它做什么，是两句话：这里说前者（115 分享 / 电驴 /
-// 磁力），resourceParts 的 transferLabel 说后者（转存 / 115 离线下载）。贴进
-// 一段消息的时候要先认出手里是什么，才谈得上它会被怎么处理。
+// 链接类型与转存方式分别展示。
 const LINK_KIND_LABELS: Record<string, string> = {
   share: "115 分享",
   ed2k: "电驴",
@@ -383,7 +372,6 @@ export function dateTimeLabel(value?: string | null): string {
   return Number.isNaN(date.valueOf()) ? value : date.toLocaleString("zh-CN");
 }
 
-/** 「23 分钟后」比一串年月日时分好读——要回答的是「还有多久」。 */
 export function countdownLabel(value?: string | null): string {
   if (!value) return "—";
   const target = new Date(value).valueOf();
@@ -406,16 +394,14 @@ export function tmdbHostLabel(value?: string | null): string {
   return TMDB_HOST_LABELS[value] || `${value}（自定义）`;
 }
 
-// 候选列表本该由后端给，但后端比前端旧一个版本时它是 undefined——那时下拉不能
-// 变成一个空框，更不能把正在用的地址从列表里漏掉，否则看上去像没配。
+// 兼容旧后端，并保留当前自定义地址。
 export function tmdbHostOptions(choices?: string[] | null, current?: string | null): string[] {
   const options = choices?.length ? [...choices] : Object.keys(TMDB_HOST_LABELS);
   if (current && !options.includes(current)) options.push(current);
   return options;
 }
 
-// 孤儿 STRM 的三种成因。删不删由用户决定，所以文案要说清「凭什么这么判断」，
-// 而不只是给个分类名。
+// 删除确认需要保留具体判断依据。
 const STRM_ORPHAN_REASONS: Record<string, string> = {
   relocated: "云端文件已换名字",
   missing_cloud_file: "云端已无此文件",
@@ -429,9 +415,9 @@ export function strmOrphanReasonLabel(value?: string | null): string {
 
 const UPDATE_PHASE_LABELS: Record<string, string> = {
   idle: "尚未更新", queued: "已排队", checking: "检查版本", pulling: "下载更新",
-  waiting_idle: "等待当前任务完成", backing_up: "准备更新", validating: "验证更新",
-  updating: "更新服务", restarting: "启动服务", handing_over: "交接更新控制器", recovering: "恢复服务", cleaning: "清理临时文件",
-  succeeded: "更新完成", failed: "更新失败",
+  waiting_idle: "等待任务结束", backing_up: "准备更新", validating: "验证更新",
+  updating: "更新服务", restarting: "启动服务", handing_over: "交接控制器", recovering: "恢复服务", cleaning: "清理临时文件",
+  succeeded: "已完成", failed: "更新失败",
 };
 
 export function updatePhaseLabel(value: string): string {
@@ -442,12 +428,12 @@ export function updateComponentLabel(value: string): string {
 }
 
 export function updateStepLabel(value: string): string {
-  return ({ pending: "待执行", running: "执行中", succeeded: "已完成", failed: "失败", recovered: "已恢复原版本", skipped: "已跳过" } as Record<string, string>)[value] || value;
+  return ({ pending: "待执行", running: "执行中", succeeded: "已完成", failed: "失败", recovered: "已恢复", skipped: "已跳过" } as Record<string, string>)[value] || value;
 }
 
 export function updateVersionLabel(value?: string | null): string {
   const version = value?.match(/^v?((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))$/);
   if (value?.match(/^滚动构建 \d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/)) return value;
   if (value?.match(/^Tag (?:latest|main|master|stable|edge|nightly|dev|beta|alpha|rc|release)(?: · 构建 \d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))?$/)) return value;
-  return version ? `v${version[1]}` : "未标注版本";
+  return version ? `v${version[1]}` : "未知版本";
 }

@@ -69,7 +69,7 @@ describe("运行设置分组", () => {
 
   it("检索和整理是两件事，各占一张卡", async () => {
     renderTab("resources");
-    const search = (await screen.findByText("自动检索")).closest("section");
+    const search = (await screen.findByText("PanSou 检索")).closest("section");
     const organize = screen.getByText("整理入库").closest("section");
 
     expect(search?.textContent).toContain("资源预热范围");

@@ -214,7 +214,7 @@ describe("订阅详情的分集定位", () => {
     expect(await screen.findByText("一念永恒.S03E02.mkv")).toBeInTheDocument();
 
     fireEvent.click(screen.getAllByRole("button", { name: "就是这个" })[0]);
-    await screen.findByText("已指认文件，正在整理入库");
+    await screen.findByText("文件已确认，整理中");
     const confirmed = fetchMock.mock.calls.find(([input]) => String(input).includes("/confirm-file"));
     expect(confirmed?.[0]).toContain("/api/v1/tasks/task-9/confirm-file");
     expect(JSON.parse(String(confirmed?.[1]?.body))).toEqual({ fileId: "f2", taskVersion: "task-v1", transferVersion: "transfer-v1" });
@@ -233,7 +233,7 @@ describe("订阅详情的分集定位", () => {
     renderPage("/subscriptions/sub-1");
     fireEvent.click(await screen.findByRole("button", { name: "指认文件" }));
     fireEvent.click(await screen.findByRole("button", { name: "核验并收编已有文件" }));
-    await screen.findByText("已核验已有文件，任务已收编");
+    await screen.findByText("已核验并收编");
     const adopted = fetchMock.mock.calls.find(([input]) => String(input).includes("/adopt-existing"));
     expect(JSON.parse(String(adopted?.[1]?.body))).toEqual({fileId: "original-file", taskVersion: "task-v1", transferVersion: "transfer-v1", assetId: "asset-original", assetVersionId: "version-original"});
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/confirm-file"))).toBe(false);
@@ -680,7 +680,7 @@ describe("订阅详情的分集定位", () => {
     vi.stubGlobal("fetch", overview([pending]));
     const { container } = renderPage("/subscriptions/sub-1");
     // 数的是条目，不是它底下拆出来的季号对照——那是词典的内部结构。
-    expect(await screen.findByText("1 个条目没能算出映射")).toHaveClass("status-warning");
+    expect(await screen.findByText("1 个条目待映射")).toHaveClass("status-warning");
     // 正文里不再有这两块，它们整个搬进了弹窗。
     expect(container.querySelector(".mapping-entry")).toBeNull();
 
@@ -692,7 +692,7 @@ describe("订阅详情的分集定位", () => {
     ]));
     renderPage("/subscriptions/sub-1");
     expect(await screen.findByText("别名：TMDB 剧集组「分季（Seasons）」")).toBeInTheDocument();
-    expect(screen.queryByText("1 个条目没能算出映射")).toBeNull();
+    expect(screen.queryByText("1 个条目待映射")).toBeNull();
   });
 
   it("有翻不动的资源编号时，详情那一行先说这件事", async () => {
@@ -727,7 +727,7 @@ describe("订阅详情的分集定位", () => {
 
     renderPage("/subscriptions/sub-1");
     // 季号是资源方写的那一套编号；有几个翻不动是词典内部的账，不摆到这一行上。
-    expect(await screen.findByText("资源编号还没和 TMDB 对上")).toHaveClass("status-warning");
+    expect(await screen.findByText("资源编号待匹配")).toHaveClass("status-warning");
     expect(screen.queryByText("1 个条目算出了映射，等应用")).toBeNull();
 
     await openMapping();
@@ -820,7 +820,7 @@ it("排期、处理状态和库存分别显示，未知排期不显示为等待�
     renderPage("/subscriptions/sub-1?ep=all");
     expect(await screen.findByText("S01E100")).toBeInTheDocument();
     expect(screen.getByText("待播出")).toBeInTheDocument();
-    expect(screen.getByText("播出日期待确认")).toBeInTheDocument();
+    expect(screen.getByText("排期待确认")).toBeInTheDocument();
     expect(screen.getByText("计划播出：2099-01-01")).toBeInTheDocument();
     expect(screen.queryByText("S02E100")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "重新匹配" })).not.toBeInTheDocument();

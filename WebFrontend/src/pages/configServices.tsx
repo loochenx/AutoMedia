@@ -30,7 +30,7 @@ function indexStateLabel(value?: string) {
     pending: "排队中",
     queued: "排队继续",
     running: "读取中",
-    waiting_retry: "等待重试",
+    waiting_retry: "待重试",
     completed: "已完成",
     cancelled: "已替代",
   } as Record<string, string>)[value || ""] || "索引中";
@@ -307,7 +307,7 @@ export function Drives() {
       </div>
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
-      {drives.error ? <ErrorState error={drives.error} /> : !drives.data?.length ? <Empty hint="用 115 扫码登录添加一个云盘，转存与 STRM 都依赖它。">暂无网盘</Empty> : (
+      {drives.error ? <ErrorState error={drives.error} /> : !drives.data?.length ? <Empty hint="扫码登录 115 后添加云盘。">暂无网盘</Empty> : (
         <div className="list">
           {drives.data.map((drive) => {
             const state = risk.data?.find((item) => item.driveId === drive.id);
@@ -413,7 +413,7 @@ export function Pansou() {
           {settings.data?.pansouTokenConfigured && (
             <button type="button" className="danger" disabled={action.busy} onClick={() => confirmation.ask({
               title: "清除 PanSou Token",
-              message: "清除后检索会以匿名身份访问 PanSou，需要鉴权的实例将不再可用。",
+              message: "清除后改为匿名访问，需鉴权的 PanSou 将不可用。",
               confirmLabel: "清除 Token",
               onConfirm: () => void action.run(async () => {
                 const result = await patch("/api/v1/settings", { clearPansouToken: true });
@@ -464,7 +464,7 @@ export function TelegramAccount() {
         </div>
         {account.isLoading ? <Loading /> : account.error ? <ErrorState error={account.error} /> : authorized ? (
           <div className="detail-stack">
-            <p className="form-hint">仅读取频道资源链接，不发送消息；频道在「资源频道」管理。</p>
+            <p className="form-hint">仅读频道链接，不发送消息；频道在「资源频道」管理。</p>
             <div className="button-row">
               <button className="danger" disabled={action.busy} onClick={() => void action.run(async () => {
                 const result = await post("/api/v1/telegram/auth/logout");
@@ -553,7 +553,7 @@ export function TelegramChannels() {
         {!authorized ? (
           <Empty hint={<>先在 <Link to="/config?tab=telegram">Telegram 账号</Link> 扫码登录。</>}>请先登录</Empty>
         ) : !channels.data?.length ? (
-          <Empty hint="添加频道后，系统会索引里面的分享链接，作为检索资源的补充来源。">还没有频道</Empty>
+          <Empty hint="添加频道以索引分享链接。">还没有频道</Empty>
         ) : (
           <div className="list">
             {channels.data.map((channel) => {
@@ -633,10 +633,8 @@ export function TelegramChannels() {
                 <span className="muted">复核 {countLabel(accessCodeReconcile.data?.processed)}/{countLabel(accessCodeReconcile.data?.messageCount)} · 修正 {countLabel(accessCodeReconcile.data?.corrected)} · 待确认 {countLabel(accessCodeReconcile.data?.review)}</span>
               </div>
             </div>
-            <p className="form-hint">这三件事在<Link to="/maintenance">计划与维护</Link>里触发。</p>
-            {/* 这四个数是解析器的自检，不驱动任何操作，所以默认收起来。摊开摆成
-                一排四格的问题是：正文、实体、按钮是去重之前的计数，同一条链接
-                可能三处都算一次，加起来会大于链接总数——并排放着，人一定会去加。 */}
+            <p className="form-hint">在<Link to="/maintenance">计划与维护</Link>执行。</p>
+            {/* 来源计数有重叠，诊断信息默认收起。 */}
             {diagnostics?.jobId && (
               <details className="index-diagnostics">
                 <summary>解析诊断</summary>
@@ -646,7 +644,7 @@ export function TelegramChannels() {
                   <div><dt>按钮命中</dt><dd>{countLabel(diagnostics.buttonLinkCount)}</dd></div>
                   <div><dt>未解析 115 引用</dt><dd>{countLabel(diagnostics.unresolved115Count)}</dd></div>
                 </dl>
-                <p className="form-hint">同一链接可计入多个来源，合计可能超过总数；未解析项为无法提取分享链接的 115 地址。</p>
+                <p className="form-hint">来源可重复计数；未解析项为未提取到分享的 115 地址。</p>
               </details>
             )}
           </div>
@@ -766,7 +764,7 @@ function DriveForm({ onDone }: { onDone: () => void }) {
             {qrApps.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
-        <p className="form-hint">扫码期间请保持页面打开。相同登录端重复登录可能使旧会话失效。</p>
+        <p className="form-hint">扫码时保持页面打开；同端登录可能使旧会话失效。</p>
         <button type="button" disabled={action.busy || Boolean(qr)} onClick={start}><QrCode size={16} />扫码登录</button>
         {qrUrl && (
           <div className="qr-login">
@@ -801,7 +799,7 @@ function TransferTestForm({ drive }: { drive: Drive }) {
     >
       <label>分享 / ed2k / magnet 链接<input value={shareUrl} onChange={(event) => setShareUrl(event.target.value)} placeholder="https://115.com/s/… 、ed2k://… 或 magnet:?…" /></label>
       <label>目标目录 ID<input inputMode="numeric" value={targetCid} onChange={(event) => setTargetCid(event.target.value)} placeholder="115 中已存在的目录 ID" /></label>
-      <p className="form-hint">向 115 提交一次真实测试任务，失败不自动重试。</p>
+      <p className="form-hint">提交真实测试任务，失败不自动重试。</p>
       <button className="primary" disabled={action.busy || !ready}>提交测试</button>
       <ActionNotice feedback={action.feedback} />
     </form>
@@ -972,7 +970,7 @@ export function TelegramBot() {
           {settings.data?.tgBotTokenConfigured && (
             <button type="button" className="danger" disabled={action.busy} onClick={() => confirmation.ask({
               title: "清除 Bot Token",
-              message: "清除后不再向 Telegram 推送通知，其它功能不受影响。",
+              message: "停止 Telegram 通知，其他功能保留。",
               confirmLabel: "清除 Token",
               onConfirm: () => void action.run(async () => {
                 const result = await patch("/api/v1/settings", { clearTgBotToken: true });

@@ -33,7 +33,7 @@ test("仅媒体任务失败时可以清除，列表计数与通知同步刷新",
   await expect(page.getByText("测试剧 S01E03", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "更多操作" }).click();
   await page.getByRole("menuitem", { name: "清除失败记录" }).click();
-  await expect(page.getByRole("dialog")).toContainText("订阅历史与重试能力保留");
+  await expect(page.getByRole("dialog")).toContainText("媒体历史和重试保留");
   expect(writes).toBe(0);
   await page.getByRole("button", { name: "确认清除" }).click();
   await expect(page.getByText("已清除 1 条失败记录，媒体历史与重试能力保留")).toBeVisible();

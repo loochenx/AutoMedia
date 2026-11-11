@@ -125,7 +125,7 @@ describe("TMDB API Key", () => {
 
     expect(input).toHaveValue("");
     expect(input).toHaveAttribute("type", "password");
-    expect(screen.getByText(/密钥不回显/)).toBeTruthy();
+    expect(screen.getByText(/已配置，不回显/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "清除 Key" })).toBeTruthy();
   });
 });
