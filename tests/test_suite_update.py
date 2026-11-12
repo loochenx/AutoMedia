@@ -279,7 +279,8 @@ def test_missing_member_stays_disabled_after_refresh_and_owner_restart(prepared,
 
 
 @pytest.mark.parametrize('version_fault', [None, 'missing', 'mismatch', 'malformed'])
-def test_catalog_check_verifies_all_roles_through_daemon_pulls(prepared,suite_modules,monkeypatch,version_fault):
+@pytest.mark.parametrize('missing_roles', [(), ('hold',), ('normal', 'hold', 'relay', 'updater')])
+def test_catalog_check_verifies_cached_roles_and_pulls_missing(prepared,suite_modules,monkeypatch,version_fault,missing_roles):
     runner,owner,docker=prepared;_,module,catalog_module=suite_modules
     catalog=catalog_module.Catalog.parse(json.dumps(runner.plan['catalog']).encode())
     monkeypatch.setattr(module,'load_catalog',lambda *a,**k:catalog)
@@ -296,16 +297,21 @@ def test_catalog_check_verifies_all_roles_through_daemon_pulls(prepared,suite_mo
         if role=='updater':item['Config']['Entrypoint']=['python','/controller/system_update_controller.py']
         metadata[reference]=metadata[item['Id']]=item
     original=docker.image
-    monkeypatch.setattr(docker,'image',lambda reference:metadata.get(reference) or original(reference))
+    def inspect_image(reference):
+        if any(reference == catalog.images[role] and ('pull', reference) not in docker.calls for role in missing_roles):
+            raise subprocess.CalledProcessError(1, ['docker', 'image', 'inspect'])
+        return metadata.get(reference) or original(reference)
+    monkeypatch.setattr(docker,'image',inspect_image)
     owner.refresh(pull=True)
     if version_fault:
         assert owner.catalog_error and all(not c.canUpdate for c in owner.status.components if c.id in catalog_module.SUITE)
         return
     assert owner.status.targetVersion=='v4.0.1'
-    assert all(('pull',reference) in docker.calls for reference in catalog.images.values())
+    assert {reference for reference in catalog.images.values() if ('pull', reference) in docker.calls} == {catalog.images[role] for role in missing_roles}
     assert not any(call[:2]==('manifest','inspect') for call in docker.calls)
     assert all(c.canUpdate for c in owner.status.components if c.id in catalog_module.SUITE)
     checked = owner.status.checkedAt
+    monkeypatch.setattr(docker,'image',lambda reference:metadata.get(reference) or original(reference))
     docker.calls.clear()
     owner.refresh(pull=False)
     assert owner.status.checkedAt == checked

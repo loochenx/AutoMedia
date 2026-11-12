@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import subprocess
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -94,9 +95,14 @@ def freeze_images(docker, catalog: Catalog, *, pull: bool = True) -> dict:
     frozen = {}
     versions = set()
     for role, reference in catalog.images.items():
-        if pull:
+        try:
+            metadata = docker.image(reference)
+        except subprocess.CalledProcessError:
+            if not pull:
+                raise
+            # Digest references are immutable; validate cached images below.
             docker.call('pull', reference)
-        metadata = docker.image(reference)
+            metadata = docker.image(reference)
         catalog.validate_image(role, metadata)
         raw_version = (metadata['Config'].get('Labels') or {}).get('org.opencontainers.image.version')
         version = image_version(metadata)
