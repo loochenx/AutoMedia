@@ -197,6 +197,20 @@ def safe_search_backoff(task: dict, *, now: datetime | None = None) -> bool:
         return False
 
 
+def safe_scheduled_job(job: dict, *, now: datetime | None = None) -> bool:
+    """An untouched future job stays durable across a release, without a lease."""
+    if (job.get("state") != "queued"
+            or not {"started_at", "lease_until", "next_run_at"} <= job.keys()
+            or job["started_at"] or job["lease_until"]):
+        return False
+    try:
+        following = datetime.fromisoformat(str(job["next_run_at"] or ""))
+        return (following.tzinfo is not None
+                and following > (now or datetime.now(timezone.utc)) + timedelta(minutes=5))
+    except (TypeError, ValueError):
+        return False
+
+
 class Release:
     def __init__(self, backup: Path, *, progress: Callable[[str, str], None] | None = None):
         self.progress = progress or (lambda _stage, _message: None)
@@ -247,8 +261,9 @@ class Release:
             pending = conn.execute("SELECT * FROM pipeline_task WHERE state NOT IN "
                                    "('completed','adopted','cancelled','failed','waiting_resource')").fetchall()
             tasks = sum(not (safe_search_backoff(dict(row)) or safe_held_search(dict(row))) for row in pending)
-            jobs = conn.execute("SELECT COUNT(*) FROM job_run WHERE state IN "
-                                "('running','queued','waiting_retry')").fetchone()[0]
+            pending_jobs = conn.execute("SELECT * FROM job_run WHERE state IN "
+                                        "('running','queued','waiting_retry')").fetchall()
+            jobs = sum(not safe_scheduled_job(dict(row)) for row in pending_jobs)
         if tasks or jobs:
             raise ReleaseBusy("存在在途任务或排队作业，未开始切换")
 
