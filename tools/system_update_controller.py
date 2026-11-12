@@ -237,8 +237,9 @@ class Controller:
         components = []
         catalog = self.catalog
         catalog_error = self.catalog_error
+        cached_unavailable = not pull and catalog is None and bool(catalog_error)
         try:
-            if not pull and catalog is None and catalog_error:
+            if cached_unavailable:
                 raise ValueError('catalog_previously_unavailable')
             if pull or catalog is None:
                 catalog = load_catalog(self.docker, pull=pull)
@@ -252,7 +253,8 @@ class Controller:
         except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
             catalog = None
             self.catalog = None
-            catalog_error = MESSAGES[failure_code(error, 'checking')]
+            if not cached_unavailable:
+                catalog_error = MESSAGES[failure_code(error, 'checking')]
             self.catalog_error = catalog_error
             self.state['catalogSnapshot'] = {'catalog': None, 'error': catalog_error}
         suite_matches = []

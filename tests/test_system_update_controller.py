@@ -229,6 +229,12 @@ def test_missing_private_registry_permission_keeps_public_updates_available(prep
     assert next(item for item in owner.status.components if item.id == 'pansou').canUpdate
     unavailable = next(item for item in owner.status.components if item.id == 'mediaauto')
     assert not unavailable.canUpdate and unavailable.reason
+    reason = owner.catalog_error
+    owner.refresh(pull=False)
+    assert owner.catalog_error == reason and attempted == [True]
+    restored = module.Controller(owner.root, owner.work, owner.media, docker=docker)
+    restored.refresh(pull=False)
+    assert restored.catalog_error == reason and attempted == [True]
 
 
 @pytest.mark.parametrize('failure', [False, True, 'busy', 'switch_busy', 'switch_busy_forever', 'switch_started_busy'])
