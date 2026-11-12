@@ -30,11 +30,13 @@ def run_upstreams(owner):
                     owner.cleanup(child,[component['previous']])
                     step.state='succeeded'
                 else:
+                    owner.record_failure(RuntimeError('update_interrupted'))
                     owner.recover_transaction(child)
                     owner.status.available=True;owner.status.reason=None
                     step.state,step.message='recovered','执行被中断，已恢复原版本'
                     failed=True
             elif step.state=='running':
+                owner.record_failure(RuntimeError('update_interrupted'))
                 step.state,step.message='failed','执行被中断，尚未切换服务'
                 failed=True
             else:
@@ -42,9 +44,10 @@ def run_upstreams(owner):
                 method=owner.update_agent if service=='drivemby-agent' else owner.update_pansou
                 method(child,pinned=transaction['images'][service])
                 step.state='succeeded'
-        except Exception:
+        except Exception as error:
+            failure=owner.record_failure(error)
             step.state='recovered' if owner.last_recovery and not owner.current_transaction() else 'failed'
-            step.message='本组件更新未完成，当前数据及故障现场已保留'
+            step.message=failure.message if failure else '组件更新未完成'
             failed=True
             if owner.current_transaction():
                 owner.status.available=False;owner.status.reason='组件恢复尚未完成，已停止后续更新'

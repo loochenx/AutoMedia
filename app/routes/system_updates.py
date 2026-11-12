@@ -6,7 +6,7 @@ from typing import Protocol
 from fastapi import APIRouter, HTTPException
 
 from app.contracts.system_updates import (
-    SystemUpdateStatus, UpdateAccepted, UpdateOperation, UpdatePolicy, UpdateSelection,
+    SystemUpdateView, UpdateAccepted, UpdateOperation, UpdatePolicy, UpdateSelection,
     UpdateServiceID,
 )
 from app.services.system_updates import SystemUpdates, UpdateConflict, UpdateUnavailable
@@ -19,7 +19,7 @@ class UpdateServices(Protocol):
 def create_router(services: UpdateServices) -> APIRouter:
     router = APIRouter()
 
-    @router.get("/system/updates", response_model=SystemUpdateStatus,
+    @router.get("/system/updates", response_model=SystemUpdateView,
                 response_model_exclude_unset=True)
     async def status():
         return await asyncio.to_thread(services.system_updates.status)

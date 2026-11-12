@@ -1,7 +1,7 @@
 import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes, useSearchParams } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
-import { LoginPage, useAuth } from "./contexts/AuthContext";
+import { LoginPage, UpdateSessionReconnect, useAuth } from "./contexts/AuthContext";
 import { legacyConfigPath } from "./pages/configPaths";
 
 const DashboardPage = lazy(() => import("./pages/DashboardPage").then(module => ({ default: module.DashboardPage })));
@@ -27,6 +27,7 @@ const AddSubscriptionPage = lazy(() => import("./pages/AddSubscriptionPage").the
 export function App() {
   const auth = useAuth();
   if (auth.loading) return <div className="app-loading">MediaAuto</div>;
+  if (auth.reconnecting && !auth.authenticated) return <UpdateSessionReconnect />;
   if (!auth.authenticated) return <LoginPage />;
   return (
     <AppShell>

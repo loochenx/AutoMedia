@@ -2,13 +2,13 @@
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
 from app.contracts.system_updates import (
-    ACTIVE_UPDATE_PHASES, SystemUpdateStatus, UpdateAccepted, UpdateEnvelope,
-    UpdateOperation, UpdateRequest, UpdateRun, UpdateServiceID,
+    ACTIVE_UPDATE_PHASES, SystemUpdateView, UpdateAccepted, UpdateEnvelope,
+    UpdateOperation, UpdateRequest, UpdateRun, UpdateRunDetails, UpdateServiceID,
 )
 from app.security import redact_sensitive
 from app.update_channel import read_channel_file
@@ -28,7 +28,7 @@ class SystemUpdates:
     def __init__(self, channel: Path):
         self.channel = channel
 
-    def status(self, *, now: datetime | None = None) -> SystemUpdateStatus:
+    def status(self, *, now: datetime | None = None) -> SystemUpdateView:
         try:
             if not self.channel.is_absolute() or self.channel.is_symlink():
                 raise ValueError("invalid_update_channel")
@@ -38,13 +38,15 @@ class SystemUpdates:
             if envelope.heartbeatAt.tzinfo is None:
                 raise ValueError("update_heartbeat_missing_timezone")
             age = ((now or datetime.now(timezone.utc)) - envelope.heartbeatAt).total_seconds()
-            status = envelope.status.model_copy(deep=True)
+            status = SystemUpdateView.model_validate(envelope.status.model_dump(exclude_unset=True))
             if envelope.protocol == 1:
                 for component in status.components:
                     if component.id == "mediaauto":
                         component.canUpdate = False
                         component.reason = "自建套件更新需要初始化新版执行器"
-            if age < -10 or age > 60:
+            status.heartbeatAt = envelope.heartbeatAt
+            status.connected = -10 <= age <= 60
+            if not status.connected:
                 status.available = False
                 status.reason = "更新执行器已离线"
             if status.run:
@@ -63,11 +65,31 @@ class SystemUpdates:
                         id=pending.id, phase="queued", services=pending.services,
                         startedAt=pending.createdAt, message="更新请求已排队",
                     )
+                    status.runDetails = UpdateRunDetails(
+                        runId=pending.id, operation=pending.operation, phase="queued",
+                        updatedAt=pending.createdAt,
+                    )
                 except FileNotFoundError:
+                    pass
+            if status.run:
+                for step in status.run.steps:
+                    step.message = redact_sensitive(step.message)
+                try:
+                    details = UpdateRunDetails.model_validate_json(
+                        read_channel_file(self.channel / "status", "run-details.json", 8192)
+                    )
+                    if (details.runId == status.run.id and
+                            status.run.startedAt - timedelta(seconds=10) <= details.updatedAt <= envelope.heartbeatAt + timedelta(seconds=10)):
+                        if details.failure:
+                            details.failure.message = redact_sensitive(details.failure.message)
+                        if details.phase != status.run.phase:
+                            details = details.model_copy(update={"stage": None, "stageStartedAt": None})
+                        status.runDetails = details
+                except (OSError, ValueError):
                     pass
             return status
         except (OSError, ValueError):
-            return SystemUpdateStatus(available=False, reason="更新执行器未连接或状态不可用")
+            return SystemUpdateView(available=False, connected=False, reason="更新执行器未连接或状态不可用")
 
     def submit(
         self, operation: UpdateOperation, services: list[UpdateServiceID] | None = None,

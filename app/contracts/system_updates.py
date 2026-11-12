@@ -98,3 +98,40 @@ class UpdateEnvelope(UpdateModel):
     protocol: Literal[1, 2] = 2
     heartbeatAt: AwareDatetime
     status: SystemUpdateStatus
+
+
+UpdateStage = Literal[
+    "image_backup", "data_backup", "candidate_migration", "normal_probe",
+    "hold_probe", "cutover_backup", "migration", "startup",
+]
+UpdateFailureCode = Literal[
+    "busy", "storage_full", "permission_denied", "download_failed", "timeout",
+    "verification_failed", "deployment_changed", "service_unhealthy",
+    "handover_failed", "recovery_failed", "source_unavailable", "incompatible_release", "interrupted", "update_failed",
+]
+
+
+class UpdateFailure(UpdateModel):
+    code: UpdateFailureCode
+    message: str = Field(max_length=300)
+    phase: UpdatePhase
+    stage: UpdateStage | None = None
+    service: UpdateServiceID | None = None
+
+
+class UpdateRunDetails(UpdateModel):
+    schemaVersion: Literal[1] = 1
+    runId: UUID
+    operation: UpdateOperation | None = None
+    phase: UpdatePhase
+    stage: UpdateStage | None = None
+    stageStartedAt: AwareDatetime | None = None
+    updatedAt: AwareDatetime
+    failure: UpdateFailure | None = None
+
+
+class SystemUpdateView(SystemUpdateStatus):
+    """HTTP-only projection; the v1/v2 channel envelope stays unchanged."""
+    connected: bool = False
+    heartbeatAt: AwareDatetime | None = None
+    runDetails: UpdateRunDetails | None = None

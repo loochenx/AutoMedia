@@ -155,8 +155,10 @@ class SuiteUpdate:
         catalog = owner.catalog
         if catalog is None:
             raise RuntimeError('suite_catalog_missing')
-        owner.phase('pulling', '下载并冻结同一提交的全部自建镜像')
-        images = freeze_images(owner.docker, catalog)
+        owner.phase('validating', '冻结自建套件')
+        # refresh/bootstrap already pulled this immutable set. Recheck local
+        # identities without another registry round trip for every image.
+        images = freeze_images(owner.docker, catalog, pull=False)
         previous = {name: owner.docker.inspect(container)['Image'] for name, container in NAMES.items()}
         previous_recovery = self.previous_recovery(previous['mediaauto'])
         official = {}
@@ -289,10 +291,16 @@ class SuiteUpdate:
                     return
                 try:
                     self.run_stages()
-                except Exception:
+                except Exception as error:
                     import traceback
                     with (self.batch / 'failure.log').open('a') as output:
                         traceback.print_exc(file=output)
+                    if self.plan['committed']:
+                        # The new owner finishes cleanup after commit. A late
+                        # executor error must never downgrade the accepted set.
+                        self.pause_writes()
+                        return
+                    owner.record_failure(error)
                     self.require_daemon()
                     self.recover_bundle()
         finally:
@@ -311,6 +319,7 @@ class SuiteUpdate:
         self.verify_deployment()
         phase = self.plan['phase']
         if phase in {'main_started', 'relay_started', 'recovering'}:
+            owner.record_failure(RuntimeError('update_interrupted'))
             self.recover_bundle()
             return
         if phase == 'prepared':
@@ -593,6 +602,7 @@ class SuiteUpdate:
                             owner.cleanup(child, [component['previous']])
                             self.step(service, 'succeeded')
                         else:
+                            owner.record_failure(RuntimeError('update_interrupted'))
                             owner.recover_transaction(child)
                             owner.status.available = True
                             owner.status.reason = None
@@ -604,8 +614,9 @@ class SuiteUpdate:
                     method = owner.update_agent if service == 'drivemby-agent' else owner.update_pansou
                     method(child, pinned=self.plan['official'][service])
                     self.step(service, 'succeeded')
-                except Exception:
-                    self.step(service, 'recovered' if owner.last_recovery and not owner.current_transaction() else 'failed', '上游更新未完成，保留故障现场')
+                except Exception as error:
+                    failure = owner.record_failure(error)
+                    self.step(service, 'recovered' if owner.last_recovery and not owner.current_transaction() else 'failed', failure.message if failure else '组件更新未完成')
                     failed = True
                     if owner.current_transaction():
                         owner.status.available = False

@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 test("一键更新只提交一次，刷新页面后继续显示控制器交接进度", async ({ page }, testInfo) => {
   let posts = 0;
   let phase: string | null = null;
+  const startedAt = new Date().toISOString();
   const id = "10000000-0000-0000-0000-000000000001";
   await page.route("**/api/v1/**", async route => {
     const { pathname } = new URL(route.request().url());
@@ -25,13 +26,13 @@ test("一键更新只提交一次，刷新页面后继续显示控制器交接�
         { id: "drivemby-agent", name: "Drivemby Agent", currentVersion: "v0.3.5", latestVersion: "v0.3.6", source: "official", canUpdate: true, updateAvailable: true },
         ...["drivemby-size-relay", "update-controller"].map(id => ({ id, name: id, currentVersion: "a".repeat(40), latestVersion: "b".repeat(40), source: "private immutable release", canUpdate: true, updateAvailable: true })),
       ],
-      run: phase ? { id, services: ["mediaauto", "pansou", "drivemby-agent", "drivemby-size-relay", "update-controller"], phase, startedAt: "2026-10-26T12:00:00Z", message: "服务正在重启" } : null,
+      run: phase ? { id, services: ["mediaauto", "pansou", "drivemby-agent", "drivemby-size-relay", "update-controller"], phase, startedAt, message: "服务正在重启" } : null,
     };
     await route.fulfill({ json: body });
   });
   await page.goto("/manage/updates");
-  await expect(page.getByText("自建套件：v4.0.0 · 最新：v4.0.1")).toBeVisible();
-  await expect(page.getByText("v4.0.0 → v4.0.1")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "自建套件" })).toBeVisible();
+  await expect(page.getByText("v4.0.0 → v4.0.1")).toHaveCount(1);
   await expect(page.getByText("v0.3.5 → v0.3.6")).toBeVisible();
   await expect(page.getByText("Tag latest · 构建 2026-10-08 → Tag latest · 构建 2026-10-10")).toBeVisible();
   await expect(page.locator("body")).not.toContainText("a".repeat(40));
@@ -45,4 +46,100 @@ test("一键更新只提交一次，刷新页面后继续显示控制器交接�
   expect(posts).toBe(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("system-updates.png"), fullPage: true });
+});
+
+test("刷新期间会话接口断线，仅显示本地进度并在恢复后重新验证会话", async ({ page }) => {
+  let offline = false;
+  let completed = false;
+  let posts = 0;
+  let phase: string | null = null;
+  const id = "10000000-0000-0000-0000-000000000002";
+  const startedAt = new Date().toISOString();
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (offline && ["/api/v1/auth/session", "/api/v1/system/updates"].includes(path)) {
+      await route.abort("connectionrefused");
+      return;
+    }
+    if (path === "/api/v1/auth/session") {
+      await route.fulfill({ json: { authenticated: true, csrfToken: "test" } });
+      return;
+    }
+    if (path === "/api/v1/system/updates/run") {
+      posts += 1;
+      phase = "backing_up";
+      await route.fulfill({ status: 202, json: { requestId: id } });
+      return;
+    }
+    if (path === "/api/v1/system/updates") {
+      await route.fulfill({ json: {
+        available: true, connected: true, suiteVersion: completed ? "v4.0.18" : "v4.0.17", targetVersion: "v4.0.18",
+        components: ["mediaauto", "drivemby-size-relay", "update-controller"].map(service => ({ id: service, name: service, currentVersion: completed ? "v4.0.18" : "v4.0.17", latestVersion: "v4.0.18", canUpdate: true, updateAvailable: !completed })),
+        run: phase ? { id, services: ["mediaauto", "drivemby-size-relay", "update-controller"], phase: completed ? "succeeded" : phase, startedAt } : null,
+      } });
+      return;
+    }
+    await route.fulfill({ json: {} });
+  });
+  await page.goto("/manage/updates");
+  await page.getByRole("button", { name: "一键更新" }).click();
+  await expect(page.getByRole("heading", { name: "准备更新" })).toBeVisible();
+  offline = true;
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "正在重新连接" })).toBeVisible();
+  await expect(page.getByText("最后进度：准备更新")).toBeVisible();
+  await expect(page.getByRole("button", { name: "一键更新" })).toHaveCount(0);
+  await expect(page.getByLabel("管理员密码")).toHaveCount(0);
+  offline = false;
+  completed = true;
+  await expect(page.getByRole("heading", { name: "更新完成" })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  expect(posts).toBe(1);
+});
+
+test("会话明确失效时清除缓存并回到登录，不开放更新界面", async ({ page }) => {
+  let protectedReads = 0;
+  await page.addInitScript(() => localStorage.setItem("mediaauto.update-run.v1", JSON.stringify({ run: {
+    id: "10000000-0000-0000-0000-000000000003", services: ["mediaauto"], phase: "backing_up", startedAt: new Date().toISOString(),
+  }, operation: "update" })));
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/v1/system/updates") protectedReads += 1;
+    await route.fulfill({ json: path === "/api/v1/auth/session" ? { authenticated: false } : {} });
+  });
+  await page.goto("/manage/updates");
+  await expect(page.getByLabel("管理员密码")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "正在重新连接" })).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem("mediaauto.update-run.v1"))).toBe("");
+  expect(protectedReads).toBe(0);
+});
+
+test("320px 下失败原因、混合版本及恢复结果可读", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  const id = "10000000-0000-0000-0000-000000000004";
+  const startedAt = new Date().toISOString();
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    const body = path === "/api/v1/auth/session" ? { authenticated: true, csrfToken: "test" } : path === "/api/v1/system/updates" ? {
+      available: false, connected: true, reason: "恢复未完成", suiteVersion: null, targetVersion: "v4.0.19",
+      components: [
+        ...["mediaauto", "drivemby-size-relay", "update-controller"].map((service, index) => ({ id: service, name: service, currentVersion: index ? "v4.0.18" : "v4.0.19", latestVersion: "v4.0.19", canUpdate: true, updateAvailable: true })),
+        { id: "pansou", name: "PanSou", currentVersion: "Tag latest · 构建 2026-10-08", latestVersion: "Tag latest · 构建 2026-10-10", canUpdate: false, reason: "镜像套件不完整或不兼容，请重新检查。" },
+      ],
+      run: { id, phase: "failed", services: ["mediaauto", "drivemby-size-relay", "update-controller"], startedAt, finishedAt: startedAt,
+        steps: [{ service: "mediaauto", state: "recovered", message: "沿用当前数据" }, { service: "drivemby-size-relay", state: "recovered", message: "沿用当前数据" }] },
+      runDetails: { runId: id, operation: "update", phase: "failed", updatedAt: startedAt, failure: { code: "verification_failed", message: "更新验证失败，请检查更新日志。", phase: "backing_up", stage: "hold_probe", service: "mediaauto" } },
+    } : {};
+    await route.fulfill({ json: body });
+  });
+  await page.goto("/manage/updates");
+  await expect(page.getByRole("heading", { name: "更新失败" })).toBeVisible();
+  await expect(page.getByText("失败阶段：验证恢复镜像")).toBeVisible();
+  await expect(page.getByText("版本未统一")).toBeVisible();
+  await expect(page.getByText("已恢复组件沿用当前数据。")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  await page.getByText("自动更新", { exact: true }).click();
+  await expect(page.getByRole("switch", { name: "官方组件自动更新" })).toBeDisabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("system-updates-320.png"), fullPage: true });
 });

@@ -423,6 +423,12 @@ const UPDATE_PHASE_LABELS: Record<string, string> = {
 export function updatePhaseLabel(value: string): string {
   return UPDATE_PHASE_LABELS[value] || value;
 }
+
+export function updateStageLabel(value?: string | null): string {
+  return ({ image_backup: "备份恢复镜像", data_backup: "备份数据", candidate_migration: "验证副本迁移",
+    normal_probe: "验证正常镜像", hold_probe: "验证恢复镜像", cutover_backup: "准备切换",
+    migration: "迁移当前数据", startup: "启动并检查服务" } as Record<string, string>)[value || ""] || "";
+}
 export function updateComponentLabel(value: string): string {
   return ({ mediaauto: "MediaAuto", "drivemby-size-relay": "大小中继", "update-controller": "更新控制器", "drivemby-agent": "官方 Agent", pansou: "PanSou" } as Record<string, string>)[value] || value;
 }

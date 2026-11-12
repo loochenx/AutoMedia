@@ -3716,8 +3716,9 @@
         "title": "SubscriptionUpdate",
         "type": "object"
       },
-      "SystemUpdateStatus": {
+      "SystemUpdateView": {
         "additionalProperties": false,
+        "description": "HTTP-only projection; the v1/v2 channel envelope stays unchanged.",
         "properties": {
           "automatic": {
             "default": true,
@@ -3748,6 +3749,23 @@
             "title": "Components",
             "type": "array"
           },
+          "connected": {
+            "default": false,
+            "title": "Connected",
+            "type": "boolean"
+          },
+          "heartbeatAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heartbeatat"
+          },
           "intervalHours": {
             "const": 24,
             "default": 24,
@@ -3770,6 +3788,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/UpdateRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "runDetails": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UpdateRunDetails"
               },
               {
                 "type": "null"
@@ -3804,7 +3832,7 @@
         "required": [
           "available"
         ],
-        "title": "SystemUpdateStatus",
+        "title": "SystemUpdateView",
         "type": "object"
       },
       "TaskResponse": {
@@ -4423,6 +4451,102 @@
         "title": "UpdateComponent",
         "type": "object"
       },
+      "UpdateFailure": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "busy",
+              "storage_full",
+              "permission_denied",
+              "download_failed",
+              "timeout",
+              "verification_failed",
+              "deployment_changed",
+              "service_unhealthy",
+              "handover_failed",
+              "recovery_failed",
+              "source_unavailable",
+              "incompatible_release",
+              "interrupted",
+              "update_failed"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "maxLength": 300,
+            "title": "Message",
+            "type": "string"
+          },
+          "phase": {
+            "enum": [
+              "idle",
+              "queued",
+              "checking",
+              "pulling",
+              "waiting_idle",
+              "backing_up",
+              "validating",
+              "updating",
+              "restarting",
+              "handing_over",
+              "recovering",
+              "cleaning",
+              "succeeded",
+              "failed"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "service": {
+            "anyOf": [
+              {
+                "enum": [
+                  "mediaauto",
+                  "drivemby-agent",
+                  "drivemby-size-relay",
+                  "pansou",
+                  "update-controller"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "image_backup",
+                  "data_backup",
+                  "candidate_migration",
+                  "normal_probe",
+                  "hold_probe",
+                  "cutover_backup",
+                  "migration",
+                  "startup"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "phase"
+        ],
+        "title": "UpdateFailure",
+        "type": "object"
+      },
       "UpdatePolicy": {
         "additionalProperties": false,
         "properties": {
@@ -4531,6 +4655,113 @@
           "startedAt"
         ],
         "title": "UpdateRun",
+        "type": "object"
+      },
+      "UpdateRunDetails": {
+        "additionalProperties": false,
+        "properties": {
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UpdateFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "operation": {
+            "anyOf": [
+              {
+                "enum": [
+                  "check",
+                  "update",
+                  "policy"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation"
+          },
+          "phase": {
+            "enum": [
+              "idle",
+              "queued",
+              "checking",
+              "pulling",
+              "waiting_idle",
+              "backing_up",
+              "validating",
+              "updating",
+              "restarting",
+              "handing_over",
+              "recovering",
+              "cleaning",
+              "succeeded",
+              "failed"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "runId": {
+            "format": "uuid",
+            "title": "Runid",
+            "type": "string"
+          },
+          "schemaVersion": {
+            "const": 1,
+            "default": 1,
+            "title": "Schemaversion",
+            "type": "integer"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "image_backup",
+                  "data_backup",
+                  "candidate_migration",
+                  "normal_probe",
+                  "hold_probe",
+                  "cutover_backup",
+                  "migration",
+                  "startup"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "stageStartedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stagestartedat"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "title": "Updatedat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId",
+          "phase",
+          "updatedAt"
+        ],
+        "title": "UpdateRunDetails",
         "type": "object"
       },
       "UpdateSelection": {
@@ -4692,7 +4923,7 @@
   },
   "info": {
     "title": "MediaAuto API contracts",
-    "version": "4.0.18"
+    "version": "4.0.19"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -7317,7 +7548,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SystemUpdateStatus"
+                  "$ref": "#/components/schemas/SystemUpdateView"
                 }
               }
             },

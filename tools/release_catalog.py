@@ -90,11 +90,12 @@ def load_catalog(docker, *, pull: bool) -> Catalog:
         docker.call('rm', name)
 
 
-def freeze_images(docker, catalog: Catalog) -> dict:
+def freeze_images(docker, catalog: Catalog, *, pull: bool = True) -> dict:
     frozen = {}
     versions = set()
     for role, reference in catalog.images.items():
-        docker.call('pull', reference)
+        if pull:
+            docker.call('pull', reference)
         metadata = docker.image(reference)
         catalog.validate_image(role, metadata)
         raw_version = (metadata['Config'].get('Labels') or {}).get('org.opencontainers.image.version')
