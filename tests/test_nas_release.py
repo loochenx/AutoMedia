@@ -634,3 +634,58 @@ def test_v93_is_additive_and_passes_the_deployed_updaters_exact_fact_gate(tmp_pa
         if mutation:
             conn.execute(statements[mutation])
     assert release.migration_preserves_facts(before_path, after_path, columns, facts) is (mutation is None)
+
+
+@pytest.mark.parametrize('change', [None, 'running', 'waiting_retry', 'started', 'leased', 'due', 'invalid', 'naive', 'missing'])
+def test_only_untouched_future_jobs_are_quiescent(change):
+    from datetime import datetime, timezone
+    now = datetime(2026, 11, 12, tzinfo=timezone.utc)
+    job = dict(state='queued', started_at=None, lease_until=None,
+               next_run_at='2026-11-12T04:00:00+00:00')
+    if change in {'running', 'waiting_retry'}:
+        job['state'] = change
+    elif change == 'started':
+        job['started_at'] = now.isoformat()
+    elif change == 'leased':
+        job['lease_until'] = now.isoformat()
+    elif change == 'due':
+        job['next_run_at'] = '2026-11-12T00:05:00+00:00'
+    elif change == 'invalid':
+        job['next_run_at'] = 'invalid'
+    elif change == 'naive':
+        job['next_run_at'] = '2026-11-12T04:00:00'
+    elif change == 'missing':
+        del job['started_at']
+    assert release.safe_scheduled_job(job, now=now) is (change is None)
+
+
+def test_future_job_survives_backup_and_cutover_unchanged(prepared):
+    from datetime import datetime, timedelta, timezone
+    path = prepared.root / 'data/mediaauto.sqlite'
+    following = (datetime.now(timezone.utc) + timedelta(hours=4)).isoformat()
+    with sqlite3.connect(path) as conn:
+        for field in ('started_at', 'lease_until', 'next_run_at'):
+            conn.execute('ALTER TABLE job_run ADD COLUMN ' + field + ' TEXT')
+        conn.execute("INSERT INTO job_run(state,next_run_at) VALUES('queued',?)", (following,))
+    subject = verified(prepared)
+    subject.switch()
+    with sqlite3.connect(path) as conn:
+        assert conn.execute('SELECT state,next_run_at,started_at,lease_until FROM job_run').fetchall() == [
+            ('queued', following, None, None)]
+
+
+def test_future_job_becoming_due_blocks_cutover(prepared):
+    from datetime import datetime, timedelta, timezone
+    path = prepared.root / 'data/mediaauto.sqlite'
+    following = (datetime.now(timezone.utc) + timedelta(hours=4)).isoformat()
+    with sqlite3.connect(path) as conn:
+        for field in ('started_at', 'lease_until', 'next_run_at'):
+            conn.execute('ALTER TABLE job_run ADD COLUMN ' + field + ' TEXT')
+        conn.execute("INSERT INTO job_run(state,next_run_at) VALUES('queued',?)", (following,))
+    subject = verified(prepared)
+    with sqlite3.connect(path) as conn:
+        conn.execute('UPDATE job_run SET next_run_at=?', (datetime.now(timezone.utc).isoformat(),))
+    with pytest.raises(release.ReleaseBusy):
+        subject.switch()
+    assert not json.loads(subject.state_path.read_text()).get('switch_started')
+    assert subject.image == 'base'

@@ -540,3 +540,30 @@ def test_wait_idle_does_not_hide_unexpected_runtime_failures(prepared, monkeypat
     monkeypatch.setattr(module.time, 'sleep', lambda _seconds: pytest.fail('unexpected failures must not wait for idle timeout'))
     with pytest.raises(RuntimeError, match='unexpected quiescence'):
         module.Controller.wait_idle(owner)
+
+
+@pytest.mark.parametrize('age,expected_pull', [(None, True), (0, False), (14, False), (16, True), (-1, True)])
+def test_update_reuses_only_recent_checks_and_revalidates_locally(prepared, monkeypatch, age, expected_pull):
+    from datetime import timedelta
+    owner, _, _ = prepared
+    owner.status.checkedAt = None if age is None else datetime.now(timezone.utc) - timedelta(minutes=age)
+    pulls = []
+    refresh = owner.refresh
+
+    def record(*, pull):
+        pulls.append(pull)
+        refresh(pull=pull)
+
+    monkeypatch.setattr(owner, 'refresh', record)
+    owner.execute(request('update', ['pansou']))
+    assert pulls[0] is expected_pull
+    assert owner.status.run.phase == 'succeeded'
+
+
+def test_explicit_check_always_refreshes_registry(prepared, monkeypatch):
+    owner, _, _ = prepared
+    owner.status.checkedAt = datetime.now(timezone.utc)
+    pulls = []
+    monkeypatch.setattr(owner, 'refresh', lambda *, pull: pulls.append(pull))
+    owner.execute(request('check'))
+    assert pulls == [True]

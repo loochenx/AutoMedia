@@ -621,8 +621,13 @@ class Controller:
                     for item in self.status.components:
                         item.automatic = item.id in {"pansou", "drivemby-agent"} and request.automatic
                 else:
-                    self.phase("checking", "检查已配置的发布源")
-                    self.refresh(pull=True)
+                    # Reuse a recent checked set, but always revalidate local images.
+                    # Explicit checks and stale/absent snapshots still use the registry.
+                    checked = self.status.checkedAt
+                    reuse = (request.operation == "update" and checked is not None
+                             and timedelta(0) <= now() - checked <= timedelta(minutes=15))
+                    self.phase("checking", "核对已检查的更新镜像" if reuse else "检查已配置的发布源")
+                    self.refresh(pull=not reuse)
                     if request.operation == "update":
                         allowed = {item.id for item in self.status.components if item.canUpdate}
                         if not request.services or len(set(request.services)) != len(request.services) or not set(request.services) <= allowed:
