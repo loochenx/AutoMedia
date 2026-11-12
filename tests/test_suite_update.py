@@ -305,6 +305,16 @@ def test_catalog_check_verifies_all_roles_through_daemon_pulls(prepared,suite_mo
     assert all(('pull',reference) in docker.calls for reference in catalog.images.values())
     assert not any(call[:2]==('manifest','inspect') for call in docker.calls)
     assert all(c.canUpdate for c in owner.status.components if c.id in catalog_module.SUITE)
+    checked = owner.status.checkedAt
+    docker.calls.clear()
+    owner.refresh(pull=False)
+    assert owner.status.checkedAt == checked
+    assert not any(call[0] == 'pull' for call in docker.calls)
+    del metadata[catalog.images['hold']]
+    del metadata[runner.plan['images']['hold']]
+    owner.refresh(pull=False)
+    assert all(not c.canUpdate for c in owner.status.components if c.id in catalog_module.SUITE)
+    assert not any(call[0] == 'pull' for call in docker.calls)
 
 
 def test_ci_crash_uses_checked_host_process_without_marking_manual_stop(suite_modules,monkeypatch):
@@ -391,3 +401,23 @@ def test_isolated_release_unpack_has_exact_tool_paths_and_preserves_data(tmp_pat
     assert (root/'deploy/mediaauto-runtime.compose.yml').is_file()
     assert not (root/'tools/tools').exists() and not (root/'source').exists()
     assert (root/'data/identity').read_text()=='preserved'
+
+
+def test_executor_error_after_commit_never_rolls_back_accepted_suite(prepared, monkeypatch):
+    runner, owner, docker = prepared
+    docker.containers[runner.plan['executorName']] = {
+        'Id': 'executor-instance', 'Image': runner.plan['executorImage'],
+        'Config': {'Labels': {'mediaauto.update.executor': runner.batch.name}},
+        'State': {'StartedAt': '2026-10-27T00:00:00Z'},
+    }
+    def late_failure():
+        runner.plan.update(committed=True, phase='committed')
+        runner.save()
+        raise RuntimeError('restart-policy acknowledgement interrupted')
+    monkeypatch.setattr(runner, 'start_beat', lambda: None)
+    monkeypatch.setattr(runner, 'run_stages', late_failure)
+    monkeypatch.setattr(runner, 'recover_bundle', lambda: pytest.fail('committed suite cannot be downgraded'))
+    runner.execute(runner.plan['token'])
+    assert runner.load()['committed']
+    assert owner.passive.is_set()
+    assert not any(call[0] == 'compose' for call in docker.calls)

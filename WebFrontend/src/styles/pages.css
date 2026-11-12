@@ -499,3 +499,12 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 
 .update-component { flex-wrap: wrap; align-items: flex-start; }
 .update-component > div { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.update-run .section-heading, .update-versions .section-heading { flex-wrap: wrap; gap: var(--s-2); }
+.update-run h2 { margin: 0; }
+.update-steps { list-style: none; padding: 0; margin: var(--s-4) 0; display: grid; gap: var(--s-3); }
+.update-steps li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2); }
+.update-steps li p { flex-basis: 100%; margin: 0; }
+.update-suite { padding: var(--s-3) 0; border-bottom: 1px solid var(--border); margin-bottom: var(--s-3); }
+.update-suite h3, .update-suite p { margin: 0 0 var(--s-2); }
+.update-suite summary, .update-policy > summary { cursor: pointer; color: var(--muted); }
+.update-policy[open] > summary { margin-bottom: var(--s-4); }

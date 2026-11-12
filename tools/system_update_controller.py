@@ -22,7 +22,7 @@ from uuid import uuid4
 
 from app.contracts.system_updates import (
     ACTIVE_UPDATE_PHASES, SystemUpdateStatus, UpdateComponent, UpdateEnvelope,
-    UpdateRequest, UpdateRun, UpdateStep,
+    UpdateRequest, UpdateRun, UpdateRunDetails, UpdateStep,
 )
 from app.update_channel import read_channel_file
 from app.version import image_version, official_image_version
@@ -31,6 +31,7 @@ from nas_release import Release, ReleaseBusy, prepare, validate_image_role
 from release_bundle import unpack
 from release_catalog import Catalog, SUITE, ROLE_SERVICE, load_catalog, freeze_images
 from agent_group import AGENT_IMAGE, AGENT_NAME, RELAY_NAME, AgentGroup, official_layout, validate_official_image
+from update_feedback import MESSAGES, failure_code, failure_for
 
 PANSOU_IMAGE = "ghcr.io/fish2018/pansou-web:latest"
 NAMES = {"mediaauto": "mediaauto", "pansou": "pansou-app",
@@ -161,9 +162,44 @@ class Controller:
         if self.passive.is_set():
             return
         with self.guard:
+            details = self.run_details()
+            if details:
+                if details.phase != self.status.run.phase:
+                    details.phase = self.status.run.phase
+                    details.stage = None
+                    details.stageStartedAt = now()
+                details.updatedAt = now()
+                self.state['runDetails'] = details.model_dump(mode='json')
             self.state["status"] = self.status.model_dump(mode="json")
             atomic_json(self.state_path, self.state)
+            if details:
+                atomic_json(self.channel / 'status/run-details.json', details.model_dump(mode='json'), mode=0o644)
             self.heartbeat()
+
+    def run_details(self):
+        run = self.status.run
+        if run is None:
+            return None
+        try:
+            details = UpdateRunDetails.model_validate(self.state.get('runDetails'))
+            if details.runId == run.id:
+                return details
+        except ValueError:
+            pass
+        return UpdateRunDetails(runId=run.id, operation='update' if run.services else None,
+                                phase=run.phase, updatedAt=now())
+
+    def record_failure(self, error):
+        with self.guard:
+            details = self.run_details()
+            failure = failure_for(error, self.status.run, details.stage if details else None)
+            if details and details.failure is None:
+                details.failure = failure
+                self.state['runDetails'] = details.model_dump(mode='json')
+                self.persist()
+            if details and details.failure and details.failure.service == failure.service:
+                return details.failure
+            return failure
 
     def heartbeat(self):
         with self.guard:
@@ -174,9 +210,14 @@ class Controller:
             envelope = UpdateEnvelope(heartbeatAt=now(), status=self.status)
             atomic_json(self.channel / "status/current.json", envelope.model_dump(mode="json"), mode=0o644)
 
-    def phase(self, phase, message):
+    def phase(self, phase, message, *, stage=None):
         with self.guard:
             assert self.status.run
+            details = self.run_details()
+            if self.status.run.phase != phase or self.status.run.message != message or details.stage != stage:
+                details.stageStartedAt = now()
+            details.phase, details.stage = phase, stage
+            self.state['runDetails'] = details.model_dump(mode='json')
             self.status.run.phase = phase
             self.status.run.message = message
             self.persist()
@@ -196,24 +237,24 @@ class Controller:
         components = []
         catalog = self.catalog
         catalog_error = self.catalog_error
+        cached_unavailable = not pull and catalog is None and bool(catalog_error)
         try:
-            if not pull and catalog is None and catalog_error:
+            if cached_unavailable:
                 raise ValueError('catalog_previously_unavailable')
             if pull or catalog is None:
                 catalog = load_catalog(self.docker, pull=pull)
-                if pull:
-                    # Registry access belongs to the daemon, just like catalog
-                    # and official-image pulls. The standalone manifest client
-                    # uses the controller's network and downloads attestations;
-                    # that extra path can fail while daemon pulls work normally.
-                    freeze_images(self.docker, catalog)
+            # A cached catalog is usable only while its entire image set remains
+            # available. Registry access still belongs to the Docker daemon.
+            freeze_images(self.docker, catalog, pull=pull)
+            if pull or self.catalog is None:
                 self.catalog = catalog
                 self.catalog_error = catalog_error = None
                 self.state['catalogSnapshot'] = {'catalog': catalog.payload(), 'error': None}
-        except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
             catalog = None
             self.catalog = None
-            catalog_error = "自建套件发布目录不可用、缺失或协议不兼容"
+            if not cached_unavailable:
+                catalog_error = MESSAGES[failure_code(error, 'checking')]
             self.catalog_error = catalog_error
             self.state['catalogSnapshot'] = {'catalog': None, 'error': catalog_error}
         suite_matches = []
@@ -247,9 +288,10 @@ class Controller:
                         matches = latest["Id"] == image
                     except (OSError, subprocess.SubprocessError, KeyError):
                         matches = False
+                        item.reason = '候选镜像未就绪，请检查更新'
                     suite_matches.append(matches)
                     item.updateAvailable = not matches
-                    item.canUpdate = True
+                    item.canUpdate = item.reason is None
             else:
                 source = AGENT_IMAGE if service == "drivemby-agent" else PANSOU_IMAGE
                 tag = source.rsplit(':', 1)[-1]
@@ -274,6 +316,11 @@ class Controller:
                 except (OSError, subprocess.SubprocessError, ValueError, KeyError):
                     item.reason = "无法读取发布源，请检查网络及私有镜像拉取权限"
             components.append(item)
+        suite_items = [item for item in components if item.id in SUITE]
+        if any(not item.canUpdate for item in suite_items):
+            for item in suite_items:
+                item.canUpdate = False
+                item.reason = item.reason or '自建套件未就绪，请检查更新'
         with self.guard:
             self.state['officialVersionCache'] = official_versions.state['officialVersionCache']
             self.status.components = components
@@ -301,7 +348,7 @@ class Controller:
             try:
                 release.require_idle()
                 return
-            except RuntimeError:
+            except ReleaseBusy:
                 if time.monotonic() >= deadline:
                     raise RuntimeError("idle_timeout") from None
                 time.sleep(5)
@@ -342,9 +389,11 @@ class Controller:
         self.save_transaction(None)
 
     def update_pansou(self, batch, pinned=None):
-        self.phase("pulling", "下载 PanSou 官方最新镜像")
         if pinned is None:
+            self.phase("pulling", "下载 PanSou 官方镜像")
             self.docker.call("pull", PANSOU_IMAGE)
+        else:
+            self.phase("validating", "核对 PanSou 镜像")
         candidate = pinned or self.docker.image(PANSOU_IMAGE)["Id"]
         previous = self.docker.inspect(NAMES["pansou"])["Image"]
         if candidate == previous:
@@ -366,7 +415,8 @@ class Controller:
                 raise RuntimeError("pansou_image_changed")
             self.current_transaction()["verified"] = True
             self.persist()
-        except BaseException:
+        except BaseException as error:
+            self.record_failure(error)
             self.recover_transaction(batch)
             raise
         self.cleanup(batch, [previous])
@@ -374,9 +424,11 @@ class Controller:
     def update_agent(self, batch, pinned=None):
         if not official_layout(self.docker):
             raise RuntimeError("official_agent_migration_required")
-        self.phase("pulling", "下载官方 Agent 最新镜像")
         if pinned is None:
+            self.phase("pulling", "下载官方 Agent 镜像")
             self.docker.call("pull", AGENT_IMAGE)
+        else:
+            self.phase("validating", "核对 Agent 镜像")
         candidate = pinned or self.docker.image(AGENT_IMAGE)["Id"]
         validate_official_image(self.docker.image(candidate))
         previous = self.docker.inspect(AGENT_NAME)["Image"]
@@ -399,13 +451,14 @@ class Controller:
             group.switch(candidate, relay, expected, batch / "candidate.json")
             self.current_transaction()["verified"] = True
             self.persist()
-        except BaseException:
+        except BaseException as error:
+            self.record_failure(error)
             self.recover_transaction(batch)
             raise
         self.cleanup(batch, [previous])
 
     def update_mediaauto(self, batch, pinned):
-        self.phase("pulling", "下载同一版本的正式镜像和兼容暂停镜像")
+        self.phase("validating", "核对主服务镜像")
         candidate_id, hold_id = pinned["normal"], pinned["hold"]
         if self.docker.inspect("mediaauto")["Image"] == candidate_id:
             return
@@ -429,7 +482,10 @@ class Controller:
         control = prepare(self.root, staging, backup, candidate_id, hold_id)
         self.save_transaction({"kind": "mediaauto", "verified": False,
                                "previous": control["base_image"], "hold": hold_id})
-        release = Release(backup)
+        def progress(stage, message):
+            phase = 'updating' if stage in {'cutover_backup', 'migration', 'startup'} else 'backing_up'
+            self.phase(phase, message, stage=stage)
+        release = Release(backup, progress=progress)
         try:
             for attempt in range(3):
                 try:
@@ -449,7 +505,7 @@ class Controller:
                     control = prepare(self.root, staging, backup, candidate_id, hold_id)
                     self.save_transaction({"kind": "mediaauto", "verified": False,
                                            "previous": control["base_image"], "hold": hold_id})
-                    release = Release(backup)
+                    release = Release(backup, progress=progress)
                     self.phase("backing_up", "在途作业已结束，重新验证本次更新")
             self.phase("updating", "迁移当前数据，切换正式镜像并验证就绪")
             for attempt in range(3):
@@ -467,7 +523,8 @@ class Controller:
                     self.phase("updating", "在途作业已结束，重新核对并切换镜像")
             self.current_transaction()["verified"] = True
             self.persist()
-        except BaseException:
+        except BaseException as error:
+            self.record_failure(error)
             self.recover_transaction(batch)
             raise
         self.cleanup(batch, [control["base_image"]])
@@ -520,6 +577,7 @@ class Controller:
                     self.cleanup(batch, [image for image in images if image])
                     self.finish(True, "已完成中断前通过验收的更新及清理")
                 else:
+                    self.record_failure(RuntimeError('update_interrupted'))
                     self.recover_transaction(batch)
                     self.status.available = True
                     self.status.reason = None
@@ -532,6 +590,10 @@ class Controller:
 
     def finish(self, success, message):
         with self.guard:
+            details = self.run_details()
+            if details and success:
+                details.failure = None
+                self.state['runDetails'] = details.model_dump(mode='json')
             self.status.run.phase = "succeeded" if success else "failed"
             self.status.run.message = message
             self.status.run.finishedAt = now()
@@ -545,6 +607,10 @@ class Controller:
             log.replace(self.private / "controller.previous.log")
         self.status.run = UpdateRun(id=request.id, phase="queued", services=request.services,
                                     startedAt=now(), message="更新请求已接收")
+        self.state['runDetails'] = UpdateRunDetails(
+            runId=request.id, operation=request.operation, phase='queued',
+            stageStartedAt=now(), updatedAt=now(),
+        ).model_dump(mode='json')
         self.persist()
         try:
             with self.exclusive():
@@ -582,6 +648,7 @@ class Controller:
                 return
             if not isinstance(error, Exception):
                 raise
+            self.record_failure(error)
             # The private log retains diagnostics; never leak credentials via API.
             import traceback
             with (self.private / "controller.log").open("a") as log:

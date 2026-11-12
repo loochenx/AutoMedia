@@ -273,6 +273,16 @@ def run_case(images, fault=None):
     final=wait(lambda:state()['run'] if state().get('run',{}).get('id')==identifier and state()['run']['phase'] in ['succeeded','failed'] else None,seconds=600,progress=progress)
     print('suite case finished:', fault or 'success-and-noop', final['phase'], flush=True)
     assert final['phase']==('failed' if fault else 'succeeded'),final
+    feedback = json.loads(docker('exec', 'mediaauto', 'python', '-c',
+        "from pathlib import Path;from app.services.system_updates import SystemUpdates;"
+        "s=SystemUpdates(Path('/run/mediaauto-updates')).status();"
+        "print(s.runDetails.model_dump_json())"))
+    assert feedback['runId'] == identifier and feedback['operation'] == 'update'
+    assert feedback['phase'] == final['phase']
+    if fault:
+        assert feedback['failure']['code'] == 'interrupted'
+    else:
+        assert feedback['failure'] is None
     with closing(sqlite3.connect(ROOT/'data/mediaauto.sqlite')) as connection:
         facts=connection.execute('SELECT * FROM suite_test_fact ORDER BY id').fetchall()
         held = connection.execute(

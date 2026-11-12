@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SystemUpdatesPage } from "../pages/SystemUpdatesPage";
+import { fetchUpdateStatus, updateCacheKey, updateQueryKey } from "../pages/systemUpdateModel";
 
 const base = {
   available: true, automatic: true, checkedAt: "2026-10-26T12:00:00Z", intervalHours: 24,
@@ -10,11 +11,17 @@ const base = {
 };
 function mount(status: object = base) {
   const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify(init?.method ? { requestId: "10000000-0000-0000-0000-000000000001" } : status), { status: init?.method ? 202 : 200, headers: { "Content-Type": "application/json" } }));
-  vi.stubGlobal("fetch", fetchMock);
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><SystemUpdatesPage /></MemoryRouter></QueryClientProvider>);
+  renderPage(fetchMock);
   return fetchMock;
 }
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+function renderPage(fetchMock: typeof fetch) {
+  vi.stubGlobal("fetch", fetchMock);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><MemoryRouter><SystemUpdatesPage /></MemoryRouter></QueryClientProvider>);
+  return client;
+}
+beforeEach(() => { localStorage.clear(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("系统更新", () => {
   it("一次点击只更新有可用来源的组件，并显示持久化排队进度", async () => {
@@ -52,8 +59,8 @@ it("显示五组件、控制器交接和分项结果，阻止重复更新", asyn
     ...["mediaauto", "drivemby-size-relay", "update-controller", "drivemby-agent"].map(id => ({ id, name: id, currentVersion: "old", latestVersion: "new", source: "private release", canUpdate: true, updateAvailable: true })),
   ], run: { id: "10000000-0000-0000-0000-000000000001", phase: "handing_over", services: ["mediaauto", "drivemby-size-relay", "update-controller"], startedAt: base.checkedAt, message: "等待新实例接管", steps: [{ service: "mediaauto", state: "succeeded" }, { service: "update-controller", state: "running" }] } });
   expect(await screen.findByRole("heading", { name: "交接控制器" })).toBeInTheDocument();
-  expect(screen.getByText("更新控制器：执行中")).toBeInTheDocument();
-  expect(screen.getByText("MediaAuto：已完成")).toBeInTheDocument();
+  expect(screen.getByText("更新控制器").closest("li")).toHaveTextContent("执行中");
+  expect(screen.getByText("MediaAuto").closest("li")).toHaveTextContent("已完成");
   expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
 });
 
@@ -70,8 +77,7 @@ it("展示正式版本号，不展示旧提交哈希或镜像摘要", async () =
     { ...base.components[0], id: "mediaauto", name: "MediaAuto", currentVersion: "v4.0.1", latestVersion: "v4.0.2", source: "ghcr.io/loochenx/mediaauto@" + digest },
     { ...base.components[0], id: "drivemby-agent", currentVersion: commit, latestVersion: digest },
   ] });
-  expect(await screen.findByText("自建套件：v4.0.1 · 最新：v4.0.2")).toBeInTheDocument();
-  expect(screen.getByText("v4.0.1 → v4.0.2")).toBeInTheDocument();
+  expect(await screen.findAllByText("v4.0.1 → v4.0.2")).toHaveLength(1);
   expect(screen.getByText("未知版本")).toBeInTheDocument();
   expect(document.body.textContent).not.toContain(commit);
   expect(document.body.textContent).not.toContain(digest);
@@ -98,4 +104,88 @@ it("未知版本或不可更新时不显示最新", async () => {
   expect(screen.getByText("不可更新")).toHaveClass("status-warning");
   expect(screen.queryByText("最新")).toBeNull();
   expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+});
+
+it("刷新时离线仍保留批次，重连只读状态而不重复提交", async () => {
+  const run = { id: "10000000-0000-0000-0000-000000000003", phase: "backing_up", services: ["mediaauto"], startedAt: new Date().toISOString(), message: "private-message", targetVersion: "v4.0.18" };
+  mount({ ...base, run });
+  await screen.findByRole("heading", { name: "准备更新" });
+  await waitFor(() => expect(localStorage.getItem(updateCacheKey)).toContain(run.id));
+  expect(localStorage.getItem(updateCacheKey)).not.toContain("private-message");
+  expect(localStorage.getItem(updateCacheKey)).not.toContain("ghcr.io");
+  cleanup();
+  let online = false;
+  const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
+    if (!online) throw new TypeError("Failed to fetch");
+    return new Response(JSON.stringify({ ...base, run: { ...run, phase: "succeeded", finishedAt: new Date().toISOString() } }), { headers: { "Content-Type": "application/json" } });
+  });
+  renderPage(fetchMock);
+  expect(await screen.findByRole("heading", { name: "准备更新" })).toBeInTheDocument();
+  expect(await screen.findByText("正在重连，已保留最后进度。")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  online = true;
+  fireEvent.click(screen.getByRole("button", { name: "重新连接" }));
+  expect(await screen.findByRole("heading", { name: "更新完成" })).toBeInTheDocument();
+  expect(fetchMock.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+  await waitFor(() => expect(localStorage.getItem(updateCacheKey)).toBe(""));
+});
+
+it("检查与更新分开显示，检查完成不要求刷新页面", async () => {
+  const id = "10000000-0000-0000-0000-000000000004";
+  mount({ ...base, run: { id, phase: "succeeded", services: [], startedAt: base.checkedAt }, runDetails: { runId: id, operation: "check", phase: "succeeded", updatedAt: base.checkedAt } });
+  expect(await screen.findByRole("heading", { name: "检查完成" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "刷新页面" })).toBeNull();
+});
+
+it("验证失败保留原阶段及原因，恢复未完成时禁止再次更新", async () => {
+  const id = "10000000-0000-0000-0000-000000000005";
+  mount({ ...base, available: false, connected: true, reason: "恢复未完成", run: { id, phase: "failed", services: ["mediaauto"], startedAt: base.checkedAt },
+    runDetails: { runId: id, operation: "update", phase: "failed", updatedAt: base.checkedAt, failure: { code: "verification_failed", message: "更新验证失败", phase: "backing_up", stage: "hold_probe", service: "mediaauto" } } });
+  expect(await screen.findByText("MediaAuto：更新验证失败")).toBeInTheDocument();
+  expect(screen.getByText("失败阶段：验证恢复镜像")).toBeInTheDocument();
+  expect(screen.getByText("恢复未完成")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "重新检查" })).toBeDisabled();
+});
+
+it("控制器心跳离线不会被误认为网页请求成功即可更新", async () => {
+  mount({ ...base, connected: false, available: false, reason: "更新执行器已离线" });
+  expect(await screen.findByText("更新执行器已离线")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "重新连接" })).toBeEnabled();
+});
+
+it("存储被禁用时仍可提交一次更新", async () => {
+  vi.stubGlobal("localStorage", { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } });
+  const fetchMock = mount();
+  const button = await screen.findByRole("button", { name: "一键更新" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await screen.findByRole("heading", { name: "已排队" });
+  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+});
+
+it("状态请求超时会中止连接，不留下无限等待", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", vi.fn((_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+    init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+  })));
+  const promise = fetchUpdateStatus(new AbortController().signal);
+  const rejected = expect(promise).rejects.toThrow("连接中断");
+  await vi.advanceTimersByTimeAsync(8000);
+  await rejected;
+});
+
+it("控制器状态文件暂不可用时保留已确认进度，不因空响应抹掉批次", async () => {
+  const id = "10000000-0000-0000-0000-000000000006";
+  let state: object = { ...base, connected: true, run: { id, phase: "backing_up", services: ["mediaauto"], startedAt: new Date().toISOString() } };
+  const client = renderPage(vi.fn(async () => new Response(JSON.stringify(state), { headers: { "Content-Type": "application/json" } })));
+  await screen.findByRole("heading", { name: "准备更新" });
+  await waitFor(() => expect(localStorage.getItem(updateCacheKey)).toContain(id));
+  state = { available: false, connected: false, reason: "更新状态暂不可用" };
+  await act(async () => { await client.refetchQueries({ queryKey: updateQueryKey }); });
+  expect(await screen.findByText("更新状态暂不可用")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "准备更新" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  expect(localStorage.getItem(updateCacheKey)).toContain(id);
 });

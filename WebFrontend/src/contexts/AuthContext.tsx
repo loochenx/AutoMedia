@@ -4,15 +4,19 @@ import {
   type FormEvent,
   type ReactNode,
   useContext,
+  useCallback,
   useEffect,
   useRef,
   useState,
 } from "react";
-import { api, configureApi, post } from "../api";
+import { api, ApiError, configureApi, post } from "../api";
+import { readSavedRun, runHeading, updateCacheKey } from "../pages/systemUpdateModel";
+import { writeStored } from "../storage";
 
 interface AuthState {
   loading: boolean;
   authenticated: boolean;
+  reconnecting?: boolean;
   login: (password: string) => Promise<void>;
   logout: () => Promise<void>;
 }
@@ -22,22 +26,48 @@ const AuthContext = createContext<AuthState | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
 
-  const signedOut = () => {
+  const signedOut = useCallback(() => {
     configureApi({ csrf: null });
     setAuthenticated(false);
-  };
+    setReconnecting(false);
+    writeStored(updateCacheKey, "");
+  }, []);
 
   useEffect(() => {
     configureApi({ onUnauthorized: signedOut });
-    api<{ authenticated: boolean; csrfToken?: string }>("/api/v1/auth/session")
-      .then((session) => {
-        setAuthenticated(session.authenticated);
-        configureApi({ csrf: session.csrfToken });
-      })
-      .catch(signedOut)
-      .finally(() => setLoading(false));
-  }, []);
+    let disposed = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let controller: AbortController;
+    const check = async () => {
+      controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      try {
+        const session = await api<{ authenticated: boolean; csrfToken?: string }>("/api/v1/auth/session", { signal: controller.signal });
+        if (disposed) return;
+        if (session.authenticated) {
+          configureApi({ csrf: session.csrfToken });
+          setAuthenticated(true);
+          setReconnecting(false);
+        } else signedOut();
+      } catch (error) {
+        if (disposed) return;
+        const unavailable = !(error instanceof ApiError) || error.status >= 500;
+        if (unavailable && window.location.pathname === "/manage/updates" && readSavedRun()) {
+          configureApi({ csrf: null });
+          setAuthenticated(false);
+          setReconnecting(true);
+          retry = setTimeout(() => void check(), 2000);
+        } else signedOut();
+      } finally {
+        clearTimeout(timeout);
+        if (!disposed) setLoading(false);
+      }
+    };
+    void check();
+    return () => { disposed = true; clearTimeout(retry); controller?.abort(); };
+  }, [signedOut]);
 
   const login = async (password: string) => {
     const session = await post<{
@@ -60,7 +90,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ loading, authenticated, login, logout }}>
+    <AuthContext.Provider value={{ loading, authenticated, reconnecting, login, logout }}>
       {children}
     </AuthContext.Provider>
   );
@@ -70,6 +100,15 @@ export function useAuth() {
   const value = useContext(AuthContext);
   if (!value) throw new Error("AuthProvider 缺失");
   return value;
+}
+
+export function UpdateSessionReconnect() {
+  const saved = readSavedRun();
+  return <main className="login-shell"><section className="login-content panel" role="status">
+    <h1>正在重新连接</h1>
+    {saved && <p>最后进度：{runHeading(saved.run, saved.operation)}</p>}
+    <p className="muted">会话恢复后继续跟踪。</p>
+  </section></main>;
 }
 
 export function LoginPage() {

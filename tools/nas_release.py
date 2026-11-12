@@ -18,6 +18,7 @@ import subprocess
 import time
 import tempfile
 from datetime import datetime, timedelta, timezone
+from typing import Callable
 
 
 SOURCE_DIRS = ("app", "WebFrontend", "tools", "docs", "tests", "contracts")
@@ -197,7 +198,8 @@ def safe_search_backoff(task: dict, *, now: datetime | None = None) -> bool:
 
 
 class Release:
-    def __init__(self, backup: Path):
+    def __init__(self, backup: Path, *, progress: Callable[[str, str], None] | None = None):
+        self.progress = progress or (lambda _stage, _message: None)
         self.backup = backup.resolve()
         self.control = json.loads((self.backup / "release.json").read_text())
         self.root = Path(self.control["root"])
@@ -325,11 +327,13 @@ class Release:
         if source_hashes(self.staging) != self.control["source_hashes"]:
             raise RuntimeError("上传源码已变化，请准备新批次")
         self.require_idle()
+        self.progress('image_backup', '备份恢复镜像')
         self.run(["docker", "image", "save", "-o", str(self.backup / "recovery-images.tar"),
                   self.control["base_image"], self.control["candidate_image"], self.control["recovery_image"]])
         state.update(backup_started=True)
         write_json(self.state_path, state)
         try:
+            self.progress('data_backup', '备份数据')
             self.compose("stop", "mediaauto")
             self.require_idle()
             shutil.copytree(self.root / "data", self.backup / "data", symlinks=True)
@@ -350,13 +354,16 @@ class Release:
             self.ready()
         write_json(self.backup / "backup-facts.json", {"columns": columns, "facts": facts})
         trial = self.backup / "candidate-data"
+        self.progress('candidate_migration', '验证副本迁移')
         shutil.copytree(self.backup / "data", trial, symlinks=True)
         self.offline(self.control["candidate_image"], trial, MIGRATE)
         if not migration_preserves_facts(self.backup / "data/mediaauto.sqlite", trial / "mediaauto.sqlite", columns, facts):
             raise RuntimeError("副本迁移改动既有字段，禁止切换")
         recovery_data = self.backup / "recovery-data"
         shutil.copytree(trial, recovery_data, symlinks=True)
+        self.progress('normal_probe', '验证正常镜像')
         self.probe(self.control["candidate_image"], trial, media, hold=False)
+        self.progress('hold_probe', '验证恢复镜像')
         self.probe(self.control["recovery_image"], recovery_data, media, hold=True)
         if source_hashes(self.staging) != self.control["source_hashes"]:
             raise RuntimeError("验收期间上传源码已变化")
@@ -426,6 +433,7 @@ class Release:
         state.update(phase="stopping", switch_started=True)
         write_json(self.state_path, state)
         try:
+            self.progress('cutover_backup', '准备切换')
             self.compose("stop", "mediaauto")
             self.require_idle()
             cutover = self.backup / "cutover-data"
@@ -436,10 +444,12 @@ class Release:
             write_json(self.backup / "cutover-facts.json", {"columns": columns, "facts": before})
             state.update(phase="migrating")
             write_json(self.state_path, state)
+            self.progress('migration', '迁移当前数据')
             self.offline(self.control["candidate_image"], self.root / "data", MIGRATE)
             if not migration_preserves_facts(cutover / "mediaauto.sqlite", self.root / "data/mediaauto.sqlite", columns, before):
                 raise RuntimeError("迁移改动既有字段，已转入兼容恢复")
             self.install_sources()
+            self.progress('startup', '启动并检查服务')
             self.use_image(self.control["candidate_image"])
             state.update(phase="candidate_ready", data_rewound=False)
             write_json(self.state_path, state)

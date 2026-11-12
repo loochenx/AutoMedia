@@ -229,6 +229,12 @@ def test_missing_private_registry_permission_keeps_public_updates_available(prep
     assert next(item for item in owner.status.components if item.id == 'pansou').canUpdate
     unavailable = next(item for item in owner.status.components if item.id == 'mediaauto')
     assert not unavailable.canUpdate and unavailable.reason
+    reason = owner.catalog_error
+    owner.refresh(pull=False)
+    assert owner.catalog_error == reason and attempted == [True]
+    restored = module.Controller(owner.root, owner.work, owner.media, docker=docker)
+    restored.refresh(pull=False)
+    assert restored.catalog_error == reason and attempted == [True]
 
 
 @pytest.mark.parametrize('failure', [False, True, 'busy', 'switch_busy', 'switch_busy_forever', 'switch_started_busy'])
@@ -262,10 +268,13 @@ def test_mediaauto_upgrade_reuses_release_checks_and_preserves_live_deployment(p
         return {'base_image': image(1)}
 
     class Release:
-        def __init__(self, backup):
+        def __init__(self, backup, *, progress=None):
             self.state_path = backup / 'state.json'
+            self.progress = progress
         def verify(self, media):
             events.append('verify')
+            if self.progress:
+                self.progress('normal_probe', '验证正常镜像')
             assert media == owner.media
             if failure == 'busy' and events.count('verify') == 1:
                 self.state_path.write_text(json.dumps({'backup_started': False}))
@@ -454,3 +463,80 @@ def test_official_display_versions_use_agent_program_and_pansou_build_date(prepa
     owner.refresh(pull=False)
     calls = [call for call in docker.calls if call[:3] == ('exec', 'mediaauto-drivemby-agent', '/usr/bin/wget')]
     assert len(calls) == 1  # same-image current/latest and refreshes reuse facts
+
+
+def test_progress_survives_owner_restart_and_heartbeat_does_not_fake_progress(prepared, monkeypatch):
+    from datetime import timedelta
+    owner, docker, module = prepared
+    accepted = request('update', ['pansou'])
+    owner.status.run = UpdateRun(id=accepted.id, services=accepted.services, phase='queued', startedAt=accepted.createdAt)
+    owner.phase('backing_up', '验证正常镜像', stage='normal_probe')
+    details = SystemUpdates(owner.channel).status().runDetails
+    initial = details.stageStartedAt
+    progress_time = details.updatedAt
+    monkeypatch.setattr(module, 'now', lambda: progress_time + timedelta(seconds=20))
+    owner.heartbeat()
+    current = SystemUpdates(owner.channel).status(now=module.now())
+    assert current.connected
+    assert current.heartbeatAt > current.runDetails.updatedAt
+    assert current.runDetails.stageStartedAt == initial
+    restarted = module.Controller(owner.root, owner.work, owner.media, docker=docker)
+    restarted.phase('backing_up', '验证恢复镜像', stage='hold_probe')
+    assert restarted.run_details().stageStartedAt > initial
+    raw = json.loads((owner.channel / 'status/current.json').read_bytes())
+    assert set(raw) == {'protocol', 'heartbeatAt', 'status'}
+    assert 'runDetails' not in raw['status'] and 'connected' not in raw['status']
+    assert SystemUpdates(owner.channel).status(now=module.now()).runDetails.stage == 'hold_probe'
+
+
+def test_public_failure_keeps_original_stage_through_recovery_without_exception_text(prepared):
+    from app.contracts.system_updates import UpdateStep
+    owner, _, _ = prepared
+    accepted = request('update', ['pansou'])
+    owner.status.run = UpdateRun(id=accepted.id, services=accepted.services, phase='queued', startedAt=accepted.createdAt,
+                                 steps=[UpdateStep(service='pansou', state='running')])
+    owner.phase('backing_up', '验证恢复镜像', stage='hold_probe')
+    owner.record_failure(RuntimeError('private-token-and-path'))
+    owner.phase('recovering', '恢复服务')
+    owner.finish(False, '本次更新未完成')
+    status = SystemUpdates(owner.channel).status()
+    assert status.runDetails.failure.code == 'verification_failed'
+    assert status.runDetails.failure.phase == 'backing_up'
+    assert status.runDetails.failure.stage == 'hold_probe'
+    assert status.runDetails.failure.service == 'pansou'
+    assert 'private-token-and-path' not in status.model_dump_json()
+
+
+def test_failure_codes_are_actionable_and_private_diagnostics_are_not_projected(prepared):
+    import errno
+    from app.contracts.system_updates import UpdateStep
+    from update_feedback import failure_for
+    owner, _, module = prepared
+    accepted = request('update', ['pansou'])
+    run = UpdateRun(id=accepted.id, services=accepted.services, phase='checking', startedAt=accepted.createdAt,
+                    steps=[UpdateStep(service='pansou', state='running')])
+    for error, code in [
+        (OSError(errno.ENOSPC, 'private-data'), 'storage_full'),
+        (PermissionError('private-data'), 'permission_denied'),
+        (subprocess.TimeoutExpired(['private-command'], 1), 'timeout'),
+        (subprocess.CalledProcessError(1, ['docker', 'pull', 'private-registry']), 'download_failed'),
+        (module.ReleaseBusy('private-task-name'), 'busy'),
+        (ValueError('release_image_version_mismatch'), 'incompatible_release'),
+        (RuntimeError('private-source-error'), 'source_unavailable'),
+        (RuntimeError('update_interrupted'), 'interrupted'),
+    ]:
+        failure = failure_for(error, run, None)
+        assert failure.code == code and failure.service == 'pansou'
+        assert 'private-' not in failure.model_dump_json()
+
+
+def test_wait_idle_does_not_hide_unexpected_runtime_failures(prepared, monkeypatch):
+    owner, _, module = prepared
+    accepted = request('update', ['pansou'])
+    owner.status.run = UpdateRun(id=accepted.id, services=accepted.services, phase='queued', startedAt=accepted.createdAt)
+    def invalid(_release):
+        raise RuntimeError('unexpected quiescence error')
+    monkeypatch.setattr(module.Release, 'require_idle', invalid)
+    monkeypatch.setattr(module.time, 'sleep', lambda _seconds: pytest.fail('unexpected failures must not wait for idle timeout'))
+    with pytest.raises(RuntimeError, match='unexpected quiescence'):
+        module.Controller.wait_idle(owner)

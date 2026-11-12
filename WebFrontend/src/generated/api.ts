@@ -2192,8 +2192,11 @@ export interface components {
             /** Startepisode */
             startEpisode?: number | null;
         };
-        /** SystemUpdateStatus */
-        SystemUpdateStatus: {
+        /**
+         * SystemUpdateView
+         * @description HTTP-only projection; the v1/v2 channel envelope stays unchanged.
+         */
+        SystemUpdateView: {
             /**
              * Automatic
              * @default true
@@ -2206,6 +2209,13 @@ export interface components {
             /** Components */
             components?: components["schemas"]["UpdateComponent"][];
             /**
+             * Connected
+             * @default false
+             */
+            connected?: boolean;
+            /** Heartbeatat */
+            heartbeatAt?: string | null;
+            /**
              * Intervalhours
              * @default 24
              * @constant
@@ -2214,6 +2224,7 @@ export interface components {
             /** Reason */
             reason?: string | null;
             run?: components["schemas"]["UpdateRun"] | null;
+            runDetails?: components["schemas"]["UpdateRunDetails"] | null;
             /** Suiteversion */
             suiteVersion?: string | null;
             /** Targetversion */
@@ -2415,6 +2426,25 @@ export interface components {
              */
             updateAvailable?: boolean;
         };
+        /** UpdateFailure */
+        UpdateFailure: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "busy" | "storage_full" | "permission_denied" | "download_failed" | "timeout" | "verification_failed" | "deployment_changed" | "service_unhealthy" | "handover_failed" | "recovery_failed" | "source_unavailable" | "incompatible_release" | "interrupted" | "update_failed";
+            /** Message */
+            message: string;
+            /**
+             * Phase
+             * @enum {string}
+             */
+            phase: "idle" | "queued" | "checking" | "pulling" | "waiting_idle" | "backing_up" | "validating" | "updating" | "restarting" | "handing_over" | "recovering" | "cleaning" | "succeeded" | "failed";
+            /** Service */
+            service?: ("mediaauto" | "drivemby-agent" | "drivemby-size-relay" | "pansou" | "update-controller") | null;
+            /** Stage */
+            stage?: ("image_backup" | "data_backup" | "candidate_migration" | "normal_probe" | "hold_probe" | "cutover_backup" | "migration" | "startup") | null;
+        };
         /** UpdatePolicy */
         UpdatePolicy: {
             /** Automatic */
@@ -2450,6 +2480,37 @@ export interface components {
             steps?: components["schemas"]["UpdateStep"][];
             /** Targetversion */
             targetVersion?: string | null;
+        };
+        /** UpdateRunDetails */
+        UpdateRunDetails: {
+            failure?: components["schemas"]["UpdateFailure"] | null;
+            /** Operation */
+            operation?: ("check" | "update" | "policy") | null;
+            /**
+             * Phase
+             * @enum {string}
+             */
+            phase: "idle" | "queued" | "checking" | "pulling" | "waiting_idle" | "backing_up" | "validating" | "updating" | "restarting" | "handing_over" | "recovering" | "cleaning" | "succeeded" | "failed";
+            /**
+             * Runid
+             * Format: uuid
+             */
+            runId: string;
+            /**
+             * Schemaversion
+             * @default 1
+             * @constant
+             */
+            schemaVersion?: 1;
+            /** Stage */
+            stage?: ("image_backup" | "data_backup" | "candidate_migration" | "normal_probe" | "hold_probe" | "cutover_backup" | "migration" | "startup") | null;
+            /** Stagestartedat */
+            stageStartedAt?: string | null;
+            /**
+             * Updatedat
+             * Format: date-time
+             */
+            updatedAt: string;
         };
         /** UpdateSelection */
         UpdateSelection: {
@@ -4246,7 +4307,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SystemUpdateStatus"];
+                    "application/json": components["schemas"]["SystemUpdateView"];
                 };
             };
         };

@@ -151,3 +151,49 @@ def test_legacy_status_cannot_offer_incomplete_suite_update(tmp_path):
     assert status.available
     assert not next(c for c in status.components if c.id=='mediaauto').canUpdate
     with pytest.raises(UpdateUnavailable):service.submit('update',['mediaauto'])
+
+
+def test_pending_policy_exposes_operation_without_changing_channel_protocol(tmp_path):
+    service, original = bridge_at(tmp_path / 'channel')
+    accepted = service.submit('policy', automatic=False)
+    status = service.status()
+    assert status.connected and status.heartbeatAt is not None
+    assert status.runDetails.runId == accepted.requestId
+    assert status.runDetails.operation == 'policy'
+    assert json.loads((service.channel / 'status/current.json').read_text()) == original
+    UpdateEnvelope.model_validate_json((service.channel / 'status/current.json').read_bytes())
+
+
+@pytest.mark.parametrize('invalid', [None, 'other_run', 'future', 'malformed', 'symlink', 'oversize'])
+def test_optional_run_details_cannot_replace_run_or_block_updates(tmp_path, invalid):
+    from uuid import UUID
+    from app.contracts.system_updates import UpdateRunDetails
+    service, value = bridge_at(tmp_path / 'channel')
+    value['status']['run'] = {
+        'id': '10000000-0000-0000-0000-000000000001', 'phase': 'failed', 'services': ['pansou'],
+        'startedAt': value['heartbeatAt'], 'steps': [{'service': 'pansou', 'message': 'password=private-message'}],
+    }
+    (service.channel / 'status/current.json').write_text(json.dumps(value))
+    details = UpdateRunDetails(runId=value['status']['run']['id'], operation='update', phase='failed',
+                               updatedAt=value['heartbeatAt'], failure={'code': 'verification_failed',
+                               'message': 'password=private-reason', 'phase': 'validating', 'service': 'pansou'})
+    path = service.channel / 'status/run-details.json'
+    if invalid == 'other_run':
+        details.runId = UUID('20000000-0000-0000-0000-000000000002')
+    if invalid == 'future':
+        details.updatedAt = datetime.now(timezone.utc) + timedelta(hours=1)
+    if invalid == 'symlink':
+        target = tmp_path / 'outside.json'
+        target.write_text(details.model_dump_json())
+        path.symlink_to(target)
+    else:
+        path.write_text('invalid' if invalid == 'malformed' else 'x' * 8193 if invalid == 'oversize' else details.model_dump_json())
+    status = service.status()
+    assert status.available and status.connected
+    assert str(status.run.id) == value['status']['run']['id']
+    assert 'private-message' not in status.run.steps[0].message
+    if invalid is None:
+        assert status.runDetails.failure.code == 'verification_failed'
+        assert 'private-reason' not in status.runDetails.failure.message
+    else:
+        assert status.runDetails is None
