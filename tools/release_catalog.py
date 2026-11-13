@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
 import json
@@ -91,11 +92,17 @@ def load_catalog(docker, *, pull: bool) -> Catalog:
 
 
 def freeze_images(docker, catalog: Catalog, *, pull: bool = True) -> dict:
+    # Only downloads overlap. Validation and acceptance remain ordered and run
+    # after every pull has finished; no worker changes controller state.
+    if pull:
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix='release-pull') as pool:
+            downloads = [pool.submit(docker.call, 'pull', reference)
+                         for reference in catalog.images.values()]
+            for download in downloads:
+                download.result()
     frozen = {}
     versions = set()
     for role, reference in catalog.images.items():
-        if pull:
-            docker.call('pull', reference)
         metadata = docker.image(reference)
         catalog.validate_image(role, metadata)
         raw_version = (metadata['Config'].get('Labels') or {}).get('org.opencontainers.image.version')

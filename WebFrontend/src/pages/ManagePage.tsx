@@ -1,10 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, CalendarClock, ChevronRight, ClipboardList, Database, Download, FolderInput, ScanSearch, Settings2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import { ErrorState, Loading, PageHeader, Status } from "../components/UI";
 import { countdownLabel, dateTimeLabel, operationName } from "../uiLabels";
 import type { DashboardDrive, DashboardResponse, JobSummaryResponse, SystemStatus } from "../types";
+import { fetchUpdateStatus, updateQueryKey, updateStatusFreshMs } from "./systemUpdateModel";
 
 const componentLabels: Record<string, string> = { database: "数据库", pipeline: "媒体流程", jobWorker: "作业执行器", scheduler: "定时计划", redirect: "重定向服务", redirectSupervisor: "重定向服务", telegram: "Telegram", job: "作业执行器", agentPlayback: "播放代理" };
 const groups = [
@@ -25,6 +26,11 @@ const groups = [
 ];
 
 export function ManagePage() {
+  const client = useQueryClient();
+  const prepareUpdates = () => {
+    void import("./SystemUpdatesPage").catch(() => undefined);
+    void client.prefetchQuery({ queryKey: updateQueryKey, queryFn: ({ signal }) => fetchUpdateStatus(signal), staleTime: updateStatusFreshMs });
+  };
   const dashboard = useQuery({ queryKey: ["dashboard"], queryFn: () => api<DashboardResponse>("/api/v1/dashboard") });
   const status = useQuery({ queryKey: ["system-status"], queryFn: () => api<SystemStatus>("/api/v1/system/status") });
   const jobs = useQuery({ queryKey: ["job-summary"], queryFn: () => api<JobSummaryResponse>("/api/v1/jobs/summary") });
@@ -43,7 +49,8 @@ export function ManagePage() {
       <section className="manage-group" key={group.title}>
         <h2>{group.title}</h2>
         <div className="manage-link-list">{group.items.map(({ to, label, icon: Icon }) => (
-          <Link to={to} key={to}>
+          <Link to={to} key={to} onPointerEnter={to === "/manage/updates" ? prepareUpdates : undefined}
+            onFocus={to === "/manage/updates" ? prepareUpdates : undefined}>
             <span className="manage-link-icon"><Icon size={18} aria-hidden="true" /></span>
             <div><strong>{label}</strong></div>
             <ChevronRight size={16} aria-hidden="true" />

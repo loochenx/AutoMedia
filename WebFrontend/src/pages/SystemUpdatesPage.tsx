@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { LoaderCircle } from "lucide-react";
 import { Link } from "react-router-dom";
-import { api, ApiError, post } from "../api";
+import { api, ApiError } from "../api";
 import { ActionNotice, ErrorState, Loading, PageHeader, Status, SwitchField } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import type { SystemUpdateStatus, UpdateAccepted } from "../types";
 import { dateTimeLabel, updateComponentLabel, updateStageLabel, updateStepLabel, updateVersionLabel } from "../uiLabels";
-import { activeUpdatePhases, elapsedLabel, fetchUpdateStatus, readSavedRun, runHeading, runOperation, saveRun, suiteServices, updateQueryKey, type UpdateOperation } from "./systemUpdateModel";
+import { activeUpdatePhases, elapsedLabel, fetchUpdateStatus, readSavedRun, runHeading, runOperation, saveRun, suiteServices, updateQueryKey, updateStatusFreshMs, type UpdateOperation, type UpdateRun } from "./systemUpdateModel";
 
 type Component = NonNullable<SystemUpdateStatus["components"]>[number];
 const path = "/api/v1/system/updates";
@@ -36,20 +37,31 @@ export function SystemUpdatesPage() {
   const action = useActionFeedback();
   const report = action.report;
   const [saved, setSaved] = useState(readSavedRun);
-  const [pending, setPending] = useState<{ id: string; operation?: UpdateOperation } | null>(saved ? { id: saved.run.id, operation: saved.operation } : null);
+  const [pending, setPending] = useState<{ id: string; operation?: UpdateOperation; run?: UpdateRun } | null>(saved ? { id: saved.run.id, operation: saved.operation } : null);
+  const [submitting, setSubmitting] = useState<UpdateOperation | null>(null);
+  const [unconfirmedRun, setUnconfirmedRun] = useState<string | undefined>();
   const [unconfirmedAt, setUnconfirmedAt] = useState<number | null>(null);
   const [clock, setClock] = useState(Date.now);
-  const cachedStatus: SystemUpdateStatus | undefined = saved ? { available: false, connected: false, run: saved.run } : undefined;
+  const cachedStatus = useMemo<SystemUpdateStatus | undefined>(() => saved ? { available: false, connected: false, run: saved.run } : undefined, [saved]);
   const status = useQuery({
     queryKey: updateQueryKey,
-    queryFn: ({ signal }) => fetchUpdateStatus(signal),
+    queryFn: async ({ signal }) => {
+      const next = await fetchUpdateStatus(signal);
+      if (pending && next.run?.id === pending.id) setPending(previous => previous?.run ? { ...previous, run: undefined } : previous);
+      return next;
+    },
     retry: false,
     refetchOnWindowFocus: true,
+    staleTime: updateStatusFreshMs,
     placeholderData: cachedStatus,
-    refetchInterval: query => activeUpdatePhases.has(query.state.data ? query.state.data.run?.phase || "" : saved?.run.phase || "") || unconfirmedAt ? 2000 : 60_000,
+    refetchInterval: query => activeUpdatePhases.has(query.state.data ? query.state.data.run?.phase || "" : saved?.run.phase || "") || pending?.run || unconfirmedAt || query.state.data?.connected === false || query.state.status === "error" ? 1000 : 60_000,
   });
-  const value = status.data && !(status.data.connected === false && !status.data.run && saved)
-    ? status.data : cachedStatus ? { ...status.data, ...cachedStatus } : status.data;
+  const received = useMemo(() => status.data && !(status.data.connected === false && !status.data.run && saved)
+    ? status.data : cachedStatus ? { ...status.data, ...cachedStatus } : status.data, [status.data, saved, cachedStatus]);
+  // An older poll must not replace a request the server just accepted.
+  const awaitingRun = pending?.run && received?.run?.id !== pending.id;
+  const value = useMemo(() => awaitingRun && pending?.run
+    ? { ...received, available: received?.available ?? false, run: pending.run, runDetails: null } : received, [awaitingRun, pending, received]);
   const run = value?.run;
   const running = activeUpdatePhases.has(run?.phase || "");
   const noResponse = status.isError || status.isPlaceholderData;
@@ -71,11 +83,12 @@ export function SystemUpdatesPage() {
     }
   }, [value, fresh, operation]);
   useEffect(() => {
-    if (unconfirmedAt && status.dataUpdatedAt > unconfirmedAt) {
+    if (unconfirmedAt && status.dataUpdatedAt > unconfirmedAt && status.data?.run
+      && status.data.run.id !== unconfirmedRun) {
       setUnconfirmedAt(null);
       report(null);
     }
-  }, [unconfirmedAt, status.dataUpdatedAt, report]);
+  }, [unconfirmedAt, unconfirmedRun, status.dataUpdatedAt, status.data, report]);
   useEffect(() => {
     if (!running) return;
     const timer = setInterval(() => { if (!document.hidden) setClock(Date.now()); }, 15_000);
@@ -84,47 +97,63 @@ export function SystemUpdatesPage() {
 
   const submit = (operation: "check" | "run" | "policy", body?: { services?: Component["id"][]; automatic?: boolean }) => void action.run(async () => {
     const kind = operation === "run" ? "update" : operation;
+    setSubmitting(kind);
     try {
-      const accepted = operation === "policy"
-        ? await api<UpdateAccepted>(`${path}/policy`, { method: "PUT", body: JSON.stringify(body) })
-        : await post<UpdateAccepted>(`${path}/${operation}`, body);
-      setPending({ id: accepted.requestId, operation: kind });
+      await client.cancelQueries({ queryKey: updateQueryKey });
+      const accepted = await api<UpdateAccepted>(`${path}/${operation}`, {
+        method: operation === "policy" ? "PUT" : "POST",
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(8000),
+      });
+      const queued: UpdateRun = { id: accepted.requestId, phase: "queued", services: operation === "run" ? eligible : [],
+        startedAt: new Date().toISOString(), targetVersion: operation === "run" ? value?.targetVersion : undefined };
+      setPending({ id: accepted.requestId, operation: kind, run: queued });
       client.setQueryData<SystemUpdateStatus>(updateQueryKey, current => {
-        if (!current) return current;
-        const next: SystemUpdateStatus = { ...current, runDetails: null,
-          run: { id: accepted.requestId, phase: "queued", services: operation === "run" ? eligible : [], startedAt: new Date().toISOString(),
-            targetVersion: operation === "run" ? current.targetVersion : undefined } };
+        const next: SystemUpdateStatus = { ...current, available: current?.available ?? false, runDetails: null, run: queued };
         saveRun(next, kind);
         return next;
       });
+      void client.invalidateQueries({ queryKey: updateQueryKey });
       return accepted;
     } catch (error) {
-      void status.refetch();
       if (!(error instanceof ApiError)) {
+        setUnconfirmedRun(value?.run?.id);
         setUnconfirmedAt(Date.now());
+        void status.refetch();
         throw new Error("提交结果待确认，正在重连。", { cause: error });
       }
+      void status.refetch();
       throw error;
+    } finally {
+      setSubmitting(null);
     }
   });
 
   const reconnect = () => void status.refetch();
   const failure = details?.failure;
-  const title = run ? updateStageLabel(details?.stage) || runHeading(run, operation) : "";
-  const scope = [...(eligible.some(id => suiteServices.has(id)) ? ["自建套件"] : []), ...eligible.filter(id => !suiteServices.has(id)).map(updateComponentLabel)];
+  const title = run ? (running && updateStageLabel(details?.stage)) || runHeading(run, operation) : "";
 
   return <>
     <Link to="/manage" className="detail-back">返回管理</Link>
-    <PageHeader title="系统更新" actions={[
-      { key: "check", label: disconnected ? "重新连接" : run?.phase === "failed" ? "重新检查" : "检查更新", disabled: action.busy || (!disconnected && (!value?.available || running)), onSelect: disconnected ? reconnect : () => submit("check") },
-      { key: "update", label: "一键更新", primary: true, disabled: !fresh || !value?.available || !eligible.length || running || action.busy || !!unconfirmedAt, onSelect: () => submit("run", { services: eligible }) },
-    ]} />
+    <PageHeader title="系统更新" extra={<div className="update-actions">
+      <button type="button" disabled={action.busy || (!disconnected && (!value?.available || running || !!unconfirmedAt))}
+        aria-busy={submitting === "check" || (running && operation === "check")}
+        onClick={disconnected ? reconnect : () => submit("check")}>
+        {(submitting === "check" || (running && operation === "check")) && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
+        {disconnected ? "重新连接" : run?.phase === "failed" ? "重新检查" : "检查更新"}
+      </button>
+      <button type="button" className="primary" disabled={!fresh || !value?.available || !eligible.length || running || action.busy || !!unconfirmedAt}
+        aria-busy={submitting === "update" || (running && operation === "update")}
+        onClick={() => submit("run", { services: eligible })}>
+        {(submitting === "update" || (running && operation === "update")) && <LoaderCircle size={16} className="spin" aria-hidden="true" />}一键更新
+      </button>
+    </div>} />
     <ActionNotice feedback={action.feedback} />
     {status.isPending && !value ? <Loading /> : status.isError && !value ? <ErrorState error={status.error} /> : value && <div className="detail-stack">
       {disconnected && <p role="status" className="form-callout">{noResponse ? `正在重连${run ? "，已保留最后进度" : ""}。` : value.reason || "更新控制器离线。"}</p>}
       {!value.available && !disconnected && <p role="status" className="form-callout">{value.reason || "更新服务暂不可用"}</p>}
-      {run && <section className="panel update-run" aria-live="polite" aria-labelledby="update-run-heading">
-        <div className="section-heading"><h2 id="update-run-heading">{title}</h2>{running && run.phase !== "queued" && <Status value="running" label="执行中" />}</div>
+      {run && !(run.phase === "succeeded" && operation !== "update") && <section className="panel update-run" aria-live="polite" aria-labelledby="update-run-heading">
+        <div className="section-heading"><h2 id="update-run-heading">{title}</h2></div>
         {run.message && run.message !== title && !failure && <p>{run.message}</p>}
         {failure && <p className="job-failure">{failure.service ? `${updateComponentLabel(failure.service)}：` : ""}{failure.message}</p>}
         {failure?.stage && <p className="muted">失败阶段：{updateStageLabel(failure.stage)}</p>}
@@ -139,8 +168,8 @@ export function SystemUpdatesPage() {
         {details?.stageStartedAt && running && <details className="secondary-details"><summary>进度详情</summary><p className="muted">阶段开始：{dateTimeLabel(details.stageStartedAt)}</p><p className="muted">最近进展：{dateTimeLabel(details.updatedAt)}</p></details>}
       </section>}
       <section className="panel update-versions">
-        <div className="section-heading"><h2>组件版本</h2><span className="muted">{value.checkedAt ? `检查于 ${dateTimeLabel(value.checkedAt)}` : "尚未检查"}</span></div>
-        {!!scope.length && !running && <p className="muted">本次：{scope.join("、")} · 更新时服务会短暂断开。</p>}
+        <div className="section-heading"><h2>组件版本</h2><span className="muted" role="status">{run?.phase === "succeeded" && operation === "check" ? "检查完成" : value.checkedAt ? `检查于 ${dateTimeLabel(value.checkedAt)}` : "尚未检查"}</span></div>
+        {!!eligible.length && !running && <p className="muted">更新时服务会短暂断开。</p>}
         {!!suite.length && <div className="update-suite">
           <div className="list-row"><div><h3>自建套件</h3><p>{mixed ? "版本未统一" : versionRange(suiteCurrent, suiteTarget)}</p></div><Status value={availability(suite) === "最新" ? "ok" : "warning"} label={availability(suite)} /></div>
           {mixed ? suite.map(component => <VersionRow key={component.id} component={component} />) : <details><summary>包含 {suite.length} 个组件</summary><ul>{suite.map(component => <li key={component.id}>{component.name}</li>)}</ul></details>}
@@ -149,7 +178,7 @@ export function SystemUpdatesPage() {
         <div className="list">{officials.map(component => <VersionRow key={component.id} component={component} />)}</div>
       </section>
       <details className="panel update-policy"><summary>自动更新</summary>
-        <SwitchField label="官方组件自动更新" checked={value.automatic ?? true} disabled={!fresh || !value.available || running || action.busy}
+        <SwitchField label="官方组件自动更新" checked={value.automatic ?? true} disabled={!fresh || !value.available || running || action.busy || !!unconfirmedAt}
           onChange={automatic => submit("policy", { automatic })} />
         <p className="muted">Agent、PanSou 每日检查；自建套件手动更新。</p>
       </details>

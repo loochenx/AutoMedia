@@ -133,7 +133,7 @@ it("刷新时离线仍保留批次，重连只读状态而不重复提交", asyn
 it("检查与更新分开显示，检查完成不要求刷新页面", async () => {
   const id = "10000000-0000-0000-0000-000000000004";
   mount({ ...base, run: { id, phase: "succeeded", services: [], startedAt: base.checkedAt }, runDetails: { runId: id, operation: "check", phase: "succeeded", updatedAt: base.checkedAt } });
-  expect(await screen.findByRole("heading", { name: "检查完成" })).toBeInTheDocument();
+  expect(await screen.findByText("检查完成")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "刷新页面" })).toBeNull();
 });
 
@@ -188,4 +188,44 @@ it("控制器状态文件暂不可用时保留已确认进度，不因空响应�
   expect(screen.getByRole("heading", { name: "准备更新" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
   expect(localStorage.getItem(updateCacheKey)).toContain(id);
+});
+
+it("提交后立即读取状态，旧响应不会解除排队或允许重复提交", async () => {
+  let current: object = { ...base, run: { id: "10000000-0000-0000-0000-000000000099",
+    phase: "succeeded", services: ["pansou"], startedAt: new Date(Date.now() + 3600_000).toISOString() } };
+  const id = "10000000-0000-0000-0000-000000000007";
+  const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => new Response(
+    JSON.stringify(init?.method ? { requestId: id } : current),
+    { status: init?.method ? 202 : 200, headers: { "Content-Type": "application/json" } },
+  ));
+  const client = renderPage(fetchMock);
+  const button = await screen.findByRole("button", { name: "一键更新" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await screen.findByRole("heading", { name: "已排队" });
+  await waitFor(() => expect(fetchMock.mock.calls.filter(([, init]) => !init?.method)).toHaveLength(2));
+  expect(button).toBeDisabled();
+  fireEvent.click(button);
+  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+  current = { ...base, run: { id, phase: "succeeded", services: ["pansou"], startedAt: new Date().toISOString() } };
+  await act(async () => { await client.refetchQueries({ queryKey: updateQueryKey }); });
+  await screen.findByRole("heading", { name: "更新完成" });
+});
+
+it("提交断线后旧批次不能被当作确认，不自动重复发送请求", async () => {
+  const id = "10000000-0000-0000-0000-000000000008";
+  const current = { ...base, run: { id, phase: "succeeded", services: ["pansou"], startedAt: new Date().toISOString() } };
+  const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method) throw new TypeError("Lost response");
+    return new Response(JSON.stringify(current), { headers: { "Content-Type": "application/json" } });
+  });
+  const client = renderPage(fetchMock);
+  const button = await screen.findByRole("button", { name: "一键更新" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await screen.findByText("提交结果待确认，正在重连。");
+  await act(async () => { await client.refetchQueries({ queryKey: updateQueryKey }); });
+  expect(button).toBeDisabled();
+  expect(screen.getByRole("button", { name: "检查更新" })).toBeDisabled();
+  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
 });

@@ -3,7 +3,7 @@
 import re
 from datetime import datetime, timezone
 
-VERSION = "4.0.21"
+VERSION = "4.0.22"
 
 
 def version_label(value: object) -> str | None:

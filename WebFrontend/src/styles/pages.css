@@ -508,3 +508,14 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .update-suite h3, .update-suite p { margin: 0 0 var(--s-2); }
 .update-suite summary, .update-policy > summary { cursor: pointer; color: var(--muted); }
 .update-policy[open] > summary { margin-bottom: var(--s-4); }
+
+.update-actions { display: flex; gap: var(--s-2); flex-wrap: wrap; }
+.update-actions button { display: inline-flex; align-items: center; justify-content: center; gap: var(--s-2); }
+.update-actions .spin { animation: update-spin 1s linear infinite; }
+@keyframes update-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .update-actions .spin { animation: none; } }
+.update-actions button[aria-busy="true"] { cursor: progress; }
+@media (max-width: 767px) {
+  .page-actions:has(.update-actions), .update-actions { width: 100%; }
+  .update-actions button { flex: 1; }
+}
