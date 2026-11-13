@@ -357,7 +357,9 @@ class Release:
                 raise RuntimeError("停机备份与正式数据不一致")
             source = self.backup / "source"
             source.mkdir(mode=0o700)
-            for name in (*SOURCE_DIRS, *SOURCE_FILES, "docker-compose.yml", ".env", "deploy"):
+            names = ("docker-compose.yml", ".env") if self.control.get("deployment_mode") == "image" else (
+                *SOURCE_DIRS, *SOURCE_FILES, "docker-compose.yml", ".env", "deploy")
+            for name in names:
                 path = self.root / name
                 if path.is_dir():
                     shutil.copytree(path, source / name, symlinks=True,
@@ -463,7 +465,8 @@ class Release:
             self.offline(self.control["candidate_image"], self.root / "data", MIGRATE)
             if not migration_preserves_facts(cutover / "mediaauto.sqlite", self.root / "data/mediaauto.sqlite", columns, before):
                 raise RuntimeError("迁移改动既有字段，已转入兼容恢复")
-            self.install_sources()
+            if self.control.get("deployment_mode") != "image":
+                self.install_sources()
             self.progress('startup', '启动并检查服务')
             self.use_image(self.control["candidate_image"])
             state.update(phase="candidate_ready", data_rewound=False)
@@ -532,7 +535,7 @@ def prepare(root: Path, staging: Path, backup: Path, candidate: str, recovery: s
     backup.mkdir(parents=True, mode=0o700)
     control = {"root": str(root), "staging": str(staging), "container": container,
                "base_image": current["Image"], "alias": alias,
-               "source_hashes": source_hashes(staging), **images}
+               "source_hashes": source_hashes(staging), "deployment_mode": "image", **images}
     write_json(backup / "release.json", control)
     write_json(backup / "state.json", {"phase": "prepared", "switch_started": False})
     shutil.copy2(Path(__file__), backup / "nas_release.py")
