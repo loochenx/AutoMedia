@@ -689,3 +689,52 @@ def test_future_job_becoming_due_blocks_cutover(prepared):
         subject.switch()
     assert not json.loads(subject.state_path.read_text()).get('switch_started')
     assert subject.image == 'base'
+
+
+@pytest.mark.parametrize('fault', [None, 'startup', 'recovery'])
+def test_image_only_release_works_without_host_sources_and_keeps_recovery(prepared, fault):
+    prepared.control['deployment_mode'] = 'image'
+    release.write_json(prepared.backup / 'release.json', prepared.control)
+    import shutil
+    shutil.rmtree(prepared.root / 'app')
+    shutil.rmtree(prepared.root / 'WebFrontend')
+    subject = verified(prepared)
+    assert not (subject.backup / 'source/app').exists()
+    subject.fault = fault
+    if fault:
+        with pytest.raises(RuntimeError):
+            subject.switch()
+        assert subject.image == ('base' if fault == 'recovery' else 'hold')
+    else:
+        subject.switch()
+        assert subject.image == 'candidate'
+    assert not (subject.root / 'app').exists()
+    assert not (subject.root / 'WebFrontend').exists()
+    assert not (subject.backup / 'previous-source').exists()
+    assert (subject.root / 'data/strm-sign.key').read_bytes() == b'unchanged signing key'
+    if fault:
+        with sqlite3.connect(subject.root / 'data/mediaauto.sqlite') as conn:
+            assert conn.execute('SELECT id FROM asset_delivery_receipt').fetchall() == [('new-receipt',)]
+
+
+def test_new_preparation_records_image_deployment_without_host_checkout(prepared, monkeypatch):
+    import shutil
+    shutil.rmtree(prepared.root / 'app')
+    shutil.rmtree(prepared.root / 'WebFrontend')
+    images = {
+        'test-mediaauto': {'Image': 'base', 'State': {'Running': True}},
+        'candidate': {'Id': 'candidate', 'Config': {'Env': []}},
+        'hold': {'Id': 'hold', 'Config': {'Env': [
+            'MEDIAAUTO_DISABLE_WORKER=true', 'MEDIAAUTO_ASSET_DELIVERY_HOLD=true',
+            'MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD=true']}},
+    }
+    monkeypatch.setattr(release.subprocess, 'check_output', lambda args: json.dumps([images[args[-1]]]).encode())
+    monkeypatch.setattr(release, 'deployment_alias', lambda *args: 'test-image')
+    backup = prepared.backup.parent / 'image-only'
+    control = release.prepare(prepared.root, prepared.staging, backup, 'candidate', 'hold', 'test-mediaauto')
+    assert control['deployment_mode'] == 'image'
+    assert json.loads((backup / 'release.json').read_text())['deployment_mode'] == 'image'
+    assert json.loads((backup / 'runtime-files.json').read_text()) == {
+        'app/main.py': release.hashlib.sha256(b'new').hexdigest(),
+        'WebFrontend/dist/index.html': release.hashlib.sha256(b'new').hexdigest(),
+    }

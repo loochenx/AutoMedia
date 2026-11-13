@@ -421,3 +421,21 @@ def test_executor_error_after_commit_never_rolls_back_accepted_suite(prepared, m
     assert runner.load()['committed']
     assert owner.passive.is_set()
     assert not any(call[0] == 'compose' for call in docker.calls)
+
+
+def test_source_cleanup_checkpoint_precedes_old_image_removal_and_survives_resume(prepared, monkeypatch):
+    runner, owner, docker = prepared
+    import image_deployment
+    for role, name in [('normal', 'mediaauto'), ('relay', 'mediaauto-drivemby-size-relay'), ('updater', 'mediaauto-update-controller')]:
+        docker.containers[name]['Image'] = runner.plan['images'][role]
+    calls = []
+    monkeypatch.setattr(image_deployment, 'clean_deployment', lambda *args, **kwargs: calls.append('sources') or {'removed': [], 'retained': ['docs/local.txt']})
+    runner.clean_deferred()
+    assert calls == ['sources']
+    assert json.loads((runner.batch / 'plan.json').read_bytes())['sourceCleaned'] is True
+    assert owner.state['sourceCleanup']['retained'] == ['docs/local.txt']
+    # After old-image cleanup a restart cannot require those images again just
+    # because a local edit remains in the deployment directory.
+    monkeypatch.setattr(image_deployment, 'clean_deployment', lambda *args, **kwargs: pytest.fail('already committed cleanup'))
+    runner.clean_deferred()
+    assert ('image', 'rm', image(1)) in docker.calls

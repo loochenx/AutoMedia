@@ -293,6 +293,10 @@ def run_case(images, fault=None):
                      '2000-01-01T00:00:00+00:00', None, None) for episode in range(1, 5)]
     assert len(facts)==(2 if fault=='kill' else 3)
     if not fault:
+        # The next real upgrade and recovery drills must work without a host checkout.
+        for name in ('app', 'tools', 'WebFrontend', 'tests', 'docs', 'contracts'):
+            assert not (ROOT/name).exists(), name
+        assert (ROOT/'.env').is_file() and (ROOT/'docker-compose.yml').is_file()
         for role,name in [('normal','mediaauto'),('relay','mediaauto-drivemby-size-relay'),('updater','mediaauto-update-controller')]:assert inspect(name)['Image']==images[role]
         before=[inspect(name)['Id'] for name in ['mediaauto','mediaauto-drivemby-size-relay','mediaauto-update-controller']]
         noop=request();wait(lambda:state().get('run',{}).get('id')==noop and state()['run']['phase']=='succeeded')

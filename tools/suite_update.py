@@ -655,6 +655,12 @@ class SuiteUpdate:
         validate_image_role(metadata, hold=True)
         if metadata['Id'] != hold:
             raise ValueError('retained_recovery_digest_changed')
+        if not self.plan.get('sourceCleaned'):
+            from image_deployment import clean_deployment
+            owner.state['sourceCleanup'] = clean_deployment(
+                owner, [self.plan['images']['normal'], self.plan['previous']['mediaauto']], apply=True)
+            self.plan['sourceCleaned'] = True
+            self.save()
         deferred = (owner.state.get('transaction') or {}).get('deferred', [])
         images = {self.plan['previous'][service] for service in SUITE}
         previous = self.plan.get('previousRecovery')
