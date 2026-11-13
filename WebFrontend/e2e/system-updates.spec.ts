@@ -37,9 +37,19 @@ test("一键更新只提交一次，刷新页面后继续显示控制器交接�
   await expect(page.getByText("Tag latest · 构建 2026-10-08 → Tag latest · 构建 2026-10-10")).toBeVisible();
   await expect(page.locator("body")).not.toContainText("a".repeat(40));
   await expect(page.locator("body")).not.toContainText("sha256:");
+  await expect(page.getByRole("button", { name: "检查更新" })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("system-updates-ready.png"), fullPage: true });
+  // Pause browser timers: the accepted request must fetch progress immediately,
+  // without waiting for the next polling interval.
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 10_000));
+  const progress = page.waitForResponse(response => response.url().endsWith("/api/v1/system/updates"));
   await page.getByRole("button", { name: "一键更新" }).click();
-  await expect(page.getByRole("heading", { name: "已排队" })).toBeVisible();
+  await progress;
+  await page.clock.runFor(100);
+  await expect(page.getByRole("heading", { name: "交接控制器" })).toBeVisible();
   await expect(page.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  await page.clock.resume();
   await page.reload();
   await expect(page.getByRole("heading", { name: "交接控制器" })).toBeVisible();
   await expect(page.getByRole("button", { name: "一键更新" })).toBeDisabled();
@@ -142,4 +152,22 @@ test("320px 下失败原因、混合版本及恢复结果可读", async ({ page 
   await expect(page.getByRole("switch", { name: "官方组件自动更新" })).toBeDisabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("system-updates-320.png"), fullPage: true });
+});
+
+test("管理入口按访问意图预取更新页面，打开时复用状态", async ({ page }) => {
+  let reads = 0;
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/v1/system/updates") reads += 1;
+    await route.fulfill({ json: path === "/api/v1/auth/session" ? { authenticated: true, csrfToken: "test" }
+      : path === "/api/v1/system/updates" ? { available: true, connected: true, components: [] } : {} });
+  });
+  await page.goto("/manage");
+  const link = page.getByRole("link", { name: "系统更新", exact: true });
+  expect(reads).toBe(0);
+  await link.focus();
+  await expect.poll(() => reads).toBe(1);
+  await link.click();
+  await expect(page.getByRole("button", { name: "检查更新" })).toBeVisible();
+  expect(reads).toBe(1);
 });

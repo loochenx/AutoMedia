@@ -6,6 +6,7 @@ import { updatePhaseLabel, updateVersionLabel } from "../uiLabels";
 export type UpdateRun = NonNullable<SystemUpdateStatus["run"]>;
 export type UpdateOperation = "check" | "update" | "policy";
 export const updateQueryKey = ["system-updates"];
+export const updateStatusFreshMs = 5000;
 export const activeUpdatePhases = new Set(["queued", "checking", "pulling", "waiting_idle", "backing_up", "validating", "updating", "restarting", "handing_over", "recovering", "cleaning"]);
 export const suiteServices = new Set(["mediaauto", "drivemby-size-relay", "update-controller"]);
 export const updateCacheKey = "mediaauto.update-run.v1";

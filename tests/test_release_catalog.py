@@ -47,3 +47,90 @@ def test_catalog_checks_actual_image_role_and_program(fault, catalog_module):
     elif fault == 'platform': metadata['Architecture'] = 'arm64'
     else: metadata['Config']['Entrypoint'] = ['sh', '-c', 'unknown']
     with pytest.raises(ValueError): catalog.validate_image('updater', metadata)
+
+
+def release_metadata(catalog):
+    result = {}
+    for role, reference in catalog.images.items():
+        entry = {'relay': ['/usr/local/sbin/mediaauto-relay-init.sh', 'python', '-m', 'app.services.drivemby_size_relay'],
+                 'updater': ['python', '/controller/system_update_controller.py']}.get(role, [])
+        result[reference] = {'Id': reference.split('@')[1], 'Os': 'linux', 'Architecture': 'amd64',
+                             'Config': {'Entrypoint': entry, 'Env': [name + '=true' for name in
+                                 ('MEDIAAUTO_DISABLE_WORKER', 'MEDIAAUTO_ASSET_DELIVERY_HOLD', 'MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD')] if role == 'hold' else [],
+                                        'Labels': {'org.opencontainers.image.revision': catalog.revision,
+                                                   'org.opencontainers.image.version': 'v4.0.21', 'io.mediaauto.role': role}}}
+    return result
+
+
+def test_downloads_overlap_with_two_workers_before_any_validation(catalog_module):
+    from threading import Barrier, Lock
+    from types import SimpleNamespace
+
+    catalog = catalog_module.Catalog.parse(json.dumps(payload(catalog_module)).encode())
+    images = release_metadata(catalog)
+    barrier, lock = Barrier(2, timeout=5), Lock()
+    active, maximum, completed = 0, 0, []
+
+    def pull(command, reference):
+        nonlocal active, maximum
+        assert command == 'pull'
+        with lock:
+            active += 1
+            maximum = max(maximum, active)
+        barrier.wait()
+        with lock:
+            active -= 1
+            completed.append(reference)
+
+    def inspect(reference):
+        assert len(completed) == 4
+        return images.get(reference) or next(value for value in images.values() if value['Id'] == reference)
+
+    frozen = catalog_module.freeze_images(SimpleNamespace(call=pull, image=inspect), catalog)
+    assert maximum == 2
+    assert frozen == {role: images[reference]['Id'] for role, reference in catalog.images.items()}
+
+
+@pytest.mark.parametrize('fault', ['download', 'role', 'version', 'hold'])
+def test_parallel_download_failure_or_invalid_set_never_accepted(catalog_module, fault):
+    from types import SimpleNamespace
+
+    catalog = catalog_module.Catalog.parse(json.dumps(payload(catalog_module)).encode())
+    images = release_metadata(catalog)
+    hold = images[catalog.images['hold']]
+    if fault == 'role':
+        hold['Config']['Labels']['io.mediaauto.role'] = 'normal'
+    elif fault == 'version':
+        hold['Config']['Labels']['org.opencontainers.image.version'] = 'v4.0.20'
+    elif fault == 'hold':
+        hold['Config']['Env'] = []
+
+    def pull(command, reference):
+        if fault == 'download' and reference == catalog.images['hold']:
+            raise RuntimeError('download failed')
+
+    def inspect(reference):
+        assert fault != 'download', 'A failed download must prevent validation'
+        return images.get(reference) or next(value for value in images.values() if value['Id'] == reference)
+
+    with pytest.raises((ValueError, RuntimeError)):
+        catalog_module.freeze_images(SimpleNamespace(call=pull, image=inspect), catalog)
+
+
+def test_cached_set_does_not_download_but_still_validates(catalog_module):
+    from types import SimpleNamespace
+
+    catalog = catalog_module.Catalog.parse(json.dumps(payload(catalog_module)).encode())
+    images = release_metadata(catalog)
+
+    def inspect(reference):
+        return images.get(reference) or next(value for value in images.values() if value['Id'] == reference)
+
+    def forbidden(*args):
+        pytest.fail('Cached updates must not access the registry')
+
+    docker = SimpleNamespace(call=forbidden, image=inspect)
+    assert len(catalog_module.freeze_images(docker, catalog, pull=False)) == 4
+    images.pop(catalog.images['hold'])
+    with pytest.raises((KeyError, StopIteration)):
+        catalog_module.freeze_images(docker, catalog, pull=False)
