@@ -158,12 +158,12 @@ def test_local_subscription_http_reuses_batch_poster_and_hides_internal_fields(i
 
 def test_media_page_rechecks_mount_after_reading_snapshot(inventory, monkeypatch):
     conn, engine, library, target, nfo = inventory
-    original = library._query_media
+    original = library._enrich_media
     def read_then_unmount(*args):
         result = original(*args)
         (Path(engine.config.localMediaRoot)/MARKER).unlink()
         return result
-    monkeypatch.setattr(library, '_query_media', read_then_unmount)
+    monkeypatch.setattr(library, '_enrich_media', read_then_unmount)
     with pytest.raises(InventoryUnavailable):
         library.media_page()
 
@@ -554,3 +554,58 @@ def test_overview_native_json_preserves_canonical_nulls_defaults_and_extra_field
     assert response.status_code==200 and response.json()==expected
     assert response.json()['recentJobs'][0]['failureCode'] is None
     assert response.json()['activeJobs'][0]['targetId'] is None
+
+
+@pytest.mark.parametrize('payload', [[], None, {}, {'title': 12, 'id': 'x'}, {'title': 'a', 'id': []}, {'title': 'a', 'id': 'x', 'extra': True}])
+def test_library_rejects_malformed_cursor_with_400(inventory, payload):
+    import base64
+    import json
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routes.library import create_router
+    _, _, library, _, _ = inventory
+    app = FastAPI(); app.include_router(create_router(SimpleNamespace(library=lambda: library)))
+    cursor = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip('=')
+    with TestClient(app) as client:
+        assert client.get('/library', params={'cursor': cursor}).status_code == 400
+
+
+def test_default_library_page_hydrates_only_the_requested_page(inventory, monkeypatch):
+    _, _, library, _, _ = inventory
+    original = library._enrich_media
+    projected = []
+    def enrich(items, files):
+        projected.append(len(items))
+        return original(items, files)
+    monkeypatch.setattr(library, '_enrich_media', enrich)
+    page = library.media_page(limit=1)
+    assert page['total'] == 2 and page['nextCursor']
+    assert projected == [2]  # one visible row plus a continuation sentinel
+    second = library.media_page(limit=1, cursor=page['nextCursor'])
+    assert len(second['items']) == 1 and projected[-1] == 1
+
+
+def test_library_async_read_owns_connection_and_leaves_event_loop_responsive(inventory, monkeypatch):
+    import threading
+    from app.services.library_inventory import FilesystemLibrary
+    conn, _, library, _, _ = inventory
+    main_thread = threading.get_ident()
+    entered, released = threading.Event(), threading.Event()
+    original = FilesystemLibrary.media_page
+    def read(self, **filters):
+        assert self.conn is not conn and threading.get_ident() != main_thread
+        entered.set()
+        assert released.wait(3)
+        return original(self, **filters)
+    monkeypatch.setattr(FilesystemLibrary, 'media_page', read)
+    async def verify():
+        task = asyncio.create_task(library.media_page_async(limit=1))
+        try:
+            assert await asyncio.to_thread(entered.wait, 3)
+            await asyncio.sleep(0)  # runs while the read owner is intentionally blocked
+            assert not task.done()
+        finally:
+            released.set()
+        assert (await task)['total'] == 2
+    asyncio.run(verify())

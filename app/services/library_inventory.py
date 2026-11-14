@@ -189,6 +189,19 @@ class FilesystemLibrary(EpisodeCache):
                 groups[key]["episodes"].add((season, episode))
         return list(groups.values())
 
+    def _display_title(self, row: dict, metadata: dict | None = None) -> str:
+        if metadata is not None:
+            title = metadata.get('title')
+        elif row.get('display_fields') is not None:
+            title = next((value for key, value in row['display_fields'] if key == 'title'), None)
+        else:
+            title = self._metadata(row).get('title')
+        if title:
+            return str(title)
+        path = PurePosixPath(row['path'])
+        label = next((p for p in path.parts if '{tmdb-' in p), path.parent.name or path.stem)
+        return label.split('{tmdb-')[0].strip()
+
     def _media_rows(self, rows: list[dict], state: dict) -> list[dict]:
         items = {}
         for row in rows:
@@ -196,11 +209,7 @@ class FilesystemLibrary(EpisodeCache):
             if identity in items:
                 continue
             metadata = self._metadata(row)
-            title = metadata.get("title")
-            if not title:
-                path = PurePosixPath(row["path"])
-                label = next((p for p in path.parts if "{tmdb-" in p), path.parent.name or path.stem)
-                title = label.split("{tmdb-")[0].strip()
+            title = self._display_title(row, metadata)
             parent = row["path"].rpartition("/")[0]
             category = row["category"] or "媒体"
             items[identity] = {
@@ -218,15 +227,24 @@ class FilesystemLibrary(EpisodeCache):
         return sorted(items.values(), key=lambda item: (item["title"].lower(), item["id"]))
 
     def library_options(self) -> list[dict]:
-        groups: dict[str, dict] = {}
-        for item in self.media():
-            group = groups.setdefault(item["library_id"], {
-                "library_id": item["library_id"], "library_name": item["library_name"], "item_count": 0})
-            group["item_count"] += 1
-        return list(groups.values())
+        with self.catalog.snapshot():
+            self.require_current()
+            rows = sorted(self._query_media(), key=lambda row: self._display_title(row).lower())
+            groups: dict[str, dict] = {}
+            for row in rows:
+                category = row['category'] or '媒体'
+                group = groups.setdefault(category, {"library_id": f"asset:{self.root_id}:{category}",
+                    "library_name": category, "item_count": 0})
+                group['item_count'] += 1
+            return list(groups.values())
 
     def media_item(self, item_id: str) -> dict | None:
-        return next((item for item in self.media() if item["id"] == item_id), None)
+        with self.catalog.snapshot():
+            state = self.require_current()
+            for row in self._query_media():
+                if f"asset:{self.root_id}:{row['kind']}:{row['tmdb_id']}" == item_id:
+                    return self._media_rows([row], state)[0]
+            return None
 
     def media_by_tmdb(self, tmdb_id: int, kind: str | None = None) -> dict | None:
         with self.catalog.snapshot():
@@ -253,74 +271,120 @@ class FilesystemLibrary(EpisodeCache):
         keys, source = (aired, "tmdb") if aired else (present, "filesystem")
         return {"season": keys[-1][0], "episode": keys[-1][1], "source": source} if keys else None
 
+    def _identity_rows(self, sql: str, identities: list[int], *, has_where: bool = False):
+        for offset in range(0, len(identities), 400):
+            chunk = identities[offset:offset + 400]
+            yield from self.conn.execute(sql + (" AND " if has_where else " WHERE ")
+                                         + "tmdb_id IN (" + ",".join("?" for _ in chunk) + ")", chunk)
+
+    def _enrich_media(self, items: list[dict], files: list[dict]) -> None:
+        identities = list({item["tmdb_id"] for item in items})
+        tv_ids = list({item["tmdb_id"] for item in items if item["kind"] == "tv"})
+        present_by_id: dict[int, set] = {}
+        aired_by_id: dict[int, set] = {}
+        subscriptions_by_id: dict[tuple, list] = {}
+        for row in files:
+            if row["kind"] == "tv":
+                present_by_id[row["tmdb_id"]] = row["episodes"]
+        for row in self._identity_rows("SELECT tmdb_id,season,episode,air_date FROM tmdb_episode_cache", tv_ids):
+            if schedule_state(row["air_date"]) == AirState.DUE:
+                aired_by_id.setdefault(row["tmdb_id"], set()).add((row["season"], row["episode"]))
+        for row in self._identity_rows("SELECT * FROM subscription WHERE enabled=1 AND archived_at IS NULL", tv_ids, has_where=True):
+            subscriptions_by_id.setdefault((row["kind"], row["tmdb_id"]), []).append(dict(row))
+        active: dict[tuple, int] = {}
+        finished = tuple(FINISHED_STATE_VALUES)
+        for offset in range(0, len(identities), 400):
+            chunk = identities[offset:offset + 400]
+            rows = self.conn.execute("SELECT tmdb_id,media_kind,COUNT(*) AS count FROM pipeline_task WHERE tmdb_id IN ("
+                + ",".join("?" for _ in chunk) + ") AND state NOT IN (" + ",".join("?" for _ in finished)
+                + ") AND COALESCE(episode_hold_reason,'')='' GROUP BY media_kind,tmdb_id", (*chunk, *finished))
+            for row in rows:
+                active[row['media_kind'], row['tmdb_id']] = row['count']
+        statuses = {row["tmdb_id"]: row["status"] for row in self._identity_rows("SELECT tmdb_id,status FROM tmdb_series_status", tv_ids)}
+        for item in items:
+            tmdb = item["tmdb_id"]
+            present = present_by_id.get(tmdb, set()) if item["kind"] == "tv" else set()
+            subscriptions = subscriptions_by_id.get((item["kind"], tmdb), [])
+            expected = None
+            if item["kind"] == "tv" and subscriptions:
+                expected = {key for key in aired_by_id.get(tmdb, ()) if any(
+                    (sub["season"] is None or sub["season"] == key[0])
+                    and key[1] >= (sub["start_episode"] or 1) for sub in subscriptions)}
+            airing = statuses.get(tmdb) if item["kind"] == "tv" else None
+            aired = sorted(key for key in aired_by_id.get(tmdb, ()) if key[0] > 0)
+            normal = sorted(key for key in present if key[0] > 0)
+            latest = (aired or normal)[-1] if aired or normal else None
+            item.update({"status": library_snapshot_status(item["kind"], present, expected, airing),
+                "presentEpisodeCount": len(present), "expectedEpisodeCount": len(expected or ()),
+                "expectedEpisodeCountKnown": bool(expected), "missingEpisodeCount": len((expected or set()) - present),
+                "activeTaskCount": active.get((item["kind"], tmdb), 0),
+                "subscriptionTracked": bool(subscriptions), "airingStatus": airing,
+                "latestEpisodeSeason": latest[0] if latest else None,
+                "latestEpisodeNumber": latest[1] if latest else None,
+                "latestEpisodeSource": ("tmdb" if aired else "filesystem") if latest else None})
+
+    def media_count(self) -> int:
+        with self.catalog.snapshot():
+            self.require_current()
+            return len(self._query_media())
+
+    async def media_page_async(self, **filters) -> dict:
+        from app.file_work import read_snapshot
+        return await read_snapshot(self.conn, lambda own: FilesystemLibrary(
+            own, self.root_id, self.binding_version, self.configured_path).media_page(**filters))
+
     def media_page(self, *, query: str | None = None, kind: str | None = None,
                    library_id: str | None = None, status: str | None = None,
                    cursor: str | None = None, limit: int = 50) -> dict:
-        # The all-types control and existing clients use kind= for no filter.
-        # Normalize before the identity query, which treats None as unrestricted.
+        title, identity = _media_cursor(cursor)
         kind = kind or None
+        size = max(1, min(limit, 100))
         with self.catalog.snapshot():
             state = self.require_current()
-            files = self._query_media(kind)
-            items = [item for item in self._media_rows(files, state) if (not query or query.strip().casefold() in item["title"].casefold())
-                     and (not kind or item["kind"] == kind) and (not library_id or item["library_id"] == library_id)]
-            present_by_id: dict[int, set] = {}
-            aired_by_id: dict[int, set] = {}
-            subscriptions_by_id: dict[tuple, list] = {}
-            for row in files:
-                if row["kind"] == "tv":
-                    present_by_id[row["tmdb_id"]] = row["episodes"]
-            for row in self.conn.execute("SELECT tmdb_id,season,episode,air_date FROM tmdb_episode_cache"):
-                if schedule_state(row["air_date"]) == AirState.DUE:
-                    aired_by_id.setdefault(row["tmdb_id"], set()).add((row["season"], row["episode"]))
-            for row in self.conn.execute("SELECT * FROM subscription WHERE enabled=1 AND archived_at IS NULL"):
-                subscriptions_by_id.setdefault((row["kind"], row["tmdb_id"]), []).append(dict(row))
-            active: dict[tuple, int] = {}
-            for row in self.conn.execute("SELECT tmdb_id,media_kind,state,episode_hold_reason FROM pipeline_task"):
-                key = (row["media_kind"], row["tmdb_id"])
-                active[key] = active.get(key, 0) + int(row["state"] not in FINISHED_STATE_VALUES and not row["episode_hold_reason"])
-            statuses = {row["tmdb_id"]: row["status"] for row in self.conn.execute("SELECT tmdb_id,status FROM tmdb_series_status")}
-            for item in items:
-                tmdb = item["tmdb_id"]
-                present = present_by_id.get(tmdb, set()) if item["kind"] == "tv" else set()
-                subscriptions = subscriptions_by_id.get((item["kind"], tmdb), [])
-                expected = None
-                if item["kind"] == "tv" and subscriptions:
-                    expected = {key for key in aired_by_id.get(tmdb, ()) if any(
-                        (sub["season"] is None or sub["season"] == key[0])
-                        and key[1] >= (sub["start_episode"] or 1) for sub in subscriptions)}
-                airing = statuses.get(tmdb) if item["kind"] == "tv" else None
-                aired = sorted(key for key in aired_by_id.get(tmdb, ()) if key[0] > 0)
-                normal = sorted(key for key in present if key[0] > 0)
-                latest = (aired or normal)[-1] if aired or normal else None
-                item.update({"status": library_snapshot_status(item["kind"], present, expected, airing),
-                    "presentEpisodeCount": len(present), "expectedEpisodeCount": len(expected or ()),
-                    "expectedEpisodeCountKnown": bool(expected), "missingEpisodeCount": len((expected or set()) - present),
-                    "activeTaskCount": active.get((item["kind"], tmdb), 0),
-                    "subscriptionTracked": bool(subscriptions), "airingStatus": airing,
-                    "latestEpisodeSeason": latest[0] if latest else None,
-                    "latestEpisodeNumber": latest[1] if latest else None,
-                    "latestEpisodeSource": ("tmdb" if aired else "filesystem") if latest else None})
-            accepted = {"missing": "partial", "completed": "current_complete"}.get(status or "", status)
-            items = [item for item in items if not accepted or item["status"] == accepted]
-            total = len(items)
-            title, identity = _media_cursor(cursor)
-            if title is not None and identity:
-                items = [item for item in items if (item["title"].lower(), item["id"]) > (title.lower(), identity)]
-            size = max(1, min(limit, 100))
+            # Global verified facts still authorize the inventory. Build only a
+            # cheap work index here; posters, cards and live state belong to the
+            # requested page. Immutable observation decoding is already bounded
+            # and memoized by content, without caching inventory authority.
+            indexed = []
+            term = (query or '').strip().casefold()
+            for row in self._query_media(kind):
+                display = self._display_title(row)
+                category_id = f"asset:{self.root_id}:{row['category'] or '媒体'}"
+                if (term and term not in display.casefold()) or (library_id and library_id != category_id):
+                    continue
+                key = display.lower(), f"asset:{self.root_id}:{row['kind']}:{row['tmdb_id']}"
+                indexed.append((key, row))
+            indexed.sort(key=lambda entry: entry[0])
+            total = len(indexed)
+            if not status:
+                if title is not None and identity:
+                    indexed = [entry for entry in indexed if entry[0] > (title.lower(), identity)]
+                indexed = indexed[:size + 1]
+            files = [row for _, row in indexed]
+            items = self._media_rows(files, state)
+            self._enrich_media(items, files)
+            # State filters require the live candidate projection before paging.
+            if status:
+                accepted = {"missing": "partial", "completed": "current_complete"}.get(status, status)
+                items = [item for item in items if item['status'] == accepted]
+                total = len(items)
+                if title is not None and identity:
+                    items = [item for item in items
+                             if (item['title'].lower(), item['id']) > (title.lower(), identity)]
             page = items[:size]
-            next_cursor = base64.urlsafe_b64encode(json.dumps({"title": page[-1]["title"], "id": page[-1]["id"]}).encode()).decode().rstrip("=") if len(items) > size else None
-            # The SQLite snapshot has not changed. Recheck the external mount,
-            # without recomputing the same generation's diagnostics twice.
+            next_cursor = None
+            if len(items) > size:
+                marker = {"title": page[-1]['title'], "id": page[-1]['id']}
+                next_cursor = base64.urlsafe_b64encode(json.dumps(marker).encode()).decode().rstrip('=')
             self._require_binding()
-            age = (utcnow() - datetime.fromisoformat(state["last_complete_at"])).total_seconds()
+            age = (utcnow() - datetime.fromisoformat(state['last_complete_at'])).total_seconds()
             if not 0 <= age < 1800:
                 raise InventoryUnavailable("inventory_not_current")
             return {"items": page, "total": total, "nextCursor": next_cursor,
-                    "syncedAt": state["last_complete_at"], "inventory": {
+                    "syncedAt": state['last_complete_at'], "inventory": {
                         "source": "filesystem", "rootId": self.root_id,
-                        "scanId": state["published_scan_id"], "bindingVersion": self.binding_version,
-                        "state": "current", "syncedAt": state["last_complete_at"],
+                        "scanId": state['published_scan_id'], "bindingVersion": self.binding_version,
+                        "state": "current", "syncedAt": state['last_complete_at'],
                     }}
 
     def series_status_refresh_targets(self, max_age: timedelta) -> list[dict]:
@@ -381,11 +445,13 @@ def _media_cursor(
     if not cursor:
         return None, None
     try:
-        payload = json.loads(
-            base64.urlsafe_b64decode(
-                cursor + "=" * (-len(cursor) % 4)
-            ).decode()
-        )
-        return payload.get("title"), payload.get("id")
-    except (ValueError, TypeError, json.JSONDecodeError):
-        return None, None
+        if len(cursor) > 4096:
+            raise ValueError("invalid_media_cursor")
+        payload = json.loads(base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b'-_', validate=True).decode())
+        if (not isinstance(payload, dict) or set(payload) != {"title", "id"}
+                or not isinstance(payload["title"], str) or len(payload["title"]) > 2048
+                or not isinstance(payload["id"], str) or not payload["id"] or len(payload["id"]) > 512):
+            raise ValueError("invalid_media_cursor")
+        return payload["title"], payload["id"]
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ValueError("invalid_media_cursor") from exc

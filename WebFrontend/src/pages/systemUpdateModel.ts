@@ -10,6 +10,7 @@ export const updateStatusFreshMs = 5000;
 export const activeUpdatePhases = new Set(["queued", "checking", "pulling", "waiting_idle", "backing_up", "validating", "updating", "restarting", "handing_over", "recovering", "cleaning"]);
 export const suiteServices = new Set(["mediaauto", "drivemby-size-relay", "update-controller"]);
 export const updateCacheKey = "mediaauto.update-run.v1";
+const requestIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const serviceIds = new Set([...suiteServices, "drivemby-agent", "pansou"]);
 const stepStates = new Set(["pending", "running", "succeeded", "failed", "recovered", "skipped"]);
 
@@ -27,7 +28,7 @@ export function readSavedRun(): SavedRun | null {
     if (!raw || raw.length > 4096) return null;
     const value = JSON.parse(raw);
     const run = value?.run;
-    if (!run || !/^[a-f0-9-]{36}$/i.test(run.id) || !activeUpdatePhases.has(run.phase)
+    if (!run || !requestIdPattern.test(run.id) || !activeUpdatePhases.has(run.phase)
       || !Array.isArray(run.services) || run.services.length > 5 || !run.services.every((id: string) => serviceIds.has(id))
       || !Number.isFinite(Date.parse(run.startedAt)) || Date.now() - Date.parse(run.startedAt) > 86_400_000
       || Date.parse(run.startedAt) - Date.now() > 60_000) return null;
@@ -90,4 +91,19 @@ export async function fetchUpdateStatus(signal: AbortSignal) {
     clearTimeout(timeout);
     signal.removeEventListener("abort", abort);
   }
+}
+
+export type UpdateIntent = { id: string; operation: UpdateOperation; createdAt: number };
+const intentKey = "mediaauto.update-intent.v1";
+export function readUpdateIntent(): UpdateIntent | null {
+  try {
+    const raw = readStored(intentKey);
+    if (!raw || raw.length > 512) return null;
+    const value = JSON.parse(raw);
+    return value && requestIdPattern.test(value.id) && ["check", "update", "policy"].includes(value.operation)
+      && Number.isFinite(value.createdAt) && Math.abs(Date.now() - value.createdAt) < 86_400_000 ? value : null;
+  } catch { return null; }
+}
+export function saveUpdateIntent(value: UpdateIntent | null) {
+  writeStored(intentKey, value ? JSON.stringify(value) : "");
 }

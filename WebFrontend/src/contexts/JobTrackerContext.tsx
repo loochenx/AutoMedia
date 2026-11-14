@@ -20,6 +20,20 @@ const STORAGE_KEY = "mediaauto.activeJobs.v1";
 const COLLAPSED_KEY = "mediaauto.jobTracker.collapsed";
 const MAX_AGE = 24 * 60 * 60 * 1000;
 
+function completionKeys(jobs: JobSummary[]) {
+  const keys = new Set(["jobs", "job", "job-summary", "dashboard", "notifications"]);
+  for (const job of jobs) {
+    if (job.module === "media" || job.module === "system" || job.kind === "presentation_observe") {
+      ["library", "library-item", "library-options", "subscriptions", "subscription", "asset-inventory", "operations", "candidates", "transfer-files"].forEach(key => keys.add(key));
+    }
+    if (job.module === "resources" || job.module === "sync" || job.function === "search") {
+      ["resources", "resource", "resource-stats", "resource-media-options", "subscriptions", "subscription", "candidates", "season-aliases"].forEach(key => keys.add(key));
+    }
+  }
+  return keys;
+}
+
+
 interface Tracked {
   id: string;
   addedAt: number;
@@ -52,6 +66,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
   const [collapsed, setCollapsed] = useState(
     readStored(COLLAPSED_KEY) !== "false",
   );
+  const previousStates = useRef(new Map<string, string>());
   const completionTimers = useRef(new Map<string, number>());
   const action = useActionFeedback();
 
@@ -73,9 +88,9 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
         // from any page, including pages that are not currently displaying
         // the job list.
         void Promise.all([
-          queryClient.invalidateQueries({ queryKey: ["jobs"], refetchType: "all" }),
-          queryClient.invalidateQueries({ queryKey: ["job-summary"], refetchType: "all" }),
-          queryClient.invalidateQueries({ queryKey: ["dashboard"], refetchType: "all" }),
+          queryClient.invalidateQueries({ queryKey: ["jobs"] }),
+          queryClient.invalidateQueries({ queryKey: ["job-summary"] }),
+          queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
         ]);
       },
     });
@@ -119,6 +134,19 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
             current.filter((item) => !result.missingIds.includes(item.id)),
           );
         }
+        for (const id of previousStates.current.keys()) {
+          if (!trackedIds.includes(id)) previousStates.current.delete(id);
+        }
+        const completed = result.items.filter(item => ["succeeded", "failed", "cancelled"].includes(item.state)
+          && previousStates.current.get(item.id) !== item.state);
+        result.items.forEach(item => previousStates.current.set(item.id, item.state));
+        if (completed.length) {
+          // Completion is the point at which facts have changed, not enqueue.
+          // Invalidate active views only; inactive pages refresh when reopened.
+          for (const key of completionKeys(completed)) {
+            void queryClient.invalidateQueries({ queryKey: [key] });
+          }
+        }
         for (const item of result.items) {
           if (!["succeeded", "cancelled"].includes(item.state)) continue;
           if (completionTimers.current.has(item.id)) continue;
@@ -148,7 +176,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
       if (timer) clearTimeout(timer);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [authenticated, trackedIds]);
+  }, [authenticated, trackedIds, queryClient]);
 
   const sorted = useMemo(
     () =>

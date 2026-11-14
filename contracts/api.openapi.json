@@ -4561,6 +4561,58 @@
         "title": "UpdatePolicy",
         "type": "object"
       },
+      "UpdateRequestReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "anyOf": [
+              {
+                "enum": [
+                  "check",
+                  "update",
+                  "policy"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation"
+          },
+          "requestId": {
+            "format": "uuid",
+            "title": "Requestid",
+            "type": "string"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UpdateRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "not_received",
+              "accepted",
+              "finished",
+              "unconfirmed"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "requestId",
+          "state"
+        ],
+        "title": "UpdateRequestReceipt",
+        "type": "object"
+      },
       "UpdateRun": {
         "additionalProperties": false,
         "properties": {
@@ -7561,6 +7613,25 @@
     "/api/v1/system/updates/check": {
       "post": {
         "operationId": "check_api_v1_system_updates_check_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Update-Request-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Update-Request-Id"
+            }
+          }
+        ],
         "responses": {
           "202": {
             "content": {
@@ -7571,6 +7642,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Check"
@@ -7579,6 +7660,25 @@
     "/api/v1/system/updates/policy": {
       "put": {
         "operationId": "policy_api_v1_system_updates_policy_put",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Update-Request-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Update-Request-Id"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -7614,9 +7714,68 @@
         "summary": "Policy"
       }
     },
+    "/api/v1/system/updates/requests/{request_id}/resolve": {
+      "post": {
+        "operationId": "request_status_api_v1_system_updates_requests__request_id__resolve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateRequestReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Request Status"
+      }
+    },
     "/api/v1/system/updates/run": {
       "post": {
         "operationId": "update_api_v1_system_updates_run_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Update-Request-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Update-Request-Id"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

@@ -1,6 +1,7 @@
 import type { components } from "./generated/api";
 
 export type SystemUpdateStatus = components["schemas"]["SystemUpdateView"];
+export type UpdateRequestReceipt = components["schemas"]["UpdateRequestReceipt"];
 export type UpdateAccepted = components["schemas"]["UpdateAccepted"];
 
 export type JobState = components["schemas"]["JobSummary"]["state"];

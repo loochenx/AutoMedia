@@ -11,13 +11,13 @@ def create_router(services: Any) -> APIRouter:
     router = APIRouter()
 
     @router.get("/dashboard")
-    async def dashboard():
+    def dashboard():
         store = services.api_pipeline.store
         snapshots = services.library()
         counts = store.counts()
         try:
             inventory_status = snapshots.status()
-            library_count = len(snapshots.media())
+            library_count = snapshots.media_count()
         except InventoryUnavailable as exc:
             inventory_status = {"source": "filesystem", "state": "unavailable", "reason": exc.code}
             library_count = None
@@ -57,6 +57,7 @@ def create_router(services: Any) -> APIRouter:
                     "shareReceive": capability.get("share_receive_state", "unknown"),
                 },
             })
+        telegram = services.api_telegram_source
         trend = store.import_trend()
         pansou_runtime = store.pansou_runtime()
         # 首页只需要「下一件事什么时候发生」，不需要整张计划表——那张表在
@@ -84,8 +85,8 @@ def create_router(services: Any) -> APIRouter:
                 },
                 "tmdb": {"configured": bool(services.tmdb_client)},
                 "telegram": {
-                    **services.telegram_source.account_state(),
-                    **services.telegram_source.stats(),
+                    **telegram.account_state(),
+                    **telegram.stats(),
                 },
             },
             "stats": {
@@ -98,7 +99,7 @@ def create_router(services: Any) -> APIRouter:
             "nextRun": next_run,
             "recentImported": to_camel(store.list_tasks("completed", limit=8)),
             "recentFailed": to_camel(store.list_tasks("failed", limit=8)),
-            "resources": await services.api_pipeline.resources.stats_async(),
+            "resources": services.api_pipeline.resources.stats(),
         }
 
     return router

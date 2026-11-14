@@ -135,3 +135,10 @@ class SystemUpdateView(SystemUpdateStatus):
     connected: bool = False
     heartbeatAt: AwareDatetime | None = None
     runDetails: UpdateRunDetails | None = None
+
+
+class UpdateRequestReceipt(UpdateModel):
+    requestId: UUID
+    state: Literal["not_received", "accepted", "finished", "unconfirmed"]
+    run: UpdateRun | None = None
+    operation: UpdateOperation | None = None

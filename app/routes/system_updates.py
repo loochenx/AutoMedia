@@ -1,12 +1,13 @@
 """Administrator update controls; execution continues outside the web process."""
 
 import asyncio
-from typing import Protocol
+from typing import Annotated, Protocol
+from uuid import UUID
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 
 from app.contracts.system_updates import (
-    SystemUpdateView, UpdateAccepted, UpdateOperation, UpdatePolicy, UpdateSelection,
+    SystemUpdateView, UpdateAccepted, UpdateOperation, UpdatePolicy, UpdateRequestReceipt, UpdateSelection,
     UpdateServiceID,
 )
 from app.services.system_updates import SystemUpdates, UpdateConflict, UpdateUnavailable
@@ -25,29 +26,38 @@ def create_router(services: UpdateServices) -> APIRouter:
         return await asyncio.to_thread(services.system_updates.status)
 
     async def submit(operation: UpdateOperation, selected: list[UpdateServiceID] | None = None,
-                     *, automatic: bool | None = None):
+                     *, automatic: bool | None = None, request_id: UUID | None = None):
         try:
-            return await asyncio.to_thread(
-                services.system_updates.submit, operation, selected, automatic=automatic,
-            )
+            if request_id is None:
+                return await asyncio.to_thread(services.system_updates.submit, operation, selected, automatic=automatic)
+            return await asyncio.to_thread(services.system_updates.submit, operation, selected,
+                                           automatic=automatic, request_id=request_id)
         except UpdateConflict as exc:
             raise HTTPException(409, detail="更新已排队或执行中") from exc
-        except (UpdateUnavailable, OSError) as exc:
+        except (UpdateUnavailable, OSError, ValueError) as exc:
             raise HTTPException(503, detail="更新服务或更新源不可用") from exc
 
     @router.post("/system/updates/check", status_code=202, response_model=UpdateAccepted,
                  response_model_exclude_unset=True)
-    async def check():
-        return await submit("check")
+    async def check(request_id: Annotated[UUID | None, Header(alias="X-Update-Request-ID")] = None):
+        return await submit("check", request_id=request_id)
 
     @router.post("/system/updates/run", status_code=202, response_model=UpdateAccepted,
                  response_model_exclude_unset=True)
-    async def update(payload: UpdateSelection):
-        return await submit("update", payload.services)
+    async def update(payload: UpdateSelection, request_id: Annotated[UUID | None, Header(alias="X-Update-Request-ID")] = None):
+        return await submit("update", payload.services, request_id=request_id)
 
     @router.put("/system/updates/policy", status_code=202, response_model=UpdateAccepted,
                 response_model_exclude_unset=True)
-    async def policy(payload: UpdatePolicy):
-        return await submit("policy", automatic=payload.automatic)
+    async def policy(payload: UpdatePolicy, request_id: Annotated[UUID | None, Header(alias="X-Update-Request-ID")] = None):
+        return await submit("policy", automatic=payload.automatic, request_id=request_id)
+
+    @router.post("/system/updates/requests/{request_id}/resolve", response_model=UpdateRequestReceipt,
+                response_model_exclude_unset=True)
+    async def request_status(request_id: UUID):
+        try:
+            return await asyncio.to_thread(services.system_updates.request_status, request_id)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(503, detail="请求状态暂不可用") from exc
 
     return router

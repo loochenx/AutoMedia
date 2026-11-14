@@ -919,6 +919,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/updates/requests/{request_id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Request Status */
+        post: operations["request_status_api_v1_system_updates_requests__request_id__resolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/updates/run": {
         parameters: {
             query?: never;
@@ -2449,6 +2466,22 @@ export interface components {
         UpdatePolicy: {
             /** Automatic */
             automatic: boolean;
+        };
+        /** UpdateRequestReceipt */
+        UpdateRequestReceipt: {
+            /** Operation */
+            operation?: ("check" | "update" | "policy") | null;
+            /**
+             * Requestid
+             * Format: uuid
+             */
+            requestId: string;
+            run?: components["schemas"]["UpdateRun"] | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "not_received" | "accepted" | "finished" | "unconfirmed";
         };
         /** UpdateRun */
         UpdateRun: {
@@ -4315,7 +4348,9 @@ export interface operations {
     check_api_v1_system_updates_check_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Update-Request-ID"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4330,12 +4365,23 @@ export interface operations {
                     "application/json": components["schemas"]["UpdateAccepted"];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     policy_api_v1_system_updates_policy_put: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Update-Request-ID"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4365,10 +4411,43 @@ export interface operations {
             };
         };
     };
-    update_api_v1_system_updates_run_post: {
+    request_status_api_v1_system_updates_requests__request_id__resolve_post: {
         parameters: {
             query?: never;
             header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateRequestReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_api_v1_system_updates_run_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Update-Request-ID"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };

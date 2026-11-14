@@ -171,3 +171,40 @@ test("管理入口按访问意图预取更新页面，打开时复用状态", as
   await expect(page.getByRole("button", { name: "检查更新" })).toBeVisible();
   expect(reads).toBe(1);
 });
+
+test("提交断线后刷新仍能确认原请求，未送达时允许手动重试", async ({ page }) => {
+  let submitted = 0;
+  let intent = '';
+  let resolveUnknown = false;
+  await page.route('**/api/v1/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/v1/auth/session') {
+      await route.fulfill({ json: { authenticated: true, csrfToken: 'test' } }); return;
+    }
+    if (path === '/api/v1/system/updates/run') {
+      submitted++;
+      intent = route.request().headers()['x-update-request-id'];
+      expect(intent).toMatch(/^[a-f0-9-]{36}$/);
+      await route.abort('connectionfailed'); return;
+    }
+    if (path.endsWith('/resolve')) {
+      expect(route.request().method()).toBe('POST');
+      expect(route.request().headers()['x-csrf-token']).toBe('test');
+      expect(path).toContain(intent);
+      await route.fulfill({ json: { requestId: intent, state: resolveUnknown ? 'not_received' : 'unconfirmed' } }); return;
+    }
+    await route.fulfill({ json: path === '/api/v1/system/updates' ? {
+      available: true, connected: true, components: [{ id: 'pansou', name: 'PanSou', currentVersion: 'v1.0.0', latestVersion: 'v1.0.1', canUpdate: true, updateAvailable: true }],
+    } : {} });
+  });
+  await page.goto('/manage/updates');
+  await page.getByRole('button', { name: '一键更新' }).click();
+  await expect(page.getByText('提交结果待确认，正在重连。')).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('button', { name: '一键更新' })).toBeDisabled();
+  resolveUnknown = true;
+  await page.getByRole('button', { name: '重新连接' }).click();
+  await expect(page.getByText('请求未送达，请重试。')).toBeVisible();
+  await expect(page.getByRole('button', { name: '一键更新' })).toBeEnabled();
+  expect(submitted).toBe(1);
+});

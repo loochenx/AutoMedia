@@ -170,6 +170,16 @@ class Controller:
                     details.stageStartedAt = now()
                 details.updatedAt = now()
                 self.state['runDetails'] = details.model_dump(mode='json')
+            history = self.state.get('requestHistory', [])
+            previous_history = history
+            run = self.status.run
+            if run and run.phase in {'succeeded', 'failed'}:
+                entry = {'run': run.model_dump(mode='json'), 'operation': details.operation if details else None}
+                entry['run']['steps'] = []
+                history = [item for item in history if item['run']['id'] != str(run.id)] + [entry]
+                self.state['requestHistory'] = history[-100:]
+            if history and (history != previous_history or not (self.channel / 'status/request-history.json').exists()):
+                atomic_json(self.channel / 'status/request-history.json', self.state['requestHistory'], mode=0o644)
             self.state["status"] = self.status.model_dump(mode="json")
             atomic_json(self.state_path, self.state)
             if details:

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -128,4 +128,21 @@ describe("TMDB API Key", () => {
     expect(screen.getByText(/已配置，不回显/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "清除 Key" })).toBeTruthy();
   });
+});
+
+
+it("保存密钥期间新输入的密钥不会被成功回调清空", async () => {
+  const { fetchMock } = renderConfig("network");
+  const input = await screen.findByLabelText("TMDB API Key");
+  const original = fetchMock.getMockImplementation()!;
+  let finish!: () => void;
+  fetchMock.mockImplementation((url, init) => init?.method === 'PATCH'
+    ? new Promise(resolve => { finish = () => { void original(url, init).then(resolve); }; }) : original(url, init));
+  fireEvent.change(input, { target: { value: 'submitted-key' } });
+  fireEvent.click(screen.getByRole('button', { name: /保存设置/ }));
+  fireEvent.change(input, { target: { value: 'later-key' } });
+  await act(async () => { finish(); });
+  await screen.findByText('设置已生效');
+  expect(await screen.findByLabelText('TMDB API Key')).toHaveValue('later-key');
+  expect(screen.getByRole('button', { name: /保存设置/ })).toBeEnabled();
 });

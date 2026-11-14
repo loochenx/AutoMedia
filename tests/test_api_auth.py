@@ -836,3 +836,24 @@ def test_update_requests_require_management_csrf(monkeypatch):
         assert calls == [("update", ["pansou"], None)]
     finally:
         client.__exit__(None, None, None)
+
+
+def test_update_receipt_resolution_requires_csrf_before_it_can_cancel_an_intent(monkeypatch):
+    from app.contracts.system_updates import UpdateRequestReceipt
+    from uuid import UUID
+    client, csrf = authenticated_client(monkeypatch)
+    identifier = UUID('10000000-0000-0000-0000-000000000002')
+    calls = []
+    def resolve(request_id):
+        calls.append(request_id)
+        return UpdateRequestReceipt(requestId=request_id, state='not_received')
+    monkeypatch.setattr(main.services.system_updates, 'request_status', resolve)
+    try:
+        path = f'/api/v1/system/updates/requests/{identifier}/resolve'
+        assert client.post(path).status_code == 403
+        assert client.post(path, headers={'X-CSRF-Token': 'wrong'}).status_code == 403
+        assert calls == []
+        assert client.post(path, headers={'X-CSRF-Token': csrf}).json()['state'] == 'not_received'
+        assert calls == [identifier]
+    finally:
+        client.__exit__(None, None, None)

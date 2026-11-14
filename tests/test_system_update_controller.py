@@ -567,3 +567,17 @@ def test_explicit_check_always_refreshes_registry(prepared, monkeypatch):
     monkeypatch.setattr(owner, 'refresh', lambda *, pull: pulls.append(pull))
     owner.execute(request('check'))
     assert pulls == [True]
+
+
+def test_finished_request_history_survives_a_new_run_without_exposing_private_state(prepared):
+    owner, _, _ = prepared
+    first = request('policy', automatic=False)
+    owner.execute(first)
+    owner.execute(request('policy', automatic=True))
+    result = SystemUpdates(owner.channel).request_status(first.id)
+    assert result.state == 'finished' and result.run.id == first.id
+    assert result.operation == 'policy' and result.run.phase == 'succeeded'
+    history = json.loads((owner.channel / 'status/request-history.json').read_bytes())
+    assert history[-1]['run']['id'] == str(owner.status.run.id)
+    assert set(history[-1]) == {'run', 'operation'}
+    assert history[-1]['run']['steps'] == []

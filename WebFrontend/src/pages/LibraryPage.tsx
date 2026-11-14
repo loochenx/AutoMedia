@@ -4,7 +4,7 @@ import { api } from "../api";
 import { PosterImage } from "../components/PosterImage";
 import { Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, SegmentedFilter, Status } from "../components/UI";
 import { usePosterListReturn } from "../components/posterReturn";
-import { useCompactHeader, useFilters } from "../hooks";
+import { useCompactHeader, useDebouncedValue, useFilters } from "../hooks";
 import type { CursorPage, LibraryItem, LibraryOption } from "../types";
 import { detailUrl, legacyDetailUrl, listUrl } from "./detailNav";
 import { episodeSummary, mediaBadges } from "./libraryParts";
@@ -30,8 +30,9 @@ export function LibraryPage() {
   // Detail used to open in a drawer over this page. Keep the old query
   // parameter working for bookmarks and older links.
   const legacyId = params.get("id");
+  const keyword = useDebouncedValue(filters.query);
   const search = new URLSearchParams({ limit: "50" });
-  for (const [key, value] of Object.entries(filters)) {
+  for (const [key, value] of Object.entries({ ...filters, query: keyword })) {
     if (value && (key !== "status" || filters.kind === "tv")) search.set(key, value);
   }
   // 加载过的页留在 react-query 的缓存里，所以进详情再返回时整张列表还在，
@@ -40,10 +41,10 @@ export function LibraryPage() {
   const list = useInfiniteQuery({
     queryKey,
     initialPageParam: "",
-    queryFn: ({ pageParam }) => {
+    queryFn: ({ pageParam, signal }) => {
       const page = new URLSearchParams(search);
       if (pageParam) page.set("cursor", String(pageParam));
-      return api<CursorPage<LibraryItem>>(`/api/v1/library?${page.toString()}`);
+      return api<CursorPage<LibraryItem>>(`/api/v1/library?${page.toString()}`, { signal });
     },
     getNextPageParam: (last) => last.nextCursor || undefined,
   });
