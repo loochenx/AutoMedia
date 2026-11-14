@@ -103,8 +103,11 @@ describe("配置页草稿的真实导航", () => {
 it("后台配置变更不会覆盖正在编辑的字段，保存只提交当前草稿", async () => {
   const { client, fetchMock } = mount();
   const input = await screen.findByLabelText("NAS 本地根目录");
+  input.focus();
   fireEvent.change(input, { target: { value: "/my-draft" } });
-  await act(async () => { client.setQueryData(["settings"], { ...initialSettings, logBufferSize: 3000 }); });
+  await act(async () => { client.setQueryData(["settings"], { ...initialSettings, logBufferSize: 3000, targetDir: "/remote-target" }); });
+  await screen.findByText("/remote-target");
+  expect(input).toHaveFocus();
   expect(await screen.findByLabelText("NAS 本地根目录")).toHaveValue("/my-draft");
   expect(screen.getByRole("button", { name: /保存设置/ })).toBeEnabled();
   fireEvent.click(screen.getByRole("button", { name: /保存设置/ }));

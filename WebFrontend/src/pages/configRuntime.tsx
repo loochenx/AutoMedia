@@ -43,6 +43,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
   // 密钥只写入，不进入设置响应。
   const [tmdbKey, setTmdbKey] = useState("");
   const original = useRef<Partial<Settings>>({});
+  const initialized = useRef(false);
   const action = useActionFeedback();
   const confirmation = useConfirm();
   const acknowledged = useRef<Partial<Settings> | null>(null);
@@ -56,6 +57,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
       return [key, dirty && !saved ? current[name] : value];
     })) as Partial<Settings>);
     original.current = server;
+    initialized.current = true;
     acknowledged.current = null;
   }, []);
   useEffect(() => {
@@ -124,8 +126,8 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
       return result;
     }, "TMDB API Key 已清除"),
   });
-  // Wait for the draft to reflect the returned settings before allowing edits.
-  if (settings.isLoading || (settings.data && original.current !== settings.data)) return <Loading />;
+  // Initialize the first draft; background refresh keeps the form mounted.
+  if (settings.isLoading || (settings.data && !initialized.current)) return <Loading />;
   if (settings.error) return <ErrorState error={settings.error} />;
   return (
     <>
