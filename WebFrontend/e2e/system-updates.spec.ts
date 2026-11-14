@@ -181,7 +181,8 @@ test("提交断线后刷新仍能确认原请求，未送达时允许手动重�
     if (path === '/api/v1/auth/session') {
       await route.fulfill({ json: { authenticated: true, csrfToken: 'test' } }); return;
     }
-    if (path === '/api/v1/system/updates/run') {
+    if ([ '/api/v1/system/updates/run', '/api/v1/system/updates/check', '/api/v1/system/updates/policy' ].includes(path)) {
+      expect(path).toBe('/api/v1/system/updates/run');
       submitted++;
       intent = route.request().headers()['x-update-request-id'];
       expect(intent).toMatch(/^[a-f0-9-]{36}$/);
@@ -200,11 +201,17 @@ test("提交断线后刷新仍能确认原请求，未送达时允许手动重�
   await page.goto('/manage/updates');
   await page.getByRole('button', { name: '一键更新' }).click();
   await expect(page.getByText('提交结果待确认，正在重连。')).toBeVisible();
+  const firstIntent = intent;
   await page.reload();
   await expect(page.getByRole('button', { name: '一键更新' })).toBeDisabled();
+  await page.getByRole('button', { name: '重新连接' }).hover();
+  await page.mouse.down();
   resolveUnknown = true;
-  await page.getByRole('button', { name: '重新连接' }).click();
   await expect(page.getByText('请求未送达，请重试。')).toBeVisible();
+  await page.mouse.up();
   await expect(page.getByRole('button', { name: '一键更新' })).toBeEnabled();
   expect(submitted).toBe(1);
+  await page.getByRole('button', { name: '一键更新' }).click();
+  await expect.poll(() => submitted).toBe(2);
+  expect(intent).not.toBe(firstIntent);
 });

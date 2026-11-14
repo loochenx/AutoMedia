@@ -268,3 +268,27 @@ it("未观察到原批次时通过回执恢复完成状态，不永久停在排�
   expect(screen.queryByRole('heading', { name: '已排队' })).toBeNull();
   expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/run'))).toHaveLength(1);
 });
+
+it("自动确认期间的重连点击不会变成检查提交", async () => {
+  let identifier = '';
+  let resolveReceipt!: (response: Response) => void;
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/resolve')) return new Promise<Response>(resolve => { resolveReceipt = resolve; });
+    if (init?.method) {
+      identifier = new Headers(init.headers).get('X-Update-Request-ID') || '';
+      throw new TypeError('network unavailable');
+    }
+    return new Response(JSON.stringify(base), { headers: { 'Content-Type': 'application/json' } });
+  });
+  renderPage(fetchMock);
+  const update = await screen.findByRole('button', { name: '一键更新' });
+  await waitFor(() => expect(update).toBeEnabled()); fireEvent.click(update);
+  const reconnect = await screen.findByRole('button', { name: '重新连接' });
+  await waitFor(() => expect(resolveReceipt).toBeDefined());
+  fireEvent.pointerDown(reconnect);
+  await act(async () => { resolveReceipt(new Response(JSON.stringify({ requestId: identifier, state: 'not_received' }), { headers: { 'Content-Type': 'application/json' } })); });
+  await screen.findByText('请求未送达，请重试。');
+  fireEvent.pointerUp(reconnect); fireEvent.click(reconnect);
+  expect(fetchMock.mock.calls.filter(([url, init]) => init?.method && !String(url).endsWith('/resolve'))).toHaveLength(1);
+  expect(screen.getByRole('button', { name: '检查更新' })).toBeEnabled();
+});

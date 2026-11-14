@@ -163,7 +163,7 @@ export function SystemUpdatesPage() {
   return <>
     <Link to="/manage" className="detail-back">返回管理</Link>
     <PageHeader title="系统更新" extra={<div className="update-actions">
-      <button type="button" disabled={action.busy || (!disconnected && !unconfirmedAt && (!value?.available || running))}
+      <button key={disconnected || unconfirmedAt ? "reconnect" : "check"} type="button" disabled={action.busy || (!disconnected && !unconfirmedAt && (!value?.available || running))}
         aria-busy={submitting === "check" || (running && operation === "check")}
         onClick={disconnected || unconfirmedAt ? () => { if (intent) void receipt.refetch(); reconnect(); } : () => submit("check")}>
         {(submitting === "check" || (running && operation === "check")) && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
