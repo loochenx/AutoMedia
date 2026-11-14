@@ -73,3 +73,24 @@ it.each(["read", "write"])("浏览器拒绝存储 %s 时页面仍可打开", asy
   await act(async () => { mount(); });
   expect(screen.getByText("page")).toBeInTheDocument();
 });
+
+it("完成扫描只刷新相关业务缓存，同一终态不重复刷新", async () => {
+  let state = 'running';
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ items: [
+    { id: 'job:one', state, title: 'scan', module: 'system', kind: 'asset_inventory_scan' },
+  ], missingIds: [] }), { headers: { 'Content-Type': 'application/json' } })));
+  const client = new QueryClient();
+  const invalidate = vi.spyOn(client, 'invalidateQueries');
+  render(<QueryClientProvider client={client}><MemoryRouter><JobTrackerProvider><p>page</p></JobTrackerProvider></MemoryRouter></QueryClientProvider>);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(invalidate).not.toHaveBeenCalled();
+  state = 'succeeded';
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ['library'] });
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ['library-item'] });
+  expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ['resources'] });
+  const count = invalidate.mock.calls.length;
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(invalidate).toHaveBeenCalledTimes(count);
+  client.clear();
+});

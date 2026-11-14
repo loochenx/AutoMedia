@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { Dialog, Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, Stat, Status } from "../components/UI";
-import { useFilters } from "../hooks";
+import { useDebouncedValue, useFilters } from "../hooks";
 import type { CursorPage, ResourceListItem } from "../types";
 import { linkStateLabel, sourceLabel } from "../uiLabels";
 import { detailUrl, legacyDetailUrl } from "./detailNav";
@@ -37,7 +37,8 @@ export function ResourcesPage() {
   // Detail used to open in a drawer over this page. Keep the old query
   // parameter working for bookmarks and older links.
   const legacyId = params.get("id");
-  const qs = new URLSearchParams({ ...filters, sort: "latest_published", limit: "50" });
+  const keyword = useDebouncedValue(filters.query);
+  const qs = new URLSearchParams({ ...filters, query: keyword, sort: "latest_published", limit: "50" });
   const stats = useQuery({
     queryKey: ["resource-stats"],
     queryFn: () => api<ResourceStats>("/api/v1/resources/stats"),
@@ -53,10 +54,10 @@ export function ResourcesPage() {
   const list = useInfiniteQuery({
     queryKey: ["resources", qs.toString()],
     initialPageParam: "",
-    queryFn: ({ pageParam }) => {
+    queryFn: ({ pageParam, signal }) => {
       const page = new URLSearchParams(qs);
       if (pageParam) page.set("cursor", String(pageParam));
-      return api<CursorPage<ResourceListItem>>(`/api/v1/resources?${page}`);
+      return api<CursorPage<ResourceListItem>>(`/api/v1/resources?${page}`, { signal });
     },
     getNextPageParam: (last) => last.nextCursor || undefined,
     // 轮询会把已加载的每一页都重拉一遍。翻过一次之后就停掉：多出来的那几页

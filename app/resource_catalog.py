@@ -272,6 +272,10 @@ class ResourceCatalog:
             titles, season, episode, media_kind, preferred_resolution, preferred_quality, limit
         )
 
+    async def list_resources_async(self, **filters) -> Dict[str, Any]:
+        from app.file_work import read_snapshot
+        return await read_snapshot(self.conn, lambda own: ResourceCatalog(own).list_resources(**filters))
+
     def list_resources(
         self,
         *,

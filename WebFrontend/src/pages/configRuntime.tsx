@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { FolderOpen, RefreshCw, Save } from "lucide-react";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, patch, post } from "../api";
 import { CloudFolderPicker } from "../components/CloudFolderPicker";
@@ -43,13 +43,26 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
   // 密钥只写入，不进入设置响应。
   const [tmdbKey, setTmdbKey] = useState("");
   const original = useRef<Partial<Settings>>({});
+  const initialized = useRef(false);
   const action = useActionFeedback();
   const confirmation = useConfirm();
+  const acknowledged = useRef<Partial<Settings> | null>(null);
+  const receiveSettings = useCallback((server: Settings) => {
+    const previous = original.current;
+    const submitted = acknowledged.current;
+    setForm(current => Object.fromEntries(Object.entries(server).map(([key, value]) => {
+      const name = key as keyof Settings;
+      const dirty = name in current && current[name] !== previous[name];
+      const saved = submitted && name in submitted && current[name] === submitted[name];
+      return [key, dirty && !saved ? current[name] : value];
+    })) as Partial<Settings>);
+    original.current = server;
+    initialized.current = true;
+    acknowledged.current = null;
+  }, []);
   useEffect(() => {
-    if (!settings.data) return;
-    setForm(settings.data);
-    original.current = settings.data;
-  }, [settings.data]);
+    if (settings.data) receiveSettings(settings.data);
+  }, [settings.data, receiveSettings]);
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) =>
     setForm((current) => ({ ...current, [key]: value }));
   const changes = Object.fromEntries(
@@ -63,7 +76,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
     ...changes,
     ...(tab === "network" && tmdbKey.trim() ? { tmdbAPIKey: tmdbKey.trim() } : {}),
   };
-  const { markSaved } = useUnsavedChanges(Object.keys(payload).length > 0);
+  useUnsavedChanges(Object.keys(payload).length > 0);
   const default115 = drives.data?.find((item) => item.kind === "pan115" && item.isDefault) || drives.data?.find((item) => item.kind === "pan115");
   const canChoose115Folder = Boolean(default115?.cookieConfigured);
   // 改完重定向地址，磁盘上已有的 STRM 还指向旧地址，在重建之前一律播不了。
@@ -80,19 +93,21 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
     event.preventDefault();
     if (!Object.keys(payload).length) return;
     const submittedForm = event.currentTarget;
+    const submittedKey = tmdbKey;
     const changedAddress = "redirectBaseURL" in payload;
     const result = await action.run(
       async () => {
         const saved = await patch<SettingsSaveResult>("/api/v1/settings", payload);
+        acknowledged.current = changes;
         submittedForm.dispatchEvent(new CustomEvent("mediaauto:form-saved", { bubbles: true }));
-        await settings.refetch();
-        markSaved();
+        const refreshed = await settings.refetch();
+        if (refreshed.isSuccess && refreshed.data) receiveSettings(refreshed.data);
         return saved;
       },
       "设置已生效",
     );
     if (!result) return;
-    setTmdbKey("");
+    setTmdbKey(current => current === submittedKey ? "" : current);
     if (changedAddress) setAddressStale(true);
     // 后端存下 Key 之后会照这份配置的代理设置真的 ping 一次 TMDB。存成功但
     // ping 不通是个真结果，不能被一句绿色的「已保存」盖过去。
@@ -111,8 +126,8 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
       return result;
     }, "TMDB API Key 已清除"),
   });
-  // Wait for the draft to reflect the returned settings before allowing edits.
-  if (settings.isLoading || (settings.data && original.current !== settings.data)) return <Loading />;
+  // Initialize the first draft; background refresh keeps the form mounted.
+  if (settings.isLoading || (settings.data && !initialized.current)) return <Loading />;
   if (settings.error) return <ErrorState error={settings.error} />;
   return (
     <>

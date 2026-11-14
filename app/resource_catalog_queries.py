@@ -553,24 +553,17 @@ class ResourceCatalogQueries:
                 clauses.append("item.share_url LIKE ?")
                 params.append(f"%{term}%")
             else:
-                ids: List[str] = []
+                escaped = term.replace('"', '""')
                 try:
-                    escaped = term.replace('"', '""')
-                    ids = [
-                        row["resource_id"]
-                        for row in self.conn.execute(
-                            """SELECT resource_id FROM resource_search_fts
-                               WHERE resource_search_fts MATCH ? LIMIT 2000""",
-                            (f'"{escaped}"',),
-                        ).fetchall()
-                    ]
+                    # Probe FTS availability only. Never truncate its candidate set
+                    # before the user's filters, ordering and pagination apply.
+                    hit = self.conn.execute("SELECT resource_id FROM resource_search_fts WHERE resource_search_fts MATCH ? LIMIT 1",
+                                      (f'"{escaped}"',)).fetchone()
                 except sqlite3.OperationalError:
-                    ids = []
-                if ids:
-                    marks = ",".join("?" for _ in ids)
-                    clauses.append(f"(item.id IN ({marks}) OR item.share_url LIKE ?)")
-                    params.extend(ids)
-                    params.append(f"%{term}%")
+                    hit = None
+                if hit is not None:
+                    clauses.append("(item.id IN (SELECT resource_id FROM resource_search_fts WHERE resource_search_fts MATCH ?) OR item.share_url LIKE ?)")
+                    params.extend((f'"{escaped}"', f"%{term}%"))
                 else:
                     clauses.append("(item.normalized_title LIKE ? OR item.share_url LIKE ?)")
                     params.extend((f"%{normalize_title(term)}%", f"%{term}%"))

@@ -3,6 +3,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Query, Response
 
 from app.api_utils import to_camel
+from app.services.library_inventory import _media_cursor
 from app.domain import (
     FINISHED_STATE_VALUES, library_snapshot_status,
 )
@@ -135,7 +136,11 @@ def create_router(services: Any) -> APIRouter:
         cursor: Optional[str] = None,
         limit: int = Query(50, ge=1, le=100),
     ):
-        page = services.library().media_page(
+        try:
+            _media_cursor(cursor)
+        except ValueError:
+            raise HTTPException(400, "分页游标无效") from None
+        page = await services.library().media_page_async(
             query=query,
             kind=kind,
             library_id=libraryId,
@@ -152,12 +157,12 @@ def create_router(services: Any) -> APIRouter:
         return services.api_jobs.enqueue_inventory_scan("manual", force=True)
 
     @router.get("/library/options")
-    async def library_options():
+    def library_options():
         return to_camel(services.library().library_options())
 
 
     @router.get("/library/{item_id}")
-    async def library_detail(item_id: str):
+    def library_detail(item_id: str):
         item = services.library().media_item(item_id)
         if not item:
             raise HTTPException(404, "媒体项目不存在")

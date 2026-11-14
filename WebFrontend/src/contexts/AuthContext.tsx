@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 import { api, ApiError, configureApi, post } from "../api";
-import { readSavedRun, runHeading, updateCacheKey } from "../pages/systemUpdateModel";
+import { readSavedRun, readUpdateIntent, saveUpdateIntent, runHeading, updateCacheKey } from "../pages/systemUpdateModel";
 import { writeStored } from "../storage";
 
 interface AuthState {
@@ -33,6 +33,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAuthenticated(false);
     setReconnecting(false);
     writeStored(updateCacheKey, "");
+    saveUpdateIntent(null);
   }, []);
 
   useEffect(() => {
@@ -54,7 +55,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch (error) {
         if (disposed) return;
         const unavailable = !(error instanceof ApiError) || error.status >= 500;
-        if (unavailable && window.location.pathname === "/manage/updates" && readSavedRun()) {
+        if (unavailable && window.location.pathname === "/manage/updates" && (readSavedRun() || readUpdateIntent())) {
           configureApi({ csrf: null });
           setAuthenticated(false);
           setReconnecting(true);

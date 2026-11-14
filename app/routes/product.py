@@ -17,10 +17,9 @@ def create_router(services: Any) -> APIRouter:
     for module in (dashboard, discovery, library, subscriptions, message, tasks, system, operations, temp_import):
         router.include_router(module.create_router(services))
 
-    # resources.py 里有同路径、同实现的 GET /stats，这条先挂载所以那条轮不到；
-    # 拆分只搬移，去重留给别的改动做。
+    # This earlier route must use the same independent read owner as resources.py.
     @router.get("/resources/stats")
     async def resource_stats():
-        return services.api_pipeline.resources.stats()
+        return await services.api_pipeline.resources.stats_async()
 
     return router

@@ -2709,3 +2709,22 @@ def test_v68_only_marks_the_guessed_seasons_and_writes_nothing_else(tmp_path):
     assert connection.execute(
         "SELECT COUNT(*) AS total FROM resource_classification_event"
     ).fetchone()["total"] == 0
+
+
+def test_search_keeps_all_fts_matches_before_sorting_filtering_and_paging(tmp_path):
+    from datetime import timedelta, timezone
+    connection = database(tmp_path)
+    catalog = ResourceCatalog(connection)
+    latest = None
+    for index in range(2001):
+        latest, _ = catalog.ingest('telegram', 'reviewneedle S01E01', f'https://115.com/s/search{index}',
+            source_key=f'search:{index}', published_at=(datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=index)).isoformat())
+    page = catalog.list_resources(query='reviewneedle', sort='latest_published', limit=100)
+    assert page['total'] == 2001
+    assert page['items'][0]['id'] == latest
+    found = {item['id'] for item in page['items']}
+    while page['nextCursor']:
+        page = catalog.list_resources(query='reviewneedle', sort='latest_published', limit=100, cursor=page['nextCursor'])
+        found.update(item['id'] for item in page['items'])
+    assert len(found) == 2001
+    connection.close()

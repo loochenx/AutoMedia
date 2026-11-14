@@ -4,11 +4,11 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from app.contracts.system_updates import (
     ACTIVE_UPDATE_PHASES, SystemUpdateView, UpdateAccepted, UpdateEnvelope,
-    UpdateOperation, UpdateRequest, UpdateRun, UpdateRunDetails, UpdateServiceID,
+    UpdateOperation, UpdateRequest, UpdateRequestReceipt, UpdateRun, UpdateRunDetails, UpdateServiceID,
 )
 from app.security import redact_sensitive
 from app.update_channel import read_channel_file
@@ -91,9 +91,68 @@ class SystemUpdates:
         except (OSError, ValueError):
             return SystemUpdateView(available=False, connected=False, reason="更新执行器未连接或状态不可用")
 
-    def submit(
+    def request_status(self, request_id: UUID) -> UpdateRequestReceipt:
+        from app.services.update_receipts import ReceiptStore
+        store = ReceiptStore(self.channel / "requests")
+        with store.locked():
+            status = self.status()
+            run, operation = None, None
+            if status.run and status.run.id == request_id:
+                run = status.run
+                operation = status.runDetails.operation if status.runDetails else None
+            else:
+                try:
+                    history = json.loads(read_channel_file(self.channel / "status", "request-history.json", 512 * 1024))
+                    if not isinstance(history, list) or len(history) > 100:
+                        raise ValueError("invalid_update_history")
+                    entry = next((entry for entry in history if entry.get("run", {}).get("id") == str(request_id)), None)
+                    if entry:
+                        run = UpdateRun.model_validate(entry['run'])
+                        operation = entry.get('operation')
+                except (OSError, ValueError, TypeError, AttributeError):
+                    pass
+            if run:
+                run.message = redact_sensitive(run.message)
+                for step in run.steps:
+                    step.message = redact_sensitive(step.message)
+                return UpdateRequestReceipt(requestId=request_id, state="finished" if run.phase in {"succeeded", "failed"} else "accepted",
+                                            run=run, operation=operation)
+            record = store.read(request_id)
+            if record is None:
+                # Cancel an unknown intent under the same lock as submission.
+                # A POST arriving after this read can never execute this ID.
+                store.write(request_id, {"state": "not_received"})
+                return UpdateRequestReceipt(requestId=request_id, state="not_received")
+            return UpdateRequestReceipt(requestId=request_id,
+                state="not_received" if record.get('state') == 'not_received' else "unconfirmed")
+
+    def submit(self, operation: UpdateOperation, services: list[UpdateServiceID] | None = None,
+               *, automatic: bool | None = None, request_id: UUID | None = None) -> UpdateAccepted:
+        if request_id is None:
+            return self._submit(operation, services, automatic=automatic)
+        from app.services.update_receipts import ReceiptStore
+        store = ReceiptStore(self.channel / "requests")
+        payload = {"operation": operation, "services": list(dict.fromkeys(services or [])), "automatic": automatic}
+        with store.locked():
+            previous = store.read(request_id)
+            if previous:
+                if previous.get('state') == 'accepted' and previous.get('payload') == payload:
+                    return UpdateAccepted(requestId=request_id)
+                raise UpdateConflict("请求已取消或内容不一致，请重新发起")
+            # Publish the intent before entering the existing durable mailbox.
+            # Interruption here is ambiguous, never permission to resubmit.
+            store.write(request_id, {"state": "prepared", "payload": payload})
+            try:
+                result = self._submit(operation, services, automatic=automatic, request_id=request_id)
+            except (UpdateUnavailable, UpdateConflict):
+                store.write(request_id, {"state": "not_received"})
+                raise
+            store.write(request_id, {"state": "accepted", "payload": payload})
+            return result
+
+    def _submit(
         self, operation: UpdateOperation, services: list[UpdateServiceID] | None = None,
-        *, automatic: bool | None = None,
+        *, automatic: bool | None = None, request_id: UUID | None = None,
     ) -> UpdateAccepted:
         status = self.status()
         if not status.available:
@@ -106,7 +165,7 @@ class SystemUpdates:
             if not selected or any(service not in allowed for service in selected):
                 raise UpdateUnavailable("所选服务尚未配置可用的更新源")
         request = UpdateRequest(
-            id=uuid4(), operation=operation, services=selected,
+            id=request_id or uuid4(), operation=operation, services=selected,
             automatic=automatic, createdAt=datetime.now(timezone.utc),
         )
         directory = os.open(self.channel / "requests", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)

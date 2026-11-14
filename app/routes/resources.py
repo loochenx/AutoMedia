@@ -62,7 +62,7 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(400, "不支持的传输类型")
         if sourceState not in {None, "", "active", "disabled", "stale"}:
             raise HTTPException(400, "不支持的来源状态筛选")
-        return services.api_pipeline.resources.list_resources(
+        return await services.api_pipeline.resources.list_resources_async(
             query=query,
             cloud_type=cloudType,
             transfer_type=transferType or None,
@@ -80,7 +80,7 @@ def create_router(services: Any) -> APIRouter:
         return await services.api_pipeline.resources.stats_async()
 
     @router.get("/media-options")
-    async def media_options(query: Optional[str] = None):
+    def media_options(query: Optional[str] = None):
         return ResourceCatalog(services.db_conn).media_options(query)
 
     @router.post("/check")
@@ -134,7 +134,7 @@ def create_router(services: Any) -> APIRouter:
         )
 
     @router.get("/{resource_id}")
-    async def detail(resource_id: str):
+    def detail(resource_id: str):
         try:
             return services.api_pipeline.resources.resource_detail(resource_id)
         except KeyError:

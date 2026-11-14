@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -35,8 +35,9 @@ function mount() {
   const router = createMemoryRouter([{
     path: "/config", element: <NavigationProvider><Layout /></NavigationProvider>,
   }], { initialEntries: ["/config?tab=paths"] });
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><RouterProvider router={router} /></QueryClientProvider>);
-  return { router, fetchMock };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+  return { router, fetchMock, client };
 }
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -75,6 +76,7 @@ describe("配置页草稿的真实导航", () => {
     const button = screen.getByRole("button", { name: /保存设置/ });
     button.focus(); fireEvent.click(button);
     await waitFor(() => expect(button).toBeDisabled());
+    await screen.findByText("设置已生效");
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PATCH" && JSON.parse(String(init.body)).tempDir === "")).toBe(true);
     fireEvent.click(screen.getByRole("link", { name: "网络与代理" }));
     await screen.findByLabelText("HTTP 代理");
@@ -95,4 +97,65 @@ describe("配置页草稿的真实导航", () => {
     fireEvent.click(screen.getByRole("link", { name: "网络与代理" }));
     expect(await screen.findByRole("dialog", { name: "有尚未保存的修改" })).toBeInTheDocument();
   });
+});
+
+
+it("后台配置变更不会覆盖正在编辑的字段，保存只提交当前草稿", async () => {
+  const { client, fetchMock } = mount();
+  const input = await screen.findByLabelText("NAS 本地根目录");
+  input.focus();
+  fireEvent.change(input, { target: { value: "/my-draft" } });
+  await act(async () => { client.setQueryData(["settings"], { ...initialSettings, logBufferSize: 3000, targetDir: "/remote-target" }); });
+  await screen.findByText("/remote-target");
+  expect(input).toHaveFocus();
+  expect(await screen.findByLabelText("NAS 本地根目录")).toHaveValue("/my-draft");
+  expect(screen.getByRole("button", { name: /保存设置/ })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: /保存设置/ }));
+  await screen.findByText("设置已生效");
+  const body = fetchMock.mock.calls.find(([, init]) => init?.method === "PATCH")?.[1]?.body;
+  expect(JSON.parse(String(body))).toEqual({ localMediaRoot: "/my-draft" });
+});
+
+it("保存请求期间新输入的修改仍需保存并继续拦截离开", async () => {
+  const { fetchMock } = mount();
+  const input = await screen.findByLabelText("NAS 本地根目录");
+  const original = fetchMock.getMockImplementation()!;
+  let finish!: () => void;
+  fetchMock.mockImplementation((url, init) => init?.method === "PATCH"
+    ? new Promise(resolve => { finish = () => { void original(url, init).then(resolve); }; }) : original(url, init));
+  fireEvent.change(input, { target: { value: "/first-draft" } });
+  fireEvent.click(screen.getByRole("button", { name: /保存设置/ }));
+  fireEvent.change(input, { target: { value: "/later-draft" } });
+  await act(async () => { finish(); });
+  await screen.findByText("设置已生效");
+  expect(await screen.findByLabelText("NAS 本地根目录")).toHaveValue("/later-draft");
+  expect(screen.getByRole("button", { name: /保存设置/ })).toBeEnabled();
+  fireEvent.click(screen.getByRole("link", { name: "网络与代理" }));
+  expect(await screen.findByRole("dialog", { name: "有尚未保存的修改" })).toBeInTheDocument();
+});
+
+it("保存后的读取失败不会用旧缓存覆盖后续编辑", async () => {
+  const { client, fetchMock } = mount();
+  const input = await screen.findByLabelText("NAS 本地根目录");
+  const original = fetchMock.getMockImplementation()!;
+  let failRead = false;
+  let finish!: () => void;
+  fetchMock.mockImplementation((url, init) => {
+    if (init?.method === "PATCH") return new Promise(resolve => {
+      finish = () => { failRead = true; void original(url, init).then(resolve); };
+    });
+    if (String(url) === "/api/v1/settings" && failRead) {
+      failRead = false;
+      return Promise.reject(new Error("读取失败"));
+    }
+    return original(url, init);
+  });
+  fireEvent.change(input, { target: { value: "/submitted" } });
+  fireEvent.click(screen.getByRole("button", { name: /保存设置/ }));
+  fireEvent.change(input, { target: { value: "/later-draft" } });
+  await act(async () => { finish(); });
+  await screen.findByText("读取失败");
+  await act(async () => { await client.refetchQueries({ queryKey: ["settings"] }); });
+  expect(await screen.findByLabelText("NAS 本地根目录")).toHaveValue("/later-draft");
+  expect(screen.getByRole("button", { name: /保存设置/ })).toBeEnabled();
 });

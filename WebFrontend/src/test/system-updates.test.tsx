@@ -30,7 +30,7 @@ describe("系统更新", () => {
     await waitFor(() => expect(update).toBeEnabled());
     fireEvent.click(update);
     await screen.findByRole("heading", { name: "已排队" });
-    const posts = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
+    const posts = fetchMock.mock.calls.filter(([url, init]) => init?.method === "POST" && !String(url).endsWith("/resolve"));
     expect(posts).toHaveLength(1);
     expect(posts[0][0]).toBe("/api/v1/system/updates/run");
     expect(JSON.parse(String(posts[0][1]?.body))).toEqual({ services: ["pansou"] });
@@ -162,7 +162,7 @@ it("存储被禁用时仍可提交一次更新", async () => {
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
   await screen.findByRole("heading", { name: "已排队" });
-  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+  expect(fetchMock.mock.calls.filter(([url, init]) => init?.method === "POST" && !String(url).endsWith("/resolve"))).toHaveLength(1);
 });
 
 it("状态请求超时会中止连接，不留下无限等待", async () => {
@@ -203,10 +203,10 @@ it("提交后立即读取状态，旧响应不会解除排队或允许重复提�
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
   await screen.findByRole("heading", { name: "已排队" });
-  await waitFor(() => expect(fetchMock.mock.calls.filter(([, init]) => !init?.method)).toHaveLength(2));
+  await waitFor(() => expect(fetchMock.mock.calls.filter(([url, init]) => url === "/api/v1/system/updates" && !init?.method)).toHaveLength(2));
   expect(button).toBeDisabled();
   fireEvent.click(button);
-  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+  expect(fetchMock.mock.calls.filter(([url, init]) => init?.method === "POST" && !String(url).endsWith("/resolve"))).toHaveLength(1);
   current = { ...base, run: { id, phase: "succeeded", services: ["pansou"], startedAt: new Date().toISOString() } };
   await act(async () => { await client.refetchQueries({ queryKey: updateQueryKey }); });
   await screen.findByRole("heading", { name: "更新完成" });
@@ -226,6 +226,69 @@ it("提交断线后旧批次不能被当作确认，不自动重复发送请求"
   await screen.findByText("提交结果待确认，正在重连。");
   await act(async () => { await client.refetchQueries({ queryKey: updateQueryKey }); });
   expect(button).toBeDisabled();
-  expect(screen.getByRole("button", { name: "检查更新" })).toBeDisabled();
-  expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "重新连接" })).toBeEnabled();
+  expect(fetchMock.mock.calls.filter(([url, init]) => init?.method === "POST" && !String(url).endsWith("/resolve"))).toHaveLength(1);
+});
+
+it("服务器确认请求未送达后可重试，发送请求带唯一身份且不会自动重发", async () => {
+  let identifier = "";
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/resolve')) return new Response(JSON.stringify({ requestId: identifier, state: 'not_received' }), { headers: { 'Content-Type': 'application/json' } });
+    if (init?.method) {
+      identifier = new Headers(init.headers).get('X-Update-Request-ID')!;
+      throw new TypeError('request did not arrive');
+    }
+    return new Response(JSON.stringify(base), { headers: { 'Content-Type': 'application/json' } });
+  });
+  renderPage(fetchMock);
+  const button = await screen.findByRole('button', { name: '一键更新' });
+  await waitFor(() => expect(button).toBeEnabled()); fireEvent.click(button);
+  await screen.findByText('请求未送达，请重试。');
+  expect(identifier).toMatch(/^[a-f0-9-]{36}$/);
+  expect(button).toBeEnabled();
+  expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/run'))).toHaveLength(1);
+});
+
+it("未观察到原批次时通过回执恢复完成状态，不永久停在排队", async () => {
+  const identifier = '10000000-0000-0000-0000-000000000009';
+  const later = '10000000-0000-0000-0000-000000000010';
+  let accepted = false;
+  const done = { id: identifier, phase: 'succeeded', services: ['pansou'], startedAt: new Date().toISOString() };
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    let body: object;
+    if (String(input).endsWith('/resolve')) body = { requestId: identifier, state: 'finished', operation: 'update', run: done };
+    else if (init?.method) { accepted = true; body = { requestId: identifier }; }
+    else body = accepted ? { ...base, run: { ...done, id: later, services: [] } } : base;
+    return new Response(JSON.stringify(body), { status: init?.method && !String(input).endsWith('/resolve') ? 202 : 200, headers: { 'Content-Type': 'application/json' } });
+  });
+  renderPage(fetchMock);
+  const button = await screen.findByRole('button', { name: '一键更新' });
+  await waitFor(() => expect(button).toBeEnabled()); fireEvent.click(button);
+  await screen.findByRole('heading', { name: '更新完成' });
+  expect(screen.queryByRole('heading', { name: '已排队' })).toBeNull();
+  expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/run'))).toHaveLength(1);
+});
+
+it("自动确认期间的重连点击不会变成检查提交", async () => {
+  let identifier = '';
+  let resolveReceipt!: (response: Response) => void;
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/resolve')) return new Promise<Response>(resolve => { resolveReceipt = resolve; });
+    if (init?.method) {
+      identifier = new Headers(init.headers).get('X-Update-Request-ID') || '';
+      throw new TypeError('network unavailable');
+    }
+    return new Response(JSON.stringify(base), { headers: { 'Content-Type': 'application/json' } });
+  });
+  renderPage(fetchMock);
+  const update = await screen.findByRole('button', { name: '一键更新' });
+  await waitFor(() => expect(update).toBeEnabled()); fireEvent.click(update);
+  const reconnect = await screen.findByRole('button', { name: '重新连接' });
+  await waitFor(() => expect(resolveReceipt).toBeDefined());
+  fireEvent.pointerDown(reconnect);
+  await act(async () => { resolveReceipt(new Response(JSON.stringify({ requestId: identifier, state: 'not_received' }), { headers: { 'Content-Type': 'application/json' } })); });
+  await screen.findByText('请求未送达，请重试。');
+  fireEvent.pointerUp(reconnect); fireEvent.click(reconnect);
+  expect(fetchMock.mock.calls.filter(([url, init]) => init?.method && !String(url).endsWith('/resolve'))).toHaveLength(1);
+  expect(screen.getByRole('button', { name: '检查更新' })).toBeEnabled();
 });

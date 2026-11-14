@@ -5,9 +5,9 @@ import { Link } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { ActionNotice, ErrorState, Loading, PageHeader, Status, SwitchField } from "../components/UI";
 import { useActionFeedback } from "../hooks";
-import type { SystemUpdateStatus, UpdateAccepted } from "../types";
+import type { SystemUpdateStatus, UpdateAccepted, UpdateRequestReceipt } from "../types";
 import { dateTimeLabel, updateComponentLabel, updateStageLabel, updateStepLabel, updateVersionLabel } from "../uiLabels";
-import { activeUpdatePhases, elapsedLabel, fetchUpdateStatus, readSavedRun, runHeading, runOperation, saveRun, suiteServices, updateQueryKey, updateStatusFreshMs, type UpdateOperation, type UpdateRun } from "./systemUpdateModel";
+import { activeUpdatePhases, elapsedLabel, fetchUpdateStatus, readSavedRun, runHeading, runOperation, saveRun, suiteServices, updateQueryKey, updateStatusFreshMs, readUpdateIntent, saveUpdateIntent, type UpdateIntent, type UpdateOperation, type UpdateRun } from "./systemUpdateModel";
 
 type Component = NonNullable<SystemUpdateStatus["components"]>[number];
 const path = "/api/v1/system/updates";
@@ -39,8 +39,9 @@ export function SystemUpdatesPage() {
   const [saved, setSaved] = useState(readSavedRun);
   const [pending, setPending] = useState<{ id: string; operation?: UpdateOperation; run?: UpdateRun } | null>(saved ? { id: saved.run.id, operation: saved.operation } : null);
   const [submitting, setSubmitting] = useState<UpdateOperation | null>(null);
-  const [unconfirmedRun, setUnconfirmedRun] = useState<string | undefined>();
-  const [unconfirmedAt, setUnconfirmedAt] = useState<number | null>(null);
+  const [intent, setIntent] = useState<UpdateIntent | null>(readUpdateIntent);
+  const [unconfirmedAt, setUnconfirmedAt] = useState<number | null>(() => readUpdateIntent()?.createdAt ?? null);
+  const rememberIntent = (value: UpdateIntent | null) => { saveUpdateIntent(value); setIntent(value); };
   const [clock, setClock] = useState(Date.now);
   const cachedStatus = useMemo<SystemUpdateStatus | undefined>(() => saved ? { available: false, connected: false, run: saved.run } : undefined, [saved]);
   const status = useQuery({
@@ -48,6 +49,11 @@ export function SystemUpdatesPage() {
     queryFn: async ({ signal }) => {
       const next = await fetchUpdateStatus(signal);
       if (pending && next.run?.id === pending.id) setPending(previous => previous?.run ? { ...previous, run: undefined } : previous);
+      if (intent && next.run?.id === intent.id) {
+        rememberIntent(null);
+        setUnconfirmedAt(null);
+        report(null);
+      }
       return next;
     },
     retry: false,
@@ -82,13 +88,30 @@ export function SystemUpdatesPage() {
       setSaved(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
     }
   }, [value, fresh, operation]);
+  const receipt = useQuery({
+    queryKey: ["update-request", intent?.id],
+    queryFn: ({ signal }) => api<UpdateRequestReceipt>(`${path}/requests/${intent!.id}/resolve`, { method: "POST", signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) }),
+    enabled: !!intent && (!!unconfirmedAt || !!awaitingRun),
+    retry: false,
+    refetchInterval: 1000,
+  });
   useEffect(() => {
-    if (unconfirmedAt && status.dataUpdatedAt > unconfirmedAt && status.data?.run
-      && status.data.run.id !== unconfirmedRun) {
-      setUnconfirmedAt(null);
-      report(null);
+    const result = receipt.data;
+    if (!intent || !result || result.requestId !== intent.id) return;
+    if (result.state === "not_received") {
+      saveUpdateIntent(null); setIntent(null); setUnconfirmedAt(null); setPending(null);
+      report({ tone: "warning", message: "请求未送达，请重试。" });
+    } else if (result.run) {
+      const confirmed = result.run;
+      const operation = result.operation ?? intent.operation;
+      client.setQueryData<SystemUpdateStatus>(updateQueryKey, current => {
+        if (!current || (current.run?.id !== intent.id && activeUpdatePhases.has(current.run?.phase || ""))) return current;
+        return { ...current, run: confirmed, runDetails: { runId: confirmed.id, phase: confirmed.phase, operation, updatedAt: new Date().toISOString() } };
+      });
+      setPending({ id: intent.id, operation });
+      saveUpdateIntent(null); setIntent(null); setUnconfirmedAt(null); report(null);
     }
-  }, [unconfirmedAt, unconfirmedRun, status.dataUpdatedAt, status.data, report]);
+  }, [receipt.data, intent, client, report]);
   useEffect(() => {
     if (!running) return;
     const timer = setInterval(() => { if (!document.hidden) setClock(Date.now()); }, 15_000);
@@ -98,15 +121,19 @@ export function SystemUpdatesPage() {
   const submit = (operation: "check" | "run" | "policy", body?: { services?: Component["id"][]; automatic?: boolean }) => void action.run(async () => {
     const kind = operation === "run" ? "update" : operation;
     setSubmitting(kind);
+    const submitted: UpdateIntent = { id: crypto.randomUUID(), operation: kind, createdAt: Date.now() };
+    rememberIntent(submitted);
     try {
       await client.cancelQueries({ queryKey: updateQueryKey });
       const accepted = await api<UpdateAccepted>(`${path}/${operation}`, {
         method: operation === "policy" ? "PUT" : "POST",
+        headers: { "X-Update-Request-ID": submitted.id },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(8000),
       });
       const queued: UpdateRun = { id: accepted.requestId, phase: "queued", services: operation === "run" ? eligible : [],
         startedAt: new Date().toISOString(), targetVersion: operation === "run" ? value?.targetVersion : undefined };
+      rememberIntent({ ...submitted, id: accepted.requestId });
       setPending({ id: accepted.requestId, operation: kind, run: queued });
       client.setQueryData<SystemUpdateStatus>(updateQueryKey, current => {
         const next: SystemUpdateStatus = { ...current, available: current?.available ?? false, runDetails: null, run: queued };
@@ -116,12 +143,12 @@ export function SystemUpdatesPage() {
       void client.invalidateQueries({ queryKey: updateQueryKey });
       return accepted;
     } catch (error) {
-      if (!(error instanceof ApiError)) {
-        setUnconfirmedRun(value?.run?.id);
+      if (!(error instanceof ApiError) || error.status >= 500) {
         setUnconfirmedAt(Date.now());
         void status.refetch();
         throw new Error("提交结果待确认，正在重连。", { cause: error });
       }
+      rememberIntent(null);
       void status.refetch();
       throw error;
     } finally {
@@ -136,11 +163,11 @@ export function SystemUpdatesPage() {
   return <>
     <Link to="/manage" className="detail-back">返回管理</Link>
     <PageHeader title="系统更新" extra={<div className="update-actions">
-      <button type="button" disabled={action.busy || (!disconnected && (!value?.available || running || !!unconfirmedAt))}
+      <button key={disconnected || unconfirmedAt ? "reconnect" : "check"} type="button" disabled={action.busy || (!disconnected && !unconfirmedAt && (!value?.available || running))}
         aria-busy={submitting === "check" || (running && operation === "check")}
-        onClick={disconnected ? reconnect : () => submit("check")}>
+        onClick={disconnected || unconfirmedAt ? () => { if (intent) void receipt.refetch(); reconnect(); } : () => submit("check")}>
         {(submitting === "check" || (running && operation === "check")) && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
-        {disconnected ? "重新连接" : run?.phase === "failed" ? "重新检查" : "检查更新"}
+        {disconnected || unconfirmedAt ? "重新连接" : run?.phase === "failed" ? "重新检查" : "检查更新"}
       </button>
       <button type="button" className="primary" disabled={!fresh || !value?.available || !eligible.length || running || action.busy || !!unconfirmedAt}
         aria-busy={submitting === "update" || (running && operation === "update")}

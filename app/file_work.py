@@ -64,3 +64,17 @@ async def filesystem_work(
         with suppress(BaseException):
             task.result()
         raise
+
+
+async def read_snapshot(conn: sqlite3.Connection, operation: Callable[[sqlite3.Connection], T]) -> T:
+    """Cancellable read work with an exclusive connection and stable snapshot."""
+    def read(own: sqlite3.Connection, stop: threading.Event) -> T:
+        own.execute("PRAGMA query_only=ON")
+        own.set_progress_handler(lambda: int(stop.is_set()), READ_QUERY_PROGRESS_OPCODES)
+        own.execute("BEGIN")
+        try:
+            return operation(own)
+        finally:
+            own.rollback()
+            own.set_progress_handler(None, 0)
+    return await filesystem_work(conn, lambda: None, read)

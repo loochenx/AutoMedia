@@ -197,3 +197,72 @@ def test_optional_run_details_cannot_replace_run_or_block_updates(tmp_path, inva
         assert 'private-reason' not in status.runDetails.failure.message
     else:
         assert status.runDetails is None
+
+
+def test_unknown_intent_is_cancelled_before_a_delayed_submission(tmp_path):
+    from uuid import uuid4
+    service, _ = bridge_at(tmp_path / 'channel')
+    identifier = uuid4()
+    assert service.request_status(identifier).state == 'not_received'
+    with pytest.raises(UpdateConflict):
+        service.submit('check', request_id=identifier)
+    assert not (service.channel / 'requests/request.json').exists()
+
+
+def test_same_intent_never_executes_twice_and_payload_cannot_change(tmp_path):
+    from uuid import uuid4
+    service, data = bridge_at(tmp_path / 'channel')
+    identifier = uuid4()
+    assert service.submit('check', request_id=identifier).requestId == identifier
+    assert service.submit('check', request_id=identifier).requestId == identifier
+    assert service.request_status(identifier).state == 'accepted'
+    with pytest.raises(UpdateConflict):
+        service.submit('policy', automatic=True, request_id=identifier)
+    (service.channel / 'requests/request.json').unlink()
+    # After the result is superseded, the receipt still prevents another write.
+    assert service.submit('check', request_id=identifier).requestId == identifier
+    assert not (service.channel / 'requests/request.json').exists()
+
+
+def test_receipt_resolves_a_finished_run_after_latest_status_changes(tmp_path):
+    from uuid import uuid4
+    service, data = bridge_at(tmp_path / 'channel')
+    identifier = uuid4()
+    run = {'id': str(identifier), 'phase': 'succeeded', 'services': [], 'startedAt': data['heartbeatAt']}
+    (service.channel / 'status/request-history.json').write_text(json.dumps([{'run': run, 'operation': 'check'}]))
+    receipt = service.request_status(identifier)
+    assert receipt.state == 'finished' and receipt.run.id == identifier and receipt.operation == 'check'
+
+
+def test_submission_and_resolution_are_serialized(tmp_path):
+    from threading import Barrier
+    from uuid import uuid4
+    service, _ = bridge_at(tmp_path / 'channel')
+    identifier, barrier = uuid4(), Barrier(2)
+    def submit():
+        barrier.wait()
+        try: return service.submit('check', request_id=identifier)
+        except UpdateConflict: return None
+    def resolve():
+        barrier.wait()
+        return service.request_status(identifier)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        sent, read = pool.submit(submit), pool.submit(resolve)
+        sent, read = sent.result(), read.result()
+    if read.state == 'not_received':
+        assert sent is None
+        assert not (service.channel / 'requests/request.json').exists()
+    else:
+        assert sent.requestId == identifier and read.run.id == identifier
+
+
+def test_receipt_route_validates_uuid_and_uses_client_identity(tmp_path):
+    from uuid import uuid4
+    service, _ = bridge_at(tmp_path / 'channel')
+    app = FastAPI(); app.include_router(create_router(SimpleNamespace(system_updates=service)), prefix='/api/v1')
+    with TestClient(app) as client:
+        assert client.post('/api/v1/system/updates/check', headers={'X-Update-Request-ID': 'invalid'}).status_code == 422
+        identifier = str(uuid4())
+        assert client.post('/api/v1/system/updates/check', headers={'X-Update-Request-ID': identifier}).json()['requestId'] == identifier
+        receipt = client.post(f'/api/v1/system/updates/requests/{identifier}/resolve').json()
+        assert receipt['state'] == 'accepted' and receipt['requestId'] == identifier
