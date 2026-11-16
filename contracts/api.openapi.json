@@ -4823,7 +4823,6 @@
             "items": {
               "enum": [
                 "mediaauto",
-                "drivemby-agent",
                 "drivemby-size-relay",
                 "pansou",
                 "update-controller"

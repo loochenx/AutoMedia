@@ -18,7 +18,7 @@ import threading
 import time
 from uuid import UUID, uuid4
 
-from app.contracts.system_updates import SystemUpdateStatus, UpdateStep
+from app.contracts.system_updates import MANAGED_UPDATE_SERVICES, SystemUpdateStatus, UpdateStep
 from app.version import image_version
 from agent_group import AGENT_NAME, RELAY_NAME, AgentGroup
 from nas_release import Release, validate_image_role
@@ -151,6 +151,8 @@ class SuiteUpdate:
         return previous_recovery
 
     def prepare(self, selected, *, bootstrap=False):
+        if not set(selected) <= MANAGED_UPDATE_SERVICES:
+            raise ValueError('unavailable_update_target')
         owner = self.owner
         catalog = owner.catalog
         if catalog is None:
@@ -162,8 +164,7 @@ class SuiteUpdate:
         previous = {name: owner.docker.inspect(container)['Image'] for name, container in NAMES.items()}
         previous_recovery = self.previous_recovery(previous['mediaauto'])
         official = {}
-        for service, reference in [('drivemby-agent', 'registry.cn-hangzhou.aliyuncs.com/inch-studio/drivemby-agent:latest'),
-                                   ('pansou', 'ghcr.io/fish2018/pansou-web:latest')]:
+        for service, reference in [('pansou', 'ghcr.io/fish2018/pansou-web:latest')]:
             if service in selected:
                 official[service] = owner.docker.image(reference)['Id']
         self.batch.mkdir(mode=0o700, exist_ok=bootstrap)
@@ -588,8 +589,8 @@ class SuiteUpdate:
                 current = next(step for step in owner.status.run.steps if step.service == service)
                 pending = owner.current_transaction()
                 pending_service = ('drivemby-agent' if pending.get('kind') == 'agent' else 'pansou') if pending else None
-                if current.state in {'succeeded', 'recovered', 'failed'} and pending_service != service:
-                    failed |= current.state != 'succeeded'
+                if current.state in {'succeeded', 'skipped', 'recovered', 'failed'} and pending_service != service:
+                    failed |= current.state not in {'succeeded', 'skipped'}
                     continue
                 child = self.batch / service
                 child.mkdir(exist_ok=True)
@@ -609,11 +610,17 @@ class SuiteUpdate:
                             self.step(service, 'recovered', '执行被中断，已恢复原版本')
                             failed = True
                         continue
-                    self.step(service, 'running')
-                    owner.last_recovery = False
-                    method = owner.update_agent if service == 'drivemby-agent' else owner.update_pansou
-                    method(child, pinned=self.plan['official'][service])
-                    self.step(service, 'succeeded')
+                    if service == 'drivemby-agent':
+                        if current.state == 'running':
+                            self.step(service, 'failed', '旧 Agent 更新被中断，已保留恢复材料')
+                            failed = True
+                        else:
+                            self.step(service, 'skipped', 'Agent 使用自身更新')
+                    else:
+                        self.step(service, 'running')
+                        owner.last_recovery = False
+                        owner.update_pansou(child, pinned=self.plan['official'][service])
+                        self.step(service, 'succeeded')
                 except Exception as error:
                     failure = owner.record_failure(error)
                     self.step(service, 'recovered' if owner.last_recovery and not owner.current_transaction() else 'failed', failure.message if failure else '组件更新未完成')

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("一键更新只提交一次，刷新页面后继续显示控制器交接进度", async ({ page }, testInfo) => {
+test("一键更新排除 Agent 并只提交一次，刷新后继续显示交接进度", async ({ page }, testInfo) => {
   let posts = 0;
   let phase: string | null = null;
   const startedAt = new Date().toISOString();
@@ -13,7 +13,7 @@ test("一键更新只提交一次，刷新页面后继续显示控制器交接�
     else if (pathname === "/api/v1/system/updates/run") {
       posts++;
       expect(route.request().headers()["x-csrf-token"]).toBe("test");
-      expect(route.request().postDataJSON()).toEqual({ services: ["mediaauto", "pansou", "drivemby-agent", "drivemby-size-relay", "update-controller"] });
+      expect(route.request().postDataJSON()).toEqual({ services: ["mediaauto", "pansou", "drivemby-size-relay", "update-controller"] });
       phase = "handing_over";
       await route.fulfill({ status: 202, json: { requestId: id } });
       return;
@@ -26,14 +26,15 @@ test("一键更新只提交一次，刷新页面后继续显示控制器交接�
         { id: "drivemby-agent", name: "Drivemby Agent", currentVersion: "v0.3.5", latestVersion: "v0.3.6", source: "official", canUpdate: true, updateAvailable: true },
         ...["drivemby-size-relay", "update-controller"].map(id => ({ id, name: id, currentVersion: "a".repeat(40), latestVersion: "b".repeat(40), source: "private immutable release", canUpdate: true, updateAvailable: true })),
       ],
-      run: phase ? { id, services: ["mediaauto", "pansou", "drivemby-agent", "drivemby-size-relay", "update-controller"], phase, startedAt, message: "服务正在重启" } : null,
+      run: phase ? { id, services: ["mediaauto", "pansou", "drivemby-size-relay", "update-controller"], phase, startedAt, message: "服务正在重启" } : null,
     };
     await route.fulfill({ json: body });
   });
   await page.goto("/manage/updates");
   await expect(page.getByRole("heading", { name: "自建套件" })).toBeVisible();
   await expect(page.getByText("v4.0.0 → v4.0.1")).toHaveCount(1);
-  await expect(page.getByText("v0.3.5 → v0.3.6")).toBeVisible();
+  await expect(page.getByText("v0.3.5 → v0.3.6")).toHaveCount(0);
+  await expect(page.getByText("Drivemby Agent", { exact: true })).toHaveCount(0);
   await expect(page.getByText("Tag latest · 构建 2026-10-08 → Tag latest · 构建 2026-10-10")).toBeVisible();
   await expect(page.locator("body")).not.toContainText("a".repeat(40));
   await expect(page.locator("body")).not.toContainText("sha256:");
@@ -149,7 +150,7 @@ test("320px 下失败原因、混合版本及恢复结果可读", async ({ page 
   await expect(page.getByText("已恢复组件沿用当前数据。")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "一键更新" })).toBeDisabled();
   await page.getByText("自动更新", { exact: true }).click();
-  await expect(page.getByRole("switch", { name: "官方组件自动更新" })).toBeDisabled();
+  await expect(page.getByRole("switch", { name: "PanSou 自动更新" })).toBeDisabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("system-updates-320.png"), fullPage: true });
 });

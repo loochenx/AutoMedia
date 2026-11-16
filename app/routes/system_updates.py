@@ -1,6 +1,7 @@
 """Administrator update controls; execution continues outside the web process."""
 
 import asyncio
+from collections.abc import Sequence
 from typing import Annotated, Protocol
 from uuid import UUID
 
@@ -25,7 +26,7 @@ def create_router(services: UpdateServices) -> APIRouter:
     async def status():
         return await asyncio.to_thread(services.system_updates.status)
 
-    async def submit(operation: UpdateOperation, selected: list[UpdateServiceID] | None = None,
+    async def submit(operation: UpdateOperation, selected: Sequence[UpdateServiceID] | None = None,
                      *, automatic: bool | None = None, request_id: UUID | None = None):
         try:
             if request_id is None:

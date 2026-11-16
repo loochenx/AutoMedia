@@ -82,6 +82,42 @@ def test_nested_component_journal_does_not_erase_suite_owner(prepared):
     assert owner.state['transaction']['kind']=='suite' and owner.current_transaction() is None
 
 
+def test_new_suite_plan_cannot_select_agent(prepared):
+    runner, _, docker = prepared
+    with pytest.raises(ValueError, match='unavailable_update_target'):
+        runner.prepare(['mediaauto', 'drivemby-agent'])
+    assert not docker.calls
+
+
+@pytest.mark.parametrize('phase', ['pending', 'running'])
+def test_legacy_suite_plan_never_starts_agent_updates(prepared, suite_modules, monkeypatch, phase):
+    runner, owner, docker = prepared
+    _, _, catalog_module = suite_modules
+    runner.plan['selected'].append('drivemby-agent')
+    runner.plan['official']['drivemby-agent'] = image(4)
+    runner.plan['previousRecovery'] = None
+    runner.plan['committed'] = True
+    owner.status.run.services.append('drivemby-agent')
+    for step in owner.status.run.steps:
+        step.state = 'succeeded'
+    owner.status.run.steps.append(UpdateStep(service='drivemby-agent', state=phase))
+    for role, service in catalog_module.ROLE_SERVICE.items():
+        docker.containers[{'mediaauto':'mediaauto','drivemby-size-relay':'mediaauto-drivemby-size-relay',
+                           'update-controller':'mediaauto-update-controller'}[service]]['Image'] = runner.plan['images'][role]
+    material = runner.batch / 'recovery'; material.write_text('retain')
+    runner.save()
+    monkeypatch.setattr(runner, 'remove_executor', lambda: None)
+    monkeypatch.setattr(runner, 'clean_deferred', lambda: None)
+    monkeypatch.setattr(owner, 'refresh', lambda **_: None)
+    owner.suite_mode = True
+    runner.finish_remaining()
+    agent_step = next(step for step in owner.status.run.steps if step.service == 'drivemby-agent')
+    assert agent_step.state == ('skipped' if phase == 'pending' else 'failed')
+    assert owner.status.run.phase == ('succeeded' if phase == 'pending' else 'failed')
+    assert material.exists() == (phase == 'running')
+    assert not docker.calls
+
+
 def test_component_cleanup_is_deferred_until_suite_commit(prepared):
     runner,owner,docker=prepared;owner.suite_mode=True
     child=runner.batch/'main';child.mkdir();(child/'recovery').write_text('required')

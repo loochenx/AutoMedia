@@ -53,7 +53,7 @@ describe("系统更新", () => {
   });
 });
 
-it("显示五组件、控制器交接和分项结果，阻止重复更新", async () => {
+it("旧执行器仍返回 Agent 时保留套件交接和分项结果，隐藏 Agent", async () => {
   mount({ ...base, targetVersion: "release-2", suiteVersion: "release-1", components: [
     ...base.components,
     ...["mediaauto", "drivemby-size-relay", "update-controller", "drivemby-agent"].map(id => ({ id, name: id, currentVersion: "old", latestVersion: "new", source: "private release", canUpdate: true, updateAvailable: true })),
@@ -62,6 +62,7 @@ it("显示五组件、控制器交接和分项结果，阻止重复更新", asyn
   expect(screen.getByText("更新控制器").closest("li")).toHaveTextContent("执行中");
   expect(screen.getByText("MediaAuto").closest("li")).toHaveTextContent("已完成");
   expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  expect(screen.queryByText("drivemby-agent")).toBeNull();
 });
 
 it("没有新版本时不提交无效更新", async () => {
@@ -75,7 +76,7 @@ it("展示正式版本号，不展示旧提交哈希或镜像摘要", async () =
   const digest = "sha256:" + "b".repeat(64);
   mount({ ...base, suiteVersion: "v4.0.1", targetVersion: "v4.0.2", components: [
     { ...base.components[0], id: "mediaauto", name: "MediaAuto", currentVersion: "v4.0.1", latestVersion: "v4.0.2", source: "ghcr.io/loochenx/mediaauto@" + digest },
-    { ...base.components[0], id: "drivemby-agent", currentVersion: commit, latestVersion: digest },
+    { ...base.components[0], id: "pansou", currentVersion: commit, latestVersion: digest },
   ] });
   expect(await screen.findAllByText("v4.0.1 → v4.0.2")).toHaveLength(1);
   expect(screen.getByText("未知版本")).toBeInTheDocument();
@@ -84,26 +85,52 @@ it("展示正式版本号，不展示旧提交哈希或镜像摘要", async () =
   expect(document.body.textContent).not.toContain("ghcr.io");
 });
 
-it("官方组件显示真实程序版本或滚动构建日期，不伪造版本号", async () => {
+it("只显示 PanSou 的官方构建信息，Agent 由自身管理", async () => {
   mount({ ...base, components: [
     { ...base.components[0], id: "drivemby-agent", name: "Drivemby Agent", currentVersion: "v0.3.5", latestVersion: "v0.3.5" },
     { ...base.components[0], id: "pansou", name: "PanSou", currentVersion: "Tag latest · 构建 2026-10-08", latestVersion: "Tag latest · 构建 2026-10-10" },
   ] });
-  expect(await screen.findByText("v0.3.5")).toBeInTheDocument();
-  expect(screen.getAllByText("v0.3.5")).toHaveLength(1);
-  expect(screen.getByText("Tag latest · 构建 2026-10-08 → Tag latest · 构建 2026-10-10")).toBeInTheDocument();
+  expect(await screen.findByText("Tag latest · 构建 2026-10-08 → Tag latest · 构建 2026-10-10")).toBeInTheDocument();
+  expect(screen.queryByText("v0.3.5")).toBeNull();
+  expect(screen.queryByText("Drivemby Agent")).toBeNull();
   expect(screen.queryByText(/未知版本/)).toBeNull();
 });
 
 it("未知版本或不可更新时不显示最新", async () => {
   mount({ ...base, components: [
     { ...base.components[0], currentVersion: "a".repeat(40), latestVersion: "b".repeat(40), updateAvailable: false },
-    { ...base.components[0], id: "drivemby-agent", currentVersion: "v0.3.5", latestVersion: "v0.3.5", updateAvailable: false, canUpdate: false },
+    { ...base.components[0], id: "mediaauto", currentVersion: "v4.0.23", latestVersion: "v4.0.23", updateAvailable: false, canUpdate: false },
   ] });
   expect(await screen.findByText("待检查")).toHaveClass("status-warning");
   expect(screen.getByText("不可更新")).toHaveClass("status-warning");
   expect(screen.queryByText("最新")).toBeNull();
   expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+});
+
+it("一键更新排除旧执行器返回的 Agent，策略只用于 PanSou", async () => {
+  const fetchMock = mount({ ...base, components: [
+    ...base.components,
+    ...["mediaauto", "drivemby-size-relay", "update-controller", "drivemby-agent"].map(id => ({
+      ...base.components[0], id, name: id,
+    })),
+  ] });
+  const update = await screen.findByRole("button", { name: "一键更新" });
+  await waitFor(() => expect(update).toBeEnabled());
+  fireEvent.click(screen.getByText("自动更新", { exact: true }));
+  expect(screen.getByRole("switch", { name: "PanSou 自动更新" })).toBeChecked();
+  expect(screen.queryByText("drivemby-agent")).toBeNull();
+  fireEvent.click(update);
+  await screen.findByRole("heading", { name: "已排队" });
+  const body = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/run'))?.[1]?.body;
+  expect(JSON.parse(String(body)).services).toEqual(["pansou", "mediaauto", "drivemby-size-relay", "update-controller"]);
+});
+
+it("只有 Agent 可更新时不开放一键更新", async () => {
+  const fetchMock = mount({ ...base, components: [{ ...base.components[0], id: "drivemby-agent", name: "Drivemby Agent" }] });
+  await screen.findByText("组件版本");
+  expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  expect(screen.queryByText("Drivemby Agent")).toBeNull();
+  expect(fetchMock.mock.calls.filter(([, init]) => init?.method)).toHaveLength(0);
 });
 
 it("刷新时离线仍保留批次，重连只读状态而不重复提交", async () => {

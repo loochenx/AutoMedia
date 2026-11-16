@@ -9,9 +9,10 @@ export const updateQueryKey = ["system-updates"];
 export const updateStatusFreshMs = 5000;
 export const activeUpdatePhases = new Set(["queued", "checking", "pulling", "waiting_idle", "backing_up", "validating", "updating", "restarting", "handing_over", "recovering", "cleaning"]);
 export const suiteServices = new Set(["mediaauto", "drivemby-size-relay", "update-controller"]);
+export const managedUpdateServices = new Set([...suiteServices, "pansou"]);
 export const updateCacheKey = "mediaauto.update-run.v1";
 const requestIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-const serviceIds = new Set([...suiteServices, "drivemby-agent", "pansou"]);
+const serviceIds = new Set([...managedUpdateServices, "drivemby-agent"]);
 const stepStates = new Set(["pending", "running", "succeeded", "failed", "recovered", "skipped"]);
 
 type SavedRun = { run: UpdateRun; operation?: UpdateOperation };

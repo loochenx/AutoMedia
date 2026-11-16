@@ -45,18 +45,11 @@ _UI_METHODS = {
     "/ui/api/logout": frozenset({"POST"}),
     "/ui/api/checks": frozenset({"POST"}),
     "/ui/api/sync": frozenset({"POST"}),
+    "/ui/api/update": frozenset({"POST"}),
     "/ui/api/sources/test": frozenset({"POST"}),
 }
 _HEALTH_PATHS = frozenset({"/healthz", "/readyz", "/__mediaauto_agent_healthz"})
 _METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"]
-_MANAGED_UPDATE_MESSAGE = (
-    "Agent 内置更新已停用，请到 MediaAuto「管理 → 系统更新」管理官方 Docker 镜像更新。"
-)
-
-
-def _managed_update_response() -> JSONResponse:
-    # The official Agent UI displays `error`; keep `detail` for existing callers.
-    return JSONResponse({"error": _MANAGED_UPDATE_MESSAGE, "detail": _MANAGED_UPDATE_MESSAGE}, status_code=409)
 
 
 def _authority(value: str, *, default_port: int | None = None) -> tuple[str, int | None]:
@@ -308,10 +301,6 @@ class AgentPlaybackService:
             if method == "HEAD":
                 response.body = b""
             return response
-        if path == "/ui/api/update":
-            if method != "POST":
-                return Response(status_code=405, headers={"Allow": "POST"})
-            return _managed_update_response()
         file_entry = path.startswith("/f/")
         methods = frozenset({"GET", "HEAD"}) if file_entry else _UI_METHODS.get(path)
         if methods is None:
@@ -335,11 +324,6 @@ class AgentPlaybackService:
                 return JSONResponse({"detail": "Agent 配置必须是 JSON 对象"}, status_code=400)
             if not isinstance(data, dict):
                 return JSONResponse({"detail": "Agent 配置必须是 JSON 对象"}, status_code=400)
-            if (data.get("autoUpdate", False) is not False
-                or data.get("disableAutoUpdate", True) is not True):
-                return _managed_update_response()
-            data["autoUpdate"] = False
-            body = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         raw_path = request.scope.get("raw_path", path.encode("utf-8"))
         # ASGI raw_path does not contain query_string. Never accept a target
         # authority or a control character through the incoming request path.
