@@ -6,7 +6,7 @@
 
 | 组件 | 镜像来源 | 更新方式 |
 | --- | --- | --- |
-| MediaAuto | 私有 `ghcr.io/loochenx/mediaauto` | 与中继、控制器组成套件，一键更新 |
+| MediaAuto | 私有 `ghcr.io/loochenx/mediaauto` | 与中继、控制器组成套件，一键更新或按独立开关自动更新 |
 | PanSou | 官方 `ghcr.io/fish2018/pansou-web:latest` | 默认每天检查并自动更新，也可一键更新 |
 | Agent | 官方 `registry.cn-hangzhou.aliyuncs.com/inch-studio/drivemby-agent:latest` | 使用 Agent 自带的手动及自动更新，不参与 MediaAuto 一键更新 |
 | 大小中继 | 同仓库 `relay-<提交>` | 自建套件统一更新 |
@@ -15,6 +15,8 @@
 Agent 直接使用官方入口及原始镜像；自定义网络初始化位于大小中继内。中继在共享的 Agent 网络命名空间安装精确回连规则，再撤销 `NET_ADMIN`、`SETPCAP`，服务进程只保留 `DAC_OVERRIDE`。Agent 从启动起就没有网络管理能力。
 
 Agent 官方页面负责自身更新。播放入口透传其手动更新请求、鉴权和结果，原样保存 `autoUpdate`、`disableAutoUpdate` 等配置字段；MediaAuto 不强制启停 Agent 自动更新。之前已关闭的开关保持原值，可在 Agent 页面重新开启。MediaAuto 的每日镜像检查、自动策略和一键更新仅管理自建套件与 PanSou，不再拉取或升级 Agent 镜像。
+
+系统更新页的“自动更新”分别设置自建套件和 PanSou。自建套件默认关闭，已有安装不会自动开启；PanSou 保留原有设置。开启自建套件后，每日检查发现更新时，只有三个组件的候选镜像全部可用才提交整套更新，沿用同提交摘要冻结、等待空闲、备份、验收和恢复流程。修改开关只保存策略，不立即重启服务。套件暂不可用时，仍可独立自动更新可用的 PanSou。
 
 `pull_policy: always` 在主动调用 Compose 时检查镜像；PanSou 的定时镜像检查由控制器负责，Agent 使用自身更新。没有引入 Watchtower 或 Autoheal。
 
@@ -89,6 +91,8 @@ PanSou 更新会冻结所拉取的镜像 ID，等待业务空闲，停服复制�
 ## 状态说明
 
 HTTP 状态投影与 v1/v2 文件协议分开。`current.json` 保持原格式；可选的 `run-details.json` 记录操作类型、阶段时间和安全错误码，并按批次 ID 关联。缺失、过期或无效的附加信息不改变更新权限。旧控制器升级期间仍可显示原有阶段，细分进度在新控制器安装后生效。
+
+自建自动更新策略保存在控制器私有 `state.json` 的 `suiteAutomatic`，与原 `automatic`（PanSou）独立，并随实例交接保留。控制器通过可选的 `automatic-policy.json` 发布策略及对应心跳，HTTP 投影仅在它与当前 v2 状态心跳一致时提供 `suiteAutomatic`；缺失或不匹配表示执行器尚未确认支持。原检查、更新、PanSou 策略及 v1/v2 状态结构保持兼容。HTTP 策略接口的 `target` 缺省为 `pansou`，`suite` 将请求映射为三个固定服务 ID 的策略范围，不接受 Agent、单个自建组件或任意更新目标。旧执行器接管完成前，自建套件开关禁用。
 
 备份镜像、备份数据、副本迁移、正常镜像验证、恢复镜像验证与正式切换分别报告进展。心跳只表示执行器在线，不更新阶段耗时。失败原因在恢复前记录，保留原失败阶段；命令、路径、凭据和异常原文仅进入私有日志。提交完成后的执行器收尾异常交给新控制器续办，不回滚已验收套件。
 

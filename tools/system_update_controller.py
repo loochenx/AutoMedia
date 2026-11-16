@@ -22,7 +22,7 @@ from uuid import uuid4
 
 from app.contracts.system_updates import (
     ACTIVE_UPDATE_PHASES, MANAGED_UPDATE_SERVICES, SystemUpdateStatus, UpdateComponent, UpdateEnvelope,
-    UpdateRequest, UpdateRun, UpdateRunDetails, UpdateStep,
+    UpdatePolicyMetadata, UpdateRequest, UpdateRun, UpdateRunDetails, UpdateStep,
 )
 from app.update_channel import read_channel_file
 from app.version import image_version, official_image_version
@@ -146,7 +146,7 @@ class Controller:
             self.status = SystemUpdateStatus.model_validate(self.state["status"])
         self.status.components = [item for item in self.status.components if item.id in MANAGED_UPDATE_SERVICES]
         for item in self.status.components:
-            item.automatic = item.id == 'pansou' and self.status.automatic
+            item.automatic = self.automatic_for(item.id)
         self.stop = threading.Event()
         self.passive = threading.Event()
         self.instance_health = False
@@ -159,6 +159,13 @@ class Controller:
             if snapshot.get('catalog'):
                 self.catalog = Catalog.parse(json.dumps(snapshot['catalog']).encode())
         self.last_recovery = False
+
+    @property
+    def suite_automatic(self):
+        return self.state.get('suiteAutomatic') is True
+
+    def automatic_for(self, service):
+        return self.suite_automatic if service in SUITE else service == 'pansou' and self.status.automatic
 
     def persist(self):
         if self.passive.is_set():
@@ -220,6 +227,8 @@ class Controller:
             if self.passive.is_set():
                 return
             envelope = UpdateEnvelope(heartbeatAt=now(), status=self.status)
+            policy = UpdatePolicyMetadata(heartbeatAt=envelope.heartbeatAt, suiteAutomatic=self.suite_automatic)
+            atomic_json(self.channel / 'status/automatic-policy.json', policy.model_dump(mode='json'), mode=0o644)
             atomic_json(self.channel / "status/current.json", envelope.model_dump(mode="json"), mode=0o644)
 
     def phase(self, phase, message, *, stage=None):
@@ -282,6 +291,7 @@ class Controller:
             names = {"mediaauto": "MediaAuto", "pansou": "PanSou", "drivemby-agent": "Drivemby Agent", "drivemby-size-relay": "大小中继", "update-controller": "更新控制器"}
             item = UpdateComponent(id=service, name=names[service], currentVersion=image_version(metadata) or "未标注版本", source=current["Config"]["Image"][:256])
             if service in SUITE:
+                item.automatic = self.suite_automatic
                 actual_suite[service] = image
                 actual_versions.add(item.currentVersion)
                 item.reason = catalog_error
@@ -581,11 +591,15 @@ class Controller:
         try:
             with self.exclusive():
                 if request.operation == "policy":
-                    if request.automatic is None or request.services:
+                    if request.automatic is None or (request.services and (
+                            len(request.services) != len(SUITE) or set(request.services) != set(SUITE))):
                         raise ValueError("invalid_update_policy")
-                    self.status.automatic = request.automatic
+                    if request.services:
+                        self.state['suiteAutomatic'] = request.automatic
+                    else:
+                        self.status.automatic = request.automatic
                     for item in self.status.components:
-                        item.automatic = item.id == "pansou" and request.automatic
+                        item.automatic = self.automatic_for(item.id)
                 else:
                     if request.operation == 'update' and not set(request.services) <= MANAGED_UPDATE_SERVICES:
                         raise ValueError('unavailable_update_target')
@@ -665,6 +679,25 @@ class Controller:
         request_path.unlink(missing_ok=True)
         return True
 
+    def automatic_services(self):
+        components = {item.id: item for item in self.status.components}
+        selected = []
+        if (self.suite_automatic and all(name in components and components[name].canUpdate for name in SUITE)
+                and any(components[name].updateAvailable for name in SUITE)):
+            selected.extend(SUITE)
+        pansou = components.get('pansou')
+        if self.status.automatic and pansou and pansou.canUpdate and pansou.updateAvailable:
+            selected.append('pansou')
+        return selected
+
+    def daily_check(self):
+        self.execute(UpdateRequest(id=uuid4(), operation="check", createdAt=now()))
+        if self.passive.is_set() or not self.status.available or self.status.run.phase != "succeeded":
+            return
+        selected = self.automatic_services()
+        if selected:
+            self.execute(UpdateRequest(id=uuid4(), operation="update", services=selected, createdAt=now()))
+
     def serve(self, candidate=None, token=None):
         self.instance_health = True
         from suite_update import SuiteUpdate
@@ -700,12 +733,7 @@ class Controller:
                     checked = self.status.checkedAt
                     retry = datetime.fromisoformat(self.state.get("retryAt", "1970-01-01T00:00:00+00:00"))
                     if now() >= retry and (checked is None or now() - checked >= timedelta(hours=24)):
-                        self.execute(UpdateRequest(id=uuid4(), operation="check", createdAt=now()))
-                        if self.status.automatic and self.status.run.phase == "succeeded":
-                            selected = [item.id for item in self.status.components
-                                        if item.id == 'pansou' and item.automatic and item.canUpdate and item.updateAvailable]
-                            if selected:
-                                self.execute(UpdateRequest(id=uuid4(), operation="update", services=selected, createdAt=now()))
+                        self.daily_check()
                 self.stop.wait(2)
         finally:
             self.stop.set()

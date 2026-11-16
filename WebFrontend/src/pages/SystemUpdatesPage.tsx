@@ -111,6 +111,9 @@ export function SystemUpdatesPage() {
       });
       setPending({ id: intent.id, operation });
       saveUpdateIntent(null); setIntent(null); setUnconfirmedAt(null); report(null);
+      if (operation === "policy" && ["succeeded", "failed"].includes(confirmed.phase)) {
+        void client.invalidateQueries({ queryKey: updateQueryKey });
+      }
     }
   }, [receipt.data, intent, client, report]);
   useEffect(() => {
@@ -119,7 +122,7 @@ export function SystemUpdatesPage() {
     return () => clearInterval(timer);
   }, [running]);
 
-  const submit = (operation: "check" | "run" | "policy", body?: { services?: Component["id"][]; automatic?: boolean }) => void action.run(async () => {
+  const submit = (operation: "check" | "run" | "policy", body?: { services?: Component["id"][]; automatic?: boolean; target?: "suite" }) => void action.run(async () => {
     const kind = operation === "run" ? "update" : operation;
     const submitted: UpdateIntent = { id: createUpdateRequestId(), operation: kind, createdAt: Date.now() };
     setSubmitting(kind);
@@ -206,8 +209,12 @@ export function SystemUpdatesPage() {
         <div className="list">{officials.map(component => <VersionRow key={component.id} component={component} />)}</div>
       </section>
       <details className="panel update-policy"><summary>自动更新</summary>
-        <SwitchField label="PanSou 自动更新" checked={value.automatic ?? true} disabled={!fresh || !value.available || running || action.busy || !!unconfirmedAt}
-          onChange={automatic => submit("policy", { automatic })} />
+        <div className="form-grid">
+          <SwitchField label="自建套件" checked={value.suiteAutomatic ?? false} disabled={value.suiteAutomatic == null || !fresh || !value.available || running || action.busy || !!unconfirmedAt}
+            onChange={automatic => submit("policy", { target: "suite", automatic })} />
+          <SwitchField label="PanSou" checked={value.automatic ?? true} disabled={!fresh || !value.available || running || action.busy || !!unconfirmedAt}
+            onChange={automatic => submit("policy", { automatic })} />
+        </div>
       </details>
     </div>}
   </>;

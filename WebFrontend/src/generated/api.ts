@@ -2242,6 +2242,8 @@ export interface components {
             reason?: string | null;
             run?: components["schemas"]["UpdateRun"] | null;
             runDetails?: components["schemas"]["UpdateRunDetails"] | null;
+            /** Suiteautomatic */
+            suiteAutomatic?: boolean | null;
             /** Suiteversion */
             suiteVersion?: string | null;
             /** Targetversion */
@@ -2466,6 +2468,12 @@ export interface components {
         UpdatePolicy: {
             /** Automatic */
             automatic: boolean;
+            /**
+             * Target
+             * @default pansou
+             * @enum {string}
+             */
+            target?: "pansou" | "suite";
         };
         /** UpdateRequestReceipt */
         UpdateRequestReceipt: {

@@ -2,14 +2,15 @@
 
 import json
 import os
+import time
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID, uuid4
 
 from app.contracts.system_updates import (
-    ACTIVE_UPDATE_PHASES, MANAGED_UPDATE_SERVICES, SystemUpdateView, UpdateAccepted, UpdateEnvelope,
-    UpdateOperation, UpdateRequest, UpdateRequestReceipt, UpdateRun, UpdateRunDetails, UpdateServiceID,
+    ACTIVE_UPDATE_PHASES, MANAGED_UPDATE_SERVICES, SUITE_UPDATE_SERVICES, SystemUpdateView, UpdateAccepted, UpdateEnvelope,
+    UpdateOperation, UpdatePolicyMetadata, UpdateRequest, UpdateRequestReceipt, UpdateRun, UpdateRunDetails, UpdateServiceID,
 )
 from app.security import redact_sensitive
 from app.update_channel import read_channel_file
@@ -36,10 +37,30 @@ class SystemUpdates:
             envelope = UpdateEnvelope.model_validate_json(
                 read_channel_file(self.channel / "status", "current.json", self.MAX_STATUS_BYTES)
             )
+            policy = None
+            try:
+                candidate = UpdatePolicyMetadata.model_validate_json(
+                    read_channel_file(self.channel / "status", "automatic-policy.json", 4096)
+                )
+                # The owner publishes optional metadata before its envelope.
+                # Retry that brief publication window without accepting stale owners.
+                for _ in range(3):
+                    if candidate.heartbeatAt <= envelope.heartbeatAt:
+                        break
+                    time.sleep(.005)
+                    envelope = UpdateEnvelope.model_validate_json(
+                        read_channel_file(self.channel / "status", "current.json", self.MAX_STATUS_BYTES)
+                    )
+                if envelope.protocol == 2 and candidate.heartbeatAt == envelope.heartbeatAt:
+                    policy = candidate
+            except (OSError, ValueError):
+                pass
             if envelope.heartbeatAt.tzinfo is None:
                 raise ValueError("update_heartbeat_missing_timezone")
             age = ((now or datetime.now(timezone.utc)) - envelope.heartbeatAt).total_seconds()
             status = SystemUpdateView.model_validate(envelope.status.model_dump(exclude_unset=True))
+            if policy is not None:
+                status.suiteAutomatic = policy.suiteAutomatic
             status.components = [component for component in status.components if component.id in MANAGED_UPDATE_SERVICES]
             if envelope.protocol == 1:
                 for component in status.components:
@@ -167,6 +188,10 @@ class SystemUpdates:
                        if component.canUpdate and component.id in MANAGED_UPDATE_SERVICES}
             if not selected or any(service not in allowed for service in selected):
                 raise UpdateUnavailable("所选服务尚未配置可用的更新源")
+        elif operation == "policy" and selected:
+            if (set(selected) != SUITE_UPDATE_SERVICES or len(selected) != len(SUITE_UPDATE_SERVICES)
+                    or status.suiteAutomatic is None):
+                raise UpdateUnavailable("更新控制器尚不支持自建套件自动更新，请先一键更新。")
         request = UpdateRequest(
             id=request_id or uuid4(), operation=operation, services=selected,
             automatic=automatic, createdAt=datetime.now(timezone.utc),

@@ -3804,6 +3804,17 @@
               }
             ]
           },
+          "suiteAutomatic": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suiteautomatic"
+          },
           "suiteVersion": {
             "anyOf": [
               {
@@ -4553,6 +4564,15 @@
           "automatic": {
             "title": "Automatic",
             "type": "boolean"
+          },
+          "target": {
+            "default": "pansou",
+            "enum": [
+              "pansou",
+              "suite"
+            ],
+            "title": "Target",
+            "type": "string"
           }
         },
         "required": [

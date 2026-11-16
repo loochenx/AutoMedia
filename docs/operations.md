@@ -80,7 +80,7 @@ MediaAuto 使用 `MEDIAAUTO_AGENT_PUBLIC_HOST`、`MEDIAAUTO_AGENT_LAN_AUTHORITY`
 
 ## 升级与自恢复
 
-管理 → 系统更新提供版本检查、一键升级及上游自动更新设置。PanSou 使用官方 latest，默认每天检查并自动更新。MediaAuto、大小中继、控制器通过同提交的发布套件升级，保留兼容暂停镜像和独立实例交接。更新控制器的首次安装、权限和恢复流程见[系统更新](system-updates.md)。
+管理 → 系统更新提供版本检查、一键升级和独立的自动更新设置。PanSou 使用官方 latest，保留原有自动更新开关。MediaAuto、大小中继、控制器通过同提交的发布套件升级；其自动更新默认关闭，开启后按每日计划整套更新，保留兼容暂停镜像和独立实例交接。更新控制器的首次安装、权限和恢复流程见[系统更新](system-updates.md)。
 
 Agent 使用自身页面的手动更新和自动更新开关，MediaAuto 不再接管其日常镜像更新，也不改写原有开关值。PanSou 继续由控制器每天检查并按策略更新；自建服务使用同提交套件，更新时冻结摘要且不改变 Compose。既有 Agent 镜像更新事务保留恢复能力；首次从旧执行器接管的步骤见[系统更新](system-updates.md)。独立主服务发布工具的权限和恢复边界见[发布与恢复](nas-release-recovery.md)。
 

@@ -9,6 +9,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 UpdateServiceID = Literal["mediaauto", "drivemby-agent", "drivemby-size-relay", "pansou", "update-controller"]
 ManagedUpdateServiceID = Literal["mediaauto", "drivemby-size-relay", "pansou", "update-controller"]
 MANAGED_UPDATE_SERVICES = frozenset(get_args(ManagedUpdateServiceID))
+SUITE_UPDATE_SERVICES: frozenset[ManagedUpdateServiceID] = frozenset({"mediaauto", "drivemby-size-relay", "update-controller"})
 UpdateOperation = Literal["check", "update", "policy"]
 UpdatePhase = Literal[
     "idle", "queued", "checking", "pulling", "waiting_idle", "backing_up",
@@ -71,6 +72,7 @@ class UpdateSelection(UpdateModel):
 
 class UpdatePolicy(UpdateModel):
     automatic: bool
+    target: Literal["pansou", "suite"] = "pansou"
 
 
 class UpdateAccepted(UpdateModel):
@@ -89,7 +91,8 @@ class UpdateRequest(UpdateModel):
         if self.operation == "update":
             valid = bool(self.services) and len(set(self.services)) == len(self.services) and self.automatic is None
         elif self.operation == "policy":
-            valid = not self.services and self.automatic is not None
+            valid = self.automatic is not None and (not self.services or (
+                len(self.services) == len(SUITE_UPDATE_SERVICES) and set(self.services) == SUITE_UPDATE_SERVICES))
         else:
             valid = not self.services and self.automatic is None
         if not valid:
@@ -138,6 +141,14 @@ class SystemUpdateView(SystemUpdateStatus):
     connected: bool = False
     heartbeatAt: AwareDatetime | None = None
     runDetails: UpdateRunDetails | None = None
+    suiteAutomatic: bool | None = None
+
+
+class UpdatePolicyMetadata(UpdateModel):
+    """Optional owner capabilities, paired with the unchanged channel heartbeat."""
+    schemaVersion: Literal[1] = 1
+    heartbeatAt: AwareDatetime
+    suiteAutomatic: bool
 
 
 class UpdateRequestReceipt(UpdateModel):
