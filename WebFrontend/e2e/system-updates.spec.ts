@@ -1,5 +1,61 @@
 import { expect, test } from "@playwright/test";
 
+test("HTTP NAS 页面可检查更新、保存策略和一键更新", async ({ page, baseURL }) => {
+  const origin = "http://mediaauto.test";
+  // Serve the built app on a real non-secure origin instead of trusted localhost.
+  await page.route(`${origin}/**`, async route => {
+    const url = new URL(route.request().url());
+    await route.fulfill({ response: await route.fetch({ url: new URL(url.pathname + url.search, baseURL).href }) });
+  });
+  const identifiers: string[] = [];
+  const operations: string[] = [];
+  let automatic = true;
+  let run: { id: string; phase: string; services: string[]; startedAt: string } | null = null;
+  let operation = "check";
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/v1/auth/session") {
+      await route.fulfill({ json: { authenticated: true, csrfToken: "test" } }); return;
+    }
+    const action = path.match(/\/system\/updates\/(check|run|policy)$/)?.[1];
+    if (action) {
+      const id = route.request().headers()["x-update-request-id"];
+      expect(id).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+      expect(route.request().headers()["x-csrf-token"]).toBe("test");
+      expect(route.request().method()).toBe(action === "policy" ? "PUT" : "POST");
+      identifiers.push(id); operations.push(action);
+      operation = action === "run" ? "update" : action;
+      if (action === "policy") automatic = route.request().postDataJSON().automatic;
+      run = { id, phase: "succeeded", services: action === "run" ? ["pansou"] : [], startedAt: new Date().toISOString() };
+      await route.fulfill({ status: 202, json: { requestId: id } }); return;
+    }
+    if (path.endsWith("/resolve")) {
+      await route.fulfill({ json: { requestId: run?.id, state: "finished", operation, run } }); return;
+    }
+    await route.fulfill({ json: path === "/api/v1/system/updates" ? {
+      available: true, connected: true, automatic, run,
+      runDetails: run ? { runId: run.id, phase: run.phase, operation, updatedAt: run.startedAt } : null,
+      components: [{ id: "pansou", name: "PanSou", currentVersion: "v1.0.0", latestVersion: "v1.0.1", canUpdate: true, updateAvailable: true }],
+    } : { items: [], missingIds: [] } });
+  });
+  await page.goto(`${origin}/manage/updates`);
+  expect(await page.evaluate(() => isSecureContext)).toBe(false);
+  expect(await page.evaluate(() => typeof crypto.randomUUID)).toBe("undefined");
+  await page.getByRole("button", { name: "检查更新" }).click();
+  await expect(page.getByText("检查完成", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "检查更新" })).toHaveAttribute("aria-busy", "false");
+  await page.getByText("自动更新", { exact: true }).click();
+  const policy = page.getByRole("switch", { name: "PanSou 自动更新" });
+  await policy.click();
+  await expect(policy).not.toBeChecked();
+  await expect(policy).toBeEnabled();
+  await page.getByRole("button", { name: "一键更新" }).click();
+  await expect(page.getByRole("heading", { name: "更新完成" })).toBeVisible();
+  expect(operations).toEqual(["check", "policy", "run"]);
+  expect(new Set(identifiers).size).toBe(3);
+  await expect(page.locator(".action-notice.error")).toHaveCount(0);
+});
+
 test("一键更新排除 Agent 并只提交一次，刷新后继续显示交接进度", async ({ page }, testInfo) => {
   let posts = 0;
   let phase: string | null = null;

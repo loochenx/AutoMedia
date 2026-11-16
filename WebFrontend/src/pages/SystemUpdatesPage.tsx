@@ -7,7 +7,7 @@ import { ActionNotice, ErrorState, Loading, PageHeader, Status, SwitchField } fr
 import { useActionFeedback } from "../hooks";
 import type { SystemUpdateStatus, UpdateAccepted, UpdateRequestReceipt } from "../types";
 import { dateTimeLabel, updateComponentLabel, updateStageLabel, updateStepLabel, updateVersionLabel } from "../uiLabels";
-import { activeUpdatePhases, elapsedLabel, fetchUpdateStatus, managedUpdateServices, readSavedRun, runHeading, runOperation, saveRun, suiteServices, updateQueryKey, updateStatusFreshMs, readUpdateIntent, saveUpdateIntent, type UpdateIntent, type UpdateOperation, type UpdateRun } from "./systemUpdateModel";
+import { activeUpdatePhases, createUpdateRequestId, elapsedLabel, fetchUpdateStatus, managedUpdateServices, readSavedRun, runHeading, runOperation, saveRun, suiteServices, updateQueryKey, updateStatusFreshMs, readUpdateIntent, saveUpdateIntent, type UpdateIntent, type UpdateOperation, type UpdateRun } from "./systemUpdateModel";
 
 type Component = NonNullable<SystemUpdateStatus["components"]>[number];
 const path = "/api/v1/system/updates";
@@ -121,8 +121,8 @@ export function SystemUpdatesPage() {
 
   const submit = (operation: "check" | "run" | "policy", body?: { services?: Component["id"][]; automatic?: boolean }) => void action.run(async () => {
     const kind = operation === "run" ? "update" : operation;
+    const submitted: UpdateIntent = { id: createUpdateRequestId(), operation: kind, createdAt: Date.now() };
     setSubmitting(kind);
-    const submitted: UpdateIntent = { id: crypto.randomUUID(), operation: kind, createdAt: Date.now() };
     rememberIntent(submitted);
     try {
       await client.cancelQueries({ queryKey: updateQueryKey });
