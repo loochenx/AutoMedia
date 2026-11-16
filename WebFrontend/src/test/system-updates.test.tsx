@@ -24,6 +24,45 @@ beforeEach(() => { localStorage.clear(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("系统更新", () => {
+  it.each(["check", "run", "policy"] as const)("没有 randomUUID 时仍能提交 %s 请求", async operation => {
+    const browserCrypto = globalThis.crypto;
+    vi.stubGlobal("crypto", { getRandomValues: (bytes: Uint8Array) => browserCrypto.getRandomValues(bytes) });
+    const fetchMock = mount();
+    const check = await screen.findByRole("button", { name: "检查更新" });
+    await waitFor(() => expect(check).toBeEnabled());
+    if (operation === "policy") {
+      fireEvent.click(screen.getByText("自动更新", { exact: true }));
+      fireEvent.click(screen.getByRole("switch", { name: "PanSou 自动更新" }));
+    } else {
+      fireEvent.click(operation === "run" ? screen.getByRole("button", { name: "一键更新" }) : check);
+    }
+    await screen.findByRole("heading", { name: "已排队" });
+    const requests = fetchMock.mock.calls.filter(([url]) => String(url).endsWith(`/${operation}`));
+    expect(requests).toHaveLength(1);
+    expect(new Headers(requests[0][1]?.headers).get("X-Update-Request-ID"))
+      .toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  });
+
+  it("创建请求身份失败时不留下提交状态或待确认请求，可以直接重试", async () => {
+    const browserCrypto = globalThis.crypto;
+    const random = vi.fn((bytes: Uint8Array) => browserCrypto.getRandomValues(bytes))
+      .mockImplementationOnce(() => { throw new Error("随机源暂不可用"); });
+    vi.stubGlobal("crypto", { getRandomValues: random });
+    const fetchMock = mount();
+    const check = await screen.findByRole("button", { name: "检查更新" });
+    await waitFor(() => expect(check).toBeEnabled());
+    fireEvent.click(check);
+    await screen.findByText("随机源暂不可用");
+    expect(check).toBeEnabled();
+    expect(check).toHaveAttribute("aria-busy", "false");
+    expect(screen.queryByRole("button", { name: "重新连接" })).toBeNull();
+    expect(localStorage.getItem("mediaauto.update-intent.v1")).toBeFalsy();
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method)).toHaveLength(0);
+    fireEvent.click(check);
+    await screen.findByRole("heading", { name: "已排队" });
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/check"))).toHaveLength(1);
+  });
+
   it("一次点击只更新有可用来源的组件，并显示持久化排队进度", async () => {
     const fetchMock = mount();
     const update = await screen.findByRole("button", { name: "一键更新" });

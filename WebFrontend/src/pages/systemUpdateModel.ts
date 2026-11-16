@@ -17,6 +17,15 @@ const stepStates = new Set(["pending", "running", "succeeded", "failed", "recove
 
 type SavedRun = { run: UpdateRun; operation?: UpdateOperation };
 
+export function createUpdateRequestId(): string {
+  // getRandomValues also works on HTTP NAS origins, where randomUUID is unavailable.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export function runOperation(status?: SystemUpdateStatus): UpdateOperation | undefined {
   const details = status?.runDetails;
   return details?.runId === status?.run?.id && details?.operation ? details.operation
