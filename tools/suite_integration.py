@@ -196,7 +196,14 @@ conn.close()
     os.chown(WORK/'private/state.json',1000,1001)
     compose('up','-d','drivemby-size-relay','mediaauto','update-controller')
     wait(lambda:inspect('mediaauto-drivemby-size-relay')['State'].get('Health',{}).get('Status')=='healthy',seconds=90)
-    wait(lambda:state() if len(state().get('components',[]))==5 and next(c for c in state()['components'] if c['id']=='mediaauto')['canUpdate'] else None)
+    def managed_inventory_ready():
+        current = state()
+        components = {item['id']: item for item in current.get('components', [])}
+        if (set(components) == {'mediaauto', 'drivemby-size-relay', 'update-controller', 'pansou'}
+                and components['mediaauto']['canUpdate']):
+            return current
+        return None
+    wait(managed_inventory_ready)
     wait(lambda:docker('exec','mediaauto','python','-c',"import json,urllib.request;assert json.load(urllib.request.urlopen('http://127.0.0.1:1158/readyz',timeout=3))['ready'];print('ready')"),seconds=90)
     return images
 
@@ -243,6 +250,7 @@ def append_current_fact(fault):
 
 def run_case(images, fault=None):
     print('suite case starting:', fault or 'success-and-noop', flush=True)
+    agent_before = inspect('mediaauto-drivemby-agent')
     identifier=request()
     wait(lambda:state().get('run',{}).get('id')==identifier)
     if fault:
@@ -312,7 +320,9 @@ def run_case(images, fault=None):
         validate_image_role(recovery, hold=True)
     for name in ['mediaauto', 'mediaauto-drivemby-size-relay', 'mediaauto-update-controller']:
         assert inspect(name)['Config']['Labels']['com.docker.compose.project.config_files'] == str(ROOT/'docker-compose.yml')
-    return {'case':fault or 'success-and-noop','run':final,'facts':len(facts)}
+    agent_after = inspect('mediaauto-drivemby-agent')
+    assert (agent_after['Id'], agent_after['Image']) == (agent_before['Id'], agent_before['Image'])
+    return {'case':fault or 'success-and-noop','run':final,'facts':len(facts),'agentPreserved':True}
 
 
 def repair_registration():
