@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Header, HTTPException
 
 from app.contracts.system_updates import (
-    SystemUpdateView, UpdateAccepted, UpdateOperation, UpdatePolicy, UpdateRequestReceipt, UpdateSelection,
+    SUITE_UPDATE_SERVICES, SystemUpdateView, UpdateAccepted, UpdateOperation, UpdatePolicy, UpdateRequestReceipt, UpdateSelection,
     UpdateServiceID,
 )
 from app.services.system_updates import SystemUpdates, UpdateConflict, UpdateUnavailable
@@ -51,7 +51,8 @@ def create_router(services: UpdateServices) -> APIRouter:
     @router.put("/system/updates/policy", status_code=202, response_model=UpdateAccepted,
                 response_model_exclude_unset=True)
     async def policy(payload: UpdatePolicy, request_id: Annotated[UUID | None, Header(alias="X-Update-Request-ID")] = None):
-        return await submit("policy", automatic=payload.automatic, request_id=request_id)
+        selected = sorted(SUITE_UPDATE_SERVICES) if payload.target == "suite" else None
+        return await submit("policy", selected, automatic=payload.automatic, request_id=request_id)
 
     @router.post("/system/updates/requests/{request_id}/resolve", response_model=UpdateRequestReceipt,
                 response_model_exclude_unset=True)

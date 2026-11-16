@@ -10,6 +10,8 @@ test("HTTP NAS 页面可检查更新、保存策略和一键更新", async ({ pa
   const identifiers: string[] = [];
   const operations: string[] = [];
   let automatic = true;
+  let suiteAutomatic = false;
+  const policyTargets: string[] = [];
   let run: { id: string; phase: string; services: string[]; startedAt: string } | null = null;
   let operation = "check";
   await page.route("**/api/v1/**", async route => {
@@ -25,7 +27,12 @@ test("HTTP NAS 页面可检查更新、保存策略和一键更新", async ({ pa
       expect(route.request().method()).toBe(action === "policy" ? "PUT" : "POST");
       identifiers.push(id); operations.push(action);
       operation = action === "run" ? "update" : action;
-      if (action === "policy") automatic = route.request().postDataJSON().automatic;
+      if (action === "policy") {
+        const policy = route.request().postDataJSON();
+        policyTargets.push(policy.target || 'pansou');
+        if (policy.target === 'suite') suiteAutomatic = policy.automatic;
+        else automatic = policy.automatic;
+      }
       run = { id, phase: "succeeded", services: action === "run" ? ["pansou"] : [], startedAt: new Date().toISOString() };
       await route.fulfill({ status: 202, json: { requestId: id } }); return;
     }
@@ -33,7 +40,7 @@ test("HTTP NAS 页面可检查更新、保存策略和一键更新", async ({ pa
       await route.fulfill({ json: { requestId: run?.id, state: "finished", operation, run } }); return;
     }
     await route.fulfill({ json: path === "/api/v1/system/updates" ? {
-      available: true, connected: true, automatic, run,
+      available: true, connected: true, automatic, suiteAutomatic, run,
       runDetails: run ? { runId: run.id, phase: run.phase, operation, updatedAt: run.startedAt } : null,
       components: [{ id: "pansou", name: "PanSou", currentVersion: "v1.0.0", latestVersion: "v1.0.1", canUpdate: true, updateAvailable: true }],
     } : { items: [], missingIds: [] } });
@@ -45,14 +52,21 @@ test("HTTP NAS 页面可检查更新、保存策略和一键更新", async ({ pa
   await expect(page.getByText("检查完成", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "检查更新" })).toHaveAttribute("aria-busy", "false");
   await page.getByText("自动更新", { exact: true }).click();
-  const policy = page.getByRole("switch", { name: "PanSou 自动更新" });
+  const suite = page.getByRole("switch", { name: "自建套件" });
+  await suite.click();
+  await expect(suite).toBeChecked();
+  await expect(suite).toBeEnabled();
+  const policy = page.getByRole("switch", { name: "PanSou" });
   await policy.click();
   await expect(policy).not.toBeChecked();
   await expect(policy).toBeEnabled();
+  await expect(suite).toBeChecked();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.getByRole("button", { name: "一键更新" }).click();
   await expect(page.getByRole("heading", { name: "更新完成" })).toBeVisible();
-  expect(operations).toEqual(["check", "policy", "run"]);
-  expect(new Set(identifiers).size).toBe(3);
+  expect(operations).toEqual(["check", "policy", "policy", "run"]);
+  expect(policyTargets).toEqual(['suite', 'pansou']);
+  expect(new Set(identifiers).size).toBe(4);
   await expect(page.locator(".action-notice.error")).toHaveCount(0);
 });
 
@@ -206,7 +220,7 @@ test("320px 下失败原因、混合版本及恢复结果可读", async ({ page 
   await expect(page.getByText("已恢复组件沿用当前数据。")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "一键更新" })).toBeDisabled();
   await page.getByText("自动更新", { exact: true }).click();
-  await expect(page.getByRole("switch", { name: "PanSou 自动更新" })).toBeDisabled();
+  await expect(page.getByRole("switch", { name: "PanSou" })).toBeDisabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("system-updates-320.png"), fullPage: true });
 });

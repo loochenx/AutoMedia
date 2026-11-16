@@ -89,6 +89,89 @@ def request(operation='check', services=None, automatic=None):
     return UpdateRequest(id=uuid4(), operation=operation, services=services or [], automatic=automatic, createdAt=datetime.now(timezone.utc))
 
 
+def automation_components(module):
+    return [UpdateComponent(id=service, name=service, currentVersion='old', latestVersion='new', source='fixture',
+                            canUpdate=True, updateAvailable=True, automatic=True)
+            for service in [*module.SUITE, 'pansou', 'drivemby-agent']]
+
+
+def test_existing_installation_keeps_suite_automation_off(prepared):
+    owner, docker, module = prepared
+    owner.status.components = automation_components(module)
+    owner.persist()
+    restarted = module.Controller(owner.root, owner.work, owner.media, docker=docker)
+    restarted.heartbeat()
+    status = SystemUpdates(owner.channel).status()
+    assert status.suiteAutomatic is False and status.automatic is True
+    assert all(not c.automatic for c in restarted.status.components if c.id in module.SUITE)
+    assert next(c for c in restarted.status.components if c.id == 'pansou').automatic
+
+
+def test_suite_and_pansou_policies_are_independent_and_survive_restart(prepared):
+    owner, docker, module = prepared
+    owner.status.components = automation_components(module)
+    owner.execute(request('policy', list(module.SUITE), automatic=True))
+    assert owner.status.run.phase == 'succeeded' and owner.suite_automatic
+    assert owner.status.automatic
+    assert not next(c for c in owner.status.components if c.id == 'drivemby-agent').automatic
+    owner.execute(request('policy', automatic=False))
+    restarted = module.Controller(owner.root, owner.work, owner.media, docker=docker)
+    assert restarted.suite_automatic and not restarted.status.automatic
+    assert all(c.automatic for c in restarted.status.components if c.id in module.SUITE)
+    assert not next(c for c in restarted.status.components if c.id == 'pansou').automatic
+    restarted.heartbeat()
+    assert SystemUpdates(owner.channel).status().suiteAutomatic is True
+    restarted.execute(request('policy', list(module.SUITE), automatic=False))
+    assert not restarted.suite_automatic and not restarted.status.automatic
+    assert docker.calls == []
+
+
+@pytest.mark.parametrize(('suite', 'pansou'), [(False, False), (False, True), (True, False), (True, True)])
+def test_automatic_selection_keeps_the_suite_atomic_and_agent_excluded(prepared, suite, pansou):
+    owner, _, module = prepared
+    owner.state['suiteAutomatic'] = suite
+    owner.status.automatic = pansou
+    owner.status.components = automation_components(module)
+    # A single changed component still selects the complete suite.
+    for component in owner.status.components:
+        if component.id in module.SUITE and component.id != 'mediaauto':component.updateAvailable = False
+    assert owner.automatic_services() == ([*module.SUITE] if suite else []) + (['pansou'] if pansou else [])
+
+
+@pytest.mark.parametrize('unready', ['missing', 'ineligible', 'unchanged'])
+def test_unready_suite_never_prevents_an_eligible_pansou_update(prepared, unready):
+    owner, _, module = prepared
+    owner.state['suiteAutomatic'] = True
+    owner.status.components = automation_components(module)
+    if unready == 'missing':owner.status.components = [c for c in owner.status.components if c.id != 'update-controller']
+    elif unready == 'ineligible':next(c for c in owner.status.components if c.id == 'update-controller').canUpdate = False
+    else:
+        for c in owner.status.components:
+            if c.id in module.SUITE:c.updateAvailable = False
+    assert owner.automatic_services() == ['pansou']
+
+
+@pytest.mark.parametrize('checked', ['succeeded', 'failed', 'unavailable', 'passive'])
+def test_daily_suite_automation_reuses_the_existing_update_executor(prepared, monkeypatch, checked):
+    owner, _, module = prepared
+    owner.state['suiteAutomatic'] = True
+    owner.status.automatic = False
+    owner.status.components = automation_components(module)
+    requests = []
+    def execute(value):
+        requests.append(value)
+        owner.status.run = UpdateRun(id=value.id, phase='failed' if checked == 'failed' else 'succeeded',
+                                     services=value.services, startedAt=value.createdAt)
+        if checked == 'unavailable':owner.status.available = False
+        if checked == 'passive':owner.passive.set()
+    monkeypatch.setattr(owner, 'execute', execute)
+    owner.daily_check()
+    assert [r.operation for r in requests] == (['check', 'update'] if checked == 'succeeded' else ['check'])
+    if checked == 'succeeded':
+        assert requests[1].services == list(module.SUITE)
+        assert requests[0].id != requests[1].id
+
+
 def test_legacy_verified_cleanup_retains_current_compatible_runtime(prepared):
     owner, docker, _ = prepared
     identifier = uuid4()

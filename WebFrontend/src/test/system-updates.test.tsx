@@ -6,7 +6,7 @@ import { SystemUpdatesPage } from "../pages/SystemUpdatesPage";
 import { fetchUpdateStatus, updateCacheKey, updateQueryKey } from "../pages/systemUpdateModel";
 
 const base = {
-  available: true, automatic: true, checkedAt: "2026-10-26T12:00:00Z", intervalHours: 24,
+  available: true, automatic: true, suiteAutomatic: false, checkedAt: "2026-10-26T12:00:00Z", intervalHours: 24,
   components: [{ id: "pansou", name: "PanSou", currentVersion: "old", latestVersion: "new", source: "ghcr.io/fish2018/pansou-web:latest", canUpdate: true, updateAvailable: true, automatic: true }],
 };
 function mount(status: object = base) {
@@ -24,6 +24,85 @@ beforeEach(() => { localStorage.clear(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("系统更新", () => {
+  it("自建套件与 PanSou 独立保存，重新打开页面仍保持原策略", async () => {
+    let automatic = true;
+    let suiteAutomatic = false;
+    let run: { id: string; phase: string; services: string[]; startedAt: string } | null = null;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/policy')) {
+        const payload = JSON.parse(String(init?.body));
+        if (payload.target === 'suite') suiteAutomatic = payload.automatic;
+        else automatic = payload.automatic;
+        const id = new Headers(init?.headers).get('X-Update-Request-ID')!;
+        run = { id, phase: 'succeeded', services: payload.target === 'suite' ? ['mediaauto', 'drivemby-size-relay', 'update-controller'] : [], startedAt: new Date().toISOString() };
+        return new Response(JSON.stringify({ requestId: id }), { status: 202, headers: { 'Content-Type': 'application/json' } });
+      }
+      const body = String(input).endsWith('/resolve') ? { requestId: run?.id, state: 'finished', operation: 'policy', run }
+        : { ...base, automatic, suiteAutomatic, run, runDetails: run ? { runId: run.id, phase: run.phase, operation: 'policy', updatedAt: run.startedAt } : null };
+      return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+    });
+    renderPage(fetchMock);
+    await screen.findByText('组件版本');
+    fireEvent.click(screen.getByText('自动更新', { exact: true }));
+    const suite = screen.getByRole('switch', { name: '自建套件' });
+    const pansou = screen.getByRole('switch', { name: 'PanSou' });
+    expect(suite).not.toBeChecked(); expect(pansou).toBeChecked();
+    fireEvent.click(suite);
+    await waitFor(() => expect(suite).toBeChecked());
+    await waitFor(() => expect(pansou).toBeEnabled());
+    fireEvent.click(pansou);
+    await waitFor(() => expect(pansou).not.toBeChecked());
+    expect(suite).toBeChecked();
+    cleanup(); renderPage(fetchMock);
+    await screen.findByText('组件版本');
+    fireEvent.click(screen.getByText('自动更新', { exact: true }));
+    const reopened = screen.getByRole('switch', { name: '自建套件' });
+    expect(reopened).toBeChecked();
+    expect(screen.getByRole('switch', { name: 'PanSou' })).not.toBeChecked();
+    fireEvent.click(reopened);
+    await waitFor(() => expect(reopened).not.toBeChecked());
+    expect(screen.getByRole('switch', { name: 'PanSou' })).not.toBeChecked();
+    const writes = fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/policy'));
+    expect(writes.map(([, init]) => JSON.parse(String(init?.body))))
+      .toEqual([{ target: 'suite', automatic: true }, { automatic: false }, { target: 'suite', automatic: false }]);
+    expect(new Set(writes.map(([, init]) => new Headers(init?.headers).get('X-Update-Request-ID'))).size).toBe(3);
+  });
+
+  it("回执确认策略已保存后立即刷新开关，不停留在旧值或重复提交", async () => {
+    let id = '';
+    let receiptSeen = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const run = { id, phase: 'succeeded', services: ['mediaauto', 'drivemby-size-relay', 'update-controller'], startedAt: new Date().toISOString() };
+      if (String(input).endsWith('/policy')) {
+        id = new Headers(init?.headers).get('X-Update-Request-ID')!;
+        throw new TypeError('response lost after acceptance');
+      }
+      if (String(input).endsWith('/resolve')) {
+        receiptSeen = true;
+        return new Response(JSON.stringify({ requestId: id, state: 'finished', operation: 'policy', run }), { headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ ...base, suiteAutomatic: receiptSeen, run: receiptSeen ? run : null,
+        runDetails: receiptSeen ? { runId: id, operation: 'policy', phase: run.phase, updatedAt: run.startedAt } : null }), { headers: { 'Content-Type': 'application/json' } });
+    });
+    renderPage(fetchMock);
+    await screen.findByText('组件版本');
+    fireEvent.click(screen.getByText('自动更新', { exact: true }));
+    const suite = screen.getByRole('switch', { name: '自建套件' });
+    fireEvent.click(suite);
+    await waitFor(() => expect(suite).toBeChecked());
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/policy'))).toHaveLength(1);
+    expect(screen.getByRole('switch', { name: 'PanSou' })).toBeChecked();
+  });
+
+  it("旧执行器禁用自建套件开关，保留 PanSou 原策略入口", async () => {
+    mount({ ...base, suiteAutomatic: undefined });
+    await screen.findByText('组件版本');
+    fireEvent.click(screen.getByText('自动更新', { exact: true }));
+    expect(screen.getByRole('switch', { name: '自建套件' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: '自建套件' })).not.toBeChecked();
+    expect(screen.getByRole('switch', { name: 'PanSou' })).toBeEnabled();
+  });
+
   it.each(["check", "run", "policy"] as const)("没有 randomUUID 时仍能提交 %s 请求", async operation => {
     const browserCrypto = globalThis.crypto;
     vi.stubGlobal("crypto", { getRandomValues: (bytes: Uint8Array) => browserCrypto.getRandomValues(bytes) });
@@ -32,7 +111,7 @@ describe("系统更新", () => {
     await waitFor(() => expect(check).toBeEnabled());
     if (operation === "policy") {
       fireEvent.click(screen.getByText("自动更新", { exact: true }));
-      fireEvent.click(screen.getByRole("switch", { name: "PanSou 自动更新" }));
+      fireEvent.click(screen.getByRole("switch", { name: "PanSou" }));
     } else {
       fireEvent.click(operation === "run" ? screen.getByRole("button", { name: "一键更新" }) : check);
     }
@@ -146,7 +225,7 @@ it("未知版本或不可更新时不显示最新", async () => {
   expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
 });
 
-it("一键更新排除旧执行器返回的 Agent，策略只用于 PanSou", async () => {
+it("一键更新排除旧执行器返回的 Agent，默认策略修改仍作用于 PanSou", async () => {
   const fetchMock = mount({ ...base, components: [
     ...base.components,
     ...["mediaauto", "drivemby-size-relay", "update-controller", "drivemby-agent"].map(id => ({
@@ -156,7 +235,7 @@ it("一键更新排除旧执行器返回的 Agent，策略只用于 PanSou", asy
   const update = await screen.findByRole("button", { name: "一键更新" });
   await waitFor(() => expect(update).toBeEnabled());
   fireEvent.click(screen.getByText("自动更新", { exact: true }));
-  expect(screen.getByRole("switch", { name: "PanSou 自动更新" })).toBeChecked();
+  expect(screen.getByRole("switch", { name: "PanSou" })).toBeChecked();
   expect(screen.queryByText("drivemby-agent")).toBeNull();
   fireEvent.click(update);
   await screen.findByRole("heading", { name: "已排队" });

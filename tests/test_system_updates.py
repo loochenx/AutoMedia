@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.contracts.system_updates import UpdateEnvelope, UpdateRequest
+from app.contracts.system_updates import SUITE_UPDATE_SERVICES, UpdateEnvelope, UpdateRequest
 from app.routes.system_updates import create_router
 from app.services.system_updates import SystemUpdates, UpdateConflict, UpdateUnavailable
 
@@ -31,6 +31,104 @@ def bridge_at(path):
     }
     (path / "status/current.json").write_text(json.dumps(envelope))
     return SystemUpdates(path), envelope
+
+
+def automation_at(service, envelope, enabled=False):
+    metadata = {'schemaVersion': 1, 'heartbeatAt': envelope['heartbeatAt'], 'suiteAutomatic': enabled}
+    (service.channel / 'status/automatic-policy.json').write_text(json.dumps(metadata))
+
+
+@pytest.mark.parametrize('enabled', [False, True])
+def test_suite_policy_projection_preserves_the_v2_envelope(tmp_path, enabled):
+    service, envelope = bridge_at(tmp_path / 'channel')
+    automation_at(service, envelope, enabled)
+    assert service.status().suiteAutomatic is enabled
+    raw = json.loads((service.channel / 'status/current.json').read_bytes())
+    assert raw == envelope and 'suiteAutomatic' not in raw['status']
+
+
+@pytest.mark.parametrize('metadata', ['missing', 'stale', 'malformed', 'future_schema'])
+def test_old_or_untrusted_policy_metadata_keeps_legacy_controls_working(tmp_path, metadata):
+    service, envelope = bridge_at(tmp_path / 'channel')
+    path = service.channel / 'status/automatic-policy.json'
+    if metadata != 'missing':
+        value = {'schemaVersion': 2 if metadata == 'future_schema' else 1,
+                 'heartbeatAt': (datetime.fromisoformat(envelope['heartbeatAt']) - timedelta(seconds=10)).isoformat()
+                 if metadata == 'stale' else envelope['heartbeatAt'],
+                 'suiteAutomatic': True}
+        path.write_text('invalid' if metadata == 'malformed' else json.dumps(value))
+    status = service.status()
+    assert status.available and status.connected and status.suiteAutomatic is None
+    with pytest.raises(UpdateUnavailable, match='尚不支持'):
+        service.submit('policy', sorted(SUITE_UPDATE_SERVICES), automatic=True)
+    assert not (service.channel / 'requests/request.json').exists()
+    service.submit('policy', automatic=False)
+    request = json.loads((service.channel / 'requests/request.json').read_bytes())
+    assert request['services'] == [] and request['automatic'] is False
+
+
+def test_policy_projection_rechecks_an_envelope_when_the_owner_is_publishing(tmp_path, monkeypatch):
+    import app.services.system_updates as module
+    service, envelope = bridge_at(tmp_path / 'channel')
+    latest = {**envelope, 'heartbeatAt': (datetime.fromisoformat(envelope['heartbeatAt']) + timedelta(seconds=1)).isoformat()}
+    automation_at(service, latest, True)
+    original = module.read_channel_file
+    reads = []
+    def read(directory, name, limit):
+        if name == 'current.json':
+            reads.append(name)
+            return json.dumps(envelope if len(reads) <= 2 else latest).encode()
+        return original(directory, name, limit)
+    monkeypatch.setattr(module, 'read_channel_file', read)
+    assert service.status().suiteAutomatic is True
+    assert len(reads) == 3
+
+
+@pytest.mark.parametrize(('target', 'enabled'), [(None, False), ('pansou', True), ('suite', False), ('suite', True)])
+def test_policy_route_queues_independent_scopes_without_new_mailbox_fields(tmp_path, target, enabled):
+    service, envelope = bridge_at(tmp_path / 'channel')
+    automation_at(service, envelope)
+    app = FastAPI(); app.include_router(create_router(SimpleNamespace(system_updates=service)), prefix='/api/v1')
+    payload = {'automatic': enabled, **({'target': target} if target else {})}
+    with TestClient(app) as client:
+        response = client.put('/api/v1/system/updates/policy', json=payload)
+    assert response.status_code == 202
+    request = json.loads((service.channel / 'requests/request.json').read_bytes())
+    assert set(request) == {'id', 'operation', 'services', 'automatic', 'createdAt'}
+    assert set(request['services']) == (SUITE_UPDATE_SERVICES if target == 'suite' else set())
+    assert request['automatic'] is enabled and request['operation'] == 'policy'
+    assert UpdateRequest.model_validate(request).id.hex == response.json()['requestId'].replace('-', '')
+
+
+@pytest.mark.parametrize('target', ['drivemby-agent', 'mediaauto', 'update-controller'])
+def test_policy_cannot_enable_agent_or_individual_suite_components(tmp_path, target):
+    service, envelope = bridge_at(tmp_path / 'channel')
+    automation_at(service, envelope)
+    app = FastAPI(); app.include_router(create_router(SimpleNamespace(system_updates=service)), prefix='/api/v1')
+    with TestClient(app) as client:
+        assert client.put('/api/v1/system/updates/policy', json={'target': target, 'automatic': True}).status_code == 422
+    assert not (service.channel / 'requests/request.json').exists()
+
+
+def test_policy_receipt_cannot_be_reused_for_a_different_scope(tmp_path):
+    from uuid import uuid4
+    service, envelope = bridge_at(tmp_path / 'channel')
+    automation_at(service, envelope)
+    identifier = uuid4()
+    service.submit('policy', automatic=True, request_id=identifier)
+    with pytest.raises(UpdateConflict):
+        service.submit('policy', sorted(SUITE_UPDATE_SERVICES), automatic=True, request_id=identifier)
+    assert json.loads((service.channel / 'requests/request.json').read_bytes())['services'] == []
+
+
+@pytest.mark.parametrize('services', [
+    ['mediaauto'], ['pansou'], ['drivemby-agent'],
+    ['mediaauto', 'mediaauto', 'update-controller'], [*sorted(SUITE_UPDATE_SERVICES), 'pansou'],
+])
+def test_policy_mailbox_rejects_partial_or_mixed_suite_scopes(services):
+    from uuid import uuid4
+    with pytest.raises(ValueError, match='invalid_update_operation'):
+        UpdateRequest(id=uuid4(), operation='policy', services=services, automatic=True, createdAt=datetime.now(timezone.utc))
 
 
 def test_missing_executor_is_unavailable_without_creating_paths(tmp_path):
