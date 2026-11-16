@@ -21,22 +21,21 @@ import time
 from uuid import uuid4
 
 from app.contracts.system_updates import (
-    ACTIVE_UPDATE_PHASES, SystemUpdateStatus, UpdateComponent, UpdateEnvelope,
+    ACTIVE_UPDATE_PHASES, MANAGED_UPDATE_SERVICES, SystemUpdateStatus, UpdateComponent, UpdateEnvelope,
     UpdateRequest, UpdateRun, UpdateRunDetails, UpdateStep,
 )
 from app.update_channel import read_channel_file
 from app.version import image_version, official_image_version
-from official_versions import OfficialVersions
 from nas_release import Release, ReleaseBusy, prepare, validate_image_role
 from release_bundle import unpack
 from release_catalog import Catalog, SUITE, ROLE_SERVICE, load_catalog, freeze_images
-from agent_group import AGENT_IMAGE, AGENT_NAME, RELAY_NAME, AgentGroup, official_layout, validate_official_image
+from agent_group import AGENT_NAME, RELAY_NAME, AgentGroup
 from update_feedback import MESSAGES, failure_code, failure_for
 
 PANSOU_IMAGE = "ghcr.io/fish2018/pansou-web:latest"
 NAMES = {"mediaauto": "mediaauto", "pansou": "pansou-app",
-         "drivemby-agent": "mediaauto-drivemby-agent",
-         "drivemby-size-relay": "mediaauto-drivemby-size-relay",
+         "drivemby-agent": AGENT_NAME,
+         "drivemby-size-relay": RELAY_NAME,
          "update-controller": "mediaauto-update-controller"}
 
 
@@ -145,6 +144,9 @@ class Controller:
         if self.state_path.exists():
             self.state = json.loads(self.state_path.read_text())
             self.status = SystemUpdateStatus.model_validate(self.state["status"])
+        self.status.components = [item for item in self.status.components if item.id in MANAGED_UPDATE_SERVICES]
+        for item in self.status.components:
+            item.automatic = item.id == 'pansou' and self.status.automatic
         self.stop = threading.Event()
         self.passive = threading.Event()
         self.instance_health = False
@@ -271,12 +273,9 @@ class Controller:
         actual_suite = {}
         actual_versions = set()
         target_version = None
-        with self.guard:
-            cached_versions = self.state.get('officialVersionCache')
-            official_versions = OfficialVersions(self.docker, {
-                'officialVersionCache': dict(cached_versions) if isinstance(cached_versions, dict) else {},
-            })
         for service, name in NAMES.items():
+            if service not in MANAGED_UPDATE_SERVICES:
+                continue
             current = self.docker.inspect(name)
             image = current["Image"]
             metadata = self.docker.image(image)
@@ -303,11 +302,9 @@ class Controller:
                     item.updateAvailable = not matches
                     item.canUpdate = item.reason is None
             else:
-                source = AGENT_IMAGE if service == "drivemby-agent" else PANSOU_IMAGE
+                source = PANSOU_IMAGE
                 tag = source.rsplit(':', 1)[-1]
                 current_version = official_image_version(metadata, tag=tag)
-                if service == 'drivemby-agent':
-                    current_version = official_versions.agent(metadata, running=True) or current_version
                 item.currentVersion = current_version or '未标注版本'
                 item.source = source
                 item.automatic = self.status.automatic
@@ -316,13 +313,9 @@ class Controller:
                         self.docker.call("pull", source)
                     latest = self.docker.image(source)
                     latest_version = official_image_version(latest, tag=tag)
-                    if service == 'drivemby-agent':
-                        latest_version = official_versions.agent(latest, running=latest['Id'] == image, probe=pull) or latest_version
                     item.latestVersion = latest_version or "未标注版本"
                     item.updateAvailable = latest["Id"] != image
-                    item.canUpdate = service == "pansou" or official_layout(self.docker)
-                    if not item.canUpdate:
-                        item.reason = "需先完成官方 Agent 与独立网络适配迁移"
+                    item.canUpdate = True
                 except (OSError, subprocess.SubprocessError, ValueError, KeyError):
                     item.reason = "无法读取发布源，请检查网络及私有镜像拉取权限"
             components.append(item)
@@ -332,7 +325,6 @@ class Controller:
                 item.canUpdate = False
                 item.reason = item.reason or '自建套件未就绪，请检查更新'
         with self.guard:
-            self.state['officialVersionCache'] = official_versions.state['officialVersionCache']
             self.status.components = components
             self.status.targetVersion = target_version
             current_version = next(iter(actual_versions)) if len(actual_versions) == 1 else None
@@ -423,42 +415,6 @@ class Controller:
             self.docker.ready("pansou-app")
             if self.docker.inspect("pansou-app")["Image"] != candidate:
                 raise RuntimeError("pansou_image_changed")
-            self.current_transaction()["verified"] = True
-            self.persist()
-        except BaseException as error:
-            self.record_failure(error)
-            self.recover_transaction(batch)
-            raise
-        self.cleanup(batch, [previous])
-
-    def update_agent(self, batch, pinned=None):
-        if not official_layout(self.docker):
-            raise RuntimeError("official_agent_migration_required")
-        if pinned is None:
-            self.phase("pulling", "下载官方 Agent 镜像")
-            self.docker.call("pull", AGENT_IMAGE)
-        else:
-            self.phase("validating", "核对 Agent 镜像")
-        candidate = pinned or self.docker.image(AGENT_IMAGE)["Id"]
-        validate_official_image(self.docker.image(candidate))
-        previous = self.docker.inspect(AGENT_NAME)["Image"]
-        if previous == candidate:
-            return
-        group = AgentGroup(self.docker, self.phase)
-        expected = group.identity()
-        relay = self.docker.inspect(RELAY_NAME)["Image"]
-        (batch / "agent-data").mkdir()
-        self.docker.call("cp", AGENT_NAME + ":/data/.", batch / "agent-data")
-        self.save_transaction({"kind": "agent", "previous": previous, "relay": relay,
-                               "identity": expected, "switched": False, "verified": False})
-        try:
-            self.phase("validating", "在隔离副本中验证官方 Agent 和现有身份")
-            group.probe(candidate, batch, expected)
-            self.wait_idle()
-            self.current_transaction()["switched"] = True
-            self.persist()
-            self.phase("restarting", "更新官方 Agent，并重建共享网络的大小中继")
-            group.switch(candidate, relay, expected, batch / "candidate.json")
             self.current_transaction()["verified"] = True
             self.persist()
         except BaseException as error:
@@ -629,8 +585,10 @@ class Controller:
                         raise ValueError("invalid_update_policy")
                     self.status.automatic = request.automatic
                     for item in self.status.components:
-                        item.automatic = item.id in {"pansou", "drivemby-agent"} and request.automatic
+                        item.automatic = item.id == "pansou" and request.automatic
                 else:
+                    if request.operation == 'update' and not set(request.services) <= MANAGED_UPDATE_SERVICES:
+                        raise ValueError('unavailable_update_target')
                     # Reuse a recent checked set, but always revalidate local images.
                     # Explicit checks and stale/absent snapshots still use the registry.
                     checked = self.status.checkedAt
@@ -650,7 +608,7 @@ class Controller:
                             self.status.run.steps = [UpdateStep(service=name) for name in selected]
                             SuiteUpdate(self).delegate(selected)
                             raise Delegated()
-                        pinned_official = {service: self.docker.image(AGENT_IMAGE if service == 'drivemby-agent' else PANSOU_IMAGE)['Id'] for service in selected}
+                        pinned_official = {service: self.docker.image(PANSOU_IMAGE)['Id'] for service in selected}
                         from upstream_batch import begin_upstreams
                         begin_upstreams(self, pinned_official)
                         return
@@ -744,7 +702,8 @@ class Controller:
                     if now() >= retry and (checked is None or now() - checked >= timedelta(hours=24)):
                         self.execute(UpdateRequest(id=uuid4(), operation="check", createdAt=now()))
                         if self.status.automatic and self.status.run.phase == "succeeded":
-                            selected = [item.id for item in self.status.components if item.automatic and item.canUpdate and item.updateAvailable]
+                            selected = [item.id for item in self.status.components
+                                        if item.id == 'pansou' and item.automatic and item.canUpdate and item.updateAvailable]
                             if selected:
                                 self.execute(UpdateRequest(id=uuid4(), operation="update", services=selected, createdAt=now()))
                 self.stop.wait(2)

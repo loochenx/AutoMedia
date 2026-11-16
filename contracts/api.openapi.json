@@ -4823,7 +4823,6 @@
             "items": {
               "enum": [
                 "mediaauto",
-                "drivemby-agent",
                 "drivemby-size-relay",
                 "pansou",
                 "update-controller"
@@ -4975,7 +4974,7 @@
   },
   "info": {
     "title": "MediaAuto API contracts",
-    "version": "4.0.23"
+    "version": "4.0.24"
   },
   "openapi": "3.1.0",
   "paths": {

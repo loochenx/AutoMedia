@@ -42,6 +42,33 @@ def test_missing_executor_is_unavailable_without_creating_paths(tmp_path):
     assert not path.exists()
 
 
+def test_legacy_agent_component_is_not_a_managed_update_target(tmp_path):
+    service, data = bridge_at(tmp_path / 'channel')
+    data['status']['components'].append({
+        'id': 'drivemby-agent', 'name': 'Agent', 'currentVersion': 'v0.3.5',
+        'source': 'official:latest', 'canUpdate': True, 'automatic': True,
+    })
+    data['status']['run'] = {'id': '10000000-0000-0000-0000-000000000001',
+        'phase': 'succeeded', 'services': ['drivemby-agent'], 'startedAt': data['heartbeatAt']}
+    (service.channel / 'status/current.json').write_text(json.dumps(data))
+    status = service.status()
+    assert [item.id for item in status.components] == ['pansou']
+    assert status.run.services == ['drivemby-agent']
+    with pytest.raises(UpdateUnavailable):
+        service.submit('update', ['drivemby-agent'])
+    assert not (service.channel / 'requests/request.json').exists()
+
+
+@pytest.mark.parametrize('selected', [['drivemby-agent'], ['mediaauto', 'drivemby-agent']])
+def test_update_route_rejects_agent_selection_before_queueing(tmp_path, selected):
+    service, _ = bridge_at(tmp_path / 'channel')
+    app = FastAPI(); app.include_router(create_router(SimpleNamespace(system_updates=service)), prefix='/api/v1')
+    with TestClient(app) as client:
+        response = client.post('/api/v1/system/updates/run', json={'services': selected})
+    assert response.status_code == 422
+    assert not (service.channel / 'requests/request.json').exists()
+
+
 def test_request_survives_web_owner_recreation_and_prevents_duplicate_submit(tmp_path):
     service, _ = bridge_at(tmp_path / "channel")
     accepted = service.submit("update", ["pansou", "pansou"])

@@ -1,11 +1,14 @@
 """Update API and the bounded request protocol shared with its execution owner."""
 
-from typing import Literal
+from typing import Literal, get_args
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+# Historical batches retain Agent IDs; only new selections use the managed set.
 UpdateServiceID = Literal["mediaauto", "drivemby-agent", "drivemby-size-relay", "pansou", "update-controller"]
+ManagedUpdateServiceID = Literal["mediaauto", "drivemby-size-relay", "pansou", "update-controller"]
+MANAGED_UPDATE_SERVICES = frozenset(get_args(ManagedUpdateServiceID))
 UpdateOperation = Literal["check", "update", "policy"]
 UpdatePhase = Literal[
     "idle", "queued", "checking", "pulling", "waiting_idle", "backing_up",
@@ -63,7 +66,7 @@ class SystemUpdateStatus(UpdateModel):
 
 
 class UpdateSelection(UpdateModel):
-    services: list[UpdateServiceID] = Field(min_length=1, max_length=5)
+    services: list[ManagedUpdateServiceID] = Field(min_length=1, max_length=5)
 
 
 class UpdatePolicy(UpdateModel):

@@ -2548,7 +2548,7 @@ export interface components {
         /** UpdateSelection */
         UpdateSelection: {
             /** Services */
-            services: ("mediaauto" | "drivemby-agent" | "drivemby-size-relay" | "pansou" | "update-controller")[];
+            services: ("mediaauto" | "drivemby-size-relay" | "pansou" | "update-controller")[];
         };
         /** UpdateStep */
         UpdateStep: {

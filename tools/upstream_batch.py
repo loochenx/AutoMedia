@@ -18,8 +18,8 @@ def run_upstreams(owner):
         step=next(item for item in owner.status.run.steps if item.service==service)
         pending=owner.current_transaction()
         pending_service=('drivemby-agent' if pending.get('kind')=='agent' else 'pansou') if pending else None
-        if step.state in {'succeeded','recovered','failed'} and pending_service!=service:
-            failed |= step.state!='succeeded'
+        if step.state in {'succeeded','skipped','recovered','failed'} and pending_service!=service:
+            failed |= step.state not in {'succeeded','skipped'}
             continue
         child=batch/service
         child.mkdir(exist_ok=True)
@@ -39,10 +39,11 @@ def run_upstreams(owner):
                 owner.record_failure(RuntimeError('update_interrupted'))
                 step.state,step.message='failed','执行被中断，尚未切换服务'
                 failed=True
+            elif service == 'drivemby-agent':
+                step.state,step.message='skipped','Agent 使用自身更新'
             else:
                 step.state='running';owner.persist();owner.last_recovery=False
-                method=owner.update_agent if service=='drivemby-agent' else owner.update_pansou
-                method(child,pinned=transaction['images'][service])
+                owner.update_pansou(child,pinned=transaction['images'][service])
                 step.state='succeeded'
         except Exception as error:
             failure=owner.record_failure(error)
@@ -72,6 +73,8 @@ def run_upstreams(owner):
 
 
 def begin_upstreams(owner, images):
+    if not images or set(images) - {'pansou'}:
+        raise ValueError('unavailable_update_target')
     owner.status.run.steps=[UpdateStep(service=name) for name in images]
     owner.state['transaction']={'kind':'upstreams','images':images,'component':None,'deferred':[]}
     owner.persist()

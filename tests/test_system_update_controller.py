@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.contracts.system_updates import UpdateRequest, UpdateRun
+from app.contracts.system_updates import UpdateComponent, UpdateRequest, UpdateRun, UpdateStep
 from app.services.system_updates import SystemUpdates
 
 
@@ -160,10 +160,14 @@ def test_verified_update_interrupted_during_cleanup_does_not_roll_back(prepared)
 
 def test_policy_survives_restart_without_recreating_containers(prepared):
     owner, docker, module = prepared
+    owner.status.components = [UpdateComponent(id=service, name=service, currentVersion='old', source='official',
+                                               canUpdate=True, automatic=True) for service in ('drivemby-agent', 'pansou')]
     owner.execute(request('policy', automatic=False))
     assert owner.status.run.phase == 'succeeded'
     restarted = module.Controller(owner.root, owner.work, owner.media, docker=docker)
     assert restarted.status.automatic is False
+    assert [item.id for item in restarted.status.components] == ['pansou']
+    assert not restarted.status.components[0].automatic
     assert not any(command[0] == 'compose' for command in docker.calls)
 
 
@@ -356,24 +360,25 @@ def test_verified_but_unswitched_batch_does_not_attempt_needless_recovery(prepar
 
 @pytest.fixture
 def official_agent(prepared, monkeypatch):
+    from agent_group import AGENT_IMAGE
     owner, docker, module = prepared
     candidate = {'Id': image(8), 'Os': 'linux', 'Architecture': 'amd64',
                  'Config': {'Entrypoint': ['/usr/local/bin/drivemby-agent'], 'Volumes': {'/data': {}}, 'Cmd': None}}
-    docker.images[module.AGENT_IMAGE] = docker.images[image(8)] = candidate
+    docker.images[AGENT_IMAGE] = docker.images[image(8)] = candidate
     docker.containers[module.AGENT_NAME]['Config']['Entrypoint'] = ['/usr/local/bin/drivemby-agent']
     docker.containers[module.AGENT_NAME]['HostConfig'] = {'CapAdd': ['DAC_OVERRIDE'], 'NetworkMode': 'bridge'}
     docker.containers[module.RELAY_NAME]['Config']['Entrypoint'] = ['/usr/local/sbin/mediaauto-relay-init.sh']
     actions = []
 
     class Group:
-        def __init__(self, *_): pass
+        def __init__(self, _docker, phase): self.owner = phase.__self__
         def identity(self): return 'stable-identity'
         def probe(self, candidate, batch, expected):
-            assert owner.current_transaction()['switched'] is False
+            assert self.owner.current_transaction()['switched'] is False
             actions.append(('probe', candidate))
             if fail.get('probe'): raise RuntimeError('probe failed')
         def switch(self, candidate, relay, expected, override):
-            assert owner.current_transaction()['switched'] is True
+            assert self.owner.current_transaction()['switched'] is True
             assert expected == 'stable-identity'
             actions.append(('switch', candidate, relay))
             if candidate == image(8) and fail.get('switch'): raise RuntimeError('switch failed')
@@ -384,85 +389,88 @@ def official_agent(prepared, monkeypatch):
     return owner, docker, module, actions, fail
 
 
-def test_official_agent_update_probes_then_switches_and_keeps_relay_image(official_agent):
+@pytest.mark.parametrize('selected', [['drivemby-agent'], ['drivemby-agent', 'pansou']])
+def test_agent_is_rejected_before_pulling_or_switching_any_container(official_agent, selected):
     owner, docker, module, actions, _ = official_agent
     previous = docker.containers[module.AGENT_NAME]['Image']
-    relay = docker.containers[module.RELAY_NAME]['Image']
-    owner.execute(request('update', ['drivemby-agent']))
-    assert owner.status.run.phase == 'succeeded'
-    assert actions == [('probe', image(8)), ('switch', image(8), relay)]
-    assert ('image', 'rm', previous) in docker.calls
-    assert owner.state['transaction'] is None
-    assert next(item for item in owner.status.components if item.id == 'drivemby-agent').automatic
-
-
-@pytest.mark.parametrize('point', ['probe', 'switch'])
-def test_agent_failure_recovers_only_after_live_switch_started(official_agent, point):
-    owner, docker, module, actions, fail = official_agent
-    previous = docker.containers[module.AGENT_NAME]['Image']
-    fail[point] = True
-    owner.execute(request('update', ['drivemby-agent']))
-    assert owner.status.run.phase == 'failed' and owner.status.available
+    owner.execute(request('update', selected))
+    assert owner.status.run.phase == 'failed'
     assert docker.containers[module.AGENT_NAME]['Image'] == previous
+    assert not actions and not docker.calls
     assert owner.state['transaction'] is None
+
+
+@pytest.mark.parametrize('switched', [False, True])
+def test_legacy_agent_transaction_can_still_recover_after_restart(official_agent, switched):
+    owner, docker, module, actions, _ = official_agent
+    previous = docker.containers[module.AGENT_NAME]['Image']
+    accepted = request('update', ['drivemby-agent'])
+    owner.status.run = UpdateRun(id=accepted.id, phase='updating', services=accepted.services, startedAt=accepted.createdAt)
+    batch = owner.private / str(accepted.id); batch.mkdir()
+    material = batch / 'recovery'; material.write_text('retain')
+    if switched: docker.containers[module.AGENT_NAME]['Image'] = image(8)
+    owner.save_transaction({'kind': 'agent', 'previous': previous, 'relay': docker.containers[module.RELAY_NAME]['Image'],
+                            'identity': 'stable-identity', 'switched': switched, 'verified': False})
+    restarted = module.Controller(owner.root, owner.work, owner.media, docker=docker)
+    restarted.recover_interrupted()
+    assert restarted.status.run.phase == 'failed' and restarted.status.available
+    assert docker.containers[module.AGENT_NAME]['Image'] == previous
+    assert restarted.state['transaction'] is None and material.exists()
     switches = [item for item in actions if item[0] == 'switch']
-    assert len(switches) == (2 if point == 'switch' else 0)
+    assert len(switches) == int(switched)
     assert not any(command[:2] == ('image', 'rm') for command in docker.calls)
 
 
-def test_agent_already_latest_does_not_probe_or_restart(official_agent):
+@pytest.mark.parametrize('phase', ['pending', 'running', 'switched'])
+def test_legacy_upstream_batch_skips_agent_without_blocking_pansou(official_agent, phase, monkeypatch):
     owner, docker, module, actions, _ = official_agent
-    docker.containers[module.AGENT_NAME]['Image'] = image(8)
-    owner.execute(request('update', ['drivemby-agent']))
-    assert owner.status.run.phase == 'succeeded' and not actions
-
-
-def test_legacy_agent_layout_cannot_be_updated_directly(prepared):
-    owner, docker, _ = prepared
-    owner.execute(request('update', ['drivemby-agent']))
-    assert owner.status.run.phase == 'failed'
-    assert not any(command[0] == 'compose' for command in docker.calls)
-
-
-def test_failed_agent_update_does_not_prevent_independent_pansou_update(official_agent):
-    owner,docker,module,_,fail=official_agent
-    previous=docker.containers[module.AGENT_NAME]['Image']
-    fail['switch']=True
-    owner.execute(request('update',['drivemby-agent','pansou']))
-    assert owner.status.run.phase=='failed' and owner.status.available
-    assert docker.containers[module.AGENT_NAME]['Image']==previous
+    from upstream_batch import begin_upstreams
+    with pytest.raises(ValueError, match='unavailable_update_target'):
+        begin_upstreams(owner, {'drivemby-agent': image(8)})
+    accepted = request('update', ['drivemby-agent', 'pansou'])
+    owner.status.run = UpdateRun(id=accepted.id, phase='updating', services=accepted.services, startedAt=accepted.createdAt,
+        steps=[UpdateStep(service='drivemby-agent', state='running' if phase == 'switched' else phase), UpdateStep(service='pansou')])
+    batch = owner.private / str(accepted.id); batch.mkdir()
+    material = batch / 'drivemby-agent'; material.mkdir(); (material / 'recovery').write_text('retain')
+    owner.state['transaction'] = {'kind': 'upstreams', 'images': {'drivemby-agent': image(8), 'pansou': image(5)},
+                                  'component': None, 'deferred': []}
+    if phase == 'switched':
+        docker.containers[module.AGENT_NAME]['Image'] = image(8)
+        owner.state['transaction']['component'] = {'kind': 'agent', 'previous': image(3),
+            'relay': docker.containers[module.RELAY_NAME]['Image'], 'identity': 'stable-identity',
+            'switched': True, 'verified': False}
+    owner.persist()
+    restarted = module.Controller(owner.root, owner.work, owner.media, docker=docker)
+    monkeypatch.setattr(restarted, 'wait_idle', lambda: None)
+    restarted.recover_interrupted()
+    assert restarted.status.available
+    assert len([action for action in actions if action[0] == 'switch']) == int(phase == 'switched')
+    assert docker.containers[module.AGENT_NAME]['Image'] == image(3)
     assert docker.containers['pansou-app']['Image']==image(5)
-    assert {step.service:step.state for step in owner.status.run.steps}=={'drivemby-agent':'recovered','pansou':'succeeded'}
-    assert owner.state['transaction'] is None
+    assert {step.service:step.state for step in restarted.status.run.steps} == {
+        'drivemby-agent': {'pending': 'skipped', 'running': 'failed', 'switched': 'recovered'}[phase], 'pansou': 'succeeded'}
+    assert restarted.state['transaction'] is None
+    assert (material / 'recovery').exists() == (phase != 'pending')
 
 
-def test_official_display_versions_use_agent_program_and_pansou_build_date(prepared):
+def test_refresh_reads_pansou_build_date_without_contacting_agent(prepared, monkeypatch):
     owner, docker, module = prepared
-    agent = docker.containers['mediaauto-drivemby-agent']
-    agent['Id'] = 'agent-instance'
-    docker.images[module.AGENT_IMAGE] = docker.images[agent['Image']]
     docker.images[image(2)]['Created'] = '2026-10-08T15:12:14.334934537Z'
     docker.images[module.PANSOU_IMAGE]['Created'] = '2026-10-10T15:10:03Z'
-    original = docker.call
-
-    def call(*args, **kwargs):
-        result = original(*args, **kwargs)
-        if args[:3] == ('exec', 'mediaauto-drivemby-agent', '/usr/bin/wget'):
-            return b'{"version":"0.3.5","authed":false,"bound":true}'
-        return result
-
-    docker.call = call
-    owner.refresh(pull=False)
+    original = docker.inspect
+    def inspect(name):
+        assert name != module.AGENT_NAME
+        return original(name)
+    monkeypatch.setattr(docker, 'inspect', inspect)
+    owner.state['officialVersionCache'] = {'legacy': 'v0.3.5'}
+    owner.refresh(pull=True)
     items = {item.id: item for item in owner.status.components}
-    assert items['drivemby-agent'].currentVersion == 'v0.3.5'
-    assert items['drivemby-agent'].latestVersion == 'v0.3.5'
-    assert items['drivemby-agent'].updateAvailable is False
+    assert 'drivemby-agent' not in items
     assert items['pansou'].currentVersion == 'Tag latest · 构建 2026-10-08'
     assert items['pansou'].latestVersion == 'Tag latest · 构建 2026-10-10'
     assert items['pansou'].updateAvailable is True
-    owner.refresh(pull=False)
-    calls = [call for call in docker.calls if call[:3] == ('exec', 'mediaauto-drivemby-agent', '/usr/bin/wget')]
-    assert len(calls) == 1  # same-image current/latest and refreshes reuse facts
+    assert owner.state['officialVersionCache'] == {'legacy': 'v0.3.5'}
+    assert not any('drivemby-agent:latest' in str(call) for call in docker.calls)
 
 
 def test_progress_survives_owner_restart_and_heartbeat_does_not_fake_progress(prepared, monkeypatch):

@@ -7,7 +7,7 @@ import { ActionNotice, ErrorState, Loading, PageHeader, Status, SwitchField } fr
 import { useActionFeedback } from "../hooks";
 import type { SystemUpdateStatus, UpdateAccepted, UpdateRequestReceipt } from "../types";
 import { dateTimeLabel, updateComponentLabel, updateStageLabel, updateStepLabel, updateVersionLabel } from "../uiLabels";
-import { activeUpdatePhases, elapsedLabel, fetchUpdateStatus, readSavedRun, runHeading, runOperation, saveRun, suiteServices, updateQueryKey, updateStatusFreshMs, readUpdateIntent, saveUpdateIntent, type UpdateIntent, type UpdateOperation, type UpdateRun } from "./systemUpdateModel";
+import { activeUpdatePhases, elapsedLabel, fetchUpdateStatus, managedUpdateServices, readSavedRun, runHeading, runOperation, saveRun, suiteServices, updateQueryKey, updateStatusFreshMs, readUpdateIntent, saveUpdateIntent, type UpdateIntent, type UpdateOperation, type UpdateRun } from "./systemUpdateModel";
 
 type Component = NonNullable<SystemUpdateStatus["components"]>[number];
 const path = "/api/v1/system/updates";
@@ -74,10 +74,11 @@ export function SystemUpdatesPage() {
   const disconnected = noResponse || value?.connected === false;
   const fresh = !disconnected && !status.isPending;
   const operation = runOperation(value) || (pending?.id === run?.id ? pending?.operation : undefined);
-  const eligible = value?.components?.filter(component => component.canUpdate && component.updateAvailable).map(component => component.id) || [];
+  const components = value?.components?.filter(component => managedUpdateServices.has(component.id)) || [];
+  const eligible = components.filter(component => component.canUpdate && component.updateAvailable).map(component => component.id);
   const details = value?.runDetails?.runId === run?.id ? value?.runDetails : null;
-  const suite = value?.components?.filter(component => suiteServices.has(component.id)) || [];
-  const officials = value?.components?.filter(component => !suiteServices.has(component.id)) || [];
+  const suite = components.filter(component => suiteServices.has(component.id));
+  const officials = components.filter(component => !suiteServices.has(component.id));
   const mixed = value?.suiteVersion === null && new Set(suite.map(component => component.currentVersion)).size > 1;
   const suiteCurrent = value?.suiteVersion ?? (mixed ? null : suite[0]?.currentVersion);
   const suiteTarget = value?.targetVersion || suite[0]?.latestVersion;
@@ -205,9 +206,8 @@ export function SystemUpdatesPage() {
         <div className="list">{officials.map(component => <VersionRow key={component.id} component={component} />)}</div>
       </section>
       <details className="panel update-policy"><summary>自动更新</summary>
-        <SwitchField label="官方组件自动更新" checked={value.automatic ?? true} disabled={!fresh || !value.available || running || action.busy || !!unconfirmedAt}
+        <SwitchField label="PanSou 自动更新" checked={value.automatic ?? true} disabled={!fresh || !value.available || running || action.busy || !!unconfirmedAt}
           onChange={automatic => submit("policy", { automatic })} />
-        <p className="muted">Agent、PanSou 每日检查；自建套件手动更新。</p>
       </details>
     </div>}
   </>;

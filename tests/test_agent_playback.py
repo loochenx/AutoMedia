@@ -232,7 +232,6 @@ def test_known_hosts_preserve_ui_access(host):
     ("/ui/api/unknown", "POST", 404),
     ("/ui/api/config", "DELETE", 405),
     (FILE, "POST", 405),
-    ("/ui/api/update", "POST", 409),
     ("/ui/api/update", "GET", 405),
 ])
 def test_route_and_method_boundary(path, method, status):
@@ -243,9 +242,6 @@ def test_route_and_method_boundary(path, method, status):
         async with service_client(handler) as (_, client):
             response = await client.request(method, path)
             assert response.status_code == status
-            if path == "/ui/api/update" and status == 409:
-                assert response.json()["error"] == response.json()["detail"]
-                assert "MediaAuto「管理 → 系统更新」" in response.json()["error"]
 
     run(exercise())
 
@@ -303,21 +299,22 @@ def test_untrusted_forwarding_and_connection_headers_are_removed():
                                   {"disableAutoUpdate": False},
                                   {"autoUpdate": False, "disableAutoUpdate": False},
                                   {"autoUpdate": True, "disableAutoUpdate": True}])
-def test_config_cannot_reenable_agent_self_updates(body):
-    def handler(_request):
-        pytest.fail("self updates were reenabled")
+def test_agent_owns_auto_update_configuration(body):
+    seen = []
+    def handler(request):
+        seen.append(request)
+        return reply()
 
     async def exercise():
         async with service_client(handler) as (_, client):
             response = await client.put("/ui/api/config", json=body)
-            assert response.status_code == 409
-            assert response.json()["error"] == response.json()["detail"]
-            assert "MediaAuto「管理 → 系统更新」" in response.json()["error"]
+            assert response.status_code == 200
 
     run(exercise())
+    assert json.loads(seen[0].content) == body
 
 
-def test_regular_config_save_pins_auto_update_false():
+def test_regular_config_save_does_not_change_agent_update_settings():
     seen = []
 
     def handler(request):
@@ -330,7 +327,7 @@ def test_regular_config_save_pins_auto_update_false():
             assert response.status_code == 200
 
     run(exercise())
-    assert json.loads(seen[0].content) == {"agentName": "中文 NAS", "autoUpdate": False}
+    assert json.loads(seen[0].content) == {"agentName": "中文 NAS"}
     assert int(seen[0].headers["content-length"]) == len(seen[0].content)
 
 
@@ -348,8 +345,24 @@ def test_explicit_disable_auto_update_is_not_changed_by_other_config_writes():
             assert response.status_code == 200
 
     run(exercise())
-    assert json.loads(seen[0].content) == {"agentName": "NAS", "disableAutoUpdate": True,
-                                         "autoUpdate": False}
+    assert json.loads(seen[0].content) == {"agentName": "NAS", "disableAutoUpdate": True}
+
+
+@pytest.mark.parametrize('status', [200, 401, 409, 503])
+def test_native_update_uses_agent_authentication_and_result(status):
+    seen = []
+    def handler(request):
+        seen.append(request)
+        return reply(status=status, content=b'{"result":"agent"}')
+    async def exercise():
+        async with service_client(handler) as (_, client):
+            response = await client.post('/ui/api/update', content=b'{}', headers={'cookie': 'agent-session=fixture'})
+            assert response.status_code == status
+            assert response.json() == {'result': 'agent'}
+    run(exercise())
+    assert len(seen) == 1 and seen[0].url.path == '/ui/api/update'
+    assert seen[0].method == 'POST' and seen[0].content == b'{}'
+    assert seen[0].headers['cookie'] == 'agent-session=fixture'
 
 
 @pytest.mark.parametrize(("body", "status"), [(b"not JSON", 400), (b"[]", 400), (b"x" * (2 << 20), 413)])

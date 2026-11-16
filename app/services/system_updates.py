@@ -2,12 +2,13 @@
 
 import json
 import os
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID, uuid4
 
 from app.contracts.system_updates import (
-    ACTIVE_UPDATE_PHASES, SystemUpdateView, UpdateAccepted, UpdateEnvelope,
+    ACTIVE_UPDATE_PHASES, MANAGED_UPDATE_SERVICES, SystemUpdateView, UpdateAccepted, UpdateEnvelope,
     UpdateOperation, UpdateRequest, UpdateRequestReceipt, UpdateRun, UpdateRunDetails, UpdateServiceID,
 )
 from app.security import redact_sensitive
@@ -39,6 +40,7 @@ class SystemUpdates:
                 raise ValueError("update_heartbeat_missing_timezone")
             age = ((now or datetime.now(timezone.utc)) - envelope.heartbeatAt).total_seconds()
             status = SystemUpdateView.model_validate(envelope.status.model_dump(exclude_unset=True))
+            status.components = [component for component in status.components if component.id in MANAGED_UPDATE_SERVICES]
             if envelope.protocol == 1:
                 for component in status.components:
                     if component.id == "mediaauto":
@@ -126,7 +128,7 @@ class SystemUpdates:
             return UpdateRequestReceipt(requestId=request_id,
                 state="not_received" if record.get('state') == 'not_received' else "unconfirmed")
 
-    def submit(self, operation: UpdateOperation, services: list[UpdateServiceID] | None = None,
+    def submit(self, operation: UpdateOperation, services: Sequence[UpdateServiceID] | None = None,
                *, automatic: bool | None = None, request_id: UUID | None = None) -> UpdateAccepted:
         if request_id is None:
             return self._submit(operation, services, automatic=automatic)
@@ -151,7 +153,7 @@ class SystemUpdates:
             return result
 
     def _submit(
-        self, operation: UpdateOperation, services: list[UpdateServiceID] | None = None,
+        self, operation: UpdateOperation, services: Sequence[UpdateServiceID] | None = None,
         *, automatic: bool | None = None, request_id: UUID | None = None,
     ) -> UpdateAccepted:
         status = self.status()
@@ -161,7 +163,8 @@ class SystemUpdates:
             raise UpdateConflict("已有更新正在进行")
         selected = list(dict.fromkeys(services or []))
         if operation == "update":
-            allowed = {component.id for component in status.components if component.canUpdate}
+            allowed = {component.id for component in status.components
+                       if component.canUpdate and component.id in MANAGED_UPDATE_SERVICES}
             if not selected or any(service not in allowed for service in selected):
                 raise UpdateUnavailable("所选服务尚未配置可用的更新源")
         request = UpdateRequest(
