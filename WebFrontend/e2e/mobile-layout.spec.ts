@@ -3,6 +3,8 @@ import { installMobileFixtures } from "./mobileFixtures";
 
 for (const width of [320, 390, 430, 768, 1024, 1440]) {
   test(`${width}px 的核心页面与触控区域`, async ({ page }, testInfo) => {
+    // Each viewport covers dozens of navigations and several full-page screenshots.
+    test.setTimeout(60_000);
     const state = await installMobileFixtures(page);
     state.showcase = true;
     await page.setViewportSize({ width, height: width >= 768 ? 900 : 844 });
