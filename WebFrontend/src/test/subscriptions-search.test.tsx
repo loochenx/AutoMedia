@@ -1,11 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SubscriptionsPage } from "../pages/SubscriptionsPage";
+import type { SubscriptionListItem } from "../types";
 
-const subscriptions = [
+type SubscriptionFixture = Omit<Partial<SubscriptionListItem>, "status"> & { id: string; title: string; status: string };
+
+const subscriptions: SubscriptionFixture[] = [
   { id: "sub-1", title: "剑来", kind: "tv", season: 1, status: "missing", activeTaskCount: 2 },
   { id: "sub-2", title: "九重紫", originalTitle: "Blossoms in Adversity", kind: "tv", season: 1, status: "current_complete" },
   { id: "sub-3", title: "繁花", kind: "tv", season: 1, status: "ended" },
@@ -26,15 +29,15 @@ function CurrentPath() {
   return <output>{location.pathname}{location.search}</output>;
 }
 
-function renderPage(initialEntry = "/subscriptions") {
+function renderPage(initialEntry = "/subscriptions", items = subscriptions) {
   const calls: string[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     calls.push(url);
     if (url.startsWith("/api/v1/subscriptions")) {
       return response(url.includes("includeArchived=true")
-        ? subscriptions
-        : subscriptions.filter((item) => !item.archivedAt));
+        ? items
+        : items.filter((item) => !item.archivedAt));
     }
     return response({});
   }));
@@ -125,5 +128,26 @@ describe("订阅列表", () => {
     await screen.findByText("剑来");
     fireEvent.click(card("剑来"));
     expect(path()).toBe("/subscriptions/sub-1");
+  });
+
+  it("电影留在全部，待上映时用日期代替未入库和任务数", async () => {
+    const movies: SubscriptionFixture[] = [
+      { id: "m-1", title: "待上映电影", kind: "movie", status: "not_in_library", releaseDate: "2099-12-15", activeTaskCount: 1 },
+      { id: "m-2", title: "已上映电影", kind: "movie", status: "not_in_library", releaseDate: "2020-01-01" },
+      { id: "m-3", title: "已入库电影", kind: "movie", status: "complete", releaseDate: "2099-12-15" },
+    ];
+    renderPage("/subscriptions", [...subscriptions, ...movies]);
+    await screen.findByText("待上映电影");
+    const upcoming = within(card("待上映电影") as HTMLElement);
+    expect(upcoming.getByText("电影 · 2099年12月15日上映")).toBeInTheDocument();
+    expect(upcoming.queryByText("未入库")).toBeNull();
+    expect(upcoming.queryByText("1 个任务")).toBeNull();
+    expect(within(card("已上映电影") as HTMLElement).getByText("未入库")).toBeInTheDocument();
+    segment("缺集");
+    expect(titles()).toEqual(["剑来"]);
+    segment("追更中");
+    expect(titles()).toEqual(["九重紫", "没有已播集的那部"]);
+    segment("已完成");
+    expect(titles()).toEqual(["繁花", "已入库电影"]);
   });
 });

@@ -13,7 +13,7 @@ import { CandidateCard } from "./candidateParts";
 import { EpisodeMappingDialog, mappingSummary, probeRunning } from "./mappingParts";
 import { PackFillDialog } from "./packParts";
 import { listUrl } from "./detailNav";
-import { subscriptionBadge } from "./subscriptionParts";
+import { subscriptionPresentation } from "./subscriptionParts";
 
 const refreshResultLabels: Record<string, string> = {
   eligible: "等待刷新",
@@ -131,6 +131,7 @@ export function SubscriptionDetailPage() {
   if (!detail.data) return <>{back}<Empty>订阅不存在或已被清理</Empty></>;
 
   const archived = Boolean(detail.data.archivedAt);
+  const { badge, upcomingRelease } = subscriptionPresentation(detail.data);
   const { season, startEpisode } = detail.data;
   // 电影没有季号，也就没有映射可言。
   const isSeries = (detail.data.kind || "tv") === "tv";
@@ -148,7 +149,7 @@ export function SubscriptionDetailPage() {
   const missingEpisodes = Math.max(0, airedEpisodes.length - importedEpisodes);
   const subscriptionRange = isSeries
     ? [detail.data.season ? `第 ${detail.data.season} 季` : "全部季度", `从第 ${detail.data.startEpisode || 1} 集开始`].join(" · ")
-    : (detail.data.releaseDate || "电影");
+    : (upcomingRelease || detail.data.releaseDate || "电影");
   // 有需要处理的就默认落在那一档：排查「E275 到 E284 为什么失败」应该是一次点击，
   // 不是从头滚十五屏。带着分集参数进来的除外——那条链接指名要看某一集，不能被
   // 筛掉。选中的档位走地址，前进后退能回到当时那一屏。
@@ -271,7 +272,7 @@ export function SubscriptionDetailPage() {
       <div className="detail-stack">
         <MediaOverview label="订阅概况" title={detail.data.title} poster={detail.data.posterURL}>
             <div className="media-overview-meta">
-              <Status {...subscriptionBadge(detail.data)} />
+              {badge && <Status {...badge} />}
               <span>{subscriptionRange}</span>
             </div>
             {typeof detail.data.overview === "string" && detail.data.overview && <p>{detail.data.overview}</p>}

@@ -8,7 +8,7 @@ import { useFilters } from "../hooks";
 import type { SubscriptionListItem } from "../types";
 import { subscriptionStatusLabels } from "../uiLabels";
 import { detailUrl, legacyDetailUrl, listUrl } from "./detailNav";
-import { subscriptionBadge, subscriptionSegment } from "./subscriptionParts";
+import { subscriptionPresentation, subscriptionSegment } from "./subscriptionParts";
 
 const segments: Array<[value: string, label: string]> = [
   ["", "全部"], ["missing", subscriptionStatusLabels.missing], ["tracking", subscriptionStatusLabels.tracking],
@@ -19,7 +19,8 @@ const segments: Array<[value: string, label: string]> = [
  * 卡片只有 145px 宽，摆不下「第 1 季 · 7 个任务进行中」。季和在跑的任务数是这里
  * 唯一还需要的两件事，任务在跑本身就是重点，进行中三个字留给详情页。
  */
-function subscriptionSummary(item: SubscriptionListItem) {
+function subscriptionSummary(item: SubscriptionListItem, upcomingRelease: string | null) {
+  if (upcomingRelease) return `电影 · ${upcomingRelease}`;
   const active = Number(item.activeTaskCount || 0);
   return [
     item.kind === "movie" ? "电影" : (item.season == null ? "整剧" : `第 ${item.season} 季`),
@@ -106,7 +107,7 @@ export function SubscriptionsPage() {
           {items.length ? (
             <section className="poster-grid" aria-label="订阅列表" ref={wall.grid}>
               {items.map((item) => {
-                const badge = subscriptionBadge(item);
+                const { badge, upcomingRelease } = subscriptionPresentation(item);
                 return (
                   <button
                     className="poster-card"
@@ -118,11 +119,11 @@ export function SubscriptionsPage() {
                     <div className="poster">
                       <PosterImage src={item.posterURL} title={item.title} variant="card" />
                       <div className="poster-badges">
-                        {badge.value !== "running" && <Status {...badge} />}
+                        {badge && badge.value !== "running" && <Status {...badge} />}
                       </div>
                     </div>
                     <strong>{item.title}</strong>
-                    <span>{subscriptionSummary(item)}</span>
+                    <span>{subscriptionSummary(item, upcomingRelease)}</span>
                   </button>
                 );
               })}
