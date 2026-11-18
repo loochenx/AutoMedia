@@ -146,7 +146,7 @@ export function LoginPage() {
     <main className="login-shell">
       <div className="login-content">
         <header className="login-brand">
-          <div className="brand-mark" aria-hidden="true">A</div>
+          <img className="brand-mark" src="/automedia.svg" alt="" width={50} height={50} />
           <h1>AutoMedia</h1>
           <p>登录你的媒体工作台</p>
         </header>

@@ -29,7 +29,7 @@ RUN python tools/release_bundle.py pack /release /release.tar.gz
 FROM python:3.12-slim AS final
 ARG MEDIAAUTO_REVISION=development
 ARG MEDIAAUTO_VERSION=development
-LABEL org.opencontainers.image.source="https://github.com/loochenx/MediaAuto" \
+LABEL org.opencontainers.image.source="https://github.com/loochenx/AutoMedia" \
     org.opencontainers.image.title="AutoMedia" \
     org.opencontainers.image.version="${MEDIAAUTO_VERSION}" \
     org.opencontainers.image.revision="${MEDIAAUTO_REVISION}" \

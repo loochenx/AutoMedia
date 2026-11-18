@@ -9,7 +9,7 @@ TMDB 订阅 → 库存核对 → 资源匹配 → 115 转存 → 整理与 STRM 
 安装 Python 3.12、Node.js 22、Git 和 Make；Windows 使用 WSL。版本分别记录在 `.python-version`、`.nvmrc`。
 
 ```sh
-git clone https://github.com/loochenx/MediaAuto.git AutoMedia
+git clone https://github.com/loochenx/AutoMedia.git
 cd AutoMedia
 make setup
 ```

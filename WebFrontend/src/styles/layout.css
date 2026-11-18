@@ -11,13 +11,7 @@
 
 .brand strong { font-size: var(--fs-4); }
 
-.brand-mark {
-  display: grid; width: 50px; height: 50px; place-items: center; border: 1px solid var(--brand-line);
-  border-radius: var(--r-3); color: white; background: linear-gradient(145deg, var(--brand), var(--brand-deep));
-  font-size: var(--fs-6); font-weight: 800;
-}
-
-.brand-mark.small { width: 34px; height: 34px; border-radius: var(--r-2); font-size: var(--fs-4); }
+.brand-mark { display: block; flex: none; }
 
 .sidebar nav { flex: 1; overflow-y: auto; }
 
