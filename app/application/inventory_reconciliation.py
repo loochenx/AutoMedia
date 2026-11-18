@@ -3,7 +3,7 @@
 import hashlib
 import sqlite3
 
-from app.domain import FINISHED_STATE_VALUES
+from app.domain import FINISHED_STATE_VALUES, subscription_includes_episode
 from app.pipeline_store import PipelineStore
 from app.services.filesystem_catalog.binding import verify_binding
 from app.services.filesystem_catalog.reader import RootReader
@@ -23,8 +23,7 @@ def missing_plan(conn: sqlite3.Connection, library: FilesystemLibrary, subscript
         else:
             present = library.present_episodes(tmdb)
             expected = {key for key in library.aired_episodes(tmdb)
-                        if (subscription["season"] is None or subscription["season"] == key[0])
-                        and key[1] >= (subscription.get("start_episode") or 1)}
+                        if subscription_includes_episode(subscription, key)}
         return {"subscription_id": subscription["id"], "root_id": library.root_id,
                 "scan_id": state["published_scan_id"], "binding_version": state["binding_version"],
                 "change_seq": state["change_seq"], "source": "filesystem", "read_only": True,
@@ -47,8 +46,7 @@ def subscription_counts(conn: sqlite3.Connection, library: FilesystemLibrary, su
             movie = subscription["kind"] == "movie"
             present = presence.get((subscription["kind"], subscription["tmdb_id"]), set())
             expected = {(0, 0)} if movie else {key for key in aired.get(subscription["tmdb_id"], ())
-                if (subscription["season"] is None or subscription["season"] == key[0])
-                and key[1] >= (subscription.get("start_episode") or 1)}
+                if subscription_includes_episode(subscription, key)}
             states = tasks.get(subscription["id"], [])
             result.append({**subscription, "task_count": len(states),
                 "active_count": sum(state not in FINISHED_STATE_VALUES and not held for state, held in states),

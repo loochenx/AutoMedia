@@ -8,7 +8,7 @@ import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, FilterBar, typ
 import { useActionFeedback } from "../hooks";
 import type { components } from "../generated/api";
 import type { EpisodeMappingOverview, SubscriptionDetail, SubscriptionEpisode, TaskCandidate } from "../types";
-import { dateTimeLabel, episodeAliasLabel, episodeStatusLabel, fileSizeLabel, pipelineStageLabel } from "../uiLabels";
+import { dateTimeLabel, episodeAliasLabel, episodeStatusLabel, fileSizeLabel, pipelineStageLabel, subscriptionStatusLabel } from "../uiLabels";
 import { CandidateCard } from "./candidateParts";
 import { EpisodeMappingDialog, mappingSummary, probeRunning } from "./mappingParts";
 import { PackFillDialog } from "./packParts";
@@ -130,6 +130,8 @@ export function SubscriptionDetailPage() {
   if (!detail.data) return <>{back}<Empty>订阅不存在或已被清理</Empty></>;
 
   const archived = Boolean(detail.data.archivedAt);
+  const status = archived ? "archived" : !detail.data.enabled ? "paused" : detail.data.status || "queued";
+  const { season, startEpisode } = detail.data;
   // 电影没有季号，也就没有映射可言。
   const isSeries = (detail.data.kind || "tv") === "tv";
   const mappingLine = mappingSummary(mapping.data);
@@ -138,7 +140,9 @@ export function SubscriptionDetailPage() {
     (episode) => episode.status === "waiting_resource",
   ).length;
   const airedEpisodes = (detail.data.episodes || []).filter(
-    (episode) => episode.aired !== false && episode.status !== "not_aired",
+    (episode) => (season == null || episode.season === season)
+      && episode.episode >= (startEpisode || 1)
+      && episode.aired !== false && episode.status !== "not_aired",
   );
   const importedEpisodes = airedEpisodes.filter((episode) => LIBRARY_STATES.has(episode.status)).length;
   const missingEpisodes = Math.max(0, airedEpisodes.length - importedEpisodes);
@@ -267,7 +271,7 @@ export function SubscriptionDetailPage() {
       <div className="detail-stack">
         <MediaOverview label="订阅概况" title={detail.data.title} poster={detail.data.posterURL}>
             <div className="media-overview-meta">
-              <Status value={archived ? "archived" : detail.data.enabled ? "running" : "paused"} label={archived ? "已归档" : detail.data.enabled ? "追更中" : "已暂停"} />
+              <Status value={status === "current_complete" ? "running" : status} label={subscriptionStatusLabel(status)} />
               <span>{subscriptionRange}</span>
             </div>
             {typeof detail.data.overview === "string" && detail.data.overview && <p>{detail.data.overview}</p>}

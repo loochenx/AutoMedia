@@ -10,6 +10,7 @@ const subscriptions = [
   { id: "sub-2", title: "九重紫", originalTitle: "Blossoms in Adversity", kind: "tv", season: 1, status: "current_complete" },
   { id: "sub-3", title: "繁花", kind: "tv", season: 1, status: "ended" },
   { id: "sub-4", title: "旧的那部", kind: "tv", season: 1, status: "ended", archivedAt: "2026-01-01T00:00:00" },
+  { id: "sub-5", title: "没有已播集的那部", kind: "tv", season: 3, status: "queued", missingCount: 0 },
 ];
 
 function response(payload: unknown) {
@@ -88,11 +89,11 @@ describe("订阅列表", () => {
   it("四个档位各归各的，归档单独一档并且只在这一档拉归档数据", async () => {
     const calls = renderPage();
     await screen.findByText("剑来");
-    expect(titles()).toEqual(["剑来", "九重紫", "繁花"]);
+    expect(titles()).toEqual(["剑来", "九重紫", "繁花", "没有已播集的那部"]);
     segment("缺集");
     expect(titles()).toEqual(["剑来"]);
     segment("追更中");
-    expect(titles()).toEqual(["九重紫"]);
+    expect(titles()).toEqual(["九重紫", "没有已播集的那部"]);
     segment("已完成");
     expect(titles()).toEqual(["繁花"]);
     expect(calls.filter((url) => url.includes("includeArchived"))).toHaveLength(0);

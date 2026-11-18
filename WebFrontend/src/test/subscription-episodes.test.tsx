@@ -63,6 +63,20 @@ describe("分集网格", () => {
     expect(within(overview).getByText("5 集")).toBeInTheDocument();
   });
 
+  it("新一季的订阅概况不计入其他季或播出日期未知的分集", async () => {
+    renderPage("/subscriptions/sub-1", {
+      ...detail, season: 3, startEpisode: 2, status: "queued",
+      episodes: [
+        { season: 2, episode: 5, status: "completed", aired: true },
+        { season: 3, episode: 1, status: "not_in_library", aired: true },
+        { season: 3, episode: 2, status: "air_date_unknown", aired: false },
+      ],
+    });
+    const overview = await screen.findByRole("region", { name: "订阅概况" });
+    expect(within(overview).getByText("等待核对")).toBeInTheDocument();
+    expect(within(overview).getAllByText("0 集")).toHaveLength(3);
+  });
+
   // 排查「E275 到 E284 为什么失败」应该是一次点击，不是从头滚十五屏。
   it("有需要处理的就默认落在那一档，其余的集不铺出来", async () => {
     renderPage("/subscriptions/sub-1");

@@ -6,17 +6,9 @@ import { usePosterListReturn } from "../components/posterReturn";
 import { Empty, ErrorState, FilterBar, Loading, PageHeader, SegmentedFilter, Status } from "../components/UI";
 import { useFilters } from "../hooks";
 import type { SubscriptionListItem } from "../types";
+import { subscriptionStatusLabel } from "../uiLabels";
 import { detailUrl, legacyDetailUrl, listUrl } from "./detailNav";
 import { subscriptionDone } from "./libraryParts";
-
-// 只列真会挂出来的那几个。完结、当前完整、追更中、已入库都不走这张表——
-// 前两个由「订阅完成」承接，后两个不挂角标。
-const subscriptionStatusLabels: Record<string, string> = {
-  partial: "缺集",
-  missing: "存在缺集",
-  not_in_library: "未入库",
-  queued: "等待核对",
-};
 
 // 追平了的订阅不用喊。七张卡片都挂一句「追更中」，真正缺集的那张就沉进去了
 // ——所以还在跑的理想态不挂角标，剩下的才挂。
@@ -38,15 +30,15 @@ export function subscriptionSegment(item: SubscriptionListItem): string {
 }
 
 function subscriptionBadges(item: SubscriptionListItem): Array<{ value: string; label: string }> {
-  if (item.archivedAt) return [{ value: "cancelled", label: "已归档" }];
+  if (item.archivedAt) return [{ value: "cancelled", label: subscriptionStatusLabel("archived") }];
   const status = item.status || "queued";
   // 完结收齐和电影入库不是「暂时追平」，是这条订阅到此为止了。它跟「追更中」
   // 是两种未来，卡片上看不出区别的话，就没法知道哪几条还会自己动。
   if (subscriptionDone(item)) {
-    return [{ value: "subscribed_done", label: "订阅完成" }];
+    return [{ value: "subscribed_done", label: subscriptionStatusLabel(status) }];
   }
   if (quietStatuses.has(status)) return [];
-  return [{ value: status, label: subscriptionStatusLabels[status] || "状态未知" }];
+  return [{ value: status, label: subscriptionStatusLabel(status) }];
 }
 
 /**
