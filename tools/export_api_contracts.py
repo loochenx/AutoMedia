@@ -21,7 +21,7 @@ def contract_schema() -> dict:
         def __getattr__(self, name: str):
             raise RuntimeError(f"Contract export attempted runtime access: {name}")
 
-    application = FastAPI(title="MediaAuto API contracts", version=VERSION)
+    application = FastAPI(title="AutoMedia API contracts", version=VERSION)
     services = OfflineServices()
     for module, prefix in ((jobs, ""), (assets, ""), (subscriptions, "/api/v1"),
                            (tasks, "/api/v1"), (system_updates, "/api/v1")):

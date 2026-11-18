@@ -1,6 +1,6 @@
 # 单媒体版本与内外网线路
 
-MediaAuto 的原生 Agent 监听在已有 8098 容器端口（NAS 8097）提供 `/emby/` 接口适配。Rex 使用该入口后，媒体库 API 固定转发至 `https://drivemby.com/emby`；登录、访问令牌、作品 ID、来源 ID、播放会话和观看进度仍由 Drivemby 维护。没有本地复制账号或观看历史，不缓存响应或令牌，不新增容器、Nginx 或数据库迁移。
+AutoMedia 的原生 Agent 监听在已有 8098 容器端口（NAS 8097）提供 `/emby/` 接口适配。Rex 使用该入口后，媒体库 API 固定转发至 `https://drivemby.com/emby`；登录、访问令牌、作品 ID、来源 ID、播放会话和观看进度仍由 Drivemby 维护。没有本地复制账号或观看历史，不缓存响应或令牌，不新增容器、Nginx 或数据库迁移。
 
 ## 合并边界
 

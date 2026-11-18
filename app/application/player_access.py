@@ -13,7 +13,7 @@ from app.security import SecurityManager
 
 
 PLAYER_USERNAME = "luochen"
-PLAYER_NAME = "mediaauto"
+PLAYER_NAME = "AutoMedia"
 PLAYER_TOKEN_TTL = 30 * 24 * 60 * 60
 
 

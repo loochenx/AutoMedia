@@ -178,7 +178,7 @@ it("旧执行器仍返回 Agent 时保留套件交接和分项结果，隐藏 Ag
   ], run: { id: "10000000-0000-0000-0000-000000000001", phase: "handing_over", services: ["mediaauto", "drivemby-size-relay", "update-controller"], startedAt: base.checkedAt, message: "等待新实例接管", steps: [{ service: "mediaauto", state: "succeeded" }, { service: "update-controller", state: "running" }] } });
   expect(await screen.findByRole("heading", { name: "交接控制器" })).toBeInTheDocument();
   expect(screen.getByText("更新控制器").closest("li")).toHaveTextContent("执行中");
-  expect(screen.getByText("MediaAuto").closest("li")).toHaveTextContent("已完成");
+  expect(screen.getByText("AutoMedia").closest("li")).toHaveTextContent("已完成");
   expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
   expect(screen.queryByText("drivemby-agent")).toBeNull();
 });
@@ -193,7 +193,7 @@ it("展示正式版本号，不展示旧提交哈希或镜像摘要", async () =
   const commit = "a".repeat(40);
   const digest = "sha256:" + "b".repeat(64);
   mount({ ...base, suiteVersion: "v4.0.1", targetVersion: "v4.0.2", components: [
-    { ...base.components[0], id: "mediaauto", name: "MediaAuto", currentVersion: "v4.0.1", latestVersion: "v4.0.2", source: "ghcr.io/loochenx/mediaauto@" + digest },
+    { ...base.components[0], id: "mediaauto", name: "AutoMedia", currentVersion: "v4.0.1", latestVersion: "v4.0.2", source: "ghcr.io/loochenx/mediaauto@" + digest },
     { ...base.components[0], id: "pansou", currentVersion: commit, latestVersion: digest },
   ] });
   expect(await screen.findAllByText("v4.0.1 → v4.0.2")).toHaveLength(1);
@@ -286,7 +286,7 @@ it("验证失败保留原阶段及原因，恢复未完成时禁止再次更新"
   const id = "10000000-0000-0000-0000-000000000005";
   mount({ ...base, available: false, connected: true, reason: "恢复未完成", run: { id, phase: "failed", services: ["mediaauto"], startedAt: base.checkedAt },
     runDetails: { runId: id, operation: "update", phase: "failed", updatedAt: base.checkedAt, failure: { code: "verification_failed", message: "更新验证失败", phase: "backing_up", stage: "hold_probe", service: "mediaauto" } } });
-  expect(await screen.findByText("MediaAuto：更新验证失败")).toBeInTheDocument();
+  expect(await screen.findByText("AutoMedia：更新验证失败")).toBeInTheDocument();
   expect(screen.getByText("失败阶段：验证恢复镜像")).toBeInTheDocument();
   expect(screen.getByText("恢复未完成")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();

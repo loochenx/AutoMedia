@@ -1,4 +1,4 @@
-"""Single-owner updater, run outside MediaAuto with exclusive Docker access.
+"""Single-owner updater, run outside AutoMedia with exclusive Docker access.
 
 API requests contain only an operation and fixed service IDs. Deployment paths,
 registries and subprocess arguments are owned by this controller, never clients.
@@ -288,7 +288,7 @@ class Controller:
             current = self.docker.inspect(name)
             image = current["Image"]
             metadata = self.docker.image(image)
-            names = {"mediaauto": "MediaAuto", "pansou": "PanSou", "drivemby-agent": "Drivemby Agent", "drivemby-size-relay": "大小中继", "update-controller": "更新控制器"}
+            names = {"mediaauto": "AutoMedia", "pansou": "PanSou", "drivemby-agent": "Drivemby Agent", "drivemby-size-relay": "大小中继", "update-controller": "更新控制器"}
             item = UpdateComponent(id=service, name=names[service], currentVersion=image_version(metadata) or "未标注版本", source=current["Config"]["Image"][:256])
             if service in SUITE:
                 item.automatic = self.suite_automatic

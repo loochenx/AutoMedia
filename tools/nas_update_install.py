@@ -142,7 +142,7 @@ class Installation:
             live = self.render(self.root / 'docker-compose.yml', self.root / '.env')
             alias = live['services']['mediaauto']['image']
             if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/:-]*', alias):
-                raise RuntimeError('Current MediaAuto image is not an updateable alias')
+                raise RuntimeError('Current AutoMedia image is not an updateable alias')
             text = raw['.env'].decode()
             text = re.sub(r'(?m)^\s*(?:export\s+)?MEDIAAUTO_IMAGE\s*=.*\n?', '', text)
             environment = (text.rstrip() + '\nMEDIAAUTO_IMAGE=' + alias + '\n').encode()

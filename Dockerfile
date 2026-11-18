@@ -29,7 +29,8 @@ RUN python tools/release_bundle.py pack /release /release.tar.gz
 FROM python:3.12-slim AS final
 ARG MEDIAAUTO_REVISION=development
 ARG MEDIAAUTO_VERSION=development
-LABEL org.opencontainers.image.source="https://github.com/loochenx/MediaAuto" \
+LABEL org.opencontainers.image.source="https://github.com/loochenx/AutoMedia" \
+    org.opencontainers.image.title="AutoMedia" \
     org.opencontainers.image.version="${MEDIAAUTO_VERSION}" \
     org.opencontainers.image.revision="${MEDIAAUTO_REVISION}" \
     io.mediaauto.role="normal"
@@ -44,8 +45,8 @@ COPY app/ /app/app/
 COPY --from=frontend /frontend/dist/ /app/WebFrontend/dist/
 COPY --from=release-bundle /release.tar.gz /opt/mediaauto/release.tar.gz
 
-RUN groupadd --gid 1001 mediaauto \
-    && useradd --uid 1000 --gid 1001 --no-create-home --home-dir /app mediaauto \
+RUN groupadd --gid 1001 automedia \
+    && useradd --uid 1000 --gid 1001 --no-create-home --home-dir /app automedia \
     && mkdir -p /data /media \
     && chown -R 1000:1001 /app /data /media \
     && chmod 0750 /app /media \

@@ -71,7 +71,7 @@ class ResourceSupply:
     def prewarm_allowed(self, reason: str) -> bool:
         """Whether ``resourcePrewarmScope`` lets an automatic prewarm through.
 
-        A manual prewarm is never gated.  The setting describes what MediaAuto
+        A manual prewarm is never gated.  The setting describes what AutoMedia
         does on its own, not what an administrator is allowed to ask for.
         """
         if reason not in AUTOMATIC_PREWARM_REASONS:

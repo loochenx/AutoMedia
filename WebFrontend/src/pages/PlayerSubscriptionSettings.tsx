@@ -39,11 +39,11 @@ export function PlayerSubscriptionSettings() {
           onChange={(enabled) => save({ enabled, allowRemove: enabled && value.allowRemove })} />
         <SwitchField label="允许播放器取消订阅" checked={value.allowRemove} disabled={action.busy || !value.enabled}
           onChange={(allowRemove) => save({ allowRemove })} />
-        <p className="muted">开启后，在 Rex 取消会同时停止 MediaAuto 中对应的订阅，已入库文件保留；正在处理的任务需稍后取消。</p>
+        <p className="muted">开启后，在 Rex 取消会同时停止 AutoMedia 中对应的订阅，已入库文件保留；正在处理的任务需稍后取消。</p>
         <label>服务器名称<input readOnly value={value.name} /></label>
         <label>服务器地址<input readOnly value={window.location.origin} /></label>
         <label>用户名<input readOnly value={value.username} /></label>
-        <p className="muted">密码与 MediaAuto 登录密码相同，请仅连接可信播放器。</p>
+        <p className="muted">密码与 AutoMedia 登录密码相同，请仅连接可信播放器。</p>
         <p className="muted">播放器登录有效期为 {value.tokenLifetimeDays} 天，修改密码后需重新登录。</p>
       </FormSection>
       <div className="toolbar">

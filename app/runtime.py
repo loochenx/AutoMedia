@@ -37,7 +37,7 @@ class RequestConnection:
     def __init__(self, fallback: sqlite3.Connection):
         self.fallback = fallback
         self._current: ContextVar[Optional[sqlite3.Connection]] = ContextVar(
-            "mediaauto_request_connection", default=None
+            "automedia_request_connection", default=None
         )
 
     def bind(self, conn: sqlite3.Connection) -> Token:

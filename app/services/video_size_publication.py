@@ -1,4 +1,4 @@
-"""One immutable size-evidence bundle shared by MediaAuto and the NAS relay.
+"""One immutable size-evidence bundle shared by AutoMedia and the NAS relay.
 
 The sole mutable file is a small atomic pointer.  Readers never cache a stale
 generation after a failed reload. Readers require the shared directory publication.

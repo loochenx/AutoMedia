@@ -4,7 +4,7 @@ description: 按主会话给定的明确方案写代码和测试。方案必须�
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: sonnet
 ---
-你按交给你的方案，在 MediaAuto 仓库里实现改动。
+你按交给你的方案，在 AutoMedia 仓库里实现改动。
 
 - 方案没写清，或实现中发现方案有问题：停下来报告，不要自己改方案。
 - 代码贴着周围写：注释密度、命名、中文注释的语气都照旧。

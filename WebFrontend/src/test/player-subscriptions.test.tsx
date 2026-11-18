@@ -6,7 +6,7 @@ import { PlayerSubscriptionSettings } from "../pages/PlayerSubscriptionSettings"
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 function setup(enabled = false, failSave = false) {
-  let state = { name: "mediaauto", username: "luochen", enabled, allowRemove: enabled, tokenLifetimeDays: 30 };
+  let state = { name: "AutoMedia", username: "luochen", enabled, allowRemove: enabled, tokenLifetimeDays: 30 };
   const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
     if (init?.method === "PUT") {
       if (failSave) return new Response(JSON.stringify({ detail: "保存失败" }), { status: 503, headers: { "Content-Type": "application/json" } });
@@ -23,12 +23,12 @@ function setup(enabled = false, failSave = false) {
 
 it("展示已确定的连接信息，关闭入口时不能开启移除", async () => {
   setup();
-  expect(await screen.findByDisplayValue("mediaauto")).toBeInTheDocument();
+  expect(await screen.findByDisplayValue("AutoMedia")).toBeInTheDocument();
   expect(screen.getByDisplayValue("luochen")).toBeInTheDocument();
   expect(screen.getByRole("switch", { name: "允许播放器取消订阅" })).toBeDisabled();
   expect(screen.getByText(/显示所有正在启用的订阅，包括从管理端添加/)).toBeInTheDocument();
-  expect(screen.getByText(/取消会同时停止 MediaAuto 中对应的订阅，已入库文件保留/)).toBeInTheDocument();
-  expect(screen.getByText(/密码与 MediaAuto 登录密码相同/)).toBeInTheDocument();
+  expect(screen.getByText(/取消会同时停止 AutoMedia 中对应的订阅，已入库文件保留/)).toBeInTheDocument();
+  expect(screen.getByText(/密码与 AutoMedia 登录密码相同/)).toBeInTheDocument();
   expect(screen.queryByLabelText("密码")).not.toBeInTheDocument();
 });
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# MediaAuto local/CI quality gate.
+# AutoMedia local/CI quality gate.
 #
 # 不带参数 = 全跑，本地就用这个。CI 把它拆成几条并行的线，各跑一段：
 #
@@ -36,7 +36,7 @@ require_python() {
         echo "错误: 请先用 Python 3.12 创建 .venv 并安装 requirements-dev.txt"
         exit 1
     fi
-    "$PYTHON" -c 'import sys; assert sys.version_info[:2] == (3, 12), "MediaAuto 要求 Python 3.12"'
+    "$PYTHON" -c 'import sys; assert sys.version_info[:2] == (3, 12), "AutoMedia 要求 Python 3.12"'
 }
 
 if wants backend; then

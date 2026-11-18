@@ -1,4 +1,4 @@
-"""Switch only MediaAuto; recover with compatible code and the current data.
+"""Switch only AutoMedia; recover with compatible code and the current data.
 
 Run on the NAS after deploy-nas.sh has backed up and checked both images.
 Compose, credentials and the data directory stay at their original paths.

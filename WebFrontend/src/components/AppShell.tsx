@@ -42,7 +42,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     <a className="skip-link" href="#main-content">跳到页面内容</a>
     <GlobalProgress />
     <aside className="sidebar">
-      <Link className="brand" to="/library" aria-label="MediaAuto 首页"><span className="brand-mark small" aria-hidden="true">M</span><strong>MediaAuto</strong></Link>
+      <Link className="brand" to="/library" aria-label="AutoMedia 首页"><span className="brand-mark small" aria-hidden="true">A</span><strong>AutoMedia</strong></Link>
       <nav aria-label="主导航">
         <section className="nav-group">{mainItems.map(({ to, label, icon: Icon }) => <NavLink key={to} to={to} title={label} aria-label={label}><Icon size={20} aria-hidden="true" /><span>{label}</span></NavLink>)}</section>
         <section className="nav-group"><p>管理工具</p>{tools.map(({ to, label, icon: Icon }) => <NavLink key={to} to={to} title={label} aria-label={label}><Icon size={20} aria-hidden="true" /><span>{label}</span></NavLink>)}</section>
@@ -50,7 +50,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <button className="sidebar-toggle" onClick={toggle} title={collapsed ? "展开侧栏" : "收起侧栏"} aria-label={collapsed ? "展开侧栏" : "收起侧栏"}>{collapsed ? <PanelLeftOpen size={20} /> : <PanelLeftClose size={20} />}<span>收起侧栏</span></button>
       <button className="logout" onClick={() => void logout()} title="退出登录"><LogOut size={20} /><span>退出登录</span></button>
     </aside>
-    <div className="app-topbar"><Link to="/library" className="topbar-brand">MediaAuto</Link><NotificationBell onOpen={() => setNotifications(true)} /></div>
+    <div className="app-topbar"><Link to="/library" className="topbar-brand">AutoMedia</Link><NotificationBell onOpen={() => setNotifications(true)} /></div>
     <main ref={main} className="main-content" id="main-content" tabIndex={-1}>
       <ConnectionAlert />
       {children}

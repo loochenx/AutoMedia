@@ -60,29 +60,31 @@ STRM/NFO 维护使用持久化修改意图。资产页的“本地修改待核�
 
 `mediaauto` Compose 项目包含四个业务服务及一个专用更新控制器，沿用 Docker 默认 `bridge`。配置见根目录 `docker-compose.yml` 和与其保持一致的 `deploy/mediaauto-runtime.compose.yml`，镜像和私有路径输入见 `deploy/runtime.env.example`。
 
+项目更名为 AutoMedia。现有安装继续使用原 Compose 项目、容器名、NAS 路径、`MEDIAAUTO_*` 环境变量及 `ghcr.io/loochenx/mediaauto` 更新源。正常升级即可，原数据和恢复流程沿用现有标识。
+
 | 服务 | 监听与入口 | 数据边界 |
 | --- | --- | --- |
-| MediaAuto | `1158` 管理与订阅；`11580` 兼容签名重定向；容器 `8098` 承接 NAS `192.168.0.4:8097` 和 `172.17.0.1:8097` | 原 `/data` 和媒体挂载，用户 `1000:1001` |
+| AutoMedia | `1158` 管理与订阅；`11580` 兼容签名重定向；容器 `8098` 承接 NAS `192.168.0.4:8097` 和 `172.17.0.1:8097` | 原 `/data` 和媒体挂载，用户 `1000:1001` |
 | Drivemby Agent | 容器 `8097`，仅发布桥侧 `172.17.0.1:18097` | 原 Agent 外部卷；媒体只读 |
 | 大小中继 | 与 Agent 共享网络空间，`127.0.0.1:8099` | 媒体、证据、身份和签名密钥只读；ACK 目录可写 |
 | PanSou | NAS `805` → 容器 `80` | 原 `pansou_pansou-data` 外部卷，保留原搜索与代理环境 |
 | 更新控制器 | 不开放网络端口 | 独占 Docker socket，使用项目外更新目录；主服务仅通过有限文件协议通信 |
 
-播放 `/f` 先由真实 Agent 校验文件令牌，MediaAuto 仅接受已登记来源的签名 STRM 跳转，再复用原签名校验和 115 解析。有 User-Agent 时通常直接返回最终视频地址；无 User-Agent 保留兼容中转。图片、字幕和必要的 Agent 管理路由继续转交 Agent，管理登录仍由 Agent 验证，MediaAuto 管理 API 不从此入口开放。
+播放 `/f` 先由真实 Agent 校验文件令牌，AutoMedia 仅接受已登记来源的签名 STRM 跳转，再复用原签名校验和 115 解析。有 User-Agent 时通常直接返回最终视频地址；无 User-Agent 保留兼容中转。图片、字幕和必要的 Agent 管理路由继续转交 Agent，管理登录仍由 Agent 验证，AutoMedia 管理 API 不从此入口开放。
 
 ## Agent 外网访问
 
-Agent 的外网地址为 `https://drivemby.fn.250410.xyz`，局域网地址为 `http://192.168.0.4:8097`。Knock 映射目标保持 `http://172.17.0.1:8097/`，转入 MediaAuto 原生播放监听；宿主机 `127.0.0.1:8097` 未发布。
+Agent 的外网地址为 `https://drivemby.fn.250410.xyz`，局域网地址为 `http://192.168.0.4:8097`。Knock 映射目标保持 `http://172.17.0.1:8097/`，转入 AutoMedia 原生播放监听；宿主机 `127.0.0.1:8097` 未发布。
 
-MediaAuto 使用 `MEDIAAUTO_AGENT_PUBLIC_HOST`、`MEDIAAUTO_AGENT_LAN_AUTHORITY` 校验入口 Host，使用固定 `MEDIAAUTO_AGENT_UPSTREAM_URL=http://172.17.0.1:18097` 访问 Agent。域名变更必须同时审查 Agent 外网地址、入口允许的主机名与 Knock 映射，按独立配置迁移执行。
+AutoMedia 使用 `MEDIAAUTO_AGENT_PUBLIC_HOST`、`MEDIAAUTO_AGENT_LAN_AUTHORITY` 校验入口 Host，使用固定 `MEDIAAUTO_AGENT_UPSTREAM_URL=http://172.17.0.1:18097` 访问 Agent。域名变更必须同时审查 Agent 外网地址、入口允许的主机名与 Knock 映射，按独立配置迁移执行。
 
 中继启动脚本只在共享的 Agent 网络命名空间安装精确的 `192.168.0.4:8097 → 172.17.0.1:8097` 回连规则，随后撤销 `NET_ADMIN`、`SETPCAP`，只保留 `DAC_OVERRIDE`（cap2）用于读取 fnOS 媒体 ACL。媒体仍为只读挂载，`NoNewPrivs=1`；不修改飞牛宿主防火墙、路由或 sysctl。Agent namespace 重建时必须同时重建共享该空间的中继。
 
 ## 升级与自恢复
 
-管理 → 系统更新提供版本检查、一键升级和独立的自动更新设置。PanSou 使用官方 latest，保留原有自动更新开关。MediaAuto、大小中继、控制器通过同提交的发布套件升级；其自动更新默认关闭，开启后按每日计划整套更新，保留兼容暂停镜像和独立实例交接。更新控制器的首次安装、权限和恢复流程见[系统更新](system-updates.md)。
+管理 → 系统更新提供版本检查、一键升级和独立的自动更新设置。PanSou 使用官方 latest，保留原有自动更新开关。AutoMedia、大小中继、控制器通过同提交的发布套件升级；其自动更新默认关闭，开启后按每日计划整套更新，保留兼容暂停镜像和独立实例交接。更新控制器的首次安装、权限和恢复流程见[系统更新](system-updates.md)。
 
-Agent 使用自身页面的手动更新和自动更新开关，MediaAuto 不再接管其日常镜像更新，也不改写原有开关值。PanSou 继续由控制器每天检查并按策略更新；自建服务使用同提交套件，更新时冻结摘要且不改变 Compose。既有 Agent 镜像更新事务保留恢复能力；首次从旧执行器接管的步骤见[系统更新](system-updates.md)。独立主服务发布工具的权限和恢复边界见[发布与恢复](nas-release-recovery.md)。
+Agent 使用自身页面的手动更新和自动更新开关，AutoMedia 不再接管其日常镜像更新，也不改写原有开关值。PanSou 继续由控制器每天检查并按策略更新；自建服务使用同提交套件，更新时冻结摘要且不改变 Compose。既有 Agent 镜像更新事务保留恢复能力；首次从旧执行器接管的步骤见[系统更新](system-updates.md)。独立主服务发布工具的权限和恢复边界见[发布与恢复](nas-release-recovery.md)。
 
 PanSou 保留镜像内置后端监控，当前间隔 30 秒、超时 10 秒、连续失败 3 次后重启后端。隔离验收中，杀死后端约 28 秒恢复，SIGSTOP 卡死约 121 秒恢复。该监控覆盖后端，不能代替整个容器或 Nginx 的故障处理；Docker `unhealthy` 本身不会触发 `restart: unless-stopped`。运行中不再依赖独立 Autoheal 服务。
 

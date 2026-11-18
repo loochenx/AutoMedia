@@ -391,7 +391,7 @@ async def lifespan(_app: FastAPI):
         await Pan115GuardRegistry.close_all()
 
 
-app = FastAPI(title="MediaAuto", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app = FastAPI(title="AutoMedia", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 
 @redirect_app.exception_handler(SigningKeyUnavailable)

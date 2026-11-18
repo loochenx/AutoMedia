@@ -41,7 +41,7 @@ describe("资源预热范围", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
   // 「订阅媒体」和「仅新缺集」光看名字分不出差别，差的是新建订阅那一次。
-  it("每一档都说清楚 MediaAuto 自己会在什么时候去检索", async () => {
+  it("每一档都说清楚 AutoMedia 自己会在什么时候去检索", async () => {
     renderResourcesTab();
     const select = await screen.findByLabelText("资源预热范围");
     expect(screen.getByText(/新建订阅或发现缺集时检索/)).toBeTruthy();

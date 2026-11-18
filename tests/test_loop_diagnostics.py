@@ -27,7 +27,7 @@ def test_loop_sample_sees_blocking_frame_without_collecting_local_secrets():
     assert result['blockedStackSamples'] > 0
     assert any(frame['function'] == 'block_with_private_data' for trace in result['stacks'] for frame in trace['frames'])
     assert 'never-export-this-credential' not in json.dumps(result)
-    assert not any(t.name == 'mediaauto-loop-sampler' for t in threading.enumerate())
+    assert not any(t.name == 'automedia-loop-sampler' for t in threading.enumerate())
 
 
 def test_cancellation_closes_sampler_and_allows_next_capture():
@@ -42,7 +42,7 @@ def test_cancellation_closes_sampler_and_allows_next_capture():
             await task
         return await sampler.sample(.1)
     assert asyncio.run(run())['sampleCount'] > 0
-    assert not any(t.name == 'mediaauto-loop-sampler' for t in threading.enumerate())
+    assert not any(t.name == 'automedia-loop-sampler' for t in threading.enumerate())
 
 
 @pytest.mark.parametrize('seconds', [0, -.1, float('inf'), float('nan'), 61])

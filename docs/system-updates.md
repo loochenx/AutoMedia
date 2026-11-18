@@ -6,15 +6,15 @@
 
 | 组件 | 镜像来源 | 更新方式 |
 | --- | --- | --- |
-| MediaAuto | 私有 `ghcr.io/loochenx/mediaauto` | 与中继、控制器组成套件，一键更新或按独立开关自动更新 |
+| AutoMedia | 私有 `ghcr.io/loochenx/mediaauto` | 与中继、控制器组成套件，一键更新或按独立开关自动更新 |
 | PanSou | 官方 `ghcr.io/fish2018/pansou-web:latest` | 默认每天检查并自动更新，也可一键更新 |
-| Agent | 官方 `registry.cn-hangzhou.aliyuncs.com/inch-studio/drivemby-agent:latest` | 使用 Agent 自带的手动及自动更新，不参与 MediaAuto 一键更新 |
+| Agent | 官方 `registry.cn-hangzhou.aliyuncs.com/inch-studio/drivemby-agent:latest` | 使用 Agent 自带的手动及自动更新，不参与 AutoMedia 一键更新 |
 | 大小中继 | 同仓库 `relay-<提交>` | 自建套件统一更新 |
 | 更新控制器 | 同仓库 `updater-<提交>` | 临时执行器完成自身更新和交接 |
 
 Agent 直接使用官方入口及原始镜像；自定义网络初始化位于大小中继内。中继在共享的 Agent 网络命名空间安装精确回连规则，再撤销 `NET_ADMIN`、`SETPCAP`，服务进程只保留 `DAC_OVERRIDE`。Agent 从启动起就没有网络管理能力。
 
-Agent 官方页面负责自身更新。播放入口透传其手动更新请求、鉴权和结果，原样保存 `autoUpdate`、`disableAutoUpdate` 等配置字段；MediaAuto 不强制启停 Agent 自动更新。之前已关闭的开关保持原值，可在 Agent 页面重新开启。MediaAuto 的每日镜像检查、自动策略和一键更新仅管理自建套件与 PanSou，不再拉取或升级 Agent 镜像。
+Agent 官方页面负责自身更新。播放入口透传其手动更新请求、鉴权和结果，原样保存 `autoUpdate`、`disableAutoUpdate` 等配置字段；AutoMedia 不强制启停 Agent 自动更新。之前已关闭的开关保持原值，可在 Agent 页面重新开启。AutoMedia 的每日镜像检查、自动策略和一键更新仅管理自建套件与 PanSou，不再拉取或升级 Agent 镜像。
 
 系统更新页的“自动更新”分别设置自建套件和 PanSou。自建套件默认关闭，已有安装不会自动开启；PanSou 保留原有设置。开启自建套件后，每日检查发现更新时，只有三个组件的候选镜像全部可用才提交整套更新，沿用同提交摘要冻结、等待空闲、备份、验收和恢复流程。修改开关只保存策略，不立即重启服务。套件暂不可用时，仍可独立自动更新可用的 PanSou。
 
@@ -78,7 +78,7 @@ docker --config /vol1/1000/Docker/mediaauto-updates/registry login ghcr.io -u lo
 
 ## 升级过程
 
-MediaAuto 一键更新先拉取和冻结正式、兼容暂停镜像，核对提交标识及暂停标志，再从镜像内提取并校验发布包。保留正式 Compose 和 `.env` 的原字节，等待在途任务结束，复用 `nas_release.py` 的冷备、数据库事实检查、隔离迁移、正常及暂停启动探针，然后切换正式数据并验证就绪。更新过程中不重新入队历史交付，不批量修改 STRM。
+AutoMedia 一键更新先拉取和冻结正式、兼容暂停镜像，核对提交标识及暂停标志，再从镜像内提取并校验发布包。保留正式 Compose 和 `.env` 的原字节，等待在途任务结束，复用 `nas_release.py` 的冷备、数据库事实检查、隔离迁移、正常及暂停启动探针，然后切换正式数据并验证就绪。更新过程中不重新入队历史交付，不批量修改 STRM。
 
 PanSou 更新会冻结所拉取的镜像 ID，等待业务空闲，停服复制原数据到本次私有目录，保留原外部卷、私有环境及端口，再重建并等待官方健康检查通过。候选失败时恢复原镜像，保留当前卷和故障副本，不覆盖卷中的新数据。
 
@@ -104,7 +104,7 @@ HTTP 状态投影与 v1/v2 文件协议分开。`current.json` 保持原格式�
 
 ## 自建套件更新（协议 v2）
 
-MediaAuto、大小中继和更新控制器按同一提交组成发布套件。选择其中一个组件会补齐整套更新；PanSou 保留独立的官方镜像自动更新策略。页面显示四个受管组件、自建套件当前及目标版本、交接进度和分项结果。Agent 在自身页面更新，不作为可选更新目标；旧批次中的 Agent 历史仍可显示。仅有可用的新版本时启用一键更新。
+AutoMedia、大小中继和更新控制器按同一提交组成发布套件。选择其中一个组件会补齐整套更新；PanSou 保留独立的官方镜像自动更新策略。页面显示四个受管组件、自建套件当前及目标版本、交接进度和分项结果。Agent 在自身页面更新，不作为可选更新目标；旧批次中的 Agent 历史仍可显示。仅有可用的新版本时启用一键更新。
 
 同一私有 GHCR 仓库增加 `relay-<提交>`、`updater-<提交>` 和 `release-<提交>`，保留正常及暂停镜像。发布目录冻结四个不可变摘要与协议要求，最后更新 `release-latest`；主服务 `latest` 保留旧执行器兼容。NAS 直接拉取已发布镜像，不在升级时构建。发布流程在一次性 GitHub runner 上执行真实 Docker 的进程终止、Docker 重启、恢复和无更新验收；不重启 NAS Docker 服务。
 

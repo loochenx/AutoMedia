@@ -274,7 +274,9 @@ def test_legacy_status_cannot_offer_incomplete_suite_update(tmp_path):
     (service.channel/'status/current.json').write_text(json.dumps(value))
     status = service.status()
     assert status.available
-    assert not next(c for c in status.components if c.id=='mediaauto').canUpdate
+    component = next(c for c in status.components if c.id == 'mediaauto')
+    assert component.name == 'AutoMedia'
+    assert not component.canUpdate
     with pytest.raises(UpdateUnavailable):service.submit('update',['mediaauto'])
 
 

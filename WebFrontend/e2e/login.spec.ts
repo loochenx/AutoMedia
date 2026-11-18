@@ -9,7 +9,7 @@ test("未登录时显示管理端登录页且页面无横向溢出", async ({ pa
     }),
   );
   await page.goto("/library");
-  await expect(page.getByRole("heading", { name: "MediaAuto" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "AutoMedia" })).toBeVisible();
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
   );
