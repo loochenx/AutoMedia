@@ -1,4 +1,4 @@
-"""Create and verify the source payload shipped inside a MediaAuto image.
+"""Create and verify the source payload shipped inside a AutoMedia image.
 
 The archive never contains deployment credentials, data or dependency caches.
 Extraction is deliberately independent of Docker and application initialization.

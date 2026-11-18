@@ -19,7 +19,7 @@ logger = logging.getLogger("strm")
 
 # The link is issued to this agent and then fetched with it; the two sides
 # have to stay identical or 115 rejects the download.
-PROXY_USER_AGENT = "MediaAuto/1.0"
+PROXY_USER_AGENT = "AutoMedia/1.0"
 
 CHUNK_SIZE = 1 << 16
 # Range and If-Range carry the player's seek; every other request header is

@@ -14,7 +14,7 @@ from app.contracts.media import (
 
 
 def public_poster_url(value: Any) -> Optional[str]:
-    """Return a browser-safe poster URL for known MediaAuto image sources."""
+    """Return a browser-safe poster URL for known AutoMedia image sources."""
     if not isinstance(value, str):
         return None
     poster = value.strip()

@@ -13,7 +13,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 
-USER_AGENT = "MediaAuto-Drivemby/1.0"
+USER_AGENT = "AutoMedia-Drivemby/1.0"
 _ID = re.compile(r"[A-Za-z0-9_-]{1,200}\Z")
 
 
@@ -102,7 +102,7 @@ class DrivembyClient:
 
     async def _request(self, path: str, params: dict | None = None, *, login: dict | None = None) -> dict:
         headers = {"Accept": "application/json", "User-Agent": USER_AGENT,
-                   "X-Emby-Authorization": 'MediaBrowser Client="MediaAuto", Device="NAS", DeviceId="mediaauto-drivemby", Version="1"'}
+                   "X-Emby-Authorization": 'MediaBrowser Client="AutoMedia", Device="NAS", DeviceId="mediaauto-drivemby", Version="1"'}
         if login is None:
             if not self.token or not self.user_id:
                 raise DrivembyError("authentication_required")

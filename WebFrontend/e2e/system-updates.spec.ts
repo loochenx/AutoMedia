@@ -91,7 +91,7 @@ test("一键更新排除 Agent 并只提交一次，刷新后继续显示交接�
       available: true, automatic: true, intervalHours: 24,
       suiteVersion: "v4.0.0", targetVersion: "v4.0.1",
       components: [
-        { id: "mediaauto", name: "MediaAuto", currentVersion: "v4.0.0", latestVersion: "v4.0.1", source: "ghcr.io/loochenx/mediaauto@sha256:" + "c".repeat(64), canUpdate: true, updateAvailable: true },
+        { id: "mediaauto", name: "AutoMedia", currentVersion: "v4.0.0", latestVersion: "v4.0.1", source: "ghcr.io/loochenx/mediaauto@sha256:" + "c".repeat(64), canUpdate: true, updateAvailable: true },
         { id: "pansou", name: "PanSou", currentVersion: "Tag latest · 构建 2026-10-08", latestVersion: "Tag latest · 构建 2026-10-10", source: "ghcr.io/fish2018/pansou-web:latest", canUpdate: true, updateAvailable: true },
         { id: "drivemby-agent", name: "Drivemby Agent", currentVersion: "v0.3.5", latestVersion: "v0.3.6", source: "official", canUpdate: true, updateAvailable: true },
         ...["drivemby-size-relay", "update-controller"].map(id => ({ id, name: id, currentVersion: "a".repeat(40), latestVersion: "b".repeat(40), source: "private immutable release", canUpdate: true, updateAvailable: true })),

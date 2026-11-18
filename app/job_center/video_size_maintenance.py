@@ -612,7 +612,7 @@ class VideoSizeMaintenanceJobs:
             relay = {'schema': 1, 'enabled': True, **binding,
                      **{k: report[k] for k in ('observed_at', 'expires_at', 'entries', 'entry_times')}}
             # Construction validates the relay projection without exposing its
-            # plaintext Agent credential to MediaAuto. Relay independently
+            # plaintext Agent credential to AutoMedia. Relay independently
             # validates that credential and files before writing its ACK.
             SizePolicy(relay, Path(root['path']), Path('/unavailable-agent-identity'), AppPaths.STRM_KEY)
             _validate_head_provenance_files(report, job, frozen)

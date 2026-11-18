@@ -146,8 +146,8 @@ export function LoginPage() {
     <main className="login-shell">
       <div className="login-content">
         <header className="login-brand">
-          <div className="brand-mark" aria-hidden="true">M</div>
-          <h1>MediaAuto</h1>
+          <div className="brand-mark" aria-hidden="true">A</div>
+          <h1>AutoMedia</h1>
           <p>登录你的媒体工作台</p>
         </header>
         <form className="login-card" onSubmit={submit}>

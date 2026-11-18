@@ -62,11 +62,15 @@ class SystemUpdates:
             if policy is not None:
                 status.suiteAutomatic = policy.suiteAutomatic
             status.components = [component for component in status.components if component.id in MANAGED_UPDATE_SERVICES]
-            if envelope.protocol == 1:
-                for component in status.components:
-                    if component.id == "mediaauto":
+            for component in status.components:
+                if component.id == "mediaauto":
+                    # Upgrade the display name even when the controller still writes the old name.
+                    component.name = "AutoMedia"
+                    if envelope.protocol == 1:
                         component.canUpdate = False
                         component.reason = "自建套件更新需要初始化新版执行器"
+                if component.reason:
+                    component.reason = redact_sensitive(component.reason)
             status.heartbeatAt = envelope.heartbeatAt
             status.connected = -10 <= age <= 60
             if not status.connected:
@@ -76,9 +80,6 @@ class SystemUpdates:
                 status.run.message = redact_sensitive(status.run.message)
             if status.reason:
                 status.reason = redact_sensitive(status.reason)
-            for component in status.components:
-                if component.reason:
-                    component.reason = redact_sensitive(component.reason)
             if status.available and not (status.run and status.run.phase in ACTIVE_UPDATE_PHASES):
                 try:
                     pending = UpdateRequest.model_validate_json(

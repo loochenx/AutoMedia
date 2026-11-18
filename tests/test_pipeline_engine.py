@@ -1827,7 +1827,7 @@ def test_prewarm_scope_gates_automatic_work_but_never_the_manual_button(tmp_path
     engine.config.resourcePrewarmScope = "missing"
     assert matrix() == [True, False, True]
 
-    # 设置管的是 MediaAuto 自己的行为，不该把人手动点的按钮也一起关掉。
+    # 设置管的是 AutoMedia 自己的行为，不该把人手动点的按钮也一起关掉。
     engine.config.resourcePrewarmScope = "disabled"
     assert matrix() == [False, False, True]
 

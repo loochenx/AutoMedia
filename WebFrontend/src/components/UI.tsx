@@ -88,11 +88,11 @@ export function PageHeader({
   /** 不是「操作」的页头控件，比如一个筛选开关；它不参与折叠。 */
   extra?: ReactNode;
 }) {
-  // The browser tab strip is the only place several open MediaAuto tabs can be
+  // The browser tab strip is the only place several open AutoMedia tabs can be
   // told apart, and every page routes its heading through here -- so this is
   // the one component that has to keep the document title honest.
   useEffect(() => {
-    document.title = `${title} · MediaAuto`;
+    document.title = `${title} · AutoMedia`;
   }, [title]);
 
   return (
@@ -215,7 +215,7 @@ export function Dialog({
         <p>关闭后，本次填写的内容将丢失。</p>
         <div className="button-row dialog-footer">
           <button type="button" onClick={() => setDiscard(false)}>继续编辑</button>
-          <button type="button" className="danger" onClick={() => { reset(); ref.current?.querySelectorAll("form").forEach(form => form.dispatchEvent(new CustomEvent("mediaauto:form-saved", { bubbles: true }))); ref.current?.close(); }}>放弃修改并关闭</button>
+          <button type="button" className="danger" onClick={() => { reset(); ref.current?.querySelectorAll("form").forEach(form => form.dispatchEvent(new CustomEvent("automedia:form-saved", { bubbles: true }))); ref.current?.close(); }}>放弃修改并关闭</button>
         </div>
       </Dialog>}
     </dialog>

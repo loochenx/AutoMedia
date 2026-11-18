@@ -42,7 +42,7 @@ for (const width of [320, 390, 430, 768, 1024, 1440]) {
     await page.screenshot({ path: testInfo.outputPath(`${width}-long-title.png`), fullPage: true });
     await page.route("**/api/v1/auth/session", route => route.fulfill({ contentType: "application/json", body: JSON.stringify({ authenticated: false }) }));
     await page.goto("/dashboard");
-    await expect(page.getByRole("heading", { name: "MediaAuto", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "AutoMedia", exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await page.screenshot({ path: testInfo.outputPath(`${width}-login.png`), fullPage: true });
   });

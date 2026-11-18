@@ -63,7 +63,7 @@ export function useActionFeedback() {
     setFeedback(null);
     try {
       const value = await operation();
-      if (options?.commitDraft) scope?.dispatchEvent(new CustomEvent("mediaauto:form-saved", { bubbles: true }));
+      if (options?.commitDraft) scope?.dispatchEvent(new CustomEvent("automedia:form-saved", { bubbles: true }));
       if (successMessage) {
         setFeedback({
           tone: "success",

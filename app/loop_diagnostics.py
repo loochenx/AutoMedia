@@ -64,7 +64,7 @@ class LoopSampler:
                     del frame
 
         pulse = asyncio.create_task(heartbeat(), name='loop-sample-heartbeat')
-        thread = threading.Thread(target=collect, name='mediaauto-loop-sampler', daemon=True)
+        thread = threading.Thread(target=collect, name='automedia-loop-sampler', daemon=True)
         try:
             thread.start()
             await asyncio.sleep(seconds)

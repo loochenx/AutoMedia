@@ -260,7 +260,7 @@ export async function installMobileFixtures(page: Page): Promise<MobileFixtureSt
     if (path === "/api/v1/temp-import/runs/latest") return json(route, { runId: null });
     if (path === "/api/v1/temp-import/previews/history-1") return json(route, { state: "completed", total: 0, items: [] });
     if (path === "/api/v1/drives/115/risk-status") return json(route, []);
-    if (path === "/api/v1/player-subscriptions") return json(route, { name: "MediaAuto", username: "luochen", enabled: true, allowRemove: false, tokenLifetimeDays: 7 });
+    if (path === "/api/v1/player-subscriptions") return json(route, { name: "AutoMedia", username: "luochen", enabled: true, allowRemove: false, tokenLifetimeDays: 7 });
     if (path === "/api/v1/telegram/index/status") return json(route, { state: "idle", channels: [] });
     if (path.startsWith("/api/v1/telegram/access-codes/") && path.endsWith("/status")) return json(route, { state: "idle", missingOrigins: 0 });
     if (path === "/api/v1/jobs/job:mobile-1") return json(route, { ...trackedJob, events: [], children: [], relatedTasks: [] });

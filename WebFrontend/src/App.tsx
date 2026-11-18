@@ -26,7 +26,7 @@ const AddSubscriptionPage = lazy(() => import("./pages/AddSubscriptionPage").the
 
 export function App() {
   const auth = useAuth();
-  if (auth.loading) return <div className="app-loading">MediaAuto</div>;
+  if (auth.loading) return <div className="app-loading">AutoMedia</div>;
   if (auth.reconnecting && !auth.authenticated) return <UpdateSessionReconnect />;
   if (!auth.authenticated) return <LoginPage />;
   return (

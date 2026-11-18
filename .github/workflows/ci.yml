@@ -86,7 +86,7 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
-          tags: mediaauto:ci
+          tags: automedia:ci
           push: false
           cache-from: type=gha
           cache-to: type=gha,mode=max

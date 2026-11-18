@@ -10,7 +10,7 @@ import { useUnsavedChanges } from "../contexts/DraftContext";
 import type { Drive, Settings, SettingsSaveResult } from "../types";
 import { tmdbHostLabel, tmdbHostOptions } from "../uiLabels";
 
-// 这三档决定的是「MediaAuto 自己会不会去检索」，手动预热按钮不受它约束。
+// 这三档决定的是「AutoMedia 自己会不会去检索」，手动预热按钮不受它约束。
 const prewarmHints: Record<string, string> = {
   subscriptions: "新建订阅或发现缺集时检索。",
   missing: "仅发现新缺集时检索。",
@@ -99,7 +99,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
       async () => {
         const saved = await patch<SettingsSaveResult>("/api/v1/settings", payload);
         acknowledged.current = changes;
-        submittedForm.dispatchEvent(new CustomEvent("mediaauto:form-saved", { bubbles: true }));
+        submittedForm.dispatchEvent(new CustomEvent("automedia:form-saved", { bubbles: true }));
         const refreshed = await settings.refetch();
         if (refreshed.isSuccess && refreshed.data) receiveSettings(refreshed.data);
         return saved;

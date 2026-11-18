@@ -54,7 +54,7 @@ export function useFormDrafts(root: RefObject<HTMLElement | null>, loose = false
     };
     for (const name of ["focusin", "pointerdown", "beforeinput"]) node.addEventListener(name, prepare, true);
     for (const name of ["input", "change"]) node.addEventListener(name, changed, true);
-    node.addEventListener("mediaauto:form-saved", saved);
+    node.addEventListener("automedia:form-saved", saved);
     const observer = new MutationObserver(() => {
       for (const [scope, original] of drafts.current) {
         if (!scope.isConnected || [...original.keys()].every(field => !field.isConnected)) drafts.current.delete(scope);
@@ -68,7 +68,7 @@ export function useFormDrafts(root: RefObject<HTMLElement | null>, loose = false
       observer.disconnect();
       for (const name of ["focusin", "pointerdown", "beforeinput"]) node.removeEventListener(name, prepare, true);
       for (const name of ["input", "change"]) node.removeEventListener(name, changed, true);
-      node.removeEventListener("mediaauto:form-saved", saved);
+      node.removeEventListener("automedia:form-saved", saved);
     };
   }, [root, loose, markSaved]);
   return { dirty, reset };

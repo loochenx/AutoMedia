@@ -1,8 +1,8 @@
-"""A fixed Agent entry point that resolves managed STRMs inside MediaAuto.
+"""A fixed Agent entry point that resolves managed STRMs inside AutoMedia.
 
 The Agent remains the authority for its expiring ``/f`` tokens.  Only a 302
 from that fixed Agent can select a managed STRM; the injected resolver remains
-the authority for MediaAuto's separate STRM signature and 115 behaviour.
+the authority for AutoMedia's separate STRM signature and 115 behaviour.
 """
 
 from collections.abc import AsyncIterator, Awaitable, Callable

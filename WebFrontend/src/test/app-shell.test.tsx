@@ -31,11 +31,11 @@ afterEach(cleanup);
 describe("页面标题", () => {
   it("页头把标题同步到浏览器标签", () => {
     render(<PageHeader title="资源检索" />);
-    expect(document.title).toBe("资源检索 · MediaAuto");
+    expect(document.title).toBe("资源检索 · AutoMedia");
 
     cleanup();
     render(<PageHeader title="计划与维护" />);
-    expect(document.title).toBe("计划与维护 · MediaAuto");
+    expect(document.title).toBe("计划与维护 · AutoMedia");
   });
 });
 

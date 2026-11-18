@@ -157,7 +157,7 @@ def create_router(services: Any) -> APIRouter:
         token = (payload.tgBotToken or CredentialStore.get("telegram.bot.token") or "").strip()
         if not token or not payload.tgChatId.strip(): raise HTTPException(400, "Bot Token 和 Chat ID 不能为空")
         async with httpx.AsyncClient(proxy=payload.httpProxy, timeout=10.0) as client:
-            response = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json={"chat_id": payload.tgChatId.strip(), "text": "MediaAuto 通知测试"})
+            response = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json={"chat_id": payload.tgChatId.strip(), "text": "AutoMedia 通知测试"})
             if response.status_code != 200: raise HTTPException(400, "Telegram 发送失败")
         return {"status": "success", "message": "Telegram 测试消息已发送"}
 

@@ -1,6 +1,6 @@
 """Narrow, manually approved HEAD evidence for missing size metadata.
 
-The first request always targets MediaAuto's loopback ``/redirect`` endpoint,
+The first request always targets AutoMedia's loopback ``/redirect`` endpoint,
 so direct-link creation still runs through the existing account coordinator.
 This module owns no provider client, never reads a response body, and never
 persists URLs, pickcodes, signatures, credentials, or tokens.
@@ -32,7 +32,7 @@ from app.services.strm_video_sizes import (
 MAX_ALLOWLIST_BYTES = 64 * 1024
 MAX_EXCEPTIONS = 4
 HEAD_TIMEOUT_SECONDS = 15.0
-HEAD_USER_AGENT = "MediaAuto-Video-Size-HEAD/1.0"
+HEAD_USER_AGENT = "AutoMedia-Video-Size-HEAD/1.0"
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
 

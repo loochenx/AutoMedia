@@ -296,7 +296,7 @@ class TelegramSourceService:
         api_id, api_hash = self._credentials()
         client = TelegramClient(
             StringSession(self.sessions.load()), api_id, api_hash,
-            device_model="MediaAuto", app_version="3.2",
+            device_model="AutoMedia", app_version="3.2",
             system_version="Python", sequential_updates=True,
             proxy=self._proxy_from_url(AppConfig.load().httpProxy),
             timeout=8, connection_retries=1, retry_delay=1,

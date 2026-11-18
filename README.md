@@ -1,4 +1,4 @@
-# MediaAuto
+# AutoMedia
 
 自托管媒体订阅与资产交付服务：FastAPI、SQLite WAL、React、Docker。
 
@@ -9,8 +9,8 @@ TMDB 订阅 → 库存核对 → 资源匹配 → 115 转存 → 整理与 STRM 
 安装 Python 3.12、Node.js 22、Git 和 Make；Windows 使用 WSL。版本分别记录在 `.python-version`、`.nvmrc`。
 
 ```sh
-git clone https://github.com/loochenx/MediaAuto.git
-cd MediaAuto
+git clone https://github.com/loochenx/MediaAuto.git AutoMedia
+cd AutoMedia
 make setup
 ```
 
@@ -65,6 +65,6 @@ GitHub 同步源码、文档、配置模板、依赖锁文件和开发规范。�
 
 普通提交只运行 CI。正式发版先统一递增 `app/version.py`、`pyproject.toml`、前端包及锁文件中的版本，再更新契约；提交或 PR 标题包含 `[release]`，也兼容 `Release v...` 提交。完整 CI 与镜像恢复验收通过后才更新发布指针。
 
-NAS 沿用五个容器、现有 bridge 和数据卷。MediaAuto、大小中继、更新控制器组成同提交套件，默认由用户在「管理 → 系统更新」手动升级，也可单独开启每日整套自动更新；PanSou 保留独立策略，Agent 使用自身页面的更新和自动更新开关。部署配置使用 `deploy/runtime.env.example`，私有值不提交 Git。NAS 使用纯镜像部署；源码和发布工具随镜像提供，成功升级后按镜像清单清理宿主机未修改的源码，保留配置、数据及更新状态。迁移和残留核对见[系统更新](docs/system-updates.md#纯镜像部署)。
+NAS 沿用五个容器、现有 bridge 和数据卷。AutoMedia、大小中继、更新控制器组成同提交套件，默认由用户在「管理 → 系统更新」手动升级，也可单独开启每日整套自动更新；PanSou 保留独立策略，Agent 使用自身页面的更新和自动更新开关。部署配置使用 `deploy/runtime.env.example`，私有值不提交 Git。NAS 使用纯镜像部署；源码和发布工具随镜像提供，成功升级后按镜像清单清理宿主机未修改的源码，保留配置、数据及更新状态。迁移和残留核对见[系统更新](docs/system-updates.md#纯镜像部署)。
 
 [架构](docs/architecture.md) · [运维](docs/operations.md) · [更新](docs/system-updates.md) · [恢复](docs/nas-release-recovery.md) · [剧集身份计划](docs/episode-identity-implementation.md)
