@@ -17,9 +17,7 @@ from app.contracts.task_status import can_select_task_candidate, task_failure_me
 from app.contracts.api_responses import SubscriptionListItem, SubscriptionDetail
 from app.contracts.episodes import AirState, schedule_state
 from app.services.episode_eligibility import PRE_TRANSFER
-from app.domain import (
-    FINISHED_STATE_VALUES, SETTLED_STATE_VALUES, library_status,
-)
+from app.domain import FINISHED_STATE_VALUES, SETTLED_STATE_VALUES, subscription_includes_episode, subscription_status
 from app.pipeline_store import TransferAlreadySubmittedError
 from app.job_center.store import JobStore
 from app.resource_catalog import ResourceCatalog
@@ -294,7 +292,7 @@ def create_router(services: Any) -> APIRouter:
             item.update({
                 "posterURL": (public_poster_url(subscription.get("poster_path")) or local_poster)
                     if subscription.get("inventory_source") == "filesystem" else subscription_poster(subscription),
-                "status": library_status(
+                "status": subscription_status(
                     subscription["kind"], present, missing,
                     series_status,
                 ),
@@ -314,8 +312,11 @@ def create_router(services: Any) -> APIRouter:
         if not subscription:
             raise HTTPException(404, "订阅不存在")
         tasks = services.api_pipeline.store.list_tasks(subscription_id=subscription_id, limit=500)
-        present = services.library().present_episodes(int(subscription["tmdb_id"])) if subscription["kind"] == "tv" else set()
-        cached = services.library().cached_episodes(int(subscription["tmdb_id"])) if subscription["kind"] == "tv" else []
+        library = services.library()
+        tmdb_id = int(subscription["tmdb_id"])
+        is_series = subscription["kind"] == "tv"
+        present = library.present_episodes(tmdb_id) if is_series else set()
+        cached = library.cached_episodes(tmdb_id) if is_series else []
         # 卡片上只写着 S01E155，可这部剧的资源全按 S03E49 命名——为什么某个包能
         # 对上，界面上一个字都看不出来。整部剧的对照一次读出来（5 行），下面 200
         # 集的循环里跑的是纯算术，不再查库。
@@ -331,9 +332,12 @@ def create_router(services: Any) -> APIRouter:
             ]
 
         by_key: Dict[tuple, Dict[str, Any]] = {}
+        due: set[tuple[int, int]] = set()
         for episode in cached:
             key = (int(episode["season"]), int(episode["episode"]))
             air_state = schedule_state(episode.get("air_date"))
+            if air_state == AirState.DUE and subscription_includes_episode(subscription, key):
+                due.add(key)
             by_key[key] = {
                 "season": key[0], "episode": key[1], "title": episode.get("title"),
                 "aliases": alias_rows(key[0], key[1]),
@@ -372,8 +376,14 @@ def create_router(services: Any) -> APIRouter:
                 else:
                     row.update({"status": task["state"], **fields})
         active = [task for task in tasks if task["state"] not in FINISHED_STATE_VALUES and not task.get("episode_hold_reason")]
+        if is_series:
+            status = subscription_status("tv", len(due & present), len(due - present), library.series_status(tmdb_id))
+        else:
+            movie_present = int(bool(library.media_by_tmdb(tmdb_id, "movie")))
+            status = subscription_status("movie", movie_present, 1 - movie_present)
         return {
             **to_camel(subscription),
+            "status": status,
             "posterURL": subscription_poster(subscription),
             "tasks": to_camel(tasks),
             "episodes": [by_key[key] for key in sorted(by_key)],

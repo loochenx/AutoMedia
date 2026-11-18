@@ -1531,11 +1531,19 @@ def test_subscription_detail_does_not_overlay_waiting_task_on_unknown_or_future_
         response = client.get('/api/v1/subscriptions/' + sub['id'])
         assert response.status_code == 200
         rows = {row['episode']: row for row in response.json()['episodes']}
+        listed = next(item for item in client.get('/api/v1/subscriptions').json() if item['id'] == sub['id'])
+        assert listed['status'] == response.json()['status'] == 'queued'
+        assert listed['missingCount'] == 0
         assert rows[100]['status'] == 'not_aired' and rows[100]['airState'] == 'scheduled'
         assert rows[101]['status'] == rows[102]['status'] == 'air_date_unknown'
         for row in rows.values():
             assert row['pipelineState'] == 'waiting_resource' and row['inventoryState'] == 'missing'
             assert row['taskId'] in ids and not row['aired']
             assert not any(row[key] for key in ('canRetry', 'canResearch', 'canSelectCandidate'))
+        with engine.conn:
+            engine.conn.execute("UPDATE tmdb_episode_cache SET air_date='2020-01-01' WHERE tmdb_id=989123 AND episode=100")
+        listed = next(item for item in client.get('/api/v1/subscriptions').json() if item['id'] == sub['id'])
+        assert listed['status'] == client.get('/api/v1/subscriptions/' + sub['id']).json()['status'] == 'not_in_library'
+        assert listed['missingCount'] == 1
     finally:
         client.__exit__(None, None, None)

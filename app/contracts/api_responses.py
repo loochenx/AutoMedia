@@ -252,8 +252,11 @@ class SubscriptionResponse(TransportModel):
     lastReconciledAt: str | None = None
 
 
+SubscriptionStatus = Literal["queued", "not_in_library", "partial", "complete", "ended", "current_complete"]
+
+
 class SubscriptionListItem(SubscriptionResponse):
-    status: Literal["not_in_library", "partial", "complete", "ended", "current_complete"] | None = None
+    status: SubscriptionStatus | None = None
     taskCount: int
     activeTaskCount: int
     missingCount: int | None = None
@@ -301,6 +304,7 @@ class ResourceRefresh(TransportModel):
 
 
 class SubscriptionDetail(SubscriptionResponse):
+    status: SubscriptionStatus | None = None
     episodes: list[SubscriptionEpisode]
     tasks: list[TaskResponse]
     activeTaskCount: int

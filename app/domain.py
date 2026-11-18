@@ -1046,6 +1046,20 @@ def observed_season_from_files(
     return season, sorted(episodes)
 
 
+def subscription_includes_episode(subscription: dict, key: Tuple[int, int]) -> bool:
+    season = subscription.get("season")
+    return (season is None or season == key[0]) and key[1] >= (subscription.get("start_episode") or 1)
+
+
+def subscription_status(
+    media_kind: str, present_count: int, missing_count: int, airing_status: Optional[str] = None,
+) -> str:
+    if media_kind == "tv" and present_count == missing_count == 0:
+        # No episode in this scope is confirmed due, so there is no gap to classify.
+        return "queued"
+    return library_status(media_kind, present_count, missing_count, airing_status)
+
+
 def library_status(
     media_kind: str,
     present_count: int,

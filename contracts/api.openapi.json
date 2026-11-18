@@ -3160,6 +3160,25 @@
             ],
             "title": "Startepisode"
           },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "queued",
+                  "not_in_library",
+                  "partial",
+                  "complete",
+                  "ended",
+                  "current_complete"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
           "tasks": {
             "items": {
               "$ref": "#/components/schemas/TaskResponse"
@@ -3591,6 +3610,7 @@
             "anyOf": [
               {
                 "enum": [
+                  "queued",
                   "not_in_library",
                   "partial",
                   "complete",
