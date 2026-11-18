@@ -3164,7 +3164,6 @@
             "anyOf": [
               {
                 "enum": [
-                  "queued",
                   "not_in_library",
                   "partial",
                   "complete",
@@ -3610,7 +3609,6 @@
             "anyOf": [
               {
                 "enum": [
-                  "queued",
                   "not_in_library",
                   "partial",
                   "complete",

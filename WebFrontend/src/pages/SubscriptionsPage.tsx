@@ -6,40 +6,14 @@ import { usePosterListReturn } from "../components/posterReturn";
 import { Empty, ErrorState, FilterBar, Loading, PageHeader, SegmentedFilter, Status } from "../components/UI";
 import { useFilters } from "../hooks";
 import type { SubscriptionListItem } from "../types";
-import { subscriptionStatusLabel } from "../uiLabels";
+import { subscriptionStatusLabels } from "../uiLabels";
 import { detailUrl, legacyDetailUrl, listUrl } from "./detailNav";
-import { subscriptionDone } from "./libraryParts";
+import { subscriptionBadge, subscriptionSegment } from "./subscriptionParts";
 
-// 追平了的订阅不用喊。七张卡片都挂一句「追更中」，真正缺集的那张就沉进去了
-// ——所以还在跑的理想态不挂角标，剩下的才挂。
-const quietStatuses = new Set(["current_complete", "in_library"]);
-
-// 一条订阅只落在一档里。「缺集的也算追更中、追更中的也算全部」这种分法筛完还是
-// 原来那一屏，等于没筛，所以按「要不要动手」排出优先级，各归各档。
 const segments: Array<[value: string, label: string]> = [
-  ["", "全部"], ["missing", "缺集"], ["tracking", "追更中"], ["done", "已完成"], ["archived", "已归档"],
+  ["", "全部"], ["missing", subscriptionStatusLabels.missing], ["tracking", subscriptionStatusLabels.tracking],
+  ["done", subscriptionStatusLabels.done], ["archived", subscriptionStatusLabels.archived],
 ];
-
-const missingStatuses = new Set(["partial", "missing", "not_in_library"]);
-
-export function subscriptionSegment(item: SubscriptionListItem): string {
-  if (item.archivedAt) return "archived";
-  if (missingStatuses.has(item.status || "")) return "missing";
-  if (subscriptionDone(item)) return "done";
-  return "tracking";
-}
-
-function subscriptionBadges(item: SubscriptionListItem): Array<{ value: string; label: string }> {
-  if (item.archivedAt) return [{ value: "cancelled", label: subscriptionStatusLabel("archived") }];
-  const status = item.status || "queued";
-  // 完结收齐和电影入库不是「暂时追平」，是这条订阅到此为止了。它跟「追更中」
-  // 是两种未来，卡片上看不出区别的话，就没法知道哪几条还会自己动。
-  if (subscriptionDone(item)) {
-    return [{ value: "subscribed_done", label: subscriptionStatusLabel(status) }];
-  }
-  if (quietStatuses.has(status)) return [];
-  return [{ value: status, label: subscriptionStatusLabel(status) }];
-}
 
 /**
  * 卡片只有 145px 宽，摆不下「第 1 季 · 7 个任务进行中」。季和在跑的任务数是这里
@@ -131,26 +105,27 @@ export function SubscriptionsPage() {
         <>
           {items.length ? (
             <section className="poster-grid" aria-label="订阅列表" ref={wall.grid}>
-              {items.map((item) => (
-                <button
-                  className="poster-card"
-                  key={item.id}
-                  type="button"
-                  data-poster-id={item.id}
-                  onClick={() => wall.open(item.id, detailUrl("/subscriptions", item.id, params))}
-                >
-                  <div className="poster">
-                    <PosterImage src={item.posterURL} title={item.title} variant="card" />
-                    <div className="poster-badges">
-                      {subscriptionBadges(item).map((badge) => (
-                        <Status key={badge.value} value={badge.value} label={badge.label} />
-                      ))}
+              {items.map((item) => {
+                const badge = subscriptionBadge(item);
+                return (
+                  <button
+                    className="poster-card"
+                    key={item.id}
+                    type="button"
+                    data-poster-id={item.id}
+                    onClick={() => wall.open(item.id, detailUrl("/subscriptions", item.id, params))}
+                  >
+                    <div className="poster">
+                      <PosterImage src={item.posterURL} title={item.title} variant="card" />
+                      <div className="poster-badges">
+                        {badge.value !== "running" && <Status {...badge} />}
+                      </div>
                     </div>
-                  </div>
-                  <strong>{item.title}</strong>
-                  <span>{subscriptionSummary(item)}</span>
-                </button>
-              ))}
+                    <strong>{item.title}</strong>
+                    <span>{subscriptionSummary(item)}</span>
+                  </button>
+                );
+              })}
             </section>
           ) : keyword ? (
             <Empty hint="查找新内容请用「添加订阅」。">没有匹配的订阅</Empty>

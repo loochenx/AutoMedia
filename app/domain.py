@@ -1054,9 +1054,12 @@ def subscription_includes_episode(subscription: dict, key: Tuple[int, int]) -> b
 def subscription_status(
     media_kind: str, present_count: int, missing_count: int, airing_status: Optional[str] = None,
 ) -> str:
-    if media_kind == "tv" and present_count == missing_count == 0:
-        # No episode in this scope is confirmed due, so there is no gap to classify.
-        return "queued"
+    if media_kind == "tv":
+        if missing_count > 0:
+            return "partial"
+        if present_count == 0:
+            # 未确认有已播集时，订阅继续追更，且没有依据判定已完成。
+            return "current_complete"
     return library_status(media_kind, present_count, missing_count, airing_status)
 
 

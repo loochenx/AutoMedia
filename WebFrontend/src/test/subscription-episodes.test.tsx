@@ -73,7 +73,7 @@ describe("分集网格", () => {
       ],
     });
     const overview = await screen.findByRole("region", { name: "订阅概况" });
-    expect(within(overview).getByText("等待核对")).toBeInTheDocument();
+    expect(within(overview).getByText("追更中")).toBeInTheDocument();
     expect(within(overview).getAllByText("0 集")).toHaveLength(3);
   });
 

@@ -1517,6 +1517,7 @@ def test_subscription_detail_does_not_overlay_waiting_task_on_unknown_or_future_
     try:
         engine.subscription_repo.add(sub)
         cache = EpisodeCache(engine.conn)
+        cache.record_series_status(989123, "Ended")
         cache.replace_tmdb_episodes(989123, [
             {'season': 1, 'episode': 100, 'air_date': '2099-01-01', 'aired': True},
             {'season': 1, 'episode': 101, 'air_date': None, 'aired': True},
@@ -1532,7 +1533,7 @@ def test_subscription_detail_does_not_overlay_waiting_task_on_unknown_or_future_
         assert response.status_code == 200
         rows = {row['episode']: row for row in response.json()['episodes']}
         listed = next(item for item in client.get('/api/v1/subscriptions').json() if item['id'] == sub['id'])
-        assert listed['status'] == response.json()['status'] == 'queued'
+        assert listed['status'] == response.json()['status'] == 'current_complete'
         assert listed['missingCount'] == 0
         assert rows[100]['status'] == 'not_aired' and rows[100]['airState'] == 'scheduled'
         assert rows[101]['status'] == rows[102]['status'] == 'air_date_unknown'
@@ -1543,7 +1544,7 @@ def test_subscription_detail_does_not_overlay_waiting_task_on_unknown_or_future_
         with engine.conn:
             engine.conn.execute("UPDATE tmdb_episode_cache SET air_date='2020-01-01' WHERE tmdb_id=989123 AND episode=100")
         listed = next(item for item in client.get('/api/v1/subscriptions').json() if item['id'] == sub['id'])
-        assert listed['status'] == client.get('/api/v1/subscriptions/' + sub['id']).json()['status'] == 'not_in_library'
+        assert listed['status'] == client.get('/api/v1/subscriptions/' + sub['id']).json()['status'] == 'partial'
         assert listed['missingCount'] == 1
     finally:
         client.__exit__(None, None, None)

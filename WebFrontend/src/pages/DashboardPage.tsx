@@ -5,7 +5,7 @@ import { api } from "../api";
 import { Empty, ErrorState, Loading, PageHeader, Status } from "../components/UI";
 import type { DashboardResponse, JobSummaryResponse, SubscriptionListItem } from "../types";
 import { dateTimeLabel } from "../uiLabels";
-import { subscriptionSegment } from "./SubscriptionsPage";
+import { subscriptionBadge, subscriptionSegment } from "./subscriptionParts";
 
 type ImportedTask = { id?: string; title?: string; season?: number | null; episode?: number | null; completedAt?: string | null; updatedAt?: string | null; state?: string };
 
@@ -15,15 +15,11 @@ function episodeLabel(task: ImportedTask) {
 }
 
 function subscriptionProgress(item: SubscriptionListItem) {
-  if (item.enabled === false) return { label: "已暂停", value: "warning" };
-  const segment = subscriptionSegment(item);
-  if (segment === "done") return { label: "订阅完成", value: "ok" };
-  if (segment === "missing") {
-    return typeof item.missingCount === "number" && item.missingCount > 0
-      ? { label: `缺 ${item.missingCount} 集`, value: "warning" }
-      : { label: "缺集待核对", value: "warning" };
+  const badge = subscriptionBadge(item);
+  if (badge.value === "partial" && item.kind === "tv" && (item.missingCount ?? 0) > 0) {
+    return { ...badge, label: `缺 ${item.missingCount} 集` };
   }
-  return item.activeTaskCount ? { label: `${item.activeTaskCount} 个任务进行中`, value: "ok" } : { label: "追更中", value: "ok" };
+  return badge;
 }
 
 /** 首页只显示用户下一步会做的事；运行细节留给“管理”。 */
@@ -40,7 +36,10 @@ export function DashboardPage() {
     attention.waitingUser ? { label: `${attention.waitingUser} 个任务等待人工`, to: "/jobs?state=attention" } : null,
   ].filter((item): item is { label: string; to: string } => item !== null);
   const tracked = (subscriptions.data || []).filter((item) => !item.archivedAt).sort((left, right) => {
-    const priority = (item: SubscriptionListItem) => item.enabled === false ? 3 : subscriptionSegment(item) === "missing" ? 0 : item.activeTaskCount ? 1 : 2;
+    const priority = (item: SubscriptionListItem) => {
+      const segment = subscriptionSegment(item);
+      return segment === "paused" ? 3 : segment === "missing" ? 0 : item.activeTaskCount ? 1 : 2;
+    };
     return priority(left) - priority(right);
   }).slice(0, 4);
   const recentImported = (dashboard.data?.recentImported || [])

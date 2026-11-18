@@ -11,6 +11,7 @@ const subscriptions = [
   { id: "sub-3", title: "繁花", kind: "tv", season: 1, status: "ended" },
   { id: "sub-4", title: "旧的那部", kind: "tv", season: 1, status: "ended", archivedAt: "2026-01-01T00:00:00" },
   { id: "sub-5", title: "没有已播集的那部", kind: "tv", season: 3, status: "queued", missingCount: 0 },
+  { id: "sub-6", title: "暂停的那部", kind: "tv", season: 1, status: "partial", enabled: false },
 ];
 
 function response(payload: unknown) {
@@ -89,7 +90,7 @@ describe("订阅列表", () => {
   it("四个档位各归各的，归档单独一档并且只在这一档拉归档数据", async () => {
     const calls = renderPage();
     await screen.findByText("剑来");
-    expect(titles()).toEqual(["剑来", "九重紫", "繁花", "没有已播集的那部"]);
+    expect(titles()).toEqual(["剑来", "九重紫", "繁花", "没有已播集的那部", "暂停的那部"]);
     segment("缺集");
     expect(titles()).toEqual(["剑来"]);
     segment("追更中");
@@ -109,9 +110,11 @@ describe("订阅列表", () => {
       card(title).querySelectorAll(".poster-badges .status"),
       (node) => node.textContent,
     );
-    expect(badges("剑来")).toEqual(["存在缺集"]);
+    expect(badges("剑来")).toEqual(["缺集"]);
     expect(badges("九重紫")).toEqual([]);
-    expect(badges("繁花")).toEqual(["订阅完成"]);
+    expect(badges("没有已播集的那部")).toEqual([]);
+    expect(badges("繁花")).toEqual(["已完成"]);
+    expect(badges("暂停的那部")).toEqual(["已暂停"]);
     segment("已归档");
     await screen.findByText("旧的那部");
     expect(badges("旧的那部")).toEqual(["已归档"]);
