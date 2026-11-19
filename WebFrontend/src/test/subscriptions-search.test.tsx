@@ -12,7 +12,7 @@ const subscriptions: SubscriptionFixture[] = [
   { id: "sub-1", title: "剑来", kind: "tv", season: 1, status: "missing", activeTaskCount: 2 },
   { id: "sub-2", title: "九重紫", originalTitle: "Blossoms in Adversity", kind: "tv", season: 1, status: "current_complete" },
   { id: "sub-3", title: "繁花", kind: "tv", season: 1, status: "ended" },
-  { id: "sub-4", title: "旧的那部", kind: "tv", season: 1, status: "ended", archivedAt: "2026-01-01T00:00:00" },
+  { id: "sub-4", title: "旧的那部", kind: "tv", season: 1, status: "partial", archivedAt: "2026-01-01T00:00:00" },
   { id: "sub-5", title: "没有已播集的那部", kind: "tv", season: 3, status: "queued", missingCount: 0 },
   { id: "sub-6", title: "暂停的那部", kind: "tv", season: 1, status: "partial", enabled: false },
 ];
@@ -59,6 +59,10 @@ function renderPage(initialEntry = "/subscriptions", items = subscriptions) {
 const type = (keyword: string) =>
   fireEvent.change(screen.getByPlaceholderText("筛选我的订阅"), { target: { value: keyword } });
 const segment = (label: string) => fireEvent.click(screen.getByRole("button", { name: label }));
+const openArchive = () => {
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "已归档" }));
+};
 const titles = () => Array.from(document.querySelectorAll(".poster-card strong"), (node) => node.textContent);
 const card = (title: string) => screen.getByText(title).closest(".poster-card")!;
 const path = () => screen.getByRole("status").textContent;
@@ -74,7 +78,7 @@ describe("订阅列表", () => {
     expect(calls.filter((url) => url.includes("/discovery/search"))).toHaveLength(0);
   });
 
-  it("页头始终提供添加订阅入口，并带上当前关键词", async () => {
+  it("添加订阅入口带上当前关键词", async () => {
     renderPage();
     await screen.findByText("剑来");
     type("九门");
@@ -90,10 +94,12 @@ describe("订阅列表", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("四个档位各归各的，归档单独一档并且只在这一档拉归档数据", async () => {
+  it("主筛选只显示四项，在更多里打开归档并返回订阅", async () => {
     const calls = renderPage();
     await screen.findByText("剑来");
     expect(titles()).toEqual(["剑来", "九重紫", "繁花", "没有已播集的那部", "暂停的那部"]);
+    const filters = within(screen.getByRole("group", { name: "订阅状态" }));
+    expect(filters.getAllByRole("button").map(button => button.textContent)).toEqual(["全部", "追更中", "缺集", "已完成"]);
     segment("缺集");
     expect(titles()).toEqual(["剑来"]);
     segment("追更中");
@@ -101,9 +107,15 @@ describe("订阅列表", () => {
     segment("已完成");
     expect(titles()).toEqual(["繁花"]);
     expect(calls.filter((url) => url.includes("includeArchived"))).toHaveLength(0);
-    segment("已归档");
+    openArchive();
+    expect(screen.getByRole("heading", { name: "已归档" })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "订阅状态" })).toBeNull();
     expect(await screen.findByText("旧的那部")).toBeInTheDocument();
     expect(titles()).toEqual(["旧的那部"]);
+    fireEvent.click(screen.getByRole("link", { name: "返回订阅" }));
+    expect(await screen.findByRole("heading", { name: "订阅" })).toBeInTheDocument();
+    expect(titles()).toContain("繁花");
+    expect(titles()).not.toContain("旧的那部");
   });
 
   it("追更正常态不挂角标，缺集、归档和完成态显示明确角标", async () => {
@@ -118,7 +130,7 @@ describe("订阅列表", () => {
     expect(badges("没有已播集的那部")).toEqual([]);
     expect(badges("繁花")).toEqual(["已完成"]);
     expect(badges("暂停的那部")).toEqual(["已暂停"]);
-    segment("已归档");
+    openArchive();
     await screen.findByText("旧的那部");
     expect(badges("旧的那部")).toEqual(["已归档"]);
   });

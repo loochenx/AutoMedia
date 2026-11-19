@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
+import { Archive } from "lucide-react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { PosterImage } from "../components/PosterImage";
 import { usePosterListReturn } from "../components/posterReturn";
-import { Empty, ErrorState, FilterBar, Loading, PageHeader, SegmentedFilter, Status } from "../components/UI";
+import { DetailBackLink, Empty, ErrorState, FilterBar, Loading, PageHeader, SegmentedFilter, Status } from "../components/UI";
 import { useFilters } from "../hooks";
 import type { SubscriptionListItem } from "../types";
 import { subscriptionStatusLabels } from "../uiLabels";
@@ -11,8 +12,8 @@ import { detailUrl, legacyDetailUrl, listUrl } from "./detailNav";
 import { subscriptionPresentation, subscriptionSegment } from "./subscriptionParts";
 
 const segments: Array<[value: string, label: string]> = [
-  ["", "全部"], ["missing", subscriptionStatusLabels.missing], ["tracking", subscriptionStatusLabels.tracking],
-  ["done", subscriptionStatusLabels.done], ["archived", subscriptionStatusLabels.archived],
+  ["", "全部"], ["tracking", subscriptionStatusLabels.tracking], ["missing", subscriptionStatusLabels.missing],
+  ["done", subscriptionStatusLabels.done],
 ];
 
 /**
@@ -77,30 +78,40 @@ export function SubscriptionsPage() {
   if (legacyId) return <Navigate replace to={legacyDetailUrl("/subscriptions", params)} />;
   if (discover) return <Navigate replace to={addSubscriptionUrl(params)} />;
 
+  const activeParams = new URLSearchParams(params);
+  activeParams.delete("status");
+
   return (
     <>
+      {archived && <DetailBackLink to={listUrl("/subscriptions", activeParams)}>返回订阅</DetailBackLink>}
       <PageHeader
-        title="订阅"
-        actions={[{
+        title={archived ? subscriptionStatusLabels.archived : "订阅"}
+        actions={archived ? [] : [{
           key: "add-subscription",
           label: "添加订阅",
           primary: true,
           onSelect: () => navigate(addSubscriptionUrl(params)),
+        }, {
+          key: "view-archive",
+          label: subscriptionStatusLabels.archived,
+          icon: <Archive size={16} />,
+          overflow: true,
+          onSelect: () => update("status", "archived"),
         }]}
       />
       <FilterBar
         search={{
           value: filters.q,
-          placeholder: "筛选我的订阅",
+          placeholder: archived ? "筛选归档订阅" : "筛选我的订阅",
           onChange: (value) => update("q", value),
         }}
       >
-        <SegmentedFilter
+        {!archived && <SegmentedFilter
           label="订阅状态"
           value={filters.status}
           options={segments}
           onChange={(value) => update("status", value)}
-        />
+        />}
       </FilterBar>
       {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : (
         <>
@@ -128,6 +139,8 @@ export function SubscriptionsPage() {
                 );
               })}
             </section>
+          ) : archived ? (
+            <Empty>{keyword ? "没有匹配的订阅" : "暂无归档订阅"}</Empty>
           ) : keyword ? (
             <Empty hint="查找新内容请用「添加订阅」。">没有匹配的订阅</Empty>
           ) : (
