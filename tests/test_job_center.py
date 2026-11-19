@@ -2662,6 +2662,46 @@ def test_a_receive_still_in_flight_keeps_its_files(tmp_path):
     connection.close()
 
 
+@pytest.mark.parametrize("receive_state,failure_code", [
+    ("completed", "file_not_matched"),
+    ("failed", "transfer_timeout"),
+])
+def test_temp_cleanup_preserves_recovery_evidence(tmp_path, receive_state, failure_code):
+    connection = database(tmp_path)
+    folder = "/MediaTemp/九门 (2026)"
+    incoming = folder + "/九门.2026.S01E01.第1集.720p.mp4"
+    unused = "/MediaTemp/空目录"
+    entries = [_cloud(incoming, size=50)] if receive_state == "completed" else []
+    media_root, tree, task_id = _nine_gates_library(
+        tmp_path, connection,
+        {
+            "/MediaTemp": [_cloud(folder, directory=True), _cloud(unused, directory=True)],
+            folder: entries,
+        },
+        library_file={"name": "九门.2026.S01E01.第1集.1080p.mp4", "size": 100},
+    )
+    store = PipelineStore(connection)
+    transfer = store.find_or_create_transfer(task_id, "https://115.com/s/pack", "drive-a", folder)
+    store.update_transfer(
+        transfer["id"], state=receive_state,
+        discovered_files=[{"id": incoming, "name": entries[0].name}] if entries else [],
+    )
+    store.set_fields(
+        task_id, state="failed", failure_stage="transfer", failure_code=failure_code,
+        cloud_path=None, cloud_file_id=None,
+    )
+    drive = _TempDrive(tree)
+    center = _cleanup_center(connection, drive, media_root=media_root)
+    _run_temp_organize(center)
+    assert drive.deleted == [unused]
+    assert not drive.moved
+
+    store.set_fields(task_id, state="cancelled")
+    _run_temp_organize(center)
+    assert folder in drive.deleted
+    connection.close()
+
+
 def test_the_run_stops_at_the_write_budget_and_says_so(tmp_path):
     """115 的写限速摆在那里，一轮做不完就停下说清楚，下一轮接着来。"""
 

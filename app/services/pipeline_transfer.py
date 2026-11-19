@@ -66,7 +66,7 @@ TRANSFER_STABILITY_POLL_SECONDS = 30
 
 def schedule_invalid_share_retry(store: PipelineStore, task: Dict[str, Any], detail: str) -> None:
     current = store.get_task(task["id"])
-    if current["state"] == TaskState.TRANSFERRING.value:
+    if current.get("delivery_reservation_id") or current["state"] == TaskState.TRANSFERRING.value:
         transfer = store.get_transfer(current["transfer_job_id"])
         if transfer["state"] != "failed":
             raise ValueError("转存结果尚未确定，无法换源")
@@ -637,7 +637,8 @@ class TransferStage:
                     task["id"],
                     "transfer",
                     "access_code_invalid",
-                    "该来源访问码无效，已禁用此来源，请核对后重试",
+                    "该来源访问码无效，已禁用此来源"
+                    if candidate.get("origin_id") else "访问码无效，请核对后重试",
                     True,
                     TaskState.PENDING_SEARCH,
                 )

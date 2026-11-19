@@ -784,7 +784,8 @@ class PipelineEngine:
         from app.services.episode_eligibility import EpisodeEligibility
         if not EpisodeEligibility(self.conn).allow(self.store.get_task(task["id"]), owned=True):
             return
-        return await self.transfer._submit_transfer(task)
+        await self.transfer._submit_transfer(task)
+        self.search.requeue_after_rejected_transfer(self.store.get_task(task["id"]))
 
     async def _confirm_transfer(self, task: Dict[str, Any]) -> None:
         return await self.transfer._confirm_transfer(task)

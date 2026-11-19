@@ -5,13 +5,16 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
-from app.domain import TaskState, resource_url_hash
-from app.pipeline_store import PipelineStore, parse_iso, utcnow
+from app.application.delivery_reservation import DeliveryReservationError, DeliveryReservationService
+from app.domain import TaskState, resource_access_code, resource_share_hash, resource_url_hash
+from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
+from app.pipeline_store_common import SHARED_NOT_RECEIVABLE_WINDOW
 from app.resource_catalog import ResourceCatalog
 
 
 NO_LOCAL_RESOURCE = "资源库暂无已结构化且覆盖目标季集的资源；可在订阅详情预热或在资源库完成分类"
 Task = dict[str, Any]
+MAX_AUTOMATIC_TRANSFER_ATTEMPTS = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,8 +32,111 @@ class SearchStage:
         self.store = dependencies.store
         self.resources = dependencies.resources
 
+    def requeue_after_rejected_transfer(self, task: Task) -> None:
+        if (
+            task["state"] != TaskState.FAILED.value
+            or task.get("failure_stage") != "transfer"
+            or not task.get("retryable")
+            or task.get("forced_candidate_id")
+            or task.get("delivery_hold_reason")
+            or task.get("episode_hold_reason")
+            or not task.get("transfer_job_id")
+            or not task.get("delivery_reservation_id")
+            or not DeliveryReservationService.can_rotate_failure_code(task.get("failure_code"))
+        ):
+            return
+        transfer = self.store.get_transfer(task["transfer_job_id"])
+        if transfer.get("selected_file_ids") or (
+            task["failure_code"] == "share_receive_rejected"
+            and not self.store.known_invalid_resource(transfer["url"])
+        ):
+            return
+        subscription = self.dependencies.subscription(task["subscription_id"])
+        if not subscription.get("enabled") or subscription.get("archived_at"):
+            return
+        candidates, _ = self.candidates_and_dead_links(task, subscription, classify=False)
+        candidates = self._without_rejected_shares(candidates, task["transfer_job_id"])
+        if not any(not candidate.get("auto_excluded") for candidate in candidates):
+            return
+        conn = self.store.conn
+        reservations = DeliveryReservationService(conn)
+        try:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                current = self.store.get_task(task["id"])
+                if current["updated_at"] != task["updated_at"]:
+                    return
+                reservation = reservations.get(task["delivery_reservation_id"])
+                if (
+                    reservation.phase != "failed"
+                    or reservation.owner_task_id != task["id"]
+                    or reservation.attempt_generation >= MAX_AUTOMATIC_TRANSFER_ATTEMPTS
+                ):
+                    return
+                other_claim = conn.execute(
+                    """SELECT 1 FROM delivery_reservation_claim
+                       WHERE reservation_id=? AND state='active' AND task_id<>? LIMIT 1""",
+                    (reservation.id, task["id"]),
+                ).fetchone()
+                if other_claim:
+                    return
+                reservations.prepare_confirmed_no_effect_retry(task["id"], commit=False)
+                conn.execute(
+                    "UPDATE resource_candidate SET selected=0 WHERE task_id=? AND selected=1",
+                    (task["id"],),
+                )
+                self.store.transition(
+                    task["id"], TaskState.PENDING_SEARCH, "transfer",
+                    "原转存已确认未生效，正在尝试其他来源",
+                    {"selected_candidate_id": None, "forced_candidate_id": None},
+                    utcnow(), commit=False,
+                )
+        except DeliveryReservationError:
+            # A failed response with evidence of an earlier write stays on its recovery path.
+            return
+
+    def _without_rejected_shares(self, ranked: list[Task], transfer_id: str) -> list[Task]:
+        # Access codes identify a credential, not a share. A corrected code
+        # remains eligible; a provider refusal applies to the share on this drive and target.
+        rows = self.store.conn.execute(
+            """SELECT failed.share_hash, failed.url, failed.failure_code
+               FROM transfer_job prior JOIN transfer_job failed
+                 ON failed.drive_id=prior.drive_id AND failed.target_dir=prior.target_dir
+               WHERE prior.id=? AND failed.transfer_type='share' AND failed.state='failed'
+                 AND (failed.failure_code='access_code_invalid' OR (
+                      failed.updated_at>=? AND (
+                          failed.failure_code IN ('share_invalid','share_expired','share_cancelled')
+                          OR (failed.failure_code='share_not_receivable' AND failed.provider_code='4100018')
+                      )
+                 ))
+                 AND NOT EXISTS (
+                    SELECT 1 FROM transfer_job recovered
+                    WHERE recovered.drive_id=failed.drive_id
+                      AND recovered.transfer_type='share'
+                      AND recovered.target_dir=failed.target_dir
+                      AND COALESCE(recovered.share_hash,recovered.url_hash)=COALESCE(failed.share_hash,failed.url_hash)
+                      AND recovered.state='completed' AND recovered.updated_at>failed.updated_at
+                      AND (failed.failure_code<>'access_code_invalid' OR recovered.url_hash=failed.url_hash)
+                 )""",
+            (transfer_id, iso(utcnow() - SHARED_NOT_RECEIVABLE_WINDOW)),
+        )
+        rejected_shares, rejected_codes = set(), set()
+        for row in rows:
+            share = row["share_hash"] or resource_share_hash(row["url"])
+            if row["failure_code"] == "access_code_invalid":
+                rejected_codes.add((share, resource_access_code(row["url"])))
+            else:
+                rejected_shares.add(share)
+        return [
+            item for item in ranked
+            if item.get("transfer_type") != "share" or (
+                item["share_hash"] not in rejected_shares
+                and (item["share_hash"], resource_access_code(item["health_url"])) not in rejected_codes
+            )
+        ]
+
     def candidates_and_dead_links(
-        self, task: Task, subscription: Task, *, classify: bool = True
+        self, task: Task, subscription: Task, *, classify: bool = True,
     ) -> tuple[list[Task], list[Task]]:
         if classify:
             self.resources.classify_for_subscription(subscription)
@@ -111,6 +217,8 @@ class SearchStage:
         # Guessed seasons are checked at the transfer boundary by reading files.
         # This stage ranks local facts; it never starts a provider search.
         ranked, dead_links = self.candidates_and_dead_links(task, subscription)
+        if task.get("transfer_job_id") and not task.get("retry_transfer_id"):
+            ranked = self._without_rejected_shares(ranked, task["transfer_job_id"])
         candidates = self.store.replace_candidates(task["id"], ranked)
         if not candidates:
             if dead_links:

@@ -17,9 +17,11 @@ if TYPE_CHECKING:
 from dataclasses import dataclass
 from copy import deepcopy
 import asyncio
+import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+from app.application.delivery_reservation import TRANSFER_RECONCILIATION_CODES
 from app.domain import (
     SETTLED_STATE_SQL,
     CandidateMatcher,
@@ -82,32 +84,67 @@ class TempOrganizeJobs:
     def __init__(self, dependencies: TempOrganizeJobsDependencies):
         self.dependencies = dependencies
 
-    def temp_reserved(self) -> Tuple[List[str], Set[str]]:
-        """临时目录里还有人要的东西：正在收的目录，和还没落地的任务的文件。
-
-        这两条是整个作业唯一的「别碰」名单。一次转存还没完成时，它收进来的文件
-        随时可能被 ``_snapshot_temp`` 认领；一个还没走完的任务指着的文件就是它
-        下一步要整理的那个。两者都还有主，不该被当成遗留物。
-        """
-
-        directories = [
-            str(row["target_dir"]).rstrip("/")
-            for row in self.dependencies.conn.execute(
-                """SELECT DISTINCT target_dir FROM transfer_job
-                   WHERE state NOT IN ('completed', 'failed', 'cancelled')"""
-            ).fetchall()
-            if str(row["target_dir"] or "").strip()
-        ]
+    def temp_reserved(self, drive_id: str) -> Tuple[Set[str], Set[str]]:
+        """Keep incoming transfers, their recovery evidence and claimed files."""
+        conn = self.dependencies.conn
+        codes = tuple(sorted(TRANSFER_RECONCILIATION_CODES))
+        marks = ",".join("?" for _ in codes)
+        transfers = conn.execute(
+            f"""SELECT transfer.state, transfer.target_dir, transfer.discovered_files_json,
+                       transfer.submit_result_json
+                FROM transfer_job transfer
+                WHERE transfer.drive_id=? AND (
+                    transfer.state NOT IN ('completed','failed','cancelled') OR EXISTS (
+                        SELECT 1 FROM transfer_job_task link
+                        JOIN pipeline_task task ON task.id=link.task_id
+                        WHERE link.transfer_job_id=transfer.id
+                          AND task.transfer_job_id=transfer.id AND (
+                            (transfer.state='failed' AND task.state NOT IN {SETTLED_STATE_SQL}
+                             AND (transfer.failure_code IN ({marks}) OR task.failure_code IN ({marks})))
+                            OR
+                            (transfer.state='completed' AND (
+                                (task.state='failed' AND task.failure_code='file_not_matched')
+                                OR task.state IN ('pending_search','searching','waiting_resource',
+                                                  'awaiting_selection','pending_transfer','transferring')
+                            ))
+                          )
+                    )
+                )""",
+            (drive_id, *codes, *codes),
+        )
+        directories = set()
         file_ids = {
             str(row["cloud_file_id"])
-            for row in self.dependencies.conn.execute(
+            for row in conn.execute(
                 f"""SELECT DISTINCT cloud_file_id FROM pipeline_task
                     WHERE cloud_file_id IS NOT NULL
-                      AND state NOT IN {SETTLED_STATE_SQL}"""
-            ).fetchall()
+                      AND (cloud_drive_id=? OR cloud_drive_id IS NULL)
+                      AND state NOT IN {SETTLED_STATE_SQL}""",
+                (drive_id,),
+            )
             if row["cloud_file_id"]
         }
+        for transfer in transfers:
+            directory = str(transfer["target_dir"] or "").rstrip("/")
+            if transfer["state"] == "completed" and not _json(transfer["submit_result_json"]).get("snapshotTruncated"):
+                try:
+                    files = json.loads(transfer["discovered_files_json"] or "[]")
+                except (TypeError, ValueError):
+                    files = []
+                discovered_ids = {
+                    str(file["id"]) for file in files
+                    if isinstance(file, dict) and file.get("id")
+                } if isinstance(files, list) else set()
+                if discovered_ids:
+                    file_ids.update(discovered_ids)
+                    continue
+            if directory:
+                directories.add(directory)
         return directories, file_ids
+
+    @staticmethod
+    def _reserved_path(path: str, directories: Set[str]) -> bool:
+        return path in directories or any(path.startswith(directory + "/") for directory in directories)
 
     def temp_claim(
         self, name: str, subscriptions: Sequence[Dict[str, Any]]
@@ -243,7 +280,7 @@ class TempOrganizeJobs:
             excluded_roots={root + "/人工入库"},
         )
 
-        reserved_dirs, reserved_ids = self.temp_reserved()
+        reserved_dirs, reserved_ids = self.temp_reserved(drive["id"])
         subscriptions = [
             dict(item) for item in self.dependencies.subscriptions.fetch_all(True)
         ]
@@ -270,9 +307,7 @@ class TempOrganizeJobs:
                 budget_reached = True
                 break
             path = str(entry.path)
-            if entry.id in reserved_ids or any(
-                path.startswith(directory + "/") for directory in reserved_dirs
-            ):
+            if str(entry.id) in reserved_ids or self._reserved_path(path, reserved_dirs):
                 tally["reserved"] += 1
                 continue
             suffix = Path(entry.name).suffix.lower()
@@ -411,7 +446,7 @@ class TempOrganizeJobs:
         # 报一个「将删除 0 个空文件夹」比不报更容易让人误会。
         swept = 0
         if not preview:
-            swept, sweep_errors = await self.temp_sweep(job, client, root, root_id)
+            swept, sweep_errors = await self.temp_sweep(job, client, root, root_id, drive["id"])
             errors += sweep_errors
 
         # ---- 报告 ----
@@ -559,7 +594,7 @@ class TempOrganizeJobs:
         }
 
     async def temp_sweep(
-        self, job: Dict[str, Any], client: Any, root: str, root_id: str
+        self, job: Dict[str, Any], client: Any, root: str, root_id: str, drive_id: str
     ) -> Tuple[int, int]:
         """Drop the 115 temp directories that 整理 emptied out.
 
@@ -579,11 +614,14 @@ class TempOrganizeJobs:
 
         removed: List[str] = []
         state = {"kept": 0, "errors": 0, "visited": 0}
+        reserved_dirs, _ = self.temp_reserved(drive_id)
 
         async def sweep(path: str, dir_id: str, depth: int) -> bool:
             """Whether ``path`` holds nothing once its children are handled."""
 
             self.dependencies.checkpoint(job["id"])
+            if self._reserved_path(path, reserved_dirs):
+                return False
             state["visited"] += 1
             if state["visited"] > self.dependencies.temp_cleanup_max_directories:
                 return False
@@ -614,7 +652,7 @@ class TempOrganizeJobs:
                     logger.exception("Cleaning 115 temp directory %s failed", item.path)
                     state["errors"] += 1
                     empty = False
-            return empty
+            return empty and not any(directory.startswith(path + "/") for directory in reserved_dirs)
 
         # The root itself is configuration, not leftovers -- it stays whatever
         # it holds.  A listing failure here fails the job: a sweep that cannot

@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from typing import Iterator
@@ -39,7 +39,7 @@ _CONFIRMED_NO_EFFECT_FAILURES = {
     "share_expired": None,
     "share_cancelled": None,
 }
-_MANUAL_RECONCILIATION_FAILURES = frozenset({
+TRANSFER_RECONCILIATION_CODES = frozenset({
     "share_unavailable_uncertain",
     "offline_unconfirmed",
     "provider_unconfirmed",
@@ -124,7 +124,7 @@ class DeliveryReservationService:
             task.get("delivery_reservation_id")
             and task.get("failure_stage") == "transfer"
             and str(task.get("failure_code") or "")
-            in _MANUAL_RECONCILIATION_FAILURES
+            in TRANSFER_RECONCILIATION_CODES
         )
 
     @staticmethod
@@ -805,11 +805,13 @@ class DeliveryReservationService:
         return self._decision(reservation, task_id)
 
     def prepare_confirmed_no_effect_retry(
-        self, task_id: str, *, now: datetime | None = None,
+        self, task_id: str, *, now: datetime | None = None, commit: bool = True,
     ) -> ReservationDecision:
         """Rotate a consumed permit only after an explicit, proven rejection."""
         stamp = _stamp(now)
-        with _transaction(self.conn):
+        if not commit and not self.conn.in_transaction:
+            raise RuntimeError("delivery_reservation_requires_transaction")
+        with _transaction(self.conn) if commit else nullcontext():
             task, reservation, claim = self._task_reservation_claim(task_id)
             if (
                 task["state"] != "failed" or not bool(task.get("retryable"))
