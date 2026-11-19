@@ -450,4 +450,6 @@ export const subscriptionStatusLabels = {
   done: "已完成",
   archived: "已归档",
   paused: "已暂停",
+  unreleased: "未上映",
+  awaitingImport: "待入库",
 };

@@ -130,7 +130,7 @@ describe("订阅列表", () => {
     expect(path()).toBe("/subscriptions/sub-1");
   });
 
-  it("电影留在全部，待上映时用日期代替未入库和任务数", async () => {
+  it("电影显示未上映或待入库，未上映时附上映日期", async () => {
     const movies: SubscriptionFixture[] = [
       { id: "m-1", title: "待上映电影", kind: "movie", status: "not_in_library", releaseDate: "2099-12-15", activeTaskCount: 1 },
       { id: "m-2", title: "已上映电影", kind: "movie", status: "not_in_library", releaseDate: "2020-01-01" },
@@ -139,10 +139,11 @@ describe("订阅列表", () => {
     renderPage("/subscriptions", [...subscriptions, ...movies]);
     await screen.findByText("待上映电影");
     const upcoming = within(card("待上映电影") as HTMLElement);
-    expect(upcoming.getByText("电影 · 2099年12月15日上映")).toBeInTheDocument();
-    expect(upcoming.queryByText("未入库")).toBeNull();
+    expect(upcoming.getByText("电影 · 2099年12月15日")).toBeInTheDocument();
+    expect(upcoming.getByText("未上映")).toBeInTheDocument();
+    expect(upcoming.queryByText("待入库")).toBeNull();
     expect(upcoming.queryByText("1 个任务")).toBeNull();
-    expect(within(card("已上映电影") as HTMLElement).getByText("未入库")).toBeInTheDocument();
+    expect(within(card("已上映电影") as HTMLElement).getByText("待入库")).toBeInTheDocument();
     segment("缺集");
     expect(titles()).toEqual(["剑来"]);
     segment("追更中");

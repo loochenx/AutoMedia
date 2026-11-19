@@ -25,7 +25,7 @@ function upcomingMovieRelease(item: Subscription) {
   const now = new Date();
   if (!Number.isFinite(release.getTime()) || release.getDate() !== Number(date.slice(8)) || release <= now) return null;
   const year = release.getFullYear() === now.getFullYear() ? "" : `${release.getFullYear()}年`;
-  return `${year}${release.getMonth() + 1}月${release.getDate()}日上映`;
+  return `${year}${release.getMonth() + 1}月${release.getDate()}日`;
 }
 
 export function subscriptionPresentation(item: Subscription) {
@@ -34,6 +34,7 @@ export function subscriptionPresentation(item: Subscription) {
   return {
     upcomingRelease,
     badge: state ? { value: badgeValues[state], label: subscriptionStatusLabels[state] }
-      : !upcomingRelease && item.status === "not_in_library" ? { value: "partial", label: "未入库" } : null,
+      : upcomingRelease ? { value: "unreleased", label: subscriptionStatusLabels.unreleased }
+      : item.status === "not_in_library" ? { value: "partial", label: subscriptionStatusLabels.awaitingImport } : null,
   };
 }
