@@ -73,8 +73,18 @@ describe("分集网格", () => {
       ],
     });
     const overview = await screen.findByRole("region", { name: "订阅概况" });
-    expect(within(overview).getByText("等待核对")).toBeInTheDocument();
+    expect(within(overview).getByText("追更中")).toBeInTheDocument();
     expect(within(overview).getAllByText("0 集")).toHaveLength(3);
+  });
+
+  it("未上映电影的概况显示状态与上映日期", async () => {
+    renderPage("/subscriptions/sub-1", {
+      ...detail, kind: "movie", status: "not_in_library", releaseDate: "2099-12-15", episodes: [],
+    });
+    const overview = within(await screen.findByRole("region", { name: "订阅概况" }));
+    expect(overview.getByText("2099年12月15日")).toBeInTheDocument();
+    expect(overview.getByText("未上映")).toBeInTheDocument();
+    expect(overview.queryByText("待入库")).toBeNull();
   });
 
   // 排查「E275 到 E284 为什么失败」应该是一次点击，不是从头滚十五屏。

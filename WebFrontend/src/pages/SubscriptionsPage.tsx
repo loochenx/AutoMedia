@@ -1,51 +1,27 @@
 import { useQuery } from "@tanstack/react-query";
+import { Archive } from "lucide-react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { PosterImage } from "../components/PosterImage";
 import { usePosterListReturn } from "../components/posterReturn";
-import { Empty, ErrorState, FilterBar, Loading, PageHeader, SegmentedFilter, Status } from "../components/UI";
+import { DetailBackLink, Empty, ErrorState, FilterBar, Loading, PageHeader, SegmentedFilter, Status } from "../components/UI";
 import { useFilters } from "../hooks";
 import type { SubscriptionListItem } from "../types";
-import { subscriptionStatusLabel } from "../uiLabels";
+import { subscriptionStatusLabels } from "../uiLabels";
 import { detailUrl, legacyDetailUrl, listUrl } from "./detailNav";
-import { subscriptionDone } from "./libraryParts";
+import { subscriptionPresentation, subscriptionSegment } from "./subscriptionParts";
 
-// 追平了的订阅不用喊。七张卡片都挂一句「追更中」，真正缺集的那张就沉进去了
-// ——所以还在跑的理想态不挂角标，剩下的才挂。
-const quietStatuses = new Set(["current_complete", "in_library"]);
-
-// 一条订阅只落在一档里。「缺集的也算追更中、追更中的也算全部」这种分法筛完还是
-// 原来那一屏，等于没筛，所以按「要不要动手」排出优先级，各归各档。
 const segments: Array<[value: string, label: string]> = [
-  ["", "全部"], ["missing", "缺集"], ["tracking", "追更中"], ["done", "已完成"], ["archived", "已归档"],
+  ["", "全部"], ["tracking", subscriptionStatusLabels.tracking], ["missing", subscriptionStatusLabels.missing],
+  ["done", subscriptionStatusLabels.done],
 ];
-
-const missingStatuses = new Set(["partial", "missing", "not_in_library"]);
-
-export function subscriptionSegment(item: SubscriptionListItem): string {
-  if (item.archivedAt) return "archived";
-  if (missingStatuses.has(item.status || "")) return "missing";
-  if (subscriptionDone(item)) return "done";
-  return "tracking";
-}
-
-function subscriptionBadges(item: SubscriptionListItem): Array<{ value: string; label: string }> {
-  if (item.archivedAt) return [{ value: "cancelled", label: subscriptionStatusLabel("archived") }];
-  const status = item.status || "queued";
-  // 完结收齐和电影入库不是「暂时追平」，是这条订阅到此为止了。它跟「追更中」
-  // 是两种未来，卡片上看不出区别的话，就没法知道哪几条还会自己动。
-  if (subscriptionDone(item)) {
-    return [{ value: "subscribed_done", label: subscriptionStatusLabel(status) }];
-  }
-  if (quietStatuses.has(status)) return [];
-  return [{ value: status, label: subscriptionStatusLabel(status) }];
-}
 
 /**
  * 卡片只有 145px 宽，摆不下「第 1 季 · 7 个任务进行中」。季和在跑的任务数是这里
  * 唯一还需要的两件事，任务在跑本身就是重点，进行中三个字留给详情页。
  */
-function subscriptionSummary(item: SubscriptionListItem) {
+function subscriptionSummary(item: SubscriptionListItem, upcomingRelease: string | null) {
+  if (upcomingRelease) return `电影 · ${upcomingRelease}`;
   const active = Number(item.activeTaskCount || 0);
   return [
     item.kind === "movie" ? "电影" : (item.season == null ? "整剧" : `第 ${item.season} 季`),
@@ -102,56 +78,69 @@ export function SubscriptionsPage() {
   if (legacyId) return <Navigate replace to={legacyDetailUrl("/subscriptions", params)} />;
   if (discover) return <Navigate replace to={addSubscriptionUrl(params)} />;
 
+  const activeParams = new URLSearchParams(params);
+  activeParams.delete("status");
+
   return (
     <>
+      {archived && <DetailBackLink to={listUrl("/subscriptions", activeParams)}>返回订阅</DetailBackLink>}
       <PageHeader
-        title="订阅"
-        actions={[{
+        title={archived ? subscriptionStatusLabels.archived : "订阅"}
+        actions={archived ? [] : [{
           key: "add-subscription",
           label: "添加订阅",
           primary: true,
           onSelect: () => navigate(addSubscriptionUrl(params)),
+        }, {
+          key: "view-archive",
+          label: subscriptionStatusLabels.archived,
+          icon: <Archive size={16} />,
+          overflow: true,
+          onSelect: () => update("status", "archived"),
         }]}
       />
       <FilterBar
         search={{
           value: filters.q,
-          placeholder: "筛选我的订阅",
+          placeholder: archived ? "筛选归档订阅" : "筛选我的订阅",
           onChange: (value) => update("q", value),
         }}
       >
-        <SegmentedFilter
+        {!archived && <SegmentedFilter
           label="订阅状态"
           value={filters.status}
           options={segments}
           onChange={(value) => update("status", value)}
-        />
+        />}
       </FilterBar>
       {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : (
         <>
           {items.length ? (
             <section className="poster-grid" aria-label="订阅列表" ref={wall.grid}>
-              {items.map((item) => (
-                <button
-                  className="poster-card"
-                  key={item.id}
-                  type="button"
-                  data-poster-id={item.id}
-                  onClick={() => wall.open(item.id, detailUrl("/subscriptions", item.id, params))}
-                >
-                  <div className="poster">
-                    <PosterImage src={item.posterURL} title={item.title} variant="card" />
-                    <div className="poster-badges">
-                      {subscriptionBadges(item).map((badge) => (
-                        <Status key={badge.value} value={badge.value} label={badge.label} />
-                      ))}
+              {items.map((item) => {
+                const { badge, upcomingRelease } = subscriptionPresentation(item);
+                return (
+                  <button
+                    className="poster-card"
+                    key={item.id}
+                    type="button"
+                    data-poster-id={item.id}
+                    onClick={() => wall.open(item.id, detailUrl("/subscriptions", item.id, params))}
+                  >
+                    <div className="poster">
+                      <PosterImage src={item.posterURL} title={item.title} variant="card" />
+                      <div className="poster-badges">
+                        {badge && badge.value !== "running" && <Status {...badge} />}
+                      </div>
                     </div>
-                  </div>
-                  <strong>{item.title}</strong>
-                  <span>{subscriptionSummary(item)}</span>
-                </button>
-              ))}
+                    <strong>{item.title}</strong>
+                    <span>{subscriptionSummary(item, upcomingRelease)}</span>
+                  </button>
+                );
+              })}
             </section>
+          ) : archived ? (
+            <Empty>{keyword ? "没有匹配的订阅" : "暂无归档订阅"}</Empty>
           ) : keyword ? (
             <Empty hint="查找新内容请用「添加订阅」。">没有匹配的订阅</Empty>
           ) : (

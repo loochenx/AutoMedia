@@ -54,9 +54,9 @@ describe("首页", () => {
       ]);
     }));
     mount();
-    expect(await screen.findByText("订阅完成")).toBeInTheDocument();
+    expect(await screen.findByText("已完成", { selector: ".status" })).toBeInTheDocument();
     expect(screen.getByText("已暂停", { selector: ".status" })).toBeInTheDocument();
-    expect(screen.getByText("缺集待核对")).toBeInTheDocument();
+    expect(screen.getByText("缺集", { selector: ".status" })).toBeInTheDocument();
     expect(screen.getByText("缺 3 集")).toBeInTheDocument();
     expect(screen.queryByText("缺 0 集")).toBeNull();
   });

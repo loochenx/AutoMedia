@@ -252,7 +252,7 @@ class SubscriptionResponse(TransportModel):
     lastReconciledAt: str | None = None
 
 
-SubscriptionStatus = Literal["queued", "not_in_library", "partial", "complete", "ended", "current_complete"]
+SubscriptionStatus = Literal["not_in_library", "partial", "complete", "ended", "current_complete"]
 
 
 class SubscriptionListItem(SubscriptionResponse):

@@ -2066,7 +2066,7 @@ export interface components {
             /** Startepisode */
             startEpisode?: number | null;
             /** Status */
-            status?: ("queued" | "not_in_library" | "partial" | "complete" | "ended" | "current_complete") | null;
+            status?: ("not_in_library" | "partial" | "complete" | "ended" | "current_complete") | null;
             /** Tasks */
             tasks: components["schemas"]["TaskResponse"][];
             /** Title */
@@ -2184,7 +2184,7 @@ export interface components {
             /** Startepisode */
             startEpisode?: number | null;
             /** Status */
-            status?: ("queued" | "not_in_library" | "partial" | "complete" | "ended" | "current_complete") | null;
+            status?: ("not_in_library" | "partial" | "complete" | "ended" | "current_complete") | null;
             /** Taskcount */
             taskCount: number;
             /** Title */

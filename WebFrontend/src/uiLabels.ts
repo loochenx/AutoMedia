@@ -444,18 +444,12 @@ export function updateVersionLabel(value?: string | null): string {
   return version ? `v${version[1]}` : "未知版本";
 }
 
-const subscriptionStatusLabels: Record<string, string> = {
-  partial: "缺集",
-  missing: "存在缺集",
-  not_in_library: "未入库",
-  queued: "等待核对",
-  current_complete: "追更中",
-  complete: "订阅完成",
-  ended: "订阅完成",
+export const subscriptionStatusLabels = {
+  tracking: "追更中",
+  missing: "缺集",
+  done: "已完成",
   archived: "已归档",
   paused: "已暂停",
+  unreleased: "未上映",
+  awaitingImport: "待入库",
 };
-
-export function subscriptionStatusLabel(value: string): string {
-  return subscriptionStatusLabels[value] || "状态未知";
-}

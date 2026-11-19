@@ -5,25 +5,13 @@ import { api } from "../api";
 import { Empty, ErrorState, Loading, PageHeader, Status } from "../components/UI";
 import type { DashboardResponse, JobSummaryResponse, SubscriptionListItem } from "../types";
 import { dateTimeLabel } from "../uiLabels";
-import { subscriptionSegment } from "./SubscriptionsPage";
+import { subscriptionPresentation, subscriptionSegment } from "./subscriptionParts";
 
 type ImportedTask = { id?: string; title?: string; season?: number | null; episode?: number | null; completedAt?: string | null; updatedAt?: string | null; state?: string };
 
 function episodeLabel(task: ImportedTask) {
   if (task.season == null || task.episode == null || task.season === 0) return "电影";
   return `第 ${task.season} 季第 ${task.episode} 集`;
-}
-
-function subscriptionProgress(item: SubscriptionListItem) {
-  if (item.enabled === false) return { label: "已暂停", value: "warning" };
-  const segment = subscriptionSegment(item);
-  if (segment === "done") return { label: "订阅完成", value: "ok" };
-  if (segment === "missing") {
-    return typeof item.missingCount === "number" && item.missingCount > 0
-      ? { label: `缺 ${item.missingCount} 集`, value: "warning" }
-      : { label: "缺集待核对", value: "warning" };
-  }
-  return item.activeTaskCount ? { label: `${item.activeTaskCount} 个任务进行中`, value: "ok" } : { label: "追更中", value: "ok" };
 }
 
 /** 首页只显示用户下一步会做的事；运行细节留给“管理”。 */
@@ -40,7 +28,10 @@ export function DashboardPage() {
     attention.waitingUser ? { label: `${attention.waitingUser} 个任务等待人工`, to: "/jobs?state=attention" } : null,
   ].filter((item): item is { label: string; to: string } => item !== null);
   const tracked = (subscriptions.data || []).filter((item) => !item.archivedAt).sort((left, right) => {
-    const priority = (item: SubscriptionListItem) => item.enabled === false ? 3 : subscriptionSegment(item) === "missing" ? 0 : item.activeTaskCount ? 1 : 2;
+    const priority = (item: SubscriptionListItem) => {
+      const segment = subscriptionSegment(item);
+      return segment === "paused" ? 3 : segment === "missing" ? 0 : item.activeTaskCount ? 1 : 2;
+    };
     return priority(left) - priority(right);
   }).slice(0, 4);
   const recentImported = (dashboard.data?.recentImported || [])
@@ -55,8 +46,11 @@ export function DashboardPage() {
     <section className="dashboard-section" aria-labelledby="subscription-progress-heading">
       <div className="section-heading"><h2 id="subscription-progress-heading">订阅进度</h2><button type="button" onClick={() => navigate("/subscriptions")}>查看全部</button></div>
       {subscriptions.isLoading ? <Loading /> : subscriptions.error ? <ErrorState error={subscriptions.error} /> : tracked.length ? <div className="dashboard-list">{tracked.map((item) => {
-        const progress = subscriptionProgress(item);
-        return <button className="dashboard-row" type="button" key={item.id} onClick={() => navigate(`/subscriptions/${encodeURIComponent(item.id)}`)}><div><strong>{item.title}</strong><p>{item.kind === "movie" ? "电影" : (item.season == null ? "整剧" : `第 ${item.season} 季`)}</p></div><Status value={progress.value} label={progress.label} /></button>;
+        const { badge, upcomingRelease } = subscriptionPresentation(item);
+        const kind = item.kind === "movie" ? (upcomingRelease || "电影") : (item.season == null ? "整剧" : `第 ${item.season} 季`);
+        const label = badge?.value === "partial" && item.kind === "tv" && (item.missingCount ?? 0) > 0
+          ? `缺 ${item.missingCount} 集` : badge?.label;
+        return <button className="dashboard-row" type="button" key={item.id} onClick={() => navigate(`/subscriptions/${encodeURIComponent(item.id)}`)}><div><strong>{item.title}</strong><p>{kind}</p></div>{badge && <Status value={badge.value} label={label} />}</button>;
       })}</div> : <Empty>还没有订阅，添加后会在这里显示进度。</Empty>}
     </section>
     <section className="dashboard-section" aria-labelledby="recent-imported-heading">
