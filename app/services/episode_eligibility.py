@@ -11,6 +11,23 @@ from app.pipeline_store_common import iso, parse_iso, utcnow
 
 PRE_TRANSFER = ("pending_search", "searching", "waiting_resource", "awaiting_selection", "pending_transfer")
 
+ACTIVE_SUBSCRIPTION_SQL = """EXISTS (
+    SELECT 1 FROM subscription sub
+    WHERE sub.id=pipeline_task.subscription_id AND sub.enabled=1 AND sub.archived_at IS NULL
+      AND sub.reconcile_token IS NULL
+      AND (pipeline_task.media_kind='movie' OR (
+          (sub.season=pipeline_task.season OR (sub.season IS NULL AND pipeline_task.season>0))
+          AND pipeline_task.episode>=COALESCE(sub.start_episode,1)
+      ))
+)"""
+
+
+def subscription_wants_task(conn: sqlite3.Connection, task_id: str) -> bool:
+    return conn.execute(
+        f"SELECT 1 FROM pipeline_task WHERE id=? AND {ACTIVE_SUBSCRIPTION_SQL}",
+        (task_id,),
+    ).fetchone() is not None
+
 
 class EpisodeEligibility:
     def __init__(self, conn: sqlite3.Connection):
@@ -22,10 +39,16 @@ class EpisodeEligibility:
         return schedule_state(row["air_date"] if row else None)
 
     def allow(self, task: Mapping[str, Any], *, owned: bool = False) -> bool:
-        if (task.get("media_kind") != "tv" or task.get("state") not in PRE_TRANSFER
+        if (task.get("state") not in PRE_TRANSFER
                 or str(task.get("completion_policy") or "").startswith("legacy_")):
             return True
-        state = self.state(int(task["tmdb_id"]), int(task["season"]), int(task["episode"]))
+        if task["media_kind"] == "movie":
+            row = self.conn.execute("SELECT release_date FROM subscription WHERE id=?", (task["subscription_id"],)).fetchone()
+            state = schedule_state(row["release_date"] if row else None)
+            if state == AirState.UNKNOWN:
+                state = AirState.DUE
+        else:
+            state = self.state(int(task["tmdb_id"]), int(task["season"]), int(task["episode"]))
         reason = None if state == AirState.DUE else state.value
         previous = task.get("episode_hold_reason")
         lease = parse_iso(task.get("lease_until"))
@@ -54,7 +77,7 @@ class EpisodeEligibility:
 
     def reconcile(self, subscription_id: str) -> None:
         rows = self.conn.execute("""SELECT * FROM pipeline_task WHERE subscription_id=?
-            AND media_kind='tv' AND completion_policy='asset_delivery_v1'
+            AND completion_policy='asset_delivery_v1'
             AND state IN ('pending_search','searching','waiting_resource','awaiting_selection','pending_transfer')""",
             (subscription_id,)).fetchall()
         for row in rows:

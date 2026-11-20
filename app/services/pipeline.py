@@ -569,7 +569,7 @@ class PipelineEngine:
 
     async def reconcile_subscription(
         self, subscription: Dict[str, Any], *, force: bool = False
-    ) -> Dict[str, int]:
+    ) -> Dict[str, Any]:
         return await self.reconciliation.reconcile_subscription(subscription, force=force)
 
     # 「资源库里没有」这句话，一条任务只说一次。等一部周更番的下一集可以等上

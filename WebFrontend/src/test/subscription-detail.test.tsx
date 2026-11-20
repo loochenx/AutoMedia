@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -38,6 +38,12 @@ function renderPage(entry: string) {
       </MemoryRouter>
     </QueryClientProvider>,
   );
+}
+
+async function openSubscriptionSettings() {
+  const panel = (await screen.findByText("订阅设置与资源状态")).closest("details")!;
+  panel.open = true;
+  fireEvent(panel, new Event("toggle"));
 }
 
 /** 剧集映射收进了更多菜单，看它得先点开。 */
@@ -313,8 +319,8 @@ describe("订阅详情的分集定位", () => {
     await screen.findByText("S02E06");
     await openMapping();
 
+    await waitFor(() => expect(document.querySelectorAll(".mapping-entry")).toHaveLength(2));
     const entries = document.querySelectorAll(".mapping-entry");
-    expect(entries).toHaveLength(2);
     // 本剧恒在第一行：所有映射的坐标都记在它的号下面。「本订阅」是个标签，
     // 不跟在标题后面，也不摆映射状态和按钮。
     expect(entries[0].querySelector("strong")?.textContent).toBe("将夜 第二季");
@@ -382,12 +388,13 @@ describe("订阅详情的分集定位", () => {
     await screen.findByText("S02E06");
     await openMapping();
 
+    await openSubscriptionSettings();
     expect(await screen.findByText("别名：TMDB 剧集组「分季（Seasons）」")).toBeInTheDocument();
     const select = screen.getByRole("combobox", { name: "本订阅的剧集组" }) as HTMLSelectElement;
     expect(select.value).toBe("group-1");
 
+    await waitFor(() => expect(document.querySelectorAll(".mapping-entry")).toHaveLength(2));
     const entries = document.querySelectorAll(".mapping-entry");
-    expect(entries).toHaveLength(2);
     expect(entries[1].textContent).toContain("与本订阅剧集组一致");
     // 一致就不用再点了：既不用推翻，也不用重新映射。
     expect(entries[1].querySelectorAll("button")).toHaveLength(0);
@@ -457,6 +464,7 @@ describe("订阅详情的分集定位", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     renderPage("/subscriptions/sub-1");
+    await openSubscriptionSettings();
     expect(await screen.findByText(
       "别名：TMDB 剧集组「分季（Seasons）」 · 1 个条目已作为别名映射 · 同族 1 条",
     )).toBeInTheDocument();
@@ -680,6 +688,7 @@ describe("订阅详情的分集定位", () => {
     vi.stubGlobal("fetch", overview([pending]));
     const { container } = renderPage("/subscriptions/sub-1");
     // 数的是条目，不是它底下拆出来的季号对照——那是词典的内部结构。
+    await openSubscriptionSettings();
     expect(await screen.findByText("1 个条目待映射")).toHaveClass("status-warning");
     // 正文里不再有这两块，它们整个搬进了弹窗。
     expect(container.querySelector(".mapping-entry")).toBeNull();
@@ -691,6 +700,7 @@ describe("订阅详情的分集定位", () => {
       { ...pending, applied: true, basis: "TMDB 剧集组「分季（Seasons）」" },
     ]));
     renderPage("/subscriptions/sub-1");
+    await openSubscriptionSettings();
     expect(await screen.findByText("别名：TMDB 剧集组「分季（Seasons）」")).toBeInTheDocument();
     expect(screen.queryByText("1 个条目待映射")).toBeNull();
   });
@@ -727,6 +737,7 @@ describe("订阅详情的分集定位", () => {
 
     renderPage("/subscriptions/sub-1");
     // 季号是资源方写的那一套编号；有几个翻不动是词典内部的账，不摆到这一行上。
+    await openSubscriptionSettings();
     expect(await screen.findByText("资源编号待匹配")).toHaveClass("status-warning");
     expect(screen.queryByText("1 个条目算出了映射，等应用")).toBeNull();
 
@@ -754,6 +765,7 @@ describe("订阅详情的分集定位", () => {
 
     vi.stubGlobal("fetch", overview({ state: null, jobId: null, lastRunAt: null }));
     renderPage("/subscriptions/sub-1");
+    await openSubscriptionSettings();
     expect(await screen.findByText("尚未探测")).toBeInTheDocument();
     await openMapping();
     expect(await screen.findByText("还没探测过这部剧的编号")).toBeInTheDocument();
@@ -761,6 +773,7 @@ describe("订阅详情的分集定位", () => {
     cleanup();
     vi.stubGlobal("fetch", overview({ state: "succeeded", jobId: "job-1", lastRunAt: "2026-09-06T10:00:00Z" }));
     renderPage("/subscriptions/sub-1");
+    await openSubscriptionSettings();
     expect(await screen.findByText("未发现编号差异")).toBeInTheDocument();
     await openMapping();
     expect(

@@ -35,8 +35,8 @@ function renderPage(initialEntry = "/subscriptions", items = subscriptions) {
     const url = String(input);
     calls.push(url);
     if (url.startsWith("/api/v1/subscriptions")) {
-      return response(url.includes("includeArchived=true")
-        ? items
+      return response(url.includes("archivedOnly=true")
+        ? items.filter((item) => item.archivedAt)
         : items.filter((item) => !item.archivedAt));
     }
     return response({});
@@ -106,7 +106,7 @@ describe("订阅列表", () => {
     expect(titles()).toEqual(["九重紫", "没有已播集的那部"]);
     segment("已完成");
     expect(titles()).toEqual(["繁花"]);
-    expect(calls.filter((url) => url.includes("includeArchived"))).toHaveLength(0);
+    expect(calls.filter((url) => url.includes("archivedOnly"))).toHaveLength(0);
     openArchive();
     expect(screen.getByRole("heading", { name: "已归档" })).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "订阅状态" })).toBeNull();

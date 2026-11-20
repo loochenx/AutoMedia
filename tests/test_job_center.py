@@ -943,8 +943,8 @@ def test_reconcile_parent_finishes_after_linking_nonblocking_media_tasks(tmp_pat
             self.snapshots = SimpleNamespace(require_current=lambda: None)
 
         async def reconcile_subscription(self, item, *, force=False):
-            _, created = pipeline_store.create_task(item, 1, 1)
-            return {"created": int(created), "prewarmQueued": 0}
+            task, created = pipeline_store.create_task(item, 1, 1)
+            return {"created": int(created), "createdTasks": [task] if created else [], "prewarmQueued": 0}
 
         async def sync_library_and_prewarm(self, force=False):
             return {}

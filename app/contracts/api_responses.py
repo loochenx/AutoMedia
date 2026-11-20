@@ -260,6 +260,9 @@ class SubscriptionListItem(SubscriptionResponse):
     taskCount: int
     activeTaskCount: int
     missingCount: int | None = None
+    expectedCount: int | None = None
+    presentCount: int | None = None
+    inventoryState: Literal["current", "unavailable"] | None = None
 
 
 class EpisodeAlias(TransportModel):
@@ -276,7 +279,7 @@ class SubscriptionEpisode(TransportModel):
     aired: bool
     airState: Literal["unknown", "scheduled", "due"] = "unknown"
     airEvidence: Literal["tmdb_schedule"] = "tmdb_schedule"
-    inventoryState: Literal["present", "missing"] = "missing"
+    inventoryState: Literal["present", "missing", "unknown"] = "missing"
     status: TaskState | Literal["not_in_library", "not_aired", "air_date_unknown"]
     taskId: str | None = None
     pipelineState: TaskState | None = None
@@ -310,6 +313,16 @@ class SubscriptionDetail(SubscriptionResponse):
     activeTaskCount: int
     prewarm: dict[str, Any] | None = None
     resourceRefresh: ResourceRefresh | None = None
+    expectedCount: int | None = None
+    presentCount: int | None = None
+    missingCount: int | None = None
+    inventoryState: Literal["current", "unavailable"] | None = None
+    movieTask: SubscriptionEpisode | None = None
+
+
+class SubscriptionHistory(TransportModel):
+    items: list[TaskResponse]
+    nextOffset: int | None
 
 
 class InventoryScan(TransportModel):

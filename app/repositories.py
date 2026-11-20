@@ -92,16 +92,30 @@ class SubscriptionRepo:
             subs.append(s)
         return subs
 
-    def fetch_with_counts(self, include_archived: bool = False) -> List[Dict[str, Any]]:
-        subscriptions = self.fetch_all(include_archived)
+    def get(self, identifier: str) -> Dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM subscription WHERE id=?", (identifier,)).fetchone()
+        if row is None:
+            return None
+        return {**dict(row), "enabled": bool(row["enabled"]), "best_version": bool(row["best_version"])}
+
+    def fetch_with_counts(self, include_archived: bool = False, *, archived_only: bool = False) -> List[Dict[str, Any]]:
+        subscriptions = (
+            [{**dict(row), "enabled": bool(row["enabled"]), "best_version": bool(row["best_version"])}
+             for row in self.conn.execute("SELECT * FROM subscription WHERE archived_at IS NOT NULL ORDER BY created_at DESC")]
+            if archived_only else self.fetch_all(include_archived)
+        )
         if not subscriptions:
             return []
-        from app.services.library_inventory import LibraryInventory
+        from app.services.library_inventory import InventoryUnavailable, LibraryInventory
         from app.application.inventory_reconciliation import subscription_counts
         from app.config import AppConfig
         connection = self.conn if isinstance(self.conn, sqlite3.Connection) else self.conn.connection()
         inventory = LibraryInventory(connection, self.inventory_config or AppConfig.load)
-        return subscription_counts(connection, inventory.local_reader(), subscriptions)
+        try:
+            library = inventory.local_reader()
+        except InventoryUnavailable:
+            library = None
+        return subscription_counts(connection, library, subscriptions)
 
     def add(self, sub: Dict[str, Any], *, commit: bool = True, source: Optional[str] = "native") -> Dict[str, Any]:
         if sub["kind"] == "movie":
@@ -181,7 +195,8 @@ class SubscriptionRepo:
                 """UPDATE pipeline_task
                    SET state = 'cancelled', updated_at = ?
                    WHERE subscription_id = ?
-                     AND state = 'pending_search'""",
+                     AND state = 'pending_search'
+                     AND delivery_reservation_id IS NULL AND transfer_job_id IS NULL""",
                 (datetime.now().isoformat(), id),
             )
 

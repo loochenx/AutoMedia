@@ -16,8 +16,11 @@ if TYPE_CHECKING:
 from dataclasses import dataclass
 import asyncio
 from typing import Any, Dict
+import httpx
 
 from app.pipeline_store import iso, utcnow
+from app.services.pan115_guard import failure_code_for
+from app.services.library_inventory import InventoryUnavailable
 
 from .constants import (
     _JobDeferred,
@@ -53,21 +56,36 @@ class SubscriptionJobs:
     async def reconcile(self, job: Dict[str, Any]) -> None:
         metadata = _json(job["metadata_json"])
         self.dependencies.inventory.require_current()
+        completed = set(metadata.get("completedSubscriptionIds", []))
         subscriptions = [
             item for item in self.dependencies.subscriptions.fetch_all()
             if item.get("enabled")
             and (job["target_id"] == "all" or item["id"] == job["target_id"])
+            and item["id"] not in completed
         ]
         total = len(subscriptions)
         self.dependencies.jobs.progress(
             job["id"], "reconcile", "开始计算缺失内容", 0, total,
             indeterminate=False,
         )
+        errors: list[Exception] = []
         for index, subscription in enumerate(subscriptions, 1):
             self.dependencies.checkpoint(job["id"])
-            if metadata.get("classifyResources"):
-                self.dependencies.resources.classify_for_subscription(subscription)
-            note = await self.reconcile_subscription(job, subscription)
+            try:
+                if metadata.get("classifyResources"):
+                    self.dependencies.resources.classify_for_subscription(subscription)
+                note = await self.reconcile_subscription(job, subscription, force=job.get("mode") == "refresh")
+            except InventoryUnavailable:
+                raise
+            except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+                if job["target_id"] != "all":
+                    raise
+                errors.append(exc)
+                self.dependencies.jobs.progress(
+                    job["id"], "reconcile", f"{subscription['title']} 核对失败",
+                    index, total,
+                )
+                continue
             # Gated here rather than inside the handler so a disabled scope
             # leaves no job rows behind that exist only to do nothing.
             if metadata.get("prewarmAfterReconcile") and self.dependencies.prewarm_allowed(
@@ -85,6 +103,12 @@ class SubscriptionJobs:
                 job["id"], "reconcile",
                 f"{subscription['title']} {note}", index, total,
             )
+            if job["target_id"] == "all":
+                completed.add(subscription["id"])
+                metadata["completedSubscriptionIds"] = sorted(completed)
+                self.dependencies.jobs.update_metadata(job["id"], metadata)
+        if errors:
+            raise next((exc for exc in errors if failure_code_for(exc) in {"provider_timeout", "provider_unreachable"}), errors[0])
 
     async def restart_subscription(self, job: Dict[str, Any]) -> None:
         subscription = next(
@@ -140,21 +164,15 @@ class SubscriptionJobs:
         *,
         force: bool = False,
     ) -> str:
-        before = {
-            row["id"] for row in self.dependencies.task_store.list_tasks(
-                subscription_id=subscription["id"], limit=500
-            )
-        }
+        # Record the actual tasks returned by reconciliation, irrespective of existing history.
         result = await self.dependencies.reconcile_subscription(subscription, force=force)
-        after = self.dependencies.task_store.list_tasks(
-            subscription_id=subscription["id"], limit=500
-        )
-        for task in after:
-            if task["id"] not in before:
-                self.dependencies.jobs.relate(
-                    job["id"], "pipeline_task", task["id"], "related",
-                    self.dependencies.task_title(task),
-                )
+        for task in result.get("createdTasks", []):
+            self.dependencies.jobs.relate(
+                job["id"], "pipeline_task", task["id"], "related",
+                self.dependencies.task_title(task),
+            )
+        if result.get("scopeChanged"):
+            return "订阅范围已更新"
         return "已完结收齐，跳过" if result.get("settled") else "已核对"
 
     async def prewarm(self, job: Dict[str, Any]) -> None:

@@ -1,5 +1,6 @@
 """TMDB episode and airing caches, independent of any inventory provider."""
 
+import json
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -15,14 +16,34 @@ class EpisodeCache:
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
 
-    def replace_tmdb_episodes(self, tmdb_id: int, episodes: Sequence[Dict[str, Any]]) -> None:
-        seasons = sorted({int(item["season"]) for item in episodes})
+    def subscription_schedule(self, tmdb_id: int) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM tmdb_subscription_schedule WHERE tmdb_id=?", (tmdb_id,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def record_subscription_schedule(
+        self, tmdb_id: int, counts: dict[int, int], last_aired_season: int | None, status: str | None,
+    ) -> None:
+        with self.conn:
+            self.conn.execute("""INSERT INTO tmdb_subscription_schedule VALUES (?,?,?,?,?)
+                ON CONFLICT(tmdb_id) DO UPDATE SET season_counts_json=excluded.season_counts_json,
+                  last_aired_season=excluded.last_aired_season,status=excluded.status,
+                  fetched_at=excluded.fetched_at""", (tmdb_id, json.dumps(counts), last_aired_season, status, iso()))
+
+    def replace_tmdb_episodes(
+        self, tmdb_id: int, episodes: Sequence[Dict[str, Any]], *, season: int | None = None,
+    ) -> None:
+        seasons = [season] if season is not None else sorted({int(item["season"]) for item in episodes})
         with self.conn:
             for season in seasons:
                 self.conn.execute(
                     "DELETE FROM tmdb_episode_cache WHERE tmdb_id = ? AND season = ?",
                     (int(tmdb_id), season),
                 )
+                self.conn.execute("""INSERT INTO tmdb_season_schedule VALUES (?,?,?)
+                    ON CONFLICT(tmdb_id,season) DO UPDATE SET fetched_at=excluded.fetched_at""",
+                    (tmdb_id, season, iso()))
             for episode in episodes:
                 self.conn.execute(
                     """INSERT INTO tmdb_episode_cache
@@ -76,9 +97,11 @@ class EpisodeCache:
 
     def tmdb_season_fetched_at(self, tmdb_id: int, season: int) -> Optional[datetime]:
         row = self.conn.execute(
-            """SELECT MAX(fetched_at) AS fetched_at FROM tmdb_episode_cache
-               WHERE tmdb_id = ? AND season = ?""",
-            (int(tmdb_id), int(season)),
+            """SELECT COALESCE(
+                   (SELECT MIN(fetched_at) FROM tmdb_episode_cache WHERE tmdb_id=? AND season=?),
+                   (SELECT fetched_at FROM tmdb_season_schedule WHERE tmdb_id=? AND season=?)
+               ) AS fetched_at""",
+            (int(tmdb_id), int(season), int(tmdb_id), int(season)),
         ).fetchone()
         if not row or not row["fetched_at"]:
             return None

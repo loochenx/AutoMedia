@@ -352,6 +352,8 @@ class PipelineStoreLifecycle:
         return self.get_task(task_id)
 
     def acquire_next(self, lease_seconds: int = 60) -> Optional[Dict[str, Any]]:
+        from app.services.episode_eligibility import ACTIVE_SUBSCRIPTION_SQL
+
         now = iso()
         states = ",".join("?" for _ in self.RUNNABLE_STATES)
         row = self.conn.execute(
@@ -359,10 +361,7 @@ class PipelineStoreLifecycle:
                 WHERE state IN ({states})
                   AND delivery_hold_reason IS NULL AND episode_hold_reason IS NULL
                   AND completion_policy = 'asset_delivery_v1'
-                  AND (state != 'pending_search' OR EXISTS (
-                    SELECT 1 FROM subscription sub
-                    WHERE sub.id = pipeline_task.subscription_id AND sub.enabled = 1
-                  ))
+                  AND (state NOT IN ('pending_search','pending_transfer') OR {ACTIVE_SUBSCRIPTION_SQL})
                   AND (next_run_at IS NULL OR next_run_at <= ?)
                   AND (lease_until IS NULL OR lease_until <= ?)
                 ORDER BY CASE state
@@ -382,9 +381,10 @@ class PipelineStoreLifecycle:
         lease_until = iso(utcnow() + timedelta(seconds=lease_seconds))
         with self.conn:
             updated = self.conn.execute(
-                """UPDATE pipeline_task SET lease_until = ?, updated_at = ?
+                f"""UPDATE pipeline_task SET lease_until = ?, updated_at = ?
                    WHERE id = ? AND delivery_hold_reason IS NULL AND episode_hold_reason IS NULL
                      AND state = ?
+                     AND (state NOT IN ('pending_search','pending_transfer') OR {ACTIVE_SUBSCRIPTION_SQL})
                      AND (lease_until IS NULL OR lease_until <= ?)""",
                 (lease_until, now, row["id"], row["state"], now),
             )
@@ -563,10 +563,11 @@ class PipelineStoreLifecycle:
         with self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
             task = self.get_task(proof["task_id"])
-            if task["state"] not in {
+            if (task.get("lease_until") and task["lease_until"] > iso()) or task["state"] not in {
                 "pending_search",
                 "waiting_resource",
                 "awaiting_selection",
+                "pending_transfer",
             } or any(
                 task.get(key)
                 for key in (

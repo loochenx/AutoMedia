@@ -35,6 +35,8 @@ def base_schema(conn: sqlite3.Connection) -> None:
     conn.executescript("""
         CREATE TABLE schema_migration(version TEXT PRIMARY KEY,applied_at TEXT NOT NULL);
         CREATE TABLE asset_root(id TEXT PRIMARY KEY,binding_version INTEGER NOT NULL);
+        CREATE TABLE subscription(id TEXT PRIMARY KEY,enabled INTEGER NOT NULL,
+                                  archived_at TEXT,season INTEGER,start_episode INTEGER,reconcile_token TEXT);
         CREATE TABLE pipeline_task(
             id TEXT PRIMARY KEY,subscription_id TEXT NOT NULL,tmdb_id INTEGER NOT NULL,
             media_kind TEXT NOT NULL,season INTEGER NOT NULL,episode INTEGER NOT NULL,
@@ -85,6 +87,8 @@ def add_task(
     policy: str = "asset_delivery_v1",
 ) -> None:
     with conn:
+        conn.execute("INSERT OR IGNORE INTO subscription VALUES (?,1,NULL,1,1,NULL)",
+                     (subscription_id or f"sub-{task_id}",))
         conn.execute(
             """INSERT INTO pipeline_task
                (id,subscription_id,tmdb_id,media_kind,season,episode,state,
@@ -310,6 +314,25 @@ def test_cancelling_owner_rotates_claim_without_deleting_transfer_or_reservation
     assert restored.reservation.id == first.reservation.id
     assert restored.action == "authorize_submit"
     assert conn.execute("SELECT COUNT(*) FROM transfer_job").fetchone()[0] == 1
+
+
+def test_paused_owner_releases_unsubmitted_reservation_to_another_subscription(setup):
+    conn, _db = setup
+    add_task(conn, "task-a", subscription_id="sub-a")
+    add_task(conn, "task-b", subscription_id="sub-b")
+    service = DeliveryReservationService(conn)
+    reserved = service.reserve(request("task-a"), now=NOW)
+    add_transfer(conn, "original-transfer", ["task-a"])
+    service.bind_transfer(reserved.reservation.id, "task-a", "original-transfer", now=NOW)
+
+    with conn:
+        conn.execute("UPDATE subscription SET enabled=0 WHERE id='sub-a'")
+    successor = service.reserve(request("task-b", source=SOURCE_B), now=NOW)
+    assert successor.action == "create_transfer"
+    assert successor.reservation.id == reserved.reservation.id
+    assert successor.reservation.chosen_source_sha256 == SOURCE_B
+    assert successor.reservation.submit_attempt_count == 0
+    assert conn.execute("SELECT state FROM transfer_job WHERE id='original-transfer'").fetchone()[0] == "pending"
 
 
 def test_one_shared_transfer_has_only_one_submit_leader_across_episode_reservations(setup):

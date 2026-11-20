@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, Layers, PackagePlus, RefreshCw, RotateCcw, Search } from "lucide-react";
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { useLocation, useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { MediaOverview } from "../components/MediaOverview";
@@ -40,6 +40,9 @@ export function SubscriptionDetailPage() {
   const action = useActionFeedback();
   const confirmation = useConfirm();
   const candidateTaskId = params.get("task");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyOffset, setHistoryOffset] = useState(0);
   // Task links carry the episode they are about ("2x6").  Without this the
   // parameter would ride along unused and the user has to find the episode by
   // hand in a grid that can hold a whole season.
@@ -56,6 +59,13 @@ export function SubscriptionDetailPage() {
     queryFn: () => api<SubscriptionDetail>(`/api/v1/subscriptions/${subscriptionId}`),
     enabled: Boolean(subscriptionId),
   });
+  const history = useQuery({
+    queryKey: ["subscription-history", subscriptionId, historyOffset],
+    enabled: Boolean(subscriptionId) && historyOpen,
+    queryFn: () => api<components["schemas"]["SubscriptionHistory"]>(
+      `/api/v1/subscriptions/${subscriptionId}/history?offset=${historyOffset}`,
+    ),
+  });
   // 对照和同族名单是同一件事的两半，所以是一个读模型、一个请求：探测跑起来时
   // 要轮询，两个 query 各自轮询会互相打架。电影没有季号，这一整块都不出现。
   const mapping = useQuery({
@@ -63,7 +73,7 @@ export function SubscriptionDetailPage() {
     queryFn: () => api<EpisodeMappingOverview>(
       `/api/v1/subscriptions/${subscriptionId}/season-aliases`,
     ),
-    enabled: Boolean(subscriptionId),
+    enabled: Boolean(subscriptionId) && detail.data?.kind === "tv" && (settingsOpen || params.get("action") === "mapping"),
     refetchInterval: (query) => (
       probeRunning(query.state.data as EpisodeMappingOverview | undefined) ? 3000 : false
     ),
@@ -86,18 +96,12 @@ export function SubscriptionDetailPage() {
   const refresh = async () => {
     await Promise.all([
       client.invalidateQueries({ queryKey: ["subscriptions"] }),
-      client.invalidateQueries({ queryKey: ["subscription"] }),
-      // Subscription actions can create, remove, or reset pipeline history.
-      // Invalidate every task-center read model so navigating to it never
-      // shows the pre-action task list from the query cache.
-      // Refetch inactive task-center queries as well.  The user usually
-      // starts a restart from this page and then opens the task center;
-      // invalidating only active queries leaves its cached list stale until
-      // the next polling tick.
-      client.invalidateQueries({ queryKey: ["jobs"], refetchType: "all" }),
-      client.invalidateQueries({ queryKey: ["job-summary"], refetchType: "all" }),
-      client.invalidateQueries({ queryKey: ["job"], refetchType: "all" }),
-      client.invalidateQueries({ queryKey: ["dashboard"], refetchType: "all" }),
+      client.invalidateQueries({ queryKey: ["subscription", subscriptionId], exact: true }),
+      client.invalidateQueries({ queryKey: ["subscription-history", subscriptionId] }),
+      client.invalidateQueries({ queryKey: ["jobs"], refetchType: "none" }),
+      client.invalidateQueries({ queryKey: ["job-summary"], refetchType: "none" }),
+      client.invalidateQueries({ queryKey: ["dashboard"], refetchType: "none" }),
+      ...(candidateTaskId ? [client.invalidateQueries({ queryKey: ["job", `media:${candidateTaskId}`], exact: true })] : []),
     ]);
   };
 
@@ -131,6 +135,13 @@ export function SubscriptionDetailPage() {
   if (!detail.data) return <>{back}<Empty>订阅不存在或已被清理</Empty></>;
 
   const archived = Boolean(detail.data.archivedAt);
+  const active = !archived && detail.data.enabled !== false && detail.data.enabled !== 0;
+  const canEdit = !archived;
+  const inventoryAvailable = detail.data.inventoryState !== "unavailable";
+  const updateSubscription = async (changes: { enabled?: boolean; season?: number; wholeSeries?: boolean; startEpisode?: number }) => {
+    await api(`/api/v1/subscriptions/${subscriptionId}`, { method: "PUT", body: JSON.stringify(changes) });
+    await refresh();
+  };
   const { badge, upcomingRelease } = subscriptionPresentation(detail.data);
   const { season, startEpisode } = detail.data;
   // 电影没有季号，也就没有映射可言。
@@ -145,10 +156,11 @@ export function SubscriptionDetailPage() {
       && episode.episode >= (startEpisode || 1)
       && episode.aired !== false && episode.status !== "not_aired",
   );
-  const importedEpisodes = airedEpisodes.filter((episode) => LIBRARY_STATES.has(episode.status)).length;
-  const missingEpisodes = Math.max(0, airedEpisodes.length - importedEpisodes);
+  const importedEpisodes = detail.data.presentCount ?? airedEpisodes.filter((episode) => LIBRARY_STATES.has(episode.status)).length;
+  const expectedEpisodes = detail.data.expectedCount ?? airedEpisodes.length;
+  const missingEpisodes = detail.data.missingCount ?? Math.max(0, expectedEpisodes - importedEpisodes);
   const subscriptionRange = isSeries
-    ? [detail.data.season ? `第 ${detail.data.season} 季` : "全部季度", `从第 ${detail.data.startEpisode || 1} 集开始`].join(" · ")
+    ? [season == null ? "整剧" : `第 ${season} 季`, `从第 ${detail.data.startEpisode || 1} 集开始`].join(" · ")
     : (upcomingRelease || detail.data.releaseDate || "电影");
   // 有需要处理的就默认落在那一档：排查「E275 到 E284 为什么失败」应该是一次点击，
   // 不是从头滚十五屏。带着分集参数进来的除外——那条链接指名要看某一集，不能被
@@ -162,7 +174,7 @@ export function SubscriptionDetailPage() {
     // 主操作只留一个。上一版把四个内部术语平铺在标题旁，手机上换行成两行、约
     // 140px，正文全被压到折叠线以下；而「重新执行订阅」和「立即核对」的区别、
     // 「强制预热资源」打的是 115 还是 PanSou，页面上一个字也没写。
-    {
+    ...(active ? [{
       key: "reconcile",
       label: "缺集核对",
       icon: <RefreshCw size={16} />,
@@ -173,9 +185,9 @@ export function SubscriptionDetailPage() {
         const result = await post(`/api/v1/subscriptions/${subscriptionId}/reconcile`);
         await refresh();
         return result;
-      }, "核对已开始"),
-    },
-    ...(!archived ? [{
+      }, "已安排核对"),
+    }] : []),
+    ...(active ? [{
       key: "prewarm",
       label: "资源刷新",
       icon: <Search size={16} />,
@@ -188,7 +200,7 @@ export function SubscriptionDetailPage() {
         return result;
       }, "刷新已开始"),
     }] : []),
-    ...(!archived && waitingResource > 0 ? [{
+    ...(active && waitingResource > 0 ? [{
       key: "pack-fill",
       label: "手动补集",
       icon: <PackagePlus size={16} />,
@@ -209,23 +221,13 @@ export function SubscriptionDetailPage() {
         return next;
       }),
     }] : []),
-    ...(!archived && detail.data.enabled ? [{
-      key: "restart",
-      label: "重跑整条订阅",
-      icon: <RotateCcw size={16} />,
-      hint: "清掉这一部的历史任务重来一遍，其他订阅不受影响。",
-      overflow: true,
+    ...(canEdit ? [{
+      key: "pause",
+      label: active ? "暂停订阅" : "恢复追更",
+      primary: !active,
+      overflow: active,
       disabled: action.busy,
-      onSelect: () => confirmation.ask({
-        title: "重跑整条订阅",
-        message: "清理本订阅历史并重新执行；保留媒体、资源和交付凭据。",
-        confirmLabel: "重跑",
-        onConfirm: () => void action.run(async () => {
-          const result = await post(`/api/v1/subscriptions/${subscriptionId}/restart`);
-          await refresh();
-          return result;
-        }, "订阅流程已开始"),
-      }),
+      onSelect: () => void action.run(() => updateSubscription({ enabled: !active }), active ? "已暂停" : "已恢复"),
     }] : []),
     ...(archived ? [{
       key: "restore",
@@ -257,6 +259,40 @@ export function SubscriptionDetailPage() {
     }]),
   ];
 
+  const taskActions = {
+    onRetry: (taskId: string) => void action.run(async () => {
+      const result = await post(`/api/v1/tasks/${taskId}/retry`);
+      await refresh();
+      return result;
+    }, "已重新进入队列"),
+    onCancel: (taskId: string) => void action.run(async () => {
+      const result = await post(`/api/v1/tasks/${taskId}/cancel`);
+      await refresh();
+      return result;
+    }, "已取消本次任务"),
+    onResearch: (taskId: string) => void action.run(async () => {
+      const result = await post<{ candidateCount: number }>(`/api/v1/tasks/${taskId}/candidates/refresh`);
+      await refresh();
+      return result;
+    }, (result) => result?.candidateCount
+      ? `已匹配到 ${result.candidateCount} 条候选，可以选源了`
+      : "资源库里仍没有覆盖这一集的资源"),
+    onSelectSource: (episode: SubscriptionEpisode) => setParams((current) => {
+      const next = new URLSearchParams(current);
+      if (isSeries) next.set("episode", `${episode.season}x${episode.episode}`);
+      next.set("task", episode.taskId!);
+      next.set("action", "candidates");
+      return next;
+    }),
+    onConfirmFile: (episode: SubscriptionEpisode) => setParams((current) => {
+      const next = new URLSearchParams(current);
+      if (isSeries) next.set("episode", `${episode.season}x${episode.episode}`);
+      next.set("task", episode.taskId!);
+      next.set("action", episode.failure?.code === "transfer_timeout" ? "check-transfer" : "files");
+      return next;
+    }),
+  };
+
   return (
     <>
       {back}
@@ -278,13 +314,13 @@ export function SubscriptionDetailPage() {
             {typeof detail.data.overview === "string" && detail.data.overview && <p>{detail.data.overview}</p>}
             {isSeries && (
               <dl className="subscription-counts">
-                <div><dt>已入库</dt><dd>{importedEpisodes} 集</dd></div>
-                <div><dt>缺少</dt><dd>{missingEpisodes} 集</dd></div>
-                <div><dt>已播范围</dt><dd>{airedEpisodes.length} 集</dd></div>
+                {inventoryAvailable && <><div><dt>已入库</dt><dd>{importedEpisodes} 集</dd></div>
+                <div><dt>缺少</dt><dd>{missingEpisodes} 集</dd></div></>}
+                <div><dt>已播范围</dt><dd>{expectedEpisodes} 集</dd></div>
               </dl>
             )}
         </MediaOverview>
-        <section className="subscription-episodes">
+        {isSeries ? <section className="subscription-episodes">
           <h2>分集状态</h2>
         <EpisodeSection
           episodes={detail.data.episodes || []}
@@ -297,51 +333,39 @@ export function SubscriptionDetailPage() {
           focusEpisode={focusEpisode}
           gridRef={grid}
           busy={action.busy}
-          onRetry={(taskId) => void action.run(async () => {
-            const result = await post(`/api/v1/tasks/${taskId}/retry`);
-            await refresh();
-            return result;
-          }, "已重新进入队列")}
-          onCancel={(taskId) => void action.run(async () => {
-            const result = await post(`/api/v1/tasks/${taskId}/cancel`);
-            await refresh();
-            return result;
-          }, "已请求取消")}
-          onResearch={(taskId) => void action.run(async () => {
-            const result = await post<{ candidateCount: number }>(`/api/v1/tasks/${taskId}/candidates/refresh`);
-            await refresh();
-            return result;
-          }, (result) => result?.candidateCount
-            ? `已匹配到 ${result.candidateCount} 条候选，可以选源了`
-            : "资源库里仍没有覆盖这一集的资源")}
-          onSelectSource={(episode) => setParams((current) => {
-            const next = new URLSearchParams(current);
-            next.set("episode", `${episode.season}x${episode.episode}`);
-            next.set("task", episode.taskId!);
-            next.set("action", "candidates");
-            return next;
-          })}
-          onConfirmFile={(episode) => setParams((current) => {
-            const next = new URLSearchParams(current);
-            next.set("episode", `${episode.season}x${episode.episode}`);
-            next.set("task", episode.taskId!);
-            next.set("action", episode.failure?.code === "transfer_timeout" ? "check-transfer" : "files");
-            return next;
-          })}
-        />
-        </section>
+          {...taskActions}
+          />
+        </section> : detail.data.movieTask && (
+          <section className="subscription-episodes">
+            <h2>电影任务</h2>
+            <EpisodeCard episode={detail.data.movieTask} focused={false} busy={action.busy} movie {...taskActions} />
+          </section>
+        )}
         <section ref={actionSection} className="subscription-actions" id="subscription-actions" aria-labelledby="subscription-actions-heading" tabIndex={-1}>
           <h2 id="subscription-actions-heading">订阅操作</h2>
           <PageActions actions={actions} />
         </section>
-        <details className="secondary-details subscription-settings">
+        <details className="secondary-details subscription-settings" onToggle={(event) => setSettingsOpen(event.currentTarget.open)}>
           <summary>订阅设置与资源状态</summary>
+          {isSeries && canEdit && <form className="subscription-season-fields" key={`${season}:${startEpisode}`} onSubmit={(event) => {
+            event.preventDefault();
+            const values = new FormData(event.currentTarget);
+            const selected = String(values.get("season") || "");
+            void action.run(() => updateSubscription({
+              ...(selected === "" ? { wholeSeries: true } : { season: Number(selected) }),
+              startEpisode: Number(values.get("startEpisode")),
+            }), "已保存订阅范围");
+          }}>
+            <label>订阅季<input type="number" min="0" name="season" placeholder="整剧" defaultValue={season ?? ""} /></label>
+            <label>起始集<input type="number" min="1" name="startEpisode" required defaultValue={startEpisode || 1} /></label>
+            <button type="submit" disabled={action.busy}>保存范围</button>
+          </form>}
           <dl className="detail-grid">
             <dt>质量偏好</dt><dd>{detail.data.resolution || "不限"} · {detail.data.quality || "不限"}</dd>
             <dt>活动任务</dt><dd>{detail.data.activeTaskCount || 0}</dd>
             <dt>资源刷新</dt><dd>{refreshResultLabel(detail.data.resourceRefresh?.lastResult)}</dd>
             <dt>下次可刷新</dt><dd>{dateTimeLabel(detail.data.resourceRefresh?.nextEligibleAt)}</dd>
-            {isSeries && (
+            {mapping.data && (
               <>
                 <dt>剧集映射</dt>
                 <dd>
@@ -353,6 +377,36 @@ export function SubscriptionDetailPage() {
             )}
           </dl>
         </details>
+        <details className="secondary-details" onToggle={(event) => setHistoryOpen(event.currentTarget.open)}>
+          <summary>任务历史</summary>
+          {history.isLoading ? <Loading /> : history.error ? <ErrorState error={history.error} /> : history.data && (
+            <>
+              {history.data.items.length ? <ul>
+                {history.data.items.map((task) => <li key={task.id}>
+                  {isSeries && `S${String(task.season).padStart(2, "0")}E${String(task.episode).padStart(2, "0")} · `}
+                  {episodeStatusLabel(task.state)} · {dateTimeLabel(task.updatedAt)}
+                </li>)}
+              </ul> : <Empty>暂无任务历史</Empty>}
+              <div className="button-row">
+                {historyOffset > 0 && <button onClick={() => setHistoryOffset(Math.max(0, historyOffset - 25))}>上一页</button>}
+                {history.data.nextOffset != null && <button onClick={() => setHistoryOffset(history.data.nextOffset!)}>下一页</button>}
+              </div>
+            </>
+          )}
+        </details>
+        {active && <details className="secondary-details">
+          <summary>订阅维护</summary>
+          <button disabled={action.busy} onClick={() => confirmation.ask({
+            title: "重跑整条订阅",
+            message: "清理本订阅历史并重新执行，保留媒体、资源和交付凭据。",
+            confirmLabel: "重跑",
+            onConfirm: () => void action.run(async () => {
+              const result = await post(`/api/v1/subscriptions/${subscriptionId}/restart`);
+              await refresh();
+              return result;
+            }, "已安排重跑"),
+          })}><RotateCcw size={16} />重跑整条订阅</button>
+        </details>}
       </div>
       {params.get("action") === "mapping" && (
         <Dialog
@@ -413,7 +467,7 @@ export function SubscriptionDetailPage() {
         </Dialog>
       )}
       {["files", "check-transfer"].includes(params.get("action") || "") && candidateTaskId && (
-        <Dialog title={params.get("action") === "check-transfer" ? "核对原下载目录" : filesDialogTitle(focusEpisode)} onClose={closeCandidates}>
+        <Dialog title={params.get("action") === "check-transfer" ? "核对原下载目录" : filesDialogTitle(isSeries ? focusEpisode : null)} onClose={closeCandidates}>
           <TransferFilePicker
             taskId={candidateTaskId}
             verify={params.get("action") === "check-transfer"}
@@ -426,7 +480,7 @@ export function SubscriptionDetailPage() {
         </Dialog>
       )}
       {params.get("action") === "candidates" && candidateTaskId && (
-        <Dialog title={candidateDialogTitle(focusEpisode)} onClose={closeCandidates}>
+        <Dialog title={candidateDialogTitle(isSeries ? focusEpisode : null)} onClose={closeCandidates}>
           <SubscriptionCandidates
             taskId={candidateTaskId}
             onDone={refresh}
@@ -548,10 +602,11 @@ function EpisodeSection({
 }
 
 function EpisodeCard({
-  episode, focused, busy, onRetry, onCancel, onResearch, onSelectSource, onConfirmFile,
+  episode, focused, busy, movie = false, onRetry, onCancel, onResearch, onSelectSource, onConfirmFile,
 }: {
   episode: SubscriptionEpisode;
   focused: boolean;
+  movie?: boolean;
   busy: boolean;
   onRetry: (taskId: string) => void;
   onCancel: (taskId: string) => void;
@@ -568,13 +623,14 @@ function EpisodeCard({
       data-episode={`${episode.season}x${episode.episode}`}
     >
       <div className="episode-head">
-        <strong>S{String(episode.season).padStart(2, "0")}E{String(episode.episode).padStart(2, "0")}</strong>
-        <Status value={episode.status} label={episodeStatusLabel(episode.status)} />
+        {!movie && <strong>S{String(episode.season).padStart(2, "0")}E{String(episode.episode).padStart(2, "0")}</strong>}
+        {(episode.inventoryState !== "unknown" || episode.taskId || episode.airState !== "due")
+          && <Status value={episode.status} label={episodeStatusLabel(episode.status)} />}
       </div>
       {/* 这部剧的资源全按发布组的季号命名，为什么某个包能对上，只看 S01E155
           是看不出来的。有对照才写这一行，没有就什么都不加。 */}
       {aliasLabel && <p className="episode-alias">{aliasLabel}</p>}
-      {episode.airDate && <p className="episode-alias">计划播出：{episode.airDate}</p>}
+      {!movie && episode.airDate && <p className="episode-alias">计划播出：{episode.airDate}</p>}
       {episode.functionLabel && <p>{episode.functionLabel}{episode.failureStage ? ` · ${pipelineStageLabel(episode.failureStage)}` : ""}</p>}
       {episode.failure?.message && <EpisodeFailure message={episode.failure.message} />}
       {/* 没有任务就没有可按的东西：这四个按钮全都要拿 taskId 去发请求。 */}
@@ -586,7 +642,7 @@ function EpisodeCard({
           {episode.canConfirmFile && <button className="primary" onClick={() => onConfirmFile(episode)}>指认文件</button>}
           {canCheckTransfer && <button onClick={() => onConfirmFile(episode)}>核对原文件</button>}
           {episode.canRetry && <button disabled={busy} onClick={() => onRetry(taskId)}>重试</button>}
-          {episode.canCancel && <button disabled={busy} onClick={() => onCancel(taskId)}>取消</button>}
+          {episode.canCancel && <button disabled={busy} onClick={() => onCancel(taskId)}>取消本次任务</button>}
           {episode.canResearch && <button disabled={busy} onClick={() => onResearch(taskId)}>重新匹配</button>}
         </div>
       )}

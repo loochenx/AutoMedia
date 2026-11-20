@@ -184,8 +184,33 @@ class DeliveryReservationService:
 
     def _repair_owner(self, reservation: DeliveryReservation) -> DeliveryReservation:
         active = self._active_claims(reservation.id)
-        active_ids = {row["task_id"] for row in active}
         owner = reservation.owner_task_id
+        if owner and reservation.phase in {"reserved", "bound"} and not self._submit_started(reservation):
+            from app.services.episode_eligibility import subscription_wants_task
+
+            if not subscription_wants_task(self.conn, owner):
+                eligible = [
+                    row for row in active
+                    if subscription_wants_task(self.conn, row["task_id"])
+                ]
+                if eligible:
+                    successor = next(
+                        (row for row in eligible if row["source_sha256"] == reservation.chosen_source_sha256),
+                        eligible[0],
+                    )
+                    if successor["source_sha256"] != reservation.chosen_source_sha256:
+                        # There is no consumed permit. The old transfer can still
+                        # be used by another episode's independent reservation.
+                        self.conn.execute(
+                            """UPDATE delivery_reservation SET owner_task_id=?,chosen_source_sha256=?,
+                               transfer_job_id=NULL,phase='reserved' WHERE id=?""",
+                            (successor["task_id"], successor["source_sha256"], reservation.id),
+                        )
+                    else:
+                        self.conn.execute("UPDATE delivery_reservation SET owner_task_id=? WHERE id=?",
+                                          (successor["task_id"], reservation.id))
+                    return self.get(reservation.id)
+        active_ids = {row["task_id"] for row in active}
         if owner not in active_ids:
             owner = active[0]["task_id"] if active else None
             self.conn.execute(
@@ -408,6 +433,10 @@ class DeliveryReservationService:
         ):
             raise DeliveryReservationError("reservation_lease_invalid")
         with _transaction(self.conn):
+            from app.services.episode_eligibility import subscription_wants_task
+
+            if not subscription_wants_task(self.conn, task_id):
+                raise DeliveryReservationError("reservation_demand_changed")
             reservation = self._repair_owner(self.get(reservation_id))
             if reservation.phase != "bound":
                 return self._decision(reservation, task_id)

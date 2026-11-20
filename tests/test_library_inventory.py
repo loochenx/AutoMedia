@@ -241,7 +241,7 @@ def test_subscription_counts_batch_preserves_media_namespaces_and_episode_scopes
     assert result['movie']['movie_present'] == 1
     assert result['movie-same-id-as-tv']['movie_present'] == 0
     assert result['old-only']['movie_present'] == 0
-    assert (result['tv']['expected_count'],result['tv']['missing_count']) == (4,3)
+    assert (result['tv']['expected_count'],result['tv']['missing_count']) == (2,2)
     assert (result['special']['expected_count'],result['special']['missing_count']) == (2,1)
     assert (result['season']['expected_count'],result['season']['missing_count']) == (1,1)
     assert all(row['inventory_scan_id'] and row['inventory_source']=='filesystem' for row in result.values())
@@ -266,8 +266,9 @@ def test_subscription_counts_never_reuses_presence_after_mount_disappears(invent
     subscriptions = [{'id':'movie','kind':'movie','tmdb_id':901,'season':None}]
     assert subscription_counts(conn, library, subscriptions)[0]['movie_present'] == 1
     (Path(engine.config.localMediaRoot)/MARKER).unlink()
-    with pytest.raises(InventoryUnavailable):
-        subscription_counts(conn, library, subscriptions)
+    summary = subscription_counts(conn, library, subscriptions)[0]
+    assert summary["inventory_state"] == "unavailable"
+    assert summary["missing_count"] is None and summary["progress_status"] is None
 
 
 def test_media_grouping_keeps_all_episodes_and_deduplicates_versions(inventory):

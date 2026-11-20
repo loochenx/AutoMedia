@@ -444,7 +444,7 @@ class JobCenter:
                 source=source,
                 target_type="subscription",
                 target_id=subscription_id or "all",
-                mode="reconcile",
+                mode="refresh" if source == "manual" and subscription_id else "reconcile",
                 priority=20 if source == "manual" else 50,
                 metadata={
                     "prewarmAfterReconcile": bool(prewarm_after_reconcile),

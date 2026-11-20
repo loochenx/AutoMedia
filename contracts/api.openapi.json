@@ -3016,6 +3016,17 @@
             "title": "Episodes",
             "type": "array"
           },
+          "expectedCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expectedcount"
+          },
           "firstAirDate": {
             "anyOf": [
               {
@@ -3030,6 +3041,21 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "inventoryState": {
+            "anyOf": [
+              {
+                "enum": [
+                  "current",
+                  "unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inventorystate"
           },
           "kind": {
             "enum": [
@@ -3049,6 +3075,27 @@
               }
             ],
             "title": "Lastreconciledat"
+          },
+          "missingCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missingcount"
+          },
+          "movieTask": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubscriptionEpisode"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "originalTitle": {
             "anyOf": [
@@ -3082,6 +3129,17 @@
               }
             ],
             "title": "Posterurl"
+          },
+          "presentCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Presentcount"
           },
           "prewarm": {
             "anyOf": [
@@ -3320,7 +3378,8 @@
             "default": "missing",
             "enum": [
               "present",
-              "missing"
+              "missing",
+              "unknown"
             ],
             "title": "Inventorystate",
             "type": "string"
@@ -3395,6 +3454,35 @@
           "canConfirmFile"
         ],
         "title": "SubscriptionEpisode",
+        "type": "object"
+      },
+      "SubscriptionHistory": {
+        "additionalProperties": true,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TaskResponse"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "nextOffset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextoffset"
+          }
+        },
+        "required": [
+          "items",
+          "nextOffset"
+        ],
+        "title": "SubscriptionHistory",
         "type": "object"
       },
       "SubscriptionListItem": {
@@ -3472,6 +3560,17 @@
             ],
             "title": "Enabled"
           },
+          "expectedCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expectedcount"
+          },
           "firstAirDate": {
             "anyOf": [
               {
@@ -3486,6 +3585,21 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "inventoryState": {
+            "anyOf": [
+              {
+                "enum": [
+                  "current",
+                  "unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inventorystate"
           },
           "kind": {
             "enum": [
@@ -3549,6 +3663,17 @@
               }
             ],
             "title": "Posterurl"
+          },
+          "presentCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Presentcount"
           },
           "quality": {
             "anyOf": [
@@ -3729,6 +3854,17 @@
               }
             ],
             "title": "Startepisode"
+          },
+          "wholeSeries": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wholeseries"
           }
         },
         "title": "SubscriptionUpdate",
@@ -6763,6 +6899,16 @@
               "title": "Includearchived",
               "type": "boolean"
             }
+          },
+          {
+            "in": "query",
+            "name": "archivedOnly",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Archivedonly",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -6992,6 +7138,68 @@
           }
         },
         "summary": "Reject Episode Mapping"
+      }
+    },
+    "/api/v1/subscriptions/{subscription_id}/history": {
+      "get": {
+        "operationId": "subscription_history_api_v1_subscriptions__subscription_id__history_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "subscription_id",
+            "required": true,
+            "schema": {
+              "title": "Subscription Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionHistory"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Subscription History"
       }
     },
     "/api/v1/subscriptions/{subscription_id}/pack/commit": {

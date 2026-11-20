@@ -324,6 +324,11 @@ class TransferStage:
     async def _submit_transfer_impl(
         self, task: Dict[str, Any], delivery_context: Any | None
     ) -> None:
+        from app.services.episode_eligibility import subscription_wants_task
+
+        if not subscription_wants_task(self.conn, task["id"]):
+            self.store.release(task["id"])
+            return
         if not EpisodeEligibility(self.conn).allow(self.store.get_task(task["id"]), owned=True):
             return
         if not self._context_text(delivery_context, "temp_root"):
@@ -564,6 +569,9 @@ class TransferStage:
                         )
                         action = reservation_decision.action
                     except DeliveryReservationError as exc:
+                        if exc.code == "reservation_demand_changed":
+                            self.store.release(task["id"])
+                            return
                         self._fail_reserved_task(task, exc.code, "转存提交授权失败，已停止自动提交")
                         return
                 if action != "submit_once":

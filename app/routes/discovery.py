@@ -3,6 +3,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from app.api_utils import public_poster_url
+from app.services.library_inventory import InventoryUnavailable
 
 
 def create_router(services: Any) -> APIRouter:
@@ -23,13 +24,17 @@ def create_router(services: Any) -> APIRouter:
             for item in services.db_subscription_repo.fetch_all()
             if item["kind"] == mediaType
         }
+        try:
+            _, present, _ = services.library().presence_snapshot({(mediaType, candidate.id) for candidate in candidates})
+        except InventoryUnavailable:
+            present = None
         result = []
         for candidate in candidates:
             item = candidate.to_dict()
             item.update({
                 "mediaType": mediaType, "subscribed": candidate.id in subscribed,
                 "subscriptionId": subscribed.get(candidate.id),
-                "inLibrary": bool(services.library().media_by_tmdb(candidate.id, mediaType)),
+                "inLibrary": bool(present.get((mediaType, candidate.id))) if present is not None else None,
                 "posterURL": public_poster_url(item.get("posterPath")),
             })
             result.append(item)
@@ -43,14 +48,23 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(400, "TMDB API Key 未配置")
         detail = await services.tmdb_client.media_details(media_type, tmdb_id)
         detail["posterURL"] = public_poster_url(detail.get("posterPath"))
-        tracked = next(
-            (item for item in services.db_subscription_repo.fetch_all()
-             if int(item["tmdb_id"]) == tmdb_id and item["kind"] == media_type),
-            None,
-        )
+        tracked = [
+            item for item in services.db_subscription_repo.fetch_all()
+            if int(item["tmdb_id"]) == tmdb_id and item["kind"] == media_type
+        ]
         detail["subscribed"] = bool(tracked)
-        detail["subscriptionId"] = tracked["id"] if tracked else None
-        detail["inLibrary"] = bool(services.library().media_by_tmdb(tmdb_id, media_type))
+        detail["subscriptionId"] = tracked[0]["id"] if tracked else None
+        if media_type == "tv":
+            by_season = {item["season"]: item["id"] for item in tracked}
+            detail["wholeSeriesSubscriptionId"] = by_season.get(None)
+            detail["seasons"] = [
+                {**season, "subscriptionId": by_season.get(season["season"])}
+                for season in detail.get("seasons", [])
+            ]
+        try:
+            detail["inLibrary"] = bool(services.library().media_by_tmdb(tmdb_id, media_type))
+        except InventoryUnavailable:
+            detail["inLibrary"] = None
         return detail
 
     return router

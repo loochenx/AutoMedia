@@ -27,10 +27,12 @@ type TmdbDiscoveryDetail = {
     season: number;
     episodeCount: number;
     name?: string | null;
+    subscriptionId?: string | null;
   }>;
   subscribed: boolean;
   subscriptionId?: string | null;
-  inLibrary: boolean;
+  wholeSeriesSubscriptionId?: string | null;
+  inLibrary: boolean | null;
   // media_details() 从不返回这四个字段，是历史遗留的兜底读取；保留原样但标为可选。
   name?: string | null;
   tmdbId?: number | null;
@@ -82,7 +84,7 @@ export function TmdbDetailPage() {
     ? (detail.data?.seasons || []).filter((item) => item.season > 0)
     : [];
   const defaultSeason = kind === "tv"
-    ? (seasonOptions.find((item) => item.season === 1)?.season ?? seasonOptions[0]?.season ?? 1)
+    ? (seasonOptions.find((item) => !item.subscriptionId)?.season ?? seasonOptions[0]?.season ?? 1)
     : null;
 
   useEffect(() => {
@@ -103,8 +105,11 @@ export function TmdbDetailPage() {
   if (!detail.data) return <>{back}<Empty>TMDB 上找不到这个条目</Empty></>;
 
   const media = detail.data;
-  const subscribed = Boolean(media.subscribed);
-  const subscriptionId = media.subscriptionId;
+  const currentSeason = seasonOptions.find((item) => item.season === (selectedSeason ?? defaultSeason));
+  const subscriptionId = kind === "movie" ? media.subscriptionId
+    : currentSeason?.subscriptionId || media.wholeSeriesSubscriptionId
+      || (seasonOptions.length === 0 ? media.subscriptionId : null);
+  const subscribed = Boolean(subscriptionId || (kind === "movie" && media.subscribed));
   const actions: HeaderAction[] = subscribed ? (
     subscriptionId ? [{
       key: "open-subscription",
@@ -114,7 +119,7 @@ export function TmdbDetailPage() {
     }] : []
   ) : [{
     key: "subscribe",
-    label: "创建订阅",
+    label: kind === "tv" ? "订阅本季" : "创建订阅",
     primary: true,
     disabled: action.busy || (kind === "tv" && !validStartEpisode),
     onSelect: () => {
@@ -136,6 +141,7 @@ export function TmdbDetailPage() {
           });
           await client.invalidateQueries({ queryKey: ["subscriptions"] });
           await client.invalidateQueries({ queryKey: ["discover"] });
+          await client.invalidateQueries({ queryKey: ["discover-detail", kind, tmdbId] });
           // 先解除离开拦截，再进入刚创建的订阅详情。
           if (result?.id) {
             markSaved();
@@ -166,7 +172,7 @@ export function TmdbDetailPage() {
           <div className="media-overview-meta"><span>{mediaTypeLabel(kind)}</span><span>{media.firstAirDate || media.releaseDate}</span></div>
           <p>{media.overview || "暂无简介"}</p>
         </MediaOverview>
-        {!subscribed && kind === "tv" && (
+        {kind === "tv" && (
           <section className="subscription-confirmation" aria-labelledby="subscription-confirmation-title">
             <h2 id="subscription-confirmation-title">确认订阅范围</h2>
             <div className="subscription-season-fields">
@@ -184,11 +190,12 @@ export function TmdbDetailPage() {
                     <option key={item.season} value={item.season}>
                       {item.name || `第 ${item.season} 季`}
                       {item.episodeCount > 0 ? ` · ${item.episodeCount} 集` : ""}
+                      {"subscriptionId" in item && item.subscriptionId ? " · 已订阅" : ""}
                     </option>
                   ))}
                 </select>
               </label>
-              <label>
+              {!subscribed && <label>
                 从第几集开始
                 <input
                   aria-label="起始集数"
@@ -201,7 +208,7 @@ export function TmdbDetailPage() {
                   onChange={(event) => setStartEpisode(event.target.value)}
                 />
                 {!validStartEpisode && <span id="subscription-start-error" className="form-error" role="alert">请输入大于或等于 1 的整数</span>}
-              </label>
+              </label>}
             </div>
           </section>
         )}
@@ -213,7 +220,7 @@ export function TmdbDetailPage() {
             <dt>TMDB ID</dt><dd>{media.tmdbId || tmdbId}</dd>
             <dt>首播</dt><dd>{media.firstAirDate || media.releaseDate || "—"}</dd>
             {media.genres?.length ? <><dt>类型标签</dt><dd>{media.genres.join("、")}</dd></> : null}
-            <dt>媒体库</dt><dd>{media.inLibrary ? "已入库" : "未入库"}</dd>
+            {media.inLibrary != null && <><dt>媒体库</dt><dd>{media.inLibrary ? "已入库" : "未入库"}</dd></>}
             <dt>订阅</dt><dd>{subscribed ? "已订阅" : "未订阅"}</dd>
           </dl>
         </details>

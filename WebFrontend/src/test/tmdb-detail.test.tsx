@@ -56,7 +56,7 @@ describe("未订阅条目的详情", () => {
 
   it.each([["movie", null], ["tv", 1]] as const)("%s 创建订阅提交正确季范围", async (kind, season) => {
     const posts = renderPage({ ...base, mediaType: kind, subscribed: false }, kind);
-    fireEvent.click(await screen.findByRole("button", { name: "创建订阅" }));
+    fireEvent.click(await screen.findByRole("button", { name: kind === "tv" ? "订阅本季" : "创建订阅" }));
     await screen.findByText("订阅详情");
     expect(posts[0][1]).toMatchObject({ kind, season });
     if (kind === "movie") {
@@ -94,7 +94,7 @@ describe("未订阅条目的详情", () => {
 
   it("订完直接落到那条订阅，不用退回结果墙再找一遍", async () => {
     const posts = renderPage({ ...base, subscribed: false });
-    fireEvent.click(await screen.findByRole("button", { name: "创建订阅" }));
+    fireEvent.click(await screen.findByRole("button", { name: "订阅本季" }));
 
     await screen.findByText("订阅详情");
     expect(posts).toHaveLength(1);
@@ -104,9 +104,9 @@ describe("未订阅条目的详情", () => {
   });
 
   it("已经订过的这里不再给第二个订阅入口，只给出口", async () => {
-    renderPage({ ...base, subscribed: true, subscriptionId: "sub-1" });
+    renderPage({ ...base, subscribed: true, wholeSeriesSubscriptionId: "sub-1" });
     expect(await screen.findByRole("button", { name: "查看订阅" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "创建订阅" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "订阅本季" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "查看订阅" }));
     expect(screen.getByRole("status").textContent).toBe("/subscriptions/sub-1");
