@@ -661,6 +661,9 @@ class JobReadModel:
                 missing.append(job_id)
                 continue
             try:
+                if job_id.startswith("job:"):
+                    items.append(self._job_item(self.store.get(job_id.removeprefix("job:"))))
+                    continue
                 detail = self.detail(job_id)
             except KeyError:
                 missing.append(job_id)
@@ -705,6 +708,8 @@ class JobReadModel:
             "updatedAt": row["updated_at"],
             "completedAt": row.get("completed_at"),
             "nextRunAt": row.get("next_run_at"),
+            **({"subscriptionId": row["target_id"]} if row["kind"] == "subscription_reconcile"
+               and row.get("target_type") == "subscription" and row.get("target_id") not in {None, "all"} else {}),
             "canRetry": row["state"] == "failed" and not (row["kind"] == "emby_sync"),
             "canCancel": row["state"] in ACTIVE_STATES,
             "cancelRequested": bool(row.get("cancel_requested")),

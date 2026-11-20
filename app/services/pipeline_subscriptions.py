@@ -8,11 +8,15 @@ from datetime import timedelta
 from typing import Any, Dict, Optional
 from app.services.runtime_scheduler import next_local_cron as next_local_cron
 
-from app.application.subscription_progress import schedule_seasons, subscription_progress
+import httpx
+
+from app.application.inventory_reconciliation import adopt_local_assets
+from app.application.subscription_progress import SCHEDULE_MAX_AGE, schedule_seasons, subscription_progress
+from app.domain import series_ended
 from app.episode_store import EpisodeCache
 from app.api_utils import tmdb_poster_path
 from app.pipeline_store import PipelineStore, iso, utcnow
-from app.services.library_inventory import LibraryInventory
+from app.services.library_inventory import InventoryUnavailable, LibraryInventory
 from app.services.pipeline_transfer import (
     TRANSFER_RECEIVE_MAX_CHECKS as TRANSFER_RECEIVE_MAX_CHECKS,
 )
@@ -60,12 +64,60 @@ class SubscriptionReconciliation:
             return False
         library = self.snapshots.local_reader()
         tmdb_id = int(subscription["tmdb_id"])
+        _, files = library.verified_media_snapshot(subscription["kind"], tmdb_id)
+        present = {(row["season"] or 0, row["episode"] or 0) for row in files}
         if subscription["kind"] == "movie":
-            return bool(library.media_by_tmdb(tmdb_id, "movie"))
-        return subscription_progress(
-            subscription, library.cached_episodes(tmdb_id), library.present_episodes(tmdb_id),
+            return bool(present)
+        progress = subscription_progress(
+            subscription, library.cached_episodes(tmdb_id), present,
             library.subscription_schedule(tmdb_id), library.series_status(tmdb_id),
-        ).complete
+        )
+        return progress.complete and progress.schedule_current
+
+    async def _refresh_schedule(
+        self, subscription: dict, cache: EpisodeCache, manifest: dict | None,
+        retries: dict[int, sqlite3.Row], *, force: bool,
+    ) -> tuple[str | None, str | None, str | None]:
+        tmdb = self.tmdb
+        if tmdb is None:
+            raise RuntimeError("TMDB API Key 未配置，无法计算已播出缺集")
+        tmdb_id = int(subscription["tmdb_id"])
+        details = await tmdb.tv_show_details(tmdb_id, force=True) if force else await tmdb.tv_show_details(tmdb_id)
+        if (error := getattr(details, "fetch_error", None)) is not None:
+            raise error
+
+        counts = details.expected_episodes
+        previous_counts = schedule_seasons(manifest)
+        last_aired = getattr(details, "last_aired_season", None)
+        status = getattr(details, "status", None)
+        reporting_status = status or cache.series_status(tmdb_id)
+        selected = subscription.get("season")
+        seasons = [int(selected)] if selected is not None else sorted(season for season in counts if season > 0)
+        retry_times: list[str] = []
+        now = utcnow()
+        for season in seasons:
+            retry = retries.get(season)
+            if retry is not None and not force and retry["next_retry_at"] > iso(now):
+                retry_times.append(retry["next_retry_at"])
+                continue
+            cached = cache.tmdb_season_fetched_at(tmdb_id, season)
+            interval = SCHEDULE_MAX_AGE if series_ended(reporting_status) or (
+                last_aired is not None and last_aired > season
+            ) else timedelta(hours=6)
+            if not (force or retry is not None or not cached or now - cached > interval
+                    or counts.get(season) != previous_counts.get(season)):
+                continue
+            try:
+                episodes = await tmdb.season_episodes(tmdb_id, season)
+                if (not episodes and counts.get(season, 0) > 0) or any(row["season"] != season for row in episodes):
+                    raise ValueError("TMDB 返回的季度排期不完整")
+            except (httpx.HTTPError, ValueError, KeyError, TimeoutError) as exc:
+                retry_times.append(cache.defer_season(tmdb_id, season, retry["attempts"] if retry is not None else 0))
+                logger.warning("TMDB season refresh deferred for %s S%s (%s)", tmdb_id, season, type(exc).__name__)
+                continue
+            cache.replace_tmdb_episodes(tmdb_id, episodes, season=season)
+        cache.record_subscription_schedule(tmdb_id, counts, last_aired, status)
+        return details.first_air_date, tmdb_poster_path(details.poster_path), min(retry_times, default=None)
 
     async def reconcile_subscription(
         self,
@@ -73,95 +125,82 @@ class SubscriptionReconciliation:
         *,
         force: bool = False,
     ) -> Dict[str, Any]:
+        outcome: Dict[str, Any] = {"created": 0, "createdTasks": [], "adopted": 0, "prewarmQueued": 0}
+        if not subscription.get("enabled") or subscription.get("archived_at"):
+            return {**outcome, "scopeChanged": True}
         library = self.snapshots.local_reader()
-        library.require_current()
-        if not force and self.subscription_settled(subscription):
-            return {"created": 0, "createdTasks": [], "adopted": 0, "prewarmQueued": 0, "settled": True}
         tmdb_id = int(subscription["tmdb_id"])
+        is_series = subscription["kind"] == "tv"
+        snapshot = library.verified_media_snapshot(subscription["kind"], tmdb_id)
+        state, files = snapshot
+        present = {(row["season"] or 0, row["episode"] or 0) for row in files}
+        adopted = adopt_local_assets(self.conn, self.store, library, subscription, snapshot=snapshot)
+
+        cache = EpisodeCache(self.conn)
+        manifest = cache.subscription_schedule(tmdb_id) if is_series else None
+        cached_episodes = cache.cached_episodes(tmdb_id) if is_series else []
+        status = cache.series_status(tmdb_id) if is_series else None
+        progress = subscription_progress(subscription, cached_episodes, present, manifest, status)
         first_air_date: Optional[str] = None
         poster_path: Optional[str] = None
-        manifest = library.subscription_schedule(tmdb_id) if subscription["kind"] == "tv" else None
-        if subscription["kind"] == "tv":
-            tmdb = self.tmdb
-            if tmdb is None:
-                raise RuntimeError("TMDB API Key 未配置，无法计算已播出缺集")
-            details = await tmdb.tv_show_details(tmdb_id, force=True) if force else await tmdb.tv_show_details(tmdb_id)
-            if (error := getattr(details, "fetch_error", None)) is not None:
-                raise error
-            first_air_date = details.first_air_date
-            poster_path = tmdb_poster_path(details.poster_path)
-            counts = details.expected_episodes
-            previous_counts = schedule_seasons(manifest)
-            seasons = (
-                [int(subscription["season"])] if subscription.get("season") is not None
-                else sorted(season for season in counts if season > 0)
-            )
-            cache = EpisodeCache(self.conn)
-            for season in seasons:
-                cached = cache.tmdb_season_fetched_at(tmdb_id, season)
-                if force or not cached or utcnow() - cached > timedelta(hours=6) or counts.get(season) != previous_counts.get(season):
-                    episodes = await tmdb.season_episodes(tmdb_id, season)
-                    cache.replace_tmdb_episodes(tmdb_id, episodes, season=season)
-            cache.record_subscription_schedule(
-                tmdb_id, counts, getattr(details, "last_aired_season", None), getattr(details, "status", None),
-            )
-        # Scope may have changed while fetching TMDB. The new scope has its own queued reconciliation.
-        current = self.conn.execute("SELECT * FROM subscription WHERE id=?", (subscription["id"],)).fetchone()
+        season_retry_at: Optional[str] = None
+        refreshed = False
+        if is_series:
+            season = subscription.get("season")
+            known_seasons = schedule_seasons(manifest)
+            retries = {
+                key: retry for key, retry in cache.season_retries(tmdb_id).items()
+                if key == season or (season is None and key > 0 and key in known_seasons)
+            }
+            if force or not progress.schedule_current or retries:
+                first_air_date, poster_path, season_retry_at = await self._refresh_schedule(
+                    subscription, cache, manifest, retries, force=force,
+                )
+                refreshed = True
+
+        # A command may have changed scope while TMDB was being fetched.
+        current = self.subscription_repo.get(subscription["id"])
         if (not current or not current["enabled"] or current["archived_at"]
                 or any(current[key] != subscription.get(key) for key in ("season", "start_episode", "reconcile_token"))):
-            return {"created": 0, "createdTasks": [], "adopted": 0, "prewarmQueued": 0, "scopeChanged": True}
-        subscription = dict(current)
-        with library.catalog.snapshot():
-            library.require_current()
-            if subscription["kind"] == "movie":
-                present = {(0, 0)} if library.media_by_tmdb(tmdb_id, "movie") else set()
-                progress = subscription_progress(subscription, [], present)
-            else:
-                progress = subscription_progress(
-                    subscription, library.cached_episodes(tmdb_id), library.present_episodes(tmdb_id),
-                    library.subscription_schedule(tmdb_id), library.series_status(tmdb_id),
-                )
+            return {**outcome, "adopted": adopted, "scopeChanged": True}
+        subscription = current
+        if refreshed:
+            # Reuse the inventory snapshot unless a scan or binding change
+            # invalidated it while a provider request was in progress.
+            try:
+                library.require_snapshot(state)
+            except InventoryUnavailable:
+                snapshot = library.verified_media_snapshot(subscription["kind"], tmdb_id)
+                state, files = snapshot
+                present = {(row["season"] or 0, row["episode"] or 0) for row in files}
+                adopted += adopt_local_assets(self.conn, self.store, library, subscription, snapshot=snapshot)
+            progress = subscription_progress(
+                subscription, cache.cached_episodes(tmdb_id), present, cache.subscription_schedule(tmdb_id), status,
+            )
+
+        if not force and not refreshed and progress.complete and not subscription.get("reconcile_token"):
+            return {**outcome, "adopted": adopted, "settled": True}
+
+        missing = progress.missing
+        if not refreshed and (missing or subscription.get("reconcile_token")):
+            library.require_snapshot(state)
         EpisodeEligibility(self.conn).reconcile(subscription["id"])
+        # Preserve the date already chosen by the subscriber for file naming.
         naming = {**subscription, "first_air_date": subscription.get("first_air_date") or first_air_date}
         created_tasks = []
-        for season, episode in sorted(progress.missing):
+        for season, episode in sorted(missing):
             task, created = self.store.create_task(naming, season, episode)
             if created:
                 created_tasks.append(task)
-        from app.application.inventory_reconciliation import adopt_local_assets
-
-        adopted = adopt_local_assets(self.conn, self.store, library, subscription)
-        if subscription.get("reconcile_token"):
-            for row in self.conn.execute(
-                """SELECT id,season,episode FROM pipeline_task WHERE subscription_id=?
-                   AND state='pending_transfer' AND delivery_reservation_id IS NOT NULL""", (subscription["id"],),
-            ).fetchall():
-                if (row["season"], row["episode"]) in progress.present:
-                    from app.application.delivery_reservation import DeliveryReservationService
-
-                    if DeliveryReservationService(self.conn).can_cancel_task_claim(row["id"]):
-                        self.store.cancel(row["id"])
         with self.conn:
-            # 整理 names the library folder from this date and looks nothing up
-            # itself, so a subscription that arrived without one -- everything
-            # created by 追更订阅, and everything predating the column -- would
-            # file the show with no year at all, which the player then fails to match.
-            # COALESCE keeps whatever the subscriber already supplied.
-            # poster_path comes along for the ride: 入库通知 puts the poster on
-            # the card, and the details call above already carries one.  Only
-            # TV reaches this branch, which is exactly where the gap was --
-            # a movie subscription stores its poster when it is created.
             self.conn.execute(
                 "UPDATE subscription SET last_reconciled_at = ?, "
                 "first_air_date = COALESCE(first_air_date, ?), "
                 "poster_path = COALESCE(poster_path, ?), reconcile_token=NULL WHERE id = ? AND reconcile_token IS ?",
                 (iso(), first_air_date, poster_path, subscription["id"], subscription.get("reconcile_token")),
             )
-        # Reconciliation only computes the local missing-media state.  Provider
-        # retrieval is initiated explicitly by creation/recovery, new local inventory
-        # misses, a manual prewarm, or the conservative 12-hour refresh job.
-        return {"created": len(created_tasks), "createdTasks": created_tasks, "adopted": adopted,
-                "prewarmQueued": 0, "settled": False}
+        return {**outcome, "created": len(created_tasks), "createdTasks": created_tasks, "adopted": adopted,
+                "settled": False, "seasonRetryAt": season_retry_at}
 
     def _waiting_resource_detail(self, subscription: Dict[str, Any]) -> str:
         return self.search.waiting_detail(subscription)

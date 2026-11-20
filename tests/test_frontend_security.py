@@ -37,7 +37,8 @@ def test_active_job_tracker_is_local_bounded_and_visibility_aware():
     assert "24 * 60 * 60 * 1000" in source
     assert "/api/v1/jobs/track?" in source
     assert "visibilitychange" in source
-    assert "setTimeout(refresh, 3000)" in source
+    assert "document.hidden" in source
+    assert re.search(r"\bsetTimeout\(\s*refresh\s*,", source)
     assert "sorted.slice(0, 3)" in source
     assert "typeof payload.jobId" in source
     assert "job-float" in source

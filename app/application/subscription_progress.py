@@ -18,6 +18,7 @@ class SubscriptionProgress:
     expected: set[Episode]
     present: set[Episode]
     complete: bool
+    schedule_current: bool = False
 
     @property
     def missing(self) -> set[Episode]:
@@ -58,17 +59,17 @@ def subscription_progress(
     completed_scope = ended or (season is not None and last_aired is not None and last_aired > season)
     start = int(subscription.get("start_episode") or 1)
     required = {(key, number) for key in scope for number in range(start, counts.get(key, 0) + 1)}
-    fresh = {
-        (row["season"], row["episode"]) for row in scoped
-        if (stamp := parse_iso(row["fetched_at"])) is not None and now - stamp <= SCHEDULE_MAX_AGE
-    }
-    complete = bool(
-        completed_scope and checked and now - checked <= SCHEDULE_MAX_AGE
+    schedule_complete = bool(
+        completed_scope and checked
         and scope and all(counts.get(key, 0) > 0 for key in scope)
-        and required and required <= expected <= fresh and expected <= present
-        and all(schedule_state(row["air_date"], today=today) == AirState.DUE for row in scoped)
+        and required and required <= expected and len(expected) == len(scoped)
     )
-    return SubscriptionProgress(expected, present, complete)
+    schedule_current = bool(
+        schedule_complete and checked and now - checked <= SCHEDULE_MAX_AGE
+        and all((stamp := parse_iso(row["fetched_at"])) is not None
+                and now - stamp <= SCHEDULE_MAX_AGE for row in scoped)
+    )
+    return SubscriptionProgress(expected, present, schedule_complete and expected <= present, schedule_current)
 
 
 def progress_status(kind: str, progress: SubscriptionProgress) -> str:

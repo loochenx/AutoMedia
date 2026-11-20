@@ -18,6 +18,7 @@ from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
 from app.profiling import span
 from app.resource_catalog import ResourceCatalog
 from app.services.pansou import PansouSearchEngine, PansouSearchError
+from app.services.episode_eligibility import ACTIVE_SUBSCRIPTION_SQL
 from app.services.pipeline_transfer import (
     TRANSFER_RECEIVE_MAX_CHECKS as TRANSFER_RECEIVE_MAX_CHECKS,
 )
@@ -161,7 +162,7 @@ class ResourceSupply:
         and for the periodic scheduler's candidate scan.
         """
 
-        if not subscription.get("enabled") or subscription.get("archived_at"):
+        if not subscription.get("enabled") or subscription.get("archived_at") or subscription.get("reconcile_token"):
             return {
                 "eligible": False,
                 "reason": "inactive",
@@ -169,21 +170,26 @@ class ResourceSupply:
                 "missingCount": 0,
                 "waitingCount": 0,
             }
-        self.resources.classify_for_subscription(subscription)
-        missing: List[Dict[str, Any]] = []
+        states = sorted(self._RESOURCE_SEARCH_STATES)
+        tasks = self.conn.execute(
+            f"""SELECT tmdb_id,media_kind,season,episode,state FROM pipeline_task
+                WHERE subscription_id=? AND history_hidden_at IS NULL
+                  AND state IN ({','.join('?' for _ in states)})
+                  AND episode_hold_reason IS NULL AND delivery_hold_reason IS NULL
+                  AND (? IS NULL OR season=?) AND {ACTIVE_SUBSCRIPTION_SQL}""",
+            (subscription["id"], *states, season, season),
+        ).fetchall()
+        if tasks:
+            self.resources.classify_for_subscription(subscription)
+        missing = 0
+        seasons: set[int] = set()
         waiting = 0
-        for task in self.store.list_tasks(subscription_id=subscription["id"], limit=500):
-            if task.get("episode_hold_reason"):
-                continue
-            if task["state"] not in self._RESOURCE_SEARCH_STATES:
-                continue
-            if season is not None and int(task.get("season") or 0) != int(season):
-                continue
+        for task in tasks:
             ranked = self.resources.structured_search(
                 int(task["tmdb_id"]),
                 task["media_kind"],
-                int(task.get("season") or 0),
-                int(task.get("episode") or 0),
+                task["season"],
+                task["episode"],
                 subscription.get("resolution"),
                 subscription.get("quality"),
                 1,
@@ -196,7 +202,8 @@ class ResourceSupply:
                 for item in ranked
             ):
                 continue
-            missing.append(task)
+            missing += 1
+            seasons.add(task["season"])
             waiting += int(task["state"] == TaskState.WAITING_RESOURCE.value)
         if not missing:
             return {
@@ -206,12 +213,11 @@ class ResourceSupply:
                 "missingCount": 0,
                 "waitingCount": 0,
             }
-        seasons = sorted({int(task.get("season") or 0) for task in missing})
         return {
             "eligible": True,
             "reason": None,
-            "seasons": seasons,
-            "missingCount": len(missing),
+            "seasons": sorted(seasons),
+            "missingCount": missing,
             "waitingCount": waiting,
         }
 

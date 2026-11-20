@@ -62,9 +62,10 @@ class FilesystemLibrary(EpisodeCache):
         except (CatalogStateError, CatalogReadError, OSError):
             raise InventoryUnavailable("inventory_binding_unavailable") from None
 
-    def _require_binding(self) -> None:
+    def _require_binding(self, root: dict | None = None) -> None:
         try:
-            root = CatalogStore(self.conn).root(self.root_id)
+            if root is None:
+                root = CatalogStore(self.conn).root(self.root_id)
             if root["binding_version"] != self.binding_version or root["path"] != self.configured_path:
                 raise InventoryUnavailable("inventory_not_current")
             with RootReader(Path(root["path"])) as reader:
@@ -94,6 +95,23 @@ class FilesystemLibrary(EpisodeCache):
 
     def verified_files(self, kind: str, tmdb_id: int) -> list[dict]:
         return self._files(kind, tmdb_id)
+
+    def verified_media_snapshot(self, kind: str, tmdb_id: int) -> tuple[dict, list[dict]]:
+        with self.catalog.snapshot():
+            return self.require_current(), self._query_files(kind, tmdb_id)
+
+    def require_snapshot(self, state: dict) -> dict:
+        """Recheck the generation at a write boundary without scanning the library again."""
+        try:
+            root = CatalogStore(self.conn).root(self.root_id)
+        except CatalogStateError:
+            raise InventoryUnavailable("inventory_binding_unavailable") from None
+        if (utcnow() >= datetime.fromisoformat(state["fresh_until"]) or any(
+            root[key] != state[key] for key in ("published_scan_id", "binding_version", "change_seq", "health")
+        )):
+            raise InventoryUnavailable("inventory_not_current")
+        self._require_binding(root)
+        return root
 
     def presence_snapshot(self, poster_keys: set[tuple[str, int]]) -> tuple[dict, dict[tuple[str, int], set[tuple[int, int]]], dict[tuple[str, int], str]]:
         """Read presence and representative posters from one healthy generation."""

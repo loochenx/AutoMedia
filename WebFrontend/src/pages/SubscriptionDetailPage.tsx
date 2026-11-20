@@ -181,11 +181,9 @@ export function SubscriptionDetailPage() {
       hint: "只比这一部：TMDB 上有、库里没有的集排进检索。",
       primary: true,
       disabled: action.busy,
-      onSelect: () => void action.run(async () => {
-        const result = await post(`/api/v1/subscriptions/${subscriptionId}/reconcile`);
-        await refresh();
-        return result;
-      }, "已安排核对"),
+      onSelect: () => void action.run(
+        () => post(`/api/v1/subscriptions/${subscriptionId}/reconcile`), "已安排核对",
+      ),
     }] : []),
     ...(active ? [{
       key: "prewarm",

@@ -379,14 +379,17 @@ class JobStore:
         if active:
             raise ValueError("同类作业已在运行或排队，请等待完成")
         now = iso()
+        metadata = job["metadata_json"]
+        if job["kind"] == "subscription_reconcile" and job.get("failure_code") == "tmdb_season_unavailable":
+            metadata = json.dumps({**_json(metadata), "seasonRetryAttempts": 0}, ensure_ascii=False)
         try:
             with self.conn:
                 self.conn.execute(
                     """UPDATE job_run SET state = 'queued', stage = 'queued',
                        failure_code = NULL, failure_detail = NULL,
                        cancel_requested = 0, next_run_at = ?, lease_until = NULL,
-                       completed_at = NULL, history_hidden_at = NULL, updated_at = ? WHERE id = ?""",
-                    (now, now, job_id),
+                       completed_at = NULL, history_hidden_at = NULL, updated_at = ?, metadata_json = ? WHERE id = ?""",
+                    (now, now, metadata, job_id),
                 )
                 self._event_locked(
                     job_id, "failed", "queued", "queued", "从失败阶段重新排队"

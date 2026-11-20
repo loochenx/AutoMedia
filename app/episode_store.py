@@ -2,7 +2,7 @@
 
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from app.contracts.episodes import AirState, schedule_state
@@ -44,6 +44,7 @@ class EpisodeCache:
                 self.conn.execute("""INSERT INTO tmdb_season_schedule VALUES (?,?,?)
                     ON CONFLICT(tmdb_id,season) DO UPDATE SET fetched_at=excluded.fetched_at""",
                     (tmdb_id, season, iso()))
+                self.conn.execute("DELETE FROM tmdb_season_retry WHERE tmdb_id=? AND season=?", (tmdb_id, season))
             for episode in episodes:
                 self.conn.execute(
                     """INSERT INTO tmdb_episode_cache
@@ -55,6 +56,20 @@ class EpisodeCache:
                         int(schedule_state(episode.get("air_date")) == AirState.DUE), episode.get("fetched_at") or iso(),
                     ),
                 )
+
+    def season_retries(self, tmdb_id: int) -> dict[int, sqlite3.Row]:
+        return {row["season"]: row for row in self.conn.execute(
+            "SELECT * FROM tmdb_season_retry WHERE tmdb_id=?", (tmdb_id,),
+        )}
+
+    def defer_season(self, tmdb_id: int, season: int, attempts: int) -> str:
+        delay = timedelta(minutes=15 * 2 ** min(attempts, 5))
+        next_retry = (datetime.now(timezone.utc) + min(delay, timedelta(hours=6))).isoformat()
+        with self.conn:
+            self.conn.execute("""INSERT INTO tmdb_season_retry VALUES (?,?,?,?)
+                ON CONFLICT(tmdb_id,season) DO UPDATE SET attempts=excluded.attempts,
+                    next_retry_at=excluded.next_retry_at""", (tmdb_id, season, attempts + 1, next_retry))
+        return next_retry
 
     def aired_episodes(self, tmdb_id: int) -> Set[Tuple[int, int]]:
         rows = self.conn.execute(

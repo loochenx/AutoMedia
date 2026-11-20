@@ -6,14 +6,14 @@ import sqlite3
 from contextlib import nullcontext
 from typing import Any
 
+from app.application.delivery_reservation import DeliveryReservationService
 from app.domain import FINISHED_STATE_SQL
 from app.application.subscription_progress import progress_status, subscription_progress
 from app.episode_store import EpisodeCache
 from app.services.episode_eligibility import ACTIVE_SUBSCRIPTION_SQL
 from app.pipeline_store import PipelineStore, iso
 from app.services.filesystem_catalog.binding import verify_binding
-from app.services.filesystem_catalog.reader import RootReader
-from app.services.filesystem_catalog.store import CatalogStore
+from app.services.filesystem_catalog.reader import CatalogReadError, RootReader
 from app.services.library_inventory import FilesystemLibrary, InventoryUnavailable
 from pathlib import Path
 
@@ -93,31 +93,57 @@ def subscription_counts(conn: sqlite3.Connection, library: FilesystemLibrary | N
 
 
 def adopt_local_assets(conn: sqlite3.Connection, store: PipelineStore, library: FilesystemLibrary,
-                       subscription: dict) -> int:
-    state = library.require_current()
-    root = CatalogStore(conn).root(library.root_id)
-    kind, tmdb = subscription["kind"], subscription["tmdb_id"]
-    rows = library.verified_files(kind, tmdb)
+                       subscription: dict, *, snapshot: tuple[dict, list[dict]] | None = None) -> int:
+    """Adopt untouched work and close unused reservations when the local file is verified."""
+    state, rows = snapshot if snapshot is not None else library.verified_media_snapshot(
+        subscription["kind"], subscription["tmdb_id"],
+    )
+    if not rows:
+        return 0
     proofs = {(row["season"] or 0, row["episode"] or 0): row for row in rows}
-    tasks = [dict(row) for row in conn.execute("""SELECT * FROM pipeline_task
+    tasks = [row for row in conn.execute("""SELECT id,season,episode,delivery_reservation_id FROM pipeline_task
         WHERE subscription_id=? AND state IN ('pending_search','waiting_resource','awaiting_selection','pending_transfer')
         AND (lease_until IS NULL OR lease_until<=?)
-        AND transfer_job_id IS NULL AND delivery_reservation_id IS NULL AND delivery_intent_id IS NULL
-        AND delivery_receipt_id IS NULL AND drivemby_gate_json IS NULL""",
-        (subscription["id"], iso()))]
+        AND ((transfer_job_id IS NULL AND delivery_reservation_id IS NULL)
+             OR (state='pending_transfer' AND delivery_reservation_id IS NOT NULL))
+        AND delivery_intent_id IS NULL AND delivery_receipt_id IS NULL
+        AND delivery_hold_reason IS NULL AND drivemby_gate_json IS NULL""",
+        (subscription["id"], iso())) if (row["season"], row["episode"]) in proofs]
+    if not tasks:
+        return 0
+    root = library.require_snapshot(state)
+    reservations = DeliveryReservationService(conn)
     adopted = 0
-    with RootReader(Path(root["path"])) as reader:
-        verify_binding(reader, root)
-        for task in tasks:
-            row = proofs.get((task["season"], task["episode"]))
-            if row is None:
-                continue
-            read = reader.read(row["path"], 65536)
-            if hashlib.sha256(read.data).hexdigest() != row["sha256"]:
-                raise InventoryUnavailable("inventory_file_changed")
-            library.require_current()
-            proof = {"task_id": task["id"], "root_id": root["id"], "scan_id": state["published_scan_id"],
-                "asset_id": row["id"], "asset_version_id": row["version_id"], "path": row["path"],
-                "sha256": row["sha256"], "binding_version": state["binding_version"], "change_seq": state["change_seq"]}
-            adopted += int(store.adopt_local_asset(proof))
+    try:
+        with RootReader(Path(root["path"])) as reader:
+            verify_binding(reader, root)
+            for task in tasks:
+                if task["delivery_reservation_id"] and not reservations.can_cancel_task_claim(task["id"]):
+                    continue
+                row = proofs[task["season"], task["episode"]]
+                try:
+                    digest = hashlib.sha256(reader.read(row["path"], 65536).data).hexdigest()
+                except (CatalogReadError, OSError):
+                    raise InventoryUnavailable("inventory_file_changed") from None
+                if digest != row["sha256"]:
+                    raise InventoryUnavailable("inventory_file_changed")
+                if task["delivery_reservation_id"]:
+                    with conn:
+                        conn.execute("BEGIN IMMEDIATE")
+                        library.require_snapshot(state)
+                        unleased = conn.execute(
+                            "SELECT 1 FROM pipeline_task WHERE id=? AND (lease_until IS NULL OR lease_until<=?)",
+                            (task["id"], iso()),
+                        ).fetchone()
+                        if unleased and reservations.can_cancel_task_claim(task["id"]):
+                            reservations.cancel_task_claim_in_transaction(
+                                task["id"], detail="本地文件已核验，结束尚未提交的转存",
+                            )
+                    continue
+                proof = {"task_id": task["id"], "root_id": root["id"], "scan_id": state["published_scan_id"],
+                    "asset_id": row["id"], "asset_version_id": row["version_id"], "path": row["path"],
+                    "sha256": row["sha256"], "binding_version": state["binding_version"], "change_seq": state["change_seq"]}
+                adopted += int(store.adopt_local_asset(proof))
+    except (CatalogReadError, OSError):
+        raise InventoryUnavailable("inventory_binding_unavailable") from None
     return adopted

@@ -732,12 +732,12 @@ class DeliveryReservationService:
             return self._cancel_task_claim_locked(task_id, stamp)
 
     def cancel_task_claim_in_transaction(
-        self, task_id: str, *, now: datetime | None = None,
+        self, task_id: str, *, now: datetime | None = None, detail: str | None = None,
     ) -> ReservationDecision:
         """Cancel through a caller-owned ``BEGIN IMMEDIATE`` transaction."""
         if not self.conn.in_transaction:
             raise RuntimeError("reservation_cancel_requires_transaction")
-        return self._cancel_task_claim_locked(task_id, _stamp(now))
+        return self._cancel_task_claim_locked(task_id, _stamp(now), detail=detail)
 
     def can_cancel_task_claim(self, task_id: str) -> bool:
         try:
@@ -788,7 +788,7 @@ class DeliveryReservationService:
         )
 
     def _cancel_task_claim_locked(
-        self, task_id: str, stamp: str,
+        self, task_id: str, stamp: str, *, detail: str | None = None,
     ) -> ReservationDecision:
         task, reservation, claim = self._task_reservation_claim(task_id)
         if task["state"] == "cancelled":
@@ -825,9 +825,9 @@ class DeliveryReservationService:
                VALUES (?,?,?,'cancel',?,'cancelled','info',?,?)""",
             (
                 str(uuid4()), task_id, task["subscription_id"], task["state"],
-                "用户取消了已确认未产生远端副作用的失败任务"
+                detail or ("用户取消了已确认未产生远端副作用的失败任务"
                 if self._submit_started(reservation)
-                else "用户取消了尚未执行的任务",
+                else "用户取消了尚未执行的任务"),
                 stamp,
             ),
         )
