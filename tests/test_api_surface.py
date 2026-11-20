@@ -206,10 +206,12 @@ def test_notifications_separate_what_happened_from_what_is_wrong(monkeypatch):
         assert marked.status_code == 200
         assert marked.json()["unread"] == 0
 
-        # 标已读清掉的是「发生过的事」。Cookie 还是失效的，这条现状标不掉——
-        # 它得等 Cookie 真的换了才消失，未读数也从来没算过它。
+        assert client.post("/api/v1/notifications/clear").status_code == 403
+        cleared = client.post("/api/v1/notifications/clear", headers=headers)
+        assert cleared.status_code == 200
         after = client.get("/api/v1/notifications").json()
         assert after["unread"] == 0
+        assert after["items"] == []
         assert invalid_cookie(after)
         assert client.get("/api/v1/notifications?limit=0").status_code == 422
     finally:

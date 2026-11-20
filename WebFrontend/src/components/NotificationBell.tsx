@@ -3,9 +3,10 @@ import { AlertTriangle, Bell, CheckCheck } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
 import { api } from "../api";
+import { useActionFeedback } from "../hooks";
 import { jobDetailUrl } from "../pages/jobParts";
 import { dateTimeLabel } from "../uiLabels";
-import { Dialog, Empty } from "./UI";
+import { ActionNotice, Dialog, Empty } from "./UI";
 
 type NotificationItem = {
   id: string;
@@ -72,14 +73,15 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
   const client = useQueryClient();
   const navigate = useNavigate();
   const query = useNotifications();
+  const action = useActionFeedback();
   const unread = query.data?.unread || 0;
   const items = query.data?.items || [];
   const conditions = query.data?.conditions || [];
 
-  const markRead = async () => {
-    await api("/api/v1/notifications/read", { method: "POST" });
+  const update = (operation: "read" | "clear") => action.run(async () => {
+    await api(`/api/v1/notifications/${operation}`, { method: "POST" });
     await client.invalidateQueries({ queryKey: ["notifications"] });
-  };
+  });
 
   const go = (href: string) => {
     onClose();
@@ -90,13 +92,15 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
     <Dialog
       title="通知"
       initialFocus=".notify-read-all"
-      actions={unread > 0 ? (
-        <button className="notify-read-all" onClick={() => void markRead()}>
+      actions={<>
+        {unread > 0 && <button className="notify-read-all" disabled={action.busy} onClick={() => void update("read")}>
           <CheckCheck size={15} />全部标为已读
-        </button>
-      ) : undefined}
+        </button>}
+        {items.length > 0 && <button disabled={action.busy} onClick={() => void update("clear")}>清空通知</button>}
+      </>}
       onClose={onClose}
     >
+      <ActionNotice feedback={action.feedback} />
       {conditions.length > 0 && (
         <section className="notify-group">
           {/* 「现在」是这一组和下面那组的全部区别：这些是还没好的状态，好了
@@ -117,11 +121,9 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
           ))}
         </section>
       )}
-      <section className="notify-group">
+      {items.length > 0 && <section className="notify-group">
         <h3>失败的作业与任务</h3>
-        {items.length === 0 ? (
-          <Empty hint="有作业或任务失败时会出现在这里。">还没有失败记录</Empty>
-        ) : items.map((item) => (
+        {items.map((item) => (
           <button
             className={`notify-item${item.unread ? " unread" : ""}`}
             key={item.id}
@@ -135,7 +137,8 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
             {item.error?.message && <small className="notify-why">{item.error.message}</small>}
           </button>
         ))}
-      </section>
+      </section>}
+      {query.data && !conditions.length && !items.length && <Empty>暂无通知</Empty>}
     </Dialog>
   );
 }

@@ -23,7 +23,6 @@ class JobProjections(Protocol):
     @property
     def media(self) -> MediaProjection: ...
     def _job_item(self, row: dict) -> dict: ...
-    def _notification_watermark(self) -> str | None: ...
     def _unread_count(self, read_before: str | None) -> int: ...
 
 
@@ -53,30 +52,33 @@ class JobCommands:
         return self.store.clear_failed()
 
     def mark_notifications_read(self) -> Dict[str, Any]:
-        """把水位推到当前最新的那条失败上，而不是推到 now()。
+        return self._acknowledge_notifications(clear=False)
 
-        推到 now() 会把「这次请求发出之后、下一次轮询之前」新失败的那条一起
-        标掉。那条从没在任何人眼前出现过，却已经算读过了——铃铛从此对它闭嘴。
-        水位也只进不退：并发的两次标已读，晚到的那次不该把水位拉回去。
-        """
-        newest = self.conn.execute(
-            f"""SELECT MAX(updated_at) FROM (
-                 SELECT updated_at FROM job_run WHERE state = 'failed' AND history_hidden_at IS NULL
-                 UNION ALL
-                 SELECT task.updated_at FROM pipeline_task task
-                  WHERE task.state = 'failed' AND {PIPELINE_VISIBLE_SQL}
-               )"""
-        ).fetchone()[0]
-        current = self.projections._notification_watermark()
-        target = max((value for value in (newest, current) if value), default=None)
-        if target and target != current:
-            with self.conn:
-                self.conn.execute(
-                    """UPDATE notification_read_state
-                       SET read_before = ?, updated_at = ? WHERE id = 1""",
-                    (target, iso()),
-                )
-        return {"unread": self.projections._unread_count(target), "readBefore": target}
+    def clear_notifications(self) -> Dict[str, Any]:
+        return self._acknowledge_notifications(clear=True)
+
+    def _acknowledge_notifications(self, *, clear: bool) -> Dict[str, Any]:
+        # Use the latest recorded failure so a subsequent failure can still appear.
+        column = "cleared_before" if clear else "read_before"
+        clear_assignment = ", cleared_before = (SELECT stamp FROM newest)" if clear else ""
+        with self.conn:
+            self.conn.execute(
+                f"""WITH newest AS MATERIALIZED (
+                        SELECT MAX(updated_at) AS stamp FROM (
+                            SELECT updated_at FROM job_run WHERE state='failed' AND history_hidden_at IS NULL
+                            UNION ALL
+                            SELECT task.updated_at FROM pipeline_task task
+                             WHERE task.state='failed' AND {PIPELINE_VISIBLE_SQL}
+                        )
+                    )
+                    UPDATE notification_read_state
+                       SET read_before=MAX(COALESCE(read_before,''), (SELECT stamp FROM newest)),
+                           updated_at=?{clear_assignment}
+                     WHERE id=1 AND (SELECT stamp FROM newest) > COALESCE({column},'')""",
+                (iso(),),
+            )
+        read_before = self.conn.execute("SELECT read_before FROM notification_read_state WHERE id=1").fetchone()[0]
+        return {"unread": self.projections._unread_count(read_before), "readBefore": read_before}
 
     def retry(self, job_id: str) -> Dict[str, Any]:
         if job_id.startswith("media:"):
