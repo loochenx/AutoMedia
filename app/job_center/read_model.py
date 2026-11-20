@@ -276,9 +276,13 @@ class JobReadModel:
     def notifications(self, limit: int = 20) -> Dict[str, Any]:
         """失败的作业与任务，配一条「读到哪儿了」的水位线。"""
         bounded = max(1, min(int(limit), 100))
-        read_before = self._notification_watermark()
+        state = self.conn.execute(
+            "SELECT read_before, cleared_before FROM notification_read_state WHERE id = 1"
+        ).fetchone()
+        read_before = state["read_before"] if state else None
+        cleared_before = state["cleared_before"] if state else None
         cutoff = self._timestamp(read_before)
-        items = self.list(states=["failed"], limit=bounded)["items"]
+        items = self.list(states=["failed"], limit=bounded, updated_after=cleared_before)["items"]
         for item in items:
             item["unread"] = self._timestamp(item.get("updatedAt")) > cutoff
         return {
@@ -286,12 +290,6 @@ class JobReadModel:
             "readBefore": read_before,
             "items": items,
         }
-
-    def _notification_watermark(self) -> Optional[str]:
-        row = self.conn.execute(
-            "SELECT read_before FROM notification_read_state WHERE id = 1"
-        ).fetchone()
-        return row["read_before"] if row else None
 
     def _unread_count(self, read_before: Optional[str]) -> int:
         # 数的是整张表，不是上面截断过的那 20 条。清单只给最近的一屏，未读数
@@ -317,6 +315,8 @@ class JobReadModel:
         cursor: Optional[str] = None,
         limit: int = 100,
         states: Optional[Iterable[str]] = None,
+        *,
+        updated_after: str | None = None,
     ) -> Dict[str, Any]:
         bounded_limit = max(1, min(int(limit), 200))
         if function and function not in FUNCTIONS:
@@ -348,6 +348,9 @@ class JobReadModel:
             if function:
                 filters.append("function_group = ?")
                 values.append(function)
+            if updated_after:
+                filters.append("updated_at > ?")
+                values.append(updated_after)
             if cursor_rank is not None and cursor_updated and cursor_id:
                 filters.append(
                     """(state_rank > ? OR (
@@ -422,6 +425,9 @@ class JobReadModel:
             if source:
                 clauses.append("source = ?")
                 params.append(source)
+            if updated_after:
+                clauses.append("updated_at > ?")
+                params.append(updated_after)
             rank_sql = self._state_rank_sql("state")
             if cursor_rank is not None and cursor_updated and cursor_id:
                 clauses.append(

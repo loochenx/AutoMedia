@@ -476,6 +476,30 @@ def test_marking_read_stops_at_the_newest_thing_it_had_to_show(tmp_path):
     assert read.notifications()["unread"] == 1
 
 
+def test_clear_notifications_covers_all_pages_and_retains_failed_jobs_and_tasks(tmp_path):
+    connection, pipeline_store, store, read = _notification_fixture(tmp_path)
+    subscription = SubscriptionRepo(connection).fetch_all()[0]
+    episode, _ = pipeline_store.create_task(subscription, 1, 7)
+    pipeline_store.set_fields(episode["id"], state="failed")
+    jobs = [enqueue(store, f"bell-clear-{index}")["job"] for index in range(21)]
+    for job in jobs:
+        store.finish(job["id"], "failed", "检索失败", failure_code="readtimeout")
+    commands = JobCommands(connection, pipeline_store, store, read)
+    commands.mark_notifications_read()
+    assert len(read.notifications()["items"]) == 20
+    assert commands.clear_notifications()["unread"] == 0
+    assert read.notifications()["items"] == []
+    assert len(read.list(states=["failed"])["items"]) == 22
+    assert store.events(jobs[0]["id"])[-1]["to_state"] == "failed"
+    assert pipeline_store.get_task(episode["id"])["state"] == "failed"
+
+    later = enqueue(store, "bell-after-clear")["job"]
+    store.finish(later["id"], "failed", "新失败", failure_code="readtimeout")
+    assert [item["id"] for item in read.notifications()["items"]] == [f"job:{later['id']}"]
+    assert read.notifications()["unread"] == 1
+    connection.close()
+
+
 def test_the_watermark_never_slides_back(tmp_path):
     """没有新失败时再标一次已读，水位不动——也不该把它拉回到更早的时刻。"""
 

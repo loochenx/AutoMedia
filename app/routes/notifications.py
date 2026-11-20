@@ -116,4 +116,8 @@ def create_router(services: Any) -> APIRouter:
     async def mark_read():
         return services.job_commands.mark_notifications_read()
 
+    @router.post("/clear")
+    async def clear():
+        return services.job_commands.clear_notifications()
+
     return router

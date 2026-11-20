@@ -49,6 +49,10 @@ function renderShell(payload: Record<string, unknown>) {
       };
       return response({ unread: 0, readBefore: "2026-08-31T02:00:00+00:00" });
     }
+    if (path === "/api/v1/notifications/clear" && init?.method === "POST") {
+      current = { ...current, unread: 0, items: [] };
+      return response({ unread: 0, readBefore: "2026-08-31T02:00:00+00:00" });
+    }
     return response({});
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -119,5 +123,15 @@ describe("通知铃铛", () => {
     expect(screen.getByText(failure.title)).toBeInTheDocument();
     expect(screen.getByText(failure.title).closest("button")?.className)
       .not.toContain("unread");
+  });
+
+  it("已读通知仍可清空，实时告警继续显示", async () => {
+    renderShell({ unread: 0, items: [{ ...failure, unread: false }], conditions: [circuit] });
+    fireEvent.click(await screen.findByRole("button", { name: "通知" }));
+    fireEvent.click(await screen.findByRole("button", { name: "清空通知" }));
+
+    await waitFor(() => expect(screen.queryByText(failure.title)).toBeNull());
+    expect(screen.getByText(circuit.message)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "清空通知" })).toBeNull();
   });
 });
