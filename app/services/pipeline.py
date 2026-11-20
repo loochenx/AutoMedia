@@ -569,7 +569,7 @@ class PipelineEngine:
 
     async def reconcile_subscription(
         self, subscription: Dict[str, Any], *, force: bool = False
-    ) -> Dict[str, int]:
+    ) -> Dict[str, Any]:
         return await self.reconciliation.reconcile_subscription(subscription, force=force)
 
     # 「资源库里没有」这句话，一条任务只说一次。等一部周更番的下一集可以等上
@@ -784,7 +784,8 @@ class PipelineEngine:
         from app.services.episode_eligibility import EpisodeEligibility
         if not EpisodeEligibility(self.conn).allow(self.store.get_task(task["id"]), owned=True):
             return
-        return await self.transfer._submit_transfer(task)
+        await self.transfer._submit_transfer(task)
+        self.search.requeue_after_rejected_transfer(self.store.get_task(task["id"]))
 
     async def _confirm_transfer(self, task: Dict[str, Any]) -> None:
         return await self.transfer._confirm_transfer(task)

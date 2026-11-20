@@ -86,7 +86,7 @@ export function MediaSearch({
             className="poster-card"
             key={`${kind}-${tmdbId}`}
             onClick={() => navigate(
-              subscriptionId
+              subscriptionId && kind === "movie"
                 ? detailUrl("/subscriptions", subscriptionId, destinationParams)
                 : tmdbDetailUrl(kind, tmdbId, destinationParams),
             )}

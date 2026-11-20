@@ -10,7 +10,7 @@ test("添加订阅选季后只提交一次，并可从进度继续查看", async
   await page.getByRole("button", { name: /九门/ }).click();
   await page.getByLabel("订阅季", { exact: true }).selectOption("2");
   await page.getByLabel("起始集数", { exact: true }).fill("3");
-  await page.getByRole("button", { name: "创建订阅" }).click();
+  await page.getByRole("button", { name: "订阅本季" }).click();
   await expect(page).toHaveURL(/\/subscriptions\/sub-created/);
   await expect(page.getByRole("heading", { level: 1, name: "九门" })).toBeVisible();
   expect(state.subscriptionBodies).toHaveLength(1);
@@ -22,7 +22,7 @@ test("订阅创建失败时保留所选季与起始集", async ({ page }) => {
   await page.goto("/subscriptions/tmdb/tv/271016?discover=1&q=九门&kind=tv");
   await page.getByLabel("订阅季", { exact: true }).selectOption("2");
   await page.getByLabel("起始集数", { exact: true }).fill("3");
-  await page.getByRole("button", { name: "创建订阅" }).click();
+  await page.getByRole("button", { name: "订阅本季" }).click();
   await expect(page.getByRole("status")).toContainText("订阅创建失败");
   await expect(page.getByLabel("订阅季", { exact: true })).toHaveValue("2");
   await expect(page.getByLabel("起始集数", { exact: true })).toHaveValue("3");

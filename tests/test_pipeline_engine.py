@@ -745,6 +745,79 @@ def test_a_refused_receive_alone_leaves_the_share_in_the_pool(monkeypatch, tmp_p
     assert task["failure_code"] == "share_receive_rejected"
 
 
+@pytest.mark.parametrize("refusal,can_switch", [
+    (Pan115ShareInvalidError("115 返回分享过期", "share_expired"), True),
+    (Pan115ShareNotReceivableError("115 拒绝接收", "4100018"), True),
+    (Pan115AccessCodeError("提取码错误"), True),
+    (Pan115ShareUncertainError("115 接收结果不明"), False),
+])
+def test_share_fallback_requires_a_proven_rejection(tmp_path, monkeypatch, refusal, can_switch):
+    conn, engine = engine_for(tmp_path)
+    subscription = movie_subscription()
+    engine.subscription_repo.add(subscription)
+    for slug, quality in (("original", "2160p"), ("alternate", "1080p")):
+        engine.resources.ingest(
+            "pansou", f"测试电影 Test Movie 2026 {quality}",
+            f"https://115.com/s/{slug}?password=1234",
+            source_key=slug, access_code="1234",
+        )
+    task, _ = engine.store.create_task(subscription, 0, 0)
+    task_id = task["id"]
+    asyncio.run(engine.process(task))
+    original = engine.store.selected_candidate(task_id)["transfer_url"]
+    assert "/original?" in original
+
+    async def check_links(candidates, **_kwargs):
+        return _share_health(candidates[0]["transfer_url"], "ok")
+
+    drive_client = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="incoming"),
+        list=AsyncMock(return_value=[]),
+        offload=AsyncMock(side_effect=[refusal, {"type": "share", "target_cid": "incoming"}]),
+    )
+    monkeypatch.setattr(engine, "_pansou_check", check_links)
+    monkeypatch.setattr(engine, "_drive", lambda _: ({"id": "drive"}, drive_client))
+    asyncio.run(engine.process(engine.store.get_task(task_id)))
+    after = engine.store.get_task(task_id)
+    first_transfer_id = after["transfer_job_id"]
+    if not can_switch:
+        assert after["state"] == "failed"
+        asyncio.run(engine.process(after))
+        assert drive_client.offload.await_count == 1
+        conn.close()
+        return
+
+    assert after["state"] == "pending_search"
+    assert engine.store.get_transfer(first_transfer_id)["state"] == "failed"
+    asyncio.run(engine.process(after))
+    assert "/alternate?" in engine.store.selected_candidate(task_id)["transfer_url"]
+    asyncio.run(engine.process(engine.store.get_task(task_id)))
+    after = engine.store.get_task(task_id)
+    assert after["state"] == "transferring"
+    assert after["transfer_job_id"] != first_transfer_id
+    assert [call.args[0] for call in drive_client.offload.await_args_list] == [
+        original, engine.store.selected_candidate(task_id)["transfer_url"],
+    ]
+    conn.close()
+
+
+def test_manual_retry_can_revisit_the_only_refused_share(tmp_path, monkeypatch):
+    conn, engine = engine_for(tmp_path)
+    task, candidate = _ready_for_submit(monkeypatch, engine, "manual-only-source")
+    drive_client = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="incoming"),
+        list=AsyncMock(return_value=[]),
+        offload=AsyncMock(side_effect=Pan115ShareNotReceivableError("115 拒绝接收", "4100018")),
+    )
+    monkeypatch.setattr(engine, "_drive", lambda _: ({"id": "drive"}, drive_client))
+    asyncio.run(engine.process(engine.store.get_task(task["id"])))
+    retry = engine.retry_task(task["id"])
+    asyncio.run(engine.process(retry))
+    assert engine.store.selected_candidate(task["id"])["transfer_url"] == candidate["transfer_url"]
+    assert drive_client.offload.await_count == 1
+    conn.close()
+
+
 def test_a_browsable_share_115_will_not_receive_is_named_and_demoted(monkeypatch, tmp_path):
     """PanSou and 115 both say the link is fine; only the transfer knows better.
 

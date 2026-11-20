@@ -61,13 +61,15 @@ class SubscriptionCommands:
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
 
-    def _enqueue(self, subscription_id, source, **_options):
+    def _enqueue(self, subscription_id, source, *, mode="reconcile", **_options):
         from app.job_center.store import JobStore
 
+        token = self.conn.execute("SELECT reconcile_token FROM subscription WHERE id=?", (subscription_id,)).fetchone()[0]
         result = JobStore(self.conn).enqueue(
             module="system", kind="subscription_reconcile", title="订阅缺集核对",
             source=source, target_type="subscription", target_id=subscription_id,
-            mode="reconcile", metadata={"prewarmAfterReconcile": True, "classifyResources": True},
+            mode=f"scope:{token}" if token else mode,
+            metadata={"prewarmAfterReconcile": True, "classifyResources": True},
             progress_unit="订阅", indeterminate=True, commit=False,
         )
         return {"jobId": result["job"]["id"]}
@@ -79,17 +81,28 @@ class SubscriptionCommands:
 
     def create(self, command: SubscriptionCommand):
         with command_transaction(self.conn):
+            stored = self.conn.execute(
+                """SELECT id FROM subscription WHERE tmdb_id=? AND kind=? AND archived_at IS NOT NULL
+                   AND (kind='movie' OR season IS ?) ORDER BY archived_at DESC LIMIT 1""",
+                (command.tmdb_id, command.kind, command.season),
+            ).fetchone()
+            if stored:
+                self._require_reconcile(stored["id"])
             return self._rules().create(command)
 
     def update_native(self, subscription_id: str, changes: dict[str, Any]) -> None:
         """Apply management preferences atomically, preserving player identity."""
         columns = {"enabled": "enabled", "season": "season", "startEpisode": "start_episode",
                    "category": "category", "aliases": "aliases", "resolution": "resolution", "quality": "quality"}
-        if changes.keys() - columns.keys():
+        if changes.keys() - columns.keys() - {"wholeSeries"}:
             raise SubscriptionValidationError("不支持的订阅字段")
-        values = {key: value for key, value in changes.items() if value is not None}
+        values = {key: value for key, value in changes.items() if value is not None and key != "wholeSeries"}
+        if changes.get("wholeSeries") is True:
+            if "season" in values:
+                raise SubscriptionValidationError("请选择整剧或指定季")
+            values["season"] = None
         validate_preferences(values.get("resolution"), values.get("quality"))
-        if "season" in values and (type(values["season"]) is not int or values["season"] < 0):
+        if values.get("season") is not None and (type(values["season"]) is not int or values["season"] < 0):
             raise SubscriptionValidationError("季号无效")
         if "startEpisode" in values and (type(values["startEpisode"]) is not int or values["startEpisode"] < 1):
             raise SubscriptionValidationError("起始集数无效")
@@ -109,20 +122,34 @@ class SubscriptionCommands:
                 if values:
                     self.conn.execute("UPDATE subscription SET player_cancelled_at=NULL WHERE id=?", (subscription_id,))
                     self._source(subscription_id, "native", True)
+                if values.get("enabled") is False:
+                    self._cancel_queued_jobs(subscription_id)
+                elif (
+                    current["archived_at"] is None and values.get("enabled", current["enabled"])
+                    and any(key in values and values[key] != current[columns[key]]
+                            for key in ("enabled", "season", "startEpisode"))
+                ):
+                    self._require_reconcile(subscription_id)
+                    self._enqueue(subscription_id, "subscription")
         except sqlite3.IntegrityError:
             raise SubscriptionConflict("已有相同季范围的订阅，请先核对") from None
 
     def archive(self, subscription_id: str) -> None:
         with command_transaction(self.conn):
             self._rules().archive(subscription_id)
+            self._cancel_unstarted(subscription_id, strict=False)
             self.conn.execute("UPDATE subscription SET player_cancelled_at=NULL WHERE id=?", (subscription_id,))
             self._source(subscription_id, "native", False)
 
     def restore(self, subscription_id: str) -> str:
         with command_transaction(self.conn):
+            self._require_reconcile(subscription_id)
             job_id = self._rules().restore(subscription_id)
             self._source(subscription_id, "native", True)
             return job_id
+
+    def _require_reconcile(self, subscription_id: str) -> None:
+        self.conn.execute("UPDATE subscription SET reconcile_token=? WHERE id=?", (uuid.uuid4().hex, subscription_id))
 
     def _source(self, subscription_id: str, source: str, active: bool):
         now = iso()
@@ -159,6 +186,7 @@ class SubscriptionCommands:
             elif item["archived_at"] is not None:
                 # A Rex cancellation can be undone by Rex without losing the
                 # original title, category or quality preferences.
+                self._require_reconcile(item["id"])
                 self._rules(None).restore(item["id"])
             self._source(item["id"], PLAYER_SOURCE, True)
             return SubscriptionRepo(self.conn).player_id(item["id"], request.year, commit=False)
@@ -199,7 +227,11 @@ class SubscriptionCommands:
                 self.conn.execute("UPDATE subscription_source SET active=0,updated_at=? WHERE subscription_id=?",
                                   (now, item["id"]))
 
-    def _cancel_unstarted(self, subscription_id: str):
+    def _cancel_queued_jobs(self, subscription_id: str) -> None:
+        from app.job_center.store import JobStore
+        JobStore(self.conn).cancel_queued_for_subscription(subscription_id, commit=False)
+
+    def _cancel_unstarted(self, subscription_id: str, *, strict: bool = True):
         from app.application.delivery_reservation import DeliveryReservationService
 
         tasks = [dict(row) for row in self.conn.execute(
@@ -211,9 +243,12 @@ class SubscriptionCommands:
                ((target_type='subscription' AND target_id=?) OR
                 (kind='subscription_reconcile' AND target_id='all'))""", (subscription_id,),
         ).fetchone()
-        safe = {"pending_search", "waiting_resource", "awaiting_selection", "pending_transfer", "failed"}
+        safe = (
+            {"pending_search", "waiting_resource", "awaiting_selection", "pending_transfer", "failed"}
+            if strict else {"pending_search"}
+        )
         reservations = DeliveryReservationService(self.conn)
-        if running or any(task["state"] not in safe or any(task.get(key) for key in (
+        cancellable = [task for task in tasks if not (task["state"] not in safe or any(task.get(key) for key in (
                               "delivery_hold_reason", "delivery_intent_id",
                               "delivery_receipt_id", "drivemby_gate_json"))
                           or (
@@ -224,23 +259,24 @@ class SubscriptionCommands:
                               not task.get("delivery_reservation_id")
                               and task.get("transfer_job_id")
                           )
-                          or (task.get("lease_until") and task["lease_until"] > iso()) for task in tasks):
+                          or (task.get("lease_until") and task["lease_until"] > iso()))]
+        if strict and (running or len(cancellable) != len(tasks)):
             raise SubscriptionConflict("任务正在处理，请稍后取消")
-        from app.job_center.store import JobStore
-        JobStore(self.conn).cancel_queued_for_subscription(subscription_id, commit=False)
-        for task in tasks:
+        self._cancel_queued_jobs(subscription_id)
+        for task in cancellable:
             now = iso()
             if task.get("delivery_reservation_id"):
                 reservations.cancel_task_claim_in_transaction(task["id"])
                 continue
             self.conn.execute(
-                "UPDATE pipeline_task SET state='cancelled',retryable=0,updated_at=? WHERE id=?",
+                """UPDATE pipeline_task SET state='cancelled',retryable=0,lease_until=NULL,
+                   next_run_at=NULL,updated_at=? WHERE id=?""",
                 (now, task["id"]),
             )
             self.conn.execute(
                 """INSERT INTO pipeline_event
                    (id,task_id,subscription_id,stage,from_state,to_state,level,detail,created_at)
-                   VALUES(?,?,?,'cancel',?,'cancelled','info','播放器取消未执行任务',?)""",
+                   VALUES(?,?,?,'cancel',?,'cancelled','info','订阅归档，结束未执行任务',?)""",
                 (str(uuid.uuid4()), task["id"], subscription_id, task["state"], now),
             )
 

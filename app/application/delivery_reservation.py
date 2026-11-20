@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from typing import Iterator
@@ -39,7 +39,7 @@ _CONFIRMED_NO_EFFECT_FAILURES = {
     "share_expired": None,
     "share_cancelled": None,
 }
-_MANUAL_RECONCILIATION_FAILURES = frozenset({
+TRANSFER_RECONCILIATION_CODES = frozenset({
     "share_unavailable_uncertain",
     "offline_unconfirmed",
     "provider_unconfirmed",
@@ -124,7 +124,7 @@ class DeliveryReservationService:
             task.get("delivery_reservation_id")
             and task.get("failure_stage") == "transfer"
             and str(task.get("failure_code") or "")
-            in _MANUAL_RECONCILIATION_FAILURES
+            in TRANSFER_RECONCILIATION_CODES
         )
 
     @staticmethod
@@ -184,8 +184,33 @@ class DeliveryReservationService:
 
     def _repair_owner(self, reservation: DeliveryReservation) -> DeliveryReservation:
         active = self._active_claims(reservation.id)
-        active_ids = {row["task_id"] for row in active}
         owner = reservation.owner_task_id
+        if owner and reservation.phase in {"reserved", "bound"} and not self._submit_started(reservation):
+            from app.services.episode_eligibility import subscription_wants_task
+
+            if not subscription_wants_task(self.conn, owner):
+                eligible = [
+                    row for row in active
+                    if subscription_wants_task(self.conn, row["task_id"])
+                ]
+                if eligible:
+                    successor = next(
+                        (row for row in eligible if row["source_sha256"] == reservation.chosen_source_sha256),
+                        eligible[0],
+                    )
+                    if successor["source_sha256"] != reservation.chosen_source_sha256:
+                        # There is no consumed permit. The old transfer can still
+                        # be used by another episode's independent reservation.
+                        self.conn.execute(
+                            """UPDATE delivery_reservation SET owner_task_id=?,chosen_source_sha256=?,
+                               transfer_job_id=NULL,phase='reserved' WHERE id=?""",
+                            (successor["task_id"], successor["source_sha256"], reservation.id),
+                        )
+                    else:
+                        self.conn.execute("UPDATE delivery_reservation SET owner_task_id=? WHERE id=?",
+                                          (successor["task_id"], reservation.id))
+                    return self.get(reservation.id)
+        active_ids = {row["task_id"] for row in active}
         if owner not in active_ids:
             owner = active[0]["task_id"] if active else None
             self.conn.execute(
@@ -408,6 +433,10 @@ class DeliveryReservationService:
         ):
             raise DeliveryReservationError("reservation_lease_invalid")
         with _transaction(self.conn):
+            from app.services.episode_eligibility import subscription_wants_task
+
+            if not subscription_wants_task(self.conn, task_id):
+                raise DeliveryReservationError("reservation_demand_changed")
             reservation = self._repair_owner(self.get(reservation_id))
             if reservation.phase != "bound":
                 return self._decision(reservation, task_id)
@@ -703,12 +732,12 @@ class DeliveryReservationService:
             return self._cancel_task_claim_locked(task_id, stamp)
 
     def cancel_task_claim_in_transaction(
-        self, task_id: str, *, now: datetime | None = None,
+        self, task_id: str, *, now: datetime | None = None, detail: str | None = None,
     ) -> ReservationDecision:
         """Cancel through a caller-owned ``BEGIN IMMEDIATE`` transaction."""
         if not self.conn.in_transaction:
             raise RuntimeError("reservation_cancel_requires_transaction")
-        return self._cancel_task_claim_locked(task_id, _stamp(now))
+        return self._cancel_task_claim_locked(task_id, _stamp(now), detail=detail)
 
     def can_cancel_task_claim(self, task_id: str) -> bool:
         try:
@@ -759,7 +788,7 @@ class DeliveryReservationService:
         )
 
     def _cancel_task_claim_locked(
-        self, task_id: str, stamp: str,
+        self, task_id: str, stamp: str, *, detail: str | None = None,
     ) -> ReservationDecision:
         task, reservation, claim = self._task_reservation_claim(task_id)
         if task["state"] == "cancelled":
@@ -796,20 +825,22 @@ class DeliveryReservationService:
                VALUES (?,?,?,'cancel',?,'cancelled','info',?,?)""",
             (
                 str(uuid4()), task_id, task["subscription_id"], task["state"],
-                "用户取消了已确认未产生远端副作用的失败任务"
+                detail or ("用户取消了已确认未产生远端副作用的失败任务"
                 if self._submit_started(reservation)
-                else "用户取消了尚未执行的任务",
+                else "用户取消了尚未执行的任务"),
                 stamp,
             ),
         )
         return self._decision(reservation, task_id)
 
     def prepare_confirmed_no_effect_retry(
-        self, task_id: str, *, now: datetime | None = None,
+        self, task_id: str, *, now: datetime | None = None, commit: bool = True,
     ) -> ReservationDecision:
         """Rotate a consumed permit only after an explicit, proven rejection."""
         stamp = _stamp(now)
-        with _transaction(self.conn):
+        if not commit and not self.conn.in_transaction:
+            raise RuntimeError("delivery_reservation_requires_transaction")
+        with _transaction(self.conn) if commit else nullcontext():
             task, reservation, claim = self._task_reservation_claim(task_id)
             if (
                 task["state"] != "failed" or not bool(task.get("retryable"))

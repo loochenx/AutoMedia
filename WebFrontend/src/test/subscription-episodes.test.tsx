@@ -57,7 +57,7 @@ describe("分集网格", () => {
   it("首屏先按真实分集状态汇总已入库与缺少数量", async () => {
     renderPage("/subscriptions/sub-1");
     const overview = await screen.findByRole("region", { name: "订阅概况" });
-    expect(within(overview).getByText("全部季度 · 从第 1 集开始")).toBeInTheDocument();
+    expect(within(overview).getByText("整剧 · 从第 1 集开始")).toBeInTheDocument();
     expect(within(overview).getByText("2 集")).toBeInTheDocument();
     expect(within(overview).getByText("3 集")).toBeInTheDocument();
     expect(within(overview).getByText("5 集")).toBeInTheDocument();
@@ -239,8 +239,8 @@ describe("订阅详情的操作", () => {
     fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
     const items = screen.getAllByRole("menuitem");
     expect(items.map((node) => node.querySelector("span")?.firstChild?.textContent))
-      .toEqual(["资源刷新", "手动补集", "剧集映射", "重跑整条订阅", "归档"]);
-    // 「立即核对」和「重新执行订阅」的区别过去只在术语里，界面上一个字也没写。
-    items.forEach((node) => expect(node.querySelector("small")?.textContent).toBeTruthy());
+      .toEqual(["资源刷新", "手动补集", "剧集映射", "暂停订阅", "归档"]);
+    expect(items.some((node) => node.textContent?.includes("重跑整条订阅"))).toBe(false);
+    expect(screen.getByText("重跑整条订阅").closest("details")?.open).toBe(false);
   });
 });

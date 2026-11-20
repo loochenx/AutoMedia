@@ -63,7 +63,7 @@ export function SubscriptionsPage() {
     queryKey: ["subscriptions", archived],
     queryFn: () =>
       api<SubscriptionListItem[]>(
-        `/api/v1/subscriptions${archived ? "?includeArchived=true" : ""}`,
+        `/api/v1/subscriptions${archived ? "?archivedOnly=true" : ""}`,
       ),
     enabled: !discover,
   });

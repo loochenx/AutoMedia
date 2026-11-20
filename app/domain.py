@@ -1048,7 +1048,7 @@ def observed_season_from_files(
 
 def subscription_includes_episode(subscription: dict, key: Tuple[int, int]) -> bool:
     season = subscription.get("season")
-    return (season is None or season == key[0]) and key[1] >= (subscription.get("start_episode") or 1)
+    return (key[0] > 0 if season is None else season == key[0]) and key[1] >= (subscription.get("start_episode") or 1)
 
 
 def subscription_status(

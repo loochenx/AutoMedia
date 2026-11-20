@@ -105,7 +105,7 @@ describe("添加订阅流程", () => {
 
     fireEvent.change(screen.getByLabelText("订阅季"), { target: { value: "2" } });
     fireEvent.change(screen.getByLabelText("起始集数"), { target: { value: "3" } });
-    const create = screen.getByRole("button", { name: "创建订阅" });
+    const create = screen.getByRole("button", { name: "订阅本季" });
     fireEvent.click(create);
     fireEvent.click(create);
 
@@ -123,21 +123,25 @@ describe("添加订阅流程", () => {
     expect(screen.getByTestId("location")).toHaveTextContent("/subscriptions/sub-9");
   });
 
-  it("搜索结果已经订阅时直接打开现有订阅", async () => {
+  it("已订第 1 季仍可添加第 2 季，并能打开已有订阅", async () => {
     renderFlow(async (input) => {
       if (String(input).startsWith("/api/v1/discovery/search")) {
         return response([{ ...searchResults[0], subscribed: true, subscriptionId: "sub-1" }]);
       }
-      return response({});
+      return response({
+        ...detail, subscribed: true, subscriptionId: "sub-1",
+        seasons: [{ ...detail.seasons[0], subscriptionId: "sub-1" }, detail.seasons[1]],
+      });
     });
-
     fireEvent.change(screen.getByPlaceholderText("搜索片名或原名"), { target: { value: "九门" } });
     fireEvent.click(await screen.findByText("九门"));
 
+    expect(await screen.findByRole("button", { name: "订阅本季" })).toBeEnabled();
+    expect(screen.getByLabelText("订阅季")).toHaveValue("2");
+    fireEvent.change(screen.getByLabelText("订阅季"), { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "查看订阅" }));
     expect(await screen.findByText("订阅详情")).toBeInTheDocument();
-    expect(screen.getByTestId("location")).toHaveTextContent(
-      "/subscriptions/sub-1?q=%E4%B9%9D%E9%97%A8&kind=tv&discover=1",
-    );
+    expect(screen.getByTestId("location")).toHaveTextContent("/subscriptions/sub-1");
   });
 
   it("创建失败后保留用户选择，允许直接重试", async () => {
@@ -152,11 +156,11 @@ describe("添加订阅流程", () => {
     await screen.findByRole("heading", { name: "九门" });
     fireEvent.change(screen.getByLabelText("订阅季"), { target: { value: "2" } });
     fireEvent.change(screen.getByLabelText("起始集数"), { target: { value: "4" } });
-    fireEvent.click(screen.getByRole("button", { name: "创建订阅" }));
+    fireEvent.click(screen.getByRole("button", { name: "订阅本季" }));
 
     expect(await screen.findByText("创建失败")).toBeInTheDocument();
     expect(screen.getByLabelText("订阅季")).toHaveValue("2");
     expect(screen.getByLabelText("起始集数")).toHaveValue(4);
-    await waitFor(() => expect(screen.getByRole("button", { name: "创建订阅" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "订阅本季" })).toBeEnabled());
   });
 });

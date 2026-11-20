@@ -16,8 +16,11 @@ if TYPE_CHECKING:
 from dataclasses import dataclass
 import asyncio
 from typing import Any, Dict
+import httpx
 
 from app.pipeline_store import iso, utcnow
+from app.services.pan115_guard import failure_code_for
+from app.services.library_inventory import InventoryUnavailable
 
 from .constants import (
     _JobDeferred,
@@ -52,27 +55,45 @@ class SubscriptionJobs:
 
     async def reconcile(self, job: Dict[str, Any]) -> None:
         metadata = _json(job["metadata_json"])
-        self.dependencies.inventory.require_current()
+        mode = job.get("mode") or ""
+        continuing_seasons = "seasonRetryAttempts" in metadata
+        season_attempts = int(metadata.get("seasonRetryAttempts", 0))
+        completed = set(metadata.get("completedSubscriptionIds", []))
         subscriptions = [
             item for item in self.dependencies.subscriptions.fetch_all()
             if item.get("enabled")
             and (job["target_id"] == "all" or item["id"] == job["target_id"])
+            and item["id"] not in completed
+            and (not mode.startswith("scope:") or mode == f"scope:{item.get('reconcile_token')}"
+                 or (continuing_seasons and not item.get("reconcile_token")))
         ]
         total = len(subscriptions)
         self.dependencies.jobs.progress(
             job["id"], "reconcile", "开始计算缺失内容", 0, total,
             indeterminate=False,
         )
+        errors: list[Exception] = []
         for index, subscription in enumerate(subscriptions, 1):
             self.dependencies.checkpoint(job["id"])
-            if metadata.get("classifyResources"):
-                self.dependencies.resources.classify_for_subscription(subscription)
-            note = await self.reconcile_subscription(job, subscription)
+            try:
+                if metadata.get("classifyResources") and not continuing_seasons:
+                    self.dependencies.resources.classify_for_subscription(subscription)
+                result = await self.reconcile_subscription(job, subscription, force=mode == "refresh" and not continuing_seasons)
+            except InventoryUnavailable:
+                raise
+            except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+                if job["target_id"] != "all":
+                    raise
+                errors.append(exc)
+                self.dependencies.jobs.progress(
+                    job["id"], "reconcile", f"{subscription['title']} 核对失败",
+                    index, total,
+                )
+                continue
             # Gated here rather than inside the handler so a disabled scope
             # leaves no job rows behind that exist only to do nothing.
-            if metadata.get("prewarmAfterReconcile") and self.dependencies.prewarm_allowed(
-                "subscription_initial"
-            ):
+            if (not result.get("scopeChanged") and not continuing_seasons and metadata.get("prewarmAfterReconcile")
+                    and self.dependencies.prewarm_allowed("subscription_initial")):
                 prewarm = self.dependencies.enqueue_prewarm(
                     subscription["id"], "subscription", "subscription_initial",
                     force=False,
@@ -81,10 +102,37 @@ class SubscriptionJobs:
                     job["id"], "job_run", prewarm["jobId"], "related",
                     "订阅创建后的条件资源预热",
                 )
+            retry_at = result.get("seasonRetryAt")
+            note = "已核对"
+            if result.get("scopeChanged"):
+                note = "订阅范围已更新"
+            elif result.get("settled"):
+                note = "已完结收齐"
+            elif retry_at:
+                note = "已补查可用排期，部分季度稍后重试"
             self.dependencies.jobs.progress(
                 job["id"], "reconcile",
                 f"{subscription['title']} {note}", index, total,
             )
+            if retry_at and job["target_id"] != "all":
+                self.dependencies.checkpoint(job["id"])
+                if season_attempts >= 2:
+                    self.dependencies.jobs.finish(
+                        job["id"], "failed", "部分季度排期未核对", failure_code="tmdb_season_unavailable",
+                    )
+                else:
+                    self.dependencies.jobs.update_metadata(job["id"], {**metadata, "seasonRetryAttempts": season_attempts + 1})
+                    self.dependencies.jobs.finish(
+                        job["id"], "waiting_retry", "等待重试部分季度排期",
+                        failure_code="tmdb_season_unavailable", next_run_at=retry_at,
+                    )
+                return
+            if job["target_id"] == "all" and not retry_at:
+                completed.add(subscription["id"])
+                metadata["completedSubscriptionIds"] = sorted(completed)
+                self.dependencies.jobs.update_metadata(job["id"], metadata)
+        if errors:
+            raise next((exc for exc in errors if failure_code_for(exc) in {"provider_timeout", "provider_unreachable"}), errors[0])
 
     async def restart_subscription(self, job: Dict[str, Any]) -> None:
         subscription = next(
@@ -139,23 +187,15 @@ class SubscriptionJobs:
         subscription: Dict[str, Any],
         *,
         force: bool = False,
-    ) -> str:
-        before = {
-            row["id"] for row in self.dependencies.task_store.list_tasks(
-                subscription_id=subscription["id"], limit=500
-            )
-        }
+    ) -> dict:
+        # Record the actual tasks returned by reconciliation, irrespective of existing history.
         result = await self.dependencies.reconcile_subscription(subscription, force=force)
-        after = self.dependencies.task_store.list_tasks(
-            subscription_id=subscription["id"], limit=500
-        )
-        for task in after:
-            if task["id"] not in before:
-                self.dependencies.jobs.relate(
-                    job["id"], "pipeline_task", task["id"], "related",
-                    self.dependencies.task_title(task),
-                )
-        return "已完结收齐，跳过" if result.get("settled") else "已核对"
+        for task in result.get("createdTasks", []):
+            self.dependencies.jobs.relate(
+                job["id"], "pipeline_task", task["id"], "related",
+                self.dependencies.task_title(task),
+            )
+        return result
 
     async def prewarm(self, job: Dict[str, Any]) -> None:
         subscription = next(

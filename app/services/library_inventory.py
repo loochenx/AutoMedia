@@ -62,9 +62,10 @@ class FilesystemLibrary(EpisodeCache):
         except (CatalogStateError, CatalogReadError, OSError):
             raise InventoryUnavailable("inventory_binding_unavailable") from None
 
-    def _require_binding(self) -> None:
+    def _require_binding(self, root: dict | None = None) -> None:
         try:
-            root = CatalogStore(self.conn).root(self.root_id)
+            if root is None:
+                root = CatalogStore(self.conn).root(self.root_id)
             if root["binding_version"] != self.binding_version or root["path"] != self.configured_path:
                 raise InventoryUnavailable("inventory_not_current")
             with RootReader(Path(root["path"])) as reader:
@@ -95,13 +96,30 @@ class FilesystemLibrary(EpisodeCache):
     def verified_files(self, kind: str, tmdb_id: int) -> list[dict]:
         return self._files(kind, tmdb_id)
 
+    def verified_media_snapshot(self, kind: str, tmdb_id: int) -> tuple[dict, list[dict]]:
+        with self.catalog.snapshot():
+            return self.require_current(), self._query_files(kind, tmdb_id)
+
+    def require_snapshot(self, state: dict) -> dict:
+        """Recheck the generation at a write boundary without scanning the library again."""
+        try:
+            root = CatalogStore(self.conn).root(self.root_id)
+        except CatalogStateError:
+            raise InventoryUnavailable("inventory_binding_unavailable") from None
+        if (utcnow() >= datetime.fromisoformat(state["fresh_until"]) or any(
+            root[key] != state[key] for key in ("published_scan_id", "binding_version", "change_seq", "health")
+        )):
+            raise InventoryUnavailable("inventory_not_current")
+        self._require_binding(root)
+        return root
+
     def presence_snapshot(self, poster_keys: set[tuple[str, int]]) -> tuple[dict, dict[tuple[str, int], set[tuple[int, int]]], dict[tuple[str, int], str]]:
         """Read presence and representative posters from one healthy generation."""
         with self.catalog.snapshot():
             state = self.require_current()
             presence: dict[tuple[str, int], set[tuple[int, int]]] = {}
             representatives: dict[tuple, dict] = {}
-            for row, data in self._presence_rows():
+            for row, data in self._presence_rows(poster_keys):
                 assert data.identity is not None
                 kind, tmdb, season, episode = data.identity
                 key = kind, tmdb
@@ -113,8 +131,11 @@ class FilesystemLibrary(EpisodeCache):
                 for item in self._media_rows(list(representatives.values()), state)}
             return state, presence, posters
 
-    def _presence_rows(self) -> Iterator[tuple[sqlite3.Row, ObservationProjection]]:
-        rows = self.conn.execute("""
+    def _presence_rows(self, identities: set[tuple[str, int]] | None = None) -> Iterator[tuple[sqlite3.Row, ObservationProjection]]:
+        identity = """CASE WHEN json_valid(COALESCE(o.observation_json,v.observation_json))
+            THEN json_extract(COALESCE(o.observation_json,v.observation_json),'$.identity.tmdb_id') END"""
+        scope = f"""AND ({identity} IS NULL OR {identity} IN (SELECT value FROM json_each(:ids)))""" if identities is not None else ""
+        rows = self.conn.execute(f"""
             WITH issue_paths AS MATERIALIZED (
                 SELECT DISTINCT i.scan_id,i.path FROM asset_scan_issue i
                 JOIN (SELECT DISTINCT last_seen_scan_id FROM media_asset WHERE root_id=:root) s
@@ -127,8 +148,8 @@ class FilesystemLibrary(EpisodeCache):
             FROM media_asset a
             LEFT JOIN asset_version v ON v.id=a.current_version_id AND v.asset_id=a.id
             LEFT JOIN asset_scan_observation o ON o.scan_id=a.last_seen_scan_id AND o.path=a.path
-            WHERE a.root_id=:root AND a.state='present' ORDER BY a.path
-        """, {"root": self.root_id})
+            WHERE a.root_id=:root AND a.state='present' {scope} ORDER BY a.path
+        """, {"root": self.root_id, "ids": json.dumps(sorted({tmdb for _, tmdb in identities or ()}))})
         for row in rows:
             data = project_observation(row["observation_json"])
             if data.identity is None:

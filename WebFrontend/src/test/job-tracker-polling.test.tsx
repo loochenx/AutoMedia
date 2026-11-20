@@ -94,3 +94,29 @@ it("完成扫描只刷新相关业务缓存，同一终态不重复刷新", asyn
   expect(invalidate).toHaveBeenCalledTimes(count);
   client.clear();
 });
+
+it("单条订阅核对退避时降频，完成时只刷新当前订阅的详情", async () => {
+  let state = "waiting_retry";
+  const nextRunAt = new Date(Date.now() + 15 * 60_000).toISOString();
+  const fetcher = vi.fn(async () => new Response(JSON.stringify({ items: [
+    { id: "job:one", state, title: "订阅缺集核对", module: "system", kind: "subscription_reconcile", subscriptionId: "sub-1", nextRunAt },
+  ], missingIds: [] }), { headers: { "Content-Type": "application/json" } }));
+  vi.stubGlobal("fetch", fetcher);
+  const client = new QueryClient();
+  const invalidate = vi.spyOn(client, "invalidateQueries");
+  render(<QueryClientProvider client={client}><MemoryRouter><JobTrackerProvider><p>page</p></JobTrackerProvider></MemoryRouter></QueryClientProvider>);
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(invalidate).not.toHaveBeenCalled();
+
+  state = "succeeded";
+  await act(async () => { await vi.advanceTimersByTimeAsync(57_000); });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ["subscription", "sub-1"], exact: true });
+  expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ["subscription"] });
+  expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ["asset-inventory"] });
+  const count = invalidate.mock.calls.length;
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(invalidate).toHaveBeenCalledTimes(count);
+  client.clear();
+});

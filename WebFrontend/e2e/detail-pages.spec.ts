@@ -138,6 +138,36 @@ test("订阅详情是二级页面，可从列表进入并返回", async ({ page 
   await expect(page).toHaveURL(/\/subscriptions$/);
 });
 
+test("缺集核对结束后才刷新当前订阅", async ({ page }) => {
+  let completed = false;
+  let detailReads = 0;
+  let trackerReads = 0;
+  await page.route("**/api/v1/subscriptions/sub-1", (route) => {
+    detailReads += 1;
+    const episodes = completed ? [...subscription.episodes, { season: 1, episode: 7, status: "pending_search" }] : subscription.episodes;
+    return route.fulfill({ json: { ...subscription, episodes } });
+  });
+  await page.route("**/api/v1/subscriptions/sub-1/reconcile", (route) => route.fulfill({
+    status: 202, json: { jobId: "recon-1" },
+  }));
+  await page.route("**/api/v1/jobs/track?**", (route) => {
+    trackerReads += 1;
+    return route.fulfill({ json: { items: [{
+      id: "job:recon-1", kind: "subscription_reconcile", module: "system", subscriptionId: "sub-1",
+      title: "订阅缺集核对", state: completed ? "succeeded" : "running",
+    }], missingIds: [] } });
+  });
+
+  await page.goto("/subscriptions/sub-1?ep=all");
+  await page.getByRole("button", { name: "缺集核对" }).click();
+  await expect(page.getByText("已安排核对")).toBeVisible();
+  await expect.poll(() => trackerReads).toBeGreaterThan(0);
+  expect(detailReads).toBe(1);
+  completed = true;
+  await expect(page.getByText("S01E07")).toBeVisible();
+  expect(detailReads).toBe(2);
+});
+
 test("任务链接带来的分集参数会定位到对应分集", async ({ page }) => {
   await page.goto("/subscriptions/sub-1?episode=1x6");
 
@@ -196,7 +226,7 @@ test("分集后的主操作区只留缺集核对，其余操作收进更多菜�
   await expect(menu.getByRole("menuitem")).toHaveText([
     /^资源刷新/,
     /^剧集映射/,
-    /^重跑整条订阅/,
+    /^暂停订阅/,
     /^归档/,
   ]);
   // 菜单项各带一句人话，说清楚这一下动的是哪一部、动到哪一步。

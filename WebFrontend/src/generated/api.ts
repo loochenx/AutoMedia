@@ -606,6 +606,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/subscriptions/{subscription_id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Subscription History */
+        get: operations["subscription_history_api_v1_subscriptions__subscription_id__history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/subscriptions/{subscription_id}/pack/commit": {
         parameters: {
             query?: never;
@@ -2033,10 +2050,14 @@ export interface components {
             enabled: boolean | (0 | 1);
             /** Episodes */
             episodes: components["schemas"]["SubscriptionEpisode"][];
+            /** Expectedcount */
+            expectedCount?: number | null;
             /** Firstairdate */
             firstAirDate?: string | null;
             /** Id */
             id: string;
+            /** Inventorystate */
+            inventoryState?: ("current" | "unavailable") | null;
             /**
              * Kind
              * @enum {string}
@@ -2044,12 +2065,17 @@ export interface components {
             kind: "movie" | "tv";
             /** Lastreconciledat */
             lastReconciledAt?: string | null;
+            /** Missingcount */
+            missingCount?: number | null;
+            movieTask?: components["schemas"]["SubscriptionEpisode"] | null;
             /** Originaltitle */
             originalTitle?: string | null;
             /** Posterpath */
             posterPath?: string | null;
             /** Posterurl */
             posterURL?: string | null;
+            /** Presentcount */
+            presentCount?: number | null;
             /** Prewarm */
             prewarm?: {
                 [key: string]: unknown;
@@ -2120,7 +2146,7 @@ export interface components {
              * @default missing
              * @enum {string}
              */
-            inventoryState?: "present" | "missing";
+            inventoryState?: "present" | "missing" | "unknown";
             pipelineState?: components["schemas"]["TaskState"] | null;
             /** Retryable */
             retryable: boolean;
@@ -2132,6 +2158,15 @@ export interface components {
             taskId?: string | null;
             /** Title */
             title?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** SubscriptionHistory */
+        SubscriptionHistory: {
+            /** Items */
+            items: components["schemas"]["TaskResponse"][];
+            /** Nextoffset */
+            nextOffset: number | null;
         } & {
             [key: string]: unknown;
         };
@@ -2154,10 +2189,14 @@ export interface components {
             createdAt: string;
             /** Enabled */
             enabled: boolean | (0 | 1);
+            /** Expectedcount */
+            expectedCount?: number | null;
             /** Firstairdate */
             firstAirDate?: string | null;
             /** Id */
             id: string;
+            /** Inventorystate */
+            inventoryState?: ("current" | "unavailable") | null;
             /**
              * Kind
              * @enum {string}
@@ -2173,6 +2212,8 @@ export interface components {
             posterPath?: string | null;
             /** Posterurl */
             posterURL?: string | null;
+            /** Presentcount */
+            presentCount?: number | null;
             /** Quality */
             quality?: string | null;
             /** Releasedate */
@@ -2210,6 +2251,8 @@ export interface components {
             season?: number | null;
             /** Startepisode */
             startEpisode?: number | null;
+            /** Wholeseries */
+            wholeSeries?: boolean | null;
         };
         /**
          * SystemUpdateView
@@ -3658,6 +3701,7 @@ export interface operations {
         parameters: {
             query?: {
                 includeArchived?: boolean;
+                archivedOnly?: boolean;
             };
             header?: never;
             path?: never;
@@ -3834,6 +3878,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    subscription_history_api_v1_subscriptions__subscription_id__history_get: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                subscription_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionHistory"];
                 };
             };
             /** @description Validation Error */

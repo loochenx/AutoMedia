@@ -12,6 +12,7 @@ from app.domain import (
     TaskState,
 )
 from app.pipeline_store import PipelineStore
+from app.services.episode_eligibility import ACTIVE_SUBSCRIPTION_SQL
 from app.services.library_inventory import LibraryInventory
 from app.services.organizer import (
     VIDEO_EXTENSIONS,
@@ -85,21 +86,22 @@ class ManualPacks:
             if subscription.get("kind") == "tv"
             else {}
         )
-        tasks = self.store.list_tasks(subscription_id=subscription_id, limit=1000)
-        gaps = [
+        tasks = self.store.conn.execute(
+            f"""SELECT id,season,episode FROM pipeline_task WHERE subscription_id=? AND state='waiting_resource'
+                AND episode_hold_reason IS NULL AND delivery_hold_reason IS NULL
+                AND history_hidden_at IS NULL AND {ACTIVE_SUBSCRIPTION_SQL}
+                ORDER BY season,episode""",
+            (subscription_id,),
+        )
+        return [
             {
                 "taskId": task["id"],
-                "season": int(task.get("season") or 0),
-                "episode": int(task.get("episode") or 0),
-                "title": titles.get((int(task.get("season") or 0), int(task.get("episode") or 0))),
+                "season": int(task["season"]),
+                "episode": int(task["episode"]),
+                "title": titles.get((int(task["season"]), int(task["episode"]))),
             }
             for task in tasks
-            if task["state"] == TaskState.WAITING_RESOURCE.value
-            and task.get("season") is not None
-            and task.get("episode") is not None
         ]
-        gaps.sort(key=lambda item: (item["season"], item["episode"]))
-        return gaps
 
     def commit_manual_pack(
         self,

@@ -23,6 +23,7 @@ const MAX_AGE = 24 * 60 * 60 * 1000;
 function completionKeys(jobs: JobSummary[]) {
   const keys = new Set(["jobs", "job", "job-summary", "dashboard", "notifications"]);
   for (const job of jobs) {
+    if (job.kind === "subscription_reconcile" && job.subscriptionId) continue;
     if (job.module === "media" || job.module === "system" || job.kind === "presentation_observe") {
       ["library", "library-item", "library-options", "subscriptions", "subscription", "asset-inventory", "operations", "candidates", "transfer-files"].forEach(key => keys.add(key));
     }
@@ -119,6 +120,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
       if (timer !== undefined) window.clearTimeout(timer);
       timer = undefined;
       inFlight = true;
+      let nextPoll = 3000;
       const query = trackedIds
         .map((id) => `ids=${encodeURIComponent(id)}`)
         .join("&");
@@ -128,6 +130,10 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
           missingIds: string[];
         }>(`/api/v1/jobs/track?${query}`);
         if (stopped) return;
+        if (result.items.length && result.items.every((item) => item.state === "waiting_retry" && item.nextRunAt)) {
+          const nearest = Math.min(...result.items.map((item) => Date.parse(item.nextRunAt!)));
+          if (Number.isFinite(nearest)) nextPoll = Math.max(3000, Math.min(60000, nearest - Date.now()));
+        }
         setItems(result.items);
         if (result.missingIds.length) {
           setTracked((current) =>
@@ -143,8 +149,21 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
         if (completed.length) {
           // Completion is the point at which facts have changed, not enqueue.
           // Invalidate active views only; inactive pages refresh when reopened.
-          for (const key of completionKeys(completed)) {
+          const keys = completionKeys(completed);
+          for (const key of keys) {
             void queryClient.invalidateQueries({ queryKey: [key] });
+          }
+          const subscriptionIds = new Set(completed.flatMap((job) =>
+            job.kind === "subscription_reconcile" && job.subscriptionId ? [job.subscriptionId] : [],
+          ));
+          if (subscriptionIds.size && !keys.has("subscriptions")) {
+            void queryClient.invalidateQueries({ queryKey: ["subscriptions"] });
+          }
+          for (const id of subscriptionIds) {
+            if (!keys.has("subscription")) {
+              void queryClient.invalidateQueries({ queryKey: ["subscription", id], exact: true });
+            }
+            void queryClient.invalidateQueries({ queryKey: ["subscription-history", id] });
           }
         }
         for (const item of result.items) {
@@ -163,7 +182,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
         // Background polling keeps the last snapshot during connection errors.
       } finally {
         inFlight = false;
-        if (!stopped) timer = window.setTimeout(refresh, 3000);
+        if (!stopped) timer = window.setTimeout(refresh, nextPoll);
       }
     };
     const visible = () => {

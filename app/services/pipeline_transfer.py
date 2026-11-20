@@ -66,7 +66,7 @@ TRANSFER_STABILITY_POLL_SECONDS = 30
 
 def schedule_invalid_share_retry(store: PipelineStore, task: Dict[str, Any], detail: str) -> None:
     current = store.get_task(task["id"])
-    if current["state"] == TaskState.TRANSFERRING.value:
+    if current.get("delivery_reservation_id") or current["state"] == TaskState.TRANSFERRING.value:
         transfer = store.get_transfer(current["transfer_job_id"])
         if transfer["state"] != "failed":
             raise ValueError("转存结果尚未确定，无法换源")
@@ -324,6 +324,11 @@ class TransferStage:
     async def _submit_transfer_impl(
         self, task: Dict[str, Any], delivery_context: Any | None
     ) -> None:
+        from app.services.episode_eligibility import subscription_wants_task
+
+        if not subscription_wants_task(self.conn, task["id"]):
+            self.store.release(task["id"])
+            return
         if not EpisodeEligibility(self.conn).allow(self.store.get_task(task["id"]), owned=True):
             return
         if not self._context_text(delivery_context, "temp_root"):
@@ -564,6 +569,9 @@ class TransferStage:
                         )
                         action = reservation_decision.action
                     except DeliveryReservationError as exc:
+                        if exc.code == "reservation_demand_changed":
+                            self.store.release(task["id"])
+                            return
                         self._fail_reserved_task(task, exc.code, "转存提交授权失败，已停止自动提交")
                         return
                 if action != "submit_once":
@@ -637,7 +645,8 @@ class TransferStage:
                     task["id"],
                     "transfer",
                     "access_code_invalid",
-                    "该来源访问码无效，已禁用此来源，请核对后重试",
+                    "该来源访问码无效，已禁用此来源"
+                    if candidate.get("origin_id") else "访问码无效，请核对后重试",
                     True,
                     TaskState.PENDING_SEARCH,
                 )

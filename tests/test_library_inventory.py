@@ -9,8 +9,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.application.asset_inventory import register_root, scan_root
+from app.application.delivery_reservation import DeliveryReservationService
 from app.application.inventory_reconciliation import adopt_local_assets, missing_plan, subscription_counts
 from app.config import AppPaths
+from app.contracts.delivery_reservation import ReservationRequest
+from app.domain import resource_share_hash
 from app.services.filesystem_catalog.binding import MARKER
 from app.services.library_inventory import InventoryUnavailable
 from app.services.strm import build_strm_url
@@ -211,6 +214,47 @@ def test_changed_file_cannot_be_adopted_from_old_scan(inventory):
     assert conn.execute('SELECT COUNT(*) FROM local_adoption_receipt').fetchone()[0] == 0
 
 
+@pytest.mark.parametrize("work", ["search", "reserved", "submitted"])
+def test_reconcile_settled_subscription_closes_only_unsubmitted_work(inventory, work):
+    conn, engine, library, _, _ = inventory
+    subscription = movie_subscription()
+    engine.subscription_repo.add(subscription)
+    task, _ = engine.store.create_task(subscription)
+    if work != "search":
+        engine.store.set_fields(task["id"], state="pending_transfer")
+        url = "https://115.com/s/reconcile-local"
+        service = DeliveryReservationService(conn)
+        claim = service.reserve(ReservationRequest(
+            task["id"], library.root_id, library.binding_version, "drive", "movie", 901,
+            None, None, resource_share_hash(url),
+        ))
+        if work == "submitted":
+            transfer = engine.store.find_or_create_transfer(task["id"], url, "drive", "/incoming")
+            service.bind_transfer(claim.reservation.id, task["id"], transfer["id"])
+            service.authorize_submit(claim.reservation.id, task["id"], "fixture", lease_until=utcnow() + timedelta(minutes=1))
+
+    result = asyncio.run(engine.reconcile_subscription(subscription))
+
+    assert result["settled"] and result["created"] == 0
+    assert engine.store.get_task(task["id"])["state"] == {
+        "search": "adopted", "reserved": "cancelled", "submitted": "transferring",
+    }[work]
+
+
+def test_missing_movie_reconciliation_reads_one_inventory_snapshot(inventory):
+    conn, engine, _, _, _ = inventory
+    subscription = {**movie_subscription(), "tmdb_id": 654}
+    engine.subscription_repo.add(subscription)
+    statements = []
+    conn.set_trace_callback(statements.append)
+    try:
+        assert asyncio.run(engine.reconcile_subscription(subscription))["created"] == 1
+    finally:
+        conn.set_trace_callback(None)
+    assert sum("COUNT(*) AS count FROM media_asset" in sql for sql in statements) == 1
+    assert sum("WITH issue_paths AS MATERIALIZED" in sql for sql in statements) == 1
+
+
 def test_missing_plan_keeps_s00_separate_and_is_read_only(inventory):
     conn, engine, library, target, nfo = inventory
     library.replace_tmdb_episodes(202, [{'season':0,'episode':1,'aired':True,'air_date':'2000-01-01'}, {'season':1,'episode':1,'aired':True,'air_date':'2000-01-01'}])
@@ -241,7 +285,7 @@ def test_subscription_counts_batch_preserves_media_namespaces_and_episode_scopes
     assert result['movie']['movie_present'] == 1
     assert result['movie-same-id-as-tv']['movie_present'] == 0
     assert result['old-only']['movie_present'] == 0
-    assert (result['tv']['expected_count'],result['tv']['missing_count']) == (4,3)
+    assert (result['tv']['expected_count'],result['tv']['missing_count']) == (2,2)
     assert (result['special']['expected_count'],result['special']['missing_count']) == (2,1)
     assert (result['season']['expected_count'],result['season']['missing_count']) == (1,1)
     assert all(row['inventory_scan_id'] and row['inventory_source']=='filesystem' for row in result.values())
@@ -266,8 +310,9 @@ def test_subscription_counts_never_reuses_presence_after_mount_disappears(invent
     subscriptions = [{'id':'movie','kind':'movie','tmdb_id':901,'season':None}]
     assert subscription_counts(conn, library, subscriptions)[0]['movie_present'] == 1
     (Path(engine.config.localMediaRoot)/MARKER).unlink()
-    with pytest.raises(InventoryUnavailable):
-        subscription_counts(conn, library, subscriptions)
+    summary = subscription_counts(conn, library, subscriptions)[0]
+    assert summary["inventory_state"] == "unavailable"
+    assert summary["missing_count"] is None and summary["progress_status"] is None
 
 
 def test_media_grouping_keeps_all_episodes_and_deduplicates_versions(inventory):

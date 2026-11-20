@@ -1,6 +1,7 @@
 import httpx
 import logging
 import asyncio
+from time import monotonic
 from typing import List, Dict, Any, Optional
 
 from app.config import DEFAULT_TMDB_API_BASE_URL
@@ -67,6 +68,7 @@ class TMDBTVDetailsResult:
         self.poster_path = poster_path
         self.overview = overview
         self.first_air_date = first_air_date
+        self.fetch_error: Exception | None = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -95,7 +97,7 @@ class TMDBClient:
         self.base_url = (base_url or DEFAULT_TMDB_API_BASE_URL).strip().rstrip("/")
         self.proxy = proxy
         self.tv_details_cache: Dict[int, TMDBTVDetailsResult] = {}
-        self.cache_fail_times: Dict[int, float] = {}  # Track when failures occurred
+        self.tv_details_expiry: dict[int, float] = {}
         self.cache_lock = asyncio.Lock()
 
     def _httpx_client(self) -> httpx.AsyncClient:
@@ -168,21 +170,10 @@ class TMDBClient:
             logger.error(f"TMDB search_tv failed: {repr(e)}")
             return []
 
-    async def tv_show_details(self, tmdb_id: int) -> TMDBTVDetailsResult:
-        import time
+    async def tv_show_details(self, tmdb_id: int, *, force: bool = False) -> TMDBTVDetailsResult:
         async with self.cache_lock:
-            if tmdb_id in self.tv_details_cache:
-                # If it was a failed cache entry, allow retry after 5 minutes
-                fail_time = self.cache_fail_times.get(tmdb_id)
-                if fail_time and (time.time() - fail_time) < 300:
-                    return self.tv_details_cache[tmdb_id]
-                elif fail_time:
-                    # Expired failure cache, remove and retry
-                    del self.tv_details_cache[tmdb_id]
-                    del self.cache_fail_times[tmdb_id]
-                else:
-                    # Successful cache entry
-                    return self.tv_details_cache[tmdb_id]
+            if not force and self.tv_details_expiry.get(tmdb_id, 0) > monotonic():
+                return self.tv_details_cache[tmdb_id]
 
         params = {
             "api_key": self.api_key,
@@ -198,7 +189,7 @@ class TMDBClient:
                 # Parse expected episodes per season
                 expected_episodes = {}
                 for s in detail.get("seasons", []) or []:
-                    expected_episodes[s["season_number"]] = s.get("episode_count", 0)
+                    expected_episodes[int(s["season_number"])] = max(0, int(s.get("episode_count") or 0))
 
                 # Last/Next episode formatting
                 last_ep_info = detail.get("last_episode_to_air")
@@ -236,7 +227,7 @@ class TMDBClient:
                     first_air_date=detail.get("first_air_date")
                 )
         except Exception as e:
-            logger.error(f"Failed to fetch TMDB details for {tmdb_id}: {repr(e)}")
+            logger.warning("Failed to fetch TMDB details for %s (%s)", tmdb_id, type(e).__name__)
             # Cache a dummy empty response with a short TTL (5 min) to avoid hammering
             result = TMDBTVDetailsResult(
                 expected_episodes={},
@@ -252,16 +243,11 @@ class TMDBClient:
                 overview=None,
                 first_air_date=None
             )
-            import time
-            async with self.cache_lock:
-                self.tv_details_cache[tmdb_id] = result
-                self.cache_fail_times[tmdb_id] = time.time()
-            return result
+            result.fetch_error = e
 
         async with self.cache_lock:
             self.tv_details_cache[tmdb_id] = result
-            # Remove from fail tracking if it was previously failed
-            self.cache_fail_times.pop(tmdb_id, None)
+            self.tv_details_expiry[tmdb_id] = monotonic() + (300 if result.fetch_error else 1800)
         return result
 
     async def season_episodes(self, tmdb_id: int, season: int) -> List[Dict[str, Any]]:
