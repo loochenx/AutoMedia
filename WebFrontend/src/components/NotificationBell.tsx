@@ -1,12 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Bell, CheckCheck } from "lucide-react";
+import { AlertTriangle, Bell, CheckCheck, ChevronRight, Trash2 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
 import { api } from "../api";
 import { useActionFeedback } from "../hooks";
 import { jobDetailUrl } from "../pages/jobParts";
 import { dateTimeLabel } from "../uiLabels";
-import { ActionNotice, Dialog, Empty } from "./UI";
+import { ActionNotice, Dialog, ErrorState, Loading } from "./UI";
 
 type NotificationItem = {
   id: string;
@@ -30,19 +30,15 @@ type Notifications = {
   conditions?: NotificationCondition[];
 };
 
-/**
- * 全站共用一份未读数：侧栏的铃铛和手机底栏「更多」上的红点读的是同一个查询，
- * 说的必须是同一个数字。TanStack 按 key 去重，挂几处都只发一次请求。
- */
-export function useNotifications() {
+const notificationKey = ["notifications"] as const;
+
+function useNotifications(poll = false) {
   return useQuery({
-    queryKey: ["notifications"],
-    queryFn: () => api<Notifications>("/api/v1/notifications"),
+    queryKey: notificationKey,
+    queryFn: ({ signal }) => api<Notifications>("/api/v1/notifications", { signal }),
     staleTime: 30_000,
-    // 标签页在后台就不轮询。铃铛不是实时告警——回到这一页时再取一次，比让
-    // 一个没人看的标签页每分钟醒一次划算。
-    refetchInterval: () => (document.hidden ? false : 60_000),
-    refetchOnWindowFocus: true,
+    refetchInterval: poll ? 60_000 : false,
+    refetchOnWindowFocus: poll,
   });
 }
 
@@ -56,13 +52,13 @@ export function unreadLabel(base: string, unread: number): string {
  * 抽屉一关，渲染面板的那个组件跟着卸载，面板当场消失。
  */
 export function NotificationBell({ onOpen }: { onOpen: () => void }) {
-  const unread = useNotifications().data?.unread || 0;
+  const unread = useNotifications(true).data?.unread || 0;
   // 数字要念得出来。只画一个红点，读屏用户知道「有通知」，却不知道是一条
   // 还是三十条。
   const label = unreadLabel("通知", unread);
   return (
-    <button className="notify-bell" onClick={onOpen} aria-label={label} title={label}>
-      <Bell size={17} />
+    <button className="notify-bell" onClick={onOpen} aria-label={label} aria-haspopup="dialog" title={label}>
+      <Bell size={17} aria-hidden="true" />
       <span>通知</span>
       {unread > 0 && <span className="bell-dot" aria-hidden="true" />}
     </button>
@@ -78,9 +74,26 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
   const items = query.data?.items || [];
   const conditions = query.data?.conditions || [];
 
-  const update = (operation: "read" | "clear") => action.run(async () => {
-    await api(`/api/v1/notifications/${operation}`, { method: "POST" });
-    await client.invalidateQueries({ queryKey: ["notifications"] });
+  const update = (operation: "read" | "clear", button: HTMLButtonElement) => action.run(async () => {
+    const visible = new Map(items.map(({ id, updatedAt }) => [id, updatedAt]));
+    const result = await api<{ unread: number }>(`/api/v1/notifications/${operation}`, { method: "POST" });
+    await client.cancelQueries({ queryKey: notificationKey });
+    if (document.activeElement === button) {
+      button.closest("dialog")?.querySelector<HTMLButtonElement>(".dialog-close")?.focus();
+    }
+    client.setQueryData<Notifications>(notificationKey, (current) => {
+      if (!current) return current;
+      const wasVisible = (item: NotificationItem) =>
+        visible.has(item.id) && visible.get(item.id) === item.updatedAt;
+      return {
+        ...current,
+        unread: result.unread,
+        items: operation === "clear"
+          ? current.items?.filter((item) => !wasVisible(item))
+          : current.items?.map((item) => wasVisible(item) ? { ...item, unread: false } : item),
+      };
+    });
+    void client.invalidateQueries({ queryKey: notificationKey });
   });
 
   const go = (href: string) => {
@@ -91,54 +104,63 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
   return (
     <Dialog
       title="通知"
-      initialFocus=".notify-read-all"
+      presentation="sheet"
+      className="notification-panel"
+      initialFocus=".dialog-close"
       actions={<>
-        {unread > 0 && <button className="notify-read-all" disabled={action.busy} onClick={() => void update("read")}>
-          <CheckCheck size={15} />全部标为已读
+        {unread > 0 && <button className="quiet notification-action" aria-label="全部标为已读" aria-disabled={action.busy} onClick={(event) => void update("read", event.currentTarget)}>
+          <CheckCheck size={16} aria-hidden="true" />全部已读
         </button>}
-        {items.length > 0 && <button disabled={action.busy} onClick={() => void update("clear")}>清空通知</button>}
+        {items.length > 0 && <button className="quiet notification-action" aria-label="清空通知" aria-disabled={action.busy} onClick={(event) => void update("clear", event.currentTarget)}>
+          <Trash2 size={15} aria-hidden="true" />清空
+        </button>}
       </>}
       onClose={onClose}
     >
       <ActionNotice feedback={action.feedback} />
+      {!query.data && (query.isError ? (
+        <div className="notification-error">
+          <ErrorState error={query.error} />
+          <button type="button" onClick={() => void query.refetch()}>重试</button>
+        </div>
+      ) : <Loading />)}
       {conditions.length > 0 && (
-        <section className="notify-group">
-          {/* 「现在」是这一组和下面那组的全部区别：这些是还没好的状态，好了
-              就自己消失，所以它们不占未读数——熔断的二十分钟里红点一直亮
-              着，这个红点就不再是提醒了。 */}
-          <h3>现在不对劲的地方</h3>
-          {conditions.map((condition) => (
-            <div
-              className={`notify-condition ${condition.tone || "warning"}`}
-              key={condition.id}
-            >
-              <AlertTriangle size={16} aria-hidden="true" />
-              <p>{condition.message}</p>
-              {condition.href && (
-                <button onClick={() => go(condition.href as string)}>去处理</button>
-              )}
+        <section className="notification-alerts" aria-label="实时告警">
+          {conditions.map(({ id, tone, message, href }) => (
+            <div className={`notify-condition ${tone || "warning"}`} key={id}>
+              <AlertTriangle size={17} aria-hidden="true" />
+              <p>{message}</p>
+              {href && <button className="quiet" onClick={() => go(href)}>去处理 <ChevronRight size={15} aria-hidden="true" /></button>}
             </div>
           ))}
         </section>
       )}
-      {items.length > 0 && <section className="notify-group">
-        <h3>失败的作业与任务</h3>
-        {items.map((item) => (
-          <button
-            className={`notify-item${item.unread ? " unread" : ""}`}
-            key={item.id}
-            onClick={() => go(jobDetailUrl(item.id))}
-          >
-            <strong>{item.title}</strong>
-            <small>
-              {[item.functionLabel, dateTimeLabel(item.updatedAt)]
-                .filter(Boolean).join(" · ")}
-            </small>
-            {item.error?.message && <small className="notify-why">{item.error.message}</small>}
-          </button>
-        ))}
-      </section>}
-      {query.data && !conditions.length && !items.length && <Empty>暂无通知</Empty>}
+      {items.length > 0 && (
+        <section className="notification-history" aria-label="历史通知">
+          {items.map((item) => (
+            <button
+              className={`notify-item${item.unread ? " unread" : ""}`}
+              key={item.id}
+              onClick={() => go(jobDetailUrl(item.id))}
+            >
+              <span className="notify-item-content">
+                <strong>{item.title}{item.unread && <span className="notify-unread-label">（未读）</span>}</strong>
+                <small className="notify-item-meta">
+                  {item.functionLabel}
+                  {item.functionLabel && item.updatedAt && " · "}
+                  {item.updatedAt && <time dateTime={item.updatedAt}>{dateTimeLabel(item.updatedAt)}</time>}
+                </small>
+                {item.error?.message && <small className="notify-why">{item.error.message}</small>}
+              </span>
+              <ChevronRight size={16} aria-hidden="true" />
+            </button>
+          ))}
+        </section>
+      )}
+      {query.data && !conditions.length && !items.length && <div className="notification-empty" role="status">
+        <Bell size={25} aria-hidden="true" />
+        暂无通知
+      </div>}
     </Dialog>
   );
 }

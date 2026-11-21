@@ -145,6 +145,7 @@ export function Dialog({
   actions,
   initialFocus,
   presentation = "fullscreen",
+  className,
   onClose,
   children,
 }: {
@@ -160,6 +161,7 @@ export function Dialog({
    */
   initialFocus?: string;
   presentation?: "fullscreen" | "sheet";
+  className?: string;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -186,7 +188,7 @@ export function Dialog({
 
   return (
     <dialog
-      className={`dialog dialog-${presentation}`}
+      className={`dialog dialog-${presentation}${className ? ` ${className}` : ""}`}
       ref={ref}
       aria-label={title}
       onClose={onClose}
@@ -205,7 +207,7 @@ export function Dialog({
         <h2>{title}</h2>
         <div className="dialog-head-actions">
           {actions}
-          <button className="quiet" aria-label="关闭" onClick={requestClose}>
+          <button className="quiet dialog-close" aria-label="关闭" onClick={requestClose}>
             <X size={16} />
           </button>
         </div>

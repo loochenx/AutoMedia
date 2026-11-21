@@ -79,6 +79,72 @@ code, .temp-import-file { overflow-wrap: anywhere; }
 .dialog-head-actions { flex: none; }
 .dialog-body { min-height: 0; max-height: none; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; padding: 20px; }
 .dialog-footer { position: sticky; bottom: -20px; display: flex; justify-content: flex-end; gap: 12px; padding: 16px 0; margin-bottom: -16px; border-top: 1px solid var(--line); background: var(--surface); }
+
+.dialog.notification-panel[open] { position: fixed; inset: 72px 28px auto auto; width: min(448px, calc(100vw - 48px)); max-height: min(680px, calc(100dvh - 96px)); margin: 0; box-shadow: 0 12px 42px var(--shadow-2); }
+
+.notification-panel::backdrop { background: var(--scrim); }
+
+.notification-panel .dialog-head { min-height: 64px; gap: var(--s-3); padding: var(--s-3) var(--s-4) var(--s-3) var(--s-5); }
+
+.notification-panel .dialog-head h2 { white-space: nowrap; }
+
+.notification-panel .dialog-head-actions { gap: var(--s-1); }
+
+.notification-panel .dialog-body { padding: 0; }
+
+.notification-panel .dialog-close { width: 40px; min-height: 40px; padding: 0; }
+
+.notification-action { min-height: 40px; gap: var(--s-2); padding-inline: var(--s-3); border-color: transparent; font-size: var(--fs-2); white-space: nowrap; }
+
+.notification-action[aria-disabled="true"] { opacity: .55; cursor: wait; }
+
+.notification-panel .action-notice { margin: var(--s-4) var(--s-5); }
+
+.notification-alerts { display: grid; gap: var(--s-3); padding: var(--s-4) var(--s-5); }
+
+.notify-condition { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--s-3); padding: var(--s-3) var(--s-4); border: 1px solid var(--warning-line); border-radius: var(--r-1); color: var(--warning-fg); background: var(--warning-bg-2); }
+
+.notify-condition.danger { color: var(--danger-fg); border-color: var(--danger-line); background: var(--danger-bg); }
+
+.notify-condition p { margin: 0; overflow-wrap: anywhere; font-size: var(--fs-2); }
+
+.notify-condition button { min-height: 36px; gap: var(--s-1); padding-inline: var(--s-1); border-color: transparent; color: inherit; font-size: var(--fs-2); white-space: nowrap; }
+
+.notification-alerts + .notification-history { border-top: 1px solid var(--line-soft); }
+
+.notify-item { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; justify-content: stretch; column-gap: var(--s-4); width: 100%; padding: var(--s-4) var(--s-5) var(--s-4) var(--s-6); color: var(--muted-2); background: transparent; border: 0; border-radius: 0; text-align: left; }
+
+.notify-item + .notify-item { border-top: 1px solid var(--line-soft); }
+
+.notify-item:focus-visible { outline-offset: -2px; }
+
+.notify-item.unread::before { content: ""; position: absolute; left: var(--s-3); top: 18px; width: 6px; height: 6px; border-radius: var(--r-pill); background: var(--danger); }
+
+.notify-item-content { display: grid; gap: var(--s-1); min-width: 0; overflow-wrap: anywhere; }
+
+.notify-item strong { color: var(--text-2); font-size: var(--fs-2); line-height: 1.45; }
+
+.notify-item.unread strong { color: var(--text); }
+
+.notify-item-meta { font-size: var(--fs-1); font-variant-numeric: tabular-nums; }
+
+.notify-why { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: var(--fs-2); line-height: 1.45; }
+
+.notify-unread-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.notification-empty, .notification-error { display: grid; justify-items: center; gap: var(--s-3); padding: var(--s-7) var(--s-5); color: var(--muted); font-size: var(--fs-2); }
+
+.notification-panel .empty { min-height: 0; margin: 0; border: 0; background: transparent; }
+
+.notification-panel .notification-error .empty { padding: 0; }
+
+@media (max-width: 767px) {
+  .dialog.notification-panel[open] { inset: auto 0 0; width: 100%; max-height: 82dvh; border-width: 1px 0 0; border-radius: 20px 20px 0 0; }
+  .notification-panel .dialog-body { padding-bottom: calc(var(--s-3) + env(safe-area-inset-bottom, 0px)); }
+  .notification-panel .dialog-close, .notification-action { min-height: 44px; }
+  .notification-panel .dialog-close { width: 44px; }
+}
+
 .filter-sheet-fields { display: grid; gap: 16px; margin-bottom: 24px; }
 .filter-sheet-fields label { display: grid; gap: 8px; font-size: 14px; }
 .action-sheet { display: grid; gap: 8px; }

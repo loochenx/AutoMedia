@@ -24,20 +24,21 @@ const circuit = {
   href: "/config?tab=115",
 };
 
-function response(payload: unknown) {
+function response(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), {
-    status: 200,
+    status,
     headers: { "Content-Type": "application/json" },
   });
 }
 
-function renderShell(payload: Record<string, unknown>) {
+function renderShell(payload: Record<string, unknown>, failRead: () => boolean = () => false) {
   // 标已读之后铃铛得看见新的答案，所以这份桩是有状态的：POST 一到就把
   // 未读清成 0，跟真接口一样。
   let current = payload;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input).split("?")[0];
     if (path === "/api/v1/notifications" && (init?.method || "GET") === "GET") {
+      if (failRead()) return response({ detail: "通知暂不可用" }, 503);
       return response(current);
     }
     if (path === "/api/v1/notifications/read") {
@@ -90,9 +91,9 @@ describe("通知铃铛", () => {
     renderShell({ unread: 1, items: [failure], conditions: [circuit] });
     fireEvent.click(await screen.findByRole("button", { name: "通知，1 条未读" }));
 
-    expect(await screen.findByText("现在不对劲的地方")).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "实时告警" })).toBeInTheDocument();
     expect(screen.getByText(circuit.message)).toBeInTheDocument();
-    expect(screen.getByText("失败的作业与任务")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "历史通知" })).toBeInTheDocument();
     const item = screen.getByText(failure.title).closest("button") as HTMLElement;
     expect(item.className).toContain("unread");
     // 失败原因要写在条目上：点进去才知道为什么，铃铛就只是个计数器。
@@ -133,5 +134,16 @@ describe("通知铃铛", () => {
     await waitFor(() => expect(screen.queryByText(failure.title)).toBeNull());
     expect(screen.getByText(circuit.message)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "清空通知" })).toBeNull();
+  });
+
+  it("通知请求失败时可以重试", async () => {
+    let unavailable = true;
+    renderShell({ unread: 0, items: [], conditions: [] }, () => unavailable);
+    fireEvent.click(await screen.findByRole("button", { name: "通知" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("通知暂不可用");
+    expect(screen.queryByText("暂无通知")).not.toBeInTheDocument();
+    unavailable = false;
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("暂无通知")).toBeInTheDocument();
   });
 });

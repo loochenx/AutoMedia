@@ -69,6 +69,55 @@ test("任务默认收起，顶栏通知可直接打开", async ({ page }) => {
   await expect(page.locator(".job-float")).toHaveCount(0);
 });
 
+test("通知面板适配窄屏，清空后即时更新列表和未读数", async ({ page }) => {
+  const mobile = page.viewportSize()!.width < 768;
+  if (mobile) await page.setViewportSize({ width: 320, height: 640 });
+  await installMobileFixtures(page);
+  let cleared = false;
+  let reconcileReads = 0;
+  let finishRead!: () => void;
+  const waitForRead = new Promise<void>((resolve) => { finishRead = resolve; });
+  await page.route("**/api/v1/notifications", async (route) => {
+    if (!cleared) return route.fallback();
+    reconcileReads += 1;
+    await waitForRead;
+    return route.fulfill({ json: { unread: 0, items: [], conditions: [] } });
+  });
+  await page.route("**/api/v1/notifications/clear", (route) => {
+    cleared = true;
+    return route.fulfill({ json: { unread: 0, readBefore: "2026-10-24T08:00:00+08:00" } });
+  });
+
+  try {
+    await page.goto("/dashboard");
+    const bell = page.getByRole("button", { name: "通知，1 条未读" });
+    await bell.focus();
+    await bell.click();
+    const panel = page.getByRole("dialog", { name: "通知" });
+    await expect(panel.getByText("资源检索失败")).toBeVisible();
+    const bounds = (await panel.boundingBox())!;
+    const title = (await panel.getByRole("heading", { name: "通知" }).boundingBox())!;
+    expect(title.height).toBeLessThan(30);
+    expect(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    if (mobile) {
+      expect(bounds.width).toBe(320);
+      expect(bounds.y + bounds.height).toBeCloseTo(640);
+    } else {
+      expect(bounds.width).toBeLessThanOrEqual(448);
+      expect(bounds.x + bounds.width).toBeGreaterThan(page.viewportSize()!.width - 48);
+    }
+
+    await panel.getByRole("button", { name: "清空通知" }).click();
+    await expect(panel.getByText("暂无通知")).toBeVisible();
+    await expect(page.locator(".notify-bell")).toHaveAccessibleName("通知");
+    await expect.poll(() => reconcileReads).toBe(1);
+    await panel.getByRole("button", { name: "关闭" }).click();
+    await expect(page.getByRole("button", { name: "通知", exact: true })).toBeFocused();
+  } finally {
+    finishRead();
+  }
+});
+
 test("手机筛选先编辑再应用，重置取消不改变当前列表", async ({ page }) => {
   test.skip(page.viewportSize()!.width >= 768, "手机筛选面板场景");
   await installMobileFixtures(page);

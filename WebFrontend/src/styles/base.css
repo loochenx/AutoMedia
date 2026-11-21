@@ -236,36 +236,6 @@ p { line-height: 1.55; }
 
 .dialog-body { max-height: min(calc(80vh - 60px), 660px); overflow-y: auto; padding: var(--s-5) var(--s-5); }
 
-/* 通知面板分两组，中间那道间距就是它们的区别：上面是「还没好」，下面是
-   「发生过」。同一组里各行等距，组与组之间宽一档。 */
-.notify-group + .notify-group { margin-top: var(--s-6); }
-
-.notify-group h3 { margin: 0 0 var(--s-4); color: var(--muted-3); font-size: var(--fs-1); font-weight: 700; letter-spacing: .12em; }
-
-.notify-condition { display: flex; align-items: center; gap: var(--s-4); margin-bottom: var(--s-3); padding: var(--s-4); border: 1px solid var(--warning-line); border-radius: var(--r-1); color: var(--warning-fg); background: var(--warning-bg-2); }
-
-.notify-condition.danger { color: var(--danger-fg); border-color: var(--danger-line); background: var(--danger-bg); }
-
-.notify-condition > svg { flex: none; }
-
-.notify-condition p { flex: 1; min-width: 0; margin: 0; font-size: var(--fs-3); }
-
-.notify-condition button { flex: none; }
-
-/* 全局 button 是居中的 inline-flex；这里换成 grid 还得把两个方向的对齐都掰回
-   起始位置，否则三行字会各自居中，读起来像一张卡片而不是一条记录。 */
-.notify-item { display: grid; justify-content: stretch; justify-items: start; gap: var(--s-2); width: 100%; margin-bottom: var(--s-3); padding: var(--s-4); background: var(--surface); text-align: left; }
-
-.notify-item strong { font-size: var(--fs-3); }
-
-.notify-item small { color: var(--muted-2); font-size: var(--fs-2); }
-
-/* 失败原因是文件名和异常串，都不带空格；不给它断行的余地就会把弹窗撑宽。 */
-.notify-item .notify-why { color: var(--danger-fg-2); overflow-wrap: break-word; }
-
-/* 未读只加一条左边线。已读的条目不变灰——它们不是过期的，只是你看过了。 */
-.notify-item.unread { box-shadow: inset 2px 0 var(--danger); }
-
 .more-menu { position: relative; flex: none; }
 
 .more-menu > button { padding-inline: var(--s-3); }
