@@ -76,14 +76,13 @@ export function TempImportPage() {
 
   return <>
     <PageHeader title="人工入库" />
-    <p className="muted"><Link to="/maintenance">计划与维护</Link> · 已匹配且无冲突的视频自动入库。</p>
     <ActionNotice feedback={action.feedback} />
     <section className="panel temp-import-hero">
       <div>
         <h2>整理入库</h2>
         <dl className="temp-import-scope">
           <div><dt>扫描目录</dt><dd>{settings.isPending ? "读取配置中…" : settings.error ? "无法读取目录配置" : manualPath || "尚未配置临时目录"}</dd></div>
-          <div><dt>处理范围</dt><dd>扫描该目录下全部视频；字幕、海报和 NFO 保留原处</dd></div>
+          <div><dt>处理范围</dt><dd>匹配且无冲突的视频自动入库。字幕、海报和 NFO 保留原处</dd></div>
           <div><dt>需确认的项目</dt><dd>作品不匹配、同集冲突和回收站操作逐组确认；此次整理不创建订阅</dd></div>
         </dl>
       </div>
@@ -120,7 +119,7 @@ export function TempImportPage() {
           </div>}
         </section>}
     </>}
-    {previousId && <p className="muted"><Link to={`/maintenance/temp-import/history/${previousId}`}>查看旧预演记录</Link></p>}
+    {previousId && <p className="muted"><Link to={`/library/import/history/${encodeURIComponent(previousId)}`}>查看旧预演记录</Link></p>}
   </>;
 }
 
@@ -137,7 +136,7 @@ export function TempImportHistoryPage() {
     enabled: !!previewId });
   return <>
     <PageHeader title="旧预演记录" />
-    <p className="muted"><Link to="/maintenance/temp-import">返回人工入库</Link> · 历史记录只供查看。</p>
+    <p className="muted">历史记录只供查看。</p>
     {history.isLoading ? <Loading /> : history.error ? <ErrorState error={history.error} /> :
       <section className="panel temp-import-list">
         <p className="muted">{history.data?.state} · 共 {history.data?.total || 0} 个视频</p>

@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ConfigurationPage, legacyConfigPath } from "../pages/ConfigurationPage";
+import { ConfigurationPage } from "../pages/ConfigurationPage";
+import { legacyConfigTab } from "../pages/configPaths";
 
 function response(payload: unknown) { return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } }); }
 function mount(entry: string) {
@@ -13,28 +14,24 @@ function mount(entry: string) {
 describe("配置中心信息架构", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-  it("根路径先显示服务连接和运行参数目录", () => {
+  it("默认打开 115 网盘，服务连接和运行参数可直接切换", async () => {
     mount("/config");
     expect(screen.getByRole("heading", { name: "配置中心" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "服务连接" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "运行参数" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "115 网盘" })).toHaveAttribute("href", "/config?tab=115");
-    expect(screen.getByRole("link", { name: "基础路径" })).toHaveAttribute("href", "/config?tab=paths");
-  });
-
-  it("页签保留原面板和返回配置中心入口", async () => {
-    mount("/config?tab=paths");
-    expect(screen.getByRole("heading", { name: "基础路径" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "返回配置中心" })).toBeInTheDocument();
-    expect(screen.getByRole("navigation", { name: "配置分区" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "115 网盘" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "115 网盘", current: "page" })).toHaveAttribute("href", "/config?tab=115");
+    const picker = screen.getByRole("combobox", { name: "配置项" });
+    expect(picker).toHaveValue("115");
+    fireEvent.change(picker, { target: { value: "paths" } });
     expect(await screen.findByText("115 网盘目录")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "基础路径", current: "page" })).toHaveAttribute("href", "/config?tab=paths");
   });
 
-  it("旧分区地址仍落到各自首个页签，旧重定向规则不变", () => {
+  it("保留旧分区与页签的配置链接", async () => {
     mount("/config?section=runtime");
-    expect(screen.getByRole("heading", { name: "基础路径" })).toBeInTheDocument();
-    expect(legacyConfigPath("security", "paths")).toBe("/config?tab=paths");
-    expect(legacyConfigPath(null, "115")).toBe("/config?tab=115");
-    expect(legacyConfigPath("pansou", "115")).toBe("/config?tab=pansou");
+    expect(screen.getByRole("combobox", { name: "配置项" })).toHaveValue("paths");
+    expect(await screen.findByText("115 网盘目录")).toBeInTheDocument();
+    expect(legacyConfigTab("security", "paths")).toBe("paths");
+    expect(legacyConfigTab(null, "115")).toBe("115");
+    expect(legacyConfigTab("pansou", "115")).toBe("pansou");
   });
 });

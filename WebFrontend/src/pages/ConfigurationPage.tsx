@@ -1,4 +1,3 @@
-import { ChevronRight } from "lucide-react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { PageHeader } from "../components/UI";
 import { Drives, Pansou, TelegramAccount, TelegramBot, TelegramChannels } from "./configServices";
@@ -17,27 +16,20 @@ const items = groups.flatMap((group) => group.items);
 
 const LEGACY_SECTION_LANDING: Record<string, string> = { services: "115", runtime: "paths" };
 
-export { legacyConfigPath } from "./configPaths";
-
-function ConfigurationDirectory() {
-  return <div className="config-directory">
-    {groups.map((group) => <section className="config-directory-group" key={group.label}>
-      <h2>{group.label}</h2>
-      <div className="config-directory-list">{group.items.map((item) => <Link key={item.tab} to={`/config?tab=${item.tab}`}><span>{item.label}</span><ChevronRight size={18} /></Link>)}</div>
-    </section>)}
-  </div>;
-}
-
 export function ConfigurationPage() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const requested = params.get("tab") || LEGACY_SECTION_LANDING[params.get("section") || ""] || "";
-  const active = items.find((item) => item.tab === requested);
-  if (!active) return <><PageHeader title="配置中心" /><ConfigurationDirectory /></>;
+  const requested = params.get("tab") || LEGACY_SECTION_LANDING[params.get("section") || ""];
+  const active = items.find((item) => item.tab === requested) ?? items[0];
   return <>
-    <PageHeader title={active.label} actions={[{ key: "back", label: "返回配置中心", onSelect: () => navigate("/config") }]} />
+    <PageHeader title="配置中心" />
     <div className="config-detail-layout">
-      <nav className="config-detail-nav" aria-label="配置分区">{groups.map((group) => <section key={group.label}><p>{group.label}</p>{group.items.map((item) => <Link key={item.tab} to={`/config?tab=${item.tab}`} aria-current={active.tab === item.tab ? "page" : undefined}>{item.label}</Link>)}</section>)}</nav>
+      <nav className="config-detail-nav" aria-label="配置分区">
+        {groups.map((group) => <div key={group.label}><p>{group.label}</p>{group.items.map((item) => <Link key={item.tab} to={`/config?tab=${item.tab}`} aria-current={active.tab === item.tab ? "page" : undefined}>{item.label}</Link>)}</div>)}
+      </nav>
+      <select className="config-section-select" aria-label="配置项" value={active.tab} onChange={(event) => navigate(`/config?tab=${event.target.value}`)}>
+        {groups.map((group) => <optgroup key={group.label} label={group.label}>{group.items.map((item) => <option key={item.tab} value={item.tab}>{item.label}</option>)}</optgroup>)}
+      </select>
       <div className="config-panel">{active.panel}</div>
     </div>
   </>;

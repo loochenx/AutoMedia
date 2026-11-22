@@ -180,10 +180,10 @@ describe("计划与维护", () => {
   });
 
   // 孤儿清单是报表不是作业，以前混在任务中心的作业菜单里。
-  it("STRM 孤儿清单归在报告区", async () => {
+  it("计划与维护仍能打开 STRM 孤儿清单", async () => {
     renderPage();
     await screen.findByText("整理 115 临时目录");
-    expect(screen.getByRole("link", { name: "查看资产索引" })).toHaveAttribute("href", "/maintenance/assets");
+    expect(screen.getByRole("heading", { name: "STRM 孤儿清单" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "查看清单" }));
     expect(await screen.findByText(/没有孤儿文件/)).toBeTruthy();
   });

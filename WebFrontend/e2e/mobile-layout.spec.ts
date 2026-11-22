@@ -9,12 +9,13 @@ for (const width of [320, 390, 430, 768, 1024, 1440]) {
     state.showcase = true;
     await page.setViewportSize({ width, height: width >= 768 ? 900 : 844 });
     for (const [name, path] of [
-      ["home", "/dashboard"], ["subscriptions", "/subscriptions"], ["add", "/subscriptions/add"],
+      ["subscriptions", "/subscriptions"], ["archive", "/subscriptions?status=archived"], ["add", "/subscriptions/add"],
       ["confirm", "/subscriptions/tmdb/tv/271016?discover=1&q=九门"], ["manage", "/manage"], ["config", "/config?tab=network"],
       ["subscription", "/subscriptions/sub-1"], ["library", "/library"], ["resources", "/resources"],
       ["media-detail", "/library/media-1"], ["resource-detail", "/resources/res-1"], ["jobs", "/jobs"], ["job-detail", "/jobs/job:mobile-1"],
-      ["maintenance", "/maintenance"], ["assets", "/maintenance/assets"], ["import", "/maintenance/temp-import"], ["import-history", "/maintenance/temp-import/history/history-1"],
-      ["config-directory", "/config"], ...["115", "player", "pansou", "telegram", "channels", "bot", "paths", "resources", "retention"].map(tab => [`config-${tab}`, `/config?tab=${tab}`]),
+      ["logs", "/jobs?view=logs"], ["maintenance", "/maintenance"], ["updates", "/manage/updates"],
+      ["assets", "/library/assets"], ["import", "/library/import"], ["import-history", "/library/import/history/history-1"],
+      ["config-default", "/config"], ...["player", "pansou", "telegram", "channels", "bot", "paths", "resources", "retention"].map(tab => [`config-${tab}`, `/config?tab=${tab}`]),
     ]) {
       await page.goto(path);
       await expect(page.locator(".page-header h1")).toBeVisible();
@@ -22,14 +23,17 @@ for (const width of [320, 390, 430, 768, 1024, 1440]) {
       expect(overflow.scroll, `${name} ${width}px 页面横向溢出`).toBeLessThanOrEqual(overflow.width);
       if (width < 768) {
         await expect(page.getByRole("navigation", { name: "底部导航" })).toBeVisible();
-        expect(await page.locator(".mobile-nav a").allTextContents()).toEqual(["媒体库", "订阅", "任务", "管理"]);
+        expect(await page.locator(".mobile-nav a").allTextContents()).toEqual(["媒体库", "订阅", "资源", "任务", "系统"]);
         const navBottom = await page.locator(".mobile-nav").evaluate(nav => nav.getBoundingClientRect().bottom);
         expect(navBottom).toBeLessThanOrEqual(await page.evaluate(() => window.innerHeight));
       }
-      for (const button of await page.locator("button:visible").all()) {
-        const box = await button.boundingBox();
-        expect(box?.height || 0, `${name}: ${await button.getAttribute("aria-label") || await button.innerText()} 高度`).toBeGreaterThanOrEqual(44);
-        expect(box?.width || 0, `${name}: 控件宽度`).toBeGreaterThanOrEqual(44);
+      const controls = await page.locator("button:visible, .module-section-nav a:visible, .mobile-nav a:visible").evaluateAll(nodes => nodes.map(node => {
+        const { height, width } = node.getBoundingClientRect();
+        return { label: node.getAttribute("aria-label") || node.textContent?.trim(), height, width };
+      }));
+      for (const { label, height, width } of controls) {
+        expect(height, `${name}: ${label} 高度`).toBeGreaterThanOrEqual(44);
+        expect(width, `${name}: ${label} 宽度`).toBeGreaterThanOrEqual(44);
       }
       const undersized = await page.locator('input:not([type="checkbox"]):not([type="radio"]), select, textarea').evaluateAll(fields => fields.filter(field => field.getClientRects().length && parseFloat(getComputedStyle(field).fontSize) < 16).length);
       expect(undersized, `${name} 输入框字号`).toBe(0);

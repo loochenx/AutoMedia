@@ -1,10 +1,10 @@
 import { lazy, Suspense } from "react";
-import { Navigate, Route, Routes, useSearchParams } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
+import { ModuleSections } from "./components/ModuleSections";
 import { LoginPage, UpdateSessionReconnect, useAuth } from "./contexts/AuthContext";
-import { legacyConfigPath } from "./pages/configPaths";
+import { legacyConfigTab } from "./pages/configPaths";
 
-const DashboardPage = lazy(() => import("./pages/DashboardPage").then(module => ({ default: module.DashboardPage })));
 const ConfigurationPage = lazy(() => import("./pages/ConfigurationPage").then(module => ({ default: module.ConfigurationPage })));
 const JobDetailPage = lazy(() => import("./pages/JobDetailPage").then(module => ({ default: module.JobDetailPage })));
 const JobsPage = lazy(() => import("./pages/JobsPage").then(module => ({ default: module.JobsPage })));
@@ -32,50 +32,61 @@ export function App() {
   return (
     <AppShell>
       <Suspense fallback={<div className="empty" role="status">正在加载页面…</div>}>
-      <Routes>
-        <Route path="/" element={<Navigate to="/library" replace />} />
-        <Route path="/dashboard" element={<DashboardPage />} />
-        {/* 媒体发现已经并进订阅页，旧地址还在书签和外链里。 */}
-        <Route path="/discover" element={<LegacyDiscoveryRedirect />} />
-        <Route path="/manage" element={<ManagePage />} />
-        <Route path="/manage/updates" element={<SystemUpdatesPage />} />
-        <Route path="/subscriptions/add" element={<AddSubscriptionPage />} />
-        <Route path="/subscriptions" element={<SubscriptionsPage />} />
-        {/* 还不是订阅的 TMDB 条目也有自己的详情，点一张卡片的结果才不用先看它订没订过。 */}
-        <Route path="/subscriptions/tmdb/:mediaType/:tmdbId" element={<TmdbDetailPage />} />
-        <Route path="/subscriptions/:subscriptionId" element={<SubscriptionDetailPage />} />
-        <Route path="/library" element={<LibraryPage />} />
-        <Route path="/library/:mediaId" element={<MediaDetailPage />} />
-        <Route path="/jobs" element={<JobsPage />} />
-        <Route path="/jobs/:jobId" element={<JobDetailPage />} />
-        <Route path="/resources" element={<ResourcesPage />} />
-        <Route path="/resources/:resourceId" element={<ResourceDetailPage />} />
-        <Route path="/config" element={<ConfigurationPage />} />
-        <Route path="/integrations" element={<LegacyConfigurationRedirect fallback="115" />} />
-        <Route path="/maintenance" element={<MaintenancePage />} />
-        <Route path="/maintenance/assets" element={<AssetInventoryPage />} />
-        <Route path="/maintenance/temp-import" element={<TempImportPage />} />
-        <Route path="/maintenance/temp-import/history/:previewId" element={<TempImportHistoryPage />} />
-        {/* 「自动化」升级成「计划与维护」后地址跟着改，旧地址还在书签里。 */}
-        <Route path="/automations" element={<Navigate to="/maintenance" replace />} />
-        {/* 运行日志并进任务中心成了一个页签，旧地址还在书签和历史里。 */}
-        <Route path="/logs" element={<Navigate to="/jobs?view=logs" replace />} />
-        <Route path="/settings" element={<LegacyConfigurationRedirect fallback="paths" />} />
-        <Route path="*" element={<Navigate to="/dashboard" replace />} />
-      </Routes>
+        <Routes>
+          <Route path="/" element={<Navigate to="/library" replace />} />
+          <Route element={<ModuleSections module="library" />}>
+            <Route path="/library" element={<LibraryPage />} />
+            <Route path="/library/assets" element={<AssetInventoryPage />} />
+            <Route path="/library/import" element={<TempImportPage />} />
+            <Route path="/library/import/history/:previewId" element={<TempImportHistoryPage />} />
+          </Route>
+          <Route path="/library/:mediaId" element={<MediaDetailPage />} />
+          <Route path="/subscriptions" element={<SubscriptionsPage />} />
+          <Route path="/subscriptions/add" element={<AddSubscriptionPage />} />
+          <Route path="/subscriptions/tmdb/:mediaType/:tmdbId" element={<TmdbDetailPage />} />
+          <Route path="/subscriptions/:subscriptionId" element={<SubscriptionDetailPage />} />
+          <Route path="/resources" element={<ResourcesPage />} />
+          <Route path="/resources/:resourceId" element={<ResourceDetailPage />} />
+          <Route path="/jobs" element={<JobsPage />} />
+          <Route path="/jobs/:jobId" element={<JobDetailPage />} />
+          <Route element={<ModuleSections module="system" />}>
+            <Route path="/manage" element={<ManagePage />} />
+            <Route path="/config" element={<ConfigurationPage />} />
+            <Route path="/maintenance" element={<MaintenancePage />} />
+            <Route path="/manage/updates" element={<SystemUpdatesPage />} />
+          </Route>
+          {/* Keep bookmarks and saved notification links working across moves. */}
+          <Route path="/dashboard" element={<LegacyRedirect to="/manage" />} />
+          <Route path="/automations" element={<LegacyRedirect to="/maintenance" />} />
+          <Route path="/discover" element={<LegacyRedirect to="/subscriptions/add" remove="discover" />} />
+          <Route path="/logs" element={<LegacyRedirect to="/jobs" query={{ view: "logs" }} />} />
+          <Route path="/integrations" element={<LegacyConfigurationRedirect fallback="115" />} />
+          <Route path="/settings" element={<LegacyConfigurationRedirect fallback="paths" />} />
+          <Route path="/maintenance/assets" element={<LegacyRedirect to="/library/assets" />} />
+          <Route path="/maintenance/temp-import" element={<LegacyRedirect to="/library/import" />} />
+          <Route path="/maintenance/temp-import/history/:previewId" element={<LegacyImportHistoryRedirect />} />
+          <Route path="*" element={<Navigate to="/library" replace />} />
+        </Routes>
       </Suspense>
     </AppShell>
   );
 }
 
-function LegacyConfigurationRedirect({ fallback }: { fallback: string }) {
-  const [params] = useSearchParams();
-  return <Navigate replace to={legacyConfigPath(params.get("tab"), fallback)} />;
+function LegacyRedirect({ to, query, remove }: { to: string; query?: Record<string, string>; remove?: string }) {
+  const { search, hash, state } = useLocation();
+  const params = new URLSearchParams(search);
+  if (remove) params.delete(remove);
+  for (const [key, value] of Object.entries(query || {})) params.set(key, value);
+  return <Navigate replace state={state} to={{ pathname: to, search: params.toString(), hash }} />;
 }
 
-function LegacyDiscoveryRedirect() {
-  const [params] = useSearchParams();
-  const next = new URLSearchParams(params);
-  next.delete("discover");
-  return <Navigate replace to={`/subscriptions/add${next.size ? `?${next}` : ""}`} />;
+function LegacyConfigurationRedirect({ fallback }: { fallback: string }) {
+  const { search } = useLocation();
+  const requested = new URLSearchParams(search).get("tab");
+  return <LegacyRedirect to="/config" query={{ tab: legacyConfigTab(requested, fallback) }} />;
+}
+
+function LegacyImportHistoryRedirect() {
+  const { previewId = "" } = useParams();
+  return <LegacyRedirect to={`/library/import/history/${encodeURIComponent(previewId)}`} />;
 }

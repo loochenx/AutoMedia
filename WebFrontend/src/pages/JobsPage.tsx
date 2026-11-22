@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Pause, RefreshCw, Trash2 } from "lucide-react";
-import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
@@ -27,11 +27,6 @@ const buckets = [
   { key: "running", label: "进行中", states: "running,queued", counts: ["running", "queued"] },
   { key: "waiting", label: "等待中", states: "waiting_resource,waiting_retry", counts: ["waitingResource", "waitingRetry"] },
   { key: "done", label: "已完成", states: "succeeded,cancelled", counts: ["succeeded", "cancelled"] },
-] as const;
-
-const views = [
-  { key: "jobs", label: "作业队列" },
-  { key: "logs", label: "运行日志" },
 ] as const;
 
 // 仅提示持续积压的队列。
@@ -190,6 +185,10 @@ export function JobsPage() {
 
   return (
     <>
+      <nav className="module-section-nav" aria-label="任务分区">
+        <Link to={view === "jobs" ? { search: params.toString() } : `/jobs?state=${bucket.key}`} aria-current={view === "jobs" ? "page" : undefined}>作业队列</Link>
+        <Link to={view === "logs" ? { search: params.toString() } : "/jobs?view=logs"} aria-current={view === "logs" ? "page" : undefined}>运行日志</Link>
+      </nav>
       <PageHeader
         title="任务中心"
         actions={view === "logs" ? [] : [
@@ -220,21 +219,6 @@ export function JobsPage() {
           },
         ]}
       />
-      {/* 页签和下面的状态分段是两层，长得也要不一样——配置中心两层用同一种
-          分段控件，结果谁也读不出层级。 */}
-      <div className="view-tabs" role="tablist" aria-label="任务中心视图">
-        {views.map((item) => (
-          <button
-            key={item.key}
-            role="tab"
-            aria-selected={view === item.key}
-            className={view === item.key ? "active" : ""}
-            onClick={() => setParams(item.key === "logs" ? { view: "logs" } : { state: bucket.key })}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
       {view === "logs" ? <LogsPanel /> : (
         <>
         <div className="module-tabs" aria-label="按状态查看">

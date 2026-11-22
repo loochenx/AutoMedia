@@ -117,7 +117,7 @@ export function AssetInventoryPage() {
       </section>}
       {root && <>
         <section className="panel">
-          <div className="panel-head"><h2>媒体目录</h2><Link to="/maintenance">返回计划与维护</Link></div>
+          <div className="panel-head"><h2>媒体目录</h2></div>
           {roots.length > 1 && <label>选择目录<select aria-label="选择媒体目录" value={root.id} onChange={(event) => setRootId(event.target.value)}>
             {roots.map((item) => <option value={item.id} key={item.id}>{item.path}</option>)}
           </select></label>}

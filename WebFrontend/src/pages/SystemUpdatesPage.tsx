@@ -165,7 +165,6 @@ export function SystemUpdatesPage() {
   const title = run ? (running && updateStageLabel(details?.stage)) || runHeading(run, operation) : "";
 
   return <>
-    <Link to="/manage" className="detail-back">返回管理</Link>
     <PageHeader title="系统更新" extra={<div className="update-actions">
       <button key={disconnected || unconfirmedAt ? "reconnect" : "check"} type="button" disabled={action.busy || (!disconnected && !unconfirmedAt && (!value?.available || running))}
         aria-busy={submitting === "check" || (running && operation === "check")}

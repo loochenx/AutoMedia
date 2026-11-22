@@ -124,10 +124,10 @@ export const sourceLabels: Record<string, string> = {
 };
 
 // Operation ID 与后端目录保持一致。
-export const operationGroupLabels: Record<string, { name: string; hint: string }> = {
-  media: { name: "媒体库", hint: "核对本地库存与订阅缺集。" },
-  resources: { name: "资源", hint: "补充检索候选资源。" },
-  maintenance: { name: "文件与元数据", hint: "管理 115、本地媒体盘、STRM 与元数据。" },
+export const operationGroupLabels = {
+  media: "媒体库",
+  resources: "资源",
+  maintenance: "文件与元数据",
 };
 
 export const operationLabels: Record<string, { name: string; hint: string }> = {

@@ -1,34 +1,58 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ModuleSections } from "../components/ModuleSections";
 import { ManagePage } from "../pages/ManagePage";
 
 function response(payload: unknown) { return new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } }); }
-describe("管理页", () => {
+
+function mount() {
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <MemoryRouter initialEntries={["/manage"]}>
+      <Routes><Route element={<ModuleSections module="system" />}><Route path="/manage" element={<ManagePage />} /></Route></Routes>
+    </MemoryRouter>
+  </QueryClientProvider>);
+}
+
+describe("系统状态", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
-  it("按目的分组提供维护入口和服务状态", async () => {
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+
+  it("展示服务状态、任务待处理入口与真实的最近入库记录", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       if (String(input) === "/api/v1/system/status") return response({ components: { database: { ready: true }, telegram: { ready: false, lastError: "无法连接" } } });
-      if (String(input) === "/api/v1/jobs/summary") return response({ modules: { system: { queued: 1, running: 0 } } });
-      return response({ connections: { pansou: { configured: true } } });
-    }));
-    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><ManagePage /></MemoryRouter></QueryClientProvider>);
-    expect(await screen.findByRole("link", { name: /资源检索/ })).toHaveAttribute("href", "/resources");
-    expect(screen.getByRole("link", { name: /运行日志/ })).toHaveAttribute("href", "/jobs?view=logs");
+      if (String(input) === "/api/v1/jobs/summary") return response({ attentionCount: 3, modules: { system: { queued: 1, running: 0 } } });
+      return response({ connections: { pansou: { configured: true } }, recentImported: [
+        { id: "done", title: "已完成电影", state: "completed", completedAt: "2026-10-24T08:00:00Z" },
+        { id: "unknown", title: "未知状态", state: "pending_search" },
+      ] });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    mount();
     expect(await screen.findByText("Telegram")).toBeInTheDocument();
     expect(screen.getByText("无法连接")).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "3 个任务需要处理" })).toHaveAttribute("href", "/jobs?state=attention");
+    expect(screen.getByRole("link", { name: "1 个任务运行或排队" })).toHaveAttribute("href", "/jobs?state=running");
+    expect(await screen.findByText("已完成电影")).toBeInTheDocument();
+    expect(screen.queryByText("未知状态")).toBeNull();
+    expect(fetchMock.mock.calls.some(([input]) => String(input) === "/api/v1/subscriptions")).toBe(false);
   });
 
-  it("服务状态查询失败时仍保留全部管理入口，并标记其他查询结果为未知", async () => {
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+  it("服务查询失败时仍可打开配置和计划，也可预取更新状态", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       if (String(input) === "/api/v1/system/status") return new Response("失败", { status: 500 });
-      if (String(input) === "/api/v1/jobs/summary") return response({});
       return response({});
-    }));
-    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><ManagePage /></MemoryRouter></QueryClientProvider>);
-    expect(await screen.findByRole("link", { name: /配置中心/ })).toHaveAttribute("href", "/config");
-    expect(await screen.findByText("PanSou 状态未知")).toBeInTheDocument();
-    expect(screen.getByText("任务状态未知")).toBeInTheDocument();
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    mount();
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    const nav = within(screen.getByRole("navigation", { name: "系统分区" }));
+    expect(nav.getByRole("link", { name: "状态", current: "page" })).toHaveAttribute("href", "/manage");
+    expect(nav.getByRole("link", { name: "配置" })).toHaveAttribute("href", "/config");
+    expect(nav.getByRole("link", { name: "计划与维护" })).toHaveAttribute("href", "/maintenance");
+    const updates = nav.getByRole("link", { name: "更新" });
+    expect(updates).toHaveAttribute("href", "/manage/updates");
+    fireEvent.focus(updates);
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input) === "/api/v1/system/updates")).toBe(true));
   });
 });

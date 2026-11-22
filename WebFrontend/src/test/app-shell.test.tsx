@@ -13,13 +13,13 @@ vi.mock("../components/ConnectionAlert", () => ({
   ConnectionAlert: () => null,
 }));
 
-function renderShell() {
+function renderShell(path = "/library") {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={["/dashboard"]}>
+      <MemoryRouter initialEntries={[path]}>
         <AppShell><p>页面内容</p></AppShell>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -100,31 +100,31 @@ describe("侧栏折叠", () => {
     renderShell();
     // The collapsed rail hides the label with CSS, so the accessible name has
     // to come from the title attribute rather than the text node.
-    expect(screen.getByRole("link", { name: "资源检索" })).toHaveAttribute(
-      "title",
-      "资源检索",
-    );
+    expect(within(screen.getByRole("navigation", { name: "主导航" })).getByRole("link", { name: "资源" })).toHaveAttribute("title", "资源");
   });
 });
 
-describe("移动端导航", () => {
-  it("四个固定入口与侧栏一致，概览保留在管理工具", () => {
+describe("主导航", () => {
+  it("桌面和移动端共用五个入口，通知位于顶栏", () => {
     const { container } = renderShell();
-    const bar = container.querySelector(".mobile-nav") as HTMLElement;
-    expect([...bar.children].map(cell => cell.textContent)).toEqual(["媒体库", "订阅", "任务", "管理"]);
-    expect(screen.getByRole("link", { name: "概览" })).toHaveAttribute("href", "/dashboard");
-    expect(within(bar).getByRole("link", { name: "管理" })).toHaveAttribute("href", "/manage");
-    expect(screen.queryByRole("button", { name: /更多导航/ })).toBeNull();
-    const sidebar = container.querySelector(".sidebar nav") as HTMLElement;
-    for (const link of [...bar.querySelectorAll("a")]) {
-      expect(sidebar.querySelector(`a[href="${link.getAttribute("href")}"]`)?.textContent).toBe(link.textContent);
-    }
-  });
-  it("通知统一位于顶栏，工具仍可从桌面侧栏直达", () => {
-    const { container } = renderShell();
+    const desktop = screen.getByRole("navigation", { name: "主导航" });
+    const mobile = screen.getByRole("navigation", { name: "底部导航" });
+    const links = (navigation: HTMLElement) => within(navigation).getAllByRole("link").map(link => [link.textContent, link.getAttribute("href")]);
+    expect(links(desktop)).toEqual([
+      ["媒体库", "/library"], ["订阅", "/subscriptions"], ["资源", "/resources"],
+      ["任务", "/jobs"], ["系统", "/manage"],
+    ]);
+    expect(links(mobile)).toEqual(links(desktop));
     expect(within(container.querySelector(".app-topbar") as HTMLElement).getByRole("button", { name: "通知" })).toBeInTheDocument();
-    expect(container.querySelector(".sidebar")?.textContent).toContain("管理工具");
-    expect(screen.getByRole("link", { name: "资源检索" })).toHaveAttribute("href", "/resources");
-    expect(screen.getByRole("link", { name: "配置中心" })).toHaveAttribute("href", "/config");
   });
+
+  it.each([["/config?tab=paths", "系统"], ["/maintenance", "系统"], ["/manage/updates", "系统"], ["/library/import/history/run", "媒体库"], ["/resources/a", "资源"]])(
+    "%s 在两端标记所属模块", (path, label) => {
+      renderShell(path);
+      for (const name of ["主导航", "底部导航"]) {
+        const current = within(screen.getByRole("navigation", { name })).getAllByRole("link", { current: "page" });
+        expect(current.map(link => link.textContent)).toEqual([label]);
+      }
+    },
+  );
 });
