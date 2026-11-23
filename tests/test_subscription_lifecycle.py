@@ -165,6 +165,32 @@ def test_failed_future_season_does_not_prevent_dispatch_or_refetch_good_seasons(
     conn.close()
 
 
+@pytest.mark.parametrize("numbers", [[1], [1, 1, 3], [0, 2, 3]])
+def test_partial_season_keeps_good_cache_until_valid_refresh(tmp_path, numbers):
+    from app.episode_store import EpisodeCache
+
+    conn, engine = engine_for(tmp_path)
+    sub = {**movie_subscription("partial"), "kind": "tv", "season": 1}
+    engine.subscription_repo.add(sub)
+    cache = EpisodeCache(conn)
+    rows = [{"season": 1, "episode": number} for number in (1, 2, 3)]
+    cache.replace_tmdb_episodes(sub["tmdb_id"], rows)
+    previous = cache.cached_episodes(sub["tmdb_id"])
+    details = SimpleNamespace(expected_episodes={1: 3}, first_air_date=None, poster_path=None)
+    engine.tmdb = SimpleNamespace(
+        tv_show_details=AsyncMock(return_value=details),
+        season_episodes=AsyncMock(return_value=[{"season": 1, "episode": n} for n in numbers]),
+    )
+    assert asyncio.run(engine.reconcile_subscription(sub, force=True))["seasonRetryAt"]
+    assert cache.cached_episodes(sub["tmdb_id"]) == previous
+    details.expected_episodes = {1: 2}
+    engine.tmdb.season_episodes.return_value = rows[:2]
+    asyncio.run(engine.reconcile_subscription(sub, force=True))
+    assert [r["episode"] for r in cache.cached_episodes(sub["tmdb_id"])] == [1, 2]
+    assert not cache.season_retries(sub["tmdb_id"])
+    conn.close()
+
+
 def test_resource_refresh_finds_old_pending_work_but_respects_new_scope(tmp_path):
     conn, engine = engine_for(tmp_path)
     sub = {**movie_subscription("resource-history"), "kind": "tv", "season": 1}

@@ -23,6 +23,15 @@ def test_session_round_trip_tamper_and_expiry(monkeypatch):
     assert manager.verify_session(token) is None
 
 
+def test_changing_password_revokes_admin_cookie(monkeypatch):
+    manager = SecurityManager()
+    old, _ = manager.create_session()
+    monkeypatch.setenv("MEDIAAUTO_ADMIN_PASSWORD", "replacement-password")
+    assert manager.verify_session(old) is None
+    fresh, csrf = manager.create_session()
+    assert SecurityManager().verify_session(fresh)["csrf"] == csrf
+
+
 def test_missing_or_short_admin_password_is_rejected(monkeypatch):
     monkeypatch.delenv("MEDIAAUTO_ADMIN_PASSWORD", raising=False)
     with pytest.raises(RuntimeError):

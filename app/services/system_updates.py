@@ -85,14 +85,15 @@ class SystemUpdates:
                     pending = UpdateRequest.model_validate_json(
                         read_channel_file(self.channel / "requests", "request.json", 4096)
                     )
-                    status.run = UpdateRun(
-                        id=pending.id, phase="queued", services=pending.services,
-                        startedAt=pending.createdAt, message="更新请求已排队",
-                    )
-                    status.runDetails = UpdateRunDetails(
-                        runId=pending.id, operation=pending.operation, phase="queued",
-                        updatedAt=pending.createdAt,
-                    )
+                    if status.run is None or status.run.id != pending.id:
+                        status.run = UpdateRun(
+                            id=pending.id, phase="queued", services=pending.services,
+                            startedAt=pending.createdAt, message="更新请求已排队",
+                        )
+                        status.runDetails = UpdateRunDetails(
+                            runId=pending.id, operation=pending.operation, phase="queued",
+                            updatedAt=pending.createdAt,
+                        )
                 except FileNotFoundError:
                     pass
             if status.run:

@@ -454,7 +454,7 @@ def test_snapshot_lease_timeout_releases_lock_and_rejects_old_epoch_after_restar
         ).status_code == 409
 
 
-def test_snapshot_overall_deadline_cancels_an_inflight_commit(tmp_path):
+def test_snapshot_overall_deadline_cancels_an_inflight_commit(tmp_path, monkeypatch):
     source, _, _, _, nodes = fixture(tmp_path, count=1)
 
     async def upstream(request):
@@ -462,13 +462,18 @@ def test_snapshot_overall_deadline_cancels_an_inflight_commit(tmp_path):
             value = {"epoch": 909}
         else:
             if request.url.path.endswith("/commit"):
-                await asyncio.sleep(0.2)
+                # Expire the real deadline only once the commit is in flight.
+                loop = asyncio.get_running_loop()
+                clock = loop.time
+                with monkeypatch.context() as timer:
+                    timer.setattr(loop, "time", lambda: clock() + 120)
+                    await asyncio.Event().wait()
             value = {"ok": True}
         return httpx.Response(200, stream=httpx.ByteStream(json.dumps(value).encode()))
 
     lock_path = source.active_path.parent / ".publish.lock"
     with TestClient(create_app(
-        source, transport=httpx.MockTransport(upstream), snapshot_lease_seconds=0.08,
+        source, transport=httpx.MockTransport(upstream), snapshot_lease_seconds=60,
     )) as client:
         assert client.post("/agent/v1/snapshot/begin", json={}, headers=headers()).status_code == 200
         assert client.post(

@@ -109,9 +109,14 @@ class SubscriptionReconciliation:
                 continue
             try:
                 episodes = await tmdb.season_episodes(tmdb_id, season)
-                if (not episodes and counts.get(season, 0) > 0) or any(row["season"] != season for row in episodes):
+                numbers = {row["episode"] for row in episodes}
+                expected_count = counts.get(season, previous_counts.get(season))
+                if (len(numbers) != len(episodes)
+                        or (expected_count is not None and len(numbers) != expected_count)
+                        or any(type(number) is not int or number < 1 for number in numbers)
+                        or any(row["season"] != season for row in episodes)):
                     raise ValueError("TMDB 返回的季度排期不完整")
-            except (httpx.HTTPError, ValueError, KeyError, TimeoutError) as exc:
+            except (httpx.HTTPError, ValueError, TypeError, KeyError, TimeoutError) as exc:
                 retry_times.append(cache.defer_season(tmdb_id, season, retry["attempts"] if retry is not None else 0))
                 logger.warning("TMDB season refresh deferred for %s S%s (%s)", tmdb_id, season, type(exc).__name__)
                 continue

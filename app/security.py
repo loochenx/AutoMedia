@@ -133,6 +133,10 @@ class SecurityManager:
             hashlib.sha256,
         ).hexdigest()
 
+    def _admin_signature(self, encoded: str) -> str:
+        key = hmac.digest(self._ensure_session_key(), b"automedia-admin-session\0" + self.admin_password.encode(), "sha256")
+        return _b64encode(hmac.digest(key, encoded.encode("ascii"), "sha256"))
+
     def create_session(self) -> tuple[str, str]:
         csrf_token = secrets.token_urlsafe(32)
         payload = {
@@ -140,18 +144,14 @@ class SecurityManager:
             "csrf": csrf_token,
         }
         encoded = _b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
-        signature = _b64encode(
-            hmac.new(self._ensure_session_key(), encoded.encode("ascii"), hashlib.sha256).digest()
-        )
+        signature = self._admin_signature(encoded)
         return f"{encoded}.{signature}", csrf_token
 
     def verify_session(self, token: Optional[str]) -> Optional[Dict[str, Any]]:
         if not token or "." not in token or not token.isascii():
             return None
         encoded, signature = token.rsplit(".", 1)
-        expected = _b64encode(
-            hmac.new(self._ensure_session_key(), encoded.encode("ascii"), hashlib.sha256).digest()
-        )
+        expected = self._admin_signature(encoded)
         if not hmac.compare_digest(signature, expected):
             return None
         try:

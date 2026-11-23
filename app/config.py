@@ -1,4 +1,7 @@
+import fcntl
 import os
+import threading
+from contextlib import contextmanager
 import json
 import logging
 import tempfile
@@ -121,10 +124,35 @@ class AppPaths:
             except OSError:
                 pass
 
+_settings_lock = threading.local()
+
+
+@contextmanager
+def _settings_access():
+    # AppConfig.load may migrate a credential through CredentialStore.
+    if getattr(_settings_lock, "held", False):
+        yield
+        return
+    try:
+        fd = os.open(AppPaths.ROOT, os.O_RDONLY | os.O_DIRECTORY)
+    except FileNotFoundError:
+        AppPaths.ROOT.mkdir(parents=True, exist_ok=True)
+        fd = os.open(AppPaths.ROOT, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        _settings_lock.held = True
+        _recover_settings()
+        yield
+    finally:
+        _settings_lock.held = False
+        os.close(fd)
+
+
 class CredentialStore:
     """Replaces KeychainHelper by storing credentials in a local secrets.json file."""
 
     @classmethod
+    @_settings_access()
     def load(cls) -> Dict[str, str]:
         if not AppPaths.SECRETS.exists():
             return {}
@@ -143,6 +171,7 @@ class CredentialStore:
             raise RuntimeError("secrets.json 损坏或不可读取，请从备份恢复") from e
 
     @classmethod
+    @_settings_access()
     def save(cls, data: Dict[str, str]):
         try:
             AppPaths.ensure()
@@ -156,12 +185,14 @@ class CredentialStore:
         return cls.load().get(key)
 
     @classmethod
+    @_settings_access()
     def set(cls, key: str, value: str):
         data = cls.load()
         data[key] = value
         cls.save(data)
 
     @classmethod
+    @_settings_access()
     def delete(cls, key: str):
         data = cls.load()
         if key in data:
@@ -256,6 +287,7 @@ class AppConfig:
         }
 
     @classmethod
+    @_settings_access()
     def load(cls) -> "AppConfig":
         if not AppPaths.CONFIG.exists():
             return cls(tmdbAPIKey=CredentialStore.get("tmdb.api_key"))
@@ -337,6 +369,7 @@ class AppConfig:
             logger.error("Failed to load config: %s", e)
             raise RuntimeError("config.json 损坏或不可读取，请从备份恢复") from e
 
+    @_settings_access()
     def save(self):
         try:
             AppPaths.ensure()
@@ -373,88 +406,69 @@ def _atomic_json_write(path: Path, data: Dict[str, Any]) -> None:
         raise
 
 
-def save_config_and_secrets(
-    config: AppConfig, secrets: Dict[str, str]
-) -> None:
-    """Atomically publish config and secrets as one recoverable settings update.
-
-    Both documents are fully staged and fsynced before either live file is
-    replaced. If publishing the second document fails, the original files are
-    restored so callers never observe a partial settings update.
-    """
-    AppPaths.ensure()
-    documents = (
-        (AppPaths.CONFIG, config.to_dict()),
-        (AppPaths.SECRETS, secrets),
-    )
-    staged: Dict[Path, str] = {}
-    originals: Dict[Path, Optional[bytes]] = {}
+def _settings_replace(path: Path, data: bytes) -> None:
+    # A fixed staging name allows crash recovery to remove sensitive leftovers.
+    stage = path.with_name(f".{path.name}.settings.pending")
+    stage.unlink(missing_ok=True)
     try:
-        for path, data in documents:
-            originals[path] = path.read_bytes() if path.exists() else None
-            fd, temp_name = tempfile.mkstemp(
-                prefix=f".{path.name}.settings.", dir=str(path.parent)
-            )
-            staged[path] = temp_name
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(data, handle, ensure_ascii=False, indent=2)
-                handle.flush()
-                os.fsync(handle.fileno())
-
-        published: List[Path] = []
-        try:
-            for path, _ in documents:
-                os.replace(staged[path], path)
-                published.append(path)
-                staged.pop(path)
-                path.chmod(0o600)
-            _fsync_directory(AppPaths.ROOT)
-        except Exception:
-            for path in reversed(published):
-                original = originals[path]
-                if original is None:
-                    try:
-                        path.unlink()
-                    except FileNotFoundError:
-                        pass
-                else:
-                    _atomic_bytes_write(path, original)
-            raise
-    finally:
-        for temp_name in staged.values():
-            try:
-                os.unlink(temp_name)
-            except OSError:
-                pass
-
-
-def _atomic_bytes_write(path: Path, data: bytes) -> None:
-    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.restore.", dir=str(path.parent))
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "wb") as handle:
+        with stage.open("xb") as handle:
+            os.fchmod(handle.fileno(), 0o600)
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_name, path)
-        _fsync_directory(path.parent)
+        os.replace(stage, path)
+    finally:
+        stage.unlink(missing_ok=True)
+
+
+def _recover_settings() -> None:
+    journal = AppPaths.ROOT / ".settings-transaction.json"
+    if not journal.exists():
+        # A writer may have stopped before publishing the undo journal.
+        pending = journal.with_name(f".{journal.name}.settings.pending")
+        if pending.exists():
+            pending.unlink()
+        return
+    originals = json.loads(journal.read_bytes())
+    for path in (AppPaths.CONFIG, AppPaths.SECRETS):
+        original = originals[path.name]
+        path.with_name(f".{path.name}.settings.pending").unlink(missing_ok=True)
+        if original is None:
+            path.unlink(missing_ok=True)
+        else:
+            data = bytes.fromhex(original)
+            if not path.exists() or path.read_bytes() != data:
+                _settings_replace(path, data)
+    _finish_settings_transaction(journal)
+
+
+def _finish_settings_transaction(journal: Path) -> None:
+    _fsync_directory(journal.parent)
+    journal.unlink()
+    _fsync_directory(journal.parent)
+
+
+@_settings_access()
+def save_config_and_secrets(config: AppConfig, secrets: Dict[str, str]) -> None:
+    AppPaths.ensure()
+    documents = ((AppPaths.CONFIG, config.to_dict()), (AppPaths.SECRETS, secrets))
+    originals = {path.name: path.read_bytes().hex() if path.exists() else None for path, _ in documents}
+    journal = AppPaths.ROOT / ".settings-transaction.json"
+    _settings_replace(journal, json.dumps(originals).encode())
+    _fsync_directory(journal.parent)
+    try:
+        for path, document in documents:
+            _settings_replace(path, json.dumps(document, ensure_ascii=False, indent=2).encode())
+            path.chmod(0o600)
+        _finish_settings_transaction(journal)
     except Exception:
-        try:
-            os.unlink(temp_name)
-        except OSError:
-            pass
+        _recover_settings()
         raise
 
 
 def _fsync_directory(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        fd = os.open(path, os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-    except OSError:
-        # Some container filesystems do not support directory fsync. File data
-        # is already fsynced; keep the update usable on those platforms.
-        pass
+        os.fsync(fd)
+    finally:
+        os.close(fd)

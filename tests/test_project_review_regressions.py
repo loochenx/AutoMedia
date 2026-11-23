@@ -211,5 +211,10 @@ def test_discovery_distinguishes_movie_and_tv_ids(project):
     with TestClient(app) as client:
         assert not client.get('/discovery/search?query=Movie&mediaType=movie').json()[0]['subscribed']
         assert client.get('/discovery/search?query=TV&mediaType=tv').json()[0]['subscriptionId'] == 'tv'
+        from app.services.tmdb import TMDBSearchUnavailable
+        tmdb.search_tv.side_effect = TMDBSearchUnavailable("api_key=private")
+        failed = client.get('/discovery/search?query=TV&mediaType=tv')
+        assert failed.status_code == 502
+        assert "private" not in failed.text
         assert not client.get('/discovery/movie/901').json()['subscribed']
         assert client.get('/discovery/tv/901').json()['subscriptionId'] == 'tv'

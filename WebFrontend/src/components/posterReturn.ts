@@ -25,7 +25,7 @@ export function usePosterListReturn(url: string, itemCount: number, queryKey?: Q
       card?.focus({ preventScroll: true });
       window.scrollTo({ top: position.top, behavior: "instant" });
       const bounds = card?.getBoundingClientRect();
-      if (card && bounds && (bounds.bottom <= 0 || bounds.top >= window.innerHeight)) card.scrollIntoView({ block: "nearest", behavior: "instant" });
+      if (card && bounds && (bounds.bottom <= 0 || bounds.top >= window.innerHeight)) card.scrollIntoView?.({ block: "nearest", behavior: "instant" });
     });
     return () => cancelAnimationFrame(frame);
   }, [location.key, itemCount, position]);

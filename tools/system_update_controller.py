@@ -577,16 +577,19 @@ class Controller:
             self.state["handled"] = [*self.state.get("handled", []), identifier][-100:]
             self.persist()
 
-    def execute(self, request):
-        log = self.private / "controller.log"
-        if log.exists() and log.stat().st_size > 8 * 1024 * 1024:
-            log.replace(self.private / "controller.previous.log")
+    def begin_request(self, request):
         self.status.run = UpdateRun(id=request.id, phase="queued", services=request.services,
                                     startedAt=now(), message="更新请求已接收")
         self.state['runDetails'] = UpdateRunDetails(
             runId=request.id, operation=request.operation, phase='queued',
             stageStartedAt=now(), updatedAt=now(),
         ).model_dump(mode='json')
+
+    def execute(self, request):
+        log = self.private / "controller.log"
+        if log.exists() and log.stat().st_size > 8 * 1024 * 1024:
+            log.replace(self.private / "controller.previous.log")
+        self.begin_request(request)
         self.persist()
         try:
             with self.exclusive():
@@ -666,7 +669,7 @@ class Controller:
                 time.sleep(0.05)
                 raw = read_channel_file(request_path.parent, request_path.name, 4096)
             request = UpdateRequest.model_validate_json(raw)
-            if request.createdAt.tzinfo is None or not -60 <= (now() - request.createdAt).total_seconds() <= 86400:
+            if request.createdAt.tzinfo is None:
                 raise ValueError("invalid_request_time")
         except FileNotFoundError:
             return False
@@ -674,7 +677,11 @@ class Controller:
             request_path.unlink(missing_ok=True)
             return False
         if str(request.id) not in self.state.get("handled", []):
-            self.execute(request)
+            if not -60 <= (now() - request.createdAt).total_seconds() <= 86400:
+                self.begin_request(request)
+                self.finish(False, "请求时间无效或已过期，未执行。请重新提交")
+            else:
+                self.execute(request)
         # A concurrent producer cannot replace this file while it exists.
         request_path.unlink(missing_ok=True)
         return True

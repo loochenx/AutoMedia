@@ -86,6 +86,10 @@ class TMDBTVDetailsResult:
             "firstAirDate": self.first_air_date
         }
 
+class TMDBSearchUnavailable(RuntimeError):
+    pass
+
+
 class TMDBClient:
     def __init__(
         self,
@@ -106,7 +110,7 @@ class TMDBClient:
             return httpx.AsyncClient(proxy=self.proxy.strip(), limits=limits, timeout=15.0)
         return httpx.AsyncClient(limits=limits, timeout=15.0)
 
-    async def search_movie(self, title: str, year: Optional[int] = None) -> List[TMDBCandidate]:
+    async def search_movie(self, title: str, year: Optional[int] = None, *, strict: bool = False) -> List[TMDBCandidate]:
         params = {
             "api_key": self.api_key,
             "query": title,
@@ -119,7 +123,9 @@ class TMDBClient:
             async with self._httpx_client() as client:
                 resp = await client.get(f"{self.base_url}/search/movie", params=params)
                 resp.raise_for_status()
-                results = resp.json().get("results") or []
+                results = resp.json()["results"]
+                if not isinstance(results, list):
+                    raise ValueError("invalid TMDB search results")
                 candidates = []
                 for row in results:
                     r_date = row.get("release_date")
@@ -135,10 +141,12 @@ class TMDBClient:
                     ))
                 return candidates
         except Exception as e:
-            logger.error(f"TMDB search_movie failed: {repr(e)}")
+            logger.warning("TMDB search failed (%s)", type(e).__name__)
+            if strict:
+                raise TMDBSearchUnavailable() from None
             return []
 
-    async def search_tv(self, title: str, year: Optional[int] = None) -> List[TMDBCandidate]:
+    async def search_tv(self, title: str, year: Optional[int] = None, *, strict: bool = False) -> List[TMDBCandidate]:
         params = {
             "api_key": self.api_key,
             "query": title,
@@ -151,7 +159,9 @@ class TMDBClient:
             async with self._httpx_client() as client:
                 resp = await client.get(f"{self.base_url}/search/tv", params=params)
                 resp.raise_for_status()
-                results = resp.json().get("results") or []
+                results = resp.json()["results"]
+                if not isinstance(results, list):
+                    raise ValueError("invalid TMDB search results")
                 candidates = []
                 for row in results:
                     f_date = row.get("first_air_date")
@@ -167,7 +177,9 @@ class TMDBClient:
                     ))
                 return candidates
         except Exception as e:
-            logger.error(f"TMDB search_tv failed: {repr(e)}")
+            logger.warning("TMDB search failed (%s)", type(e).__name__)
+            if strict:
+                raise TMDBSearchUnavailable() from None
             return []
 
     async def tv_show_details(self, tmdb_id: int, *, force: bool = False) -> TMDBTVDetailsResult:
@@ -265,7 +277,7 @@ class TMDBClient:
             air_date = row.get("air_date")
             aired = schedule_state(air_date) == AirState.DUE
             result.append({
-                "season": int(row.get("season_number") or season),
+                "season": int(row.get("season_number", season)),
                 "episode": int(row.get("episode_number") or 0),
                 "title": row.get("name"),
                 "air_date": air_date,

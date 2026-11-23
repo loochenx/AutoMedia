@@ -2928,7 +2928,7 @@ def test_confirm_transfer_reconciles_a_duplicate_receive_through_the_confirm_cal
     }))
     target_dir = engine._transfer_target_dir(task)
     found = CloudFile(
-        "dup-1", "测试电影.mkv", f"{target_dir}/测试电影.mkv", 1024, False, pickcode="pc",
+        "dup-1", "测试电影.mkv", f"{target_dir}/deep/测试电影.mkv", 1024, False, pickcode="pc",
     )
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
@@ -2946,10 +2946,24 @@ def test_confirm_transfer_reconciles_a_duplicate_receive_through_the_confirm_cal
     assert engine.store.get_transfer(transfer_id)["receive_phase"] == "reconciling"
     engine.store.update_transfer(transfer_id, last_checked_at=iso(utcnow() - timedelta(minutes=3)))
     asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
-    drive_client.search.assert_awaited_once_with("测试电影")
+    drive_client.search.assert_awaited_once_with("测试电影", path=target_dir)
     after = engine.store.get_transfer(transfer_id)
     assert [item["id"] for item in after["discovered_files"]] == ["dup-1"]
     assert after["receive_phase"] == "discovered"
+    async def deep_listing(path, **options):
+        if path != f"{target_dir}/deep":
+            return []
+        assert options == {"strict": True, "fresh": True}
+        return [found]
+
+    drive_client.list.side_effect = deep_listing
+    found.size = 2048
+    for observations in (0, 1, 2):
+        engine.store.update_transfer(transfer_id, last_checked_at=iso(utcnow() - timedelta(minutes=3)))
+        asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
+        assert engine.store.get_transfer(transfer_id)["stable_observations"] == observations
+    assert engine.store.get_task(task["id"])["state"] == "pending_organize"
+    assert drive_client.search.await_count == drive_client.offload.await_count == 1
     conn.close()
 
 
@@ -3582,6 +3596,31 @@ def test_two_works_landing_together_get_a_notice_each(tmp_path):
     assert conn.execute(
         "SELECT COUNT(*) FROM pipeline_task WHERE notified_at IS NULL"
     ).fetchone()[0] == 0
+
+
+def test_notice_retry_survives_restart_and_unknown_delivery_is_not_reposted(tmp_path):
+    from app.pipeline_store import PipelineStore
+    from app.services.notify import NoticeRetry, NoticeUnconfirmed
+
+    conn, engine = engine_for(tmp_path)
+    subscription = _tv_sub(engine, "limited", "限流")
+    task = _landed(engine, subscription, 1, 1, 300)
+    engine.notify.send.side_effect = NoticeRetry(120)
+    asyncio.run(engine._flush_ingest_notices())
+    assert engine.store.get_task(task["id"])["notified_at"] is None
+    assert engine.store.get_task(task["id"])["notice_attempted_at"] is None
+    retry_at = conn.execute("SELECT retry_at FROM telegram_notice_backoff").fetchone()[0]
+    assert retry_at >= iso(utcnow() + timedelta(seconds=115))
+    restart = PipelineStore(conn)
+    assert restart.ingest_notices_due() == []
+    with conn:
+        conn.execute("UPDATE telegram_notice_backoff SET retry_at=?", (iso(),))
+    engine.notify.send.side_effect = NoticeUnconfirmed()
+    asyncio.run(engine._flush_ingest_notices())
+    assert engine.store.get_task(task["id"])["notified_at"] is None
+    assert engine.store.get_task(task["id"])["notice_attempted_at"]
+    assert restart.ingest_notices_due() == []
+    conn.close()
 
 
 def test_switching_the_bot_off_still_burns_through_the_backlog(tmp_path):

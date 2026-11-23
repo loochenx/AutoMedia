@@ -573,6 +573,22 @@ def test_pan115_search_accepts_variant_file_fields(monkeypatch):
     }
 
 
+def test_scoped_search_only_infers_a_path_for_direct_children(monkeypatch):
+    client = Pan115Client("scoped", "115", {})
+    monkeypatch.setattr(client, "get_dir_id", AsyncMock(return_value="42"))
+    fetch = AsyncMock(return_value=reply({"state": True, "data": [
+        {"fid": "inside", "cid": "42", "n": "movie.mkv"},
+        {"fid": "unknown", "n": "movie.mkv"},
+        {"fid": "nested", "cid": "123", "n": "movie.mkv", "path": "/incoming/pack/movie.mkv"},
+    ]}))
+    monkeypatch.setattr(client, "_request", fetch)
+    files = asyncio.run(client.search("movie", path="/incoming"))
+    assert fetch.await_args.kwargs["params"]["cid"] == "42"
+    assert [(item.id, item.path) for item in files] == [
+        ("inside", "/incoming/movie.mkv"), ("nested", "/incoming/pack/movie.mkv"),
+    ]
+
+
 def test_pan115_failure_paths_and_directory_creation(monkeypatch):
     client = Pan115Client("drive-fail", "115", {})
     monkeypatch.setattr(client.guard, "invalidate_cache", lambda *_args: None)

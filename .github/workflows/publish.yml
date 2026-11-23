@@ -51,7 +51,8 @@ jobs:
           REVISION: ${{ steps.release.outputs.revision }}
           VERSION: ${{ steps.release.outputs.version }}
         run: |
-          if docker buildx imagetools inspect "$IMAGE:$VERSION" >/dev/null 2>&1; then
+          exists=$(tools/registry_tag_exists.sh "$IMAGE:$VERSION")
+          if [ "$exists" = true ]; then
             docker pull "$IMAGE:$VERSION"
             actual=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE:$VERSION")
             if [ "$actual" != "$REVISION" ]; then
@@ -65,10 +66,8 @@ jobs:
           IMAGE: ${{ steps.release.outputs.image }}
           REVISION: ${{ steps.release.outputs.revision }}
         run: |
-          normal=false
-          hold=false
-          if docker buildx imagetools inspect "$IMAGE:sha-$REVISION" >/dev/null 2>&1; then normal=true; fi
-          if docker buildx imagetools inspect "$IMAGE:hold-$REVISION" >/dev/null 2>&1; then hold=true; fi
+          normal=$(tools/registry_tag_exists.sh "$IMAGE:sha-$REVISION")
+          hold=$(tools/registry_tag_exists.sh "$IMAGE:hold-$REVISION")
           if [ "$hold" = true ] && [ "$normal" = false ]; then
             echo 'Paused image exists without its normal release; refusing to rebuild immutable tags.' >&2
             exit 1
@@ -106,7 +105,8 @@ jobs:
           REVISION: ${{ steps.release.outputs.revision }}
         run: |
           for role in relay updater; do
-            if docker buildx imagetools inspect "$IMAGE:$role-$REVISION" >/dev/null 2>&1; then continue; fi
+            exists=$(tools/registry_tag_exists.sh "$IMAGE:$role-$REVISION")
+            if [ "$exists" = true ]; then continue; fi
             file=deploy/drivemby-size-relay.Dockerfile
             if [ "$role" = updater ]; then file=deploy/update-controller.Dockerfile; fi
             docker buildx build --platform linux/amd64 --push \
@@ -134,7 +134,8 @@ jobs:
             "$IMAGE:updater-$REVISION" --self-test
           docker run --rm --network none --read-only --tmpfs /data:size=1m --tmpfs /tmp:size=8m \
             --entrypoint python "$IMAGE:relay-$REVISION" -c 'import app.services.drivemby_size_relay'
-          if ! docker buildx imagetools inspect "$IMAGE:release-$REVISION" >/dev/null 2>&1; then
+          exists=$(tools/registry_tag_exists.sh "$IMAGE:release-$REVISION")
+          if [ "$exists" = false ]; then
             docker buildx build --platform linux/amd64 --push --build-arg "MEDIAAUTO_REVISION=$REVISION" \
               -f deploy/release-catalog.Dockerfile -t "$IMAGE:release-$REVISION" /tmp/automedia-release-catalog
           fi

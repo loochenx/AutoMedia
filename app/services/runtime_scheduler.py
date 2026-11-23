@@ -113,10 +113,11 @@ class RuntimeScheduler:
             )
             pending_notice = self.conn.execute(
                 """SELECT 1 FROM pipeline_task
-                   WHERE state='completed' AND notified_at IS NULL AND history_hidden_at IS NULL
+                   WHERE state='completed' AND notified_at IS NULL AND notice_attempted_at IS NULL AND history_hidden_at IS NULL
+                     AND NOT EXISTS (SELECT 1 FROM telegram_notice_backoff WHERE retry_at > ?)
                      AND completion_policy IN ('legacy_emby','legacy_dual','asset_delivery_v1')
                      AND (completion_policy!='asset_delivery_v1' OR asset_delivery_status='delivered')
-                   LIMIT 1"""
+                   LIMIT 1""", (iso(current),)
             ).fetchone()
             if periodic_due or pending_notice:
                 self.jobs.enqueue_runtime_maintenance()
