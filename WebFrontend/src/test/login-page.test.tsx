@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -19,7 +20,7 @@ function renderLogin(onLogin: (password: string) => Response) {
     return response({ authenticated: false, csrfToken: null });
   });
   vi.stubGlobal("fetch", fetchMock);
-  render(<AuthProvider><LoginPage /></AuthProvider>);
+  render(<QueryClientProvider client={new QueryClient()}><AuthProvider><LoginPage /></AuthProvider></QueryClientProvider>);
   return fetchMock;
 }
 

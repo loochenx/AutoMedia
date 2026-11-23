@@ -20,6 +20,17 @@ class TransportModel(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
+class Pan115Connection(BaseModel):
+    credentialConfigured: bool
+    credentialValid: bool | None
+    circuitState: str
+    circuitUntil: str | None
+
+
+class ConnectionStatus(BaseModel):
+    pan115: list[Pan115Connection]
+
+
 class Failure(TransportModel):
     code: str | None = None
     message: str | None = None

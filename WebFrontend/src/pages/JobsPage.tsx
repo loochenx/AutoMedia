@@ -1,14 +1,14 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Pause, RefreshCw, Trash2 } from "lucide-react";
-import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
-import { ActionNotice, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
+import { ActionNotice, Empty, ErrorState, Loading, LoadMore, PageHeader, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import type { components } from "../generated/api";
 import { readStored, writeStored } from "../storage";
 import type { CursorPage, JobCounts, JobSummary, JobSummaryResponse } from "../types";
 import { dateTimeLabel, pipelineStageLabel, sourceLabel } from "../uiLabels";
-import { jobDetailUrl, subscriptionUrl, taskSemanticsSummary, taskStateLabel } from "./jobParts";
+import { jobDetailUrl, jobRetryLabel, requestJobRetry, subscriptionUrl, taskSemanticsSummary, taskStateLabel } from "./jobParts";
 import { LogsPanel } from "./logsParts";
 
 const functions = [
@@ -27,11 +27,6 @@ const buckets = [
   { key: "running", label: "进行中", states: "running,queued", counts: ["running", "queued"] },
   { key: "waiting", label: "等待中", states: "waiting_resource,waiting_retry", counts: ["waitingResource", "waitingRetry"] },
   { key: "done", label: "已完成", states: "succeeded,cancelled", counts: ["succeeded", "cancelled"] },
-] as const;
-
-const views = [
-  { key: "jobs", label: "作业队列" },
-  { key: "logs", label: "运行日志" },
 ] as const;
 
 // 仅提示持续积压的队列。
@@ -97,15 +92,20 @@ export function JobsPage() {
     enabled: view === "jobs",
     refetchInterval: () => document.hidden ? false : 3000,
   });
-  const list = useQuery({
+  const list = useInfiniteQuery({
     queryKey: ["jobs", bucket.key, activeFunction],
-    queryFn: () => api<CursorPage<JobSummary>>(
+    initialPageParam: "",
+    queryFn: ({ pageParam, signal }) => api<CursorPage<JobSummary>>(
       `/api/v1/jobs?states=${bucket.states}&limit=100`
-      + (activeFunction ? `&function=${encodeURIComponent(activeFunction)}` : ""),
+      + (activeFunction ? `&function=${encodeURIComponent(activeFunction)}` : "")
+      + (pageParam ? `&cursor=${encodeURIComponent(pageParam)}` : ""),
+      { signal },
     ),
+    getNextPageParam: last => last.nextCursor || undefined,
     enabled: view === "jobs",
-    refetchInterval: () => document.hidden ? false : 3000,
+    refetchInterval: query => document.hidden || (query.state.data?.pages.length ?? 0) > 1 ? false : 3000,
   });
+  const jobs = [...new Map(list.data?.pages.flatMap(page => page.items).map(job => [job.id, job])).values()];
   const countOf = (functionName: string, keys: readonly (keyof JobCounts)[]) => {
     const values = summary.data?.functions?.[functionName];
     return keys.reduce<number>((total, key) => {
@@ -144,10 +144,10 @@ export function JobsPage() {
       clearedAt: string;
     }>("/api/v1/jobs/clear-completed");
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["jobs"], refetchType: "all" }),
-      queryClient.invalidateQueries({ queryKey: ["job-summary"], refetchType: "all" }),
-      queryClient.invalidateQueries({ queryKey: ["job"], refetchType: "all" }),
-      queryClient.invalidateQueries({ queryKey: ["dashboard"], refetchType: "all" }),
+      queryClient.invalidateQueries({ queryKey: ["jobs"] }),
+      queryClient.invalidateQueries({ queryKey: ["job-summary"] }),
+      queryClient.invalidateQueries({ queryKey: ["job"] }),
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
     ]);
     return result;
   }, (result) => {
@@ -160,11 +160,11 @@ export function JobsPage() {
     void action.run(async () => {
       const result = await post<components["schemas"]["ClearFailedResponse"]>("/api/v1/jobs/clear-failed");
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["jobs"], refetchType: "all" }),
-        queryClient.invalidateQueries({ queryKey: ["job"], refetchType: "all" }),
-        queryClient.invalidateQueries({ queryKey: ["job-summary"], refetchType: "all" }),
-        queryClient.invalidateQueries({ queryKey: ["dashboard"], refetchType: "all" }),
-        queryClient.invalidateQueries({ queryKey: ["notifications"], refetchType: "all" }),
+        queryClient.invalidateQueries({ queryKey: ["jobs"] }),
+        queryClient.invalidateQueries({ queryKey: ["job"] }),
+        queryClient.invalidateQueries({ queryKey: ["job-summary"] }),
+        queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
+        queryClient.invalidateQueries({ queryKey: ["notifications"] }),
       ]);
       return result;
     }, (result) => {
@@ -174,22 +174,26 @@ export function JobsPage() {
         : `已删除 ${result.deletedJobs} 条失败记录`;
     });
   };
-  const act = async (path: string) => {
+  const act = async (jobId: string, operation: "retry" | "cancel") => {
     return action.run(async () => {
-      const result = await post(path);
+      const result = await post(`/api/v1/jobs/${encodeURIComponent(jobId)}/${operation}`);
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["jobs"], refetchType: "all" }),
-        queryClient.invalidateQueries({ queryKey: ["job"], refetchType: "all" }),
-        queryClient.invalidateQueries({ queryKey: ["job-summary"], refetchType: "all" }),
+        queryClient.invalidateQueries({ queryKey: ["jobs"] }),
+        queryClient.invalidateQueries({ queryKey: ["job", jobId], exact: true }),
+        queryClient.invalidateQueries({ queryKey: ["job-summary"] }),
       ]);
       return result;
-    }, path.endsWith("/cancel") ? "已请求取消" : "已重新排队");
+    }, operation === "cancel" ? "已请求取消" : "已重新排队");
   };
 
   if (legacyJobId) return <Navigate replace to={jobDetailUrl(legacyJobId)} />;
 
   return (
     <>
+      <nav className="module-section-nav" aria-label="任务分区">
+        <Link to={view === "jobs" ? { search: params.toString() } : `/jobs?state=${bucket.key}`} aria-current={view === "jobs" ? "page" : undefined}>作业队列</Link>
+        <Link to={view === "logs" ? { search: params.toString() } : "/jobs?view=logs"} aria-current={view === "logs" ? "page" : undefined}>运行日志</Link>
+      </nav>
       <PageHeader
         title="任务中心"
         actions={view === "logs" ? [] : [
@@ -220,21 +224,6 @@ export function JobsPage() {
           },
         ]}
       />
-      {/* 页签和下面的状态分段是两层，长得也要不一样——配置中心两层用同一种
-          分段控件，结果谁也读不出层级。 */}
-      <div className="view-tabs" role="tablist" aria-label="任务中心视图">
-        {views.map((item) => (
-          <button
-            key={item.key}
-            role="tab"
-            aria-selected={view === item.key}
-            className={view === item.key ? "active" : ""}
-            onClick={() => setParams(item.key === "logs" ? { view: "logs" } : { state: bucket.key })}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
       {view === "logs" ? <LogsPanel /> : (
         <>
         <div className="module-tabs" aria-label="按状态查看">
@@ -279,9 +268,9 @@ export function JobsPage() {
         ))}
         {confirmation.element}
         <ActionNotice feedback={action.feedback} />
-        {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : !list.data?.items.length ? <Empty>暂无任务</Empty> : (
+        {list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !jobs.length ? <Empty>暂无任务</Empty> : (
           <section className="job-list">
-            {list.data.items.map((job) => (
+            {jobs.map((job) => (
               <article className="job-card" key={job.id}>
                 <div className="job-card-body">
                   <button type="button" className="job-card-main job-title" onClick={() => navigate(jobDetailUrl(job.id))}>
@@ -293,8 +282,8 @@ export function JobsPage() {
                   <JobProgress job={job} />
                 </div>
                 <div className="job-actions">
-                  {job.canRetry && <button className="primary" disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`)}><RefreshCw size={15} />{job.deliveryHeld ? "恢复交付" : "重试"}</button>}
-                  {job.canCancel && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}><Pause size={15} />取消</button>}
+                  {job.canRetry && <button className="primary" disabled={action.busy} onClick={() => requestJobRetry(job, confirmation.ask, () => void act(job.id, "retry"))}><RefreshCw size={15} />{jobRetryLabel(job)}</button>}
+                  {job.canCancel && <button disabled={action.busy} onClick={() => void act(job.id, "cancel")}><Pause size={15} />取消</button>}
                   {job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job, { candidates: Boolean(job.canSelectCandidate) }))}>{job.canSelectCandidate ? "选择资源" : "查看订阅"}</button>}
                 </div>
                 <details className="job-card-details">
@@ -305,6 +294,9 @@ export function JobsPage() {
             ))}
           </section>
         )}
+        <LoadMore loaded={jobs.length}
+          loading={list.isFetchingNextPage} failed={list.isFetchNextPageError}
+          onMore={list.hasNextPage ? () => void list.fetchNextPage() : undefined} />
         </>
       )}
     </>

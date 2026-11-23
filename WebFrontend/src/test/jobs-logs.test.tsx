@@ -50,7 +50,7 @@ describe("任务中心的日志页签", () => {
     await screen.findByText("需要处理");
     expect(called(fetchMock, "/api/v1/logs")).toBe(false);
 
-    fireEvent.click(screen.getByRole("tab", { name: "运行日志" }));
+    fireEvent.click(screen.getByRole("link", { name: "运行日志" }));
 
     expect(await screen.findByText("转存失败")).toBeInTheDocument();
     // 状态分段属于作业队列，不该跟着日志一起留在页面上。

@@ -44,17 +44,50 @@ test("前进后退与旧发现地址保留搜索条件", async ({ page }) => {
 test("服务查询失败仍可进入配置，修改未保存时可选择继续或放弃", async ({ page }) => {
   const state = await installMobileFixtures(page); state.failSystemStatus = true;
   await page.goto("/manage");
-  await page.getByRole("link", { name: /配置中心/ }).last().click();
-  await page.getByRole("link", { name: "网络与代理", exact: true }).click();
+  await page.getByRole("navigation", { name: "系统分区" }).getByRole("link", { name: "配置", exact: true }).click();
+  const picker = page.getByRole("combobox", { name: "配置项" });
+  const switchConfig = (tab: string, label: string) => page.viewportSize()!.width < 1024
+    ? picker.selectOption(tab)
+    : page.getByRole("navigation", { name: "配置分区" }).getByRole("link", { name: label, exact: true }).click();
+  await switchConfig("network", "网络与代理");
   await page.getByLabel("HTTP 代理", { exact: true }).fill("http://127.0.0.1:7890");
-  const nav = page.viewportSize()!.width < 768 ? page.getByRole("navigation", { name: "底部导航" }) : page.getByRole("navigation", { name: "主导航" });
-  await nav.getByRole("link", { name: "订阅", exact: true }).click();
+  await switchConfig("paths", "基础路径");
   await expect(page.getByRole("dialog", { name: "有尚未保存的修改" })).toBeVisible();
   await page.getByRole("button", { name: "继续编辑" }).click();
   await expect(page.getByLabel("HTTP 代理", { exact: true })).toHaveValue("http://127.0.0.1:7890");
-  await nav.getByRole("link", { name: "订阅", exact: true }).click();
+  if (page.viewportSize()!.width < 1024) await expect(picker).toHaveValue("network");
+  await switchConfig("paths", "基础路径");
   await page.getByRole("button", { name: "放弃修改并离开" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "订阅", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/config\?tab=paths$/);
+  await expect(page.getByText("115 网盘目录", { exact: true })).toBeVisible();
+});
+
+test("各模块从主导航进入，旧地址保留参数和锚点", async ({ page }) => {
+  await installMobileFixtures(page);
+  await page.goto("/dashboard?source=bookmark#recent-imported-heading");
+  await expect(page).toHaveURL(/\/manage\?source=bookmark#recent-imported-heading$/);
+  await expect(page.getByRole("heading", { name: "系统状态", exact: true })).toBeVisible();
+  const navigation = page.getByRole("navigation", { name: page.viewportSize()!.width < 768 ? "底部导航" : "主导航" });
+  await expect(navigation.getByRole("link", { name: "系统" })).toHaveAttribute("aria-current", "page");
+  await navigation.getByRole("link", { name: "资源" }).click();
+  await expect(page.getByRole("heading", { name: "资源检索" })).toBeVisible();
+  await navigation.getByRole("link", { name: "任务" }).click();
+  await page.getByRole("navigation", { name: "任务分区" }).getByRole("link", { name: "运行日志" }).click();
+  await expect(page).toHaveURL(/\/jobs\?view=logs$/);
+  await navigation.getByRole("link", { name: "订阅" }).click();
+  await page.getByRole("navigation", { name: "订阅分区" }).getByRole("link", { name: "已归档" }).click();
+  await expect(page).toHaveURL(/\/subscriptions\?status=archived$/);
+  await navigation.getByRole("link", { name: "媒体库" }).click();
+  const library = page.getByRole("navigation", { name: "媒体库分区" });
+  await library.getByRole("link", { name: "本地资产" }).click();
+  await expect(page.getByRole("heading", { name: "本地资产索引" })).toBeVisible();
+  await library.getByRole("link", { name: "人工入库" }).click();
+  await expect(page).toHaveURL(/\/library\/import$/);
+  await page.goto("/maintenance/temp-import/history/history-1?source=bookmark#preview");
+  await expect(page).toHaveURL(/\/library\/import\/history\/history-1\?source=bookmark#preview$/);
+  await expect(page.getByRole("heading", { name: "旧预演记录" })).toBeVisible();
+  await library.getByRole("link", { name: "人工入库" }).click();
+  await expect(page.getByRole("heading", { name: "人工入库", exact: true })).toBeVisible();
 });
 
 test("任务默认收起，顶栏通知可直接打开", async ({ page }) => {
@@ -67,6 +100,55 @@ test("任务默认收起，顶栏通知可直接打开", async ({ page }) => {
   await page.getByRole("button", { name: "关闭", exact: true }).click();
   await page.goto("/jobs");
   await expect(page.locator(".job-float")).toHaveCount(0);
+});
+
+test("通知面板适配窄屏，清空后即时更新列表和未读数", async ({ page }) => {
+  const mobile = page.viewportSize()!.width < 768;
+  if (mobile) await page.setViewportSize({ width: 320, height: 640 });
+  await installMobileFixtures(page);
+  let cleared = false;
+  let reconcileReads = 0;
+  let finishRead!: () => void;
+  const waitForRead = new Promise<void>((resolve) => { finishRead = resolve; });
+  await page.route("**/api/v1/notifications", async (route) => {
+    if (!cleared) return route.fallback();
+    reconcileReads += 1;
+    await waitForRead;
+    return route.fulfill({ json: { unread: 0, items: [], conditions: [] } });
+  });
+  await page.route("**/api/v1/notifications/clear", (route) => {
+    cleared = true;
+    return route.fulfill({ json: { unread: 0, readBefore: "2026-10-24T08:00:00+08:00" } });
+  });
+
+  try {
+    await page.goto("/dashboard");
+    const bell = page.getByRole("button", { name: "通知，1 条未读" });
+    await bell.focus();
+    await bell.click();
+    const panel = page.getByRole("dialog", { name: "通知" });
+    await expect(panel.getByText("资源检索失败")).toBeVisible();
+    const bounds = (await panel.boundingBox())!;
+    const title = (await panel.getByRole("heading", { name: "通知" }).boundingBox())!;
+    expect(title.height).toBeLessThan(30);
+    expect(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    if (mobile) {
+      expect(bounds.width).toBe(320);
+      expect(bounds.y + bounds.height).toBeCloseTo(640);
+    } else {
+      expect(bounds.width).toBeLessThanOrEqual(448);
+      expect(bounds.x + bounds.width).toBeGreaterThan(page.viewportSize()!.width - 48);
+    }
+
+    await panel.getByRole("button", { name: "清空通知" }).click();
+    await expect(panel.getByText("暂无通知")).toBeVisible();
+    await expect(page.locator(".notify-bell")).toHaveAccessibleName("通知");
+    await expect.poll(() => reconcileReads).toBe(1);
+    await panel.getByRole("button", { name: "关闭" }).click();
+    await expect(page.getByRole("button", { name: "通知", exact: true })).toBeFocused();
+  } finally {
+    finishRead();
+  }
 });
 
 test("手机筛选先编辑再应用，重置取消不改变当前列表", async ({ page }) => {

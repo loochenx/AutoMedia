@@ -115,21 +115,15 @@ export function MaintenancePage() {
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
       {orphansOpen && <StrmOrphanDialog onClose={() => setOrphansOpen(false)} />}
-      {operations.isLoading ? <Loading /> : operations.error ? <ErrorState error={operations.error} /> : (
-        <div className="panel-stack">
-          <section className="panel op-panel">
-            <div className="panel-head"><h2>人工视频入库</h2><span className="muted">目录：/MediaTemp/人工入库</span></div>
-            <p className="muted">已匹配且无冲突的视频自动入库；选作品及回收站操作需逐组确认。</p>
-            <Link className="button-link" to="/maintenance/temp-import">打开人工入库</Link>
-          </section>
-          {GROUP_ORDER.map((group) => {
+      <div className="panel-stack">
+        {operations.isLoading ? <Loading /> : operations.error ? <ErrorState error={operations.error} /> :
+          GROUP_ORDER.map((group) => {
             const rows = items.filter((item) => item.group === group);
             if (!rows.length) return null;
             return (
               <section className="panel op-panel" key={group}>
                 <div className="panel-head">
-                  <h2>{operationGroupLabels[group].name}</h2>
-                  <span className="muted">{operationGroupLabels[group].hint}</span>
+                  <h2>{operationGroupLabels[group]}</h2>
                 </div>
                 <div className="list">
                   {rows.map((operation) => (
@@ -155,14 +149,12 @@ export function MaintenancePage() {
                         )}
                         {operation.schedulable && (
                           <div className="op-schedule-control">
-                            <span className="muted">定时计划</span>
                             <button disabled={action.busy} onClick={() => toggle(operation)}>
                               {operation.enabled ? "停用定时" : "启用定时"}
                             </button>
                           </div>
                         )}
                         <div className="op-run-control">
-                          <span className="muted">手动执行</span>
                           <button
                             className="primary"
                             disabled={action.busy || !!operation.active || !operation.available}
@@ -178,34 +170,11 @@ export function MaintenancePage() {
               </section>
             );
           })}
-          <section className="panel op-panel">
-            <div className="panel-head">
-              <h2>报告</h2>
-              <span className="muted">查看扫描和文件核验结果。</span>
-            </div>
-            <div className="list">
-              <article className="list-row op-row">
-                <div className="op-main">
-                  <strong>本地资产索引</strong>
-                  <p>查看扫描状态、待核对文件和历史版本。</p>
-                </div>
-                <div className="row-actions">
-                  <Link className="button-link" to="/maintenance/assets">查看资产索引</Link>
-                </div>
-              </article>
-              <article className="list-row op-row">
-                <div className="op-main">
-                  <strong>STRM 孤儿清单</strong>
-                  <p>本地存在、云端文件缺失的 STRM，播放可能失败。</p>
-                </div>
-                <div className="row-actions">
-                  <button onClick={() => setOrphansOpen(true)}><ListX size={16} />查看清单</button>
-                </div>
-              </article>
-            </div>
-          </section>
-        </div>
-      )}
+        <section className="panel op-panel">
+          <div className="panel-head"><h2>STRM 孤儿清单</h2><button onClick={() => setOrphansOpen(true)}><ListX size={16} />查看清单</button></div>
+          <p className="muted">本地存在、云端文件缺失的 STRM，播放可能失败。</p>
+        </section>
+      </div>
     </>
   );
 }

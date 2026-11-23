@@ -58,13 +58,17 @@ export function AssetInventoryPage() {
   const [versionChoice, setVersionChoice] = useState({ rootId: "", assetId: "" });
   const overview = useQuery({
     queryKey: ["asset-inventory", "overview"], queryFn: () => api<Overview>("/api/v1/assets/overview"),
-    refetchInterval: 3000,
+    refetchInterval: query => query.state.data?.activeJobs.length ? 3000 : false,
+    refetchOnWindowFocus: true,
   });
   const roots = overview.data?.roots || [];
   const root = roots.find((item) => item.id === rootId) || roots[0];
+  const scanning = !!overview.data?.activeJobs.some(job => job.targetId === root?.id);
   const scans = useQuery({
-    queryKey: ["asset-inventory", "scans", root?.id], enabled: !!root,
-    queryFn: () => api<Scan[]>(`/api/v1/assets/roots/${root!.id}/scans?limit=20`), refetchInterval: 3000,
+    queryKey: ["asset-inventory", "scans", root?.id, scanning], enabled: !!root,
+    queryFn: () => api<Scan[]>(`/api/v1/assets/roots/${root!.id}/scans?limit=20`),
+    staleTime: 0,
+    refetchInterval: scanning ? 3000 : false,
   });
   const scanId = scanChoice.rootId === root?.id && scans.data?.some((item) => item.id === scanChoice.scanId)
     ? scanChoice.scanId : root?.latestScan?.id || "";
@@ -117,7 +121,7 @@ export function AssetInventoryPage() {
       </section>}
       {root && <>
         <section className="panel">
-          <div className="panel-head"><h2>媒体目录</h2><Link to="/maintenance">返回计划与维护</Link></div>
+          <div className="panel-head"><h2>媒体目录</h2></div>
           {roots.length > 1 && <label>选择目录<select aria-label="选择媒体目录" value={root.id} onChange={(event) => setRootId(event.target.value)}>
             {roots.map((item) => <option value={item.id} key={item.id}>{item.path}</option>)}
           </select></label>}
@@ -154,7 +158,7 @@ export function AssetInventoryPage() {
           </div>
           {!!root.schedule.enabled && <p className="muted">每 15 分钟扫描 · 下次 {dateTimeLabel(root.schedule.nextScanAt)}</p>}
         </section>
-        {overview.data?.videoSizeMaintenanceAvailable && <VideoSizeMaintenance rootId={root.id} />}
+        {overview.data?.videoSizeMaintenanceAvailable && <VideoSizeMaintenance key={root.id} rootId={root.id} />}
         <section className="panel">
           <div className="panel-head"><h2>扫描问题</h2>{scans.data?.length ? <select aria-label="选择扫描记录" value={scanId} onChange={(event) => setScanChoice({ rootId: root.id, scanId: event.target.value })}>
             {scans.data.map((item) => <option key={item.id} value={item.id}>{dateTimeLabel(item.startedAt)} · {assetScanLabels[item.status] || "待核对"}</option>)}

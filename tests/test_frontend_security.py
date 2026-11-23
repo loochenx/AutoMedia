@@ -53,7 +53,8 @@ def test_resource_library_displays_access_code_without_persisting_it_locally():
     assert "/reveal-access" not in source
     assert "origin.accessCode" in source
     assert "访问码" in source
-    assert "copyText(origin.shareURL)" in source
+    assert "onCopy(origin.shareURL)" in source
+    assert 'action.run(() => copyText(url), "已复制")' in source
     assert "safeExternalUrl(origin.sourceURL)" in source
     assert "localStorage.setItem(secret" not in source
 

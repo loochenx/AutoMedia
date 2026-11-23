@@ -46,3 +46,24 @@ it("后处理失败在待处理中显示原因，并从组内提供安全重试�
   expect(screen.getByRole("button", { name: "重试失败项" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "本组入库" })).not.toBeInTheDocument();
 });
+
+it("收起或切换筛选后重新打开分组，仍保留原来的输入", async () => {
+  const group = { groupId: "group-1", folder: "待识别", status: "needs_identification", fileCount: 0, candidates: [], files: [], revision: 1 };
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/settings")) return response({ tempDir: "/MediaTemp" });
+    if (url.endsWith("/runs/latest")) return response({ runId: "run-1", state: "succeeded" });
+    if (url.endsWith("/groups/group-1")) return response(group);
+    if (url.includes("/groups?")) return response({ total: 1, offset: 0, items: [group] });
+    throw new Error(`unexpected request: ${url}`);
+  }));
+  render(<MemoryRouter><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <TempImportPage />
+  </QueryClientProvider></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", { name: "查看" }));
+  fireEvent.change(await screen.findByLabelText("TMDB ID"), { target: { value: "12345" } });
+  fireEvent.click(screen.getByRole("button", { name: "收起" }));
+  fireEvent.click(screen.getByRole("button", { name: /^全部$/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "查看" }));
+  expect(await screen.findByLabelText("TMDB ID")).toHaveValue("12345");
+});

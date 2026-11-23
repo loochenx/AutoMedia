@@ -333,18 +333,18 @@ Agent 直接运行官方镜像，从启动起仅有 `DAC_OVERRIDE`。自定义�
 
 管理端采用 React 19、TypeScript、React Router 和 TanStack Query。路由定义页面，查询缓存管理服务端读模型，统一 API 包装处理会话、CSRF、错误和异步跟踪。
 
-| 页面 | 地址 | 主要业务 |
+| 模块 | 地址 | 主要业务 |
 | --- | --- | --- |
-| 首页 | `/dashboard` | 运行情况、待处理事项、整体状态 |
-| 订阅与发现 | `/subscriptions`、`/subscriptions/tmdb/:mediaType/:tmdbId` | 找作品、订阅、查看范围与缺集 |
-| 订阅详情 | `/subscriptions/:subscriptionId` | 逐集任务、选源、预热、补集、映射、核对与恢复 |
 | 媒体库 | `/library`、`/library/:mediaId` | 本地库存与完整度 |
-| 资源检索 | `/resources`、`/resources/:resourceId` | 原料、来源、健康与作品关联 |
-| 任务中心 | `/jobs`、`/jobs/:jobId` | 执行关联、原因、重试、取消与日志 |
-| 计划与维护 | `/maintenance` | 配置计划并运行整理、STRM、刮削等 |
-| 本地资产 | `/maintenance/assets` | 登记、扫描、问题和版本、大小维护 |
-| 人工视频入库 | `/maintenance/temp-import` 及历史详情 | 扫描、识别、处理冲突、导入和重试 |
-| 配置中心 | `/config` | 账号和服务连接、目录及运行规则 |
+| 媒体库 | `/library/assets`、`/library/import` 及历史详情 | 资产登记、扫描、版本、大小维护与人工入库 |
+| 订阅 | `/subscriptions`、`/subscriptions/add`、`/subscriptions/tmdb/:mediaType/:tmdbId` | 搜索作品、添加订阅、筛选和归档 |
+| 订阅 | `/subscriptions/:subscriptionId` | 逐集任务、选源、预热、补集、映射、核对与恢复 |
+| 资源 | `/resources`、`/resources/:resourceId` | 检索、统计、来源健康与作品关联 |
+| 任务 | `/jobs`、`/jobs/:jobId`、`/jobs?view=logs` | 执行关联、原因、重试、取消与运行日志 |
+| 系统 | `/manage`、`/config` | 服务与连接状态、最近入库、账号和运行规则 |
+| 系统 | `/maintenance`、`/manage/updates` | 定时计划、手动维护和系统更新 |
+
+`/dashboard` 跳转到 `/manage`。旧的本地资产、人工入库及其历史地址跳转到媒体库的对应页面。
 
 页面不持有业务真相，离开后作业仍执行。“我触发的”浮窗只跟踪本浏览器触发的有限作业，任务中心提供完整视图。`localStorage` 保存偏好和跟踪 ID，不保存权威任务状态。
 

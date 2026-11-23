@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -12,7 +12,7 @@ function response(payload: unknown) {
   });
 }
 
-function mount(summary: Record<string, unknown>, items: unknown[] = [], entry = "/jobs") {
+function mount(summary: Record<string, unknown>, items: unknown[] = [], entry = "/jobs", continuation?: { cursor: string; items: unknown[] }) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const path = String(input);
     if (path === "/api/v1/jobs/summary") {
@@ -22,7 +22,10 @@ function mount(summary: Record<string, unknown>, items: unknown[] = [], entry = 
         functions: {}, queue: {}, ...summary,
       });
     }
-    if (path.startsWith("/api/v1/jobs?")) return response({ items, nextCursor: null });
+    if (path.startsWith("/api/v1/jobs?")) {
+      if (path.includes("cursor=")) return response({ items: continuation?.items ?? [], nextCursor: null });
+      return response({ items, nextCursor: continuation?.cursor ?? null });
+    }
     return response({});
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -53,6 +56,22 @@ afterEach(() => {
 });
 
 describe("任务中心分段", () => {
+  it("可从游标继续加载，并要求确认重新提交转存", async () => {
+    const first = { id: "job-1", title: "首批任务", state: "failed", canRetry: true, canResubmit: true };
+    const next = { id: "job-2", title: "后一批任务", state: "failed" };
+    const fetchMock = mount({}, [first], "/jobs", { cursor: "next page", items: [next] });
+    fireEvent.click(await screen.findByRole("button", { name: "加载更多" }));
+    expect(await screen.findByText("后一批任务")).toBeInTheDocument();
+    expect(screen.getByText("首批任务")).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("cursor=next%20page"))).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "重新提交转存" }));
+    const dialog = await screen.findByRole("dialog", { name: "重新提交转存" });
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/retry"))).toBe(false);
+    fireEvent.click(within(dialog).getByRole("button", { name: /^重新提交$/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/job-1/retry"))).toBe(true));
+  });
+
   it("卡片保留状态、原因和操作，不重复下一步，技术信息收起", async () => {
     mount({ functions: { search: { waitingUser: 1 } } }, [{
       id: "job-1", title: "将夜 S02E06", kind: "media_pipeline", module: "media",

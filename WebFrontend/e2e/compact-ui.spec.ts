@@ -135,9 +135,9 @@ test.beforeEach(async ({ page }) => {
 
 test("紧凑页面、任务浮窗和任务详情页在各尺寸下无横向溢出", async ({ page }) => {
   await page.goto("/dashboard");
-  await expect(page.getByRole("heading", { name: "首页" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "系统状态" })).toBeVisible();
   await expect(page.locator(".page-header .muted")).toHaveCount(0);
-  await expect(page.getByText("订阅进度", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "最近入库", exact: true })).toBeVisible();
   await expect(page.locator(".job-float-head")).toBeVisible();
 
   await page.goto("/jobs/job-1");

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { Link } from "react-router-dom";
-import { api, ApiError } from "../api";
+import { ApiError, timedApi } from "../api";
 import { ActionNotice, ErrorState, Loading, PageHeader, Status, SwitchField } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import type { SystemUpdateStatus, UpdateAccepted, UpdateRequestReceipt } from "../types";
@@ -91,7 +91,7 @@ export function SystemUpdatesPage() {
   }, [value, fresh, operation]);
   const receipt = useQuery({
     queryKey: ["update-request", intent?.id],
-    queryFn: ({ signal }) => api<UpdateRequestReceipt>(`${path}/requests/${intent!.id}/resolve`, { method: "POST", signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) }),
+    queryFn: ({ signal }) => timedApi<UpdateRequestReceipt>(`${path}/requests/${intent!.id}/resolve`, { method: "POST", signal }),
     enabled: !!intent && (!!unconfirmedAt || !!awaitingRun),
     retry: false,
     refetchInterval: 1000,
@@ -129,11 +129,10 @@ export function SystemUpdatesPage() {
     rememberIntent(submitted);
     try {
       await client.cancelQueries({ queryKey: updateQueryKey });
-      const accepted = await api<UpdateAccepted>(`${path}/${operation}`, {
+      const accepted = await timedApi<UpdateAccepted>(`${path}/${operation}`, {
         method: operation === "policy" ? "PUT" : "POST",
         headers: { "X-Update-Request-ID": submitted.id },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(8000),
       });
       const queued: UpdateRun = { id: accepted.requestId, phase: "queued", services: operation === "run" ? eligible : [],
         startedAt: new Date().toISOString(), targetVersion: operation === "run" ? value?.targetVersion : undefined };
@@ -165,7 +164,6 @@ export function SystemUpdatesPage() {
   const title = run ? (running && updateStageLabel(details?.stage)) || runHeading(run, operation) : "";
 
   return <>
-    <Link to="/manage" className="detail-back">返回管理</Link>
     <PageHeader title="系统更新" extra={<div className="update-actions">
       <button key={disconnected || unconfirmedAt ? "reconnect" : "check"} type="button" disabled={action.busy || (!disconnected && !unconfirmedAt && (!value?.available || running))}
         aria-busy={submitting === "check" || (running && operation === "check")}

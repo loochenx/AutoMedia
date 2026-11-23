@@ -225,7 +225,8 @@ test("320px 下失败原因、混合版本及恢复结果可读", async ({ page 
   await page.screenshot({ path: testInfo.outputPath("system-updates-320.png"), fullPage: true });
 });
 
-test("管理入口按访问意图预取更新页面，打开时复用状态", async ({ page }) => {
+test("系统分区按访问意图预取更新页面，打开时复用状态", async ({ page }) => {
+  await page.clock.setFixedTime(new Date());
   let reads = 0;
   await page.route("**/api/v1/**", async route => {
     const path = new URL(route.request().url()).pathname;
@@ -234,7 +235,7 @@ test("管理入口按访问意图预取更新页面，打开时复用状态", as
       : path === "/api/v1/system/updates" ? { available: true, connected: true, components: [] } : {} });
   });
   await page.goto("/manage");
-  const link = page.getByRole("link", { name: "系统更新", exact: true });
+  const link = page.getByRole("navigation", { name: "系统分区" }).getByRole("link", { name: "更新", exact: true });
   expect(reads).toBe(0);
   await link.focus();
   await expect.poll(() => reads).toBe(1);
@@ -244,6 +245,10 @@ test("管理入口按访问意图预取更新页面，打开时复用状态", as
 });
 
 test("提交断线后刷新仍能确认原请求，未送达时允许手动重试", async ({ page }) => {
+  await page.addInitScript(() => {
+    Reflect.deleteProperty(AbortSignal, "timeout");
+    Reflect.deleteProperty(AbortSignal, "any");
+  });
   let submitted = 0;
   let intent = '';
   let resolveUnknown = false;

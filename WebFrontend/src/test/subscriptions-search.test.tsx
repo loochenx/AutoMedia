@@ -59,10 +59,7 @@ function renderPage(initialEntry = "/subscriptions", items = subscriptions) {
 const type = (keyword: string) =>
   fireEvent.change(screen.getByPlaceholderText("筛选我的订阅"), { target: { value: keyword } });
 const segment = (label: string) => fireEvent.click(screen.getByRole("button", { name: label }));
-const openArchive = () => {
-  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "已归档" }));
-};
+const openArchive = () => fireEvent.click(screen.getByRole("link", { name: "已归档" }));
 const titles = () => Array.from(document.querySelectorAll(".poster-card strong"), (node) => node.textContent);
 const card = (title: string) => screen.getByText(title).closest(".poster-card")!;
 const path = () => screen.getByRole("status").textContent;
@@ -94,7 +91,7 @@ describe("订阅列表", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("主筛选只显示四项，在更多里打开归档并返回订阅", async () => {
+  it("四种状态与归档分区可直接切换", async () => {
     const calls = renderPage();
     await screen.findByText("剑来");
     expect(titles()).toEqual(["剑来", "九重紫", "繁花", "没有已播集的那部", "暂停的那部"]);
@@ -112,7 +109,7 @@ describe("订阅列表", () => {
     expect(screen.queryByRole("group", { name: "订阅状态" })).toBeNull();
     expect(await screen.findByText("旧的那部")).toBeInTheDocument();
     expect(titles()).toEqual(["旧的那部"]);
-    fireEvent.click(screen.getByRole("link", { name: "返回订阅" }));
+    fireEvent.click(screen.getByRole("link", { name: "订阅列表" }));
     expect(await screen.findByRole("heading", { name: "订阅" })).toBeInTheDocument();
     expect(titles()).toContain("繁花");
     expect(titles()).not.toContain("旧的那部");

@@ -145,6 +145,7 @@ export function Dialog({
   actions,
   initialFocus,
   presentation = "fullscreen",
+  className,
   onClose,
   children,
 }: {
@@ -160,6 +161,7 @@ export function Dialog({
    */
   initialFocus?: string;
   presentation?: "fullscreen" | "sheet";
+  className?: string;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -186,7 +188,7 @@ export function Dialog({
 
   return (
     <dialog
-      className={`dialog dialog-${presentation}`}
+      className={`dialog dialog-${presentation}${className ? ` ${className}` : ""}`}
       ref={ref}
       aria-label={title}
       onClose={onClose}
@@ -205,7 +207,7 @@ export function Dialog({
         <h2>{title}</h2>
         <div className="dialog-head-actions">
           {actions}
-          <button className="quiet" aria-label="关闭" onClick={requestClose}>
+          <button className="quiet dialog-close" aria-label="关闭" onClick={requestClose}>
             <X size={16} />
           </button>
         </div>
@@ -509,6 +511,15 @@ export function MoreMenu({
     buttons[next]?.focus();
   };
 
+  const select = (action: () => void) => {
+    if (!compact) trigger.current?.focus({ preventScroll: true });
+    else requestAnimationFrame(() => {
+      if (document.activeElement === document.body) trigger.current?.focus({ preventScroll: true });
+    });
+    setOpen(false);
+    action();
+  };
+
   return (
     <div
       className="more-menu"
@@ -535,7 +546,7 @@ export function MoreMenu({
           requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }));
         }}>
           <div ref={list} className="action-sheet" role="menu">{items.map(item => (
-            <button key={item.key} type="button" role="menuitem" className={item.danger ? "danger" : undefined} disabled={item.disabled} onClick={() => { setOpen(false); item.onSelect(); }}>
+            <button key={item.key} type="button" role="menuitem" className={item.danger ? "danger" : undefined} disabled={item.disabled} onClick={() => select(item.onSelect)}>
               {item.icon}<span>{item.label}{item.hint && <small>{item.hint}</small>}</span>
             </button>
           ))}</div>
@@ -553,7 +564,7 @@ export function MoreMenu({
               className={item.danger ? "danger" : undefined}
               disabled={item.disabled}
               aria-describedby={item.hint ? `${hintId}-${item.key}` : undefined}
-              onClick={() => { setOpen(false); item.onSelect(); }}
+              onClick={() => select(item.onSelect)}
             >
               {item.icon}
               <span>

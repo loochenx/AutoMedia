@@ -17,7 +17,6 @@
 
 .nav-group { margin-bottom: var(--s-5); }
 
-.nav-group > p { margin: 0 var(--s-4) var(--s-3); color: var(--muted-3); font-size: var(--fs-1); font-weight: 700; letter-spacing: .12em; }
 
 .nav-group a, .logout, .notify-bell {
   display: flex; align-items: center; gap: var(--s-4); width: 100%; min-height: 38px; margin: var(--s-1) 0;
@@ -62,7 +61,6 @@
 .app-shell.sidebar-collapsed .brand { justify-content: center; padding-inline: 0; }
 
 .app-shell.sidebar-collapsed .brand strong,
-.app-shell.sidebar-collapsed .sidebar .nav-group > p,
 .app-shell.sidebar-collapsed .sidebar .nav-group a > span,
 .app-shell.sidebar-collapsed .sidebar > button > span { display: none; }
 
@@ -70,10 +68,6 @@
 .app-shell.sidebar-collapsed .sidebar > button { justify-content: center; padding-inline: 0; }
 
 .app-shell.sidebar-collapsed .sidebar .nav-group { margin-bottom: var(--s-4); }
-
-/* The group headings are what separate the sections when expanded; collapsed
-   they are gone, so a rule takes over or the icons read as one long list. */
-.app-shell.sidebar-collapsed .sidebar .nav-group + .nav-group { padding-top: var(--s-4); border-top: 1px solid var(--surface-3); }
 
 .main-content { min-height: 100vh; margin-left: var(--sidebar); padding: var(--s-7) clamp(var(--s-6), 4vw, 58px) 90px; }
 

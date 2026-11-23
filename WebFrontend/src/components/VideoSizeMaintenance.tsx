@@ -64,7 +64,12 @@ export function VideoSizeMaintenance({ rootId }: { rootId: string }) {
   const summary = useQuery({
     queryKey: ["asset-inventory", "video-size-maintenance", rootId],
     queryFn: () => api<Summary>(path),
-    refetchInterval: 3000,
+    refetchInterval: query => {
+      const state = query.state.data?.lastJob?.state;
+      const running = state != null && ["queued", "running", "waiting_retry"].includes(state);
+      return running || query.state.data?.state === "publishing" ? 3000 : false;
+    },
+    refetchOnWindowFocus: true,
   });
 
   useEffect(() => {

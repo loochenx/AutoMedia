@@ -141,17 +141,6 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 
 .config-panel { min-width: 0; }
 
-/* 四段固定分类，等宽铺满。以前这排按钮会横向滚动，是因为每个按钮下面那行
-   「N 运行 · N 人工 · N 失败」比标签长得多，撑着 min-width: max-content。 */
-/* 任务中心的两个页签是外面那一层，所以画成下划线，而不是再来一组和状态分段
-   一模一样的胶囊——同一种控件套两层，层级就读不出来了（配置中心正是栽在
-   这上面）。 */
-.view-tabs { display: flex; gap: var(--s-5); margin-bottom: var(--s-4); border-bottom: 1px solid var(--line); }
-
-.view-tabs button { padding: var(--s-3) var(--s-1); border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); font-size: var(--fs-3); }
-
-.view-tabs button.active { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
-
 /* 从某个作业跳过来时，日志只剩它跑的那几分钟——这条得说出来，否则会被读成
    「系统这段时间只说了这么点话」。 */
 .log-window { display: flex; align-items: center; gap: var(--s-3); margin: 0 0 var(--s-4); padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--well); color: var(--muted-2); font-size: var(--fs-2); }

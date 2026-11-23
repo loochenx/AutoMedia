@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 
 def contract_schema() -> dict:
     from fastapi import FastAPI
-    from app.routes import assets, jobs, subscriptions, system_updates, tasks
+    from app.routes import assets, dashboard, jobs, subscriptions, system_updates, tasks
     from app.version import VERSION
 
     class OfflineServices:
@@ -23,7 +23,7 @@ def contract_schema() -> dict:
 
     application = FastAPI(title="AutoMedia API contracts", version=VERSION)
     services = OfflineServices()
-    for module, prefix in ((jobs, ""), (assets, ""), (subscriptions, "/api/v1"),
+    for module, prefix in ((jobs, ""), (assets, ""), (dashboard, "/api/v1"), (subscriptions, "/api/v1"),
                            (tasks, "/api/v1"), (system_updates, "/api/v1")):
         application.include_router(module.create_router(services), prefix=prefix)
     return application.openapi()

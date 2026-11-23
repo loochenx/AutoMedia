@@ -1,5 +1,5 @@
 import type { SystemUpdateStatus } from "../types";
-import { api, ApiError } from "../api";
+import { ApiError, timedApi } from "../api";
 import { readStored, writeStored } from "../storage";
 import { updatePhaseLabel, updateVersionLabel } from "../uiLabels";
 
@@ -87,19 +87,11 @@ export function elapsedLabel(start: string, clock: number): string {
 }
 
 export async function fetchUpdateStatus(signal: AbortSignal) {
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  signal.addEventListener("abort", abort, { once: true });
-  if (signal.aborted) abort();
-  const timeout = setTimeout(abort, 8000);
   try {
-    return await api<SystemUpdateStatus>("/api/v1/system/updates", { signal: controller.signal });
+    return await timedApi<SystemUpdateStatus>("/api/v1/system/updates", { signal });
   } catch (error) {
     if (error instanceof ApiError) throw error;
     throw new Error("连接中断，请重新连接。", { cause: error });
-  } finally {
-    clearTimeout(timeout);
-    signal.removeEventListener("abort", abort);
   }
 }
 

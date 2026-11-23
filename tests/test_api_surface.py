@@ -77,6 +77,7 @@ def test_management_read_models_and_validation_branches(monkeypatch):
     try:
         successful_gets = [
             "/api/v1/dashboard",
+            "/api/v1/system/connections",
             "/api/v1/library",
             "/api/v1/library/options",
             "/api/v1/subscriptions",
@@ -198,6 +199,15 @@ def test_notifications_separate_what_happened_from_what_is_wrong(monkeypatch):
                 and item["tone"] == "danger"
                 for item in payload["conditions"]
             )
+
+        connections = client.get("/api/v1/system/connections").json()
+        assert any(
+            item["credentialConfigured"] and item["credentialValid"] is False
+            for item in connections["pan115"]
+        )
+        assert all(set(item) == {
+            "credentialConfigured", "credentialValid", "circuitState", "circuitUntil",
+        } for item in connections["pan115"])
 
         assert invalid_cookie(client.get("/api/v1/notifications").json())
 

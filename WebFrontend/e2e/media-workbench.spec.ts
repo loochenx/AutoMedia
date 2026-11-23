@@ -123,7 +123,7 @@ test("配置保存清除草稿，离开时不再提示放弃修改", async ({ pa
   await expect.poll(() => state.settingsBodies).toEqual([{ httpProxy: "http://127.0.0.1:7890" }]);
   await expect(page.getByText("设置已生效", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "保存设置" })).toBeDisabled();
-  await page.getByRole("button", { name: "返回配置中心" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "配置中心" })).toBeVisible();
+  await page.getByRole("navigation", { name: "系统分区" }).getByRole("link", { name: "状态", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "系统状态" })).toBeVisible();
   await expect(page.getByRole("dialog", { name: "有尚未保存的修改" })).toHaveCount(0);
 });

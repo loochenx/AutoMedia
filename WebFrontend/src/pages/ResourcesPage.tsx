@@ -5,8 +5,8 @@ import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { Dialog, Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, Stat, Status } from "../components/UI";
 import { useDebouncedValue, useFilters } from "../hooks";
-import type { CursorPage, ResourceListItem } from "../types";
-import { linkStateLabel, sourceLabel } from "../uiLabels";
+import type { CursorPage, DashboardResponse, ResourceListItem } from "../types";
+import { dateTimeLabel, linkStateLabel, sourceLabel } from "../uiLabels";
 import { detailUrl, legacyDetailUrl } from "./detailNav";
 import { MessageIntakeDialog } from "./messageIntake";
 import { resourceDate, resourceKind, transferLabel } from "./resourceParts";
@@ -48,6 +48,12 @@ export function ResourcesPage() {
     queryKey: ["telegram-resource-freshness"],
     queryFn: () => api<TelegramStats>("/api/v1/telegram/stats"),
     refetchInterval: () => document.hidden ? false : 30_000,
+  });
+  const { data: refresh } = useQuery({
+    queryKey: ["dashboard"],
+    queryFn: () => api<DashboardResponse>("/api/v1/dashboard"),
+    staleTime: 10_000,
+    select: dashboard => dashboard.connections?.pansou?.resourceRefresh,
   });
   // 加载过的页留在 react-query 的缓存里，所以进详情再返回时整张列表还在，
   // 不用像以前那样把游标写进地址栏再原样带回来。
@@ -103,7 +109,7 @@ export function ResourcesPage() {
     else value.delete("action");
     // 关掉弹窗就得把它在地址里存的那点位置一起带走：这一批要挑哪几部、当前
     // 挑到哪一部、读的是哪次扫描。留着的话，下次点开会直接落回挑集那一屏。
-    if (!next) ["works", "sub", "scan"].forEach((name) => value.delete(name));
+    if (!next) ["works", "sub", "scan", "batchScan"].forEach((name) => value.delete(name));
     return value;
   });
 
@@ -153,6 +159,11 @@ export function ResourcesPage() {
           <Stat label="待检测 / 复核" value={(stats.data?.uncheckedCount || 0) + (stats.data?.suspectedCount || 0)} tone="warning" icon={<CircleHelp size={16} />} />
           <Stat label="永久失效" value={stats.data?.permanentInvalidCount ?? 0} tone="danger" icon={<Ban size={16} />} />
         </div>}
+        {refresh && <p className="resource-refresh-meta muted">
+          最近刷新 {refresh.lastCompletedAt ? dateTimeLabel(refresh.lastCompletedAt) : "暂无记录"}
+          {refresh.queueDepth != null && ` · 队列 ${refresh.queueDepth}`}
+          {refresh.rateLimitedUntil && Date.parse(refresh.rateLimitedUntil) > Date.now() && ` · 限流至 ${dateTimeLabel(refresh.rateLimitedUntil)}`}
+        </p>}
       </details>
       {list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty hint="资源来自 PanSou 检索与 Telegram 频道索引，换个筛选条件再看看。">没有符合条件的资源</Empty> : (
         <ResourceResults items={items} onOpen={openResource} />

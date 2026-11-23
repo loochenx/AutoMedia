@@ -41,6 +41,10 @@ function actionErrorMessage(reason: unknown) {
   return reason instanceof Error ? reason.message : "操作失败，请稍后重试";
 }
 
+export function markFormSaved(target: Element | null) {
+  target?.closest("form, dialog")?.dispatchEvent(new CustomEvent("automedia:form-saved", { bubbles: true }));
+}
+
 /**
  * Small, page-local action state for user initiated writes.  Queries remain
  * quiet, while buttons always get a visible result instead of failing through
@@ -58,12 +62,12 @@ export function useActionFeedback() {
   ): Promise<T | undefined> => {
     if (inFlight.current) return undefined;
     inFlight.current = true;
-    const scope = document.activeElement?.closest("form, dialog");
+    const scope = document.activeElement?.closest("form, dialog") ?? null;
     setBusy(true);
     setFeedback(null);
     try {
       const value = await operation();
-      if (options?.commitDraft) scope?.dispatchEvent(new CustomEvent("automedia:form-saved", { bubbles: true }));
+      if (options?.commitDraft) markFormSaved(scope);
       if (successMessage) {
         setFeedback({
           tone: "success",

@@ -1,0 +1,93 @@
+import { expect, test } from "@playwright/test";
+
+const detail = {
+  id: "sub-1", title: "补集测试剧", kind: "tv", season: 1, enabled: true,
+  episodes: [{ season: 1, episode: 4, status: "waiting_resource", taskId: "task-4" }],
+};
+const pack = {
+  state: "succeeded",
+  preview: {
+    url: "https://115.com/s/example", wantedCount: 1, matchedCount: 1,
+    rows: [{
+      taskId: "task-4", season: 1, episode: 4, status: "matched", selected: false,
+      fileId: "file-4", fileName: "S01E04.mp4",
+      options: [{ fileId: "file-4", name: "S01E04.mp4", path: "S01E04.mp4", size: 4 }],
+    }],
+  },
+};
+
+test("手动补集受理扫描和转存后直接进入下一步", async ({ page }) => {
+  const writes: string[] = [];
+  await page.route("**/api/v1/**", route => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === "/api/v1/auth/session") return route.fulfill({ json: { authenticated: true, csrfToken: "test" } });
+    if (pathname.endsWith("/pack/scan") && route.request().method() === "POST") {
+      writes.push("scan");
+      return route.fulfill({ status: 202, json: { jobId: "job:scan-1" } });
+    }
+    if (pathname.endsWith("/pack/scan")) return route.fulfill({ json: { scan: null } });
+    if (pathname.includes("/pack/scan/")) return route.fulfill({ json: pack });
+    if (pathname.endsWith("/pack/commit")) {
+      writes.push("commit");
+      expect(route.request().postDataJSON().selections).toEqual([{ taskId: "task-4", fileId: "file-4", fileName: "S01E04.mp4" }]);
+      return route.fulfill({ json: { episodeCount: 1 } });
+    }
+    if (pathname === "/api/v1/subscriptions/sub-1") return route.fulfill({ json: detail });
+    if (pathname === "/api/v1/jobs/track") return route.fulfill({ json: { items: [], missingIds: [] } });
+    return route.fulfill({ json: {} });
+  });
+
+  await page.goto("/subscriptions/sub-1?action=pack");
+  await page.getByRole("textbox", { name: "分享链接" }).fill("https://115.com/s/example");
+  await page.getByRole("button", { name: "开始扫描" }).click();
+  await expect(page).toHaveURL(/scan=job%3Ascan-1/);
+  await page.getByRole("checkbox", { name: "选中 S01E04" }).check();
+  await page.getByRole("button", { name: "转存选中的 1 集" }).click();
+  await expect(page).toHaveURL(/\/subscriptions\/sub-1$/);
+  await expect(page.getByRole("dialog", { name: "有尚未保存的修改" })).toHaveCount(0);
+  expect(writes).toEqual(["scan", "commit"]);
+});
+
+test("批量补集保留同一订阅的两个扫描，错配离线链接须手动选中", async ({ page }) => {
+  const matching = {
+    subscriptionId: "sub-1", title: detail.title, kind: "tv", titleAgrees: true,
+    fills: [{ taskId: "task-4", season: 1, episode: 4 }],
+  };
+  const shares = ["https://115.com/s/first", "https://115.com/s/second"];
+  const jobs = ["job:first", "job:second"];
+  let selections: unknown;
+  await page.route("**/api/v1/**", route => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === "/api/v1/auth/session") return route.fulfill({ json: { authenticated: true, csrfToken: "test" } });
+    if (pathname === "/api/v1/resources") return route.fulfill({ json: { items: [], total: 0, nextCursor: null } });
+    if (pathname === "/api/v1/subscriptions") return route.fulfill({ json: [{ ...detail, missingCount: 1 }] });
+    if (pathname.endsWith("/message/preview")) return route.fulfill({
+      json: { linkCount: 4, subscriptionCount: 1, rows: [
+        ...shares.map(url => ({ url, transferType: "share", matches: [matching] })),
+        { url: "https://115.com/s/skip", transferType: "share", matches: [matching] },
+        { url: "magnet:?xt=urn:btih:fixture", transferType: "magnet", matches: [{ ...matching, titleAgrees: false }] },
+      ] },
+    });
+    if (pathname.endsWith("/message/commit")) {
+      selections = route.request().postDataJSON().selections;
+      return route.fulfill({ json: { attachedTaskCount: 0, scanJobs: jobs.map(jobId => ({ subscriptionId: "sub-1", title: detail.title, jobId })) } });
+    }
+    if (pathname.includes("/pack/scan/")) return route.fulfill({ json: pack });
+    return route.fulfill({ json: {} });
+  });
+
+  await page.goto("/resources?action=message");
+  await page.getByLabel("消息原文").fill(shares.join("\n"));
+  await page.getByRole("checkbox", { name: /比对 补集测试剧/ }).check();
+  await page.getByRole("button", { name: "看看能补什么" }).click();
+  const mismatch = page.getByRole("checkbox", { name: /用 磁力/ });
+  await expect(mismatch).not.toBeChecked();
+  await page.getByRole("checkbox", { name: /用 115 分享 skip/ }).uncheck();
+  await page.getByRole("button", { name: "确认", exact: true }).click();
+  await expect(page.getByRole("button", { name: "补集测试剧 · 扫描 2" })).toBeVisible();
+  await page.getByRole("button", { name: "补集测试剧 · 扫描 2" }).click();
+  await expect(page).toHaveURL(/scan=job%3Asecond/);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "补集测试剧 · 扫描 2" })).toHaveAttribute("aria-pressed", "true");
+  expect(selections).toEqual(shares.map(url => ({ url, subscriptionId: "sub-1", taskIds: [] })));
+});

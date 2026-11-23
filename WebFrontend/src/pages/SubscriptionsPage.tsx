@@ -1,10 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { Archive } from "lucide-react";
-import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { PosterImage } from "../components/PosterImage";
 import { usePosterListReturn } from "../components/posterReturn";
-import { DetailBackLink, Empty, ErrorState, FilterBar, Loading, PageHeader, SegmentedFilter, Status } from "../components/UI";
+import { Empty, ErrorState, FilterBar, Loading, PageHeader, SegmentedFilter, Status } from "../components/UI";
 import { useFilters } from "../hooks";
 import type { SubscriptionListItem } from "../types";
 import { subscriptionStatusLabels } from "../uiLabels";
@@ -80,10 +79,15 @@ export function SubscriptionsPage() {
 
   const activeParams = new URLSearchParams(params);
   activeParams.delete("status");
+  const archivedParams = new URLSearchParams(activeParams);
+  archivedParams.set("status", "archived");
 
   return (
     <>
-      {archived && <DetailBackLink to={listUrl("/subscriptions", activeParams)}>返回订阅</DetailBackLink>}
+      <nav className="module-section-nav" aria-label="订阅分区">
+        <Link to={archived ? listUrl("/subscriptions", activeParams) : listUrl("/subscriptions", params)} aria-current={!archived ? "page" : undefined}>订阅列表</Link>
+        <Link to={listUrl("/subscriptions", archivedParams)} aria-current={archived ? "page" : undefined}>{subscriptionStatusLabels.archived}</Link>
+      </nav>
       <PageHeader
         title={archived ? subscriptionStatusLabels.archived : "订阅"}
         actions={archived ? [] : [{
@@ -91,12 +95,6 @@ export function SubscriptionsPage() {
           label: "添加订阅",
           primary: true,
           onSelect: () => navigate(addSubscriptionUrl(params)),
-        }, {
-          key: "view-archive",
-          label: subscriptionStatusLabels.archived,
-          icon: <Archive size={16} />,
-          overflow: true,
-          onSelect: () => update("status", "archived"),
         }]}
       />
       <FilterBar
@@ -142,9 +140,9 @@ export function SubscriptionsPage() {
           ) : archived ? (
             <Empty>{keyword ? "没有匹配的订阅" : "暂无归档订阅"}</Empty>
           ) : keyword ? (
-            <Empty hint="查找新内容请用「添加订阅」。">没有匹配的订阅</Empty>
+            <Empty>没有匹配的订阅</Empty>
           ) : (
-            <Empty hint="添加订阅后自动检索和入库。">
+            <Empty>
               {filters.status ? "此分类暂无订阅" : "暂无订阅"}
             </Empty>
           )}

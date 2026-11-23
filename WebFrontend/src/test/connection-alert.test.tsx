@@ -16,7 +16,7 @@ function LocationText() {
 }
 
 function renderAlert(drive: Record<string, unknown>) {
-  vi.stubGlobal("fetch", vi.fn(async () => response({ connections: { drives: [drive] } })));
+  vi.stubGlobal("fetch", vi.fn(async () => response({ pan115: [drive] })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>

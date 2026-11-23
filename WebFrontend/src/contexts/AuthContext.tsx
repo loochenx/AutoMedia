@@ -1,4 +1,5 @@
 import { Eye, EyeOff } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   type FormEvent,
@@ -9,7 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { api, ApiError, configureApi, post } from "../api";
+import { api, ApiError, configureApi, post, timedApi } from "../api";
 import { readSavedRun, readUpdateIntent, saveUpdateIntent, runHeading, updateCacheKey } from "../pages/systemUpdateModel";
 import { writeStored } from "../storage";
 
@@ -24,6 +25,7 @@ interface AuthState {
 const AuthContext = createContext<AuthState | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const client = useQueryClient();
   const [loading, setLoading] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
@@ -32,9 +34,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     configureApi({ csrf: null });
     setAuthenticated(false);
     setReconnecting(false);
+    client.clear();
     writeStored(updateCacheKey, "");
     saveUpdateIntent(null);
-  }, []);
+  }, [client]);
 
   useEffect(() => {
     configureApi({ onUnauthorized: signedOut });
@@ -75,19 +78,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       authenticated: boolean;
       csrfToken: string;
     }>("/api/v1/auth/login", { password });
+    client.clear();
     configureApi({ csrf: session.csrfToken });
     setAuthenticated(true);
   };
 
   const logout = async () => {
     try {
-      await post("/api/v1/auth/logout");
-    } catch {
-      // Clearing a local HttpOnly session view is still the safe outcome when
-      // the server is temporarily unreachable.
-    } finally {
-      signedOut();
+      await timedApi("/api/v1/auth/logout", { method: "POST" });
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 401)) {
+        throw new Error("退出结果未确认，请重试。", { cause: error });
+      }
     }
+    signedOut();
   };
 
   return (
