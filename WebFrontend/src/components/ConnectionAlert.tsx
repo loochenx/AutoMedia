@@ -3,22 +3,9 @@ import { AlertTriangle } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 
-type DriveState = {
-  kind?: string;
-  credentialConfigured?: boolean;
-  cookieConfigured?: boolean;
-  credentialValid?: boolean | null;
-  circuitState?: string | null;
-  circuitUntil?: string | null;
-  circuitRetryAfter?: number | null;
-};
+import type { components } from "../generated/api";
 
-type Dashboard = {
-  connections?: {
-    drives?: DriveState[];
-    pan115?: DriveState[];
-  };
-};
+type DriveState = components["schemas"]["Pan115Connection"];
 
 function remainingMinutes(drive: DriveState): number | null {
   if (drive.circuitUntil) {
@@ -27,30 +14,20 @@ function remainingMinutes(drive: DriveState): number | null {
       return Math.max(1, Math.ceil(remaining / 60_000));
     }
   }
-  if (typeof drive.circuitRetryAfter === "number" && drive.circuitRetryAfter > 0) {
-    return Math.max(1, Math.ceil(drive.circuitRetryAfter / 60));
-  }
   return null;
 }
 
 export function ConnectionAlert() {
   const navigate = useNavigate();
-  const dashboard = useQuery({
-    queryKey: ["dashboard"],
-    queryFn: () => api<Dashboard>("/api/v1/dashboard"),
+  const status = useQuery({
+    queryKey: ["connection-status"],
+    queryFn: ({ signal }) => api<components["schemas"]["ConnectionStatus"]>("/api/v1/system/connections", { signal }),
     staleTime: 10_000,
-    refetchInterval: () => (document.hidden ? false : 15_000),
+    refetchInterval: () => document.hidden ? false : 15_000,
     refetchOnWindowFocus: true,
   });
 
-  if (dashboard.isLoading || dashboard.error) return null;
-  const connections = dashboard.data?.connections || {};
-  const drives = Array.isArray(connections.drives)
-    ? connections.drives
-    : Array.isArray(connections.pan115)
-      ? connections.pan115
-      : [];
-  const pan115Drives = drives.filter((drive) => !drive.kind || drive.kind === "pan115");
+  const pan115Drives = status.data?.pan115 ?? [];
   if (!pan115Drives.length) return null;
 
   const invalid = pan115Drives.find((drive) => drive.credentialValid === false);
@@ -58,7 +35,7 @@ export function ConnectionAlert() {
     (drive) => drive.circuitState && drive.circuitState !== "closed",
   );
   const missing = pan115Drives.find(
-    (drive) => !(drive.credentialConfigured ?? drive.cookieConfigured),
+    (drive) => !drive.credentialConfigured,
   );
 
   let message: string;

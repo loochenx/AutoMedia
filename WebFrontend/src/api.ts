@@ -57,8 +57,9 @@ export async function api<T>(
         : `请求失败（${response.status}）`,
     );
   }
+  if (requestSession && requestSession !== csrfToken) throw new Error("会话已变更");
   if (
-    payload &&
+    requestSession === csrfToken && payload &&
     typeof payload === "object" &&
     typeof payload.jobId === "string"
   ) {
@@ -76,6 +77,21 @@ export const post = <T>(path: string, body?: unknown) =>
 export const patch = <T>(path: string, body: unknown) =>
   api<T>(path, { method: "PATCH", body: JSON.stringify(body) });
 
+export async function timedApi<T>(path: string, init: RequestInit = {}, timeoutMs = 8000): Promise<T> {
+  const controller = new AbortController();
+  const parent = init.signal;
+  const abort = () => controller.abort();
+  parent?.addEventListener("abort", abort, { once: true });
+  if (parent?.aborted) abort();
+  const timeout = setTimeout(abort, timeoutMs);
+  try {
+    return await api<T>(path, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
+    parent?.removeEventListener("abort", abort);
+  }
+}
+
 export function safeExternalUrl(value?: string | null): string | null {
   if (!value) return null;
   try {
@@ -87,17 +103,27 @@ export function safeExternalUrl(value?: string | null): string | null {
 }
 
 export async function copyText(value: string): Promise<void> {
+  if (!value) throw new Error("没有可复制的链接");
   if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(value);
-    return;
+    try {
+      await navigator.clipboard.writeText(value);
+      return;
+    } catch { /* A browser may offer the API but deny clipboard access. */ }
   }
+  const previous = document.activeElement;
   const input = document.createElement("textarea");
   input.value = value;
   input.setAttribute("readonly", "");
   input.style.position = "fixed";
   input.style.opacity = "0";
-  document.body.append(input);
-  input.select();
-  document.execCommand("copy");
-  input.remove();
+  (previous?.closest("dialog[open]") || document.body).append(input);
+  try {
+    input.select();
+    if (document.execCommand("copy")) return;
+  } catch { /* Some browsers do not support the fallback. */ }
+  finally {
+    input.remove();
+    if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
+  }
+  throw new Error("复制失败，请手动复制链接");
 }

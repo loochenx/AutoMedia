@@ -1,8 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, post } from "../api";
-import { ActionNotice, ErrorState, Loading, PageHeader } from "../components/UI";
+import { ActionNotice, ErrorState, Loading, PageHeader, useConfirm } from "../components/UI";
 import { useUnsavedChanges } from "../contexts/NavigationContext";
 import { useActionFeedback } from "../hooks";
 
@@ -31,7 +31,41 @@ const statuses: Record<string, string> = {
   discovered: "待扫描", auto_ready: "待自动入库", all: "全部",
 };
 const filters = ["attention", "imported", "needs_identification", "recycle", "unsupported", "failed", "all"];
-const numberOrUndefined = (value: string) => value.trim() && Number.isInteger(Number(value)) ? Number(value) : undefined;
+function hasLiveWork(summary?: Summary) {
+  return ["queued", "running", "waiting_retry"].includes(summary?.state || "") || (summary?.counts?.queued ?? 0) > 0;
+}
+
+function optionalInteger(value: string, label: string, min: number, max: number) {
+  if (!value.trim()) return undefined;
+  const number = Number(value);
+  if (!Number.isSafeInteger(number) || number < min || number > max) throw new Error(`${label}须填写 ${min} 到 ${max} 之间的整数`);
+  return number;
+}
+
+type GroupDraft = {
+  candidate: string;
+  tmdbId: string;
+  kind: string;
+  category: string;
+  season: string;
+  offset: string;
+  overrides: Record<string, { skip?: boolean; season?: string; episode?: string }>;
+};
+
+function initialDraft(group: Detail): GroupDraft {
+  const selected = group.selection;
+  const first = group.candidates[0];
+  const kind = selected?.kind || first?.kind || "tv";
+  return {
+    candidate: !selected && first ? `${first.kind}:${first.id}` : "",
+    tmdbId: selected ? String(selected.tmdbId) : first ? String(first.id) : "",
+    kind,
+    category: selected?.category || (kind === "movie" ? "电影" : "剧集"),
+    season: "",
+    offset: "",
+    overrides: {},
+  };
+}
 
 function previousPreviewId(): string {
   try { return window.localStorage.getItem("mediaauto.manual-temp-preview") || ""; }
@@ -44,38 +78,76 @@ export function TempImportPage() {
   const tempDir = settings.data?.tempDir?.trim() || "";
   const manualPath = tempDir ? `${tempDir.replace(/\/+$/, "")}/人工入库` : "";
   const action = useActionFeedback();
-  const [runId, setRunId] = useState<string | null>(null);
+  const confirmation = useConfirm();
+  const [startedRunId, setStartedRunId] = useState<string | null>(null);
   const [filter, setFilter] = useState("attention");
   const [offset, setOffset] = useState(0);
   const [openGroup, setOpenGroup] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState(new Map<string, GroupDraft>());
+  useUnsavedChanges(drafts.size > 0);
   const [previousId] = useState(previousPreviewId);
-  const summary = useQuery({ queryKey: ["temp-import-latest"],
-    queryFn: () => api<Summary>("/api/v1/temp-import/runs/latest"), refetchInterval: 3000 });
-  useEffect(() => { if (summary.data?.runId) setRunId(summary.data.runId); }, [summary.data?.runId]);
-  const active = useQuery({ queryKey: ["temp-import-run", runId],
-    queryFn: () => api<Summary>(`/api/v1/temp-import/runs/${runId}`), enabled: !!runId,
-    refetchInterval: 3000 });
-  const current = active.data || summary.data;
-  const groups = useQuery({ queryKey: ["temp-import-groups", runId, filter, offset],
-    queryFn: () => api<Page>(`/api/v1/temp-import/runs/${runId}/groups?status=${filter}&offset=${offset}&limit=30`),
-    enabled: !!runId, refetchInterval: 3000 });
-  const refresh = async () => {
+  const summary = useQuery({
+    queryKey: ["temp-import-latest"],
+    queryFn: ({ signal }) => api<Summary>("/api/v1/temp-import/runs/latest", { signal }),
+    refetchOnWindowFocus: !drafts.size && !startedRunId,
+  });
+  const runId = startedRunId ?? summary.data?.runId;
+  const active = useQuery({
+    queryKey: ["temp-import-run", runId],
+    queryFn: ({ signal }) => api<Summary>(`/api/v1/temp-import/runs/${runId}`, { signal }),
+    enabled: !!runId,
+    initialData: () => summary.data?.runId === runId ? summary.data : undefined,
+    initialDataUpdatedAt: summary.dataUpdatedAt,
+    refetchInterval: query => hasLiveWork(query.state.data) ? 3000 : false,
+  });
+  const current = active.data;
+  const live = hasLiveWork(current);
+  // A fresh groups request on the live → settled transition includes the final writes.
+  const groups = useQuery({
+    queryKey: ["temp-import-groups", runId, filter, offset, live],
+    queryFn: ({ signal }) => api<Page>(`/api/v1/temp-import/runs/${runId}/groups?status=${filter}&offset=${offset}&limit=30`, { signal }),
+    enabled: !!runId,
+    staleTime: 0,
+    refetchInterval: live ? 3000 : false,
+  });
+  const updateDraft = (key: string, next: GroupDraft | undefined, saved?: GroupDraft) => setDrafts(current => {
+    if (saved && current.get(key) !== saved) return current;
+    const updated = new Map(current);
+    if (next) updated.set(key, next);
+    else updated.delete(key);
+    return updated;
+  });
+  const refresh = async (groupId: string) => {
     await Promise.all([
-      client.invalidateQueries({ queryKey: ["temp-import-latest"] }),
-      client.invalidateQueries({ queryKey: ["temp-import-run"] }),
-      client.invalidateQueries({ queryKey: ["temp-import-groups"] }),
-      client.invalidateQueries({ queryKey: ["temp-import-group"] }),
+      client.invalidateQueries({ queryKey: ["temp-import-run", runId], exact: true }),
+      client.invalidateQueries({ queryKey: ["temp-import-groups", runId] }),
+      client.invalidateQueries({ queryKey: ["temp-import-group", runId, groupId], exact: true }),
     ]);
   };
   const start = () => void action.run(async () => {
     const result = await post<{ jobId: string }>("/api/v1/temp-import/runs");
-    setRunId(result.jobId); setOffset(0); setFilter("attention");
-    await refresh();
+    client.setQueryData<Summary>(["temp-import-run", result.jobId], previous => previous ?? { runId: result.jobId, state: "queued" });
+    setStartedRunId(result.jobId);
+    setOpenGroup(null);
+    setDrafts(new Map());
+    setOffset(0);
+    setFilter("attention");
+    await client.invalidateQueries({ queryKey: ["temp-import-run", result.jobId], exact: true });
     return result;
   }, "已开始整理");
+  const requestStart = () => {
+    if (!drafts.size) return start();
+    confirmation.ask({
+      title: "开始新扫描",
+      message: "开始新扫描后将丢弃当前分组的未保存修改。",
+      confirmLabel: "放弃修改并扫描",
+      onConfirm: start,
+    });
+  };
 
   return <>
     <PageHeader title="人工入库" />
+    {confirmation.element}
     <ActionNotice feedback={action.feedback} />
     <section className="panel temp-import-hero">
       <div>
@@ -87,9 +159,9 @@ export function TempImportPage() {
         </dl>
       </div>
       {!manualPath && !settings.isPending && <Link to="/config?tab=paths">配置临时目录</Link>}
-      <button className="primary" type="button" onClick={start} disabled={action.busy || !manualPath || !!settings.error || (!!current && ["queued", "running", "waiting_retry"].includes(current.state || ""))}>开始整理</button>
+      <button className="primary" type="button" onClick={requestStart} disabled={action.busy || !manualPath || !!settings.error || live}>开始整理</button>
     </section>
-    {summary.error && <ErrorState error={summary.error} />}
+    {(active.error || summary.error) && <ErrorState error={active.error || summary.error} />}
     {current?.runId && <>
       <section className="panel">
         <strong>{current.state === "succeeded" ? "扫描完成" : current.state === "failed" ? "扫描失败" : "扫描处理中"}</strong>
@@ -110,7 +182,10 @@ export function TempImportPage() {
               <div><strong>{group.folder}</strong><p className="muted">{statuses[group.status] || group.status} · {group.fileCount} 个视频{group.reason ? ` · ${group.reason}` : ""}</p></div>
               <button type="button" onClick={() => setOpenGroup(openGroup === group.groupId ? null : group.groupId)}>{openGroup === group.groupId ? "收起" : "查看"}</button>
             </div>
-            {openGroup === group.groupId && <GroupEditor runId={runId!} groupId={group.groupId} onChanged={refresh} />}
+            {openGroup === group.groupId && <GroupEditor key={`${runId}:${group.groupId}`} runId={runId!} groupId={group.groupId}
+              savedDraft={drafts.get(`${runId}:${group.groupId}`)}
+              onDraftChange={(next, saved) => updateDraft(`${runId}:${group.groupId}`, next, saved)}
+              onChanged={() => refresh(group.groupId)} />}
           </article>)}
           {!!groups.data?.total && <div className="temp-import-pages">
             <button type="button" disabled={!offset} onClick={() => setOffset(Math.max(0, offset - 30))}>上一页</button>
@@ -154,84 +229,71 @@ export function TempImportHistoryPage() {
   </>;
 }
 
-function GroupEditor({ runId, groupId, onChanged }: { runId: string; groupId: string; onChanged: () => Promise<void> }) {
+function GroupEditor({ runId, groupId, savedDraft, onDraftChange, onChanged }: {
+  runId: string;
+  groupId: string;
+  savedDraft?: GroupDraft;
+  onDraftChange: (draft?: GroupDraft, saved?: GroupDraft) => void;
+  onChanged: () => Promise<void>;
+}) {
   const action = useActionFeedback();
-  const [candidate, setCandidate] = useState("");
-  const [tmdbId, setTmdbId] = useState("");
-  const [kind, setKind] = useState("tv");
-  const [category, setCategory] = useState("剧集");
-  const [season, setSeason] = useState("");
-  const [offset, setOffset] = useState("");
-  const [overrides, setOverrides] = useState<Record<string, { skip?: boolean; season?: number; episode?: number }>>({});
   const [conflict, setConflict] = useState<{ token: string; detail: Conflict } | null>(null);
-  const [baseline, setBaseline] = useState<string | null>(null);
-  const initialized = useRef("");
-  const detail = useQuery({ queryKey: ["temp-import-group", runId, groupId],
-    queryFn: () => api<Detail>(`/api/v1/temp-import/runs/${runId}/groups/${groupId}`) });
+  useUnsavedChanges(conflict !== null);
+  const detail = useQuery({
+    queryKey: ["temp-import-group", runId, groupId],
+    queryFn: ({ signal }) => api<Detail>(`/api/v1/temp-import/runs/${runId}/groups/${groupId}`, { signal }),
+  });
+  if (detail.isLoading) return <Loading />;
+  if (detail.error) return <ErrorState error={detail.error} />;
   const group = detail.data;
-  const draftKey = JSON.stringify({ candidate, tmdbId, kind, category, season, offset, overrides });
-  const { markSaved } = useUnsavedChanges(
-    baseline !== null && (draftKey !== baseline || conflict !== null),
-  );
-  useEffect(() => {
-    if (!group || initialized.current === `${runId}:${group.groupId}`) return;
-    initialized.current = `${runId}:${group.groupId}`;
-    const selected = group.selection;
-    let nextCandidate = "";
-    let nextTmdbId = "";
-    let nextKind = "tv";
-    let nextCategory = "剧集";
-    if (selected) {
-      nextTmdbId = String(selected.tmdbId);
-      nextKind = selected.kind;
-      nextCategory = selected.category;
-    }
-    else if (group.candidates[0]) {
-      const first = group.candidates[0];
-      nextCandidate = `${first.kind}:${first.id}`;
-      nextTmdbId = String(first.id);
-      nextKind = first.kind;
-      nextCategory = first.kind === "movie" ? "电影" : "剧集";
-    }
-    setCandidate(nextCandidate);
-    setTmdbId(nextTmdbId);
-    setKind(nextKind);
-    setCategory(nextCategory);
-    setSeason("");
-    setOffset("");
-    setOverrides({});
-    setBaseline(JSON.stringify({
-      candidate: nextCandidate, tmdbId: nextTmdbId, kind: nextKind,
-      category: nextCategory, season: "", offset: "", overrides: {},
-    }));
-  }, [group, runId]);
-  const choose = (value: string) => {
-    setCandidate(value); const [nextKind, id] = value.split(":");
-    if (id) { setKind(nextKind); setTmdbId(id); setCategory(nextKind === "movie" ? "电影" : "剧集"); }
+  if (!group) return null;
+
+  const initial = initialDraft(group);
+  const draft = savedDraft ?? initial;
+  const { candidate, tmdbId, kind, category, season, offset, overrides } = draft;
+  const edit = (changes: Partial<GroupDraft>) => {
+    const next = { ...draft, ...changes };
+    onDraftChange(JSON.stringify(next) === JSON.stringify(initial) ? undefined : next);
     setConflict(null);
   };
+  const choose = (value: string) => {
+    const [nextKind, id] = value.split(":");
+    edit(id ? { candidate: value, kind: nextKind, tmdbId: id, category: nextKind === "movie" ? "电影" : "剧集" } : { candidate: value });
+  };
+  const editFile = (fileId: string, changes: GroupDraft["overrides"][string]) => {
+    const next = { ...overrides, [fileId]: { ...overrides[fileId], ...changes } };
+    if (!next[fileId].skip && !next[fileId].season && !next[fileId].episode) delete next[fileId];
+    edit({ overrides: next });
+  };
   const submit = (confirmToken?: string) => void action.run(async () => {
-    const payload = { revision: group?.revision, tmdbId: Number(tmdbId), kind, category,
-      targetSeason: numberOrUndefined(season), episodeOffset: numberOrUndefined(offset),
-      overrides: Object.entries(overrides).map(([fileId, value]) => ({ fileId, ...value })), confirmToken };
+    const id = Number(tmdbId);
+    if (!Number.isSafeInteger(id) || id <= 0) throw new Error("请输入有效的 TMDB ID");
+    const payload = {
+      revision: group.revision, tmdbId: id, kind, category, confirmToken,
+      targetSeason: kind === "tv" ? optionalInteger(season, "目标季", 0, 99) : undefined,
+      episodeOffset: kind === "tv" ? optionalInteger(offset, "集号偏移", -9999, 9999) : undefined,
+      overrides: Object.entries(overrides).map(([fileId, value]) => ({
+        fileId, skip: value.skip,
+        season: kind === "tv" ? optionalInteger(value.season || "", "季号", 0, 99) : undefined,
+        episode: kind === "tv" ? optionalInteger(value.episode || "", "集号", 1, 9999) : undefined,
+      })),
+    };
     const result = await post<{ requiresConfirmation?: boolean; token?: string; conflict?: Conflict }>(
       `/api/v1/temp-import/runs/${runId}/groups/${groupId}/import`, payload);
-    if (result.requiresConfirmation && result.token && result.conflict) setConflict({ token: result.token, detail: result.conflict });
-    else {
-      markSaved();
-      setBaseline(draftKey);
+    if (result.requiresConfirmation && result.token && result.conflict) {
+      setConflict({ token: result.token, detail: result.conflict });
+    } else {
+      if (savedDraft) onDraftChange(undefined, savedDraft);
       setConflict(null);
       await onChanged();
     }
     return result;
-  }, conflict ? "已提交入库" : "已完成核对", { commitDraft: true });
+  }, result => result.requiresConfirmation ? "核对后确认入库" : "已提交入库");
   const retry = () => void action.run(async () => {
     const result = await post(`/api/v1/temp-import/runs/${runId}/groups/${groupId}/retry`);
-    await onChanged(); return result;
+    await onChanged();
+    return result;
   }, "已重新排队");
-  if (detail.isLoading) return <Loading />;
-  if (detail.error) return <ErrorState error={detail.error} />;
-  if (!group) return null;
   const retryExisting = group.status === "failed" && !!group.jobId;
   const editable = !["unsupported", "imported", "queued"].includes(group.status) && !retryExisting;
   return <div className="temp-import-detail">
@@ -239,17 +301,17 @@ function GroupEditor({ runId, groupId, onChanged }: { runId: string; groupId: st
     {group.reason && <p className="op-failed">{group.reason}</p>}
     {group.jobId && <p><Link to={`/jobs/${encodeURIComponent(group.jobId)}`}>查看关联入库作业</Link></p>}
     {editable && <div className="temp-import-fields">
-      <label>作品 <select value={candidate} onChange={event => choose(event.target.value)}>
+      <label>作品 <select disabled={action.busy} value={candidate} onChange={event => choose(event.target.value)}>
         <option value="">手动填写 TMDB ID</option>
         {group.candidates.map(item => <option value={`${item.kind}:${item.id}`} key={`${item.kind}:${item.id}`}>
           {item.title} {item.year || ""} · {item.kind === "movie" ? "电影" : "剧集"}</option>)}
       </select></label>
-      <label>TMDB ID <input inputMode="numeric" value={tmdbId} onChange={event => { setTmdbId(event.target.value); setConflict(null); }} /></label>
-      <label>类型 <select value={kind} onChange={event => { setKind(event.target.value); setConflict(null); }}><option value="tv">剧集</option><option value="movie">电影</option></select></label>
-      <label>分类 <select value={category} onChange={event => { setCategory(event.target.value); setConflict(null); }}>
+      <label>TMDB ID <input inputMode="numeric" disabled={action.busy} value={tmdbId} onChange={event => edit({ tmdbId: event.target.value })} /></label>
+      <label>类型 <select disabled={action.busy} value={kind} onChange={event => edit({ kind: event.target.value })}><option value="tv">剧集</option><option value="movie">电影</option></select></label>
+      <label>分类 <select disabled={action.busy} value={category} onChange={event => edit({ category: event.target.value })}>
         {(["电影", "剧集", "动漫", "综艺"] as const).map(item => <option key={item}>{item}</option>)}</select></label>
-      {kind === "tv" && <><label>目标季（可选）<input inputMode="numeric" value={season} onChange={event => { setSeason(event.target.value); setConflict(null); }} /></label>
-        <label>集号偏移（可选）<input inputMode="numeric" value={offset} onChange={event => { setOffset(event.target.value); setConflict(null); }} /></label></>}
+      {kind === "tv" && <><label>目标季（可选）<input inputMode="numeric" disabled={action.busy} value={season} onChange={event => edit({ season: event.target.value })} /></label>
+        <label>集号偏移（可选）<input inputMode="numeric" disabled={action.busy} value={offset} onChange={event => edit({ offset: event.target.value })} /></label></>}
     </div>}
     <div className="temp-import-files">{group.files.map(file => <div className="temp-import-file" key={file.fileId}>
       <strong>{file.source.name}</strong><p className="muted">{file.source.path}</p>
@@ -258,14 +320,14 @@ function GroupEditor({ runId, groupId, onChanged }: { runId: string; groupId: st
       {file.result?.actualPath && <p>已入库：{file.result.actualPath}{file.result.strmDone ? " · STRM 已生成" : ""}</p>}
       {file.recycle?.length > 0 && <p className="op-failed">进入回收站：{file.recycle.join("、")}</p>}
       {editable && <div className="temp-import-file-controls">
-        <label><input type="checkbox" checked={!!overrides[file.fileId]?.skip} onChange={event => {
-          setOverrides({ ...overrides, [file.fileId]: { ...overrides[file.fileId], skip: event.target.checked } }); setConflict(null);
-        }} /> 跳过</label>
-        {kind === "tv" && <><label>季 <input inputMode="numeric" placeholder={String(file.season || "")} onChange={event => {
-          setOverrides({ ...overrides, [file.fileId]: { ...overrides[file.fileId], season: numberOrUndefined(event.target.value) } }); setConflict(null);
-        }} /></label><label>集 <input inputMode="numeric" placeholder={String(file.episode || "")} onChange={event => {
-          setOverrides({ ...overrides, [file.fileId]: { ...overrides[file.fileId], episode: numberOrUndefined(event.target.value) } }); setConflict(null);
-        }} /></label></>}
+        <label><input type="checkbox" disabled={action.busy} checked={!!overrides[file.fileId]?.skip}
+          onChange={event => editFile(file.fileId, { skip: event.target.checked })} /> 跳过</label>
+        {kind === "tv" && <>
+          <label>季 <input inputMode="numeric" disabled={action.busy} placeholder={String(file.season ?? "")}
+            value={overrides[file.fileId]?.season || ""} onChange={event => editFile(file.fileId, { season: event.target.value })} /></label>
+          <label>集 <input inputMode="numeric" disabled={action.busy} placeholder={String(file.episode ?? "")}
+            value={overrides[file.fileId]?.episode || ""} onChange={event => editFile(file.fileId, { episode: event.target.value })} /></label>
+        </>}
       </div>}
     </div>)}</div>
     {conflict && <div className="temp-import-conflict" role="alert">

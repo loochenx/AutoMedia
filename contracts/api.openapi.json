@@ -291,6 +291,22 @@
         "title": "ConfirmTransferFile",
         "type": "object"
       },
+      "ConnectionStatus": {
+        "properties": {
+          "pan115": {
+            "items": {
+              "$ref": "#/components/schemas/Pan115Connection"
+            },
+            "title": "Pan115",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pan115"
+        ],
+        "title": "ConnectionStatus",
+        "type": "object"
+      },
       "EpisodeAlias": {
         "additionalProperties": true,
         "properties": {
@@ -2637,6 +2653,48 @@
           "fileId"
         ],
         "title": "PackSelection",
+        "type": "object"
+      },
+      "Pan115Connection": {
+        "properties": {
+          "circuitState": {
+            "title": "Circuitstate",
+            "type": "string"
+          },
+          "circuitUntil": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Circuituntil"
+          },
+          "credentialConfigured": {
+            "title": "Credentialconfigured",
+            "type": "boolean"
+          },
+          "credentialValid": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credentialvalid"
+          }
+        },
+        "required": [
+          "credentialConfigured",
+          "credentialValid",
+          "circuitState",
+          "circuitUntil"
+        ],
+        "title": "Pan115Connection",
         "type": "object"
       },
       "RegisterRequest": {
@@ -6497,6 +6555,22 @@
         "summary": "Versions"
       }
     },
+    "/api/v1/dashboard": {
+      "get": {
+        "operationId": "dashboard_api_v1_dashboard_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Dashboard"
+      }
+    },
     "/api/v1/jobs": {
       "get": {
         "operationId": "jobs_api_v1_jobs_get",
@@ -7835,6 +7909,24 @@
           }
         },
         "summary": "Map From Tmdb Sibling"
+      }
+    },
+    "/api/v1/system/connections": {
+      "get": {
+        "operationId": "connection_status_api_v1_system_connections_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Connection Status"
       }
     },
     "/api/v1/system/updates": {

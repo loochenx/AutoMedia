@@ -294,6 +294,8 @@ export function Drives() {
     await Promise.all([
       client.invalidateQueries({ queryKey: ["drives"] }),
       client.invalidateQueries({ queryKey: ["115-risk"] }),
+      client.invalidateQueries({ queryKey: ["connection-status"] }),
+      client.invalidateQueries({ queryKey: ["dashboard"] }),
     ]);
   };
   if (drives.isLoading) return <Loading />;
@@ -657,19 +659,20 @@ export function TelegramChannels() {
 function ChannelForm({ onDone }: { onDone: () => void }) {
   const action = useActionFeedback();
   const [raw, setRaw] = useState("");
-  const [previews, setPreviews] = useState<TelegramChannelPreview[]>([]);
+  const [parsed, setParsed] = useState<{ raw: string; channels: TelegramChannelPreview[] } | null>(null);
+  const previews = parsed?.raw === raw ? parsed.channels : [];
   const preview = (event: FormEvent) => {
     event.preventDefault();
     void action.run(async () => {
       const result = await post<TelegramChannelPreview[]>("/api/v1/telegram/channels/preview", { raw, trustScore: 50 });
-      setPreviews(result);
+      setParsed({ raw, channels: result });
       return result;
     }, "频道已解析");
   };
   return (
     <>
       <form className="stack-form" onSubmit={preview}>
-        <label>频道地址<textarea value={raw} onChange={(event) => { setRaw(event.target.value); setPreviews([]); }} placeholder="@channel、t.me 链接、-100 Channel ID 或私有邀请链接，一行一个" /></label>
+        <label>频道地址<textarea value={raw} onChange={(event) => { setRaw(event.target.value); setParsed(null); }} placeholder="@channel、t.me 链接、-100 Channel ID 或私有邀请链接，一行一个" /></label>
         <button disabled={action.busy || !raw.trim()}>解析频道</button>
       </form>
       {!!previews.length && (
@@ -684,7 +687,7 @@ function ChannelForm({ onDone }: { onDone: () => void }) {
             </article>
           ))}
           <button className="primary" disabled={action.busy || !previews.some((item) => item.canSave)} onClick={() => void action.run(async () => {
-            const result = await post("/api/v1/telegram/channels", { raw, trustScore: 50 });
+            const result = await post("/api/v1/telegram/channels", { raw: parsed?.raw, trustScore: 50 });
             onDone();
             return result;
           }, "频道已保存", { commitDraft: true })}>确认保存可用频道</button>

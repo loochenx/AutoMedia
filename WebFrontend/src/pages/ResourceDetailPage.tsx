@@ -125,7 +125,7 @@ export function ResourceDetailPage() {
         </nav>
         <ActionNotice feedback={action.feedback} />
         {activeTab === "info" && <ResourceInfo resource={resource} busy={action.busy} onCheck={() => run(false)} onPermanentCheck={() => run(true)} />}
-        {activeTab === "sources" && <ResourceSources origins={resource.origins} busy={action.busy} />}
+        {activeTab === "sources" && <ResourceSources origins={resource.origins} busy={action.busy} onCopy={url => void action.run(() => copyText(url), "已复制")} />}
         {activeTab === "classification" && (
           <ClassificationPanel
             resource={resource}
@@ -201,7 +201,7 @@ function ResourceInfo({ resource, busy, onCheck, onPermanentCheck }: { resource:
   );
 }
 
-function ResourceSources({ origins, busy }: { origins: ResourceOrigin[]; busy: boolean }) {
+function ResourceSources({ origins, busy, onCopy }: { origins: ResourceOrigin[]; busy: boolean; onCopy: (url: string) => void }) {
   return (
     <section className="resource-tab-panel resource-origin-list">
       {!origins.length ? <Empty>暂无来源</Empty> : origins.map((origin) => (
@@ -224,7 +224,7 @@ function ResourceSources({ origins, busy }: { origins: ResourceOrigin[]; busy: b
           </div>
           <Status value={origin.linkState || "unchecked"} label={linkStateLabel(origin.linkState)} />
           {safeExternalUrl(origin.sourceURL) && <a href={safeExternalUrl(origin.sourceURL)!} target="_blank" rel="noreferrer">原消息</a>}
-          <button disabled={busy} onClick={() => void copyText(origin.shareURL)}>复制链接</button>
+          <button disabled={busy} onClick={() => onCopy(origin.shareURL)}>复制链接</button>
         </article>
       ))}
     </section>
@@ -292,7 +292,7 @@ function parseEpisodes(value: string): number[] {
     if (!match) throw new Error("覆盖集数仅支持 1-12,15 这样的格式");
     const start = Number(match[1]);
     const end = Number(match[2] || match[1]);
-    if (start < 1 || end < start || end - start > 299) throw new Error("覆盖集数范围无效");
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start || end - start > 299) throw new Error("覆盖集数范围无效");
     for (let episode = start; episode <= end; episode += 1) result.add(episode);
     if (result.size > 300) throw new Error("单个资源最多确认 300 集");
   }

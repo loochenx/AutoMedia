@@ -5,7 +5,7 @@ import { api, post, safeExternalUrl } from "../api";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { stateLabel } from "../contexts/JobTrackerContext";
 import { useActionFeedback } from "../hooks";
-import { PipelineSteps, childTypeLabel, formatDuration, subscriptionUrl, taskSemantics, taskStateLabel } from "./jobParts";
+import { PipelineSteps, childTypeLabel, formatDuration, isFinishedJob, jobRetryLabel, requestJobRetry, subscriptionUrl, taskSemantics, taskStateLabel } from "./jobParts";
 import type { JobDetail } from "../types";
 import { dateTimeLabel, pipelineStageLabel, providerStateLabel, transferStateLabel } from "../uiLabels";
 
@@ -17,17 +17,18 @@ export function JobDetailPage() {
   const confirmation = useConfirm();
   const detail = useQuery({
     queryKey: ["job", jobId],
-    queryFn: () => api<JobDetail>(`/api/v1/jobs/${encodeURIComponent(jobId)}`),
+    queryFn: ({ signal }) => api<JobDetail>(`/api/v1/jobs/${encodeURIComponent(jobId)}`, { signal }),
     enabled: Boolean(jobId),
-    refetchInterval: () => document.hidden ? false : 3000,
+    refetchInterval: query => document.hidden || isFinishedJob(query.state.data?.state) ? false : 3000,
+    refetchOnWindowFocus: true,
   });
   const act = async (path: string) => {
     return action.run(async () => {
       const result = await post<Partial<Pick<JobDetail, "id">>>(path);
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["jobs"], refetchType: "all" }),
-        queryClient.invalidateQueries({ queryKey: ["job"], refetchType: "all" }),
-        queryClient.invalidateQueries({ queryKey: ["job-summary"], refetchType: "all" }),
+        queryClient.invalidateQueries({ queryKey: ["jobs"] }),
+        queryClient.invalidateQueries({ queryKey: ["job", jobId], exact: true }),
+        queryClient.invalidateQueries({ queryKey: ["job-summary"] }),
       ]);
       if (path.endsWith("/retry") && result.id && result.id !== job.id) {
         navigate(`/jobs/${encodeURIComponent(result.id)}`, { replace: true });
@@ -70,20 +71,8 @@ export function JobDetailPage() {
         {(job.canSelectCandidate || job.canRetry || job.canCancel || (job.module === "media" && job.subscriptionId)) && <div className="button-row job-next-actions" aria-label="下一步操作">
           {job.subscriptionId && job.canSelectCandidate && <button className="primary" onClick={() => navigate(subscriptionUrl(job, { candidates: true }))}>选源</button>}
           {job.canRetry && (
-            <button className="primary" disabled={action.busy} onClick={() => {
-              const retry = () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`);
-              if (!job.canResubmit) {
-                retry();
-                return;
-              }
-              confirmation.ask({
-                title: "重新提交转存",
-                message: "先核对原转存，确认无任务和文件后提交一次。",
-                confirmLabel: "重新提交",
-                danger: false,
-                onConfirm: retry,
-              });
-            }}><RefreshCw size={16} />{job.canResubmit ? "重新提交转存" : job.deliveryHeld ? "恢复交付" : "重试"}</button>
+            <button className="primary" disabled={action.busy} onClick={() => requestJobRetry(job, confirmation.ask,
+              () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`))}><RefreshCw size={16} />{jobRetryLabel(job)}</button>
           )}
           {job.canCancel && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}><Pause size={16} />安全取消</button>}
           {job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job))}>查看订阅</button>}

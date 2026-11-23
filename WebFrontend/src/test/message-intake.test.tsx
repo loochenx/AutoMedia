@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ResourcesPage } from "../pages/ResourcesPage";
+import { linkTail } from "../pages/messageIntake";
 
 function response(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -285,6 +286,7 @@ describe("批量补集", () => {
     renderPage();
     await toPreview();
 
+    fireEvent.click(await screen.findByLabelText("用 115 分享 swzboth 补 凡人修仙传"));
     expect(await screen.findByText("确认后立即收下 1 部电影；1 部先扫描目录再挑集"))
       .toBeInTheDocument();
     fireEvent.click(screen.getByLabelText("用 115 分享 swzboth 补 流浪地球2"));
@@ -294,16 +296,18 @@ describe("批量补集", () => {
     expect(screen.getByRole("button", { name: "确认" })).toBeDisabled();
   });
 
-  it("标题对不上只提示，仍然可以勾", async () => {
+  it("标题对不上的资源默认不勾选，人工确认后仍可选", async () => {
     stubFetch();
     renderPage();
     await toPreview();
 
     expect(await screen.findByText("标题对不上，确认一下别贴错了")).toBeInTheDocument();
-    // 提示归提示，它默认就是勾上的：作用域是你指定的，字符串比不过你。
-    const checkboxes = screen.getAllByLabelText(/^用 (115 分享|磁力) .+ 补 凡人修仙传$/);
-    expect(checkboxes).toHaveLength(2);
-    checkboxes.forEach((box) => expect(box).toBeChecked());
+    const share = screen.getByLabelText(/^用 115 分享 .+ 补 凡人修仙传$/);
+    const magnet = screen.getByLabelText(/^用 磁力 .+ 补 凡人修仙传$/);
+    expect(share).toBeChecked();
+    expect(magnet).not.toBeChecked();
+    fireEvent.click(magnet);
+    expect(magnet).toBeChecked();
   });
 
   it("对不上缺口的链接列出来，但没有可勾的东西", async () => {
@@ -337,6 +341,7 @@ describe("批量补集", () => {
     const calls = stubFetch();
     renderPage();
     await toPreview();
+    fireEvent.click(await screen.findByLabelText(/^用 磁力 .+ 补 凡人修仙传$/));
     fireEvent.click(await screen.findByRole("button", { name: "确认" }));
 
     await waitFor(() => {
@@ -376,9 +381,23 @@ describe("批量补集", () => {
     expect(await screen.findByLabelText("选中 S01E12")).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByTestId("address")).toHaveTextContent(
-        "/resources?action=message&works=sub-tv&sub=sub-tv&scan=job-1",
+        "/resources?action=message&batchScan=sub-tv%2Cjob-1&scan=job-1",
       );
     });
+  });
+
+  it("同一作品的两个扫描独立恢复，切换请求对应作业", async () => {
+    const calls = stubFetch();
+    renderPage("/resources?action=message&batchScan=sub-tv%2Cjob-1&batchScan=sub-tv%2Cjob-2&scan=job-1");
+    expect(await screen.findByLabelText("选中 S01E12")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "凡人修仙传 · 扫描 2" }));
+    await waitFor(() => expect(calls.some(item => item.url.endsWith("/pack/scan/job-2"))).toBe(true));
+    expect(screen.getByTestId("address")).toHaveTextContent("scan=job-2");
+    expect(calls.some(item => item.url.endsWith("/pack/scan"))).toBe(false);
+  });
+
+  it("电驴文件名解码失败时展示原串", () => {
+    expect(linkTail("ed2k://|file|电影%编码.mkv|1|hash|/")).toBe("电影%编码.mkv");
   });
 
   it("带 works 直接进来就在挑集，切换条列出这一批", async () => {

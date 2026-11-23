@@ -1,3 +1,4 @@
+import type { ConfirmRequest } from "../components/UI";
 import type { JobSummary } from "../types";
 import { pipelineStageLabel, stateLabel } from "../uiLabels";
 
@@ -33,6 +34,30 @@ export function subscriptionUrl(
   }
   const query = params.toString();
   return `/subscriptions/${encodeURIComponent(job.subscriptionId || "")}${query ? `?${query}` : ""}`;
+}
+
+type RetryableJob = Pick<JobSummary, "canResubmit" | "deliveryHeld">;
+
+export function jobRetryLabel(job: RetryableJob) {
+  return job.canResubmit ? "重新提交转存" : job.deliveryHeld ? "恢复交付" : "重试";
+}
+
+export function requestJobRetry(job: RetryableJob, ask: (request: ConfirmRequest) => void, retry: () => void) {
+  if (!job.canResubmit) {
+    retry();
+    return;
+  }
+  ask({
+    title: jobRetryLabel(job),
+    message: "先核对原转存，确认无任务和文件后提交一次。",
+    confirmLabel: "重新提交",
+    danger: false,
+    onConfirm: retry,
+  });
+}
+
+export function isFinishedJob(state: JobSummary["state"] | undefined) {
+  return state != null && ["succeeded", "completed", "adopted", "failed", "cancelled"].includes(state);
 }
 
 export function jobDetailUrl(jobId: string) {

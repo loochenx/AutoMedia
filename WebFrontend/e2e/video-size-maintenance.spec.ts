@@ -96,3 +96,47 @@ test("失败大小作业重试后打开新作业，旧报告保持失败", async
   await expect(page.getByRole("heading", { name: "新的大小核验" })).toBeVisible();
   await expect(page.getByText("旧大小证据不完整", { exact: true })).not.toBeVisible();
 });
+
+test("切换目录时迟到的保存回执不会更新新目录的策略", async ({ page }) => {
+  const roots = ["first", "second"].map(id => ({
+    id, path: `/${id}`, health: "healthy", inventoryState: "current", counts: {},
+    schedule: { enabled: false, intervalSeconds: 900 }, isFresh: true,
+  }));
+  const summary = (enabled: boolean) => ({
+    enabled, autoPublish: false, state: "valid", coverageCount: 1, strmCount: 1, pendingCount: 0,
+  });
+  let finish!: () => void;
+  const save = new Promise<void>(resolve => { finish = resolve; });
+  await page.route("**/api/v1/**", async route => {
+    const request = route.request();
+    const { pathname } = new URL(request.url());
+    if (pathname === "/api/v1/auth/session") return route.fulfill({ json: { authenticated: true, csrfToken: "test" } });
+    if (pathname.endsWith("/assets/overview")) return route.fulfill({
+      json: { configuredPath: "/first", roots, activeJobs: [], recentJobs: [], videoSizeMaintenanceAvailable: true },
+    });
+    if (pathname.endsWith("/video-size-maintenance")) {
+      if (request.method() === "PUT") await save;
+      return route.fulfill({ json: summary(pathname.includes("/first/")) });
+    }
+    if (pathname.endsWith("/scans")) return route.fulfill({ json: [] });
+    if (pathname.endsWith("/assets")) return route.fulfill({ json: { items: [], total: 0 } });
+    return route.fulfill({ json: {} });
+  });
+  try {
+    await page.goto("/library/assets");
+    const policy = page.getByRole("switch", { name: "启用自动维护", exact: true });
+    await expect(policy).toBeChecked();
+    const submitted = page.waitForRequest(request => request.method() === "PUT" && request.url().includes("/first/video-size-maintenance"));
+    await page.getByRole("button", { name: "保存维护策略" }).click();
+    await submitted;
+    await page.getByRole("combobox", { name: "选择媒体目录" }).selectOption("second");
+    await expect(policy).not.toBeChecked();
+    const received = page.waitForResponse(response => response.request().method() === "PUT" && response.url().includes("/first/video-size-maintenance"));
+    finish();
+    await received;
+    await expect(page.getByRole("button", { name: "保存维护策略" })).toBeEnabled();
+    await expect(policy).not.toBeChecked();
+  } finally {
+    finish();
+  }
+});

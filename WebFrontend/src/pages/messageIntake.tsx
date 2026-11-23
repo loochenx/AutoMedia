@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading } from "../components/UI";
-import { useActionFeedback } from "../hooks";
+import { markFormSaved, useActionFeedback } from "../hooks";
 import { linkKindLabel } from "../uiLabels";
 import { episodeCode, PackFillDialog, type Resumable } from "./packParts";
 
@@ -64,14 +64,12 @@ const key = (row: number, subscriptionId: string) => `${row}:${subscriptionId}`;
 export function linkTail(url: string): string {
   const share = /\/s\/([^?#/]+)/.exec(url);
   if (share) return share[1];
-  const ed2k = /^ed2k:\/\/\|file\|([^|]+)\|/i.exec(url);
-  if (ed2k) return decodeURIComponent(ed2k[1]);
-  const magnet = /[?&]dn=([^&]+)/i.exec(url);
-  if (magnet) {
+  const filename = /^ed2k:\/\/\|file\|([^|]+)\|/i.exec(url)?.[1] || /[?&]dn=([^&]+)/i.exec(url)?.[1];
+  if (filename) {
     try {
-      return decodeURIComponent(magnet[1]);
+      return decodeURIComponent(filename);
     } catch {
-      return magnet[1];
+      return filename;
     }
   }
   const hash = /btih:([A-Za-z0-9]+)/i.exec(url);
@@ -153,6 +151,7 @@ function ComposeScreen({
           id="message-text"
           rows={6}
           value={text}
+          disabled={busy}
           placeholder="把频道里那段消息整段贴进来，链接、访问码、集数说明都留着"
           onChange={(event) => setText(event.target.value)}
         />
@@ -185,6 +184,7 @@ function ComposeScreen({
               <span className="pack-pick">
                 <input
                   type="checkbox"
+                  disabled={busy}
                   checked={picked.has(item.id)}
                   aria-label={pickLabel(item)}
                   onChange={() => toggle(item.id)}
@@ -235,7 +235,7 @@ function PreviewScreen({
   checked: Record<string, boolean>;
   setChecked: (next: Record<string, boolean>) => void;
   onBack: () => void;
-  onCommit: () => void;
+  onCommit: (button: HTMLButtonElement) => void;
   busy: boolean;
 }) {
   if (!preview.rows.length) {
@@ -310,6 +310,7 @@ function PreviewScreen({
                     <input
                       type="checkbox"
                       checked={Boolean(checked[id])}
+                      disabled={busy}
                       aria-label={
                         `用 ${linkKindLabel(row.transferType)} ${linkTail(row.url)} 补 ${match.title}`
                       }
@@ -339,7 +340,7 @@ function PreviewScreen({
       <div className="pack-foot">
         <span className="pack-tally muted">{tally}</span>
         <button disabled={busy} onClick={onBack}>改一改再试</button>
-        <button className="primary" disabled={busy || !chosen.length} onClick={onCommit}>
+        <button className="primary" disabled={busy || !chosen.length} onClick={event => onCommit(event.currentTarget)}>
           确认
         </button>
       </div>
@@ -353,16 +354,74 @@ function workStatus(scan: Resumable | null): string {
   return `还剩 ${scan.remainingCount} 集`;
 }
 
-/**
- * 挑集：一次确认可能排出几个扫描作业，它们不会同时读完。所以这里不是一条队列，
- * 而是一排可切换的作品——谁先读完就先挑谁，挑完一部自动落到下一部。
- *
- * 核对表就是订阅详情页那张（`PackFillDialog` 的订阅号是 prop 不是路由参数），
- * 所以这一屏不用另造一张一样的表，人也不用离开资源检索页。
- *
- * 当前挑到哪一部写在地址里：`?works=` 是这一批，`?sub=` 是当前这部，`?scan=`
- * 仍归 `PackFillDialog` 自己管。刷新、后退都能接回来，不只是当前那一个。
- */
+type BatchScan = { subscriptionId: string; jobId: string };
+
+function encodeBatchScan(scan: BatchScan) {
+  return `${scan.subscriptionId},${scan.jobId}`;
+}
+
+function readBatchScans(params: URLSearchParams): BatchScan[] {
+  return [...new Set(params.getAll("batchScan"))].flatMap(entry => {
+    const [subscriptionId, jobId, extra] = entry.split(",");
+    return subscriptionId && jobId && !extra ? [{ subscriptionId, jobId }] : [];
+  });
+}
+
+function BatchPickScreen({ batch, attachedTaskCount, onClose, onDone }: {
+  batch: BatchScan[];
+  attachedTaskCount: number;
+  onClose: () => void;
+  onDone: () => Promise<void>;
+}) {
+  const [params, setParams] = useSearchParams();
+  const current = batch.find(item => item.jobId === params.get("scan")) ?? batch[0];
+  const subscriptions = useQuery({
+    queryKey: ["subscriptions", "message-intake"],
+    queryFn: () => api<PickableSubscription[]>("/api/v1/subscriptions"),
+  });
+  const titleOf = (id: string) => subscriptions.data?.find(item => item.id === id)?.title || id;
+
+  const select = (jobId: string) => setParams(current => {
+    const next = new URLSearchParams(current);
+    next.set("scan", jobId);
+    return next;
+  }, { replace: true });
+
+  const advance = () => {
+    const remaining = batch.filter(item => item.jobId !== current.jobId);
+    if (!remaining.length) {
+      onClose();
+      return;
+    }
+    setParams(value => {
+      const next = new URLSearchParams(value);
+      next.delete("batchScan");
+      remaining.forEach(item => next.append("batchScan", encodeBatchScan(item)));
+      next.set("scan", remaining[0].jobId);
+      return next;
+    }, { replace: true });
+  };
+
+  return <section className="pack-panel">
+    {attachedTaskCount > 0 && <p className="muted">{attachedTaskCount} 集已排入 115 离线下载，进度在任务中心。</p>}
+    {batch.length > 1 && <div className="work-tabs">
+      {batch.map((item, index) => {
+        const title = titleOf(item.subscriptionId);
+        const sameTitle = batch.filter(other => titleOf(other.subscriptionId) === title).length > 1;
+        const active = current.jobId === item.jobId;
+        return <button key={item.jobId} type="button" className={active ? "is-current" : undefined}
+          aria-pressed={active} onClick={() => { if (!active) select(item.jobId); }}>
+          {sameTitle ? `${title} · 扫描 ${index + 1}` : title}
+        </button>;
+      })}
+    </div>}
+    <PackFillDialog key={current.jobId} subscriptionId={current.subscriptionId} scanId={current.jobId}
+      onClose={advance} onDone={onDone}
+      onRestart={{ label: batch.length > 1 ? "挑下一条" : "知道了", run: advance }} />
+  </section>;
+}
+
+// Older bookmarks identify subscriptions and resolve their most recent scan.
 function PickScreen({
   works,
   attachedTaskCount,
@@ -517,6 +576,7 @@ export function MessageIntakeDialog({
   // 这一批要挑的几部写在地址里，所以刷新、后退、甚至直接贴地址进来都还在挑集
   // 那一屏——扫描作业花掉的是账号的 115 速率预算，丢了就得重来一遍。
   const works = (params.get("works") || "").split(",").filter(Boolean);
+  const batch = readBatchScans(params);
 
   const toggle = (id: string) => setPicked((current) => {
     const next = new Set(current);
@@ -534,13 +594,13 @@ export function MessageIntakeDialog({
     // 对得上的默认勾上：预览的意义是让人否掉不该做的，而不是把每一条再点一遍。
     setChecked(Object.fromEntries(
       data.rows.flatMap((row, index) => row.matches.map(
-        (match) => [key(index, match.subscriptionId), true],
+        (match) => [key(index, match.subscriptionId), match.titleAgrees === true],
       )),
     ));
     return data;
   });
 
-  const runCommit = () => void action.run(async () => {
+  const runCommit = (button: HTMLButtonElement) => void action.run(async () => {
     const selections = (preview?.rows || []).flatMap((row, index) => row.matches
       .filter((match) => checked[key(index, match.subscriptionId)])
       .map((match) => ({
@@ -551,23 +611,28 @@ export function MessageIntakeDialog({
           : match.fills.map((fill) => fill.taskId),
       })));
     const data = await post<CommitResult>("/api/v1/message/commit", { text, selections });
-    // 同一部订阅可能收到两条分享、排出两个作业；切换条上它只该出现一次。
-    const scanned = [...new Set(data.scanJobs.map((job) => job.subscriptionId))];
-    if (scanned.length) {
-      setParams((current) => {
-        const value = new URLSearchParams(current);
-        value.set("works", scanned.join(","));
-        return value;
-      }, { replace: true });
+    if (button.isConnected) {
+      markFormSaved(button);
+      if (data.scanJobs.length) {
+        setParams(current => {
+          const next = new URLSearchParams(current);
+          for (const name of ["works", "sub", "scan", "batchScan"]) next.delete(name);
+          data.scanJobs.forEach(job => next.append("batchScan", encodeBatchScan(job)));
+          next.set("scan", data.scanJobs[0].jobId);
+          return next;
+        }, { replace: true });
+      }
+      setResult(data);
     }
-    setResult(data);
     await onDone();
     return data;
   });
 
   return (
     <>
-      {result || works.length ? (
+      {batch.length ? (
+        <BatchPickScreen batch={batch} attachedTaskCount={result?.attachedTaskCount || 0} onClose={onClose} onDone={onDone} />
+      ) : result || works.length ? (
         <PickScreen
           works={works}
           attachedTaskCount={result?.attachedTaskCount || 0}

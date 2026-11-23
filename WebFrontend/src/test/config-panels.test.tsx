@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,7 +16,7 @@ function response(payload: unknown) {
 function renderPanel(panel: ReactNode, routes: Record<string, unknown>) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const path = String(input).split("?")[0];
-    return response(path in routes ? routes[path] : {});
+    return response(path in routes ? await routes[path] : {});
   }));
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -64,6 +64,23 @@ describe("Telegram 频道面板", () => {
     const dialog = screen.getByRole("dialog", { name: "添加频道" });
     expect(dialog).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "解析频道" })).toBeDisabled();
+  });
+
+  it("解析期间改地址，旧预览到达后仍不能保存新地址", async () => {
+    let resolvePreview!: (value: unknown) => void;
+    const preview = new Promise(resolve => { resolvePreview = resolve; });
+    renderPanel(<TelegramChannels />, { ...authorized, "/api/v1/telegram/channels/preview": preview });
+    await screen.findByText("资源频道");
+    fireEvent.click(screen.getByRole("button", { name: "添加频道" }));
+    const input = screen.getByLabelText("频道地址");
+    fireEvent.change(input, { target: { value: "@first" } });
+    const parse = screen.getByRole("button", { name: "解析频道" });
+    fireEvent.click(parse);
+    fireEvent.change(input, { target: { value: "@second" } });
+    resolvePreview([{ title: "第一频道", canSave: true, status: "available" }]);
+    await waitFor(() => expect(parse).toBeEnabled());
+    expect(screen.queryByText("第一频道")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "确认保存可用频道" })).not.toBeInTheDocument();
   });
 
   it("移除收进更多菜单，索引与访问码只留统计不留触发", async () => {

@@ -8,9 +8,9 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api, configureApi, post } from "../api";
-import { ActionNotice } from "../components/UI";
+import { ActionNotice, useConfirm } from "../components/UI";
 import type { AsyncJobResponse, JobSummary } from "../types";
-import { subscriptionUrl, taskSemanticsSummary, taskStateLabel } from "../pages/jobParts";
+import { jobRetryLabel, requestJobRetry, subscriptionUrl, taskSemanticsSummary, taskStateLabel } from "../pages/jobParts";
 import { pipelineStageLabel, stateLabel as localizedStateLabel } from "../uiLabels";
 import { useAuth } from "./AuthContext";
 import { useActionFeedback } from "../hooks";
@@ -70,6 +70,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
   const previousStates = useRef(new Map<string, string>());
   const completionTimers = useRef(new Map<string, number>());
   const action = useActionFeedback();
+  const confirmation = useConfirm();
 
   const track = (job: AsyncJobResponse) => {
     const id = /^(job|media|resource|telegram):/.test(job.jobId)
@@ -225,13 +226,15 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const retryJob = sorted[0];
   return (
     <>
       {children}
+      {authenticated && confirmation.element}
       {/* 浮窗只跟这台浏览器上刚刚亲手触发的那几个作业，任务中心才是全部——
           它过去就叫「任务」，和侧栏的「任务中心」重名，于是「N 待处理」到底
           在数谁，谁也说不准。名字说清范围，底下那个按钮说清去哪看全部。 */}
-      {authenticated && sorted.length > 0 && !/^\/(jobs|config|subscriptions\/tmdb|maintenance\/temp-import)(\/|$)/.test(location.pathname) && (
+      {authenticated && sorted.length > 0 && !/^\/(jobs|config|subscriptions\/tmdb|library\/import)(\/|$)/.test(location.pathname) && (
         <aside className={`job-float ${collapsed ? "collapsed" : ""}`} aria-label="我触发的任务">
           <button
             className="job-float-head"
@@ -278,17 +281,13 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
               {sorted.length > 3 && <p className="muted">+{sorted.length - 3}</p>}
               <div className="job-float-actions">
                 <button onClick={() => navigate("/jobs")}>任务中心</button>
-                {sorted[0]?.canRetry && (
+                {retryJob?.canRetry && (
                   <button
                     disabled={action.busy}
-                    onClick={() =>
-                      void action.run(
-                        () => post(`/api/v1/jobs/${sorted[0].id}/retry`),
-                        "已重试",
-                      )
-                    }
+                    onClick={() => requestJobRetry(retryJob, confirmation.ask, () =>
+                      void action.run(() => post(`/api/v1/jobs/${encodeURIComponent(retryJob.id)}/retry`), "已重试"))}
                   >
-                    重试
+                    {jobRetryLabel(retryJob)}
                   </button>
                 )}
               </div>

@@ -2,11 +2,13 @@ import { Clapperboard, Library, ListTodo, LogOut, PanelLeftClose, PanelLeftOpen,
 import { type ReactNode, useRef, useState } from "react";
 import { Link, matchPath, useLocation } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
+import { useActionFeedback } from "../hooks";
 import { ConnectionAlert } from "./ConnectionAlert";
 import { useFormDrafts } from "./useFormDrafts";
 import { GlobalProgress } from "./GlobalProgress";
 import { NotificationBell, NotificationPanel } from "./NotificationBell";
 import { isSystemPath } from "./ModuleSections";
+import { ActionNotice } from "./UI";
 
 const mainItems = [
   { to: "/library", label: "媒体库", icon: Library },
@@ -30,6 +32,8 @@ function NavigationLinks() {
 
 export function AppShell({ children }: { children: ReactNode }) {
   const { logout } = useAuth();
+  const sessionAction = useActionFeedback();
+  const signOut = () => void sessionAction.run(logout);
   const main = useRef<HTMLElement | null>(null);
   useFormDrafts(main);
   const location = useLocation();
@@ -48,13 +52,14 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="nav-group"><NavigationLinks /></div>
       </nav>
       <button className="sidebar-toggle" onClick={toggle} title={collapsed ? "展开侧栏" : "收起侧栏"} aria-label={collapsed ? "展开侧栏" : "收起侧栏"}>{collapsed ? <PanelLeftOpen size={20} /> : <PanelLeftClose size={20} />}<span>收起侧栏</span></button>
-      <button className="logout" onClick={() => void logout()} title="退出登录"><LogOut size={20} /><span>退出登录</span></button>
+      <button className="logout" disabled={sessionAction.busy} onClick={signOut} title="退出登录"><LogOut size={20} /><span>退出登录</span></button>
     </aside>
     <div className="app-topbar"><Link to="/library" className="topbar-brand"><img className="brand-mark" src="/automedia.svg" alt="" width={24} height={24} />AutoMedia</Link><NotificationBell onOpen={() => setNotifications(true)} /></div>
     <main ref={main} className="main-content" id="main-content" tabIndex={-1}>
       <ConnectionAlert />
+      <ActionNotice feedback={sessionAction.feedback} />
       {children}
-      {location.pathname === "/manage" && <div className="manage-session"><button type="button" className="logout" onClick={() => void logout()}><LogOut size={18} />退出登录</button></div>}
+      {location.pathname === "/manage" && <div className="manage-session"><button type="button" className="logout" disabled={sessionAction.busy} onClick={signOut}><LogOut size={18} />退出登录</button></div>}
     </main>
     <nav className="mobile-nav" aria-label="底部导航"><NavigationLinks /></nav>
     {notifications && <NotificationPanel onClose={() => setNotifications(false)} />}

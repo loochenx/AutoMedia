@@ -109,7 +109,7 @@ export function ResourcesPage() {
     else value.delete("action");
     // 关掉弹窗就得把它在地址里存的那点位置一起带走：这一批要挑哪几部、当前
     // 挑到哪一部、读的是哪次扫描。留着的话，下次点开会直接落回挑集那一屏。
-    if (!next) ["works", "sub", "scan"].forEach((name) => value.delete(name));
+    if (!next) ["works", "sub", "scan", "batchScan"].forEach((name) => value.delete(name));
     return value;
   });
 

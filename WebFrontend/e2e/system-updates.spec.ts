@@ -245,6 +245,10 @@ test("系统分区按访问意图预取更新页面，打开时复用状态", as
 });
 
 test("提交断线后刷新仍能确认原请求，未送达时允许手动重试", async ({ page }) => {
+  await page.addInitScript(() => {
+    Reflect.deleteProperty(AbortSignal, "timeout");
+    Reflect.deleteProperty(AbortSignal, "any");
+  });
   let submitted = 0;
   let intent = '';
   let resolveUnknown = false;

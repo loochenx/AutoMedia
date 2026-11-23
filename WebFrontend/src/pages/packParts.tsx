@@ -1,9 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading, Status } from "../components/UI";
-import { useActionFeedback } from "../hooks";
+import { markFormSaved, useActionFeedback } from "../hooks";
 import type { JobState, JobSummary } from "../types";
 import { fileSizeLabel, packRowStatusLabel } from "../uiLabels";
 
@@ -95,11 +95,13 @@ function defaultFileId(row: PackRow): string {
  */
 export function PackFillDialog({
   subscriptionId,
+  scanId,
   onClose,
   onDone,
   onRestart,
 }: {
   subscriptionId: string;
+  scanId?: string;
   onClose: () => void;
   onDone: () => Promise<void>;
   /**
@@ -110,7 +112,8 @@ export function PackFillDialog({
   onRestart?: { label: string; run: () => void };
 }) {
   const [params, setParams] = useSearchParams();
-  const jobId = params.get("scan") || "";
+  const client = useQueryClient();
+  const jobId = scanId || params.get("scan") || "";
   const [url, setUrl] = useState("");
   const [choices, setChoices] = useState<Record<string, Choice>>({});
   const action = useActionFeedback();
@@ -197,6 +200,7 @@ export function PackFillDialog({
           <input
             id="pack-url"
             value={url}
+            disabled={action.busy}
             placeholder="https://115.com/s/xxxxx?password=1234"
             onChange={(event) => setUrl(event.target.value)}
           />
@@ -210,14 +214,20 @@ export function PackFillDialog({
           <button
             className="primary"
             disabled={action.busy || !url.trim()}
-            onClick={() => void action.run(async () => {
-              const result = await post<{ jobId: string }>(
-                `/api/v1/subscriptions/${subscriptionId}/pack/scan`,
-                { url: url.trim() },
-              );
-              setScan(result.jobId);
-              return result;
-            })}
+            onClick={event => {
+              const button = event.currentTarget;
+              void action.run(async () => {
+                const result = await post<{ jobId: string }>(
+                  `/api/v1/subscriptions/${subscriptionId}/pack/scan`,
+                  { url: url.trim() },
+                );
+                if (button.isConnected) {
+                  markFormSaved(button);
+                  setScan(result.jobId);
+                }
+                return result;
+              });
+            }}
           >
             开始扫描
           </button>
@@ -288,12 +298,12 @@ export function PackFillDialog({
       <div className="button-row">
         <button
           type="button"
-          disabled={selected.length === pickableRows.length}
+          disabled={action.busy || selected.length === pickableRows.length}
           onClick={() => setAll(true)}
         >
           全选可选的 {pickableRows.length} 集
         </button>
-        <button type="button" disabled={!selected.length} onClick={() => setAll(false)}>
+        <button type="button" disabled={action.busy || !selected.length} onClick={() => setAll(false)}>
           取消选择
         </button>
       </div>
@@ -308,7 +318,7 @@ export function PackFillDialog({
                 <input
                   type="checkbox"
                   checked={Boolean(choice?.checked)}
-                  disabled={!pickable}
+                  disabled={action.busy || !pickable}
                   aria-label={`选中 ${episodeCode(row.season, row.episode)}`}
                   onChange={(event) => setChoices((current) => ({
                     ...current,
@@ -324,6 +334,7 @@ export function PackFillDialog({
                 {row.title && <span className="muted">{row.title}</span>}
                 {row.options.length > 1 ? (
                   <select
+                    disabled={action.busy}
                     value={choice?.fileId || defaultFileId(row)}
                     aria-label={`${episodeCode(row.season, row.episode)} 的版本`}
                     onChange={(event) => setChoices((current) => ({
@@ -362,8 +373,9 @@ export function PackFillDialog({
         <button
           className="primary"
           disabled={action.busy || !selected.length}
-          onClick={() => void (async () => {
-            const outcome = await action.run(async () => {
+          onClick={event => {
+            const button = event.currentTarget;
+            void action.run(async () => {
               const result = await post<{ episodeCount: number }>(
                 `/api/v1/subscriptions/${subscriptionId}/pack/commit`,
                 {
@@ -378,11 +390,19 @@ export function PackFillDialog({
                   })),
                 },
               );
+              if (button.isConnected) markFormSaved(button);
+              void client.invalidateQueries({ queryKey: ["pack-scan", subscriptionId], refetchType: "none" });
               await onDone();
+              if (button.isConnected) {
+                if (!scanId) onClose();
+                else {
+                  const updated = await scan.refetch();
+                  if (button.isConnected && updated.isSuccess && !updated.data?.preview?.rows.some(row => row.options.length)) onClose();
+                }
+              }
               return result;
-            });
-            if (outcome) onClose();
-          })()}
+            }, scanId ? "已排队转存" : undefined);
+          }}
         >
           转存选中的 {selected.length} 集
         </button>

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { api, configureApi } from "../api";
+import { api, configureApi, copyText } from "../api";
 
 afterEach(() => { configureApi({ csrf: null, onUnauthorized: vi.fn() }); vi.unstubAllGlobals(); });
 
@@ -34,4 +34,16 @@ it("字段校验错误显示可读提示，业务错误保留服务端说明", a
     })));
   await expect(api("/api/v1/temp-import/runs/test")).rejects.toThrow("请求参数无效，请检查填写内容");
   await expect(api("/api/v1/temp-import/runs/test")).rejects.toThrow("分组已变化，请刷新");
+});
+
+it("复制兼容接口返回 false 时报告失败并移除临时输入框", async () => {
+  const previous = Object.getOwnPropertyDescriptor(document, "execCommand");
+  Object.defineProperty(document, "execCommand", { configurable: true, value: vi.fn(() => false) });
+  try {
+    await expect(copyText("https://115.com/s/example")).rejects.toThrow("复制失败");
+    expect(document.querySelector("textarea")).toBeNull();
+  } finally {
+    if (previous) Object.defineProperty(document, "execCommand", previous);
+    else Reflect.deleteProperty(document, "execCommand");
+  }
 });
