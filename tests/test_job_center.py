@@ -16,7 +16,7 @@ import pytest
 from app.config import AppConfig
 from app.application.delivery_reservation import DeliveryReservationService
 from app.contracts.delivery_reservation import ReservationRequest
-from app.db import Database, StrmOrphanRepo, SubscriptionRepo
+from app.db import CloudDriveRepo, Database, StrmOrphanRepo, SubscriptionRepo
 from app.domain import TaskState, resource_share_hash
 from app.job_center import (
     JobCenter, JobReadModel, JobStore, _JobDeferred, _JobExecutionError,
@@ -1723,6 +1723,7 @@ class _TempPipeline:
             Path(media_root).mkdir(parents=True, exist_ok=True)
             root = register_root(connection, Path(media_root), initialize_marker=True, mount_confirmed=True)
             self.config.inventory = {"source":"filesystem", "rootId":root["id"], "bindingVersion":1}
+        CloudDriveRepo(connection).add({"id": "drive-a", "name": "115 fixture", "kind": "pan115"})
         self._drive = drive
 
     def default_drive(self):
@@ -2712,6 +2713,8 @@ def test_temp_cleanup_preserves_recovery_evidence(tmp_path, receive_state, failu
         },
         library_file={"name": "九门.2026.S01E01.第1集.1080p.mp4", "size": 100},
     )
+    drive = _TempDrive(tree)
+    center = _cleanup_center(connection, drive, media_root=media_root)
     store = PipelineStore(connection)
     transfer = store.find_or_create_transfer(task_id, "https://115.com/s/pack", "drive-a", folder)
     store.update_transfer(
@@ -2722,8 +2725,6 @@ def test_temp_cleanup_preserves_recovery_evidence(tmp_path, receive_state, failu
         task_id, state="failed", failure_stage="transfer", failure_code=failure_code,
         cloud_path=None, cloud_file_id=None,
     )
-    drive = _TempDrive(tree)
-    center = _cleanup_center(connection, drive, media_root=media_root)
     _run_temp_organize(center)
     assert drive.deleted == [unused]
     assert not drive.moved

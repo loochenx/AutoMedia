@@ -9,6 +9,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional
 
 from app.config import DEFAULT_JOB_RETENTION_DAYS
 from app.pipeline_store import iso, utcnow
+from app.repositories import require_drive_for_binding
 
 from .constants import (
     LANE_KINDS,
@@ -46,6 +47,15 @@ class JobStore:
             else:
                 self.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
 
+    def _check_drive_bindings(self, kind: str, metadata: dict) -> None:
+        if kind in {"strm_video_sizes", "strm_video_size_maintain"}:
+            for drive_id in metadata.get("credentials", {}):
+                require_drive_for_binding(self.conn, drive_id)
+        elif kind == "strm_generate":
+            drive_id = (metadata.get("inventoryContext") or {}).get("driveId")
+            if drive_id:
+                require_drive_for_binding(self.conn, drive_id)
+
     def enqueue(
         self,
         *,
@@ -80,6 +90,7 @@ class JobStore:
         now = iso()
         try:
             with self._enqueue_transaction(commit):
+                self._check_drive_bindings(kind, metadata or {})
                 self.conn.execute(
                     """INSERT INTO job_run
                        (id, module, kind, title, source, target_type, target_id,
@@ -384,6 +395,7 @@ class JobStore:
             metadata = json.dumps({**_json(metadata), "seasonRetryAttempts": 0}, ensure_ascii=False)
         try:
             with self.conn:
+                self._check_drive_bindings(job["kind"], _json(metadata))
                 self.conn.execute(
                     """UPDATE job_run SET state = 'queued', stage = 'queued',
                        failure_code = NULL, failure_detail = NULL,

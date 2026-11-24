@@ -7,7 +7,7 @@ from datetime import timedelta
 import httpx
 import pytest
 
-from app.db import Database, SubscriptionRepo
+from app.db import CloudDriveRepo, Database, SubscriptionRepo
 from app.domain import (
     CandidateMatcher,
     CandidateQuality,
@@ -38,6 +38,7 @@ def database(tmp_path):
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     Database.run_migrations(connection)
+    CloudDriveRepo(connection).add({"id": "drive-1", "name": "115 fixture", "kind": "pan115"})
     return connection
 
 

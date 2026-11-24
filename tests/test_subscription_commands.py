@@ -12,7 +12,7 @@ from app.application.delivery_reservation import DeliveryReservationService
 from app.contracts.delivery_reservation import ReservationRequest
 from app.contracts.moviepilot import parse_moviepilot_subscription
 from app.contracts.subscriptions import SubscriptionCommand
-from app.db import Database, SubscriptionRepo
+from app.db import CloudDriveRepo, Database, SubscriptionRepo
 from app.domain import resource_share_hash
 from app.job_center.store import JobStore
 from app.pipeline_store import PipelineStore
@@ -205,6 +205,7 @@ def test_rex_cancels_proven_no_effect_transfer_failure_and_keeps_history(databas
         drive_id="drive-a", media_kind="movie", tmdb_id=969681,
         season=None, episode=None, source_sha256=source,
     ))
+    CloudDriveRepo(conn).add({"id": "drive-a", "name": "115 fixture", "kind": "pan115"})
     transfer = store.find_or_create_transfer(
         task["id"], transfer_url,
         "drive-a", "/incoming",

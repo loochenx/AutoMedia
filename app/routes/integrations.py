@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from app.api_utils import redacted_http_error, to_camel
 from app.domain import is_115_share, transfer_label, transfer_type_for_url
+from app.repositories import DriveInUseError
 from app.services.pan115 import (
     Pan115AccessCodeError,
     Pan115Client,
@@ -225,7 +226,11 @@ def create_router(services: Any) -> APIRouter:
 
     @router.delete("/drives/{drive_id}")
     async def delete_drive(drive_id: str):
-        services.db_cloud_repo.delete(drive_id); await Pan115GuardRegistry.reset(drive_id)
+        try:
+            services.db_cloud_repo.delete(drive_id)
+        except DriveInUseError as exc:
+            raise redacted_http_error(409, exc) from exc
+        await Pan115GuardRegistry.reset(drive_id)
         return {"status": "ok"}
 
     @router.post("/drives/{drive_id}/test")

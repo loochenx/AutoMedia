@@ -3960,7 +3960,7 @@ def _unmatched_pack(engine, subscription, files, target="/MediaTemp/一念永恒
 
     task = _transferring_task(engine, subscription)
     transfer = engine.store.find_or_create_transfer(
-        task["id"], "https://115cdn.com/s/eternal", "drive-1", target,
+        task["id"], "https://115cdn.com/s/eternal", "drive", target,
     )
     engine.store.update_transfer(transfer["id"], discovered_files=files)
     engine.transfer._fail_unmatched_transfer(

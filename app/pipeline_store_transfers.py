@@ -14,6 +14,7 @@ from app.domain import (
     transfer_type_for_url,
 )
 
+from app.repositories import require_drive_for_binding
 from app.pipeline_store_common import (
     TERMINAL_TRANSFER_STATES,
     SHARED_NOT_RECEIVABLE_WINDOW,
@@ -123,6 +124,7 @@ class PipelineStoreTransfers:
             raise ValueError("没有选择任何文件")
         now = iso()
         with self.conn:
+            require_drive_for_binding(self.conn, drive_id)
             if row is None:
                 transfer_id = str(uuid.uuid4())
                 self.conn.execute(
@@ -415,6 +417,7 @@ class PipelineStoreTransfers:
             transfer_type,
         )
         with self.conn:
+            require_drive_for_binding(self.conn, drive_id)
             if row is None:
                 transfer_id = str(uuid.uuid4())
                 self.conn.execute(

@@ -3,7 +3,7 @@ import json
 import sqlite3
 from datetime import datetime
 
-from app.db import Database, SubscriptionRepo
+from app.db import CloudDriveRepo, Database, SubscriptionRepo
 from app.domain import (
     TaskState,
     download_link_hash,
@@ -1706,6 +1706,7 @@ def _failed_unmatched_task(connection, url, season, files):
         "kind": "tv", "season": season,
     }
     SubscriptionRepo(connection).add(dict(subscription))
+    CloudDriveRepo(connection).add({"id": "drive-1", "name": "115 fixture", "kind": "pan115"})
     task, _ = store.create_task(subscription, season, 1)
     transfer = store.find_or_create_transfer(task["id"], url, "drive-1", "/MediaTemp/一念永恒")
     store.update_transfer(transfer["id"], discovered_files=files)

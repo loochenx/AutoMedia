@@ -13,6 +13,7 @@ from app.application.asset_inventory import catalog_transaction
 from app.config import AppPaths
 from app.db import CloudDriveRepo
 from app.pipeline_store import iso, utcnow
+from app.repositories import require_drive_for_binding
 from app.services.filesystem_catalog.binding import verify_binding
 from app.services.filesystem_catalog.query import CatalogQuery
 from app.services.filesystem_catalog.reader import CatalogReadError, RootReader, load_signing_key
@@ -414,6 +415,8 @@ class VideoSizeMaintenanceJobs:
             changed = True
         if changed:
             with catalog_transaction(self.execution.conn):
+                for drive_id in frozen['credentials']:
+                    require_drive_for_binding(self.execution.conn, drive_id)
                 self.execution.conn.execute('UPDATE job_run SET metadata_json=? WHERE id=?',
                                          (json.dumps(frozen), job['id']))
         return frozen

@@ -10,6 +10,8 @@ from contextlib import nullcontext
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
+from app.domain import SETTLED_STATE_SQL
+
 if TYPE_CHECKING:
     # 只在类型检查时引入：RequestConnection 靠 __getattr__ 转发给真正的
     # sqlite3.Connection，运行时不需要这个类，这里导入也不会产生循环导入。
@@ -21,6 +23,18 @@ def _default_connection() -> sqlite3.Connection:
     # partly initialized makes the import order decide whether workers start.
     from app.db import Database
     return Database.get_connection()
+
+
+class DriveInUseError(ValueError):
+    """An unfinished operation still owns this drive."""
+
+
+def require_drive_for_binding(conn: sqlite3.Connection, drive_id: str) -> None:
+    """Called inside the caller's write unit, before persisting a new drive reference."""
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    if not conn.execute("SELECT 1 FROM cloud_drive_instance WHERE id=?", (drive_id,)).fetchone():
+        raise ValueError("任务绑定的云盘已移除，请重新选择")
 
 
 class CloudDriveRepo:
@@ -65,6 +79,48 @@ class CloudDriveRepo:
 
     def delete(self, id: str):
         with self.conn:
+            if not self.conn.in_transaction:
+                self.conn.execute("BEGIN IMMEDIATE")
+            if not self.conn.execute("SELECT 1 FROM cloud_drive_instance WHERE id=?", (id,)).fetchone():
+                return
+            # A task can own its drive before its first transfer. Older tasks
+            # may only record the drive on the transfer or its join table.
+            task = self.conn.execute(
+                f"""SELECT t.id,t.title,t.media_kind,t.season,t.episode FROM pipeline_task t
+                    WHERE t.state NOT IN {SETTLED_STATE_SQL} AND (
+                        t.cloud_drive_id=:drive OR
+                        CASE WHEN json_valid(t.delivery_context_json)
+                             THEN json_extract(t.delivery_context_json,'$.drive_id') END=:drive OR
+                        t.transfer_job_id IN (SELECT id FROM transfer_job WHERE drive_id=:drive) OR
+                        t.id IN (SELECT l.task_id FROM transfer_job_task l
+                                 JOIN transfer_job j ON j.id=l.transfer_job_id WHERE j.drive_id=:drive) OR
+                        t.id IN (SELECT task_id FROM completed_transfer_recovery WHERE drive_id=:drive) OR
+                        t.id IN (SELECT c.task_id FROM delivery_reservation_claim c
+                                 JOIN delivery_reservation r ON r.id=c.reservation_id
+                                 WHERE r.drive_id=:drive AND c.state='active')
+                    ) LIMIT 1""", {"drive": id},
+            ).fetchone()
+            if task:
+                label = task['title'] or task['id']
+                if task['media_kind'] == 'tv':
+                    label += f" S{task['season']:02d}E{task['episode']:02d}"
+                raise DriveInUseError(f"任务「{label}」仍绑定此云盘，请先完成核对或取消任务。")
+            pending = self.conn.execute(
+                """SELECT '转存' AS kind,id FROM transfer_job
+                   WHERE drive_id=:drive AND state NOT IN ('completed','failed','cancelled')
+                   UNION ALL SELECT '交付预留',id FROM delivery_reservation
+                   WHERE drive_id=:drive AND phase IN ('reconcile_required','submitted')
+                   UNION ALL SELECT '交付写入',id FROM artifact_write_intent
+                   WHERE drive_id=:drive AND state='prepared'
+                   UNION ALL SELECT title,id FROM job_run
+                   WHERE state NOT IN ('succeeded','failed','cancelled') AND json_valid(metadata_json)
+                     AND ((kind='strm_generate' AND json_extract(metadata_json,'$.inventoryContext.driveId')=:drive)
+                       OR (kind IN ('strm_video_sizes','strm_video_size_maintain') AND EXISTS (
+                           SELECT 1 FROM json_each(metadata_json,'$.credentials') WHERE key=:drive)))
+                   LIMIT 1""", {"drive": id},
+            ).fetchone()
+            if pending:
+                raise DriveInUseError(f"{pending['kind']}记录 {pending['id']} 尚未结算，请先核对。")
             self.conn.execute("DELETE FROM cloud_drive_config WHERE drive_id = ?", (id,))
             self.conn.execute("DELETE FROM cloud_drive_instance WHERE id = ?", (id,))
 
