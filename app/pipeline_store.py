@@ -220,6 +220,12 @@ class PipelineStore:
     ) -> List[List[Dict[str, Any]]]:
         return self._events.ingest_notices_due(quiet_seconds, max_hold_seconds)
 
+    def claim_ingest_notice(self, ids: Sequence[str]) -> None:
+        self._events.claim_ingest_notice(ids)
+
+    def defer_ingest_notice(self, ids: Sequence[str], seconds: int) -> None:
+        self._events.defer_ingest_notice(ids, seconds)
+
     def mark_ingest_notified(self, task_ids: Sequence[str]) -> int:
         return self._events.mark_ingest_notified(task_ids)
 

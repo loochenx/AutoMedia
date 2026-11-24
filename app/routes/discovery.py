@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException
 
 from app.api_utils import public_poster_url
 from app.services.library_inventory import InventoryUnavailable
+from app.services.tmdb import TMDBSearchUnavailable
 
 
 def create_router(services: Any) -> APIRouter:
@@ -15,7 +16,11 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(400, "TMDB API Key 未配置")
         if mediaType not in {"movie", "tv"}:
             raise HTTPException(400, "不支持的媒体类型")
-        candidates = await (services.tmdb_client.search_movie(query) if mediaType == "movie" else services.tmdb_client.search_tv(query))
+        search = services.tmdb_client.search_movie if mediaType == "movie" else services.tmdb_client.search_tv
+        try:
+            candidates = await search(query, strict=True)
+        except TMDBSearchUnavailable:
+            raise HTTPException(502, "TMDB 搜索暂时不可用，请检查连接和 API Key") from None
         # The id, not just the flag: a result the user already follows should
         # open the subscription they already have, the same way the list opens
         # it, instead of a dead end that only says "已订阅".

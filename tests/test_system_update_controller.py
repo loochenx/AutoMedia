@@ -1,5 +1,5 @@
 """Exercise the external update owner without access to a Docker daemon."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
 from pathlib import Path
@@ -268,6 +268,29 @@ def test_request_file_is_consumed_exactly_once_across_owner_restart(prepared):
     assert restarted.consume()
     assert len(docker.calls) == count
     assert not (owner.channel / 'requests/request.json').exists()
+
+
+def test_expired_request_has_a_terminal_receipt_before_removal(prepared):
+    owner, docker, module = prepared
+    owner.heartbeat()
+    bridge = SystemUpdates(owner.channel)
+    accepted = bridge.submit("check", request_id=uuid4())
+    path = owner.channel / "requests/request.json"
+    expired = UpdateRequest.model_validate_json(path.read_bytes())
+    expired.createdAt -= timedelta(days=2)
+    path.write_text(expired.model_dump_json())
+    assert owner.consume()
+    assert not docker.calls
+    # Simulate a crash between terminal publication and unlink.
+    path.write_text(expired.model_dump_json())
+    assert bridge.request_status(accepted.requestId).run.phase == "failed"
+    restarted = module.Controller(owner.root, owner.work, owner.media, docker=docker)
+    assert restarted.consume()
+    assert not docker.calls
+    restarted.execute(request("policy", automatic=False))
+    receipt = bridge.request_status(accepted.requestId)
+    assert receipt.state == "finished" and receipt.operation == "check"
+    assert receipt.run.phase == "failed" and "未执行" in receipt.run.message
 
 
 @pytest.mark.parametrize('invalid', ['command', 'unknown_target', 'naive_time', 'symlink', 'oversize'])

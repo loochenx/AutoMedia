@@ -31,6 +31,7 @@ from app.services.organizer import VIDEO_EXTENSIONS
 from app.services.episode_eligibility import EpisodeEligibility
 from app.services.candidate_evidence import require_candidate_evidence
 from app.services.pan115 import (
+    CloudFile,
     Pan115AccessCodeError,
     Pan115Client,
     Pan115OfflineRejectedError,
@@ -1152,12 +1153,23 @@ class TransferStage:
                 return
             deadline = parse_iso(transfer.get("deadline_at"))
             deadline_expired = bool(deadline and utcnow() >= deadline)
-            snapshot = await self._snapshot_temp(client, target_dir)
-            baseline_ids = set((transfer.get("submit_result") or {}).get("baselineIds") or [])
-            discovered = [item for item in snapshot.files if item["id"] not in baseline_ids]
             submit_result = dict(transfer.get("submit_result") or {})
-            submit_result["snapshotTruncated"] = snapshot.truncated
             receive_result = submit_result.get("result") or {}
+            duplicate_share = receive_result.get("type") == "share" and receive_result.get("duplicate")
+            verify_hits = (duplicate_share and transfer.get("discovered_files")
+                           and submit_result.get("duplicateSearchMatchedCount"))
+            if verify_hits:
+                # A normal directory snapshot can be cached for 110 seconds.
+                # Sample known deep hits directly during the 30-second stability polls.
+                verified = await self._recover_duplicate_received_files(task, client, transfer, target_dir)
+                transfer = self.store.get_transfer(transfer["id"])
+                submit_result = dict(transfer.get("submit_result") or {})
+                snapshot = TempSnapshot(verified, True, {})
+            else:
+                snapshot = await self._snapshot_temp(client, target_dir)
+            baseline_ids = set(submit_result.get("baselineIds") or [])
+            discovered = [item for item in snapshot.files if item["id"] not in baseline_ids]
+            submit_result["snapshotTruncated"] = snapshot.truncated
             provider_id = (
                 str(
                     transfer.get("provider_receive_id")
@@ -1231,11 +1243,7 @@ class TransferStage:
                         receive_phase="waiting_confirmation",
                         **self._confirmation_deadline_fields(transfer, now),
                     )
-            if (
-                not discovered
-                and receive_result.get("type") == "share"
-                and receive_result.get("duplicate")
-            ):
+            if not discovered and duplicate_share and not verify_hits:
                 recovered = await self._recover_duplicate_received_files(
                     task, client, transfer, target_dir
                 )
@@ -1507,26 +1515,37 @@ class TransferStage:
         submit_result = dict(transfer.get("submit_result") or {})
         marker = parse_iso(submit_result.get("duplicateSearchAt"))
         now = utcnow()
-        if marker and (now - marker).total_seconds() < 600:
-            return []
+        root = Path(target_dir)
         query = str(task.get("title") or "").strip()
-        if not query:
+        if not root.is_absolute() or not query:
             return []
-        submit_result["duplicateSearchAt"] = iso(now)
-        self.store.update_transfer(transfer["id"], submit_result=submit_result)
-        try:
-            results = await client.search(query)
-        except Exception as exc:
-            submit_result["duplicateSearchStatus"] = "error"
+        if marker and (now - marker).total_seconds() < 600:
+            # A title search is throttled, but its hits still need independent
+            # size observations. Only reread the specific files below this root.
+            parents: dict[Path, set[str]] = {}
+            for row in transfer.get("discovered_files") or []:
+                known_path = Path(row["path"])
+                if root in known_path.parents and ".." not in known_path.parts:
+                    parents.setdefault(known_path.parent, set()).add(str(row["id"]))
+            results: list[CloudFile] = []
+            for parent, ids in parents.items():
+                try:
+                    entries = await client.list(str(parent), strict=True, fresh=True)
+                except FileNotFoundError:
+                    continue
+                results.extend(item for item in entries if str(item.id) in ids)
+        else:
+            submit_result["duplicateSearchAt"] = iso(now)
             self.store.update_transfer(transfer["id"], submit_result=submit_result)
-            logger.warning(
-                "duplicate receive reconciliation search failed (%s)",
-                type(exc).__name__,
-            )
-            return []
-        submit_result["duplicateSearchStatus"] = "ok"
-        submit_result["duplicateSearchResultCount"] = len(results)
-        root = target_dir.rstrip("/") or "/"
+            try:
+                results = await client.search(query, path=target_dir)
+            except Exception as exc:
+                submit_result["duplicateSearchStatus"] = "error"
+                self.store.update_transfer(transfer["id"], submit_result=submit_result)
+                logger.warning("duplicate receive reconciliation search failed (%s)", type(exc).__name__)
+                return []
+            submit_result["duplicateSearchStatus"] = "ok"
+            submit_result["duplicateSearchResultCount"] = len(results)
         normalized_query = normalize_title(query)
         recovered: List[Dict[str, Any]] = []
         seen: set[str] = set()
@@ -1534,7 +1553,7 @@ class TransferStage:
             if item.is_directory or Path(item.name).suffix.lower() not in VIDEO_EXTENSIONS:
                 continue
             path = str(item.path or "")
-            if root != "/" and not (path == root or path.startswith(root + "/")):
+            if root not in Path(path).parents or ".." in Path(path).parts:
                 continue
             if normalized_query and normalized_query not in normalize_title(path):
                 continue

@@ -1,4 +1,7 @@
 import logging
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from math import ceil
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import httpx
@@ -87,6 +90,52 @@ def format_ingest_batch(rows: Sequence[Dict[str, Any]]) -> str:
     return "\n".join(lines)[:CAPTION_LIMIT]
 
 
+class NoticeRetry(Exception):
+    def __init__(self, seconds: int):
+        super().__init__("Telegram 暂时无法接收通知")
+        self.seconds = seconds
+
+
+class NoticeUnconfirmed(Exception):
+    """The POST may have reached Telegram."""
+
+
+def _retry_seconds(value: Any) -> int:
+    if isinstance(value, (str, int)):
+        raw = str(value).strip()
+        if raw.isascii() and raw.isdigit() and len(raw) <= 10:
+            return max(1, int(raw))
+        try:
+            until = parsedate_to_datetime(raw)
+            return max(1, ceil((until - datetime.now(timezone.utc)).total_seconds()))
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return 0
+
+
+def _delivery_confirmed(response: httpx.Response, *, photo: bool = False) -> bool:
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    if response.status_code == 429 or payload.get("error_code") == 429:
+        parameters = payload.get("parameters")
+        header = _retry_seconds(response.headers.get("Retry-After"))
+        body = _retry_seconds(parameters.get("retry_after")) if isinstance(parameters, dict) else 0
+        raise NoticeRetry(max(header, body) or 60)
+    if photo and response.status_code == 400:
+        description = str(payload.get("description", "")).lower()
+        if any(term in description for term in ("photo", "image", "file", "media", "http url", "caption")):
+            return False
+    if 400 <= response.status_code < 500:
+        raise NoticeRetry(900)
+    if not response.is_success or payload.get("ok") is not True:
+        raise NoticeUnconfirmed("Telegram 未确认送达")
+    return True
+
+
 class NotifyRouter:
     """Telegram Bot-only notification service for completed media ingestion."""
 
@@ -115,31 +164,34 @@ class NotifyRouter:
         must not take the notice down with it -- hence the plain-text retry.
         """
 
-        token = CredentialStore.get("telegram.bot.token")
+        try:
+            credentials = CredentialStore.load()
+        except (OSError, ValueError, RuntimeError):
+            raise NoticeRetry(60) from None
+        token = credentials.get("telegram.bot.token")
         chat_id = (
-            CredentialStore.get(f"telegram.bot.chat.{channel_id}")
-            if channel_id else None
-        ) or CredentialStore.get("telegram.bot.chat.default")
+            credentials.get(f"telegram.bot.chat.{channel_id}") if channel_id else None
+        ) or credentials.get("telegram.bot.chat.default")
         if not token or not chat_id:
             logger.info("Telegram Bot 入库通知未配置，已跳过")
             return
         try:
             async with self._httpx_client() as client:
-                sent = False
                 if photo:
                     response = await client.post(
                         f"https://api.telegram.org/bot{token}/sendPhoto",
                         json={"chat_id": chat_id, "photo": photo, "caption": text},
                     )
-                    sent = response.status_code == 200
-                    if not sent:
-                        logger.info("Telegram Bot 海报发送失败，改发纯文本")
-                if not sent:
-                    response = await client.post(
-                        f"https://api.telegram.org/bot{token}/sendMessage",
-                        json={"chat_id": chat_id, "text": text},
-                    )
-                    response.raise_for_status()
-            logger.info("Telegram Bot 入库通知发送成功")
-        except Exception:
-            logger.exception("Telegram Bot 入库通知发送失败")
+                    if _delivery_confirmed(response, photo=True):
+                        return
+                    # Telegram explicitly rejected the photo. A text POST
+                    # cannot duplicate it and also covers an invalid caption.
+                response = await client.post(
+                    f"https://api.telegram.org/bot{token}/sendMessage",
+                    json={"chat_id": chat_id, "text": text},
+                )
+                _delivery_confirmed(response)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            raise NoticeRetry(60) from None
+        except httpx.RequestError:
+            raise NoticeUnconfirmed("Telegram 未确认送达") from None

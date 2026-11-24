@@ -67,7 +67,10 @@ export function MediaSearch({
   }
   if (query !== debouncedQuery) return <Loading />;
   if (search.isLoading) return <Loading />;
-  if (search.error) return <ErrorState error={search.error} />;
+  if (search.error) return <>
+    <ErrorState error={search.error} />
+    <button type="button" disabled={search.isFetching} onClick={() => void search.refetch()}>重试</button>
+  </>;
   if (!search.data?.length) {
     return <Empty hint="换个关键词，或者用原名再搜一次。">暂无结果</Empty>;
   }

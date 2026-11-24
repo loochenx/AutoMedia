@@ -5,12 +5,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
+import pytest
 
 from app.config import CredentialStore
-from app.services.notify import NotifyRouter, format_ingest_batch
+from app.services.notify import NoticeRetry, NotifyRouter, format_ingest_batch
 from app.services.organizer import AutoOrganizer, MediaNaming, decision_lines
 from app.services.pan115 import CloudFile
-from app.services.tmdb import TMDBClient
+from app.services.tmdb import TMDBClient, TMDBSearchUnavailable
 
 
 class FakeAsyncClient:
@@ -118,6 +119,13 @@ def test_tmdb_full_client_surface_and_caching(monkeypatch):
     )
     assert asyncio.run(broken.search_movie("x")) == []
     assert asyncio.run(broken.search_tv("x")) == []
+    for search in (broken.search_tv, broken.search_movie):
+        with pytest.raises(TMDBSearchUnavailable):
+            asyncio.run(search("x", strict=True))
+    monkeypatch.setattr(broken, "_httpx_client", lambda: FakeAsyncClient(lambda *_: response(payload={"results": []})))
+    assert asyncio.run(broken.search_tv("x", strict=True)) == []
+    assert asyncio.run(broken.search_movie("x", strict=True)) == []
+    monkeypatch.setattr(broken, "_httpx_client", lambda: FakeAsyncClient(lambda *_: response(503)))
     assert asyncio.run(broken.ping()) is False
     failed = asyncio.run(broken.tv_show_details(404))
     assert failed.expected_episodes == {}
@@ -597,7 +605,7 @@ def test_the_poster_rides_along_but_never_takes_the_notice_down_with_it(monkeypa
     })
     notifier = NotifyRouter()
 
-    posted = FakeAsyncClient(lambda *_: response())
+    posted = FakeAsyncClient(lambda *_: response(payload={"ok": True}))
     monkeypatch.setattr(notifier, "_httpx_client", lambda: posted)
     asyncio.run(notifier.send("已入库", photo="https://image.tmdb.org/t/p/w342/a.jpg"))
     assert len(posted.requests) == 1
@@ -607,7 +615,8 @@ def test_the_poster_rides_along_but_never_takes_the_notice_down_with_it(monkeypa
     assert "parse_mode" not in posted.requests[0][2]["json"]
 
     refused = FakeAsyncClient(
-        lambda _method, url, _kwargs: response(400 if "sendPhoto" in url else 200)
+        lambda _method, url, _kwargs: response(400, {"description": "Bad Request: failed to get HTTP URL content"})
+        if "sendPhoto" in url else response(payload={"ok": True})
     )
     monkeypatch.setattr(notifier, "_httpx_client", lambda: refused)
     asyncio.run(notifier.send("已入库", photo="https://image.tmdb.org/t/p/w342/gone.jpg"))
@@ -615,6 +624,21 @@ def test_the_poster_rides_along_but_never_takes_the_notice_down_with_it(monkeypa
         "sendPhoto", "sendMessage",
     ]
     assert refused.requests[1][2]["json"]["text"] == "已入库"
+    limited = FakeAsyncClient(lambda *_: response(429, payload={"parameters": {"retry_after": 93}}))
+    monkeypatch.setattr(notifier, "_httpx_client", lambda: limited)
+    with pytest.raises(NoticeRetry) as error:
+        asyncio.run(notifier.send("已入库", photo="https://example.invalid/poster.jpg"))
+    assert error.value.seconds == 93
+    assert len(limited.requests) == 1
+    from datetime import datetime, timezone
+    from email.utils import format_datetime
+
+    deadline = format_datetime(datetime.now(timezone.utc) + timedelta(minutes=5), usegmt=True)
+    dated = FakeAsyncClient(lambda *_: response(429, headers={"Retry-After": deadline}))
+    monkeypatch.setattr(notifier, "_httpx_client", lambda: dated)
+    with pytest.raises(NoticeRetry) as error:
+        asyncio.run(notifier.send("已入库"))
+    assert 295 <= error.value.seconds <= 300
     CredentialStore.save({})
 
 

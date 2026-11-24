@@ -1015,6 +1015,7 @@ class Pan115Client:
 
     async def search(self, query: str, path: Optional[str] = None) -> List[CloudFile]:
         headers = self._apply_cookie({})
+        cid = await self.get_dir_id(path) if path else "0"
         resp = await self._request(
             "GET",
             # The pro API requires an application prefix.  The unscoped
@@ -1024,7 +1025,7 @@ class Pan115Client:
             "https://proapi.115.com/android/files/search",
             params={
                 "aid": "1",
-                "cid": "0",
+                "cid": cid,
                 "offset": "0",
                 "limit": "100",
                 "show_dir": "1",
@@ -1032,7 +1033,7 @@ class Pan115Client:
                 "search_value": query,
             },
             headers=headers,
-            cache_key=f"search:{query}",
+            cache_key=f"search:{cid}:{query}",
             cache_ttl=60,
             cache_predicate=self._cacheable_business_response,
         )
@@ -1058,10 +1059,16 @@ class Pan115Client:
             file_name = row.get("fn") or row.get("n") or row.get("name") or row.get("file_name")
             if not file_id or not file_name:
                 continue
+            result_path = row.get("path")
+            if not result_path:
+                parent_cid = row.get("pid") or (row.get("cid") if row.get("fid") else None)
+                if path and str(parent_cid) != cid:
+                    continue
+                result_path = (path or "").rstrip("/") + "/" + str(file_name)
             files.append(CloudFile(
                 id=str(file_id),
                 name=str(file_name),
-                path=row.get("path") or ((path or "").rstrip("/") + "/" + str(file_name)),
+                path=result_path,
                 size=int(row.get("fs") or row.get("s") or row.get("size") or 0),
                 is_directory=(
                     row.get("fc") == "0"

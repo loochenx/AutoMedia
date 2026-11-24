@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { MediaSearch } from "../pages/MediaSearch";
 import { SubscriptionsPage } from "../pages/SubscriptionsPage";
 import type { SubscriptionListItem } from "../types";
 
@@ -159,5 +160,26 @@ describe("订阅列表", () => {
     expect(titles()).toEqual(["九重紫", "没有已播集的那部"]);
     segment("已完成");
     expect(titles()).toEqual(["繁花", "已入库电影"]);
+  });
+});
+
+describe("新增订阅", () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it("上游失败后可重试，成功的空结果才显示暂无结果", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ detail: "TMDB 搜索暂时不可用" }, { status: 502 }))
+      .mockResolvedValueOnce(response([]));
+    vi.stubGlobal("fetch", fetch);
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter><MediaSearch query="剑来" mediaType="tv" /></MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("TMDB 搜索暂时不可用");
+    expect(screen.queryByText("暂无结果")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("暂无结果")).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 });

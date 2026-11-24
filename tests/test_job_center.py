@@ -66,22 +66,30 @@ def test_job_cancellation_survives_failed_lease_cleanup(tmp_path, monkeypatch):
     connection.close()
 
 
-def test_telegram_sync_timeout_measures_stalled_progress_not_total_runtime():
-    async def progressing(report):
-        for count in range(3):
-            await asyncio.sleep(0.02)
-            report(count)
-        return "complete"
-
-    async def stalled(_report):
-        await asyncio.sleep(0.06)
-
+def test_telegram_sync_timeout_measures_stalled_progress_not_total_runtime(monkeypatch):
     async def scenario():
+        loop = asyncio.get_running_loop()
+        clock = 100.0
+        monkeypatch.setattr(loop, "time", lambda: clock)
         seen = []
-        assert await _run_with_progress_timeout(progressing, seen.append, 0.035) == "complete"
+
+        async def progressing(report):
+            nonlocal clock
+            for count in range(3):
+                clock += 2
+                await asyncio.sleep(0)
+                report(count)
+            return "complete"
+
+        async def stalled(_report):
+            nonlocal clock
+            clock += 5
+            await asyncio.Event().wait()
+
+        assert await _run_with_progress_timeout(progressing, seen.append, 3) == "complete"
         assert seen == [0, 1, 2]
         with pytest.raises(asyncio.TimeoutError):
-            await _run_with_progress_timeout(stalled, seen.append, 0.035)
+            await _run_with_progress_timeout(stalled, seen.append, 3)
 
     asyncio.run(scenario())
 
@@ -3276,6 +3284,13 @@ def test_operation_last_run_separates_variants_of_the_same_kind(tmp_path):
     assert by_id["strm.generate.preview"]["lastRun"]["state"] == "succeeded"
     # 写入从来没跑过，不能被预览那次顶上。
     assert by_id["strm.generate.apply"]["lastRun"] is None
+
+    temp = center.enqueue_temp_organize("manual", preview=True)
+    by_id = {item["id"]: item for item in read.operations()}
+    assert by_id["temp.organize"]["active"] is None
+    assert by_id["temp.organize.preview"]["active"]["jobId"] == temp["jobId"]
+    store.finish(temp["jobId"], "succeeded", "预演完成")
+    assert next(item for item in read.operations() if item["id"] == "temp.organize")["lastRun"] is None
 
     sweep = center.enqueue_metadata_scrape(force=False, source="manual")
     store.finish(sweep["jobId"], "failed", "刮削失败")

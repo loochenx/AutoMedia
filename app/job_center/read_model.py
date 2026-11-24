@@ -244,6 +244,8 @@ class JobReadModel:
         if operation.mode is not None:
             clauses.append("mode = ?")
             params.append(operation.mode)
+        elif operation.kind == "temp_organize":
+            clauses.append("mode IS NULL")
         if operation.target_id is not None:
             clauses.append("target_id = ?")
             params.append(operation.target_id)

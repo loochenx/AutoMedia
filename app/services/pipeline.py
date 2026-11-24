@@ -23,7 +23,7 @@ from app.api_utils import TMDB_POSTER_BASE_URL, tmdb_poster_path
 from app.config import AppConfig, AppPaths, CredentialStore, env_setting
 from app.db import SubscriptionRepo, CloudDriveRepo
 from app.services.tmdb import TMDBClient
-from app.services.notify import NotifyRouter
+from app.services.notify import NoticeRetry, NoticeUnconfirmed, NotifyRouter
 from app.services.telegram_source import TelegramSourceService
 from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
 from app.profiling import aspan
@@ -357,15 +357,24 @@ class PipelineEngine:
             return
         for rows in batches:
             subscription_id = rows[0]["subscription_id"]
+            ids = [row["id"] for row in rows]
             try:
                 if self.config.enableTgNotify:
+                    message = format_ingest_batch(rows)
+                    poster = self._ingest_poster(subscription_id)
+                    self.store.claim_ingest_notice(ids)
                     await self.notify.send(
-                        format_ingest_batch(rows),
-                        photo=self._ingest_poster(subscription_id),
+                        message, photo=poster,
                     )
                 # 开关关着也要标。不标的话，哪天打开就会把积压的历史当成新
                 # 消息一次全推出来。
-                self.store.mark_ingest_notified([row["id"] for row in rows])
+                self.store.mark_ingest_notified(ids)
+            except NoticeRetry as exc:
+                self.store.defer_ingest_notice(ids, exc.seconds)
+                logger.warning("Telegram 通知将在 %s 秒后重试", exc.seconds)
+                return
+            except NoticeUnconfirmed:
+                logger.warning("Telegram 未确认送达，已暂停重复发送：订阅 %s", subscription_id)
             except Exception:
                 logger.exception("入库通知处理失败：订阅 %s", subscription_id)
 

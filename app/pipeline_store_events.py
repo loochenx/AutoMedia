@@ -179,25 +179,48 @@ class PipelineStoreEvents:
         groups: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
         for row in self.conn.execute(
             """SELECT * FROM pipeline_task
-                WHERE state = ? AND notified_at IS NULL AND history_hidden_at IS NULL
+                WHERE state = ? AND notified_at IS NULL AND notice_attempted_at IS NULL AND history_hidden_at IS NULL
                   AND completion_policy IN ('legacy_emby','legacy_dual','asset_delivery_v1')
                   AND (completion_policy!='asset_delivery_v1' OR asset_delivery_status='delivered')
+                  AND NOT EXISTS (SELECT 1 FROM telegram_notice_backoff WHERE retry_at > ?)
                   AND subscription_id IN (
                       SELECT subscription_id FROM pipeline_task
-                       WHERE state = ? AND notified_at IS NULL AND history_hidden_at IS NULL
+                       WHERE state = ? AND notified_at IS NULL AND notice_attempted_at IS NULL AND history_hidden_at IS NULL
                        GROUP BY subscription_id
                       HAVING MAX(updated_at) <= ? OR MIN(updated_at) <= ?
                   )
                 ORDER BY subscription_id, season, episode""",
-            (state, state, quiet, hold),
+            (state, iso(), state, quiet, hold),
         ).fetchall():
             groups.setdefault((row["subscription_id"], row["completion_policy"]), []).append(
                 dict(row)
             )
         return list(groups.values())
 
+    def claim_ingest_notice(self, ids: Sequence[str]) -> None:
+        slots = ", ".join("?" for _ in ids)
+        with self.conn:
+            claimed = self.conn.execute(
+                f"""UPDATE pipeline_task SET notice_attempted_at = ?
+                    WHERE id IN ({slots}) AND notified_at IS NULL AND notice_attempted_at IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM telegram_notice_backoff WHERE retry_at > ?)""",
+                (iso(), *ids, iso()),
+            )
+            if claimed.rowcount != len(ids):
+                raise RuntimeError("入库通知批次已更改")
+
+    def defer_ingest_notice(self, ids: Sequence[str], seconds: int) -> None:
+        slots = ", ".join("?" for _ in ids)
+        retry_at = iso(utcnow() + timedelta(seconds=seconds))
+        with self.conn:
+            self.conn.execute(f"UPDATE pipeline_task SET notice_attempted_at = NULL WHERE id IN ({slots})", ids)
+            self.conn.execute(
+                """INSERT INTO telegram_notice_backoff VALUES (1, ?)
+                   ON CONFLICT(id) DO UPDATE SET retry_at = MAX(retry_at, excluded.retry_at)""", (retry_at,),
+            )
+
     def mark_ingest_notified(self, task_ids: Sequence[str]) -> int:
-        """把这一批标成已播报——发没发出去都要标。
+        """已送达或已按配置跳过。
 
         通知开关关着的时候也标。否则等哪天打开，攒了几个月的历史会被当成新
         消息一次涌出来，而那正是 v57 回填已经挡过一次的事。

@@ -1,6 +1,9 @@
 """Failure after a live settings replacement must restore both documents."""
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 import stat
 
@@ -78,3 +81,29 @@ def test_successful_publication_replaces_both_files_privately(settings_paths):
     assert json.loads(config_path.read_text())["targetDir"] == "/after"
     assert json.loads(secrets_path.read_text()) == {"token": "after"}
     assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in settings_paths)
+
+
+@pytest.mark.parametrize("crash_after,first_reader", [("config.json", AppConfig), ("secrets.json", settings.CredentialStore)])
+def test_process_exit_recovers_the_pair_before_either_reader(settings_paths, crash_after, first_reader):
+    config_path, secrets_path = settings_paths
+    save_config_and_secrets(AppConfig(targetDir="/original"), {"key": "original"})
+    previous = [path.read_bytes() for path in settings_paths]
+    child = """
+import os, sys
+from app.config import AppConfig, save_config_and_secrets
+replace = os.replace
+def interrupt(source, target):
+    replace(source, target)
+    if target.name == sys.argv[1]:
+        os._exit(73)
+os.replace = interrupt
+save_config_and_secrets(AppConfig(targetDir="/new"), {"key": "new"})
+"""
+    child_result = subprocess.run([sys.executable, "-c", child, crash_after], env={
+        **os.environ, "MEDIAAUTO_DATA_DIR": str(config_path.parent),
+    })
+    assert child_result.returncode == 73
+    assert config_path.read_bytes() != previous[0]
+    first_reader.load()
+    assert [path.read_bytes() for path in (config_path, secrets_path)] == previous
+    assert not list(config_path.parent.glob(".*settings*"))
