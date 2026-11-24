@@ -3,7 +3,7 @@ import { CheckCircle2, Copy, ExternalLink, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api, copyText, post, safeExternalUrl } from "../api";
-import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
+import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, useConfirm, SegmentedFilter } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import type { ResourceDetail, ResourceOrigin } from "../types";
 import { dateTimeLabel, linkStateLabel, sourceLabel, validationResultLabels } from "../uiLabels";
@@ -268,13 +268,8 @@ function ClassificationPanel(props: {
                 placeholder={props.resource.coverageGroups?.[0] ? `S${String(props.resource.coverageGroups[0].season).padStart(2, "0")}` : "剧集请填季度"}
               />
             </label>
-            <label>覆盖类型
-              <select value={props.coverageKind} onChange={(event) => props.setCoverageKind(event.target.value)}>
-                <option value="">按结构自动判断</option>
-                <option value="season_pack">整季资源</option>
-                <option value="episode">指定集数</option>
-              </select>
-            </label>
+            <SegmentedFilter label="覆盖类型" showLabel value={props.coverageKind} onChange={props.setCoverageKind}
+              options={[["", "按结构自动判断"], ["season_pack", "整季资源"], ["episode", "指定集数"]]} />
           </div>
           <label>覆盖集数<input value={props.episodes} onChange={(event) => props.setEpisodes(event.target.value)} placeholder="例如 1-12,15" /></label>
           <p className="form-hint">请核对季号与覆盖集数。</p>

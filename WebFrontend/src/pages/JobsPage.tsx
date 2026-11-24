@@ -11,6 +11,12 @@ import { dateTimeLabel, pipelineStageLabel, sourceLabel } from "../uiLabels";
 import { jobDetailUrl, jobRetryLabel, requestJobRetry, subscriptionUrl, taskSemanticsSummary, taskStateLabel } from "./jobParts";
 import { LogsPanel } from "./logsParts";
 
+function jobMetadata(job: JobSummary, state: string) {
+  const labels = [job.functionLabel, job.stage && pipelineStageLabel(job.stage),
+    job.source && sourceLabel(job.source), taskSemanticsSummary(job)];
+  return [...new Set(labels.filter(label => label && label !== state))].join(" · ");
+}
+
 const functions = [
   ["search", "检索"],
   ["transfer", "转存"],
@@ -270,28 +276,28 @@ export function JobsPage() {
         <ActionNotice feedback={action.feedback} />
         {list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !jobs.length ? <Empty>暂无任务</Empty> : (
           <section className="job-list">
-            {jobs.map((job) => (
-              <article className="job-card" key={job.id}>
-                <div className="job-card-body">
-                  <button type="button" className="job-card-main job-title" onClick={() => navigate(jobDetailUrl(job.id))}>
-                    <Status value={job.state} label={taskStateLabel(job)} /><strong>{job.title}</strong>
-                  </button>
-                  {taskSemanticsSummary(job) && <p className="muted">{taskSemanticsSummary(job)}</p>}
-                  {jobReason(job) && <p className="job-failure">{jobReason(job)}</p>}
-                  {job.state === "waiting_retry" && job.nextRunAt && <p className="job-next-step">重试时间：{dateTimeLabel(job.nextRunAt)}</p>}
-                  <JobProgress job={job} />
-                </div>
-                <div className="job-actions">
-                  {job.canRetry && <button className="primary" disabled={action.busy} onClick={() => requestJobRetry(job, confirmation.ask, () => void act(job.id, "retry"))}><RefreshCw size={15} />{jobRetryLabel(job)}</button>}
-                  {job.canCancel && <button disabled={action.busy} onClick={() => void act(job.id, "cancel")}><Pause size={15} />取消</button>}
-                  {job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job, { candidates: Boolean(job.canSelectCandidate) }))}>{job.canSelectCandidate ? "选择资源" : "查看订阅"}</button>}
-                </div>
-                <details className="job-card-details">
-                  <summary>任务信息</summary>
-                  <p>{[...new Set([job.functionLabel || "任务", pipelineStageLabel(job.stage), sourceLabel(job.source)].filter(Boolean))].join(" · ")}</p>
-                </details>
-              </article>
-            ))}
+            {jobs.map((job) => {
+              const state = taskStateLabel(job);
+              const metadata = jobMetadata(job, state);
+              return (
+                <article className="job-card" key={job.id}>
+                  <div className="job-card-body">
+                    <button type="button" className="job-card-main job-title" onClick={() => navigate(jobDetailUrl(job.id))}>
+                      <strong>{job.title}</strong><Status value={job.state} label={state} />
+                    </button>
+                    {metadata && <p className="job-metadata">{metadata}</p>}
+                    {jobReason(job) && <p className="job-failure">{jobReason(job)}</p>}
+                    {job.state === "waiting_retry" && job.nextRunAt && <p className="job-next-step">重试时间：{dateTimeLabel(job.nextRunAt)}</p>}
+                    <JobProgress job={job} />
+                  </div>
+                  <div className="job-actions">
+                    {job.canRetry && <button className="primary" disabled={action.busy} onClick={() => requestJobRetry(job, confirmation.ask, () => void act(job.id, "retry"))}><RefreshCw size={15} />{jobRetryLabel(job)}</button>}
+                    {job.canCancel && <button disabled={action.busy} onClick={() => void act(job.id, "cancel")}><Pause size={15} />取消</button>}
+                    {job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job, { candidates: Boolean(job.canSelectCandidate) }))}>{job.canSelectCandidate ? "选择资源" : "查看订阅"}</button>}
+                  </div>
+                </article>
+              );
+            })}
           </section>
         )}
         <LoadMore loaded={jobs.length}

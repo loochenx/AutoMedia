@@ -1,5 +1,5 @@
 import { useNavigate } from "react-router-dom";
-import { FilterBar, PageHeader } from "../components/UI";
+import { FilterBar, PageHeader, SegmentedFilter } from "../components/UI";
 import { useFilters } from "../hooks";
 import { MediaSearch } from "./MediaSearch";
 
@@ -32,14 +32,7 @@ export function AddSubscriptionPage() {
           onChange: (value) => update("q", value),
         }}
       >
-        <select
-          aria-label="媒体类型"
-          value={mediaType}
-          onChange={(event) => update("kind", event.target.value)}
-        >
-          <option value="tv">剧集</option>
-          <option value="movie">电影</option>
-        </select>
+        <SegmentedFilter label="媒体类型" value={mediaType} options={[["tv", "剧集"], ["movie", "电影"]]} onChange={(value) => update("kind", value)} />
       </FilterBar>
       <div className="subscription-search-results" aria-live="polite">
         <MediaSearch query={keyword} mediaType={mediaType} />

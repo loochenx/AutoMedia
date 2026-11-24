@@ -163,7 +163,7 @@ describe("分集网格", () => {
     const box = document.querySelector("details.episode-failure")!;
     expect(box.querySelector("summary")?.textContent).toBe("转存失败：分享链接已经失效，或者提取码不对。");
     expect((box as HTMLDetailsElement).open).toBe(false);
-    expect(box.querySelector("p")?.textContent).toBe(long);
+    expect(box.textContent).toBe(long);
   });
 
   it("短的失败说明不套展开层", async () => {
@@ -239,8 +239,12 @@ describe("订阅详情的操作", () => {
     fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
     const items = screen.getAllByRole("menuitem");
     expect(items.map((node) => node.querySelector("span")?.firstChild?.textContent))
-      .toEqual(["资源刷新", "手动补集", "剧集映射", "暂停订阅", "归档"]);
-    expect(items.some((node) => node.textContent?.includes("重跑整条订阅"))).toBe(false);
-    expect(screen.getByText("重跑整条订阅").closest("details")?.open).toBe(false);
+      .toEqual(["资源刷新", "手动补集", "剧集映射", "暂停订阅", "重跑整条订阅", "归档"]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "重跑整条订阅" }));
+    const dialog = screen.getByRole("dialog", { name: "重跑整条订阅" });
+    const restart = "/api/v1/subscriptions/sub-1/restart";
+    expect(fetch).not.toHaveBeenCalledWith(restart, expect.anything());
+    fireEvent.click(within(dialog).getByRole("button", { name: "重跑" }));
+    expect(fetch).toHaveBeenCalledWith(restart, expect.objectContaining({ method: "POST" }));
   });
 });

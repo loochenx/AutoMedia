@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -46,11 +46,8 @@ describe("整理去重规则", () => {
     renderResourcesTab(baseSettings);
     const select = await screen.findByLabelText("整理去重规则");
 
-    expect(Array.from(select.querySelectorAll("option")).map((option) => option.value)).toEqual([
-      "quality",
-      "size",
-    ]);
-    expect(select).toHaveValue("quality");
+    expect(within(select).getByRole("button", { name: "画质优先", pressed: true })).toBeVisible();
+    expect(within(select).getByRole("button", { name: "文件大小优先", pressed: false })).toBeVisible();
   });
 
   // 这条规则会删掉 115 上的文件，说明必须跟着当前选项走，不能笼统写「按规则保留一个」。
@@ -59,7 +56,7 @@ describe("整理去重规则", () => {
     const select = await screen.findByLabelText("整理去重规则");
     expect(screen.getByText(/分辨率、动态范围、位深/)).toBeTruthy();
 
-    fireEvent.change(select, { target: { value: "size" } });
+    fireEvent.click(within(select).getByRole("button", { name: "文件大小优先" }));
     expect(screen.getByText(/同集保留较大文件/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /保存设置/ }));

@@ -185,7 +185,7 @@ describe("任务详情", () => {
       functionLabel: "媒体入库", transferState: "submitted", transferType: "share",
       providerState: "pending", events: [],
     });
-    await waitFor(() => expect(screen.getByText("转存详情 · 提交成功")).toBeInTheDocument());
+    expect(await screen.findByText("转存详情", { selector: "summary" })).toHaveTextContent("提交成功");
     ["临时目录", "已等待", "下次检查", "共享季包", "未选择", "单集转存"].forEach((text) => {
       expect(screen.queryByText(text)).toBeNull();
     });

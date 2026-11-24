@@ -136,7 +136,7 @@ export function VideoSizeMaintenance({ rootId }: { rootId: string }) {
       </div>
       {summary.data.lastJob && <p><Link to={`/jobs/${summary.data.lastJob.jobId}`}>查看大小核验作业 · {stateLabel(summary.data.lastJob.state)}</Link></p>}
       {summary.data.publication && <p className="muted">发布状态：{publicationLabel(summary.data.publication.state)} · 大小保护加载确认：{timeLabel(summary.data.publication.relayConfirmedAt)}</p>}
-      {summary.data.publication && <details><summary>发布诊断</summary><p className="muted">发布代次：{summary.data.publication.generation}</p></details>}
+      {summary.data.publication && <p className="muted break-all">发布代次：{summary.data.publication.generation}</p>}
       {summary.data.lastError && <p role="status">最近失败：{summary.data.lastError}</p>}
     </>}
     <ActionNotice feedback={action.feedback} />

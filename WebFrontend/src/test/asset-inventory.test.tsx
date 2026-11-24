@@ -88,7 +88,7 @@ describe("本地资产索引", () => {
   });
   it("筛选隔离文件并查看版本，保留只读边界", async () => {
     const calls = renderPage();
-    fireEvent.change(await screen.findByLabelText("筛选文件"), { target: { value: "quarantined" } });
+    fireEvent.click(within(await screen.findByRole("group", { name: "筛选文件" })).getByRole("button", { name: "待核对" }));
     await waitFor(() => expect(calls.some((call) => call.path.includes("quarantined=true"))).toBe(true));
     fireEvent.click(await screen.findByRole("button", { name: "查看版本" }));
     expect(await screen.findByText("签名已验证", { exact: false })).toBeTruthy();

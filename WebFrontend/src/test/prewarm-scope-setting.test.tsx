@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -46,10 +46,10 @@ describe("资源预热范围", () => {
     const select = await screen.findByLabelText("资源预热范围");
     expect(screen.getByText(/新建订阅或发现缺集时检索/)).toBeTruthy();
 
-    fireEvent.change(select, { target: { value: "missing" } });
+    fireEvent.click(within(select).getByRole("button", { name: "仅新缺集" }));
     expect(screen.getByText(/仅发现新缺集时检索/)).toBeTruthy();
 
-    fireEvent.change(select, { target: { value: "disabled" } });
+    fireEvent.click(within(select).getByRole("button", { name: "停用" }));
     // 停用不等于按钮消失，这一句是为了不让人以为功能没了。
     expect(screen.getByText(/仅手动检索/)).toBeTruthy();
   });

@@ -67,7 +67,7 @@ export function MediaDetailPage() {
               ))}</div>;
               return seasonNumbers.length === 1 ? <div key={season}>{episodes}</div> : (
                 <details className="episode-season" key={season} open={season === seasonNumbers[0]}>
-                  <summary><strong><span aria-hidden="true" />{season === 0 ? "特别篇" : `第 ${season} 季`}</strong><span>{rows.length} 集</span></summary>
+                  <summary><strong>{season === 0 ? "特别篇" : `第 ${season} 季`}</strong><span className="disclosure-meta">{rows.length} 集</span></summary>
                   {episodes}
                 </details>
               );

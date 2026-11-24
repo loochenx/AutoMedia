@@ -72,7 +72,7 @@ describe("任务中心分段", () => {
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/job-1/retry"))).toBe(true));
   });
 
-  it("卡片保留状态、原因和操作，不重复下一步，技术信息收起", async () => {
+  it("卡片保留状态、原因和操作，直接显示阶段和来源", async () => {
     mount({ functions: { search: { waitingUser: 1 } } }, [{
       id: "job-1", title: "将夜 S02E06", kind: "media_pipeline", module: "media",
       state: "waiting_user", source: "manual", stage: "search", functionLabel: "检索",
@@ -85,7 +85,8 @@ describe("任务中心分段", () => {
     expect(screen.getByText("需要选择可用资源")).toBeInTheDocument();
     expect(screen.queryByText("下一步")).toBeNull();
     expect(screen.getByRole("button", { name: "重试" })).toBeEnabled();
-    expect(document.querySelector("details.job-card-details")).not.toHaveAttribute("open");
+    expect(screen.getByText(/检索.*手动/)).toBeVisible();
+    expect(screen.queryByText("任务信息")).toBeNull();
   });
 
   it("交付状态只显示一次，播放端状态独立保留", async () => {
@@ -97,7 +98,7 @@ describe("任务中心分段", () => {
     }], "/jobs?state=done");
 
     expect(await screen.findAllByText("已交付")).toHaveLength(1);
-    expect(screen.getByText("播放端待识别")).toBeInTheDocument();
+    expect(screen.getByText(/播放端待识别/)).toBeInTheDocument();
   });
 
   it("浏览器拒绝本地存储时仍可打开页面和切换分段", async () => {

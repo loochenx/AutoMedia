@@ -97,7 +97,7 @@ export function LibraryPage() {
           ],
         }]}
         compactFilters={filters.kind === "tv" ? [{
-          key: "status", label: "追剧状态", value: filters.status, options: airing,
+          key: "status", segmented: true, label: "追剧状态", value: filters.status, options: airing,
           onChange: (value) => update("status", value),
         }] : []}
         showApplied

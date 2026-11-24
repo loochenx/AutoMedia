@@ -171,7 +171,9 @@ test("失败任务在列表和详情页都显示原因", async ({ page }) => {
 
   await page.goto("/jobs/job-2");
   await expect(page.getByRole("alert")).toContainText("PanSou 查询仍处于退避期");
-  await page.getByText("执行记录与任务信息", { exact: true }).click();
+  const record = page.locator("summary").filter({ hasText: "执行记录与任务信息" });
+  await record.focus();
+  await page.keyboard.press("Enter");
   await expect(page.getByText("错误标识 pansousearcherror")).toBeVisible();
 });
 
