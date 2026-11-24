@@ -295,30 +295,14 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 
 .episode-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: var(--s-3); }
 
-/* 失败说明的第一句留在卡面，全文点开才展开：一张失败卡过去有正常卡片的三倍高。 */
-.episode-failure summary { cursor: pointer; list-style: none; }
-
-.episode-failure summary::-webkit-details-marker { display: none; }
-
-.episode-failure summary::after { content: " 展开"; color: var(--muted-2); }
-
-.episode-failure[open] summary::after { content: " 收起"; }
+.episode-failure[open] .failure-ellipsis { display: none; }
 
 .episode-failure > p { margin: var(--s-2) 0 0; }
 
 /* 多季订阅才折叠。摘要行本身就是分季的标题，所以它长得像小节标题而不是按钮。 */
 .episode-season + .episode-season { margin-top: var(--s-4); }
 
-.episode-season > summary { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-3); padding: var(--s-3) 0; cursor: pointer; list-style: none; border-bottom: 1px solid var(--line); }
-
-.episode-season > summary::-webkit-details-marker { display: none; }
-
-.episode-season > summary > span { color: var(--muted-2); font-size: var(--fs-2); }
-
-/* 折叠标记自己画：summary 一旦 display:flex，浏览器自带的三角就没了。 */
-.episode-season > summary strong span { display: inline-block; width: 0; height: 0; margin-right: var(--s-2); border-top: 4px solid transparent; border-bottom: 4px solid transparent; border-left: 5px solid var(--muted-2); transition: transform 0.12s ease; }
-
-.episode-season[open] > summary strong span { transform: rotate(90deg); }
+.episode-season > summary { padding-block: var(--s-3); border-bottom: 1px solid var(--line); }
 
 .episode-season[open] > summary { margin-bottom: var(--s-3); }
 
@@ -494,9 +478,9 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .update-steps li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2); }
 .update-steps li p { flex-basis: 100%; margin: 0; }
 .update-suite { padding: var(--s-3) 0; border-bottom: 1px solid var(--border); margin-bottom: var(--s-3); }
+.suite-version { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-2) var(--s-3); }
+.suite-version .suite-components { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; font-size: var(--fs-2); }
 .update-suite h3, .update-suite p { margin: 0 0 var(--s-2); }
-.update-suite summary, .update-policy > summary { cursor: pointer; color: var(--muted); }
-.update-policy[open] > summary { margin-bottom: var(--s-4); }
 
 .update-actions { display: flex; gap: var(--s-2); flex-wrap: wrap; }
 .update-actions button { display: inline-flex; align-items: center; justify-content: center; gap: var(--s-2); }

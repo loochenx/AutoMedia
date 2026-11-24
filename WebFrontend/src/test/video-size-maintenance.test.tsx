@@ -48,8 +48,7 @@ describe("原视频大小维护", () => {
     expect(await screen.findByText("核验失败")).toBeTruthy();
     expect(screen.getByText("已覆盖", { selector: "span" })).toHaveTextContent("9 / 10");
     expect(screen.getByText(/发布状态：已确认/)).toBeTruthy();
-    expect(screen.getByText("发布诊断", { selector: "summary" })).toBeTruthy();
-    expect(screen.queryByText(/当前发布代次/)).toBeNull();
+    expect(screen.getByText("发布代次：g-12")).toBeVisible();
     expect(screen.getByRole("status")).toHaveTextContent("大小保护未就绪，请查看作业");
     expect(calls).toContainEqual(expect.objectContaining({ path: endpoint, method: "GET" }));
   });

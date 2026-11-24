@@ -78,7 +78,7 @@ export function JobDetailPage() {
           {job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job))}>查看订阅</button>}
         </div>}
         {job.transferState && <details className="transfer-status panel secondary-details">
-          <summary>{job.transferLabel || (job.transferType === "ed2k" || job.transferType === "magnet" ? "115 离线下载" : "转存")}详情 · {transferStateLabel(job.transferState)}</summary>
+          <summary>{job.transferLabel || (job.transferType === "ed2k" || job.transferType === "magnet" ? "115 离线下载" : "转存")}详情<span className="disclosure-meta">{transferStateLabel(job.transferState)}</span></summary>
           <div className="detail-grid">
             <span>115 状态</span><strong>{providerStateLabel(job.providerState)}</strong>
             {job.providerCode && <><span>115 返回码</span><strong>{job.providerCode}</strong></>}
@@ -107,12 +107,9 @@ export function JobDetailPage() {
           </div>
         </section>}
         {job.kind === "media_pipeline" && <PipelineSteps current={job.pipelineState || undefined} completionPolicy={job.completionPolicy} assetDeliveryStatus={job.assetDeliveryStatus} />}
-        <details className="secondary-details job-log-details">
-          <summary>运行日志</summary>
-          {windowStart ? <Link className="button-link" to={`/jobs?${logWindow}`}>查看相关日志</Link> : <p className="muted">这项任务还没有可定位的日志时间。</p>}
-        </details>
+        {windowStart && <Link className="button-link job-log-link" to={`/jobs?${logWindow}`}>查看相关日志</Link>}
         <details className="secondary-details job-run-details">
-          <summary>执行记录与任务信息</summary>
+          <summary>执行记录与任务信息{Boolean(job.events?.length) && <span className="disclosure-meta">{job.events?.length} 条</span>}</summary>
           <p className="muted">功能：{job.functionLabel || "系统作业"}</p>
           {job.error?.code && <p className="failure-code">错误标识 {job.error.code}</p>}
           <div className="timeline-head">

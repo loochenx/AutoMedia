@@ -278,18 +278,23 @@ export function SegmentedFilter({
   value,
   options,
   onChange,
+  showLabel = false,
+  disabled = false,
 }: {
   label: string;
   value: string;
   options: Array<[value: string, label: string]>;
   onChange: (value: string) => void;
+  showLabel?: boolean;
+  disabled?: boolean;
 }) {
-  return (
+  const choices = (
     <div className="segmented" role="group" aria-label={label}>
       {options.map(([option, text]) => (
         <button
           key={option}
           type="button"
+          disabled={disabled}
           aria-pressed={option === value}
           onClick={() => onChange(option)}
         >
@@ -298,9 +303,11 @@ export function SegmentedFilter({
       ))}
     </div>
   );
+  return showLabel ? <div className="segmented-field"><span>{label}</span>{choices}</div> : choices;
 }
 
 type FilterSelect = {
+  segmented?: boolean;
   key: string;
   label: string;
   value: string;
@@ -373,8 +380,12 @@ export function FilterBar({
   );
 }
 
-function FilterField({ filter }: { filter: FilterSelect }) {
-  return (
+function FilterField({ filter, showLabel = false }: { filter: FilterSelect; showLabel?: boolean }) {
+  if (filter.segmented) {
+    return <SegmentedFilter label={filter.label} value={filter.value} options={filter.options}
+      onChange={filter.onChange} showLabel={showLabel} />;
+  }
+  const select = (
     <select
       aria-label={filter.label}
       value={filter.value}
@@ -383,6 +394,7 @@ function FilterField({ filter }: { filter: FilterSelect }) {
       {filter.options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
     </select>
   );
+  return showLabel ? <label><span>{filter.label}</span>{select}</label> : select;
 }
 
 /**
@@ -436,7 +448,7 @@ function MoreFilters({ filters, onApply }: { filters: FilterSelect[]; onApply?: 
         更多筛选{active.length ? `（${active.length}）` : ""}
       </button>
       {open && compact ? <Dialog title="筛选" presentation="sheet" onClose={closeSheet}>
-        <div className="filter-sheet-fields">{filters.map(filter => <label key={filter.key}><span>{filter.label}</span><FilterField filter={{ ...filter, value: draft[filter.key] ?? filter.value, onChange: value => setDraft(current => ({ ...current, [filter.key]: value })) }} /></label>)}</div>
+        <div className="filter-sheet-fields">{filters.map(filter => <FilterField key={filter.key} showLabel filter={{ ...filter, value: draft[filter.key] ?? filter.value, onChange: value => setDraft(current => ({ ...current, [filter.key]: value })) }} />)}</div>
         <div className="button-row dialog-footer">
           <button type="button" onClick={() => setDraft(Object.fromEntries(filters.map(filter => [filter.key, filter.options[0]?.[0] ?? ""])))}>重置</button>
           <button type="button" className="primary" onClick={() => {
@@ -449,10 +461,7 @@ function MoreFilters({ filters, onApply }: { filters: FilterSelect[]; onApply?: 
       </Dialog> : open && (
         <div className="more-filters-panel" role="group" aria-label="更多筛选">
           {filters.map((filter) => (
-            <label key={filter.key}>
-              <span>{filter.label}</span>
-              <FilterField filter={filter} />
-            </label>
+            <FilterField key={filter.key} filter={filter} showLabel />
           ))}
           <button
             type="button"

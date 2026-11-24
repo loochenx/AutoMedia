@@ -64,7 +64,7 @@ test("手机媒体筛选一次应用两项；Esc 恢复焦点，中文只提交�
   const sheet = page.getByRole("dialog", { name: "筛选", exact: true });
   await trigger.click();
   await sheet.getByRole("combobox", { name: "媒体分类" }).selectOption("drama");
-  await sheet.getByRole("combobox", { name: "追剧状态" }).selectOption("partial");
+  await sheet.getByRole("group", { name: "追剧状态" }).getByRole("button", { name: "缺集", exact: true }).click();
   await sheet.getByRole("button", { name: "查看结果" }).click();
   await expect(page).toHaveURL(/libraryId=drama&status=partial/);
   const applied = page.getByRole("group", { name: "已生效的筛选" });

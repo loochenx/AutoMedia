@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, post } from "../api";
-import { ActionNotice, ErrorState, Loading, PageHeader, useConfirm } from "../components/UI";
+import { ActionNotice, ErrorState, Loading, PageHeader, useConfirm, SegmentedFilter } from "../components/UI";
 import { useUnsavedChanges } from "../contexts/NavigationContext";
 import { useActionFeedback } from "../hooks";
 
@@ -307,9 +307,8 @@ function GroupEditor({ runId, groupId, savedDraft, onDraftChange, onChanged }: {
           {item.title} {item.year || ""} · {item.kind === "movie" ? "电影" : "剧集"}</option>)}
       </select></label>
       <label>TMDB ID <input inputMode="numeric" disabled={action.busy} value={tmdbId} onChange={event => edit({ tmdbId: event.target.value })} /></label>
-      <label>类型 <select disabled={action.busy} value={kind} onChange={event => edit({ kind: event.target.value })}><option value="tv">剧集</option><option value="movie">电影</option></select></label>
-      <label>分类 <select disabled={action.busy} value={category} onChange={event => edit({ category: event.target.value })}>
-        {(["电影", "剧集", "动漫", "综艺"] as const).map(item => <option key={item}>{item}</option>)}</select></label>
+      <SegmentedFilter label="类型" showLabel disabled={action.busy} value={kind} options={[["tv", "剧集"], ["movie", "电影"]]} onChange={kind => edit({ kind })} />
+      <SegmentedFilter label="分类" showLabel disabled={action.busy} value={category} options={["电影", "剧集", "动漫", "综艺"].map(item => [item, item])} onChange={category => edit({ category })} />
       {kind === "tv" && <><label>目标季（可选）<input inputMode="numeric" disabled={action.busy} value={season} onChange={event => edit({ season: event.target.value })} /></label>
         <label>集号偏移（可选）<input inputMode="numeric" disabled={action.busy} value={offset} onChange={event => edit({ offset: event.target.value })} /></label></>}
     </div>}

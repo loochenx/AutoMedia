@@ -51,7 +51,7 @@ test("HTTP NAS 页面可检查更新、保存策略和一键更新", async ({ pa
   await page.getByRole("button", { name: "检查更新" }).click();
   await expect(page.getByText("检查完成", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "检查更新" })).toHaveAttribute("aria-busy", "false");
-  await page.getByText("自动更新", { exact: true }).click();
+  await expect(page.getByRole("heading", { name: "自动更新" })).toBeVisible();
   const suite = page.getByRole("switch", { name: "自建套件" });
   await suite.click();
   await expect(suite).toBeChecked();
@@ -219,7 +219,7 @@ test("320px 下失败原因、混合版本及恢复结果可读", async ({ page 
   await expect(page.getByText("版本未统一")).toBeVisible();
   await expect(page.getByText("已恢复组件沿用当前数据。")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "一键更新" })).toBeDisabled();
-  await page.getByText("自动更新", { exact: true }).click();
+  await expect(page.getByRole("heading", { name: "自动更新" })).toBeVisible();
   await expect(page.getByRole("switch", { name: "PanSou" })).toBeDisabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("system-updates-320.png"), fullPage: true });

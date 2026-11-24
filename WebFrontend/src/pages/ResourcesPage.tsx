@@ -144,10 +144,10 @@ export function ResourcesPage() {
           onChange: (value) => update("query", value),
         }}
         filters={[
-          { key: "cloudType", label: "网盘类型", value: filters.cloudType, onChange: (value) => update("cloudType", value), options: [["", "全部网盘"], ["115", "115 网盘"]] },
-          { key: "transferType", label: "传输类型", value: filters.transferType, onChange: (value) => update("transferType", value), options: [["", "全部类型"], ["share", "115 分享"], ["ed2k", "电驴"], ["magnet", "磁力"]] },
-          { key: "provider", label: "资源来源", value: filters.provider, onChange: (value) => update("provider", value), options: [["", "全部来源"], ["pansou", "PanSou"], ["telegram", "Telegram"]] },
-          { key: "linkState", label: "链接状态", value: filters.linkState, onChange: (value) => update("linkState", value), options: [["", "全部状态"], ["ok", "可用"], ["unchecked", "待检测"], ["suspected_invalid", "疑似失效"], ["permanent_invalid", "永久失效"]] },
+          { key: "cloudType", segmented: true, label: "网盘类型", value: filters.cloudType, onChange: (value) => update("cloudType", value), options: [["", "全部网盘"], ["115", "115 网盘"]] },
+          { key: "transferType", segmented: true, label: "传输类型", value: filters.transferType, onChange: (value) => update("transferType", value), options: [["", "全部类型"], ["share", "115 分享"], ["ed2k", "电驴"], ["magnet", "磁力"]] },
+          { key: "provider", segmented: true, label: "资源来源", value: filters.provider, onChange: (value) => update("provider", value), options: [["", "全部来源"], ["pansou", "PanSou"], ["telegram", "Telegram"]] },
+          { key: "linkState", segmented: true, label: "链接状态", value: filters.linkState, onChange: (value) => update("linkState", value), options: [["", "全部状态"], ["ok", "可用"], ["unchecked", "待检测"], ["suspected_invalid", "疑似失效"], ["permanent_invalid", "永久失效"]] },
         ]}
         showApplied
       />

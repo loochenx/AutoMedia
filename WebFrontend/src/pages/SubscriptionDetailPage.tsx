@@ -227,6 +227,24 @@ export function SubscriptionDetailPage() {
       disabled: action.busy,
       onSelect: () => void action.run(() => updateSubscription({ enabled: !active }), active ? "已暂停" : "已恢复"),
     }] : []),
+    ...(active ? [{
+      key: "restart",
+      label: "重跑整条订阅",
+      icon: <RotateCcw size={16} />,
+      overflow: true,
+      danger: true,
+      disabled: action.busy,
+      onSelect: () => confirmation.ask({
+        title: "重跑整条订阅",
+        message: "清理本订阅历史并重新执行，保留媒体、资源和交付凭据。",
+        confirmLabel: "重跑",
+        onConfirm: () => void action.run(async () => {
+          const result = await post(`/api/v1/subscriptions/${subscriptionId}/restart`);
+          await refresh();
+          return result;
+        }, "已安排重跑"),
+      }),
+    }] : []),
     ...(archived ? [{
       key: "restore",
       label: "恢复订阅",
@@ -392,19 +410,6 @@ export function SubscriptionDetailPage() {
             </>
           )}
         </details>
-        {active && <details className="secondary-details">
-          <summary>订阅维护</summary>
-          <button disabled={action.busy} onClick={() => confirmation.ask({
-            title: "重跑整条订阅",
-            message: "清理本订阅历史并重新执行，保留媒体、资源和交付凭据。",
-            confirmLabel: "重跑",
-            onConfirm: () => void action.run(async () => {
-              const result = await post(`/api/v1/subscriptions/${subscriptionId}/restart`);
-              await refresh();
-              return result;
-            }, "已安排重跑"),
-          })}><RotateCcw size={16} />重跑整条订阅</button>
-        </details>}
       </div>
       {params.get("action") === "mapping" && (
         <Dialog
@@ -587,8 +592,8 @@ function EpisodeSection({
           return (
             <details className="episode-season" key={season} open={opened.has(season)}>
               <summary>
-                <strong><span aria-hidden="true" /> 第 {season} 季</strong>
-                <span>{rows.length} 集{attention ? ` · 需处理 ${attention}` : ""}</span>
+                <strong>第 {season} 季</strong>
+                <span className="disclosure-meta">{rows.length} 集{attention ? ` · 需处理 ${attention}` : ""}</span>
               </summary>
               {grid(rows)}
             </details>
@@ -653,14 +658,18 @@ function EpisodeCard({
 const FAILURE_SUMMARY = 30;
 
 function EpisodeFailure({ message }: { message: string }) {
-  if (message.length <= FAILURE_SUMMARY) return <p className="form-error">{message}</p>;
-  const head = message.split("\n")[0];
-  const stop = head.search(/[。！？；]/);
-  const summary = stop > 0 && stop < FAILURE_SUMMARY ? head.slice(0, stop + 1) : `${head.slice(0, FAILURE_SUMMARY)}…`;
+  const text = message.trim();
+  if (text.length <= FAILURE_SUMMARY) return <p className="form-error">{text}</p>;
+  const firstLine = text.split("\n", 1)[0];
+  const sentenceEnd = firstLine.search(/[。！？；]/);
+  const completeSentence = sentenceEnd >= 0 && sentenceEnd < FAILURE_SUMMARY;
+  const prefix = firstLine.slice(0, completeSentence ? sentenceEnd + 1 : FAILURE_SUMMARY);
   return (
     <details className="episode-failure">
-      <summary className="form-error">{summary}</summary>
-      <p className="form-error">{message}</p>
+      <summary className="form-error">
+        <span>{prefix}{!completeSentence && prefix.length < firstLine.length && <span className="failure-ellipsis">…</span>}</span>
+      </summary>
+      <p className="form-error">{text.slice(prefix.length)}</p>
     </details>
   );
 }

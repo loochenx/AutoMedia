@@ -157,8 +157,8 @@ test("手机筛选先编辑再应用，重置取消不改变当前列表", async
   await page.goto("/resources");
   await page.getByRole("button", { name: /更多筛选/ }).click();
   const sheet = page.getByRole("dialog", { name: "筛选", exact: true });
-  await sheet.getByLabel("资源来源", { exact: true }).selectOption("telegram");
-  await sheet.getByLabel("网盘类型", { exact: true }).selectOption("115");
+  await sheet.getByRole("group", { name: "资源来源" }).getByRole("button", { name: "Telegram", exact: true }).click();
+  await sheet.getByRole("group", { name: "网盘类型" }).getByRole("button", { name: "115 网盘", exact: true }).click();
   expect(new URL(page.url()).searchParams.get("provider")).toBeNull();
   await sheet.getByRole("button", { name: "查看结果" }).click();
   await expect(page).toHaveURL(/provider=telegram/);

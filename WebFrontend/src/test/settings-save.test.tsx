@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -87,7 +87,7 @@ describe("保存设置的范围", () => {
     });
 
     switchTo("retention");
-    fireEvent.change(await screen.findByLabelText("作业记录保留期"), { target: { value: "90" } });
+    fireEvent.click(within(await screen.findByLabelText("作业记录保留期")).getByRole("button", { name: "90 天" }));
     fireEvent.click(screen.getByRole("button", { name: /保存设置/ }));
 
     await waitFor(() => expect(savedBody(fetchMock)).toEqual({ jobRetentionDays: 90 }));

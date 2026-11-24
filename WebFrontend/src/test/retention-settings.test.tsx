@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -58,36 +58,25 @@ describe("数据保留", () => {
     const events = screen.getByLabelText("任务时间线保留期");
     const logs = screen.getByLabelText("日志缓冲条数");
 
-    const values = (node: HTMLElement) =>
-      Array.from(node.querySelectorAll("option")).map((option) => option.value);
-    expect(values(job)).toEqual(["10", "30", "90", "365", "0"]);
-    expect(values(events)).toEqual(["30", "90", "365", "0"]);
-    expect(values(logs)).toEqual(["500", "2000", "5000", "10000"]);
-
-    expect(job).toHaveValue("90");
-    expect(events).toHaveValue("30");
-    expect(logs).toHaveValue("5000");
+    expect(within(job).getAllByRole("button").map(button => button.textContent)).toEqual(["10 天", "30 天", "90 天", "1 年", "永久保留"]);
+    expect(within(events).getAllByRole("button")).toHaveLength(4);
+    expect(within(logs).getAllByRole("button")).toHaveLength(4);
+    expect(within(job).getByRole("button", { pressed: true })).toHaveTextContent("90 天");
+    expect(within(events).getByRole("button", { pressed: true })).toHaveTextContent("30 天");
+    expect(within(logs).getByRole("button", { pressed: true })).toHaveTextContent("5000 条");
   });
 
   // 0 天不是「立刻删光」，界面上必须写成「永久保留」，否则这一项非常危险。
   it("0 在界面上叫「永久保留」", async () => {
     renderRetentionTab();
     const job = await screen.findByLabelText("作业记录保留期");
-    const forever = Array.from(job.querySelectorAll("option"))
-      .find((option) => option.value === "0");
-    expect(forever?.textContent).toBe("永久保留");
-    expect(Array.from(job.querySelectorAll("option"))
-      .find((option) => option.value === "365")?.textContent).toBe("1 年");
+    expect(within(job).getByRole("button", { name: "永久保留" })).toBeVisible();
   });
 
   it("改动以数字提交，不是下拉里的字符串", async () => {
     const fetchMock = renderRetentionTab();
-    fireEvent.change(await screen.findByLabelText("作业记录保留期"), {
-      target: { value: "365" },
-    });
-    fireEvent.change(screen.getByLabelText("任务时间线保留期"), {
-      target: { value: "90" },
-    });
+    fireEvent.click(within(await screen.findByLabelText("作业记录保留期")).getByRole("button", { name: "1 年" }));
+    fireEvent.click(within(screen.getByLabelText("任务时间线保留期")).getByRole("button", { name: "90 天" }));
     fireEvent.click(screen.getByRole("button", { name: /保存设置/ }));
 
     await waitFor(() => {
@@ -106,10 +95,10 @@ describe("数据保留", () => {
     const save = screen.getByRole("button", { name: /保存设置/ });
     expect(save).toBeDisabled();
 
-    fireEvent.change(logs, { target: { value: "5000" } });
+    fireEvent.click(within(logs).getByRole("button", { name: "5000 条" }));
     expect(save).not.toBeDisabled();
     // 字符串 "2000" 和数字 2000 不相等，转换要真的发生，否则这里会一直亮着。
-    fireEvent.change(logs, { target: { value: "2000" } });
+    fireEvent.click(within(logs).getByRole("button", { name: "2000 条" }));
     expect(save).toBeDisabled();
   });
 });

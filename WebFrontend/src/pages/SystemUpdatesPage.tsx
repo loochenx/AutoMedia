@@ -194,26 +194,33 @@ export function SystemUpdatesPage() {
         {run.steps?.some(step => step.message === "沿用当前数据") && <p className="muted">已恢复组件沿用当前数据。</p>}
         {run.phase === "waiting_idle" && <Link className="button-link" to="/jobs?state=running">查看任务</Link>}
         {run.phase === "succeeded" && operation === "update" && <button type="button" onClick={() => window.location.reload()}>刷新页面</button>}
-        {details?.stageStartedAt && running && <details className="secondary-details"><summary>进度详情</summary><p className="muted">阶段开始：{dateTimeLabel(details.stageStartedAt)}</p><p className="muted">最近进展：{dateTimeLabel(details.updatedAt)}</p></details>}
+        {details?.stageStartedAt && running && <div className="update-times muted">
+          <span>阶段开始 {dateTimeLabel(details.stageStartedAt)}</span>
+          {details.updatedAt && <span>最近进展 {dateTimeLabel(details.updatedAt)}</span>}
+        </div>}
       </section>}
       <section className="panel update-versions">
         <div className="section-heading"><h2>组件版本</h2><span className="muted" role="status">{run?.phase === "succeeded" && operation === "check" ? "检查完成" : value.checkedAt ? `检查于 ${dateTimeLabel(value.checkedAt)}` : "尚未检查"}</span></div>
         {!!eligible.length && !running && <p className="muted">更新时服务会短暂断开。</p>}
         {!!suite.length && <div className="update-suite">
-          <div className="list-row"><div><h3>自建套件</h3><p>{mixed ? "版本未统一" : versionRange(suiteCurrent, suiteTarget)}</p></div><Status value={availability(suite) === "最新" ? "ok" : "warning"} label={availability(suite)} /></div>
-          {mixed ? suite.map(component => <VersionRow key={component.id} component={component} />) : <details><summary>包含 {suite.length} 个组件</summary><ul>{suite.map(component => <li key={component.id}>{component.name}</li>)}</ul></details>}
+          <div className="list-row suite-version">
+            <div><h3>自建套件</h3><p>{mixed ? "版本未统一" : versionRange(suiteCurrent, suiteTarget)}</p></div>
+            <Status value={availability(suite) === "最新" ? "ok" : "warning"} label={availability(suite)} />
+            {!mixed && <p className="suite-components">{suite.map(component => component.name).join(" · ")}</p>}
+          </div>
+          {mixed && suite.map(component => <VersionRow key={component.id} component={component} />)}
           {[...new Set(suite.map(component => component.reason).filter(Boolean))].map(reason => <p className="muted" key={reason}>{reason}</p>)}
         </div>}
         <div className="list">{officials.map(component => <VersionRow key={component.id} component={component} />)}</div>
       </section>
-      <details className="panel update-policy"><summary>自动更新</summary>
+      <section className="panel"><div className="section-heading"><h2>自动更新</h2></div>
         <div className="form-grid">
           <SwitchField label="自建套件" checked={value.suiteAutomatic ?? false} disabled={value.suiteAutomatic == null || !fresh || !value.available || running || action.busy || !!unconfirmedAt}
             onChange={automatic => submit("policy", { target: "suite", automatic })} />
           <SwitchField label="PanSou" checked={value.automatic ?? true} disabled={!fresh || !value.available || running || action.busy || !!unconfirmedAt}
             onChange={automatic => submit("policy", { automatic })} />
         </div>
-      </details>
+      </section>
     </div>}
   </>;
 }

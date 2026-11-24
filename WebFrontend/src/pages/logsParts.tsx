@@ -74,7 +74,7 @@ export function LogsPanel() {
       )}
       <FilterBar
         filters={[{
-          key: "level",
+          key: "level", segmented: true,
           label: "日志级别",
           value: level,
           onChange: (value) => patch({ level: value }),

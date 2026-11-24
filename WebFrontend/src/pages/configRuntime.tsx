@@ -4,7 +4,7 @@ import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import { Link } from "react-router-dom";
 import { api, patch, post } from "../api";
 import { CloudFolderPicker } from "../components/CloudFolderPicker";
-import { ActionNotice, ErrorState, FormSection, Loading, SwitchField, useConfirm } from "../components/UI";
+import { ActionNotice, ErrorState, FormSection, Loading, SwitchField, useConfirm, SegmentedFilter } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import { useUnsavedChanges } from "../contexts/DraftContext";
 import type { Drive, Settings, SettingsSaveResult } from "../types";
@@ -239,24 +239,15 @@ function ResourcesTab({ form, set }: TabProps) {
     <>
       <FormSection title="PanSou 检索">
         <div className="field-group">
-          <label>资源预热范围
-            <select value={form.resourcePrewarmScope || "subscriptions"} onChange={(event) => set("resourcePrewarmScope", event.target.value)}>
-              <option value="subscriptions">订阅媒体</option>
-              <option value="missing">仅新缺集</option>
-              <option value="disabled">停用</option>
-            </select>
-          </label>
+          <SegmentedFilter label="资源预热范围" showLabel value={form.resourcePrewarmScope || "subscriptions"}
+            options={[["subscriptions", "订阅媒体"], ["missing", "仅新缺集"], ["disabled", "停用"]]} onChange={value => set("resourcePrewarmScope", value)} />
           <p className="form-hint">{prewarmHints[form.resourcePrewarmScope || "subscriptions"]}</p>
         </div>
       </FormSection>
       <FormSection title="整理入库">
         <div className="field-group">
-          <label>整理去重规则
-            <select value={form.organizeDedupeRule || "quality"} onChange={(event) => set("organizeDedupeRule", event.target.value)}>
-              <option value="quality">画质优先</option>
-              <option value="size">文件大小优先</option>
-            </select>
-          </label>
+          <SegmentedFilter label="整理去重规则" showLabel value={form.organizeDedupeRule || "quality"}
+            options={[["quality", "画质优先"], ["size", "文件大小优先"]]} onChange={value => set("organizeDedupeRule", value)} />
           <p className="form-hint">
             {form.organizeDedupeRule === "size" ? "同集保留较大文件。" : "同集按分辨率、动态范围、位深比较，最后比较大小。"}
             淘汰文件移入 115 回收站，并清理对应 STRM。
@@ -272,7 +263,7 @@ function RetentionTab({ form, set }: TabProps) {
     <>
       <FormSection title="作业记录">
         <div className="field-group">
-          <NumberSelect
+          <NumberChoices
             label="作业记录保留期"
             value={form.jobRetentionDays ?? 30}
             options={[10, 30, 90, 365, 0]}
@@ -286,7 +277,7 @@ function RetentionTab({ form, set }: TabProps) {
       </FormSection>
       <FormSection title="媒体任务">
         <div className="field-group">
-          <NumberSelect
+          <NumberChoices
             label="任务时间线保留期"
             value={form.taskEventRetentionDays ?? 0}
             options={[30, 90, 365, 0]}
@@ -300,7 +291,7 @@ function RetentionTab({ form, set }: TabProps) {
       </FormSection>
       <FormSection title="运行日志">
         <div className="field-group">
-          <NumberSelect
+          <NumberChoices
             label="日志缓冲条数"
             value={form.logBufferSize ?? 2000}
             options={[500, 2000, 5000, 10000]}
@@ -316,9 +307,7 @@ function RetentionTab({ form, set }: TabProps) {
   );
 }
 
-// 值是数字，而 <select> 的 value 只能是字符串；转换收在这里，页面上就不会有
-// 一个字符串 "30" 混进 changes 里、把「保存设置」按钮点亮成假的有改动。
-function NumberSelect({ label, value, options, format, onChange }: {
+function NumberChoices({ label, value, options, format, onChange }: {
   label: string;
   value: number;
   options: number[];
@@ -326,11 +315,8 @@ function NumberSelect({ label, value, options, format, onChange }: {
   onChange: (value: number) => void;
 }) {
   return (
-    <label>{label}
-      <select value={String(value)} onChange={(event) => onChange(Number(event.target.value))}>
-        {options.map((option) => <option key={option} value={option}>{format(option)}</option>)}
-      </select>
-    </label>
+    <SegmentedFilter label={label} showLabel value={String(value)}
+      options={options.map(option => [String(option), format(option)])} onChange={option => onChange(Number(option))} />
   );
 }
 
