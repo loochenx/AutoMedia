@@ -1,7 +1,35 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { api, configureApi, copyText } from "../api";
+import { api, configureApi, copyText, timedApi } from "../api";
 
-afterEach(() => { configureApi({ csrf: null, onUnauthorized: vi.fn() }); vi.unstubAllGlobals(); });
+afterEach(() => { configureApi({ csrf: null, onUnauthorized: vi.fn() }); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+function stallUntilAborted(_path: RequestInfo | URL, init?: RequestInit) {
+  return new Promise<Response>((_resolve, reject) => {
+    init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+  });
+}
+
+it("请求超时显示可读提示，并取消未完成的请求", async () => {
+  vi.useFakeTimers();
+  const fetcher = vi.fn(stallUntilAborted);
+  vi.stubGlobal("fetch", fetcher);
+  const pending = timedApi("/api/v1/system/connections", {}, 1000);
+  const rejected = expect(pending).rejects.toThrow("请求超时，请稍后重试");
+  await vi.advanceTimersByTimeAsync(1000);
+  await rejected;
+  expect(fetcher.mock.calls[0][1]?.signal?.aborted).toBe(true);
+});
+
+it("离开页面取消请求时保留取消语义，不显示超时错误", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", vi.fn(stallUntilAborted));
+  const controller = new AbortController();
+  const pending = timedApi("/api/v1/system/connections", { signal: controller.signal }, 1000);
+  const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  controller.abort();
+  await rejected;
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 it("旧会话延迟返回的 401 不会注销刚登录的新会话", async () => {
   let finish!: (value: Response) => void;
