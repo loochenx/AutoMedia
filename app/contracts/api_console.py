@@ -15,7 +15,6 @@ from app.contracts.api_responses import (
     Failure,
     JobProgress,
     JobState,
-    SubscriptionResponse,
     TaskResponse,
     TransportModel,
 )
@@ -700,8 +699,27 @@ class DiscoveryDetailResponse(TransportModel):
 # ---------------------------------------------------------------------------
 
 
-class SubscriptionCreateResult(SubscriptionResponse):
+class SubscriptionCreateResult(TransportModel):
+    id: str
+    title: str
+    tmdbId: int
+    kind: Literal["movie", "tv"]
+    season: int | None = None
+    enabled: bool | Literal[0, 1]
     createdAt: str | None = None
+    archivedAt: str | None = None
+    originalTitle: str | None = None
+    aliases: str | None = None
+    category: str | None = None
+    quality: str | None = None
+    resolution: str | None = None
+    bestVersion: bool | Literal[0, 1] = False
+    startEpisode: int | None = None
+    posterPath: str | None = None
+    posterURL: str | None = None
+    releaseDate: str | None = None
+    firstAirDate: str | None = None
+    lastReconciledAt: str | None = None
     restored: bool
     jobId: str
 
