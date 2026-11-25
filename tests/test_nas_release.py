@@ -730,8 +730,14 @@ def test_new_preparation_records_image_deployment_without_host_checkout(prepared
     }
     monkeypatch.setattr(release.subprocess, 'check_output', lambda args: json.dumps([images[args[-1]]]).encode())
     monkeypatch.setattr(release, 'deployment_alias', lambda *args: 'test-image')
+    probes = {'nas_release_probe.py': b'# candidate login contract', 'nas_offline_boot.py': b'# candidate boot'}
+    (prepared.staging / 'tools').mkdir()
+    for name, content in probes.items():
+        (prepared.staging / 'tools' / name).write_bytes(content)
     backup = prepared.backup.parent / 'image-only'
     control = release.prepare(prepared.root, prepared.staging, backup, 'candidate', 'hold', 'test-mediaauto')
+    for name, content in probes.items():
+        assert (backup / name).read_bytes() == content
     assert control['deployment_mode'] == 'image'
     assert json.loads((backup / 'release.json').read_text())['deployment_mode'] == 'image'
     assert json.loads((backup / 'runtime-files.json').read_text()) == {
