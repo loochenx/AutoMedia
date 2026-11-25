@@ -50,6 +50,9 @@ def test_equivalent_template_freezes_private_live_bytes_without_changing_product
     original = (root / "docker-compose.yml").read_bytes()
     candidate = copy.deepcopy(runtime)
     candidate["services"]["mediaauto"]["environment"]["MEDIAAUTO_ADMIN_USERNAME"] = "automedia"
+    snapshot = copy.deepcopy(candidate)
+    assert guard.effective_config(candidate) != snapshot
+    assert candidate == snapshot
     calls = renders(monkeypatch, [runtime, candidate])
     guard.freeze(root, staging)
     assert (root / "docker-compose.yml").read_bytes() == original

@@ -51,10 +51,14 @@ describe("登录页", () => {
     expect(submit).toBeEnabled();
     fireEvent.click(submit);
     expect(screen.getByRole("alert")).toHaveTextContent("请输入用户名");
+    expect(screen.getByLabelText("用户名")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByLabelText("密码")).not.toHaveAttribute("aria-invalid");
     fireEvent.change(screen.getByLabelText("用户名"), { target: { value: "automedia" } });
     fireEvent.click(submit);
 
     expect(await screen.findByRole("alert")).toHaveTextContent("请输入密码");
+    expect(screen.getByLabelText("用户名")).not.toHaveAttribute("aria-invalid");
+    expect(screen.getByLabelText("密码")).toHaveAttribute("aria-invalid", "true");
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/auth/login"))).toBe(false);
   });
 

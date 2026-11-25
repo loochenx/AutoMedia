@@ -6,7 +6,8 @@ only. Import paths are unchanged: db.py re-exports these names.
 
 import json
 import sqlite3
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
@@ -29,8 +30,23 @@ class DriveInUseError(ValueError):
     """An unfinished operation still owns this drive."""
 
 
-def require_drive_for_binding(conn: sqlite3.Connection, drive_id: str) -> None:
-    """Called inside the caller's write unit, before persisting a new drive reference."""
+@contextmanager
+def write_transaction(conn: "sqlite3.Connection | RequestConnection") -> Iterator[None]:
+    """Acquire a SQLite write lock explicitly, or join an active outer transaction."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def require_drive_for_binding(conn: "sqlite3.Connection | RequestConnection", drive_id: str) -> None:
+    """Called inside the caller's write transaction, before persisting a new drive reference."""
     if not conn.in_transaction:
         conn.execute("BEGIN IMMEDIATE")
     if not conn.execute("SELECT 1 FROM cloud_drive_instance WHERE id=?", (drive_id,)).fetchone():
@@ -78,9 +94,7 @@ class CloudDriveRepo:
                 )
 
     def delete(self, id: str):
-        with self.conn:
-            if not self.conn.in_transaction:
-                self.conn.execute("BEGIN IMMEDIATE")
+        with write_transaction(self.conn):
             if not self.conn.execute("SELECT 1 FROM cloud_drive_instance WHERE id=?", (id,)).fetchone():
                 return
             # A task can own its drive before its first transfer. Older tasks
@@ -114,7 +128,7 @@ class CloudDriveRepo:
                    WHERE drive_id=:drive AND state='prepared'
                    UNION ALL SELECT title,id FROM job_run
                    WHERE state NOT IN ('succeeded','failed','cancelled') AND json_valid(metadata_json)
-                     AND ((kind IN ('strm_generate','temp_organize') AND (
+                     AND ((kind IN ('strm_generate','temp_organize','temp_import_apply') AND (
                             json_extract(metadata_json,'$.inventoryContext.driveId')=:drive OR
                             json_extract(metadata_json,'$.executionDriveId')=:drive))
                        OR (kind IN ('strm_video_sizes','strm_video_size_maintain') AND EXISTS (
@@ -123,6 +137,7 @@ class CloudDriveRepo:
             ).fetchone()
             if pending:
                 raise DriveInUseError(f"{pending['kind']}记录 {pending['id']} 尚未结算，请先核对。")
+            self.conn.execute("DELETE FROM pan115_runtime_state WHERE drive_id = ?", (id,))
             self.conn.execute("DELETE FROM cloud_drive_config WHERE drive_id = ?", (id,))
             self.conn.execute("DELETE FROM cloud_drive_instance WHERE id = ?", (id,))
 

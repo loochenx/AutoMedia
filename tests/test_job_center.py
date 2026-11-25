@@ -1741,7 +1741,7 @@ def _cleanup_center(
     )
 
 
-@pytest.mark.parametrize("operation", ["temp_organize", "strm_generate"])
+@pytest.mark.parametrize("operation", ["temp_organize", "strm_generate", "temp_import_apply"])
 def test_selected_drive_is_protected_before_first_cloud_request(tmp_path, operation):
     from app.repositories import DriveInUseError
 
@@ -1763,14 +1763,41 @@ def test_selected_drive_is_protected_before_first_cloud_request(tmp_path, operat
             job_id = center.enqueue_temp_organize()["jobId"]
             drive.get_dir_id = stop_at_first_request
             execute = center._temp_organize
-        else:
+        elif operation == "strm_generate":
             job_id = center.enqueue_strm_generate(mode="apply")["jobId"]
             drive.list = stop_at_first_request
             execute = center._strm_generate
+        else:
+            job_id = center.store.enqueue(
+                module="system",
+                kind="temp_import_apply",
+                title="人工视频入库",
+                source="manual",
+                target_type="cloud_temp_import",
+                target_id="preview-1",
+                metadata={
+                    "groups": [{"groupId": "g1", "title": "演示", "tmdbId": 1, "kind": "movie", "category": "电影"}],
+                    "files": [{
+                        "groupId": "g1", "status": "ready", "season": 0, "episode": 0,
+                        "source": {"id": "f1", "path": "/MediaTemp/演示.mkv", "name": "演示.mkv", "size": 100},
+                        "plan": {"targetFolder": "/Media/电影/演示", "cloudPath": "/Media/电影/演示/演示.mkv"},
+                    }],
+                    "postprocess": {},
+                },
+            )["job"]["id"]
+            drive.list = stop_at_first_request
+            execute = center._temp_import_apply
         job = center.store.acquire_for_lane("system")
         assert job["id"] == job_id
-        with pytest.raises(RuntimeError, match="first cloud request reached"):
-            asyncio.run(execute(job))
+        if operation == "temp_import_apply":
+            with pytest.raises(RuntimeError, match="未完成"):
+                asyncio.run(execute(job))
+            assert json.loads(center.store.get(job_id)["metadata_json"])["executionDriveId"] == "drive-a"
+            with pytest.raises(DriveInUseError, match=job_id):
+                repo.delete("drive-a")
+        else:
+            with pytest.raises(RuntimeError, match="first cloud request reached"):
+                asyncio.run(execute(job))
         center.store.finish(job_id, "failed", "fixture")
         repo.delete("drive-a")
         with pytest.raises(ValueError, match="云盘已移除"):

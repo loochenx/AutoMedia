@@ -122,6 +122,7 @@ export function LoginPage() {
   const [password, setPassword] = useState("");
   const [reveal, setReveal] = useState(false);
   const [error, setError] = useState("");
+  const [invalidField, setInvalidField] = useState<"username" | "password" | "both" | null>(null);
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
 
@@ -132,19 +133,23 @@ export function LoginPage() {
     // 什么」——让它一直可按，按下去用同一条报错线路说清楚缺的是什么。
     if (!username.trim()) {
       setError("请输入用户名");
+      setInvalidField("username");
       return;
     }
     if (!password) {
       setError("请输入密码");
+      setInvalidField("password");
       return;
     }
     submitting.current = true;
     setBusy(true);
     setError("");
+    setInvalidField(null);
     try {
       await login(username.trim(), password);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "登录失败");
+      setInvalidField("both");
     } finally {
       submitting.current = false;
       setBusy(false);
@@ -163,8 +168,10 @@ export function LoginPage() {
           <div className="login-field">
             <label htmlFor="login-username">用户名</label>
             <input id="login-username" name="username" placeholder="automedia" autoComplete="username" autoCapitalize="none"
+              autoFocus={typeof window.matchMedia === "function" && window.matchMedia("(hover: hover) and (pointer: fine)").matches}
               spellCheck={false} value={username} onChange={event => setUsername(event.target.value)}
-              aria-invalid={error ? true : undefined} aria-describedby="login-error" enterKeyHint="next" />
+              aria-invalid={invalidField === "username" || invalidField === "both" ? true : undefined}
+              aria-describedby="login-error" enterKeyHint="next" />
           </div>
           <div className="login-field">
             <label htmlFor="login-password">密码</label>
@@ -174,7 +181,7 @@ export function LoginPage() {
                 type={reveal ? "text" : "password"}
                 autoComplete="current-password"
                 enterKeyHint="go"
-                aria-invalid={error ? true : undefined}
+                aria-invalid={invalidField === "password" || invalidField === "both" ? true : undefined}
                 aria-describedby="login-error"
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}

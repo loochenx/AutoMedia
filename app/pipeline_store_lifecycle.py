@@ -16,7 +16,7 @@ from app.domain import (
     TaskState,
 )
 
-from app.repositories import require_drive_for_binding
+from app.repositories import require_drive_for_binding, write_transaction
 from app.pipeline_store_common import (
     RUNNABLE_TASK_STATES,
     SHARED_RETRY_SIBLING_DELAY,
@@ -70,7 +70,7 @@ class PipelineStoreLifecycle:
                 if self.delivery_context_factory
                 else None
             )
-            with self.conn:
+            with write_transaction(self.conn):
                 if context is not None:
                     require_drive_for_binding(self.conn, context.drive_id)
                 self.conn.execute(

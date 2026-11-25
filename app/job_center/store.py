@@ -9,7 +9,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional
 
 from app.config import DEFAULT_JOB_RETENTION_DAYS
 from app.pipeline_store import iso, utcnow
-from app.repositories import require_drive_for_binding
+from app.repositories import require_drive_for_binding, write_transaction
 
 from .constants import (
     LANE_KINDS,
@@ -32,7 +32,7 @@ class JobStore:
         if not commit:
             yield
         elif not self.conn.in_transaction:
-            with self.conn:
+            with write_transaction(self.conn):
                 yield
         else:
             # Keep job + initial event atomic if their caller handles a local
@@ -52,7 +52,7 @@ class JobStore:
         if kind in {"strm_video_sizes", "strm_video_size_maintain"}:
             for drive_id in metadata.get("credentials", {}):
                 require_drive_for_binding(self.conn, drive_id)
-        elif kind in {"strm_generate", "temp_organize"}:
+        elif kind in {"strm_generate", "temp_organize", "temp_import_apply"}:
             drive_id = (metadata.get("inventoryContext") or {}).get("driveId")
             bound_drive = metadata.get("executionDriveId")
             if drive_id:
@@ -63,7 +63,7 @@ class JobStore:
     def bind_inventory_drive(self, job_id: str, drive_id: str) -> None:
         # Selection may have preceded a concurrent delete. Take the same write
         # lock as deletion before recording which account the worker will use.
-        with self.conn:
+        with write_transaction(self.conn):
             require_drive_for_binding(self.conn, drive_id)
             updated = self.conn.execute(
                 """UPDATE job_run SET metadata_json=json_set(metadata_json,'$.executionDriveId',?)
@@ -415,7 +415,7 @@ class JobStore:
         if job["kind"] == "subscription_reconcile" and job.get("failure_code") == "tmdb_season_unavailable":
             metadata = json.dumps({**_json(metadata), "seasonRetryAttempts": 0}, ensure_ascii=False)
         try:
-            with self.conn:
+            with write_transaction(self.conn):
                 self._check_drive_bindings(job["kind"], _json(metadata))
                 self.conn.execute(
                     """UPDATE job_run SET state = 'queued', stage = 'queued',
