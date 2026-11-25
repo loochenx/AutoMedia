@@ -136,11 +136,11 @@ def test_local_subscription_http_reuses_batch_poster_and_hides_internal_fields(i
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from app.routes.subscriptions import create_router
+    from app.application.subscription_queries import SubscriptionQueries
 
     conn, engine, library, target, nfo = inventory
     engine.subscription_repo.add(movie_subscription('without-poster'))
-    engine.subscription_repo.inventory_config = lambda:engine.config
-    services = SimpleNamespace(db_subscription_repo=engine.subscription_repo, library=lambda:library)
+    services = SimpleNamespace(subscription_queries=lambda:SubscriptionQueries(conn,lambda:engine.config))
     application = FastAPI()
     application.include_router(create_router(services))
     statements = []

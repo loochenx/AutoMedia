@@ -9,7 +9,7 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from app.domain import SETTLED_STATE_SQL
 
@@ -145,11 +145,14 @@ class CloudDriveRepo:
 class SubscriptionRepo:
     def __init__(self, conn: "sqlite3.Connection | RequestConnection | None" = None):
         self.conn = conn if conn is not None else _default_connection()
-        self.inventory_config: Optional[Callable[[], Any]] = None
 
-    def fetch_all(self, include_archived: bool = False) -> List[Dict[str, Any]]:
+    def fetch_all(self, include_archived: bool = False, *, archived_only: bool = False) -> List[Dict[str, Any]]:
         cursor = self.conn.cursor()
-        if include_archived:
+        if archived_only:
+            cursor.execute(
+                "SELECT * FROM subscription WHERE archived_at IS NOT NULL ORDER BY created_at DESC"
+            )
+        elif include_archived:
             cursor.execute("SELECT * FROM subscription ORDER BY created_at DESC")
         else:
             cursor.execute(
@@ -170,25 +173,6 @@ class SubscriptionRepo:
         if row is None:
             return None
         return {**dict(row), "enabled": bool(row["enabled"]), "best_version": bool(row["best_version"])}
-
-    def fetch_with_counts(self, include_archived: bool = False, *, archived_only: bool = False) -> List[Dict[str, Any]]:
-        subscriptions = (
-            [{**dict(row), "enabled": bool(row["enabled"]), "best_version": bool(row["best_version"])}
-             for row in self.conn.execute("SELECT * FROM subscription WHERE archived_at IS NOT NULL ORDER BY created_at DESC")]
-            if archived_only else self.fetch_all(include_archived)
-        )
-        if not subscriptions:
-            return []
-        from app.services.library_inventory import InventoryUnavailable, LibraryInventory
-        from app.application.inventory_reconciliation import subscription_counts
-        from app.config import AppConfig
-        connection = self.conn if isinstance(self.conn, sqlite3.Connection) else self.conn.connection()
-        inventory = LibraryInventory(connection, self.inventory_config or AppConfig.load)
-        try:
-            library = inventory.local_reader()
-        except InventoryUnavailable:
-            library = None
-        return subscription_counts(connection, library, subscriptions)
 
     def add(self, sub: Dict[str, Any], *, commit: bool = True, source: Optional[str] = "native") -> Dict[str, Any]:
         if sub["kind"] == "movie":
