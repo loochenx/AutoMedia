@@ -539,8 +539,17 @@ def prepare(root: Path, staging: Path, backup: Path, candidate: str, recovery: s
     write_json(backup / "release.json", control)
     write_json(backup / "state.json", {"phase": "prepared", "switch_started": False})
     shutil.copy2(Path(__file__), backup / "nas_release.py")
-    shutil.copy2(Path(__file__).with_name("nas_release_probe.py"), backup / "nas_release_probe.py")
-    shutil.copy2(Path(__file__).with_name("nas_offline_boot.py"), backup / "nas_offline_boot.py")
+    # Both scripts run inside the candidate and its matching hold image.
+    # Their API contract can differ from the installed controller's.
+    for name in ("nas_release_probe.py", "nas_offline_boot.py"):
+        relative = f"tools/{name}"
+        expected = control["source_hashes"].get(relative)
+        if expected is None:
+            raise RuntimeError(f"候选发布包缺少 {relative}")
+        probe = backup / name
+        shutil.copy2(staging / relative, probe)
+        if hashlib.sha256(probe.read_bytes()).hexdigest() != expected:
+            raise RuntimeError(f"候选发布包验收脚本已变化：{relative}")
     shutil.copy2(Path(__file__).with_name("compose_file.py"), backup / "compose_file.py")
     shutil.copy2(Path(__file__).with_name("nas_compose_guard.py"), backup / "nas_compose_guard.py")
     runtime = {str(path.relative_to(staging)): hashlib.sha256(path.read_bytes()).hexdigest()
