@@ -169,8 +169,9 @@ def create_router(services: Any) -> APIRouter:
     async def test_telegram(payload: TelegramTest):
         token = (payload.tgBotToken or CredentialStore.get("telegram.bot.token") or "").strip()
         if not token or not payload.tgChatId.strip(): raise HTTPException(400, "Bot Token 和 Chat ID 不能为空")
+        proxy = (payload.httpProxy or "").strip() or None
         try:
-            async with asyncio.timeout(10), httpx.AsyncClient(proxy=payload.httpProxy, timeout=10.0) as client:
+            async with asyncio.timeout(10), httpx.AsyncClient(proxy=proxy, timeout=10.0) as client:
                 response = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json={"chat_id": payload.tgChatId.strip(), "text": "AutoMedia 通知测试"})
         except (TimeoutError, httpx.TimeoutException) as exc:
             raise HTTPException(504, "Telegram 连接超时") from exc

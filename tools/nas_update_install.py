@@ -18,7 +18,8 @@ import subprocess
 import time
 from uuid import uuid4
 
-WORK = Path('/vol1/1000/Docker/mediaauto-updates')
+INSTALL_ROOT = Path(os.environ.get('MEDIAAUTO_INSTALL_ROOT', '/vol1/1000/Docker/mediaauto'))
+WORK = Path(os.environ.get('MEDIAAUTO_UPDATE_ROOT', '/vol1/1000/Docker/mediaauto-updates'))
 PANSOU = 'ghcr.io/fish2018/pansou-web:latest'
 SERVICES = {'mediaauto', 'drivemby-agent', 'drivemby-size-relay', 'pansou'}
 
@@ -31,9 +32,11 @@ def normalized(config):
     return value
 
 
-def validate_change(live, candidate):
+def validate_change(live, candidate, *, root: Path | None = None, work: Path | None = None):
     from nas_compose_guard import effective_config
 
+    install_root = Path(root) if root is not None else INSTALL_ROOT
+    update_root = Path(work) if work is not None else WORK
     if set(live['services']) != SERVICES or set(candidate['services']) != SERVICES | {'update-controller'}:
         raise RuntimeError('Installation requires the existing four-service project')
     expected = copy.deepcopy(live)
@@ -49,7 +52,7 @@ def validate_change(live, candidate):
         raise RuntimeError('Update communication mounts are incomplete')
     for mount in mounts:
         name, readonly = required[mount['target']]
-        if (mount.get('type') != 'bind' or mount.get('source') != str(WORK / 'channel' / name)
+        if (mount.get('type') != 'bind' or mount.get('source') != str(update_root / 'channel' / name)
                 or bool(mount.get('read_only')) != readonly or mount.get('bind', {}).get('create_host_path', False) is not False):
             raise RuntimeError('Update communication permissions differ')
     expected['services']['mediaauto']['volumes'].extend(mounts)
@@ -61,8 +64,8 @@ def validate_change(live, candidate):
             or controller.get('ports') or set(controller.get('group_add', [])) != {'994'}):
         raise RuntimeError('Update controller privileges differ')
     required_mounts = {'/var/run/docker.sock': ('/var/run/docker.sock', False),
-                       '/vol1/1000/Docker/mediaauto': ('/vol1/1000/Docker/mediaauto', False),
-                       str(WORK): (str(WORK), False), '/registry': (str(WORK / 'registry'), True)}
+                       str(install_root): (str(install_root), False),
+                       str(update_root): (str(update_root), False), '/registry': (str(update_root / 'registry'), True)}
     actual = {mount['target']: (mount.get('source'), bool(mount.get('read_only')))
               for mount in controller.get('volumes', []) if mount.get('type') == 'bind'
               and mount.get('bind', {}).get('create_host_path', False) is False}
@@ -150,7 +153,7 @@ class Installation:
             environment = (text.rstrip() + '\nMEDIAAUTO_IMAGE=' + alias + '\n').encode()
             atomic_bytes(self.batch / 'candidate.env', environment)
             candidate = self.render(self.template, self.batch / 'candidate.env')
-            validate_change(live, candidate)
+            validate_change(live, candidate, root=self.root, work=WORK)
             image = candidate['services']['update-controller']['image']
             self.command('docker', 'image', 'inspect', image, capture=True)
             state = {'phase': 'prepared', 'compose_sha256': hashlib.sha256(raw['docker-compose.yml']).hexdigest()}

@@ -102,3 +102,22 @@ def test_compose_normalized_false_mount_fields_may_be_omitted():
         for mount in service.get('volumes', []):
             mount.get('bind', {}).pop('create_host_path', None)
     module.validate_change(live, candidate)
+
+
+def test_validate_change_accepts_custom_install_and_update_roots():
+    live, candidate = configurations()
+    custom_root = Path('/volume1/docker/mediaauto')
+    custom_work = Path('/volume1/docker/mediaauto-updates')
+    for mount in candidate['services']['mediaauto']['volumes']:
+        if mount['target'] == '/run/mediaauto-updates/status':
+            mount['source'] = str(custom_work / 'channel/status')
+        elif mount['target'] == '/run/mediaauto-updates/requests':
+            mount['source'] = str(custom_work / 'channel/requests')
+    for mount in candidate['services']['update-controller']['volumes']:
+        if mount['target'] == str(module.INSTALL_ROOT):
+            mount['source'] = mount['target'] = str(custom_root)
+        elif mount['target'] == str(module.WORK):
+            mount['source'] = mount['target'] = str(custom_work)
+        elif mount['target'] == '/registry':
+            mount['source'] = str(custom_work / 'registry')
+    module.validate_change(live, candidate, root=custom_root, work=custom_work)

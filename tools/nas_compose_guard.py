@@ -7,6 +7,7 @@ directory compares their runtime meaning without ever printing those values.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 from pathlib import Path
@@ -33,6 +34,7 @@ def render(compose: Path, root: Path) -> dict:
 
 def effective_config(config: dict) -> dict:
     """An omitted variable and the service's built-in default have identical meaning."""
+    config = copy.deepcopy(config)
     defaults = {
         "mediaauto": {"MEDIAAUTO_ADMIN_USERNAME": "automedia", "MEDIAAUTO_BRIDGE_IP": "172.17.0.1"},
         "drivemby-size-relay": {"DRIVEMBY_AGENT_LAN_IP": "192.168.0.4", "DRIVEMBY_AGENT_BRIDGE_IP": "172.17.0.1"},

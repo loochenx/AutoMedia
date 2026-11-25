@@ -1,4 +1,4 @@
-import { Component, lazy, type ReactNode, Suspense } from "react";
+import { Component, type ErrorInfo, lazy, type ReactNode, Suspense } from "react";
 import { Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
 import { ModuleSections } from "./components/ModuleSections";
@@ -27,7 +27,7 @@ const AddSubscriptionPage = lazy(() => import("./pages/AddSubscriptionPage").the
 export function PageFailure() {
   return <section className="empty" role="alert">
     <p>页面加载失败</p>
-    <button className="button" onClick={() => window.location.reload()}>重新加载</button>
+    <button type="button" className="button" onClick={() => window.location.reload()}>重新加载</button>
   </section>;
 }
 
@@ -37,6 +37,9 @@ class PageBoundary extends Component<{ children: ReactNode; location: string }, 
     return props.location === state.location ? null : { failed: false, location: props.location };
   }
   static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("页面渲染失败", error, info);
+  }
   render() { return this.state.failed ? <PageFailure /> : this.props.children; }
 }
 

@@ -497,6 +497,8 @@ class TempImportJobs:
         groups = {row["groupId"]: row for row in data["groups"]}
         files = data["files"]
         drive, client = self.temp_drive()
+        self.dependencies.jobs.bind_inventory_drive(job["id"], drive["id"])
+        data["executionDriveId"] = drive["id"]
         failures = 0
 
         def save() -> None:

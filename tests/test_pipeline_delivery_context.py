@@ -472,6 +472,7 @@ def test_drive_deletion_blocks_frozen_and_failed_tasks_and_preserves_receipts(de
     with conn:
         conn.execute("UPDATE cloud_drive_instance SET is_default=1 WHERE id='drive-a'")
         conn.execute("INSERT INTO pan115_capability_probe(drive_id,updated_at) VALUES ('drive-a',CURRENT_TIMESTAMP)")
+        conn.execute("INSERT INTO pan115_runtime_state(drive_id,updated_at) VALUES ('drive-a',CURRENT_TIMESTAMP)")
     app = FastAPI()
     app.include_router(create_router(SimpleNamespace(db_cloud_repo=engine.drive_repo)))
     task, _ = engine.store.create_task(subscription)
@@ -493,6 +494,7 @@ def test_drive_deletion_blocks_frozen_and_failed_tasks_and_preserves_receipts(de
         assert engine.drive_repo.fetch_all() == []
         assert not conn.execute('SELECT 1 FROM cloud_drive_config WHERE drive_id=?', ('drive-a',)).fetchone()
         assert not conn.execute("SELECT 1 FROM pan115_capability_probe WHERE drive_id='drive-a'").fetchone()
+        assert not conn.execute("SELECT 1 FROM pan115_runtime_state WHERE drive_id='drive-a'").fetchone()
         assert dict(conn.execute('SELECT * FROM asset_delivery_receipt').fetchone()) == receipt
         assert engine.store.get_transfer(receipt['transfer_job_id'])['state'] == 'completed'
 
@@ -540,6 +542,7 @@ def test_legacy_pending_transfer_protects_only_its_own_drive(delivery):
 
 @pytest.mark.parametrize(('kind', 'metadata'), [
     ('strm_generate', {'inventoryContext': {'driveId': 'drive-a'}}),
+    ('temp_import_apply', {'executionDriveId': 'drive-a'}),
     ('strm_video_size_maintain', {'credentials': {'drive-a': 'digest'}}),
 ])
 def test_background_job_blocks_drive_removal_until_finished(delivery, kind, metadata):

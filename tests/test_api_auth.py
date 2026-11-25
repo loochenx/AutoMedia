@@ -871,7 +871,7 @@ def test_settings_probes_return_actionable_errors_without_credentials(monkeypatc
         assert result.status_code == 504 and "超时" in result.json()["detail"]
         monkeypatch.setattr(settings.httpx.AsyncClient, "post", AsyncMock(return_value=SimpleNamespace(status_code=403)))
         result = client.post("/api/v1/settings/test/telegram", headers=headers,
-                             json={"tgChatId": "fixture", "tgBotToken": "fixture-secret"})
+                             json={"tgChatId": "fixture", "tgBotToken": "fixture-secret", "httpProxy": "   "})
         assert result.status_code == 400
         assert "403" in result.json()["detail"] and "fixture-secret" not in result.text
     finally:
