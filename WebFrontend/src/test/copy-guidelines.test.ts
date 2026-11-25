@@ -13,7 +13,7 @@ const visibleSource = Object.values(
       "../components/UI.tsx",
       "../contexts/AuthContext.tsx",
       "../contexts/JobTrackerContext.tsx",
-      "../pages/*.tsx",
+      "../pages/**/*.tsx",
     ],
     { eager: true, query: "?raw", import: "default" },
   ),

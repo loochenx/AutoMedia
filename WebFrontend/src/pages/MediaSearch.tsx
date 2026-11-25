@@ -1,34 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { PosterImage } from "../components/PosterImage";
 import { Empty, ErrorState, Loading, Status } from "../components/UI";
+import { useDebouncedValue } from "../hooks";
+import type { DiscoverySearchItem as TmdbSearchResult } from "../types";
 import { detailUrl, tmdbDetailUrl } from "./detailNav";
-
-/**
- * 搜索结果一条，见 app/routes/product.py 的 discovery_search()。
- * 末尾几个字段后端从不返回，是历史遗留的兜底读取，保留但标为可选。
- */
-type TmdbSearchResult = {
-  id: number;
-  mediaType: string;
-  title: string;
-  originalTitle?: string | null;
-  year?: number | null;
-  posterPath?: string | null;
-  posterURL?: string | null;
-  releaseDate?: string | null;
-  firstAirDate?: string | null;
-  subscribed: boolean;
-  subscriptionId?: string | null;
-  inLibrary: boolean;
-  kind?: string;
-  tmdbId?: number;
-  name?: string;
-  posterUrl?: string;
-  subscriptionTracked?: boolean;
-};
 
 /**
  * TMDB 搜索结果。搜索框和媒体类型归新增页管，这里负责防抖请求和结果跳转。已经
@@ -43,22 +20,15 @@ export function MediaSearch({
 }) {
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const [debouncedQuery, setDebouncedQuery] = useState("");
-
-  useEffect(() => {
-    if (!query) {
-      setDebouncedQuery("");
-      return;
-    }
-    const timer = window.setTimeout(() => setDebouncedQuery(query), 300);
-    return () => window.clearTimeout(timer);
-  }, [query]);
+  const settled = useDebouncedValue(query, 300);
+  const debouncedQuery = query ? settled : "";
 
   const search = useQuery({
     queryKey: ["discover", mediaType, debouncedQuery],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       api<TmdbSearchResult[]>(
         `/api/v1/discovery/search?query=${encodeURIComponent(debouncedQuery)}&mediaType=${mediaType}`,
+        { signal },
       ),
     enabled: Boolean(debouncedQuery),
   });
@@ -97,7 +67,7 @@ export function MediaSearch({
             <div className="poster">
               <PosterImage
                 src={item.posterURL || item.posterUrl}
-                title={item.title || item.name}
+                title={item.title || item.name || undefined}
                 variant="card"
               />
               <div className="poster-badges">

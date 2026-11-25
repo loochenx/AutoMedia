@@ -4,6 +4,7 @@
      8 个以上 <select> 的密集区，弹层同样会是浅色。 */
   color-scheme: dark;
   font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  line-height: 1.5;
   color: var(--text);
   background: var(--bg);
   font-synthesis: none;
@@ -72,7 +73,12 @@
   --shadow-2: #04060ab8;       /* 浮层投影 */
   --glass: #151517f2;          /* 吸顶与浮窗的半透明底 */
 
+  /* 布局与层级 */
   --sidebar: 224px;
+  --nav-height: 72px;
+  --topbar-height: 64px;
+  --z-nav: 30;
+  --z-tracker: 35;
 
   /* 尺寸阶梯。收敛前散在 11 个字号、12 个圆角、17 个 gap 上。
      超过 40px 的留白（给手机底栏让位那两处）不进阶梯，它们是功能尺寸。 */

@@ -1,105 +1,11 @@
-.temp-import-hero, .temp-import-row-head, .temp-import-pages { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); }
-
-.temp-import-hero h2 { margin: 0; }
-
-.temp-import-counts, .temp-import-filters { display: flex; flex-wrap: wrap; gap: var(--s-2); }
-
-.temp-import-counts span { padding: var(--s-2) var(--s-3); border-radius: var(--r-1); background: var(--surface-2); }
-
-.temp-import-filters { margin: var(--s-4) 0; }
-
-.temp-import-filters button.active { background: var(--accent); color: white; }
-
-.temp-import-row { padding: var(--s-4) 0; border-top: 1px solid var(--line); }
-
-.temp-import-row:first-child { border-top: 0; }
-
-.temp-import-row-head p { margin: var(--s-2) 0 0; }
-
-.temp-import-detail { display: grid; gap: var(--s-4); padding-top: var(--s-4); }
-
-.temp-import-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: var(--s-3); }
-
-.temp-import-fields label, .temp-import-file-controls label { display: grid; gap: var(--s-2); font-size: var(--fs-1); }
-
-.temp-import-fields input, .temp-import-fields select, .temp-import-file-controls input { width: 100%; min-width: 0; }
-
-.temp-import-files { display: grid; gap: var(--s-2); }
-
-.temp-import-file { padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-1); overflow-wrap: anywhere; }
-
-.temp-import-file p { margin: var(--s-2) 0; }
-
-.temp-import-file-controls { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s-3); }
-
-.temp-import-file-controls input:not([type="checkbox"]) { max-width: 90px; }
-
-.temp-import-conflict { padding: var(--s-4); border: 1px solid var(--warning); border-radius: var(--r-1); overflow-wrap: anywhere; }
-
-.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--s-4); margin: 0 0 var(--s-5); }
-
-.stat { position: relative; padding: var(--s-5); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); }
-
-.stat-label { display: block; color: var(--muted); font-size: var(--fs-2); }
-
-.stat strong { display: block; margin-top: var(--s-3); font-size: var(--fs-6); }
-
-.stat small { display: block; margin-top: var(--s-2); color: var(--muted-2); font-size: var(--fs-2); }
-
-/* Dim on purpose: the icon is there to make a row of four cards scannable, not
-   to compete with the number. Tone stays on the number alone. */
-.stat-icon { position: absolute; top: 15px; right: 15px; display: grid; color: var(--muted); opacity: .5; }
-
-.stat:has(.stat-icon) .stat-label { padding-right: var(--s-6); }
-
-.stat.danger strong { color: var(--danger); }
-
-.stat.warning strong { color: var(--warning); }
-
-.stat.success strong { color: var(--success); }
-
-/* align-items: start——两块面板内容多少不一样，拉成等高只会在短的那块
-   底下留一大片空白，看着像是漏渲染了。 */
-.two-column { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--s-5); }
-
-/* 115 卡片的操作比别处多：状态、扫码、两个检查、一个溢出菜单。挤在 .list-row 的
-   单行 flex 里会被压到按不动，中文标签甚至竖排，所以身份与状态占一行、操作独占下一行。 */
-.drive-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--s-4) var(--s-5); }
-
-.drive-identity { min-width: 0; }
-
-.drive-row > .status { justify-self: end; }
-
-.drive-actions { display: flex; grid-column: 1 / -1; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s-3); }
-
-.drive-credential { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
-
-.drive-credential select { width: auto; min-width: 108px; }
-
-/* 二维码有 220px 宽，扫码期间让整个凭证块独占一行，别把其余按钮挤走。 */
-.drive-credential.scanning { flex: 1 1 100%; justify-content: flex-start; }
-
-.drive-credential .qr-login { flex-basis: 100%; }
-
-.status { display: inline-flex; width: max-content; align-items: center; white-space: nowrap; padding: var(--s-2) var(--s-3); border-radius: var(--r-pill); color: var(--text-2); background: var(--raised); font-size: var(--fs-1); font-weight: 700; }
-
-.status-ok, .status-complete, .status-completed, .status-succeeded, .status-ended, .status-subscribed_done { color: var(--success-fg); background: var(--success-bg); }
-
-.status-failed, .status-error, .status-permanent_invalid, .status-ERROR { color: var(--danger-fg-2); background: var(--danger-bg-2); }
-
-/* waiting_resource 故意不列在下面任何一条里：它既不是警告也不是错误，
-   就用 .status 的中性灰。等的是资源入库，不是等人来救。 */
-.status-warning, .status-waiting_user, .status-awaiting_selection, .status-partial, .status-missing, .status-WARNING { color: var(--warning-fg); background: var(--warning-bg); }
-
-.status-running, .status-searching, .status-transferring, .status-subscribed { color: var(--accent-fg-2); background: var(--accent-2); }
-
+/* 海报墙与作品概览 */
 .poster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(152px, 1fr)); align-items: start; gap: var(--s-6) var(--s-5); }
 
-.poster-card { display: block; height: auto; padding: 0; text-align: left; border: 0; background: transparent; }
+.poster-card, .poster-card:active:not(:disabled) { display: block; min-width: 0; height: auto; padding: 0; text-align: left; border: 0; background: transparent; }
 
 @media (hover: hover) and (pointer: fine) {
-.poster-card:hover { background: transparent; }
-.poster-card:hover .poster { border-color: var(--line-strong); }
+  .poster-card:hover { background: transparent; }
+  .poster-card:hover .poster { border-color: var(--line-strong); }
 }
 
 .poster { position: relative; aspect-ratio: 2/3; margin-bottom: var(--s-3); overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface-2); }
@@ -108,26 +14,89 @@
 
 .poster-image img { width: 100%; height: 100%; object-fit: cover; }
 
-.poster-placeholder { display: grid; width: 100%; height: 100%; align-content: center; justify-items: center; gap: var(--s-3); color: var(--muted); background: radial-gradient(ellipse at 50% 30%, var(--raised), var(--surface-2) 75%); font-size: var(--fs-2); text-align: center; }
+.poster-placeholder {
+  display: grid; width: 100%; height: 100%; align-content: center; justify-items: center; gap: var(--s-3);
+  color: var(--muted); background: radial-gradient(ellipse at 50% 30%, var(--raised), var(--surface-2) 75%);
+  font-size: var(--fs-2); text-align: center;
+}
 
 .poster > span:not(.status) { display: grid; height: 100%; place-items: center; color: var(--muted); font-size: var(--fs-2); }
 
 /* 角标可能同时有两个，纵向堆在右上角；单个时视觉位置和以前一致。 */
 .poster-badges { position: absolute; top: 8px; right: 8px; display: flex; flex-direction: column; align-items: flex-end; gap: var(--s-2); max-width: calc(100% - 16px); }
 
-.poster-badges .status { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.poster-badges .status { max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
 
 .poster-card > strong, .poster-card > span { padding: 0 var(--s-2); }
 
-.poster-card > strong { display: -webkit-box; overflow: hidden; font-size: var(--fs-3); line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.poster-card > strong { display: -webkit-box; overflow: hidden; font-size: 16px; line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 
-.poster-card > span { display: block; margin-top: var(--s-2); color: var(--muted); font-size: var(--fs-2); }
+.poster-card > span { display: block; margin-top: var(--s-2); color: var(--muted); font-size: 14px; }
 
-.job-list { display: grid; gap: var(--s-3); }
+.media-overview {
+  display: grid; grid-template-columns: minmax(104px, 148px) minmax(0, 1fr); align-items: start;
+  gap: 24px; padding: 20px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-3);
+}
 
-.media-row { display: flex; align-items: center; min-height: 72px; padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); }
+.media-overview-poster { aspect-ratio: 2/3; overflow: hidden; border-radius: var(--r-2); background: var(--surface-2); }
 
-button.media-row { width: 100%; color: inherit; text-align: left; }
+.media-overview-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; color: var(--text-2); }
+
+.media-overview-copy > p { max-width: 72ch; margin: 12px 0 0; color: var(--text-2); }
+
+.classification-panel > header { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); }
+
+.classification-panel > header h3 { margin: 0; }
+
+.classification-form { display: grid; gap: var(--s-4); padding: var(--s-5); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface-2); }
+
+.classification-form label { display: grid; gap: var(--s-3); color: var(--muted); font-size: var(--fs-2); }
+
+.classification-form .form-hint { margin: 0; }
+
+@media (max-width: 767px) {
+  .poster-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 12px; }
+  .poster { margin-bottom: 8px; }
+  .media-overview { grid-template-columns: 84px minmax(0, 1fr); padding: 14px; gap: 12px; }
+  .media-overview-meta, .media-overview-copy > p { font-size: var(--fs-2); }
+  .media-overview-poster .poster-placeholder > span { display: none; }
+}
+
+@media (max-width: 359px) {
+  .media-overview { grid-template-columns: 64px minmax(0, 1fr); }
+}
+
+/* 订阅、剧集网格、候选资源、映射与手动补集 */
+.subscription-confirmation { padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+
+.subscription-season-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+
+.subscription-season-fields > label { display: grid; gap: 8px; font-size: 14px; }
+
+.subscription-confirmation > p { margin: 16px 0 0; color: var(--muted); }
+
+.subscription-counts { display: flex; flex-wrap: wrap; gap: 20px; margin: 16px 0 0; }
+
+.subscription-counts > div { min-width: 64px; }
+
+.subscription-counts dt { color: var(--muted); font-size: 14px; }
+
+.subscription-counts dd { margin: 4px 0 0; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.episode-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: var(--s-3); }
+
+/* 284 集就是 284 张卡片。content-visibility 让屏幕外的那些不参与排版与绘制，
+   contain-intrinsic-size 给它们一个占位高度，滚动条长度因此还是对的——这是浏览
+   器自带的那一份虚拟滚动，不用引一个虚拟列表库，也不会跟 scrollIntoView 打架。 */
+.episode {
+  display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-3);
+  border: 1px solid var(--line); border-radius: var(--r-1); background: var(--surface);
+  font-size: var(--fs-1); content-visibility: auto; contain-intrinsic-size: auto 64px;
+}
+
+.episode.is-focused { border-color: var(--accent); background: var(--accent-2); }
+
+.episode > p { margin: 0; color: var(--muted); }
 
 .episode-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
 
@@ -139,50 +108,159 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 
 .episode-actions button { padding: var(--s-2) var(--s-3); font-size: var(--fs-1); }
 
-.config-panel { min-width: 0; }
+.episode-failure[open] .failure-ellipsis { display: none; }
 
-/* 从某个作业跳过来时，日志只剩它跑的那几分钟——这条得说出来，否则会被读成
-   「系统这段时间只说了这么点话」。 */
-.log-window { display: flex; align-items: center; gap: var(--s-3); margin: 0 0 var(--s-4); padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--well); color: var(--muted-2); font-size: var(--fs-2); }
+.episode-failure > p { margin: var(--s-2) 0 0; }
 
-.log-window button { margin-left: auto; gap: var(--s-2); }
+/* 多季订阅才折叠。摘要行本身就是分季的标题，所以它长得像小节标题而不是按钮。 */
+.episode-season + .episode-season { margin-top: var(--s-4); }
 
-.module-tabs { display: flex; gap: var(--s-2); margin-bottom: var(--s-4); padding: var(--s-2); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--well); }
+.episode-season > summary { padding-block: var(--s-3); border-bottom: 1px solid var(--line); }
 
-.module-tabs button { min-width: 0; flex: 1; gap: var(--s-3); border: 0; background: transparent; }
+.episode-season[open] > summary { margin-bottom: var(--s-3); }
 
-.module-tabs button.active, .tabs button.active { background: var(--raised); box-shadow: 0 1px 4px var(--shadow-1); }
+.candidate { display: flex; align-items: center; justify-content: space-between; gap: var(--s-5); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
 
-.module-tabs b { color: var(--muted); font-size: var(--fs-2); font-weight: 600; }
+.candidate p { margin: var(--s-2) 0; color: var(--muted); font-size: var(--fs-1); }
 
-.module-tabs button.active b { color: var(--text); }
+/* The raw caption lives in a details block; the summary lines must still be
+   able to shrink, or the unbreakable URLs squeeze 选择资源 to one character
+   per line. */
+.candidate > div { display: grid; gap: var(--s-2); min-width: 0; overflow-wrap: anywhere; }
 
-.job-chips { display: flex; flex-wrap: wrap; gap: var(--s-3); margin-bottom: var(--s-5); }
+.candidate > button { flex: none; }
 
-.job-chips button { min-height: 28px; padding: 0 var(--s-4); color: var(--muted); border-radius: var(--r-pill); background: transparent; font-size: var(--fs-2); }
+.candidate-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-3); margin-bottom: var(--s-3); }
 
-.job-chips button.active { color: var(--text); border-color: var(--line-strong); background: var(--raised); }
+/* 输入框默认 width:100%，会把同排的按钮顶到下一行去——「粘一个 ID」和「加进去」
+   是一件事的两半，不该分两行站。 */
+.candidate-tools input { flex: 1 1 200px; width: auto; }
 
-/* 只在真的排不动时出现，所以可以用整行警告色——它不再是常驻装饰。 */
-.queue-alert { display: flex; align-items: center; gap: var(--s-3); margin: 0 0 var(--s-5); padding: var(--s-3) var(--s-4); border: 1px solid var(--warning-line); border-radius: var(--r-2); background: var(--warning-bg-2); color: var(--warning); font-size: var(--fs-2); }
+.candidate-section { display: grid; gap: var(--s-3); }
 
-.queue-alert svg { flex: none; }
+/* 季号对照一行有两个动作：应用和推翻。窄屏上让它们竖着排，别把摘要挤没。 */
+.candidate-actions { display: flex; flex: none; flex-wrap: wrap; gap: var(--s-3); }
 
-.job-card { display: flex; align-items: center; gap: var(--s-4); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); }
+.candidate-quality { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
 
-.job-card-main { display: block; flex: 1; padding: 0; text-align: left; border: 0; background: transparent; }
+/* Only the channel name may be shortened; the time and trust score wrap to a
+   second line rather than disappear behind the ellipsis. */
+.candidate-origin { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-3) var(--s-4); min-width: 0; }
 
-@media (hover: hover) and (pointer: fine) {
-.job-card-main:hover { background: transparent; }
+.candidate-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.candidate-meta { flex: none; white-space: nowrap; }
+
+.candidate-origin a { flex: none; color: var(--accent); }
+
+.candidate-reasons { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+
+.candidate-reasons span { padding: var(--s-1) var(--s-3); border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface-2); }
+
+/* 一条链接一张卡，卡内每行是它的一个去处。摊成平表也能勾，但会丢掉「这两行
+   是同一条链接」——而那正是一段消息的真实结构。卡内的行复用 .pack-row，窄屏
+   那套重排就跟着一起来了，不用为弹窗再写一遍。 */
+.link-card { display: grid; gap: var(--s-2); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
+
+.link-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-2) var(--s-3); min-width: 0; font-size: var(--fs-2); }
+
+.link-head .link-tail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.link-head .muted { font-size: var(--fs-1); }
+
+/* 几个扫描不会同时读完，谁先好就先挑谁——所以是一排可切换的作品，不是队列。 */
+.work-tabs { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+
+.work-tabs button { color: var(--muted); background: transparent; }
+
+.work-tabs button.is-current { color: var(--text); border-color: var(--line-strong); background: var(--raised); }
+
+/* 剧集映射：一行一个 TMDB 条目、一个状态、一次点击。季号对照是映射完才产生的
+   词典内部结构，界面上不摆，所以这一行没有第二层。 */
+.mapping-list { display: grid; gap: var(--s-3); }
+
+.mapping-entry { display: grid; gap: var(--s-3); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
+
+.mapping-entry > header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s-3) var(--s-5); }
+
+.mapping-entry > header > .mapping-headline { display: grid; flex: 1 1 240px; gap: var(--s-2); min-width: 0; overflow-wrap: anywhere; }
+
+/* 三条同名的《一念永恒》，能一眼分开它们的只有海报。48px 够认出画面又不抢版面；
+   flex 不许它被压扁，缺图时 PosterImage 自己画占位。 */
+.mapping-poster { flex: none; width: 48px; aspect-ratio: 2 / 3; overflow: hidden; border-radius: var(--r-1); background: var(--surface-2); }
+
+.mapping-entry > header strong { font-size: var(--fs-4); }
+
+.mapping-entry p { margin: 0; color: var(--muted); font-size: var(--fs-2); }
+
+/* 手动补集的核对表：一行一集，勾选框和状态在两端，中间是这一集将要收下的文件。
+   文件名可以很长，所以只有它允许被压缩，勾选框和状态永远完整。 */
+.pack-panel { display: grid; gap: var(--s-4); }
+
+.pack-rows {
+  display: grid; gap: var(--s-3); max-height: max(200px, calc(min(80vh, 720px) - 280px));
+  overflow-y: auto; scrollbar-gutter: stable; padding: var(--s-3);
+  border: 1px solid var(--line-soft); border-radius: var(--r-1);
 }
 
-.job-title { display: flex; align-items: center; gap: var(--s-3); }
+.pack-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--s-4); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
 
-.job-card p { margin: var(--s-2) 0; color: var(--muted); font-size: var(--fs-3); }
+.pack-row.is-picked { border-color: var(--accent-2); background: var(--surface-2); }
 
-.job-actions { display: flex; gap: var(--s-3); }
+.pack-pick { display: flex; align-items: center; gap: var(--s-3); }
 
-.job-progress-note { color: var(--muted); font-size: var(--fs-3); margin: var(--s-1) 0 0; }
+.pack-file { display: grid; gap: var(--s-2); min-width: 0; font-size: var(--fs-2); }
+
+.pack-file span { color: var(--muted); }
+
+.pack-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.pack-meta { display: grid; justify-items: end; gap: var(--s-2); font-size: var(--fs-1); }
+
+.pack-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-3); }
+
+.pack-warn { margin: 0; color: var(--warning); font-size: var(--fs-2); }
+
+.link-card .pack-row { border: 0; padding: var(--s-2) var(--s-3); }
+
+/* 总账靠左，按钮靠右：读的是「会发生什么」，按的是「做不做」。 */
+.pack-tally { flex: 1 1 20em; margin-right: auto; align-self: center; }
+
+@media (max-width: 767px) {
+  .subscription-counts { gap: 12px; }
+  .subscription-counts > div { min-width: 54px; }
+  .subscription-counts dt { font-size: 12px; }
+  .subscription-counts dd { font-size: 16px; }
+  .subscription-season-fields { grid-template-columns: minmax(0, 1fr); }
+  .subscription-create-footer {
+    position: fixed; z-index: 25; inset: auto 0 calc(var(--nav-height) + env(safe-area-inset-bottom, 0px));
+    padding: 12px 16px; border-top: 1px solid var(--line); background: var(--well);
+  }
+  .subscription-create-footer > button { width: 100%; }
+  body:has(.subscription-create-footer) .main-content { padding-bottom: calc(var(--nav-height) + env(safe-area-inset-bottom, 0px) + 112px); }
+  .episode-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .episode { min-width: 0; }
+  .episode-head { flex-wrap: wrap; gap: 8px; min-width: 0; }
+  /* 390px 宽里三列并排，只给文件名剩下一百多像素——而它正是核对时唯一要看的
+     东西。集号与状态并成一行，文件独占下面一整行。 */
+  .pack-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "pick meta" "file file"; gap: var(--s-3); }
+  .pack-pick { grid-area: pick; }
+  .pack-meta { grid-area: meta; grid-auto-flow: column; align-items: center; }
+  .pack-file { grid-area: file; }
+  .pack-rows { max-height: none; overflow: visible; }
+  /* 总账和按钮抢同一行的话，按钮会被挤成竖排的两个字。它自己占一行。 */
+  .pack-tally { flex-basis: 100%; }
+}
+
+@media (max-width: 359px) {
+  .subscription-counts { gap: 8px; }
+  .subscription-counts > div { min-width: 48px; }
+}
+
+/* 资源检索与资源详情 */
+.resource-statistics { margin-bottom: var(--s-4); padding-block: 0; }
+
+.resource-refresh-meta { margin: var(--s-3) 0 var(--s-4); font-size: var(--fs-2); }
 
 /* 一份 DOM。以前是一张桌面表格加一份手机卡片列表，同一条资源在页面上存在
    两次，加一列要改两处，两处还各有一套字号——列宽换成一个变量，手机上把它
@@ -198,7 +276,7 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .resource-row:last-child { border-bottom: 0; }
 
 @media (hover: hover) and (pointer: fine) {
-.resource-row:hover { background: var(--surface-2); border-color: var(--line); }
+  .resource-row:hover { background: var(--surface-2); border-color: var(--line); }
 }
 
 .resource-row > * { min-width: 0; }
@@ -212,48 +290,6 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 .resource-source { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 
 .resource-row time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-
-.detail-stack { display: grid; gap: var(--s-5); }
-
-.detail-grid { display: grid; grid-template-columns: 120px 1fr; gap: var(--s-4); margin: 0; font-size: var(--fs-3); }
-
-.detail-grid dt { color: var(--muted); }
-
-.detail-grid dd { margin: 0; }
-
-.asset-counts { display: flex; flex-wrap: wrap; gap: var(--s-4); margin: var(--s-4) 0; }
-
-.asset-counts span { color: var(--muted); }
-
-.asset-counts strong { color: var(--text); margin-left: var(--s-2); }
-
-.asset-report .panel-head { flex-wrap: wrap; }
-
-.asset-report select { max-width: 100%; min-width: 0; }
-
-.asset-row { justify-content: space-between; gap: var(--s-4); flex-wrap: wrap; }
-
-.asset-row > div, .asset-row > span:first-child { flex: 1 1 220px; }
-
-.asset-row > div, .asset-row > span { min-width: 0; }
-
-.asset-row button, .asset-row code { flex-shrink: 0; }
-
-.asset-pager { margin-top: var(--s-4); }
-
-.asset-versions { border-top: 1px solid var(--line); margin-top: var(--s-5); padding-top: var(--s-4); }
-
-.detail-hero { padding: var(--s-5); border-radius: var(--r-2); background: var(--surface-2); }
-
-.detail-hero p { margin: var(--s-3) 0 0; color: var(--muted); }
-
-.detail-back { display: inline-flex; align-items: center; gap: var(--s-2); margin-bottom: var(--s-4); color: var(--muted); font-size: var(--fs-2); text-decoration: none; }
-
-@media (hover: hover) and (pointer: fine) {
-.detail-back:hover { color: var(--text); }
-}
-
-.job-failure { color: var(--danger-fg-2) !important; overflow-wrap: anywhere; }
 
 .resource-detail { display: grid; gap: var(--s-5); }
 
@@ -293,100 +329,6 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 
 .origin-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 
-.episode-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: var(--s-3); }
-
-.episode-failure[open] .failure-ellipsis { display: none; }
-
-.episode-failure > p { margin: var(--s-2) 0 0; }
-
-/* 多季订阅才折叠。摘要行本身就是分季的标题，所以它长得像小节标题而不是按钮。 */
-.episode-season + .episode-season { margin-top: var(--s-4); }
-
-.episode-season > summary { padding-block: var(--s-3); border-bottom: 1px solid var(--line); }
-
-.episode-season[open] > summary { margin-bottom: var(--s-3); }
-
-.candidate-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-3); margin-bottom: var(--s-3); }
-
-/* 输入框默认 width:100%，会把同排的按钮顶到下一行去——「粘一个 ID」和「加进去」
-   是一件事的两半，不该分两行站。 */
-.candidate-tools input { flex: 1 1 200px; width: auto; }
-
-.candidate-section { display: grid; gap: var(--s-3); }
-
-/* 季号对照一行有两个动作：应用和推翻。窄屏上让它们竖着排，别把摘要挤没。 */
-.candidate-actions { display: flex; flex: none; flex-wrap: wrap; gap: var(--s-3); }
-
-/* 剧集映射：一行一个 TMDB 条目、一个状态、一次点击。季号对照是映射完才产生的
-   词典内部结构，界面上不摆，所以这一行没有第二层。 */
-.mapping-list { display: grid; gap: var(--s-3); }
-
-.mapping-entry { display: grid; gap: var(--s-3); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
-
-.mapping-entry > header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s-3) var(--s-5); }
-
-.mapping-entry > header > .mapping-headline { display: grid; flex: 1 1 240px; gap: var(--s-2); min-width: 0; overflow-wrap: anywhere; }
-
-/* 三条同名的《一念永恒》，能一眼分开它们的只有海报。48px 够认出画面又不抢版面；
-   flex 不许它被压扁，缺图时 PosterImage 自己画占位。 */
-.mapping-poster { flex: none; width: 48px; aspect-ratio: 2 / 3; overflow: hidden; border-radius: var(--r-1); background: var(--surface-2); }
-
-.mapping-entry > header strong { font-size: var(--fs-4); }
-
-.mapping-entry p { margin: 0; color: var(--muted); font-size: var(--fs-2); }
-
-.candidate-quality { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
-
-/* Only the channel name may be shortened; the time and trust score wrap to a
-   second line rather than disappear behind the ellipsis. */
-.candidate-origin { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-3) var(--s-4); min-width: 0; }
-
-.candidate-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.candidate-meta { flex: none; white-space: nowrap; }
-
-.candidate-origin a { flex: none; color: var(--accent); }
-
-.candidate-reasons { display: flex; flex-wrap: wrap; gap: var(--s-2); }
-
-.candidate-reasons span { padding: var(--s-1) var(--s-3); border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface-2); }
-
-/* 手动补集的核对表：一行一集，勾选框和状态在两端，中间是这一集将要收下的文件。
-   文件名可以很长，所以只有它允许被压缩，勾选框和状态永远完整。 */
-.pack-panel { display: grid; gap: var(--s-4); }
-
-/* 写死 46vh 的时候，屏幕再高也只显示 5 行，第 6 行从中间被切断、且没有任何边界
-   提示它下面还有内容。改成从弹窗自己的高度里扣掉标题栏、摘要、批量按钮和底部
-   按钮，剩下的都给行列表；再给它一圈边和一点内距，让「这是个能滚的框」看得见。 */
-.pack-rows { display: grid; gap: var(--s-3); max-height: max(200px, calc(min(80vh, 720px) - 280px)); overflow-y: auto; scrollbar-gutter: stable; padding: var(--s-3); border: 1px solid var(--line-soft); border-radius: var(--r-1); }
-
-.pack-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--s-4); padding: var(--s-4) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
-
-.pack-row.is-picked { border-color: var(--accent-2); background: var(--surface-2); }
-
-.pack-pick { display: flex; align-items: center; gap: var(--s-3); }
-
-.pack-file { display: grid; gap: var(--s-2); min-width: 0; font-size: var(--fs-2); }
-
-.pack-file span { color: var(--muted); }
-
-.pack-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.pack-meta { display: grid; justify-items: end; gap: var(--s-2); font-size: var(--fs-1); }
-
-.pack-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-3); }
-
-.pack-warn { margin: 0; color: var(--warning); font-size: var(--fs-2); }
-
-.link-card .pack-row { border: 0; padding: var(--s-2) var(--s-3); }
-
-/* 总账靠左，按钮靠右：读的是「会发生什么」，按的是「做不做」。 */
-.pack-tally { flex: 1 1 20em; margin-right: auto; align-self: center; }
-
-.status-matched { color: var(--success-fg); background: var(--success-bg); }
-
-.status-season_unknown, .status-merged { color: var(--warning-fg); background: var(--warning-bg); }
-
 .origin-card { display: grid; grid-template-columns: 1fr auto auto auto; align-items: center; gap: var(--s-4); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
 
 .origin-card p { margin: var(--s-2) 0; color: var(--muted); font-size: var(--fs-1); }
@@ -395,23 +337,152 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 
 .origin-card a { color: var(--accent); font-size: var(--fs-2); }
 
-/* 计划与维护：一行就是一件能触发的事——名称、说明、这次跑成什么样在左，
-   状态与动作在右。说明得能换行，所以左半边要显式允许收缩。 */
-.op-main { min-width: 0; }
+@media (max-width: 767px) {
+  /* 同一行改成一张卡：标题独占一行，三个属性并排，状态与日期收在底边。 */
+  .resource-list { display: grid; gap: var(--s-3); overflow: visible; border: 0; background: transparent; }
+  .resource-head { display: none; }
+  .resource-row {
+    align-items: start; gap: var(--s-2) var(--s-3); min-height: 88px; padding: var(--s-4);
+    border: 1px solid var(--line); border-radius: var(--r-1); background: var(--surface);
+    grid-template-columns: auto auto minmax(0, 1fr);
+    grid-template-areas: "name name name" "transfer kind source" "state state date";
+  }
+  .resource-row strong { grid-area: name; }
+  .resource-row .resource-transfer { grid-area: transfer; }
+  .resource-row .resource-kind { grid-area: kind; }
+  .resource-row .resource-source { grid-area: source; }
+  .resource-row .status { grid-area: state; align-self: center; }
+  .resource-row time { grid-area: date; align-self: center; justify-self: end; }
+  .resource-row > span, .resource-row time { color: var(--muted); font-size: var(--fs-1); }
+  .resource-detail-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); top: 0; }
+  .resource-detail-tabs button { min-width: 0; padding-inline: 4px; font-size: 14px; white-space: nowrap; }
+  .share-panel { grid-template-columns: 1fr; }
+  .share-panel .share-code { padding: 0; border: 0; }
+  .resource-origin-list .origin-card { grid-template-columns: 1fr auto; }
+  .origin-card { grid-template-columns: 1fr auto; }
+  .origin-card a, .origin-card button { justify-self: start; }
+}
 
-.op-row .op-meta { margin-top: var(--s-2); color: var(--muted-2); font-size: var(--fs-2); }
+/* 本地资产 */
+.asset-counts { display: flex; flex-wrap: wrap; gap: var(--s-4); margin: var(--s-4) 0; }
 
-.op-failed { color: var(--danger-fg-2); font-weight: 700; }
+.asset-counts span { color: var(--muted); }
 
-.action-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: var(--s-4) var(--s-5); }
+.asset-counts strong { color: var(--text); margin-left: var(--s-2); }
 
-.action-tiles > div { display: grid; justify-items: start; align-content: start; gap: var(--s-3); min-width: 0; }
+.asset-report .panel-head { flex-wrap: wrap; }
 
-.action-tiles span { font-size: var(--fs-2); }
+.asset-report select { max-width: 100%; min-width: 0; }
 
-/* .index-diagnostics / .stat-grid.compact 里的裸 div 一直没有规则：标签和数字是
-   两个内联兄弟，渲染出来是「正文命中263」。这里给它一个自己的结构，别再借
-   .stat-grid——那个类的孩子应该是 <Stat>。 */
+.asset-row { justify-content: space-between; gap: var(--s-4); flex-wrap: wrap; }
+
+.asset-row > div, .asset-row > span:first-child { flex: 1 1 220px; }
+
+.asset-row > div, .asset-row > span { min-width: 0; }
+
+.asset-row button, .asset-row code { flex-shrink: 0; }
+
+.asset-pager { margin-top: var(--s-4); }
+
+.asset-versions { border-top: 1px solid var(--line); margin-top: var(--s-5); padding-top: var(--s-4); }
+
+/* 人工入库 */
+.temp-import-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); margin-bottom: var(--s-4); font-size: 14px; }
+
+.temp-import-bar > a { display: inline-flex; align-items: center; min-height: 44px; }
+
+.temp-import-row-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); }
+
+.temp-import-counts { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+
+.temp-import-counts span { padding: var(--s-2) var(--s-3); border-radius: var(--r-1); background: var(--surface-2); }
+
+.temp-import-filters { margin: var(--s-4) 0; }
+
+.temp-import-row { padding: var(--s-4) 0; border-top: 1px solid var(--line); }
+
+.temp-import-row:first-child { border-top: 0; }
+
+.temp-import-row-head p { margin: var(--s-2) 0 0; }
+
+.temp-import-detail { display: grid; gap: var(--s-4); padding-top: var(--s-4); }
+
+.temp-import-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: var(--s-3); }
+
+.temp-import-fields label, .temp-import-file-controls label { display: grid; gap: var(--s-2); font-size: var(--fs-1); }
+
+.temp-import-fields input, .temp-import-fields select, .temp-import-file-controls input { width: 100%; min-width: 0; }
+
+.temp-import-files { display: grid; gap: var(--s-2); }
+
+.temp-import-file { padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-1); overflow-wrap: anywhere; }
+
+.temp-import-file p { margin: var(--s-2) 0; }
+
+.temp-import-file-controls { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s-3); }
+
+.temp-import-file-controls input:not([type="checkbox"]) { max-width: 90px; }
+
+.temp-import-conflict { padding: var(--s-4); border: 1px solid var(--warning); border-radius: var(--r-1); overflow-wrap: anywhere; }
+
+@media (max-width: 767px) {
+  .temp-import-fields { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 600px) {
+  .temp-import-row-head { align-items: stretch; flex-direction: column; }
+}
+
+/* 系统状态、配置中心、维护、日志与更新 */
+.system-status-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--s-5); }
+
+.system-status-list .list-row { min-height: 48px; padding: var(--s-2) 0; border: 0; border-bottom: 1px solid var(--line-soft); border-radius: 0; background: transparent; }
+
+.system-status-list .list-row:last-child { border-bottom: 0; }
+
+.system-status-list .list-row p { margin-top: 2px; font-size: var(--fs-2); overflow-wrap: anywhere; }
+
+.system-status-list .list-row time { color: var(--muted); font-size: var(--fs-2); text-align: end; }
+
+.manage-session { display: none; }
+
+.config-panel { min-width: 0; }
+
+.config-detail-layout { display: grid; grid-template-columns: 180px minmax(0, 1fr); align-items: start; gap: var(--s-6); }
+
+.config-detail-nav { display: grid; gap: var(--s-4); position: sticky; top: 84px; }
+
+.config-detail-nav p { margin: 0 0 var(--s-2); padding: 0 var(--s-3); color: var(--muted); font-size: var(--fs-2); }
+
+.config-detail-nav a { display: flex; align-items: center; min-height: 44px; padding: var(--s-3); border-radius: var(--r-1); color: var(--text-2); text-decoration: none; }
+
+.config-detail-nav a[aria-current="page"] { background: var(--raised); color: var(--text); font-weight: 600; }
+
+.config-section-select { display: none; }
+
+/* 115 卡片的操作比别处多：状态、扫码、两个检查、一个溢出菜单。挤在 .list-row 的
+   单行 flex 里会被压到按不动，中文标签甚至竖排，所以身份与状态占一行、操作独占下一行。 */
+.drive-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--s-4) var(--s-5); }
+
+.drive-identity { min-width: 0; }
+
+.drive-row > .status { justify-self: end; }
+
+.drive-actions { display: flex; grid-column: 1 / -1; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s-3); }
+
+.drive-credential { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
+
+.drive-credential select { width: auto; min-width: 108px; }
+
+/* 二维码有 220px 宽，扫码期间让整个凭证块独占一行，别把其余按钮挤走。 */
+.drive-credential.scanning { flex: 1 1 100%; justify-content: flex-start; }
+
+.drive-credential .qr-login { flex-basis: 100%; }
+
+.qr-login { display: grid; justify-items: start; gap: var(--s-5); }
+
+.qr-login img { width: 220px; max-width: 100%; border-radius: var(--r-2); background: white; }
+
 .index-diagnostics { padding: var(--s-4); border: 1px solid var(--line-soft); border-radius: var(--r-1); background: var(--well); }
 
 .index-diagnostics > summary { cursor: pointer; color: var(--muted); font-size: var(--fs-2); }
@@ -430,9 +501,27 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
    哪句是配置、哪句是进度。选择器要压过 .list-row p，否则这两句一模一样。 */
 .list-row p.channel-index { color: var(--muted-2); font-size: var(--fs-2); font-variant-numeric: tabular-nums; }
 
-.qr-login { display: grid; justify-items: start; gap: var(--s-5); }
+/* 计划与维护 */
+.op-main { min-width: 0; }
 
-.qr-login img { width: 220px; max-width: 100%; border-radius: var(--r-2); background: white; }
+.op-row .op-meta { margin-top: var(--s-2); color: var(--muted-2); font-size: var(--fs-2); }
+
+.op-failed { color: var(--danger-fg-2); font-weight: 700; }
+
+.op-schedule-control, .op-run-control { display: grid; gap: 8px; align-items: center; }
+
+.action-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: var(--s-4) var(--s-5); }
+
+.action-tiles > div { display: grid; justify-items: start; align-content: start; gap: var(--s-3); min-width: 0; }
+
+.action-tiles span { font-size: var(--fs-2); }
+
+/* 运行日志 */
+/* 从某个作业跳过来时，日志只剩它跑的那几分钟——这条得说出来，否则会被读成
+   「系统这段时间只说了这么点话」。 */
+.log-window { display: flex; align-items: center; gap: var(--s-3); margin: 0 0 var(--s-4); padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--well); color: var(--muted-2); font-size: var(--fs-2); }
+
+.log-window button { margin-left: auto; gap: var(--s-2); }
 
 .log-view { overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 
@@ -444,51 +533,97 @@ button.media-row { width: 100%; color: inherit; text-align: left; }
 
 .log-view code, .log-view time { color: var(--muted); }
 
-.login-shell { display: grid; min-height: 100vh; place-items: center; padding: var(--s-6); background: var(--bg); }
+/* 系统更新 */
+.update-component { flex-wrap: wrap; align-items: flex-start; }
+
+.update-component > div { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+
+.update-run .section-heading, .update-versions .section-heading { flex-wrap: wrap; gap: var(--s-2); }
+
+.update-run h2 { margin: 0; }
+
+.update-steps { list-style: none; padding: 0; margin: var(--s-4) 0; display: grid; gap: var(--s-3); }
+
+.update-steps li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2); }
+
+.update-steps li p { flex-basis: 100%; margin: 0; }
+
+.update-suite { padding: var(--s-3) 0; border-bottom: 1px solid var(--line); margin-bottom: var(--s-3); }
+
+.suite-version { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-2) var(--s-3); }
+
+.suite-version .suite-components { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; font-size: var(--fs-2); }
+
+.update-suite h3, .update-suite p { margin: 0 0 var(--s-2); }
+
+.update-times { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-5); font-size: var(--fs-2); }
+
+.update-actions { display: flex; gap: var(--s-2); flex-wrap: wrap; }
+
+.update-actions button { display: inline-flex; align-items: center; justify-content: center; gap: var(--s-2); }
+
+.update-actions .spin { animation: update-spin 1s linear infinite; }
+
+@keyframes update-spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .update-actions .spin { animation: none; }
+}
+
+.update-actions button[aria-busy="true"] { cursor: progress; }
+
+@media (max-width: 1023px) {
+  .config-detail-layout { grid-template-columns: minmax(0, 1fr); gap: var(--s-4); }
+  .config-detail-nav { display: none; }
+  .config-section-select { display: block; }
+}
+
+@media (max-width: 767px) {
+  .system-status-grid { grid-template-columns: minmax(0, 1fr); }
+  .manage-session { display: block; margin-top: var(--s-6); padding-top: var(--s-4); border-top: 1px solid var(--line); }
+  .drive-row { grid-template-columns: minmax(0, 1fr); }
+  .drive-row > .status { justify-self: start; }
+  .drive-actions { justify-content: flex-start; }
+  /* 段标题与它那句说明在 390pt 上并排会把「文件与元数据」折成两行。 */
+  .op-panel .panel-head { align-items: flex-start; flex-direction: column; gap: var(--s-2); }
+  .op-row .row-actions { display: flex; width: 100%; flex-wrap: wrap; justify-content: flex-start; }
+  .op-schedule-control, .op-run-control { flex: 1 1 120px; }
+  .log-view article { grid-template-columns: 1fr auto; }
+  .log-view code, .log-view p { grid-column: 1 / -1; }
+  .page-actions:has(.update-actions), .update-actions { width: 100%; }
+  .update-actions button { flex: 1; }
+}
+
+/* 登录页 */
+.login-shell { display: grid; min-height: 100dvh; place-items: center; padding: 24px 16px; background: var(--bg); }
 
 .login-content { width: min(100%, 400px); }
+
 .login-brand { display: grid; justify-items: center; gap: var(--s-3); margin-bottom: var(--s-6); text-align: center; }
+
 .login-brand h1 { margin: 0; font-size: var(--fs-7); }
+
 .login-brand p { margin: 0; color: var(--muted); }
+
 .login-card { display: grid; gap: var(--s-4); padding: var(--s-6); border: 1px solid var(--line); border-radius: var(--r-3); background: var(--surface); }
 
 .login-card .login-field { display: grid; gap: var(--s-3); color: var(--muted); font-size: var(--fs-2); }
-
 
 /* 报错那一行常驻，只是平时空着——不给它留位置的话，一出错整张卡就往上跳一格，
    而卡是垂直居中的，跳的正好是刚打错密码的那个输入框。 */
 .login-card .form-error { min-height: 1.4em; margin: 0; line-height: 1.4; }
 
+.login-card > .primary { width: 100%; }
+
 .login-password { position: relative; display: grid; }
 
-.login-password input { padding-right: var(--s-7); }
+.login-password input { padding-right: 60px; }
 
 /* 眼睛是输入框里的一个动作，不是贴在框上的另一个按钮——平时不给它自己的底和边。 */
 .login-password button { position: absolute; top: 50%; right: var(--s-2); translate: 0 -50%; padding: var(--s-2); border-color: transparent; background: transparent; color: var(--muted); }
 
+.login-password .quiet { width: 48px; height: 48px; }
+
 @media (hover: hover) and (pointer: fine) {
-.login-password button:hover { background: var(--raised); color: var(--text); }
-}
-
-.update-component { flex-wrap: wrap; align-items: flex-start; }
-.update-component > div { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
-.update-run .section-heading, .update-versions .section-heading { flex-wrap: wrap; gap: var(--s-2); }
-.update-run h2 { margin: 0; }
-.update-steps { list-style: none; padding: 0; margin: var(--s-4) 0; display: grid; gap: var(--s-3); }
-.update-steps li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2); }
-.update-steps li p { flex-basis: 100%; margin: 0; }
-.update-suite { padding: var(--s-3) 0; border-bottom: 1px solid var(--border); margin-bottom: var(--s-3); }
-.suite-version { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-2) var(--s-3); }
-.suite-version .suite-components { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; font-size: var(--fs-2); }
-.update-suite h3, .update-suite p { margin: 0 0 var(--s-2); }
-
-.update-actions { display: flex; gap: var(--s-2); flex-wrap: wrap; }
-.update-actions button { display: inline-flex; align-items: center; justify-content: center; gap: var(--s-2); }
-.update-actions .spin { animation: update-spin 1s linear infinite; }
-@keyframes update-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .update-actions .spin { animation: none; } }
-.update-actions button[aria-busy="true"] { cursor: progress; }
-@media (max-width: 767px) {
-  .page-actions:has(.update-actions), .update-actions { width: 100%; }
-  .update-actions button { flex: 1; }
+  .login-password button:hover { background: var(--raised); color: var(--text); }
 }

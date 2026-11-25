@@ -5,6 +5,11 @@ from croniter import croniter
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
 
+from app.contracts.api_console import (
+    AsyncJobAccepted,
+    OperationListResponse,
+    ScheduleUpdateResult,
+)
 from app.job_center.operations import OPERATIONS_BY_ID, Operation
 
 
@@ -29,7 +34,7 @@ def create_router(services: Any) -> APIRouter:
             return False
         return services.telegram_source.is_logged_in(status)
 
-    @router.get("/operations")
+    @router.get("/operations", response_model=OperationListResponse, response_model_exclude_unset=True)
     async def operations():
         """所有「人能触发一次」的作业，以及各自的定时设置与上次执行。
 
@@ -49,7 +54,7 @@ def create_router(services: Any) -> APIRouter:
             items.append(item)
         return {"items": items}
 
-    @router.put("/operations/{operation_id}/schedule")
+    @router.put("/operations/{operation_id}/schedule", response_model=ScheduleUpdateResult, response_model_exclude_unset=True)
     async def update_operation_schedule(operation_id: str, payload: ScheduleUpdate):
         operation = _operation_or_404(operation_id)
         if not operation.schedulable:
@@ -68,7 +73,7 @@ def create_router(services: Any) -> APIRouter:
             )
         return {"status": "ok", "nextRunAt": next_run}
 
-    @router.post("/operations/{operation_id}/run")
+    @router.post("/operations/{operation_id}/run", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def run_operation(operation_id: str, response: Response):
         operation = _operation_or_404(operation_id)
         if operation.requires == "telegram" and not _telegram_ready():

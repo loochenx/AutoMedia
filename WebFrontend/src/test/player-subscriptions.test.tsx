@@ -23,12 +23,12 @@ function setup(enabled = false, failSave = false) {
 
 it("展示已确定的连接信息，关闭入口时不能开启移除", async () => {
   setup();
-  expect(await screen.findByDisplayValue("AutoMedia")).toBeInTheDocument();
-  expect(screen.getByDisplayValue("automedia")).toBeInTheDocument();
+  expect(await screen.findByText("AutoMedia")).toBeInTheDocument();
+  expect(screen.getByText("automedia")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "复制地址" })).toBeInTheDocument();
   expect(screen.getByRole("switch", { name: "允许播放器取消订阅" })).toBeDisabled();
-  expect(screen.getByText(/显示所有正在启用的订阅，包括从管理端添加/)).toBeInTheDocument();
-  expect(screen.getByText(/取消会同时停止 AutoMedia 中对应的订阅，已入库文件保留/)).toBeInTheDocument();
-  expect(screen.getByText(/密码与 AutoMedia 登录密码相同/)).toBeInTheDocument();
+  expect(screen.getByText(/开启后取消会同步停止对应订阅，已入库文件保留/)).toBeInTheDocument();
+  expect(screen.getByText(/与 AutoMedia 登录密码相同 · 30 天/)).toBeInTheDocument();
   expect(screen.queryByLabelText("密码")).not.toBeInTheDocument();
 });
 

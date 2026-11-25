@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from app.api_utils import redacted_http_error
 from app.application.player_access import PlayerAccess
 from app.application.subscription_commands import SubscriptionCommands, SubscriptionConflict, player_item
+from app.contracts.api_console import PlayerSubscriptionSettingsResponse, StatusResult
 from app.contracts.moviepilot import MoviePilotSubscriptionError, parse_moviepilot_subscription
 from app.security import SecurityManager
 
@@ -119,15 +120,15 @@ def create_router(services: Any, security: SecurityManager) -> APIRouter:
             raise redacted_http_error(409, exc) from None
         return {"success": True, "message": None, "data": {}}
 
-    @router.get("/player-subscriptions")
+    @router.get("/player-subscriptions", response_model=PlayerSubscriptionSettingsResponse, response_model_exclude_unset=True)
     async def settings():
         return access().settings()
 
-    @router.put("/player-subscriptions")
+    @router.put("/player-subscriptions", response_model=PlayerSubscriptionSettingsResponse, response_model_exclude_unset=True)
     async def configure(payload: PlayerSettings):
         return access().configure(payload.enabled, payload.allowRemove)
 
-    @router.delete("/player-subscriptions/sessions")
+    @router.delete("/player-subscriptions/sessions", response_model=StatusResult, response_model_exclude_unset=True)
     async def revoke():
         access().revoke_all()
         return {"status": "revoked"}

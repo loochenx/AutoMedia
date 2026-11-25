@@ -4,55 +4,16 @@ import { useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading, Status } from "../components/UI";
 import { markFormSaved, useActionFeedback } from "../hooks";
-import type { JobState, JobSummary } from "../types";
+import type {
+  PackRow,
+  PackScanDetail as PackScanResult,
+  PackScanResumable as Resumable,
+} from "../types";
 import { fileSizeLabel, packRowStatusLabel } from "../uiLabels";
 
-type PackRow = {
-  taskId: string;
-  season: number;
-  episode: number;
-  title?: string | null;
-  status: string;
-  fileId?: string | null;
-  fileName?: string | null;
-  path?: string | null;
-  size: number;
-  note?: string | null;
-  selected: boolean;
-  options: { fileId: string; name: string; size: number; path: string }[];
-};
+export type { Resumable };
 
 type Choice = { fileId: string; checked: boolean };
-
-export type Resumable = {
-  jobId: string;
-  state: string;
-  remainingCount: number;
-  url: string;
-};
-
-/** 补集扫描预览，见 job_center/center.py 的 _share_cherry_pick() 写入的 preview。 */
-type PackPreview = {
-  url: string;
-  subscriptionId: string;
-  rows: PackRow[];
-  wantedCount: number;
-  matchedCount: number;
-  seasonUnknownCount: number;
-  fileCount: number;
-  directoriesVisited: number;
-  truncated: string | null;
-  truncatedNote?: string | null;
-};
-
-/** 补集扫描作业的查询结果，见 job_center/read_model.py 的 pack_scan()。 */
-type PackScanResult = {
-  state: JobState;
-  progress: JobSummary["progress"];
-  detail: string | null;
-  error: JobSummary["error"];
-  preview: PackPreview | null;
-};
 
 export function episodeCode(season: number, episode: number) {
   return `S${String(season).padStart(2, "0")}E${String(episode).padStart(2, "0")}`;

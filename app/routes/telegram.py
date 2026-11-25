@@ -7,6 +7,16 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from app.api_utils import redacted_http_error, to_camel
+from app.contracts.api_console import (
+    AsyncJobAccepted,
+    StatusResult,
+    TelegramAccountState,
+    TelegramChannelItem,
+    TelegramChannelPreview,
+    TelegramChannelSaveResult,
+    TelegramStatsResponse,
+    TelegramTaskStatus,
+)
 
 
 class ChannelInput(BaseModel):
@@ -37,11 +47,11 @@ class IndexClearRequest(BaseModel):
 def create_router(services: Any) -> APIRouter:
     router = APIRouter(prefix="/api/v1/telegram")
 
-    @router.get("/account")
+    @router.get("/account", response_model=TelegramAccountState, response_model_exclude_unset=True)
     async def account():
         return services.telegram_source.account_state()
 
-    @router.post("/auth/qr")
+    @router.post("/auth/qr", response_model=TelegramAccountState, response_model_exclude_unset=True)
     async def start_qr():
         try:
             return await services.telegram_source.start_qr()
@@ -50,7 +60,7 @@ def create_router(services: Any) -> APIRouter:
         except RuntimeError as exc:
             raise redacted_http_error(502, exc) from None
 
-    @router.get("/auth/qr/status")
+    @router.get("/auth/qr/status", response_model=TelegramAccountState, response_model_exclude_unset=True)
     async def qr_status():
         return services.telegram_source.account_state()
 
@@ -71,26 +81,26 @@ def create_router(services: Any) -> APIRouter:
         except ImportError:
             raise HTTPException(503, "二维码组件未安装") from None
 
-    @router.post("/auth/2fa")
+    @router.post("/auth/2fa", response_model=TelegramAccountState, response_model_exclude_unset=True)
     async def submit_2fa(payload: TwoFactorRequest):
         try:
             return await services.telegram_source.submit_2fa(payload.password)
         except ValueError as exc:
             raise redacted_http_error(400, exc) from None
 
-    @router.post("/auth/logout")
+    @router.post("/auth/logout", response_model=StatusResult, response_model_exclude_unset=True)
     async def logout():
         await services.telegram_source.logout()
         return {"status": "ok"}
 
-    @router.post("/channels/preview")
+    @router.post("/channels/preview", response_model=list[TelegramChannelPreview], response_model_exclude_unset=True)
     async def preview(payload: ChannelInput):
         try:
             return await services.telegram_source.preview_channels(payload.raw)
         except ValueError as exc:
             raise redacted_http_error(400, exc) from None
 
-    @router.post("/channels")
+    @router.post("/channels", response_model=TelegramChannelSaveResult, response_model_exclude_unset=True)
     async def add_channels(payload: ChannelInput):
         try:
             previews = await services.telegram_source.preview_channels(payload.raw)
@@ -103,11 +113,11 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(409, "没有可保存的频道，请先在官方 Telegram 客户端加入")
         return {"status": "ok", "saved": count, "channels": to_camel(services.telegram_source.channels())}
 
-    @router.get("/channels")
+    @router.get("/channels", response_model=list[TelegramChannelItem], response_model_exclude_unset=True)
     async def channels():
         return to_camel(services.telegram_source.channels())
 
-    @router.patch("/channels/{channel_id}")
+    @router.patch("/channels/{channel_id}", response_model=StatusResult, response_model_exclude_unset=True)
     async def update_channel(channel_id: str, payload: ChannelUpdate):
         row = services.db_conn.execute(
             "SELECT id FROM telegram_channel WHERE id = ? OR channel_id = ?",
@@ -132,7 +142,7 @@ def create_router(services: Any) -> APIRouter:
                 )
         return {"status": "ok"}
 
-    @router.delete("/channels/{channel_id}")
+    @router.delete("/channels/{channel_id}", response_model=StatusResult, response_model_exclude_unset=True)
     async def delete_channel(channel_id: str):
         row = services.db_conn.execute(
             "SELECT id FROM telegram_channel WHERE id = ? OR channel_id = ?",
@@ -146,7 +156,7 @@ def create_router(services: Any) -> APIRouter:
             )
         return {"status": "ok"}
 
-    @router.post("/sync")
+    @router.post("/sync", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def sync(payload: SyncRequest, response: Response):
         if payload.mode not in {"incremental", "backfill", "recent_full"}:
             raise HTTPException(400, "同步模式无效")
@@ -158,42 +168,42 @@ def create_router(services: Any) -> APIRouter:
         except KeyError:
             raise HTTPException(404, "频道不存在") from None
 
-    @router.post("/index/recent")
+    @router.post("/index/recent", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def index_recent(response: Response):
         response.status_code = 202
         return services.api_jobs.enqueue_telegram_recent_index("manual")
 
-    @router.get("/index/status")
+    @router.get("/index/status", response_model=TelegramTaskStatus, response_model_exclude_unset=True)
     async def recent_index_status():
         return services.telegram_source.recent_index_status()
 
-    @router.post("/access-codes/backfill")
+    @router.post("/access-codes/backfill", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def backfill_access_codes(response: Response):
         """Re-read only existing Telegram origins missing an access code."""
         response.status_code = 202
         return services.api_jobs.enqueue_telegram_access_code_backfill("manual")
 
-    @router.get("/access-codes/status")
+    @router.get("/access-codes/status", response_model=TelegramTaskStatus, response_model_exclude_unset=True)
     async def access_codes_status():
         return services.telegram_source.access_code_backfill_status()
 
-    @router.post("/access-codes/reconcile")
+    @router.post("/access-codes/reconcile", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def reconcile_access_codes(response: Response):
         response.status_code = 202
         return services.api_jobs.enqueue_telegram_access_code_reconcile("manual")
 
-    @router.get("/access-codes/reconcile/status")
+    @router.get("/access-codes/reconcile/status", response_model=TelegramTaskStatus, response_model_exclude_unset=True)
     async def reconcile_access_codes_status():
         return services.telegram_source.access_code_reconcile_status()
 
-    @router.get("/stats")
+    @router.get("/stats", response_model=TelegramStatsResponse, response_model_exclude_unset=True)
     async def stats():
         return {
             **services.telegram_source.account_state(),
             **services.telegram_source.stats(),
         }
 
-    @router.post("/index/clear")
+    @router.post("/index/clear", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def clear_index(payload: IndexClearRequest, response: Response):
         try:
             response.status_code = 202

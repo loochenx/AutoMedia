@@ -16,6 +16,19 @@ from app.application.subscriptions import (
 )
 from app.contracts.subscriptions import SubscriptionCommand
 from app.contracts.task_status import can_select_task_candidate, task_failure_message
+from app.contracts.api_console import (
+    AsyncJobAccepted,
+    EpisodeMappingOverview,
+    EpisodeMappingRejectResult,
+    PackCommitResult,
+    PackScanDetail,
+    PackScanResumeResponse,
+    StatusResult,
+    SubscriptionCreateResult,
+    SubscriptionRestoreResult,
+    TmdbSiblingsResponse,
+    TmdbSiblingUpdateResult,
+)
 from app.contracts.api_responses import SubscriptionListItem, SubscriptionDetail, SubscriptionHistory
 from app.contracts.episodes import AirState, schedule_state
 from app.services.episode_eligibility import PRE_TRANSFER
@@ -458,11 +471,11 @@ def create_router(services: Any) -> APIRouter:
             "jobId": result.job_id,
         }
 
-    @router.post("/subscriptions")
+    @router.post("/subscriptions", response_model=SubscriptionCreateResult, response_model_exclude_unset=True)
     async def add_subscription(payload: SubscriptionCreate):
         return await create_subscription(payload)
 
-    @router.post("/library/{item_id}/subscribe")
+    @router.post("/library/{item_id}/subscribe", response_model=SubscriptionCreateResult, response_model_exclude_unset=True)
     async def subscribe_library(item_id: str, response: Response):
         media = services.library().media_item(item_id)
         if not media:
@@ -480,7 +493,7 @@ def create_router(services: Any) -> APIRouter:
             posterPath=media.get("poster_url"),
         ))
 
-    @router.put("/subscriptions/{subscription_id}")
+    @router.put("/subscriptions/{subscription_id}", response_model=StatusResult, response_model_exclude_unset=True)
     async def update_subscription(subscription_id: str, payload: SubscriptionUpdate):
         try:
             services.subscription_application().update_native(
@@ -494,7 +507,7 @@ def create_router(services: Any) -> APIRouter:
             raise redacted_http_error(400, exc) from exc
         return {"status": "ok"}
 
-    @router.delete("/subscriptions/{subscription_id}")
+    @router.delete("/subscriptions/{subscription_id}", response_model=StatusResult, response_model_exclude_unset=True)
     async def delete_subscription(subscription_id: str):
         try:
             services.subscription_application().archive(subscription_id)
@@ -502,7 +515,7 @@ def create_router(services: Any) -> APIRouter:
             raise redacted_http_error(404, exc) from exc
         return {"status": "archived"}
 
-    @router.post("/subscriptions/{subscription_id}/restore")
+    @router.post("/subscriptions/{subscription_id}/restore", response_model=SubscriptionRestoreResult, response_model_exclude_unset=True)
     async def restore_subscription(subscription_id: str):
         try:
             job_id = services.subscription_application().restore(subscription_id)
@@ -512,7 +525,7 @@ def create_router(services: Any) -> APIRouter:
             raise redacted_http_error(404, exc) from exc
         return {"status": "restored", "jobId": job_id}
 
-    @router.post("/subscriptions/{subscription_id}/reconcile")
+    @router.post("/subscriptions/{subscription_id}/reconcile", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def reconcile(subscription_id: str, response: Response):
         item = next((value for value in services.db_subscription_repo.fetch_all() if value["id"] == subscription_id), None)
         if not item:
@@ -522,7 +535,7 @@ def create_router(services: Any) -> APIRouter:
             subscription_id, "manual"
         )
 
-    @router.post("/subscriptions/{subscription_id}/restart")
+    @router.post("/subscriptions/{subscription_id}/restart", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def restart_subscription(subscription_id: str, response: Response):
         item = next(
             (
@@ -540,7 +553,7 @@ def create_router(services: Any) -> APIRouter:
         response.status_code = 202
         return services.api_jobs.enqueue_subscription_restart(subscription_id, "manual")
 
-    @router.post("/subscriptions/{subscription_id}/prewarm")
+    @router.post("/subscriptions/{subscription_id}/prewarm", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def prewarm_subscription(subscription_id: str, response: Response):
         item = next(
             (
@@ -599,7 +612,7 @@ def create_router(services: Any) -> APIRouter:
             ),
         }
 
-    @router.get("/subscriptions/{subscription_id}/season-aliases")
+    @router.get("/subscriptions/{subscription_id}/season-aliases", response_model=EpisodeMappingOverview, response_model_exclude_unset=True)
     async def season_aliases(subscription_id: str):
         """剧集映射：这部剧的编号落到 TMDB 的哪一套坐标上。
 
@@ -644,13 +657,13 @@ def create_router(services: Any) -> APIRouter:
             "probe": _probe_view(subscription_id),
         }
 
-    @router.post("/subscriptions/{subscription_id}/season-aliases/probe")
+    @router.post("/subscriptions/{subscription_id}/season-aliases/probe", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def probe_season_aliases(subscription_id: str, response: Response):
         _subscription_or_404(subscription_id)
         response.status_code = 202
         return services.api_jobs.enqueue_season_alias_probe(subscription_id, "manual")
 
-    @router.post("/subscriptions/{subscription_id}/season-aliases/group")
+    @router.post("/subscriptions/{subscription_id}/season-aliases/group", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def choose_season_alias_group(
         subscription_id: str, payload: AliasGroupChoice, response: Response,
     ):
@@ -674,7 +687,7 @@ def create_router(services: Any) -> APIRouter:
         response.status_code = 202
         return services.api_jobs.enqueue_season_alias_probe(subscription_id, "manual")
 
-    @router.post("/subscriptions/{subscription_id}/episode-mapping/{source_tmdb_id}/reject")
+    @router.post("/subscriptions/{subscription_id}/episode-mapping/{source_tmdb_id}/reject", response_model=EpisodeMappingRejectResult, response_model_exclude_unset=True)
     async def reject_episode_mapping(subscription_id: str, source_tmdb_id: int):
         """推翻整个条目的编号对照。应用过的要连覆盖一起退回去。"""
 
@@ -694,7 +707,7 @@ def create_router(services: Any) -> APIRouter:
             ResourceCatalog(services.db_conn).classify_for_subscription(item)
         return {"rejectedCount": len(seasons)}
 
-    @router.get("/subscriptions/{subscription_id}/tmdb-siblings")
+    @router.get("/subscriptions/{subscription_id}/tmdb-siblings", response_model=TmdbSiblingsResponse, response_model_exclude_unset=True)
     async def tmdb_siblings(subscription_id: str):
         """TMDB 上同一部剧的其它条目。名单由探测作业搜出来，状态归人管。"""
 
@@ -702,7 +715,7 @@ def create_router(services: Any) -> APIRouter:
         rows = SiblingStore(services.db_conn).list_for(int(item["tmdb_id"]))
         return {"siblings": [_sibling_view(row) for row in rows]}
 
-    @router.post("/subscriptions/{subscription_id}/tmdb-siblings")
+    @router.post("/subscriptions/{subscription_id}/tmdb-siblings", response_model=TmdbSiblingsResponse, response_model_exclude_unset=True)
     async def add_tmdb_sibling(subscription_id: str, payload: SiblingAdd):
         """手工把一个 TMDB ID 加进同族名单。
 
@@ -739,7 +752,7 @@ def create_router(services: Any) -> APIRouter:
         rows = store.list_for(tmdb_id)
         return {"siblings": [_sibling_view(row) for row in rows]}
 
-    @router.post("/subscriptions/{subscription_id}/tmdb-siblings/{sibling_tmdb_id}/map")
+    @router.post("/subscriptions/{subscription_id}/tmdb-siblings/{sibling_tmdb_id}/map", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def map_from_tmdb_sibling(
         subscription_id: str, sibling_tmdb_id: int, response: Response,
     ):
@@ -765,7 +778,7 @@ def create_router(services: Any) -> APIRouter:
             subscription_id, "manual", sibling_tmdb_id=sibling_tmdb_id,
         )
 
-    @router.post("/subscriptions/{subscription_id}/tmdb-siblings/{sibling_tmdb_id}")
+    @router.post("/subscriptions/{subscription_id}/tmdb-siblings/{sibling_tmdb_id}", response_model=TmdbSiblingUpdateResult, response_model_exclude_unset=True)
     async def set_tmdb_sibling_state(
         subscription_id: str, sibling_tmdb_id: int, payload: SiblingState,
     ):
@@ -783,7 +796,7 @@ def create_router(services: Any) -> APIRouter:
         ResourceCatalog(services.db_conn).classify_for_subscription(item)
         return {"sibling": _sibling_view(updated)}
 
-    @router.post("/subscriptions/{subscription_id}/pack/scan")
+    @router.post("/subscriptions/{subscription_id}/pack/scan", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def scan_pack(subscription_id: str, payload: PackScan, response: Response):
         item = next(
             (
@@ -802,7 +815,7 @@ def create_router(services: Any) -> APIRouter:
         response.status_code = 202
         return services.api_jobs.enqueue_share_scan(subscription_id, url, "manual")
 
-    @router.get("/subscriptions/{subscription_id}/pack/scan")
+    @router.get("/subscriptions/{subscription_id}/pack/scan", response_model=PackScanResumeResponse, response_model_exclude_unset=True)
     async def resumable_pack_scan(subscription_id: str):
         """上一次扫描还剩下什么可挑，没有就回 null。"""
 
@@ -817,14 +830,14 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(404, "订阅不存在")
         return {"scan": services.job_read_model.resumable_pack_scan(subscription_id)}
 
-    @router.get("/subscriptions/{subscription_id}/pack/scan/{job_id}")
+    @router.get("/subscriptions/{subscription_id}/pack/scan/{job_id}", response_model=PackScanDetail, response_model_exclude_unset=True)
     async def pack_scan_result(subscription_id: str, job_id: str):
         try:
             return services.job_read_model.pack_scan(job_id, subscription_id)
         except KeyError:
             raise HTTPException(404, "扫描作业不存在") from None
 
-    @router.post("/subscriptions/{subscription_id}/pack/commit")
+    @router.post("/subscriptions/{subscription_id}/pack/commit", response_model=PackCommitResult, response_model_exclude_unset=True)
     async def commit_pack(subscription_id: str, payload: PackCommit):
         item = next(
             (

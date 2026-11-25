@@ -2,9 +2,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, post } from "../api";
-import { ActionNotice, Empty, ErrorState, Loading, PageHeader, Status, useConfirm, SegmentedFilter } from "../components/UI";
+import { ActionNotice, Empty, ErrorState, Loading, OffsetPager, PageHeader, Status, useConfirm, SegmentedFilter } from "../components/UI";
 import { VideoSizeMaintenance } from "../components/VideoSizeMaintenance";
-import { useActionFeedback } from "../hooks";
+import { useActionFeedback, useVisiblePollInterval } from "../hooks";
 import {
   assetInventoryLabels, assetIssueLabel, assetObservationLabels, assetPresenceLabels,
   assetRootHealthLabels, assetScanLabels, dateTimeLabel, stateLabel,
@@ -17,15 +17,6 @@ import type {
 
 type Page<T> = { total: number; items: T[] };
 const PAGE_SIZE = 50;
-
-function Pager({ total, offset, onChange }: { total: number; offset: number; onChange: (value: number) => void }) {
-  if (total <= PAGE_SIZE) return null;
-  return <div className="button-row asset-pager">
-    <span className="muted">{offset + 1}–{Math.min(offset + PAGE_SIZE, total)} / {total}</span>
-    <button disabled={!offset} onClick={() => onChange(Math.max(0, offset - PAGE_SIZE))}>上一页</button>
-    <button disabled={offset + PAGE_SIZE >= total} onClick={() => onChange(offset + PAGE_SIZE)}>下一页</button>
-  </div>;
-}
 
 function Provenance({ items }: { items?: AssetProvenance[] }) {
   if (!items?.length) return null;
@@ -56,9 +47,11 @@ export function AssetInventoryPage() {
   const [assetPage, setAssetPage] = useState({ key: "", offset: 0 });
   const [filter, setFilter] = useState("all");
   const [versionChoice, setVersionChoice] = useState({ rootId: "", assetId: "" });
+  const visiblePoll = useVisiblePollInterval(3000);
   const overview = useQuery({
-    queryKey: ["asset-inventory", "overview"], queryFn: () => api<Overview>("/api/v1/assets/overview"),
-    refetchInterval: query => query.state.data?.activeJobs.length ? 3000 : false,
+    queryKey: ["asset-inventory", "overview"],
+    queryFn: ({ signal }) => api<Overview>("/api/v1/assets/overview", { signal }),
+    refetchInterval: query => (query.state.data?.activeJobs.length ? visiblePoll : false),
     refetchOnWindowFocus: true,
   });
   const roots = overview.data?.roots || [];
@@ -66,9 +59,9 @@ export function AssetInventoryPage() {
   const scanning = !!overview.data?.activeJobs.some(job => job.targetId === root?.id);
   const scans = useQuery({
     queryKey: ["asset-inventory", "scans", root?.id, scanning], enabled: !!root,
-    queryFn: () => api<Scan[]>(`/api/v1/assets/roots/${root!.id}/scans?limit=20`),
+    queryFn: ({ signal }) => api<Scan[]>(`/api/v1/assets/roots/${root!.id}/scans?limit=20`, { signal }),
     staleTime: 0,
-    refetchInterval: scanning ? 3000 : false,
+    refetchInterval: scanning ? visiblePoll : false,
   });
   const scanId = scanChoice.rootId === root?.id && scans.data?.some((item) => item.id === scanChoice.scanId)
     ? scanChoice.scanId : root?.latestScan?.id || "";
@@ -76,19 +69,19 @@ export function AssetInventoryPage() {
   const issueOffset = issuePage.scanId === scanId ? issuePage.offset : 0;
   const issues = useQuery({
     queryKey: ["asset-inventory", "issues", scanId, issueOffset], enabled: !!scanId,
-    queryFn: () => api<Page<{ path: string; reason: string }>>(`/api/v1/assets/scans/${scanId}/issues?limit=${PAGE_SIZE}&offset=${issueOffset}`),
-    refetchInterval: chosenScan?.status === "running" || chosenScan?.status === "staged" ? 3000 : false,
+    queryFn: ({ signal }) => api<Page<{ path: string; reason: string }>>(`/api/v1/assets/scans/${scanId}/issues?limit=${PAGE_SIZE}&offset=${issueOffset}`, { signal }),
+    refetchInterval: chosenScan?.status === "running" || chosenScan?.status === "staged" ? visiblePoll : false,
   });
   const assetKey = `${root?.id}:${filter}`;
   const assetOffset = assetPage.key === assetKey ? assetPage.offset : 0;
   const assets = useQuery({
     queryKey: ["asset-inventory", "assets", root?.id, filter, assetOffset, root?.publishedScanId], enabled: !!root,
-    queryFn: () => api<InventoryAssetPage>(`/api/v1/assets/roots/${root!.id}/assets?limit=${PAGE_SIZE}&offset=${assetOffset}${filter === "quarantined" ? "&quarantined=true" : filter !== "all" ? `&state=${filter}` : ""}`),
+    queryFn: ({ signal }) => api<InventoryAssetPage>(`/api/v1/assets/roots/${root!.id}/assets?limit=${PAGE_SIZE}&offset=${assetOffset}${filter === "quarantined" ? "&quarantined=true" : filter !== "all" ? `&state=${filter}` : ""}`, { signal }),
   });
   const selectedAsset = versionChoice.rootId === root?.id ? versionChoice.assetId : "";
   const versions = useQuery({
     queryKey: ["asset-inventory", "versions", selectedAsset, root?.publishedScanId], enabled: !!selectedAsset,
-    queryFn: () => api<Version[]>(`/api/v1/assets/${selectedAsset}/versions`),
+    queryFn: ({ signal }) => api<Version[]>(`/api/v1/assets/${selectedAsset}/versions`, { signal }),
   });
   const refresh = () => client.invalidateQueries({ queryKey: ["asset-inventory"] });
   const active = overview.data?.activeJobs.find((item) => item.targetId === root?.id);
@@ -170,7 +163,7 @@ export function AssetInventoryPage() {
             <div className="list">{issues.data.items.map((item, index) => <article className="list-row asset-row" key={`${item.path}:${item.reason}:${index}`}>
               <span className="break-all">{item.path}</span><span className="muted">{assetIssueLabel(item.reason)}</span>
             </article>)}</div>
-            <Pager total={issues.data.total} offset={issueOffset} onChange={(offset) => setIssuePage({ scanId, offset })} />
+            <OffsetPager label="扫描问题分页" limit={PAGE_SIZE} total={issues.data.total} offset={issueOffset} onChange={(offset) => setIssuePage({ scanId, offset })} />
           </> : <Empty>{!chosenScan ? "尚无扫描记录" : ["running", "staged"].includes(chosenScan.status) ? "扫描中，结束后显示问题" : "本轮没有文件问题记录"}</Empty>}
         </section>
         <section className="panel">
@@ -181,7 +174,7 @@ export function AssetInventoryPage() {
               <div><strong className="break-all">{asset.observation.path}</strong><p className="muted">{identityLabel(asset.observation)} · {assetPresenceLabels[asset.state] || "待核对"}</p><Provenance items={asset.provenance} /></div>
               <button onClick={() => setVersionChoice({ rootId: root.id, assetId: asset.id })}>查看版本</button>
             </article>)}</div>
-            <Pager total={assets.data.total} offset={assetOffset} onChange={(offset) => setAssetPage({ key: assetKey, offset })} />
+            <OffsetPager label="资产文件分页" limit={PAGE_SIZE} total={assets.data.total} offset={assetOffset} onChange={(offset) => setAssetPage({ key: assetKey, offset })} />
           </>}
           {selectedAsset && <div className="asset-versions">
             <div className="panel-head"><h3>版本记录</h3><button onClick={() => setVersionChoice({ rootId: "", assetId: "" })}>收起版本</button></div>

@@ -7,6 +7,12 @@ from pydantic import BaseModel, ConfigDict
 
 from app.api_utils import redacted_http_error
 from app.config import TMDB_API_BASE_URL_CHOICES, CredentialStore
+from app.contracts.api_console import (
+    PansouTestResult,
+    ServiceTestResult,
+    SettingsResponse,
+    SettingsSaveResult,
+)
 from app.services.pansou import PansouSearchEngine, PansouSearchError
 from app.services.settings import SettingsApplicationService
 from app.services.tmdb import TMDBClient
@@ -69,7 +75,7 @@ class TelegramTest(BaseModel):
 def create_router(services: Any) -> APIRouter:
     router = APIRouter(prefix="/api/v1/settings")
 
-    @router.get("")
+    @router.get("", response_model=SettingsResponse, response_model_exclude_unset=True)
     async def settings():
         return {
             "assetDelivery": services.config.assetDelivery,
@@ -123,15 +129,15 @@ def create_router(services: Any) -> APIRouter:
             raise redacted_http_error(400, exc) from exc
         return {"status": "warning" if warning else "ok", "message": warning}
 
-    @router.post("")
+    @router.post("", response_model=SettingsSaveResult, response_model_exclude_unset=True)
     async def save(payload: SettingsSave):
         return await _save(payload)
 
-    @router.patch("")
+    @router.patch("", response_model=SettingsSaveResult, response_model_exclude_unset=True)
     async def patch(payload: SettingsSave):
         return await _save(payload)
 
-    @router.post("/test/tmdb")
+    @router.post("/test/tmdb", response_model=ServiceTestResult, response_model_exclude_unset=True)
     async def test_tmdb(payload: TMDBTest):
         key = (payload.tmdbAPIKey or CredentialStore.get("tmdb.api_key") or "").strip()
         if not key: raise HTTPException(400, "TMDB API Key 不能为空")
@@ -139,7 +145,7 @@ def create_router(services: Any) -> APIRouter:
         if not await TMDBClient(key, payload.httpProxy, base_url).ping(): raise HTTPException(400, "TMDB 连接或密钥验证失败")
         return {"status": "success", "message": "TMDB 连接成功"}
 
-    @router.post("/test/pansou")
+    @router.post("/test/pansou", response_model=PansouTestResult, response_model_exclude_unset=True)
     async def test_pansou(payload: PansouTest):
         if not payload.pansouAPIAddress.strip(): raise HTTPException(400, "盘搜地址不能为空")
         token = (payload.pansouToken or CredentialStore.get("pansou.api_token") or "").strip()
@@ -165,7 +171,7 @@ def create_router(services: Any) -> APIRouter:
             "pluginCount": plugins,
         }
 
-    @router.post("/test/telegram")
+    @router.post("/test/telegram", response_model=ServiceTestResult, response_model_exclude_unset=True)
     async def test_telegram(payload: TelegramTest):
         token = (payload.tgBotToken or CredentialStore.get("telegram.bot.token") or "").strip()
         if not token or not payload.tgChatId.strip(): raise HTTPException(400, "Bot Token 和 Chat ID 不能为空")

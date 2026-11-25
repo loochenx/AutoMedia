@@ -21,6 +21,7 @@ from typing import Any, Dict, List
 from fastapi import APIRouter, Query
 
 from app.config import env_setting
+from app.contracts.api_console import NotificationAckResult, NotificationsResponse
 
 # lane 的英文名只在调度里出现，报给人看要用界面上的说法。
 _LANE_LABELS = {"system": "系统", "resources": "资源", "sync": "同步"}
@@ -105,18 +106,18 @@ def _conditions(services: Any) -> List[Dict[str, Any]]:
 def create_router(services: Any) -> APIRouter:
     router = APIRouter(prefix="/api/v1/notifications")
 
-    @router.get("")
+    @router.get("", response_model=NotificationsResponse, response_model_exclude_unset=True)
     async def notifications(limit: int = Query(20, ge=1, le=100)):
         return {
             **services.job_read_model.notifications(limit=limit),
             "conditions": _conditions(services),
         }
 
-    @router.post("/read")
+    @router.post("/read", response_model=NotificationAckResult, response_model_exclude_unset=True)
     async def mark_read():
         return services.job_commands.mark_notifications_read()
 
-    @router.post("/clear")
+    @router.post("/clear", response_model=NotificationAckResult, response_model_exclude_unset=True)
     async def clear():
         return services.job_commands.clear_notifications()
 

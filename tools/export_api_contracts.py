@@ -14,7 +14,26 @@ sys.path.insert(0, str(ROOT))
 
 def contract_schema() -> dict:
     from fastapi import FastAPI
-    from app.routes import assets, dashboard, jobs, subscriptions, system_updates, tasks
+    from app.routes import (
+        assets,
+        dashboard,
+        discovery,
+        integrations,
+        jobs,
+        library,
+        message,
+        moviepilot,
+        notifications,
+        operations,
+        resources,
+        settings,
+        subscriptions,
+        system,
+        system_updates,
+        tasks,
+        telegram,
+        temp_import,
+    )
     from app.version import VERSION
 
     class OfflineServices:
@@ -23,9 +42,27 @@ def contract_schema() -> dict:
 
     application = FastAPI(title="AutoMedia API contracts", version=VERSION)
     services = OfflineServices()
-    for module, prefix in ((jobs, ""), (assets, ""), (dashboard, "/api/v1"), (subscriptions, "/api/v1"),
-                           (tasks, "/api/v1"), (system_updates, "/api/v1")):
+    for module, prefix in (
+        (jobs, ""),
+        (assets, ""),
+        (resources, ""),
+        (notifications, ""),
+        (integrations, ""),
+        (settings, ""),
+        (telegram, ""),
+        (dashboard, "/api/v1"),
+        (discovery, "/api/v1"),
+        (library, "/api/v1"),
+        (subscriptions, "/api/v1"),
+        (message, "/api/v1"),
+        (tasks, "/api/v1"),
+        (system, "/api/v1"),
+        (operations, "/api/v1"),
+        (temp_import, "/api/v1"),
+        (system_updates, "/api/v1"),
+    ):
         application.include_router(module.create_router(services), prefix=prefix)
+    application.include_router(moviepilot.create_router(services, services), prefix="")
     return application.openapi()
 
 

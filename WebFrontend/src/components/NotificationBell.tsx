@@ -3,41 +3,21 @@ import { AlertTriangle, Bell, CheckCheck, ChevronRight, Trash2 } from "lucide-re
 import { useNavigate } from "react-router-dom";
 
 import { api } from "../api";
-import { useActionFeedback } from "../hooks";
+import { useActionFeedback, useVisiblePollInterval } from "../hooks";
 import { jobDetailUrl } from "../pages/jobParts";
 import { dateTimeLabel } from "../uiLabels";
+import type { NotificationItem, NotificationsResponse as Notifications } from "../types";
 import { ActionNotice, Dialog, ErrorState, Loading } from "./UI";
-
-type NotificationItem = {
-  id: string;
-  title: string;
-  functionLabel?: string;
-  updatedAt?: string | null;
-  unread?: boolean;
-  error?: { code?: string | null; message?: string | null } | null;
-};
-
-type NotificationCondition = {
-  id: string;
-  tone?: string;
-  message: string;
-  href?: string;
-};
-
-type Notifications = {
-  unread?: number;
-  items?: NotificationItem[];
-  conditions?: NotificationCondition[];
-};
 
 const notificationKey = ["notifications"] as const;
 
 function useNotifications(poll = false) {
+  const refetchInterval = useVisiblePollInterval(60_000, poll);
   return useQuery({
     queryKey: notificationKey,
     queryFn: ({ signal }) => api<Notifications>("/api/v1/notifications", { signal }),
     staleTime: 30_000,
-    refetchInterval: poll ? 60_000 : false,
+    refetchInterval,
     refetchOnWindowFocus: poll,
   });
 }
@@ -57,7 +37,16 @@ export function NotificationBell({ onOpen }: { onOpen: () => void }) {
   // 还是三十条。
   const label = unreadLabel("通知", unread);
   return (
-    <button className="notify-bell" onClick={onOpen} aria-label={label} aria-haspopup="dialog" title={label}>
+    <button
+      className="notify-bell"
+      onClick={(event) => {
+        event.currentTarget.focus({ preventScroll: true });
+        onOpen();
+      }}
+      aria-label={label}
+      aria-haspopup="dialog"
+      title={label}
+    >
       <Bell size={17} aria-hidden="true" />
       <span>通知</span>
       {unread > 0 && <span className="bell-dot" aria-hidden="true" />}

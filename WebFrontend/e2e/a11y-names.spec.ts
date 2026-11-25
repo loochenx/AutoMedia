@@ -113,6 +113,12 @@ test("一屏之内没有名字一样、去处不一样的控件", async ({ page 
       };
       const seen = new Map<string, HTMLElement[]>();
       for (const node of focusable) {
+        // 内容面板用选中标签的名字供读屏定位，Tab 可进入面板阅读。
+        if (node.getAttribute("role") === "tabpanel") {
+          const tab = document.getElementById(node.getAttribute("aria-labelledby") || "");
+          if (tab?.matches('[role="tab"][aria-selected="true"]') &&
+              focusable.includes(tab) && tab.getAttribute("aria-controls") === node.id) continue;
+        }
         const key = name(node);
         if (!key) continue;
         seen.set(key, [...(seen.get(key) || []), node]);

@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { Drives } from "../pages/configServices";
+import { Drives } from "../pages/config/Pan115Panel";
 
 const drive = {
   id: "d1",

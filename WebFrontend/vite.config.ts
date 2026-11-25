@@ -17,6 +17,23 @@ export default defineConfig(({ mode }) => {
       outDir: "dist",
       emptyOutDir: true,
       sourcemap: false,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes("node_modules")) return undefined;
+            if (id.includes("/react-dom/") || id.includes("/react-router") || id.includes("/react/") || id.includes("/scheduler/")) {
+              return "react-vendor";
+            }
+            if (id.includes("/@tanstack/")) {
+              return "query-vendor";
+            }
+            if (id.includes("/lucide-react/")) {
+              return "icons";
+            }
+            return undefined;
+          },
+        },
+      },
     },
     server: {
       proxy: {

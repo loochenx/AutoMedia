@@ -4,7 +4,7 @@ import { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { TelegramChannels, jobStatusInterval } from "../pages/configServices";
+import { TelegramChannels, jobStatusInterval } from "../pages/config/TelegramPanel";
 
 function response(payload: unknown) {
   return new Response(JSON.stringify(payload), {

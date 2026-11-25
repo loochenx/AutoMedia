@@ -9,6 +9,7 @@ import sys
 from pydantic import ValidationError
 import pytest
 
+from app.contracts.api_console import DriveItem
 from app.contracts.api_responses import JobSummary, LocalChanges, SubscriptionListItem, TaskResponse
 from tools.export_api_contracts import ROOT, contract_schema, rendered_schema
 
@@ -28,6 +29,20 @@ def test_offline_schema_matches_artifact_without_runtime_or_credentials(monkeypa
     assert schema["paths"]["/api/v1/jobs/{job_id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/JobDetail",
     }
+    expected_refs = {
+        "/api/v1/settings": {"$ref": "#/components/schemas/SettingsResponse"},
+        "/api/v1/drives": {"type": "array", "items": {"$ref": "#/components/schemas/DriveItem"}},
+        "/api/v1/resources": {"$ref": "#/components/schemas/ResourcePage"},
+        "/api/v1/library": {"$ref": "#/components/schemas/LibraryPage"},
+        "/api/v1/notifications": {"$ref": "#/components/schemas/NotificationsResponse"},
+        "/api/v1/operations": {"$ref": "#/components/schemas/OperationListResponse"},
+        "/api/v1/player-subscriptions": {"$ref": "#/components/schemas/PlayerSubscriptionSettingsResponse"},
+    }
+    for path, expected_schema in expected_refs.items():
+        actual = schema["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+        assert expected_schema.items() <= actual.items(), f"{path}: {actual}"
+    latest_schema = schema["paths"]["/api/v1/temp-import/runs/latest"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    assert {"$ref": "#/components/schemas/TempImportRunView"} in latest_schema.get("anyOf", [])
     assert json.loads((ROOT / "contracts/api.openapi.json").read_text()) == schema
     assert rendered_schema() == rendered_schema()
 
@@ -76,6 +91,27 @@ def test_local_conflicts_are_bounded_and_typed():
         LocalChanges.model_validate({"pendingCount": 0, "recentConflicts": [conflict] * 21})
 
 
+def test_console_transport_preserves_omitted_null_and_extra_fields():
+    payload = {
+        "id": "drive-1",
+        "name": "115",
+        "kind": "pan115",
+        "isDefault": 1,
+        "createdAt": "2026-11-01T00:00:00Z",
+        "cookieConfigured": True,
+        "tokenConfigured": False,
+        "credentialValid": None,
+        "legacyExtra": "kept",
+    }
+    model = DriveItem.model_validate(payload)
+    result = model.model_dump(mode="json", exclude_unset=True)
+    assert result == payload
+    assert type(result["isDefault"]) is int
+    assert "loginApp" not in result
+    assert result["credentialValid"] is None
+    assert result["legacyExtra"] == "kept"
+
+
 def test_generated_client_is_checked_by_the_shared_gate():
     gate = (ROOT / "tools/check.sh").read_text()
     assert 'tools/export_api_contracts.py --check' in gate
@@ -85,3 +121,71 @@ def test_generated_client_is_checked_by_the_shared_gate():
     assert "--check" in package["scripts"]["contracts:check"]
     assert "--default-non-nullable false" in package["scripts"]["contracts:generate"]
     assert Path(ROOT / "WebFrontend/src/generated/api.ts").is_file()
+
+
+def test_nonempty_filesystem_library_options_response():
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routes import library
+
+    option = {"library_id": "asset:root:剧集", "library_name": "剧集", "item_count": 2}
+    app = FastAPI()
+    app.include_router(library.create_router(SimpleNamespace(
+        library=lambda: SimpleNamespace(library_options=lambda: [option]))))
+    response = TestClient(app).get("/library/options")
+    assert response.status_code == 200
+    assert response.json() == [{"libraryId": "asset:root:剧集", "libraryName": "剧集", "itemCount": 2}]
+
+
+def test_task_candidates_preserve_legacy_and_structured_sources(tmp_path):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.db import SubscriptionRepo
+    from app.pipeline_store import PipelineStore
+    from app.routes import tasks
+    from test_pipeline import database, subscription
+
+    conn = database(tmp_path)
+    try:
+        sub = subscription()
+        SubscriptionRepo(conn).add(sub)
+        store = PipelineStore(conn)
+        task, _ = store.create_task(sub, 1, 3)
+        structured = {"provider": "telegram", "name": "频道", "trustScore": 50,
+                      "accessCodeConfigured": False, "accessCodeState": "missing",
+                      "accessCodeReviewRequired": False, "transferType": "share", "transferLabel": "分享"}
+        store.replace_candidates(task["id"], [
+            {"title": "旧来源", "url": "https://115.com/s/legacy", "source": "盘搜"},
+            {"title": "新来源", "url": "https://115.com/s/new", "sources": [structured]},
+        ])
+        app = FastAPI()
+        app.include_router(tasks.create_router(SimpleNamespace(api_pipeline=SimpleNamespace(store=store))))
+        response = TestClient(app).get(f"/tasks/{task['id']}/candidates")
+        assert response.status_code == 200
+        assert {item["title"]: item["sources"] for item in response.json()} == {
+            "旧来源": ["盘搜"], "新来源": [structured]}
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("result", [
+    {"groupId": "group", "status": "needs_identification"},
+    {"jobId": "job", "state": "queued"},
+])
+def test_group_retry_preserves_both_accepted_responses(result):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routes import temp_import
+
+    retry = AsyncMock(return_value=result)
+    app = FastAPI()
+    app.include_router(temp_import.create_router(SimpleNamespace(
+        api_jobs=SimpleNamespace(temp_import_run=SimpleNamespace(retry=retry)))))
+    response = TestClient(app).post("/temp-import/runs/run/groups/group/retry")
+    assert response.status_code == 202
+    assert response.json() == result
+    retry.assert_awaited_once_with("run", "group")

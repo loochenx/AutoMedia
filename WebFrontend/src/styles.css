@@ -1,7 +1,6 @@
-@layer tokens, base, layout, pages, responsive, experience;
+@layer tokens, base, layout, components, pages;
 @import "./styles/tokens.css" layer(tokens);
 @import "./styles/base.css" layer(base);
 @import "./styles/layout.css" layer(layout);
+@import "./styles/components.css" layer(components);
 @import "./styles/pages.css" layer(pages);
-@import "./styles/responsive.css" layer(responsive);
-@import "./styles/experience.css" layer(experience);

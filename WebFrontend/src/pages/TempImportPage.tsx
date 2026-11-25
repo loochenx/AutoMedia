@@ -2,35 +2,25 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, post } from "../api";
-import { ActionNotice, ErrorState, Loading, PageHeader, useConfirm, SegmentedFilter } from "../components/UI";
+import { ActionNotice, ErrorState, Loading, OffsetPager, PageHeader, SegmentedFilter, useConfirm } from "../components/UI";
 import { useUnsavedChanges } from "../contexts/NavigationContext";
-import { useActionFeedback } from "../hooks";
-
-type Candidate = { id: number; title: string; year?: number; kind: "tv" | "movie"; exact?: boolean };
-type Summary = { runId: string | null; state?: string; stage?: string; error?: string;
-  directories?: { done: number; total: number }; videos?: number; sidecars?: number;
-  counts?: Record<string, number> };
-type Group = { groupId: string; folder: string; query: string; status: string; reason?: string;
-  fileCount: number; revision: number; candidates: Candidate[];
-  selection?: { tmdbId: number; kind: string; category: string; title: string }; jobId?: string;
-};
-type FileItem = { fileId: string; source: { name: string; path: string; size: number };
-  status: string; error?: string; season?: number; episode?: number; target?: string;
-  sameEpisode: { path: string; name: string; size: number }[]; recycle: string[];
-  result?: { status?: string; actualPath?: string; error?: string; strmDone?: boolean };
-};
-type Detail = Group & { files: FileItem[] };
-type Conflict = { selection: { title: string }; mismatch: boolean; recycle: boolean;
-  files: { fileId: string; source: FileItem["source"]; target?: string;
-    sameEpisode: FileItem["sameEpisode"]; toRecycle: string[] }[] };
-type Page = { total: number; offset: number; items: Group[] };
+import { useActionFeedback, useVisiblePollInterval } from "../hooks";
+import type {
+  TempImportConflict as Conflict,
+  TempImportGroupDetail as Detail,
+  TempImportGroupPage as Page,
+  TempImportRunView as Summary,
+} from "../types";
 
 const statuses: Record<string, string> = {
   attention: "待处理", imported: "已入库", needs_identification: "待识别",
   recycle: "涉及回收站", unsupported: "暂不支持", failed: "失败", queued: "处理中",
   discovered: "待扫描", auto_ready: "待自动入库", all: "全部",
 };
-const filters = ["attention", "imported", "needs_identification", "recycle", "unsupported", "failed", "all"];
+const filterOptions: Array<[string, string]> = [
+  "attention", "imported", "needs_identification", "recycle", "unsupported", "failed", "all",
+].map((key) => [key, statuses[key]]);
+
 function hasLiveWork(summary?: Summary) {
   return ["queued", "running", "waiting_retry"].includes(summary?.state || "") || (summary?.counts?.queued ?? 0) > 0;
 }
@@ -74,7 +64,11 @@ function previousPreviewId(): string {
 
 export function TempImportPage() {
   const client = useQueryClient();
-  const settings = useQuery({ queryKey: ["settings"], queryFn: () => api<{ tempDir?: string }>("/api/v1/settings") });
+  const visiblePoll = useVisiblePollInterval(3000);
+  const settings = useQuery({
+    queryKey: ["settings"],
+    queryFn: ({ signal }) => api<{ tempDir?: string }>("/api/v1/settings", { signal }),
+  });
   const tempDir = settings.data?.tempDir?.trim() || "";
   const manualPath = tempDir ? `${tempDir.replace(/\/+$/, "")}/人工入库` : "";
   const action = useActionFeedback();
@@ -98,17 +92,16 @@ export function TempImportPage() {
     enabled: !!runId,
     initialData: () => summary.data?.runId === runId ? summary.data : undefined,
     initialDataUpdatedAt: summary.dataUpdatedAt,
-    refetchInterval: query => hasLiveWork(query.state.data) ? 3000 : false,
+    refetchInterval: query => (hasLiveWork(query.state.data) ? visiblePoll : false),
   });
   const current = active.data;
   const live = hasLiveWork(current);
-  // A fresh groups request on the live → settled transition includes the final writes.
   const groups = useQuery({
     queryKey: ["temp-import-groups", runId, filter, offset, live],
     queryFn: ({ signal }) => api<Page>(`/api/v1/temp-import/runs/${runId}/groups?status=${filter}&offset=${offset}&limit=30`, { signal }),
     enabled: !!runId,
     staleTime: 0,
-    refetchInterval: live ? 3000 : false,
+    refetchInterval: live ? visiblePoll : false,
   });
   const updateDraft = (key: string, next: GroupDraft | undefined, saved?: GroupDraft) => setDrafts(current => {
     if (saved && current.get(key) !== saved) return current;
@@ -146,21 +139,25 @@ export function TempImportPage() {
   };
 
   return <>
-    <PageHeader title="人工入库" />
+    <PageHeader
+      title="人工入库"
+      actions={[{
+        key: "start",
+        label: "开始整理",
+        primary: true,
+        disabled: action.busy || !manualPath || !!settings.error || live,
+        onSelect: requestStart,
+      }]}
+    />
     {confirmation.element}
     <ActionNotice feedback={action.feedback} />
-    <section className="panel temp-import-hero">
-      <div>
-        <h2>整理入库</h2>
-        <dl className="temp-import-scope">
-          <div><dt>扫描目录</dt><dd>{settings.isPending ? "读取配置中…" : settings.error ? "无法读取目录配置" : manualPath || "尚未配置临时目录"}</dd></div>
-          <div><dt>处理范围</dt><dd>匹配且无冲突的视频自动入库。字幕、海报和 NFO 保留原处</dd></div>
-          <div><dt>需确认的项目</dt><dd>作品不匹配、同集冲突和回收站操作逐组确认；此次整理不创建订阅</dd></div>
-        </dl>
-      </div>
+    <div className="temp-import-bar">
+      <span className="muted">扫描目录：</span>
+      <span className="break-all">
+        {settings.isPending ? "读取配置中…" : settings.error ? "无法读取目录配置" : manualPath || "尚未配置临时目录"}
+      </span>
       {!manualPath && !settings.isPending && <Link to="/config?tab=paths">配置临时目录</Link>}
-      <button className="primary" type="button" onClick={requestStart} disabled={action.busy || !manualPath || !!settings.error || live}>开始整理</button>
-    </section>
+    </div>
     {(active.error || summary.error) && <ErrorState error={active.error || summary.error} />}
     {current?.runId && <>
       <section className="panel">
@@ -169,11 +166,17 @@ export function TempImportPage() {
         {current.error && <p className="op-failed">{current.error}</p>}
         <div className="temp-import-counts">
           {(["discovered", "auto_ready", "queued", "imported", "needs_identification", "recycle", "unsupported", "failed"] as const).map(key =>
-            <span key={key}>{statuses[key]} {current.counts?.[key] || 0}</span>)}</div>
+            <span key={key}>{statuses[key]} {current.counts?.[key] || 0}</span>)}
+        </div>
       </section>
-      <div className="temp-import-filters">{filters.map(key => <button type="button" key={key}
-        className={filter === key ? "active" : ""} onClick={() => { setFilter(key); setOffset(0); setOpenGroup(null); }}>
-        {statuses[key]}</button>)}</div>
+      <div className="temp-import-filters">
+        <SegmentedFilter
+          label="分组状态筛选"
+          value={filter}
+          options={filterOptions}
+          onChange={(key) => { setFilter(key); setOffset(0); setOpenGroup(null); }}
+        />
+      </div>
       {groups.isLoading ? <Loading /> : groups.error ? <ErrorState error={groups.error} /> :
         <section className="panel temp-import-list">
           {!groups.data?.items.length && <p className="muted">{["running", "queued", "waiting_retry"].includes(current.state || "") ? "扫描完成后显示待处理项目。" : "暂无项目。"}</p>}
@@ -187,11 +190,13 @@ export function TempImportPage() {
               onDraftChange={(next, saved) => updateDraft(`${runId}:${group.groupId}`, next, saved)}
               onChanged={() => refresh(group.groupId)} />}
           </article>)}
-          {!!groups.data?.total && <div className="temp-import-pages">
-            <button type="button" disabled={!offset} onClick={() => setOffset(Math.max(0, offset - 30))}>上一页</button>
-            <span>{offset + 1}–{Math.min(offset + 30, groups.data.total)} / {groups.data.total}</span>
-            <button type="button" disabled={offset + 30 >= groups.data.total} onClick={() => setOffset(offset + 30)}>下一页</button>
-          </div>}
+          <OffsetPager
+            label="入库分组分页"
+            limit={30}
+            offset={offset}
+            total={groups.data?.total}
+            onChange={setOffset}
+          />
         </section>}
     </>}
     {previousId && <p className="muted"><Link to={`/library/import/history/${encodeURIComponent(previousId)}`}>查看旧预演记录</Link></p>}
@@ -206,9 +211,11 @@ type HistoricalPreview = { jobId: string; state: string; total: number;
 export function TempImportHistoryPage() {
   const { previewId } = useParams();
   const [offset, setOffset] = useState(0);
-  const history = useQuery({ queryKey: ["temp-import-history", previewId, offset],
-    queryFn: () => api<HistoricalPreview>(`/api/v1/temp-import/previews/${previewId}?offset=${offset}&limit=50`),
-    enabled: !!previewId });
+  const history = useQuery({
+    queryKey: ["temp-import-history", previewId, offset],
+    queryFn: ({ signal }) => api<HistoricalPreview>(`/api/v1/temp-import/previews/${previewId}?offset=${offset}&limit=50`, { signal }),
+    enabled: !!previewId,
+  });
   return <>
     <PageHeader title="旧预演记录" />
     <p className="muted">历史记录只供查看。</p>
@@ -220,11 +227,13 @@ export function TempImportHistoryPage() {
           {item.plan?.cloudPath && <p>目标：{item.plan.cloudPath}</p>}
           {item.recycle?.map(path => <p className="op-failed" key={path}>回收站：{path}</p>)}
         </article>)}
-        {!!history.data?.total && <div className="temp-import-pages">
-          <button type="button" disabled={!offset} onClick={() => setOffset(Math.max(0, offset - 50))}>上一页</button>
-          <span>{offset + 1}–{Math.min(offset + 50, history.data.total)} / {history.data.total}</span>
-          <button type="button" disabled={offset + 50 >= history.data.total} onClick={() => setOffset(offset + 50)}>下一页</button>
-        </div>}
+        <OffsetPager
+          label="旧预演分页"
+          limit={50}
+          offset={offset}
+          total={history.data?.total}
+          onChange={setOffset}
+        />
       </section>}
   </>;
 }

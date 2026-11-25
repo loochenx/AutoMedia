@@ -25,8 +25,8 @@ function coverageNote(item: TaskCandidate) {
 }
 
 export function CandidateCard({ item, busy, onSelect }: { item: TaskCandidate; busy: boolean; onSelect: () => void }) {
-  const source: Partial<TaskCandidate["sources"][number]> = (item.sources || [])[0] || {};
-  const originUrl = safeExternalUrl(source.sourceUrl);
+  const source = item.sources?.find(item => typeof item !== "string");
+  const originUrl = safeExternalUrl(source?.sourceUrl);
   const shareUrl = item.transferType === "share" ? safeExternalUrl(item.transferUrl || item.shareURL) : null;
   const quality = [item.resolution, item.videoCodec, item.dynamicRange, item.transferLabel, coverageNote(item)]
     .filter(Boolean);

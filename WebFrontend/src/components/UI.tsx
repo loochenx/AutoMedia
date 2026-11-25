@@ -759,3 +759,116 @@ export function Stat({
 export function Status({ value, label }: { value: string; label?: string }) {
   return <span className={`status status-${value}`}>{label || value}</span>;
 }
+
+export function Tabs<T extends string>({
+  label,
+  value,
+  items,
+  onChange,
+  className = "tabs",
+  children,
+}: {
+  label: string;
+  value: T;
+  items: Array<{ key: T; label: ReactNode; disabled?: boolean }>;
+  onChange: (key: T) => void;
+  className?: string;
+  children: ReactNode;
+}) {
+  const id = useId();
+  const list = useRef<HTMLDivElement>(null);
+  return <>
+    <div ref={list} className={className} role="tablist" aria-label={label}>
+      {items.map((item) => (
+        <button
+          key={item.key}
+          type="button"
+          role="tab"
+          id={`${id}-tab-${item.key}`}
+          aria-controls={`${id}-panel-${item.key}`}
+          tabIndex={item.key === value ? 0 : -1}
+          onKeyDown={(event) => {
+            const buttons = Array.from(list.current!.querySelectorAll<HTMLButtonElement>("button:enabled"));
+            const index = buttons.indexOf(event.currentTarget);
+            let next: number;
+            switch (event.key) {
+              case "ArrowRight": next = (index + 1) % buttons.length; break;
+              case "ArrowLeft": next = (index + buttons.length - 1) % buttons.length; break;
+              case "Home": next = 0; break;
+              case "End": next = buttons.length - 1; break;
+              default: return;
+            }
+            event.preventDefault();
+            buttons[next].focus();
+            buttons[next].click();
+          }}
+          aria-selected={item.key === value}
+          className={item.key === value ? "active" : undefined}
+          disabled={item.disabled}
+          onClick={() => onChange(item.key)}
+        >
+          {item.label}
+        </button>
+      ))}
+    </div>
+    {items.map(item => (
+      <div key={item.key} role="tabpanel" id={`${id}-panel-${item.key}`}
+        aria-labelledby={`${id}-tab-${item.key}`} hidden={item.key !== value} tabIndex={0}>
+        {item.key === value && children}
+      </div>
+    ))}
+  </>;
+}
+
+export function OffsetPager({
+  offset,
+  limit,
+  total,
+  hasNext,
+  disabled = false,
+  label = "分页",
+  onChange,
+}: {
+  offset: number;
+  limit: number;
+  total?: number;
+  hasNext?: boolean;
+  disabled?: boolean;
+  label?: string;
+  onChange: (nextOffset: number) => void;
+}) {
+  const safeLimit = Math.max(1, limit);
+  const page = Math.floor(Math.max(0, offset) / safeLimit) + 1;
+  const totalPages = total !== undefined ? Math.max(1, Math.ceil(total / safeLimit)) : undefined;
+  const canPrev = offset > 0;
+  const canNext = hasNext !== undefined
+    ? hasNext
+    : total !== undefined
+      ? offset + safeLimit < total
+      : false;
+  if (!canPrev && !canNext) return null;
+
+  return (
+    <nav className="offset-pager" aria-label={label}>
+      <span>
+        {totalPages !== undefined ? `第 ${page} / ${totalPages} 页 · 共 ${total} 条` : `第 ${page} 页`}
+      </span>
+      <div className="button-row">
+        <button
+          type="button"
+          disabled={disabled || !canPrev}
+          onClick={() => onChange(Math.max(0, offset - safeLimit))}
+        >
+          上一页
+        </button>
+        <button
+          type="button"
+          disabled={disabled || !canNext}
+          onClick={() => onChange(offset + safeLimit)}
+        >
+          下一页
+        </button>
+      </div>
+    </nav>
+  );
+}

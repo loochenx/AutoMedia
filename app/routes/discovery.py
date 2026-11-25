@@ -3,6 +3,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from app.api_utils import public_poster_url
+from app.contracts.api_console import DiscoveryDetailResponse, DiscoverySearchItem
 from app.services.library_inventory import InventoryUnavailable
 from app.services.tmdb import TMDBSearchUnavailable
 
@@ -10,7 +11,7 @@ from app.services.tmdb import TMDBSearchUnavailable
 def create_router(services: Any) -> APIRouter:
     router = APIRouter()
 
-    @router.get("/discovery/search")
+    @router.get("/discovery/search", response_model=list[DiscoverySearchItem], response_model_exclude_unset=True)
     async def discovery_search(query: str, mediaType: str = "tv"):
         if not services.tmdb_client:
             raise HTTPException(400, "TMDB API Key 未配置")
@@ -45,7 +46,7 @@ def create_router(services: Any) -> APIRouter:
             result.append(item)
         return result
 
-    @router.get("/discovery/{media_type}/{tmdb_id}")
+    @router.get("/discovery/{media_type}/{tmdb_id}", response_model=DiscoveryDetailResponse, response_model_exclude_unset=True)
     async def discovery_detail(media_type: str, tmdb_id: int):
         if media_type not in {"movie", "tv"}:
             raise HTTPException(400, "不支持的媒体类型")

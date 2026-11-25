@@ -1,13 +1,22 @@
-.app-loading { display: grid; min-height: 100vh; place-items: center; color: var(--muted); letter-spacing: .15em; }
+.skip-link {
+  position: fixed; top: -100px; left: 16px; z-index: 70; padding: 12px 16px;
+  background: var(--surface); color: var(--text); border: 2px solid var(--accent); border-radius: 8px;
+}
 
-.app-shell { min-height: 100vh; }
+.skip-link:focus { top: 12px; }
+
+.app-loading { display: grid; min-height: 100dvh; place-items: center; color: var(--muted); letter-spacing: .15em; }
+
+.app-shell { min-height: 100dvh; }
 
 .sidebar {
   position: fixed; inset: 0 auto 0 0; z-index: 20; display: flex; flex-direction: column;
-  width: var(--sidebar); padding: var(--s-6) var(--s-5); background: var(--well); border-right: 1px solid var(--surface-3);
+  width: var(--sidebar); padding: 24px 16px; background: var(--well); border-right: 1px solid var(--surface-3);
 }
 
-.brand { display: flex; align-items: center; gap: var(--s-4); padding: 0 var(--s-3) var(--s-6); }
+.brand { display: flex; align-items: center; gap: var(--s-4); min-height: 44px; padding: 0 var(--s-3) var(--s-6); }
+
+.sidebar .brand { color: var(--text); text-decoration: none; }
 
 .brand strong { font-size: var(--fs-4); }
 
@@ -17,24 +26,23 @@
 
 .nav-group { margin-bottom: var(--s-5); }
 
-
 .nav-group a, .logout, .notify-bell {
-  display: flex; align-items: center; gap: var(--s-4); width: 100%; min-height: 38px; margin: var(--s-1) 0;
+  display: flex; align-items: center; gap: var(--s-4); width: 100%; min-height: 44px; margin: var(--s-1) 0;
   padding: 0 var(--s-4); border: 0; border-radius: var(--r-1); color: var(--muted); background: transparent;
   font-size: var(--fs-3); text-decoration: none;
 }
 
+.sidebar .nav-group a { min-height: 48px; }
+
 .nav-group a.active { color: var(--text); background: var(--raised); }
 
 @media (hover: hover) and (pointer: fine) {
-.nav-group a:hover { color: var(--text); background: var(--surface-2); }
+  .nav-group a:hover { color: var(--text); background: var(--surface-2); }
+  .logout:hover { color: var(--danger); background: var(--danger-bg); }
+  .notify-bell:hover { color: var(--text); background: var(--surface-2); }
 }
 
 .logout { justify-content: flex-start; }
-
-@media (hover: hover) and (pointer: fine) {
-.logout:hover { color: var(--danger); background: var(--danger-bg); }
-}
 
 .sidebar-toggle { justify-content: flex-start; margin-top: var(--s-2); font-size: var(--fs-3); }
 
@@ -42,15 +50,9 @@
    button` 的现成规则也就一并吃到了——它只多一个红点。 */
 .notify-bell { position: relative; justify-content: flex-start; font-size: var(--fs-3); }
 
-@media (hover: hover) and (pointer: fine) {
-.notify-bell:hover { color: var(--text); background: var(--surface-2); }
-}
-
 /* 点里不写数字：一个 7px 的圆塞不下两位数还看得清，数目交给 aria-label 念。
    外面那圈同色描边是给图标和点之间留的缝，不然贴着铃铛看像图标的一部分。 */
 .bell-dot { position: absolute; top: 7px; left: 22px; width: 7px; height: 7px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 2px var(--well); }
-
-.app-shell.sidebar-collapsed .bell-dot { left: 50%; margin-left: 5px; }
 
 /* The collapsed rail keeps every nav item mounted and only drops its label, so
    the icons stay in place and `title` still names them. */
@@ -69,9 +71,45 @@
 
 .app-shell.sidebar-collapsed .sidebar .nav-group { margin-bottom: var(--s-4); }
 
-.main-content { min-height: 100vh; margin-left: var(--sidebar); padding: var(--s-7) clamp(var(--s-6), 4vw, 58px) 90px; }
+.app-shell.sidebar-collapsed .bell-dot { left: 50%; margin-left: 5px; }
 
-.global-alert { display: flex; align-items: center; gap: var(--s-4); margin: calc(var(--s-5) * -1) 0 var(--s-5); padding: var(--s-4) var(--s-5); border: 1px solid var(--danger-line); border-radius: var(--r-2); color: var(--danger-fg); background: var(--danger-bg); }
+.app-topbar {
+  position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: flex-end; gap: 16px;
+  min-height: var(--topbar-height); margin-left: var(--sidebar); padding: 8px 32px;
+  border-bottom: 1px solid var(--line-soft); background: var(--bg);
+}
+
+.topbar-brand { display: none; color: var(--text); text-decoration: none; font-size: 17px; font-weight: 650; letter-spacing: -.02em; }
+
+.app-topbar .notify-bell { width: auto; gap: 8px; margin: 0; padding: 8px 12px; border: 1px solid var(--line); background: var(--surface); }
+
+.app-topbar .bell-dot { left: 26px; top: 7px; }
+
+.main-content {
+  min-width: 0; min-height: calc(100dvh - var(--topbar-height)); margin-left: var(--sidebar);
+  padding: 24px clamp(var(--s-6), 4vw, 58px) 48px; outline: none;
+}
+
+/* Pinned to the viewport rather than the content column so it reads the same
+   whether the sidebar is expanded, collapsed or gone. */
+.global-progress { position: fixed; z-index: 60; inset: 0 0 auto; overflow: hidden; height: 2px; }
+
+.global-progress::after {
+  display: block; width: 38%; height: 100%; animation: global-progress 1.1s linear infinite;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent); content: "";
+}
+
+@keyframes global-progress { from { transform: translateX(-100%); } to { transform: translateX(360%); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .global-progress::after { width: 100%; animation: none; background: var(--accent); }
+}
+
+.global-alert {
+  display: flex; align-items: center; gap: var(--s-4); margin: calc(var(--s-5) * -1) 0 var(--s-5);
+  padding: var(--s-4) var(--s-5); border: 1px solid var(--danger-line); border-radius: var(--r-2);
+  color: var(--danger-fg); background: var(--danger-bg);
+}
 
 .global-alert > div { flex: 1; min-width: 0; font-size: var(--fs-3); }
 
@@ -79,32 +117,125 @@
 
 .global-alert button { flex: none; }
 
-.job-float { position: fixed; z-index: 50; right: 20px; bottom: 20px; width: min(380px, calc(100vw - 40px)); overflow: hidden; border: 1px solid var(--line-2); border-radius: var(--r-2); background: var(--glass); box-shadow: 0 18px 60px var(--scrim); backdrop-filter: blur(18px); }
-
-.job-float-head { justify-content: space-between; width: 100%; border: 0; border-radius: 0; background: var(--surface-2); }
-
-.job-float.collapsed { width: auto; }
-
-.job-float-body { display: grid; gap: var(--s-2); padding: var(--s-3); }
-
-.mini-job { display: flex; gap: var(--s-2); border-bottom: 1px solid var(--line-soft); }
-
-.mini-job-main { display: grid; flex: 1; justify-content: stretch; padding: var(--s-3); text-align: left; border: 0; background: transparent; }
-
-.mini-job-main strong { overflow: hidden; font-size: var(--fs-2); text-overflow: ellipsis; white-space: nowrap; }
-
-.mini-job-main span { color: var(--muted); font-size: var(--fs-1); }
-
-.mini-job-main progress { width: 100%; height: 4px; margin-top: var(--s-2); accent-color: var(--accent); }
-
-.job-float-actions { display: flex; justify-content: flex-end; gap: var(--s-3); padding-top: var(--s-2); }
-
-.job-float-actions button { min-height: 30px; font-size: var(--fs-1); }
-
-/* Pinned to the viewport rather than the content column so it reads the same
-   whether the sidebar is expanded, collapsed or gone. */
-.global-progress { position: fixed; z-index: 60; inset: 0 0 auto; overflow: hidden; height: 2px; }
-
-.global-progress::after { display: block; width: 38%; height: 100%; animation: global-progress 1.1s linear infinite; background: linear-gradient(90deg, transparent, var(--accent), transparent); content: ""; }
-
 .mobile-nav { display: none; }
+
+.page-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: var(--s-6); }
+
+.page-header h1 { margin: 0; overflow-wrap: anywhere; font-size: clamp(26px, 3vw, 36px); }
+
+.page-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+.page-actions .more-menu { flex: none; }
+
+.page-actions > button { white-space: normal; }
+
+.section-heading, .section-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+
+.section-heading h2, .section-head h2 { margin: 0; }
+
+/* 一条筛选条的全部布局规则就这几行。四个页面各自的 grid 修饰类没了：
+   谁的次级筛选多到排不下，谁就折进「更多筛选」，而不是再开一条断点规则。 */
+.filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: var(--s-5); }
+
+.filter-bar > * { width: auto; min-width: 140px; }
+
+.filter-bar > select { width: auto; max-width: min(100%, 18rem); }
+
+.filter-bar .segmented { max-width: 100%; }
+
+.filter-search {
+  position: relative; display: flex; flex: 1; align-items: center; gap: var(--s-3);
+  min-width: 0; padding: 0 var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); background: var(--well);
+}
+
+.filter-search > svg { pointer-events: none; }
+
+.filter-search input { border: 0; padding-inline: 0; box-shadow: none; }
+
+.filter-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+
+.more-filters { position: relative; min-width: 0; }
+
+.more-filters > button { width: 100%; }
+
+.more-filters-panel {
+  position: absolute; z-index: 5; top: calc(100% + 6px); right: 0; display: grid; gap: var(--s-4);
+  width: max-content; min-width: 240px; max-width: min(320px, calc(100vw - var(--s-6) * 2));
+  padding: var(--s-5); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-1);
+  box-shadow: 0 12px 28px var(--shadow-2);
+}
+
+.more-filters-panel label { display: grid; gap: var(--s-2); }
+
+.more-filters-panel span { color: var(--muted-2); font-size: var(--fs-1); font-weight: 600; letter-spacing: .06em; }
+
+.applied-filters { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: var(--s-3); }
+
+.applied-filters button { min-height: 44px; border-radius: var(--r-pill); color: var(--text-2); font-size: var(--fs-2); }
+
+@media (max-width: 1023px) {
+  :root { --sidebar: 190px; }
+  .main-content { padding-inline: var(--s-6); }
+}
+
+@media (min-width: 768px) and (max-width: 1100px) {
+  .app-shell, .app-shell.sidebar-collapsed { --sidebar: 72px; }
+  .sidebar { padding: 16px 8px; }
+  .sidebar .brand { justify-content: center; padding-inline: 0; }
+  .sidebar .brand strong, .sidebar .nav-group a > span, .sidebar > button > span { display: none; }
+  .sidebar .nav-group a, .sidebar > button { justify-content: center; padding-inline: 0; }
+  .sidebar-toggle { display: none; }
+  .main-content { padding-inline: 24px; }
+  .app-topbar { padding-inline: 24px; }
+}
+
+@media (max-width: 767px) {
+  .sidebar { display: none; }
+  .app-topbar {
+    justify-content: space-between; margin: 0;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) 8px max(16px, env(safe-area-inset-left, 0px));
+    min-height: calc(var(--topbar-height) + env(safe-area-inset-top, 0px));
+  }
+  .topbar-brand { display: inline-flex; min-height: 44px; align-items: center; gap: 8px; }
+  .main-content {
+    margin: 0;
+    padding: 20px max(16px, env(safe-area-inset-right, 0px)) calc(var(--nav-height) + env(safe-area-inset-bottom, 0px) + 24px) max(16px, env(safe-area-inset-left, 0px));
+  }
+  .app-shell:has(.job-float) .main-content,
+  body:has(.job-float) .main-content { padding-bottom: calc(var(--nav-height) + env(safe-area-inset-bottom, 0px) + 88px); }
+  .global-alert { align-items: stretch; flex-direction: column; margin: calc(var(--s-3) * -1) 0 var(--s-5); }
+  .global-alert button { width: 100%; }
+  .page-header { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 20px; }
+  .page-header > div:first-child { flex: 1 1 100px; }
+  .page-header h1 { font-size: 24px; }
+  .page-actions { width: auto; flex: 0 1 auto; flex-wrap: wrap; }
+  .page-actions button { flex: 1; white-space: nowrap; }
+  .page-actions > button { white-space: normal; }
+  .page-actions .more-menu > button { width: 44px; }
+  .page-header-long { flex-direction: column; align-items: stretch; }
+  .page-header-long > div:first-child { flex: none; width: 100%; }
+  .page-header-long .page-actions { width: 100%; }
+  .page-header-long h1 { font-size: 22px; line-height: 1.4; }
+  .mobile-nav {
+    position: fixed; z-index: var(--z-nav); inset: auto 0 0; display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    height: calc(var(--nav-height) + env(safe-area-inset-bottom, 0px));
+    padding: 6px max(8px, env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
+    border-top: 1px solid var(--line); background: var(--well); backdrop-filter: none;
+  }
+  .mobile-nav a, .mobile-nav button {
+    position: relative; display: flex; min-height: 48px; align-items: center; flex-direction: column;
+    gap: var(--s-2); padding: var(--s-2); color: var(--muted); border: 0; background: transparent;
+    font-size: var(--fs-1); white-space: nowrap; text-decoration: none;
+  }
+  .mobile-nav a { justify-content: center; min-height: 56px; gap: 4px; font-size: 12px; line-height: 1.4; padding: 4px; }
+  .mobile-nav a.active { color: var(--text); background: var(--raised); border-radius: 12px; }
+  .mobile-nav button.active { color: var(--accent-fg); }
+  .mobile-nav .bell-dot { top: 6px; left: 50%; margin-left: 6px; box-shadow: 0 0 0 2px var(--surface); }
+  .filter-bar { display: flex; flex-wrap: wrap; }
+  .filter-bar > * { min-width: 0; width: 100%; }
+  .filter-bar .filter-search { flex: 1 1 100%; }
+  .filter-bar > .segmented { flex: 1 1 100%; width: 100%; }
+  .filter-bar > .more-filters { width: auto; }
+  .more-filters-panel { right: auto; left: 0; width: 100%; }
+}

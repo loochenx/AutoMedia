@@ -397,12 +397,7 @@ export function EpisodeMappingDialog({
 
   return (
     <>
-      {/* 中文句子里不留 JSX 折行留下的那个空格：整句进表达式，折行由加号接。 */}
-      <p className="form-hint">
-        {"资源里的季号和集号常常是另一套编号。本订阅在 TMDB 上的剧集组默认就是一套别名；"
-          + "剧集组覆盖不到的，把季集结构对得上的 TMDB 条目映射到订阅，它的编号也会成为"
-          + "别名。这些条目自己的资源默认不归本订阅。"}
-      </p>
+      <p className="form-hint">按剧集组或同族条目对齐资源季集编号；同族条目默认不归入本订阅。</p>
       {pendingSeasons.length > 0 && (
         <p className="form-hint" role="status">
           {`资源库里有标着${

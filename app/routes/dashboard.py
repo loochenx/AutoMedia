@@ -3,6 +3,7 @@ from typing import Any
 from fastapi import APIRouter
 
 from app.api_utils import to_camel
+from app.contracts.api_console import DashboardResponse
 from app.contracts.api_responses import ConnectionStatus
 from app.domain import FINISHED_STATE_VALUES
 from app.services.library_inventory import InventoryUnavailable
@@ -55,7 +56,7 @@ def create_router(services: Any) -> APIRouter:
     def connection_status():
         return {"pan115": [drive for drive in _drive_states(services) if drive["kind"] == "pan115"]}
 
-    @router.get("/dashboard")
+    @router.get("/dashboard", response_model=DashboardResponse, response_model_exclude_unset=True)
     def dashboard():
         store = services.api_pipeline.store
         snapshots = services.library()
