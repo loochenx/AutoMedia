@@ -12,7 +12,6 @@ from app.config import env_setting
 from app.security import SecurityManager
 
 
-PLAYER_USERNAME = "luochen"
 PLAYER_NAME = "AutoMedia"
 PLAYER_TOKEN_TTL = 30 * 24 * 60 * 60
 
@@ -24,7 +23,7 @@ class PlayerAccess:
 
     def settings(self) -> dict:
         row = self.conn.execute("SELECT * FROM player_subscription_settings WHERE id=1").fetchone()
-        return {"name": PLAYER_NAME, "username": PLAYER_USERNAME,
+        return {"name": PLAYER_NAME, "username": self.security.username,
                 "enabled": bool(row["enabled"]), "allowRemove": bool(row["allow_remove"]),
                 "tokenLifetimeDays": 30}
 
@@ -49,8 +48,12 @@ class PlayerAccess:
         with self.conn:
             current = self.conn.execute("SELECT credential_tag FROM player_subscription_settings WHERE id=1").fetchone()[0]
             if current != tag:
-                self.conn.execute("UPDATE player_session SET revoked_at=? WHERE revoked_at IS NULL", (int(time.time()),))
-                self.conn.execute("UPDATE player_subscription_settings SET credential_tag=? WHERE id=1", (tag,))
+                changed = self.conn.execute(
+                    "UPDATE player_subscription_settings SET credential_tag=? WHERE id=1 AND credential_tag IS NOT ?",
+                    (tag, tag),
+                )
+                if changed.rowcount:
+                    self.conn.execute("UPDATE player_session SET revoked_at=? WHERE revoked_at IS NULL", (int(time.time()),))
         return tag
 
     def login(self, request: Request, username: object, password: object) -> dict:
@@ -58,17 +61,21 @@ class PlayerAccess:
         key = self.security.client_key(request)
         self.security.rate_limiter.check(key)
         if (not isinstance(username, str) or not isinstance(password, str)
-                or username != PLAYER_USERNAME or not self.security.verify_password(password)):
+                or not self.security.verify_credentials(username, password)):
             self.security.rate_limiter.record_failure(key)
             raise HTTPException(401, "用户名或密码错误")
         token = "ma-player-" + secrets.token_urlsafe(32)
         now = int(time.time())
         tag = self.sync_credentials()
         with self.conn:
-            self.conn.execute(
-                "INSERT INTO player_session VALUES(?,?,?,?,NULL)",
-                (hashlib.sha256(token.encode()).hexdigest(), tag, now, now + PLAYER_TOKEN_TTL),
+            issued = self.conn.execute(
+                """INSERT INTO player_session
+                   SELECT ?,credential_tag,?,?,NULL FROM player_subscription_settings
+                   WHERE id=1 AND enabled=1 AND credential_tag=?""",
+                (hashlib.sha256(token.encode()).hexdigest(), now, now + PLAYER_TOKEN_TTL, tag),
             )
+            if not issued.rowcount:
+                raise HTTPException(401, "播放器登录配置已变化，请重新登录")
         self.security.rate_limiter.reset(key)
         return {"access_token": token, "token_type": "bearer", "expires_in": PLAYER_TOKEN_TTL}
 

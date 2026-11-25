@@ -34,12 +34,13 @@ describe("登录页", () => {
   it("登录失败会被读屏播报，并标记出错的是密码框", async () => {
     renderLogin(() => response({ detail: "密码不正确" }, 401));
 
-    fireEvent.change(screen.getByLabelText("管理员密码"), { target: { value: "错的" } });
+    fireEvent.change(screen.getByLabelText("用户名"), { target: { value: "automedia" } });
+    fireEvent.change(screen.getByLabelText("密码"), { target: { value: "错的" } });
     fireEvent.click(screen.getByRole("button", { name: "登录" }));
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("密码不正确");
-    expect(screen.getByLabelText("管理员密码")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByLabelText("密码")).toHaveAttribute("aria-invalid", "true");
   });
 
   // 空密码以前是把按钮置灰，深色底上看起来像坏了。
@@ -49,15 +50,18 @@ describe("登录页", () => {
     const submit = screen.getByRole("button", { name: "登录" });
     expect(submit).toBeEnabled();
     fireEvent.click(submit);
+    expect(screen.getByRole("alert")).toHaveTextContent("请输入用户名");
+    fireEvent.change(screen.getByLabelText("用户名"), { target: { value: "automedia" } });
+    fireEvent.click(submit);
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("请输入管理员密码");
+    expect(await screen.findByRole("alert")).toHaveTextContent("请输入密码");
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/auth/login"))).toBe(false);
   });
 
   it("能把密码显示出来核对", async () => {
     renderLogin(() => response({}, 200));
 
-    const field = screen.getByLabelText("管理员密码");
+    const field = screen.getByLabelText("密码");
     expect(field).toHaveAttribute("type", "password");
 
     fireEvent.click(screen.getByRole("button", { name: "显示密码" }));

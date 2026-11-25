@@ -1,6 +1,9 @@
 import sqlite3
 import logging
-from contextvars import ContextVar, Token
+from contextlib import contextmanager
+from contextvars import ContextVar
+from threading import Lock
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Optional, cast
 
@@ -31,23 +34,49 @@ from app.security import redact_sensitive
 logger = logging.getLogger("runtime")
 
 
+class RequestDatabase:
+    def __init__(self):
+        self.conn: sqlite3.Connection | None = None
+        self.closed = False
+        self.lock = Lock()
+
+    def connection(self) -> sqlite3.Connection:
+        with self.lock:
+            if self.closed:
+                raise RuntimeError("Request database scope has ended")
+            if self.conn is None:
+                self.conn = Database.connect()
+            return self.conn
+
+    def close(self) -> None:
+        with self.lock:
+            self.closed = True
+            if self.conn is not None:
+                self.conn.close()
+
+
 class RequestConnection:
     """Route repositories resolve to the current request's SQLite connection."""
 
     def __init__(self, fallback: sqlite3.Connection):
         self.fallback = fallback
-        self._current: ContextVar[Optional[sqlite3.Connection]] = ContextVar(
+        self._current: ContextVar[Optional[RequestDatabase]] = ContextVar(
             "automedia_request_connection", default=None
         )
 
-    def bind(self, conn: sqlite3.Connection) -> Token:
-        return self._current.set(conn)
-
-    def reset(self, token: Token) -> None:
-        self._current.reset(token)
+    @contextmanager
+    def request_scope(self) -> Iterator[None]:
+        owner = RequestDatabase()
+        token = self._current.set(owner)
+        try:
+            yield
+        finally:
+            self._current.reset(token)
+            owner.close()
 
     def connection(self) -> sqlite3.Connection:
-        return self._current.get() or self.fallback
+        owner = self._current.get()
+        return owner.connection() if owner is not None else self.fallback
 
     def __getattr__(self, name: str):
         return getattr(self.connection(), name)
@@ -235,12 +264,6 @@ class AppServices:
             self.api_fallback_conn,
         ):
             conn.close()
-
-    def bind_request_connection(self, conn: sqlite3.Connection) -> Token:
-        return self.db_conn.bind(conn)
-
-    def reset_request_connection(self, token: Token) -> None:
-        self.db_conn.reset(token)
 
 
 class ServiceProxy:

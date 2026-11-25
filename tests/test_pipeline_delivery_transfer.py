@@ -47,6 +47,7 @@ def _engine(tmp_path):
                VALUES ('root-a',?, ?,1,2,3,'healthy',?,?)""",
             (str(tmp_path / "media"), "a" * 64, iso(), iso()),
         )
+    engine.drive_repo.add({"id": "drive-a", "name": "115 fixture", "kind": "pan115"})
     engine.store.delivery_context_factory = None
     return conn, engine
 

@@ -586,7 +586,7 @@ def test_asset_api_is_authenticated_read_only_paginated_and_request_scoped(tmp_p
     monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
     with TestClient(main.app) as client:
         assert client.get("/api/v1/assets/roots").status_code == 401
-        assert client.post("/api/v1/auth/login", json={"password": "correct-horse-battery-staple"}).status_code == 200
+        assert client.post("/api/v1/auth/login", json={"username": "automedia", "password": "correct-horse-battery-staple"}).status_code == 200
         assert client.get(f"/api/v1/assets/roots/{root_id}").json()["automationEnabled"] is False
         response = client.get(f"/api/v1/assets/roots/{root_id}/assets?limit=1&tmdb_id=1")
         assert response.status_code == 200 and response.json()["total"] == 1

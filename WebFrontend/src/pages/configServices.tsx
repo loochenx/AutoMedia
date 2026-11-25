@@ -365,7 +365,7 @@ export function Drives() {
                       disabled: action.busy,
                       onSelect: () => confirmation.ask({
                         title: "删除网盘账号",
-                        message: `删除「${drive.name}」不影响已生成 STRM。`,
+                        message: `删除「${drive.name}」后，引用该账号的 STRM 可能无法播放。`,
                         confirmLabel: "确认删除",
                         onConfirm: () => void action.run(async () => {
                           const result = await api(`/api/v1/drives/${drive.id}`, { method: "DELETE" });

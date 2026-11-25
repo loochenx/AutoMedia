@@ -7,13 +7,14 @@ test("登录保持详情深链接，根路径默认打开媒体库", async ({ pa
   let signedIn = false;
   await page.route("**/api/v1/auth/session", route => route.fulfill({ json: { authenticated: signedIn, csrfToken: signedIn ? "fixture" : null } }));
   await page.route("**/api/v1/auth/login", async route => {
-    expect(route.request().postDataJSON()).toEqual({ password: "fixture-password" });
+    expect(route.request().postDataJSON()).toEqual({ username: "automedia", password: "fixture-password" });
     signedIn = true;
     await route.fulfill({ json: { authenticated: true, csrfToken: "fixture" } });
   });
 
   await page.goto("/subscriptions/sub-1?ep=all");
-  await page.getByLabel("管理员密码", { exact: true }).fill("fixture-password");
+  await page.getByLabel("用户名", { exact: true }).fill("automedia");
+  await page.getByLabel("密码", { exact: true }).fill("fixture-password");
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "将夜" })).toBeVisible();
   await expect(page).toHaveURL(/\/subscriptions\/sub-1\?ep=all$/);

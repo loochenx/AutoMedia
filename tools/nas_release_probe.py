@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -276,7 +277,9 @@ def main():
     probe = urllib.request.Request("http://127.0.0.1:8098/readyz")
     with client.open(probe, timeout=5) as response:
         assert json.load(response)["ready"]
-    login = request("/api/v1/auth/login", {"password": os.environ["MEDIAAUTO_ADMIN_PASSWORD"]})
+    username = os.environ.get("MEDIAAUTO_ADMIN_USERNAME", "automedia").strip()
+    credentials = {"username": username, "password": os.environ["MEDIAAUTO_ADMIN_PASSWORD"]}
+    login = request("/api/v1/auth/login", credentials)
     for path in ("/api/v1/resources?limit=1", "/api/v1/jobs/summary",
                  "/api/v1/assets/overview"):
         request(path)
@@ -326,12 +329,12 @@ def main():
         else:
             csrf = {"X-CSRF-Token": login["csrfToken"]}
             request("/api/v1/player-subscriptions", {"enabled": True, "allowRemove": True}, method="PUT", headers=csrf)
-            token = request("/api/v1/login/access-token", {"username": "luochen", "password": os.environ["MEDIAAUTO_ADMIN_PASSWORD"]})
+            token = request("/api/v1/login/access-token", credentials)
             player = {"Authorization": "Bearer " + token["access_token"]}
             expected = {row[0] for row in conn.execute("""SELECT external.id FROM subscription sub
                 JOIN player_subscription_id external ON external.subscription_id=sub.id
                 WHERE sub.enabled=1 AND sub.archived_at IS NULL""")}
-            assert {item["id"] for item in request("/api/v1/subscribe/user/luochen", headers=player)} == expected
+            assert {item["id"] for item in request("/api/v1/subscribe/user/" + urllib.parse.quote(username, safe=""), headers=player)} == expected
             assert not conn.execute("""SELECT 1 FROM subscription sub WHERE NOT EXISTS
                 (SELECT 1 FROM player_subscription_id external WHERE external.subscription_id=sub.id)""").fetchone()
             tmdb_id = uuid.uuid4().int % 1000000000 + 1000000000

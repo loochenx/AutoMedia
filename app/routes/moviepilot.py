@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from app.api_utils import redacted_http_error
-from app.application.player_access import PLAYER_USERNAME, PlayerAccess
+from app.application.player_access import PlayerAccess
 from app.application.subscription_commands import SubscriptionCommands, SubscriptionConflict, player_item
 from app.contracts.moviepilot import MoviePilotSubscriptionError, parse_moviepilot_subscription
 from app.security import SecurityManager
@@ -84,7 +84,7 @@ def create_router(services: Any, security: SecurityManager) -> APIRouter:
 
     @router.get("/subscribe/user/{username}", dependencies=[Depends(require_player)])
     async def listing(username: str):
-        if username != PLAYER_USERNAME:
+        if username != security.username:
             return []
         return [player_item(item) for item in SubscriptionCommands(services.db_conn.connection()).player_items()]
 

@@ -275,7 +275,7 @@ async def main():
   ready.set()
  rows=[]
  async with httpx.AsyncClient(base_url='http://127.0.0.1:1158',trust_env=False,timeout=90) as client:
-  response=await client.post('/api/v1/auth/login',json={'password':os.environ['MEDIAAUTO_ADMIN_PASSWORD']})
+  response=await client.post('/api/v1/auth/login',json={'username': os.environ.get("MEDIAAUTO_ADMIN_USERNAME", "automedia").strip(), 'password': os.environ['MEDIAAUTO_ADMIN_PASSWORD']})
   response.raise_for_status()
   print(json.dumps({'event':'client-ready'}),flush=True)
   assert (await asyncio.to_thread(sys.stdin.readline)).strip()=='start'

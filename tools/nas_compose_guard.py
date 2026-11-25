@@ -31,6 +31,30 @@ def render(compose: Path, root: Path) -> dict:
     return value
 
 
+def effective_config(config: dict) -> dict:
+    """An omitted variable and the service's built-in default have identical meaning."""
+    defaults = {
+        "mediaauto": {"MEDIAAUTO_ADMIN_USERNAME": "automedia"},
+        "drivemby-size-relay": {"DRIVEMBY_AGENT_LAN_IP": "192.168.0.4", "DRIVEMBY_AGENT_BRIDGE_IP": "172.17.0.1"},
+        "update-controller": {
+            "MEDIAAUTO_INSTALL_ROOT": "/vol1/1000/Docker/mediaauto",
+            "MEDIAAUTO_UPDATE_ROOT": "/vol1/1000/Docker/mediaauto-updates",
+            "MEDIAAUTO_MEDIA_ROOT": "/vol1/1000/Media",
+        },
+    }
+    for name, values in defaults.items():
+        service = config["services"].get(name)
+        if service is None:
+            continue
+        env = service.get("environment", {})
+        for key, value in values.items():
+            if env.get(key) == value:
+                del env[key]
+        if not env:
+            service.pop("environment", None)
+    return config
+
+
 def freeze(root: Path, staging: Path) -> None:
     root, staging = root.resolve(strict=True), staging.resolve(strict=True)
     if root == staging or root in staging.parents or staging in root.parents:
@@ -42,7 +66,7 @@ def freeze(root: Path, staging: Path) -> None:
         if path.is_symlink() or not path.is_file():
             raise RuntimeError("Compose and environment inputs must be regular files")
     frozen = live.read_bytes()
-    if render(live, root) != render(candidate, root):
+    if effective_config(render(live, root)) != effective_config(render(candidate, root)):
         raise RuntimeError("Compose runtime configuration differs; use a separate topology migration")
     if live.read_bytes() != frozen:
         raise RuntimeError("Production Compose changed during validation")

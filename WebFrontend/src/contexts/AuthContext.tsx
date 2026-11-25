@@ -18,7 +18,7 @@ interface AuthState {
   loading: boolean;
   authenticated: boolean;
   reconnecting?: boolean;
-  login: (password: string) => Promise<void>;
+  login: (username: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -73,11 +73,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => { disposed = true; clearTimeout(retry); controller?.abort(); };
   }, [signedOut]);
 
-  const login = async (password: string) => {
+  const login = async (username: string, password: string) => {
     const session = await post<{
       authenticated: boolean;
       csrfToken: string;
-    }>("/api/v1/auth/login", { password });
+    }>("/api/v1/auth/login", { username, password });
     client.clear();
     configureApi({ csrf: session.csrfToken });
     setAuthenticated(true);
@@ -118,6 +118,7 @@ export function UpdateSessionReconnect() {
 
 export function LoginPage() {
   const { login } = useAuth();
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [reveal, setReveal] = useState(false);
   const [error, setError] = useState("");
@@ -129,15 +130,19 @@ export function LoginPage() {
     if (submitting.current) return;
     // 空密码以前是把按钮置灰。深色底上的暗蓝按钮看起来像坏了，而不像「还差点
     // 什么」——让它一直可按，按下去用同一条报错线路说清楚缺的是什么。
+    if (!username.trim()) {
+      setError("请输入用户名");
+      return;
+    }
     if (!password) {
-      setError("请输入管理员密码");
+      setError("请输入密码");
       return;
     }
     submitting.current = true;
     setBusy(true);
     setError("");
     try {
-      await login(password);
+      await login(username.trim(), password);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "登录失败");
     } finally {
@@ -156,11 +161,16 @@ export function LoginPage() {
         </header>
         <form className="login-card" onSubmit={submit}>
           <div className="login-field">
-            <label htmlFor="login-password">管理员密码</label>
+            <label htmlFor="login-username">用户名</label>
+            <input id="login-username" name="username" placeholder="automedia" autoComplete="username" autoCapitalize="none"
+              spellCheck={false} value={username} onChange={event => setUsername(event.target.value)}
+              aria-invalid={error ? true : undefined} aria-describedby="login-error" enterKeyHint="next" />
+          </div>
+          <div className="login-field">
+            <label htmlFor="login-password">密码</label>
             <div className="login-password">
               <input
-                autoFocus={typeof window.matchMedia === "function" && window.matchMedia("(hover: hover) and (pointer: fine)").matches}
-                id="login-password"
+                id="login-password" name="password"
                 type={reveal ? "text" : "password"}
                 autoComplete="current-password"
                 enterKeyHint="go"

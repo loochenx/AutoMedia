@@ -1,5 +1,4 @@
 import base64
-import hashlib
 import hmac
 import json
 import os
@@ -87,10 +86,16 @@ class SecurityManager:
         self._session_key: Optional[bytes] = None
 
     @property
+    def username(self) -> str:
+        return env_setting("ADMIN_USERNAME", "automedia").strip()
+
+    @property
     def admin_password(self) -> str:
         return env_setting("ADMIN_PASSWORD")
 
     def validate_configuration(self) -> None:
+        if not self.username or self.username in {".", ".."} or any(c in self.username for c in "/?#\\") or not self.username.isprintable():
+            raise RuntimeError("MEDIAAUTO_ADMIN_USERNAME must be a non-empty username usable in a URL path")
         if len(self.admin_password) < 12:
             raise RuntimeError(
                 "MEDIAAUTO_ADMIN_PASSWORD is required and must contain at least 12 characters"
@@ -125,16 +130,21 @@ class SecurityManager:
             candidate.encode("utf-8"), self.admin_password.encode("utf-8")
         )
 
+    def verify_credentials(self, username: str, password: str) -> bool:
+        valid_name = hmac.compare_digest(username.encode(), self.username.encode())
+        valid_password = self.verify_password(password)
+        return valid_name and valid_password
+
+    def _account_key(self, purpose: bytes) -> bytes:
+        identity = json.dumps([self.username, self.admin_password], ensure_ascii=False).encode()
+        return hmac.digest(self._ensure_session_key(), purpose + b"\0" + identity, "sha256")
+
     def player_credential_tag(self) -> str:
         """Bind revocable player sessions to this instance and current password."""
-        return hmac.new(
-            self._ensure_session_key(),
-            b"mediaauto-player:luochen:" + self.admin_password.encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
+        return self._account_key(b"automedia-player").hex()
 
     def _admin_signature(self, encoded: str) -> str:
-        key = hmac.digest(self._ensure_session_key(), b"automedia-admin-session\0" + self.admin_password.encode(), "sha256")
+        key = self._account_key(b"automedia-admin-session")
         return _b64encode(hmac.digest(key, encoded.encode("ascii"), "sha256"))
 
     def create_session(self) -> tuple[str, str]:

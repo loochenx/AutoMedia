@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 import app.main as main
 import app.routes.integrations as integration_routes
 import app.routes.notifications as notification_routes
-import app.routes.product as product_routes
+import app.routes.subscriptions as subscription_routes
 from app.config import AppConfig
 from app.domain import TaskState
 from app.runtime import AppServices
@@ -40,7 +40,7 @@ def _client(monkeypatch):
     engine.config.save()
     login = client.post(
         "/api/v1/auth/login",
-        json={"password": "correct-horse-battery-staple"},
+        json={"username": "automedia", "password": "correct-horse-battery-staple"},
     )
     return client, {"X-CSRF-Token": login.json()["csrfToken"]}
 
@@ -928,7 +928,7 @@ def test_episode_actions_offer_manual_selection_only_where_candidates_exist():
     ))
 
     def fields(state):
-        return product_routes._task_episode_fields(services, {"id": "t", "state": state})
+        return subscription_routes._task_episode_fields(services, {"id": "t", "state": state})
 
     waiting = fields(TaskState.WAITING_RESOURCE.value)
     assert waiting["canSelectCandidate"] is False
@@ -950,7 +950,7 @@ def test_historical_uncertain_reservation_does_not_offer_retry():
         pipeline_function=lambda task: "transfer",
         pipeline_function_label=lambda task: "转存",
     ))
-    fields = product_routes._task_episode_fields(services, {
+    fields = subscription_routes._task_episode_fields(services, {
         "id": "historical-uncertain",
         "state": TaskState.FAILED.value,
         "failure_stage": "transfer",
@@ -1260,7 +1260,7 @@ def test_the_alias_read_model_only_carries_who_computed_it_and_whether_it_counts
             "evidence_json": '{"reason": "对上了", "label": "剧集组第 3 段"}',
         }
 
-    single = product_routes._alias_view([row(3, 1, 1, 106, 59)])
+    single = subscription_routes._alias_view([row(3, 1, 1, 106, 59)])
     # 本订阅名下的还带依据；v71 之前写的行证据里没有 basis，按 label 认回来。
     assert single == {
         "publisherSeason": 3, "sourceTmdbId": None, "sourceTitle": None,
@@ -1269,11 +1269,11 @@ def test_the_alias_read_model_only_carries_who_computed_it_and_whether_it_counts
     }
 
     # 没生效的那一行反过来：理由是它在界面上仅有的内容。
-    unresolved = product_routes._alias_view([row(3, 1, 1, 106, 59, applied=None)])
+    unresolved = subscription_routes._alias_view([row(3, 1, 1, 106, 59, applied=None)])
     assert (unresolved["applied"], unresolved["reason"]) == (False, "对上了")
 
     # 出处记在哪个同族条目上，界面就把它挂在哪一行底下；名字用来兜底那一行的标题。
-    borrowed = product_routes._alias_view(
+    borrowed = subscription_routes._alias_view(
         [row(4, 1, 1, 15, 12, source=326935)], {326935: "斩神 第2季"},
     )
     assert borrowed["sourceTmdbId"] == 326935
@@ -1282,7 +1282,7 @@ def test_the_alias_read_model_only_carries_who_computed_it_and_whether_it_counts
     assert borrowed["basis"] is None
 
     # 新写的行证据里带着依据和 sameAs，原样给出去。
-    adopted = product_routes._alias_view([{
+    adopted = subscription_routes._alias_view([{
         **row(2, 1, 1, 52, 54),
         "evidence_json": '{"label": "剧集组「分季」第 2 段", '
                          '"basis": "TMDB 剧集组「分季」", "sameAs": [331477]}',
@@ -1290,7 +1290,7 @@ def test_the_alias_read_model_only_carries_who_computed_it_and_whether_it_counts
     assert (adopted["basis"], adopted["sameAs"]) == ("TMDB 剧集组「分季」", [331477])
 
     # 一个季号占好几行，分组之后是一条对照，不是两条。
-    grouped = product_routes._alias_groups(
+    grouped = subscription_routes._alias_groups(
         [row(1, 1, 1, 0, 15), row(1, 16, 2, -15, 15), row(3, 1, 1, 106, 59)]
     )
     assert [len(rows) for rows in grouped] == [2, 1]

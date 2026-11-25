@@ -16,6 +16,7 @@ from app.domain import (
     TaskState,
 )
 
+from app.repositories import require_drive_for_binding
 from app.pipeline_store_common import (
     RUNNABLE_TASK_STATES,
     SHARED_RETRY_SIBLING_DELAY,
@@ -70,6 +71,8 @@ class PipelineStoreLifecycle:
                 else None
             )
             with self.conn:
+                if context is not None:
+                    require_drive_for_binding(self.conn, context.drive_id)
                 self.conn.execute(
                     """INSERT INTO pipeline_task
                        (id, subscription_id, tmdb_id, media_kind, title, season,

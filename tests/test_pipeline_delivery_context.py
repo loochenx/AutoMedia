@@ -460,3 +460,131 @@ def test_delivery_config_persists_and_requires_bounded_scope():
     for value in ({'enabled':True}, {'enabled':'yes'}, {'enabled':True,'rootId':'r','driveId':'d','kind':'tv','tmdbId':True}):
         with pytest.raises(DeliveryContextError):
             prepare_delivery_config(value)
+
+
+def test_drive_deletion_blocks_frozen_and_failed_tasks_and_preserves_receipts(delivery):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routes.integrations import create_router
+
+    conn, engine, _, subscription = delivery
+    with conn:
+        conn.execute("UPDATE cloud_drive_instance SET is_default=1 WHERE id='drive-a'")
+        conn.execute("INSERT INTO pan115_capability_probe(drive_id,updated_at) VALUES ('drive-a',CURRENT_TIMESTAMP)")
+    app = FastAPI()
+    app.include_router(create_router(SimpleNamespace(db_cloud_repo=engine.drive_repo)))
+    task, _ = engine.store.create_task(subscription)
+    assert task['cloud_drive_id'] is None
+    with TestClient(app) as client:
+        url = '/api/v1/drives/drive-a'
+        for state in ('pending_search', 'failed'):
+            engine.store.set_fields(task['id'], state=state)
+            denied = client.delete(url)
+            assert denied.status_code == 409
+            assert task['title'] in denied.json()['detail']
+            assert engine.drive_repo.fetch_all()[0]['configs']['cookie'] == 'test-private-cookie'
+
+        engine.store.set_fields(task['id'], state='cancelled')
+        asyncio.run(engine._generate_strm(ready_task(delivery)))
+        receipt = dict(conn.execute('SELECT * FROM asset_delivery_receipt').fetchone())
+        assert client.delete(url).status_code == 200
+        assert client.delete(url).status_code == 200
+        assert engine.drive_repo.fetch_all() == []
+        assert not conn.execute('SELECT 1 FROM cloud_drive_config WHERE drive_id=?', ('drive-a',)).fetchone()
+        assert not conn.execute("SELECT 1 FROM pan115_capability_probe WHERE drive_id='drive-a'").fetchone()
+        assert dict(conn.execute('SELECT * FROM asset_delivery_receipt').fetchone()) == receipt
+        assert engine.store.get_transfer(receipt['transfer_job_id'])['state'] == 'completed'
+
+
+def test_removed_drive_cannot_be_bound_from_a_stale_selection(delivery):
+    from app.db import CloudDriveRepo, Database
+
+    conn, engine, _, subscription = delivery
+    context = engine._capture_delivery_context(subscription, 0, 0)
+    other = Database.connect()
+    try:
+        CloudDriveRepo(other).delete(context.drive_id)
+    finally:
+        other.close()
+    engine.store.delivery_context_factory = lambda *args: context
+    with pytest.raises(ValueError, match='云盘已移除'):
+        engine.store.create_task(subscription)
+    engine.store.delivery_context_factory = None
+    task, _ = engine.store.create_task(subscription)
+    url = 'https://115.com/s/fixture'
+    with pytest.raises(ValueError, match='云盘已移除'):
+        engine.store.create_manual_transfer(url, context.drive_id, '/incoming', [task['id']], ['file'])
+    with pytest.raises(ValueError, match='云盘已移除'):
+        engine.store.find_or_create_transfer(task['id'], url, context.drive_id, '/incoming')
+    assert conn.execute('SELECT count(*) FROM transfer_job').fetchone()[0] == 0
+
+
+def test_legacy_pending_transfer_protects_only_its_own_drive(delivery):
+    from app.repositories import DriveInUseError
+
+    _, engine, _, subscription = delivery
+    engine.store.delivery_context_factory = None
+    task, _ = engine.store.create_task(subscription)
+    transfer = engine.store.find_or_create_transfer(task['id'], 'https://115.com/s/test', 'drive-a', '/incoming')
+    engine.store.set_fields(task['id'], state='cancelled')
+    repo = engine.drive_repo
+    repo.add({'id': 'unused', 'name': '备用', 'kind': 'pan115'})
+    repo.delete('unused')
+    with pytest.raises(DriveInUseError, match=transfer['id']):
+        repo.delete('drive-a')
+    engine.store.update_transfer(transfer['id'], state='completed')
+    repo.delete('drive-a')
+    assert engine.store.get_transfer(transfer['id'])['drive_id'] == 'drive-a'
+
+
+@pytest.mark.parametrize(('kind', 'metadata'), [
+    ('strm_generate', {'inventoryContext': {'driveId': 'drive-a'}}),
+    ('strm_video_size_maintain', {'credentials': {'drive-a': 'digest'}}),
+])
+def test_background_job_blocks_drive_removal_until_finished(delivery, kind, metadata):
+    from app.job_center.store import JobStore
+    from app.repositories import DriveInUseError
+
+    conn, engine, _, _ = delivery
+    jobs = JobStore(conn)
+    job = jobs.enqueue(module='system', kind=kind, title='媒体维护', source='manual', metadata=metadata)['job']
+    with pytest.raises(DriveInUseError, match=job['id']):
+        engine.drive_repo.delete('drive-a')
+    with conn:
+        conn.execute("UPDATE job_run SET state='failed' WHERE id=?", (job['id'],))
+    engine.drive_repo.delete('drive-a')
+    with pytest.raises(ValueError, match='云盘已移除'):
+        jobs.enqueue(module='system', kind=kind, title='媒体维护', source='manual', metadata=metadata)
+    with pytest.raises(ValueError, match='云盘已移除'):
+        jobs.retry(job['id'])
+    assert jobs.get(job['id'])['state'] == 'failed'
+
+
+def test_delete_rechecks_after_another_connection_binds_the_drive(delivery):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from app.db import CloudDriveRepo, Database
+    from app.repositories import DriveInUseError
+
+    conn, engine, _, subscription = delivery
+    engine.store.delivery_context_factory = None
+    task, _ = engine.store.create_task(subscription)
+    attempting_delete = Event()
+
+    def remove():
+        other = Database.connect()
+        try:
+            other.set_trace_callback(lambda sql: attempting_delete.set() if sql == 'BEGIN IMMEDIATE' else None)
+            CloudDriveRepo(other).delete('drive-a')
+        finally:
+            other.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with conn:
+            conn.execute("UPDATE pipeline_task SET cloud_drive_id='drive-a' WHERE id=?", (task['id'],))
+            result = pool.submit(remove)
+            assert attempting_delete.wait(5)
+        with pytest.raises(DriveInUseError):
+            result.result(timeout=5)
+    assert engine.drive_repo.fetch_all()[0]['id'] == 'drive-a'
