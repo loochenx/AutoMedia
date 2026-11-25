@@ -1,3 +1,4 @@
+import asyncio
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -6,7 +7,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.api_utils import redacted_http_error
 from app.config import TMDB_API_BASE_URL_CHOICES, CredentialStore
-from app.services.pansou import PansouSearchEngine
+from app.services.pansou import PansouSearchEngine, PansouSearchError
 from app.services.settings import SettingsApplicationService
 from app.services.tmdb import TMDBClient
 
@@ -143,22 +144,44 @@ def create_router(services: Any) -> APIRouter:
         if not payload.pansouAPIAddress.strip(): raise HTTPException(400, "盘搜地址不能为空")
         token = (payload.pansouToken or CredentialStore.get("pansou.api_token") or "").strip()
         engine = PansouSearchEngine(payload.pansouAPIAddress.strip(), None, token)
-        try: result = await engine.health()
-        except Exception as exc: raise HTTPException(400, "盘搜连接失败") from exc
+        try:
+            async with asyncio.timeout(10):
+                result = await engine.health()
+                channels = int(result.get("channels_count", result.get("channelCount", 0)) or 0)
+                plugins = int(result.get("plugin_count", result.get("pluginCount", 0)) or 0)
+        except TimeoutError as exc:
+            raise HTTPException(504, "盘搜连接超时") from exc
+        except httpx.InvalidURL as exc:
+            raise HTTPException(400, "盘搜地址无效") from exc
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise HTTPException(502, "盘搜健康检查返回了无效数据") from exc
+        except PansouSearchError as exc:
+            detail = f"盘搜返回 HTTP {exc.status_code}" if exc.status_code else "盘搜连接失败"
+            raise HTTPException(400, detail) from exc
         return {
             "status": "success", "message": "盘搜健康检查成功",
             "authEnabled": bool(result.get("auth_enabled", result.get("authEnabled", False))),
-            "channelCount": int(result.get("channels_count", result.get("channelCount", 0)) or 0),
-            "pluginCount": int(result.get("plugin_count", result.get("pluginCount", 0)) or 0),
+            "channelCount": channels,
+            "pluginCount": plugins,
         }
 
     @router.post("/test/telegram")
     async def test_telegram(payload: TelegramTest):
         token = (payload.tgBotToken or CredentialStore.get("telegram.bot.token") or "").strip()
         if not token or not payload.tgChatId.strip(): raise HTTPException(400, "Bot Token 和 Chat ID 不能为空")
-        async with httpx.AsyncClient(proxy=payload.httpProxy, timeout=10.0) as client:
-            response = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json={"chat_id": payload.tgChatId.strip(), "text": "AutoMedia 通知测试"})
-            if response.status_code != 200: raise HTTPException(400, "Telegram 发送失败")
+        try:
+            async with asyncio.timeout(10), httpx.AsyncClient(proxy=payload.httpProxy, timeout=10.0) as client:
+                response = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json={"chat_id": payload.tgChatId.strip(), "text": "AutoMedia 通知测试"})
+        except (TimeoutError, httpx.TimeoutException) as exc:
+            raise HTTPException(504, "Telegram 连接超时") from exc
+        except (ValueError, httpx.RequestError, httpx.InvalidURL) as exc:
+            raise HTTPException(400, "无法连接 Telegram，请检查网络和代理设置") from exc
+        if response.status_code != 200:
+            reason = {
+                400: "请检查 Chat ID 并先向机器人发送消息",
+                401: "Bot Token 无效", 403: "机器人没有发送权限", 429: "请求过于频繁",
+            }.get(response.status_code, "服务暂时不可用")
+            raise HTTPException(400, f"Telegram 返回 HTTP {response.status_code}，{reason}")
         return {"status": "success", "message": "Telegram 测试消息已发送"}
 
     return router

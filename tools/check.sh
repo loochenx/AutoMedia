@@ -61,7 +61,7 @@ if wants backend; then
         tools/image_deployment.py tools/task_recovery_audit.py tools/nas_background_workload.py tools/rex_subscription_diagnostic.py
 
     echo "==> 2. Mypy"
-    "$PYTHON" -m mypy app
+    "$PYTHON" -m mypy app tests/current_pipeline.py
 
     echo "==> 3. Pytest + coverage"
     # 736 个测试没有慢的单点，时间摊得很均匀——这种形状最吃并行。``--dist loadfile``
@@ -139,6 +139,9 @@ with ExitStack() as cleanup:
             configs.append(json.loads(result.stdout))
         except ValueError:
             raise SystemExit("Compose returned invalid JSON: " + relative) from None
+    if env_file == root / ".env":
+        from tools.nas_compose_guard import effective_config
+        configs = [effective_config(config) for config in configs]
     if configs[0] != configs[1]:
         raise SystemExit("Root and migration Compose templates differ")
 COMPOSE_CHECK

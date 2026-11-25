@@ -17,7 +17,7 @@ def client(monkeypatch):
     monkeypatch.setattr(main, "run_redirect_server", AsyncMock())
     main.security.rate_limiter.reset("testclient")
     with TestClient(main.app) as test_client:
-        login = test_client.post("/api/v1/auth/login", json={"password": "correct-horse-battery-staple"})
+        login = test_client.post("/api/v1/auth/login", json={"username": "automedia", "password": "correct-horse-battery-staple"})
         csrf = {"X-CSRF-Token": login.json()["csrfToken"]}
         assert test_client.put("/api/v1/player-subscriptions", headers=csrf,
                                json={"enabled": True, "allowRemove": True}).status_code == 200
@@ -33,7 +33,7 @@ def client(monkeypatch):
 
 
 def token(client, *, form=False):
-    values = {"username": "luochen", "password": "correct-horse-battery-staple"}
+    values = {"username": "automedia", "password": "correct-horse-battery-staple"}
     response = client.post("/api/v1/login/access-token", **({"data": values} if form else {"json": values}))
     assert response.status_code == 200
     assert response.json()["expires_in"] == 30 * 86400
@@ -61,7 +61,7 @@ def test_login_has_no_admin_cookie_and_only_stores_token_hash(client, form):
     finally:
         conn.close()
     assert len(rows) == 1 and value not in str([dict(r) for r in rows])
-    assert api.get("/api/v1/subscribe/user/luochen", headers={"Authorization": "Bearer " + value}).status_code == 200
+    assert api.get("/api/v1/subscribe/user/automedia", headers={"Authorization": "Bearer " + value}).status_code == 200
 
 
 def test_observed_create_list_lookup_cancel_and_reconnect(client):
@@ -77,7 +77,7 @@ def test_observed_create_list_lookup_cancel_and_reconnect(client):
     item = api.get(path, headers=headers).json()
     assert item["id"] == identifier and item["type"] == "电影" and item["year"] == "2026"
     second_headers = {"Authorization": "Bearer " + token(api)}
-    assert any(i["id"] == identifier for i in api.get("/api/v1/subscribe/user/luochen", headers=second_headers).json())
+    assert any(i["id"] == identifier for i in api.get("/api/v1/subscribe/user/automedia", headers=second_headers).json())
     assert api.get("/api/v1/subscribe/user/someone-else", headers=headers).json() == []
     assert api.delete(path, headers=second_headers).json() == {"success": True, "message": None, "data": {}}
     assert api.get(path, headers=headers).json()["id"] is None
@@ -103,7 +103,7 @@ def test_rex_lists_and_cancels_native_subscriptions_without_a_player_create(clie
     assert type(item["id"]) is int and item["name"] == "管理端已订阅"
     assert item["season"] == season and item["year"] == ("2024" if kind == "movie" else "2025")
     assert item["poster"] == "https://image.tmdb.org/t/p/w342/native.jpg"
-    assert item in api.get("/api/v1/subscribe/user/luochen", headers=headers).json()
+    assert item in api.get("/api/v1/subscribe/user/automedia", headers=headers).json()
     # Connecting and listing must not attach a player source or enqueue work.
     conn = Database.connect()
     try:
@@ -145,7 +145,7 @@ def test_explicit_specials_are_not_removed_with_the_first_season(client):
 
 def test_player_token_cannot_access_management_and_admin_cookie_is_not_player_login(client):
     api, _ = client
-    assert api.get("/api/v1/subscribe/user/luochen").status_code == 401
+    assert api.get("/api/v1/subscribe/user/automedia").status_code == 401
     value = token(api)
     api.cookies.clear()
     headers = {"Authorization": "Bearer " + value}
@@ -157,7 +157,7 @@ def test_player_token_cannot_access_management_and_admin_cookie_is_not_player_lo
 
 def test_revoke_disable_and_password_rotation_invalidate_player_sessions(client, monkeypatch):
     api, csrf = client
-    path = "/api/v1/subscribe/user/luochen"
+    path = "/api/v1/subscribe/user/automedia"
     headers = {"Authorization": "Bearer " + token(api)}
     assert api.delete("/api/v1/player-subscriptions/sessions").status_code == 403
     assert api.delete("/api/v1/player-subscriptions/sessions", headers=csrf).status_code == 200
@@ -199,8 +199,8 @@ def test_disallowed_rex_cancel_leaves_native_subscription_visible_and_active(cli
 def test_management_and_player_login_share_failure_limit(client):
     api, _ = client
     for _ in range(5):
-        assert api.post("/api/v1/login/access-token", json={"username": "luochen", "password": "bad"}).status_code == 401
-    assert api.post("/api/v1/auth/login", json={"password": "correct-horse-battery-staple"}).status_code == 429
+        assert api.post("/api/v1/login/access-token", json={"username": "automedia", "password": "bad"}).status_code == 401
+    assert api.post("/api/v1/auth/login", json={"username": "automedia", "password": "correct-horse-battery-staple"}).status_code == 429
 
 
 def test_expiry_and_compatible_recovery_hold_reject_player_requests(client, monkeypatch):
@@ -213,6 +213,31 @@ def test_expiry_and_compatible_recovery_hold_reject_player_requests(client, monk
             conn.execute("UPDATE player_session SET expires_at=1 WHERE token_sha256=?", (hashlib.sha256(value.encode()).hexdigest(),))
     finally:
         conn.close()
-    assert api.get("/api/v1/subscribe/user/luochen", headers=headers).status_code == 401
+    assert api.get("/api/v1/subscribe/user/automedia", headers=headers).status_code == 401
     monkeypatch.setenv("MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD", "true")
     assert api.post("/api/v1/login/access-token", json={}).status_code == 503
+
+
+def test_renaming_shared_account_rotates_both_logins_and_preserves_subscription(client, monkeypatch):
+    api, _ = client
+    old_headers = {"Authorization": "Bearer " + token(api)}
+    movie = uuid4().int % 1000000000 + 1000000000
+    identifier = create(api, old_headers, movie).json()["data"]["id"]
+    with Database.connect() as conn:
+        conn.execute("UPDATE subscription_source SET source='player:luochen' WHERE subscription_id = "
+                     "(SELECT subscription_id FROM player_subscription_id WHERE id=?)", (identifier,))
+    conn.close()
+    monkeypatch.setenv("MEDIAAUTO_ADMIN_USERNAME", "家庭影院")
+    assert api.get("/api/v1/auth/session").json()["authenticated"] is False
+    assert api.get("/api/v1/subscribe/user/家庭影院", headers=old_headers).status_code == 401
+    credentials = {"username": "家庭影院", "password": "correct-horse-battery-staple"}
+    for path in ("/api/v1/auth/login", "/api/v1/login/access-token"):
+        assert api.post(path, json={**credentials, "username": "automedia"}).status_code == 401
+    assert api.post("/api/v1/auth/login", json={"password": credentials["password"]}).status_code == 422
+    assert api.post("/api/v1/auth/login", json=credentials).status_code == 200
+    assert api.get("/api/v1/player-subscriptions").json()["username"] == credentials["username"]
+    response = api.post("/api/v1/login/access-token", data=credentials)
+    headers = {"Authorization": "Bearer " + response.json()["access_token"]}
+    assert any(row["id"] == identifier for row in api.get("/api/v1/subscribe/user/家庭影院", headers=headers).json())
+    assert api.delete(f"/api/v1/subscribe/media/tmdb:{movie}", headers=headers).status_code == 200
+    assert create(api, headers, movie).json()["data"]["id"] == identifier

@@ -52,7 +52,7 @@ def authenticated_client(monkeypatch):
     engine.config.save()
     login = client.post(
         "/api/v1/auth/login",
-        json={"password": "correct-horse-battery-staple"},
+        json={"username": "automedia", "password": "correct-horse-battery-staple"},
     )
     return client, login.json()["csrfToken"]
 
@@ -349,6 +349,9 @@ def test_http_job_commands_temp_import_and_projection_use_each_request_connectio
 
     monkeypatch.setattr(Database, "connect", classmethod(observed_connect))
     try:
+        assert client.get("/healthz").is_success
+        assert client.get("/api/v1/auth/session").is_success
+        assert requests == []
         rebuilt = client.post("/api/v1/system/strm/rebuild", headers=headers)
         assert rebuilt.status_code == 202, rebuilt.text
         started = client.post("/api/v1/temp-import/runs", headers=headers)

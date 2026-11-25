@@ -278,7 +278,7 @@ def test_timings_api_is_authenticated_and_resettable(monkeypatch):
         assert client.get("/api/v1/diagnostics/timings").status_code == 401
 
         login = client.post(
-            "/api/v1/auth/login", json={"password": "correct-horse-battery-staple"}
+            "/api/v1/auth/login", json={"username": "automedia", "password": "correct-horse-battery-staple"}
         )
         assert login.status_code == 200
         csrf = login.json()["csrfToken"]
@@ -361,7 +361,7 @@ def test_timings_api_carries_the_memory_trend(monkeypatch):
     monkeypatch.setattr(main, "run_redirect_server", no_redirect_server)
     with TestClient(main.app) as client:
         client.post(
-            "/api/v1/auth/login", json={"password": "correct-horse-battery-staple"}
+            "/api/v1/auth/login", json={"username": "automedia", "password": "correct-horse-battery-staple"}
         )
         body = client.get("/api/v1/diagnostics/timings").json()
         # lifespan 起了探针，第一个点在启动时就采了。

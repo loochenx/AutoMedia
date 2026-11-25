@@ -41,7 +41,7 @@ def request(path, body=None):
  except (urllib.error.URLError, TimeoutError):
   raise RuntimeError("request_unavailable") from None
 try:
- request("/api/v1/auth/login",{"password":os.environ["MEDIAAUTO_ADMIN_PASSWORD"]})
+ request("/api/v1/auth/login",{"username": os.environ.get("MEDIAAUTO_ADMIN_USERNAME", "automedia").strip(), "password": os.environ["MEDIAAUTO_ADMIN_PASSWORD"]})
  for _ in range(settings["warmup"]):
   for path in settings["paths"]: request(path)
  emit({"event":"ready","pid":os.getpid()})

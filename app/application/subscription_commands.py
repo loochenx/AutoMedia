@@ -17,7 +17,7 @@ from app.db import SubscriptionRepo
 from app.pipeline_store import iso
 
 
-PLAYER_SOURCE = "player:luochen"
+PLAYER_SOURCE = "player:account"
 
 
 class SubscriptionConflict(ValueError):
@@ -176,8 +176,8 @@ class SubscriptionCommands:
                         exact[0] if exact else None)
             if item and (not item["enabled"] or item["archived_at"] is not None):
                 protected = self.conn.execute(
-                    "SELECT 1 FROM subscription_source WHERE subscription_id=? AND source<>?",
-                    (item["id"], PLAYER_SOURCE),
+                    "SELECT 1 FROM subscription_source WHERE subscription_id=? AND source NOT LIKE 'player:%'",
+                    (item["id"],),
                 ).fetchone()
                 if item["archived_at"] is None or (protected and not item.get("player_cancelled_at")):
                     raise SubscriptionConflict("订阅已由管理端暂停或归档")

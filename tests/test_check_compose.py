@@ -14,7 +14,8 @@ def check_runtime(tmp_path):
     (tmp_path / "tools").mkdir()
     (tmp_path / "deploy").mkdir()
     (tmp_path / "bin").mkdir()
-    shutil.copy2(Path(__file__).parents[1] / "tools/check.sh", tmp_path / "tools/check.sh")
+    for filename in ("check.sh", "nas_compose_guard.py"):
+        shutil.copy2(Path(__file__).parents[1] / "tools" / filename, tmp_path / "tools" / filename)
     (tmp_path / "deploy/mediaauto-runtime.compose.yml").write_text("name: mediaauto\n")
     docker = tmp_path / "bin/docker"
     docker.write_text("#!" + sys.executable + "\n" + '''

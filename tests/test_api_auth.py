@@ -37,7 +37,7 @@ def authenticated_client(monkeypatch):
     original_key.write_bytes(AppPaths.STRM_KEY.read_bytes())
     AppPaths.STRM_KEY = original_key
     engine.config.save()
-    login = client.post("/api/v1/auth/login", json={"password": "correct-horse-battery-staple"})
+    login = client.post("/api/v1/auth/login", json={"username": "automedia", "password": "correct-horse-battery-staple"})
     assert login.status_code == 200
     return client, login.json()["csrfToken"]
 
@@ -53,7 +53,7 @@ def test_public_health_and_protected_management_api(monkeypatch):
         assert "default-src 'self'" in health.headers["content-security-policy"]
         assert health.headers["x-content-type-options"] == "nosniff"
         assert client.get("/api/v1/settings").status_code == 401
-        assert client.post("/api/v1/auth/login", json={"password": "wrong-password"}).status_code == 401
+        assert client.post("/api/v1/auth/login", json={"username": "automedia", "password": "wrong-password"}).status_code == 401
 
 
 def test_every_management_route_is_protected(monkeypatch):
@@ -855,5 +855,24 @@ def test_update_receipt_resolution_requires_csrf_before_it_can_cancel_an_intent(
         assert calls == []
         assert client.post(path, headers={'X-CSRF-Token': csrf}).json()['state'] == 'not_received'
         assert calls == [identifier]
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_settings_probes_return_actionable_errors_without_credentials(monkeypatch):
+    from types import SimpleNamespace
+    from app.routes import settings
+
+    client, csrf = authenticated_client(monkeypatch)
+    headers = {"X-CSRF-Token": csrf}
+    try:
+        monkeypatch.setattr(settings.PansouSearchEngine, "health", AsyncMock(side_effect=TimeoutError))
+        result = client.post("/api/v1/settings/test/pansou", headers=headers, json={"pansouAPIAddress": "http://pansou"})
+        assert result.status_code == 504 and "超时" in result.json()["detail"]
+        monkeypatch.setattr(settings.httpx.AsyncClient, "post", AsyncMock(return_value=SimpleNamespace(status_code=403)))
+        result = client.post("/api/v1/settings/test/telegram", headers=headers,
+                             json={"tgChatId": "fixture", "tgBotToken": "fixture-secret"})
+        assert result.status_code == 400
+        assert "403" in result.json()["detail"] and "fixture-secret" not in result.text
     finally:
         client.__exit__(None, None, None)

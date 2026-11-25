@@ -170,7 +170,7 @@ test("刷新期间会话接口断线，仅显示本地进度并在恢复后重�
   await expect(page.getByRole("heading", { name: "正在重新连接" })).toBeVisible();
   await expect(page.getByText("最后进度：准备更新")).toBeVisible();
   await expect(page.getByRole("button", { name: "一键更新" })).toHaveCount(0);
-  await expect(page.getByLabel("管理员密码")).toHaveCount(0);
+  await expect(page.getByLabel("密码", { exact: true })).toHaveCount(0);
   offline = false;
   completed = true;
   await expect(page.getByRole("heading", { name: "更新完成" })).toBeVisible({ timeout: 15_000 });
@@ -189,7 +189,7 @@ test("会话明确失效时清除缓存并回到登录，不开放更新界面",
     await route.fulfill({ json: path === "/api/v1/auth/session" ? { authenticated: false } : {} });
   });
   await page.goto("/manage/updates");
-  await expect(page.getByLabel("管理员密码")).toBeVisible();
+  await expect(page.getByLabel("密码", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "正在重新连接" })).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem("mediaauto.update-run.v1"))).toBe("");
   expect(protectedReads).toBe(0);

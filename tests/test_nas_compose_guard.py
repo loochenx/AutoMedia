@@ -48,7 +48,9 @@ def renders(monkeypatch, values):
 def test_equivalent_template_freezes_private_live_bytes_without_changing_production(inputs, monkeypatch):
     root, staging, runtime = inputs
     original = (root / "docker-compose.yml").read_bytes()
-    calls = renders(monkeypatch, [runtime, runtime])
+    candidate = copy.deepcopy(runtime)
+    candidate["services"]["mediaauto"]["environment"]["MEDIAAUTO_ADMIN_USERNAME"] = "automedia"
+    calls = renders(monkeypatch, [runtime, candidate])
     guard.freeze(root, staging)
     assert (root / "docker-compose.yml").read_bytes() == original
     assert (staging / "docker-compose.yml").read_bytes() == original
@@ -65,6 +67,7 @@ def test_equivalent_template_freezes_private_live_bytes_without_changing_product
     ("ports", [{"target": 8098, "published": "9999"}]),
     ("volumes", [{"type": "bind", "source": "/another-data", "target": "/data"}]),
     ("environment", {"PASSWORD": "changed-private-secret"}),
+    ("environment", {"PASSWORD": "private $literal-secret", "MEDIAAUTO_ADMIN_USERNAME": "other"}),
     ("image", "unexpected-image"),
     ("cap_add", ["NET_ADMIN"]),
 ])

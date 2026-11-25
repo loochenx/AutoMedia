@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { Component, lazy, type ReactNode, Suspense } from "react";
 import { Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
 import { ModuleSections } from "./components/ModuleSections";
@@ -24,50 +24,69 @@ const ManagePage = lazy(() => import("./pages/ManagePage").then(module => ({ def
 const SystemUpdatesPage = lazy(() => import("./pages/SystemUpdatesPage").then(module => ({ default: module.SystemUpdatesPage })));
 const AddSubscriptionPage = lazy(() => import("./pages/AddSubscriptionPage").then(module => ({ default: module.AddSubscriptionPage })));
 
+export function PageFailure() {
+  return <section className="empty" role="alert">
+    <p>页面加载失败</p>
+    <button className="button" onClick={() => window.location.reload()}>重新加载</button>
+  </section>;
+}
+
+class PageBoundary extends Component<{ children: ReactNode; location: string }, { failed: boolean; location: string }> {
+  state = { failed: false, location: this.props.location };
+  static getDerivedStateFromProps(props: { location: string }, state: { location: string }) {
+    return props.location === state.location ? null : { failed: false, location: props.location };
+  }
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() { return this.state.failed ? <PageFailure /> : this.props.children; }
+}
+
 export function App() {
+  const location = useLocation();
   const auth = useAuth();
   if (auth.loading) return <div className="app-loading">AutoMedia</div>;
   if (auth.reconnecting && !auth.authenticated) return <UpdateSessionReconnect />;
   if (!auth.authenticated) return <LoginPage />;
   return (
     <AppShell>
-      <Suspense fallback={<div className="empty" role="status">正在加载页面…</div>}>
-        <Routes>
-          <Route path="/" element={<Navigate to="/library" replace />} />
-          <Route element={<ModuleSections module="library" />}>
-            <Route path="/library" element={<LibraryPage />} />
-            <Route path="/library/assets" element={<AssetInventoryPage />} />
-            <Route path="/library/import" element={<TempImportPage />} />
-            <Route path="/library/import/history/:previewId" element={<TempImportHistoryPage />} />
-          </Route>
-          <Route path="/library/:mediaId" element={<MediaDetailPage />} />
-          <Route path="/subscriptions" element={<SubscriptionsPage />} />
-          <Route path="/subscriptions/add" element={<AddSubscriptionPage />} />
-          <Route path="/subscriptions/tmdb/:mediaType/:tmdbId" element={<TmdbDetailPage />} />
-          <Route path="/subscriptions/:subscriptionId" element={<SubscriptionDetailPage />} />
-          <Route path="/resources" element={<ResourcesPage />} />
-          <Route path="/resources/:resourceId" element={<ResourceDetailPage />} />
-          <Route path="/jobs" element={<JobsPage />} />
-          <Route path="/jobs/:jobId" element={<JobDetailPage />} />
-          <Route element={<ModuleSections module="system" />}>
-            <Route path="/manage" element={<ManagePage />} />
-            <Route path="/config" element={<ConfigurationPage />} />
-            <Route path="/maintenance" element={<MaintenancePage />} />
-            <Route path="/manage/updates" element={<SystemUpdatesPage />} />
-          </Route>
-          {/* Keep bookmarks and saved notification links working across moves. */}
-          <Route path="/dashboard" element={<LegacyRedirect to="/manage" />} />
-          <Route path="/automations" element={<LegacyRedirect to="/maintenance" />} />
-          <Route path="/discover" element={<LegacyRedirect to="/subscriptions/add" remove="discover" />} />
-          <Route path="/logs" element={<LegacyRedirect to="/jobs" query={{ view: "logs" }} />} />
-          <Route path="/integrations" element={<LegacyConfigurationRedirect fallback="115" />} />
-          <Route path="/settings" element={<LegacyConfigurationRedirect fallback="paths" />} />
-          <Route path="/maintenance/assets" element={<LegacyRedirect to="/library/assets" />} />
-          <Route path="/maintenance/temp-import" element={<LegacyRedirect to="/library/import" />} />
-          <Route path="/maintenance/temp-import/history/:previewId" element={<LegacyImportHistoryRedirect />} />
-          <Route path="*" element={<Navigate to="/library" replace />} />
-        </Routes>
-      </Suspense>
+      <PageBoundary location={location.pathname + location.search}>
+        <Suspense fallback={<div className="empty" role="status">正在加载页面…</div>}>
+          <Routes>
+            <Route path="/" element={<Navigate to="/library" replace />} />
+            <Route element={<ModuleSections module="library" />}>
+              <Route path="/library" element={<LibraryPage />} />
+              <Route path="/library/assets" element={<AssetInventoryPage />} />
+              <Route path="/library/import" element={<TempImportPage />} />
+              <Route path="/library/import/history/:previewId" element={<TempImportHistoryPage />} />
+            </Route>
+            <Route path="/library/:mediaId" element={<MediaDetailPage />} />
+            <Route path="/subscriptions" element={<SubscriptionsPage />} />
+            <Route path="/subscriptions/add" element={<AddSubscriptionPage />} />
+            <Route path="/subscriptions/tmdb/:mediaType/:tmdbId" element={<TmdbDetailPage />} />
+            <Route path="/subscriptions/:subscriptionId" element={<SubscriptionDetailPage />} />
+            <Route path="/resources" element={<ResourcesPage />} />
+            <Route path="/resources/:resourceId" element={<ResourceDetailPage />} />
+            <Route path="/jobs" element={<JobsPage />} />
+            <Route path="/jobs/:jobId" element={<JobDetailPage />} />
+            <Route element={<ModuleSections module="system" />}>
+              <Route path="/manage" element={<ManagePage />} />
+              <Route path="/config" element={<ConfigurationPage />} />
+              <Route path="/maintenance" element={<MaintenancePage />} />
+              <Route path="/manage/updates" element={<SystemUpdatesPage />} />
+            </Route>
+            {/* Keep bookmarks and saved notification links working across moves. */}
+            <Route path="/dashboard" element={<LegacyRedirect to="/manage" />} />
+            <Route path="/automations" element={<LegacyRedirect to="/maintenance" />} />
+            <Route path="/discover" element={<LegacyRedirect to="/subscriptions/add" remove="discover" />} />
+            <Route path="/logs" element={<LegacyRedirect to="/jobs" query={{ view: "logs" }} />} />
+            <Route path="/integrations" element={<LegacyConfigurationRedirect fallback="115" />} />
+            <Route path="/settings" element={<LegacyConfigurationRedirect fallback="paths" />} />
+            <Route path="/maintenance/assets" element={<LegacyRedirect to="/library/assets" />} />
+            <Route path="/maintenance/temp-import" element={<LegacyRedirect to="/library/import" />} />
+            <Route path="/maintenance/temp-import/history/:previewId" element={<LegacyImportHistoryRedirect />} />
+            <Route path="*" element={<Navigate to="/library" replace />} />
+          </Routes>
+        </Suspense>
+      </PageBoundary>
     </AppShell>
   );
 }

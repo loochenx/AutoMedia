@@ -1,5 +1,10 @@
 # 运行与配置
 
+管理端和播放器登录使用同一组部署变量。用户名由 `MEDIAAUTO_ADMIN_USERNAME` 设置，默认 `automedia`，密码沿用 `MEDIAAUTO_ADMIN_PASSWORD`。升级后在两个客户端重新登录。需要沿用旧播放器用户名的部署，可在重新创建容器前将该用户名写入环境配置。
+
+在其他 NAS 上部署时，在 `.env` 中设置 `MEDIAAUTO_INSTALL_ROOT`、`MEDIAAUTO_UPDATE_ROOT`、`MEDIAAUTO_MEDIA_ROOT`、`MEDIAAUTO_HOST_IP` 和 `MEDIAAUTO_BRIDGE_IP`，同时核对签名密钥、证据目录和外部数据卷的实际位置。局域网与 Docker 网桥使用两个不同的私有 IPv4 地址。
+
+
 播放器使用原生媒体库接口时，参见 [单媒体版本与内外网线路](player-lines.md)。
 
 ## Rex 订阅连接诊断
@@ -8,7 +13,7 @@ Mac 上可运行只读诊断：
 
 ```sh
 python3 tools/rex_subscription_diagnostic.py \
-  --expected-url http://192.168.0.4:1158 --username luochen
+  --expected-url http://192.168.0.4:1158 --username automedia
 ```
 
 工具比较 Rex 偏好设置与 `RexSettingsSync/versions.json` 内的地址、用户名、启用和鉴权状态，检查正式服务的健康响应与订阅鉴权入口。它不会修改偏好或同步记录、访问钥匙串、发送密码或输出访问令牌；`--offline` 仅检查本地文件。测试连接前先排除旧测试端口或账号仍留在同步记录中的情况，避免仅修正偏好设置后又被同步覆盖。

@@ -100,7 +100,7 @@ def _client(monkeypatch):
     client.__enter__()
     login = client.post(
         "/api/v1/auth/login",
-        json={"password": "correct-horse-battery-staple"},
+        json={"username": "automedia", "password": "correct-horse-battery-staple"},
     )
     return client, {"X-CSRF-Token": login.json()["csrfToken"]}
 

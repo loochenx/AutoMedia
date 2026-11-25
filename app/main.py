@@ -2,7 +2,7 @@ import asyncio
 import collections
 import json
 import logging
-from contextlib import asynccontextmanager, suppress
+from contextlib import nullcontext, asynccontextmanager, suppress
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -430,24 +430,14 @@ async def security_middleware(request: Request, call_next):
             response = JSONResponse({"detail": "CSRF 校验失败"}, status_code=403)
             apply_security_headers(response)
             return response
-    request_connection = None
-    connection_token = None
-    if services.initialized:
-        from app.db import Database
-
-        request_connection = Database.connect()
-        connection_token = services.bind_request_connection(request_connection)
-    try:
+    with services.db_conn.request_scope() if services.initialized else nullcontext():
         response = await call_next(request)
         apply_security_headers(response)
         return response
-    finally:
-        if request_connection is not None and connection_token is not None:
-            services.reset_request_connection(connection_token)
-            request_connection.close()
 
 
 class LoginPayload(BaseModel):
+    username: str
     password: str
 
 
@@ -455,9 +445,9 @@ class LoginPayload(BaseModel):
 async def login(payload: LoginPayload, request: Request):
     client = security.client_key(request)
     security.rate_limiter.check(client)
-    if not security.verify_password(payload.password):
+    if not security.verify_credentials(payload.username, payload.password):
         security.rate_limiter.record_failure(client)
-        raise HTTPException(401, "密码错误")
+        raise HTTPException(401, "用户名或密码错误")
     security.rate_limiter.reset(client)
     token, csrf = security.create_session()
     response = JSONResponse({"authenticated": True, "csrfToken": csrf})

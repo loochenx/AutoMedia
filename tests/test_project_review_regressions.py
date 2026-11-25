@@ -171,7 +171,7 @@ def test_native_and_player_movies_share_one_scope(project, legacy):
     player = parse_moviepilot_subscription({'media_source': 'themoviedb', 'media_id': '901', 'name': 'Movie', 'type': '电影'})
     with TestClient(app) as client:
         token = client.post('/api/v1/login/access-token', json={
-            'username': 'luochen', 'password': 'correct-horse-battery-staple',
+            'username': 'automedia', 'password': 'correct-horse-battery-staple',
         }).json()['access_token']
         added = client.post('/api/v1/subscribe/', headers={'Authorization': 'Bearer ' + token}, json={
             'media_source': 'themoviedb', 'media_id': '901', 'name': 'Movie', 'type': '电影',

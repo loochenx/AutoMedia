@@ -43,11 +43,12 @@ test("退出断线会保留当前页面，确认退出后重新登录重新读�
   const logout = page.getByRole("button", { name: "退出登录" });
   await logout.click();
   await expect(page.getByText("退出结果未确认，请重试。")).toBeVisible();
-  await expect(page.getByLabel("管理员密码")).toHaveCount(0);
+  await expect(page.getByLabel("密码", { exact: true })).toHaveCount(0);
 
   failLogout = false;
   await logout.click();
-  await page.getByLabel("管理员密码").fill("test-password");
+  await page.getByLabel("用户名", { exact: true }).fill("automedia");
+  await page.getByLabel("密码", { exact: true }).fill("test-password");
   await page.getByRole("button", { name: "登录", exact: true }).click();
   if (page.viewportSize()!.width < 768) {
     await page.getByRole("navigation", { name: "底部导航" }).getByRole("link", { name: "媒体库" }).click();

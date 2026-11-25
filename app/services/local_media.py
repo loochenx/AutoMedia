@@ -11,7 +11,7 @@ from app.services.strm import atomic_write_bytes, atomic_write_text
 from app.services.filesystem_catalog.binding import verify_binding
 from app.services.filesystem_catalog.reader import CatalogReadError, FileRead, RootReader
 from app.services.filesystem_catalog.store import CatalogStore
-from app.services.local_mutations import LocalMutationCoordinator, UNSPECIFIED
+from app.services.local_mutations import LocalMutationCoordinator, UNSPECIFIED, local_write_transaction
 
 logger = logging.getLogger("pipeline")
 
@@ -80,10 +80,7 @@ class LocalMediaWrites:
         self.coordinator._verify_database()
         with RootReader(Path(self.root['path'])) as reader:
             verify_binding(reader, self.root)
-        if self.conn.in_transaction:
-            raise RuntimeError('local_mutation_requires_idle_connection')
-        with self.conn:
-            self.conn.execute('BEGIN IMMEDIATE')
+        with local_write_transaction(self.conn):
             self.coordinator._verify_database()
             CatalogStore(self.conn).invalidate(self.root['id'])
 

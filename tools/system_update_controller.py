@@ -751,9 +751,9 @@ class Controller:
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=Path("/vol1/1000/Docker/mediaauto"))
-    parser.add_argument("--work", type=Path, default=Path("/vol1/1000/Docker/mediaauto-updates"))
-    parser.add_argument("--media", type=Path, default=Path("/vol1/1000/Media"))
+    parser.add_argument("--root", type=Path, default=Path(os.environ.get("MEDIAAUTO_INSTALL_ROOT", "/vol1/1000/Docker/mediaauto")))
+    parser.add_argument("--work", type=Path, default=Path(os.environ.get("MEDIAAUTO_UPDATE_ROOT", "/vol1/1000/Docker/mediaauto-updates")))
+    parser.add_argument("--media", type=Path, default=Path(os.environ.get("MEDIAAUTO_MEDIA_ROOT", "/vol1/1000/Media")))
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--executor")
     parser.add_argument("--candidate")

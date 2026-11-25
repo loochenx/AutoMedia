@@ -37,7 +37,7 @@ def has_table(conn: sqlite3.Connection, name: str) -> bool:
 
 
 @contextmanager
-def _transaction(conn: sqlite3.Connection) -> Iterator[None]:
+def local_write_transaction(conn: sqlite3.Connection) -> Iterator[None]:
     if conn.in_transaction:
         raise RuntimeError('local_mutation_requires_idle_connection')
     conn.execute('BEGIN IMMEDIATE')
@@ -123,7 +123,7 @@ class LocalMutationCoordinator:
         with _ACTIVE_LOCK:
             _ACTIVE.add(identifier)
             try:
-                with _transaction(self.conn):
+                with local_write_transaction(self.conn):
                     self._verify_database()
                     if has_table(self.conn, 'artifact_write_intent') and self.conn.execute(
                             "SELECT 1 FROM artifact_write_intent WHERE root_id=? AND path=? AND state='prepared'",
@@ -177,7 +177,7 @@ class LocalMutationCoordinator:
             if exc.reason in {'root_unavailable', 'file_unavailable', 'directory_unavailable'}:
                 return 'prepared'
             state, error = 'conflict', exc.reason
-        with _transaction(self.conn):
+        with local_write_transaction(self.conn):
             root_matches = True
             try:
                 self._verify_database()

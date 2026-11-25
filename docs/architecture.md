@@ -317,13 +317,13 @@ Agent 直接运行官方镜像，从启动起仅有 `DAC_OVERRIDE`。自定义�
 
 | 操作 | 接口 | 行为 |
 | --- | --- | --- |
-| 登录 | `POST /login/access-token` | 管理员密码换取限权播放器令牌 |
+| 登录 | `POST /login/access-token` | 统一用户名和密码换取限权播放器令牌 |
 | 列表 | `GET /subscribe/user/{username}` | 全部启用且未归档的订阅，包括管理端订阅 |
 | 创建 | `POST /subscribe/` | 创建或关联订阅范围，复用稳定外部 ID |
 | 查询 | `GET /subscribe/media/tmdb:{id}` | 按媒体与可选季范围定位 |
 | 取消 | `DELETE /subscribe/media/tmdb:{id}` | 允许取消且处于安全边界时停止并归档 |
 
-账号当前固定为 `luochen`，令牌有效期 30 天，可撤销；关闭接口或管理员凭证变化使相关会话失效。播放器令牌不能访问管理接口。
+管理端与播放器共用 `MEDIAAUTO_ADMIN_USERNAME`（默认 `automedia`）和原有的 `MEDIAAUTO_ADMIN_PASSWORD`，令牌有效期 30 天，可撤销；关闭接口或管理员凭证变化使相关会话失效。播放器令牌不能访问管理接口。
 
 取消检查运行中的核对作业、任务租约、转存预留和交付副作用，不安全时返回冲突，待到达安全边界再处理。成功后停止可取消的未执行任务并归档订阅，保留已交付文件与历史凭据。
 

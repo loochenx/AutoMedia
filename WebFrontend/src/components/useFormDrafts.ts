@@ -19,6 +19,24 @@ export function useFormDrafts(root: RefObject<HTMLElement | null>, loose = false
     drafts.current.clear(); setDirty(false); markSaved();
   }, [markSaved]);
   useEffect(() => {
+    if (!dirty) return;
+    const node = root.current;
+    if (!node) return;
+    const observer = new MutationObserver(records => {
+      const removedFields = records.some(record => Array.from(record.removedNodes).some(removed =>
+        removed instanceof Element && (removed.matches(fields) || removed.querySelector(fields))));
+      if (!removedFields) return;
+      for (const [scope, original] of drafts.current) {
+        if (!node.contains(scope) || [...original.keys()].every(field => !node.contains(field))) drafts.current.delete(scope);
+      }
+      const remaining = [...drafts.current.values()].some(original => [...original].some(([field, before]) => node.contains(field) && value(field) !== before));
+      setDirty(remaining);
+      if (!remaining) markSaved();
+    });
+    observer.observe(node, { subtree: true, childList: true });
+    return () => observer.disconnect();
+  }, [dirty, root, markSaved]);
+  useEffect(() => {
     const node = root.current;
     if (!node) return;
     const scopeOf = (target: EventTarget | null) => {
@@ -27,7 +45,19 @@ export function useFormDrafts(root: RefObject<HTMLElement | null>, loose = false
     };
     const prepare = (event: Event) => {
       const scope = scopeOf(event.target);
-      if (scope && !drafts.current.has(scope)) drafts.current.set(scope, snapshot(scope));
+      if (!scope) return;
+      const original = drafts.current.get(scope);
+      if (original) {
+        const target = event.target;
+        if (target instanceof Element && target.matches(fields) && !original.has(target as Control)) {
+          original.set(target as Control, value(target as Control));
+        }
+        return;
+      }
+      for (const previous of drafts.current.keys()) {
+        if (!node.contains(previous)) drafts.current.delete(previous);
+      }
+      drafts.current.set(scope, snapshot(scope));
     };
     const changed = (event: Event) => {
       const scope = scopeOf(event.target);
@@ -55,17 +85,7 @@ export function useFormDrafts(root: RefObject<HTMLElement | null>, loose = false
     for (const name of ["focusin", "pointerdown", "beforeinput"]) node.addEventListener(name, prepare, true);
     for (const name of ["input", "change"]) node.addEventListener(name, changed, true);
     node.addEventListener("automedia:form-saved", saved);
-    const observer = new MutationObserver(() => {
-      for (const [scope, original] of drafts.current) {
-        if (!scope.isConnected || [...original.keys()].every(field => !field.isConnected)) drafts.current.delete(scope);
-      }
-      const remaining = [...drafts.current].some(([, original]) => [...original].some(([field, before]) => field.isConnected && value(field) !== before));
-      setDirty(remaining);
-      if (!remaining) markSaved();
-    });
-    observer.observe(node, { subtree: true, childList: true });
     return () => {
-      observer.disconnect();
       for (const name of ["focusin", "pointerdown", "beforeinput"]) node.removeEventListener(name, prepare, true);
       for (const name of ["input", "change"]) node.removeEventListener(name, changed, true);
       node.removeEventListener("automedia:form-saved", saved);

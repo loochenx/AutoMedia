@@ -7,6 +7,7 @@ Only allowlisted configuration fields leave this process.
 
 from __future__ import annotations
 
+import os
 import argparse
 import base64
 import json
@@ -128,7 +129,7 @@ def main() -> int:
     parser.add_argument('--preferences', type=Path, default=Path.home() / 'Library/Preferences/tv.rexnow.app.plist')
     parser.add_argument('--journal', type=Path, default=Path.home() / 'Library/Application Support/RexSettingsSync/versions.json')
     parser.add_argument('--expected-url', required=True)
-    parser.add_argument('--username', default='luochen')
+    parser.add_argument('--username', default=os.environ.get('MEDIAAUTO_ADMIN_USERNAME', 'automedia').strip())
     parser.add_argument('--offline', action='store_true')
     args = parser.parse_args()
     try:

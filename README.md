@@ -19,7 +19,8 @@ make setup
 分别在两个终端启动：
 
 ```sh
-export MEDIAAUTO_ADMIN_PASSWORD='本机开发密码'
+export MEDIAAUTO_ADMIN_USERNAME='automedia'
+export MEDIAAUTO_ADMIN_PASSWORD='替换为至少十二个字符的本机开发密码'
 make backend
 ```
 

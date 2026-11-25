@@ -221,7 +221,7 @@ def test_asset_mutation_api_requires_csrf_frozen_config_and_only_enqueues(tmp_pa
     monkeypatch.setattr(main.services.config, "localMediaRoot", configured)
     with TestClient(main.app) as client:
         assert client.post("/api/v1/assets/register", json={}).status_code == 401
-        login = client.post("/api/v1/auth/login", json={"password": "correct-horse-battery-staple"})
+        login = client.post("/api/v1/auth/login", json={"username": "automedia", "password": "correct-horse-battery-staple"})
         csrf = {"X-CSRF-Token": login.json()["csrfToken"]}
         body = {"configuredPath": configured, "mountConfirmed": True}
         assert client.post("/api/v1/assets/register", json=body).status_code == 403
