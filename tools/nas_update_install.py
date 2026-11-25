@@ -32,6 +32,8 @@ def normalized(config):
 
 
 def validate_change(live, candidate):
+    from nas_compose_guard import effective_config
+
     if set(live['services']) != SERVICES or set(candidate['services']) != SERVICES | {'update-controller'}:
         raise RuntimeError('Installation requires the existing four-service project')
     expected = copy.deepcopy(live)
@@ -70,7 +72,7 @@ def validate_change(live, candidate):
            if key != 'update-controller' for mount in service.get('volumes', [])):
         raise RuntimeError('A business service must not hold the Docker socket')
     expected['services']['update-controller'] = controller
-    if normalized(expected) != normalized(candidate):
+    if effective_config(normalized(expected)) != effective_config(normalized(candidate)):
         raise RuntimeError('Unrelated runtime configuration changed; installation refused')
 
 

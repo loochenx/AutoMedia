@@ -38,6 +38,7 @@ services:
           create_host_path: false
     environment:
       TZ: Asia/Shanghai
+      MEDIAAUTO_BRIDGE_IP: "${MEDIAAUTO_BRIDGE_IP:-172.17.0.1}"
       MEDIAAUTO_ADMIN_USERNAME: "${MEDIAAUTO_ADMIN_USERNAME:-automedia}"
       MEDIAAUTO_ADMIN_PASSWORD: "${MEDIAAUTO_ADMIN_PASSWORD:?Keep the existing admin password}"
       MEDIAAUTO_COOKIE_SECURE: "${MEDIAAUTO_COOKIE_SECURE:-false}"
