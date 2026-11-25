@@ -4,14 +4,8 @@ import { useState } from "react";
 import { api, post } from "../api";
 import { useActionFeedback } from "../hooks";
 import { strmOrphanReasonLabel } from "../uiLabels";
+import type { StrmOrphanDeleteResponse, StrmOrphanListResponse } from "../types";
 import { ActionNotice, Dialog, Empty, ErrorState, Loading, useConfirm } from "./UI";
-
-type Orphan = {
-  path: string;
-  cloudPath: string;
-  reason: string;
-  detectedAt: string;
-};
 
 /**
  * 本地有、云端没有的 STRM。播放器仍会把它们列成可播放的剧集，点开才报错，
@@ -24,7 +18,7 @@ export function StrmOrphanDialog({ onClose }: { onClose: () => void }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const orphans = useQuery({
     queryKey: ["strm-orphans"],
-    queryFn: () => api<{ items: Orphan[] }>("/api/v1/system/strm/orphans"),
+    queryFn: () => api<StrmOrphanListResponse>("/api/v1/system/strm/orphans"),
   });
 
   const items = orphans.data?.items || [];
@@ -36,7 +30,7 @@ export function StrmOrphanDialog({ onClose }: { onClose: () => void }) {
   });
   const remove = (paths: string[]) => {
     void action.run(async () => {
-      const result = await post<{ deleted: number; rejected: string[] }>(
+      const result = await post<StrmOrphanDeleteResponse>(
         "/api/v1/system/strm/orphans/delete", { paths },
       );
       setSelected(new Set());

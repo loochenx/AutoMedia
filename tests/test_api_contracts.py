@@ -9,6 +9,7 @@ import sys
 from pydantic import ValidationError
 import pytest
 
+from app.contracts.api_console import DriveItem
 from app.contracts.api_responses import JobSummary, LocalChanges, SubscriptionListItem, TaskResponse
 from tools.export_api_contracts import ROOT, contract_schema, rendered_schema
 
@@ -28,6 +29,20 @@ def test_offline_schema_matches_artifact_without_runtime_or_credentials(monkeypa
     assert schema["paths"]["/api/v1/jobs/{job_id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/JobDetail",
     }
+    expected_refs = {
+        "/api/v1/settings": {"$ref": "#/components/schemas/SettingsResponse"},
+        "/api/v1/drives": {"type": "array", "items": {"$ref": "#/components/schemas/DriveItem"}},
+        "/api/v1/resources": {"$ref": "#/components/schemas/ResourcePage"},
+        "/api/v1/library": {"$ref": "#/components/schemas/LibraryPage"},
+        "/api/v1/notifications": {"$ref": "#/components/schemas/NotificationsResponse"},
+        "/api/v1/operations": {"$ref": "#/components/schemas/OperationListResponse"},
+        "/api/v1/player-subscriptions": {"$ref": "#/components/schemas/PlayerSubscriptionSettingsResponse"},
+    }
+    for path, expected_schema in expected_refs.items():
+        actual = schema["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+        assert expected_schema.items() <= actual.items(), f"{path}: {actual}"
+    latest_schema = schema["paths"]["/api/v1/temp-import/runs/latest"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    assert {"$ref": "#/components/schemas/TempImportRunView"} in latest_schema.get("anyOf", [])
     assert json.loads((ROOT / "contracts/api.openapi.json").read_text()) == schema
     assert rendered_schema() == rendered_schema()
 
@@ -74,6 +89,27 @@ def test_local_conflicts_are_bounded_and_typed():
         LocalChanges.model_validate({"pendingCount": -1, "recentConflicts": []})
     with pytest.raises(ValidationError):
         LocalChanges.model_validate({"pendingCount": 0, "recentConflicts": [conflict] * 21})
+
+
+def test_console_transport_preserves_omitted_null_and_extra_fields():
+    payload = {
+        "id": "drive-1",
+        "name": "115",
+        "kind": "pan115",
+        "isDefault": 1,
+        "createdAt": "2026-11-01T00:00:00Z",
+        "cookieConfigured": True,
+        "tokenConfigured": False,
+        "credentialValid": None,
+        "legacyExtra": "kept",
+    }
+    model = DriveItem.model_validate(payload)
+    result = model.model_dump(mode="json", exclude_unset=True)
+    assert result == payload
+    assert type(result["isDefault"]) is int
+    assert "loginApp" not in result
+    assert result["credentialValid"] is None
+    assert result["legacyExtra"] == "kept"
 
 
 def test_generated_client_is_checked_by_the_shared_gate():

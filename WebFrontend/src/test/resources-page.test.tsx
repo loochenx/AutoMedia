@@ -135,10 +135,11 @@ describe("资源检索读模型", () => {
     expect(screen.getByRole("link", { name: "返回资源检索" })).toBeInTheDocument();
     expect(screen.getByText("转存地址")).toBeInTheDocument();
     expect(screen.getByText("访问码")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "资源信息" })).toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: /资源信息|全部来源|媒体归类|验证记录/ })).toHaveLength(4);
+    expect(screen.getByRole("tab", { name: "资源信息", selected: true })).toBeInTheDocument();
+    expect(screen.getAllByRole("tab", { name: /资源信息|全部来源|媒体归类|验证记录/ })).toHaveLength(4);
     expect(document.querySelector("details.resource-technical-details")).not.toHaveAttribute("open");
-    fireEvent.click(screen.getByRole("button", { name: "全部来源 1" }));
+    fireEvent.click(screen.getByRole("tab", { name: "全部来源 1" }));
+    expect(screen.getByRole("tab", { name: "全部来源 1", selected: true })).toBeInTheDocument();
     expect(await screen.findByText("测试频道")).toBeInTheDocument();
     expect(screen.queryByText("覆盖范围待识别")).not.toBeInTheDocument();
   });

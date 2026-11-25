@@ -2,398 +2,146 @@
 
 html, body, #root { min-height: 100%; margin: 0; }
 
-body { min-width: 320px; overflow-x: hidden; }
+html { scrollbar-gutter: stable; -webkit-text-size-adjust: 100%; scroll-padding-top: 80px; }
+
+body { min-width: 320px; overflow-x: hidden; font-size: 16px; overflow-wrap: break-word; }
 
 button, input, select, textarea { font: inherit; }
 
 button, a { -webkit-tap-highlight-color: transparent; }
 
+button, a, input, select, textarea, [role="button"] { touch-action: manipulation; }
+
+button, [role="button"] { min-height: 44px; min-width: 44px; user-select: none; -webkit-user-select: none; }
+
 button {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--s-3);
-  min-height: 36px; padding: 0 var(--s-4); color: var(--text); background: var(--surface-2);
-  border: 1px solid var(--line); border-radius: var(--r-1); cursor: pointer;
+  padding: 8px var(--s-4); color: var(--text); background: var(--surface-2);
+  border: 1px solid var(--line); border-radius: var(--r-1); line-height: 1.35; cursor: pointer;
 }
 
 @media (hover: hover) and (pointer: fine) {
-button:hover { border-color: var(--line-strong); background: var(--surface-3); }
+  button:hover { border-color: var(--line-strong); background: var(--surface-3); }
 }
+
+button:active:not(:disabled) { background-color: var(--raised); }
 
 button:disabled { cursor: not-allowed; opacity: .45; }
 
 button.primary { color: var(--primary-fg); background: var(--primary); border-color: var(--primary-line); }
 
+button.primary, .button.primary { min-height: 48px; font-weight: 600; }
+
 @media (hover: hover) and (pointer: fine) {
-button.primary:hover { background: var(--primary-hover); }
+  button.primary:hover { background: var(--primary-hover); }
 }
+
+button.primary:active:not(:disabled) { background-color: var(--primary-deep); }
 
 button.subtle { background: var(--accent-2); }
 
 button.danger { color: var(--danger-fg); border-color: var(--danger-line); background: var(--danger-bg); }
 
-input, select, textarea {
-  width: 100%; color: var(--text); background: var(--well); border: 1px solid var(--line);
-  border-radius: var(--r-1); outline: none; padding: var(--s-4) var(--s-4);
+.button-link {
+  display: inline-flex; min-height: 44px; align-items: center; justify-content: center; gap: var(--s-3);
+  padding: 0 var(--s-4); color: var(--text); border: 1px solid var(--line); border-radius: var(--r-1);
+  background: var(--surface-2); font-size: var(--fs-2); text-decoration: none;
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .button-link:hover { border-color: var(--line-strong); background: var(--surface-3); }
+}
+
+.icon-button { width: 44px; padding: 0; }
+
+.quiet { color: var(--muted); background: transparent; }
+
+input, select, textarea {
+  width: 100%; min-width: 0; color: var(--text); background: var(--well); border: 1px solid var(--line);
+  border-radius: var(--r-1); outline: none; padding: var(--s-4);
+}
+
+input:not([type="checkbox"]):not([type="radio"]), select, textarea { min-height: 48px; font-size: 16px; line-height: 1.5; }
+
 input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+
+input::placeholder, textarea::placeholder { color: var(--muted-2); opacity: 1; }
+
+input[type="checkbox"], input[type="radio"] { cursor: pointer; }
+
+/* 上面那条 width: 100% 是给文本框写的。复选框也吃到了它，之前全靠 flex 收缩才
+   没撑满一行——排除掉伪装成开关的那一类，其余复选框就是 16px 见方。 */
+input[type="checkbox"]:not(.switch) { flex: none; width: 16px; height: 16px; padding: 0; accent-color: var(--accent); }
+
+label:has(input[type="checkbox"]), label:has(input[type="radio"]) { min-height: 44px; align-items: center; }
+
+/* Native selects need an explicit box on WebKit, including at narrow widths. */
+select {
+  appearance: none; -webkit-appearance: none; max-width: 100%; padding: 12px 40px 12px 12px;
+  overflow: hidden; text-overflow: ellipsis;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%239ba5b3' stroke-width='2'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 12px center;
+}
+
+textarea { resize: vertical; min-height: 92px; }
 
 /* 输入框有设计过的焦点环，按钮和链接却还用浏览器默认的琥珀色——它没进
    token 体系，而且和 --warning 是同一族颜色，键盘走到一个危险按钮上时读
    起来像状态而不像焦点。统一到 accent。 */
 button:focus-visible, a:focus-visible, summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* 上面那条 width: 100% 是给文本框写的。复选框也吃到了它，之前全靠 flex 收缩才
-   没撑满一行——排除掉伪装成开关的那一类，其余复选框就是 16px 见方。 */
-input[type="checkbox"]:not(.switch) { flex: none; width: 16px; height: 16px; padding: 0; accent-color: var(--accent); }
-
-textarea { resize: vertical; min-height: 92px; }
+a { text-underline-offset: 3px; }
 
 h1, h2, h3, p { margin-top: 0; }
 
-h1 { margin-bottom: var(--s-3); font-size: clamp(var(--fs-6), 3vw, var(--fs-7)); letter-spacing: -.035em; }
+h1 { margin-bottom: var(--s-3); font-size: clamp(var(--fs-6), 3vw, var(--fs-7)); line-height: 1.3; letter-spacing: -.02em; }
 
-h2 { margin-bottom: var(--s-2); font-size: var(--fs-4); }
+h2 { margin-bottom: var(--s-2); font-size: var(--fs-4); line-height: 1.4; }
 
-h3 { font-size: var(--fs-3); margin: var(--s-3) 0; }
+h3 { margin: var(--s-3) 0; font-size: var(--fs-3); line-height: 1.4; }
 
-p { line-height: 1.55; }
+p { line-height: 1.6; }
+
+code { overflow-wrap: anywhere; }
+
+details > summary {
+  display: flex; align-items: center; gap: var(--s-3); min-height: 44px;
+  list-style: none; cursor: pointer; overflow-wrap: anywhere;
+}
+
+details > summary::-webkit-details-marker { display: none; }
+
+details > summary::after {
+  content: ""; box-sizing: border-box; flex: 0 0 8px; height: 8px; margin-inline: auto 4px;
+  border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg);
+}
+
+details[open] > summary::after { transform: rotate(45deg); }
+
+@media (prefers-reduced-motion: no-preference) {
+  details > summary::after { transition: transform .15s ease; }
+}
+
+@media (hover: hover) {
+  details > summary:hover { background-color: var(--surface-2); }
+}
+
+.disclosure-meta { margin-inline-start: auto; color: var(--muted); font-size: var(--fs-2); text-align: end; }
+
+summary:has(> .disclosure-meta)::after { margin-inline-start: 0; }
 
 .muted { color: var(--muted); }
 
-.page-header { display: flex; align-items: center; justify-content: space-between; gap: var(--s-7); margin-bottom: var(--s-6); }
-
-.page-header h1 { margin: 0; }
-
-.page-actions, .button-row { display: flex; flex-wrap: wrap; gap: var(--s-3); }
-
-.panel {
-  padding: var(--s-6); border: 1px solid var(--line); border-radius: var(--r-2);
-  background: linear-gradient(150deg, var(--surface), var(--well));
-}
-
-.panel.narrow, .settings-form { max-width: 700px; }
-
-.panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-5); margin-bottom: var(--s-5); }
-
-.panel-head h2, .panel-head h3 { margin: 0; }
-
-.list { display: grid; gap: var(--s-3); }
-
-.list-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s-5); min-height: 55px; padding: var(--s-4) var(--s-4); border: 1px solid var(--line-soft); border-radius: var(--r-1); background: var(--well); }
-
-.list-row p { margin: var(--s-2) 0 0; color: var(--muted); font-size: var(--fs-3); }
-
-/* 一条筛选条的全部布局规则就这几行。四个页面各自的 grid 修饰类没了：
-   谁的次级筛选多到排不下，谁就折进「更多筛选」，而不是再开一条断点规则。 */
-.filter-bar { display: flex; flex-wrap: wrap; gap: var(--s-3); margin-bottom: var(--s-5); }
-
-.filter-bar > * { width: auto; min-width: 140px; }
-
-.filter-search { display: flex; flex: 1; align-items: center; gap: var(--s-3); min-width: 220px; padding: 0 var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); background: var(--well); }
-
-.filter-search input { border: 0; padding-inline: 0; box-shadow: none; }
-.filter-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
-
-.more-filters { position: relative; min-width: 0; }
-
-.more-filters > button { width: 100%; }
-
-.more-filters-panel { position: absolute; z-index: 5; top: calc(100% + 6px); right: 0; display: grid; gap: var(--s-4); width: max-content; min-width: 240px; max-width: min(320px, calc(100vw - var(--s-6) * 2)); padding: var(--s-5); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-1); box-shadow: 0 12px 28px var(--shadow-2); }
-
-.more-filters-panel label { display: grid; gap: var(--s-2); }
-
-.more-filters-panel span { color: var(--muted-2); font-size: var(--fs-1); font-weight: 600; letter-spacing: .06em; }
-
-/* 分段筛选器：和 .tabs 同一套外观，但尺寸对齐同排的输入框与下拉，
-   而且选的是筛选值不是视图，所以状态挂在 aria-pressed 上。 */
-.segmented { display: flex; align-items: center; gap: var(--s-2); padding: var(--s-2); overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-1); background: var(--well); }
-
-.segmented button { flex: 1; min-width: max-content; min-height: 33px; padding: 0 var(--s-4); color: var(--muted); border: 0; border-radius: var(--r-1); background: transparent; font-size: var(--fs-2); }
-
-@media (hover: hover) and (pointer: fine) {
-.segmented button:hover { color: var(--text); background: var(--surface-2); }
-}
-
-.segmented button[aria-pressed="true"] { color: var(--text); background: var(--raised); box-shadow: 0 1px 4px var(--shadow-1); }
-
-.empty { display: grid; min-height: 180px; place-items: center; padding: var(--s-7); color: var(--muted); border: 1px dashed var(--line); border-radius: var(--r-2); text-align: center; }
-
-.empty-hint { max-width: 46ch; margin: var(--s-3) auto 0; color: var(--muted-2); font-size: var(--fs-2); }
-.loading-state { border-style: solid; background: var(--well); }
-.loading-state > div { display: flex; align-items: center; gap: var(--s-3); }
-.loading-state svg { flex: none; }
-@media (prefers-reduced-motion: no-preference) {
-  .loading-state svg { animation: loading-turn .85s linear infinite; }
-}
-@keyframes loading-turn { to { transform: rotate(360deg); } }
-
-.empty.error, .form-error, .error-text { color: var(--danger); }
-
-.action-notice { margin: var(--s-4) 0 0; padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); font-size: var(--fs-2); }
-
-.action-notice.success { color: var(--success-fg); border-color: var(--success-line); background: var(--success-bg); }
-
-.action-notice.error { color: var(--danger-fg-2); border-color: var(--danger-line); background: var(--danger-bg); }
-
-.action-notice.warning { color: var(--warning-fg); border-color: var(--warning-line); background: var(--warning-bg-2); }
-
-.episode > p { margin: 0; color: var(--muted); }
-
-.tabs { display: flex; gap: var(--s-2); margin-bottom: var(--s-5); padding: var(--s-2); overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--well); }
-
-.tabs button { flex: 1; min-width: max-content; border: 0; background: transparent; }
-
-.timeline-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-4); }
-
-.progress-row { display: flex; align-items: center; gap: var(--s-4); }
-
-.progress-row progress { flex: 1; height: 5px; accent-color: var(--accent); }
-
-.progress-row span { min-width: 85px; color: var(--muted); font-size: var(--fs-1); }
-
-.load-more { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--s-4); margin-top: var(--s-5); }
-
-.load-more span { color: var(--muted-2); font-size: var(--fs-2); font-variant-numeric: tabular-nums; }
-.load-more [role="alert"] { flex-basis: 100%; color: var(--danger-fg-2); text-align: center; }
-
-.icon-button { width: 34px; padding: 0; }
-
-.failure-panel { padding: var(--s-4) var(--s-5); border: 1px solid var(--danger-line); border-radius: var(--r-2); background: var(--danger-bg); }
-
-.failure-panel p { margin: 0; }
-
-.failure-message { color: var(--danger-fg); font-size: var(--fs-3); line-height: 1.55; overflow-wrap: anywhere; }
-
-.failure-code { margin-top: var(--s-3) !important; color: var(--danger-fg-2); font-size: var(--fs-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-
-.button-link { display: inline-flex; min-height: 36px; align-items: center; justify-content: center; gap: var(--s-3); padding: 0 var(--s-4); color: var(--text); border: 1px solid var(--line); border-radius: var(--r-1); background: var(--surface-2); font-size: var(--fs-2); text-decoration: none; }
-
-@media (hover: hover) and (pointer: fine) {
-.button-link:hover { border-color: var(--line-strong); background: var(--surface-3); }
-}
-
-.classification-panel > header { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); }
-
-.classification-panel > header h3 { margin: 0; }
-
-.classification-form { display: grid; gap: var(--s-4); padding: var(--s-5); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface-2); }
-
-.classification-form label { display: grid; gap: var(--s-3); color: var(--muted); font-size: var(--fs-2); }
-
-.classification-form .form-hint { margin: 0; }
+.text-warning { color: var(--warning); }
 
 .break-all { word-break: break-all; }
 
-/* 284 集就是 284 张卡片。content-visibility 让屏幕外的那些不参与排版与绘制，
-   contain-intrinsic-size 给它们一个占位高度，滚动条长度因此还是对的——这是浏览
-   器自带的那一份虚拟滚动，不用引一个虚拟列表库，也不会跟 scrollIntoView 打架。 */
-.episode { display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-1); background: var(--surface); font-size: var(--fs-1); content-visibility: auto; contain-intrinsic-size: auto 64px; }
-
-.episode.is-focused { border-color: var(--accent); background: var(--accent-2); }
-
-.timeline { position: relative; display: grid; gap: var(--s-4); margin: 0; padding: 0 0 0 var(--s-6); list-style: none; }
-
-.timeline::before { position: absolute; left: 4px; top: 5px; bottom: 5px; width: 1px; content: ""; background: var(--line); }
-
-.timeline li::before { position: absolute; left: 0; width: 9px; height: 9px; margin-top: var(--s-2); content: ""; border-radius: 50%; background: var(--accent); }
-
-/* 文件名不带空格，窄屏上不给它断行的余地就会把整条时间线撑出去。 */
-.timeline p { margin: var(--s-2) 0; color: var(--muted); font-size: var(--fs-3); overflow-wrap: break-word; }
-
-/* 整理去重的事件带着一份凭据：留了谁、删了谁、凭哪一条判的。它们从属于上面
-   那句结论，压一号字并收掉行距，才不会读成四句并列的话。 */
-.timeline p.sub { margin: 0; color: var(--muted-2); font-size: var(--fs-2); }
-
-.timeline time { color: var(--muted-2); font-size: var(--fs-1); }
-
-.stepper { display: flex; gap: var(--s-3); margin: 0; padding: 0; list-style: none; }
-
-.stepper li { flex: 1; min-width: 0; padding: var(--s-3) var(--s-1); color: var(--muted-2); border-top: 2px solid var(--line); font-size: var(--fs-2); }
-
-.stepper li.done { color: var(--accent-fg-2); border-color: var(--accent); }
-
-.stepper li.current { color: var(--accent-fg); font-weight: 600; border-color: var(--accent); }
-
-/* The dialog owns the focus trap, Escape and the inert backdrop; only the
-   presentation is ours. `::backdrop` cannot read custom properties. */
-/* max-width overrides the UA's calc(100% - 6px - 2em), which is what keeps a
-   full-width sheet 38px short of the screen on a phone. */
-.dialog { width: min(760px, calc(100vw - 32px)); max-width: 100%; max-height: min(80vh, 720px); padding: 0; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-2); }
-
-.dialog::backdrop { background: var(--scrim-strong); }
-
-.dialog-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-5); padding: var(--s-5) var(--s-5); border-bottom: 1px solid var(--line); }
-
-.dialog-head h2 { margin: 0; font-size: var(--fs-4); }
-
-.dialog-head-actions { display: flex; flex: none; align-items: center; gap: var(--s-3); }
-
-/* 孤儿清单的行比别处多一个复选框。默认的 space-between 会把路径推到右边，中间
-   留一个洞，路径本身反倒被挤成三行——勾选框贴左，路径吃掉剩下的宽度。 */
-.orphan-row { gap: var(--s-4); cursor: pointer; }
-
-.orphan-row > div { flex: 1; min-width: 0; }
-
-.dialog-body { max-height: min(calc(80vh - 60px), 660px); overflow-y: auto; padding: var(--s-5) var(--s-5); }
-
-.more-menu { position: relative; flex: none; }
-
-.more-menu > button { padding-inline: var(--s-3); }
-
-.more-menu-list { position: absolute; z-index: 5; top: calc(100% + 6px); right: 0; display: grid; min-width: 148px; max-width: min(320px, calc(100vw - var(--s-6) * 2)); padding: var(--s-2); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-1); box-shadow: 0 12px 28px var(--shadow-2); }
-
-/* 菜单项可以带一句副标题：四个术语平铺在页头上时，谁也没说「立即核对」和「重新
-   执行」差在哪、预热打的是 115 还是 PanSou。收进菜单才有地方写这一句。 */
-.more-menu-list button { justify-content: flex-start; align-items: flex-start; height: auto; min-height: 36px; padding: var(--s-3); background: transparent; border: 0; text-align: left; }
-
-.more-menu-list button > svg { flex: none; margin-top: 3px; }
-
-.more-menu-list button > span { display: grid; gap: 2px; }
-
-.more-menu-list.has-hints { min-width: 264px; }
-
-.more-menu-list small { color: var(--muted-2); font-size: var(--fs-1); font-weight: 400; line-height: 1.5; }
-
-.candidate { display: flex; align-items: center; justify-content: space-between; gap: var(--s-5); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
-
-.candidate p { margin: var(--s-2) 0; color: var(--muted); font-size: var(--fs-1); }
-
-/* The raw caption lives in a details block; the summary lines must still be
-   able to shrink, or the unbreakable URLs squeeze 选择资源 to one character
-   per line. */
-.candidate > div { display: grid; gap: var(--s-2); min-width: 0; overflow-wrap: anywhere; }
-
-.candidate > button { flex: none; }
-
-/* 一条链接一张卡，卡内每行是它的一个去处。摊成平表也能勾，但会丢掉「这两行
-   是同一条链接」——而那正是一段消息的真实结构。卡内的行复用 .pack-row，窄屏
-   那套重排就跟着一起来了，不用为弹窗再写一遍。 */
-.link-card { display: grid; gap: var(--s-2); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
-
-.link-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-2) var(--s-3); min-width: 0; font-size: var(--fs-2); }
-
-.link-head .link-tail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.link-head .muted { font-size: var(--fs-1); }
-
-/* 几个扫描不会同时读完，谁先好就先挑谁——所以是一排可切换的作品，不是队列。 */
-.work-tabs { display: flex; flex-wrap: wrap; gap: var(--s-2); }
-
-.work-tabs button { color: var(--muted); background: transparent; }
-
-.work-tabs button.is-current { color: var(--text); border-color: var(--line-strong); background: var(--raised); }
-
-.stack-form { display: grid; gap: var(--s-4); }
-
-.stack-form label, .settings-form label { display: grid; gap: var(--s-3); color: var(--text-2); font-size: var(--fs-2); }
-
-.panel-stack { display: grid; gap: var(--s-5); }
-
-.button-row select, .button-row input { flex: 1 1 150px; width: auto; }
-
-/* .list-row 是 space-between，多个按钮直接摆进去会被推得东一个西一个。 */
-.row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
-
-/* auto-fit 会把没有内容的轨道收掉：一个 section 里只有一个 field-group 时，
-   它拿到整幅宽度，而不是占着左半、右半恒空。两个及以上照旧并排。280px 这个
-   下限决定了并排的临界点——表单本身封顶 700px，窄到放不下两个 280 就换行，
-   于是平板上自动变成一列，不必再为它单开一条断点。 */
-.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: var(--s-5); }
-
-/* Groups inside a settings form: lifted a step off the panel so each block of
-   fields reads as one subject rather than a wall of inputs. */
-.form-section { display: grid; gap: var(--s-4); padding: var(--s-5); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface-2); }
-
-.form-section > h3 { margin: 0; font-size: var(--fs-3); }
-
-.form-section > .form-section-hint { margin: calc(var(--s-3) * -1) 0 0; color: var(--muted); font-size: var(--fs-2); }
-
-.form-section + .form-section, .form-section + .form-hint { margin-top: var(--s-5); }
-
-.field-group { display: grid; align-content: start; gap: var(--s-3); min-width: 0; }
-
-.field-group .form-hint { margin: 0; }
-
-.form-footer { display: flex; justify-content: flex-end; align-items: center; gap: var(--s-5); margin-top: var(--s-6); padding-top: var(--s-5); border-top: 1px solid var(--line); }
-
-.form-footer p { margin: 0; color: var(--success); font-size: var(--fs-2); }
-
-.cloud-path-field { display: grid; gap: var(--s-3); min-width: 0; }
-
-.cloud-path-field > span { color: var(--muted); font-size: var(--fs-2); }
-
-.cloud-path-field > strong { min-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-3); }
-
-.cloud-path-field > div { display: flex; gap: var(--s-3); }
-
-.cloud-path-field button { min-width: 0; }
-
-.quiet { color: var(--muted); background: transparent; }
-
-.form-hint { grid-column: 1 / -1; margin: calc(var(--s-1) * -1) 0 0; color: var(--muted); font-size: var(--fs-2); }
-
-.form-callout { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--s-4); margin-top: var(--s-5); padding: var(--s-4) var(--s-5); border: 1px solid var(--warning-line); border-radius: var(--r-1); background: var(--warning-bg-2); }
-
-.form-callout p { margin: 0; font-size: var(--fs-2); color: var(--warning); }
-
-.form-hint a { color: var(--accent); }
-
-.folder-picker { display: grid; gap: var(--s-5); }
-
-.folder-picker > .muted { margin: 0; }
-
-.folder-crumbs { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; min-width: 0; }
-
-.folder-crumbs > button, .folder-crumbs span button { min-height: 30px; padding-inline: var(--s-3); color: var(--muted); border: 0; background: transparent; }
-
-.folder-crumbs button.active { color: var(--text); background: var(--accent-2); }
-
-.folder-crumbs span { display: inline-flex; align-items: center; color: var(--muted); }
-
-.folder-picker-current { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface-2); }
-
-.folder-picker-current div { display: grid; min-width: 0; gap: var(--s-2); }
-
-.folder-picker-current span { color: var(--muted); font-size: var(--fs-2); }
-
-.folder-picker-current strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-3); }
-
-.folder-list { display: grid; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-2); }
-
-.folder-list .muted { padding: var(--s-5); text-align: center; }
-
-.folder-list-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; justify-content: initial; min-height: 46px; border: 0; border-radius: 0; border-bottom: 1px solid var(--line); background: transparent; text-align: left; }
-
-.folder-list-item:last-child { border-bottom: 0; }
-
-.folder-list-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.inline-error { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); padding: var(--s-4); border: 1px solid var(--danger-line); border-radius: var(--r-2); color: var(--danger-fg); background: var(--danger-bg); }
-
-.inline-error p { margin: 0; }
-
-.inline-error button { flex: none; }
-
-.text-warning { color: var(--warning); }
-
-.toggle { display: flex; align-items: center; gap: var(--s-3); font-size: var(--fs-2); }
-
-.toggle input { width: auto; }
-
-.switch-field, .settings-form label.switch-field { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); background: var(--well); color: var(--text); font-size: var(--fs-2); cursor: pointer; }
-
-.switch-field:has(input:disabled) { color: var(--muted); cursor: not-allowed; }
-
-.switch { position: relative; flex: none; width: 38px; height: 21px; padding: 0; border-radius: var(--r-pill); background: var(--raised); appearance: none; -webkit-appearance: none; cursor: inherit; transition: background .16s ease; }
-
-.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 15px; height: 15px; border-radius: 50%; background: var(--muted); transition: transform .16s ease, background .16s ease; }
-
-.switch:checked { border-color: var(--accent); background: var(--accent); }
-
-.switch:checked::after { background: var(--bg); transform: translateX(17px); }
-
-.switch:disabled { opacity: .5; }
-
-.pill { color: var(--muted); font-size: var(--fs-1); }
-
-@keyframes global-progress { from { transform: translateX(-100%); } to { transform: translateX(360%); } }
+.pill { color: var(--muted); font-size: var(--fs-1); font-variant-numeric: tabular-nums; }
+
+@media (max-width: 767px) {
+  html { scrollbar-gutter: auto; scroll-padding-top: calc(var(--topbar-height) + env(safe-area-inset-top, 0px)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto; animation-duration: .01ms; transition-duration: .01ms; }
+}

@@ -122,3 +122,21 @@ export function useDebouncedValue<T>(value: T, delay = 300): T {
   }, [value, delay]);
   return settled;
 }
+
+/**
+ * 仅在当前标签页可见时轮询；切回前台自动恢复轮询。
+ */
+export function useVisiblePollInterval(intervalMs: number, enabled = true): number | false {
+  const [visible, setVisible] = useState(() => (
+    typeof document === "undefined" ? true : !document.hidden
+  ));
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const sync = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, []);
+
+  return enabled && visible ? intervalMs : false;
+}

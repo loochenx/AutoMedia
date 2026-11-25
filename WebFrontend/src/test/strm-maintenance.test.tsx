@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { JobsPage } from "../pages/JobsPage";
 import { MaintenancePage } from "../pages/MaintenancePage";
-import { RuntimeSettings } from "../pages/configRuntime";
+import { RuntimeSettings } from "../pages/config/RuntimePanels";
 
 type Call = { path: string; method: string; body: string | null };
 

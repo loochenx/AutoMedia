@@ -3,6 +3,12 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Query, Response
 
 from app.api_utils import to_camel
+from app.contracts.api_console import (
+    AsyncJobAccepted,
+    LibraryDetailResponse,
+    LibraryOptionItem,
+    LibraryPage,
+)
 from app.services.library_inventory import _media_cursor
 from app.domain import (
     FINISHED_STATE_VALUES, library_snapshot_status,
@@ -127,7 +133,7 @@ def _prewarm_for_media(services: Any, item: Dict[str, Any]) -> Dict[str, Any]:
 def create_router(services: Any) -> APIRouter:
     router = APIRouter()
 
-    @router.get("/library")
+    @router.get("/library", response_model=LibraryPage, response_model_exclude_unset=True)
     async def library(
         query: Optional[str] = None,
         kind: Optional[str] = None,
@@ -151,17 +157,17 @@ def create_router(services: Any) -> APIRouter:
         page["items"] = to_camel(page["items"])
         return page
 
-    @router.post("/library/scan")
+    @router.post("/library/scan", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def library_scan(response: Response):
         response.status_code = 202
         return services.api_jobs.enqueue_inventory_scan("manual", force=True)
 
-    @router.get("/library/options")
+    @router.get("/library/options", response_model=list[LibraryOptionItem], response_model_exclude_unset=True)
     def library_options():
         return to_camel(services.library().library_options())
 
 
-    @router.get("/library/{item_id}")
+    @router.get("/library/{item_id}", response_model=LibraryDetailResponse, response_model_exclude_unset=True)
     def library_detail(item_id: str):
         item = services.library().media_item(item_id)
         if not item:
@@ -175,7 +181,7 @@ def create_router(services: Any) -> APIRouter:
             "prewarm": _prewarm_for_media(services, item),
         }
 
-    @router.post("/library/{item_id}/prewarm")
+    @router.post("/library/{item_id}/prewarm", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def prewarm_library(item_id: str, response: Response):
         media = services.library().media_item(item_id)
         if not media or not media.get("tmdb_id"):
@@ -195,7 +201,7 @@ def create_router(services: Any) -> APIRouter:
             subscription["id"], "manual", "manual_library"
         )
 
-    @router.post("/library/{item_id}/scrape")
+    @router.post("/library/{item_id}/scrape", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def scrape_media(item_id: str, response: Response):
         media = services.library().media_item(item_id)
         if not media:

@@ -86,7 +86,7 @@ test("手机媒体筛选一次应用两项；Esc 恢复焦点，中文只提交�
   await expect(applied.getByRole("button")).toHaveCount(2);
 });
 
-test("订阅从分集区进入操作，取消确认不发送归档请求", async ({ page }) => {
+test("订阅从页头进入操作，取消确认不发送归档请求", async ({ page }) => {
   await installMobileFixtures(page);
   let archives = 0;
   await page.route("**/api/v1/subscriptions/sub-1", route => {
@@ -98,9 +98,7 @@ test("订阅从分集区进入操作，取消确认不发送归档请求", async
     return route.fulfill({ json: { ...existingSubscription, archivedAt: archives ? "2026-11-10T12:00:00Z" : null } });
   });
   await page.goto("/subscriptions/sub-1");
-  await page.getByRole("link", { name: "订阅操作", exact: true }).click();
-  const actions = page.getByRole("region", { name: "订阅操作" });
-  await expect(actions).toBeFocused();
+  const actions = page.locator(".page-header");
   const openArchive = async () => {
     await actions.getByRole("button", { name: "更多操作" }).click();
     await page.getByRole("menuitem", { name: "归档" }).click();

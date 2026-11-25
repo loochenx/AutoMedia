@@ -231,7 +231,7 @@ describe("订阅详情的操作", () => {
     });
     await screen.findByRole("heading", { level: 1, name: "将夜" });
 
-    const actions = screen.getByRole("region", { name: "订阅操作" });
+    const actions = screen.getByRole("banner");
     expect(Array.from(actions.querySelectorAll(".page-actions > button"), (node) => node.textContent))
       .toEqual(["缺集核对"]);
     expect(actions.querySelector(".more-menu")).toBeInTheDocument();

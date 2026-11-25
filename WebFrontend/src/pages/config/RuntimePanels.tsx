@@ -2,24 +2,20 @@ import { useQuery } from "@tanstack/react-query";
 import { FolderOpen, RefreshCw, Save } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, patch, post } from "../api";
-import { CloudFolderPicker } from "../components/CloudFolderPicker";
-import { ActionNotice, ErrorState, FormSection, Loading, SwitchField, useConfirm, SegmentedFilter } from "../components/UI";
-import { useActionFeedback } from "../hooks";
-import { useUnsavedChanges } from "../contexts/DraftContext";
-import type { Drive, Settings, SettingsSaveResult } from "../types";
-import { tmdbHostLabel, tmdbHostOptions } from "../uiLabels";
+import { api, patch, post } from "../../api";
+import { CloudFolderPicker } from "../../components/CloudFolderPicker";
+import { ActionNotice, ErrorState, FormSection, Loading, SwitchField, useConfirm, SegmentedFilter } from "../../components/UI";
+import { useActionFeedback } from "../../hooks";
+import { useUnsavedChanges } from "../../contexts/DraftContext";
+import type { Drive, Settings, SettingsSaveResult } from "../../types";
+import { tmdbHostLabel, tmdbHostOptions } from "../../uiLabels";
 
-// 这三档决定的是「AutoMedia 自己会不会去检索」，手动预热按钮不受它约束。
 const prewarmHints: Record<string, string> = {
   subscriptions: "新建订阅或发现缺集时检索。",
   missing: "仅发现新缺集时检索。",
   disabled: "仅手动检索。",
 };
 
-// 配置页按页签 key 隔离草稿，确认放弃后再返回会重新读取已保存值。
-// 提交和离开保护仍只比较当前页签的字段；目录选择由按钮更新状态，不能靠
-// DOM 输入事件判断是否存在未保存修改。
 const settingsByTab: Record<RuntimeTab, Array<keyof Settings>> = {
   paths: ["tempDir", "targetDir", "localMediaRoot", "redirectBaseURL"],
   network: ["httpProxy", "tmdbAPIBaseURL", "tmdbUseProxy"],
@@ -27,8 +23,6 @@ const settingsByTab: Record<RuntimeTab, Array<keyof Settings>> = {
   retention: ["jobRetentionDays", "taskEventRetentionDays", "logBufferSize"],
 };
 
-// 保留期一律以天计，0 就是永久——所以「永久」和「10 天」是同一个下拉里的同类
-// 选项，不必再配一个开关。
 const retentionLabel = (days: number) => (
   days === 0 ? "永久保留" : days === 365 ? "1 年" : `${days} 天`
 );
@@ -36,11 +30,16 @@ const retentionLabel = (days: number) => (
 export type RuntimeTab = "paths" | "network" | "resources" | "retention";
 
 export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
-  const settings = useQuery({ queryKey: ["settings"], queryFn: () => api<Settings>("/api/v1/settings") });
-  const drives = useQuery({ queryKey: ["drives"], queryFn: () => api<Drive[]>("/api/v1/drives") });
+  const settings = useQuery({
+    queryKey: ["settings"],
+    queryFn: ({ signal }) => api<Settings>("/api/v1/settings", { signal }),
+  });
+  const drives = useQuery({
+    queryKey: ["drives"],
+    queryFn: ({ signal }) => api<Drive[]>("/api/v1/drives", { signal }),
+  });
   const [form, setForm] = useState<Partial<Settings>>({});
   const [picking, setPicking] = useState<"tempDir" | "targetDir" | null>(null);
-  // 密钥只写入，不进入设置响应。
   const [tmdbKey, setTmdbKey] = useState("");
   const original = useRef<Partial<Settings>>({});
   const initialized = useRef(false);
@@ -70,8 +69,6 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
       .filter((key) => form[key] !== original.current[key])
       .map((key) => [key, form[key]]),
   );
-  // 密钥不参与做差（没有可比的原值），但它和当前页签的改动一起提交，所以
-  // 一起决定「保存设置」亮不亮。
   const payload = {
     ...changes,
     ...(tab === "network" && tmdbKey.trim() ? { tmdbAPIKey: tmdbKey.trim() } : {}),
@@ -79,8 +76,6 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
   useUnsavedChanges(Object.keys(payload).length > 0);
   const default115 = drives.data?.find((item) => item.kind === "pan115" && item.isDefault) || drives.data?.find((item) => item.kind === "pan115");
   const canChoose115Folder = Boolean(default115?.cookieConfigured);
-  // 改完重定向地址，磁盘上已有的 STRM 还指向旧地址，在重建之前一律播不了。
-  // 保存那一刻是唯一能把这件事说清楚的时机，所以后果提示留在这一页。
   const [addressStale, setAddressStale] = useState(false);
   const rebuildStrm = async () => {
     const done = await action.run(
@@ -109,8 +104,6 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
     if (!result) return;
     setTmdbKey(current => current === submittedKey ? "" : current);
     if (changedAddress) setAddressStale(true);
-    // 后端存下 Key 之后会照这份配置的代理设置真的 ping 一次 TMDB。存成功但
-    // ping 不通是个真结果，不能被一句绿色的「已保存」盖过去。
     if (result.status === "warning" && result.message) {
       action.report({ tone: "warning", message: result.message });
     }
@@ -126,12 +119,12 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
       return result;
     }, "TMDB API Key 已清除"),
   });
-  // Initialize the first draft; background refresh keeps the form mounted.
+
   if (settings.isLoading || (settings.data && !initialized.current)) return <Loading />;
   if (settings.error) return <ErrorState error={settings.error} />;
   return (
     <>
-      <form className="panel settings-form" onSubmit={save}>
+      <form className="settings-form" onSubmit={save}>
         {tab === "paths" && (
           <PathsTab form={form} set={set} canChoose115Folder={canChoose115Folder} drivesLoading={drives.isLoading} onPick={setPicking} />
         )}
@@ -270,9 +263,7 @@ function RetentionTab({ form, set }: TabProps) {
             format={retentionLabel}
             onChange={(value) => set("jobRetentionDays", value)}
           />
-          <p className="form-hint">
-            成功与取消记录自动清理；失败记录手动清理。
-          </p>
+          <p className="form-hint">成功与取消记录自动清理；失败记录手动清理。</p>
         </div>
       </FormSection>
       <FormSection title="媒体任务">
@@ -284,9 +275,7 @@ function RetentionTab({ form, set }: TabProps) {
             format={retentionLabel}
             onChange={(value) => set("taskEventRetentionDays", value)}
           />
-          <p className="form-hint">
-            仅清理完成或取消的事件，保留任务与交付信息。
-          </p>
+          <p className="form-hint">仅清理完成或取消的事件，保留任务与交付信息。</p>
         </div>
       </FormSection>
       <FormSection title="运行日志">
@@ -298,9 +287,7 @@ function RetentionTab({ form, set }: TabProps) {
             format={(size) => `${size} 条`}
             onChange={(value) => set("logBufferSize", value)}
           />
-          <p className="form-hint">
-            仅保存在内存，重启清空。
-          </p>
+          <p className="form-hint">仅保存在内存，重启清空。</p>
         </div>
       </FormSection>
     </>
@@ -315,21 +302,33 @@ function NumberChoices({ label, value, options, format, onChange }: {
   onChange: (value: number) => void;
 }) {
   return (
-    <SegmentedFilter label={label} showLabel value={String(value)}
-      options={options.map(option => [String(option), format(option)])} onChange={option => onChange(Number(option))} />
+    <SegmentedFilter
+      label={label}
+      showLabel
+      value={String(value)}
+      options={options.map(option => [String(option), format(option)])}
+      onChange={option => onChange(Number(option))}
+    />
   );
 }
 
 function Field({ label, value, onChange, placeholder }: { label: string; value?: string | null; onChange: (value: string) => void; placeholder?: string }) {
   return <label>{label}<input value={value || ""} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} /></label>;
 }
-// 只有这一处用得上按域名取中文说明的下拉，所以不做成通用的 SelectField。
+
 function TmdbHostField({ label, value, options, onChange }: { label: string; value?: string | null; options: string[]; onChange: (value: string) => void }) {
   return <label>{label}<select value={value || ""} onChange={(event) => onChange(event.target.value)}>{options.map((option) => <option key={option} value={option}>{tmdbHostLabel(option)}</option>)}</select></label>;
 }
-// 临时目录和媒体目录各有一组按钮，可见文字都是「选择目录」「清除」。挨着看的
-// 时候左边那行标题说明了是哪一个，一个个 Tab 过去就只剩两个同名按钮了——所以
-// 名字里补上是哪个目录。可见文字仍在名字里，label in name 不受影响。
+
 function CloudPathField({ label, value, disabled, onChoose, onClear }: { label: string; value?: string | null; disabled: boolean; onChoose: () => void; onClear: () => void }) {
-  return <div className="cloud-path-field"><span>{label}</span><strong className={value ? "" : "text-warning"}>{value || "未选择"}</strong><div><button type="button" disabled={disabled} aria-label={`选择目录：${label}`} onClick={onChoose}><FolderOpen size={16} />选择目录</button>{value && <button type="button" className="quiet" aria-label={`清除${label}`} onClick={onClear}>清除</button>}</div></div>;
+  return (
+    <div className="cloud-path-field">
+      <span>{label}</span>
+      <strong className={value ? "" : "text-warning"}>{value || "未选择"}</strong>
+      <div>
+        <button type="button" disabled={disabled} aria-label={`选择目录：${label}`} onClick={onChoose}><FolderOpen size={16} />选择目录</button>
+        {value && <button type="button" className="quiet" aria-label={`清除${label}`} onClick={onClear}>清除</button>}
+      </div>
+    </div>
+  );
 }

@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from app.api_utils import redacted_http_error
+from app.contracts.api_console import MessageCommitResponse, MessagePreviewResponse
 from app.pipeline_store import TransferAlreadySubmittedError
 
 
@@ -28,7 +29,7 @@ class MessageCommit(BaseModel):
 def create_router(services: Any) -> APIRouter:
     router = APIRouter()
 
-    @router.post("/message/preview")
+    @router.post("/message/preview", response_model=MessagePreviewResponse, response_model_exclude_unset=True)
     async def preview_message(payload: MessagePreview):
         """读一段消息，说它能补什么。只读，不碰 115，不写任何东西。"""
 
@@ -41,7 +42,7 @@ def create_router(services: Any) -> APIRouter:
         except ValueError as exc:
             raise redacted_http_error(400, exc) from None
 
-    @router.post("/message/commit")
+    @router.post("/message/commit", response_model=MessageCommitResponse, response_model_exclude_unset=True)
     async def commit_message(payload: MessageCommit):
         if not payload.selections:
             raise HTTPException(400, "没有选择任何链接")

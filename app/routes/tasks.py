@@ -5,6 +5,13 @@ from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
 
 from app.api_utils import redacted_http_error, to_camel
+from app.contracts.api_console import (
+    AsyncJobAccepted,
+    CandidateCheckResult,
+    CandidateRefreshResult,
+    TaskActionResult,
+    TaskCandidateItem,
+)
 from app.contracts.api_responses import TaskResponse, TransferFilePage
 from app.services.pan115 import Pan115DirectoryError
 from app.services.pan115_guard import (
@@ -49,7 +56,7 @@ def create_router(services: Any) -> APIRouter:
         except KeyError: raise HTTPException(404, "任务不存在") from None
         return {**to_camel(task), "events": to_camel(services.api_pipeline.store.events(task_id)), "candidates": to_camel(services.api_pipeline.store.candidates(task_id))}
 
-    @router.post("/tasks/{task_id}/retry")
+    @router.post("/tasks/{task_id}/retry", response_model=TaskActionResult, response_model_exclude_unset=True)
     async def retry_task(task_id: str):
         try:
             task = to_camel(services.api_pipeline.retry_task(task_id))
@@ -57,22 +64,22 @@ def create_router(services: Any) -> APIRouter:
         except KeyError: raise HTTPException(404, "任务不存在") from None
         except ValueError as exc: raise redacted_http_error(409, exc) from None
 
-    @router.post("/tasks/batch-retry")
+    @router.post("/tasks/batch-retry", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def batch_retry(payload: BatchTaskCommand, response: Response):
         response.status_code = 202
         return services.api_jobs.enqueue_batch_retry(payload.taskIds, "manual")
 
-    @router.post("/tasks/{task_id}/cancel")
+    @router.post("/tasks/{task_id}/cancel", response_model=TaskResponse, response_model_exclude_unset=True)
     async def cancel_task(task_id: str):
         try: return to_camel(services.api_pipeline.store.cancel(task_id))
         except KeyError: raise HTTPException(404, "任务不存在") from None
         except ValueError as exc: raise redacted_http_error(409, exc) from None
 
-    @router.get("/tasks/{task_id}/candidates")
+    @router.get("/tasks/{task_id}/candidates", response_model=list[TaskCandidateItem], response_model_exclude_unset=True)
     async def candidates(task_id: str):
         return to_camel(services.api_pipeline.store.candidates(task_id))
 
-    @router.post("/tasks/{task_id}/candidates/refresh")
+    @router.post("/tasks/{task_id}/candidates/refresh", response_model=CandidateRefreshResult, response_model_exclude_unset=True)
     async def refresh_candidates(task_id: str):
         try:
             return to_camel(services.api_pipeline.refresh_task_candidates(task_id))
@@ -81,7 +88,7 @@ def create_router(services: Any) -> APIRouter:
         except ValueError as exc:
             raise redacted_http_error(409, exc) from None
 
-    @router.post("/tasks/{task_id}/candidates/check")
+    @router.post("/tasks/{task_id}/candidates/check", response_model=CandidateCheckResult, response_model_exclude_unset=True)
     async def check_candidates(task_id: str):
         try:
             services.api_pipeline.store.get_task(task_id)
@@ -135,7 +142,7 @@ def create_router(services: Any) -> APIRouter:
         except (Pan115RiskError, Pan115TransientError):
             raise HTTPException(503, "115 暂时无法核对原目录，请稍后重试") from None
 
-    @router.post("/tasks/{task_id}/confirm-file")
+    @router.post("/tasks/{task_id}/confirm-file", response_model=TaskActionResult, response_model_exclude_unset=True)
     async def confirm_transfer_file(task_id: str, payload: ConfirmTransferFile):
         """自动比对拦下之后的唯一放行口：由人指认包里的某个文件。
 
@@ -164,7 +171,7 @@ def create_router(services: Any) -> APIRouter:
         except (Pan115RiskError, Pan115TransientError):
             raise HTTPException(503, "115 暂时无法核对原文件，请稍后重试") from None
 
-    @router.post("/tasks/{task_id}/adopt-existing")
+    @router.post("/tasks/{task_id}/adopt-existing", response_model=TaskActionResult, response_model_exclude_unset=True)
     async def adopt_existing(task_id: str, payload: AdoptExistingFile):
         try:
             task = await services.api_pipeline.transfer_recovery.local_adoption.adopt(
@@ -177,7 +184,7 @@ def create_router(services: Any) -> APIRouter:
         except ValueError as exc:
             raise redacted_http_error(409,exc) from None
 
-    @router.post("/tasks/{task_id}/select-candidate")
+    @router.post("/tasks/{task_id}/select-candidate", response_model=TaskActionResult, response_model_exclude_unset=True)
     async def choose_candidate(task_id: str, payload: SelectCandidate):
         try:
             task = to_camel(services.api_pipeline.store.select_candidate(task_id, payload.candidateId, payload.force))

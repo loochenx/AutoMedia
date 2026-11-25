@@ -6,33 +6,11 @@ import { api, post } from "../api";
 import { StrmOrphanDialog } from "../components/StrmOrphanDialog";
 import { ActionNotice, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
+import type { OperationItem as Operation } from "../types";
 import {
   cronLabel, dateTimeLabel, operationGroupLabels, operationHint, operationName,
   sourceLabel, stateLabel,
 } from "../uiLabels";
-
-type OperationRun = {
-  jobId: string;
-  state: string;
-  source: string;
-  completedAt?: string | null;
-};
-
-type Operation = {
-  id: string;
-  group: string;
-  schedulable: boolean;
-  danger: boolean;
-  requires?: string | null;
-  cron?: string | null;
-  enabled?: boolean | null;
-  nextRunAt?: string | null;
-  available: boolean;
-  unavailableReason?: string | null;
-  active?: OperationRun | null;
-  lastRun?: OperationRun | null;
-  detail?: { queueDepth?: number; rateLimitedUntil?: string | null } | null;
-};
 
 const GROUP_ORDER = ["media", "resources", "maintenance"] as const;
 

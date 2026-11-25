@@ -14,8 +14,9 @@ test("播放器订阅配置在三种尺寸可读、可切换且不显示密码",
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
   });
   await page.goto("/config?tab=player");
-  await expect(page.getByLabel("服务器名称", { exact: true })).toHaveValue("mediaauto");
-  await expect(page.getByLabel("用户名", { exact: true })).toHaveValue("luochen");
+  await expect(page.getByText("mediaauto", { exact: true })).toBeVisible();
+  await expect(page.getByText("luochen", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "复制地址" })).toBeVisible();
   const enable = page.getByRole("switch", { name: "启用播放器订阅" });
   const remove = page.getByRole("switch", { name: "允许播放器取消订阅" });
   await expect(remove).toBeDisabled();

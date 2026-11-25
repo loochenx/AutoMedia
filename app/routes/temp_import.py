@@ -4,6 +4,14 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app.api_utils import redacted_http_error
+from app.contracts.api_console import (
+    AsyncJobAccepted,
+    TempImportGroupDetail,
+    TempImportGroupImportResult,
+    TempImportGroupPage,
+    TempImportRunView,
+    TempImportSourcesResponse,
+)
 
 
 class GroupChoice(BaseModel):
@@ -49,25 +57,25 @@ class StartPreview(BaseModel):
 def create_router(services: Any) -> APIRouter:
     router = APIRouter()
 
-    @router.post("/temp-import/runs", status_code=202)
+    @router.post("/temp-import/runs", status_code=202, response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def start_run():
         try:
             return services.api_jobs.temp_import_run.start()
         except ValueError as exc:
             raise redacted_http_error(400, exc) from None
 
-    @router.get("/temp-import/runs/latest")
+    @router.get("/temp-import/runs/latest", response_model=TempImportRunView | None, response_model_exclude_unset=True)
     async def latest_run():
         return services.api_jobs.temp_import_run.latest()
 
-    @router.get("/temp-import/runs/{run_id}")
+    @router.get("/temp-import/runs/{run_id}", response_model=TempImportRunView, response_model_exclude_unset=True)
     async def read_run(run_id: str):
         try:
             return services.api_jobs.temp_import_run.view(run_id)
         except KeyError:
             raise HTTPException(404, "入库作业不存在") from None
 
-    @router.get("/temp-import/runs/{run_id}/groups")
+    @router.get("/temp-import/runs/{run_id}/groups", response_model=TempImportGroupPage, response_model_exclude_unset=True)
     async def run_groups(run_id: str, status: str = "attention", offset: int = 0, limit: int = 30):
         if offset < 0 or limit < 1 or limit > 100:
             raise HTTPException(400, "分页参数无效")
@@ -78,14 +86,14 @@ def create_router(services: Any) -> APIRouter:
         except ValueError as exc:
             raise redacted_http_error(400, exc) from None
 
-    @router.get("/temp-import/runs/{run_id}/groups/{group_id}")
+    @router.get("/temp-import/runs/{run_id}/groups/{group_id}", response_model=TempImportGroupDetail, response_model_exclude_unset=True)
     async def run_group(run_id: str, group_id: str):
         try:
             return services.api_jobs.temp_import_run.group(run_id, group_id)
         except KeyError:
             raise HTTPException(404, "分组不存在") from None
 
-    @router.post("/temp-import/runs/{run_id}/groups/{group_id}/import", status_code=202)
+    @router.post("/temp-import/runs/{run_id}/groups/{group_id}/import", status_code=202, response_model=TempImportGroupImportResult, response_model_exclude_unset=True)
     async def import_group(run_id: str, group_id: str, payload: ImportGroup):
         try:
             return await services.api_jobs.temp_import_run.import_group(run_id, group_id, payload.model_dump())
@@ -94,7 +102,7 @@ def create_router(services: Any) -> APIRouter:
         except ValueError as exc:
             raise redacted_http_error(409, exc) from None
 
-    @router.post("/temp-import/runs/{run_id}/groups/{group_id}/retry", status_code=202)
+    @router.post("/temp-import/runs/{run_id}/groups/{group_id}/retry", status_code=202, response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def retry_group(run_id: str, group_id: str):
         try:
             return await services.api_jobs.temp_import_run.retry(run_id, group_id)
@@ -103,7 +111,7 @@ def create_router(services: Any) -> APIRouter:
         except ValueError as exc:
             raise redacted_http_error(409, exc) from None
 
-    @router.get("/temp-import/sources")
+    @router.get("/temp-import/sources", response_model=TempImportSourcesResponse, response_model_exclude_unset=True)
     async def preview_sources():
         return await services.api_jobs.temp_import_sources()
 

@@ -1,16 +1,38 @@
+import { lazy, type ReactNode, Suspense } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { PageHeader } from "../components/UI";
-import { Drives, Pansou, TelegramAccount, TelegramBot, TelegramChannels } from "./configServices";
-import { RuntimeSettings } from "./configRuntime";
-import { PlayerSubscriptionSettings } from "./PlayerSubscriptionSettings";
+import { Loading, PageHeader } from "../components/UI";
 
-const groups = [
-  { label: "服务连接", items: [
-    { tab: "115", label: "115 网盘", panel: <Drives /> }, { tab: "player", label: "播放器订阅", panel: <PlayerSubscriptionSettings /> }, { tab: "pansou", label: "PanSou", panel: <Pansou /> }, { tab: "telegram", label: "Telegram 账号", panel: <TelegramAccount /> }, { tab: "channels", label: "资源频道", panel: <TelegramChannels /> }, { tab: "bot", label: "入库通知 Bot", panel: <TelegramBot /> },
-  ] },
-  { label: "运行参数", items: [
-    { tab: "paths", label: "基础路径", panel: <RuntimeSettings key="paths" tab="paths" /> }, { tab: "network", label: "网络与代理", panel: <RuntimeSettings key="network" tab="network" /> }, { tab: "resources", label: "资源策略", panel: <RuntimeSettings key="resources" tab="resources" /> }, { tab: "retention", label: "数据保留", panel: <RuntimeSettings key="retention" tab="retention" /> },
-  ] },
+const Drives = lazy(() => import("./config/Pan115Panel").then(module => ({ default: module.Drives })));
+const Pansou = lazy(() => import("./config/PansouPanel").then(module => ({ default: module.Pansou })));
+const TelegramAccount = lazy(() => import("./config/TelegramPanel").then(module => ({ default: module.TelegramAccount })));
+const TelegramChannels = lazy(() => import("./config/TelegramPanel").then(module => ({ default: module.TelegramChannels })));
+const TelegramBot = lazy(() => import("./config/TelegramPanel").then(module => ({ default: module.TelegramBot })));
+const RuntimeSettings = lazy(() => import("./config/RuntimePanels").then(module => ({ default: module.RuntimeSettings })));
+const PlayerSubscriptionSettings = lazy(() => import("./PlayerSubscriptionSettings").then(module => ({ default: module.PlayerSubscriptionSettings })));
+
+type ConfigItem = { tab: string; label: string; render: () => ReactNode };
+
+const groups: Array<{ label: string; items: ConfigItem[] }> = [
+  {
+    label: "服务连接",
+    items: [
+      { tab: "115", label: "115 网盘", render: () => <Drives /> },
+      { tab: "player", label: "播放器订阅", render: () => <PlayerSubscriptionSettings /> },
+      { tab: "pansou", label: "PanSou", render: () => <Pansou /> },
+      { tab: "telegram", label: "Telegram 账号", render: () => <TelegramAccount /> },
+      { tab: "channels", label: "资源频道", render: () => <TelegramChannels /> },
+      { tab: "bot", label: "入库通知 Bot", render: () => <TelegramBot /> },
+    ],
+  },
+  {
+    label: "运行参数",
+    items: [
+      { tab: "paths", label: "基础路径", render: () => <RuntimeSettings key="paths" tab="paths" /> },
+      { tab: "network", label: "网络与代理", render: () => <RuntimeSettings key="network" tab="network" /> },
+      { tab: "resources", label: "资源策略", render: () => <RuntimeSettings key="resources" tab="resources" /> },
+      { tab: "retention", label: "数据保留", render: () => <RuntimeSettings key="retention" tab="retention" /> },
+    ],
+  },
 ];
 const items = groups.flatMap((group) => group.items);
 
@@ -30,7 +52,11 @@ export function ConfigurationPage() {
       <select className="config-section-select" aria-label="配置项" value={active.tab} onChange={(event) => navigate(`/config?tab=${event.target.value}`)}>
         {groups.map((group) => <optgroup key={group.label} label={group.label}>{group.items.map((item) => <option key={item.tab} value={item.tab}>{item.label}</option>)}</optgroup>)}
       </select>
-      <div className="config-panel">{active.panel}</div>
+      <div className="config-panel">
+        <Suspense fallback={<Loading />}>
+          {active.render()}
+        </Suspense>
+      </div>
     </div>
   </>;
 }

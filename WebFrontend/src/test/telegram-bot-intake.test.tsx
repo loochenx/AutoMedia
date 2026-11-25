@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { TelegramBot } from "../pages/configServices";
+import { TelegramBot } from "../pages/config/TelegramPanel";
 
 function response(payload: unknown) {
   return new Response(JSON.stringify(payload), {

@@ -211,10 +211,10 @@ test("弹窗点击遮罩关闭，点击内容不关闭", async ({ page }) => {
   await expect(dialog).toBeHidden();
 });
 
-test("分集后的主操作区只留缺集核对，其余操作收进更多菜单", async ({ page }) => {
+test("页头主操作区只留缺集核对，其余操作收进更多菜单", async ({ page }) => {
   await page.goto("/subscriptions/sub-1");
 
-  const actions = page.getByRole("region", { name: "订阅操作" });
+  const actions = page.locator(".page-header");
   await expect(actions.getByRole("button", { name: "缺集核对" })).toBeVisible();
   for (const label of ["资源刷新", "剧集映射", "重跑整条订阅", "归档"]) {
     await expect(actions.getByRole("button", { name: label })).toHaveCount(0);
@@ -253,7 +253,7 @@ test("剧集映射一行一个 TMDB 条目，一个状态、一次点击", async
   await expect(page.getByText("别名：剧集组第 3 段「质子篇」 · 同族 1 条")).toBeVisible();
   await expect(page.locator(".mapping-entry")).toHaveCount(0);
 
-  await page.getByRole("region", { name: "订阅操作" }).getByRole("button", { name: "更多操作" }).click();
+  await page.locator(".page-header").getByRole("button", { name: "更多操作" }).click();
   await page.getByRole("menuitem", { name: "剧集映射" }).click();
 
   const dialog = page.getByRole("dialog");
@@ -309,7 +309,7 @@ test("资源详情是二级页面，分页游标不随详情返回", async ({ pa
   await expect(page).toHaveURL(/\/resources\/res-1$/);
   await expect(page.getByRole("heading", { level: 1, name: "花开锦绣（2026）· S01E01-E10" })).toBeVisible();
   await expect(page.locator(".dialog")).toHaveCount(0);
-  await page.getByRole("button", { name: "全部来源 1" }).click();
+  await page.getByRole("tab", { name: "全部来源 1" }).click();
   await expect(page.getByText("测试频道")).toBeVisible();
 
   await page.getByRole("link", { name: "返回资源检索" }).click();

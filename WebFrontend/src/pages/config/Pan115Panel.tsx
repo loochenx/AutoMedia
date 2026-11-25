@@ -1,0 +1,215 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Plus, QrCode } from "lucide-react";
+import { useState } from "react";
+import { api, post } from "../../api";
+import { ActionNotice, Dialog, Empty, ErrorState, Loading, MoreMenu, Status, useConfirm } from "../../components/UI";
+import { useActionFeedback, useVisiblePollInterval } from "../../hooks";
+import type { Drive, DriveTestResult, DriveTransferTestResult, Pan115RiskItem } from "../../types";
+import { Pan115QrBox, qrApps, usePan115QrLogin } from "./usePan115QrLogin";
+
+export function Drives() {
+  const client = useQueryClient();
+  const action = useActionFeedback();
+  const confirmation = useConfirm();
+  const [adding, setAdding] = useState(false);
+  const [transferFor, setTransferFor] = useState<Drive | null>(null);
+  const riskPoll = useVisiblePollInterval(15_000);
+  const drives = useQuery({
+    queryKey: ["drives"],
+    queryFn: ({ signal }) => api<Drive[]>("/api/v1/drives", { signal }),
+  });
+  const risk = useQuery({
+    queryKey: ["115-risk"],
+    queryFn: ({ signal }) => api<Pan115RiskItem[]>("/api/v1/drives/115/risk-status", { signal }),
+    refetchInterval: riskPoll,
+  });
+  const refresh = async () => {
+    await Promise.all([
+      client.invalidateQueries({ queryKey: ["drives"] }),
+      client.invalidateQueries({ queryKey: ["115-risk"] }),
+      client.invalidateQueries({ queryKey: ["connection-status"] }),
+      client.invalidateQueries({ queryKey: ["dashboard"] }),
+    ]);
+  };
+  if (drives.isLoading) return <Loading />;
+  return (
+    <section className="panel">
+      <div className="panel-head">
+        <h2>115 网盘</h2>
+        <button className="primary" onClick={() => setAdding(true)}><Plus size={16} />添加网盘</button>
+      </div>
+      {confirmation.element}
+      <ActionNotice feedback={action.feedback} />
+      {drives.error ? <ErrorState error={drives.error} /> : !drives.data?.length ? <Empty hint="扫码登录 115 后添加云盘。">暂无网盘</Empty> : (
+        <div className="list">
+          {drives.data.map((drive) => {
+            const state = risk.data?.find((item) => item.driveId === drive.id);
+            const capabilityStates = Object.values(drive.capabilities || {}) as string[];
+            const circuitOpen = Boolean(state?.circuitState && state.circuitState !== "closed") || capabilityStates.includes("rate_limited");
+            const credentialInvalid = state?.credentialValid === false || drive.capabilities?.account === "invalid";
+            const credentialConfigured = Boolean(drive.cookieConfigured);
+            const endpointIssue = capabilityStates.some((value) => ["invalid", "unsupported", "network_error"].includes(value));
+            const capabilityUnknown = Boolean(credentialConfigured && drive.capabilities && capabilityStates.some((value) => value === "unknown"));
+            const status = credentialInvalid
+              ? { value: "failed", label: "凭证失效" }
+              : circuitOpen
+                ? { value: "failed", label: "熔断中" }
+                : !credentialConfigured
+                  ? { value: "warning", label: "待配置" }
+                  : endpointIssue
+                    ? { value: "warning", label: "部分不可用" }
+                    : capabilityUnknown
+                      ? { value: "warning", label: "待检查" }
+                      : { value: "ok", label: "正常" };
+            return (
+              <article className="list-row drive-row" key={drive.id}>
+                <div className="drive-identity">
+                  <strong>{drive.name}</strong>
+                  <p>登录端 {drive.loginApp || "web"} · 凭证 {credentialInvalid ? "已失效" : credentialConfigured ? "已配置" : "未配置"} · 队列 {state?.queueDepth || 0}</p>
+                  {drive.capabilities && (
+                    <p className="muted">账号 {drive.capabilities.account || "未知"} · 文件 {drive.capabilities.files || "未知"} · 目录 {drive.capabilities.folders || "未知"} · 接收记录 {drive.capabilities.receiveHistory || "未知"}</p>
+                  )}
+                </div>
+                <Status value={status.value} label={status.label} />
+                <div className="drive-actions">
+                  <DriveCredentialForm drive={drive} onDone={() => void refresh()} />
+                  <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/drives/${drive.id}/capabilities/check`); await refresh(); return result; }, "能力检查完成")}>检查能力</button>
+                  <button disabled={action.busy} onClick={() => void action.run(async () => {
+                    const result = await post<DriveTestResult>(`/api/v1/drives/${drive.id}/test`);
+                    await refresh();
+                    return result;
+                  }, (result) => result?.credentialValid === false ? "115 Cookie 已失效" : result?.ok === false ? "115 接口不可用" : "连接正常")}>测试账号</button>
+                  <MoreMenu label={`更多操作：${drive.name}`} items={[
+                    {
+                      key: "transfer",
+                      label: "转存/离线测试",
+                      disabled: action.busy || !credentialConfigured,
+                      onSelect: () => setTransferFor(drive),
+                    },
+                    {
+                      key: "delete",
+                      label: "删除",
+                      danger: true,
+                      disabled: action.busy,
+                      onSelect: () => confirmation.ask({
+                        title: "删除网盘账号",
+                        message: `删除「${drive.name}」后，引用该账号的 STRM 可能无法播放。`,
+                        confirmLabel: "确认删除",
+                        onConfirm: () => void action.run(async () => {
+                          const result = await api(`/api/v1/drives/${drive.id}`, { method: "DELETE" });
+                          await refresh();
+                          return result;
+                        }, "网盘账号已删除"),
+                      }),
+                    },
+                  ]} />
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+      {adding && (
+        <Dialog title="添加 115 网盘" initialFocus="input" onClose={() => setAdding(false)}>
+          <DriveForm onDone={() => { setAdding(false); void refresh(); }} />
+        </Dialog>
+      )}
+      {transferFor && (
+        <Dialog title={`${transferFor.name} · 转存/离线测试`} initialFocus="input" onClose={() => setTransferFor(null)}>
+          <TransferTestForm drive={transferFor} />
+        </Dialog>
+      )}
+    </section>
+  );
+}
+
+function DriveForm({ onDone }: { onDone: () => void }) {
+  const [name, setName] = useState("家庭 115");
+  const [loginApp, setLoginApp] = useState("web");
+  const qr = usePan115QrLogin({
+    driveId: null,
+    name,
+    loginApp,
+    successFallback: "账号已添加",
+    onDone,
+  });
+
+  return (
+    <>
+      <div className="stack-form">
+        <label>云盘名称<input disabled={qr.scanning} value={name} onChange={(event) => setName(event.target.value)} /></label>
+        <label>登录端
+          <select value={loginApp} disabled={qr.scanning} onChange={(event) => setLoginApp(event.target.value)}>
+            {qrApps.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+        <p className="form-hint">扫码时保持页面打开；同端登录可能使旧会话失效。</p>
+        <button type="button" disabled={qr.action.busy || qr.scanning} onClick={qr.start}><QrCode size={16} />扫码登录</button>
+        <Pan115QrBox
+          qrUrl={qr.qrUrl}
+          alt="115 登录二维码"
+          status={qr.status}
+          qrImageError={qr.qrImageError}
+          onError={qr.handleImageError}
+          onLoad={qr.handleImageLoad}
+        />
+      </div>
+      <ActionNotice feedback={qr.action.feedback} />
+    </>
+  );
+}
+
+function DriveCredentialForm({ drive, onDone }: { drive: Drive; onDone: () => void }) {
+  const [loginApp, setLoginApp] = useState(drive.loginApp || "web");
+  const qr = usePan115QrLogin({
+    driveId: drive.id,
+    name: drive.name,
+    loginApp,
+    successFallback: "Cookie 已更新，请重新检查能力",
+    onDone,
+  });
+
+  return (
+    <div className={qr.scanning ? "drive-credential scanning" : "drive-credential"}>
+      <select aria-label={`${drive.name} 登录端`} value={loginApp} disabled={qr.scanning} onChange={(event) => setLoginApp(event.target.value)}>
+        {qrApps.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select>
+      <button type="button" disabled={qr.action.busy || qr.scanning} onClick={qr.start}>重新扫码</button>
+      <Pan115QrBox
+        qrUrl={qr.qrUrl}
+        alt={`${drive.name} 登录二维码`}
+        status={qr.status}
+        qrImageError={qr.qrImageError}
+        onError={qr.handleImageError}
+        onLoad={qr.handleImageLoad}
+      />
+      {qr.action.feedback && <span className="muted">{qr.action.feedback.message}</span>}
+    </div>
+  );
+}
+
+function TransferTestForm({ drive }: { drive: Drive }) {
+  const action = useActionFeedback();
+  const [shareUrl, setShareUrl] = useState("");
+  const [targetCid, setTargetCid] = useState("");
+  const ready = Boolean(shareUrl.trim() && targetCid.trim());
+  return (
+    <form
+      className="stack-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!ready) return;
+        void action.run(
+          () => post<DriveTransferTestResult>(`/api/v1/drives/${drive.id}/transfer-test`, { shareUrl: shareUrl.trim(), targetCid: targetCid.trim(), confirm: true }),
+          (result) => result?.transferType === "ed2k" || result?.transferType === "magnet" ? "115 离线下载任务已提交" : "115 转存任务已提交",
+        );
+      }}
+    >
+      <label>分享 / ed2k / magnet 链接<input value={shareUrl} onChange={(event) => setShareUrl(event.target.value)} placeholder="https://115.com/s/… 、ed2k://… 或 magnet:?…" /></label>
+      <label>目标目录 ID<input inputMode="numeric" value={targetCid} onChange={(event) => setTargetCid(event.target.value)} placeholder="115 中已存在的目录 ID" /></label>
+      <p className="form-hint">提交真实测试任务，失败不自动重试。</p>
+      <button className="primary" disabled={action.busy || !ready}>提交测试</button>
+      <ActionNotice feedback={action.feedback} />
+    </form>
+  );
+}

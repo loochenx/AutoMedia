@@ -8,6 +8,11 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from app.api_utils import to_camel
+from app.contracts.api_console import (
+    AsyncJobAccepted,
+    StrmOrphanDeleteResponse,
+    StrmOrphanListResponse,
+)
 from app.services.strm_orphans import delete_orphans
 from app.services.local_media import LocalMediaWrites
 from app.file_work import filesystem_work
@@ -29,12 +34,12 @@ class StrmGenerate(BaseModel):
 def create_router(services: Any) -> APIRouter:
     router = APIRouter()
 
-    @router.post("/system/strm/rebuild")
+    @router.post("/system/strm/rebuild", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def rebuild_strm(response: Response):
         response.status_code = 202
         return services.api_jobs.enqueue_strm_rebuild("manual")
 
-    @router.post("/system/strm/generate")
+    @router.post("/system/strm/generate", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def generate_strm(response: Response, payload: Optional[StrmGenerate] = None):
         """Walk the 115 media folder and, in a write mode, act on the diff.
 
@@ -49,11 +54,11 @@ def create_router(services: Any) -> APIRouter:
             "manual", mode=mode, subpath=payload.subpath if payload else None,
         )
 
-    @router.get("/system/strm/orphans")
+    @router.get("/system/strm/orphans", response_model=StrmOrphanListResponse, response_model_exclude_unset=True)
     async def list_strm_orphans():
         return {"items": to_camel(services.db_strm_orphan_repo.fetch_all())}
 
-    @router.post("/system/strm/orphans/delete")
+    @router.post("/system/strm/orphans/delete", response_model=StrmOrphanDeleteResponse, response_model_exclude_unset=True)
     async def delete_strm_orphans(payload: StrmOrphanCleanup, request: Request):
         conn = services.db_conn.connection()
         config = deepcopy(services.config)
@@ -95,7 +100,7 @@ def create_router(services: Any) -> APIRouter:
                 if dirty:
                     services.api_jobs.asset_catalog.enqueue_scan(frozen["id"], "orphan_cleanup")
 
-    @router.post("/system/metadata/rebuild")
+    @router.post("/system/metadata/rebuild", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def rebuild_metadata(response: Response, payload: Optional[MetadataRebuild] = None):
         response.status_code = 202
         return services.api_jobs.enqueue_metadata_scrape(

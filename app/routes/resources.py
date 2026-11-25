@@ -4,6 +4,15 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from app.api_utils import redacted_http_error
+from app.contracts.api_console import (
+    AsyncJobAccepted,
+    ResourceBindResult,
+    ResourceCheckResponse,
+    ResourceDetailResponse,
+    ResourceMediaOption,
+    ResourcePage,
+    ResourceStats,
+)
 from app.pipeline_store import PipelineStore
 from app.resource_catalog import ResourceCatalog
 
@@ -41,7 +50,7 @@ def _unique_ids(values: List[str], maximum: int) -> List[str]:
 def create_router(services: Any) -> APIRouter:
     router = APIRouter(prefix="/api/v1/resources")
 
-    @router.get("")
+    @router.get("", response_model=ResourcePage, response_model_exclude_unset=True)
     async def resources(
         query: Optional[str] = None,
         cloudType: Optional[str] = None,
@@ -75,15 +84,15 @@ def create_router(services: Any) -> APIRouter:
             limit=limit,
         )
 
-    @router.get("/stats")
+    @router.get("/stats", response_model=ResourceStats, response_model_exclude_unset=True)
     async def stats():
         return await services.api_pipeline.resources.stats_async()
 
-    @router.get("/media-options")
+    @router.get("/media-options", response_model=list[ResourceMediaOption], response_model_exclude_unset=True)
     def media_options(query: Optional[str] = None):
         return ResourceCatalog(services.db_conn).media_options(query)
 
-    @router.post("/check")
+    @router.post("/check", response_model=ResourceCheckResponse, response_model_exclude_unset=True)
     async def check_links(payload: ResourceCheckCommand, response: Response):
         resource_ids = _unique_ids(payload.resourceIds, 50)
         rows = services.db_conn.execute(
@@ -114,7 +123,7 @@ def create_router(services: Any) -> APIRouter:
             "skippedTransferTypes": skipped_types,
         }
 
-    @router.post("/recheck-permanent")
+    @router.post("/recheck-permanent", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def recheck_permanent(payload: PermanentRecheckCommand, response: Response):
         resource_ids = _unique_ids(payload.resourceIds, 20)
         rows = services.db_conn.execute(
@@ -133,14 +142,14 @@ def create_router(services: Any) -> APIRouter:
             resource_ids, source="manual"
         )
 
-    @router.get("/{resource_id}")
+    @router.get("/{resource_id}", response_model=ResourceDetailResponse, response_model_exclude_unset=True)
     def detail(resource_id: str):
         try:
             return services.api_pipeline.resources.resource_detail(resource_id)
         except KeyError:
             raise HTTPException(404, "资源不存在") from None
 
-    @router.post("/{resource_id}/bind-media")
+    @router.post("/{resource_id}/bind-media", response_model=ResourceBindResult, response_model_exclude_unset=True)
     async def bind_media(resource_id: str, payload: ResourceBindMediaCommand):
         if payload.mediaKind not in {"movie", "tv"}:
             raise HTTPException(400, "媒体类型仅支持 movie 或 tv")

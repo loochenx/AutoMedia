@@ -20,11 +20,6 @@ export function AddSubscriptionPage() {
           onSelect: () => navigate("/subscriptions"),
         }]}
       />
-      <ol className="subscription-flow-steps" aria-label="添加订阅步骤">
-        <li className={!keyword ? "is-active" : undefined}>搜索</li>
-        <li className={keyword ? "is-active" : undefined}>选择内容</li>
-        <li>确认订阅</li>
-      </ol>
       <FilterBar
         search={{
           value: filters.q,

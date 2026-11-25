@@ -7,6 +7,18 @@ from fastapi import APIRouter, Body, HTTPException, Response
 from pydantic import BaseModel
 
 from app.api_utils import redacted_http_error, to_camel
+from app.contracts.api_console import (
+    DriveCapabilitiesResult,
+    DriveItem,
+    DriveMutationResult,
+    DriveTestResult,
+    DriveTransferTestResult,
+    Pan115FolderPage,
+    Pan115QrCookieResult,
+    Pan115QrStatus,
+    Pan115QrToken,
+    Pan115RiskItem,
+)
 from app.domain import is_115_share, transfer_label, transfer_type_for_url
 from app.repositories import DriveInUseError
 from app.services.pan115 import (
@@ -159,7 +171,7 @@ def create_router(services: Any) -> APIRouter:
         result["checkedAt"] = now
         return result
 
-    @router.get("/drives")
+    @router.get("/drives", response_model=list[DriveItem], response_model_exclude_unset=True)
     async def drives():
         result = []
         for drive in services.db_cloud_repo.fetch_all():
@@ -192,7 +204,7 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(400, "请使用扫码登录添加 115 云盘")
         raise HTTPException(400, "不支持的云盘类型")
 
-    @router.put("/drives/{drive_id}")
+    @router.put("/drives/{drive_id}", response_model=DriveMutationResult, response_model_exclude_unset=True)
     async def update_drive(drive_id: str, payload: DriveUpdate):
         drive = next((item for item in services.db_cloud_repo.fetch_all() if item["id"] == drive_id), None)
         if not drive: raise HTTPException(404, "云盘不存在")
@@ -224,7 +236,7 @@ def create_router(services: Any) -> APIRouter:
         await Pan115GuardRegistry.reset(drive_id)
         return {"status": "ok", "cookieConfigured": bool(configs.get("cookie")), "loginApp": configs.get("loginApp", "web")}
 
-    @router.delete("/drives/{drive_id}")
+    @router.delete("/drives/{drive_id}", response_model=DriveMutationResult, response_model_exclude_unset=True)
     async def delete_drive(drive_id: str):
         try:
             services.db_cloud_repo.delete(drive_id)
@@ -233,7 +245,7 @@ def create_router(services: Any) -> APIRouter:
         await Pan115GuardRegistry.reset(drive_id)
         return {"status": "ok"}
 
-    @router.post("/drives/{drive_id}/test")
+    @router.post("/drives/{drive_id}/test", response_model=DriveTestResult, response_model_exclude_unset=True)
     async def test_drive(drive_id: str):
         drive = find_drive(drive_id)
         if not drive: raise HTTPException(404, "云盘不存在")
@@ -262,7 +274,7 @@ def create_router(services: Any) -> APIRouter:
         # pan115 是唯一受支持的类型；走到这里的只会是遗留的脏数据。
         raise HTTPException(400, "不支持的云盘类型")
 
-    @router.post("/drives/{drive_id}/capabilities/check")
+    @router.post("/drives/{drive_id}/capabilities/check", response_model=DriveCapabilitiesResult, response_model_exclude_unset=True)
     async def check_capabilities(drive_id: str):
         drive = find_drive(drive_id)
         if not drive or drive.get("kind") != "pan115":
@@ -273,7 +285,7 @@ def create_router(services: Any) -> APIRouter:
         result = save_capability_probe(drive, result)
         return result
 
-    @router.post("/drives/{drive_id}/transfer-test")
+    @router.post("/drives/{drive_id}/transfer-test", response_model=DriveTransferTestResult, response_model_exclude_unset=True)
     async def transfer_test(drive_id: str, payload: TransferTestPayload):
         drive = find_drive(drive_id)
         if not drive or drive.get("kind") != "pan115":
@@ -368,13 +380,13 @@ def create_router(services: Any) -> APIRouter:
             "canResubmit": state in {"unknown", "duplicate"} and not (result.get("providerReceiveId") or result.get("provider_receive_id")),
         }
 
-    @router.get("/drives/115/risk-status")
+    @router.get("/drives/115/risk-status", response_model=list[Pan115RiskItem], response_model_exclude_unset=True)
     async def risk_status():
         stored = [to_camel(dict(row)) for row in services.db_conn.execute("SELECT * FROM pan115_runtime_state ORDER BY drive_id").fetchall()]
         live = {item["driveId"]: item for item in Pan115GuardRegistry.statuses()}
         return [live.get(item["driveId"], item) for item in stored]
 
-    @router.get("/drives/115/folders")
+    @router.get("/drives/115/folders", response_model=Pan115FolderPage, response_model_exclude_unset=True)
     async def folders(cid: str = "0", drive_id: Optional[str] = None):
         drives = [item for item in services.db_cloud_repo.fetch_all() if item["kind"] == "pan115"]
         default_drive = next((item for item in drives if item.get("is_default")), None)
@@ -389,7 +401,7 @@ def create_router(services: Any) -> APIRouter:
         result["driveName"] = drive["name"]
         return result
 
-    @router.get("/drives/115/qrcode/token")
+    @router.get("/drives/115/qrcode/token", response_model=Pan115QrToken, response_model_exclude_unset=True)
     async def qr_token(app: str = "web"):
         try:
             app = Pan115QRLogin.normalize_app(app)
@@ -400,7 +412,7 @@ def create_router(services: Any) -> APIRouter:
             logger.error("115 QR token request failed: %s", exc)
             raise HTTPException(500, "获取 115 扫码 Token 失败") from exc
 
-    @router.get("/drives/115/qrcode/status")
+    @router.get("/drives/115/qrcode/status", response_model=Pan115QrStatus, response_model_exclude_unset=True)
     async def qr_status(uid: str, time: int, sign: str, app: str = "web"):
         try:
             app = Pan115QRLogin.normalize_app(app)
@@ -435,7 +447,7 @@ def create_router(services: Any) -> APIRouter:
             logger.error("115 QR image request failed: %s", type(exc).__name__)
             raise HTTPException(502, "获取 115 二维码图片失败，请重新生成") from exc
 
-    @router.post("/drives/115/qrcode/cookie")
+    @router.post("/drives/115/qrcode/cookie", response_model=Pan115QrCookieResult, response_model_exclude_unset=True)
     async def qr_cookie(
         payload: Optional[QRCookieExchangePayload] = Body(default=None),
         uid: Optional[str] = None,
