@@ -114,7 +114,9 @@ class CloudDriveRepo:
                    WHERE drive_id=:drive AND state='prepared'
                    UNION ALL SELECT title,id FROM job_run
                    WHERE state NOT IN ('succeeded','failed','cancelled') AND json_valid(metadata_json)
-                     AND ((kind='strm_generate' AND json_extract(metadata_json,'$.inventoryContext.driveId')=:drive)
+                     AND ((kind IN ('strm_generate','temp_organize') AND (
+                            json_extract(metadata_json,'$.inventoryContext.driveId')=:drive OR
+                            json_extract(metadata_json,'$.executionDriveId')=:drive))
                        OR (kind IN ('strm_video_sizes','strm_video_size_maintain') AND EXISTS (
                            SELECT 1 FROM json_each(metadata_json,'$.credentials') WHERE key=:drive)))
                    LIMIT 1""", {"drive": id},

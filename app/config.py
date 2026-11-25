@@ -31,7 +31,7 @@ CLOUD_PATH_PICKER_RESET_VERSION = 1
 # address is not reachable from inside a bridge container on every NAS, and a
 # container IP changes on restart; the gateway is stable and always routes to
 # the published port.
-DEFAULT_PANSOU_ADDRESS = "http://172.17.0.1:805"
+DEFAULT_PANSOU_ADDRESS = f"http://{os.environ.get('MEDIAAUTO_BRIDGE_IP') or '172.17.0.1'}:805"
 
 
 # TMDB publishes the API under two hostnames.  api.themoviedb.org is the one

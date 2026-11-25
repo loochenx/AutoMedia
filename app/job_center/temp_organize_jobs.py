@@ -259,6 +259,7 @@ class TempOrganizeJobs:
         local_root = Path(str(getattr(config, "localMediaRoot", "") or ""))
         drive, client = self.dependencies.temp_drive()
         inventory_context = freeze_inventory_context(config, local_writes.root, drive_id=drive["id"])
+        self.dependencies.jobs.bind_inventory_drive(job["id"], drive["id"])
         root_id = await client.get_dir_id(root)
 
         # ---- 盘点 ----

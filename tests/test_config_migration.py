@@ -390,3 +390,20 @@ def test_v57_does_not_announce_the_whole_history_on_upgrade():
         "还没入库": None,
     }
     conn.close()
+
+def test_pansou_uses_deployment_bridge_only_when_address_is_unset(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    # Start a new process, as Compose does when it applies the environment.
+    subprocess.run([sys.executable, "-c", """
+import json
+from app.config import AppConfig, AppPaths
+assert AppConfig.load().pansouAPIAddress == "http://172.19.0.1:805"
+AppPaths.CONFIG.write_text("{}")
+assert AppConfig.load().pansouAPIAddress == "http://172.19.0.1:805"
+for saved in ("https://search.example.com", "", None):
+    AppPaths.CONFIG.write_text(json.dumps({"pansouAPIAddress": saved}))
+    assert AppConfig.load().pansouAPIAddress == saved
+"""], env={**os.environ, "MEDIAAUTO_DATA_DIR": str(tmp_path), "MEDIAAUTO_BRIDGE_IP": "172.19.0.1"}, check=True)

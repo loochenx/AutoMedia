@@ -34,7 +34,7 @@ def render(compose: Path, root: Path) -> dict:
 def effective_config(config: dict) -> dict:
     """An omitted variable and the service's built-in default have identical meaning."""
     defaults = {
-        "mediaauto": {"MEDIAAUTO_ADMIN_USERNAME": "automedia"},
+        "mediaauto": {"MEDIAAUTO_ADMIN_USERNAME": "automedia", "MEDIAAUTO_BRIDGE_IP": "172.17.0.1"},
         "drivemby-size-relay": {"DRIVEMBY_AGENT_LAN_IP": "192.168.0.4", "DRIVEMBY_AGENT_BRIDGE_IP": "172.17.0.1"},
         "update-controller": {
             "MEDIAAUTO_INSTALL_ROOT": "/vol1/1000/Docker/mediaauto",

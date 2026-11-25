@@ -1634,6 +1634,7 @@ def _generate_center(tmp_path, connection, tree):
         ),
         default_drive=lambda: ({"id": "drive-a"}, Drive()),
     )
+    CloudDriveRepo(connection).add({"id": "drive-a", "name": "115 fixture", "kind": "pan115"})
     return media_root, JobCenter(connection, pipeline_double(connection, pipeline), SimpleNamespace())
 
 
@@ -1738,6 +1739,63 @@ def _cleanup_center(
         pipeline_double(connection, _TempPipeline(connection, drive, temp_dir, media_root, rule)),
         SimpleNamespace(),
     )
+
+
+@pytest.mark.parametrize("operation", ["temp_organize", "strm_generate"])
+def test_selected_drive_is_protected_before_first_cloud_request(tmp_path, operation):
+    from app.repositories import DriveInUseError
+
+    conn = database(tmp_path)
+    other = sqlite3.connect(tmp_path / "jobs.sqlite")
+    other.row_factory = sqlite3.Row
+    drive = _TempDrive({})
+    center = _cleanup_center(conn, drive, media_root=tmp_path / "media")
+    center.pipeline.config.redirectBaseURL = "https://media.example.com"
+    repo = CloudDriveRepo(other)
+
+    async def stop_at_first_request(*args, **kwargs):
+        with pytest.raises(DriveInUseError, match=job_id):
+            repo.delete("drive-a")
+        raise RuntimeError("first cloud request reached")
+
+    try:
+        if operation == "temp_organize":
+            job_id = center.enqueue_temp_organize()["jobId"]
+            drive.get_dir_id = stop_at_first_request
+            execute = center._temp_organize
+        else:
+            job_id = center.enqueue_strm_generate(mode="apply")["jobId"]
+            drive.list = stop_at_first_request
+            execute = center._strm_generate
+        job = center.store.acquire_for_lane("system")
+        assert job["id"] == job_id
+        with pytest.raises(RuntimeError, match="first cloud request reached"):
+            asyncio.run(execute(job))
+        center.store.finish(job_id, "failed", "fixture")
+        repo.delete("drive-a")
+        with pytest.raises(ValueError, match="云盘已移除"):
+            center.store.retry(job_id)
+    finally:
+        other.close()
+        conn.close()
+
+
+def test_deleted_drive_cannot_be_bound_by_a_stale_worker_selection(tmp_path):
+    conn = database(tmp_path)
+    drive = _TempDrive({})
+    center = _cleanup_center(conn, drive, media_root=tmp_path / "media")
+    job_id = center.enqueue_temp_organize()["jobId"]
+    job = center.store.acquire_for_lane("system")
+    # The test pipeline still returns its cached client after account removal.
+    CloudDriveRepo(conn).delete("drive-a")
+    drive.get_dir_id = AsyncMock()
+    try:
+        with pytest.raises(ValueError, match="云盘已移除"):
+            asyncio.run(center._temp_organize(job))
+        drive.get_dir_id.assert_not_awaited()
+        assert "executionDriveId" not in json.loads(center.store.get(job_id)["metadata_json"])
+    finally:
+        conn.close()
 
 
 def _run_temp_organize(center, preview=False):

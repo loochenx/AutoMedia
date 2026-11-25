@@ -10,6 +10,11 @@ module = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(module)
 
 
+@pytest.fixture(autouse=True)
+def installer_imports(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "tools"))
+
+
 def configurations():
     def bind(source, target, readonly=False):
         return {'type': 'bind', 'source': source, 'target': target, 'read_only': readonly,
@@ -38,16 +43,26 @@ def configurations():
 
 def test_only_approved_topology_changes_are_accepted():
     live, candidate = configurations()
+    candidate["services"]["mediaauto"]["environment"].update(
+        MEDIAAUTO_ADMIN_USERNAME="automedia", MEDIAAUTO_BRIDGE_IP="172.17.0.1",
+    )
+    candidate["services"]["drivemby-size-relay"]["environment"] = {
+        "DRIVEMBY_AGENT_LAN_IP": "192.168.0.4", "DRIVEMBY_AGENT_BRIDGE_IP": "172.17.0.1",
+    }
     module.validate_change(live, candidate)
     assert len(live['services']) == 4
 
 
-@pytest.mark.parametrize('unrelated', ['main_env', 'agent_network', 'volume', 'socket', 'status_writable', 'broad_group', 'privileged', 'controller_mount', 'extra_service'])
+@pytest.mark.parametrize('unrelated', ['main_env', 'custom_bridge', 'relay_lan', 'agent_network', 'volume', 'socket', 'status_writable', 'broad_group', 'privileged', 'controller_mount', 'extra_service'])
 def test_unrelated_or_privileged_changes_are_rejected(unrelated):
     live, candidate = configurations()
     services = candidate['services']
     if unrelated == 'main_env':
         services['mediaauto']['environment']['MEDIAAUTO_ADMIN_PASSWORD'] = 'changed'
+    elif unrelated == 'custom_bridge':
+        services['mediaauto']['environment']['MEDIAAUTO_BRIDGE_IP'] = '172.19.0.1'
+    elif unrelated == 'relay_lan':
+        services['drivemby-size-relay']['environment'] = {'DRIVEMBY_AGENT_LAN_IP': '192.168.3.4'}
     elif unrelated == 'agent_network':
         services['drivemby-agent']['network_mode'] = 'host'
     elif unrelated == 'volume':

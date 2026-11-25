@@ -192,6 +192,7 @@ class StrmJobs:
         )
         validate_inventory_context(expected_context, config, self.dependencies.local_writes.root,
                                    drive_id=drive["id"])
+        self.dependencies.jobs.bind_inventory_drive(job["id"], drive["id"])
         target_root = "/" + target_dir.strip("/")
         walk_root = f"{target_root}/{scope}" if scope else target_root
         self.dependencies.jobs.progress(job["id"], "strm", f"正在遍历 {walk_root}", 0, 1)

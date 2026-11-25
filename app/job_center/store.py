@@ -16,6 +16,7 @@ from .constants import (
     MODULES,
     PIPELINE_VISIBLE_SQL,
     TERMINAL_STATES,
+    _CancelledAtCheckpoint,
     _json,
     _safe,
 )
@@ -51,10 +52,30 @@ class JobStore:
         if kind in {"strm_video_sizes", "strm_video_size_maintain"}:
             for drive_id in metadata.get("credentials", {}):
                 require_drive_for_binding(self.conn, drive_id)
-        elif kind == "strm_generate":
+        elif kind in {"strm_generate", "temp_organize"}:
             drive_id = (metadata.get("inventoryContext") or {}).get("driveId")
+            bound_drive = metadata.get("executionDriveId")
             if drive_id:
                 require_drive_for_binding(self.conn, drive_id)
+            if bound_drive and bound_drive != drive_id:
+                require_drive_for_binding(self.conn, bound_drive)
+
+    def bind_inventory_drive(self, job_id: str, drive_id: str) -> None:
+        # Selection may have preceded a concurrent delete. Take the same write
+        # lock as deletion before recording which account the worker will use.
+        with self.conn:
+            require_drive_for_binding(self.conn, drive_id)
+            updated = self.conn.execute(
+                """UPDATE job_run SET metadata_json=json_set(metadata_json,'$.executionDriveId',?)
+                   WHERE id=? AND state IN ('queued','running') AND cancel_requested=0
+                     AND (json_extract(metadata_json,'$.executionDriveId') IS NULL
+                          OR json_extract(metadata_json,'$.executionDriveId')=?)""",
+                (drive_id, job_id, drive_id),
+            )
+            if not updated.rowcount:
+                if self.cancelled(job_id):
+                    raise _CancelledAtCheckpoint()
+                raise ValueError("作业已停止或绑定的云盘已变化，请重新创建作业")
 
     def enqueue(
         self,
