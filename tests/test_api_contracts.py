@@ -121,3 +121,71 @@ def test_generated_client_is_checked_by_the_shared_gate():
     assert "--check" in package["scripts"]["contracts:check"]
     assert "--default-non-nullable false" in package["scripts"]["contracts:generate"]
     assert Path(ROOT / "WebFrontend/src/generated/api.ts").is_file()
+
+
+def test_nonempty_filesystem_library_options_response():
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routes import library
+
+    option = {"library_id": "asset:root:剧集", "library_name": "剧集", "item_count": 2}
+    app = FastAPI()
+    app.include_router(library.create_router(SimpleNamespace(
+        library=lambda: SimpleNamespace(library_options=lambda: [option]))))
+    response = TestClient(app).get("/library/options")
+    assert response.status_code == 200
+    assert response.json() == [{"libraryId": "asset:root:剧集", "libraryName": "剧集", "itemCount": 2}]
+
+
+def test_task_candidates_preserve_legacy_and_structured_sources(tmp_path):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.db import SubscriptionRepo
+    from app.pipeline_store import PipelineStore
+    from app.routes import tasks
+    from test_pipeline import database, subscription
+
+    conn = database(tmp_path)
+    try:
+        sub = subscription()
+        SubscriptionRepo(conn).add(sub)
+        store = PipelineStore(conn)
+        task, _ = store.create_task(sub, 1, 3)
+        structured = {"provider": "telegram", "name": "频道", "trustScore": 50,
+                      "accessCodeConfigured": False, "accessCodeState": "missing",
+                      "accessCodeReviewRequired": False, "transferType": "share", "transferLabel": "分享"}
+        store.replace_candidates(task["id"], [
+            {"title": "旧来源", "url": "https://115.com/s/legacy", "source": "盘搜"},
+            {"title": "新来源", "url": "https://115.com/s/new", "sources": [structured]},
+        ])
+        app = FastAPI()
+        app.include_router(tasks.create_router(SimpleNamespace(api_pipeline=SimpleNamespace(store=store))))
+        response = TestClient(app).get(f"/tasks/{task['id']}/candidates")
+        assert response.status_code == 200
+        assert {item["title"]: item["sources"] for item in response.json()} == {
+            "旧来源": ["盘搜"], "新来源": [structured]}
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("result", [
+    {"groupId": "group", "status": "needs_identification"},
+    {"jobId": "job", "state": "queued"},
+])
+def test_group_retry_preserves_both_accepted_responses(result):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routes import temp_import
+
+    retry = AsyncMock(return_value=result)
+    app = FastAPI()
+    app.include_router(temp_import.create_router(SimpleNamespace(
+        api_jobs=SimpleNamespace(temp_import_run=SimpleNamespace(retry=retry)))))
+    response = TestClient(app).post("/temp-import/runs/run/groups/group/retry")
+    assert response.status_code == 202
+    assert response.json() == result
+    retry.assert_awaited_once_with("run", "group")

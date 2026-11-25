@@ -115,6 +115,7 @@ export function ResourceDetailPage() {
           {transferType === "share" && <div className="share-code"><span>访问码</span><strong>{resource.accessCode || "无"}</strong></div>}
           <div className="share-actions"><button disabled={action.busy} onClick={copyCurrent}><Copy size={16} />复制完整链接</button>{external && <a className="button-link" href={external} target="_blank" rel="noreferrer"><ExternalLink size={16} />打开链接</a>}</div>
         </section>
+        <ActionNotice feedback={action.feedback} />
         <Tabs
           label="资源详情"
           className="tabs resource-detail-tabs"
@@ -126,52 +127,52 @@ export function ResourceDetailPage() {
             { key: "classification", label: "媒体归类" },
             { key: "history", label: "验证记录" },
           ]}
-        />
-        <ActionNotice feedback={action.feedback} />
-        {activeTab === "info" && <ResourceInfo resource={resource} busy={action.busy} onCheck={() => run(false)} onPermanentCheck={() => run(true)} />}
-        {activeTab === "sources" && <ResourceSources origins={resource.origins} busy={action.busy} onCopy={url => void action.run(() => copyText(url), "已复制")} />}
-        {activeTab === "classification" && (
-          <ClassificationPanel
-            resource={resource}
-            busy={action.busy}
-            editing={editingClassification}
-            setEditing={setEditingClassification}
-            mediaOptions={mediaOptions.data || []}
-            mediaId={mediaId}
-            setMediaId={setMediaId}
-            season={season}
-            setSeason={setSeason}
-            episodes={episodes}
-            setEpisodes={setEpisodes}
-            coverageKind={coverageKind}
-            setCoverageKind={setCoverageKind}
-            onBind={bindMedia}
-          />
-        )}
-        {activeTab === "history" && (
-          <section className="resource-tab-panel">
-            {!events.length ? (
-              <Empty>暂无验证记录</Empty>
-            ) : (
-              <ol className="timeline">
-                {events.map((event) => (
-                  <li key={String(event.id)}>
-                    <strong>{validationResultLabels[String(event.resultCode)] || "状态更新"}</strong>
-                    {event.detail && <p>{String(event.detail)}</p>}
-                    {event.accessCode && <p>访问码 {String(event.accessCode)}</p>}
-                    {safeExternalUrl(String(event.shareUrl || "")) && (
-                      <p className="break-all">
-                        <a href={safeExternalUrl(String(event.shareUrl))!} target="_blank" rel="noreferrer">{String(event.shareUrl)}</a>
-                      </p>
-                    )}
-                    <time>{dateTimeLabel(String(event.createdAt))}</time>
-                  </li>
-                ))}
-              </ol>
-            )}
-            {!showAllEvents && resource.validationEvents.length > 10 && <button className="quiet" onClick={() => setShowAllEvents(true)}>查看全部</button>}
-          </section>
-        )}
+        >
+          {activeTab === "info" && <ResourceInfo resource={resource} busy={action.busy} onCheck={() => run(false)} onPermanentCheck={() => run(true)} />}
+          {activeTab === "sources" && <ResourceSources origins={resource.origins} busy={action.busy} onCopy={url => void action.run(() => copyText(url), "已复制")} />}
+          {activeTab === "classification" && (
+            <ClassificationPanel
+              resource={resource}
+              busy={action.busy}
+              editing={editingClassification}
+              setEditing={setEditingClassification}
+              mediaOptions={mediaOptions.data || []}
+              mediaId={mediaId}
+              setMediaId={setMediaId}
+              season={season}
+              setSeason={setSeason}
+              episodes={episodes}
+              setEpisodes={setEpisodes}
+              coverageKind={coverageKind}
+              setCoverageKind={setCoverageKind}
+              onBind={bindMedia}
+            />
+          )}
+          {activeTab === "history" && (
+            <section className="resource-tab-panel">
+              {!events.length ? (
+                <Empty>暂无验证记录</Empty>
+              ) : (
+                <ol className="timeline">
+                  {events.map((event) => (
+                    <li key={String(event.id)}>
+                      <strong>{validationResultLabels[String(event.resultCode)] || "状态更新"}</strong>
+                      {event.detail && <p>{String(event.detail)}</p>}
+                      {event.accessCode && <p>访问码 {String(event.accessCode)}</p>}
+                      {safeExternalUrl(String(event.shareUrl || "")) && (
+                        <p className="break-all">
+                          <a href={safeExternalUrl(String(event.shareUrl))!} target="_blank" rel="noreferrer">{String(event.shareUrl)}</a>
+                        </p>
+                      )}
+                      <time>{dateTimeLabel(String(event.createdAt))}</time>
+                    </li>
+                  ))}
+                </ol>
+              )}
+              {!showAllEvents && resource.validationEvents.length > 10 && <button className="quiet" onClick={() => setShowAllEvents(true)}>查看全部</button>}
+            </section>
+          )}
+        </Tabs>
       </div>
     </>
   );

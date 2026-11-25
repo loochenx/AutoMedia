@@ -766,20 +766,42 @@ export function Tabs<T extends string>({
   items,
   onChange,
   className = "tabs",
+  children,
 }: {
   label: string;
   value: T;
   items: Array<{ key: T; label: ReactNode; disabled?: boolean }>;
   onChange: (key: T) => void;
   className?: string;
+  children: ReactNode;
 }) {
-  return (
-    <div className={className} role="tablist" aria-label={label}>
+  const id = useId();
+  const list = useRef<HTMLDivElement>(null);
+  return <>
+    <div ref={list} className={className} role="tablist" aria-label={label}>
       {items.map((item) => (
         <button
           key={item.key}
           type="button"
           role="tab"
+          id={`${id}-tab-${item.key}`}
+          aria-controls={`${id}-panel-${item.key}`}
+          tabIndex={item.key === value ? 0 : -1}
+          onKeyDown={(event) => {
+            const buttons = Array.from(list.current!.querySelectorAll<HTMLButtonElement>("button:enabled"));
+            const index = buttons.indexOf(event.currentTarget);
+            let next: number;
+            switch (event.key) {
+              case "ArrowRight": next = (index + 1) % buttons.length; break;
+              case "ArrowLeft": next = (index + buttons.length - 1) % buttons.length; break;
+              case "Home": next = 0; break;
+              case "End": next = buttons.length - 1; break;
+              default: return;
+            }
+            event.preventDefault();
+            buttons[next].focus();
+            buttons[next].click();
+          }}
           aria-selected={item.key === value}
           className={item.key === value ? "active" : undefined}
           disabled={item.disabled}
@@ -789,7 +811,13 @@ export function Tabs<T extends string>({
         </button>
       ))}
     </div>
-  );
+    {items.map(item => (
+      <div key={item.key} role="tabpanel" id={`${id}-panel-${item.key}`}
+        aria-labelledby={`${id}-tab-${item.key}`} hidden={item.key !== value} tabIndex={0}>
+        {item.key === value && children}
+      </div>
+    ))}
+  </>;
 }
 
 export function OffsetPager({

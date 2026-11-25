@@ -5421,14 +5421,9 @@
           "libraryName": {
             "title": "Libraryname",
             "type": "string"
-          },
-          "serverId": {
-            "title": "Serverid",
-            "type": "string"
           }
         },
         "required": [
-          "serverId",
           "libraryId",
           "libraryName",
           "itemCount"
@@ -11852,7 +11847,14 @@
           },
           "sources": {
             "items": {
-              "$ref": "#/components/schemas/TaskCandidateSource"
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/TaskCandidateSource"
+                },
+                {
+                  "type": "string"
+                }
+              ]
             },
             "title": "Sources",
             "type": "array"
@@ -14013,6 +14015,25 @@
           "items"
         ],
         "title": "TempImportGroupPage",
+        "type": "object"
+      },
+      "TempImportGroupRetryResult": {
+        "additionalProperties": true,
+        "properties": {
+          "groupId": {
+            "title": "Groupid",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "groupId",
+          "status"
+        ],
+        "title": "TempImportGroupRetryResult",
         "type": "object"
       },
       "TempImportRunView": {
@@ -22040,7 +22061,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AsyncJobAccepted"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/TempImportGroupRetryResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AsyncJobAccepted"
+                    }
+                  ],
+                  "title": "Response Retry Group Api V1 Temp Import Runs  Run Id  Groups  Group Id  Retry Post"
                 }
               }
             },

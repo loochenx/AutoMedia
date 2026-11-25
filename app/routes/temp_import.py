@@ -9,6 +9,7 @@ from app.contracts.api_console import (
     TempImportGroupDetail,
     TempImportGroupImportResult,
     TempImportGroupPage,
+    TempImportGroupRetryResult,
     TempImportRunView,
     TempImportSourcesResponse,
 )
@@ -102,7 +103,7 @@ def create_router(services: Any) -> APIRouter:
         except ValueError as exc:
             raise redacted_http_error(409, exc) from None
 
-    @router.post("/temp-import/runs/{run_id}/groups/{group_id}/retry", status_code=202, response_model=AsyncJobAccepted, response_model_exclude_unset=True)
+    @router.post("/temp-import/runs/{run_id}/groups/{group_id}/retry", status_code=202, response_model=TempImportGroupRetryResult | AsyncJobAccepted, response_model_exclude_unset=True)
     async def retry_group(run_id: str, group_id: str):
         try:
             return await services.api_jobs.temp_import_run.retry(run_id, group_id)

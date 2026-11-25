@@ -4021,8 +4021,6 @@ export interface components {
             libraryId: string;
             /** Libraryname */
             libraryName: string;
-            /** Serverid */
-            serverId: string;
         } & {
             [key: string]: unknown;
         };
@@ -5877,7 +5875,7 @@ export interface components {
             /** Sourcecount */
             sourceCount: number;
             /** Sources */
-            sources: components["schemas"]["TaskCandidateSource"][];
+            sources: (components["schemas"]["TaskCandidateSource"] | string)[];
             /** Structuredkind */
             structuredKind?: string | null;
             /** Taskid */
@@ -6411,6 +6409,15 @@ export interface components {
             offset: number;
             /** Total */
             total: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TempImportGroupRetryResult */
+        TempImportGroupRetryResult: {
+            /** Groupid */
+            groupId: string;
+            /** Status */
+            status: string;
         } & {
             [key: string]: unknown;
         };
@@ -11571,7 +11578,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AsyncJobAccepted"];
+                    "application/json": components["schemas"]["TempImportGroupRetryResult"] | components["schemas"]["AsyncJobAccepted"];
                 };
             };
             /** @description Validation Error */

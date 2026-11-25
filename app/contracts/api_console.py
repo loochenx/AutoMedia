@@ -616,7 +616,6 @@ class LibraryPage(TransportModel):
 
 
 class LibraryOptionItem(TransportModel):
-    serverId: str
     libraryId: str
     libraryName: str
     itemCount: int
@@ -926,7 +925,7 @@ class TaskCandidateItem(TransportModel):
     resourceId: str | None = None
     originId: str | None = None
     shareHash: str | None = None
-    sources: list[TaskCandidateSource]
+    sources: list[TaskCandidateSource | str]
     matchReasons: list[str]
     autoExcluded: bool
     sourceCount: int
@@ -1140,6 +1139,11 @@ class TempImportGroupImportResult(TransportModel):
     jobId: str | None = None
     state: str | None = None
     deduplicated: bool | None = None
+
+
+class TempImportGroupRetryResult(TransportModel):
+    groupId: str
+    status: str
 
 
 class TempImportSourcesResponse(TransportModel):
