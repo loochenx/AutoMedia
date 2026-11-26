@@ -695,3 +695,40 @@ def test_finished_request_history_survives_a_new_run_without_exposing_private_st
     assert history[-1]['run']['id'] == str(owner.status.run.id)
     assert set(history[-1]) == {'run', 'operation'}
     assert history[-1]['run']['steps'] == []
+
+
+def test_channel_switch_forgets_old_target_persists_and_keeps_pansou(prepared):
+    owner, docker, module = prepared
+    owner.status.components = automation_components(module)
+    owner.state['suiteAutomatic'] = True
+    owner.state['catalogSnapshot'] = {'error': 'old'}
+    owner.status.checkedAt = module.now()
+    req = request('policy', list(module.SUITE), automatic=False).model_copy(update={'channel': 'beta'})
+    owner.execute(req)
+    assert owner.status.run.phase == 'succeeded'
+    assert not owner.suite_automatic and owner.status.automatic
+    assert owner.status.checkedAt is None and 'catalogSnapshot' not in owner.state
+    assert all(not c.canUpdate and not c.latestVersion for c in owner.status.components if c.id in module.SUITE)
+    restarted = module.Controller(owner.root, owner.work, owner.media, docker=docker)
+    restarted.heartbeat()
+    assert SystemUpdates(owner.channel).status().releaseChannel == 'beta'
+    restarted.execute(request('policy', list(module.SUITE), automatic=True))
+    assert restarted.status.run.phase == 'failed' and not restarted.suite_automatic
+    assert docker.calls == []
+
+
+def test_package_cutover_discards_obsolete_discovery_without_contacting_registry(prepared):
+    owner, docker, module = prepared
+    owner.status.components = automation_components(module)
+    owner.status.checkedAt = module.now()
+    owner.state['catalogSnapshot'] = {'catalog': {
+        'schema': 1, 'protocol': 2, 'revision': '1' * 40,
+        'images': {role: 'ghcr.io/retired/package@' + image(i)
+                   for i, role in enumerate(('normal', 'hold', 'relay', 'updater'), 1)},
+    }}
+    owner.persist()
+    restarted = module.Controller(owner.root, owner.work, owner.media, docker=docker)
+    assert restarted.catalog is None and restarted.status.checkedAt is None
+    assert all(not item.canUpdate and not item.updateAvailable
+               for item in restarted.status.components if item.id in module.SUITE)
+    assert docker.calls == []

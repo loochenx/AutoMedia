@@ -28,7 +28,7 @@ from app.update_channel import read_channel_file
 from app.version import image_version, official_image_version
 from nas_release import Release, ReleaseBusy, prepare, validate_image_role
 from release_bundle import unpack
-from release_catalog import Catalog, SUITE, ROLE_SERVICE, load_catalog, freeze_images
+from release_catalog import Catalog, SUITE, ROLE_SERVICE, catalog_source, load_catalog, freeze_images
 from agent_group import AGENT_NAME, RELAY_NAME, AgentGroup
 from update_feedback import MESSAGES, failure_code, failure_for
 
@@ -157,12 +157,28 @@ class Controller:
         if snapshot:
             self.catalog_error = snapshot.get('error')
             if snapshot.get('catalog'):
-                self.catalog = Catalog.parse(json.dumps(snapshot['catalog']).encode())
+                try:
+                    self.catalog = Catalog.parse(json.dumps(snapshot['catalog']).encode())
+                except ValueError as error:
+                    if str(error) != 'catalog_image_not_allowed' or self.state.get('transaction'):
+                        raise
+                    # This is cached discovery from before a package cutover.
+                    self.state.pop('catalogSnapshot', None)
+                    self.status.checkedAt = None
+                    self.status.targetVersion = None
+                    for item in self.status.components:
+                        if item.id in SUITE:
+                            item.canUpdate = item.updateAvailable = False
+                            item.latestVersion = None
         self.last_recovery = False
 
     @property
+    def release_channel(self):
+        return self.state.get('releaseChannel', 'stable')
+
+    @property
     def suite_automatic(self):
-        return self.state.get('suiteAutomatic') is True
+        return self.release_channel == 'stable' and self.state.get('suiteAutomatic') is True
 
     def automatic_for(self, service):
         return self.suite_automatic if service in SUITE else service == 'pansou' and self.status.automatic
@@ -227,8 +243,9 @@ class Controller:
             if self.passive.is_set():
                 return
             envelope = UpdateEnvelope(heartbeatAt=now(), status=self.status)
-            policy = UpdatePolicyMetadata(heartbeatAt=envelope.heartbeatAt, suiteAutomatic=self.suite_automatic)
-            atomic_json(self.channel / 'status/automatic-policy.json', policy.model_dump(mode='json'), mode=0o644)
+            policy = UpdatePolicyMetadata(heartbeatAt=envelope.heartbeatAt, suiteAutomatic=self.suite_automatic,
+                                          releaseChannel=None if os.environ.get('MEDIAAUTO_RELEASE_CATALOG') else self.release_channel)
+            atomic_json(self.channel / 'status/automatic-policy.json', policy.model_dump(mode='json', exclude_none=True), mode=0o644)
             atomic_json(self.channel / "status/current.json", envelope.model_dump(mode="json"), mode=0o644)
 
     def phase(self, phase, message, *, stage=None):
@@ -263,7 +280,7 @@ class Controller:
             if cached_unavailable:
                 raise ValueError('catalog_previously_unavailable')
             if pull or catalog is None:
-                catalog = load_catalog(self.docker, pull=pull)
+                catalog = load_catalog(self.docker, pull=pull, channel=self.release_channel)
             # A cached catalog is usable only while its entire image set remains
             # available. Registry access still belongs to the Docker daemon.
             freeze_images(self.docker, catalog, pull=pull)
@@ -305,6 +322,18 @@ class Controller:
                         if role == 'normal':
                             target_version = item.latestVersion
                         matches = latest["Id"] == image
+                        installed_version = image_version(metadata)
+                        candidate = image_version(latest)
+                        beta_source = catalog_source(self.release_channel).split(':')[-1].startswith('release-beta')
+                        if beta_source != bool(candidate and '-beta.' in candidate):
+                            item.reason = '套件版本与更新通道不符'
+
+                        if installed_version and candidate:
+                            installed_base = tuple(map(int, installed_version[1:].split('-')[0].split('.')))
+                            candidate_base = tuple(map(int, candidate[1:].split('-')[0].split('.')))
+                            if candidate_base < installed_base:
+                                item.reason = '所选通道版本较低，请等待新版'
+
                     except (OSError, subprocess.SubprocessError, KeyError):
                         matches = False
                         item.reason = '候选镜像未就绪，请检查更新'
@@ -349,6 +378,7 @@ class Controller:
                     pass
             if pull:
                 self.status.checkedAt = now()
+                self.state['lastRegistryCheckAt'] = self.status.checkedAt.isoformat()
             self.persist()
 
     def wait_idle(self):
@@ -598,6 +628,23 @@ class Controller:
                             len(request.services) != len(SUITE) or set(request.services) != set(SUITE))):
                         raise ValueError("invalid_update_policy")
                     if request.services:
+                        if request.channel is not None:
+                            if os.environ.get('MEDIAAUTO_RELEASE_CATALOG'):
+                                raise ValueError('release_catalog_is_pinned')
+                            if request.channel != self.release_channel:
+                                self.state['releaseChannel'] = request.channel
+                                self.state.pop('catalogSnapshot', None)
+                                self.catalog = self.catalog_error = None
+                                if self.status.checkedAt:
+                                    self.state['lastRegistryCheckAt'] = self.status.checkedAt.isoformat()
+                                self.status.checkedAt = self.status.targetVersion = None
+                                for item in self.status.components:
+                                    if item.id in SUITE:
+                                        item.updateAvailable = item.canUpdate = False
+                                        item.latestVersion = None
+                                        item.reason = '请检查所选通道的更新'
+                        if self.release_channel == 'beta' and request.automatic:
+                            raise ValueError('beta_requires_manual_update')
                         self.state['suiteAutomatic'] = request.automatic
                     else:
                         self.status.automatic = request.automatic
@@ -738,6 +785,8 @@ class Controller:
                         self.stop.wait(2)
                         continue
                     checked = self.status.checkedAt
+                    if checked is None and self.state.get('lastRegistryCheckAt'):
+                        checked = datetime.fromisoformat(self.state['lastRegistryCheckAt'])
                     retry = datetime.fromisoformat(self.state.get("retryAt", "1970-01-01T00:00:00+00:00"))
                     if now() >= retry and (checked is None or now() - checked >= timedelta(hours=24)):
                         self.daily_check()

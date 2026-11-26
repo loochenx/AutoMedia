@@ -193,7 +193,7 @@ it("展示正式版本号，不展示旧提交哈希或镜像摘要", async () =
   const commit = "a".repeat(40);
   const digest = "sha256:" + "b".repeat(64);
   mount({ ...base, suiteVersion: "v4.0.1", targetVersion: "v4.0.2", components: [
-    { ...base.components[0], id: "mediaauto", name: "AutoMedia", currentVersion: "v4.0.1", latestVersion: "v4.0.2", source: "ghcr.io/loochenx/mediaauto@" + digest },
+    { ...base.components[0], id: "mediaauto", name: "AutoMedia", currentVersion: "v4.0.1", latestVersion: "v4.0.2", source: "ghcr.io/loochenx/automedia@" + digest },
     { ...base.components[0], id: "pansou", currentVersion: commit, latestVersion: digest },
   ] });
   expect(await screen.findAllByText("v4.0.1 → v4.0.2")).toHaveLength(1);

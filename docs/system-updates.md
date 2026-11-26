@@ -6,7 +6,7 @@
 
 | 组件 | 镜像来源 | 更新方式 |
 | --- | --- | --- |
-| AutoMedia | 私有 `ghcr.io/loochenx/mediaauto` | 与中继、控制器组成套件，一键更新或按独立开关自动更新 |
+| AutoMedia | 私有 `ghcr.io/loochenx/automedia` | 与中继、控制器组成套件，一键更新或按独立开关自动更新 |
 | PanSou | 官方 `ghcr.io/fish2018/pansou-web:latest` | 默认每天检查并自动更新，也可一键更新 |
 | Agent | 官方 `registry.cn-hangzhou.aliyuncs.com/inch-studio/drivemby-agent:latest` | 使用 Agent 自带的手动及自动更新，不参与 AutoMedia 一键更新 |
 | 大小中继 | 同仓库 `relay-<提交>` | 自建套件统一更新 |
@@ -19,6 +19,35 @@ Agent 官方页面负责自身更新。播放入口透传其手动更新请求�
 系统更新页的“自动更新”分别设置自建套件和 PanSou。自建套件默认关闭，已有安装不会自动开启；PanSou 保留原有设置。开启自建套件后，每日检查发现更新时，只有三个组件的候选镜像全部可用才提交整套更新，沿用同提交摘要冻结、等待空闲、备份、验收和恢复流程。修改开关只保存策略，不立即重启服务。套件暂不可用时，仍可独立自动更新可用的 PanSou。
 
 `pull_policy: always` 在主动调用 Compose 时检查镜像；PanSou 的定时镜像检查由控制器负责，Agent 使用自身更新。没有引入 Watchtower 或 Autoheal。
+
+## 正式版与 Beta
+
+在「管理 → 系统更新 → 自建套件更新通道」选择正式版或 Beta。默认正式版读取私有包 `ghcr.io/loochenx/automedia:release-latest`，由现有 GitHub 发布工作流验收后发布。Beta 读取同一私有包的 `release-beta`，版本显示为 `v主.次.补丁-beta.提交前12位`。切换会清除先前候选并关闭套件自动安装；点击「检查更新」查看新候选，「一键更新」执行安装。Beta 只接受手动安装。切回正式版时，版本号较低的套件会等待新版。PanSou 和 Agent 沿用独立的更新策略。
+
+### 本地发布 Beta
+
+指定一台一次性 Linux/amd64 虚拟机作为唯一发布机。需要 Git、项目锁定的 Python/Node 和 Chromium/WebKit、systemd、sudo、Docker Engine、Compose 和 Buildx。验收会重启虚拟机的 Docker 守护进程；使用没有业务容器及生产数据挂载的虚拟机。构建和验收使用本机算力。
+
+1. 用发布账户登录 GHCR。Token (classic) 需要 `write:packages` 和新包的写权限。NAS 和验收容器各使用具备新包读取权限的独立只读 Docker 配置。将包保持私有，正式版工作流所属仓库需要该包的 Actions 写权限。
+2. 在干净的测试分支提交上运行 `make setup`、`make browsers`，再执行 `tools/publish_beta.sh /绝对路径/只读凭据/config.json`。发布端凭据由本机 Docker 客户端读取。只读配置必须能在 Linux 容器内独立使用。
+3. 脚本运行本地检查和浏览器回归，从 Git 提交归档构建四个角色的镜像，验证版本、摘要和目录。随后在一次性 VM 内运行进程中止、Docker 重启、交接和恢复验收，成功后才推进 `release-beta`。失败保留按提交标记的候选供重试。推送测试分支和运行这个脚本无需创建 PR 或触发 Actions。
+
+### 首次切换镜像仓库
+
+旧控制器只认识安装时的包地址，需要先在 NAS 上引入新控制器。等新的正式套件已发布、新包只读拉取成功后，选定该次已验收发布的完整 Git SHA。在「系统更新」确认没有排队、执行或恢复中的批次；保留现有 Compose、工作目录和镜像。对于使用本文标准 `mediaauto-updater:current` 本地别名的 v2 安装，在 NAS 项目目录按以下步骤更新控制器。使用固定远端镜像的安装，先将 Compose 中的控制器镜像设为该已验收新镜像。若曾手工设置 `MEDIAAUTO_RELEASE_CATALOG`，移除固定值后才可使用网页通道选择。
+
+```bash
+: "${suite_revision:?请先设置已验收正式版的完整提交 SHA}"
+registry_config=/vol1/1000/Docker/mediaauto-updates/registry
+image="ghcr.io/loochenx/automedia:updater-${suite_revision}"
+docker --config "$registry_config" pull "$image" &&
+  test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$suite_revision" &&
+  test "$(docker image inspect --format '{{index .Config.Labels "io.mediaauto.role"}}' "$image")" = updater &&
+  docker tag "$image" mediaauto-updater:current &&
+  docker compose up -d --no-deps --pull never --force-recreate update-controller
+```
+
+待控制器健康后，从原网页检查并手动更新正式套件；主服务升级后显示通道选择。历史恢复中的安装须先用原批次完成恢复。协议 v1 安装使用本文的协议 v2 引导流程。
 
 ## 权限及通信
 
@@ -106,7 +135,7 @@ HTTP 状态投影与 v1/v2 文件协议分开。`current.json` 保持原格式�
 
 AutoMedia、大小中继和更新控制器按同一提交组成发布套件。选择其中一个组件会补齐整套更新；PanSou 保留独立的官方镜像自动更新策略。页面显示四个受管组件、自建套件当前及目标版本、交接进度和分项结果。Agent 在自身页面更新，不作为可选更新目标；旧批次中的 Agent 历史仍可显示。仅有可用的新版本时启用一键更新。
 
-同一私有 GHCR 仓库增加 `relay-<提交>`、`updater-<提交>` 和 `release-<提交>`，保留正常及暂停镜像。发布目录冻结四个不可变摘要与协议要求，最后更新 `release-latest`；主服务 `latest` 保留旧执行器兼容。NAS 直接拉取已发布镜像，不在升级时构建。发布流程在一次性 GitHub runner 上执行真实 Docker 的进程终止、Docker 重启、恢复和无更新验收；不重启 NAS Docker 服务。
+同一私有 GHCR 仓库增加 `relay-<提交>`、`updater-<提交>` 和 `release-<提交>`，保留正常及暂停镜像。发布目录冻结四个不可变摘要与协议要求，最后更新 `release-latest`；主服务 `latest` 指向当前正式版镜像。NAS 直接拉取已发布镜像，不在升级时构建。发布流程在一次性 GitHub runner 上执行真实 Docker 的进程终止、Docker 重启、恢复和无更新验收；不重启 NAS Docker 服务。
 
 自建更新由当前已验证控制器派生一个临时执行器，沿用只读根文件系统、UID/GID、Docker 组、资源上限及原有四项挂载。原控制器准备好交接后只等待，不再写入公共状态。执行器持有发布锁，依次验证并更新主服务、中继、控制器。新实例以批次令牌、实际容器 ID、镜像摘要和启动时间确认就绪及取得所有者锁；不能用旧实例的共享心跳代替。提交后新控制器接续官方更新和清理。执行器工作期间可随 Docker 重启恢复，完成后取消重启策略并删除；常驻服务仍为五个。
 
@@ -117,9 +146,9 @@ AutoMedia、大小中继和更新控制器按同一提交组成发布套件。�
 在 NAS 设置 `suite_revision` 为已通过发布验收、且已部署到主服务的完整 40 位提交后，首次引导可执行以下命令。Docker 组 GID 必须与现有控制器一致（当前 NAS 为 994），只读凭据目录沿用原配置。
 
 ```bash
-docker --config /vol1/1000/Docker/mediaauto-updates/registry pull "ghcr.io/loochenx/mediaauto:updater-${suite_revision}"
+docker --config /vol1/1000/Docker/mediaauto-updates/registry pull "ghcr.io/loochenx/automedia:updater-${suite_revision}"
 docker run --name mediaauto-suite-bootstrap --network bridge \
-  -e "MEDIAAUTO_RELEASE_CATALOG=ghcr.io/loochenx/mediaauto:release-${suite_revision}" \
+  -e "MEDIAAUTO_RELEASE_CATALOG=ghcr.io/loochenx/automedia:release-${suite_revision}" \
   --user 1000:1001 --group-add 994 --read-only --cap-drop ALL \
   --security-opt no-new-privileges:true --memory 256m --cpus 1 --pids-limit 128 \
   --tmpfs /tmp:size=32m,mode=1777 --tmpfs /data:size=1m,mode=0700 \
@@ -127,7 +156,7 @@ docker run --name mediaauto-suite-bootstrap --network bridge \
   -v /vol1/1000/Docker/mediaauto:/vol1/1000/Docker/mediaauto \
   -v /vol1/1000/Docker/mediaauto-updates:/vol1/1000/Docker/mediaauto-updates \
   -v /vol1/1000/Docker/mediaauto-updates/registry:/registry:ro \
-  --entrypoint python "ghcr.io/loochenx/mediaauto:updater-${suite_revision}" \
+  --entrypoint python "ghcr.io/loochenx/automedia:updater-${suite_revision}" \
   /controller/bootstrap_suite_updates.py
 ```
 

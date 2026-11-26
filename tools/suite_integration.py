@@ -1,6 +1,6 @@
 """Real Docker fault acceptance on a disposable CI runner, never the NAS daemon.
 
-Requires --disposable-ci and GitHub Actions. All identities/data are synthetic.
+Runs on GitHub Actions or an explicitly selected disposable local VM. All identities/data are synthetic.
 The daemon restart is intentionally confined to that dedicated runner.
 """
 from __future__ import annotations
@@ -96,7 +96,7 @@ def install_source_payload(root: Path, archive: Path):
     source.rmdir()
 
 
-def setup(catalog, config):
+def setup(catalog, config, *, beta=False):
     if ROOT.exists() or WORK.exists():raise RuntimeError('integration_paths_already_exist')
     for folder in [ROOT,ROOT/'data',WORK/'channel/status',WORK/'channel/requests',WORK/'private',WORK/'registry',MEDIA]:folder.mkdir(parents=True)
     shutil.copy2(config,WORK/'registry/config.json')
@@ -176,7 +176,7 @@ conn.close()
          'healthcheck':{'test':['CMD','python','-c',"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8099/healthz',timeout=10)"],'interval':'2s','timeout':'15s','retries':10}},
       'update-controller':{**common,'container_name':'mediaauto-update-controller','image':'mediaauto-updater:current','user':'1000:1001','group_add':[str(Path('/var/run/docker.sock').stat().st_gid)],'read_only':True,'cap_drop':['ALL'],'security_opt':['no-new-privileges:true'],'tmpfs':['/tmp:size=32m','/data:size=1m'],
          'volumes':['/var/run/docker.sock:/var/run/docker.sock',str(ROOT)+':'+str(ROOT),str(WORK)+':'+str(WORK),str(WORK/'registry')+':/registry:ro'],
-         'environment':{'MEDIAAUTO_RELEASE_CATALOG':REPOSITORY+':release-'+catalog.revision}},
+         'environment':{'MEDIAAUTO_RELEASE_CATALOG':REPOSITORY+(':release-beta-' if beta else ':release-')+catalog.revision}},
       'pansou':{**common,'container_name':'pansou-app','image':images['normal'],
          'entrypoint':['python','-c','import time;time.sleep(3600)'],
          'healthcheck':{'test':['CMD','python','-c','pass'],'interval':'2s','timeout':'5s','retries':3},
@@ -216,14 +216,14 @@ def inspect_ref(reference):
 def compose(*args):return docker('compose','--project-name','mediaauto','--project-directory',ROOT,'--env-file',ROOT/'.env','-f',ROOT/'docker-compose.yml',*args)
 
 
-def crash_executor(snapshot):
+def crash_executor(snapshot, *, disposable_vm=False):
     """Crash a checked process on the disposable host, not Docker's manual stop.
 
     Docker kill sets HasBeenManuallyStopped and suppresses the restart monitor.
     Only this guarded CI driver runs as host root; production never sends a
     signal to a host PID.
     """
-    if os.environ.get('GITHUB_ACTIONS') != 'true' or os.getuid() != 0:
+    if os.getuid() != 0 or (not disposable_vm and os.environ.get('GITHUB_ACTIONS') != 'true'):
         raise RuntimeError('disposable_CI_root_required')
     current = inspect(snapshot['executorName'])
     if (current['Image'] != snapshot['executorImage']
@@ -248,7 +248,7 @@ def append_current_fact(fault):
         os.seteuid(original_uid);os.setegid(original_gid)
 
 
-def run_case(images, fault=None):
+def run_case(images, fault=None, *, disposable_vm=False):
     print('suite case starting:', fault or 'success-and-noop', flush=True)
     agent_before = inspect('mediaauto-drivemby-agent')
     identifier=request()
@@ -263,7 +263,7 @@ def run_case(images, fault=None):
         append_current_fact(fault)
         plan=WORK/'private'/identifier/'plan.json'
         snapshot=json.loads(plan.read_bytes())
-        crash_executor(snapshot)
+        crash_executor(snapshot, disposable_vm=disposable_vm)
         if fault=='daemon':
             subprocess.run(['systemctl','restart','docker'],check=True,timeout=120)
             wait(lambda:docker('info','--format','{{.ID}}'),seconds=90)
@@ -408,16 +408,32 @@ def cleanup():
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--disposable-ci',action='store_true');parser.add_argument('--catalog',type=Path,required=True);parser.add_argument('--registry-config',type=Path,required=True);parser.add_argument('--output',type=Path,required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--disposable-ci', action='store_true')
+    mode.add_argument('--disposable-beta-vm', action='store_true')
+    parser.add_argument('--catalog',type=Path,required=True);parser.add_argument('--registry-config',type=Path,required=True);parser.add_argument('--output',type=Path,required=True)
     args=parser.parse_args()
-    if not args.disposable_ci or os.environ.get('GITHUB_ACTIONS')!='true' or os.getuid()!=0:raise RuntimeError('disposable_CI_root_required')
+    if os.getuid() != 0:
+        raise RuntimeError('disposable_runner_root_required')
+    if args.disposable_beta_vm:
+        if subprocess.run(['systemd-detect-virt', '--container', '--quiet']).returncode == 0:
+            raise RuntimeError('disposable_vm_required')
+        subprocess.run(['systemd-detect-virt', '--vm', '--quiet'], check=True)
+        if os.environ.get('DOCKER_HOST') or os.environ.get('DOCKER_CONTEXT', 'default') != 'default':
+            raise RuntimeError('local_docker_daemon_required')
+        os.environ['DOCKER_CONTEXT'] = 'default'
+        endpoint = docker('context', 'inspect', 'default', '--format', '{{.Endpoints.docker.Host}}').decode().strip()
+        if endpoint != 'unix:///var/run/docker.sock' or docker('ps', '-aq').strip():
+            raise RuntimeError('empty_local_docker_daemon_required')
+    elif os.environ.get('GITHUB_ACTIONS') != 'true':
+        raise RuntimeError('disposable_CI_root_required')
     catalog=Catalog.parse(args.catalog.read_bytes())
     if any(path.exists() for path in (ROOT, WORK, MEDIA)):
         raise RuntimeError('integration_refuses_existing_directories')
     try:
-        images=setup(catalog,args.registry_config)
+        images=setup(catalog,args.registry_config,beta=args.disposable_beta_vm)
         print('synthetic inventory and initial services ready', flush=True)
-        results=[run_case(images,'kill'),run_case(images,'daemon'),run_case(images)]
+        results=[run_case(images,'kill',disposable_vm=args.disposable_beta_vm),run_case(images,'daemon',disposable_vm=args.disposable_beta_vm),run_case(images)]
         results.append(repair_registration())
         results.append(upgrade_after_digest_registration(images))
         args.output.write_text(json.dumps({'passed':True,'results':results},indent=2))

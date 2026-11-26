@@ -34,7 +34,7 @@ jobs:
         env:
           REVISION: ${{ github.event.workflow_run.head_sha }}
         run: |
-          # Keep the established update channel when the GitHub repository name changes.
+          # Use the same package as the NAS update controller.
           image=$(python3 -c 'from tools.release_catalog import REPOSITORY; print(REPOSITORY)')
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "revision=$REVISION" >> "$GITHUB_OUTPUT"

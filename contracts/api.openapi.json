@@ -11304,6 +11304,21 @@
             ],
             "title": "Reason"
           },
+          "releaseChannel": {
+            "anyOf": [
+              {
+                "enum": [
+                  "stable",
+                  "beta"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Releasechannel"
+          },
           "run": {
             "anyOf": [
               {
@@ -14889,6 +14904,21 @@
           "automatic": {
             "title": "Automatic",
             "type": "boolean"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "enum": [
+                  "stable",
+                  "beta"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel"
           },
           "target": {
             "default": "pansou",

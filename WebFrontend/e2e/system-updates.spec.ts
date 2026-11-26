@@ -11,6 +11,7 @@ test("HTTP NAS 页面可检查更新、保存策略和一键更新", async ({ pa
   const operations: string[] = [];
   let automatic = true;
   let suiteAutomatic = false;
+  let releaseChannel = "stable";
   const policyTargets: string[] = [];
   let run: { id: string; phase: string; services: string[]; startedAt: string } | null = null;
   let operation = "check";
@@ -30,7 +31,10 @@ test("HTTP NAS 页面可检查更新、保存策略和一键更新", async ({ pa
       if (action === "policy") {
         const policy = route.request().postDataJSON();
         policyTargets.push(policy.target || 'pansou');
-        if (policy.target === 'suite') suiteAutomatic = policy.automatic;
+        if (policy.target === 'suite') {
+          suiteAutomatic = policy.automatic;
+          if (policy.channel) releaseChannel = policy.channel;
+        }
         else automatic = policy.automatic;
       }
       run = { id, phase: "succeeded", services: action === "run" ? ["pansou"] : [], startedAt: new Date().toISOString() };
@@ -40,7 +44,7 @@ test("HTTP NAS 页面可检查更新、保存策略和一键更新", async ({ pa
       await route.fulfill({ json: { requestId: run?.id, state: "finished", operation, run } }); return;
     }
     await route.fulfill({ json: path === "/api/v1/system/updates" ? {
-      available: true, connected: true, automatic, suiteAutomatic, run,
+      available: true, connected: true, automatic, suiteAutomatic, releaseChannel, run,
       runDetails: run ? { runId: run.id, phase: run.phase, operation, updatedAt: run.startedAt } : null,
       components: [{ id: "pansou", name: "PanSou", currentVersion: "v1.0.0", latestVersion: "v1.0.1", canUpdate: true, updateAvailable: true }],
     } : { items: [], missingIds: [] } });
@@ -61,12 +65,18 @@ test("HTTP NAS 页面可检查更新、保存策略和一键更新", async ({ pa
   await expect(policy).not.toBeChecked();
   await expect(policy).toBeEnabled();
   await expect(suite).toBeChecked();
+  const channel = page.getByRole("combobox", { name: "自建套件更新通道" });
+  await channel.selectOption("beta");
+  await expect(channel).toHaveValue("beta");
+  await expect(suite).not.toBeChecked();
+  await expect(suite).toBeDisabled();
+  await expect(policy).toBeEnabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.getByRole("button", { name: "一键更新" }).click();
   await expect(page.getByRole("heading", { name: "更新完成" })).toBeVisible();
-  expect(operations).toEqual(["check", "policy", "policy", "run"]);
-  expect(policyTargets).toEqual(['suite', 'pansou']);
-  expect(new Set(identifiers).size).toBe(4);
+  expect(operations).toEqual(["check", "policy", "policy", "policy", "run"]);
+  expect(policyTargets).toEqual(['suite', 'pansou', 'suite']);
+  expect(new Set(identifiers).size).toBe(5);
   await expect(page.locator(".action-notice.error")).toHaveCount(0);
 });
 
@@ -91,7 +101,7 @@ test("一键更新排除 Agent 并只提交一次，刷新后继续显示交接�
       available: true, automatic: true, intervalHours: 24,
       suiteVersion: "v4.0.0", targetVersion: "v4.0.1",
       components: [
-        { id: "mediaauto", name: "AutoMedia", currentVersion: "v4.0.0", latestVersion: "v4.0.1", source: "ghcr.io/loochenx/mediaauto@sha256:" + "c".repeat(64), canUpdate: true, updateAvailable: true },
+        { id: "mediaauto", name: "AutoMedia", currentVersion: "v4.0.0", latestVersion: "v4.0.1", source: "ghcr.io/loochenx/automedia@sha256:" + "c".repeat(64), canUpdate: true, updateAvailable: true },
         { id: "pansou", name: "PanSou", currentVersion: "Tag latest · 构建 2026-10-08", latestVersion: "Tag latest · 构建 2026-10-10", source: "ghcr.io/fish2018/pansou-web:latest", canUpdate: true, updateAvailable: true },
         { id: "drivemby-agent", name: "Drivemby Agent", currentVersion: "v0.3.5", latestVersion: "v0.3.6", source: "official", canUpdate: true, updateAvailable: true },
         ...["drivemby-size-relay", "update-controller"].map(id => ({ id, name: id, currentVersion: "a".repeat(40), latestVersion: "b".repeat(40), source: "private immutable release", canUpdate: true, updateAvailable: true })),

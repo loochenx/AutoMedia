@@ -148,6 +148,10 @@ class SuiteUpdate:
                 previous_recovery = {'image': old_hold, 'catalog': previous_catalog.payload()}
         except FileNotFoundError:
             pass
+        except ValueError as error:
+            # An obsolete registry record cannot authorize cleanup of an old image.
+            if str(error) != 'catalog_image_not_allowed':
+                raise
         return previous_recovery
 
     def prepare(self, selected, *, bootstrap=False):

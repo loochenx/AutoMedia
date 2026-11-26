@@ -65,7 +65,7 @@ STRM/NFO 维护使用持久化修改意图。资产页的“本地修改待核�
 
 `mediaauto` Compose 项目包含四个业务服务及一个专用更新控制器，沿用 Docker 默认 `bridge`。配置见根目录 `docker-compose.yml` 和与其保持一致的 `deploy/mediaauto-runtime.compose.yml`，镜像和私有路径输入见 `deploy/runtime.env.example`。
 
-项目更名为 AutoMedia。现有安装继续使用原 Compose 项目、容器名、NAS 路径、`MEDIAAUTO_*` 环境变量及 `ghcr.io/loochenx/mediaauto` 更新源。正常升级即可，原数据和恢复流程沿用现有标识。
+AutoMedia 的 GitHub 仓库为 `loochenx/AutoMedia`，私有镜像仓库为 `ghcr.io/loochenx/automedia`。已有 NAS 的 Compose 项目、容器名、挂载路径及 `MEDIAAUTO_*` 变量属于本机运行配置。首次切换镜像仓库见[系统更新](system-updates.md#首次切换镜像仓库)。
 
 | 服务 | 监听与入口 | 数据边界 |
 | --- | --- | --- |

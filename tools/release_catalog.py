@@ -15,7 +15,7 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.version import image_version
 
-REPOSITORY = 'ghcr.io/loochenx/mediaauto'
+REPOSITORY = 'ghcr.io/loochenx/automedia'
 SUITE = ('mediaauto', 'drivemby-size-relay', 'update-controller')
 ROLES = ('normal', 'hold', 'relay', 'updater')
 ROLE_SERVICE = {'normal': 'mediaauto', 'relay': 'drivemby-size-relay', 'updater': 'update-controller'}
@@ -60,10 +60,16 @@ class Catalog:
             raise ValueError('release_updater_entrypoint_invalid')
 
 
-def load_catalog(docker, *, pull: bool) -> Catalog:
-    source = os.environ.get('MEDIAAUTO_RELEASE_CATALOG', REPOSITORY + ':release-latest')
-    if not re.fullmatch(re.escape(REPOSITORY) + r':(?:release-latest|release-[a-f0-9]{40})', source):
+def catalog_source(channel: str) -> str:
+    tag = {'stable': 'release-latest', 'beta': 'release-beta'}[channel]
+    source = os.environ.get('MEDIAAUTO_RELEASE_CATALOG', f'{REPOSITORY}:{tag}')
+    if not re.fullmatch(re.escape(REPOSITORY) + r':(?:release-latest|release-beta|release-(?:beta-)?[a-f0-9]{40})', source):
         raise ValueError('release_catalog_source_invalid')
+    return source
+
+
+def load_catalog(docker, *, pull: bool, channel: str = 'stable') -> Catalog:
+    source = catalog_source(channel)
     if pull:
         docker.call('pull', source)
     metadata = docker.image(source)

@@ -122,7 +122,7 @@ export function SystemUpdatesPage() {
     return () => clearInterval(timer);
   }, [running]);
 
-  const submit = (operation: "check" | "run" | "policy", body?: { services?: Component["id"][]; automatic?: boolean; target?: "suite" }) => void action.run(async () => {
+  const submit = (operation: "check" | "run" | "policy", body?: { services?: Component["id"][]; automatic?: boolean; target?: "suite"; channel?: "stable" | "beta" }) => void action.run(async () => {
     const kind = operation === "run" ? "update" : operation;
     const submitted: UpdateIntent = { id: createUpdateRequestId(), operation: kind, createdAt: Date.now() };
     setSubmitting(kind);
@@ -213,9 +213,17 @@ export function SystemUpdatesPage() {
         </div>}
         <div className="list">{officials.map(component => <VersionRow key={component.id} component={component} />)}</div>
       </section>
+      {value.releaseChannel && <section className="panel">
+        <label>自建套件更新通道
+          <select value={value.releaseChannel} disabled={!fresh || !value.available || running || action.busy || !!unconfirmedAt}
+            onChange={event => submit("policy", { target: "suite", automatic: false, channel: event.target.value === "beta" ? "beta" : "stable" })}>
+            <option value="stable">正式版</option><option value="beta">Beta（手动安装）</option>
+          </select>
+        </label>
+      </section>}
       <section className="panel"><div className="section-heading"><h2>自动更新</h2></div>
         <div className="form-grid">
-          <SwitchField label="自建套件" checked={value.suiteAutomatic ?? false} disabled={value.suiteAutomatic == null || !fresh || !value.available || running || action.busy || !!unconfirmedAt}
+          <SwitchField label="自建套件" checked={value.suiteAutomatic ?? false} disabled={value.releaseChannel === "beta" || value.suiteAutomatic == null || !fresh || !value.available || running || action.busy || !!unconfirmedAt}
             onChange={automatic => submit("policy", { target: "suite", automatic })} />
           <SwitchField label="PanSou" checked={value.automatic ?? true} disabled={!fresh || !value.available || running || action.busy || !!unconfirmedAt}
             onChange={automatic => submit("policy", { automatic })} />

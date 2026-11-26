@@ -134,3 +134,16 @@ def test_cached_set_does_not_download_but_still_validates(catalog_module):
     images.pop(catalog.images['hold'])
     with pytest.raises((KeyError, StopIteration)):
         catalog_module.freeze_images(docker, catalog, pull=False)
+
+
+def test_channel_catalogs_and_pinned_acceptance(catalog_module, monkeypatch):
+    monkeypatch.delenv('MEDIAAUTO_RELEASE_CATALOG', raising=False)
+    repo = 'ghcr.io/loochenx/automedia'
+    assert catalog_module.catalog_source('stable') == repo + ':release-latest'
+    assert catalog_module.catalog_source('beta') == repo + ':release-beta'
+    pinned = repo + ':release-beta-' + 'b' * 40
+    monkeypatch.setenv('MEDIAAUTO_RELEASE_CATALOG', pinned)
+    assert catalog_module.catalog_source('beta') == pinned
+    monkeypatch.setenv('MEDIAAUTO_RELEASE_CATALOG', 'registry.invalid/project:release-beta')
+    with pytest.raises(ValueError, match='source_invalid'):
+        catalog_module.catalog_source('beta')

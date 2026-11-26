@@ -393,3 +393,27 @@ def test_receipt_route_validates_uuid_and_uses_client_identity(tmp_path):
         assert client.post('/api/v1/system/updates/check', headers={'X-Update-Request-ID': identifier}).json()['requestId'] == identifier
         receipt = client.post(f'/api/v1/system/updates/requests/{identifier}/resolve').json()
         assert receipt['state'] == 'accepted' and receipt['requestId'] == identifier
+
+
+def test_channel_policy_requires_capability_and_request_id_binds_channel(tmp_path):
+    from uuid import uuid4
+
+    service, envelope = bridge_at(tmp_path / 'channel')
+    automation_at(service, envelope)
+    app = FastAPI()
+    app.include_router(create_router(SimpleNamespace(system_updates=service)), prefix='/api/v1')
+    path = '/api/v1/system/updates/policy'
+    payload = {'target': 'suite', 'automatic': False, 'channel': 'beta'}
+    with TestClient(app) as client:
+        assert client.put(path, json=payload).status_code == 503
+        metadata_path = service.channel / 'status/automatic-policy.json'
+        meta = json.loads(metadata_path.read_text())
+        metadata_path.write_text(json.dumps(dict(meta, releaseChannel='stable')))
+        headers = {'X-Update-Request-ID': str(uuid4())}
+        for bad in ({'target': 'pansou'}, {'automatic': True}, {'channel': 'registry.invalid/image'}):
+            assert client.put(path, json=dict(payload, **bad)).status_code == 422
+        assert client.put(path, json=payload, headers=headers).status_code == 202
+        assert client.put(path, json=payload, headers=headers).status_code == 202
+        assert client.put(path, json=dict(payload, channel='stable'), headers=headers).status_code == 409
+    message = UpdateRequest.model_validate_json((service.channel / 'requests/request.json').read_bytes())
+    assert message.channel == 'beta' and set(message.services) == SUITE_UPDATE_SERVICES
