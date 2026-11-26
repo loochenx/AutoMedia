@@ -25,7 +25,7 @@ else:
     import nas_refactor_probe as probe
     from nas_release import validate_image_role
 
-LABEL = "mediaauto.performance.snapshot"
+LABEL = "automedia.performance.snapshot"
 READY = ("import json,urllib.request; "
          "assert json.load(urllib.request.urlopen('http://127.0.0.1:1158/readyz',timeout=2))['ready']")
 
@@ -64,7 +64,7 @@ def validate_backup(backup: Path, media: Path) -> tuple[Path, Path]:
     if not state.get("verified") or state.get("switch_started"):
         raise ValueError("verified_pre_cutover_backup_required")
     source = backup / "data"
-    if source.is_symlink() or not (source / "mediaauto.sqlite").is_file():
+    if source.is_symlink() or not (source / "automedia.sqlite").is_file():
         raise ValueError("cold_database_snapshot_required")
     production = Path(control["root"]).resolve()
     if source.resolve().is_relative_to(production):
@@ -168,14 +168,14 @@ class ColdComparison:
         shutil.copytree(source, private, symlinks=True)
         if snapshot_sha256(private) != source_sha:
             raise RuntimeError("private_snapshot_copy_mismatch")
-        name = f"mediaauto-cold-{self.token}-{role}-{pair}"
+        name = f"automedia-cold-{self.token}-{role}-{pair}"
         self.containers.append(name)
         try:
             self.docker("run", "--detach", "--name", name, "--label", f"{LABEL}={self.token}",
                         "--network", "none", "--read-only", "--no-healthcheck", "--restart", "no",
                         "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
                         "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--env-file", str(environment),
-                        "--env", "MEDIAAUTO_DISABLE_WORKER=true", "--env", "MEDIAAUTO_DATA_DIR=/data",
+                        "--env", "AUTOMEDIA_DISABLE_WORKER=true", "--env", "AUTOMEDIA_DATA_DIR=/data",
                         "--env", "PYTHONPATH=/app",
                         "--mount", f"type=bind,source={private},target=/data",
                         "--mount", f"type=bind,source={self.media},target=/media,readonly",
@@ -224,7 +224,7 @@ class ColdComparison:
         images = {role: value["Id"] for role, value in zip(("old", "candidate"), infos, strict=True)}
         self.evidence.mkdir(mode=0o700)
         source_sha = snapshot_sha256(source)
-        marker = {"kind": "mediaauto-private-cold-comparison-v1", "token": self.token,
+        marker = {"kind": "automedia-private-cold-comparison-v1", "token": self.token,
                   "releaseBackup": str(self.backup), "sourceData": str(source),
                   "sourceSnapshotSha256": source_sha, "images": images, "companions": companions,
                   "systemCacheAction": "unchanged", "status": "running"}

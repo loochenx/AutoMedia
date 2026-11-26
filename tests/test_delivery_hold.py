@@ -68,7 +68,7 @@ def test_resume_uses_idempotent_stage_boundary(delivery, state, target):
 def test_compatible_maintenance_runtime_prevents_capture_and_resume(delivery, monkeypatch):
     conn, engine, _root, subscription = delivery
     task, _ = engine.store.create_task(subscription)
-    monkeypatch.setenv('MEDIAAUTO_ASSET_DELIVERY_HOLD', 'true')
+    monkeypatch.setenv('AUTOMEDIA_ASSET_DELIVERY_HOLD', 'true')
     held_runtime = PipelineEngine(
         conn, engine.subscription_repo, engine.drive_repo, engine.config, engine.tmdb, engine.notify,
     )

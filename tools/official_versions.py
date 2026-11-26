@@ -59,8 +59,8 @@ class OfficialVersions:
     def candidate(self, image: str, metadata: dict) -> str | None:
         validate_official_image(metadata)
         token = uuid4().hex
-        name = 'mediaauto-agent-version-' + token
-        label = 'mediaauto.agent.version_probe'
+        name = 'automedia-agent-version-' + token
+        label = 'automedia.agent.version_probe'
         # The container exits and removes itself even if its caller disappears.
         # No identity, media volume, host port or cloud connection is involved.
         command = '''

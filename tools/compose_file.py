@@ -18,7 +18,7 @@ from pathlib import Path
 import shutil
 import stat
 
-HEADER = '# MediaAuto managed runtime Compose\n'
+HEADER = '# AutoMedia managed runtime Compose\n'
 MAX_BYTES = 2 * 1024 * 1024
 
 
@@ -79,7 +79,7 @@ def dump(value: dict) -> bytes:
 
 
 def atomic(path: Path, raw: bytes) -> None:
-    temporary = path.with_name('.mediaauto-compose-' + path.name + '.tmp')
+    temporary = path.with_name('.automedia-compose-' + path.name + '.tmp')
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         info = os.fstat(fd)
@@ -129,7 +129,7 @@ def recover_locked(root: Path) -> None:
     if not folder.is_dir():
         raise RuntimeError('compose_journal_unsafe')
     names = {'before', 'active', 'journal.json'}
-    names |= {'.mediaauto-compose-' + name + '.tmp' for name in names}
+    names |= {'.automedia-compose-' + name + '.tmp' for name in names}
     if set(p.name for p in folder.iterdir()) - names:
         raise RuntimeError('compose_journal_unexpected_file')
     journal = folder / 'journal.json'
@@ -143,7 +143,7 @@ def recover_locked(root: Path) -> None:
             raise RuntimeError('compose_changed_outside_transaction')
         if current == active:
             atomic(root / 'docker-compose.yml', before)
-        temporary = root / '.mediaauto-compose-docker-compose.yml.tmp'
+        temporary = root / '.automedia-compose-docker-compose.yml.tmp'
         if temporary.exists():
             regular(temporary)
             temporary.unlink()

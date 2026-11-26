@@ -28,7 +28,7 @@ def test_cleanup_preserves_edits_unknown_files_mounts_and_private_inputs(tmp_pat
     manifest = {name: deployment.digest_file(put(root, name)) for name in known}
     put(root, 'app/main.py', 'local edit')
     protected = put(root, 'deploy/runtime.env.example')
-    private = ['.env', 'docker-compose.yml', 'data/mediaauto.sqlite', 'data/strm-sign.key', 'docs/personal.txt']
+    private = ['.env', 'docker-compose.yml', 'data/automedia.sqlite', 'data/strm-sign.key', 'docs/personal.txt']
     for name in private:
         put(root, name, 'private')
     external = put(tmp_path, 'external/key', 'secret')
@@ -67,7 +67,7 @@ def test_cleanup_retains_parent_symlinks_and_unknown_cache(tmp_path, deployment)
 def test_render_protects_referenced_env_files_and_bind_mounts(tmp_path, deployment):
     config = {'services': {
         'update-controller': {'volumes': [{'type': 'bind', 'source': str(tmp_path)}]},
-        'mediaauto': {'volumes': [{'type': 'bind', 'source': str(tmp_path / 'app/config')}],
+        'automedia': {'volumes': [{'type': 'bind', 'source': str(tmp_path / 'app/config')}],
                       'env_file': [{'path': str(tmp_path / 'deploy/runtime.env.example')}, 'private.env']},
     }}
     owner = SimpleNamespace(root=tmp_path, docker=SimpleNamespace(call=lambda *args, **kwargs: json.dumps(config)))
@@ -174,8 +174,8 @@ def test_manual_cleanup_checks_transaction_and_installed_container_identities(tm
 
     def inspect(name):
         inspected.append(name)
-        image = {'mediaauto': images['normal'], 'mediaauto-drivemby-size-relay': images['relay'],
-                 'mediaauto-update-controller': images['updater']}[name]
+        image = {'automedia': images['normal'], 'automedia-drivemby-size-relay': images['relay'],
+                 'automedia-update-controller': images['updater']}[name]
         return {'Image': 'unexpected' if mismatch else image}
 
     monkeypatch.setattr(system_update_controller, 'Docker', lambda *args: SimpleNamespace(
@@ -191,7 +191,7 @@ def test_manual_cleanup_checks_transaction_and_installed_container_identities(tm
     else:
         deployment.main()
         assert cleaned == [{'apply': False}]
-        assert set(inspected) == {'mediaauto', 'mediaauto-drivemby-size-relay', 'mediaauto-update-controller'}
+        assert set(inspected) == {'automedia', 'automedia-drivemby-size-relay', 'automedia-update-controller'}
         assert json.loads(capsys.readouterr().out) == {'applied': False}
 
 

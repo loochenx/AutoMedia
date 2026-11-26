@@ -9,7 +9,7 @@ vi.mock("../contexts/AuthContext", () => ({ useAuth: () => ({ authenticated: tru
 beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal("localStorage", {
-    getItem: (key: string) => key === "mediaauto.activeJobs.v1"
+    getItem: (key: string) => key === "automedia.activeJobs.v1"
       ? JSON.stringify([{ id: "job:one", addedAt: Date.now() }]) : null,
     setItem: vi.fn(),
   });

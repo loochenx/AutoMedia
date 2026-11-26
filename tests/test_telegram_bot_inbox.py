@@ -51,7 +51,7 @@ def ok(payload=None):
 
 def inbox_for(tmp_path, monkeypatch, handler, *, enabled=True, pipeline=None, scope_rows=None):
     AppPaths.ROOT = tmp_path
-    AppPaths.DB = tmp_path / "mediaauto.sqlite"
+    AppPaths.DB = tmp_path / "automedia.sqlite"
     AppPaths.CONFIG = tmp_path / "config.json"
     AppPaths.SECRETS = tmp_path / "secrets.json"
     AppPaths.SESSION_KEY = tmp_path / ".session-key"

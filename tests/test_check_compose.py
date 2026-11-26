@@ -16,7 +16,7 @@ def check_runtime(tmp_path):
     (tmp_path / "bin").mkdir()
     for filename in ("check.sh", "nas_compose_guard.py"):
         shutil.copy2(Path(__file__).parents[1] / "tools" / filename, tmp_path / "tools" / filename)
-    (tmp_path / "deploy/mediaauto-runtime.compose.yml").write_text("name: mediaauto\n")
+    (tmp_path / "deploy/automedia-runtime.compose.yml").write_text("name: automedia\n")
     docker = tmp_path / "bin/docker"
     docker.write_text("#!" + sys.executable + "\n" + '''
 import json,os,pathlib,sys
@@ -24,17 +24,17 @@ args=sys.argv[1:]
 envfile=args[args.index('--env-file')+1]
 fixture=os.environ.get('PANSOU_ENV_FILE')
 record={'env_file':envfile,'project_dir':args[args.index('--project-directory')+1],
- 'password':os.environ.get('MEDIAAUTO_ADMIN_PASSWORD'),'relay_image':os.environ.get('DRIVEMBY_SIZE_RELAY_IMAGE'),
+ 'password':os.environ.get('AUTOMEDIA_ADMIN_PASSWORD'),'relay_image':os.environ.get('DRIVEMBY_SIZE_RELAY_IMAGE'),
  'pansou_env':fixture,'pansou_env_exists':bool(fixture and pathlib.Path(fixture).is_file())}
 with open(os.environ['COMPOSE_CHECK_CAPTURE'],'a') as stream:stream.write(json.dumps(record)+'\\n')
 if os.environ.get('COMPOSE_CHECK_FAILURE'):
  print('private-diagnostic-secret',file=sys.stderr);sys.exit(1)
-print(json.dumps({'services':{'mediaauto':{'environment':{'PASSWORD':'private-rendered-secret'}}}}))
+print(json.dumps({'services':{'automedia':{'environment':{'PASSWORD':'private-rendered-secret'}}}}))
 ''')
     docker.chmod(0o700)
     env = {**os.environ, "PATH": str(tmp_path / "bin") + os.pathsep + os.environ["PATH"],
            "COMPOSE_CHECK_CAPTURE": str(tmp_path / "calls.jsonl"),
-           "MEDIAAUTO_ADMIN_PASSWORD": "inherited-dummy-password", "DRIVEMBY_SIZE_RELAY_IMAGE": "inherited-dummy-image"}
+           "AUTOMEDIA_ADMIN_PASSWORD": "inherited-dummy-password", "DRIVEMBY_SIZE_RELAY_IMAGE": "inherited-dummy-image"}
     return tmp_path, env
 
 
@@ -45,8 +45,8 @@ def run_check(root, env):
 
 def test_repository_check_uses_temporary_dummy_env_and_cleans_it(check_runtime):
     root, env = check_runtime
-    (root / "docker-compose.yml").write_text("name: mediaauto\nservices: {}\n")
-    (root / ".env").write_text("MEDIAAUTO_ADMIN_PASSWORD=private-unused-secret\n")
+    (root / "docker-compose.yml").write_text("name: automedia\nservices: {}\n")
+    (root / ".env").write_text("AUTOMEDIA_ADMIN_PASSWORD=private-unused-secret\n")
     result = run_check(root, env)
     assert result.returncode == 0
     calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
@@ -62,9 +62,9 @@ def test_repository_check_uses_temporary_dummy_env_and_cleans_it(check_runtime):
 
 def test_frozen_runtime_check_uses_existing_env_and_removes_shell_overrides(check_runtime):
     root, env = check_runtime
-    frozen = json.dumps({"name": "mediaauto", "services": {"mediaauto": {"image": "mediaauto"}}})
+    frozen = json.dumps({"name": "automedia", "services": {"automedia": {"image": "automedia"}}})
     (root / "docker-compose.yml").write_text(frozen)
-    (root / ".env").write_text("MEDIAAUTO_ADMIN_PASSWORD=private-runtime-secret\nexport DRIVEMBY_SIZE_RELAY_IMAGE=fixed-runtime-image\n")
+    (root / ".env").write_text("AUTOMEDIA_ADMIN_PASSWORD=private-runtime-secret\nexport DRIVEMBY_SIZE_RELAY_IMAGE=fixed-runtime-image\n")
     result = run_check(root, env)
     assert result.returncode == 0
     calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
@@ -78,7 +78,7 @@ def test_frozen_runtime_check_uses_existing_env_and_removes_shell_overrides(chec
 
 def test_compose_error_does_not_print_private_diagnostics(check_runtime):
     root, env = check_runtime
-    (root / "docker-compose.yml").write_text("name: mediaauto\n")
+    (root / "docker-compose.yml").write_text("name: automedia\n")
     result = run_check(root, {**env, "COMPOSE_CHECK_FAILURE": "true"})
     assert result.returncode != 0
     assert "Compose validation failed" in result.stderr
@@ -87,9 +87,9 @@ def test_compose_error_does_not_print_private_diagnostics(check_runtime):
 
 def test_managed_yaml_uses_existing_runtime_environment(check_runtime):
     root, env = check_runtime
-    frozen = '# MediaAuto managed runtime Compose\nname: mediaauto\nservices: {}\n'
+    frozen = '# AutoMedia managed runtime Compose\nname: automedia\nservices: {}\n'
     (root / 'docker-compose.yml').write_text(frozen)
-    (root / '.env').write_text('MEDIAAUTO_ADMIN_PASSWORD=private-runtime-secret\n')
+    (root / '.env').write_text('AUTOMEDIA_ADMIN_PASSWORD=private-runtime-secret\n')
     result = run_check(root, env)
     assert result.returncode == 0
     calls = [json.loads(line) for line in (root / 'calls.jsonl').read_text().splitlines()]

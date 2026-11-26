@@ -34,7 +34,7 @@ jobs:
         env:
           REVISION: ${{ github.event.workflow_run.head_sha }}
         run: |
-          # Keep the established update channel when the GitHub repository name changes.
+          # Use the same package as the NAS update controller.
           image=$(python3 -c 'from tools.release_catalog import REPOSITORY; print(REPOSITORY)')
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "revision=$REVISION" >> "$GITHUB_OUTPUT"
@@ -83,10 +83,12 @@ jobs:
           platforms: linux/amd64
           push: true
           build-args: |
-            MEDIAAUTO_REVISION=${{ steps.release.outputs.revision }}
-            MEDIAAUTO_VERSION=${{ steps.release.outputs.version }}
+            AUTOMEDIA_REVISION=${{ steps.release.outputs.revision }}
+            AUTOMEDIA_VERSION=${{ steps.release.outputs.version }}
           tags: ${{ steps.release.outputs.image }}:sha-${{ steps.release.outputs.revision }}
-          cache-from: type=gha,scope=release
+          cache-from: |
+            type=gha,scope=release
+            type=gha,scope=buildkit
           cache-to: type=gha,mode=max,scope=release
       - name: Publish compatible paused runtime
         if: steps.existing.outputs.hold != 'true'
@@ -96,7 +98,7 @@ jobs:
           file: deploy/automedia-hold.Dockerfile
           platforms: linux/amd64
           push: true
-          build-args: MEDIAAUTO_RUNTIME_IMAGE=${{ steps.release.outputs.image }}:sha-${{ steps.release.outputs.revision }}
+          build-args: AUTOMEDIA_RUNTIME_IMAGE=${{ steps.release.outputs.image }}:sha-${{ steps.release.outputs.revision }}
           tags: ${{ steps.release.outputs.image }}:hold-${{ steps.release.outputs.revision }}
           cache-from: type=gha,scope=release
       - name: Publish immutable relay and updater
@@ -110,7 +112,7 @@ jobs:
             file=deploy/drivemby-size-relay.Dockerfile
             if [ "$role" = updater ]; then file=deploy/update-controller.Dockerfile; fi
             docker buildx build --platform linux/amd64 --push \
-              --build-arg "MEDIAAUTO_RUNTIME_IMAGE=$IMAGE:sha-$REVISION" \
+              --build-arg "AUTOMEDIA_RUNTIME_IMAGE=$IMAGE:sha-$REVISION" \
               --cache-from "type=gha,scope=$role" --cache-to "type=gha,mode=max,scope=$role" \
               -f "$file" -t "$IMAGE:$role-$REVISION" .
           done
@@ -136,7 +138,7 @@ jobs:
             --entrypoint python "$IMAGE:relay-$REVISION" -c 'import app.services.drivemby_size_relay'
           exists=$(tools/registry_tag_exists.sh "$IMAGE:release-$REVISION")
           if [ "$exists" = false ]; then
-            docker buildx build --platform linux/amd64 --push --build-arg "MEDIAAUTO_REVISION=$REVISION" \
+            docker buildx build --platform linux/amd64 --push --build-arg "AUTOMEDIA_REVISION=$REVISION" \
               -f deploy/release-catalog.Dockerfile -t "$IMAGE:release-$REVISION" /tmp/automedia-release-catalog
           fi
       - name: Test real suite handover and Docker restart on disposable runner

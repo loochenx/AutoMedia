@@ -23,7 +23,7 @@ def test_offline_schema_matches_artifact_without_runtime_or_credentials(monkeypa
     monkeypatch.setattr(Database, "initialize", forbidden)
     monkeypatch.setattr(socket.socket, "connect", forbidden)
     empty_data = tmp_path / "must-remain-absent"
-    monkeypatch.setenv("MEDIAAUTO_DATA_DIR", str(empty_data))
+    monkeypatch.setenv("AUTOMEDIA_DATA_DIR", str(empty_data))
     schema = contract_schema()
     assert not empty_data.exists()
     assert schema["paths"]["/api/v1/jobs/{job_id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"] == {

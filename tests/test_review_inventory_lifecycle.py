@@ -30,7 +30,7 @@ from test_pipeline_engine import engine_for
 @pytest.mark.parametrize("existing", ["fresh", "key", "database"])
 def test_startup_initializes_only_a_fresh_installation_key(tmp_path, monkeypatch, existing):
     for field, name in {
-        "ROOT": ".", "DB": "mediaauto.sqlite", "CONFIG": "config.json", "SECRETS": "secrets.json",
+        "ROOT": ".", "DB": "automedia.sqlite", "CONFIG": "config.json", "SECRETS": "secrets.json",
         "SESSION_KEY": "session.key", "STRM_KEY": "strm-sign.key", "TELEGRAM_SESSION": "telegram-session.enc",
         "LOGS": "logs", "CACHE": "cache", "STRM": "strm", "BACKUP": "backups",
     }.items():

@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-SERVICES = ("mediaauto", "mediaauto-drivemby-agent", "mediaauto-drivemby-size-relay", "pansou-app", "mediaauto-update-controller")
+SERVICES = ("automedia", "automedia-drivemby-agent", "automedia-drivemby-size-relay", "pansou-app", "automedia-update-controller")
 PATHS = (
     "/api/v1/dashboard", "/api/v1/library?limit=20", "/api/v1/jobs/summary",
     "/api/v1/subscriptions", "/api/v1/assets/overview",
@@ -41,7 +41,7 @@ def request(path, body=None):
  except (urllib.error.URLError, TimeoutError):
   raise RuntimeError("request_unavailable") from None
 try:
- request("/api/v1/auth/login",{"username": os.environ.get("MEDIAAUTO_ADMIN_USERNAME", "automedia").strip(), "password": os.environ["MEDIAAUTO_ADMIN_PASSWORD"]})
+ request("/api/v1/auth/login",{"username": os.environ.get("AUTOMEDIA_ADMIN_USERNAME", "automedia").strip(), "password": os.environ["AUTOMEDIA_ADMIN_PASSWORD"]})
  for _ in range(settings["warmup"]):
   for path in settings["paths"]: request(path)
  emit({"event":"ready","pid":os.getpid()})

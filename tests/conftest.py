@@ -5,12 +5,12 @@ from pathlib import Path
 import pytest
 
 
-TEST_DATA_DIR = tempfile.mkdtemp(prefix="mediaauto-tests-")
-os.environ["MEDIAAUTO_DATA_DIR"] = TEST_DATA_DIR
-os.environ["MEDIAAUTO_ADMIN_USERNAME"] = "automedia"
-os.environ["MEDIAAUTO_ADMIN_PASSWORD"] = "correct-horse-battery-staple"
-os.environ["MEDIAAUTO_COOKIE_SECURE"] = "false"
-os.environ["MEDIAAUTO_DISABLE_WORKER"] = "true"
+TEST_DATA_DIR = tempfile.mkdtemp(prefix="automedia-tests-")
+os.environ["AUTOMEDIA_DATA_DIR"] = TEST_DATA_DIR
+os.environ["AUTOMEDIA_ADMIN_USERNAME"] = "automedia"
+os.environ["AUTOMEDIA_ADMIN_PASSWORD"] = "correct-horse-battery-staple"
+os.environ["AUTOMEDIA_COOKIE_SECURE"] = "false"
+os.environ["AUTOMEDIA_DISABLE_WORKER"] = "true"
 
 # Explicit installation bootstrap for signing-only unit tests.
 from app.services.strm import initialize_signing_key  # noqa: E402

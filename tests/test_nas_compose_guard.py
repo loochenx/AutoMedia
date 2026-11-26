@@ -21,15 +21,15 @@ def inputs(tmp_path, monkeypatch):
     root, staging = (tmp_path / name for name in ("production", "staging"))
     root.mkdir()
     staging.mkdir()
-    runtime = {"name": "mediaauto", "services": {"mediaauto": {
-        "image": "mediaauto", "ports": [{"target": 8098, "published": "8097"}],
+    runtime = {"name": "automedia", "services": {"automedia": {
+        "image": "automedia", "ports": [{"target": 8098, "published": "8097"}],
         "volumes": [{"type": "bind", "source": str(root / "data"), "target": "/data"}],
         "environment": {"PASSWORD": "private $literal-secret"}, "cap_add": []}}}
     # The live resolved JSON escapes dollars for the next Compose parse.
     (root / "docker-compose.yml").write_text(json.dumps(runtime).replace("$", "$$"))
     (root / ".env").write_text("PASSWORD=private $literal-secret\n")
     (staging / "docker-compose.yml").write_text(
-        "name: mediaauto\nservices:\n  mediaauto:\n    environment:\n      PASSWORD: '${PASSWORD}'\n")
+        "name: automedia\nservices:\n  automedia:\n    environment:\n      PASSWORD: '${PASSWORD}'\n")
     return root, staging, runtime
 
 
@@ -49,7 +49,7 @@ def test_equivalent_template_freezes_private_live_bytes_without_changing_product
     root, staging, runtime = inputs
     original = (root / "docker-compose.yml").read_bytes()
     candidate = copy.deepcopy(runtime)
-    candidate["services"]["mediaauto"]["environment"]["MEDIAAUTO_ADMIN_USERNAME"] = "automedia"
+    candidate["services"]["automedia"]["environment"]["AUTOMEDIA_ADMIN_USERNAME"] = "automedia"
     snapshot = copy.deepcopy(candidate)
     assert guard.effective_config(candidate) != snapshot
     assert candidate == snapshot
@@ -60,7 +60,7 @@ def test_equivalent_template_freezes_private_live_bytes_without_changing_product
     assert (staging / "docker-compose.yml").stat().st_mode & 0o777 == 0o600
     assert len(calls) == 2
     for (command, kwargs), compose in zip(calls, [root, staging], strict=True):
-        assert command == ["docker", "compose", "--project-name", "mediaauto",
+        assert command == ["docker", "compose", "--project-name", "automedia",
             "--project-directory", str(root), "--env-file", str(root / ".env"),
             "-f", str(compose / "docker-compose.yml"), "config", "--format", "json"]
         assert kwargs == {"capture_output": True, "text": True, "check": False}
@@ -70,14 +70,14 @@ def test_equivalent_template_freezes_private_live_bytes_without_changing_product
     ("ports", [{"target": 8098, "published": "9999"}]),
     ("volumes", [{"type": "bind", "source": "/another-data", "target": "/data"}]),
     ("environment", {"PASSWORD": "changed-private-secret"}),
-    ("environment", {"PASSWORD": "private $literal-secret", "MEDIAAUTO_ADMIN_USERNAME": "other"}),
+    ("environment", {"PASSWORD": "private $literal-secret", "AUTOMEDIA_ADMIN_USERNAME": "other"}),
     ("image", "unexpected-image"),
     ("cap_add", ["NET_ADMIN"]),
 ])
 def test_any_runtime_difference_rejects_before_freezing(inputs, monkeypatch, field, value):
     root, staging, runtime = inputs
     candidate = copy.deepcopy(runtime)
-    candidate["services"]["mediaauto"][field] = value
+    candidate["services"]["automedia"][field] = value
     original = (staging / "docker-compose.yml").read_bytes()
     renders(monkeypatch, [runtime, candidate])
     with pytest.raises(RuntimeError, match="runtime configuration differs") as error:

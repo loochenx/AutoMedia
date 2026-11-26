@@ -78,7 +78,7 @@ def clean_files(root: Path, manifests: list[dict], protected: list[Path], *, app
 
 def deployment_inputs(owner) -> list[Path]:
     """Render file references without resolving env files or exposing secrets."""
-    raw = owner.docker.call('compose', '--project-name', 'mediaauto', '--project-directory', owner.root,
+    raw = owner.docker.call('compose', '--project-name', 'automedia', '--project-directory', owner.root,
                             '--env-file', owner.root / '.env', '-f', owner.root / 'docker-compose.yml',
                             'config', '--no-env-resolution', '--format', 'json', capture=True, max_bytes=2*1024*1024)
     config = json.loads(raw)
@@ -100,13 +100,13 @@ def deployment_inputs(owner) -> list[Path]:
 def image_manifest(owner, image: str, directory: Path) -> dict:
     if not re.fullmatch(r'sha256:[a-f0-9]{64}', image):
         raise ValueError('cleanup_image_not_frozen')
-    container = 'mediaauto-source-cleanup-' + uuid4().hex
+    container = 'automedia-source-cleanup-' + uuid4().hex
     archive = directory / 'release.tar.gz'
     created = False
     try:
         owner.docker.call('create', '--name', container, '--network', 'none', '--tmpfs', '/data:size=1m', image)
         created = True
-        owner.docker.call('cp', container + ':/opt/mediaauto/release.tar.gz', archive)
+        owner.docker.call('cp', container + ':/opt/automedia/release.tar.gz', archive)
         payload = directory / 'payload'
         unpack(archive, payload)
         return {path.relative_to(payload).as_posix(): digest_file(path)
@@ -131,8 +131,8 @@ def clean_deployment(owner, images: list[str], *, apply: bool) -> dict:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root', type=Path, default=Path('/vol1/1000/Docker/mediaauto'))
-    parser.add_argument('--work', type=Path, default=Path('/vol1/1000/Docker/mediaauto-updates'))
+    parser.add_argument('--root', type=Path, default=Path('/vol1/1000/Docker/automedia'))
+    parser.add_argument('--work', type=Path, default=Path('/vol1/1000/Docker/automedia-updates'))
     parser.add_argument('--apply', action='store_true', help='Remove verified files; default only reports')
     args = parser.parse_args()
     from compose_file import recover

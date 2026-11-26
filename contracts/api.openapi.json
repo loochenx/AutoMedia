@@ -11304,6 +11304,21 @@
             ],
             "title": "Reason"
           },
+          "releaseChannel": {
+            "anyOf": [
+              {
+                "enum": [
+                  "stable",
+                  "beta"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Releasechannel"
+          },
           "run": {
             "anyOf": [
               {
@@ -14729,7 +14744,7 @@
           },
           "id": {
             "enum": [
-              "mediaauto",
+              "automedia",
               "drivemby-agent",
               "drivemby-size-relay",
               "pansou",
@@ -14839,7 +14854,7 @@
             "anyOf": [
               {
                 "enum": [
-                  "mediaauto",
+                  "automedia",
                   "drivemby-agent",
                   "drivemby-size-relay",
                   "pansou",
@@ -14889,6 +14904,21 @@
           "automatic": {
             "title": "Automatic",
             "type": "boolean"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "enum": [
+                  "stable",
+                  "beta"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel"
           },
           "target": {
             "default": "pansou",
@@ -15007,7 +15037,7 @@
           "services": {
             "items": {
               "enum": [
-                "mediaauto",
+                "automedia",
                 "drivemby-agent",
                 "drivemby-size-relay",
                 "pansou",
@@ -15167,7 +15197,7 @@
           "services": {
             "items": {
               "enum": [
-                "mediaauto",
+                "automedia",
                 "drivemby-size-relay",
                 "pansou",
                 "update-controller"
@@ -15197,7 +15227,7 @@
           },
           "service": {
             "enum": [
-              "mediaauto",
+              "automedia",
               "drivemby-agent",
               "drivemby-size-relay",
               "pansou",
@@ -15319,7 +15349,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "4.0.37"
+    "version": "4.0.38"
   },
   "openapi": "3.1.0",
   "paths": {

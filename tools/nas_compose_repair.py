@@ -20,9 +20,9 @@ from compose_file import atomic, digest, dump, load, regular, recover
 from nas_release import Release
 from system_update_controller import Controller, NAMES, atomic_json
 
-HELPER = 'mediaauto-compose-repair'
-LABEL = 'mediaauto.compose.repair'
-ORDER = ('drivemby-agent', 'drivemby-size-relay', 'pansou', 'mediaauto', 'update-controller')
+HELPER = 'automedia-compose-repair'
+LABEL = 'automedia.compose.repair'
+ORDER = ('drivemby-agent', 'drivemby-size-relay', 'pansou', 'automedia', 'update-controller')
 
 
 def contract(info, service):
@@ -70,7 +70,7 @@ class Repair:
 
     def render(self):
         owner = self.owner
-        return json.loads(owner.docker.call('compose', '--project-name', 'mediaauto',
+        return json.loads(owner.docker.call('compose', '--project-name', 'automedia',
             '--project-directory', owner.root, '--env-file', owner.root / '.env',
             '-f', owner.root / 'docker-compose.yml', 'config', '--format', 'json',
             capture=True, max_bytes=2 * 1024 * 1024))
@@ -143,11 +143,11 @@ class Repair:
                     return self.plan
                 # A restarted driver may find its replacement already running.
                 # It is fenced from requests and is safe to stop again.
-                owner.docker.compose('stop', 'update-controller', 'mediaauto')
+                owner.docker.compose('stop', 'update-controller', 'automedia')
                 atomic(owner.root / 'docker-compose.yml', regular(self.batch / 'yaml'))
                 if self.render() != self.plan['render']:
                     atomic(owner.root / 'docker-compose.yml', regular(self.batch / 'before'))
-                    owner.docker.compose('start', 'mediaauto', 'update-controller')
+                    owner.docker.compose('start', 'automedia', 'update-controller')
                     raise RuntimeError('compose_repair_yaml_semantics_changed')
                 self.plan['phase'] = 'recreating'
                 self.save()
@@ -167,7 +167,7 @@ class Repair:
                     self.plan['done'].append(service)
                     self.save()
                 AgentGroup(owner.docker, lambda *_: None).ready(self.plan['identity'])
-                for service in ('mediaauto', 'pansou', 'update-controller'):
+                for service in ('automedia', 'pansou', 'update-controller'):
                     owner.docker.ready(NAMES[service])
                 for service in ORDER:
                     self.verify_container(service)
@@ -211,8 +211,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=['launch', 'execute'])
     parser.add_argument('--id')
-    parser.add_argument('--root', type=Path, default=Path('/vol1/1000/Docker/mediaauto'))
-    parser.add_argument('--work', type=Path, default=Path('/vol1/1000/Docker/mediaauto-updates'))
+    parser.add_argument('--root', type=Path, default=Path('/vol1/1000/Docker/automedia'))
+    parser.add_argument('--work', type=Path, default=Path('/vol1/1000/Docker/automedia-updates'))
     parser.add_argument('--media', type=Path, default=Path('/vol1/1000/Media'))
     args = parser.parse_args()
     owner = Controller(args.root, args.work, args.media)

@@ -208,7 +208,7 @@ def test_raw_gzip_responses_are_not_double_decoded_and_redirects_are_not_followe
         assert response.json() == {"ok": True} and len(calls) == 1
 
 
-def test_service_import_does_not_load_mediaauto_runtime_or_credentials():
+def test_service_import_does_not_load_automedia_runtime_or_credentials():
     import subprocess
     import sys
     subprocess.run([sys.executable, "-c", "import sys; import app.services.drivemby_size_relay; assert not any(n in sys.modules for n in ['app.config','app.runtime','app.main'])"], check=True, capture_output=True, timeout=120)

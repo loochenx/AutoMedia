@@ -163,9 +163,9 @@ def test_revoke_disable_and_password_rotation_invalidate_player_sessions(client,
     assert api.delete("/api/v1/player-subscriptions/sessions", headers=csrf).status_code == 200
     assert api.get(path, headers=headers).status_code == 401
     headers = {"Authorization": "Bearer " + token(api)}
-    monkeypatch.setenv("MEDIAAUTO_ADMIN_PASSWORD", "another-management-password")
+    monkeypatch.setenv("AUTOMEDIA_ADMIN_PASSWORD", "another-management-password")
     assert api.get(path, headers=headers).status_code == 401
-    monkeypatch.setenv("MEDIAAUTO_ADMIN_PASSWORD", "correct-horse-battery-staple")
+    monkeypatch.setenv("AUTOMEDIA_ADMIN_PASSWORD", "correct-horse-battery-staple")
     assert api.get(path, headers=headers).status_code == 401
     assert api.put("/api/v1/player-subscriptions", headers=csrf, json={"enabled": False}).status_code == 200
     assert api.get(path, headers=headers).status_code == 401
@@ -214,7 +214,7 @@ def test_expiry_and_compatible_recovery_hold_reject_player_requests(client, monk
     finally:
         conn.close()
     assert api.get("/api/v1/subscribe/user/automedia", headers=headers).status_code == 401
-    monkeypatch.setenv("MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD", "true")
+    monkeypatch.setenv("AUTOMEDIA_PLAYER_SUBSCRIPTIONS_HOLD", "true")
     assert api.post("/api/v1/login/access-token", json={}).status_code == 503
 
 
@@ -227,7 +227,7 @@ def test_renaming_shared_account_rotates_both_logins_and_preserves_subscription(
         conn.execute("UPDATE subscription_source SET source='player:luochen' WHERE subscription_id = "
                      "(SELECT subscription_id FROM player_subscription_id WHERE id=?)", (identifier,))
     conn.close()
-    monkeypatch.setenv("MEDIAAUTO_ADMIN_USERNAME", "家庭影院")
+    monkeypatch.setenv("AUTOMEDIA_ADMIN_USERNAME", "家庭影院")
     assert api.get("/api/v1/auth/session").json()["authenticated"] is False
     assert api.get("/api/v1/subscribe/user/家庭影院", headers=old_headers).status_code == 401
     credentials = {"username": "家庭影院", "password": "correct-horse-battery-staple"}

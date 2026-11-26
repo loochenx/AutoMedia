@@ -303,7 +303,7 @@ AutoMedia 的独立 Starlette/Uvicorn 监听承接 `/f`，把原始路径、查�
 
 ### 10.4 五容器运行边界
 
-所有服务归属一个 `mediaauto` Compose 项目，沿用现有 Docker `bridge`。AutoMedia 保留管理 `1158` 与兼容签名重定向 `11580`，新增容器 `8098`，映射 NAS `192.168.0.4:8097` 和 `172.17.0.1:8097`。Agent 的容器 `8097` 仅发布桥侧 `172.17.0.1:18097`。Knock 将 `drivemby.fn.250410.xyz` 转发到 `http://172.17.0.1:8097/`。
+所有服务归属一个 `automedia` Compose 项目，沿用现有 Docker `bridge`。AutoMedia 保留管理 `1158` 与兼容签名重定向 `11580`，新增容器 `8098`，映射 NAS `192.168.0.4:8097` 和 `172.17.0.1:8097`。Agent 的容器 `8097` 仅发布桥侧 `172.17.0.1:18097`。Knock 将 `drivemby.fn.250410.xyz` 转发到 `http://172.17.0.1:8097/`。
 
 大小中继与 Agent 共享网络空间，监听 `127.0.0.1:8099`；保留原证据、ACK、签名密钥和 Agent 身份。PanSou 使用原外部卷并在 NAS `805` 发布其容器 `80`，镜像内置监控负责后端退出和健康失败后的重启。运行结构不包含独立地址 Nginx 或 Autoheal；PanSou 镜像内部仍包含其前端 Nginx。
 
@@ -323,7 +323,7 @@ Agent 直接运行官方镜像，从启动起仅有 `DAC_OVERRIDE`。自定义�
 | 查询 | `GET /subscribe/media/tmdb:{id}` | 按媒体与可选季范围定位 |
 | 取消 | `DELETE /subscribe/media/tmdb:{id}` | 允许取消且处于安全边界时停止并归档 |
 
-管理端与播放器共用 `MEDIAAUTO_ADMIN_USERNAME`（默认 `automedia`）和原有的 `MEDIAAUTO_ADMIN_PASSWORD`，令牌有效期 30 天，可撤销；关闭接口或管理员凭证变化使相关会话失效。播放器令牌不能访问管理接口。
+管理端与播放器共用 `AUTOMEDIA_ADMIN_USERNAME`（默认 `automedia`）和原有的 `AUTOMEDIA_ADMIN_PASSWORD`，令牌有效期 30 天，可撤销；关闭接口或管理员凭证变化使相关会话失效。播放器令牌不能访问管理接口。
 
 取消检查运行中的核对作业、任务租约、转存预留和交付副作用，不安全时返回冲突，待到达安全边界再处理。成功后停止可取消的未执行任务并归档订阅，保留已交付文件与历史凭据。
 
@@ -392,7 +392,7 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 
 `*` 和概括名称表示一组表，具体 Schema 以迁移为准。默认数据目录为 `/data`：
 
-- `mediaauto.sqlite`：业务和迁移记录；115 账号配置及 Cookie 目前也在云盘配置表中。
+- `automedia.sqlite`：业务和迁移记录；115 账号配置及 Cookie 目前也在云盘配置表中。
 - `config.json`：路径、运行规则和服务配置。
 - `secrets.json`：CredentialStore 管理的 API Key、令牌等；并非全部敏感数据只在此文件。
 - `session.key`、`strm-sign.key`：管理会话与媒体签名使用独立密钥，轮换会话不应使媒体链接失效。

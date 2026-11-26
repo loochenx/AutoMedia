@@ -7,14 +7,13 @@
 #     ./tools/check.sh frontend    # vitest + 生产构建
 #     ./tools/check.sh compose     # docker compose 配置
 #
-# 分段的意义只在于并行，不在于「可以少跑一段」：CI 上四条线合起来仍是这一个
-# 脚本的全部，本地一条命令跑的也是同一份。段名写错要当场报错，不许静悄悄跳过。
+# 本地默认运行全部检查；CI 根据改动选择检查，发版前运行全部检查。
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-PYTHON="${MEDIAAUTO_CHECK_PYTHON:-$ROOT/.venv/bin/python}"
+PYTHON="${AUTOMEDIA_CHECK_PYTHON:-$ROOT/.venv/bin/python}"
 
 SECTIONS=("$@")
 if [[ ${#SECTIONS[@]} -eq 0 ]]; then
@@ -106,7 +105,7 @@ except ValueError:
     deployed = None
 environment = os.environ.copy()
 with ExitStack() as cleanup:
-    if raw.startswith('# MediaAuto managed runtime Compose\n') or (isinstance(deployed, dict) and isinstance(deployed.get("services"), dict)):
+    if raw.startswith('# AutoMedia managed runtime Compose\n') or (isinstance(deployed, dict) and isinstance(deployed.get("services"), dict)):
         # The NAS keeps resolved private YAML (legacy JSON is also accepted).
         # Compare it with the template
         # using its actual env file, without shell overrides winning precedence.
@@ -119,17 +118,17 @@ with ExitStack() as cleanup:
                 environment.pop(key[1], None)
     else:
         # Repository validation never reads a developer's private .env.
-        fixture = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="mediaauto-compose-check-")))
+        fixture = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="automedia-compose-check-")))
         (fixture / "pansou.env").write_text("")
         env_file = Path("/dev/null")
-        environment.update(MEDIAAUTO_ADMIN_PASSWORD="check-only-password", MEDIAAUTO_COOKIE_SECURE="false",
+        environment.update(AUTOMEDIA_ADMIN_PASSWORD="check-only-password", AUTOMEDIA_COOKIE_SECURE="false",
             DRIVEMBY_SIZE_RELAY_IMAGE="validation-only-relay",
             PANSOU_ENV_FILE=str(fixture / "pansou.env"),
             DRIVEMBY_SIZE_EVIDENCE_DIR=str(fixture / "evidence"), DRIVEMBY_SIZE_STATUS_DIR=str(fixture / "status"),
-            MEDIAAUTO_STRM_SIGN_KEY=str(fixture / "sign.key"), DRIVEMBY_SNAPSHOT_LEASE_SECONDS="300")
+            AUTOMEDIA_STRM_SIGN_KEY=str(fixture / "sign.key"), DRIVEMBY_SNAPSHOT_LEASE_SECONDS="300")
     configs = []
-    for relative in ("docker-compose.yml", "deploy/mediaauto-runtime.compose.yml"):
-        result = subprocess.run(["docker", "compose", "--project-name", "mediaauto",
+    for relative in ("docker-compose.yml", "deploy/automedia-runtime.compose.yml"):
+        result = subprocess.run(["docker", "compose", "--project-name", "automedia",
             "--project-directory", str(root), "--env-file", str(env_file),
             "-f", str(root / relative), "config", "--format", "json"],
             capture_output=True, text=True, check=False, env=environment)

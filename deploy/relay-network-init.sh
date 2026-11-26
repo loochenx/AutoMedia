@@ -2,11 +2,11 @@
 # Initialize the relay in the official Agent's bridge namespace. Never run on the host.
 set -eu
 # The relay root filesystem is read-only; keep the namespace lock in tmpfs.
-export XTABLES_LOCKFILE=/tmp/mediaauto-xtables.lock
+export XTABLES_LOCKFILE=/tmp/automedia-xtables.lock
 
 IPTABLES=/usr/sbin/iptables-nft
 SETPRIV=/usr/bin/setpriv
-SELF=/usr/local/sbin/mediaauto-relay-init.sh
+SELF=/usr/local/sbin/automedia-relay-init.sh
 PROC_STATUS="/proc/$$/status"
 CHAIN=MA_AGENT_HAIRPIN
 LAN_IP=${DRIVEMBY_AGENT_LAN_IP:-192.168.0.4}
@@ -30,7 +30,7 @@ verify_runtime() {
     ' "$PROC_STATUS" || fail 'runtime capabilities were not reduced as required'
 }
 
-if [ "${1:-}" = __mediaauto_verified_relay_exec__ ]; then
+if [ "${1:-}" = __automedia_verified_relay_exec__ ]; then
     shift
     verify_runtime
     exec "$@"
@@ -97,4 +97,4 @@ fi
 # official Agent has no network capabilities. NET_ADMIN and SETPCAP never
 # reach the relay server, including after exec of a child process.
 exec "$SETPRIV" --bounding-set="-all,+$READ_CAP" --inh-caps=-all --ambient-caps=-all \
-    --no-new-privs -- "$SELF" __mediaauto_verified_relay_exec__ "$@"
+    --no-new-privs -- "$SELF" __automedia_verified_relay_exec__ "$@"

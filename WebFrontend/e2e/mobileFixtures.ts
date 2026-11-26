@@ -169,8 +169,8 @@ export async function installMobileFixtures(page: Page): Promise<MobileFixtureSt
   };
 
   await page.addInitScript(({ job }) => {
-    localStorage.setItem("mediaauto.activeJobs.v1", JSON.stringify([{ id: job.id, addedAt: Date.now() }]));
-    localStorage.removeItem("mediaauto.jobTracker.collapsed");
+    localStorage.setItem("automedia.activeJobs.v1", JSON.stringify([{ id: job.id, addedAt: Date.now() }]));
+    localStorage.removeItem("automedia.jobTracker.collapsed");
   }, { job: trackedJob });
 
   await page.route("**/api/v1/**", async (route) => {

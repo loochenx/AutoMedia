@@ -1,21 +1,55 @@
-# 四条线并行。它们互不依赖：后端不碰 node_modules，前端不碰 .venv，Dockerfile 是
-# 自包含的 multi-stage（自己 npm ci + build），e2e 只要一份构建产物。
-#
-# 私有仓库按每个 job 的墙钟累加计费，所以并行不多花钱——总工作量没变，只是多几次
-# checkout。省下的是**人等的时间**：串起来 7 分 18 秒，摊开只剩最长的那条线。
 name: CI
+run-name: ${{ github.event.pull_request.draft && 'Draft CI' || 'CI' }} ${{ github.sha }}
 
 on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    # Manual runs and release pushes always run all four jobs.
+    if: >-
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+      (github.event_name == 'push' && github.event.head_commit.message &&
+       !contains(github.event.head_commit.message, '[release]') &&
+       !startsWith(github.event.head_commit.message, 'Release v'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      backend: ${{ steps.scope.outputs.backend }}
+      frontend: ${{ steps.scope.outputs.frontend }}
+      e2e: ${{ steps.scope.outputs.e2e }}
+      docker: ${{ steps.scope.outputs.docker }}
+      specs: ${{ steps.scope.outputs.specs }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            .github/scripts
+            WebFrontend/e2e
+      - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          python3 -m unittest discover -s .github/scripts
+          python3 .github/scripts/ci_scope.py
+
   backend:
+    needs: changes
+    if: >-
+      !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.backend != 'skip'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -36,13 +70,20 @@ jobs:
       # mypy 增量缓存。key 带上源码 hash 是为了改完代码能存新的一份，restore-keys
       # 让它退回上一次的——增量检查要的就是那份旧的。
       - uses: actions/cache@v4
+        if: needs.changes.outputs.backend != 'web'
         with:
           path: .mypy_cache
           key: mypy-${{ runner.os }}-${{ hashFiles('app/**/*.py') }}
           restore-keys: mypy-${{ runner.os }}-
-      - run: make check-backend
+      - if: needs.changes.outputs.backend != 'web'
+        run: make check-backend
+      - if: needs.changes.outputs.backend == 'web'
+        run: .venv/bin/python -m pytest -q tests/test_frontend_security.py tests/test_api_contracts.py tests/test_release_version.py
 
   frontend:
+    needs: changes
+    if: >-
+      !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.frontend != 'skip'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -55,6 +96,9 @@ jobs:
       - run: make check-frontend
 
   e2e:
+    needs: changes
+    if: >-
+      !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.e2e != 'skip'
     runs-on: ubuntu-24.04
     container:
       # Match the Playwright version in package-lock.json. The official image
@@ -75,10 +119,29 @@ jobs:
         run: |
           node -e 'const {existsSync} = require("node:fs"); const {chromium, webkit} = require("playwright"); for (const browser of [chromium, webkit]) { if (!existsSync(browser.executablePath())) throw new Error("Update the CI image for " + browser.executablePath()); }'
         working-directory: WebFrontend
-      - run: npm run test:e2e
+      - name: Run browser tests
+        id: browser_tests
+        env:
+          CHANGED_SPECS: ${{ needs.changes.outputs.specs }}
+        run: |
+          if [ -n "$CHANGED_SPECS" ]; then set -- "$CHANGED_SPECS"; fi
+          npm run test:e2e -- --reporter=dot,github "$@"
         working-directory: WebFrontend
+      - name: Save failed browser traces and page snapshots
+        if: failure() && steps.browser_tests.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-failures-${{ github.run_attempt }}
+          path: |
+            WebFrontend/test-results/**/trace.zip
+            WebFrontend/test-results/**/error-context.md
+          if-no-files-found: ignore
+          retention-days: 3
 
   docker:
+    needs: changes
+    if: >-
+      !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.docker != 'skip'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -92,4 +155,4 @@ jobs:
           cache-to: type=gha,mode=max
       - run: make check-compose
         env:
-          MEDIAAUTO_ADMIN_PASSWORD: check-only-password
+          AUTOMEDIA_ADMIN_PASSWORD: check-only-password

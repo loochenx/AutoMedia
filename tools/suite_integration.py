@@ -1,6 +1,6 @@
 """Real Docker fault acceptance on a disposable CI runner, never the NAS daemon.
 
-Requires --disposable-ci and GitHub Actions. All identities/data are synthetic.
+Runs on GitHub Actions or an explicitly selected disposable local VM. All identities/data are synthetic.
 The daemon restart is intentionally confined to that dedicated runner.
 """
 from __future__ import annotations
@@ -20,10 +20,10 @@ from uuid import uuid4
 
 from release_catalog import Catalog, REPOSITORY
 
-ROOT = Path('/vol1/1000/Docker/mediaauto')
-WORK = Path('/vol1/1000/Docker/mediaauto-updates')
+ROOT = Path('/vol1/1000/Docker/automedia')
+WORK = Path('/vol1/1000/Docker/automedia-updates')
 MEDIA = Path('/vol1/1000/Media')
-NAMES = ['mediaauto', 'mediaauto-drivemby-size-relay', 'mediaauto-drivemby-agent', 'mediaauto-update-controller', 'pansou-app']
+NAMES = ['automedia', 'automedia-drivemby-size-relay', 'automedia-drivemby-agent', 'automedia-update-controller', 'pansou-app']
 
 
 def docker(*args, capture=True):
@@ -63,11 +63,11 @@ def request():
 
 
 def seed(image, name):
-    container='mediaauto-suite-seed-'+name
+    container='automedia-suite-seed-'+name
     docker('create','--name',container,'--network','none','--tmpfs','/data:size=1m',image)
     try:
-        docker('commit','--change','LABEL org.opencontainers.image.revision=integration-seed',container,'mediaauto-'+name+':seed')
-        return 'mediaauto-'+name+':seed'
+        docker('commit','--change','LABEL org.opencontainers.image.revision=integration-seed',container,'automedia-'+name+':seed')
+        return 'automedia-'+name+':seed'
     finally:docker('rm',container)
 
 
@@ -96,21 +96,21 @@ def install_source_payload(root: Path, archive: Path):
     source.rmdir()
 
 
-def setup(catalog, config):
+def setup(catalog, config, *, beta=False):
     if ROOT.exists() or WORK.exists():raise RuntimeError('integration_paths_already_exist')
     for folder in [ROOT,ROOT/'data',WORK/'channel/status',WORK/'channel/requests',WORK/'private',WORK/'registry',MEDIA]:folder.mkdir(parents=True)
     shutil.copy2(config,WORK/'registry/config.json')
     os.environ['DOCKER_CONFIG']=str(WORK/'registry')
     images={role:inspect_ref(reference) for role,reference in catalog.images.items()}
     aliases={role:seed(images[role],role) for role in ['normal','relay','updater']}
-    for source,target in [(aliases['normal'],'mediaauto:current'),(aliases['relay'],'mediaauto-relay:current'),(aliases['updater'],'mediaauto-updater:current')]:docker('tag',source,target)
-    payload='mediaauto-suite-source'
+    for source,target in [(aliases['normal'],'automedia:current'),(aliases['relay'],'automedia-relay:current'),(aliases['updater'],'automedia-updater:current')]:docker('tag',source,target)
+    payload='automedia-suite-source'
     docker('create','--name',payload,'--network','none','--tmpfs','/data:size=1m',images['normal'])
-    try:docker('cp',payload+':/opt/mediaauto/release.tar.gz',ROOT/'payload.tar.gz')
+    try:docker('cp',payload+':/opt/automedia/release.tar.gz',ROOT/'payload.tar.gz')
     finally:docker('rm',payload)
     install_source_payload(ROOT,ROOT/'payload.tar.gz')
     (ROOT/'payload.tar.gz').unlink()
-    (ROOT/'.env').write_text('MEDIAAUTO_ADMIN_PASSWORD=integration-only-password\nMEDIAAUTO_COOKIE_SECURE=false\n')
+    (ROOT/'.env').write_text('AUTOMEDIA_ADMIN_PASSWORD=integration-only-password\nAUTOMEDIA_COOKIE_SECURE=false\n')
     # Everything below is synthetic. No production credentials or cloud cookies.
     (ROOT/'data/strm-sign.key').write_bytes(b'x'*32)
     (ROOT/'data/strm-sign.key').chmod(0o600)
@@ -131,8 +131,8 @@ for episode in range(1, 5):
                      next_run_at='2000-01-01T00:00:00+00:00')
 conn.close()
 """
-    docker('run','--rm','--network','none','--tmpfs','/tmp:size=8m','-v',str(ROOT/'data')+':/data','-e','MEDIAAUTO_ADMIN_PASSWORD=integration-only-password','--entrypoint','python',images['normal'],'-c',init)
-    with closing(sqlite3.connect(ROOT/'data/mediaauto.sqlite')) as connection:
+    docker('run','--rm','--network','none','--tmpfs','/tmp:size=8m','-v',str(ROOT/'data')+':/data','-e','AUTOMEDIA_ADMIN_PASSWORD=integration-only-password','--entrypoint','python',images['normal'],'-c',init)
+    with closing(sqlite3.connect(ROOT/'data/automedia.sqlite')) as connection:
         connection.execute('CREATE TABLE suite_test_fact(id INTEGER PRIMARY KEY,value TEXT)')
         connection.execute("INSERT INTO suite_test_fact VALUES(1,'before')")
         connection.commit()
@@ -164,47 +164,47 @@ conn.close()
     official='registry.cn-hangzhou.aliyuncs.com/inch-studio/drivemby-agent:latest';docker('pull',official)
     common={'network_mode':'bridge','restart':'unless-stopped'}
     services={
-      'mediaauto':{**common,'container_name':'mediaauto','image':'mediaauto:current','volumes':[str(ROOT/'data')+':/data',str(MEDIA)+':/media',str(WORK/'channel/status')+':/run/mediaauto-updates/status:ro',str(WORK/'channel/requests')+':/run/mediaauto-updates/requests'],
-                   'ports':['172.17.0.1:8097:8098'],'environment':{'MEDIAAUTO_ADMIN_PASSWORD':'integration-only-password','MEDIAAUTO_DISABLE_WORKER':'true','MEDIAAUTO_AGENT_PLAYBACK_ENABLED':'true','MEDIAAUTO_AGENT_UPSTREAM_URL':'http://172.17.0.1:18097'}},
-      'drivemby-agent':{**common,'container_name':'mediaauto-drivemby-agent','image':official,'user':'0:0','cap_drop':['ALL'],'cap_add':['DAC_OVERRIDE'],'security_opt':['no-new-privileges:true'],
+      'automedia':{**common,'container_name':'automedia','image':'automedia:current','volumes':[str(ROOT/'data')+':/data',str(MEDIA)+':/media',str(WORK/'channel/status')+':/run/automedia-updates/status:ro',str(WORK/'channel/requests')+':/run/automedia-updates/requests'],
+                   'ports':['172.17.0.1:8097:8098'],'environment':{'AUTOMEDIA_ADMIN_PASSWORD':'integration-only-password','AUTOMEDIA_DISABLE_WORKER':'true','AUTOMEDIA_AGENT_PLAYBACK_ENABLED':'true','AUTOMEDIA_AGENT_UPSTREAM_URL':'http://172.17.0.1:18097'}},
+      'drivemby-agent':{**common,'container_name':'automedia-drivemby-agent','image':official,'user':'0:0','cap_drop':['ALL'],'cap_add':['DAC_OVERRIDE'],'security_opt':['no-new-privileges:true'],
                         'ports':['172.17.0.1:18097:8097'],'environment':{'DRIVEMBY_URL':'http://127.0.0.1:8099'},'volumes':[str(fixture/'agent-data')+':/data',str(MEDIA)+':/media:ro']},
-      'drivemby-size-relay':{'container_name':'mediaauto-drivemby-size-relay','image':'mediaauto-relay:current','restart':'unless-stopped','network_mode':'service:drivemby-agent','user':'0:0','cap_drop':['ALL'],'cap_add':['NET_ADMIN','SETPCAP','DAC_OVERRIDE'],'security_opt':['no-new-privileges:true'],'read_only':True,'tmpfs':['/tmp:size=8m','/data:size=1m'],
+      'drivemby-size-relay':{'container_name':'automedia-drivemby-size-relay','image':'automedia-relay:current','restart':'unless-stopped','network_mode':'service:drivemby-agent','user':'0:0','cap_drop':['ALL'],'cap_add':['NET_ADMIN','SETPCAP','DAC_OVERRIDE'],'security_opt':['no-new-privileges:true'],'read_only':True,'tmpfs':['/tmp:size=8m','/data:size=1m'],
          'volumes':[str(MEDIA)+':/media:ro',str(fixture)+':/fixture:ro',str(fixture/'status')+':/fixture/status',str(fixture/'results')+':/fixture/results'],
-         'entrypoint':['/usr/local/sbin/mediaauto-relay-init.sh','python','/fixture/fixture.py'],
+         'entrypoint':['/usr/local/sbin/automedia-relay-init.sh','python','/fixture/fixture.py'],
          'environment':{'PYTHONPATH':'/app'},
          'command':['serve','/fixture','--result-dir','/fixture/results'],
          'healthcheck':{'test':['CMD','python','-c',"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8099/healthz',timeout=10)"],'interval':'2s','timeout':'15s','retries':10}},
-      'update-controller':{**common,'container_name':'mediaauto-update-controller','image':'mediaauto-updater:current','user':'1000:1001','group_add':[str(Path('/var/run/docker.sock').stat().st_gid)],'read_only':True,'cap_drop':['ALL'],'security_opt':['no-new-privileges:true'],'tmpfs':['/tmp:size=32m','/data:size=1m'],
+      'update-controller':{**common,'container_name':'automedia-update-controller','image':'automedia-updater:current','user':'1000:1001','group_add':[str(Path('/var/run/docker.sock').stat().st_gid)],'read_only':True,'cap_drop':['ALL'],'security_opt':['no-new-privileges:true'],'tmpfs':['/tmp:size=32m','/data:size=1m'],
          'volumes':['/var/run/docker.sock:/var/run/docker.sock',str(ROOT)+':'+str(ROOT),str(WORK)+':'+str(WORK),str(WORK/'registry')+':/registry:ro'],
-         'environment':{'MEDIAAUTO_RELEASE_CATALOG':REPOSITORY+':release-'+catalog.revision}},
+         'environment':{'AUTOMEDIA_RELEASE_CATALOG':REPOSITORY+(':release-beta-' if beta else ':release-')+catalog.revision}},
       'pansou':{**common,'container_name':'pansou-app','image':images['normal'],
          'entrypoint':['python','-c','import time;time.sleep(3600)'],
          'healthcheck':{'test':['CMD','python','-c','pass'],'interval':'2s','timeout':'5s','retries':3},
          'tmpfs':['/data:size=1m']},
     }
-    (ROOT/'docker-compose.yml').write_text(json.dumps({'name':'mediaauto','services':services}))
+    (ROOT/'docker-compose.yml').write_text(json.dumps({'name':'automedia','services':services}))
     os.chown(ROOT/'docker-compose.yml',1000,1001)
     compose('up','-d','drivemby-agent')
     # Block synthetic Agent/relay Internet access in their own namespace. The
     # synthetic preflight uses MockTransport and its own independent namespace.
-    docker('run','--rm','--network','container:mediaauto-drivemby-agent','--cap-drop','ALL','--cap-add','NET_ADMIN','--user','0:0','--tmpfs','/data:size=1m','--entrypoint','sh',images['relay'],'-c',
+    docker('run','--rm','--network','container:automedia-drivemby-agent','--cap-drop','ALL','--cap-add','NET_ADMIN','--user','0:0','--tmpfs','/data:size=1m','--entrypoint','sh',images['relay'],'-c',
            'iptables-nft -A OUTPUT -d 127.0.0.0/8 -j ACCEPT && iptables-nft -A OUTPUT -d 172.17.0.0/16 -j ACCEPT && iptables-nft -A OUTPUT -j REJECT')
     # PanSou is outside these fault cases; use a fixed read-only dummy container
     # for inventory so no unrelated search service/network calls are possible.
     compose('up','-d','--no-deps','pansou')
     (WORK/'private/state.json').write_text(json.dumps({'handled':[],'transaction':None,'status':{'available':True,'automatic':False,'components':[]}}))
     os.chown(WORK/'private/state.json',1000,1001)
-    compose('up','-d','drivemby-size-relay','mediaauto','update-controller')
-    wait(lambda:inspect('mediaauto-drivemby-size-relay')['State'].get('Health',{}).get('Status')=='healthy',seconds=90)
+    compose('up','-d','drivemby-size-relay','automedia','update-controller')
+    wait(lambda:inspect('automedia-drivemby-size-relay')['State'].get('Health',{}).get('Status')=='healthy',seconds=90)
     def managed_inventory_ready():
         current = state()
         components = {item['id']: item for item in current.get('components', [])}
-        if (set(components) == {'mediaauto', 'drivemby-size-relay', 'update-controller', 'pansou'}
-                and components['mediaauto']['canUpdate']):
+        if (set(components) == {'automedia', 'drivemby-size-relay', 'update-controller', 'pansou'}
+                and components['automedia']['canUpdate']):
             return current
         return None
     wait(managed_inventory_ready)
-    wait(lambda:docker('exec','mediaauto','python','-c',"import json,urllib.request;assert json.load(urllib.request.urlopen('http://127.0.0.1:1158/readyz',timeout=3))['ready'];print('ready')"),seconds=90)
+    wait(lambda:docker('exec','automedia','python','-c',"import json,urllib.request;assert json.load(urllib.request.urlopen('http://127.0.0.1:1158/readyz',timeout=3))['ready'];print('ready')"),seconds=90)
     return images
 
 
@@ -213,21 +213,21 @@ def inspect_ref(reference):
     return json.loads(docker('image','inspect',reference))[0]['Id']
 
 
-def compose(*args):return docker('compose','--project-name','mediaauto','--project-directory',ROOT,'--env-file',ROOT/'.env','-f',ROOT/'docker-compose.yml',*args)
+def compose(*args):return docker('compose','--project-name','automedia','--project-directory',ROOT,'--env-file',ROOT/'.env','-f',ROOT/'docker-compose.yml',*args)
 
 
-def crash_executor(snapshot):
+def crash_executor(snapshot, *, disposable_vm=False):
     """Crash a checked process on the disposable host, not Docker's manual stop.
 
     Docker kill sets HasBeenManuallyStopped and suppresses the restart monitor.
     Only this guarded CI driver runs as host root; production never sends a
     signal to a host PID.
     """
-    if os.environ.get('GITHUB_ACTIONS') != 'true' or os.getuid() != 0:
+    if os.getuid() != 0 or (not disposable_vm and os.environ.get('GITHUB_ACTIONS') != 'true'):
         raise RuntimeError('disposable_CI_root_required')
     current = inspect(snapshot['executorName'])
     if (current['Image'] != snapshot['executorImage']
-            or (current['Config'].get('Labels') or {}).get('mediaauto.update.executor') != snapshot['id']
+            or (current['Config'].get('Labels') or {}).get('automedia.update.executor') != snapshot['id']
             or not current['State']['Running'] or current['State']['Pid'] <= 1
             or current['HostConfig']['RestartPolicy']['Name'] != 'unless-stopped'):
         raise RuntimeError('fault_executor_identity_invalid')
@@ -241,29 +241,29 @@ def append_current_fact(fault):
     original_uid,original_gid=os.geteuid(),os.getegid()
     try:
         os.setegid(1001);os.seteuid(1000)
-        with closing(sqlite3.connect(ROOT/'data/mediaauto.sqlite',timeout=15)) as connection:
+        with closing(sqlite3.connect(ROOT/'data/automedia.sqlite',timeout=15)) as connection:
             connection.execute('INSERT OR IGNORE INTO suite_test_fact VALUES(?,?)',(2 if fault=='kill' else 3,fault))
             connection.commit()
     finally:
         os.seteuid(original_uid);os.setegid(original_gid)
 
 
-def run_case(images, fault=None):
+def run_case(images, fault=None, *, disposable_vm=False):
     print('suite case starting:', fault or 'success-and-noop', flush=True)
-    agent_before = inspect('mediaauto-drivemby-agent')
+    agent_before = inspect('automedia-drivemby-agent')
     identifier=request()
     wait(lambda:state().get('run',{}).get('id')==identifier)
     if fault:
         def cutover():
             current=state().get('run') or {}
             if current.get('id')==identifier and current.get('phase')=='failed':raise RuntimeError('suite_failed_before_main_cutover')
-            return inspect('mediaauto')['Image']==images['normal']
+            return inspect('automedia')['Image']==images['normal']
         wait(cutover,seconds=300)
         print('main switched; injecting fault:', fault, flush=True)
         append_current_fact(fault)
         plan=WORK/'private'/identifier/'plan.json'
         snapshot=json.loads(plan.read_bytes())
-        crash_executor(snapshot)
+        crash_executor(snapshot, disposable_vm=disposable_vm)
         if fault=='daemon':
             subprocess.run(['systemctl','restart','docker'],check=True,timeout=120)
             wait(lambda:docker('info','--format','{{.ID}}'),seconds=90)
@@ -281,9 +281,9 @@ def run_case(images, fault=None):
     final=wait(lambda:state()['run'] if state().get('run',{}).get('id')==identifier and state()['run']['phase'] in ['succeeded','failed'] else None,seconds=600,progress=progress)
     print('suite case finished:', fault or 'success-and-noop', final['phase'], flush=True)
     assert final['phase']==('failed' if fault else 'succeeded'),final
-    feedback = json.loads(docker('exec', 'mediaauto', 'python', '-c',
+    feedback = json.loads(docker('exec', 'automedia', 'python', '-c',
         "from pathlib import Path;from app.services.system_updates import SystemUpdates;"
-        "s=SystemUpdates(Path('/run/mediaauto-updates')).status();"
+        "s=SystemUpdates(Path('/run/automedia-updates')).status();"
         "print(s.runDetails.model_dump_json())"))
     assert feedback['runId'] == identifier and feedback['operation'] == 'update'
     assert feedback['phase'] == final['phase']
@@ -291,7 +291,7 @@ def run_case(images, fault=None):
         assert feedback['failure']['code'] == 'interrupted'
     else:
         assert feedback['failure'] is None
-    with closing(sqlite3.connect(ROOT/'data/mediaauto.sqlite')) as connection:
+    with closing(sqlite3.connect(ROOT/'data/automedia.sqlite')) as connection:
         facts=connection.execute('SELECT * FROM suite_test_fact ORDER BY id').fetchall()
         held = connection.execute(
             "SELECT episode,state,delivery_hold_reason,next_run_at,transfer_job_id,lease_until "
@@ -305,10 +305,10 @@ def run_case(images, fault=None):
         for name in ('app', 'tools', 'WebFrontend', 'tests', 'docs', 'contracts'):
             assert not (ROOT/name).exists(), name
         assert (ROOT/'.env').is_file() and (ROOT/'docker-compose.yml').is_file()
-        for role,name in [('normal','mediaauto'),('relay','mediaauto-drivemby-size-relay'),('updater','mediaauto-update-controller')]:assert inspect(name)['Image']==images[role]
-        before=[inspect(name)['Id'] for name in ['mediaauto','mediaauto-drivemby-size-relay','mediaauto-update-controller']]
+        for role,name in [('normal','automedia'),('relay','automedia-drivemby-size-relay'),('updater','automedia-update-controller')]:assert inspect(name)['Image']==images[role]
+        before=[inspect(name)['Id'] for name in ['automedia','automedia-drivemby-size-relay','automedia-update-controller']]
         noop=request();wait(lambda:state().get('run',{}).get('id')==noop and state()['run']['phase']=='succeeded')
-        assert before==[inspect(name)['Id'] for name in ['mediaauto','mediaauto-drivemby-size-relay','mediaauto-update-controller']]
+        assert before==[inspect(name)['Id'] for name in ['automedia','automedia-drivemby-size-relay','automedia-update-controller']]
         # Cleanup must leave the current schema-compatible recovery runtime
         # available locally, including after a no-op request and restart drills.
         installed = json.loads((WORK/'private/installed-release.json').read_bytes())
@@ -318,9 +318,9 @@ def run_case(images, fault=None):
         catalog.validate_image('hold', recovery)
         from nas_release import validate_image_role
         validate_image_role(recovery, hold=True)
-    for name in ['mediaauto', 'mediaauto-drivemby-size-relay', 'mediaauto-update-controller']:
+    for name in ['automedia', 'automedia-drivemby-size-relay', 'automedia-update-controller']:
         assert inspect(name)['Config']['Labels']['com.docker.compose.project.config_files'] == str(ROOT/'docker-compose.yml')
-    agent_after = inspect('mediaauto-drivemby-agent')
+    agent_after = inspect('automedia-drivemby-agent')
     assert (agent_after['Id'], agent_after['Image']) == (agent_before['Id'], agent_before['Image'])
     return {'case':fault or 'success-and-noop','run':final,'facts':len(facts),'agentPreserved':True}
 
@@ -329,15 +329,15 @@ def repair_registration():
     # Reproduce the old multi-file label, including a subsequently removed file.
     legacy = WORK/'private/legacy-compose.json'
     legacy.write_text(json.dumps({'services': {'pansou': {'image': inspect('pansou-app')['Image']}}}))
-    docker('compose', '--project-name', 'mediaauto', '--project-directory', ROOT,
+    docker('compose', '--project-name', 'automedia', '--project-directory', ROOT,
         '--env-file', ROOT/'.env', '-f', ROOT/'docker-compose.yml', '-f', legacy,
         'up', '-d', '--no-build', '--no-deps', '--force-recreate', '--pull', 'never', 'pansou')
     legacy.unlink()
     assert ',' in inspect('pansou-app')['Config']['Labels']['com.docker.compose.project.config_files']
     before = {name: inspect(name)['Image'] for name in NAMES}
-    facts_before = docker('exec', 'mediaauto', 'python', '-c',
-        "import sqlite3;print(sqlite3.connect('/data/mediaauto.sqlite').execute('SELECT * FROM suite_test_fact ORDER BY id').fetchall())")
-    value = json.loads(docker('exec', 'mediaauto-update-controller', 'python', '/controller/nas_compose_repair.py', 'launch'))
+    facts_before = docker('exec', 'automedia', 'python', '-c',
+        "import sqlite3;print(sqlite3.connect('/data/automedia.sqlite').execute('SELECT * FROM suite_test_fact ORDER BY id').fetchall())")
+    value = json.loads(docker('exec', 'automedia-update-controller', 'python', '/controller/nas_compose_repair.py', 'launch'))
     plan = WORK/'private'/('compose-repair-'+value['id'])/'repair.json'
     def repaired():
         if plan.exists() and json.loads(plan.read_bytes())['phase']=='verified':
@@ -358,9 +358,9 @@ def repair_registration():
         current = inspect(name)
         assert current['Image'] == before[name]
         assert current['Config']['Labels']['com.docker.compose.project.config_files'] == str(ROOT/'docker-compose.yml')
-    assert (ROOT/'docker-compose.yml').read_text().startswith('# MediaAuto managed runtime Compose\n')
-    facts_after = docker('exec', 'mediaauto', 'python', '-c',
-        "import sqlite3;print(sqlite3.connect('/data/mediaauto.sqlite').execute('SELECT * FROM suite_test_fact ORDER BY id').fetchall())")
+    assert (ROOT/'docker-compose.yml').read_text().startswith('# AutoMedia managed runtime Compose\n')
+    facts_after = docker('exec', 'automedia', 'python', '-c',
+        "import sqlite3;print(sqlite3.connect('/data/automedia.sqlite').execute('SELECT * FROM suite_test_fact ORDER BY id').fetchall())")
     assert facts_before == facts_after
     containers_before = {name: inspect(name)['Id'] for name in NAMES}
     identifier = request()
@@ -377,47 +377,63 @@ def upgrade_after_digest_registration(images):
     seeded = seed(images['normal'], 'normal-after-repair')
     previous = json.loads(docker('image', 'inspect', seeded))[0]['Id']
     override = WORK/'private/after-repair.json'
-    override.write_text(json.dumps({'services': {'mediaauto': {'image': previous, 'pull_policy': 'never'}}}))
+    override.write_text(json.dumps({'services': {'automedia': {'image': previous, 'pull_policy': 'never'}}}))
     os.chown(override, 1000, 1001)
     override.chmod(0o600)
     code = '''from pathlib import Path
 from system_update_controller import Controller
-owner=Controller(Path('/vol1/1000/Docker/mediaauto'),Path('/vol1/1000/Docker/mediaauto-updates'),Path('/vol1/1000/Media'))
+owner=Controller(Path('/vol1/1000/Docker/automedia'),Path('/vol1/1000/Docker/automedia-updates'),Path('/vol1/1000/Media'))
 with owner.exclusive():
- owner.docker.call('tag',%r,'mediaauto:current')
- owner.docker.compose('up','-d','--no-build','--no-deps','--force-recreate','--pull','never','mediaauto',override=Path(%r))
+ owner.docker.call('tag',%r,'automedia:current')
+ owner.docker.compose('up','-d','--no-build','--no-deps','--force-recreate','--pull','never','automedia',override=Path(%r))
 ''' % (previous, str(override))
-    docker('exec', 'mediaauto-update-controller', 'python', '-c', code)
-    current = inspect('mediaauto')
+    docker('exec', 'automedia-update-controller', 'python', '-c', code)
+    current = inspect('automedia')
     assert current['Image'] == previous and current['Config']['Image'] == previous
-    wait(lambda: inspect('mediaauto')['State'].get('Health', {}).get('Status') == 'healthy', seconds=90)
+    wait(lambda: inspect('automedia')['State'].get('Health', {}).get('Status') == 'healthy', seconds=90)
     override.unlink()
     result = run_case(images)
-    assert inspect('mediaauto')['Config']['Image'] == 'mediaauto:current'
+    assert inspect('automedia')['Config']['Image'] == 'automedia:current'
     result['case'] = 'upgrade-after-digest-registration'
     return result
 
 
 def cleanup():
     # Dedicated runner only. Remove just this scenario's named/labelled objects.
-    ids=docker('ps','-aq','--filter','label=mediaauto.update.executor').decode().split()
-    ids+=docker('ps','-aq','--filter','label=mediaauto.suite.probe').decode().split()
-    for name in [*ids,*NAMES,'mediaauto-compose-repair']:subprocess.run(['docker','rm','-f',name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    ids=docker('ps','-aq','--filter','label=automedia.update.executor').decode().split()
+    ids+=docker('ps','-aq','--filter','label=automedia.suite.probe').decode().split()
+    for name in [*ids,*NAMES,'automedia-compose-repair']:subprocess.run(['docker','rm','-f',name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     shutil.rmtree(ROOT,ignore_errors=True);shutil.rmtree(WORK,ignore_errors=True);shutil.rmtree(MEDIA,ignore_errors=True)
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--disposable-ci',action='store_true');parser.add_argument('--catalog',type=Path,required=True);parser.add_argument('--registry-config',type=Path,required=True);parser.add_argument('--output',type=Path,required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--disposable-ci', action='store_true')
+    mode.add_argument('--disposable-beta-vm', action='store_true')
+    parser.add_argument('--catalog',type=Path,required=True);parser.add_argument('--registry-config',type=Path,required=True);parser.add_argument('--output',type=Path,required=True)
     args=parser.parse_args()
-    if not args.disposable_ci or os.environ.get('GITHUB_ACTIONS')!='true' or os.getuid()!=0:raise RuntimeError('disposable_CI_root_required')
+    if os.getuid() != 0:
+        raise RuntimeError('disposable_runner_root_required')
+    if args.disposable_beta_vm:
+        if subprocess.run(['systemd-detect-virt', '--container', '--quiet']).returncode == 0:
+            raise RuntimeError('disposable_vm_required')
+        subprocess.run(['systemd-detect-virt', '--vm', '--quiet'], check=True)
+        if os.environ.get('DOCKER_HOST') or os.environ.get('DOCKER_CONTEXT', 'default') != 'default':
+            raise RuntimeError('local_docker_daemon_required')
+        os.environ['DOCKER_CONTEXT'] = 'default'
+        endpoint = docker('context', 'inspect', 'default', '--format', '{{.Endpoints.docker.Host}}').decode().strip()
+        if endpoint != 'unix:///var/run/docker.sock' or docker('ps', '-aq').strip():
+            raise RuntimeError('empty_local_docker_daemon_required')
+    elif os.environ.get('GITHUB_ACTIONS') != 'true':
+        raise RuntimeError('disposable_CI_root_required')
     catalog=Catalog.parse(args.catalog.read_bytes())
     if any(path.exists() for path in (ROOT, WORK, MEDIA)):
         raise RuntimeError('integration_refuses_existing_directories')
     try:
-        images=setup(catalog,args.registry_config)
+        images=setup(catalog,args.registry_config,beta=args.disposable_beta_vm)
         print('synthetic inventory and initial services ready', flush=True)
-        results=[run_case(images,'kill'),run_case(images,'daemon'),run_case(images)]
+        results=[run_case(images,'kill',disposable_vm=args.disposable_beta_vm),run_case(images,'daemon',disposable_vm=args.disposable_beta_vm),run_case(images)]
         results.append(repair_registration())
         results.append(upgrade_after_digest_registration(images))
         args.output.write_text(json.dumps({'passed':True,'results':results},indent=2))
@@ -432,7 +448,7 @@ def main():
         for index,logfile in enumerate((WORK/'private').glob('*/main/backup/release.log')):
             shutil.copy2(logfile,args.output.with_name(args.output.stem+f'.release-{index}.log'))
         if (WORK/'private/state.json').exists():shutil.copy2(WORK/'private/state.json',args.output.with_name(args.output.stem+'.state.json'))
-        for name in [*NAMES, 'mediaauto-compose-repair']:
+        for name in [*NAMES, 'automedia-compose-repair']:
             try:args.output.with_name(args.output.stem+'.'+name+'.log').write_bytes(docker('logs','--tail','60',name))
             except subprocess.CalledProcessError:pass
         for plan_path in (WORK/'private').glob('*/plan.json'):

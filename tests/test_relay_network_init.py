@@ -14,7 +14,7 @@ import pytest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "deploy" / "relay-network-init.sh"
-RUNTIME_MARKER = "__mediaauto_verified_relay_exec__"
+RUNTIME_MARKER = "__automedia_verified_relay_exec__"
 GOOD_STATUS = """CapInh:\t0000000000000000
 CapPrm:\t0000000000000002
 CapEff:\t0000000000000002
@@ -89,7 +89,7 @@ def bootstrap(tmp_path):
     for old, new in (
         ("IPTABLES=/usr/sbin/iptables-nft", f"IPTABLES={iptables}"),
         ("SETPRIV=/usr/bin/setpriv", f"SETPRIV={setpriv}"),
-        ("SELF=/usr/local/sbin/mediaauto-relay-init.sh", f"SELF={script}"),
+        ("SELF=/usr/local/sbin/automedia-relay-init.sh", f"SELF={script}"),
         ('PROC_STATUS="/proc/$$/status"', f"PROC_STATUS={status}"),
     ):
         assert old in source

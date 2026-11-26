@@ -26,17 +26,17 @@ def test_session_round_trip_tamper_and_expiry(monkeypatch):
 def test_changing_password_revokes_admin_cookie(monkeypatch):
     manager = SecurityManager()
     old, _ = manager.create_session()
-    monkeypatch.setenv("MEDIAAUTO_ADMIN_PASSWORD", "replacement-password")
+    monkeypatch.setenv("AUTOMEDIA_ADMIN_PASSWORD", "replacement-password")
     assert manager.verify_session(old) is None
     fresh, csrf = manager.create_session()
     assert SecurityManager().verify_session(fresh)["csrf"] == csrf
 
 
 def test_missing_or_short_admin_password_is_rejected(monkeypatch):
-    monkeypatch.delenv("MEDIAAUTO_ADMIN_PASSWORD", raising=False)
+    monkeypatch.delenv("AUTOMEDIA_ADMIN_PASSWORD", raising=False)
     with pytest.raises(RuntimeError):
         SecurityManager().validate_configuration()
-    monkeypatch.setenv("MEDIAAUTO_ADMIN_PASSWORD", "too-short")
+    monkeypatch.setenv("AUTOMEDIA_ADMIN_PASSWORD", "too-short")
     with pytest.raises(RuntimeError):
         SecurityManager().validate_configuration()
 
@@ -137,7 +137,7 @@ def test_a_giant_traceback_is_trimmed_from_the_front():
 def test_a_traceback_is_redacted_before_it_reaches_stdout():
     """``docker logs`` 那一份也得脱敏——json-file 驱动把 stdout 一样写进磁盘。
 
-    落盘的 ``mediaauto.jsonl`` 早就脱敏了，但那是 ``JsonLogFormatter`` 自己做的。
+    落盘的 ``automedia.jsonl`` 早就脱敏了，但那是 ``JsonLogFormatter`` 自己做的。
     普通 ``Formatter``（root 上 basicConfig 装的那个 StreamHandler 就是）把回溯
     单独格式化后拼在消息末尾，从前一个字都不换。
     """

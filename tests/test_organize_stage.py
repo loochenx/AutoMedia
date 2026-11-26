@@ -18,7 +18,7 @@ from app.services.pipeline_organize import OrganizeDependencies, OrganizeStage
 @pytest.fixture
 def standalone(tmp_path, monkeypatch):
     monkeypatch.setattr(AppPaths, "ROOT", tmp_path)
-    monkeypatch.setattr(AppPaths, "DB", tmp_path / "mediaauto.sqlite")
+    monkeypatch.setattr(AppPaths, "DB", tmp_path / "automedia.sqlite")
     Database.initialize()
     conn = Database.connect()
     store = PipelineStore(conn)

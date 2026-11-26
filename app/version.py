@@ -3,7 +3,7 @@
 import re
 from datetime import datetime, timezone
 
-VERSION = "4.0.37"
+VERSION = "4.0.38"
 
 
 def version_label(value: object) -> str | None:
@@ -17,7 +17,14 @@ def version_label(value: object) -> str | None:
 
 def image_version(metadata: dict) -> str | None:
     labels = metadata.get("Config", {}).get("Labels") or {}
-    return version_label(labels.get("org.opencontainers.image.version"))
+    value = labels.get("org.opencontainers.image.version")
+    if isinstance(value, str):
+        base, marker, revision = value.partition("-beta.")
+        if marker and version_label(base) and re.fullmatch(r"[a-f0-9]{12}", revision):
+            commit = labels.get("org.opencontainers.image.revision")
+            if isinstance(commit, str) and re.fullmatch(r"[a-f0-9]{40}", commit) and commit.startswith(revision):
+                return f"{version_label(base)}-beta.{revision}"
+    return version_label(value)
 
 
 PUBLIC_UPDATE_TAGS = frozenset({'latest', 'main', 'master', 'stable', 'edge', 'nightly', 'dev', 'beta', 'alpha', 'rc', 'release'})

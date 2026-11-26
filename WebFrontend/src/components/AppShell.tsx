@@ -17,7 +17,7 @@ const mainItems = [
   { to: "/jobs", label: "任务", icon: ListTodo },
   { to: "/manage", label: "系统", icon: Settings2, matches: isSystemPath },
 ];
-const COLLAPSED_KEY = "mediaauto.sidebarCollapsed.v1";
+const COLLAPSED_KEY = "automedia.sidebarCollapsed.v1";
 function readCollapsed() {
   try { return window.localStorage.getItem(COLLAPSED_KEY) === "true"; } catch { return false; }
 }

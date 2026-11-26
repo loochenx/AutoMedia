@@ -114,7 +114,7 @@ class AppServices:
         pipeline_drives = CloudDriveRepo(self.pipeline_conn)
         self.config = AppConfig.load()
         self.system_updates = SystemUpdates(Path(
-            env_setting("UPDATE_CHANNEL", "/run/mediaauto-updates")
+            env_setting("UPDATE_CHANNEL", "/run/automedia-updates")
         ))
         from app.services.local_mutations import recover_local_mutations
 

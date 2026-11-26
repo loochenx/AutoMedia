@@ -13,14 +13,14 @@ SPEC.loader.exec_module(builder)
 
 
 def test_rebased_runtime_preserves_execution_and_health_configuration():
-    config = {'Env':['PATH=/opt/venv/bin:/usr/bin','MEDIAAUTO_DATA_DIR=/data'],
+    config = {'Env':['PATH=/opt/venv/bin:/usr/bin','AUTOMEDIA_DATA_DIR=/data'],
         'User':'1000:1001','WorkingDir':'/app','Volumes':{'/data':{}},
         'ExposedPorts':{'1158/tcp':{},'11580/tcp':{}},'Entrypoint':None,
         'Cmd':['python','-m','app.main'],'Labels':{'release':'offline'},'StopSignal':'SIGTERM',
         'Healthcheck':{'Test':['CMD','python','-c','check()'],'Interval':30000000000,
             'Timeout':5000000000,'StartPeriod':20000000000,'Retries':3}}
-    result = builder.runtime_dockerfile('mediaauto:fixed',config)
-    assert result.startswith('FROM mediaauto:fixed AS runtime_source\nFROM scratch\nCOPY --from=runtime_source / /\n')
+    result = builder.runtime_dockerfile('automedia:fixed',config)
+    assert result.startswith('FROM automedia:fixed AS runtime_source\nFROM scratch\nCOPY --from=runtime_source / /\n')
     assert 'ENV PATH="/opt/venv/bin:/usr/bin"' in result
     assert 'VOLUME ["/data"]' in result and 'EXPOSE 1158/tcp 11580/tcp' in result
     assert 'WORKDIR "/app"' in result and result.count('USER 1000:1001') == 1

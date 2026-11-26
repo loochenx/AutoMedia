@@ -1,57 +1,57 @@
 # Runtime plus a dedicated updater. Keep both Compose templates identical.
 # Code releases preserve the NAS deployment; topology changes use the migration tool.
-name: mediaauto
+name: automedia
 
 services:
-  mediaauto:
-    image: "${MEDIAAUTO_IMAGE:-mediaauto}"
+  automedia:
+    image: "${AUTOMEDIA_IMAGE:-automedia}"
     pull_policy: never
-    container_name: mediaauto
+    container_name: automedia
     network_mode: bridge
     restart: unless-stopped
     ports:
       - "1158:1158"
       - "11580:11580"
-      - "${MEDIAAUTO_HOST_IP:-192.168.0.4}:8097:8098"
-      - "${MEDIAAUTO_BRIDGE_IP:-172.17.0.1}:8097:8098"
+      - "${AUTOMEDIA_HOST_IP:-192.168.0.4}:8097:8098"
+      - "${AUTOMEDIA_BRIDGE_IP:-172.17.0.1}:8097:8098"
     volumes:
       - type: bind
-        source: ${MEDIAAUTO_INSTALL_ROOT:-/vol1/1000/Docker/mediaauto}/data
+        source: ${AUTOMEDIA_INSTALL_ROOT:-/vol1/1000/Docker/automedia}/data
         target: /data
         bind:
           create_host_path: false
       - type: bind
-        source: ${MEDIAAUTO_MEDIA_ROOT:-/vol1/1000/Media}
+        source: ${AUTOMEDIA_MEDIA_ROOT:-/vol1/1000/Media}
         target: /media
         bind:
           create_host_path: false
       - type: bind
-        source: ${MEDIAAUTO_UPDATE_ROOT:-/vol1/1000/Docker/mediaauto-updates}/channel/status
-        target: /run/mediaauto-updates/status
+        source: ${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}/channel/status
+        target: /run/automedia-updates/status
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: ${MEDIAAUTO_UPDATE_ROOT:-/vol1/1000/Docker/mediaauto-updates}/channel/requests
-        target: /run/mediaauto-updates/requests
+        source: ${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}/channel/requests
+        target: /run/automedia-updates/requests
         bind:
           create_host_path: false
     environment:
       TZ: Asia/Shanghai
-      MEDIAAUTO_BRIDGE_IP: "${MEDIAAUTO_BRIDGE_IP:-172.17.0.1}"
-      MEDIAAUTO_ADMIN_USERNAME: "${MEDIAAUTO_ADMIN_USERNAME:-automedia}"
-      MEDIAAUTO_ADMIN_PASSWORD: "${MEDIAAUTO_ADMIN_PASSWORD:?Keep the existing admin password}"
-      MEDIAAUTO_COOKIE_SECURE: "${MEDIAAUTO_COOKIE_SECURE:-false}"
-      MEDIAAUTO_AGENT_PLAYBACK_ENABLED: "true"
-      MEDIAAUTO_AGENT_UPSTREAM_URL: http://${MEDIAAUTO_BRIDGE_IP:-172.17.0.1}:18097
-      MEDIAAUTO_AGENT_PUBLIC_HOST: ${MEDIAAUTO_AGENT_PUBLIC_HOST:-drivemby.fn.250410.xyz}
-      MEDIAAUTO_AGENT_LAN_AUTHORITY: ${MEDIAAUTO_HOST_IP:-192.168.0.4}:8097
-      MEDIAAUTO_AGENT_MANAGED_REDIRECT_ORIGINS: http://${MEDIAAUTO_BRIDGE_IP:-172.17.0.1}:11580,http://${MEDIAAUTO_HOST_IP:-192.168.0.4}:11580
+      AUTOMEDIA_BRIDGE_IP: "${AUTOMEDIA_BRIDGE_IP:-172.17.0.1}"
+      AUTOMEDIA_ADMIN_USERNAME: "${AUTOMEDIA_ADMIN_USERNAME:-automedia}"
+      AUTOMEDIA_ADMIN_PASSWORD: "${AUTOMEDIA_ADMIN_PASSWORD:?Keep the existing admin password}"
+      AUTOMEDIA_COOKIE_SECURE: "${AUTOMEDIA_COOKIE_SECURE:-false}"
+      AUTOMEDIA_AGENT_PLAYBACK_ENABLED: "true"
+      AUTOMEDIA_AGENT_UPSTREAM_URL: http://${AUTOMEDIA_BRIDGE_IP:-172.17.0.1}:18097
+      AUTOMEDIA_AGENT_PUBLIC_HOST: ${AUTOMEDIA_AGENT_PUBLIC_HOST:-drivemby.fn.250410.xyz}
+      AUTOMEDIA_AGENT_LAN_AUTHORITY: ${AUTOMEDIA_HOST_IP:-192.168.0.4}:8097
+      AUTOMEDIA_AGENT_MANAGED_REDIRECT_ORIGINS: http://${AUTOMEDIA_BRIDGE_IP:-172.17.0.1}:11580,http://${AUTOMEDIA_HOST_IP:-192.168.0.4}:11580
 
   drivemby-agent:
     image: registry.cn-hangzhou.aliyuncs.com/inch-studio/drivemby-agent:latest
     pull_policy: always
-    container_name: mediaauto-drivemby-agent
+    container_name: automedia-drivemby-agent
     network_mode: bridge
     restart: unless-stopped
     user: "0:0"
@@ -60,12 +60,12 @@ services:
     cap_add: [DAC_OVERRIDE]
     security_opt: [no-new-privileges:true]
     ports:
-      - "${MEDIAAUTO_BRIDGE_IP:-172.17.0.1}:18097:8097"
+      - "${AUTOMEDIA_BRIDGE_IP:-172.17.0.1}:18097:8097"
     environment:
       DRIVEMBY_URL: http://127.0.0.1:8099
     volumes:
       - type: bind
-        source: ${MEDIAAUTO_MEDIA_ROOT:-/vol1/1000/Media}
+        source: ${AUTOMEDIA_MEDIA_ROOT:-/vol1/1000/Media}
         target: /media
         read_only: true
         bind:
@@ -75,10 +75,10 @@ services:
   drivemby-size-relay:
     image: "${DRIVEMBY_SIZE_RELAY_IMAGE:?Set the verified local relay image}"
     pull_policy: never
-    container_name: mediaauto-drivemby-size-relay
+    container_name: automedia-drivemby-size-relay
     environment:
-      DRIVEMBY_AGENT_LAN_IP: "${MEDIAAUTO_HOST_IP:-192.168.0.4}"
-      DRIVEMBY_AGENT_BRIDGE_IP: "${MEDIAAUTO_BRIDGE_IP:-172.17.0.1}"
+      DRIVEMBY_AGENT_LAN_IP: "${AUTOMEDIA_HOST_IP:-192.168.0.4}"
+      DRIVEMBY_AGENT_BRIDGE_IP: "${AUTOMEDIA_BRIDGE_IP:-172.17.0.1}"
     network_mode: service:drivemby-agent
     depends_on:
       drivemby-agent:
@@ -107,13 +107,13 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: ${MEDIAAUTO_MEDIA_ROOT:-/vol1/1000/Media}
+        source: ${AUTOMEDIA_MEDIA_ROOT:-/vol1/1000/Media}
         target: /media
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: "${MEDIAAUTO_STRM_SIGN_KEY:?Keep the existing signing key}"
+        source: "${AUTOMEDIA_STRM_SIGN_KEY:?Keep the existing signing key}"
         target: /run/strm-sign.key
         read_only: true
         bind:
@@ -155,17 +155,17 @@ services:
         format: raw
 
   update-controller:
-    image: "${MEDIAAUTO_UPDATER_IMAGE:-mediaauto-updater:current}"
+    image: "${AUTOMEDIA_UPDATER_IMAGE:-automedia-updater:current}"
     pull_policy: never
-    container_name: mediaauto-update-controller
+    container_name: automedia-update-controller
     network_mode: bridge
     restart: unless-stopped
     environment:
-      MEDIAAUTO_INSTALL_ROOT: "${MEDIAAUTO_INSTALL_ROOT:-/vol1/1000/Docker/mediaauto}"
-      MEDIAAUTO_UPDATE_ROOT: "${MEDIAAUTO_UPDATE_ROOT:-/vol1/1000/Docker/mediaauto-updates}"
-      MEDIAAUTO_MEDIA_ROOT: "${MEDIAAUTO_MEDIA_ROOT:-/vol1/1000/Media}"
+      AUTOMEDIA_INSTALL_ROOT: "${AUTOMEDIA_INSTALL_ROOT:-/vol1/1000/Docker/automedia}"
+      AUTOMEDIA_UPDATE_ROOT: "${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}"
+      AUTOMEDIA_MEDIA_ROOT: "${AUTOMEDIA_MEDIA_ROOT:-/vol1/1000/Media}"
     user: "1000:1001"
-    group_add: ["${MEDIAAUTO_DOCKER_GID:-994}"]
+    group_add: ["${AUTOMEDIA_DOCKER_GID:-994}"]
     read_only: true
     mem_limit: 256m
     cpus: 1.0
@@ -182,17 +182,17 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: ${MEDIAAUTO_INSTALL_ROOT:-/vol1/1000/Docker/mediaauto}
-        target: ${MEDIAAUTO_INSTALL_ROOT:-/vol1/1000/Docker/mediaauto}
+        source: ${AUTOMEDIA_INSTALL_ROOT:-/vol1/1000/Docker/automedia}
+        target: ${AUTOMEDIA_INSTALL_ROOT:-/vol1/1000/Docker/automedia}
         bind:
           create_host_path: false
       - type: bind
-        source: ${MEDIAAUTO_UPDATE_ROOT:-/vol1/1000/Docker/mediaauto-updates}
-        target: ${MEDIAAUTO_UPDATE_ROOT:-/vol1/1000/Docker/mediaauto-updates}
+        source: ${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}
+        target: ${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}
         bind:
           create_host_path: false
       - type: bind
-        source: ${MEDIAAUTO_UPDATE_ROOT:-/vol1/1000/Docker/mediaauto-updates}/registry
+        source: ${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}/registry
         target: /registry
         read_only: true
         bind:
@@ -201,7 +201,7 @@ services:
 volumes:
   drivemby_agent_data:
     external: true
-    name: mediaauto-drivemby-test_drivemby_agent_data
+    name: automedia-drivemby-test_drivemby_agent_data
   pansou_data:
     external: true
     name: pansou_pansou-data

@@ -69,7 +69,7 @@ def test_register_job_and_first_scan_use_worker_thread_connection(setup, monkeyp
     monkeypatch.setattr(jobs, "catalog_connection", connect)
     first = center.asset_catalog.enqueue_register(str(root))
     assert center.asset_catalog.enqueue_register(str(root))["jobId"] == first["jobId"]
-    assert not (root / ".mediaauto-root.json").exists()
+    assert not (root / ".automedia-root.json").exists()
     async def scenario():
         center.start()
         try:
@@ -115,7 +115,7 @@ def test_changed_config_and_binding_are_rejected_before_filesystem_work(setup):
     job = center.store.get(result["jobId"])
     with pytest.raises(CatalogStateError, match="configured_root_changed"):
         asyncio.run(center._execute(job))
-    assert not (root / ".mediaauto-root.json").exists()
+    assert not (root / ".automedia-root.json").exists()
     root_id = register(center, root)
     result = center.asset_catalog.enqueue_scan(root_id)
     with center.conn:
@@ -179,7 +179,7 @@ def test_failed_scan_is_a_failed_job_and_does_not_drop_assets(setup):
     center, root = setup
     root_id = register(center, root)
     first = scan_root(center.conn, root_id, signing_key=KEY)
-    (root / ".mediaauto-root.json").unlink()
+    (root / ".automedia-root.json").unlink()
     result = center.asset_catalog.enqueue_scan(root_id)
     async def scenario():
         center.start()
@@ -190,7 +190,7 @@ def test_failed_scan_is_a_failed_job_and_does_not_drop_assets(setup):
     asyncio.run(scenario())
     assert CatalogQuery(center.conn).root(root_id)["published_scan_id"] == first["id"]
     assert CatalogQuery(center.conn).root(root_id)["counts"]["present"] == 1
-    assert not (root / ".mediaauto-root.json").exists()
+    assert not (root / ".automedia-root.json").exists()
 
 
 def test_thread_timeout_is_a_real_failure_not_an_infinite_poll(setup):

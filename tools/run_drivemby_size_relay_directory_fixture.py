@@ -246,9 +246,9 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
     if fixture_root.exists():
         raise RuntimeError("fixture_root_already_exists")
     run_id = uuid.uuid4().hex[:12]
-    server = f"mediaauto-size-relay-fixture-{run_id}"
-    agent = f"mediaauto-size-agent-fixture-{run_id}"
-    label_key = "org.mediaauto.size-directory-fixture"
+    server = f"automedia-size-relay-fixture-{run_id}"
+    agent = f"automedia-size-agent-fixture-{run_id}"
+    label_key = "org.automedia.size-directory-fixture"
     label = f"{label_key}={run_id}"
     for image in (args.relay_image, args.agent_image):
         run(["docker", "image", "inspect", image])
