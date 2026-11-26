@@ -38,9 +38,10 @@ def test_source_and_package_versions_cannot_drift():
     workflow = (root / ".github/workflows/publish.yml").read_text()
     assert 'run_path("app/version.py")["VERSION"]' in workflow
     assert 'AUTOMEDIA_VERSION=${{ steps.release.outputs.version }}' in workflow
-    assert 'if [ "$actual" != "$VERSION" ]; then' in workflow
+    assert 'if [ "$actual" != "$VERSION $REVISION" ]; then' in workflow
     assert 'if [ "$actual" != "$REVISION" ]; then' in workflow
-    assert '--tag "$IMAGE:$VERSION" "$IMAGE:sha-$REVISION"' in workflow
+    assert '--tag "$IMAGE:$VERSION" "$NORMAL_DIGEST"' in workflow
+    assert '--tag "$IMAGE:release-latest" "$CATALOG_DIGEST"' in workflow
 
 
 @pytest.mark.parametrize('labels,created,expected', [
