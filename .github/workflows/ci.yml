@@ -120,12 +120,23 @@ jobs:
           node -e 'const {existsSync} = require("node:fs"); const {chromium, webkit} = require("playwright"); for (const browser of [chromium, webkit]) { if (!existsSync(browser.executablePath())) throw new Error("Update the CI image for " + browser.executablePath()); }'
         working-directory: WebFrontend
       - name: Run browser tests
+        id: browser_tests
         env:
           CHANGED_SPECS: ${{ needs.changes.outputs.specs }}
         run: |
           if [ -n "$CHANGED_SPECS" ]; then set -- "$CHANGED_SPECS"; fi
-          npm run test:e2e -- "$@"
+          npm run test:e2e -- --reporter=dot,github "$@"
         working-directory: WebFrontend
+      - name: Save failed browser traces and page snapshots
+        if: failure() && steps.browser_tests.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-failures-${{ github.run_attempt }}
+          path: |
+            WebFrontend/test-results/**/trace.zip
+            WebFrontend/test-results/**/error-context.md
+          if-no-files-found: ignore
+          retention-days: 3
 
   docker:
     needs: changes
