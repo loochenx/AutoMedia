@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 function mount() {
-  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter>
+  return render(<QueryClientProvider client={new QueryClient()}><MemoryRouter>
     <JobTrackerProvider><p>page</p></JobTrackerProvider>
   </MemoryRouter></QueryClientProvider>);
 }
@@ -60,7 +60,65 @@ it("慢请求尚未完成时可见性变化不会再发同一个查询，错误�
   await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
   expect(fetcher).toHaveBeenCalledTimes(1);
   await act(async () => { reject(new Error("offline")); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it("请求一直没有响应时会超时并重新轮询", async () => {
+  let signal: AbortSignal | null | undefined;
+  const fetcher = vi.fn().mockImplementationOnce((_path: string, init: RequestInit) => {
+    signal = init.signal;
+    return new Promise((_resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+    });
+  }).mockImplementation(async () => result());
+  vi.stubGlobal("fetch", fetcher);
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  mount();
+  await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+  expect(signal?.aborted).toBe(true);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it("连续断连会降低请求频率，恢复后回到正常轮询", async () => {
+  const fetcher = vi.fn()
+    .mockRejectedValueOnce(new TypeError("offline"))
+    .mockRejectedValueOnce(new TypeError("offline"))
+    .mockImplementation(async () => result());
+  vi.stubGlobal("fetch", fetcher);
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  mount();
+  await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(11_999); });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(fetcher).toHaveBeenCalledTimes(3);
   await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(fetcher).toHaveBeenCalledTimes(4);
+});
+
+it("网络恢复时立即刷新，离开页面会取消正在进行的查询", async () => {
+  let signal: AbortSignal | null | undefined;
+  const fetcher = vi.fn().mockRejectedValueOnce(new TypeError("offline"))
+    .mockImplementation((_path: string, init: RequestInit) => {
+      signal = init.signal;
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+      });
+    });
+  vi.stubGlobal("fetch", fetcher);
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const view = mount();
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  await act(async () => { window.dispatchEvent(new Event("online")); });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  await act(async () => { view.unmount(); });
+  expect(signal?.aborted).toBe(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
 

@@ -10,9 +10,4 @@ def create_router(services: Any) -> APIRouter:
     for module in (dashboard, discovery, library, subscriptions, message, tasks, system, operations, temp_import):
         router.include_router(module.create_router(services))
 
-    # This earlier route must use the same independent read owner as resources.py.
-    @router.get("/resources/stats")
-    async def resource_stats():
-        return await services.api_pipeline.resources.stats_async()
-
     return router
