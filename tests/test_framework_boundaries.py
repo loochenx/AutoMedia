@@ -66,6 +66,12 @@ def test_job_dependency_dtos_have_no_untyped_or_owner_capabilities():
                         )
 
 
+def test_repositories_do_not_construct_application_or_inventory_services():
+    tree = ast.parse((APP / "repositories.py").read_text())
+    imports = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
+    assert not any(module.startswith(("app.application.", "app.services.")) for module in imports)
+
+
 def test_composed_repositories_share_the_owner_connection(connection):
     pipeline = PipelineStore(connection)
     catalog = ResourceCatalog(connection)

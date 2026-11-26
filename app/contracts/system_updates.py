@@ -6,10 +6,11 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 # Historical batches retain Agent IDs; only new selections use the managed set.
-UpdateServiceID = Literal["mediaauto", "drivemby-agent", "drivemby-size-relay", "pansou", "update-controller"]
-ManagedUpdateServiceID = Literal["mediaauto", "drivemby-size-relay", "pansou", "update-controller"]
+UpdateServiceID = Literal["automedia", "drivemby-agent", "drivemby-size-relay", "pansou", "update-controller"]
+ManagedUpdateServiceID = Literal["automedia", "drivemby-size-relay", "pansou", "update-controller"]
 MANAGED_UPDATE_SERVICES = frozenset(get_args(ManagedUpdateServiceID))
-SUITE_UPDATE_SERVICES: frozenset[ManagedUpdateServiceID] = frozenset({"mediaauto", "drivemby-size-relay", "update-controller"})
+SUITE_UPDATE_SERVICES: frozenset[ManagedUpdateServiceID] = frozenset({"automedia", "drivemby-size-relay", "update-controller"})
+ReleaseChannel = Literal["stable", "beta"]
 UpdateOperation = Literal["check", "update", "policy"]
 UpdatePhase = Literal[
     "idle", "queued", "checking", "pulling", "waiting_idle", "backing_up",
@@ -73,6 +74,13 @@ class UpdateSelection(UpdateModel):
 class UpdatePolicy(UpdateModel):
     automatic: bool
     target: Literal["pansou", "suite"] = "pansou"
+    channel: ReleaseChannel | None = None
+
+    @model_validator(mode="after")
+    def channel_is_manual_suite_policy(self):
+        if self.channel is not None and (self.target != "suite" or self.automatic):
+            raise ValueError("invalid_channel_policy")
+        return self
 
 
 class UpdateAccepted(UpdateModel):
@@ -84,6 +92,7 @@ class UpdateRequest(UpdateModel):
     operation: UpdateOperation
     services: list[UpdateServiceID] = Field(default_factory=list, max_length=5)
     automatic: bool | None = None
+    channel: ReleaseChannel | None = None
     createdAt: AwareDatetime
 
     @model_validator(mode="after")
@@ -95,6 +104,8 @@ class UpdateRequest(UpdateModel):
                 len(self.services) == len(SUITE_UPDATE_SERVICES) and set(self.services) == SUITE_UPDATE_SERVICES))
         else:
             valid = not self.services and self.automatic is None
+        if self.channel is not None and (self.operation != "policy" or not self.services or self.automatic is not False):
+            raise ValueError("invalid_channel_policy")
         if not valid:
             raise ValueError("invalid_update_operation")
         return self
@@ -142,6 +153,7 @@ class SystemUpdateView(SystemUpdateStatus):
     heartbeatAt: AwareDatetime | None = None
     runDetails: UpdateRunDetails | None = None
     suiteAutomatic: bool | None = None
+    releaseChannel: ReleaseChannel | None = None
 
 
 class UpdatePolicyMetadata(UpdateModel):
@@ -149,6 +161,7 @@ class UpdatePolicyMetadata(UpdateModel):
     schemaVersion: Literal[1] = 1
     heartbeatAt: AwareDatetime
     suiteAutomatic: bool
+    releaseChannel: ReleaseChannel | None = None
 
 
 class UpdateRequestReceipt(UpdateModel):

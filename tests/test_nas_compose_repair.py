@@ -19,7 +19,7 @@ def prepared(tmp_path, monkeypatch):
     (root / 'data/strm-sign.key').write_bytes(b'x'*32)
     (root / '.env').write_bytes(b'PASSWORD=literal\n')
     (work / 'private/state.json').write_text(json.dumps({'handled': [], 'transaction': None, 'status': {'available': True}}))
-    config = {'name': 'mediaauto', 'services': {s: {'image': 'accepted:'+s} for s in module.NAMES}}
+    config = {'name': 'automedia', 'services': {s: {'image': 'accepted:'+s} for s in module.NAMES}}
     (root / 'docker-compose.yml').write_text(json.dumps(config))
     class Docker:
         def __init__(self):
@@ -66,7 +66,7 @@ def prepared(tmp_path, monkeypatch):
     return module, repair, docker
 
 
-@pytest.mark.parametrize('crash', [None, 'drivemby-agent', 'drivemby-size-relay', 'pansou', 'mediaauto', 'update-controller'])
+@pytest.mark.parametrize('crash', [None, 'drivemby-agent', 'drivemby-size-relay', 'pansou', 'automedia', 'update-controller'])
 def test_repair_preserves_images_identity_and_contract_after_restart(prepared, crash):
     module, repair, docker = prepared
     images = {s: docker.inspect(n)['Image'] for s, n in module.NAMES.items()}
@@ -76,7 +76,7 @@ def test_repair_preserves_images_identity_and_contract_after_restart(prepared, c
     result = repair.run()
     assert result['phase'] == 'verified'
     assert images == {s: docker.inspect(n)['Image'] for s, n in module.NAMES.items()}
-    assert (repair.owner.root / 'docker-compose.yml').read_bytes().startswith(b'# MediaAuto managed runtime Compose\n')
+    assert (repair.owner.root / 'docker-compose.yml').read_bytes().startswith(b'# AutoMedia managed runtime Compose\n')
     assert (repair.owner.root / 'data/strm-sign.key').read_bytes() == b'x'*32
     assert all(docker.inspect(n)['State']['Running'] for n in module.NAMES.values())
     assert not any(c[0] in {'pull', 'tag', 'build'} or 'prune' in c or 'down' in c for c in docker.calls)

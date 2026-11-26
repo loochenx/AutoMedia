@@ -37,7 +37,7 @@ def test_source_and_package_versions_cannot_drift():
     assert lock["version"] == lock["packages"][""]["version"] == VERSION
     workflow = (root / ".github/workflows/publish.yml").read_text()
     assert 'run_path("app/version.py")["VERSION"]' in workflow
-    assert 'MEDIAAUTO_VERSION=${{ steps.release.outputs.version }}' in workflow
+    assert 'AUTOMEDIA_VERSION=${{ steps.release.outputs.version }}' in workflow
     assert 'if [ "$actual" != "$VERSION" ]; then' in workflow
     assert 'if [ "$actual" != "$REVISION" ]; then' in workflow
     assert '--tag "$IMAGE:$VERSION" "$IMAGE:sha-$REVISION"' in workflow
@@ -68,3 +68,12 @@ def test_official_tag_fallback_is_explicit_and_never_displays_hash_tags():
     assert official_image_version({'Config': {}}, tag='sha-' + 'a' * 40) is None
     metadata['Config']['Labels']['org.opencontainers.image.version'] = 'v0.3.5'
     assert official_image_version(metadata, tag='latest') == 'v0.3.5'
+
+
+def test_beta_label_is_tied_to_revision_and_stays_out_of_stable_versions():
+    value = 'v4.0.38-beta.abcdef123456'
+    labels = {'org.opencontainers.image.version': value, 'org.opencontainers.image.revision': 'abcdef123456' + '0' * 28}
+    assert version_label(value) is None
+    assert image_version({'Config': {'Labels': labels}}) == value
+    labels['org.opencontainers.image.revision'] = 'f' * 40
+    assert image_version({'Config': {'Labels': labels}}) is None

@@ -21,7 +21,7 @@ from app.services.telegram_source import (
 def telegram_service(monkeypatch, tmp_path):
     paths = {
         "ROOT": tmp_path,
-        "DB": tmp_path / "mediaauto.sqlite",
+        "DB": tmp_path / "automedia.sqlite",
         "CONFIG": tmp_path / "config.json",
         "SECRETS": tmp_path / "secrets.json",
         "SESSION_KEY": tmp_path / "session.key",
@@ -76,7 +76,7 @@ class FakeTelegramClient:
 
     async def get_me(self):
         return SimpleNamespace(
-            id=42, first_name="Media", last_name="Vault", username="mediaauto"
+            id=42, first_name="Media", last_name="Vault", username="automedia"
         )
 
     async def get_entity(self, _ref):

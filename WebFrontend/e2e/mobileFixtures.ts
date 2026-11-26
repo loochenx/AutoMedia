@@ -169,8 +169,8 @@ export async function installMobileFixtures(page: Page): Promise<MobileFixtureSt
   };
 
   await page.addInitScript(({ job }) => {
-    localStorage.setItem("mediaauto.activeJobs.v1", JSON.stringify([{ id: job.id, addedAt: Date.now() }]));
-    localStorage.removeItem("mediaauto.jobTracker.collapsed");
+    localStorage.setItem("automedia.activeJobs.v1", JSON.stringify([{ id: job.id, addedAt: Date.now() }]));
+    localStorage.removeItem("automedia.jobTracker.collapsed");
   }, { job: trackedJob });
 
   await page.route("**/api/v1/**", async (route) => {
@@ -181,6 +181,7 @@ export async function installMobileFixtures(page: Page): Promise<MobileFixtureSt
 
     if (path === "/api/v1/auth/session") return json(route, { authenticated: true, csrfToken: "mobile-e2e" });
     if (path === "/api/v1/auth/logout") return json(route, { authenticated: false });
+    if (path === "/api/v1/system/connections") return json(route, { pan115: [] });
     if (path === "/api/v1/dashboard") return json(route, {
       stats: { subscriptions: 1, activeTasks: 1, importedRecently: 1, importedPreviously: 0 },
       connections: {

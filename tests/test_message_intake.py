@@ -32,7 +32,7 @@ MESSAGE = f"""凡人修仙传 第一季 全12集 4K 内嵌
 @pytest.fixture()
 def engine(tmp_path):
     AppPaths.ROOT = tmp_path
-    AppPaths.DB = tmp_path / "mediaauto.sqlite"
+    AppPaths.DB = tmp_path / "automedia.sqlite"
     AppPaths.CONFIG = tmp_path / "config.json"
     AppPaths.SECRETS = tmp_path / "secrets.json"
     AppPaths.SESSION_KEY = tmp_path / ".session-key"

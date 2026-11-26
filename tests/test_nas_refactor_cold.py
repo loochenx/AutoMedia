@@ -17,10 +17,10 @@ def inputs(tmp_path):
     live.mkdir()
     backup = tmp_path / "backup"
     (backup / "data").mkdir(parents=True)
-    (backup / "data/mediaauto.sqlite").write_bytes(b"cold database bytes")
+    (backup / "data/automedia.sqlite").write_bytes(b"cold database bytes")
     (backup / "data/strm-sign.key").write_bytes(b"original-signing-key")
     (backup / "source").mkdir()
-    (backup / "source/.env").write_text("MEDIAAUTO_ADMIN_PASSWORD=fixture-only\n")
+    (backup / "source/.env").write_text("AUTOMEDIA_ADMIN_PASSWORD=fixture-only\n")
     (backup / "nas_offline_boot.py").write_text("# fixture")
     (backup / "release.json").write_text(json.dumps({"root": str(live)}))
     (backup / "state.json").write_text(json.dumps({"verified": True, "switch_started": False}))
@@ -100,10 +100,10 @@ def test_four_fresh_alternating_starts_use_exact_same_input_and_safe_mounts(tmp_
             mounts = [command[index + 1] for index, value in enumerate(command) if value == "--mount"]
             assert any("target=/media,readonly" in value for value in mounts)
             assert any("target=/release,readonly" in value for value in mounts)
-            assert "MEDIAAUTO_DISABLE_WORKER=true" in command
+            assert "AUTOMEDIA_DISABLE_WORKER=true" in command
         if command[1] == "rm":
             assert "-v" not in command and "--volumes" not in command
-            assert command[-1].startswith("mediaauto-cold-")
+            assert command[-1].startswith("automedia-cold-")
     assert result["systemCacheAction"] == "unchanged"
 
 
@@ -120,18 +120,18 @@ def test_failure_preserves_private_evidence_and_cleans_only_owned_container(tmp_
     evidence = json.loads((comparison.evidence / "comparison.json").read_text())
     assert evidence["status"] == "failed" and evidence["errorCode"] == "probe_inner_http_503"
     assert len(fixture.removed) == 1 and not fixture.containers
-    assert (comparison.evidence / "old-1/data/mediaauto.sqlite").read_bytes() == b"cold database bytes"
-    assert (args.release_backup / "data/mediaauto.sqlite").read_bytes() == b"cold database bytes"
+    assert (comparison.evidence / "old-1/data/automedia.sqlite").read_bytes() == b"cold database bytes"
+    assert (args.release_backup / "data/automedia.sqlite").read_bytes() == b"cold database bytes"
 
 
 def test_cleanup_refuses_a_container_without_this_probe_ownership_label(tmp_path):
     args = inputs(tmp_path)
     fixture = DockerFixture()
-    fixture.containers["mediaauto"] = {"Config": {"Labels": {LABEL: "somebody-else"}}}
+    fixture.containers["automedia"] = {"Config": {"Labels": {LABEL: "somebody-else"}}}
     comparison = ColdComparison(args, run=fixture.run)
     with pytest.raises(RuntimeError, match="ownership_label"):
-        comparison.cleanup("mediaauto")
-    assert not fixture.removed and "mediaauto" in fixture.containers
+        comparison.cleanup("automedia")
+    assert not fixture.removed and "automedia" in fixture.containers
 
 
 @pytest.mark.parametrize("state", [{"verified": False}, {"verified": True, "switch_started": True}])

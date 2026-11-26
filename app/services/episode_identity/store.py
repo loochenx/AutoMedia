@@ -13,7 +13,7 @@ from app.contracts.episode_identity import (
 
 
 def identity_id(kind: str, value: str) -> str:
-    return str(uuid5(NAMESPACE_URL, f'mediaauto:episode-identity:{kind}:{value}'))
+    return str(uuid5(NAMESPACE_URL, f'automedia:episode-identity:{kind}:{value}'))
 
 
 def coverage_complete(manifest: dict, members: set[int]) -> bool:

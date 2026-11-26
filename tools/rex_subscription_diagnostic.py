@@ -129,7 +129,7 @@ def main() -> int:
     parser.add_argument('--preferences', type=Path, default=Path.home() / 'Library/Preferences/tv.rexnow.app.plist')
     parser.add_argument('--journal', type=Path, default=Path.home() / 'Library/Application Support/RexSettingsSync/versions.json')
     parser.add_argument('--expected-url', required=True)
-    parser.add_argument('--username', default=os.environ.get('MEDIAAUTO_ADMIN_USERNAME', 'automedia').strip())
+    parser.add_argument('--username', default=os.environ.get('AUTOMEDIA_ADMIN_USERNAME', 'automedia').strip())
     parser.add_argument('--offline', action='store_true')
     args = parser.parse_args()
     try:

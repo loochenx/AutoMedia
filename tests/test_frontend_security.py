@@ -32,7 +32,7 @@ def test_active_job_tracker_is_local_bounded_and_visibility_aware():
     source = frontend_source()
     styles = "\n".join(path.read_text() for path in sorted((FRONTEND / "src").rglob("*.css")))
 
-    assert "mediaauto.activeJobs.v1" in source
+    assert "automedia.activeJobs.v1" in source
     assert "slice(-20)" in source
     assert "24 * 60 * 60 * 1000" in source
     assert "/api/v1/jobs/track?" in source

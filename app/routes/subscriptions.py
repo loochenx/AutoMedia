@@ -290,7 +290,7 @@ def create_router(services: Any) -> APIRouter:
     @router.get("/subscriptions", response_model=list[SubscriptionListItem], response_model_exclude_unset=True)
     async def subscriptions(includeArchived: bool = Query(False), archivedOnly: bool = Query(False)):
         result = []
-        for subscription in services.db_subscription_repo.fetch_with_counts(includeArchived, archived_only=archivedOnly):
+        for subscription in services.subscription_queries().list(includeArchived, archived_only=archivedOnly):
             item = to_camel(subscription)
             item.pop("reconcileToken", None)
             item.update(

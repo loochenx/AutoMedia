@@ -303,7 +303,7 @@ AutoMedia 的独立 Starlette/Uvicorn 监听承接 `/f`，把原始路径、查�
 
 ### 10.4 五容器运行边界
 
-所有服务归属一个 `mediaauto` Compose 项目，沿用现有 Docker `bridge`。AutoMedia 保留管理 `1158` 与兼容签名重定向 `11580`，新增容器 `8098`，映射 NAS `192.168.0.4:8097` 和 `172.17.0.1:8097`。Agent 的容器 `8097` 仅发布桥侧 `172.17.0.1:18097`。Knock 将 `drivemby.fn.250410.xyz` 转发到 `http://172.17.0.1:8097/`。
+所有服务归属一个 `automedia` Compose 项目，沿用现有 Docker `bridge`。AutoMedia 保留管理 `1158` 与兼容签名重定向 `11580`，新增容器 `8098`，映射 NAS `192.168.0.4:8097` 和 `172.17.0.1:8097`。Agent 的容器 `8097` 仅发布桥侧 `172.17.0.1:18097`。Knock 将 `drivemby.fn.250410.xyz` 转发到 `http://172.17.0.1:8097/`。
 
 大小中继与 Agent 共享网络空间，监听 `127.0.0.1:8099`；保留原证据、ACK、签名密钥和 Agent 身份。PanSou 使用原外部卷并在 NAS `805` 发布其容器 `80`，镜像内置监控负责后端退出和健康失败后的重启。运行结构不包含独立地址 Nginx 或 Autoheal；PanSou 镜像内部仍包含其前端 Nginx。
 
@@ -323,7 +323,7 @@ Agent 直接运行官方镜像，从启动起仅有 `DAC_OVERRIDE`。自定义�
 | 查询 | `GET /subscribe/media/tmdb:{id}` | 按媒体与可选季范围定位 |
 | 取消 | `DELETE /subscribe/media/tmdb:{id}` | 允许取消且处于安全边界时停止并归档 |
 
-管理端与播放器共用 `MEDIAAUTO_ADMIN_USERNAME`（默认 `automedia`）和原有的 `MEDIAAUTO_ADMIN_PASSWORD`，令牌有效期 30 天，可撤销；关闭接口或管理员凭证变化使相关会话失效。播放器令牌不能访问管理接口。
+管理端与播放器共用 `AUTOMEDIA_ADMIN_USERNAME`（默认 `automedia`）和原有的 `AUTOMEDIA_ADMIN_PASSWORD`，令牌有效期 30 天，可撤销；关闭接口或管理员凭证变化使相关会话失效。播放器令牌不能访问管理接口。
 
 取消检查运行中的核对作业、任务租约、转存预留和交付副作用，不安全时返回冲突，待到达安全边界再处理。成功后停止可取消的未执行任务并归档订阅，保留已交付文件与历史凭据。
 
@@ -354,13 +354,15 @@ Agent 直接运行官方镜像，从启动起仅有 `DAC_OVERRIDE`。自定义�
 | --- | --- | --- |
 | 启动装配 | `main.py`、`runtime.py` | 生命周期、鉴权、实例与连接归属 |
 | HTTP 接口 | `routes/` | 校验、协议适配、调用用例和返回 |
-| 应用用例 | `application/` | 订阅事务、库存核对、上下文、预留、交付与观察 |
+| 应用用例 | `application/` | 订阅事务与读模型、库存核对、上下文、预留、交付与观察 |
 | 状态契约 | `domain.py`、`contracts/` | 合法流转、稳定输入输出和公开状态 |
 | 持久化 | `db.py`、`repositories.py`、各 Store | Schema、迁移、事务、查询与证据 |
 | 能力服务 | `services/` | 解析、库存、阶段逻辑、整理、外部客户端和播放 |
 | 作业执行 | `job_center/` | 入队去重、租约、重试、检查点、关联和读模型 |
 
 订阅修改统一进入 `SubscriptionCommands`，管理端与 Rex 保留不同入口策略。Pipeline 编排阶段执行，订阅核对、资源供给、人工补集与消息接入由独立服务承担；Runtime 持有唯一调度器，JobCenter 处理器接收类型化能力对象，不持有整个 Engine 或 Center 的弱引用。持久化按任务生命周期、事件、候选、转存以及资源采集、来源、覆盖、查询和验证拆分，组合门面共享调用方的同一连接，不在跨域事实之间另行提交。
+
+订阅列表的库存和进度投影统一由 `SubscriptionQueries` 完成，`SubscriptionRepo` 负责订阅行读取及归档筛选。网页请求与 Telegram Bot 分别使用自己的连接，沿用批量库存读取和调用方事务；配置按当前运行时解析。Bot 按同一读模型的缺失数量提供补集范围，库存不可用的 `null` 与未上映内容的零缺失均不作为可补集目标。
 
 执行单元为：
 
@@ -390,7 +392,7 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 
 `*` 和概括名称表示一组表，具体 Schema 以迁移为准。默认数据目录为 `/data`：
 
-- `mediaauto.sqlite`：业务和迁移记录；115 账号配置及 Cookie 目前也在云盘配置表中。
+- `automedia.sqlite`：业务和迁移记录；115 账号配置及 Cookie 目前也在云盘配置表中。
 - `config.json`：路径、运行规则和服务配置。
 - `secrets.json`：CredentialStore 管理的 API Key、令牌等；并非全部敏感数据只在此文件。
 - `session.key`、`strm-sign.key`：管理会话与媒体签名使用独立密钥，轮换会话不应使媒体链接失效。
@@ -443,7 +445,7 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 建议按“装配 → 订阅 → 库存 → 流水线 → 交付 → 后续维护 → 界面”阅读：
 
 1. [装配](../app/runtime.py)、[HTTP 与播放](../app/main.py)。
-2. [订阅事务](../app/application/subscription_commands.py)、[订阅规则](../app/application/subscriptions.py)、[播放器协议](../app/routes/moviepilot.py)。
+2. [订阅事务](../app/application/subscription_commands.py)、[订阅规则](../app/application/subscriptions.py)、[订阅读模型](../app/application/subscription_queries.py)、[播放器协议](../app/routes/moviepilot.py)。
 3. [库存读模型](../app/services/library_inventory.py)、[扫描编排](../app/application/asset_inventory.py)、[扫描发布](../app/services/filesystem_catalog/store.py)。
 4. [流水线](../app/services/pipeline.py)、[选源](../app/services/pipeline_search.py)、[转存](../app/services/pipeline_transfer.py)、[整理](../app/services/pipeline_organize.py)。
 5. [冻结上下文](../app/application/pipeline_delivery_context.py)、[预留](../app/application/delivery_reservation.py)、[交付事务](../app/application/asset_delivery.py)。

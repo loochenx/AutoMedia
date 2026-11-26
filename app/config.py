@@ -31,7 +31,7 @@ CLOUD_PATH_PICKER_RESET_VERSION = 1
 # address is not reachable from inside a bridge container on every NAS, and a
 # container IP changes on restart; the gateway is stable and always routes to
 # the published port.
-DEFAULT_PANSOU_ADDRESS = f"http://{os.environ.get('MEDIAAUTO_BRIDGE_IP') or '172.17.0.1'}:805"
+DEFAULT_PANSOU_ADDRESS = f"http://{os.environ.get('AUTOMEDIA_BRIDGE_IP') or '172.17.0.1'}:805"
 
 
 # TMDB publishes the API under two hostnames.  api.themoviedb.org is the one
@@ -91,17 +91,17 @@ def _one_of(value: Any, choices: Tuple[int, ...], fallback: int) -> int:
     return parsed if parsed in choices else fallback
 
 
-ENV_PREFIX = "MEDIAAUTO_"
+ENV_PREFIX = "AUTOMEDIA_"
 
 
 def env_setting(suffix: str, default: str = "") -> str:
-    """Return the ``MEDIAAUTO_<suffix>`` environment variable."""
+    """Return the ``AUTOMEDIA_<suffix>`` environment variable."""
     return os.environ.get(f"{ENV_PREFIX}{suffix}", default)
 
 
 class AppPaths:
     ROOT = Path(env_setting("DATA_DIR", "/data")).resolve()
-    DB = ROOT / "mediaauto.sqlite"
+    DB = ROOT / "automedia.sqlite"
     CONFIG = ROOT / "config.json"
     SECRETS = ROOT / "secrets.json"
     SESSION_KEY = ROOT / "session.key"

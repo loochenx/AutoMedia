@@ -7,7 +7,7 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
-import { api, configureApi, post } from "../api";
+import { configureApi, post, timedApi } from "../api";
 import { ActionNotice, useConfirm } from "../components/UI";
 import type { AsyncJobResponse, JobSummary } from "../types";
 import { jobRetryLabel, requestJobRetry, subscriptionUrl, taskSemanticsSummary, taskStateLabel } from "../pages/jobParts";
@@ -16,8 +16,8 @@ import { useAuth } from "./AuthContext";
 import { useActionFeedback } from "../hooks";
 import { readStored, writeStored } from "../storage";
 
-const STORAGE_KEY = "mediaauto.activeJobs.v1";
-const COLLAPSED_KEY = "mediaauto.jobTracker.collapsed";
+const STORAGE_KEY = "automedia.activeJobs.v1";
+const COLLAPSED_KEY = "automedia.jobTracker.collapsed";
 const MAX_AGE = 24 * 60 * 60 * 1000;
 
 function completionKeys(jobs: JobSummary[]) {
@@ -116,6 +116,8 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
     let stopped = false;
     let inFlight = false;
     let timer: number | undefined;
+    let failures = 0;
+    const controller = new AbortController();
     const refresh = async () => {
       if (document.hidden || stopped || inFlight) return;
       if (timer !== undefined) window.clearTimeout(timer);
@@ -126,11 +128,12 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
         .map((id) => `ids=${encodeURIComponent(id)}`)
         .join("&");
       try {
-        const result = await api<{
+        const result = await timedApi<{
           items: JobSummary[];
           missingIds: string[];
-        }>(`/api/v1/jobs/track?${query}`);
+        }>(`/api/v1/jobs/track?${query}`, { signal: controller.signal });
         if (stopped) return;
+        failures = 0;
         if (result.items.length && result.items.every((item) => item.state === "waiting_retry" && item.nextRunAt)) {
           const nearest = Math.min(...result.items.map((item) => Date.parse(item.nextRunAt!)));
           if (Number.isFinite(nearest)) nextPoll = Math.max(3000, Math.min(60000, nearest - Date.now()));
@@ -180,7 +183,9 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
           completionTimers.current.set(item.id, id);
         }
       } catch {
-        // Background polling keeps the last snapshot during connection errors.
+        // Keep the last snapshot and reduce load while the service recovers.
+        failures = Math.min(failures + 1, 5);
+        nextPoll = Math.min(60_000, 3000 * 2 ** failures);
       } finally {
         inFlight = false;
         if (!stopped) timer = window.setTimeout(refresh, nextPoll);
@@ -190,11 +195,14 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
       if (!document.hidden) void refresh();
     };
     document.addEventListener("visibilitychange", visible);
+    window.addEventListener("online", visible);
     void refresh();
     return () => {
       stopped = true;
+      controller.abort();
       if (timer) clearTimeout(timer);
       document.removeEventListener("visibilitychange", visible);
+      window.removeEventListener("online", visible);
     };
   }, [authenticated, trackedIds, queryClient]);
 

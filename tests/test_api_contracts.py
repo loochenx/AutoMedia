@@ -23,7 +23,7 @@ def test_offline_schema_matches_artifact_without_runtime_or_credentials(monkeypa
     monkeypatch.setattr(Database, "initialize", forbidden)
     monkeypatch.setattr(socket.socket, "connect", forbidden)
     empty_data = tmp_path / "must-remain-absent"
-    monkeypatch.setenv("MEDIAAUTO_DATA_DIR", str(empty_data))
+    monkeypatch.setenv("AUTOMEDIA_DATA_DIR", str(empty_data))
     schema = contract_schema()
     assert not empty_data.exists()
     assert schema["paths"]["/api/v1/jobs/{job_id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"] == {
@@ -51,6 +51,36 @@ def test_contract_export_process_does_not_import_main_or_initialize_paths(tmp_pa
     script = "from tools.export_api_contracts import contract_schema; import sys; contract_schema(); assert 'app.main' not in sys.modules"
     result = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_resource_statistics_use_the_typed_async_route_in_runtime_order():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routes import product, resources
+
+    statistics = {"resourceCount": 0, "states": {}, "origins": {}, "fetchQueueDepth": 0}
+    catalog = SimpleNamespace(stats=Mock(side_effect=AssertionError("Synchronous statistics")),
+                              stats_async=AsyncMock(return_value=statistics))
+    application = FastAPI()
+    services = SimpleNamespace(api_pipeline=SimpleNamespace(resources=catalog))
+    routers = [product.create_router(services), resources.create_router(services)]
+    matches = [route for router in routers for route in router.routes
+               if getattr(route, "path", None) == "/api/v1/resources/stats"]
+    assert len(matches) == 1
+    for router in routers:
+        application.include_router(router)
+    with TestClient(application) as client:
+        result = client.get("/api/v1/resources/stats")
+    assert result.status_code == 200
+    assert result.json() == statistics
+    catalog.stats_async.assert_awaited_once_with()
+    schema = application.openapi()["paths"]["/api/v1/resources/stats"]["get"]
+    assert schema["responses"]["200"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/ResourceStats",
+    }
 
 
 def test_transport_preserves_omitted_null_historical_fields_and_numeric_enabled():

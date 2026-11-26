@@ -19,7 +19,7 @@ class FakeDocker:
         self.containers={
             module.AGENT_NAME:{'Image':'official-old','Config':{'Entrypoint':['/usr/local/bin/drivemby-agent']},'HostConfig':{'CapAdd':['DAC_OVERRIDE'],'NetworkMode':'bridge'}},
             module.RELAY_NAME:{'Image':'relay','Config':{'Entrypoint':[module.RELAY_ENTRYPOINT,'python']}} ,
-            'mediaauto':{'Image':'helper'},
+            'automedia':{'Image':'helper'},
         }
         self.identity=IDENTITY.copy()
         self.caps=CAPS
@@ -82,7 +82,7 @@ def test_candidate_probe_uses_cloned_data_and_no_outbound_network(tmp_path):
 
 def test_probe_cleanup_cannot_remove_a_different_owner(tmp_path):
     docker=FakeDocker();group=module.AgentGroup(docker,lambda *_:None)
-    name=group.probe_name(tmp_path);docker.containers[name]={'Config':{'Labels':{'mediaauto.agent.batch':'other'}}}
+    name=group.probe_name(tmp_path);docker.containers[name]={'Config':{'Labels':{'automedia.agent.batch':'other'}}}
     with pytest.raises(RuntimeError,match='owner'):group.cleanup_probe(tmp_path)
     assert name in docker.containers
 

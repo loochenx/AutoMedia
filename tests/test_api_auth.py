@@ -26,7 +26,7 @@ def authenticated_client(monkeypatch):
     from pathlib import Path
     from current_pipeline import configure_delivery
     engine = main.services.pipeline
-    engine.config.localMediaRoot = str(Path(tempfile.mkdtemp(prefix="mediaauto-api-media-")).resolve() / "media")
+    engine.config.localMediaRoot = str(Path(tempfile.mkdtemp(prefix="automedia-api-media-")).resolve() / "media")
     engine.config.tempDir = "/incoming"
     engine.config.targetDir = "/Media"
     engine.config.redirectBaseURL = "https://media.example.test"

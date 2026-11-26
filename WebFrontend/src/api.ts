@@ -83,9 +83,16 @@ export async function timedApi<T>(path: string, init: RequestInit = {}, timeoutM
   const abort = () => controller.abort();
   parent?.addEventListener("abort", abort, { once: true });
   if (parent?.aborted) abort();
-  const timeout = setTimeout(abort, timeoutMs);
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    abort();
+  }, timeoutMs);
   try {
     return await api<T>(path, { ...init, signal: controller.signal });
+  } catch (error) {
+    if (timedOut && !parent?.aborted) throw new Error("请求超时，请稍后重试", { cause: error });
+    throw error;
   } finally {
     clearTimeout(timeout);
     parent?.removeEventListener("abort", abort);

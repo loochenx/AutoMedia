@@ -6,11 +6,11 @@ from tools import nas_background_workload as workload
 
 
 def test_performance_fixture_refuses_production_and_external_network(monkeypatch):
-    monkeypatch.delenv("MEDIAAUTO_SYNTHETIC_PERFORMANCE", raising=False)
+    monkeypatch.delenv("AUTOMEDIA_SYNTHETIC_PERFORMANCE", raising=False)
     with pytest.raises(RuntimeError, match="empty_marked_private_data_required"):
         workload.guard()
-    monkeypatch.setenv("MEDIAAUTO_SYNTHETIC_PERFORMANCE", "network-none-private-data")
-    monkeypatch.setenv("MEDIAAUTO_DATA_DIR", "/data")
+    monkeypatch.setenv("AUTOMEDIA_SYNTHETIC_PERFORMANCE", "network-none-private-data")
+    monkeypatch.setenv("AUTOMEDIA_DATA_DIR", "/data")
     monkeypatch.setattr(
         workload.Path, "is_file", lambda path: str(path).endswith(".performance-fixture")
     )
@@ -23,11 +23,11 @@ def test_performance_fixture_refuses_production_and_external_network(monkeypatch
 
 
 def test_performance_fixture_refuses_any_existing_database(monkeypatch):
-    monkeypatch.setenv("MEDIAAUTO_SYNTHETIC_PERFORMANCE", "network-none-private-data")
-    monkeypatch.setenv("MEDIAAUTO_DATA_DIR", "/data")
+    monkeypatch.setenv("AUTOMEDIA_SYNTHETIC_PERFORMANCE", "network-none-private-data")
+    monkeypatch.setenv("AUTOMEDIA_DATA_DIR", "/data")
     monkeypatch.setattr(workload.Path, "is_file", lambda path: True)
     monkeypatch.setattr(
-        workload.Path, "exists", lambda path: str(path).endswith("mediaauto.sqlite")
+        workload.Path, "exists", lambda path: str(path).endswith("automedia.sqlite")
     )
     with pytest.raises(RuntimeError, match="empty_marked_private_data_required"):
         workload.guard()

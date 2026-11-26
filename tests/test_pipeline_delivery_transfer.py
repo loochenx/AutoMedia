@@ -21,7 +21,7 @@ from app.services.pan115 import Pan115ShareReceiveRejectedError, Pan115ShareUnce
 
 def _engine(tmp_path):
     AppPaths.ROOT = tmp_path
-    AppPaths.DB = tmp_path / "mediaauto.sqlite"
+    AppPaths.DB = tmp_path / "automedia.sqlite"
     AppPaths.CONFIG = tmp_path / "config.json"
     AppPaths.SECRETS = tmp_path / "secrets.json"
     AppPaths.SESSION_KEY = tmp_path / ".session-key"

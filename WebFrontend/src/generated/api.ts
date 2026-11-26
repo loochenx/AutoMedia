@@ -5753,6 +5753,8 @@ export interface components {
             intervalHours?: 24;
             /** Reason */
             reason?: string | null;
+            /** Releasechannel */
+            releaseChannel?: ("stable" | "beta") | null;
             run?: components["schemas"]["UpdateRun"] | null;
             runDetails?: components["schemas"]["UpdateRunDetails"] | null;
             /** Suiteautomatic */
@@ -6660,7 +6662,7 @@ export interface components {
              * Id
              * @enum {string}
              */
-            id: "mediaauto" | "drivemby-agent" | "drivemby-size-relay" | "pansou" | "update-controller";
+            id: "automedia" | "drivemby-agent" | "drivemby-size-relay" | "pansou" | "update-controller";
             /** Latestversion */
             latestVersion?: string | null;
             /** Name */
@@ -6690,7 +6692,7 @@ export interface components {
              */
             phase: "idle" | "queued" | "checking" | "pulling" | "waiting_idle" | "backing_up" | "validating" | "updating" | "restarting" | "handing_over" | "recovering" | "cleaning" | "succeeded" | "failed";
             /** Service */
-            service?: ("mediaauto" | "drivemby-agent" | "drivemby-size-relay" | "pansou" | "update-controller") | null;
+            service?: ("automedia" | "drivemby-agent" | "drivemby-size-relay" | "pansou" | "update-controller") | null;
             /** Stage */
             stage?: ("image_backup" | "data_backup" | "candidate_migration" | "normal_probe" | "hold_probe" | "cutover_backup" | "migration" | "startup") | null;
         };
@@ -6698,6 +6700,8 @@ export interface components {
         UpdatePolicy: {
             /** Automatic */
             automatic: boolean;
+            /** Channel */
+            channel?: ("stable" | "beta") | null;
             /**
              * Target
              * @default pansou
@@ -6741,7 +6745,7 @@ export interface components {
              */
             phase: "idle" | "queued" | "checking" | "pulling" | "waiting_idle" | "backing_up" | "validating" | "updating" | "restarting" | "handing_over" | "recovering" | "cleaning" | "succeeded" | "failed";
             /** Services */
-            services: ("mediaauto" | "drivemby-agent" | "drivemby-size-relay" | "pansou" | "update-controller")[];
+            services: ("automedia" | "drivemby-agent" | "drivemby-size-relay" | "pansou" | "update-controller")[];
             /**
              * Startedat
              * Format: date-time
@@ -6786,7 +6790,7 @@ export interface components {
         /** UpdateSelection */
         UpdateSelection: {
             /** Services */
-            services: ("mediaauto" | "drivemby-size-relay" | "pansou" | "update-controller")[];
+            services: ("automedia" | "drivemby-size-relay" | "pansou" | "update-controller")[];
         };
         /** UpdateStep */
         UpdateStep: {
@@ -6799,7 +6803,7 @@ export interface components {
              * Service
              * @enum {string}
              */
-            service: "mediaauto" | "drivemby-agent" | "drivemby-size-relay" | "pansou" | "update-controller";
+            service: "automedia" | "drivemby-agent" | "drivemby-size-relay" | "pansou" | "update-controller";
             /**
              * State
              * @default pending

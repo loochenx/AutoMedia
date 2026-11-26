@@ -34,7 +34,7 @@ describe("系统更新", () => {
         if (payload.target === 'suite') suiteAutomatic = payload.automatic;
         else automatic = payload.automatic;
         const id = new Headers(init?.headers).get('X-Update-Request-ID')!;
-        run = { id, phase: 'succeeded', services: payload.target === 'suite' ? ['mediaauto', 'drivemby-size-relay', 'update-controller'] : [], startedAt: new Date().toISOString() };
+        run = { id, phase: 'succeeded', services: payload.target === 'suite' ? ['automedia', 'drivemby-size-relay', 'update-controller'] : [], startedAt: new Date().toISOString() };
         return new Response(JSON.stringify({ requestId: id }), { status: 202, headers: { 'Content-Type': 'application/json' } });
       }
       const body = String(input).endsWith('/resolve') ? { requestId: run?.id, state: 'finished', operation: 'policy', run }
@@ -72,7 +72,7 @@ describe("系统更新", () => {
     let id = '';
     let receiptSeen = false;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const run = { id, phase: 'succeeded', services: ['mediaauto', 'drivemby-size-relay', 'update-controller'], startedAt: new Date().toISOString() };
+      const run = { id, phase: 'succeeded', services: ['automedia', 'drivemby-size-relay', 'update-controller'], startedAt: new Date().toISOString() };
       if (String(input).endsWith('/policy')) {
         id = new Headers(init?.headers).get('X-Update-Request-ID')!;
         throw new TypeError('response lost after acceptance');
@@ -135,7 +135,7 @@ describe("系统更新", () => {
     expect(check).toBeEnabled();
     expect(check).toHaveAttribute("aria-busy", "false");
     expect(screen.queryByRole("button", { name: "重新连接" })).toBeNull();
-    expect(localStorage.getItem("mediaauto.update-intent.v1")).toBeFalsy();
+    expect(localStorage.getItem("automedia.update-intent.v1")).toBeFalsy();
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method)).toHaveLength(0);
     fireEvent.click(check);
     await screen.findByRole("heading", { name: "已排队" });
@@ -174,8 +174,8 @@ describe("系统更新", () => {
 it("旧执行器仍返回 Agent 时保留套件交接和分项结果，隐藏 Agent", async () => {
   mount({ ...base, targetVersion: "release-2", suiteVersion: "release-1", components: [
     ...base.components,
-    ...["mediaauto", "drivemby-size-relay", "update-controller", "drivemby-agent"].map(id => ({ id, name: id, currentVersion: "old", latestVersion: "new", source: "private release", canUpdate: true, updateAvailable: true })),
-  ], run: { id: "10000000-0000-0000-0000-000000000001", phase: "handing_over", services: ["mediaauto", "drivemby-size-relay", "update-controller"], startedAt: base.checkedAt, message: "等待新实例接管", steps: [{ service: "mediaauto", state: "succeeded" }, { service: "update-controller", state: "running" }] } });
+    ...["automedia", "drivemby-size-relay", "update-controller", "drivemby-agent"].map(id => ({ id, name: id, currentVersion: "old", latestVersion: "new", source: "private release", canUpdate: true, updateAvailable: true })),
+  ], run: { id: "10000000-0000-0000-0000-000000000001", phase: "handing_over", services: ["automedia", "drivemby-size-relay", "update-controller"], startedAt: base.checkedAt, message: "等待新实例接管", steps: [{ service: "automedia", state: "succeeded" }, { service: "update-controller", state: "running" }] } });
   expect(await screen.findByRole("heading", { name: "交接控制器" })).toBeInTheDocument();
   expect(screen.getByText("更新控制器").closest("li")).toHaveTextContent("执行中");
   expect(screen.getByText("AutoMedia").closest("li")).toHaveTextContent("已完成");
@@ -193,7 +193,7 @@ it("展示正式版本号，不展示旧提交哈希或镜像摘要", async () =
   const commit = "a".repeat(40);
   const digest = "sha256:" + "b".repeat(64);
   mount({ ...base, suiteVersion: "v4.0.1", targetVersion: "v4.0.2", components: [
-    { ...base.components[0], id: "mediaauto", name: "AutoMedia", currentVersion: "v4.0.1", latestVersion: "v4.0.2", source: "ghcr.io/loochenx/mediaauto@" + digest },
+    { ...base.components[0], id: "automedia", name: "AutoMedia", currentVersion: "v4.0.1", latestVersion: "v4.0.2", source: "ghcr.io/loochenx/automedia@" + digest },
     { ...base.components[0], id: "pansou", currentVersion: commit, latestVersion: digest },
   ] });
   expect(await screen.findAllByText("v4.0.1 → v4.0.2")).toHaveLength(1);
@@ -217,7 +217,7 @@ it("只显示 PanSou 的官方构建信息，Agent 由自身管理", async () =>
 it("未知版本或不可更新时不显示最新", async () => {
   mount({ ...base, components: [
     { ...base.components[0], currentVersion: "a".repeat(40), latestVersion: "b".repeat(40), updateAvailable: false },
-    { ...base.components[0], id: "mediaauto", currentVersion: "v4.0.23", latestVersion: "v4.0.23", updateAvailable: false, canUpdate: false },
+    { ...base.components[0], id: "automedia", currentVersion: "v4.0.23", latestVersion: "v4.0.23", updateAvailable: false, canUpdate: false },
   ] });
   expect(await screen.findByText("待检查")).toHaveClass("status-warning");
   expect(screen.getByText("不可更新")).toHaveClass("status-warning");
@@ -228,7 +228,7 @@ it("未知版本或不可更新时不显示最新", async () => {
 it("一键更新排除旧执行器返回的 Agent，默认策略修改仍作用于 PanSou", async () => {
   const fetchMock = mount({ ...base, components: [
     ...base.components,
-    ...["mediaauto", "drivemby-size-relay", "update-controller", "drivemby-agent"].map(id => ({
+    ...["automedia", "drivemby-size-relay", "update-controller", "drivemby-agent"].map(id => ({
       ...base.components[0], id, name: id,
     })),
   ] });
@@ -240,7 +240,7 @@ it("一键更新排除旧执行器返回的 Agent，默认策略修改仍作用�
   fireEvent.click(update);
   await screen.findByRole("heading", { name: "已排队" });
   const body = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/run'))?.[1]?.body;
-  expect(JSON.parse(String(body)).services).toEqual(["pansou", "mediaauto", "drivemby-size-relay", "update-controller"]);
+  expect(JSON.parse(String(body)).services).toEqual(["pansou", "automedia", "drivemby-size-relay", "update-controller"]);
 });
 
 it("只有 Agent 可更新时不开放一键更新", async () => {
@@ -252,7 +252,7 @@ it("只有 Agent 可更新时不开放一键更新", async () => {
 });
 
 it("刷新时离线仍保留批次，重连只读状态而不重复提交", async () => {
-  const run = { id: "10000000-0000-0000-0000-000000000003", phase: "backing_up", services: ["mediaauto"], startedAt: new Date().toISOString(), message: "private-message", targetVersion: "v4.0.18" };
+  const run = { id: "10000000-0000-0000-0000-000000000003", phase: "backing_up", services: ["automedia"], startedAt: new Date().toISOString(), message: "private-message", targetVersion: "v4.0.18" };
   mount({ ...base, run });
   await screen.findByRole("heading", { name: "准备更新" });
   await waitFor(() => expect(localStorage.getItem(updateCacheKey)).toContain(run.id));
@@ -284,8 +284,8 @@ it("检查与更新分开显示，检查完成不要求刷新页面", async () =
 
 it("验证失败保留原阶段及原因，恢复未完成时禁止再次更新", async () => {
   const id = "10000000-0000-0000-0000-000000000005";
-  mount({ ...base, available: false, connected: true, reason: "恢复未完成", run: { id, phase: "failed", services: ["mediaauto"], startedAt: base.checkedAt },
-    runDetails: { runId: id, operation: "update", phase: "failed", updatedAt: base.checkedAt, failure: { code: "verification_failed", message: "更新验证失败", phase: "backing_up", stage: "hold_probe", service: "mediaauto" } } });
+  mount({ ...base, available: false, connected: true, reason: "恢复未完成", run: { id, phase: "failed", services: ["automedia"], startedAt: base.checkedAt },
+    runDetails: { runId: id, operation: "update", phase: "failed", updatedAt: base.checkedAt, failure: { code: "verification_failed", message: "更新验证失败", phase: "backing_up", stage: "hold_probe", service: "automedia" } } });
   expect(await screen.findByText("AutoMedia：更新验证失败")).toBeInTheDocument();
   expect(screen.getByText("失败阶段：验证恢复镜像")).toBeInTheDocument();
   expect(screen.getByText("恢复未完成")).toBeInTheDocument();
@@ -323,7 +323,7 @@ it("状态请求超时会中止连接，不留下无限等待", async () => {
 
 it("控制器状态文件暂不可用时保留已确认进度，不因空响应抹掉批次", async () => {
   const id = "10000000-0000-0000-0000-000000000006";
-  let state: object = { ...base, connected: true, run: { id, phase: "backing_up", services: ["mediaauto"], startedAt: new Date().toISOString() } };
+  let state: object = { ...base, connected: true, run: { id, phase: "backing_up", services: ["automedia"], startedAt: new Date().toISOString() } };
   const client = renderPage(vi.fn(async () => new Response(JSON.stringify(state), { headers: { "Content-Type": "application/json" } })));
   await screen.findByRole("heading", { name: "准备更新" });
   await waitFor(() => expect(localStorage.getItem(updateCacheKey)).toContain(id));

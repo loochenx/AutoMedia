@@ -4,7 +4,7 @@ export TMPDIR := $(CURDIR)/.tmp
 .PHONY: help setup setup-backend setup-frontend git-setup backend frontend check check-backend check-frontend check-compose browsers e2e contracts clean require-root require-python require-node temp
 
 help:
-	@printf '%s\n' 'make setup          安装锁定依赖并配置 Git' 'make backend        启动本地后端（先设置 MEDIAAUTO_ADMIN_PASSWORD）' 'make frontend       启动前端' 'make check          完整检查' 'make e2e            浏览器回归' 'make contracts      更新 API 类型' 'make clean          清理缓存和构建产物'
+	@printf '%s\n' 'make setup          安装锁定依赖并配置 Git' 'make backend        启动本地后端（先设置 AUTOMEDIA_ADMIN_PASSWORD）' 'make frontend       启动前端' 'make check          完整检查' 'make e2e            浏览器回归' 'make contracts      更新 API 类型' 'make clean          清理缓存和构建产物'
 
 require-root:
 	@test -f app/main.py -a -f WebFrontend/package.json || { printf '%s\n' '请在项目根目录运行 make'; exit 1; }
@@ -35,8 +35,8 @@ setup-frontend: require-node temp
 	npm --prefix WebFrontend ci --no-audit --no-fund
 
 backend: temp
-	@test -n "$$MEDIAAUTO_ADMIN_PASSWORD" || { printf '%s\n' '请先设置 MEDIAAUTO_ADMIN_PASSWORD'; exit 1; }
-	MEDIAAUTO_DATA_DIR="$(CURDIR)/data/dev" MEDIAAUTO_COOKIE_SECURE=false MEDIAAUTO_DISABLE_WORKER="$${MEDIAAUTO_DISABLE_WORKER:-true}" .venv/bin/python -m app.main
+	@test -n "$$AUTOMEDIA_ADMIN_PASSWORD" || { printf '%s\n' '请先设置 AUTOMEDIA_ADMIN_PASSWORD'; exit 1; }
+	AUTOMEDIA_DATA_DIR="$(CURDIR)/data/dev" AUTOMEDIA_COOKIE_SECURE=false AUTOMEDIA_DISABLE_WORKER="$${AUTOMEDIA_DISABLE_WORKER:-true}" .venv/bin/python -m app.main
 
 frontend: require-node
 	npm --prefix WebFrontend run dev

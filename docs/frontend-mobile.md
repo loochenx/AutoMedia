@@ -34,14 +34,14 @@ AutoMedia 默认打开媒体库。近黑底色、白色主操作和 2:3 海报�
 ## 本地运行与检查
 
 ```sh
-MEDIAAUTO_API_TARGET=http://192.168.0.4:1158 npm --prefix WebFrontend run dev -- --host 127.0.0.1 --port 5173
+AUTOMEDIA_API_TARGET=http://192.168.0.4:1158 npm --prefix WebFrontend run dev -- --host 127.0.0.1 --port 5173
 ./tools/check.sh frontend
 npm --prefix WebFrontend run test:e2e
 ```
 
 本地预览连接已有 NAS 后端，使用原管理员密码登录；前端重构没有执行 NAS 部署。
 
-Playwright 包含桌面、平板、手机 Chromium 和手机 WebKit 的操作回归，以及两种浏览器在 320、390、430、768、1024、1440px 的页面矩阵。需先安装对应浏览器；`MEDIAAUTO_WEBKIT_EXECUTABLE` 可指定临时 WebKit 可执行文件。
+Playwright 包含桌面、平板、手机 Chromium 和手机 WebKit 的操作回归，以及两种浏览器在 320、390、430、768、1024、1440px 的页面矩阵。需先安装对应浏览器；`AUTOMEDIA_WEBKIT_EXECUTABLE` 可指定临时 WebKit 可执行文件。
 
 矩阵覆盖登录、订阅与归档、添加与确认、媒体和资源详情、任务与日志、系统状态、更新、维护、本地资产、人工入库及各配置项，检查溢出、输入字号、控件尺寸和长标题。自动化浏览器使用测试数据。真机验收覆盖键盘、安全区和触摸交互。
 

@@ -12,12 +12,12 @@ from agent_group import AGENT_NAME
 
 def cleanup_probes(docker, batch: Path):
     for suffix in ('relay', 'agent', 'fixture'):
-        name = 'mediaauto-suite-probe-' + batch.name + '-' + suffix
+        name = 'automedia-suite-probe-' + batch.name + '-' + suffix
         try:
             value = docker.inspect(name)
         except (OSError, subprocess.CalledProcessError):
             continue
-        if (value['Config'].get('Labels') or {}).get('mediaauto.suite.probe') != batch.name:
+        if (value['Config'].get('Labels') or {}).get('automedia.suite.probe') != batch.name:
             raise RuntimeError('suite_probe_owner_mismatch')
         docker.call('rm', '-f', name)
 
@@ -36,16 +36,16 @@ def probe_suite(owner, images: dict, batch: Path):
                 '--entrypoint', 'python', images['updater'], '/controller/drivemby_size_relay_fixture.py',
                 'prepare', '/fixture')
     # Copy only the published synthetic fixture program, never deployment inputs.
-    extract = 'mediaauto-suite-probe-' + batch.name + '-fixture'
+    extract = 'automedia-suite-probe-' + batch.name + '-fixture'
     try:
-        docker.call('create', '--name', extract, '--label', 'mediaauto.suite.probe=' + batch.name, '--network', 'none', '--tmpfs', '/data:size=1m', images['updater'])
+        docker.call('create', '--name', extract, '--label', 'automedia.suite.probe=' + batch.name, '--network', 'none', '--tmpfs', '/data:size=1m', images['updater'])
         docker.call('cp', extract + ':/controller/drivemby_size_relay_fixture.py', root / 'fixture.py')
     finally:
         docker.call('rm', extract)
     (root / 'results').mkdir()
-    agent = 'mediaauto-suite-probe-' + batch.name + '-agent'
-    relay = 'mediaauto-suite-probe-' + batch.name + '-relay'
-    common = ['--label', 'mediaauto.suite.probe=' + batch.name, '--cap-drop', 'ALL',
+    agent = 'automedia-suite-probe-' + batch.name + '-agent'
+    relay = 'automedia-suite-probe-' + batch.name + '-relay'
+    common = ['--label', 'automedia.suite.probe=' + batch.name, '--cap-drop', 'ALL',
               '--cap-add', 'DAC_OVERRIDE', '--security-opt', 'no-new-privileges:true', '--tmpfs', '/tmp:size=8m']
     try:
         docker.call('run', '-d', '--name', agent, '--network', 'bridge', *common,
@@ -56,7 +56,7 @@ def probe_suite(owner, images: dict, batch: Path):
                     '-e', 'PYTHONPATH=/app', '-v', str(root) + ':/fixture:ro',
                     '-v', str(root / 'media') + ':/media:ro', '-v', str(root / 'status') + ':/fixture/status',
                     '-v', str(root / 'results') + ':/fixture/results',
-                    '--entrypoint', '/usr/local/sbin/mediaauto-relay-init.sh', images['relay'],
+                    '--entrypoint', '/usr/local/sbin/automedia-relay-init.sh', images['relay'],
                     'python', '/fixture/fixture.py', 'serve', '/fixture', '--result-dir', '/fixture/results')
         code = ('import json,urllib.request;'
                 'v=json.load(urllib.request.urlopen("http://127.0.0.1:8099/healthz",timeout=5));'

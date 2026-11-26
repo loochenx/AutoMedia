@@ -14,9 +14,9 @@ import time
 from typing import Callable, Protocol
 
 AGENT_IMAGE = 'registry.cn-hangzhou.aliyuncs.com/inch-studio/drivemby-agent:latest'
-AGENT_NAME = 'mediaauto-drivemby-agent'
-RELAY_NAME = 'mediaauto-drivemby-size-relay'
-RELAY_ENTRYPOINT = '/usr/local/sbin/mediaauto-relay-init.sh'
+AGENT_NAME = 'automedia-drivemby-agent'
+RELAY_NAME = 'automedia-drivemby-size-relay'
+RELAY_ENTRYPOINT = '/usr/local/sbin/automedia-relay-init.sh'
 
 
 class AgentDocker(Protocol):
@@ -63,7 +63,7 @@ class AgentGroup:
         return identity_digest(self.docker.call('exec', container, 'cat', '/data/agent.json', capture=True))
 
     def probe_name(self, batch: Path) -> str:
-        return 'mediaauto-agent-probe-' + hashlib.sha256(str(batch).encode()).hexdigest()[:16]
+        return 'automedia-agent-probe-' + hashlib.sha256(str(batch).encode()).hexdigest()[:16]
 
     def cleanup_probe(self, batch: Path) -> None:
         name = self.probe_name(batch)
@@ -71,12 +71,12 @@ class AgentGroup:
             metadata = self.docker.inspect(name)
         except (OSError, subprocess.CalledProcessError):
             return
-        if (metadata['Config'].get('Labels') or {}).get('mediaauto.agent.batch') != str(batch):
+        if (metadata['Config'].get('Labels') or {}).get('automedia.agent.batch') != str(batch):
             raise RuntimeError('agent_probe_owner_mismatch')
         self.docker.call('rm', '-f', name)
 
     def _http(self, namespace: str) -> None:
-        helper = self.docker.inspect('mediaauto')['Image']
+        helper = self.docker.inspect('automedia')['Image']
         code = ('import json,urllib.request;'
                 'r=urllib.request.urlopen("http://127.0.0.1:8097/ui/api/session",timeout=3);'
                 'assert r.status==200 and isinstance(json.load(r),dict)')
@@ -101,7 +101,7 @@ class AgentGroup:
         shutil.copytree(batch / 'agent-data', data, symlinks=True)
         created = False
         try:
-            self.docker.call('run', '-d', '--name', name, '--label', 'mediaauto.agent.batch=' + str(batch),
+            self.docker.call('run', '-d', '--name', name, '--label', 'automedia.agent.batch=' + str(batch),
                              '--network', 'none', '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE',
                              '--security-opt', 'no-new-privileges:true', '--tmpfs', '/tmp:size=8m',
                              '-v', str(data) + ':/data', '-e', 'DRIVEMBY_URL=http://127.0.0.1:8099', candidate)

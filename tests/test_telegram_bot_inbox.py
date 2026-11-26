@@ -49,9 +49,9 @@ def ok(payload=None):
     return httpx.Response(200, json={"ok": True, "result": payload})
 
 
-def inbox_for(tmp_path, monkeypatch, handler, *, enabled=True, pipeline=None):
+def inbox_for(tmp_path, monkeypatch, handler, *, enabled=True, pipeline=None, scope_rows=None):
     AppPaths.ROOT = tmp_path
-    AppPaths.DB = tmp_path / "mediaauto.sqlite"
+    AppPaths.DB = tmp_path / "automedia.sqlite"
     AppPaths.CONFIG = tmp_path / "config.json"
     AppPaths.SECRETS = tmp_path / "secrets.json"
     AppPaths.SESSION_KEY = tmp_path / ".session-key"
@@ -68,6 +68,11 @@ def inbox_for(tmp_path, monkeypatch, handler, *, enabled=True, pipeline=None):
         pipeline=pipeline or SimpleNamespace(),
     )
     bot = TelegramBotInbox(services, conn)
+    if pipeline is not None or scope_rows is not None:
+        monkeypatch.setattr(bot.subscription_queries, "list", Mock(return_value=scope_rows if scope_rows is not None else [
+            {"id": "sub-1", "title": "凡人修仙传", "kind": "tv", "missing_count": 2},
+            {"id": "sub-2", "title": "遮天", "kind": "tv", "missing_count": 1},
+        ]))
     client = FakeAsyncClient(handler)
     monkeypatch.setattr(bot, "_client", lambda: client)
     # 冷启动的丢弃线由测试自己摆，默认让「现在」的消息进得来。
@@ -87,12 +92,6 @@ SHARE = "https://115.com/s/swabcde?password=1234"
 
 def fake_pipeline(**overrides):
     base = SimpleNamespace(
-        subscription_repo=SimpleNamespace(fetch_with_counts=Mock(return_value=[
-            {"id": "sub-1", "title": "凡人修仙传", "kind": "tv",
-             "missing_count": 2, "movie_present": 0},
-            {"id": "sub-2", "title": "遮天", "kind": "tv",
-             "missing_count": 1, "movie_present": 0},
-        ])),
         manual_pack_gaps=Mock(return_value=[
             {"taskId": "t1", "season": 1, "episode": 186},
         ]),
@@ -531,27 +530,56 @@ def test_the_scope_list_counts_what_the_web_counts(tmp_path, monkeypatch):
     事在两个入口给两份名单，比哪一份更准都更糟。
     """
 
-    inbox, _ = inbox_for(tmp_path, monkeypatch, lambda *a, **k: {}, pipeline=fake_pipeline(
-        subscription_repo=SimpleNamespace(fetch_with_counts=Mock(return_value=[
+    inbox, _ = inbox_for(tmp_path, monkeypatch, lambda *a, **k: {}, pipeline=fake_pipeline(), scope_rows=[
             {"id": "aired", "title": "完美世界", "kind": "tv",
              "missing_count": 1, "movie_present": 0},
             # TMDB 还没标记播出：任务在等，网页不算它缺，这里也不算。
             {"id": "unaired", "title": "将夜", "kind": "tv",
              "missing_count": 0, "movie_present": 0},
             {"id": "film", "title": "流浪地球2", "kind": "movie",
-             "missing_count": 0, "movie_present": 0},
+             "missing_count": 1, "movie_present": 0},
             {"id": "have-it", "title": "八仙！", "kind": "movie",
              "missing_count": 0, "movie_present": 1},
-        ])),
-    ))
+        ])
     assert [option["title"] for option in inbox._scope_options()] == [
         "完美世界", "流浪地球2",
     ]
 
 
+def test_unknown_inventory_and_future_movies_are_not_offered_as_missing(tmp_path, monkeypatch):
+    inbox, _ = inbox_for(tmp_path, monkeypatch, lambda *a, **k: {}, scope_rows=[
+        {"id": "unknown-film", "title": "库存不可用", "kind": "movie", "missing_count": None, "movie_present": 0},
+        {"id": "future-film", "title": "尚未上映", "kind": "movie", "missing_count": 0, "movie_present": 0},
+        {"id": "unknown-tv", "title": "库存不可用剧集", "kind": "tv", "missing_count": None},
+        {"id": "missing", "title": "已上映且缺失", "kind": "movie", "missing_count": 1, "movie_present": 0},
+    ])
+    assert inbox._scope_options() == [{"id": "missing", "title": "已上映且缺失", "waiting": 1}]
+
+
+def test_scope_queries_use_the_bot_connection_and_leave_pipeline_reads_alone(tmp_path, monkeypatch):
+    from app.repositories import SubscriptionRepo
+
+    inbox, _ = inbox_for(tmp_path, monkeypatch, lambda *a, **k: {})
+    SubscriptionRepo(inbox.conn).add({"id": "movie", "title": "测试电影", "tmdb_id": 901, "kind": "movie"})
+    pipeline_conn = Database.connect()
+    inbox.services.pipeline = SimpleNamespace(subscription_repo=SubscriptionRepo(pipeline_conn))
+    bot_reads, pipeline_reads = [], []
+    inbox.conn.set_trace_callback(bot_reads.append)
+    pipeline_conn.set_trace_callback(pipeline_reads.append)
+    before = inbox.conn.total_changes
+    try:
+        assert inbox._scope_options() == []
+        assert inbox.conn.total_changes == before
+        assert any("FROM subscription" in sql for sql in bot_reads)
+        assert pipeline_reads == []
+    finally:
+        inbox.conn.set_trace_callback(None)
+        pipeline_conn.close()
+
+
 def test_the_scope_card_lists_nothing_when_nothing_waits():
     body, markup = render_scope_card(2, [], set(), "tok")
-    assert "没有哪一部在等资源" in body
+    assert "暂无可补集的订阅" in body
     assert markup["inline_keyboard"] == []
 
 

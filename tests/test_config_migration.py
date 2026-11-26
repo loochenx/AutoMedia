@@ -30,7 +30,7 @@ from app.migrations.v57_task_notified import apply as apply_v57
 
 def test_legacy_tmdb_key_is_migrated_and_files_are_private(tmp_path, monkeypatch):
     monkeypatch.setattr(AppPaths, "ROOT", tmp_path)
-    monkeypatch.setattr(AppPaths, "DB", tmp_path / "mediaauto.sqlite")
+    monkeypatch.setattr(AppPaths, "DB", tmp_path / "automedia.sqlite")
     monkeypatch.setattr(AppPaths, "CONFIG", tmp_path / "config.json")
     monkeypatch.setattr(AppPaths, "SECRETS", tmp_path / "secrets.json")
     monkeypatch.setattr(AppPaths, "SESSION_KEY", tmp_path / "session.key")
@@ -180,7 +180,7 @@ def test_all_discovered_migrations_are_recorded_after_initialize(tmp_path, monke
     from app.migrations import discover
 
     monkeypatch.setattr(AppPaths, "ROOT", tmp_path)
-    monkeypatch.setattr(AppPaths, "DB", tmp_path / "mediaauto.sqlite")
+    monkeypatch.setattr(AppPaths, "DB", tmp_path / "automedia.sqlite")
     monkeypatch.setattr(AppPaths, "LOGS", tmp_path / "logs")
     monkeypatch.setattr(AppPaths, "CACHE", tmp_path / "cache")
     monkeypatch.setattr(AppPaths, "STRM", tmp_path / "strm")
@@ -406,4 +406,4 @@ assert AppConfig.load().pansouAPIAddress == "http://172.19.0.1:805"
 for saved in ("https://search.example.com", "", None):
     AppPaths.CONFIG.write_text(json.dumps({"pansouAPIAddress": saved}))
     assert AppConfig.load().pansouAPIAddress == saved
-"""], env={**os.environ, "MEDIAAUTO_DATA_DIR": str(tmp_path), "MEDIAAUTO_BRIDGE_IP": "172.19.0.1"}, check=True)
+"""], env={**os.environ, "AUTOMEDIA_DATA_DIR": str(tmp_path), "AUTOMEDIA_BRIDGE_IP": "172.19.0.1"}, check=True)

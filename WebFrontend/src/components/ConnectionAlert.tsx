@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { api } from "../api";
+import { timedApi } from "../api";
 
 import type { components } from "../generated/api";
 
@@ -21,11 +21,23 @@ export function ConnectionAlert() {
   const navigate = useNavigate();
   const status = useQuery({
     queryKey: ["connection-status"],
-    queryFn: ({ signal }) => api<components["schemas"]["ConnectionStatus"]>("/api/v1/system/connections", { signal }),
+    queryFn: ({ signal }) => timedApi<components["schemas"]["ConnectionStatus"]>("/api/v1/system/connections", { signal }),
     staleTime: 10_000,
     refetchInterval: () => document.hidden ? false : 15_000,
     refetchOnWindowFocus: true,
   });
+
+  if (status.isError) {
+    return (
+      <aside className="global-alert warning" role="alert" aria-label="服务连接状态">
+        <AlertTriangle size={18} aria-hidden="true" />
+        <div>暂时无法连接服务，正在重试</div>
+        <button type="button" disabled={status.isFetching} onClick={() => void status.refetch()}>
+          {status.isFetching ? "连接中…" : "重试连接"}
+        </button>
+      </aside>
+    );
+  }
 
   const pan115Drives = status.data?.pan115 ?? [];
   if (!pan115Drives.length) return null;

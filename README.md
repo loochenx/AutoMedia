@@ -19,8 +19,8 @@ make setup
 分别在两个终端启动：
 
 ```sh
-export MEDIAAUTO_ADMIN_USERNAME='automedia'
-export MEDIAAUTO_ADMIN_PASSWORD='替换为至少十二个字符的本机开发密码'
+export AUTOMEDIA_ADMIN_USERNAME='automedia'
+export AUTOMEDIA_ADMIN_PASSWORD='替换为至少十二个字符的本机开发密码'
 make backend
 ```
 
@@ -28,7 +28,7 @@ make backend
 make frontend
 ```
 
-本地后端使用 `data/dev`，默认关闭后台 worker；需要执行本机作业时显式设置 `MEDIAAUTO_DISABLE_WORKER=false`。
+本地后端使用 `data/dev`，默认关闭后台 worker；需要执行本机作业时显式设置 `AUTOMEDIA_DISABLE_WORKER=false`。
 
 ```sh
 make check       # 后端、前端、契约和 Compose
@@ -64,7 +64,13 @@ GitHub 同步源码、文档、配置模板、依赖锁文件和开发规范。�
 
 ## 发布与部署
 
-普通提交只运行 CI。正式发版先统一递增 `app/version.py`、`pyproject.toml`、前端包及锁文件中的版本，再更新契约；提交或 PR 标题包含 `[release]`，也兼容 `Release v...` 提交。完整 CI 与镜像恢复验收通过后才更新发布指针。
+草稿 PR 就绪后才运行 CI。普通 PR 和 main 推送按改动选择检查。后端改动检查 Python 与镜像，前端源码改动保留跨端契约检查。只修改浏览器用例时按文件运行所有适用浏览器，修改共享夹具时运行整套浏览器测试。
+
+同仓库 PR 合入 main 后，CI 核对成功运行的测试合并提交。基线、PR 提交和文件树均一致时复用通过记录，可在运行摘要查看原始结果。工作流变更和正式发布会重新验证。可在 Actions 的 CI 页面手动运行完整检查。
+
+正式发版先统一递增 `app/version.py`、`pyproject.toml`、前端包及锁文件中的版本，再更新契约；提交或 PR 标题包含 `[release]`，也兼容 `Release v...` 提交。完整 CI 与镜像恢复验收通过后才更新发布指针。
+
+私有镜像包为 `ghcr.io/loochenx/automedia`。正式版使用 GitHub Actions 发布，Beta 在独立发布机本地验收并推送，默认订阅正式版。发布与首次切换步骤见[系统更新](docs/system-updates.md#正式版与-beta)。
 
 NAS 沿用五个容器、现有 bridge 和数据卷。AutoMedia、大小中继、更新控制器组成同提交套件，默认由用户在「管理 → 系统更新」手动升级，也可单独开启每日整套自动更新；PanSou 保留独立策略，Agent 使用自身页面的更新和自动更新开关。部署配置使用 `deploy/runtime.env.example`，私有值不提交 Git。NAS 使用纯镜像部署；源码和发布工具随镜像提供，成功升级后按镜像清单清理宿主机未修改的源码，保留配置、数据及更新状态。迁移和残留核对见[系统更新](docs/system-updates.md#纯镜像部署)。
 

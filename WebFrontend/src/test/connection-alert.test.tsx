@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectionAlert } from "../components/ConnectionAlert";
@@ -17,6 +17,10 @@ function LocationText() {
 
 function renderAlert(drive: Record<string, unknown>) {
   vi.stubGlobal("fetch", vi.fn(async () => response({ pan115: [drive] })));
+  return renderStatus();
+}
+
+function renderStatus() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
@@ -54,5 +58,17 @@ describe("115 全局状态提醒", () => {
   it("Cookie 正常时不显示提醒", async () => {
     renderAlert({ credentialConfigured: true, credentialValid: true, circuitState: "closed" });
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  });
+
+  it("服务断连时显示重试入口，恢复连接后清除提醒", async () => {
+    const fetcher = vi.fn()
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(response({ pan115: [] }));
+    vi.stubGlobal("fetch", fetcher);
+    renderStatus();
+    expect(await screen.findByRole("alert", { name: "服务连接状态" })).toHaveTextContent("暂时无法连接服务，正在重试");
+    fireEvent.click(screen.getByRole("button", { name: "重试连接" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });

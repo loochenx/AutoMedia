@@ -23,7 +23,7 @@ from app.services.pansou import LinkCheck, PansouSearchEngine, PansouSearchError
 @pytest.fixture
 def storage(tmp_path, monkeypatch):
     monkeypatch.setattr(AppPaths, "ROOT", tmp_path)
-    monkeypatch.setattr(AppPaths, "DB", tmp_path / "mediaauto.sqlite")
+    monkeypatch.setattr(AppPaths, "DB", tmp_path / "automedia.sqlite")
     Database.initialize()
     conn = Database.connect()
     yield conn, PipelineStore(conn), ResourceCatalog(conn), JobStore(conn)

@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 from app.services.filesystem_catalog.reader import CatalogReadError, RootReader
 
 
-MARKER = ".mediaauto-root.json"
+MARKER = ".automedia-root.json"
 
 
 @dataclass(frozen=True, slots=True)

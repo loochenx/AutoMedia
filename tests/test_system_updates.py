@@ -100,7 +100,7 @@ def test_policy_route_queues_independent_scopes_without_new_mailbox_fields(tmp_p
     assert UpdateRequest.model_validate(request).id.hex == response.json()['requestId'].replace('-', '')
 
 
-@pytest.mark.parametrize('target', ['drivemby-agent', 'mediaauto', 'update-controller'])
+@pytest.mark.parametrize('target', ['drivemby-agent', 'automedia', 'update-controller'])
 def test_policy_cannot_enable_agent_or_individual_suite_components(tmp_path, target):
     service, envelope = bridge_at(tmp_path / 'channel')
     automation_at(service, envelope)
@@ -122,8 +122,8 @@ def test_policy_receipt_cannot_be_reused_for_a_different_scope(tmp_path):
 
 
 @pytest.mark.parametrize('services', [
-    ['mediaauto'], ['pansou'], ['drivemby-agent'],
-    ['mediaauto', 'mediaauto', 'update-controller'], [*sorted(SUITE_UPDATE_SERVICES), 'pansou'],
+    ['automedia'], ['pansou'], ['drivemby-agent'],
+    ['automedia', 'automedia', 'update-controller'], [*sorted(SUITE_UPDATE_SERVICES), 'pansou'],
 ])
 def test_policy_mailbox_rejects_partial_or_mixed_suite_scopes(services):
     from uuid import uuid4
@@ -157,7 +157,7 @@ def test_legacy_agent_component_is_not_a_managed_update_target(tmp_path):
     assert not (service.channel / 'requests/request.json').exists()
 
 
-@pytest.mark.parametrize('selected', [['drivemby-agent'], ['mediaauto', 'drivemby-agent']])
+@pytest.mark.parametrize('selected', [['drivemby-agent'], ['automedia', 'drivemby-agent']])
 def test_update_route_rejects_agent_selection_before_queueing(tmp_path, selected):
     service, _ = bridge_at(tmp_path / 'channel')
     app = FastAPI(); app.include_router(create_router(SimpleNamespace(system_updates=service)), prefix='/api/v1')
@@ -241,7 +241,7 @@ def test_invalid_status_cannot_create_an_update(unsafe, tmp_path):
 def test_unconfigured_component_and_busy_executor_do_not_receive_requests(tmp_path):
     service, data = bridge_at(tmp_path / "channel")
     with pytest.raises(UpdateUnavailable):
-        service.submit("update", ["mediaauto"])
+        service.submit("update", ["automedia"])
     data["status"]["run"] = {
         "id": "10000000-0000-0000-0000-000000000001", "phase": "pulling",
         "services": ["pansou"], "startedAt": data["heartbeatAt"], "message": "正在下载",
@@ -270,14 +270,14 @@ def test_routes_reject_unknown_targets_and_return_durable_request_id(tmp_path):
 def test_legacy_status_cannot_offer_incomplete_suite_update(tmp_path):
     service, value = bridge_at(tmp_path/'channel')
     value['protocol'] = 1
-    value['status']['components'].append({'id':'mediaauto','name':'MediaAuto','currentVersion':'old','source':'legacy','canUpdate':True})
+    value['status']['components'].append({'id':'automedia','name':'AutoMedia','currentVersion':'old','source':'legacy','canUpdate':True})
     (service.channel/'status/current.json').write_text(json.dumps(value))
     status = service.status()
     assert status.available
-    component = next(c for c in status.components if c.id == 'mediaauto')
+    component = next(c for c in status.components if c.id == 'automedia')
     assert component.name == 'AutoMedia'
     assert not component.canUpdate
-    with pytest.raises(UpdateUnavailable):service.submit('update',['mediaauto'])
+    with pytest.raises(UpdateUnavailable):service.submit('update',['automedia'])
 
 
 def test_pending_policy_exposes_operation_without_changing_channel_protocol(tmp_path):
@@ -393,3 +393,27 @@ def test_receipt_route_validates_uuid_and_uses_client_identity(tmp_path):
         assert client.post('/api/v1/system/updates/check', headers={'X-Update-Request-ID': identifier}).json()['requestId'] == identifier
         receipt = client.post(f'/api/v1/system/updates/requests/{identifier}/resolve').json()
         assert receipt['state'] == 'accepted' and receipt['requestId'] == identifier
+
+
+def test_channel_policy_requires_capability_and_request_id_binds_channel(tmp_path):
+    from uuid import uuid4
+
+    service, envelope = bridge_at(tmp_path / 'channel')
+    automation_at(service, envelope)
+    app = FastAPI()
+    app.include_router(create_router(SimpleNamespace(system_updates=service)), prefix='/api/v1')
+    path = '/api/v1/system/updates/policy'
+    payload = {'target': 'suite', 'automatic': False, 'channel': 'beta'}
+    with TestClient(app) as client:
+        assert client.put(path, json=payload).status_code == 503
+        metadata_path = service.channel / 'status/automatic-policy.json'
+        meta = json.loads(metadata_path.read_text())
+        metadata_path.write_text(json.dumps(dict(meta, releaseChannel='stable')))
+        headers = {'X-Update-Request-ID': str(uuid4())}
+        for bad in ({'target': 'pansou'}, {'automatic': True}, {'channel': 'registry.invalid/image'}):
+            assert client.put(path, json=dict(payload, **bad)).status_code == 422
+        assert client.put(path, json=payload, headers=headers).status_code == 202
+        assert client.put(path, json=payload, headers=headers).status_code == 202
+        assert client.put(path, json=dict(payload, channel='stable'), headers=headers).status_code == 409
+    message = UpdateRequest.model_validate_json((service.channel / 'requests/request.json').read_bytes())
+    assert message.channel == 'beta' and set(message.services) == SUITE_UPDATE_SERVICES

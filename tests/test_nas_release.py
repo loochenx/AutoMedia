@@ -44,12 +44,12 @@ class LocalRelease(release.Release):
 
     def compose(self, *args):
         self.events.append(("compose", args))
-        if args == ("stop", "mediaauto") and self.fault == "stop":
+        if args == ("stop", "automedia") and self.fault == "stop":
             self.fault = None
             raise OSError("stop failed")
 
     def inspect(self, name):
-        if name != "test-mediaauto":
+        if name != "test-automedia":
             raise subprocess.CalledProcessError(1, ["docker", "inspect", name])
         return {"Image": self.image}
 
@@ -61,7 +61,7 @@ class LocalRelease(release.Release):
 
     def offline(self, image, data, code):
         self.events.append(("migrate", image, data))
-        with sqlite3.connect(data / "mediaauto.sqlite") as conn:
+        with sqlite3.connect(data / "automedia.sqlite") as conn:
             conn.execute("ALTER TABLE pipeline_task ADD COLUMN extra TEXT")
             if self.fault == "migration":
                 conn.execute("UPDATE pipeline_task SET state='cancelled'")
@@ -74,7 +74,7 @@ class LocalRelease(release.Release):
     def use_image(self, image):
         self.events.append(("use", image))
         if image == "candidate" and self.fault in {"startup", "recovery"}:
-            with sqlite3.connect(self.root / "data/mediaauto.sqlite") as conn:
+            with sqlite3.connect(self.root / "data/automedia.sqlite") as conn:
                 conn.execute("INSERT INTO asset_delivery_receipt VALUES ('new-receipt')")
             raise RuntimeError("candidate startup failed")
         if image == "hold" and self.fault == "recovery":
@@ -94,7 +94,7 @@ def prepared(tmp_path):
         (base / ".env").write_text("same private environment")
     (root / "data").mkdir()
     (root / "data/strm-sign.key").write_bytes(b"unchanged signing key")
-    with sqlite3.connect(root / "data/mediaauto.sqlite") as conn:
+    with sqlite3.connect(root / "data/automedia.sqlite") as conn:
         conn.executescript("""
             CREATE TABLE pipeline_task(id TEXT PRIMARY KEY,state TEXT);
             INSERT INTO pipeline_task VALUES ('old-task','completed');
@@ -102,7 +102,7 @@ def prepared(tmp_path):
             CREATE TABLE asset_delivery_receipt(id TEXT);
         """)
     backup.mkdir(parents=True)
-    control = {"root": str(root), "staging": str(staging), "container": "test-mediaauto",
+    control = {"root": str(root), "staging": str(staging), "container": "test-automedia",
                "base_image": "base", "candidate_image": "candidate", "recovery_image": "hold",
                "alias": "test-image", "source_hashes": release.source_hashes(staging)}
     release.write_json(backup / "release.json", control)
@@ -129,8 +129,8 @@ def test_switch_keeps_data_directory_and_older_backups(prepared):
     assert (subject.root / "data").stat().st_ino == inode
     assert (subject.root / "data/strm-sign.key").read_bytes() == b"unchanged signing key"
     assert (old_backup / "receipt").read_text() == "old evidence"
-    assert (subject.backup / "cutover-data/mediaauto.sqlite").is_file()
-    assert all(event[1] == ("stop", "mediaauto") for event in subject.events if event[0] == "compose")
+    assert (subject.backup / "cutover-data/automedia.sqlite").is_file()
+    assert all(event[1] == ("stop", "automedia") for event in subject.events if event[0] == "compose")
     with pytest.raises(RuntimeError, match="已开始切换"):
         subject.switch()
 
@@ -141,7 +141,7 @@ def test_startup_failure_recovers_compatible_code_without_rewinding_new_receipt(
     with pytest.raises(RuntimeError, match="candidate startup failed"):
         subject.switch()
     assert subject.image == "hold"
-    with sqlite3.connect(subject.root / "data/mediaauto.sqlite") as conn:
+    with sqlite3.connect(subject.root / "data/automedia.sqlite") as conn:
         assert conn.execute("SELECT id FROM asset_delivery_receipt").fetchall() == [("new-receipt",)]
     assert json.loads(subject.state_path.read_text())["data_rewound"] is False
 
@@ -151,7 +151,7 @@ def test_recovery_failure_is_explicit_and_preserves_data_and_logs(prepared):
     subject.fault = "recovery"
     with pytest.raises(RuntimeError, match="切换及兼容恢复均未完成"):
         subject.switch()
-    with sqlite3.connect(subject.root / "data/mediaauto.sqlite") as conn:
+    with sqlite3.connect(subject.root / "data/automedia.sqlite") as conn:
         assert conn.execute("SELECT COUNT(*) FROM asset_delivery_receipt").fetchone()[0] == 1
     assert (subject.backup / "failure-state.json").is_file()
 
@@ -186,7 +186,7 @@ def test_preconditions_fail_before_stopping_service(prepared, mutation):
     elif mutation == "image":
         subject.image = "different"
     elif mutation == "busy":
-        with sqlite3.connect(subject.root / "data/mediaauto.sqlite") as conn:
+        with sqlite3.connect(subject.root / "data/automedia.sqlite") as conn:
             conn.execute("INSERT INTO job_run VALUES ('queued')")
     with pytest.raises(RuntimeError):
         subject.switch()
@@ -198,8 +198,8 @@ def test_incompatible_recovery_image_cannot_pass_verification(prepared):
     with pytest.raises(RuntimeError, match="incompatible image"):
         prepared.verify(prepared.root)
     assert not json.loads(prepared.state_path.read_text()).get("verified")
-    assert (prepared.backup / "data/mediaauto.sqlite").is_file()
-    assert ("compose", ("start", "mediaauto")) in prepared.events
+    assert (prepared.backup / "data/automedia.sqlite").is_file()
+    assert ("compose", ("start", "automedia")) in prepared.events
     with pytest.raises(RuntimeError, match="备份已开始"):
         prepared.verify(prepared.root)
 
@@ -207,11 +207,11 @@ def test_incompatible_recovery_image_cannot_pass_verification(prepared):
 def test_manual_recovery_preserves_business_written_after_success(prepared):
     subject = verified(prepared)
     subject.switch()
-    with sqlite3.connect(subject.root / "data/mediaauto.sqlite") as conn:
+    with sqlite3.connect(subject.root / "data/automedia.sqlite") as conn:
         conn.execute("INSERT INTO asset_delivery_receipt VALUES ('later-business')")
     result = subject.recover()
     assert result["data_rewound"] is False and subject.image == "hold"
-    with sqlite3.connect(subject.root / "data/mediaauto.sqlite") as conn:
+    with sqlite3.connect(subject.root / "data/automedia.sqlite") as conn:
         assert conn.execute("SELECT id FROM asset_delivery_receipt").fetchall() == [("later-business",)]
 
 
@@ -222,7 +222,7 @@ def test_recovery_refuses_a_batch_that_never_switched(prepared):
 
 
 def test_database_hashes_allow_added_columns_and_detect_changed_old_values(prepared):
-    path = prepared.root / "data/mediaauto.sqlite"
+    path = prepared.root / "data/automedia.sqlite"
     columns, before = release.database_facts(path)
     with sqlite3.connect(path) as conn:
         conn.execute("ALTER TABLE pipeline_task ADD COLUMN extra TEXT")
@@ -287,9 +287,9 @@ def alias_input(tmp_path, monkeypatch):
     import importlib
     monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / 'tools'))
     guard = importlib.import_module('nas_compose_guard')
-    service = {'image': 'mediaauto:current', 'container_name': 'mediaauto'}
+    service = {'image': 'automedia:current', 'container_name': 'automedia'}
     calls = []
-    monkeypatch.setattr(guard, 'render', lambda *_: {'services': {'mediaauto': service}})
+    monkeypatch.setattr(guard, 'render', lambda *_: {'services': {'automedia': service}})
     def output(command):
         calls.append(command)
         return json.dumps([{'Id': 'sha256:' + 'a'*64}]).encode()
@@ -300,8 +300,8 @@ def alias_input(tmp_path, monkeypatch):
 
 def test_compose_alias_is_used_after_container_was_created_by_immutable_id(alias_input):
     root, _, current, calls = alias_input
-    assert release.deployment_alias(root, 'mediaauto', current) == 'mediaauto:current'
-    assert calls == [['docker', 'image', 'inspect', 'mediaauto:current']]
+    assert release.deployment_alias(root, 'automedia', current) == 'automedia:current'
+    assert calls == [['docker', 'image', 'inspect', 'automedia:current']]
 
 
 @pytest.mark.parametrize('alias', ['sha256:' + 'a'*64, 'registry/app@sha256:' + 'a'*64, '', None, '-invalid', 'app\nsecret'])
@@ -309,7 +309,7 @@ def test_digest_or_invalid_compose_alias_is_still_rejected(alias_input, alias):
     root, service, current, calls = alias_input
     service['image'] = alias
     with pytest.raises(RuntimeError, match='可切换的镜像标签'):
-        release.deployment_alias(root, 'mediaauto', current)
+        release.deployment_alias(root, 'automedia', current)
     assert not calls
 
 
@@ -317,14 +317,14 @@ def test_alias_must_resolve_to_the_actual_running_image(alias_input):
     root, _, current, _ = alias_input
     current['Image'] = 'sha256:' + 'b'*64
     with pytest.raises(RuntimeError, match='标签与运行镜像不一致'):
-        release.deployment_alias(root, 'mediaauto', current)
+        release.deployment_alias(root, 'automedia', current)
 
 
 def test_alias_cannot_target_a_different_container(alias_input):
     root, service, current, calls = alias_input
     service['container_name'] = 'unrelated-service'
     with pytest.raises(RuntimeError, match='发布目标不一致'):
-        release.deployment_alias(root, 'mediaauto', current)
+        release.deployment_alias(root, 'automedia', current)
     assert not calls
 
 
@@ -346,7 +346,7 @@ def test_backup_interruption_can_restart_original_without_migrating_or_copying_d
     release.write_json(prepared.state_path, {"backup_started": True, "switch_started": False})
     result = prepared.recover()
     assert result == {"recovered": True, "image": "base", "data_rewound": False}
-    assert prepared.events == [("compose", ("start", "mediaauto")), ("ready",)]
+    assert prepared.events == [("compose", ("start", "automedia")), ("ready",)]
 
 
 def test_upload_symlinks_fail_before_backup_or_switch(prepared):
@@ -372,7 +372,7 @@ def test_probe_start_failure_does_not_remove_a_preexisting_container(prepared, m
 
 def test_safe_search_backoff_survives_release_without_schedule_or_state_rewrite(prepared):
     from datetime import datetime, timedelta, timezone
-    path = prepared.root / 'data/mediaauto.sqlite'
+    path = prepared.root / 'data/automedia.sqlite'
     following = (datetime.now(timezone.utc)+timedelta(hours=4)).isoformat()
     with sqlite3.connect(path) as conn:
         for field in ('next_run_at','lease_until','transfer_job_id','cloud_file_id','cloud_path','pickcode',
@@ -410,7 +410,7 @@ def test_search_backoff_rejects_unknown_old_schema():
 @pytest.mark.parametrize("hold", ["delivery_hold_reason", "episode_hold_reason"])
 @pytest.mark.parametrize("clear_before_switch", [False, True])
 def test_held_untouched_search_survives_cutover_unchanged(prepared, hold, clear_before_switch):
-    path = prepared.root / "data/mediaauto.sqlite"
+    path = prepared.root / "data/automedia.sqlite"
     with sqlite3.connect(path) as conn:
         for field in (*release.SEARCH_EXTERNAL_FIELDS, "next_run_at", "delivery_hold_reason", "episode_hold_reason"):
             conn.execute("ALTER TABLE pipeline_task ADD COLUMN " + field + " TEXT")
@@ -548,10 +548,10 @@ def test_probe_names_are_unique_per_full_batch_path(prepared, tmp_path):
 
 
 def test_probe_cleanup_requires_matching_batch_ownership(prepared, monkeypatch):
-    monkeypatch.setattr(prepared, 'inspect', lambda name: {"Config": {"Labels": {"mediaauto.release.batch": str(prepared.backup)}}})
+    monkeypatch.setattr(prepared, 'inspect', lambda name: {"Config": {"Labels": {"automedia.release.batch": str(prepared.backup)}}})
     prepared.cleanup_probe()
     assert prepared.events[-1] == ("run", ["docker", "rm", "-f", prepared.probe_name()])
-    monkeypatch.setattr(prepared, 'inspect', lambda name: {"Config": {"Labels": {"mediaauto.release.batch": "unrelated"}}})
+    monkeypatch.setattr(prepared, 'inspect', lambda name: {"Config": {"Labels": {"automedia.release.batch": "unrelated"}}})
     before = list(prepared.events)
     with pytest.raises(RuntimeError, match="拒绝删除"):
         prepared.cleanup_probe()
@@ -661,7 +661,7 @@ def test_only_untouched_future_jobs_are_quiescent(change):
 
 def test_future_job_survives_backup_and_cutover_unchanged(prepared):
     from datetime import datetime, timedelta, timezone
-    path = prepared.root / 'data/mediaauto.sqlite'
+    path = prepared.root / 'data/automedia.sqlite'
     following = (datetime.now(timezone.utc) + timedelta(hours=4)).isoformat()
     with sqlite3.connect(path) as conn:
         for field in ('started_at', 'lease_until', 'next_run_at'):
@@ -676,7 +676,7 @@ def test_future_job_survives_backup_and_cutover_unchanged(prepared):
 
 def test_future_job_becoming_due_blocks_cutover(prepared):
     from datetime import datetime, timedelta, timezone
-    path = prepared.root / 'data/mediaauto.sqlite'
+    path = prepared.root / 'data/automedia.sqlite'
     following = (datetime.now(timezone.utc) + timedelta(hours=4)).isoformat()
     with sqlite3.connect(path) as conn:
         for field in ('started_at', 'lease_until', 'next_run_at'):
@@ -713,7 +713,7 @@ def test_image_only_release_works_without_host_sources_and_keeps_recovery(prepar
     assert not (subject.backup / 'previous-source').exists()
     assert (subject.root / 'data/strm-sign.key').read_bytes() == b'unchanged signing key'
     if fault:
-        with sqlite3.connect(subject.root / 'data/mediaauto.sqlite') as conn:
+        with sqlite3.connect(subject.root / 'data/automedia.sqlite') as conn:
             assert conn.execute('SELECT id FROM asset_delivery_receipt').fetchall() == [('new-receipt',)]
 
 
@@ -722,11 +722,11 @@ def test_new_preparation_records_image_deployment_without_host_checkout(prepared
     shutil.rmtree(prepared.root / 'app')
     shutil.rmtree(prepared.root / 'WebFrontend')
     images = {
-        'test-mediaauto': {'Image': 'base', 'State': {'Running': True}},
+        'test-automedia': {'Image': 'base', 'State': {'Running': True}},
         'candidate': {'Id': 'candidate', 'Config': {'Env': []}},
         'hold': {'Id': 'hold', 'Config': {'Env': [
-            'MEDIAAUTO_DISABLE_WORKER=true', 'MEDIAAUTO_ASSET_DELIVERY_HOLD=true',
-            'MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD=true']}},
+            'AUTOMEDIA_DISABLE_WORKER=true', 'AUTOMEDIA_ASSET_DELIVERY_HOLD=true',
+            'AUTOMEDIA_PLAYER_SUBSCRIPTIONS_HOLD=true']}},
     }
     monkeypatch.setattr(release.subprocess, 'check_output', lambda args: json.dumps([images[args[-1]]]).encode())
     monkeypatch.setattr(release, 'deployment_alias', lambda *args: 'test-image')
@@ -735,7 +735,7 @@ def test_new_preparation_records_image_deployment_without_host_checkout(prepared
     for name, content in probes.items():
         (prepared.staging / 'tools' / name).write_bytes(content)
     backup = prepared.backup.parent / 'image-only'
-    control = release.prepare(prepared.root, prepared.staging, backup, 'candidate', 'hold', 'test-mediaauto')
+    control = release.prepare(prepared.root, prepared.staging, backup, 'candidate', 'hold', 'test-automedia')
     for name, content in probes.items():
         assert (backup / name).read_bytes() == content
     assert control['deployment_mode'] == 'image'

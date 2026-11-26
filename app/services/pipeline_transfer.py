@@ -243,7 +243,7 @@ class TransferStage:
         return str(
             uuid5(
                 NAMESPACE_URL,
-                f"mediaauto:delivery-reservation:{reservation_id}:{transfer_id}:{outcome}",
+                f"automedia:delivery-reservation:{reservation_id}:{transfer_id}:{outcome}",
             )
         )
 

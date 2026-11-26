@@ -39,16 +39,16 @@ def test_compatible_hold_cannot_use_older_code_even_if_it_can_open_database(tmp_
         assert_runtime_files(root, manifest)
 
 
-@pytest.mark.parametrize("missing", ["MEDIAAUTO_ASSET_DELIVERY_HOLD", "MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD", "MEDIAAUTO_DISABLE_WORKER"])
+@pytest.mark.parametrize("missing", ["AUTOMEDIA_ASSET_DELIVERY_HOLD", "AUTOMEDIA_PLAYER_SUBSCRIPTIONS_HOLD", "AUTOMEDIA_DISABLE_WORKER"])
 def test_recovery_requires_all_builtin_pauses_before_any_probe_override(missing):
-    values = {"MEDIAAUTO_ASSET_DELIVERY_HOLD": "true", "MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD": "true", "MEDIAAUTO_DISABLE_WORKER": "true"}
+    values = {"AUTOMEDIA_ASSET_DELIVERY_HOLD": "true", "AUTOMEDIA_PLAYER_SUBSCRIPTIONS_HOLD": "true", "AUTOMEDIA_DISABLE_WORKER": "true"}
     validate_image_role({"Config": {"Env": [f"{key}={value}" for key, value in values.items()]}}, hold=True)
     values.pop(missing)
     with pytest.raises(RuntimeError, match=missing):
         validate_image_role({"Config": {"Env": [f"{key}={value}" for key, value in values.items()]}}, hold=True)
 
 
-@pytest.mark.parametrize("flag", ["MEDIAAUTO_ASSET_DELIVERY_HOLD", "MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD", "MEDIAAUTO_DISABLE_WORKER"])
+@pytest.mark.parametrize("flag", ["AUTOMEDIA_ASSET_DELIVERY_HOLD", "AUTOMEDIA_PLAYER_SUBSCRIPTIONS_HOLD", "AUTOMEDIA_DISABLE_WORKER"])
 def test_normal_candidate_does_not_inherit_a_recovery_pause(flag):
     validate_image_role({"Config": {"Env": [f"{flag}=false"]}}, hold=False)
     with pytest.raises(RuntimeError, match=flag):
