@@ -358,7 +358,7 @@ def repair_registration():
         current = inspect(name)
         assert current['Image'] == before[name]
         assert current['Config']['Labels']['com.docker.compose.project.config_files'] == str(ROOT/'docker-compose.yml')
-    assert (ROOT/'docker-compose.yml').read_text().startswith('# MediaAuto managed runtime Compose\n')
+    assert (ROOT/'docker-compose.yml').read_text().startswith('# AutoMedia managed runtime Compose\n')
     facts_after = docker('exec', 'mediaauto', 'python', '-c',
         "import sqlite3;print(sqlite3.connect('/data/mediaauto.sqlite').execute('SELECT * FROM suite_test_fact ORDER BY id').fetchall())")
     assert facts_before == facts_after

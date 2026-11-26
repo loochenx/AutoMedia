@@ -106,7 +106,11 @@ except ValueError:
     deployed = None
 environment = os.environ.copy()
 with ExitStack() as cleanup:
-    if raw.startswith('# MediaAuto managed runtime Compose\n') or (isinstance(deployed, dict) and isinstance(deployed.get("services"), dict)):
+    managed_yaml = raw.partition("\n")[0].casefold() in (
+        "# automedia managed runtime compose",
+        "# mediaauto managed runtime compose",
+    )
+    if managed_yaml or (isinstance(deployed, dict) and isinstance(deployed.get("services"), dict)):
         # The NAS keeps resolved private YAML (legacy JSON is also accepted).
         # Compare it with the template
         # using its actual env file, without shell overrides winning precedence.

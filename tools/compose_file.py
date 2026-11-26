@@ -18,7 +18,7 @@ from pathlib import Path
 import shutil
 import stat
 
-HEADER = '# MediaAuto managed runtime Compose\n'
+HEADER = '# AutoMedia managed runtime Compose\n'
 MAX_BYTES = 2 * 1024 * 1024
 
 

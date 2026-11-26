@@ -76,7 +76,7 @@ def test_repair_preserves_images_identity_and_contract_after_restart(prepared, c
     result = repair.run()
     assert result['phase'] == 'verified'
     assert images == {s: docker.inspect(n)['Image'] for s, n in module.NAMES.items()}
-    assert (repair.owner.root / 'docker-compose.yml').read_bytes().startswith(b'# MediaAuto managed runtime Compose\n')
+    assert (repair.owner.root / 'docker-compose.yml').read_bytes().startswith(b'# AutoMedia managed runtime Compose\n')
     assert (repair.owner.root / 'data/strm-sign.key').read_bytes() == b'x'*32
     assert all(docker.inspect(n)['State']['Running'] for n in module.NAMES.values())
     assert not any(c[0] in {'pull', 'tag', 'build'} or 'prune' in c or 'down' in c for c in docker.calls)
