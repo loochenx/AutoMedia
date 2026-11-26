@@ -18,12 +18,12 @@ def module(monkeypatch):
 
 @pytest.fixture
 def inputs(tmp_path):
-    value = {'name': 'mediaauto', 'services': {'mediaauto': {'image': 'mediaauto:current',
+    value = {'name': 'automedia', 'services': {'automedia': {'image': 'automedia:current',
         'environment': {'PASSWORD': '$$literal#秘密', 'BOOLEAN_WORD': 'on', 'DATE': '2026-10-28'},
         'volumes': ['/data:/data'], 'network_mode': 'bridge'}}}
     (tmp_path / 'docker-compose.yml').write_text(json.dumps(value))
     override = tmp_path / 'override.json'
-    override.write_text(json.dumps({'services': {'mediaauto': {'image': 'sha256:' + 'a'*64, 'pull_policy': 'never'}}}))
+    override.write_text(json.dumps({'services': {'automedia': {'image': 'sha256:' + 'a'*64, 'pull_policy': 'never'}}}))
     return tmp_path, value, override
 
 
@@ -43,9 +43,9 @@ def test_projection_restores_original_bytes_on_success_and_error(module, inputs)
         try:
             with module.projection(root, override):
                 current = module.load((root / 'docker-compose.yml').read_bytes())
-                assert current['services']['mediaauto']['image'].startswith('sha256:')
-                current['services']['mediaauto'].pop('pull_policy')
-                current['services']['mediaauto']['image'] = value['services']['mediaauto']['image']
+                assert current['services']['automedia']['image'].startswith('sha256:')
+                current['services']['automedia'].pop('pull_policy')
+                current['services']['automedia']['image'] = value['services']['automedia']['image']
                 assert current == value
                 if fail:
                     raise RuntimeError('injected')
@@ -91,7 +91,7 @@ def test_external_edit_is_preserved_as_conflict(module, inputs):
 def test_override_cannot_change_runtime_permissions_or_data(module, inputs, field):
     root, _, override = inputs
     original = (root / 'docker-compose.yml').read_bytes()
-    override.write_text(json.dumps({'services': {'mediaauto': {field: 'untrusted'}}}))
+    override.write_text(json.dumps({'services': {'automedia': {field: 'untrusted'}}}))
     with pytest.raises(ValueError, match='override_fields'):
         with module.projection(root, override):
             pytest.fail('unsafe override admitted')
@@ -124,12 +124,12 @@ def test_actual_container_creation_uses_one_file_and_checks_rendered_meaning(mod
             current = module.load((root / 'docker-compose.yml').read_bytes())
             if args.count('-f') == 2:
                 current = copy.deepcopy(current)
-                current['services']['mediaauto'].update(module.load(override.read_bytes())['services']['mediaauto'])
+                current['services']['automedia'].update(module.load(override.read_bytes())['services']['automedia'])
             return json.dumps(current).encode()
         assert args.count('-f') == 1
         assert str(root / 'docker-compose.yml') in args
     docker.call = call
-    docker.compose('up', '-d', 'mediaauto', override=override)
+    docker.compose('up', '-d', 'automedia', override=override)
     assert module.load((root / 'docker-compose.yml').read_bytes()) == value
     assert len(calls) == 3
     calls.clear()
@@ -139,5 +139,5 @@ def test_actual_container_creation_uses_one_file_and_checks_rendered_meaning(mod
         pytest.fail('mismatched render started a container')
     docker.call = wrong
     with pytest.raises(RuntimeError, match='semantics_changed'):
-        docker.compose('up', '-d', 'mediaauto', override=override)
+        docker.compose('up', '-d', 'automedia', override=override)
     assert module.load((root / 'docker-compose.yml').read_bytes()) == value

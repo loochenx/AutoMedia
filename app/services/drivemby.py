@@ -102,7 +102,7 @@ class DrivembyClient:
 
     async def _request(self, path: str, params: dict | None = None, *, login: dict | None = None) -> dict:
         headers = {"Accept": "application/json", "User-Agent": USER_AGENT,
-                   "X-Emby-Authorization": 'MediaBrowser Client="AutoMedia", Device="NAS", DeviceId="mediaauto-drivemby", Version="1"'}
+                   "X-Emby-Authorization": 'MediaBrowser Client="AutoMedia", Device="NAS", DeviceId="automedia-drivemby", Version="1"'}
         if login is None:
             if not self.token or not self.user_id:
                 raise DrivembyError("authentication_required")

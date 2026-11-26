@@ -16,9 +16,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.version import image_version
 
 REPOSITORY = 'ghcr.io/loochenx/automedia'
-SUITE = ('mediaauto', 'drivemby-size-relay', 'update-controller')
+SUITE = ('automedia', 'drivemby-size-relay', 'update-controller')
 ROLES = ('normal', 'hold', 'relay', 'updater')
-ROLE_SERVICE = {'normal': 'mediaauto', 'relay': 'drivemby-size-relay', 'updater': 'update-controller'}
+ROLE_SERVICE = {'normal': 'automedia', 'relay': 'drivemby-size-relay', 'updater': 'update-controller'}
 IMAGE_ID = re.compile(r'sha256:[a-f0-9]{64}')
 
 
@@ -50,11 +50,11 @@ class Catalog:
         config = metadata['Config']
         labels = config.get('Labels') or {}
         if (not IMAGE_ID.fullmatch(metadata['Id']) or labels.get('org.opencontainers.image.revision') != self.revision
-                or labels.get('io.mediaauto.role') != role or metadata.get('Os') != 'linux'
+                or labels.get('io.automedia.role') != role or metadata.get('Os') != 'linux'
                 or metadata.get('Architecture') != 'amd64'):
             raise ValueError('release_image_contract_invalid')
         entry = config.get('Entrypoint') or []
-        if role == 'relay' and entry != ['/usr/local/sbin/mediaauto-relay-init.sh', 'python', '-m', 'app.services.drivemby_size_relay']:
+        if role == 'relay' and entry != ['/usr/local/sbin/automedia-relay-init.sh', 'python', '-m', 'app.services.drivemby_size_relay']:
             raise ValueError('release_relay_entrypoint_invalid')
         if role == 'updater' and entry != ['python', '/controller/system_update_controller.py']:
             raise ValueError('release_updater_entrypoint_invalid')
@@ -62,7 +62,7 @@ class Catalog:
 
 def catalog_source(channel: str) -> str:
     tag = {'stable': 'release-latest', 'beta': 'release-beta'}[channel]
-    source = os.environ.get('MEDIAAUTO_RELEASE_CATALOG', f'{REPOSITORY}:{tag}')
+    source = os.environ.get('AUTOMEDIA_RELEASE_CATALOG', f'{REPOSITORY}:{tag}')
     if not re.fullmatch(re.escape(REPOSITORY) + r':(?:release-latest|release-beta|release-(?:beta-)?[a-f0-9]{40})', source):
         raise ValueError('release_catalog_source_invalid')
     return source
@@ -73,12 +73,12 @@ def load_catalog(docker, *, pull: bool, channel: str = 'stable') -> Catalog:
     if pull:
         docker.call('pull', source)
     metadata = docker.image(source)
-    if (metadata['Config'].get('Labels') or {}).get('io.mediaauto.role') != 'catalog':
+    if (metadata['Config'].get('Labels') or {}).get('io.automedia.role') != 'catalog':
         raise ValueError('release_catalog_role_invalid')
     # Never start this scratch image; cp returns only the bounded catalog file.
-    name = 'mediaauto-release-catalog-' + uuid4().hex
+    name = 'automedia-release-catalog-' + uuid4().hex
     try:
-        docker.call('create', '--name', name, '--label', 'mediaauto.catalog=1', '--network', 'none',
+        docker.call('create', '--name', name, '--label', 'automedia.catalog=1', '--network', 'none',
                     '--entrypoint', '/not-executed', metadata['Id'])
         raw = docker.call('cp', name + ':/release-set.json', '-', capture=True, max_bytes=131072)
         import io
@@ -128,7 +128,7 @@ def freeze_images(docker, catalog: Catalog, *, pull: bool = True) -> dict:
 
 
 def catalog_name(batch: Path) -> str:
-    return 'mediaauto-update-executor-' + hashlib.sha256(str(batch).encode()).hexdigest()[:24]
+    return 'automedia-update-executor-' + hashlib.sha256(str(batch).encode()).hexdigest()[:24]
 
 
 def main():

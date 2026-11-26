@@ -33,10 +33,10 @@ from agent_group import AGENT_NAME, RELAY_NAME, AgentGroup
 from update_feedback import MESSAGES, failure_code, failure_for
 
 PANSOU_IMAGE = "ghcr.io/fish2018/pansou-web:latest"
-NAMES = {"mediaauto": "mediaauto", "pansou": "pansou-app",
+NAMES = {"automedia": "automedia", "pansou": "pansou-app",
          "drivemby-agent": AGENT_NAME,
          "drivemby-size-relay": RELAY_NAME,
-         "update-controller": "mediaauto-update-controller"}
+         "update-controller": "automedia-update-controller"}
 
 
 def now():
@@ -105,7 +105,7 @@ class Docker:
 
     def compose(self, *args, override: Path | None = None):
         from compose_file import projection
-        command = ["compose", "--project-name", "mediaauto", "--project-directory", str(self.root),
+        command = ["compose", "--project-name", "automedia", "--project-directory", str(self.root),
                    "--env-file", str(self.root / ".env"), "-f", str(self.root / "docker-compose.yml")]
         expected = None
         if override:
@@ -244,7 +244,7 @@ class Controller:
                 return
             envelope = UpdateEnvelope(heartbeatAt=now(), status=self.status)
             policy = UpdatePolicyMetadata(heartbeatAt=envelope.heartbeatAt, suiteAutomatic=self.suite_automatic,
-                                          releaseChannel=None if os.environ.get('MEDIAAUTO_RELEASE_CATALOG') else self.release_channel)
+                                          releaseChannel=None if os.environ.get('AUTOMEDIA_RELEASE_CATALOG') else self.release_channel)
             atomic_json(self.channel / 'status/automatic-policy.json', policy.model_dump(mode='json', exclude_none=True), mode=0o644)
             atomic_json(self.channel / "status/current.json", envelope.model_dump(mode="json"), mode=0o644)
 
@@ -305,7 +305,7 @@ class Controller:
             current = self.docker.inspect(name)
             image = current["Image"]
             metadata = self.docker.image(image)
-            names = {"mediaauto": "AutoMedia", "pansou": "PanSou", "drivemby-agent": "Drivemby Agent", "drivemby-size-relay": "大小中继", "update-controller": "更新控制器"}
+            names = {"automedia": "AutoMedia", "pansou": "PanSou", "drivemby-agent": "Drivemby Agent", "drivemby-size-relay": "大小中继", "update-controller": "更新控制器"}
             item = UpdateComponent(id=service, name=names[service], currentVersion=image_version(metadata) or "未标注版本", source=current["Config"]["Image"][:256])
             if service in SUITE:
                 item.automatic = self.suite_automatic
@@ -412,7 +412,7 @@ class Controller:
             self.save_transaction(None)
             return
         transaction = self.current_transaction()
-        if transaction and transaction.get('kind') == 'mediaauto' and transaction.get('verified'):
+        if transaction and transaction.get('kind') == 'automedia' and transaction.get('verified'):
             hold = transaction.get('hold')
             if not isinstance(hold, str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', hold):
                 raise ValueError('verified_recovery_image_missing')
@@ -463,19 +463,19 @@ class Controller:
             raise
         self.cleanup(batch, [previous])
 
-    def update_mediaauto(self, batch, pinned):
+    def update_automedia(self, batch, pinned):
         self.phase("validating", "核对主服务镜像")
         candidate_id, hold_id = pinned["normal"], pinned["hold"]
-        if self.docker.inspect("mediaauto")["Image"] == candidate_id:
+        if self.docker.inspect("automedia")["Image"] == candidate_id:
             return
         self.phase("validating", "校验发布包，保留当前部署配置和私有环境")
-        extraction = f"mediaauto-update-payload-{self.status.run.id}"
+        extraction = f"automedia-update-payload-{self.status.run.id}"
         created = False
         try:
             self.docker.call("create", "--name", extraction, "--network", "none",
                              "--tmpfs", "/data:size=1m", candidate_id)
             created = True
-            self.docker.call("cp", f"{extraction}:/opt/mediaauto/release.tar.gz", batch / "release.tar.gz")
+            self.docker.call("cp", f"{extraction}:/opt/automedia/release.tar.gz", batch / "release.tar.gz")
         finally:
             if created:
                 self.docker.call("rm", extraction)
@@ -486,7 +486,7 @@ class Controller:
         self.wait_idle()
         self.phase("backing_up", "备份并在隔离副本上检查迁移及兼容恢复")
         control = prepare(self.root, staging, backup, candidate_id, hold_id)
-        self.save_transaction({"kind": "mediaauto", "verified": False,
+        self.save_transaction({"kind": "automedia", "verified": False,
                                "previous": control["base_image"], "hold": hold_id})
         def progress(stage, message):
             phase = 'updating' if stage in {'cutover_backup', 'migration', 'startup'} else 'backing_up'
@@ -509,7 +509,7 @@ class Controller:
                     shutil.rmtree(backup)
                     self.wait_idle()
                     control = prepare(self.root, staging, backup, candidate_id, hold_id)
-                    self.save_transaction({"kind": "mediaauto", "verified": False,
+                    self.save_transaction({"kind": "automedia", "verified": False,
                                            "previous": control["base_image"], "hold": hold_id})
                     release = Release(backup, progress=progress)
                     self.phase("backing_up", "在途作业已结束，重新验证本次更新")
@@ -553,7 +553,7 @@ class Controller:
             group.cleanup_probe(batch)
             if transaction.get("switched"):
                 group.switch(transaction["previous"], transaction["relay"], transaction["identity"], batch / "recovery.json")
-        elif transaction["kind"] == "mediaauto":
+        elif transaction["kind"] == "automedia":
             release = Release(batch / "backup")
             state = json.loads(release.state_path.read_text())
             if state.get("switch_started") or (state.get("backup_started") and not state.get("verified")):
@@ -629,7 +629,7 @@ class Controller:
                         raise ValueError("invalid_update_policy")
                     if request.services:
                         if request.channel is not None:
-                            if os.environ.get('MEDIAAUTO_RELEASE_CATALOG'):
+                            if os.environ.get('AUTOMEDIA_RELEASE_CATALOG'):
                                 raise ValueError('release_catalog_is_pinned')
                             if request.channel != self.release_channel:
                                 self.state['releaseChannel'] = request.channel
@@ -800,9 +800,9 @@ class Controller:
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=Path(os.environ.get("MEDIAAUTO_INSTALL_ROOT", "/vol1/1000/Docker/mediaauto")))
-    parser.add_argument("--work", type=Path, default=Path(os.environ.get("MEDIAAUTO_UPDATE_ROOT", "/vol1/1000/Docker/mediaauto-updates")))
-    parser.add_argument("--media", type=Path, default=Path(os.environ.get("MEDIAAUTO_MEDIA_ROOT", "/vol1/1000/Media")))
+    parser.add_argument("--root", type=Path, default=Path(os.environ.get("AUTOMEDIA_INSTALL_ROOT", "/vol1/1000/Docker/automedia")))
+    parser.add_argument("--work", type=Path, default=Path(os.environ.get("AUTOMEDIA_UPDATE_ROOT", "/vol1/1000/Docker/automedia-updates")))
+    parser.add_argument("--media", type=Path, default=Path(os.environ.get("AUTOMEDIA_MEDIA_ROOT", "/vol1/1000/Media")))
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--executor")
     parser.add_argument("--candidate")

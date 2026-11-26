@@ -2,7 +2,7 @@
 
 常规升级通过 GitHub 发布的不可变套件及管理页完成，见[系统更新](system-updates.md)。下述独立发布工具用于单独受控维护，不能代替三组件套件升级。发布前运行 `./tools/check.sh` 和前端 E2E。恢复镜像须从本批候选派生，理解当前全部增量迁移、本地修改意图及转存恢复证据；不能继续使用旧批次暂停镜像。
 
-恢复镜像内置 `MEDIAAUTO_ASSET_DELIVERY_HOLD=true`、`MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD=true` 和 `MEDIAAUTO_DISABLE_WORKER=true`。prepare 直接校验镜像自身环境，拒绝缺少任一暂停标志的恢复镜像，以及继承暂停标志的正常候选，避免隔离探针注入的停工环境掩盖镜像配置错误。隔离验收对正常镜像和暂停镜像都核对完整运行文件摘要，验证新迁移、暂停交付与播放器写入、保留本地修改诊断，不只检查能否打开数据库。
+恢复镜像内置 `AUTOMEDIA_ASSET_DELIVERY_HOLD=true`、`AUTOMEDIA_PLAYER_SUBSCRIPTIONS_HOLD=true` 和 `AUTOMEDIA_DISABLE_WORKER=true`。prepare 直接校验镜像自身环境，拒绝缺少任一暂停标志的恢复镜像，以及继承暂停标志的正常候选，避免隔离探针注入的停工环境掩盖镜像配置错误。隔离验收对正常镜像和暂停镜像都核对完整运行文件摘要，验证新迁移、暂停交付与播放器写入、保留本地修改诊断，不只检查能否打开数据库。
 
 ```sh
 NAS_RECOVERY_IMAGE=sha256:经验证的兼容暂停镜像 \
@@ -15,11 +15,11 @@ NAS_RECOVERY_IMAGE=sha256:经验证的兼容暂停镜像 \
 
 退役迁移要求未完成任务全部使用资产策略。移除的库存表及同步计划由本批停机备份保存；保留订阅、稳定播放器 ID、业务任务、事件、转存、资产和交付凭据。只允许本批迁移明确定义的变化，其他字段变化阻止发布。
 
-备份位于 `/vol1/1000/Docker/backups/mediaauto-<批次>/`。发布结束输出本批命令：
+备份位于 `/vol1/1000/Docker/backups/automedia-<批次>/`。发布结束输出本批命令：
 
 ```sh
-python3 /vol1/1000/Docker/backups/mediaauto-<批次>/nas_release.py recover \
-  --backup /vol1/1000/Docker/backups/mediaauto-<批次>
+python3 /vol1/1000/Docker/backups/automedia-<批次>/nas_release.py recover \
+  --backup /vol1/1000/Docker/backups/automedia-<批次>
 ```
 
 恢复继续使用当前数据库，不覆盖上线后的任务和交付事实；暂停新交付及播放器写入，保留诊断现场。修复原因后使用新发布批次恢复业务。
@@ -31,7 +31,7 @@ python3 /vol1/1000/Docker/backups/mediaauto-<批次>/nas_release.py recover \
 正常候选切换前可对 verify 生成的冷备执行固定工作量对照：
 
 ```sh
-python3 tools/nas_refactor_cold.py --release-backup /vol1/1000/Docker/backups/mediaauto-本批次 \
+python3 tools/nas_refactor_cold.py --release-backup /vol1/1000/Docker/backups/automedia-本批次 \
   --old-image 当前基线镜像摘要 --candidate-image 本批正常候选镜像摘要 --media-root /vol1/1000/Media
 ```
 

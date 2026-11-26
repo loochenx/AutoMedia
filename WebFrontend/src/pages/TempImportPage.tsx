@@ -58,7 +58,7 @@ function initialDraft(group: Detail): GroupDraft {
 }
 
 function previousPreviewId(): string {
-  try { return window.localStorage.getItem("mediaauto.manual-temp-preview") || ""; }
+  try { return window.localStorage.getItem("automedia.manual-temp-preview") || ""; }
   catch { return ""; }
 }
 

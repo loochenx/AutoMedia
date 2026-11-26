@@ -88,7 +88,7 @@ describe("侧栏折叠", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "收起侧栏" }));
     expect(container.querySelector(".app-shell.sidebar-collapsed")).not.toBeNull();
-    expect(window.localStorage.getItem("mediaauto.sidebarCollapsed.v1")).toBe("true");
+    expect(window.localStorage.getItem("automedia.sidebarCollapsed.v1")).toBe("true");
 
     unmount();
     const second = renderShell();

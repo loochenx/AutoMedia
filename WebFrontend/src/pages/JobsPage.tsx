@@ -77,7 +77,7 @@ export function JobsPage() {
   const view = params.get("view") === "logs" ? "logs" : "jobs";
   const bucket = buckets.find(
     (item) => item.key === (
-      params.get("state") || readStored("mediaauto.jobs.state")
+      params.get("state") || readStored("automedia.jobs.state")
     ),
   ) || buckets[0];
   // 功能是分段内部的细分，不记忆：换一段之后，上次选的功能在这一段里多半是空的。
@@ -135,7 +135,7 @@ export function JobsPage() {
     .filter((queue) => (queue.queued || 0) > 0
       && (queue.oldestWaitSeconds || 0) >= BACKLOG_SECONDS);
   const selectBucket = (key: string) => {
-    writeStored("mediaauto.jobs.state", key);
+    writeStored("automedia.jobs.state", key);
     setParams({ state: key });
   };
   const selectFunction = (functionName: string) => {

@@ -89,7 +89,7 @@ def migration_preserves_facts(before_path: Path, after_path: Path, columns: dict
             tables = {row[0] for row in new.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if tables & retired_tables:
                 return False
-            with tempfile.TemporaryDirectory(prefix="mediaauto-retirement-") as temporary:
+            with tempfile.TemporaryDirectory(prefix="automedia-retirement-") as temporary:
                 expected_path = Path(temporary) / "expected.sqlite"
                 with closing(sqlite3.connect(expected_path)) as expected:
                     old.backup(expected)
@@ -255,7 +255,7 @@ class Release:
         raise RuntimeError("主服务未就绪，详情保留在本批日志中")
 
     def require_idle(self):
-        with closing(sqlite3.connect((self.root / "data/mediaauto.sqlite").as_uri() + "?mode=ro", uri=True)) as conn:
+        with closing(sqlite3.connect((self.root / "data/automedia.sqlite").as_uri() + "?mode=ro", uri=True)) as conn:
             conn.execute("PRAGMA query_only=ON")
             conn.row_factory = sqlite3.Row
             pending = conn.execute("SELECT * FROM pipeline_task WHERE state NOT IN "
@@ -269,13 +269,13 @@ class Release:
 
     def use_image(self, image: str):
         self.run(["docker", "image", "tag", image, self.control["alias"]])
-        self.compose("up", "-d", "--no-build", "--no-deps", "--force-recreate", "mediaauto")
+        self.compose("up", "-d", "--no-build", "--no-deps", "--force-recreate", "automedia")
         self.ready()
         if self.inspect(self.container)["Image"] != image:
             raise RuntimeError("实际运行镜像与本批固定镜像不一致")
 
     def probe_name(self) -> str:
-        return "mediaauto-probe-" + hashlib.sha256(str(self.backup).encode()).hexdigest()[:16]
+        return "automedia-probe-" + hashlib.sha256(str(self.backup).encode()).hexdigest()[:16]
 
     def cleanup_probe(self) -> None:
         name = self.probe_name()
@@ -284,7 +284,7 @@ class Release:
         except (OSError, subprocess.CalledProcessError):
             return
         labels = metadata.get("Config", {}).get("Labels") or {}
-        if labels.get("mediaauto.release.batch") != str(self.backup):
+        if labels.get("automedia.release.batch") != str(self.backup):
             raise RuntimeError("隔离探针名称已被其他容器使用，拒绝删除")
         self.run(["docker", "rm", "-f", name])
 
@@ -296,7 +296,7 @@ class Release:
                 raise RuntimeError("本批尚未开始切换，无需恢复")
             if self.inspect(self.container)["Image"] != self.control["base_image"]:
                 raise RuntimeError("备份中断后镜像发生变化，请先核对现状")
-            self.compose("start", "mediaauto")
+            self.compose("start", "automedia")
             self.ready()
             return {"recovered": True, "image": self.control["base_image"], "data_rewound": False}
         # Never move, copy or restore data here. It may contain newer receipts.
@@ -307,15 +307,15 @@ class Release:
 
     def offline(self, image: str, data: Path, code: str):
         self.run(["docker", "run", "--rm", "--network", "none", "--read-only",
-                  "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "-e", "MEDIAAUTO_DATA_DIR=/data", "-e", "MEDIAAUTO_DISABLE_WORKER=true",
+                  "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "-e", "AUTOMEDIA_DATA_DIR=/data", "-e", "AUTOMEDIA_DISABLE_WORKER=true",
                   "-v", f"{data}:/data", "--entrypoint", "python", image, "-c", code])
 
     def probe(self, image: str, data: Path, media: Path, *, hold: bool):
         name = self.probe_name()
         args = ["docker", "run", "-d", "--name", name, "--network", "none", "--read-only",
-                "--label", "mediaauto.release.batch=" + str(self.backup),
-                "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--env-file", str(self.root / ".env"), "-e", "MEDIAAUTO_DISABLE_WORKER=true",
-                "-e", "MEDIAAUTO_DATA_DIR=/data", "-e", "PYTHONPATH=/app", "-v", f"{data}:/data",
+                "--label", "automedia.release.batch=" + str(self.backup),
+                "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--env-file", str(self.root / ".env"), "-e", "AUTOMEDIA_DISABLE_WORKER=true",
+                "-e", "AUTOMEDIA_DATA_DIR=/data", "-e", "PYTHONPATH=/app", "-v", f"{data}:/data",
                 "-v", f"{media}:/media:ro", "-v", f"{self.backup}:/release:ro",
                 "--entrypoint", "python", image, "/release/nas_offline_boot.py"]
         created = False
@@ -349,11 +349,11 @@ class Release:
         write_json(self.state_path, state)
         try:
             self.progress('data_backup', '备份数据')
-            self.compose("stop", "mediaauto")
+            self.compose("stop", "automedia")
             self.require_idle()
             shutil.copytree(self.root / "data", self.backup / "data", symlinks=True)
-            columns, facts = database_facts(self.root / "data/mediaauto.sqlite")
-            if database_facts(self.backup / "data/mediaauto.sqlite", columns)[1] != facts:
+            columns, facts = database_facts(self.root / "data/automedia.sqlite")
+            if database_facts(self.backup / "data/automedia.sqlite", columns)[1] != facts:
                 raise RuntimeError("停机备份与正式数据不一致")
             source = self.backup / "source"
             source.mkdir(mode=0o700)
@@ -367,14 +367,14 @@ class Release:
                 elif path.is_file():
                     shutil.copy2(path, source / name)
         finally:
-            self.compose("start", "mediaauto")
+            self.compose("start", "automedia")
             self.ready()
         write_json(self.backup / "backup-facts.json", {"columns": columns, "facts": facts})
         trial = self.backup / "candidate-data"
         self.progress('candidate_migration', '验证副本迁移')
         shutil.copytree(self.backup / "data", trial, symlinks=True)
         self.offline(self.control["candidate_image"], trial, MIGRATE)
-        if not migration_preserves_facts(self.backup / "data/mediaauto.sqlite", trial / "mediaauto.sqlite", columns, facts):
+        if not migration_preserves_facts(self.backup / "data/automedia.sqlite", trial / "automedia.sqlite", columns, facts):
             raise RuntimeError("副本迁移改动既有字段，禁止切换")
         recovery_data = self.backup / "recovery-data"
         shutil.copytree(trial, recovery_data, symlinks=True)
@@ -451,19 +451,19 @@ class Release:
         write_json(self.state_path, state)
         try:
             self.progress('cutover_backup', '准备切换')
-            self.compose("stop", "mediaauto")
+            self.compose("stop", "automedia")
             self.require_idle()
             cutover = self.backup / "cutover-data"
             shutil.copytree(self.root / "data", cutover, symlinks=True)
-            columns, before = database_facts(self.root / "data/mediaauto.sqlite")
-            if database_facts(cutover / "mediaauto.sqlite", columns)[1] != before:
+            columns, before = database_facts(self.root / "data/automedia.sqlite")
+            if database_facts(cutover / "automedia.sqlite", columns)[1] != before:
                 raise RuntimeError("停机数据副本与正式数据不一致")
             write_json(self.backup / "cutover-facts.json", {"columns": columns, "facts": before})
             state.update(phase="migrating")
             write_json(self.state_path, state)
             self.progress('migration', '迁移当前数据')
             self.offline(self.control["candidate_image"], self.root / "data", MIGRATE)
-            if not migration_preserves_facts(cutover / "mediaauto.sqlite", self.root / "data/mediaauto.sqlite", columns, before):
+            if not migration_preserves_facts(cutover / "automedia.sqlite", self.root / "data/automedia.sqlite", columns, before):
                 raise RuntimeError("迁移改动既有字段，已转入兼容恢复")
             if self.control.get("deployment_mode") != "image":
                 self.install_sources()
@@ -486,9 +486,9 @@ def validate_image_role(metadata: dict, *, hold: bool) -> None:
     environment = dict(entry.split("=", 1) for entry in metadata.get("Config", {}).get("Env", [])
                        if "=" in entry)
     flags = {
-        "MEDIAAUTO_ASSET_DELIVERY_HOLD": {"1", "true"},
-        "MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD": {"1", "true", "yes"},
-        "MEDIAAUTO_DISABLE_WORKER": {"1", "true", "yes"},
+        "AUTOMEDIA_ASSET_DELIVERY_HOLD": {"1", "true"},
+        "AUTOMEDIA_PLAYER_SUBSCRIPTIONS_HOLD": {"1", "true", "yes"},
+        "AUTOMEDIA_DISABLE_WORKER": {"1", "true", "yes"},
     }
     for name, true_values in flags.items():
         enabled = environment.get(name, "").lower() in true_values
@@ -501,7 +501,7 @@ def validate_image_role(metadata: dict, *, hold: bool) -> None:
 def deployment_alias(root: Path, container: str, current: dict) -> str:
     """Compose owns the mutable tag; containers may have been pinned by ID."""
     from nas_compose_guard import render
-    service = render(root / "docker-compose.yml", root).get("services", {}).get("mediaauto", {})
+    service = render(root / "docker-compose.yml", root).get("services", {}).get("automedia", {})
     alias = service.get("image")
     if (not isinstance(alias, str) or not alias or len(alias) > 512
             or alias.startswith(("sha256:", "-")) or "@" in alias
@@ -515,7 +515,7 @@ def deployment_alias(root: Path, container: str, current: dict) -> str:
     return alias
 
 
-def prepare(root: Path, staging: Path, backup: Path, candidate: str, recovery: str, container: str = "mediaauto"):
+def prepare(root: Path, staging: Path, backup: Path, candidate: str, recovery: str, container: str = "automedia"):
     """Freeze images before any production stop; backups are never pruned."""
     root, staging, backup = root.resolve(), staging.resolve(), backup.resolve()
     if root == Path("/") or any(a == b or a.is_relative_to(b) or b.is_relative_to(a)
@@ -571,7 +571,7 @@ def main():
     parser.add_argument("--staging", type=Path)
     parser.add_argument("--candidate")
     parser.add_argument("--recovery-image")
-    parser.add_argument("--container-name", default="mediaauto")
+    parser.add_argument("--container-name", default="automedia")
     parser.add_argument("--media-root", type=Path)
     args = parser.parse_args()
     if args.phase == "prepare":

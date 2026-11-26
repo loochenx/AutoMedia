@@ -6,10 +6,10 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 # Historical batches retain Agent IDs; only new selections use the managed set.
-UpdateServiceID = Literal["mediaauto", "drivemby-agent", "drivemby-size-relay", "pansou", "update-controller"]
-ManagedUpdateServiceID = Literal["mediaauto", "drivemby-size-relay", "pansou", "update-controller"]
+UpdateServiceID = Literal["automedia", "drivemby-agent", "drivemby-size-relay", "pansou", "update-controller"]
+ManagedUpdateServiceID = Literal["automedia", "drivemby-size-relay", "pansou", "update-controller"]
 MANAGED_UPDATE_SERVICES = frozenset(get_args(ManagedUpdateServiceID))
-SUITE_UPDATE_SERVICES: frozenset[ManagedUpdateServiceID] = frozenset({"mediaauto", "drivemby-size-relay", "update-controller"})
+SUITE_UPDATE_SERVICES: frozenset[ManagedUpdateServiceID] = frozenset({"automedia", "drivemby-size-relay", "update-controller"})
 ReleaseChannel = Literal["stable", "beta"]
 UpdateOperation = Literal["check", "update", "policy"]
 UpdatePhase = Literal[

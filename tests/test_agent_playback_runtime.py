@@ -12,7 +12,7 @@ async def resolve(*_):
 
 
 def test_disabled_listener_never_constructs_a_server(monkeypatch):
-    monkeypatch.delenv("MEDIAAUTO_AGENT_PLAYBACK_ENABLED", raising=False)
+    monkeypatch.delenv("AUTOMEDIA_AGENT_PLAYBACK_ENABLED", raising=False)
     monkeypatch.setattr("app.services.agent_playback_runtime.AuxiliaryServer",
                         lambda *_: pytest.fail("disabled listener opened a socket"))
 
@@ -38,7 +38,7 @@ class FakeServer:
 
 
 def test_listener_and_agent_dependency_are_both_required(monkeypatch):
-    monkeypatch.setenv("MEDIAAUTO_AGENT_PLAYBACK_ENABLED", "true")
+    monkeypatch.setenv("AUTOMEDIA_AGENT_PLAYBACK_ENABLED", "true")
     state = {"ready": True}
 
     async def ready(_):
@@ -79,7 +79,7 @@ def test_listener_and_agent_dependency_are_both_required(monkeypatch):
 
 
 def test_bind_failure_cannot_report_ready_or_exit_process(monkeypatch):
-    monkeypatch.setenv("MEDIAAUTO_AGENT_PLAYBACK_ENABLED", "true")
+    monkeypatch.setenv("AUTOMEDIA_AGENT_PLAYBACK_ENABLED", "true")
 
     class Server(FakeServer):
         async def serve(self):

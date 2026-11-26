@@ -179,7 +179,7 @@ class Timings:
 def _enabled_by_default() -> bool:
     # 采样本身的开销是一次 monotonic 加一次字典写，默认开着；
     # 真要排除它的干扰时可以关。
-    return os.environ.get("MEDIAAUTO_PROFILING", "true").lower() not in {
+    return os.environ.get("AUTOMEDIA_PROFILING", "true").lower() not in {
         "0", "false", "no", "off",
     }
 

@@ -19,8 +19,8 @@ make setup
 分别在两个终端启动：
 
 ```sh
-export MEDIAAUTO_ADMIN_USERNAME='automedia'
-export MEDIAAUTO_ADMIN_PASSWORD='替换为至少十二个字符的本机开发密码'
+export AUTOMEDIA_ADMIN_USERNAME='automedia'
+export AUTOMEDIA_ADMIN_PASSWORD='替换为至少十二个字符的本机开发密码'
 make backend
 ```
 
@@ -28,7 +28,7 @@ make backend
 make frontend
 ```
 
-本地后端使用 `data/dev`，默认关闭后台 worker；需要执行本机作业时显式设置 `MEDIAAUTO_DISABLE_WORKER=false`。
+本地后端使用 `data/dev`，默认关闭后台 worker；需要执行本机作业时显式设置 `AUTOMEDIA_DISABLE_WORKER=false`。
 
 ```sh
 make check       # 后端、前端、契约和 Compose

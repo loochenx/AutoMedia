@@ -25,8 +25,8 @@ from nas_release import Release, validate_image_role
 from release_catalog import Catalog, IMAGE_ID, ROLE_SERVICE, SUITE, catalog_name, freeze_images
 from suite_probe import cleanup_probes, probe_suite
 
-CONTROLLER = 'mediaauto-update-controller'
-NAMES = {'mediaauto': 'mediaauto', 'drivemby-size-relay': RELAY_NAME, 'update-controller': CONTROLLER}
+CONTROLLER = 'automedia-update-controller'
+NAMES = {'automedia': 'automedia', 'drivemby-size-relay': RELAY_NAME, 'update-controller': CONTROLLER}
 
 
 class Delegated(BaseException):
@@ -166,7 +166,7 @@ class SuiteUpdate:
         # identities without another registry round trip for every image.
         images = freeze_images(owner.docker, catalog, pull=False)
         previous = {name: owner.docker.inspect(container)['Image'] for name, container in NAMES.items()}
-        previous_recovery = self.previous_recovery(previous['mediaauto'])
+        previous_recovery = self.previous_recovery(previous['automedia'])
         official = {}
         for service, reference in [('pansou', 'ghcr.io/fish2018/pansou-web:latest')]:
             if service in selected:
@@ -215,7 +215,7 @@ class SuiteUpdate:
     def launch_executor(self):
         owner = self.owner
         name = self.plan['executorName']
-        arguments = executor_arguments(owner, name, 'mediaauto.update.executor=' + self.batch.name)
+        arguments = executor_arguments(owner, name, 'automedia.update.executor=' + self.batch.name)
         arguments += [self.plan['executorImage'], '--root', str(owner.root), '--work', str(owner.work),
                       '--media', str(owner.media), '--executor', self.batch.name, '--token', self.plan['token']]
         owner.docker.call(*arguments)
@@ -274,7 +274,7 @@ class SuiteUpdate:
         owner.passive.set()
         metadata = owner.docker.inspect(self.plan['executorName'])
         if (metadata['Image'] != self.plan['executorImage'] or
-                (metadata['Config'].get('Labels') or {}).get('mediaauto.update.executor') != self.batch.name):
+                (metadata['Config'].get('Labels') or {}).get('automedia.update.executor') != self.batch.name):
             raise RuntimeError('executor_identity_invalid')
         atomic_json(self.batch / 'executor-ready.json', {'id': metadata['Id'], 'image': metadata['Image'], 'token': token, 'started': metadata['State']['StartedAt']})
         self.start_beat()
@@ -335,11 +335,11 @@ class SuiteUpdate:
         if self.plan['phase'] == 'preflight_done':
             self.plan['phase'] = 'main_started'
             self.save()
-            self.step('mediaauto', 'running')
+            self.step('automedia', 'running')
             child = self.batch / 'main'
             child.mkdir()
-            owner.update_mediaauto(child, pinned=self.plan['images'])
-            self.step('mediaauto', 'succeeded')
+            owner.update_automedia(child, pinned=self.plan['images'])
+            self.step('automedia', 'succeeded')
             self.plan['phase'] = 'main_done'
             self.save()
         if self.plan['phase'] == 'main_done':
@@ -364,7 +364,7 @@ class SuiteUpdate:
         from compose_file import load, regular
         config = load(regular(self.owner.root / 'docker-compose.yml'))
         alias = config['services'][service]['image']
-        prefix = 'mediaauto-relay' if service == 'drivemby-size-relay' else 'mediaauto-updater'
+        prefix = 'automedia-relay' if service == 'drivemby-size-relay' else 'automedia-updater'
         if not re.fullmatch(re.escape(prefix) + r':[A-Za-z0-9._-]+', alias):
             raise ValueError('suite_local_alias_invalid')
         self.owner.docker.call('tag', image, alias)
@@ -511,7 +511,7 @@ class SuiteUpdate:
                 if state.get('switch_started') or (state.get('backup_started') and not state.get('verified')):
                     Release(main).recover()
             self.switch_relay(self.plan['previous']['drivemby-size-relay'])
-            for service in ('mediaauto', 'drivemby-size-relay'):
+            for service in ('automedia', 'drivemby-size-relay'):
                 self.step(service, 'recovered', '沿用当前数据')
             self.owner.save_transaction(None)
             if self.plan.get('legacyProtocol') == 1:
@@ -535,14 +535,14 @@ class SuiteUpdate:
         legacy = json.loads((self.batch / 'legacy-state.json').read_bytes())
         legacy['transaction'] = None
         legacy['handled'] = [*legacy.get('handled', []), self.batch.name][-100:]
-        legacy['status']['run'] = {'id': self.batch.name, 'phase': 'failed', 'services': ['mediaauto'],
+        legacy['status']['run'] = {'id': self.batch.name, 'phase': 'failed', 'services': ['automedia'],
                                   'startedAt': owner.status.run.startedAt.isoformat(), 'finishedAt': now().isoformat(),
                                   'message': '套件初始化失败，已恢复原更新控制器并保留当前数据'}
         for name in ('.env', 'docker-compose.yml'):
             atomic_bytes(owner.root / name, (self.batch / ('legacy-' + name)).read_bytes())
         template = self.batch / 'legacy-template.yml'
         if template.exists():
-            atomic_bytes(owner.root / 'deploy/mediaauto-runtime.compose.yml', template.read_bytes())
+            atomic_bytes(owner.root / 'deploy/automedia-runtime.compose.yml', template.read_bytes())
         self.plan['phase'] = 'failed'
         self.save()
         self.pause_writes()
@@ -583,7 +583,7 @@ class SuiteUpdate:
             # An older trusted executor may have prepared this rolling upgrade.
             # Freeze its installed recovery record before replacing the record.
             if 'previousRecovery' not in self.plan:
-                self.plan['previousRecovery'] = self.previous_recovery(self.plan['previous']['mediaauto'])
+                self.plan['previousRecovery'] = self.previous_recovery(self.plan['previous']['automedia'])
                 self.save()
             atomic_json(owner.private / 'installed-release.json', {'schema': 2, 'id': self.batch.name,
                         'catalog': self.plan['catalog'], 'images': self.plan['images']})
@@ -669,7 +669,7 @@ class SuiteUpdate:
         if not self.plan.get('sourceCleaned'):
             from image_deployment import clean_deployment
             owner.state['sourceCleanup'] = clean_deployment(
-                owner, [self.plan['images']['normal'], self.plan['previous']['mediaauto']], apply=True)
+                owner, [self.plan['images']['normal'], self.plan['previous']['automedia']], apply=True)
             self.plan['sourceCleaned'] = True
             self.save()
         deferred = (owner.state.get('transaction') or {}).get('deferred', [])
@@ -704,7 +704,7 @@ class SuiteUpdate:
         if self.plan['phase'] != 'recovery_failed':
             raise ValueError('suite_is_not_waiting_for_recovery')
         metadata = self.owner.docker.inspect(self.plan['executorName'])
-        if ((metadata['Config'].get('Labels') or {}).get('mediaauto.update.executor') != self.batch.name
+        if ((metadata['Config'].get('Labels') or {}).get('automedia.update.executor') != self.batch.name
                 or metadata['Image'] != self.plan['executorImage']):
             raise RuntimeError('recovery_executor_identity_invalid')
         self.owner.docker.call('stop', self.plan['executorName'])
@@ -723,7 +723,7 @@ class SuiteUpdate:
             metadata = self.owner.docker.inspect(self.plan['executorName'])
         except (OSError, subprocess.CalledProcessError):
             return
-        if (metadata['Config'].get('Labels') or {}).get('mediaauto.update.executor') != self.batch.name:
+        if (metadata['Config'].get('Labels') or {}).get('automedia.update.executor') != self.batch.name:
             raise RuntimeError('executor_cleanup_owner_mismatch')
         self.owner.docker.call('update', '--restart=no', self.plan['executorName'])
         self.owner.docker.call('rm', '-f', self.plan['executorName'])

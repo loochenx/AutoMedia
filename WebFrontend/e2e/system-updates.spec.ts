@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 test("HTTP NAS 页面可检查更新、保存策略和一键更新", async ({ page, baseURL }) => {
-  const origin = "http://mediaauto.test";
+  const origin = "http://automedia.test";
   // Serve the built app on a real non-secure origin instead of trusted localhost.
   await page.route(`${origin}/**`, async route => {
     const url = new URL(route.request().url());
@@ -93,7 +93,7 @@ test("一键更新排除 Agent 并只提交一次，刷新后继续显示交接�
     else if (pathname === "/api/v1/system/updates/run") {
       posts++;
       expect(route.request().headers()["x-csrf-token"]).toBe("test");
-      expect(route.request().postDataJSON()).toEqual({ services: ["mediaauto", "pansou", "drivemby-size-relay", "update-controller"] });
+      expect(route.request().postDataJSON()).toEqual({ services: ["automedia", "pansou", "drivemby-size-relay", "update-controller"] });
       phase = "handing_over";
       await route.fulfill({ status: 202, json: { requestId: id } });
       return;
@@ -101,12 +101,12 @@ test("一键更新排除 Agent 并只提交一次，刷新后继续显示交接�
       available: true, automatic: true, intervalHours: 24,
       suiteVersion: "v4.0.0", targetVersion: "v4.0.1",
       components: [
-        { id: "mediaauto", name: "AutoMedia", currentVersion: "v4.0.0", latestVersion: "v4.0.1", source: "ghcr.io/loochenx/automedia@sha256:" + "c".repeat(64), canUpdate: true, updateAvailable: true },
+        { id: "automedia", name: "AutoMedia", currentVersion: "v4.0.0", latestVersion: "v4.0.1", source: "ghcr.io/loochenx/automedia@sha256:" + "c".repeat(64), canUpdate: true, updateAvailable: true },
         { id: "pansou", name: "PanSou", currentVersion: "Tag latest · 构建 2026-10-08", latestVersion: "Tag latest · 构建 2026-10-10", source: "ghcr.io/fish2018/pansou-web:latest", canUpdate: true, updateAvailable: true },
         { id: "drivemby-agent", name: "Drivemby Agent", currentVersion: "v0.3.5", latestVersion: "v0.3.6", source: "official", canUpdate: true, updateAvailable: true },
         ...["drivemby-size-relay", "update-controller"].map(id => ({ id, name: id, currentVersion: "a".repeat(40), latestVersion: "b".repeat(40), source: "private immutable release", canUpdate: true, updateAvailable: true })),
       ],
-      run: phase ? { id, services: ["mediaauto", "pansou", "drivemby-size-relay", "update-controller"], phase, startedAt, message: "服务正在重启" } : null,
+      run: phase ? { id, services: ["automedia", "pansou", "drivemby-size-relay", "update-controller"], phase, startedAt, message: "服务正在重启" } : null,
     };
     await route.fulfill({ json: body });
   });
@@ -165,8 +165,8 @@ test("刷新期间会话接口断线，仅显示本地进度并在恢复后重�
     if (path === "/api/v1/system/updates") {
       await route.fulfill({ json: {
         available: true, connected: true, suiteVersion: completed ? "v4.0.18" : "v4.0.17", targetVersion: "v4.0.18",
-        components: ["mediaauto", "drivemby-size-relay", "update-controller"].map(service => ({ id: service, name: service, currentVersion: completed ? "v4.0.18" : "v4.0.17", latestVersion: "v4.0.18", canUpdate: true, updateAvailable: !completed })),
-        run: phase ? { id, services: ["mediaauto", "drivemby-size-relay", "update-controller"], phase: completed ? "succeeded" : phase, startedAt } : null,
+        components: ["automedia", "drivemby-size-relay", "update-controller"].map(service => ({ id: service, name: service, currentVersion: completed ? "v4.0.18" : "v4.0.17", latestVersion: "v4.0.18", canUpdate: true, updateAvailable: !completed })),
+        run: phase ? { id, services: ["automedia", "drivemby-size-relay", "update-controller"], phase: completed ? "succeeded" : phase, startedAt } : null,
       } });
       return;
     }
@@ -190,8 +190,8 @@ test("刷新期间会话接口断线，仅显示本地进度并在恢复后重�
 
 test("会话明确失效时清除缓存并回到登录，不开放更新界面", async ({ page }) => {
   let protectedReads = 0;
-  await page.addInitScript(() => localStorage.setItem("mediaauto.update-run.v1", JSON.stringify({ run: {
-    id: "10000000-0000-0000-0000-000000000003", services: ["mediaauto"], phase: "backing_up", startedAt: new Date().toISOString(),
+  await page.addInitScript(() => localStorage.setItem("automedia.update-run.v1", JSON.stringify({ run: {
+    id: "10000000-0000-0000-0000-000000000003", services: ["automedia"], phase: "backing_up", startedAt: new Date().toISOString(),
   }, operation: "update" })));
   await page.route("**/api/v1/**", async route => {
     const path = new URL(route.request().url()).pathname;
@@ -201,7 +201,7 @@ test("会话明确失效时清除缓存并回到登录，不开放更新界面",
   await page.goto("/manage/updates");
   await expect(page.getByLabel("密码", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "正在重新连接" })).toHaveCount(0);
-  expect(await page.evaluate(() => localStorage.getItem("mediaauto.update-run.v1"))).toBe("");
+  expect(await page.evaluate(() => localStorage.getItem("automedia.update-run.v1"))).toBe("");
   expect(protectedReads).toBe(0);
 });
 
@@ -214,12 +214,12 @@ test("320px 下失败原因、混合版本及恢复结果可读", async ({ page 
     const body = path === "/api/v1/auth/session" ? { authenticated: true, csrfToken: "test" } : path === "/api/v1/system/updates" ? {
       available: false, connected: true, reason: "恢复未完成", suiteVersion: null, targetVersion: "v4.0.19",
       components: [
-        ...["mediaauto", "drivemby-size-relay", "update-controller"].map((service, index) => ({ id: service, name: service, currentVersion: index ? "v4.0.18" : "v4.0.19", latestVersion: "v4.0.19", canUpdate: true, updateAvailable: true })),
+        ...["automedia", "drivemby-size-relay", "update-controller"].map((service, index) => ({ id: service, name: service, currentVersion: index ? "v4.0.18" : "v4.0.19", latestVersion: "v4.0.19", canUpdate: true, updateAvailable: true })),
         { id: "pansou", name: "PanSou", currentVersion: "Tag latest · 构建 2026-10-08", latestVersion: "Tag latest · 构建 2026-10-10", canUpdate: false, reason: "镜像套件不完整或不兼容，请重新检查。" },
       ],
-      run: { id, phase: "failed", services: ["mediaauto", "drivemby-size-relay", "update-controller"], startedAt, finishedAt: startedAt,
-        steps: [{ service: "mediaauto", state: "recovered", message: "沿用当前数据" }, { service: "drivemby-size-relay", state: "recovered", message: "沿用当前数据" }] },
-      runDetails: { runId: id, operation: "update", phase: "failed", updatedAt: startedAt, failure: { code: "verification_failed", message: "更新验证失败，请检查更新日志。", phase: "backing_up", stage: "hold_probe", service: "mediaauto" } },
+      run: { id, phase: "failed", services: ["automedia", "drivemby-size-relay", "update-controller"], startedAt, finishedAt: startedAt,
+        steps: [{ service: "automedia", state: "recovered", message: "沿用当前数据" }, { service: "drivemby-size-relay", state: "recovered", message: "沿用当前数据" }] },
+      runDetails: { runId: id, operation: "update", phase: "failed", updatedAt: startedAt, failure: { code: "verification_failed", message: "更新验证失败，请检查更新日志。", phase: "backing_up", stage: "hold_probe", service: "automedia" } },
     } : {};
     await route.fulfill({ json: body });
   });

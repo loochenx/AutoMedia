@@ -19,15 +19,15 @@ from compose_file import load, dump
 
 def normalized_environment(raw: bytes):
     text = raw.decode()
-    for name in ('MEDIAAUTO_UPDATER_IMAGE', 'DRIVEMBY_SIZE_RELAY_IMAGE'):
+    for name in ('AUTOMEDIA_UPDATER_IMAGE', 'DRIVEMBY_SIZE_RELAY_IMAGE'):
         text = re.sub(r'(?m)^\s*(?:export\s+)?' + name + r'\s*=.*\n?', '', text)
-    return (text.rstrip() + '\nMEDIAAUTO_UPDATER_IMAGE=mediaauto-updater:current\nDRIVEMBY_SIZE_RELAY_IMAGE=mediaauto-relay:current\n').encode()
+    return (text.rstrip() + '\nAUTOMEDIA_UPDATER_IMAGE=automedia-updater:current\nDRIVEMBY_SIZE_RELAY_IMAGE=automedia-relay:current\n').encode()
 
 
 def bootstrap(owner):
     owner.catalog = load_catalog(owner.docker, pull=True)
     images = freeze_images(owner.docker, owner.catalog)
-    if owner.docker.inspect('mediaauto')['Image'] != images['normal']:
+    if owner.docker.inspect('automedia')['Image'] != images['normal']:
         raise RuntimeError('deploy_the_v1_v2_compatible_main_image_first')
     identifier = uuid4()
     owner.status.run = UpdateRun(id=identifier, phase='validating', services=list(SUITE), startedAt=now())
@@ -43,12 +43,12 @@ def bootstrap(owner):
         # aliases, without re-reading external private env_file inputs.
         baseline = {name: (owner.root / name).read_bytes() for name in ('.env', 'docker-compose.yml')}
         config = load(baseline['docker-compose.yml'])
-        if set(config['services']) != {'mediaauto', 'drivemby-agent', 'drivemby-size-relay', 'pansou', 'update-controller'}:
+        if set(config['services']) != {'automedia', 'drivemby-agent', 'drivemby-size-relay', 'pansou', 'update-controller'}:
             raise RuntimeError('bootstrap_topology_invalid')
         source = suite.batch / 'bootstrap-source'
-        owner.docker.call('cp', 'mediaauto:/opt/mediaauto/release.tar.gz', suite.batch / 'release.tar.gz')
+        owner.docker.call('cp', 'automedia:/opt/automedia/release.tar.gz', suite.batch / 'release.tar.gz')
         unpack(suite.batch / 'release.tar.gz', source)
-        template = owner.root / 'deploy/mediaauto-runtime.compose.yml'
+        template = owner.root / 'deploy/automedia-runtime.compose.yml'
         if template.exists():
             shutil.copy2(template, suite.batch / 'legacy-template.yml')
         for name, content in baseline.items():
@@ -57,14 +57,14 @@ def bootstrap(owner):
         shutil.copy2(owner.state_path, suite.batch / 'legacy-state.json')
         try:
             owner.state = json.loads(owner.state_path.read_bytes())
-            config['services']['drivemby-size-relay']['image'] = 'mediaauto-relay:current'
-            config['services']['update-controller']['image'] = 'mediaauto-updater:current'
-            for service, alias in [('drivemby-size-relay', 'mediaauto-relay:current'), ('update-controller', 'mediaauto-updater:current')]:
-                container = 'mediaauto-drivemby-size-relay' if service.startswith('drivemby') else CONTROLLER
+            config['services']['drivemby-size-relay']['image'] = 'automedia-relay:current'
+            config['services']['update-controller']['image'] = 'automedia-updater:current'
+            for service, alias in [('drivemby-size-relay', 'automedia-relay:current'), ('update-controller', 'automedia-updater:current')]:
+                container = 'automedia-drivemby-size-relay' if service.startswith('drivemby') else CONTROLLER
                 owner.docker.call('tag', owner.docker.inspect(container)['Image'], alias)
             atomic_bytes(owner.root / '.env', normalized_environment(baseline['.env']))
             atomic_bytes(owner.root / 'docker-compose.yml', dump(config))
-            atomic_bytes(template, (source / 'deploy/mediaauto-runtime.compose.yml').read_bytes())
+            atomic_bytes(template, (source / 'deploy/automedia-runtime.compose.yml').read_bytes())
             suite.prepare(list(SUITE), bootstrap=True)
             suite.plan['legacyProtocol'] = 1
             suite.save()
@@ -87,8 +87,8 @@ def bootstrap(owner):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root', type=Path, default=Path('/vol1/1000/Docker/mediaauto'))
-    parser.add_argument('--work', type=Path, default=Path('/vol1/1000/Docker/mediaauto-updates'))
+    parser.add_argument('--root', type=Path, default=Path('/vol1/1000/Docker/automedia'))
+    parser.add_argument('--work', type=Path, default=Path('/vol1/1000/Docker/automedia-updates'))
     parser.add_argument('--media', type=Path, default=Path('/vol1/1000/Media'))
     args = parser.parse_args()
     print(json.dumps(bootstrap(Controller(args.root, args.work, args.media))))

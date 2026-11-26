@@ -27,16 +27,16 @@ class Docker:
         self.calls = []
         self.containers = {name: {'Id': name+'-instance', 'Image': image(i), 'State': {'Running': True, 'StartedAt': '2026-10-27T00:00:00Z'},
                                 'Config': {'Image': 'old', 'Labels': {}}, 'HostConfig': {}}
-                           for i, name in enumerate(['mediaauto', 'mediaauto-drivemby-size-relay', 'mediaauto-update-controller', 'mediaauto-drivemby-agent', 'pansou-app'], 1)}
+                           for i, name in enumerate(['automedia', 'automedia-drivemby-size-relay', 'automedia-update-controller', 'automedia-drivemby-agent', 'pansou-app'], 1)}
     def inspect(self, name):
         if name not in self.containers: raise subprocess.CalledProcessError(1,['docker','inspect'])
         return self.containers[name]
     def call(self,*args,**kwargs): self.calls.append(args); return b''
     def image(self,name):
         role = {image(6): 'normal', image(7): 'hold', image(8): 'relay', image(9): 'updater', image(0): 'hold'}.get(name, 'normal')
-        env = ['MEDIAAUTO_DISABLE_WORKER=true', 'MEDIAAUTO_ASSET_DELIVERY_HOLD=true', 'MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD=true'] if role == 'hold' else []
+        env = ['AUTOMEDIA_DISABLE_WORKER=true', 'AUTOMEDIA_ASSET_DELIVERY_HOLD=true', 'AUTOMEDIA_PLAYER_SUBSCRIPTIONS_HOLD=true'] if role == 'hold' else []
         return {'Id':name, 'Os':'linux', 'Architecture':'amd64', 'Config':{'Env':env, 'Labels':{
-            'io.mediaauto.role':role, 'org.opencontainers.image.revision':('b' if name == image(0) else 'a')*40,
+            'io.automedia.role':role, 'org.opencontainers.image.revision':('b' if name == image(0) else 'a')*40,
         }}}
     def compose(self,*args,**kwargs): self.calls.append(('compose',*args))
 
@@ -46,14 +46,14 @@ def prepared(tmp_path, suite_modules):
     suite, module, catalog_module = suite_modules
     root, work, media = (tmp_path/name for name in ['root','work','media'])
     for p in [root,media,work/'channel/status',work/'channel/requests']:p.mkdir(parents=True)
-    (root/'docker-compose.yml').write_text(json.dumps({'services':{'drivemby-size-relay':{'image':'mediaauto-relay:current'},'update-controller':{'image':'mediaauto-updater:current'}}}))
+    (root/'docker-compose.yml').write_text(json.dumps({'services':{'drivemby-size-relay':{'image':'automedia-relay:current'},'update-controller':{'image':'automedia-updater:current'}}}))
     docker = Docker();owner = module.Controller(root,work,media,docker=docker)
     identifier=uuid4(); owner.status.run=UpdateRun(id=identifier,services=list(catalog_module.SUITE),phase='validating',startedAt=datetime.now(timezone.utc),steps=[UpdateStep(service=x) for x in catalog_module.SUITE])
     runner=suite.SuiteUpdate(owner);runner.batch.mkdir()
     catalog=catalog_module.Catalog.parse(json.dumps({'schema':1,'protocol':2,'revision':'a'*40,'images':{role:catalog_module.REPOSITORY+'@'+image(i) for i,role in enumerate(catalog_module.ROLES,6)}}).encode())
     runner.plan={'schema':2,'id':str(identifier),'token':'b'*32,'catalog':catalog.payload(),
                  'images':dict(zip(catalog_module.ROLES,[image(6),image(7),image(8),image(9)],strict=True)),
-                 'previous':{'mediaauto':image(1),'drivemby-size-relay':image(2),'update-controller':image(3)},
+                 'previous':{'automedia':image(1),'drivemby-size-relay':image(2),'update-controller':image(3)},
                  'executorName':catalog_module.catalog_name(runner.batch),'executorImage':image(3),
                  'selected':list(catalog_module.SUITE),'official':{},'phase':'prepared','committed':False,'restored':False}
     owner.state['transaction']={'kind':'suite','id':str(identifier),'component':None,'deferred':[]}
@@ -85,7 +85,7 @@ def test_nested_component_journal_does_not_erase_suite_owner(prepared):
 def test_new_suite_plan_cannot_select_agent(prepared):
     runner, _, docker = prepared
     with pytest.raises(ValueError, match='unavailable_update_target'):
-        runner.prepare(['mediaauto', 'drivemby-agent'])
+        runner.prepare(['automedia', 'drivemby-agent'])
     assert not docker.calls
 
 
@@ -102,8 +102,8 @@ def test_legacy_suite_plan_never_starts_agent_updates(prepared, suite_modules, m
         step.state = 'succeeded'
     owner.status.run.steps.append(UpdateStep(service='drivemby-agent', state=phase))
     for role, service in catalog_module.ROLE_SERVICE.items():
-        docker.containers[{'mediaauto':'mediaauto','drivemby-size-relay':'mediaauto-drivemby-size-relay',
-                           'update-controller':'mediaauto-update-controller'}[service]]['Image'] = runner.plan['images'][role]
+        docker.containers[{'automedia':'automedia','drivemby-size-relay':'automedia-drivemby-size-relay',
+                           'update-controller':'automedia-update-controller'}[service]]['Image'] = runner.plan['images'][role]
     material = runner.batch / 'recovery'; material.write_text('retain')
     runner.save()
     monkeypatch.setattr(runner, 'remove_executor', lambda: None)
@@ -187,13 +187,13 @@ def test_only_matching_installed_release_can_supply_previous_recovery(prepared):
 def test_interrupted_mutation_restores_instead_of_replaying(prepared,monkeypatch,phase):
     runner,owner,_=prepared;runner.plan['phase']=phase
     calls=[];monkeypatch.setattr(runner,'recover_bundle',lambda:calls.append('restore'))
-    monkeypatch.setattr(owner,'update_mediaauto',lambda *a,**k:pytest.fail('must not migrate twice'))
+    monkeypatch.setattr(owner,'update_automedia',lambda *a,**k:pytest.fail('must not migrate twice'))
     runner.run_stages();assert calls==['restore']
 
 
 def test_stale_or_wrong_instance_ack_is_not_health(prepared,monkeypatch):
     runner,_,docker=prepared
-    current=docker.inspect('mediaauto-update-controller')
+    current=docker.inspect('automedia-update-controller')
     runner.plan.update(nextImage=current['Image'],expectedContainer=current['Id'])
     (runner.batch/'owner-ack.json').write_text(json.dumps({'id':current['Id'],'image':current['Image'],'token':runner.plan['token'],'started':'old-process'}))
     clock=iter([0,0,121]);monkeypatch.setattr('suite_update.time.monotonic',lambda:next(clock))
@@ -205,7 +205,7 @@ def test_stale_or_wrong_instance_ack_is_not_health(prepared,monkeypatch):
 def test_candidate_cannot_write_until_both_owner_and_release_fences_transfer(prepared,suite_modules):
     import fcntl
     runner,owner,docker=prepared;suite,_,_=suite_modules
-    current=docker.inspect('mediaauto-update-controller')
+    current=docker.inspect('automedia-update-controller')
     runner.plan.update(phase='awaiting_owner',nextImage=current['Image'],expectedContainer=current['Id'])
     runner.save()
     controller_lock=(owner.private/'.controller.lock').open('a');fcntl.flock(controller_lock,fcntl.LOCK_EX)
@@ -267,7 +267,7 @@ def test_handover_version_uses_frozen_batch_not_newer_pointer(prepared,monkeypat
 
 def test_cleanup_refuses_an_executor_owned_by_another_batch(prepared):
     runner,_,docker=prepared
-    docker.containers[runner.plan['executorName']]={'Config':{'Labels':{'mediaauto.update.executor':'other'}}}
+    docker.containers[runner.plan['executorName']]={'Config':{'Labels':{'automedia.update.executor':'other'}}}
     with pytest.raises(RuntimeError,match='owner_mismatch'):runner.remove_executor()
     assert not docker.calls
 
@@ -322,13 +322,13 @@ def test_catalog_check_verifies_all_roles_through_daemon_pulls(prepared,suite_mo
     metadata={}
     for role,reference in catalog.images.items():
         item={'Id':runner.plan['images'][role],'Os':'linux','Architecture':'amd64',
-              'Config':{'Labels':{'org.opencontainers.image.revision':catalog.revision,'io.mediaauto.role':role,'org.opencontainers.image.version':'v4.0.1'},'Env':[]}}
+              'Config':{'Labels':{'org.opencontainers.image.revision':catalog.revision,'io.automedia.role':role,'org.opencontainers.image.version':'v4.0.1'},'Env':[]}}
         if role=='hold':
             if version_fault=='missing':del item['Config']['Labels']['org.opencontainers.image.version']
             elif version_fault=='mismatch':item['Config']['Labels']['org.opencontainers.image.version']='v4.0.2'
             elif version_fault=='malformed':item['Config']['Labels']['org.opencontainers.image.version']='latest'
-        if role=='hold':item['Config']['Env']=['MEDIAAUTO_DISABLE_WORKER=true','MEDIAAUTO_ASSET_DELIVERY_HOLD=true','MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD=true']
-        if role=='relay':item['Config']['Entrypoint']=['/usr/local/sbin/mediaauto-relay-init.sh','python','-m','app.services.drivemby_size_relay']
+        if role=='hold':item['Config']['Env']=['AUTOMEDIA_DISABLE_WORKER=true','AUTOMEDIA_ASSET_DELIVERY_HOLD=true','AUTOMEDIA_PLAYER_SUBSCRIPTIONS_HOLD=true']
+        if role=='relay':item['Config']['Entrypoint']=['/usr/local/sbin/automedia-relay-init.sh','python','-m','app.services.drivemby_size_relay']
         if role=='updater':item['Config']['Entrypoint']=['python','/controller/system_update_controller.py']
         metadata[reference]=metadata[item['Id']]=item
     original=docker.image
@@ -358,7 +358,7 @@ def test_ci_crash_uses_checked_host_process_without_marking_manual_stop(suite_mo
     import signal
     monkeypatch.setenv('GITHUB_ACTIONS','true')
     monkeypatch.setattr(integration.os,'getuid',lambda:0)
-    current={'Image':image(3),'Config':{'Labels':{'mediaauto.update.executor':'batch'}},
+    current={'Image':image(3),'Config':{'Labels':{'automedia.update.executor':'batch'}},
              'State':{'Running':True,'Pid':4321},'HostConfig':{'RestartPolicy':{'Name':'unless-stopped'}}}
     monkeypatch.setattr(integration,'inspect',lambda _:current)
     monkeypatch.setattr(integration,'docker',lambda *a,**k:pytest.fail('Docker kill suppresses automatic restart'))
@@ -366,7 +366,7 @@ def test_ci_crash_uses_checked_host_process_without_marking_manual_stop(suite_mo
     snapshot={'executorName':'checked','executorImage':image(3),'id':'batch'}
     integration.crash_executor(snapshot)
     assert killed==[(4321,signal.SIGKILL)]
-    current['Config']['Labels']['mediaauto.update.executor']='unrelated'
+    current['Config']['Labels']['automedia.update.executor']='unrelated'
     with pytest.raises(RuntimeError,match='identity_invalid'):integration.crash_executor(snapshot)
     assert len(killed)==1
 
@@ -374,7 +374,7 @@ def test_ci_crash_uses_checked_host_process_without_marking_manual_stop(suite_mo
 @pytest.mark.parametrize('matching',[False,True])
 def test_handover_checkpoint_does_not_confuse_same_image_with_same_batch(prepared,monkeypatch,matching):
     runner,owner,docker=prepared
-    current=docker.inspect('mediaauto-update-controller')
+    current=docker.inspect('automedia-update-controller')
     image_id=current['Image']
     command=['--root',str(owner.root),'--work',str(owner.work),'--media',str(owner.media),
              '--candidate',runner.batch.name,'--token',runner.plan['token']]
@@ -394,7 +394,7 @@ def test_handover_checkpoint_does_not_confuse_same_image_with_same_batch(prepare
 def test_suite_relay_does_not_adopt_agent_changes_during_main_upgrade(prepared,monkeypatch,changed):
     runner,owner,docker=prepared
     runner.plan.update(agentIdentity='c'*64,agentContainer='d'*64)
-    agent=docker.inspect('mediaauto-drivemby-agent')
+    agent=docker.inspect('automedia-drivemby-agent')
     agent['Id']='e'*64 if changed=='container' else 'd'*64
     monkeypatch.setattr('suite_update.AgentGroup.identity',lambda _:('e'*64 if changed=='identity' else 'c'*64))
     with pytest.raises(RuntimeError,match='changed_since_preparation'):
@@ -405,7 +405,7 @@ def test_suite_relay_does_not_adopt_agent_changes_during_main_upgrade(prepared,m
 @pytest.mark.parametrize('running', [False, True])
 def test_recovery_recreates_stopped_relay_even_when_image_is_unchanged(prepared,monkeypatch,running):
     runner,owner,docker=prepared
-    relay=docker.inspect('mediaauto-drivemby-size-relay');relay['State']['Running']=running
+    relay=docker.inspect('automedia-drivemby-size-relay');relay['State']['Running']=running
     monkeypatch.setattr('suite_update.AgentGroup.identity',lambda _:'f'*64)
     original=docker.compose
     def compose(*args,**kwargs):
@@ -428,13 +428,13 @@ def test_isolated_release_unpack_has_exact_tool_paths_and_preserves_data(tmp_pat
     integration=importlib.import_module('suite_integration')
     bundle=importlib.import_module('release_bundle')
     source=tmp_path/'payload';source.mkdir()
-    for name in ['app/main.py','WebFrontend/dist/index.html','tools/nas_release.py','tools/drivemby_size_relay_fixture.py','deploy/mediaauto-runtime.compose.yml']:
+    for name in ['app/main.py','WebFrontend/dist/index.html','tools/nas_release.py','tools/drivemby_size_relay_fixture.py','deploy/automedia-runtime.compose.yml']:
         path=source/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('fixture')
     archive=tmp_path/'release.tar.gz';bundle.pack(source,archive)
     root=tmp_path/'root';(root/'data').mkdir(parents=True);(root/'data/identity').write_text('preserved')
     integration.install_source_payload(root,archive)
     assert (root/'tools/drivemby_size_relay_fixture.py').read_text()=='fixture'
-    assert (root/'deploy/mediaauto-runtime.compose.yml').is_file()
+    assert (root/'deploy/automedia-runtime.compose.yml').is_file()
     assert not (root/'tools/tools').exists() and not (root/'source').exists()
     assert (root/'data/identity').read_text()=='preserved'
 
@@ -443,7 +443,7 @@ def test_executor_error_after_commit_never_rolls_back_accepted_suite(prepared, m
     runner, owner, docker = prepared
     docker.containers[runner.plan['executorName']] = {
         'Id': 'executor-instance', 'Image': runner.plan['executorImage'],
-        'Config': {'Labels': {'mediaauto.update.executor': runner.batch.name}},
+        'Config': {'Labels': {'automedia.update.executor': runner.batch.name}},
         'State': {'StartedAt': '2026-10-27T00:00:00Z'},
     }
     def late_failure():
@@ -462,7 +462,7 @@ def test_executor_error_after_commit_never_rolls_back_accepted_suite(prepared, m
 def test_source_cleanup_checkpoint_precedes_old_image_removal_and_survives_resume(prepared, monkeypatch):
     runner, owner, docker = prepared
     import image_deployment
-    for role, name in [('normal', 'mediaauto'), ('relay', 'mediaauto-drivemby-size-relay'), ('updater', 'mediaauto-update-controller')]:
+    for role, name in [('normal', 'automedia'), ('relay', 'automedia-drivemby-size-relay'), ('updater', 'automedia-update-controller')]:
         docker.containers[name]['Image'] = runner.plan['images'][role]
     calls = []
     monkeypatch.setattr(image_deployment, 'clean_deployment', lambda *args, **kwargs: calls.append('sources') or {'removed': [], 'retained': ['docs/local.txt']})

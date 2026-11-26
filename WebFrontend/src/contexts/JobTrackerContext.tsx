@@ -16,8 +16,8 @@ import { useAuth } from "./AuthContext";
 import { useActionFeedback } from "../hooks";
 import { readStored, writeStored } from "../storage";
 
-const STORAGE_KEY = "mediaauto.activeJobs.v1";
-const COLLAPSED_KEY = "mediaauto.jobTracker.collapsed";
+const STORAGE_KEY = "automedia.activeJobs.v1";
+const COLLAPSED_KEY = "automedia.jobTracker.collapsed";
 const MAX_AGE = 24 * 60 * 60 * 1000;
 
 function completionKeys(jobs: JobSummary[]) {

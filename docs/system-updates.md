@@ -32,22 +32,11 @@ Agent 官方页面负责自身更新。播放入口透传其手动更新请求�
 2. 在干净的测试分支提交上运行 `make setup`、`make browsers`，再执行 `tools/publish_beta.sh /绝对路径/只读凭据/config.json`。发布端凭据由本机 Docker 客户端读取。只读配置必须能在 Linux 容器内独立使用。
 3. 脚本运行本地检查和浏览器回归，从 Git 提交归档构建四个角色的镜像，验证版本、摘要和目录。随后在一次性 VM 内运行进程中止、Docker 重启、交接和恢复验收，成功后才推进 `release-beta`。失败保留按提交标记的候选供重试。推送测试分支和运行这个脚本无需创建 PR 或触发 Actions。
 
-### 首次切换镜像仓库
+### 首次部署统一命名的套件
 
-旧控制器只认识安装时的包地址，需要先在 NAS 上引入新控制器。等新的正式套件已发布、新包只读拉取成功后，选定该次已验收发布的完整 Git SHA。在「系统更新」确认没有排队、执行或恢复中的批次；保留现有 Compose、工作目录和镜像。对于使用本文标准 `mediaauto-updater:current` 本地别名的 v2 安装，在 NAS 项目目录按以下步骤更新控制器。使用固定远端镜像的安装，先将 Compose 中的控制器镜像设为该已验收新镜像。若曾手工设置 `MEDIAAUTO_RELEASE_CATALOG`，移除固定值后才可使用网页通道选择。
+本次切换同时更新了 Compose 项目与服务名、环境变量、镜像角色标签、数据库文件名和更新协议中的组件 ID。已有 NAS 安装需要单独安排停机切换；旧控制器的一键更新无法完成这次改名。
 
-```bash
-: "${suite_revision:?请先设置已验收正式版的完整提交 SHA}"
-registry_config=/vol1/1000/Docker/mediaauto-updates/registry
-image="ghcr.io/loochenx/automedia:updater-${suite_revision}"
-docker --config "$registry_config" pull "$image" &&
-  test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$suite_revision" &&
-  test "$(docker image inspect --format '{{index .Config.Labels "io.mediaauto.role"}}' "$image")" = updater &&
-  docker tag "$image" mediaauto-updater:current &&
-  docker compose up -d --no-deps --pull never --force-recreate update-controller
-```
-
-待控制器健康后，从原网页检查并手动更新正式套件；主服务升级后显示通道选择。历史恢复中的安装须先用原批次完成恢复。协议 v1 安装使用本文的协议 v2 引导流程。
+等新套件通过验收并发布后，再按同一提交的 Compose 模板和 `deploy/runtime.env.example` 配置五个服务。默认项目目录为 `/vol1/1000/Docker/automedia`，更新目录为 `/vol1/1000/Docker/automedia-updates`，应用读取数据目录中的 `automedia.sqlite`。启动前核对实际数据目录、外部卷、签名密钥和媒体根目录标记。需要保留历史库或 Agent 身份时，先完成离线备份，在副本上核验数据与绑定，再切换生产。新部署使用新的会话 Cookie，需要重新登录。
 
 ## 权限及通信
 
@@ -57,7 +46,7 @@ docker --config "$registry_config" pull "$image" &&
 
 ## Compose 文件与飞牛登记
 
-所有运行容器只通过固定的 `/vol1/1000/Docker/mediaauto/docker-compose.yml` 创建。临时批次文件只提供冻结镜像和交接命令参数；控制器先比较 Docker 合并前后的完整配置，将参数短暂投影到固定文件，运行单文件 `compose up`，最后恢复原文件字节。`.compose-file.lock` 与 `.compose-operation` 日志保护这个过程；发布、恢复和执行器接管前先恢复未完成的文件投影。遇到外部编辑时保留冲突现场，不覆盖编辑。
+所有运行容器只通过固定的 `/vol1/1000/Docker/automedia/docker-compose.yml` 创建。临时批次文件只提供冻结镜像和交接命令参数；控制器先比较 Docker 合并前后的完整配置，将参数短暂投影到固定文件，运行单文件 `compose up`，最后恢复原文件字节。`.compose-file.lock` 与 `.compose-operation` 日志保护这个过程；发布、恢复和执行器接管前先恢复未完成的文件投影。遇到外部编辑时保留冲突现场，不覆盖编辑。
 
 容器通过冻结镜像创建后，Docker 的 `Config.Image` 可以合法地记录镜像 ID。主服务升级从固定 Compose 的实际渲染结果读取可切换镜像标签，并核对它仍指向当前运行镜像；不再把容器内的创建记录当成 Compose 配置。Compose 本身直接引用摘要、标签指向另一镜像或容器名不符时，仍在备份与停机前拒绝升级。隔离验收覆盖登记修复后的真实再次升级，不能仅用同版本无更新检查代替。
 
@@ -68,17 +57,17 @@ docker --config "$registry_config" pull "$image" &&
 升级到支持本节流程的控制器后，一次性执行：
 
 ```bash
-docker exec mediaauto-update-controller python /controller/nas_compose_repair.py launch
+docker exec automedia-update-controller python /controller/nas_compose_repair.py launch
 ```
 
-它启动 `mediaauto-compose-repair` 临时执行器，继承控制器的受限权限和挂载。执行器持有发布锁及修复锁，核实没有更新或在途任务，保存原配置和五个实际镜像，转换为语义一致的 YAML，然后按 Agent、中继、PanSou、主服务、控制器顺序使用原镜像重新登记。过程有短暂服务中断，不拉取镜像，不修改业务数据、不回灌数据库。控制器的旧批次命令归零；身份、密钥、运行权限、端口、卷、网络和健康检查必须一致。新控制器在修复锁释放前只保持独立健康心跳，用户请求继续留在原队列。
+它启动 `automedia-compose-repair` 临时执行器，继承控制器的受限权限和挂载。执行器持有发布锁及修复锁，核实没有更新或在途任务，保存原配置和五个实际镜像，转换为语义一致的 YAML，然后按 Agent、中继、PanSou、主服务、控制器顺序使用原镜像重新登记。过程有短暂服务中断，不拉取镜像，不修改业务数据、不回灌数据库。控制器的旧批次命令归零；身份、密钥、运行权限、端口、卷、网络和健康检查必须一致。新控制器在修复锁释放前只保持独立健康心跳，用户请求继续留在原队列。
 
 执行器使用可恢复的重启策略；中断后继续同一日志，每个已确认步骤无需重新创建。检查 `private/compose-repair-<ID>/repair.json` 的 `phase=verified`、执行器退出码为 0，以及五个容器的 `com.docker.compose.project.config_files` 均为固定单文件。核对飞牛 YAML 页面、播放入口、身份和大小证据后，删除这一修复批次和已停止的临时执行器。失败时保留日志和原镜像，先排除错误，再启动原执行器继续；不得运行卷清理或恢复旧数据库。
 
 固定部署路径：
 
-- 正式项目：`/vol1/1000/Docker/mediaauto`
-- 更新目录：`/vol1/1000/Docker/mediaauto-updates`
+- 正式项目：`/vol1/1000/Docker/automedia`
+- 更新目录：`/vol1/1000/Docker/automedia-updates`
 - 公开进度：`channel/status/current.json`
 - 单个待消费请求：`channel/requests/request.json`
 - 控制器私有状态及日志：`private/`
@@ -102,7 +91,7 @@ docker exec mediaauto-update-controller python /controller/nas_compose_repair.py
 
 ```bash
 # 在 NAS 登录，不将令牌写入命令参数或 shell 历史。
-docker --config /vol1/1000/Docker/mediaauto-updates/registry login ghcr.io -u loochenx
+docker --config /vol1/1000/Docker/automedia-updates/registry login ghcr.io -u loochenx
 ```
 
 ## 升级过程
@@ -141,30 +130,30 @@ AutoMedia、大小中继和更新控制器按同一提交组成发布套件。�
 
 版本检查通过 Docker daemon 按发布目录摘要预拉取并验证四个自建镜像的角色、提交、平台及暂停标志，之后才启用更新。检查不重启服务，不在 NAS 构建镜像；四个套件镜像最多两路并行下载，全部完成后按角色顺序校验，任一下载或校验失败都不接受该套件。重复拉取复用 Docker 的层缓存。控制器不再使用独立的 Registry manifest 客户端，避免它与正常镜像拉取使用不同网络路径。新实例接管已验证批次时也会清除旧的发布源失败状态。
 
-首次启用需要先用旧发布流程部署兼容 v1/v2 的主服务，再在已发布的 updater 镜像中执行 `bootstrap_suite_updates.py`，挂载沿用现有控制器。引导只将中继和控制器别名规范为 `mediaauto-relay:current`、`mediaauto-updater:current`，其他运行配置不变。v1 状态和原配置保留至接管成功；失败恢复 v1 可读状态，业务数据库不回灌。引导完成前，管理页会禁止不完整的自建更新。
+首次启用需要先用旧发布流程部署兼容 v1/v2 的主服务，再在已发布的 updater 镜像中执行 `bootstrap_suite_updates.py`，挂载沿用现有控制器。引导只将中继和控制器别名规范为 `automedia-relay:current`、`automedia-updater:current`，其他运行配置不变。v1 状态和原配置保留至接管成功；失败恢复 v1 可读状态，业务数据库不回灌。引导完成前，管理页会禁止不完整的自建更新。
 
 在 NAS 设置 `suite_revision` 为已通过发布验收、且已部署到主服务的完整 40 位提交后，首次引导可执行以下命令。Docker 组 GID 必须与现有控制器一致（当前 NAS 为 994），只读凭据目录沿用原配置。
 
 ```bash
-docker --config /vol1/1000/Docker/mediaauto-updates/registry pull "ghcr.io/loochenx/automedia:updater-${suite_revision}"
-docker run --name mediaauto-suite-bootstrap --network bridge \
-  -e "MEDIAAUTO_RELEASE_CATALOG=ghcr.io/loochenx/automedia:release-${suite_revision}" \
+docker --config /vol1/1000/Docker/automedia-updates/registry pull "ghcr.io/loochenx/automedia:updater-${suite_revision}"
+docker run --name automedia-suite-bootstrap --network bridge \
+  -e "AUTOMEDIA_RELEASE_CATALOG=ghcr.io/loochenx/automedia:release-${suite_revision}" \
   --user 1000:1001 --group-add 994 --read-only --cap-drop ALL \
   --security-opt no-new-privileges:true --memory 256m --cpus 1 --pids-limit 128 \
   --tmpfs /tmp:size=32m,mode=1777 --tmpfs /data:size=1m,mode=0700 \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -v /vol1/1000/Docker/mediaauto:/vol1/1000/Docker/mediaauto \
-  -v /vol1/1000/Docker/mediaauto-updates:/vol1/1000/Docker/mediaauto-updates \
-  -v /vol1/1000/Docker/mediaauto-updates/registry:/registry:ro \
+  -v /vol1/1000/Docker/automedia:/vol1/1000/Docker/automedia \
+  -v /vol1/1000/Docker/automedia-updates:/vol1/1000/Docker/automedia-updates \
+  -v /vol1/1000/Docker/automedia-updates/registry:/registry:ro \
   --entrypoint python "ghcr.io/loochenx/automedia:updater-${suite_revision}" \
   /controller/bootstrap_suite_updates.py
 ```
 
-引导程序返回批次号后，临时执行器继续完成切换；以系统更新页该批次的最终状态为准。成功后删除已退出的 `mediaauto-suite-bootstrap`，不删除业务数据卷。已有 v2 执行器无需再次引导，后续升级直接使用系统更新页。
+引导程序返回批次号后，临时执行器继续完成切换；以系统更新页该批次的最终状态为准。成功后删除已退出的 `automedia-suite-bootstrap`，不删除业务数据卷。已有 v2 执行器无需再次引导，后续升级直接使用系统更新页。
 
 提交前失败恢复原中继及控制器，已经迁移的主服务使用目标兼容暂停镜像；提交后中断只接续剩余步骤，不降级健康套件。官方组件失败不会回滚已验收套件。失败现场保留，恢复失败禁止后续更新；成功即删除本批备份、探针、执行器和已记录的失效镜像引用，保留当前卷、运行镜像和当前版本的兼容暂停镜像。可从控制器私有 `installed-release.json` 核对冻结的正常、暂停、中继和控制器镜像；历史批次恢复命令在对应备份清理后不再可用。
 
-若套件恢复失败，先修复日志指出的外部条件，再使用当前控制器中的固定恢复入口重试原批次：`docker exec mediaauto-update-controller python /controller/system_update_controller.py --resume-failed <批次UUID>`。该命令核对执行器标签和冻结镜像，只重启原恢复事务，不接受任意命令、镜像地址或数据恢复路径。官方组件单独更新也逐项持久化；某一组件失败不会阻止另一健康组件更新，恢复未完成时则停止并在执行器重启后继续恢复。
+若套件恢复失败，先修复日志指出的外部条件，再使用当前控制器中的固定恢复入口重试原批次：`docker exec automedia-update-controller python /controller/system_update_controller.py --resume-failed <批次UUID>`。该命令核对执行器标签和冻结镜像，只重启原恢复事务，不接受任意命令、镜像地址或数据恢复路径。官方组件单独更新也逐项持久化；某一组件失败不会阻止另一健康组件更新，恢复未完成时则停止并在执行器重启后继续恢复。
 
 故障验收中的进程崩溃通过一次性 CI 主机对已核对身份的执行器进程发送 SIGKILL；不使用会标记人工停止、抑制重启监控的 `docker kill`。Docker 服务重启也仅发生在该一次性主机。失败产物包含执行器阶段、退出状态和重启计数，排除凭据及真实数据。NAS 不运行这项故障注入工具。
 
@@ -191,8 +180,8 @@ CI 和发布验收固定使用 Ubuntu 24.04；Python 环境和浏览器缓存按
 已成功安装新套件后，可以通过控制器镜像中的固定入口复查残留；默认仅报告，显式 `--apply` 才删除已核实文件：
 
 ```sh
-docker exec mediaauto-update-controller python /controller/image_deployment.py
-docker exec mediaauto-update-controller python /controller/image_deployment.py --apply
+docker exec automedia-update-controller python /controller/image_deployment.py
+docker exec automedia-update-controller python /controller/image_deployment.py --apply
 ```
 
 入口持有 Compose 修复锁和发布锁，拒绝在未完成的更新事务中运行，并核对已安装套件与实际运行镜像。它不拉取镜像、不重启服务、不删除数据卷，也不清理其他历史备份或全局 Docker 资源。手动清理结果另存 `private/source-cleanup.json`。该入口只清理与当前镜像一致的文件；旧版本残留应优先由升级批次按其冻结的旧镜像核对。

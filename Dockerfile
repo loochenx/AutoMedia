@@ -27,23 +27,23 @@ COPY --from=frontend /frontend/dist/ WebFrontend/dist/
 RUN python tools/release_bundle.py pack /release /release.tar.gz
 
 FROM python:3.12-slim AS final
-ARG MEDIAAUTO_REVISION=development
-ARG MEDIAAUTO_VERSION=development
+ARG AUTOMEDIA_REVISION=development
+ARG AUTOMEDIA_VERSION=development
 LABEL org.opencontainers.image.source="https://github.com/loochenx/AutoMedia" \
     org.opencontainers.image.title="AutoMedia" \
-    org.opencontainers.image.version="${MEDIAAUTO_VERSION}" \
-    org.opencontainers.image.revision="${MEDIAAUTO_REVISION}" \
-    io.mediaauto.role="normal"
+    org.opencontainers.image.version="${AUTOMEDIA_VERSION}" \
+    org.opencontainers.image.revision="${AUTOMEDIA_REVISION}" \
+    io.automedia.role="normal"
 ENV VIRTUAL_ENV=/opt/venv \
     PATH="/opt/venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    MEDIAAUTO_DATA_DIR=/data
+    AUTOMEDIA_DATA_DIR=/data
 WORKDIR /app
 COPY --from=python-builder /opt/venv /opt/venv
 COPY app/ /app/app/
 COPY --from=frontend /frontend/dist/ /app/WebFrontend/dist/
-COPY --from=release-bundle /release.tar.gz /opt/mediaauto/release.tar.gz
+COPY --from=release-bundle /release.tar.gz /opt/automedia/release.tar.gz
 
 RUN groupadd --gid 1001 automedia \
     && useradd --uid 1000 --gid 1001 --no-create-home --home-dir /app automedia \

@@ -20,31 +20,31 @@ def configurations():
         return {'type': 'bind', 'source': source, 'target': target, 'read_only': readonly,
                 'bind': {'create_host_path': False}}
     work = str(module.WORK)
-    candidate = {'name': 'mediaauto', 'services': {
-        'mediaauto': {'image': 'mediaauto:active', 'environment': {'MEDIAAUTO_ADMIN_PASSWORD': 'preserved'},
-                      'volumes': [bind('/data', '/data'), bind(work + '/channel/status', '/run/mediaauto-updates/status', True),
-                                  bind(work + '/channel/requests', '/run/mediaauto-updates/requests')]},
+    candidate = {'name': 'automedia', 'services': {
+        'automedia': {'image': 'automedia:active', 'environment': {'AUTOMEDIA_ADMIN_PASSWORD': 'preserved'},
+                      'volumes': [bind('/data', '/data'), bind(work + '/channel/status', '/run/automedia-updates/status', True),
+                                  bind(work + '/channel/requests', '/run/automedia-updates/requests')]},
         'drivemby-agent': {'image': 'agent:derived', 'network_mode': 'bridge'},
         'drivemby-size-relay': {'image': 'relay:custom'},
         'pansou': {'image': module.PANSOU, 'pull_policy': 'always'},
-        'update-controller': {'image': 'mediaauto-updater:local', 'container_name': 'mediaauto-update-controller',
+        'update-controller': {'image': 'automedia-updater:local', 'container_name': 'automedia-update-controller',
                               'user': '1000:1001', 'network_mode': 'bridge', 'read_only': True,
                               'cap_drop': ['ALL'], 'group_add': ['994'], 'volumes': [
                                   bind('/var/run/docker.sock', '/var/run/docker.sock'),
-                                  bind('/vol1/1000/Docker/mediaauto', '/vol1/1000/Docker/mediaauto'),
+                                  bind('/vol1/1000/Docker/automedia', '/vol1/1000/Docker/automedia'),
                                   bind(work, work), bind(work + '/registry', '/registry', True)]},
     }, 'volumes': {'pansou_data': {'external': True, 'name': 'pansou_pansou-data'}}}
     live = copy.deepcopy(candidate)
     live['services'].pop('update-controller')
-    live['services']['mediaauto']['volumes'] = [item for item in live['services']['mediaauto']['volumes'] if not item['target'].startswith('/run/mediaauto-updates/')]
-    live['services']['pansou'].update(image='mediaauto-pansou:previous', pull_policy='never')
+    live['services']['automedia']['volumes'] = [item for item in live['services']['automedia']['volumes'] if not item['target'].startswith('/run/automedia-updates/')]
+    live['services']['pansou'].update(image='automedia-pansou:previous', pull_policy='never')
     return live, candidate
 
 
 def test_only_approved_topology_changes_are_accepted():
     live, candidate = configurations()
-    candidate["services"]["mediaauto"]["environment"].update(
-        MEDIAAUTO_ADMIN_USERNAME="automedia", MEDIAAUTO_BRIDGE_IP="172.17.0.1",
+    candidate["services"]["automedia"]["environment"].update(
+        AUTOMEDIA_ADMIN_USERNAME="automedia", AUTOMEDIA_BRIDGE_IP="172.17.0.1",
     )
     candidate["services"]["drivemby-size-relay"]["environment"] = {
         "DRIVEMBY_AGENT_LAN_IP": "192.168.0.4", "DRIVEMBY_AGENT_BRIDGE_IP": "172.17.0.1",
@@ -58,9 +58,9 @@ def test_unrelated_or_privileged_changes_are_rejected(unrelated):
     live, candidate = configurations()
     services = candidate['services']
     if unrelated == 'main_env':
-        services['mediaauto']['environment']['MEDIAAUTO_ADMIN_PASSWORD'] = 'changed'
+        services['automedia']['environment']['AUTOMEDIA_ADMIN_PASSWORD'] = 'changed'
     elif unrelated == 'custom_bridge':
-        services['mediaauto']['environment']['MEDIAAUTO_BRIDGE_IP'] = '172.19.0.1'
+        services['automedia']['environment']['AUTOMEDIA_BRIDGE_IP'] = '172.19.0.1'
     elif unrelated == 'relay_lan':
         services['drivemby-size-relay']['environment'] = {'DRIVEMBY_AGENT_LAN_IP': '192.168.3.4'}
     elif unrelated == 'agent_network':
@@ -68,9 +68,9 @@ def test_unrelated_or_privileged_changes_are_rejected(unrelated):
     elif unrelated == 'volume':
         candidate['volumes']['pansou_data']['name'] = 'new-empty-volume'
     elif unrelated == 'socket':
-        services['mediaauto']['volumes'].append({'type': 'bind', 'source': '/var/run/docker.sock', 'target': '/var/run/docker.sock'})
+        services['automedia']['volumes'].append({'type': 'bind', 'source': '/var/run/docker.sock', 'target': '/var/run/docker.sock'})
     elif unrelated == 'status_writable':
-        next(item for item in services['mediaauto']['volumes'] if item['target'].endswith('/status'))['read_only'] = False
+        next(item for item in services['automedia']['volumes'] if item['target'].endswith('/status'))['read_only'] = False
     elif unrelated == 'broad_group':
         services['update-controller']['group_add'].append('0')
     elif unrelated == 'privileged':
@@ -106,12 +106,12 @@ def test_compose_normalized_false_mount_fields_may_be_omitted():
 
 def test_validate_change_accepts_custom_install_and_update_roots():
     live, candidate = configurations()
-    custom_root = Path('/volume1/docker/mediaauto')
-    custom_work = Path('/volume1/docker/mediaauto-updates')
-    for mount in candidate['services']['mediaauto']['volumes']:
-        if mount['target'] == '/run/mediaauto-updates/status':
+    custom_root = Path('/volume1/docker/automedia')
+    custom_work = Path('/volume1/docker/automedia-updates')
+    for mount in candidate['services']['automedia']['volumes']:
+        if mount['target'] == '/run/automedia-updates/status':
             mount['source'] = str(custom_work / 'channel/status')
-        elif mount['target'] == '/run/mediaauto-updates/requests':
+        elif mount['target'] == '/run/automedia-updates/requests':
             mount['source'] = str(custom_work / 'channel/requests')
     for mount in candidate['services']['update-controller']['volumes']:
         if mount['target'] == str(module.INSTALL_ROOT):

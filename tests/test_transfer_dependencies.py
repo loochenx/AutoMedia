@@ -20,7 +20,7 @@ from test_pipeline_engine import engine_for
 @pytest.fixture
 def independent_stage(tmp_path, monkeypatch):
     monkeypatch.setattr(AppPaths, "ROOT", tmp_path)
-    monkeypatch.setattr(AppPaths, "DB", tmp_path / "mediaauto.sqlite")
+    monkeypatch.setattr(AppPaths, "DB", tmp_path / "automedia.sqlite")
     Database.initialize()
     conn = Database.connect()
     store = PipelineStore(conn)

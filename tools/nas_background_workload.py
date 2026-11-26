@@ -36,8 +36,8 @@ PATHS = (
 )
 RESOURCE_COUNT = 13000
 FILE_COUNT = 800
-SQL_DIAGNOSTICS = os.environ.get("MEDIAAUTO_PERFORMANCE_SQL_TRACE") == "1"
-PROFILE = os.environ.get("MEDIAAUTO_PERFORMANCE_PROFILE", "steady")
+SQL_DIAGNOSTICS = os.environ.get("AUTOMEDIA_PERFORMANCE_SQL_TRACE") == "1"
+PROFILE = os.environ.get("AUTOMEDIA_PERFORMANCE_PROFILE", "steady")
 MESSAGE_COUNT = 400
 REQUESTS_PER_PATH = 400 if PROFILE == "isolated" else 200
 FIXTURE_TIME = datetime(2026, 10, 29, tzinfo=timezone.utc)
@@ -55,10 +55,10 @@ def guard() -> None:
     if PROFILE not in {"steady", "closed", "isolated"}:
         raise RuntimeError("unknown_performance_profile")
     if (
-        os.environ.get("MEDIAAUTO_SYNTHETIC_PERFORMANCE") != "network-none-private-data"
-        or os.environ.get("MEDIAAUTO_DATA_DIR") != "/data"
+        os.environ.get("AUTOMEDIA_SYNTHETIC_PERFORMANCE") != "network-none-private-data"
+        or os.environ.get("AUTOMEDIA_DATA_DIR") != "/data"
         or not Path("/data/.performance-fixture").is_file()
-        or Path("/data/mediaauto.sqlite").exists()
+        or Path("/data/automedia.sqlite").exists()
         or Path("/data/secrets.json").exists()
     ):
         raise RuntimeError("empty_marked_private_data_required")
@@ -275,7 +275,7 @@ async def main():
   ready.set()
  rows=[]
  async with httpx.AsyncClient(base_url='http://127.0.0.1:1158',trust_env=False,timeout=90) as client:
-  response=await client.post('/api/v1/auth/login',json={'username': os.environ.get("MEDIAAUTO_ADMIN_USERNAME", "automedia").strip(), 'password': os.environ['MEDIAAUTO_ADMIN_PASSWORD']})
+  response=await client.post('/api/v1/auth/login',json={'username': os.environ.get("AUTOMEDIA_ADMIN_USERNAME", "automedia").strip(), 'password': os.environ['AUTOMEDIA_ADMIN_PASSWORD']})
   response.raise_for_status()
   print(json.dumps({'event':'client-ready'}),flush=True)
   assert (await asyncio.to_thread(sys.stdin.readline)).strip()=='start'

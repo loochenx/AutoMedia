@@ -16,7 +16,7 @@ import sys
 
 
 def render(compose: Path, root: Path) -> dict:
-    command = ["docker", "compose", "--project-name", "mediaauto",
+    command = ["docker", "compose", "--project-name", "automedia",
                "--project-directory", str(root), "--env-file", str(root / ".env"),
                "-f", str(compose), "config", "--format", "json"]
     result = subprocess.run(command, capture_output=True, text=True, check=False)
@@ -36,12 +36,12 @@ def effective_config(config: dict) -> dict:
     """An omitted variable and the service's built-in default have identical meaning."""
     config = copy.deepcopy(config)
     defaults = {
-        "mediaauto": {"MEDIAAUTO_ADMIN_USERNAME": "automedia", "MEDIAAUTO_BRIDGE_IP": "172.17.0.1"},
+        "automedia": {"AUTOMEDIA_ADMIN_USERNAME": "automedia", "AUTOMEDIA_BRIDGE_IP": "172.17.0.1"},
         "drivemby-size-relay": {"DRIVEMBY_AGENT_LAN_IP": "192.168.0.4", "DRIVEMBY_AGENT_BRIDGE_IP": "172.17.0.1"},
         "update-controller": {
-            "MEDIAAUTO_INSTALL_ROOT": "/vol1/1000/Docker/mediaauto",
-            "MEDIAAUTO_UPDATE_ROOT": "/vol1/1000/Docker/mediaauto-updates",
-            "MEDIAAUTO_MEDIA_ROOT": "/vol1/1000/Media",
+            "AUTOMEDIA_INSTALL_ROOT": "/vol1/1000/Docker/automedia",
+            "AUTOMEDIA_UPDATE_ROOT": "/vol1/1000/Docker/automedia-updates",
+            "AUTOMEDIA_MEDIA_ROOT": "/vol1/1000/Media",
         },
     }
     for name, values in defaults.items():

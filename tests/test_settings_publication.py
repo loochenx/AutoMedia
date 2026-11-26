@@ -100,7 +100,7 @@ os.replace = interrupt
 save_config_and_secrets(AppConfig(targetDir="/new"), {"key": "new"})
 """
     child_result = subprocess.run([sys.executable, "-c", child, crash_after], env={
-        **os.environ, "MEDIAAUTO_DATA_DIR": str(config_path.parent),
+        **os.environ, "AUTOMEDIA_DATA_DIR": str(config_path.parent),
     })
     assert child_result.returncode == 73
     assert config_path.read_bytes() != previous[0]

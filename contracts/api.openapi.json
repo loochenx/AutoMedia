@@ -14744,7 +14744,7 @@
           },
           "id": {
             "enum": [
-              "mediaauto",
+              "automedia",
               "drivemby-agent",
               "drivemby-size-relay",
               "pansou",
@@ -14854,7 +14854,7 @@
             "anyOf": [
               {
                 "enum": [
-                  "mediaauto",
+                  "automedia",
                   "drivemby-agent",
                   "drivemby-size-relay",
                   "pansou",
@@ -15037,7 +15037,7 @@
           "services": {
             "items": {
               "enum": [
-                "mediaauto",
+                "automedia",
                 "drivemby-agent",
                 "drivemby-size-relay",
                 "pansou",
@@ -15197,7 +15197,7 @@
           "services": {
             "items": {
               "enum": [
-                "mediaauto",
+                "automedia",
                 "drivemby-size-relay",
                 "pansou",
                 "update-controller"
@@ -15227,7 +15227,7 @@
           },
           "service": {
             "enum": [
-              "mediaauto",
+              "automedia",
               "drivemby-agent",
               "drivemby-size-relay",
               "pansou",

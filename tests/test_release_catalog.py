@@ -40,10 +40,10 @@ def test_catalog_checks_actual_image_role_and_program(fault, catalog_module):
     catalog = catalog_module.Catalog.parse(json.dumps(payload(catalog_module)).encode())
     metadata = {'Id': 'sha256:' + '1' * 64, 'Os': 'linux', 'Architecture': 'amd64',
                 'Config': {'Entrypoint': ['python', '/controller/system_update_controller.py'],
-                           'Labels': {'org.opencontainers.image.revision': catalog.revision, 'io.mediaauto.role': 'updater'}}}
+                           'Labels': {'org.opencontainers.image.revision': catalog.revision, 'io.automedia.role': 'updater'}}}
     catalog.validate_image('updater', metadata)
     if fault == 'revision': metadata['Config']['Labels']['org.opencontainers.image.revision'] = 'b' * 40
-    elif fault == 'role': metadata['Config']['Labels']['io.mediaauto.role'] = 'normal'
+    elif fault == 'role': metadata['Config']['Labels']['io.automedia.role'] = 'normal'
     elif fault == 'platform': metadata['Architecture'] = 'arm64'
     else: metadata['Config']['Entrypoint'] = ['sh', '-c', 'unknown']
     with pytest.raises(ValueError): catalog.validate_image('updater', metadata)
@@ -52,13 +52,13 @@ def test_catalog_checks_actual_image_role_and_program(fault, catalog_module):
 def release_metadata(catalog):
     result = {}
     for role, reference in catalog.images.items():
-        entry = {'relay': ['/usr/local/sbin/mediaauto-relay-init.sh', 'python', '-m', 'app.services.drivemby_size_relay'],
+        entry = {'relay': ['/usr/local/sbin/automedia-relay-init.sh', 'python', '-m', 'app.services.drivemby_size_relay'],
                  'updater': ['python', '/controller/system_update_controller.py']}.get(role, [])
         result[reference] = {'Id': reference.split('@')[1], 'Os': 'linux', 'Architecture': 'amd64',
                              'Config': {'Entrypoint': entry, 'Env': [name + '=true' for name in
-                                 ('MEDIAAUTO_DISABLE_WORKER', 'MEDIAAUTO_ASSET_DELIVERY_HOLD', 'MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD')] if role == 'hold' else [],
+                                 ('AUTOMEDIA_DISABLE_WORKER', 'AUTOMEDIA_ASSET_DELIVERY_HOLD', 'AUTOMEDIA_PLAYER_SUBSCRIPTIONS_HOLD')] if role == 'hold' else [],
                                         'Labels': {'org.opencontainers.image.revision': catalog.revision,
-                                                   'org.opencontainers.image.version': 'v4.0.21', 'io.mediaauto.role': role}}}
+                                                   'org.opencontainers.image.version': 'v4.0.21', 'io.automedia.role': role}}}
     return result
 
 
@@ -99,7 +99,7 @@ def test_parallel_download_failure_or_invalid_set_never_accepted(catalog_module,
     images = release_metadata(catalog)
     hold = images[catalog.images['hold']]
     if fault == 'role':
-        hold['Config']['Labels']['io.mediaauto.role'] = 'normal'
+        hold['Config']['Labels']['io.automedia.role'] = 'normal'
     elif fault == 'version':
         hold['Config']['Labels']['org.opencontainers.image.version'] = 'v4.0.20'
     elif fault == 'hold':
@@ -137,13 +137,13 @@ def test_cached_set_does_not_download_but_still_validates(catalog_module):
 
 
 def test_channel_catalogs_and_pinned_acceptance(catalog_module, monkeypatch):
-    monkeypatch.delenv('MEDIAAUTO_RELEASE_CATALOG', raising=False)
+    monkeypatch.delenv('AUTOMEDIA_RELEASE_CATALOG', raising=False)
     repo = 'ghcr.io/loochenx/automedia'
     assert catalog_module.catalog_source('stable') == repo + ':release-latest'
     assert catalog_module.catalog_source('beta') == repo + ':release-beta'
     pinned = repo + ':release-beta-' + 'b' * 40
-    monkeypatch.setenv('MEDIAAUTO_RELEASE_CATALOG', pinned)
+    monkeypatch.setenv('AUTOMEDIA_RELEASE_CATALOG', pinned)
     assert catalog_module.catalog_source('beta') == pinned
-    monkeypatch.setenv('MEDIAAUTO_RELEASE_CATALOG', 'registry.invalid/project:release-beta')
+    monkeypatch.setenv('AUTOMEDIA_RELEASE_CATALOG', 'registry.invalid/project:release-beta')
     with pytest.raises(ValueError, match='source_invalid'):
         catalog_module.catalog_source('beta')

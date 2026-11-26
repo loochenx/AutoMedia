@@ -27,7 +27,7 @@ def _client(monkeypatch):
     from pathlib import Path
     from current_pipeline import configure_delivery
     engine = main.services.pipeline
-    engine.config.localMediaRoot = str(Path(tempfile.mkdtemp(prefix="mediaauto-surface-media-")).resolve() / "media")
+    engine.config.localMediaRoot = str(Path(tempfile.mkdtemp(prefix="automedia-surface-media-")).resolve() / "media")
     engine.config.tempDir = "/incoming"
     engine.config.targetDir = "/Media"
     engine.config.redirectBaseURL = "https://media.example.test"
@@ -154,7 +154,7 @@ def test_management_read_models_and_validation_branches(monkeypatch):
 def test_a_dead_lane_is_the_one_failure_no_page_can_show(monkeypatch):
     """作业停了，每一页看起来都跟「闲着」一模一样，只有这里说得出来。"""
 
-    monkeypatch.setenv("MEDIAAUTO_DISABLE_WORKER", "false")
+    monkeypatch.setenv("AUTOMEDIA_DISABLE_WORKER", "false")
     running = SimpleNamespace(done=lambda: False)
     stopped = SimpleNamespace(done=lambda: True)
     services = SimpleNamespace(
@@ -169,7 +169,7 @@ def test_a_dead_lane_is_the_one_failure_no_page_can_show(monkeypatch):
     assert "定时调度" in notification_routes._halted_workers(services)
 
     # 显式关掉 worker 的部署（测试环境就是一个）不该天天报「执行器已停止」。
-    monkeypatch.setenv("MEDIAAUTO_DISABLE_WORKER", "true")
+    monkeypatch.setenv("AUTOMEDIA_DISABLE_WORKER", "true")
     assert notification_routes._halted_workers(services) == []
 
 

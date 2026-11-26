@@ -92,4 +92,4 @@ jobs:
           cache-to: type=gha,mode=max
       - run: make check-compose
         env:
-          MEDIAAUTO_ADMIN_PASSWORD: check-only-password
+          AUTOMEDIA_ADMIN_PASSWORD: check-only-password

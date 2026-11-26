@@ -6,7 +6,7 @@ umask 077
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NAS_HOST="${NAS_HOST:-192.168.0.4}"
 NAS_USER="${NAS_USER:-luochen}"
-NAS_ROOT="${NAS_ROOT:-/vol1/1000/Docker/mediaauto}"
+NAS_ROOT="${NAS_ROOT:-/vol1/1000/Docker/automedia}"
 NAS_MEDIA_ROOT="${NAS_MEDIA_ROOT:-/vol1/1000/Media}"
 NAS_BACKUP_ROOT="${NAS_BACKUP_ROOT:-/vol1/1000/Docker/backups}"
 NAS_RECOVERY_IMAGE="${NAS_RECOVERY_IMAGE:-}"
@@ -41,14 +41,14 @@ fi
 if ssh -o BatchMode=yes "${SSH_OPTS[@]}" "$NAS_USER@$NAS_HOST" true 2>/dev/null; then
     SSH_OPTS+=(-o BatchMode=yes)
 else
-    if [[ -z "${MEDIAAUTO_NAS_PASSWORD:-}" ]]; then
-        read -r -s -p "NAS SSH 密码: " MEDIAAUTO_NAS_PASSWORD
+    if [[ -z "${AUTOMEDIA_NAS_PASSWORD:-}" ]]; then
+        read -r -s -p "NAS SSH 密码: " AUTOMEDIA_NAS_PASSWORD
         printf '\n'
     fi
-    [[ -n "$MEDIAAUTO_NAS_PASSWORD" ]] || fail "NAS SSH 密码不能为空"
-    export MEDIAAUTO_NAS_PASSWORD
-    ASKPASS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mediaauto-askpass.XXXXXX")"
-    printf '#!/bin/sh\nprintf "%%s\\n" "$MEDIAAUTO_NAS_PASSWORD"\n' > "$ASKPASS_DIR/askpass.sh"
+    [[ -n "$AUTOMEDIA_NAS_PASSWORD" ]] || fail "NAS SSH 密码不能为空"
+    export AUTOMEDIA_NAS_PASSWORD
+    ASKPASS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/automedia-askpass.XXXXXX")"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$AUTOMEDIA_NAS_PASSWORD"\n' > "$ASKPASS_DIR/askpass.sh"
     chmod 700 "$ASKPASS_DIR/askpass.sh"
     export DISPLAY=:0 SSH_ASKPASS="$ASKPASS_DIR/askpass.sh" SSH_ASKPASS_REQUIRE=force
     trap 'rm -rf "${ASKPASS_DIR:-}"' EXIT
@@ -56,9 +56,9 @@ else
 fi
 remote() { ssh "${SSH_OPTS[@]}" "$NAS_USER@$NAS_HOST" "$@"; }
 STAMP="$(date +%Y%m%d-%H%M%S)-$$"
-BACKUP="$NAS_BACKUP_ROOT/mediaauto-$STAMP"
+BACKUP="$NAS_BACKUP_ROOT/automedia-$STAMP"
 STAGING="$NAS_ROOT-staging-$STAMP"
-STAGING_IMAGE="mediaauto-staging:$STAMP"
+STAGING_IMAGE="automedia-staging:$STAMP"
 vars="NAS_ROOT=$(quote "$NAS_ROOT") NAS_MEDIA_ROOT=$(quote "$NAS_MEDIA_ROOT") STAGING=$(quote "$STAGING") BACKUP=$(quote "$BACKUP") STAGING_IMAGE=$(quote "$STAGING_IMAGE") RECOVERY_IMAGE=$(quote "$NAS_RECOVERY_IMAGE")"
 
 say "检查 NAS 运行目录"
@@ -68,7 +68,7 @@ test -d "$NAS_ROOT/data"
 test -d "$NAS_MEDIA_ROOT"
 test -f "$NAS_ROOT/docker-compose.yml"
 test -f "$NAS_ROOT/.env"
-grep -q '^MEDIAAUTO_ADMIN_PASSWORD=' "$NAS_ROOT/.env"
+grep -q '^AUTOMEDIA_ADMIN_PASSWORD=' "$NAS_ROOT/.env"
 command -v docker >/dev/null
 command -v python3 >/dev/null
 docker compose version >/dev/null
@@ -107,8 +107,8 @@ python3 "$STAGING/tools/nas_compose_guard.py" --root "$NAS_ROOT" --staging "$STA
 if ! docker build --pull=false -t "$STAGING_IMAGE" "$STAGING" > "$STAGING/build.log" 2>&1; then
     cmp "$NAS_ROOT/requirements.txt" "$STAGING/requirements.txt"
     cmp "$NAS_ROOT/Dockerfile" "$STAGING/Dockerfile"
-    base=$(docker inspect --format '{{.Image}}' mediaauto)
-    base_tag="mediaauto-build-base:${STAGING_IMAGE#*:}"
+    base=$(docker inspect --format '{{.Image}}' automedia)
+    base_tag="automedia-build-base:${STAGING_IMAGE#*:}"
     docker image tag "$base" "$base_tag"
     python3 "$STAGING/tools/nas_runtime_build.py" --base-image "$base_tag" --output "$STAGING/Dockerfile.offline"
     docker build --network none --pull=false -f "$STAGING/Dockerfile.offline" -t "$STAGING_IMAGE" "$STAGING" >> "$STAGING/build.log" 2>&1

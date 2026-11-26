@@ -28,7 +28,7 @@ class Docker:
         self.foreign = False
 
     def inspect(self, name):
-        if name == 'mediaauto-drivemby-agent':
+        if name == 'automedia-drivemby-agent':
             row = self.current.copy()
             if self.changed and self.calls:
                 row['Id'] = 'replacement'

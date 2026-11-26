@@ -14,9 +14,9 @@ export default defineConfig({
     { name: "desktop", testIgnore: "mobile-layout.spec.ts", use: { ...devices["Desktop Chrome"], browserName: "chromium", viewport: { width: 1440, height: 900 } } },
     { name: "tablet", testIgnore: "mobile-layout.spec.ts", use: { ...devices["Desktop Chrome"], browserName: "chromium", viewport: { width: 1024, height: 768 } } },
     { name: "mobile", testIgnore: "mobile-layout.spec.ts", use: { ...devices["iPhone 13"], browserName: "chromium", viewport: { width: 390, height: 844 } } },
-    { name: "webkit-mobile", testIgnore: "mobile-layout.spec.ts", use: { ...devices["iPhone 13"], browserName: "webkit", launchOptions: { executablePath: process.env.MEDIAAUTO_WEBKIT_EXECUTABLE } } },
+    { name: "webkit-mobile", testIgnore: "mobile-layout.spec.ts", use: { ...devices["iPhone 13"], browserName: "webkit", launchOptions: { executablePath: process.env.AUTOMEDIA_WEBKIT_EXECUTABLE } } },
     { name: "layout-chromium", testMatch: "mobile-layout.spec.ts", use: { browserName: "chromium" } },
-    { name: "layout-webkit", testMatch: "mobile-layout.spec.ts", use: { browserName: "webkit", launchOptions: { executablePath: process.env.MEDIAAUTO_WEBKIT_EXECUTABLE } } },
+    { name: "layout-webkit", testMatch: "mobile-layout.spec.ts", use: { browserName: "webkit", launchOptions: { executablePath: process.env.AUTOMEDIA_WEBKIT_EXECUTABLE } } },
   ],
   // 跑构建产物，不跑 dev server。dev server 每来一个请求就现编一次，多个 worker
   // 一起打它，编译本身成了瓶颈；preview 只是把 dist 里的静态文件发出去，几乎不

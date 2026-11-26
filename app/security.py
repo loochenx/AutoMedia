@@ -15,7 +15,7 @@ from fastapi import HTTPException, Request, Response, status
 from app.config import AppPaths, env_setting
 
 
-SESSION_COOKIE = "mediaauto_session"
+SESSION_COOKIE = "automedia_session"
 SESSION_TTL_SECONDS = 24 * 60 * 60
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 AUTHORIZATION_PATTERN = re.compile(
@@ -95,10 +95,10 @@ class SecurityManager:
 
     def validate_configuration(self) -> None:
         if not self.username or self.username in {".", ".."} or any(c in self.username for c in "/?#\\") or not self.username.isprintable():
-            raise RuntimeError("MEDIAAUTO_ADMIN_USERNAME must be a non-empty username usable in a URL path")
+            raise RuntimeError("AUTOMEDIA_ADMIN_USERNAME must be a non-empty username usable in a URL path")
         if len(self.admin_password) < 12:
             raise RuntimeError(
-                "MEDIAAUTO_ADMIN_PASSWORD is required and must contain at least 12 characters"
+                "AUTOMEDIA_ADMIN_PASSWORD is required and must contain at least 12 characters"
             )
         self._ensure_session_key()
 

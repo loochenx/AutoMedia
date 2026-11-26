@@ -65,7 +65,7 @@ class SystemUpdates:
                     status.releaseChannel = policy.releaseChannel
             status.components = [component for component in status.components if component.id in MANAGED_UPDATE_SERVICES]
             for component in status.components:
-                if component.id == "mediaauto":
+                if component.id == "automedia":
                     # Upgrade the display name even when the controller still writes the old name.
                     component.name = "AutoMedia"
                     if envelope.protocol == 1:

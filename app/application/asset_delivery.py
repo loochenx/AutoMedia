@@ -757,7 +757,7 @@ class AssetDelivery:
                 ),
             )
             asset_id = asset_row["id"] if asset_row else str(
-                uuid5(NAMESPACE_URL, f"mediaauto:asset:{intent.root_id}:{intent.relative_path}")
+                uuid5(NAMESPACE_URL, f"automedia:asset:{intent.root_id}:{intent.relative_path}")
             )
             if asset_row is None:
                 self.conn.execute(
@@ -778,7 +778,7 @@ class AssetDelivery:
             fingerprint = hashlib.sha256(
                 json.dumps(fingerprint_fields, sort_keys=True).encode(),
             ).hexdigest()
-            version_id = str(uuid5(NAMESPACE_URL, f"mediaauto:version:{asset_id}:{fingerprint}"))
+            version_id = str(uuid5(NAMESPACE_URL, f"automedia:version:{asset_id}:{fingerprint}"))
             self.conn.execute(
                 """INSERT OR IGNORE INTO asset_version
                    (id,asset_id,fingerprint,observation_json,scan_id,created_at)
@@ -799,7 +799,7 @@ class AssetDelivery:
 
             receipt_rows = []
             for claim, task in zip(claims, tasks, strict=True):
-                receipt_id = str(uuid5(NAMESPACE_URL, f"mediaauto:receipt:{intent.id}:{task['id']}"))
+                receipt_id = str(uuid5(NAMESPACE_URL, f"automedia:receipt:{intent.id}:{task['id']}"))
                 self.conn.execute(
                     """INSERT INTO asset_delivery_receipt
                        (id,intent_id,task_id,transfer_job_id,asset_id,asset_version_id,
@@ -847,7 +847,7 @@ class AssetDelivery:
                 receipt_rows.append(receipt_id)
 
             source_receipt = receipt_rows[0]
-            size_intent_id = str(uuid5(NAMESPACE_URL, f"mediaauto:size:{version_id}"))
+            size_intent_id = str(uuid5(NAMESPACE_URL, f"automedia:size:{version_id}"))
             self.conn.execute(
                 """INSERT OR IGNORE INTO video_size_collection_intent
                    (id,root_id,asset_version_id,source_receipt_id,path,strm_sha256,
@@ -855,7 +855,7 @@ class AssetDelivery:
                 (size_intent_id, intent.root_id, version_id, source_receipt,
                  intent.relative_path, intent.expected_sha256, stamp, stamp),
             )
-            observation_id = str(uuid5(NAMESPACE_URL, f"mediaauto:presentation:{version_id}"))
+            observation_id = str(uuid5(NAMESPACE_URL, f"automedia:presentation:{version_id}"))
             self.conn.execute(
                 """INSERT OR IGNORE INTO presentation_observation
                    (id,root_id,asset_version_id,source_receipt_id,state,created_at,updated_at)

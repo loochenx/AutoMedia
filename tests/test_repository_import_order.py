@@ -14,7 +14,7 @@ assert SubscriptionRepo is repositories.SubscriptionRepo
 assert not Database._connection
 '''
     result = subprocess.run([sys.executable, '-c', script], cwd=Path(__file__).resolve().parents[1],
-                            env={**os.environ, 'MEDIAAUTO_DATA_DIR': str(tmp_path / 'untouched')},
+                            env={**os.environ, 'AUTOMEDIA_DATA_DIR': str(tmp_path / 'untouched')},
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert not (tmp_path / 'untouched').exists()

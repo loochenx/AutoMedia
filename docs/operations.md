@@ -1,8 +1,8 @@
 # 运行与配置
 
-管理端和播放器登录使用同一组部署变量。用户名由 `MEDIAAUTO_ADMIN_USERNAME` 设置，默认 `automedia`，密码沿用 `MEDIAAUTO_ADMIN_PASSWORD`。升级后在两个客户端重新登录。需要沿用旧播放器用户名的部署，可在重新创建容器前将该用户名写入环境配置。
+管理端和播放器登录使用同一组部署变量。用户名由 `AUTOMEDIA_ADMIN_USERNAME` 设置，默认 `automedia`，密码沿用 `AUTOMEDIA_ADMIN_PASSWORD`。升级后在两个客户端重新登录。需要沿用旧播放器用户名的部署，可在重新创建容器前将该用户名写入环境配置。
 
-在其他 NAS 上部署时，在 `.env` 中设置 `MEDIAAUTO_INSTALL_ROOT`、`MEDIAAUTO_UPDATE_ROOT`、`MEDIAAUTO_MEDIA_ROOT`、`MEDIAAUTO_HOST_IP` 和 `MEDIAAUTO_BRIDGE_IP`，同时核对签名密钥、证据目录和外部数据卷的实际位置。局域网与 Docker 网桥使用两个不同的私有 IPv4 地址。
+在其他 NAS 上部署时，在 `.env` 中设置 `AUTOMEDIA_INSTALL_ROOT`、`AUTOMEDIA_UPDATE_ROOT`、`AUTOMEDIA_MEDIA_ROOT`、`AUTOMEDIA_HOST_IP` 和 `AUTOMEDIA_BRIDGE_IP`，同时核对签名密钥、证据目录和外部数据卷的实际位置。局域网与 Docker 网桥使用两个不同的私有 IPv4 地址。
 
 
 播放器使用原生媒体库接口时，参见 [单媒体版本与内外网线路](player-lines.md)。
@@ -63,9 +63,9 @@ STRM/NFO 维护使用持久化修改意图。资产页的“本地修改待核�
 
 ## 统一运行项目
 
-`mediaauto` Compose 项目包含四个业务服务及一个专用更新控制器，沿用 Docker 默认 `bridge`。配置见根目录 `docker-compose.yml` 和与其保持一致的 `deploy/mediaauto-runtime.compose.yml`，镜像和私有路径输入见 `deploy/runtime.env.example`。
+`automedia` Compose 项目包含四个业务服务及一个专用更新控制器，沿用 Docker 默认 `bridge`。配置见根目录 `docker-compose.yml` 和与其保持一致的 `deploy/automedia-runtime.compose.yml`，镜像和私有路径输入见 `deploy/runtime.env.example`。
 
-AutoMedia 的 GitHub 仓库为 `loochenx/AutoMedia`，私有镜像仓库为 `ghcr.io/loochenx/automedia`。已有 NAS 的 Compose 项目、容器名、挂载路径及 `MEDIAAUTO_*` 变量属于本机运行配置。首次切换镜像仓库见[系统更新](system-updates.md#首次切换镜像仓库)。
+AutoMedia 的 GitHub 仓库为 `loochenx/AutoMedia`，私有镜像仓库为 `ghcr.io/loochenx/automedia`。NAS 部署使用 `automedia` Compose 项目名与 `AUTOMEDIA_*` 环境变量。已有安装切换前须核对挂载路径、数据库和外部卷，详见[首次部署统一命名的套件](system-updates.md#首次部署统一命名的套件)。
 
 | 服务 | 监听与入口 | 数据边界 |
 | --- | --- | --- |
@@ -81,7 +81,7 @@ AutoMedia 的 GitHub 仓库为 `loochenx/AutoMedia`，私有镜像仓库为 `ghc
 
 Agent 的外网地址为 `https://drivemby.fn.250410.xyz`，局域网地址为 `http://192.168.0.4:8097`。Knock 映射目标保持 `http://172.17.0.1:8097/`，转入 AutoMedia 原生播放监听；宿主机 `127.0.0.1:8097` 未发布。
 
-AutoMedia 使用 `MEDIAAUTO_AGENT_PUBLIC_HOST`、`MEDIAAUTO_AGENT_LAN_AUTHORITY` 校验入口 Host，使用固定 `MEDIAAUTO_AGENT_UPSTREAM_URL=http://172.17.0.1:18097` 访问 Agent。域名变更必须同时审查 Agent 外网地址、入口允许的主机名与 Knock 映射，按独立配置迁移执行。
+AutoMedia 使用 `AUTOMEDIA_AGENT_PUBLIC_HOST`、`AUTOMEDIA_AGENT_LAN_AUTHORITY` 校验入口 Host，使用固定 `AUTOMEDIA_AGENT_UPSTREAM_URL=http://172.17.0.1:18097` 访问 Agent。域名变更必须同时审查 Agent 外网地址、入口允许的主机名与 Knock 映射，按独立配置迁移执行。
 
 中继启动脚本只在共享的 Agent 网络命名空间安装精确的 `192.168.0.4:8097 → 172.17.0.1:8097` 回连规则，随后撤销 `NET_ADMIN`、`SETPCAP`，只保留 `DAC_OVERRIDE`（cap2）用于读取 fnOS 媒体 ACL。媒体仍为只读挂载，`NoNewPrivs=1`；不修改飞牛宿主防火墙、路由或 sysctl。Agent namespace 重建时必须同时重建共享该空间的中继。
 

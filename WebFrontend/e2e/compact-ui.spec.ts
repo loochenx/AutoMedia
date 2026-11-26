@@ -81,7 +81,7 @@ const candidate = {
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem(
-      "mediaauto.activeJobs.v1",
+      "automedia.activeJobs.v1",
       JSON.stringify([{ id: "job:job-1", addedAt: Date.now() }]),
     );
   });

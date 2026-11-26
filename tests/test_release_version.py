@@ -37,7 +37,7 @@ def test_source_and_package_versions_cannot_drift():
     assert lock["version"] == lock["packages"][""]["version"] == VERSION
     workflow = (root / ".github/workflows/publish.yml").read_text()
     assert 'run_path("app/version.py")["VERSION"]' in workflow
-    assert 'MEDIAAUTO_VERSION=${{ steps.release.outputs.version }}' in workflow
+    assert 'AUTOMEDIA_VERSION=${{ steps.release.outputs.version }}' in workflow
     assert 'if [ "$actual" != "$VERSION" ]; then' in workflow
     assert 'if [ "$actual" != "$REVISION" ]; then' in workflow
     assert '--tag "$IMAGE:$VERSION" "$IMAGE:sha-$REVISION"' in workflow

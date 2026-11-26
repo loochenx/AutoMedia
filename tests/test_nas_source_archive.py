@@ -93,7 +93,7 @@ def test_deploy_archive_does_not_synthesize_appledouble_from_extended_attributes
     if xattr is None:
         pytest.skip("macOS xattr command is unavailable")
     result = subprocess.run(
-        [xattr, "-w", "com.mediaauto.archive-fixture", "extended metadata", str(source)],
+        [xattr, "-w", "com.automedia.archive-fixture", "extended metadata", str(source)],
         capture_output=True,
     )
     if result.returncode:

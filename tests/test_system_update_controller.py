@@ -42,7 +42,7 @@ class FakeDocker:
         normal = {'Id': image(6), 'Config': {'Env': [], 'Labels': {'org.opencontainers.image.revision': self.revision}}}
         self.images[image(6)] = normal
         self.images[image(7)] = {
-            'Id': image(7), 'Config': {'Env': ['MEDIAAUTO_DISABLE_WORKER=true', 'MEDIAAUTO_ASSET_DELIVERY_HOLD=true', 'MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD=true'],
+            'Id': image(7), 'Config': {'Env': ['AUTOMEDIA_DISABLE_WORKER=true', 'AUTOMEDIA_ASSET_DELIVERY_HOLD=true', 'AUTOMEDIA_PLAYER_SUBSCRIPTIONS_HOLD=true'],
                                     'Labels': {'org.opencontainers.image.revision': self.revision}}}
         self.images[image(5)] = self.images[module.PANSOU_IMAGE]
 
@@ -134,7 +134,7 @@ def test_automatic_selection_keeps_the_suite_atomic_and_agent_excluded(prepared,
     owner.status.components = automation_components(module)
     # A single changed component still selects the complete suite.
     for component in owner.status.components:
-        if component.id in module.SUITE and component.id != 'mediaauto':component.updateAvailable = False
+        if component.id in module.SUITE and component.id != 'automedia':component.updateAvailable = False
     assert owner.automatic_services() == ([*module.SUITE] if suite else []) + (['pansou'] if pansou else [])
 
 
@@ -175,9 +175,9 @@ def test_daily_suite_automation_reuses_the_existing_update_executor(prepared, mo
 def test_legacy_verified_cleanup_retains_current_compatible_runtime(prepared):
     owner, docker, _ = prepared
     identifier = uuid4()
-    owner.status.run = UpdateRun(id=identifier, services=['mediaauto'], phase='cleaning', startedAt=datetime.now(timezone.utc))
+    owner.status.run = UpdateRun(id=identifier, services=['automedia'], phase='cleaning', startedAt=datetime.now(timezone.utc))
     batch = owner.private/str(identifier);batch.mkdir()
-    owner.state['transaction'] = {'kind':'mediaauto','verified':True,'previous':image(1),'hold':image(7)}
+    owner.state['transaction'] = {'kind':'automedia','verified':True,'previous':image(1),'hold':image(7)}
     owner.cleanup(batch, [image(1),image(7)])
     assert not batch.exists()
     assert ('image','rm',image(1)) in docker.calls
@@ -197,7 +197,7 @@ def test_manual_pansou_update_is_pinned_healthy_and_cleans_only_recorded_images(
     assert state.run.phase == 'succeeded' and state.available
     assert next(item for item in state.components if item.id == 'pansou').automatic
     assert all(not item.canUpdate for item in state.components if item.id.startswith('drivemby'))
-    assert next(item for item in state.components if item.id == 'mediaauto').automatic is False
+    assert next(item for item in state.components if item.id == 'automedia').automatic is False
 
 
 def test_pansou_failure_recovers_old_image_without_rewinding_data(prepared):
@@ -337,7 +337,7 @@ def test_missing_private_registry_permission_keeps_public_updates_available(prep
     assert attempted == [True]
     assert owner.status.run.phase == 'succeeded'
     assert next(item for item in owner.status.components if item.id == 'pansou').canUpdate
-    unavailable = next(item for item in owner.status.components if item.id == 'mediaauto')
+    unavailable = next(item for item in owner.status.components if item.id == 'automedia')
     assert not unavailable.canUpdate and unavailable.reason
     reason = owner.catalog_error
     owner.refresh(pull=False)
@@ -348,7 +348,7 @@ def test_missing_private_registry_permission_keeps_public_updates_available(prep
 
 
 @pytest.mark.parametrize('failure', [False, True, 'busy', 'switch_busy', 'switch_busy_forever', 'switch_started_busy'])
-def test_mediaauto_upgrade_reuses_release_checks_and_preserves_live_deployment(prepared, tmp_path, monkeypatch, failure):
+def test_automedia_upgrade_reuses_release_checks_and_preserves_live_deployment(prepared, tmp_path, monkeypatch, failure):
     owner, docker, module = prepared
     from release_bundle import pack
     source = tmp_path / 'source'
@@ -363,7 +363,7 @@ def test_mediaauto_upgrade_reuses_release_checks_and_preserves_live_deployment(p
     events = []
     original = docker.call
     def call(*args, **kwargs):
-        if args[0] == 'cp' and str(args[1]).endswith(':/opt/mediaauto/release.tar.gz'):
+        if args[0] == 'cp' and str(args[1]).endswith(':/opt/automedia/release.tar.gz'):
             Path(args[2]).write_bytes(payload.read_bytes())
         return original(*args, **kwargs)
     monkeypatch.setattr(docker, 'call', call)
@@ -399,7 +399,7 @@ def test_mediaauto_upgrade_reuses_release_checks_and_preserves_live_deployment(p
                 raise module.ReleaseBusy('cutover has already begun')
             if failure == 'switch_busy_forever' or (failure == 'switch_busy' and events.count('switch') == 1):
                 raise module.ReleaseBusy('scheduler queued before cutover')
-            docker.containers['mediaauto']['Image'] = image(6)
+            docker.containers['automedia']['Image'] = image(6)
         def recover(self):
             events.append('recover-current-data')
 
@@ -407,12 +407,12 @@ def test_mediaauto_upgrade_reuses_release_checks_and_preserves_live_deployment(p
     monkeypatch.setattr(module, 'Release', Release)
     # The component primitive is reused inside the suite, whose delegation is
     # exercised separately. Verify its migration/data semantics directly here.
-    accepted = request('update', ['mediaauto'])
-    owner.status.run = UpdateRun(id=accepted.id, services=['mediaauto'], phase='validating', startedAt=accepted.createdAt)
+    accepted = request('update', ['automedia'])
+    owner.status.run = UpdateRun(id=accepted.id, services=['automedia'], phase='validating', startedAt=accepted.createdAt)
     batch = owner.private / str(accepted.id)
     batch.mkdir()
     try:
-        owner.update_mediaauto(batch, pinned={"normal": image(6), "hold": image(7)})
+        owner.update_automedia(batch, pinned={"normal": image(6), "hold": image(7)})
         owner.finish(True, 'done')
     except RuntimeError:
         owner.finish(False, 'failed')
@@ -447,13 +447,13 @@ def test_external_owner_does_not_import_http_runtime_or_credentials():
 
 def test_verified_but_unswitched_batch_does_not_attempt_needless_recovery(prepared, monkeypatch):
     owner, _, module = prepared
-    update = request('update', ['mediaauto'])
-    owner.status.run = UpdateRun(id=update.id, services=['mediaauto'], phase='updating', startedAt=update.createdAt)
+    update = request('update', ['automedia'])
+    owner.status.run = UpdateRun(id=update.id, services=['automedia'], phase='updating', startedAt=update.createdAt)
     batch = owner.private / str(update.id)
     (batch / 'backup').mkdir(parents=True)
     state_path = batch / 'backup/state.json'
     state_path.write_text(json.dumps({'backup_started': True, 'verified': True, 'switch_started': False}))
-    owner.save_transaction({'kind': 'mediaauto', 'verified': False})
+    owner.save_transaction({'kind': 'automedia', 'verified': False})
     class Release:
         def __init__(self, backup):
             self.state_path = backup / 'state.json'
@@ -473,7 +473,7 @@ def official_agent(prepared, monkeypatch):
     docker.images[AGENT_IMAGE] = docker.images[image(8)] = candidate
     docker.containers[module.AGENT_NAME]['Config']['Entrypoint'] = ['/usr/local/bin/drivemby-agent']
     docker.containers[module.AGENT_NAME]['HostConfig'] = {'CapAdd': ['DAC_OVERRIDE'], 'NetworkMode': 'bridge'}
-    docker.containers[module.RELAY_NAME]['Config']['Entrypoint'] = ['/usr/local/sbin/mediaauto-relay-init.sh']
+    docker.containers[module.RELAY_NAME]['Config']['Entrypoint'] = ['/usr/local/sbin/automedia-relay-init.sh']
     actions = []
 
     class Group:

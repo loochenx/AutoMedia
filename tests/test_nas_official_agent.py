@@ -15,7 +15,7 @@ def migration(monkeypatch):
 
 def config_pair(module):
     live = {'services': {name: {'image': 'old-' + name, 'network_mode': 'bridge'}
-                        for name in ('mediaauto', 'drivemby-agent', 'drivemby-size-relay', 'pansou', 'update-controller')}}
+                        for name in ('automedia', 'drivemby-agent', 'drivemby-size-relay', 'pansou', 'update-controller')}}
     live['services']['drivemby-agent']['cap_add'] = ['NET_ADMIN', 'SETPCAP', 'DAC_OVERRIDE']
     live['services']['drivemby-size-relay']['cap_add'] = ['DAC_OVERRIDE']
     candidate = copy.deepcopy(live)
@@ -36,7 +36,7 @@ def test_migration_allows_only_official_agent_and_relay_initializer(migration):
 @pytest.mark.parametrize('change', ['media', 'network', 'caps', 'extra_service', 'port'])
 def test_migration_rejects_unrelated_changes(migration, change):
     live, candidate = config_pair(migration)
-    if change == 'media': candidate['services']['mediaauto']['volumes'] = [{'source': '/wrong', 'target': '/media'}]
+    if change == 'media': candidate['services']['automedia']['volumes'] = [{'source': '/wrong', 'target': '/media'}]
     elif change == 'network': candidate['services']['drivemby-agent']['network_mode'] = 'host'
     elif change == 'caps': candidate['services']['drivemby-agent']['cap_add'].append('NET_ADMIN')
     elif change == 'extra_service': candidate['services']['unused'] = {'image': 'other'}

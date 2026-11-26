@@ -245,7 +245,7 @@ def assert_new_delivery(source: sqlite3.Connection, *, signing_key_path: Path,
 
 
 def main():
-    if os.environ.get("MEDIAAUTO_DISABLE_WORKER") != "true":
+    if os.environ.get("AUTOMEDIA_DISABLE_WORKER") != "true":
         raise RuntimeError("隔离验收必须停用 worker")
     hold = sys.argv[1] == "hold"
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}),
@@ -277,13 +277,13 @@ def main():
     probe = urllib.request.Request("http://127.0.0.1:8098/readyz")
     with client.open(probe, timeout=5) as response:
         assert json.load(response)["ready"]
-    username = os.environ.get("MEDIAAUTO_ADMIN_USERNAME", "automedia").strip()
-    credentials = {"username": username, "password": os.environ["MEDIAAUTO_ADMIN_PASSWORD"]}
+    username = os.environ.get("AUTOMEDIA_ADMIN_USERNAME", "automedia").strip()
+    credentials = {"username": username, "password": os.environ["AUTOMEDIA_ADMIN_PASSWORD"]}
     login = request("/api/v1/auth/login", credentials)
     for path in ("/api/v1/resources?limit=1", "/api/v1/jobs/summary",
                  "/api/v1/assets/overview"):
         request(path)
-    original = Path("/release/data/mediaauto.sqlite")
+    original = Path("/release/data/automedia.sqlite")
     with closing(sqlite3.connect(original.as_uri() + "?mode=ro", uri=True)) as baseline:
         baseline.row_factory = sqlite3.Row
         library = assert_library_api(client, baseline, AppConfig.load())
@@ -301,7 +301,7 @@ def main():
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
         if hold:
-            assert os.environ.get("MEDIAAUTO_PLAYER_SUBSCRIPTIONS_HOLD", "").lower() in {"1", "true", "yes"}
+            assert os.environ.get("AUTOMEDIA_PLAYER_SUBSCRIPTIONS_HOLD", "").lower() in {"1", "true", "yes"}
             try:
                 request("/api/v1/login/access-token", {})
             except urllib.error.HTTPError as exc:

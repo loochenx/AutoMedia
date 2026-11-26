@@ -39,7 +39,7 @@ def authenticated_client(monkeypatch):
     from pathlib import Path
     from current_pipeline import configure_delivery
     engine = main.services.pipeline
-    engine.config.localMediaRoot = str(Path(tempfile.mkdtemp(prefix="mediaauto-architecture-")).resolve() / "media")
+    engine.config.localMediaRoot = str(Path(tempfile.mkdtemp(prefix="automedia-architecture-")).resolve() / "media")
     engine.config.tempDir = "/incoming"
     engine.config.targetDir = "/Media"
     engine.config.redirectBaseURL = "https://media.example.test"
@@ -404,7 +404,7 @@ def test_runtime_request_views_never_start_extra_workers_or_schedulers(monkeypat
     assert runtime.api_pipeline.job_center.enqueue_share_scan.__self__ is runtime.api_jobs
     assert runtime.api_pipeline.job_center.enqueue_season_alias_probe.__self__ is runtime.api_jobs
     assert RuntimeScheduler.INTERVAL_SECONDS == 30
-    monkeypatch.setenv("MEDIAAUTO_DISABLE_WORKER", "false")
+    monkeypatch.setenv("AUTOMEDIA_DISABLE_WORKER", "false")
     monkeypatch.setattr(runtime.telegram_source, "restore", AsyncMock())
     started = []
     for label, owner in (

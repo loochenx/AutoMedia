@@ -20,7 +20,7 @@ from app.services.season_alias import AliasCandidate, SeasonAliasStore
 @pytest.fixture
 def matcher(tmp_path, monkeypatch):
     monkeypatch.setattr(AppPaths, "ROOT", tmp_path)
-    monkeypatch.setattr(AppPaths, "DB", tmp_path / "mediaauto.sqlite")
+    monkeypatch.setattr(AppPaths, "DB", tmp_path / "automedia.sqlite")
     Database.initialize()
     conn = Database.connect()
     subscriptions = SubscriptionRepo(conn)

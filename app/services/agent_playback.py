@@ -48,7 +48,7 @@ _UI_METHODS = {
     "/ui/api/update": frozenset({"POST"}),
     "/ui/api/sources/test": frozenset({"POST"}),
 }
-_HEALTH_PATHS = frozenset({"/healthz", "/readyz", "/__mediaauto_agent_healthz"})
+_HEALTH_PATHS = frozenset({"/healthz", "/readyz", "/__automedia_agent_healthz"})
 _METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"]
 
 

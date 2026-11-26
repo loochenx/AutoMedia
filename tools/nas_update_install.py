@@ -18,10 +18,10 @@ import subprocess
 import time
 from uuid import uuid4
 
-INSTALL_ROOT = Path(os.environ.get('MEDIAAUTO_INSTALL_ROOT', '/vol1/1000/Docker/mediaauto'))
-WORK = Path(os.environ.get('MEDIAAUTO_UPDATE_ROOT', '/vol1/1000/Docker/mediaauto-updates'))
+INSTALL_ROOT = Path(os.environ.get('AUTOMEDIA_INSTALL_ROOT', '/vol1/1000/Docker/automedia'))
+WORK = Path(os.environ.get('AUTOMEDIA_UPDATE_ROOT', '/vol1/1000/Docker/automedia-updates'))
 PANSOU = 'ghcr.io/fish2018/pansou-web:latest'
-SERVICES = {'mediaauto', 'drivemby-agent', 'drivemby-size-relay', 'pansou'}
+SERVICES = {'automedia', 'drivemby-agent', 'drivemby-size-relay', 'pansou'}
 
 
 def normalized(config):
@@ -42,11 +42,11 @@ def validate_change(live, candidate, *, root: Path | None = None, work: Path | N
     expected = copy.deepcopy(live)
     expected['services']['pansou']['image'] = PANSOU
     expected['services']['pansou']['pull_policy'] = 'always'
-    mounts = [mount for mount in candidate['services']['mediaauto']['volumes']
-              if mount['target'] in {'/run/mediaauto-updates/status', '/run/mediaauto-updates/requests'}]
+    mounts = [mount for mount in candidate['services']['automedia']['volumes']
+              if mount['target'] in {'/run/automedia-updates/status', '/run/automedia-updates/requests'}]
     required = {
-        '/run/mediaauto-updates/status': ('status', True),
-        '/run/mediaauto-updates/requests': ('requests', False),
+        '/run/automedia-updates/status': ('status', True),
+        '/run/automedia-updates/requests': ('requests', False),
     }
     if len(mounts) != 2:
         raise RuntimeError('Update communication mounts are incomplete')
@@ -55,9 +55,9 @@ def validate_change(live, candidate, *, root: Path | None = None, work: Path | N
         if (mount.get('type') != 'bind' or mount.get('source') != str(update_root / 'channel' / name)
                 or bool(mount.get('read_only')) != readonly or mount.get('bind', {}).get('create_host_path', False) is not False):
             raise RuntimeError('Update communication permissions differ')
-    expected['services']['mediaauto']['volumes'].extend(mounts)
+    expected['services']['automedia']['volumes'].extend(mounts)
     controller = candidate['services']['update-controller']
-    if (controller.get('container_name') != 'mediaauto-update-controller'
+    if (controller.get('container_name') != 'automedia-update-controller'
             or controller.get('user') != '1000:1001' or controller.get('network_mode') != 'bridge'
             or not controller.get('read_only') or controller.get('privileged')
             or set(controller.get('cap_drop', [])) != {'ALL'} or controller.get('cap_add')
@@ -114,12 +114,12 @@ class Installation:
                                   stderr=log).stdout
 
     def render(self, template, env):
-        return json.loads(self.command('docker', 'compose', '--project-name', 'mediaauto',
+        return json.loads(self.command('docker', 'compose', '--project-name', 'automedia',
             '--project-directory', self.root, '--env-file', env, '-f', template,
             'config', '--format', 'json', capture=True))
 
     def compose(self, *args):
-        self.command('docker', 'compose', '--project-name', 'mediaauto', '--project-directory', self.root,
+        self.command('docker', 'compose', '--project-name', 'automedia', '--project-directory', self.root,
                      '--env-file', self.root / '.env', '-f', self.root / 'docker-compose.yml', *args)
 
     def healthy(self, name):
@@ -145,12 +145,12 @@ class Installation:
         with self.exclusive():
             raw = {name: (self.root / name).read_bytes() for name in ('docker-compose.yml', '.env')}
             live = self.render(self.root / 'docker-compose.yml', self.root / '.env')
-            alias = live['services']['mediaauto']['image']
+            alias = live['services']['automedia']['image']
             if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/:-]*', alias):
                 raise RuntimeError('Current AutoMedia image is not an updateable alias')
             text = raw['.env'].decode()
-            text = re.sub(r'(?m)^\s*(?:export\s+)?MEDIAAUTO_IMAGE\s*=.*\n?', '', text)
-            environment = (text.rstrip() + '\nMEDIAAUTO_IMAGE=' + alias + '\n').encode()
+            text = re.sub(r'(?m)^\s*(?:export\s+)?AUTOMEDIA_IMAGE\s*=.*\n?', '', text)
+            environment = (text.rstrip() + '\nAUTOMEDIA_IMAGE=' + alias + '\n').encode()
             atomic_bytes(self.batch / 'candidate.env', environment)
             candidate = self.render(self.template, self.batch / 'candidate.env')
             validate_change(live, candidate, root=self.root, work=WORK)
@@ -163,10 +163,10 @@ class Installation:
             try:
                 atomic_bytes(self.root / '.env', environment)
                 atomic_bytes(self.root / 'docker-compose.yml', json.dumps(candidate, ensure_ascii=False).encode())
-                self.compose('up', '-d', '--no-build', '--no-deps', '--pull', 'never', 'mediaauto')
-                self.healthy('mediaauto')
+                self.compose('up', '-d', '--no-build', '--no-deps', '--pull', 'never', 'automedia')
+                self.healthy('automedia')
                 self.compose('up', '-d', '--no-build', '--no-deps', '--pull', 'never', 'update-controller')
-                self.healthy('mediaauto-update-controller')
+                self.healthy('automedia-update-controller')
                 # PanSou is first recreated by the update controller after its own
                 # cold backup and health gate, not by this topology operation.
                 atomic_bytes(self.batch / 'state.json', json.dumps({**state, 'phase': 'installed'}).encode())
@@ -177,8 +177,8 @@ class Installation:
                 finally:
                     for name, content in raw.items():
                         atomic_bytes(self.root / name, content)
-                    self.compose('up', '-d', '--no-build', '--no-deps', '--pull', 'never', 'mediaauto')
-                    self.healthy('mediaauto')
+                    self.compose('up', '-d', '--no-build', '--no-deps', '--pull', 'never', 'automedia')
+                    self.healthy('automedia')
                 raise
         return str(self.batch)
 

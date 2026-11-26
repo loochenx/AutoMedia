@@ -359,7 +359,7 @@ def test_walk_stops_at_its_budget_and_says_the_result_may_be_partial(monkeypatch
 
 def engine_for(tmp_path):
     AppPaths.ROOT = tmp_path
-    AppPaths.DB = tmp_path / "mediaauto.sqlite"
+    AppPaths.DB = tmp_path / "automedia.sqlite"
     AppPaths.CONFIG = tmp_path / "config.json"
     AppPaths.SECRETS = tmp_path / "secrets.json"
     AppPaths.SESSION_KEY = tmp_path / ".session-key"

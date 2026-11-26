@@ -32,12 +32,12 @@ for role in sha hold relay updater; do
     exists=$(tools/registry_tag_exists.sh "$reference")
     if [[ $exists == false ]]; then
         case $role in
-            sha) args=(-f "$stage/source/Dockerfile" --build-arg "MEDIAAUTO_REVISION=$revision" --build-arg "MEDIAAUTO_VERSION=$version") ;;
+            sha) args=(-f "$stage/source/Dockerfile" --build-arg "AUTOMEDIA_REVISION=$revision" --build-arg "AUTOMEDIA_VERSION=$version") ;;
             hold) args=(-f "$stage/source/deploy/automedia-hold.Dockerfile") ;;
             relay) args=(-f "$stage/source/deploy/drivemby-size-relay.Dockerfile") ;;
             updater) args=(-f "$stage/source/deploy/update-controller.Dockerfile") ;;
         esac
-        if [[ $role != sha ]]; then args+=(--build-arg "MEDIAAUTO_RUNTIME_IMAGE=$normal_digest"); fi
+        if [[ $role != sha ]]; then args+=(--build-arg "AUTOMEDIA_RUNTIME_IMAGE=$normal_digest"); fi
         docker buildx build --platform linux/amd64 --push "${args[@]}" -t "$reference" "$stage/source"
     fi
     docker pull "$reference"
@@ -53,7 +53,7 @@ python3 tools/publish_release_set.py --beta --revision "$revision" --output "$st
 exists=$(tools/registry_tag_exists.sh "$catalog_ref")
 if [[ $exists == false ]]; then
     docker buildx build --platform linux/amd64 --push -f "$stage/source/deploy/release-catalog.Dockerfile" \
-        --build-arg "MEDIAAUTO_REVISION=$revision" -t "$catalog_ref" "$stage/catalog"
+        --build-arg "AUTOMEDIA_REVISION=$revision" -t "$catalog_ref" "$stage/catalog"
 fi
 catalog_digest=$(PYTHONPATH=tools python3 -c 'from publish_release_set import resolve; import sys; print(resolve(sys.argv[1]))' "$catalog_ref")
 docker pull "$catalog_digest"

@@ -354,7 +354,7 @@ def _configure_file_logging() -> None:
         return
     AppPaths.ensure()
     _file_log_handler = RotatingFileHandler(
-        AppPaths.LOGS / "mediaauto.jsonl",
+        AppPaths.LOGS / "automedia.jsonl",
         maxBytes=10 * 1024 * 1024,
         backupCount=5,
         encoding="utf-8",

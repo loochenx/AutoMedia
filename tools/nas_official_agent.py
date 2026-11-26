@@ -48,7 +48,7 @@ def migrate(owner: Controller, template: Path, relay_image: str) -> Path:
         owner.docker.call('pull', AGENT_IMAGE)
         candidate_id = owner.docker.image(AGENT_IMAGE)['Id']
         relay_id = owner.docker.image(relay_image)['Id']
-        if owner.docker.image(relay_id)['Config']['Entrypoint'][:1] != ['/usr/local/sbin/mediaauto-relay-init.sh']:
+        if owner.docker.image(relay_id)['Config']['Entrypoint'][:1] != ['/usr/local/sbin/automedia-relay-init.sh']:
             raise RuntimeError('relay_network_initializer_missing')
         baseline = {name: (owner.root / name).read_bytes() for name in ('.env', 'docker-compose.yml')}
         for name, content in baseline.items():
@@ -63,10 +63,10 @@ def migrate(owner: Controller, template: Path, relay_image: str) -> Path:
         environment = re.sub(r'(?m)^\s*(?:export\s+)?DRIVEMBY_(?:AGENT|SIZE_RELAY)_IMAGE\s*=.*\n?', '', environment)
         environment = environment.rstrip() + '\nDRIVEMBY_SIZE_RELAY_IMAGE=' + relay_image + '\n'
         atomic_bytes(batch / 'candidate.env', environment.encode())
-        command = ['compose', '--project-name', 'mediaauto', '--project-directory', str(owner.root),
+        command = ['compose', '--project-name', 'automedia', '--project-directory', str(owner.root),
                    '--env-file', str(batch / 'candidate.env'), '-f', str(template), 'config', '--format', 'json']
         candidate = json.loads(owner.docker.call(*command, capture=True))
-        live = json.loads(owner.docker.call('compose', '--project-name', 'mediaauto', '--project-directory', str(owner.root),
+        live = json.loads(owner.docker.call('compose', '--project-name', 'automedia', '--project-directory', str(owner.root),
                          '--env-file', str(owner.root / '.env'), '-f', str(owner.root / 'docker-compose.yml'),
                          'config', '--format', 'json', capture=True))
         validate_change(live, candidate, relay_image)
@@ -98,8 +98,8 @@ def migrate(owner: Controller, template: Path, relay_image: str) -> Path:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root', type=Path, default=Path('/vol1/1000/Docker/mediaauto'))
-    parser.add_argument('--work', type=Path, default=Path('/vol1/1000/Docker/mediaauto-updates'))
+    parser.add_argument('--root', type=Path, default=Path('/vol1/1000/Docker/automedia'))
+    parser.add_argument('--work', type=Path, default=Path('/vol1/1000/Docker/automedia-updates'))
     parser.add_argument('--template', type=Path, required=True)
     parser.add_argument('--relay-image', required=True)
     args = parser.parse_args()
