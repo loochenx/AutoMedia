@@ -7,8 +7,7 @@
 #     ./tools/check.sh frontend    # vitest + 生产构建
 #     ./tools/check.sh compose     # docker compose 配置
 #
-# 分段的意义只在于并行，不在于「可以少跑一段」：CI 上四条线合起来仍是这一个
-# 脚本的全部，本地一条命令跑的也是同一份。段名写错要当场报错，不许静悄悄跳过。
+# 本地默认运行全部检查；CI 根据改动选择检查，发版前运行全部检查。
 
 set -euo pipefail
 
