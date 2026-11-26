@@ -407,3 +407,17 @@ for saved in ("https://search.example.com", "", None):
     AppPaths.CONFIG.write_text(json.dumps({"pansouAPIAddress": saved}))
     assert AppConfig.load().pansouAPIAddress == saved
 """], env={**os.environ, "AUTOMEDIA_DATA_DIR": str(tmp_path), "AUTOMEDIA_BRIDGE_IP": "172.19.0.1"}, check=True)
+
+
+def test_legacy_sqlite_blocks_silent_empty_database_creation(tmp_path, monkeypatch):
+    monkeypatch.setattr(AppPaths, "ROOT", tmp_path)
+    monkeypatch.setattr(AppPaths, "DB", tmp_path / "automedia.sqlite")
+    (tmp_path / "mediaauto.sqlite").write_bytes(b"legacy-sqlite-bytes")
+
+    with pytest.raises(RuntimeError, match="mediaauto.sqlite"):
+        Database.connect()
+    assert not (tmp_path / "automedia.sqlite").exists()
+
+    (tmp_path / "automedia.sqlite").touch()
+    conn = Database.connect()
+    conn.close()

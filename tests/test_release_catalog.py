@@ -141,6 +141,9 @@ def test_channel_catalogs_and_pinned_acceptance(catalog_module, monkeypatch):
     repo = 'ghcr.io/loochenx/automedia'
     assert catalog_module.catalog_source('stable') == repo + ':release-latest'
     assert catalog_module.catalog_source('beta') == repo + ':release-beta'
+    monkeypatch.setenv('AUTOMEDIA_RELEASE_CATALOG', '')
+    assert catalog_module.catalog_source('stable') == repo + ':release-latest'
+    assert catalog_module.catalog_source('beta') == repo + ':release-beta'
     pinned = repo + ':release-beta-' + 'b' * 40
     monkeypatch.setenv('AUTOMEDIA_RELEASE_CATALOG', pinned)
     assert catalog_module.catalog_source('beta') == pinned

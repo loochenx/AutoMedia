@@ -58,8 +58,13 @@ function initialDraft(group: Detail): GroupDraft {
 }
 
 function previousPreviewId(): string {
-  try { return window.localStorage.getItem("automedia.manual-temp-preview") || ""; }
-  catch { return ""; }
+  try {
+    return window.localStorage.getItem("mediaauto.manual-temp-preview")
+      || window.localStorage.getItem("automedia.manual-temp-preview")
+      || "";
+  } catch {
+    return "";
+  }
 }
 
 export function TempImportPage() {

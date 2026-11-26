@@ -72,6 +72,7 @@ class MergeReuseTests(unittest.TestCase):
 
     def test_draft_fork_and_unmerged_commit_run_checks(self):
         for target, key, value in ((self.run, "display_title", "Draft CI " + "a" * 40),
+                                   (self.run, "head_repository", None),
                                    (self.pull["head"]["repo"], "full_name", "fork/project"),
                                    (self.pull, "merge_commit_sha", "elsewhere")):
             with patch.dict(target, {key: value}):

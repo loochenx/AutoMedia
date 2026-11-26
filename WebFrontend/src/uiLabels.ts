@@ -438,7 +438,7 @@ export function updateStepLabel(value: string): string {
 }
 
 export function updateVersionLabel(value?: string | null): string {
-  const version = value?.match(/^v?((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))$/);
+  const version = value?.match(/^v?((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-beta\.[a-f0-9]{12})?)$/);
   if (value?.match(/^滚动构建 \d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/)) return value;
   if (value?.match(/^Tag (?:latest|main|master|stable|edge|nightly|dev|beta|alpha|rc|release)(?: · 构建 \d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))?$/)) return value;
   return version ? `v${version[1]}` : "未知版本";

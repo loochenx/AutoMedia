@@ -697,3 +697,52 @@ def test_unexpired_delivery_task_lease_defers_recovery(setup):
     with conn:
         conn.execute('UPDATE pipeline_task SET lease_until=NULL')
     assert [item['id'] for item in service.recoverable_intents()] == [intent.id]
+
+
+def test_commit_reuses_preexisting_asset_version_id_for_same_fingerprint(setup):
+    from uuid import NAMESPACE_URL, uuid5
+
+    conn, _db_path, _root, root_id = setup
+    service, intent, payload = prepare(setup)
+    verification = service.publish_file(
+        intent.id, payload, signing_key=KEY, drive_ids=frozenset({"drive-a"}), now=NOW,
+    )
+    asset_id = str(uuid5(NAMESPACE_URL, f"mediaauto:asset:{root_id}:{REF}"))
+    task_row = dict(conn.execute("SELECT * FROM pipeline_task WHERE id='task-1'").fetchone())
+    observation = {
+        "path": REF, "sha256": verification.sha256,
+        "size": verification.size, "mtime_ns": verification.mtime_ns,
+        "status": "verified", "ownership": "managed",
+        "identity": service._identity([task_row]),
+        "identity_source": "delivery_receipt",
+    }
+    fingerprint_fields = {k: v for k, v in observation.items() if k not in {"mtime_ns", "size"}}
+    fingerprint = hashlib.sha256(json.dumps(fingerprint_fields, sort_keys=True).encode()).hexdigest()
+    preexisting_version_id = "preexisting-legacy-version-id"
+    stamp = NOW.isoformat()
+    with conn:
+        conn.execute(
+            """INSERT INTO asset_scan
+               (id,root_id,binding_version,base_change_seq,status,started_at,lease_until,finished_at,reason,strm_count,nfo_count)
+               VALUES ('legacy-scan',?,1,0,'delivery',?,?,?,'legacy',1,0)""",
+            (root_id, stamp, stamp, stamp),
+        )
+        conn.execute(
+            """INSERT INTO media_asset
+               (id,root_id,path,state,first_seen_scan_id,last_seen_scan_id)
+               VALUES (?,?,?,'present','legacy-scan','legacy-scan')""",
+            (asset_id, root_id, REF),
+        )
+        conn.execute(
+            """INSERT INTO asset_version
+               (id,asset_id,fingerprint,observation_json,scan_id,created_at)
+               VALUES (?,?,?,?,'legacy-scan',?)""",
+            (preexisting_version_id, asset_id, fingerprint, json.dumps(observation, sort_keys=True), stamp),
+        )
+    committed = service.commit(verification, now=NOW)
+    receipt = committed["receipts"][0]
+    assert receipt["asset_id"] == asset_id
+    assert receipt["asset_version_id"] == preexisting_version_id
+    assert conn.execute(
+        "SELECT current_version_id FROM media_asset WHERE id=?", (asset_id,),
+    ).fetchone()[0] == preexisting_version_id

@@ -23,6 +23,7 @@ class Database:
     @classmethod
     def connect(cls) -> sqlite3.Connection:
         """Open one configured connection for exactly one owner."""
+        AppPaths.check_legacy_database()
         AppPaths.ensure()
         conn = sqlite3.connect(
             str(AppPaths.DB),

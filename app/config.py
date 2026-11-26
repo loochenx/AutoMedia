@@ -116,6 +116,18 @@ class AppPaths:
     BACKUP = ROOT / "backups"
 
     @classmethod
+    def check_legacy_database(cls) -> None:
+        """Refuse to silently initialize an empty database when a legacy file exists."""
+        if cls.DB.name != "automedia.sqlite" or cls.DB.exists():
+            return
+        legacy = cls.DB.with_name("mediaauto.sqlite")
+        if legacy.exists():
+            raise RuntimeError(
+                f"检测到旧数据库文件 {legacy}，但目标数据库 {cls.DB} 不存在；"
+                "请先离线备份并确认迁移后再启动，已拒绝自动创建空数据库"
+            )
+
+    @classmethod
     def ensure(cls):
         for path in [cls.ROOT, cls.LOGS, cls.CACHE, cls.STRM, cls.BACKUP]:
             path.mkdir(parents=True, exist_ok=True)

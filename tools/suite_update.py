@@ -165,6 +165,8 @@ class SuiteUpdate:
         # refresh/bootstrap already pulled this immutable set. Recheck local
         # identities without another registry round trip for every image.
         images = freeze_images(owner.docker, catalog, pull=False)
+        self.service_alias('drivemby-size-relay')
+        self.service_alias('update-controller')
         previous = {name: owner.docker.inspect(container)['Image'] for name, container in NAMES.items()}
         previous_recovery = self.previous_recovery(previous['automedia'])
         official = {}
@@ -359,15 +361,26 @@ class SuiteUpdate:
         if expected and any(hashlib.sha256((self.owner.root/name).read_bytes()).hexdigest() != digest for name,digest in expected.items()):
             raise RuntimeError('suite_deployment_changed')
 
-    def retag(self, service, image):
-        self.verify_deployment()
+    def service_alias(self, service):
         from compose_file import load, regular
         config = load(regular(self.owner.root / 'docker-compose.yml'))
-        alias = config['services'][service]['image']
+        alias = config['services'][service].get('image')
+        if isinstance(alias, str) and '$' in alias:
+            raw = self.owner.docker.call(
+                'compose', '--project-name', 'automedia', '--project-directory', str(self.owner.root),
+                '--env-file', str(self.owner.root / '.env'), '-f', str(self.owner.root / 'docker-compose.yml'),
+                'config', '--format', 'json', capture=True, max_bytes=2 * 1024 * 1024,
+            )
+            config = json.loads(raw)
+            alias = config['services'][service].get('image')
         prefix = 'automedia-relay' if service == 'drivemby-size-relay' else 'automedia-updater'
-        if not re.fullmatch(re.escape(prefix) + r':[A-Za-z0-9._-]+', alias):
+        if not isinstance(alias, str) or not re.fullmatch(re.escape(prefix) + r':[A-Za-z0-9._-]+', alias):
             raise ValueError('suite_local_alias_invalid')
-        self.owner.docker.call('tag', image, alias)
+        return alias
+
+    def retag(self, service, image):
+        self.verify_deployment()
+        self.owner.docker.call('tag', image, self.service_alias(service))
 
     def switch_relay(self, image):
         from system_update_controller import atomic_json

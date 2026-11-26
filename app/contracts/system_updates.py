@@ -1,12 +1,20 @@
 """Update API and the bounded request protocol shared with its execution owner."""
 
-from typing import Literal, get_args
+from typing import Annotated, Literal, get_args
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
-# Historical batches retain Agent IDs; only new selections use the managed set.
-UpdateServiceID = Literal["automedia", "drivemby-agent", "drivemby-size-relay", "pansou", "update-controller"]
+
+def _normalize_legacy_service_id(value: object) -> object:
+    return "automedia" if value == "mediaauto" else value
+
+
+# Historical batches retain Agent IDs and pre-rename main service IDs; only new selections use the managed set.
+UpdateServiceID = Annotated[
+    Literal["automedia", "drivemby-agent", "drivemby-size-relay", "pansou", "update-controller"],
+    BeforeValidator(_normalize_legacy_service_id),
+]
 ManagedUpdateServiceID = Literal["automedia", "drivemby-size-relay", "pansou", "update-controller"]
 MANAGED_UPDATE_SERVICES = frozenset(get_args(ManagedUpdateServiceID))
 SUITE_UPDATE_SERVICES: frozenset[ManagedUpdateServiceID] = frozenset({"automedia", "drivemby-size-relay", "update-controller"})

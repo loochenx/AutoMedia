@@ -49,7 +49,7 @@ jobs:
   backend:
     needs: changes
     if: >-
-      !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.backend != 'skip'
+      !cancelled() && needs.changes.result != 'failure' && !github.event.pull_request.draft && needs.changes.outputs.backend != 'skip'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -83,7 +83,7 @@ jobs:
   frontend:
     needs: changes
     if: >-
-      !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.frontend != 'skip'
+      !cancelled() && needs.changes.result != 'failure' && !github.event.pull_request.draft && needs.changes.outputs.frontend != 'skip'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -98,7 +98,7 @@ jobs:
   e2e:
     needs: changes
     if: >-
-      !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.e2e != 'skip'
+      !cancelled() && needs.changes.result != 'failure' && !github.event.pull_request.draft && needs.changes.outputs.e2e != 'skip'
     runs-on: ubuntu-24.04
     container:
       # Match the Playwright version in package-lock.json. The official image
@@ -141,7 +141,7 @@ jobs:
   docker:
     needs: changes
     if: >-
-      !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.docker != 'skip'
+      !cancelled() && needs.changes.result != 'failure' && !github.event.pull_request.draft && needs.changes.outputs.docker != 'skip'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7

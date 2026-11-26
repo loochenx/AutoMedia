@@ -68,12 +68,18 @@ jobs:
         run: |
           normal=$(tools/registry_tag_exists.sh "$IMAGE:sha-$REVISION")
           hold=$(tools/registry_tag_exists.sh "$IMAGE:hold-$REVISION")
-          if [ "$hold" = true ] && [ "$normal" = false ]; then
-            echo 'Paused image exists without its normal release; refusing to rebuild immutable tags.' >&2
+          relay=$(tools/registry_tag_exists.sh "$IMAGE:relay-$REVISION")
+          updater=$(tools/registry_tag_exists.sh "$IMAGE:updater-$REVISION")
+          catalog=$(tools/registry_tag_exists.sh "$IMAGE:release-$REVISION")
+          if [ "$normal" = false ] && { [ "$hold" = true ] || [ "$relay" = true ] || [ "$updater" = true ] || [ "$catalog" = true ]; }; then
+            echo 'Derived release tags or catalog exist without sha release; refusing to mix immutable tags.' >&2
             exit 1
           fi
           echo "normal=$normal" >> "$GITHUB_OUTPUT"
           echo "hold=$hold" >> "$GITHUB_OUTPUT"
+          echo "relay=$relay" >> "$GITHUB_OUTPUT"
+          echo "updater=$updater" >> "$GITHUB_OUTPUT"
+          echo "catalog=$catalog" >> "$GITHUB_OUTPUT"
       - name: Publish normal runtime
         if: steps.existing.outputs.normal != 'true'
         uses: docker/build-push-action@v6
@@ -105,46 +111,68 @@ jobs:
         env:
           IMAGE: ${{ steps.release.outputs.image }}
           REVISION: ${{ steps.release.outputs.revision }}
+          RELAY_EXISTS: ${{ steps.existing.outputs.relay }}
+          UPDATER_EXISTS: ${{ steps.existing.outputs.updater }}
         run: |
           for role in relay updater; do
-            exists=$(tools/registry_tag_exists.sh "$IMAGE:$role-$REVISION")
-            if [ "$exists" = true ]; then continue; fi
+            exists=$RELAY_EXISTS
             file=deploy/drivemby-size-relay.Dockerfile
-            if [ "$role" = updater ]; then file=deploy/update-controller.Dockerfile; fi
+            if [ "$role" = updater ]; then
+              exists=$UPDATER_EXISTS
+              file=deploy/update-controller.Dockerfile
+            fi
+            if [ "$exists" = true ]; then continue; fi
             docker buildx build --platform linux/amd64 --push \
               --build-arg "AUTOMEDIA_RUNTIME_IMAGE=$IMAGE:sha-$REVISION" \
               --cache-from "type=gha,scope=$role" --cache-to "type=gha,mode=max,scope=$role" \
               -f "$file" -t "$IMAGE:$role-$REVISION" .
           done
       - name: Verify published images and create release catalog
+        id: verify
         env:
           IMAGE: ${{ steps.release.outputs.image }}
           REVISION: ${{ steps.release.outputs.revision }}
           VERSION: ${{ steps.release.outputs.version }}
+          CATALOG_EXISTS: ${{ steps.existing.outputs.catalog }}
         run: |
           mkdir -p /tmp/automedia-release-catalog
           python3 tools/publish_release_set.py --revision "$REVISION" --output /tmp/automedia-release-catalog/release-set.json
-          for role in sha hold relay updater; do
-            docker pull "$IMAGE:$role-$REVISION"
-            actual=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE:$role-$REVISION")
-            if [ "$actual" != "$VERSION" ]; then
-              echo 'Release version label does not match the source version.' >&2
+          read -r normal_digest hold_digest relay_digest updater_digest < <(python3 -c 'import json; i=json.load(open("/tmp/automedia-release-catalog/release-set.json"))["images"]; print(i["normal"], i["hold"], i["relay"], i["updater"])')
+          for digest in "$normal_digest" "$hold_digest" "$relay_digest" "$updater_digest"; do
+            docker pull "$digest"
+            actual=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }} {{ index .Config.Labels "org.opencontainers.image.revision" }}' "$digest")
+            if [ "$actual" != "$VERSION $REVISION" ]; then
+              echo "Release labels do not match source version/revision on $digest." >&2
               exit 1
             fi
           done
           docker run --rm --network none --read-only --tmpfs /data:size=1m --tmpfs /tmp:size=8m \
-            "$IMAGE:updater-$REVISION" --self-test
+            "$updater_digest" --self-test
           docker run --rm --network none --read-only --tmpfs /data:size=1m --tmpfs /tmp:size=8m \
-            --entrypoint python "$IMAGE:relay-$REVISION" -c 'import app.services.drivemby_size_relay'
-          exists=$(tools/registry_tag_exists.sh "$IMAGE:release-$REVISION")
-          if [ "$exists" = false ]; then
+            --entrypoint python "$relay_digest" -c 'import app.services.drivemby_size_relay'
+          if [ "$CATALOG_EXISTS" = false ]; then
             docker buildx build --platform linux/amd64 --push --build-arg "AUTOMEDIA_REVISION=$REVISION" \
               -f deploy/release-catalog.Dockerfile -t "$IMAGE:release-$REVISION" /tmp/automedia-release-catalog
           fi
+          catalog_digest=$(PYTHONPATH=tools python3 -c 'from publish_release_set import resolve; import sys; print(resolve(sys.argv[1]))' "$IMAGE:release-$REVISION")
+          docker pull "$catalog_digest"
+          catalog_labels=$(docker image inspect --format '{{ index .Config.Labels "io.automedia.role" }} {{ index .Config.Labels "org.opencontainers.image.revision" }}' "$catalog_digest")
+          if [ "$catalog_labels" != "catalog $REVISION" ]; then
+            echo "Release catalog labels do not match revision on $catalog_digest." >&2
+            exit 1
+          fi
+          container=$(docker create --network none --entrypoint /not-executed "$catalog_digest")
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          docker cp "$container:/release-set.json" /tmp/automedia-release-catalog/published.json
+          cmp /tmp/automedia-release-catalog/release-set.json /tmp/automedia-release-catalog/published.json
+          docker rm "$container" >/dev/null
+          trap - EXIT
+          echo "normal_digest=$normal_digest" >> "$GITHUB_OUTPUT"
+          echo "catalog_digest=$catalog_digest" >> "$GITHUB_OUTPUT"
       - name: Test real suite handover and Docker restart on disposable runner
         run: |
           sudo --preserve-env=GITHUB_ACTIONS python3 tools/suite_integration.py --disposable-ci \
-            --catalog /tmp/automedia-release-catalog/release-set.json \
+            --catalog /tmp/automedia-release-catalog/published.json \
             --registry-config "$HOME/.docker/config.json" --output /tmp/automedia-suite-integration.json
       - name: Retain isolated acceptance results
         if: always()
@@ -158,11 +186,13 @@ jobs:
           REVISION: ${{ steps.release.outputs.revision }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.release.outputs.version }}
+          NORMAL_DIGEST: ${{ steps.verify.outputs.normal_digest }}
+          CATALOG_DIGEST: ${{ steps.verify.outputs.catalog_digest }}
         run: |
           # An older CI run finishing late must never move latest backwards.
           current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
           if [ "$current" = "$REVISION" ]; then
-            docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE:sha-$REVISION"
-            docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:sha-$REVISION"
-            docker buildx imagetools create --tag "$IMAGE:release-latest" "$IMAGE:release-$REVISION"
+            docker buildx imagetools create --tag "$IMAGE:$VERSION" "$NORMAL_DIGEST"
+            docker buildx imagetools create --tag "$IMAGE:latest" "$NORMAL_DIGEST"
+            docker buildx imagetools create --tag "$IMAGE:release-latest" "$CATALOG_DIGEST"
           fi

@@ -32,11 +32,14 @@ def normalized(config):
     return value
 
 
-def validate_change(live, candidate, *, root: Path | None = None, work: Path | None = None):
+def validate_change(live, candidate, *, root: Path | None = None, work: Path | None = None, docker_gid: str | None = None):
     from nas_compose_guard import effective_config
 
     install_root = Path(root) if root is not None else INSTALL_ROOT
     update_root = Path(work) if work is not None else WORK
+    expected_gid = (docker_gid if docker_gid is not None else (os.environ.get('AUTOMEDIA_DOCKER_GID') or '994')).strip()
+    if not expected_gid.isdigit() or expected_gid == '0':
+        raise RuntimeError('Update controller privileges differ')
     if set(live['services']) != SERVICES or set(candidate['services']) != SERVICES | {'update-controller'}:
         raise RuntimeError('Installation requires the existing four-service project')
     expected = copy.deepcopy(live)
@@ -61,7 +64,7 @@ def validate_change(live, candidate, *, root: Path | None = None, work: Path | N
             or controller.get('user') != '1000:1001' or controller.get('network_mode') != 'bridge'
             or not controller.get('read_only') or controller.get('privileged')
             or set(controller.get('cap_drop', [])) != {'ALL'} or controller.get('cap_add')
-            or controller.get('ports') or set(controller.get('group_add', [])) != {'994'}):
+            or controller.get('ports') or set(controller.get('group_add', [])) != {expected_gid}):
         raise RuntimeError('Update controller privileges differ')
     required_mounts = {'/var/run/docker.sock': ('/var/run/docker.sock', False),
                        str(install_root): (str(install_root), False),
@@ -153,7 +156,9 @@ class Installation:
             environment = (text.rstrip() + '\nAUTOMEDIA_IMAGE=' + alias + '\n').encode()
             atomic_bytes(self.batch / 'candidate.env', environment)
             candidate = self.render(self.template, self.batch / 'candidate.env')
-            validate_change(live, candidate, root=self.root, work=WORK)
+            gid_match = re.findall(r'(?m)^\s*(?:export\s+)?AUTOMEDIA_DOCKER_GID\s*=\s*["\']?([^"\'\s#]+)', text)
+            docker_gid = os.environ.get('AUTOMEDIA_DOCKER_GID') or (gid_match[-1] if gid_match else '994')
+            validate_change(live, candidate, root=self.root, work=WORK, docker_gid=docker_gid)
             image = candidate['services']['update-controller']['image']
             self.command('docker', 'image', 'inspect', image, capture=True)
             state = {'phase': 'prepared', 'compose_sha256': hashlib.sha256(raw['docker-compose.yml']).hexdigest()}

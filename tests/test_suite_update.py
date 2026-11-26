@@ -475,3 +475,40 @@ def test_source_cleanup_checkpoint_precedes_old_image_removal_and_survives_resum
     monkeypatch.setattr(image_deployment, 'clean_deployment', lambda *args, **kwargs: pytest.fail('already committed cleanup'))
     runner.clean_deferred()
     assert ('image', 'rm', image(1)) in docker.calls
+
+
+def test_prepare_rejects_invalid_relay_alias_before_creating_batch(prepared, suite_modules, monkeypatch):
+    runner, owner, _ = prepared
+    _, _, catalog_module = suite_modules
+    owner.catalog = catalog_module.Catalog.parse(json.dumps(runner.plan['catalog']).encode())
+    monkeypatch.setattr('suite_update.freeze_images', lambda *a, **k: runner.plan['images'])
+    (owner.root / 'docker-compose.yml').write_text(json.dumps({
+        'services': {
+            'drivemby-size-relay': {'image': 'automedia:relay-verified'},
+            'update-controller': {'image': 'automedia-updater:current'},
+        }
+    }))
+    fresh = suite_modules[0].SuiteUpdate(owner, str(uuid4()))
+    with pytest.raises(ValueError, match='suite_local_alias_invalid'):
+        fresh.prepare(list(catalog_module.SUITE))
+    assert not fresh.batch.exists()
+
+
+def test_service_alias_renders_parameterized_compose_template(prepared, monkeypatch):
+    runner, owner, docker = prepared
+    (owner.root / 'docker-compose.yml').write_text(
+        'services:\n'
+        '  drivemby-size-relay:\n'
+        '    image: "${DRIVEMBY_SIZE_RELAY_IMAGE:?Set relay}"\n'
+        '  update-controller:\n'
+        '    image: "${AUTOMEDIA_UPDATER_IMAGE:-automedia-updater:current}"\n'
+    )
+    rendered = json.dumps({
+        'services': {
+            'drivemby-size-relay': {'image': 'automedia-relay:current'},
+            'update-controller': {'image': 'automedia-updater:current'},
+        }
+    }).encode()
+    monkeypatch.setattr(docker, 'call', lambda *args, **kwargs: rendered if args[:1] == ('compose',) else b'')
+    assert runner.service_alias('drivemby-size-relay') == 'automedia-relay:current'
+    assert runner.service_alias('update-controller') == 'automedia-updater:current'
