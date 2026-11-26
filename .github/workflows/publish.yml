@@ -86,7 +86,9 @@ jobs:
             AUTOMEDIA_REVISION=${{ steps.release.outputs.revision }}
             AUTOMEDIA_VERSION=${{ steps.release.outputs.version }}
           tags: ${{ steps.release.outputs.image }}:sha-${{ steps.release.outputs.revision }}
-          cache-from: type=gha,scope=release
+          cache-from: |
+            type=gha,scope=release
+            type=gha,scope=buildkit
           cache-to: type=gha,mode=max,scope=release
       - name: Publish compatible paused runtime
         if: steps.existing.outputs.hold != 'true'
