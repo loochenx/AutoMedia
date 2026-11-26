@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import httpx
 
+from app.application.subscription_queries import SubscriptionQueries
 from app.config import CredentialStore
 from app.domain import extract_resource_references
 from app.job_center.read_model import JobReadModel
@@ -81,7 +82,7 @@ def render_scope_card(
     """
 
     if not options:
-        return "认出了链接，但现在没有哪一部在等资源。", {"inline_keyboard": []}
+        return "已识别链接，暂无可补集的订阅。", {"inline_keyboard": []}
     lines = [f"认出 {link_count} 条链接。补给哪几部？"]
     rows: List[List[Dict[str, str]]] = []
     pair: List[Dict[str, str]] = []
@@ -259,6 +260,7 @@ class TelegramBotInbox:
         # 读作业状态走自己的连接。API 的那条是给 HTTP 请求的，后台任务不借——
         # test_runtime_owners_use_distinct_sqlite_connections 守着这条。
         self.jobs = JobReadModel(conn, JobStore(conn))
+        self.subscription_queries = SubscriptionQueries(conn, lambda: self.services.config)
         self.task: Optional[asyncio.Task] = None
         self.scan_task: Optional[asyncio.Task] = None
         self._poll_client: Optional[httpx.AsyncClient] = None
@@ -530,11 +532,8 @@ class TelegramBotInbox:
         """
 
         options: List[Dict[str, Any]] = []
-        for item in self.services.pipeline.subscription_repo.fetch_with_counts():
-            if item.get("kind") == "movie":
-                waiting = 1 - int(item.get("movie_present") or 0)
-            else:
-                waiting = int(item.get("missing_count") or 0)
+        for item in self.subscription_queries.list():
+            waiting = int(item.get("missing_count") or 0)
             if waiting > 0:
                 options.append({
                     "id": item["id"], "title": item["title"], "waiting": waiting,

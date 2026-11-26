@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional, cast
 
 from app.application.subscription_commands import SubscriptionCommands
+from app.application.subscription_queries import SubscriptionQueries
 from app.config import AppConfig, AppPaths, CredentialStore, env_setting
 from app.log_buffer import log_buffer_handler
 from app.db import (
@@ -118,7 +119,6 @@ class AppServices:
         from app.services.local_mutations import recover_local_mutations
 
         recover_local_mutations(self.job_conn, startup=True)
-        self.db_subscription_repo.inventory_config = lambda: self.config
         self.http_proxy = self.config.httpProxy
         log_buffer_handler.resize(self.config.logBufferSize)
         self.tmdb_client: Optional[TMDBClient] = self._make_tmdb()
@@ -220,6 +220,9 @@ class AppServices:
 
     def library(self) -> LibraryInventory:
         return LibraryInventory(self.db_conn.connection(), lambda: self.config)
+
+    def subscription_queries(self) -> SubscriptionQueries:
+        return SubscriptionQueries(self.db_conn.connection(), lambda: self.config)
 
     async def bootstrap(self) -> None:
         try:

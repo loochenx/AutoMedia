@@ -99,7 +99,6 @@ class PipelineEngine:
         self.notify = notify_router
         self.store = PipelineStore(conn, delivery_context_factory=self._capture_delivery_context)
         self.snapshots = LibraryInventory(conn, lambda: self.config)
-        self.subscription_repo.inventory_config = lambda config=config: config
         self.resources = ResourceCatalog(conn)
         self.season_aliases = SeasonAliasStore(conn)
         self.organizer = AutoOrganizer()
@@ -157,7 +156,6 @@ class PipelineEngine:
 
     def reload(self, config: AppConfig, tmdb_client: Optional[TMDBClient]) -> None:
         self.config = config
-        self.subscription_repo.inventory_config = lambda config=config: config
         self.tmdb = tmdb_client
 
     def _capture_delivery_context(

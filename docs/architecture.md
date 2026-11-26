@@ -354,13 +354,15 @@ Agent 直接运行官方镜像，从启动起仅有 `DAC_OVERRIDE`。自定义�
 | --- | --- | --- |
 | 启动装配 | `main.py`、`runtime.py` | 生命周期、鉴权、实例与连接归属 |
 | HTTP 接口 | `routes/` | 校验、协议适配、调用用例和返回 |
-| 应用用例 | `application/` | 订阅事务、库存核对、上下文、预留、交付与观察 |
+| 应用用例 | `application/` | 订阅事务与读模型、库存核对、上下文、预留、交付与观察 |
 | 状态契约 | `domain.py`、`contracts/` | 合法流转、稳定输入输出和公开状态 |
 | 持久化 | `db.py`、`repositories.py`、各 Store | Schema、迁移、事务、查询与证据 |
 | 能力服务 | `services/` | 解析、库存、阶段逻辑、整理、外部客户端和播放 |
 | 作业执行 | `job_center/` | 入队去重、租约、重试、检查点、关联和读模型 |
 
 订阅修改统一进入 `SubscriptionCommands`，管理端与 Rex 保留不同入口策略。Pipeline 编排阶段执行，订阅核对、资源供给、人工补集与消息接入由独立服务承担；Runtime 持有唯一调度器，JobCenter 处理器接收类型化能力对象，不持有整个 Engine 或 Center 的弱引用。持久化按任务生命周期、事件、候选、转存以及资源采集、来源、覆盖、查询和验证拆分，组合门面共享调用方的同一连接，不在跨域事实之间另行提交。
+
+订阅列表的库存和进度投影统一由 `SubscriptionQueries` 完成，`SubscriptionRepo` 负责订阅行读取及归档筛选。网页请求与 Telegram Bot 分别使用自己的连接，沿用批量库存读取和调用方事务；配置按当前运行时解析。Bot 按同一读模型的缺失数量提供补集范围，库存不可用的 `null` 与未上映内容的零缺失均不作为可补集目标。
 
 执行单元为：
 
@@ -443,7 +445,7 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 建议按“装配 → 订阅 → 库存 → 流水线 → 交付 → 后续维护 → 界面”阅读：
 
 1. [装配](../app/runtime.py)、[HTTP 与播放](../app/main.py)。
-2. [订阅事务](../app/application/subscription_commands.py)、[订阅规则](../app/application/subscriptions.py)、[播放器协议](../app/routes/moviepilot.py)。
+2. [订阅事务](../app/application/subscription_commands.py)、[订阅规则](../app/application/subscriptions.py)、[订阅读模型](../app/application/subscription_queries.py)、[播放器协议](../app/routes/moviepilot.py)。
 3. [库存读模型](../app/services/library_inventory.py)、[扫描编排](../app/application/asset_inventory.py)、[扫描发布](../app/services/filesystem_catalog/store.py)。
 4. [流水线](../app/services/pipeline.py)、[选源](../app/services/pipeline_search.py)、[转存](../app/services/pipeline_transfer.py)、[整理](../app/services/pipeline_organize.py)。
 5. [冻结上下文](../app/application/pipeline_delivery_context.py)、[预留](../app/application/delivery_reservation.py)、[交付事务](../app/application/asset_delivery.py)。
