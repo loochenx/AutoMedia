@@ -21,7 +21,13 @@ def scope(paths: list[str]) -> dict[str, str]:
             path.startswith("docs/") and path.endswith(".md")
         ):
             continue
-        if path.startswith(("app/", "tests/")):
+        # The browser suite runs the standalone Vite app with mocked API routes.
+        # The schema exporter is shared with the generated TypeScript contract.
+        python_tool = path.startswith("tools/") and path.endswith(".py") and path != "tools/export_api_contracts.py"
+        if python_tool or path.startswith(("app/", "tests/", "deploy/")) or path in {
+            "docker-compose.yml", ".python-version", "requirements.in", "requirements.txt",
+            "requirements-dev.in", "requirements-dev.txt",
+        }:
             jobs["backend"] = "full"
             continue
         web_source = path.startswith("WebFrontend/src/") or path == "WebFrontend/index.html"

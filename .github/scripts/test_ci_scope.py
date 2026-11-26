@@ -20,6 +20,17 @@ class ScopeTests(unittest.TestCase):
                 self.assertEqual(ci_scope.scope(["WebFrontend/src/App.tsx", extra]), ci_scope.ALL)
         self.assertEqual(ci_scope.scope(["WebFrontend/src/test/api-errors.test.ts"])["e2e"], "skip")
 
+    def test_operations_changes_and_shared_build_inputs(self):
+        backend = {"backend": "full", "frontend": "skip", "e2e": "skip", "docker": "run"}
+        for path in ("tools/nas_release.py", "deploy/mediaauto-runtime.compose.yml", "docker-compose.yml",
+                     "requirements-dev.txt", ".python-version"):
+            with self.subTest(path=path):
+                self.assertEqual(ci_scope.scope([path, "tests/test_nas_release.py"]), backend)
+                self.assertEqual(ci_scope.scope([path, "WebFrontend/src/App.tsx"]), ci_scope.ALL)
+        for path in ("tools/check.sh", "tools/export_api_contracts.py", "Dockerfile", "Makefile"):
+            with self.subTest(path=path):
+                self.assertEqual(ci_scope.scope([path]), ci_scope.ALL)
+
     @patch.object(ci_scope.Path, "is_file", autospec=True, side_effect=lambda path: path.name == "login.spec.ts")
     def test_spec_filters_and_full_suite_fallback(self, _is_file):
         spec = "WebFrontend/e2e/login.spec.ts"
