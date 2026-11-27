@@ -201,7 +201,7 @@ services:
 volumes:
   drivemby_agent_data:
     external: true
-    name: automedia-drivemby-test_drivemby_agent_data
+    name: "${DRIVEMBY_AGENT_DATA_VOLUME:-mediaauto-drivemby-test_drivemby_agent_data}"
   pansou_data:
     external: true
     name: pansou_pansou-data

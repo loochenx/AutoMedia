@@ -327,8 +327,7 @@ class Controller:
                         beta_source = catalog_source(self.release_channel).split(':')[-1].startswith('release-beta')
                         if beta_source != bool(candidate and '-beta.' in candidate):
                             item.reason = '套件版本与更新通道不符'
-
-                        if installed_version and candidate:
+                        elif installed_version and candidate:
                             installed_base = tuple(map(int, installed_version[1:].split('-')[0].split('.')))
                             candidate_base = tuple(map(int, candidate[1:].split('-')[0].split('.')))
                             if candidate_base < installed_base:
@@ -412,7 +411,7 @@ class Controller:
             self.save_transaction(None)
             return
         transaction = self.current_transaction()
-        if transaction and transaction.get('kind') == 'automedia' and transaction.get('verified'):
+        if transaction and transaction.get('kind') in {'automedia', 'mediaauto'} and transaction.get('verified'):
             hold = transaction.get('hold')
             if not isinstance(hold, str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', hold):
                 raise ValueError('verified_recovery_image_missing')
@@ -553,7 +552,7 @@ class Controller:
             group.cleanup_probe(batch)
             if transaction.get("switched"):
                 group.switch(transaction["previous"], transaction["relay"], transaction["identity"], batch / "recovery.json")
-        elif transaction["kind"] == "automedia":
+        elif transaction["kind"] in {"automedia", "mediaauto"}:
             release = Release(batch / "backup")
             state = json.loads(release.state_path.read_text())
             if state.get("switch_started") or (state.get("backup_started") and not state.get("verified")):

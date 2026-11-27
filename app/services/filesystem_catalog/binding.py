@@ -11,6 +11,17 @@ from app.services.filesystem_catalog.reader import CatalogReadError, RootReader
 
 
 MARKER = ".automedia-root.json"
+LEGACY_MARKER = ".mediaauto-root.json"
+
+
+def _existing_marker(reader: RootReader) -> str | None:
+    for name in (MARKER, LEGACY_MARKER):
+        try:
+            os.stat(name, dir_fd=reader.fd, follow_symlinks=False)
+            return name
+        except FileNotFoundError:
+            continue
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,7 +34,8 @@ class RootBinding:
 
 
 def inspect_binding(reader: RootReader) -> RootBinding:
-    data = reader.read(MARKER, 4096).data
+    marker_name = _existing_marker(reader) or MARKER
+    data = reader.read(marker_name, 4096).data
     try:
         marker = json.loads(data)
         identifier = str(UUID(marker["root_id"]))
@@ -44,9 +56,7 @@ def register_binding(
     if initialize_marker and not mount_confirmed:
         raise CatalogReadError("mount_confirmation_required")
     with RootReader(root) as reader:
-        try:
-            os.stat(MARKER, dir_fd=reader.fd, follow_symlinks=False)
-        except FileNotFoundError:
+        if _existing_marker(reader) is None:
             if not initialize_marker:
                 raise CatalogReadError("root_marker_missing") from None
             content = json.dumps({"format": 1, "root_id": str(uuid4())}).encode() + b"\n"

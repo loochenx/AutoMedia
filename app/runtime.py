@@ -91,6 +91,7 @@ class RequestConnection:
 
 class AppServices:
     def __init__(self):
+        AppPaths.check_legacy_database()
         # Bootstrap only before the first database is created. A missing key on
         # an existing installation must keep blocking scans and frozen tasks.
         if not AppPaths.DB.exists():

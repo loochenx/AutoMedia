@@ -62,7 +62,7 @@ class Catalog:
 
 def catalog_source(channel: str) -> str:
     tag = {'stable': 'release-latest', 'beta': 'release-beta'}[channel]
-    source = os.environ.get('AUTOMEDIA_RELEASE_CATALOG', f'{REPOSITORY}:{tag}')
+    source = os.environ.get('AUTOMEDIA_RELEASE_CATALOG') or f'{REPOSITORY}:{tag}'
     if not re.fullmatch(re.escape(REPOSITORY) + r':(?:release-latest|release-beta|release-(?:beta-)?[a-f0-9]{40})', source):
         raise ValueError('release_catalog_source_invalid')
     return source

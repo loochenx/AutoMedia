@@ -157,7 +157,7 @@ def test_legacy_agent_component_is_not_a_managed_update_target(tmp_path):
     assert not (service.channel / 'requests/request.json').exists()
 
 
-@pytest.mark.parametrize('selected', [['drivemby-agent'], ['automedia', 'drivemby-agent']])
+@pytest.mark.parametrize('selected', [['drivemby-agent'], ['automedia', 'drivemby-agent'], ['mediaauto']])
 def test_update_route_rejects_agent_selection_before_queueing(tmp_path, selected):
     service, _ = bridge_at(tmp_path / 'channel')
     app = FastAPI(); app.include_router(create_router(SimpleNamespace(system_updates=service)), prefix='/api/v1')
@@ -165,6 +165,43 @@ def test_update_route_rejects_agent_selection_before_queueing(tmp_path, selected
         response = client.post('/api/v1/system/updates/run', json={'services': selected})
     assert response.status_code == 422
     assert not (service.channel / 'requests/request.json').exists()
+
+
+def test_legacy_mediaauto_service_id_is_normalized_on_read(tmp_path):
+    from uuid import UUID
+
+    service, data = bridge_at(tmp_path / 'channel')
+    run_id = '10000000-0000-0000-0000-000000000042'
+    data['status']['components'].append({
+        'id': 'mediaauto', 'name': 'MediaAuto', 'currentVersion': 'v4.0.38',
+        'latestVersion': 'v4.0.39', 'source': 'ghcr.io/loochenx/automedia@sha256:' + 'a' * 64,
+        'updateAvailable': True, 'canUpdate': True, 'automatic': False,
+    })
+    data['status']['run'] = {
+        'id': run_id, 'phase': 'failed', 'services': ['mediaauto'],
+        'startedAt': data['heartbeatAt'], 'steps': [{'service': 'mediaauto', 'state': 'failed'}],
+    }
+    (service.channel / 'status/current.json').write_text(json.dumps(data))
+    (service.channel / 'status/run-details.json').write_text(json.dumps({
+        'schemaVersion': 1, 'runId': run_id, 'operation': 'update', 'phase': 'failed',
+        'updatedAt': data['heartbeatAt'],
+        'failure': {'code': 'update_failed', 'message': 'failed', 'phase': 'updating', 'service': 'mediaauto'},
+    }))
+    history_id = '10000000-0000-0000-0000-000000000043'
+    (service.channel / 'status/request-history.json').write_text(json.dumps([{
+        'operation': 'update',
+        'run': {'id': history_id, 'phase': 'succeeded', 'services': ['mediaauto'], 'startedAt': data['heartbeatAt']},
+    }]))
+
+    status = service.status()
+    assert status.available and status.connected
+    main_component = next(item for item in status.components if item.id == 'automedia')
+    assert main_component.name == 'AutoMedia'
+    assert status.run.services == ['automedia']
+    assert status.run.steps[0].service == 'automedia'
+    assert status.runDetails.failure.service == 'automedia'
+    receipt = service.request_status(UUID(history_id))
+    assert receipt.state == 'finished' and receipt.run.services == ['automedia']
 
 
 def test_request_survives_web_owner_recreation_and_prevents_duplicate_submit(tmp_path):

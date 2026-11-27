@@ -145,6 +145,24 @@ def test_aliases_duplicate_markers_and_rebinding_are_rejected(catalog, tmp_path)
     assert CatalogStore(catalog).root(root_id)["binding_version"] == 1
 
 
+def test_legacy_root_marker_is_preserved_without_creating_duplicate(catalog, tmp_path):
+    from app.services.filesystem_catalog.binding import LEGACY_MARKER, verify_binding
+
+    root = media(tmp_path)
+    legacy_payload = json.dumps({"format": 1, "root_id": "11111111-1111-4111-8111-111111111111"}).encode() + b"\n"
+    (root / LEGACY_MARKER).write_bytes(legacy_payload)
+    first = register_root(catalog, root)
+    assert first["id"] == "11111111-1111-4111-8111-111111111111"
+    assert not (root / MARKER).exists()
+    # Re-registering with initialize_marker=True must reuse the legacy marker, never mint a new UUID.
+    second = register_root(catalog, root, initialize_marker=True, mount_confirmed=True)
+    assert second["id"] == first["id"]
+    assert second["marker_sha256"] == first["marker_sha256"]
+    assert not (root / MARKER).exists()
+    with RootReader(root) as reader:
+        verify_binding(reader, first)
+
+
 def test_committed_catalog_survives_restart_and_is_queryable_read_only(catalog, tmp_path):
     root = media(tmp_path)
     root_id = registered(catalog, root)

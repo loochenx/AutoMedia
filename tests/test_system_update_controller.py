@@ -732,3 +732,60 @@ def test_package_cutover_discards_obsolete_discovery_without_contacting_registry
     assert all(not item.canUpdate and not item.updateAvailable
                for item in restarted.status.components if item.id in module.SUITE)
     assert docker.calls == []
+
+
+def test_legacy_state_with_mediaauto_ids_and_transaction_loads_and_cleans(prepared):
+    owner, docker, module = prepared
+    identifier = uuid4()
+    owner.state_path.write_text(json.dumps({
+        'handled': [],
+        'transaction': {'kind': 'mediaauto', 'verified': True, 'previous': image(1), 'hold': image(7)},
+        'status': {
+            'available': True,
+            'components': [{
+                'id': 'mediaauto', 'name': 'MediaAuto', 'currentVersion': 'v4.0.38',
+                'source': 'automedia:current', 'canUpdate': True, 'updateAvailable': False, 'automatic': False,
+            }],
+            'run': {
+                'id': str(identifier), 'phase': 'cleaning', 'services': ['mediaauto'],
+                'startedAt': module.now().isoformat(),
+            },
+        },
+    }))
+    restarted = module.Controller(owner.root, owner.work, owner.media, docker=docker)
+    assert [c.id for c in restarted.status.components] == ['automedia']
+    assert restarted.status.run.services == ['automedia']
+    batch = restarted.private / str(identifier)
+    batch.mkdir()
+    restarted.cleanup(batch, [image(1), image(7)])
+    assert not batch.exists()
+    assert ('image', 'rm', image(1)) in docker.calls
+    assert ('image', 'rm', image(7)) not in docker.calls
+
+
+def test_channel_mismatch_reason_is_not_overwritten_by_lower_version(prepared, monkeypatch):
+    owner, docker, module = prepared
+    from release_catalog import Catalog, REPOSITORY, ROLES
+
+    revision = 'a' * 40
+    catalog = Catalog.parse(json.dumps({
+        'schema': 1, 'protocol': 2, 'revision': revision,
+        'images': {role: REPOSITORY + '@' + image(i) for i, role in enumerate(ROLES, 6)},
+    }).encode())
+    monkeypatch.setattr(module, 'load_catalog', lambda *a, **k: catalog)
+    monkeypatch.setattr(module, 'freeze_images', lambda *a, **k: dict(zip(ROLES, [image(6), image(7), image(8), image(9)], strict=True)))
+    for i in (1, 2, 3):
+        docker.images[image(i)]['Config']['Labels']['org.opencontainers.image.version'] = 'v4.0.39'
+    for role, idx in zip(ROLES, (6, 7, 8, 9), strict=True):
+        ref = catalog.images[role]
+        docker.images[ref] = {
+            'Id': image(idx),
+            'Config': {'Labels': {
+                'org.opencontainers.image.version': f'v4.0.38-beta.{revision[:12]}',
+                'org.opencontainers.image.revision': revision,
+            }},
+        }
+    owner.state['releaseChannel'] = 'stable'
+    owner.refresh(pull=True)
+    suite_items = [item for item in owner.status.components if item.id in module.SUITE]
+    assert all(item.reason == '套件版本与更新通道不符' and not item.canUpdate for item in suite_items)

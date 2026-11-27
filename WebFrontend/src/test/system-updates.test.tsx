@@ -203,6 +203,43 @@ it("展示正式版本号，不展示旧提交哈希或镜像摘要", async () =
   expect(document.body.textContent).not.toContain("ghcr.io");
 });
 
+it("正确展示并缓存 Beta 通道版本号，最新版显示最新而非待检查", async () => {
+  const beta = "v4.0.39-beta.0123456789ab";
+  mount({
+    ...base,
+    releaseChannel: "beta",
+    suiteVersion: "v4.0.38",
+    targetVersion: beta,
+    components: [
+      { ...base.components[0], id: "automedia", name: "AutoMedia", currentVersion: "v4.0.38", latestVersion: beta, updateAvailable: true, canUpdate: true },
+      { ...base.components[0], id: "drivemby-size-relay", name: "大小中继", currentVersion: beta, latestVersion: beta, updateAvailable: false, canUpdate: true },
+      { ...base.components[0], id: "update-controller", name: "更新控制器", currentVersion: beta, latestVersion: beta, updateAvailable: false, canUpdate: true },
+    ],
+    run: { id: "10000000-0000-0000-0000-000000000011", phase: "backing_up", services: ["automedia"], startedAt: new Date().toISOString(), targetVersion: beta },
+  });
+  expect(await screen.findByText(`v4.0.38 → ${beta}`)).toBeInTheDocument();
+  expect(screen.queryByText("未知版本")).toBeNull();
+  await waitFor(() => expect(localStorage.getItem(updateCacheKey)).toContain(beta));
+
+  cleanup();
+  localStorage.clear();
+  mount({
+    ...base,
+    releaseChannel: "beta",
+    suiteVersion: beta,
+    targetVersion: beta,
+    components: [
+      { ...base.components[0], id: "automedia", name: "AutoMedia", currentVersion: beta, latestVersion: beta, updateAvailable: false, canUpdate: true },
+      { ...base.components[0], id: "drivemby-size-relay", name: "大小中继", currentVersion: beta, latestVersion: beta, updateAvailable: false, canUpdate: true },
+      { ...base.components[0], id: "update-controller", name: "更新控制器", currentVersion: beta, latestVersion: beta, updateAvailable: false, canUpdate: true },
+    ],
+  });
+  expect(await screen.findByText(beta)).toBeInTheDocument();
+  expect(screen.getByText("最新")).toHaveClass("status-ok");
+  expect(screen.queryByText("待检查")).toBeNull();
+  expect(screen.queryByText("未知版本")).toBeNull();
+});
+
 it("只显示 PanSou 的官方构建信息，Agent 由自身管理", async () => {
   mount({ ...base, components: [
     { ...base.components[0], id: "drivemby-agent", name: "Drivemby Agent", currentVersion: "v0.3.5", latestVersion: "v0.3.5" },

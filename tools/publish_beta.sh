@@ -17,7 +17,22 @@ flock -n 9 || { echo 'Beta publication already running.' >&2; exit 1; }
 [[ -z $(docker ps -aq) && -z $(git status --porcelain) ]] || { echo 'Require an empty Docker daemon and clean checkout.' >&2; exit 1; }
 revision=$(git rev-parse HEAD)
 image=$(python3 -c 'from tools.release_catalog import REPOSITORY; print(REPOSITORY)')
-version="v$(python3 -c 'from app.version import VERSION; print(VERSION)')-beta.${revision:0:12}"
+base_version="v$(python3 -c 'from app.version import VERSION; print(VERSION)')"
+version="${base_version}-beta.${revision:0:12}"
+if [[ $(tools/registry_tag_exists.sh "$image:$base_version") == true ]]; then
+    echo "Stable release $base_version is already published; bump VERSION before publishing a beta." >&2
+    exit 1
+fi
+sha_exists=$(tools/registry_tag_exists.sh "$image:beta-sha-$revision")
+hold_exists=$(tools/registry_tag_exists.sh "$image:beta-hold-$revision")
+relay_exists=$(tools/registry_tag_exists.sh "$image:beta-relay-$revision")
+updater_exists=$(tools/registry_tag_exists.sh "$image:beta-updater-$revision")
+catalog_ref="$image:release-beta-$revision"
+catalog_exists=$(tools/registry_tag_exists.sh "$catalog_ref")
+if [[ $sha_exists == false && ($hold_exists == true || $relay_exists == true || $updater_exists == true || $catalog_exists == true) ]]; then
+    echo "Derived beta tags or catalog already exist without beta-sha-$revision; refusing to mix immutable tags." >&2
+    exit 1
+fi
 mkdir -p .tmp
 stage=$(mktemp -d -p .tmp beta-release-XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
@@ -29,7 +44,12 @@ make e2e
 # Use separate commit tags so publishing stable and beta from one commit is safe.
 for role in sha hold relay updater; do
     reference="$image:beta-$role-$revision"
-    exists=$(tools/registry_tag_exists.sh "$reference")
+    case $role in
+        sha) exists=$sha_exists ;;
+        hold) exists=$hold_exists ;;
+        relay) exists=$relay_exists ;;
+        updater) exists=$updater_exists ;;
+    esac
     if [[ $exists == false ]]; then
         case $role in
             sha) args=(-f "$stage/source/Dockerfile" --build-arg "AUTOMEDIA_REVISION=$revision" --build-arg "AUTOMEDIA_VERSION=$version") ;;
@@ -38,7 +58,7 @@ for role in sha hold relay updater; do
             updater) args=(-f "$stage/source/deploy/update-controller.Dockerfile") ;;
         esac
         if [[ $role != sha ]]; then args+=(--build-arg "AUTOMEDIA_RUNTIME_IMAGE=$normal_digest"); fi
-        docker buildx build --platform linux/amd64 --push "${args[@]}" -t "$reference" "$stage/source"
+        docker buildx build --builder default --platform linux/amd64 --push "${args[@]}" -t "$reference" "$stage/source"
     fi
     docker pull "$reference"
     actual=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$reference")
@@ -48,17 +68,15 @@ for role in sha hold relay updater; do
     fi
 done
 
-catalog_ref="$image:release-beta-$revision"
 python3 tools/publish_release_set.py --beta --revision "$revision" --output "$stage/catalog/release-set.json"
-exists=$(tools/registry_tag_exists.sh "$catalog_ref")
-if [[ $exists == false ]]; then
-    docker buildx build --platform linux/amd64 --push -f "$stage/source/deploy/release-catalog.Dockerfile" \
+if [[ $catalog_exists == false ]]; then
+    docker buildx build --builder default --platform linux/amd64 --push -f "$stage/source/deploy/release-catalog.Dockerfile" \
         --build-arg "AUTOMEDIA_REVISION=$revision" -t "$catalog_ref" "$stage/catalog"
 fi
 catalog_digest=$(PYTHONPATH=tools python3 -c 'from publish_release_set import resolve; import sys; print(resolve(sys.argv[1]))' "$catalog_ref")
 docker pull "$catalog_digest"
 container=$(docker create --network none --entrypoint /not-executed "$catalog_digest")
-trap 'docker rm "$container" >/dev/null; rm -rf -- "$stage"' EXIT
+trap 'docker rm -f "$container" >/dev/null 2>&1 || true; rm -rf -- "$stage"' EXIT
 docker cp "$container:/release-set.json" "$stage/published.json"
 cmp "$stage/catalog/release-set.json" "$stage/published.json"
 docker rm "$container" >/dev/null

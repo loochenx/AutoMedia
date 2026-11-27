@@ -121,3 +121,16 @@ def test_validate_change_accepts_custom_install_and_update_roots():
         elif mount['target'] == '/registry':
             mount['source'] = str(custom_work / 'registry')
     module.validate_change(live, candidate, root=custom_root, work=custom_work)
+
+
+def test_validate_change_accepts_custom_docker_gid_and_rejects_root_gid(monkeypatch):
+    live, candidate = configurations()
+    candidate['services']['update-controller']['group_add'] = ['987']
+    with pytest.raises(RuntimeError):
+        module.validate_change(live, candidate)
+    monkeypatch.setenv('AUTOMEDIA_DOCKER_GID', '987')
+    module.validate_change(live, candidate)
+    candidate['services']['update-controller']['group_add'] = ['0']
+    monkeypatch.setenv('AUTOMEDIA_DOCKER_GID', '0')
+    with pytest.raises(RuntimeError):
+        module.validate_change(live, candidate)
