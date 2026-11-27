@@ -7,8 +7,14 @@ from typing import Any
 from app.services.filesystem_catalog.binding import verify_binding
 from app.services.filesystem_catalog.reader import RootReader
 
-_BINDING_FIELDS = ('id', 'path', 'binding_version', 'marker_sha256', 'device', 'inode')
+_BINDING_FIELDS = ('id', 'path', 'binding_version', 'marker_sha256', 'inode')
 _CONFIG_FIELDS = ('localMediaRoot', 'targetDir', 'redirectBaseURL')
+
+
+def _normalize_root(value: Any) -> Any:
+    if not isinstance(value, dict):
+        return value
+    return {key: item for key, item in value.items() if key != 'device'}
 
 
 def freeze_inventory_context(config: Any, root: dict | None, *, drive_id: str | None = None) -> dict:
@@ -24,7 +30,7 @@ def validate_inventory_context(expected: dict | None, config: Any, root: dict | 
     if expected is None:
         return
     actual = freeze_inventory_context(config, root, drive_id=drive_id)
-    if expected.get('root') != actual['root'] or expected.get('config') != actual['config']:
+    if _normalize_root(expected.get('root')) != actual['root'] or expected.get('config') != actual['config']:
         raise ValueError('followup_inventory_context_changed')
     if drive_id is not None and expected.get('driveId') != drive_id:
         raise ValueError('followup_drive_context_changed')

@@ -212,12 +212,24 @@ def _root(conn: sqlite3.Connection, root_id: str) -> dict:
     return root
 
 
+_MUTABLE_ROOT_FIELDS = frozenset({
+    "change_seq", "health", "reason", "published_scan_id", "created_at", "updated_at",
+})
+_VOLATILE_BINDING_FIELDS = _MUTABLE_ROOT_FIELDS | {"device"}
+
+
 def _binding(root: dict) -> str:
-    # Change sequences and scan freshness legitimately change between stages.
-    # All immutable mount identity fields are included, regardless of schema.
-    return _digest({key: value for key, value in root.items() if key not in {
-        "change_seq", "health", "reason", "published_scan_id", "created_at", "updated_at",
-    }})
+    # Change sequences, scan freshness and dynamic filesystem st_dev legitimately
+    # change across scans or NAS reboots. All stable mount identity fields remain
+    # bound here, while _root() verifies the live marker and inode.
+    return _digest({key: value for key, value in root.items() if key not in _VOLATILE_BINDING_FIELDS})
+
+
+def _legacy_binding(root: dict) -> str:
+    # Pre-fix frozen tasks hashed asset_root including its persisted device value.
+    # Accepting that exact legacy digest alongside live verify_binding preserves
+    # existing frozen tasks across upgrades without mutating historical records.
+    return _digest({key: value for key, value in root.items() if key not in _MUTABLE_ROOT_FIELDS})
 
 
 def capture_delivery_context(
@@ -297,7 +309,10 @@ def validate_delivery_context(
     )):
         raise DeliveryContextError("delivery_configuration_changed")
     root = _root(conn, context.root_id)
-    if _binding(root) != context.root_binding_sha256 or root["binding_version"] != context.binding_version:
+    if (
+        context.root_binding_sha256 not in {_binding(root), _legacy_binding(root)}
+        or root["binding_version"] != context.binding_version
+    ):
         raise DeliveryContextError("delivery_binding_changed")
     drive = next((d for d in drives if d["id"] == context.drive_id and d["kind"] == "pan115"), None)
     if drive is None or _digest(drive.get("configs", {})) != context.credentials_sha256:

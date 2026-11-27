@@ -7,7 +7,8 @@ import uuid
 
 from app.config import AppPaths
 from app.db import CloudDriveRepo
-from app.services.filesystem_catalog.reader import load_signing_key
+from app.services.filesystem_catalog.binding import verify_binding
+from app.services.filesystem_catalog.reader import CatalogReadError, RootReader, load_signing_key
 from app.services.filesystem_catalog.store import CatalogStore, CatalogStateError
 from app.services.pan115 import make_drive_client
 
@@ -51,13 +52,13 @@ class VideoSizeJobs:
     def context(self, root_id: str, *, require_healthy: bool = False) -> tuple[dict, dict]:
         root = CatalogStore(self.execution.conn).root(root_id)
         configured = str(Path(self.execution.config().localMediaRoot).absolute())
-        try:
-            stat = Path(configured).stat(follow_symlinks=False)
-        except OSError:
-            raise CatalogStateError("size_root_unavailable_or_changed") from None
-        if (root["path"] != configured or (require_healthy and root["health"] != "healthy")
-            or (root["device"], root["inode"]) != (stat.st_dev, stat.st_ino)):
+        if root["path"] != configured or (require_healthy and root["health"] != "healthy"):
             raise CatalogStateError("size_root_unavailable_or_changed")
+        try:
+            with RootReader(Path(configured)) as reader:
+                verify_binding(reader, root)
+        except (CatalogReadError, OSError):
+            raise CatalogStateError("size_root_unavailable_or_changed") from None
         drives = {d["id"]: d for d in CloudDriveRepo(self.execution.conn).fetch_all() if d["kind"] == "pan115"}
         if not drives:
             raise CatalogStateError("size_cloud_account_missing")

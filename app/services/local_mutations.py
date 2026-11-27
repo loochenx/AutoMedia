@@ -25,7 +25,7 @@ _ACTIVE: set[str] = set()
 _ACTIVE_LOCK = threading.RLock()
 MAX_LOCAL_BYTES = 4 * 1024 * 1024
 UNSPECIFIED = object()
-_BINDING = ('id', 'path', 'binding_version', 'marker_sha256', 'device', 'inode')
+_BINDING = ('id', 'path', 'binding_version', 'marker_sha256', 'inode')
 
 
 def _stamp() -> str:
@@ -55,6 +55,13 @@ def _fingerprint(value: FileRead | None) -> dict | None:
     return {'sha256': hashlib.sha256(value.data).hexdigest(), 'size': value.size,
             'device': value.device, 'inode': value.inode,
             'mtime_ns': value.mtime_ns, 'ctime_ns': value.ctime_ns}
+
+
+def _durable_fingerprint(value: dict | None) -> dict | None:
+    """Compare persisted crash-recovery fingerprints without dynamic st_dev."""
+    if value is None:
+        return None
+    return {key: item for key, item in value.items() if key != 'device'}
 
 
 def _read_optional(reader: RootReader, ref: str) -> FileRead | None:
@@ -91,6 +98,7 @@ class LocalMutationCoordinator:
     def __init__(self, conn: sqlite3.Connection, root: dict, *, owner_id: str | None = None):
         self.conn = conn
         self.root = {field: root[field] for field in _BINDING}
+        self._device = int(root.get('device', 0))
         self.owner_id = owner_id
 
     def _verify_database(self) -> None:
@@ -141,7 +149,7 @@ class LocalMutationCoordinator:
                         prepared_change_seq,state,created_at,updated_at)
                         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'prepared',?,?)""",
                         (identifier, self.root['id'], self.root['path'], self.root['binding_version'],
-                         self.root['marker_sha256'], self.root['device'], self.root['inode'], ref, operation,
+                         self.root['marker_sha256'], self._device, self.root['inode'], ref, operation,
                          json.dumps(_fingerprint(before), sort_keys=True),
                          hashlib.sha256(payload).hexdigest() if payload is not None else None,
                          len(payload) if payload is not None else None,
@@ -169,7 +177,7 @@ class LocalMutationCoordinator:
                 state = 'applied'
             elif intent['operation'] == 'delete' and current is None and before is not None:
                 state = 'applied'
-            elif current == before:
+            elif _durable_fingerprint(current) == _durable_fingerprint(before):
                 state = 'no_change'
             else:
                 state, error = 'conflict', 'local_mutation_file_changed'

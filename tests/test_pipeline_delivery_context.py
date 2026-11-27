@@ -119,6 +119,37 @@ def test_frozen_context_contains_no_credentials_and_survives_pilot_disabled(deli
     assert engine._asset_delivery_context(task) == context
 
 
+def test_frozen_delivery_context_tolerates_reboot_device_drift_for_new_and_legacy_tasks(delivery):
+    from app.application.pipeline_delivery_context import _legacy_binding
+
+    conn, engine, root, subscription = delivery
+    task, _ = engine.store.create_task(subscription)
+    # Simulate NAS reboot where persisted asset_root.device differs from live st_dev.
+    with conn:
+        conn.execute('UPDATE asset_root SET device=device+1 WHERE id=?', (root['id'],))
+    shifted_root = dict(conn.execute('SELECT * FROM asset_root WHERE id=?', (root['id'],)).fetchone())
+    # New task context (hashed without device) remains valid.
+    assert engine._asset_delivery_context(task).root_id == root['id']
+
+    # Legacy task frozen before the fix (hashed with persisted asset_root.device)
+    # also validates against the live mount without mutating historical records.
+    legacy_payload = json.loads(task['delivery_context_json'])
+    legacy_payload['root_binding_sha256'] = _legacy_binding(shifted_root)
+    legacy_task = engine.store.set_fields(task['id'], delivery_context_json=json.dumps(legacy_payload))
+    assert engine._asset_delivery_context(legacy_task).root_binding_sha256 == legacy_payload['root_binding_sha256']
+
+    # Real mount identity changes (inode or binding_version) still fail closed.
+    with conn:
+        conn.execute('UPDATE asset_root SET inode=inode+1 WHERE id=?', (root['id'],))
+    with pytest.raises(DeliveryContextError, match='delivery_root_binding_invalid'):
+        engine._asset_delivery_context(legacy_task)
+    with conn:
+        conn.execute('UPDATE asset_root SET inode=?, binding_version=binding_version+1 WHERE id=?',
+                     (root['inode'], root['id']))
+    with pytest.raises(DeliveryContextError, match='delivery_binding_changed'):
+        engine._asset_delivery_context(legacy_task)
+
+
 @pytest.mark.parametrize('mutation,reason', [
     ('path','delivery_configuration_changed'), ('account','delivery_account_changed'),
     ('key','delivery_key_changed'), ('binding','delivery_binding_changed'),

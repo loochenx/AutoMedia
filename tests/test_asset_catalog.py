@@ -163,6 +163,43 @@ def test_legacy_root_marker_is_preserved_without_creating_duplicate(catalog, tmp
         verify_binding(reader, first)
 
 
+def test_btrfs_reboot_device_drift_preserves_binding_and_still_rejects_real_changes(catalog, tmp_path):
+    from types import SimpleNamespace
+    from app.services.filesystem_catalog.binding import inspect_binding, verify_binding
+
+    root = media(tmp_path)
+    first = register_root(catalog, root, initialize_marker=True, mount_confirmed=True)
+    assert scan_root(catalog, first["id"], signing_key=KEY)["status"] == "published"
+    with catalog_transaction(catalog):
+        catalog.execute("UPDATE asset_root SET device = device + 1 WHERE id = ?", (first["id"],))
+    shifted = CatalogStore(catalog).root(first["id"])
+    assert shifted["device"] != first["device"]
+    with RootReader(root) as reader:
+        verify_binding(reader, shifted)
+    assert register_root(catalog, root)["id"] == first["id"]
+    rescanned = scan_root(catalog, first["id"], signing_key=KEY)
+    assert rescanned["status"] == "published"
+    assert CatalogStore(catalog).root(first["id"])["health"] == "healthy"
+
+    # In-flight TOCTOU checks inside RootReader still detect mid-operation st_dev shifts.
+    with RootReader(root) as reader:
+        reader.initial = SimpleNamespace(st_dev=reader.initial.st_dev + 1, st_ino=reader.initial.st_ino)
+        assert not reader.unchanged()
+        with pytest.raises(CatalogReadError, match="root_changed"):
+            inspect_binding(reader)
+
+    # Real mount identity changes (inode) still fail closed.
+    with catalog_transaction(catalog):
+        catalog.execute("UPDATE asset_root SET inode = inode + 1 WHERE id = ?", (first["id"],))
+    wrong_inode = CatalogStore(catalog).root(first["id"])
+    with RootReader(root) as reader, pytest.raises(CatalogReadError, match="root_binding_changed"):
+        verify_binding(reader, wrong_inode)
+    with pytest.raises(CatalogStateError, match="root_rebind_requires_review"):
+        register_root(catalog, root)
+    failed = scan_root(catalog, first["id"], signing_key=KEY)
+    assert failed["status"] == "rejected" and failed["reason"] == "root_binding_changed"
+
+
 def test_committed_catalog_survives_restart_and_is_queryable_read_only(catalog, tmp_path):
     root = media(tmp_path)
     root_id = registered(catalog, root)
