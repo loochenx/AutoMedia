@@ -127,6 +127,29 @@ def test_orphan_cleanup_requires_the_exact_previewed_file(project, change):
         assert target.exists() and result['rejected'] == [str(target)]
 
 
+@pytest.mark.parametrize('legacy_device', [False, True])
+def test_orphan_delete_tolerates_reboot_device_drift(project, legacy_device):
+    conn, engine = project
+    root = Path(engine.config.localMediaRoot)
+    target = root / 'drift.strm'
+    target.write_text('http://nas/redirect?path=%2Fdrift.mkv&pickcode=abc')
+    plan = build_plan([], target_root='/Media', local_root=root, base_url='http://nas:11580', drive_id='drive')
+    repo = StrmOrphanRepo(conn)
+    repo.replace_all('preview', plan.orphans)
+    stored = json.loads(repo.fetch_all()[0]['fingerprint_json'])
+    assert 'device' not in stored
+    if legacy_device:
+        stored['device'] = target.stat().st_dev + 99
+        with conn:
+            conn.execute('UPDATE strm_orphan SET fingerprint_json=? WHERE path=?',
+                         (json.dumps(stored, sort_keys=True), str(target)))
+    with conn:
+        conn.execute('UPDATE asset_root SET device=device+1')
+    result = delete_orphans(conn, engine.config, [str(target)])
+    assert result == {'deleted': 1, 'rejected': []}
+    assert not target.exists() and repo.fetch_all() == []
+
+
 def test_settings_patch_rebases_after_network_validation_and_preserves_credentials(project, monkeypatch):
     conn, engine = project
     runtime = SimpleNamespace(config=engine.config, db_conn=conn)

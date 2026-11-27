@@ -13,8 +13,14 @@ from app.services.local_media import LocalMediaWrites
 def orphan_fingerprint(value: FileRead) -> str:
     return json.dumps({"sha256": hashlib.sha256(value.data).hexdigest(),
                        "size": value.size, "mtime_ns": value.mtime_ns,
-                       "device": value.device, "inode": value.inode,
-                       "ctime_ns": value.ctime_ns}, sort_keys=True)
+                       "inode": value.inode, "ctime_ns": value.ctime_ns}, sort_keys=True)
+
+
+def _durable_orphan_fingerprint(raw: str) -> dict[str, Any]:
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError("orphan_changed")
+    return {key: item for key, item in value.items() if key != "device"}
 
 
 def delete_orphans(conn: sqlite3.Connection, config: Any, paths: Sequence[str], *,
@@ -41,7 +47,7 @@ def delete_orphans(conn: sqlite3.Connection, config: Any, paths: Sequence[str], 
                 ref = path.relative_to(root).as_posix()
                 with RootReader(root) as reader:
                     current = reader.read(ref, 65536)
-                    if orphan_fingerprint(current) != row["fingerprint_json"]:
+                    if _durable_orphan_fingerprint(orphan_fingerprint(current)) != _durable_orphan_fingerprint(row["fingerprint_json"]):
                         raise ValueError("orphan_changed")
                     writes.remove(path, expected=current)
             except (OSError, ValueError):

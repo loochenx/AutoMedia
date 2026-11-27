@@ -9,7 +9,7 @@ from pathlib import PurePosixPath
 from uuid import uuid4
 
 from app.contracts.assets import FilesystemInventory
-from app.services.filesystem_catalog.binding import RootBinding
+from app.services.filesystem_catalog.binding import PERSISTENT_BINDING_FIELDS, RootBinding
 
 
 class CatalogStateError(ValueError):
@@ -67,7 +67,7 @@ class CatalogStore:
             existing = dict(row)
             if existing["id"] == binding.id or existing["path"] == binding.path:
                 if any(existing[field] != getattr(binding, field)
-                       for field in ("id", "path", "marker_sha256", "device", "inode")):
+                       for field in PERSISTENT_BINDING_FIELDS):
                     raise CatalogStateError("root_rebind_requires_review")
                 return existing
             path, other = PurePosixPath(binding.path), PurePosixPath(existing["path"])

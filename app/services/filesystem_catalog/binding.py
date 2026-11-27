@@ -12,6 +12,10 @@ from app.services.filesystem_catalog.reader import CatalogReadError, RootReader
 
 MARKER = ".automedia-root.json"
 LEGACY_MARKER = ".mediaauto-root.json"
+# Persistent cross-restart identity excludes st_dev because filesystems such as
+# Btrfs assign dynamic anonymous device numbers (0:xx) across reboots. In-flight
+# TOCTOU checks inside RootReader still compare (st_dev, st_ino).
+PERSISTENT_BINDING_FIELDS = ("id", "path", "marker_sha256", "inode")
 
 
 def _existing_marker(reader: RootReader) -> str | None:
@@ -77,5 +81,5 @@ def register_binding(
 def verify_binding(reader: RootReader, expected: dict) -> None:
     actual = inspect_binding(reader)
     if any(getattr(actual, field) != expected[field]
-           for field in ("id", "path", "marker_sha256", "device", "inode")):
+           for field in PERSISTENT_BINDING_FIELDS):
         raise CatalogReadError("root_binding_changed")

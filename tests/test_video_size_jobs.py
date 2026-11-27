@@ -156,3 +156,25 @@ def test_selected_diagnostic_rejects_unsafe_or_ambiguous_scope(setup, selection)
     center, _, root_id, _ = setup
     with pytest.raises(ValueError, match='size_selected_refs_invalid'):
         center.video_sizes.enqueue(root_id, selected_refs=selection)
+
+
+def test_size_context_tolerates_reboot_device_drift_but_verifies_marker_and_inode(setup):
+    from app.services.filesystem_catalog.binding import MARKER
+
+    center, root, root_id, _ = setup
+    with center.conn:
+        center.conn.execute('UPDATE asset_root SET device=device+1 WHERE id=?', (root_id,))
+    verified, drives = center.video_sizes.context(root_id, require_healthy=True)
+    assert verified['id'] == root_id and 'drive1' in drives
+
+    marker_path = root / MARKER
+    saved_marker = marker_path.read_bytes()
+    marker_path.unlink()
+    with pytest.raises(CatalogStateError, match='size_root_unavailable_or_changed'):
+        center.video_sizes.context(root_id, require_healthy=True)
+    marker_path.write_bytes(saved_marker)
+
+    with center.conn:
+        center.conn.execute('UPDATE asset_root SET inode=inode+1 WHERE id=?', (root_id,))
+    with pytest.raises(CatalogStateError, match='size_root_unavailable_or_changed'):
+        center.video_sizes.context(root_id, require_healthy=True)

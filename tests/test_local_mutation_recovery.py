@@ -364,6 +364,50 @@ def test_scoped_followup_rejects_target_change_before_provider_and_dedup(local_l
     provider.assert_not_awaited()
 
 
+def test_reboot_device_drift_preserves_inventory_context_and_mutation_recovery(local_library):
+    from app.job_center.inventory_context import freeze_inventory_context, validate_inventory_context
+
+    conn, engine, root, path = local_library
+    new_context = freeze_inventory_context(engine.config, root, drive_id='drive')
+    assert 'device' not in new_context['root']
+    legacy_context = {
+        **new_context,
+        'root': {**new_context['root'], 'device': root['device'] + 99},
+    }
+    with conn:
+        conn.execute('UPDATE asset_root SET device=device+1 WHERE id=?', (root['id'],))
+    shifted = CatalogStore(conn).root(root['id'])
+    validate_inventory_context(new_context, engine.config, shifted, drive_id='drive')
+    validate_inventory_context(legacy_context, engine.config, shifted, drive_id='drive')
+    tampered = {**legacy_context, 'root': {**legacy_context['root'], 'inode': root['inode'] + 1}}
+    with pytest.raises(ValueError, match='followup_inventory_context_changed'):
+        validate_inventory_context(tampered, engine.config, shifted, drive_id='drive')
+
+    owner = LocalMutationCoordinator(conn, shifted)
+    intent = owner.prepare(path, 'delete')
+    owner.release(intent['id'])
+    before = json.loads(intent['before_json'])
+    before['device'] = before['device'] + 1
+    with conn:
+        conn.execute('UPDATE local_mutation_intent SET device=device+1, before_json=? WHERE id=?',
+                     (json.dumps(before, sort_keys=True), intent['id']))
+    assert recover_local_mutations(conn, startup=True)['checked'] == 1
+    assert conn.execute('SELECT state FROM local_mutation_intent WHERE id=?', (intent['id'],)).fetchone()[0] == 'no_change'
+
+    # Real file replacement across a device shift still reports conflict.
+    second = owner.prepare(path, 'delete')
+    owner.release(second['id'])
+    before2 = json.loads(second['before_json'])
+    before2['device'] = before2['device'] + 1
+    with conn:
+        conn.execute('UPDATE local_mutation_intent SET device=device+1, before_json=? WHERE id=?',
+                     (json.dumps(before2, sort_keys=True), second['id']))
+    path.write_bytes(b'external replacement after reboot')
+    assert recover_local_mutations(conn, startup=True)['checked'] == 1
+    row = conn.execute('SELECT state, error_code FROM local_mutation_intent WHERE id=?', (second['id'],)).fetchone()
+    assert (row['state'], row['error_code']) == ('conflict', 'local_mutation_file_changed')
+
+
 @pytest.mark.parametrize('alias', ['root', 'parent'])
 def test_artwork_is_bound_to_root_but_does_not_invalidate_inventory(local_library, tmp_path, alias):
     conn, engine, root, path = local_library
