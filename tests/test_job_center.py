@@ -2941,7 +2941,7 @@ def _scrape_center(tmp_path, connection, *, tmdb=True):
     for target in targets:
         Path(target["dir"]).mkdir(parents=True, exist_ok=True)
     scans = []
-    inventory = SimpleNamespace(scrape_targets=lambda: targets)
+    inventory = SimpleNamespace(scrape_targets_async=AsyncMock(return_value=targets))
     from app.application.asset_inventory import register_root
     root = register_root(connection, media_root, initialize_marker=True, mount_confirmed=True)
     pipeline = SimpleNamespace(config=SimpleNamespace(localMediaRoot=str(media_root),

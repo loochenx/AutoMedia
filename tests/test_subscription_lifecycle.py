@@ -29,7 +29,8 @@ def test_subscription_stop_fences_new_provider_submissions(tmp_path, monkeypatch
         return []
 
     client = SimpleNamespace(
-        ensure_dir_id=AsyncMock(return_value="incoming"), list=baseline, offload=AsyncMock(),
+        ensure_dir_id=AsyncMock(return_value="incoming"), list=baseline,
+        share_root_file_ids=AsyncMock(return_value=["file"]), offload=AsyncMock(),
     )
     monkeypatch.setattr(engine, "_drive", lambda _: ({"id": "drive"}, client))
     if change == "pause":

@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 
+from app.file_work import file_io
 from app.services.filesystem_catalog.reader import CatalogReadError, RootReader
 from app.services.strm_video_sizes import (
     EVIDENCE_TTL,
@@ -518,7 +519,13 @@ async def supplement_missing_sizes(
 
     frozen_key, frozen_drives = _validate_inputs(root, key, drive_ids)
     base = _redirect_origin(redirect_base)
-    allowlist = _read_allowlist(allowlist_path)
+    allowlist = await file_io(_read_allowlist, allowlist_path)
+    if isinstance(report, dict) and report.get("scope") == "selected" and "selected_refs" in report:
+        refs = report.get("selected_refs")
+        if not isinstance(refs, list) or any(not _valid_ref(ref) for ref in refs):
+            raise VideoSizeHeadExceptionError("head_report_invalid")
+        selected = set(refs)
+        allowlist = {**allowlist, "entries": [entry for entry in allowlist["entries"] if entry["ref"] in selected]}
     _validate_report(root, report, allowlist)
     if not set(allowlist["account_context"]).issubset(frozen_drives):
         raise VideoSizeHeadExceptionError("head_account_context_mismatch")
@@ -535,7 +542,7 @@ async def supplement_missing_sizes(
             for allowed in sorted(allowlist["entries"], key=lambda item: item["ref"]):
                 ref = allowed["ref"]
                 try:
-                    current = reader.read(ref, MAX_STRM_BYTES)
+                    current = await file_io(reader.read, ref, MAX_STRM_BYTES)
                     digest = _sha256(current.data)
                     pointer = parse_video_pointer(current.data, frozen_key, frozen_drives)
                 except CatalogReadError:
@@ -576,7 +583,7 @@ async def supplement_missing_sizes(
                         continue
 
                     try:
-                        after = reader.read(ref, MAX_STRM_BYTES)
+                        after = await file_io(reader.read, ref, MAX_STRM_BYTES)
                         after_pointer = parse_video_pointer(
                             after.data, frozen_key, frozen_drives
                         )

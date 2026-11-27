@@ -283,7 +283,7 @@ def test_kept_existing_delete_hold_retry_reaches_delivery_receipt(delivery, monk
     drive = Mock()
     drive.ensure_dir_id = AsyncMock(return_value='target-cid')
 
-    async def listing(path, strict=True):
+    async def listing(path, strict=True, fresh=False):
         del strict
         if path == target_folder:
             return [library]
@@ -346,7 +346,7 @@ def test_move_then_hold_retries_from_target_without_a_second_move(delivery, monk
     drive = Mock()
     drive.ensure_dir_id = AsyncMock(return_value='target-cid')
 
-    async def listing(path, strict=True):
+    async def listing(path, strict=True, fresh=False):
         del strict
         if path == target_folder:
             return [CloudFile(

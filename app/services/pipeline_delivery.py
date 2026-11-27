@@ -9,6 +9,8 @@ from typing import Any
 
 from app.application.pipeline_asset_delivery import deliver_pipeline_asset
 from app.config import AppPaths
+from app.file_work import filesystem_work
+from app.repositories import CloudDriveRepo
 from app.pipeline_store import PipelineStore
 
 logger = logging.getLogger("pipeline")
@@ -19,7 +21,6 @@ class DeliveryDependencies:
     conn: sqlite3.Connection
     store: PipelineStore
     config: Any
-    drives: Callable[[], list[dict]]
     metadata_enqueue: Callable[..., Any] | None
 
 
@@ -32,13 +33,19 @@ class DeliveryStage:
 
     async def deliver(self, task: dict) -> None:
         d = self.dependencies
-        local_path = deliver_pipeline_asset(
-            d.conn,
-            task["id"],
-            config_getter=lambda: d.config,
-            drives_getter=d.drives,
-            signing_key_path=AppPaths.STRM_KEY,
-        )
+
+        def deliver(own, stop):
+            def configuration():
+                if stop.is_set():
+                    raise RuntimeError("交付已中断")
+                return d.config
+
+            return deliver_pipeline_asset(
+                own, task["id"], config_getter=configuration,
+                drives_getter=CloudDriveRepo(own).fetch_all, signing_key_path=AppPaths.STRM_KEY,
+            )
+
+        local_path = await filesystem_work(d.conn, lambda: None, deliver)
         self.enqueue_metadata(d.store.get_task(task["id"]), local_path)
 
     def enqueue_metadata(self, task: dict, local_path: Path) -> None:

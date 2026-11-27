@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
 from urllib.parse import parse_qs, urlsplit
 
+from app.file_work import file_io
 from app.contracts.strm import verify_redirect_signature
 from app.services.filesystem_catalog.reader import CatalogReadError, FileRead, RootReader
 
@@ -236,7 +237,10 @@ async def collect_video_sizes(
     check()
     with RootReader(root, max_entries=MAX_LOCAL_ENTRIES) as reader:
         reader_issues: list[dict[str, str]] = []
-        refs = [ref for ref in reader.files(reader_issues) if ref.lower().endswith(".strm")]
+        def enumerate_refs() -> list[str]:
+            return [ref for ref in reader.files(reader_issues) if ref.lower().endswith(".strm")]
+
+        refs = await file_io(enumerate_refs)
         issues.extend(
             _issue(item.get("path", "."), item.get("reason", "local_scan_failed"))
             for item in reader_issues
@@ -251,7 +255,7 @@ async def collect_video_sizes(
         for ref in refs:
             check()
             try:
-                read = reader.read(ref, MAX_STRM_BYTES)
+                read = await file_io(reader.read, ref, MAX_STRM_BYTES)
                 digest = _sha256(read.data)
                 pointer = None
                 if ref in target_refs:
@@ -311,12 +315,12 @@ async def collect_video_sizes(
                 # descriptor-relative read still verifies that every enumerated
                 # STRM passed through both pre/post scan checkpoints.
                 try:
-                    reader.read(ref, MAX_STRM_BYTES)
+                    await file_io(reader.read, ref, MAX_STRM_BYTES)
                 except CatalogReadError:
                     pass
                 continue
             try:
-                current = reader.read(ref, MAX_STRM_BYTES)
+                current = await file_io(reader.read, ref, MAX_STRM_BYTES)
                 unchanged = (
                     current.size == local_evidence.read.size
                     and current.mtime_ns == local_evidence.read.mtime_ns
@@ -330,7 +334,7 @@ async def collect_video_sizes(
                 issues.append(_issue(ref, "strm_changed_during_collection"))
 
         check()
-        if not reader.unchanged() or not reader.directories_unchanged():
+        if not reader.unchanged() or not await file_io(reader.directories_unchanged):
             issues.append(_issue(".", "media_root_changed_during_collection"))
 
     entries = [entries_by_ref[ref] for ref in sorted(entries_by_ref)]

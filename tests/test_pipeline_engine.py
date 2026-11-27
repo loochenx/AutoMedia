@@ -438,6 +438,7 @@ def test_a_title_that_states_its_season_is_never_read_twice(monkeypatch, tmp_pat
         share_root_names=AsyncMock(return_value=[]),
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={"accepted": True}),
     )
     monkeypatch.setattr(
@@ -525,6 +526,7 @@ def test_empty_share_receive_is_reconciled_and_does_not_wait_90_minutes(monkeypa
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={
             "type": "share", "share_code": "share-history", "target_cid": "incoming",
         }),
@@ -687,6 +689,7 @@ def _share_refused_by_115(monkeypatch, tmp_path, slug, second_opinion, error=Non
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(side_effect=error or Pan115ShareInvalidError(
             "115 分享链接已明确失效或取消", "share_expired",
         )),
@@ -773,6 +776,7 @@ def test_share_fallback_requires_a_proven_rejection(tmp_path, monkeypatch, refus
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(side_effect=[refusal, {"type": "share", "target_cid": "incoming"}]),
     )
     monkeypatch.setattr(engine, "_pansou_check", check_links)
@@ -807,6 +811,7 @@ def test_manual_retry_can_revisit_the_only_refused_share(tmp_path, monkeypatch):
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(side_effect=Pan115ShareNotReceivableError("115 拒绝接收", "4100018")),
     )
     monkeypatch.setattr(engine, "_drive", lambda _: ({"id": "drive"}, drive_client))
@@ -874,6 +879,7 @@ def test_one_refused_share_answers_for_the_whole_batch(tmp_path, monkeypatch):
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(side_effect=Pan115ShareNotReceivableError(
             "115 拒绝转存这个分享里的文件（错误码 4100018）", "4100018",
         )),
@@ -1004,6 +1010,7 @@ def test_a_bad_access_code_disables_the_origin_and_requeues_search(monkeypatch, 
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(side_effect=Pan115AccessCodeError("提取码错误")),
     )
     monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
@@ -1030,6 +1037,7 @@ def test_an_ambiguous_share_refusal_is_suspected_not_invalidated(monkeypatch, tm
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(side_effect=Pan115ShareUncertainError("115 未明确确认分享内容")),
     )
     monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
@@ -1065,6 +1073,7 @@ def test_an_ambiguous_offline_receive_requires_manual_reconciliation(monkeypatch
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(side_effect=Pan115ShareUncertainError("115 未明确确认离线任务")),
     )
     monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
@@ -1102,6 +1111,7 @@ def test_offload_explicit_failure_is_reported_with_115s_own_message(monkeypatch,
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={
             "target_cid": "incoming", "provider_state": "failed",
             "provider_message": "分享已过期", "provider_code": "999",
@@ -1123,6 +1133,7 @@ def test_offload_landing_in_another_folder_fails_the_transfer_with_our_own_verdi
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={
             "target_cid": "incoming", "provider_target_cid": "elsewhere",
             "provider_state": "completed", "provider_message": "ok",
@@ -1151,6 +1162,7 @@ def test_offload_completed_without_files_waits_on_the_provider_answer(monkeypatc
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={
             "target_cid": "incoming", "provider_state": "completed",
         }),
@@ -1176,6 +1188,7 @@ def test_offload_completed_with_refs_is_discovered_immediately(monkeypatch, tmp_
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={
             "target_cid": "incoming", "provider_state": "completed",
             "provider_file_refs": [{
@@ -1201,6 +1214,7 @@ def test_offload_duplicate_without_a_provider_id_waits_to_reconcile(monkeypatch,
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={
             "target_cid": "incoming", "provider_state": "duplicate",
         }),
@@ -1241,6 +1255,7 @@ def test_a_share_that_transfers_again_stops_being_suspect(monkeypatch, tmp_path)
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={
             "provider_state": "pending", "provider_receive_id": "receive-1",
             "target_cid": "incoming", "provider_target_cid": "incoming",
@@ -1289,6 +1304,7 @@ def test_unconfirmed_checks_are_spent_over_minutes_not_seconds(monkeypatch, tmp_
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={
             "type": "share", "share_code": "share-paced", "target_cid": "incoming",
         }),
@@ -1384,6 +1400,7 @@ def test_locked_pansou_result_with_access_code_is_verified_by_115(monkeypatch, t
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={
             "type": "share",
             "share_code": "locked-with-code",
@@ -1405,7 +1422,7 @@ def test_locked_pansou_result_with_access_code_is_verified_by_115(monkeypatch, t
         "https://115cdn.com/s/locked-with-code?password=8888",
         "/incoming/测试电影 {tmdb-901}",
         # 检索排下来的转存整包收下，只有人工挑集才会给出文件清单。
-        file_ids=None,
+        target_cid="incoming", file_ids=["file"],
     )
     assert engine.store.get_task(task["id"])["state"] == TaskState.TRANSFERRING.value
     assert engine.store.events(task["id"])[-1]["detail"] == "115 已接受，正在核验目标目录"
@@ -1478,6 +1495,7 @@ def test_rejected_season_share_is_submitted_once_and_reused(tmp_path, monkeypatc
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(
             side_effect=Pan115ShareReceiveRejectedError("115 拒绝接收", "4200045")
         ),
@@ -1543,6 +1561,7 @@ def test_a_season_pack_that_grew_gets_its_own_receive_for_the_new_episode(
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={
             "type": "share", "provider_state": "pending",
             "provider_receive_id": "receive-1", "target_cid": "incoming",
@@ -2558,6 +2577,7 @@ def test_pending_provider_cannot_extend_the_confirmation_deadline(monkeypatch, t
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={
             "type": "share", "share_code": "share-pending", "target_cid": "incoming",
         }),
@@ -2619,6 +2639,7 @@ def test_confirmation_stops_after_the_receive_check_cap(monkeypatch, tmp_path):
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={
             "type": "share", "share_code": "share-cap", "target_cid": "incoming",
         }),
@@ -2666,6 +2687,7 @@ def _share_task_awaiting_confirmation(monkeypatch, tmp_path, identifier, status)
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={
             "type": "share", "share_code": identifier, "target_cid": "incoming",
         }),
@@ -2840,6 +2862,7 @@ def test_confirm_transfer_polls_an_offline_task_thats_still_pending(monkeypatch,
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={
             "type": "offline", "provider_state": "pending",
             "provider_receive_id": "offline-pending", "target_cid": "incoming",
@@ -2879,6 +2902,7 @@ def test_confirm_transfer_fails_when_an_offline_task_is_reported_failed(monkeypa
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={
             "type": "offline", "provider_state": "pending",
             "provider_receive_id": "offline-failed", "target_cid": "incoming",
@@ -2933,6 +2957,7 @@ def test_confirm_transfer_reconciles_a_duplicate_receive_through_the_confirm_cal
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={
             "type": "share", "provider_state": "duplicate", "duplicate": True,
             "share_code": "confirm-duplicate", "target_cid": "incoming",
@@ -3018,6 +3043,7 @@ def test_confirm_transfer_adopts_file_refs_from_a_fresh_receive_status(monkeypat
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={
             "type": "share", "share_code": identifier, "target_cid": "incoming",
         }),
@@ -3073,6 +3099,7 @@ def test_confirm_transfer_fails_the_task_when_stable_files_never_match(monkeypat
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(side_effect=[[], unrelated, unrelated, unrelated]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={"accepted": True}),
     )
     monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
@@ -4596,6 +4623,7 @@ def test_a_rejected_submission_lands_the_transfer_record_too(tmp_path, monkeypat
         share_root_names=AsyncMock(return_value=[]),
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=rejected,
     )
     monkeypatch.setattr(
@@ -4646,11 +4674,11 @@ def test_a_failed_pre_submit_read_does_not_consume_the_submit_permit(monkeypatch
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(side_effect=Pan115TransientError("115 服务端暂时不可用")),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(),
     )
     monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
-    with pytest.raises(Pan115TransientError):
-        asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
+    asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
     drive_client.offload.assert_not_awaited()
     after = engine.store.get_task(task["id"])
     assert after["state"] == TaskState.PENDING_TRANSFER.value

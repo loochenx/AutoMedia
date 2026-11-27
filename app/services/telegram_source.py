@@ -1,4 +1,5 @@
 import asyncio
+from contextvars import Context
 import hashlib
 import json
 import logging
@@ -452,7 +453,7 @@ class TelegramSourceService:
                 status="pending", qr_token_hash=token_hash,
                 qr_expires_at=expires_at, last_error_code=None,
             )
-            self._qr_waiter = asyncio.create_task(self._wait_for_qr(), name="telegram-qr")
+            self._qr_waiter = asyncio.create_task(self._wait_for_qr(), name="telegram-qr", context=Context())
             return {"status": "pending", "expiresAt": expires_at}
 
     async def _wait_for_qr(self) -> None:

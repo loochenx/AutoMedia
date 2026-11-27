@@ -1,6 +1,7 @@
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+import httpx
+from fastapi import APIRouter, HTTPException, Path
 
 from app.api_utils import public_poster_url
 from app.contracts.api_console import DiscoveryDetailResponse, DiscoverySearchItem
@@ -47,12 +48,15 @@ def create_router(services: Any) -> APIRouter:
         return result
 
     @router.get("/discovery/{media_type}/{tmdb_id}", response_model=DiscoveryDetailResponse, response_model_exclude_unset=True)
-    async def discovery_detail(media_type: str, tmdb_id: int):
+    async def discovery_detail(media_type: str, tmdb_id: int = Path(gt=0, le=2**63-1)):
         if media_type not in {"movie", "tv"}:
             raise HTTPException(400, "不支持的媒体类型")
         if not services.tmdb_client:
             raise HTTPException(400, "TMDB API Key 未配置")
-        detail = await services.tmdb_client.media_details(media_type, tmdb_id)
+        try:
+            detail = await services.tmdb_client.media_details(media_type, tmdb_id)
+        except httpx.HTTPError:
+            raise HTTPException(502, "TMDB 详情暂时不可用") from None
         detail["posterURL"] = public_poster_url(detail.get("posterPath"))
         tracked = [
             item for item in services.db_subscription_repo.fetch_all()

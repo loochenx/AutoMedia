@@ -101,7 +101,12 @@ def test_size_maintenance_mutations_require_management_csrf(monkeypatch):
     monkeypatch.setattr(handler, 'enqueue', lambda root_id, **kwargs: calls.append((root_id, kwargs)) or {'jobId': 'fixture-job'})
     monkeypatch.setattr(handler, 'configure', lambda *args: calls.append(args))
     monkeypatch.setattr('app.application.video_size_maintenance_view.video_size_maintenance_summary',
-                        lambda *args: {'enabled': True, 'auto_publish': True})
+                        lambda *args: {
+                            'enabled': True, 'auto_publish': True, 'state': 'not_configured',
+                            'coverage_count': 0, 'strm_count': 0, 'pending_count': 0,
+                            'observed_at': None, 'earliest_expires_at': None, 'next_check_at': None,
+                            'last_error': None, 'last_job': None, 'publication': None,
+                        })
     base = '/api/v1/assets/roots/fixture-root/video-size-maintenance'
     try:
         assert client.put(base, json={'enabled': True, 'autoPublish': True}).status_code == 403

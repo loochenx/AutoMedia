@@ -834,7 +834,6 @@ class PipelineEngine:
                 conn=self.conn,
                 store=self.store,
                 config=self.config,
-                drives=self.drive_repo.fetch_all,
                 metadata_enqueue=self.job_center.enqueue_metadata_scrape
                 if self.job_center and self.tmdb
                 else None,

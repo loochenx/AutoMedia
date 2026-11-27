@@ -64,6 +64,8 @@ class LocalMediaWrites:
     def __init__(self, conn: sqlite3.Connection, config: Any, *, root: dict | None = None,
                  owner_id: str | None = None):
         self.conn = conn
+        self.config = config
+        self.owner_id = owner_id
         policy = dict(getattr(config, 'inventory', {}) or {})
         if root is None and policy.get('source') == 'filesystem':
             root = CatalogStore(conn).root(policy['rootId'])

@@ -1,6 +1,6 @@
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
@@ -212,23 +212,23 @@ class SubscriptionCreate(BaseModel):
     originalTitle: Optional[str] = None
     tmdbId: int = Field(gt=0, le=2**63-1)
     # 0 是特别篇，负数没有意义。
-    season: Optional[int] = Field(default=None, ge=0)
+    season: Optional[int] = Field(default=None, ge=0, le=2**63-1)
     kind: str
     category: Optional[str] = None
     aliases: str = ""
     posterPath: Optional[str] = None
     releaseDate: Optional[str] = None
     firstAirDate: Optional[str] = None
-    startEpisode: int = Field(default=1, ge=1)
+    startEpisode: int = Field(default=1, ge=1, le=2**63-1)
     resolution: Optional[str] = None
     quality: Optional[str] = None
 
 
 class SubscriptionUpdate(BaseModel):
     enabled: Optional[bool] = None
-    season: Optional[int] = Field(default=None, ge=0)
+    season: Optional[int] = Field(default=None, ge=0, le=2**63-1)
     wholeSeries: Optional[bool] = None
-    startEpisode: Optional[int] = Field(default=None, ge=1)
+    startEpisode: Optional[int] = Field(default=None, ge=1, le=2**63-1)
     category: Optional[str] = None
     aliases: Optional[str] = None
     resolution: Optional[str] = None
@@ -236,7 +236,7 @@ class SubscriptionUpdate(BaseModel):
 
 
 class SiblingAdd(BaseModel):
-    tmdbId: int
+    tmdbId: int = Field(gt=0, le=2**63-1)
 
 
 class SiblingState(BaseModel):
@@ -438,7 +438,7 @@ def create_router(services: Any) -> APIRouter:
             ),
         }
 
-    @router.get("/subscriptions/{subscription_id}/history", response_model=SubscriptionHistory)
+    @router.get("/subscriptions/{subscription_id}/history", response_model=SubscriptionHistory, response_model_exclude_unset=True)
     async def subscription_history(subscription_id: str, offset: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=100)):
         if not services.db_subscription_repo.get(subscription_id):
             raise HTTPException(404, "订阅不存在")
@@ -688,7 +688,7 @@ def create_router(services: Any) -> APIRouter:
         return services.api_jobs.enqueue_season_alias_probe(subscription_id, "manual")
 
     @router.post("/subscriptions/{subscription_id}/episode-mapping/{source_tmdb_id}/reject", response_model=EpisodeMappingRejectResult, response_model_exclude_unset=True)
-    async def reject_episode_mapping(subscription_id: str, source_tmdb_id: int):
+    async def reject_episode_mapping(subscription_id: str, source_tmdb_id: Annotated[int, Field(gt=0, le=2**63-1)]):
         """推翻整个条目的编号对照。应用过的要连覆盖一起退回去。"""
 
         item = _subscription_or_404(subscription_id)
@@ -754,7 +754,7 @@ def create_router(services: Any) -> APIRouter:
 
     @router.post("/subscriptions/{subscription_id}/tmdb-siblings/{sibling_tmdb_id}/map", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def map_from_tmdb_sibling(
-        subscription_id: str, sibling_tmdb_id: int, response: Response,
+        subscription_id: str, sibling_tmdb_id: Annotated[int, Field(gt=0, le=2**63-1)], response: Response,
     ):
         """按这个同族条目的编号，算出本订阅的映射。
 
@@ -780,7 +780,7 @@ def create_router(services: Any) -> APIRouter:
 
     @router.post("/subscriptions/{subscription_id}/tmdb-siblings/{sibling_tmdb_id}", response_model=TmdbSiblingUpdateResult, response_model_exclude_unset=True)
     async def set_tmdb_sibling_state(
-        subscription_id: str, sibling_tmdb_id: int, payload: SiblingState,
+        subscription_id: str, sibling_tmdb_id: Annotated[int, Field(gt=0, le=2**63-1)], payload: SiblingState,
     ):
         """放行或拦截一个同族条目。改完立刻重判绑定，界面上马上看得到差别。"""
 
