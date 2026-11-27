@@ -46,22 +46,21 @@ export function SystemUpdatesPage() {
   const cachedStatus = useMemo<SystemUpdateStatus | undefined>(() => saved ? { available: false, connected: false, run: saved.run } : undefined, [saved]);
   const status = useQuery({
     queryKey: updateQueryKey,
-    queryFn: async ({ signal }) => {
-      const next = await fetchUpdateStatus(signal);
-      if (pending && next.run?.id === pending.id) setPending(previous => previous?.run ? { ...previous, run: undefined } : previous);
-      if (intent && next.run?.id === intent.id) {
-        rememberIntent(null);
-        setUnconfirmedAt(null);
-        report(null);
-      }
-      return next;
-    },
+    queryFn: ({ signal }) => fetchUpdateStatus(signal),
     retry: false,
     refetchOnWindowFocus: true,
     staleTime: updateStatusFreshMs,
     placeholderData: cachedStatus,
     refetchInterval: query => activeUpdatePhases.has(query.state.data ? query.state.data.run?.phase || "" : saved?.run.phase || "") || pending?.run || unconfirmedAt || query.state.data?.connected === false || query.state.status === "error" ? 1000 : 60_000,
   });
+  const observedId = status.isPlaceholderData ? undefined : status.data?.run?.id;
+  useEffect(() => {
+    if (!observedId) return;
+    setPending(previous => previous?.run && previous.id === observedId ? { ...previous, run: undefined } : previous);
+    if (intent?.id === observedId) {
+      saveUpdateIntent(null); setIntent(null); setUnconfirmedAt(null); report(null);
+    }
+  }, [observedId, intent, report]);
   const received = useMemo(() => status.data && !(status.data.connected === false && !status.data.run && saved)
     ? status.data : cachedStatus ? { ...status.data, ...cachedStatus } : status.data, [status.data, saved, cachedStatus]);
   // An older poll must not replace a request the server just accepted.
@@ -99,19 +98,19 @@ export function SystemUpdatesPage() {
   useEffect(() => {
     const result = receipt.data;
     if (!intent || !result || result.requestId !== intent.id) return;
-    if (result.state === "not_received") {
+    if (result.state === "not_received" || result.state === "unconfirmed") {
       saveUpdateIntent(null); setIntent(null); setUnconfirmedAt(null); setPending(null);
-      report({ tone: "warning", message: "请求未送达，请重试。" });
+      report({ tone: "warning", message: result.state === "unconfirmed" ? "未能确认请求结果，请核对当前更新记录。" : "请求未送达，请重试。" });
     } else if (result.run) {
       const confirmed = result.run;
       const operation = result.operation ?? intent.operation;
       client.setQueryData<SystemUpdateStatus>(updateQueryKey, current => {
-        if (!current || (current.run?.id !== intent.id && activeUpdatePhases.has(current.run?.phase || ""))) return current;
+        if (!current || (current.run && current.run.id !== intent.id && (activeUpdatePhases.has(current.run.phase) || Date.parse(current.run.startedAt) >= Date.parse(confirmed.startedAt)))) return current;
         return { ...current, run: confirmed, runDetails: { runId: confirmed.id, phase: confirmed.phase, operation, updatedAt: new Date().toISOString() } };
       });
       setPending({ id: intent.id, operation });
       saveUpdateIntent(null); setIntent(null); setUnconfirmedAt(null); report(null);
-      if (operation === "policy" && ["succeeded", "failed"].includes(confirmed.phase)) {
+      if (["succeeded", "failed"].includes(confirmed.phase)) {
         void client.invalidateQueries({ queryKey: updateQueryKey });
       }
     }
@@ -136,13 +135,11 @@ export function SystemUpdatesPage() {
       });
       const queued: UpdateRun = { id: accepted.requestId, phase: "queued", services: operation === "run" ? eligible : [],
         startedAt: new Date().toISOString(), targetVersion: operation === "run" ? value?.targetVersion : undefined };
-      rememberIntent({ ...submitted, id: accepted.requestId });
+      saveUpdateIntent(null);
+      setIntent({ ...submitted, id: accepted.requestId });
+      setUnconfirmedAt(null);
       setPending({ id: accepted.requestId, operation: kind, run: queued });
-      client.setQueryData<SystemUpdateStatus>(updateQueryKey, current => {
-        const next: SystemUpdateStatus = { ...current, available: current?.available ?? false, runDetails: null, run: queued };
-        saveRun(next, kind);
-        return next;
-      });
+      saveRun({ available: false, run: queued }, kind);
       void client.invalidateQueries({ queryKey: updateQueryKey });
       return accepted;
     } catch (error) {

@@ -265,7 +265,7 @@ describe("手动补集", () => {
   });
   // 扫描是分钟级的 115 目录读取，还占着账号速率预算。它以前活在组件 state 里，
   // 关掉弹窗就没了，而任务中心并不渲染这张核对表——那次扫描只能重来一遍。
-  it("扫描号写进地址，关掉弹窗再打开还是那一次的结果", async () => {
+  it("扫描号写进地址，关闭弹窗清除扫描参数", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/pack/scan/")) {
@@ -284,15 +284,9 @@ describe("手动补集", () => {
     await screen.findByRole("button", { name: "转存选中的 1 集" });
     expect(screen.getByTestId("address")).toHaveTextContent("scan=job%3Ascan-1");
 
-    // 关掉弹窗只丢 action，scan 留着。
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(screen.getByTestId("address")).toHaveTextContent("scan=job%3Ascan-1");
-
-    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "手动补集" }));
-    // 不再回到「填链接」那一屏。
-    expect(await screen.findByRole("button", { name: "转存选中的 1 集" })).toBeInTheDocument();
+    expect(screen.getByTestId("address")).not.toHaveTextContent("scan=");
   });
 
   // 扫描花掉的是账号的 115 速率预算，可它以前只认自己刚写下的那个 ?scan=：走开

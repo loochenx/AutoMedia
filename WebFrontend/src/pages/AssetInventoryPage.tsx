@@ -59,7 +59,7 @@ export function AssetInventoryPage() {
   const scanning = !!overview.data?.activeJobs.some(job => job.targetId === root?.id);
   const scans = useQuery({
     queryKey: ["asset-inventory", "scans", root?.id, scanning], enabled: !!root,
-    queryFn: ({ signal }) => api<Scan[]>(`/api/v1/assets/roots/${root!.id}/scans?limit=20`, { signal }),
+    queryFn: ({ signal }) => api<Scan[]>(`/api/v1/assets/roots/${encodeURIComponent(root!.id)}/scans?limit=20`, { signal }),
     staleTime: 0,
     refetchInterval: scanning ? visiblePoll : false,
   });
@@ -69,19 +69,19 @@ export function AssetInventoryPage() {
   const issueOffset = issuePage.scanId === scanId ? issuePage.offset : 0;
   const issues = useQuery({
     queryKey: ["asset-inventory", "issues", scanId, issueOffset], enabled: !!scanId,
-    queryFn: ({ signal }) => api<Page<{ path: string; reason: string }>>(`/api/v1/assets/scans/${scanId}/issues?limit=${PAGE_SIZE}&offset=${issueOffset}`, { signal }),
+    queryFn: ({ signal }) => api<Page<{ path: string; reason: string }>>(`/api/v1/assets/scans/${encodeURIComponent(scanId ?? "")}/issues?limit=${PAGE_SIZE}&offset=${issueOffset}`, { signal }),
     refetchInterval: chosenScan?.status === "running" || chosenScan?.status === "staged" ? visiblePoll : false,
   });
   const assetKey = `${root?.id}:${filter}`;
   const assetOffset = assetPage.key === assetKey ? assetPage.offset : 0;
   const assets = useQuery({
     queryKey: ["asset-inventory", "assets", root?.id, filter, assetOffset, root?.publishedScanId], enabled: !!root,
-    queryFn: ({ signal }) => api<InventoryAssetPage>(`/api/v1/assets/roots/${root!.id}/assets?limit=${PAGE_SIZE}&offset=${assetOffset}${filter === "quarantined" ? "&quarantined=true" : filter !== "all" ? `&state=${filter}` : ""}`, { signal }),
+    queryFn: ({ signal }) => api<InventoryAssetPage>(`/api/v1/assets/roots/${encodeURIComponent(root!.id)}/assets?limit=${PAGE_SIZE}&offset=${assetOffset}${filter === "quarantined" ? "&quarantined=true" : filter !== "all" ? `&state=${filter}` : ""}`, { signal }),
   });
   const selectedAsset = versionChoice.rootId === root?.id ? versionChoice.assetId : "";
   const versions = useQuery({
     queryKey: ["asset-inventory", "versions", selectedAsset, root?.publishedScanId], enabled: !!selectedAsset,
-    queryFn: ({ signal }) => api<Version[]>(`/api/v1/assets/${selectedAsset}/versions`, { signal }),
+    queryFn: ({ signal }) => api<Version[]>(`/api/v1/assets/${encodeURIComponent(selectedAsset)}/versions`, { signal }),
   });
   const refresh = () => client.invalidateQueries({ queryKey: ["asset-inventory"] });
   const active = overview.data?.activeJobs.find((item) => item.targetId === root?.id);
@@ -101,9 +101,9 @@ export function AssetInventoryPage() {
     <PageHeader title="本地资产索引" actions={[{ key: "refresh", label: "刷新状态", onSelect: () => void refresh() }]} />
     {confirmation.element}
     <ActionNotice feedback={action.feedback} />
-    <p className="muted">{overview.data?.inventorySource === "filesystem"
+    {overview.data && <p className="muted">{overview.data.inventorySource === "filesystem"
       ? "本地库存已接管；目录异常时暂停补集。"
-      : "试运行：仅供核对，不参与自动补集或任务完成。"}</p>
+      : "试运行：仅供核对，不参与自动补集或任务完成。"}</p>}
     {overview.isLoading ? <Loading /> : overview.error ? <ErrorState error={overview.error} /> : <div className="panel-stack asset-report">
       {!roots.some((item) => item.path === overview.data?.configuredPath) && <section className="panel">
         <h2>登记媒体目录</h2>
@@ -141,10 +141,10 @@ export function AssetInventoryPage() {
           </div>
           <div className="button-row">
             <button className="primary" disabled={action.busy || !!active} onClick={() => void action.run(async () => {
-              const result = await post(`/api/v1/assets/roots/${root.id}/scan`); await refresh(); return result;
+              const result = await post(`/api/v1/assets/roots/${encodeURIComponent(root.id)}/scan`); await refresh(); return result;
             }, "扫描作业已排队")}>扫描目录</button>
             <button disabled={action.busy} onClick={() => void action.run(async () => {
-              const result = await api(`/api/v1/assets/roots/${root.id}/schedule`, { method: "PUT", body: JSON.stringify({ enabled: !root.schedule.enabled }) });
+              const result = await api(`/api/v1/assets/roots/${encodeURIComponent(root.id)}/schedule`, { method: "PUT", body: JSON.stringify({ enabled: !root.schedule.enabled }) });
               await refresh(); return result;
             }, root.schedule.enabled ? "周期刷新已停用" : "周期刷新已启用")}>{root.schedule.enabled ? "停用周期刷新" : "启用每 15 分钟刷新"}</button>
             {lastJob && <Link to={`/jobs/${lastJob.id}`}>查看扫描作业 · {stateLabel(lastJob.state)}</Link>}

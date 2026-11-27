@@ -4488,16 +4488,18 @@ export interface components {
         };
         /** Pan115FolderPage */
         Pan115FolderPage: {
-            /** Cid */
-            cid?: string | null;
+            /** Crumbs */
+            crumbs: components["schemas"]["Pan115FolderPathItem"][];
+            /** Currentcid */
+            currentCid: string;
+            /** Currentpath */
+            currentPath: string;
             /** Driveid */
             driveId?: string | null;
             /** Drivename */
             driveName?: string | null;
             /** Folders */
             folders?: components["schemas"]["Pan115FolderItem"][];
-            /** Path */
-            path?: components["schemas"]["Pan115FolderPathItem"][] | null;
         } & {
             [key: string]: unknown;
         };
@@ -4901,6 +4903,8 @@ export interface components {
         ResourceMediaOption: {
             /** Firstairdate */
             firstAirDate?: string | null;
+            /** Id */
+            id: string;
             /** Mediakind */
             mediaKind: string;
             /** Originaltitle */
@@ -5003,12 +5007,36 @@ export interface components {
             availableCount?: number | null;
             /** Expiredcount */
             expiredCount?: number | null;
+            /** Fetchqueuedepth */
+            fetchQueueDepth?: number | null;
+            /** Latestresourceat */
+            latestResourceAt?: string | null;
+            /** Latestresourceprovider */
+            latestResourceProvider?: string | null;
+            /** Latesttelegramsyncat */
+            latestTelegramSyncAt?: string | null;
             /** Notcheckablecount */
             notCheckableCount?: number | null;
+            /** Origins */
+            origins?: {
+                [key: string]: number;
+            } | null;
             /** Permanentinvalidcount */
             permanentInvalidCount?: number | null;
             /** Resourcecount */
             resourceCount?: number | null;
+            /** Restoredcount */
+            restoredCount?: number | null;
+            /** States */
+            states?: {
+                [key: string]: number;
+            } | null;
+            /** Suspectedcount */
+            suspectedCount?: number | null;
+            /** Transfertypecounts */
+            transferTypeCounts?: {
+                [key: string]: number;
+            } | null;
             /** Uncheckedcount */
             uncheckedCount?: number | null;
             /** Unknowncount */
@@ -6829,6 +6857,15 @@ export interface components {
             /** Selectedrefs */
             selectedRefs?: string[] | null;
         };
+        /** VideoSizeJobSummary */
+        VideoSizeJobSummary: {
+            /** Jobid */
+            jobId: string;
+            /** State */
+            state: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** VideoSizeMaintenanceRequest */
         VideoSizeMaintenanceRequest: {
             /**
@@ -6836,6 +6873,44 @@ export interface components {
              * @default false
              */
             renewAll?: boolean;
+        };
+        /** VideoSizeMaintenanceSummary */
+        VideoSizeMaintenanceSummary: {
+            /** Autopublish */
+            autoPublish: boolean;
+            /** Coveragecount */
+            coverageCount: number;
+            /** Earliestexpiresat */
+            earliestExpiresAt: string | null;
+            /** Enabled */
+            enabled: boolean;
+            /** Lasterror */
+            lastError: string | null;
+            lastJob: components["schemas"]["VideoSizeJobSummary"] | null;
+            /** Nextcheckat */
+            nextCheckAt: string | null;
+            /** Observedat */
+            observedAt: string | null;
+            /** Pendingcount */
+            pendingCount: number;
+            publication: components["schemas"]["VideoSizePublicationSummary"] | null;
+            /** State */
+            state: string;
+            /** Strmcount */
+            strmCount: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** VideoSizePublicationSummary */
+        VideoSizePublicationSummary: {
+            /** Generation */
+            generation: string;
+            /** Relayconfirmedat */
+            relayConfirmedAt: string | null;
+            /** State */
+            state: string;
+        } & {
+            [key: string]: unknown;
         };
         /** VideoSizeScheduleRequest */
         VideoSizeScheduleRequest: {
@@ -7384,7 +7459,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["VideoSizeMaintenanceSummary"];
                 };
             };
             /** @description Validation Error */
@@ -7419,7 +7494,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["VideoSizeMaintenanceSummary"];
                 };
             };
             /** @description Validation Error */
@@ -7454,7 +7529,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["AsyncJobAccepted"];
                 };
             };
             /** @description Validation Error */

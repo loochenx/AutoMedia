@@ -29,7 +29,7 @@ export function createUpdateRequestId(): string {
 export function runOperation(status?: SystemUpdateStatus): UpdateOperation | undefined {
   const details = status?.runDetails;
   return details?.runId === status?.run?.id && details?.operation ? details.operation
-    : status?.run?.services.length ? "update" : undefined;
+    : ["pulling", "waiting_idle", "backing_up", "validating", "updating", "restarting", "handing_over", "recovering", "cleaning"].includes(status?.run?.phase || "") ? "update" : undefined;
 }
 
 export function readSavedRun(): SavedRun | null {
@@ -74,8 +74,8 @@ export function saveRun(status: SystemUpdateStatus, operation?: UpdateOperation)
 }
 
 export function runHeading(run: UpdateRun, operation?: UpdateOperation): string {
-  if (run.phase === "failed") return operation === "check" ? "检查失败" : operation === "policy" ? "设置失败" : run.services.length ? "更新失败" : "操作失败";
-  if (run.phase === "succeeded") return operation === "check" ? "检查完成" : operation === "policy" ? "设置已保存" : run.services.length ? "更新完成" : "已完成";
+  if (run.phase === "failed") return operation === "check" ? "检查失败" : operation === "policy" ? "设置失败" : operation === "update" ? "更新失败" : "操作失败";
+  if (run.phase === "succeeded") return operation === "check" ? "检查完成" : operation === "policy" ? "设置已保存" : operation === "update" ? "更新完成" : "已完成";
   return updatePhaseLabel(run.phase);
 }
 

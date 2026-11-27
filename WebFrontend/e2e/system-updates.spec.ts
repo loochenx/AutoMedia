@@ -278,7 +278,10 @@ test("提交断线后刷新仍能确认原请求，未送达时允许手动重�
       expect(route.request().method()).toBe('POST');
       expect(route.request().headers()['x-csrf-token']).toBe('test');
       expect(path).toContain(intent);
-      await route.fulfill({ json: { requestId: intent, state: resolveUnknown ? 'not_received' : 'unconfirmed' } }); return;
+      if (!resolveUnknown) {
+        await route.fulfill({ status: 503, json: { detail: '执行器正在重连' } }); return;
+      }
+      await route.fulfill({ json: { requestId: intent, state: submitted === 1 ? 'not_received' : 'unconfirmed' } }); return;
     }
     await route.fulfill({ json: path === '/api/v1/system/updates' ? {
       available: true, connected: true, components: [{ id: 'pansou', name: 'PanSou', currentVersion: 'v1.0.0', latestVersion: 'v1.0.1', canUpdate: true, updateAvailable: true }],
@@ -300,4 +303,6 @@ test("提交断线后刷新仍能确认原请求，未送达时允许手动重�
   await page.getByRole('button', { name: '一键更新' }).click();
   await expect.poll(() => submitted).toBe(2);
   expect(intent).not.toBe(firstIntent);
+  await expect(page.getByText('未能确认请求结果，请核对当前更新记录。')).toBeVisible();
+  await expect(page.getByRole('button', { name: '一键更新' })).toBeEnabled();
 });

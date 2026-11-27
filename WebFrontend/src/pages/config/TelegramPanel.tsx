@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LogOut, Plus, QrCode } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, patch, post } from "../../api";
 import { ActionNotice, Dialog, Empty, ErrorState, Loading, MoreMenu, Status, SwitchField, useConfirm } from "../../components/UI";
@@ -177,19 +177,19 @@ export function TelegramChannels() {
     queryKey: ["telegram-recent-index"],
     queryFn: ({ signal }) => api<TelegramTaskMetrics>("/api/v1/telegram/index/status", { signal }),
     enabled: authorized,
-    refetchInterval: (query) => jobStatusInterval(query.state.data?.state),
+    refetchInterval: (query) => query.state.status === "error" || document.hidden ? false : jobStatusInterval(query.state.data?.state),
   });
   const accessCodeBackfill = useQuery({
     queryKey: ["telegram-access-codes"],
     queryFn: ({ signal }) => api<TelegramTaskMetrics>("/api/v1/telegram/access-codes/status", { signal }),
     enabled: authorized,
-    refetchInterval: (query) => jobStatusInterval(query.state.data?.state),
+    refetchInterval: (query) => query.state.status === "error" || document.hidden ? false : jobStatusInterval(query.state.data?.state),
   });
   const accessCodeReconcile = useQuery({
     queryKey: ["telegram-access-code-reconcile"],
     queryFn: ({ signal }) => api<TelegramTaskMetrics>("/api/v1/telegram/access-codes/reconcile/status", { signal }),
     enabled: authorized,
-    refetchInterval: (query) => jobStatusInterval(query.state.data?.state),
+    refetchInterval: (query) => query.state.status === "error" || document.hidden ? false : jobStatusInterval(query.state.data?.state),
   });
   const [addingChannel, setAddingChannel] = useState(false);
   const channelStateLabels: Record<string, string> = { available: "正常", retrying: "重试中", error: "异常" };
@@ -247,7 +247,7 @@ export function TelegramChannels() {
                   </div>
                   <div className="row-actions">
                     <button disabled={action.busy} onClick={() => void action.run(async () => {
-                      const result = await patch(`/api/v1/telegram/channels/${channel.id}`, { enabled: !isEnabled });
+                      const result = await patch(`/api/v1/telegram/channels/${encodeURIComponent(channel.id)}`, { enabled: !isEnabled });
                       await client.invalidateQueries({ queryKey: ["telegram-channels"] });
                       return result;
                     }, isEnabled ? "已停用" : "已启用")}>{isEnabled ? "停用" : "启用"}</button>
@@ -264,7 +264,7 @@ export function TelegramChannels() {
                           message: `移除「${name}」不删除已索引资源。`,
                           confirmLabel: "移除",
                           onConfirm: () => void action.run(async () => {
-                            const result = await api(`/api/v1/telegram/channels/${channel.id}`, { method: "DELETE" });
+                            const result = await api(`/api/v1/telegram/channels/${encodeURIComponent(channel.id)}`, { method: "DELETE" });
                             await client.invalidateQueries({ queryKey: ["telegram-channels"] });
                             return result;
                           }, "已移除"),
@@ -355,11 +355,11 @@ function ChannelForm({ onDone }: { onDone: () => void }) {
               </article>
             );
           })}
-          <button className="primary" disabled={action.busy || !previews.some((item) => item.canSave)} onClick={() => void action.run(async () => {
+          <button className="primary" disabled={action.busy || !previews.some((item) => item.canSave)} onClick={(event) => void action.run(async () => {
             const result = await post("/api/v1/telegram/channels", { raw: parsed?.raw, trustScore: 50 });
             onDone();
             return result;
-          }, "频道已保存", { commitDraft: true })}>确认保存可用频道</button>
+          }, "频道已保存", { commitDraft: true, target: event.currentTarget })}>确认保存可用频道</button>
         </div>
       )}
       <ActionNotice feedback={action.feedback} />
@@ -380,7 +380,7 @@ function TelegramCredentials({ onDone }: { onDone: () => void | Promise<void> })
         setApiHash("");
         await onDone();
         return result;
-      }, "已保存", { commitDraft: true });
+      }, "已保存", { commitDraft: true, target: event.currentTarget });
     }}>
       <label>Telegram API ID<input inputMode="numeric" value={apiId} onChange={(event) => setApiId(event.target.value)} /></label>
       <label>Telegram API Hash<input type="password" value={apiHash} onChange={(event) => setApiHash(event.target.value)} /></label>
@@ -401,9 +401,9 @@ function TwoFactor({ onDone }: { onDone: () => void | Promise<void> }) {
         setPassword("");
         await onDone();
         return result;
-      }, "Telegram 账号已登录", { commitDraft: true });
+      }, "Telegram 账号已登录", { commitDraft: true, target: event.currentTarget });
     }}>
-      <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Telegram 两步验证密码" />
+      <input aria-label="Telegram 两步验证密码" type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Telegram 两步验证密码" />
       <button disabled={action.busy || !password}>提交 2FA</button>
       <ActionNotice feedback={action.feedback} />
     </form>
@@ -418,13 +418,10 @@ export function TelegramBot() {
   const action = useActionFeedback();
   const confirmation = useConfirm();
   const [token, setToken] = useState("");
-  const [chat, setChat] = useState("");
-  const [intake, setIntake] = useState(false);
-  useEffect(() => {
-    if (!settings.data) return;
-    setChat(settings.data.tgChatId || "");
-    setIntake(Boolean(settings.data.enableTgIntake));
-  }, [settings.data]);
+  const [draftChat, setChat] = useState<string | null>(null);
+  const [draftIntake, setIntake] = useState<boolean | null>(null);
+  const chat = draftChat ?? settings.data?.tgChatId ?? "";
+  const intake = Boolean(chat.trim()) && (draftIntake ?? Boolean(settings.data?.enableTgIntake));
   if (settings.isLoading) return <Loading />;
   if (settings.error) return <ErrorState error={settings.error} />;
   return (
@@ -442,11 +439,12 @@ export function TelegramBot() {
           });
           setToken("");
           await settings.refetch();
+          setChat(null); setIntake(null);
           return result;
-        }, "已保存", { commitDraft: true });
+        }, "已保存", { commitDraft: true, target: event.currentTarget });
       }}>
         <label>Bot Token<input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder={settings.data?.tgBotTokenConfigured ? "留空保留" : "输入 Token"} /></label>
-        <label>Chat ID<input value={chat} onChange={(event) => setChat(event.target.value)} /></label>
+        <label>Chat ID<input value={chat} onChange={(event) => { setChat(event.target.value); if (!event.target.value.trim()) setIntake(false); }} /></label>
         <SwitchField
           label="接收转发的消息并补集"
           checked={intake}

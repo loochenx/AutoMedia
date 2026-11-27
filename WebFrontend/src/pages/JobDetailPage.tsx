@@ -19,7 +19,7 @@ export function JobDetailPage() {
     queryKey: ["job", jobId],
     queryFn: ({ signal }) => api<JobDetail>(`/api/v1/jobs/${encodeURIComponent(jobId)}`, { signal }),
     enabled: Boolean(jobId),
-    refetchInterval: query => document.hidden || isFinishedJob(query.state.data?.state) ? false : 3000,
+    refetchInterval: query => query.state.status === "error" || document.hidden || isFinishedJob(query.state.data?.state) ? false : 3000,
     refetchOnWindowFocus: true,
   });
   const act = async (path: string) => {

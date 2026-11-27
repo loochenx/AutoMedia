@@ -311,7 +311,7 @@
 
 .share-panel .share-actions { display: flex; grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; padding-top: var(--s-2); }
 
-.resource-detail-tabs { position: sticky; z-index: 1; top: 0; margin: 0; background: var(--glass); backdrop-filter: blur(12px); scrollbar-width: none; }
+.resource-detail-tabs { position: sticky; z-index: 1; top: var(--topbar-height); margin: 0; background: var(--glass); backdrop-filter: blur(12px); scrollbar-width: none; }
 
 .resource-detail-tabs::-webkit-scrollbar { display: none; }
 
@@ -337,7 +337,7 @@
 
 .origin-card a { color: var(--accent); font-size: var(--fs-2); }
 
-@media (max-width: 767px) {
+@media (max-width: 1023px) {
   /* 同一行改成一张卡：标题独占一行，三个属性并排，状态与日期收在底边。 */
   .resource-list { display: grid; gap: var(--s-3); overflow: visible; border: 0; background: transparent; }
   .resource-head { display: none; }
@@ -354,13 +354,22 @@
   .resource-row .status { grid-area: state; align-self: center; }
   .resource-row time { grid-area: date; align-self: center; justify-self: end; }
   .resource-row > span, .resource-row time { color: var(--muted); font-size: var(--fs-1); }
-  .resource-detail-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); top: 0; }
-  .resource-detail-tabs button { min-width: 0; padding-inline: 4px; font-size: 14px; white-space: nowrap; }
+  .resource-detail-tabs { display: flex; overflow-x: auto; top: calc(var(--topbar-height) + env(safe-area-inset-top, 0px)); }
+  .resource-detail-tabs button { flex: 1 0 auto; padding-inline: 4px; font-size: 14px; white-space: nowrap; }
   .share-panel { grid-template-columns: 1fr; }
   .share-panel .share-code { padding: 0; border: 0; }
   .resource-origin-list .origin-card { grid-template-columns: 1fr auto; }
   .origin-card { grid-template-columns: 1fr auto; }
   .origin-card a, .origin-card button { justify-self: start; }
+}
+
+@media (min-width: 768px) and (max-width: 1023px) {
+  .log-view article { grid-template-columns: minmax(100px, auto) auto minmax(0, 1fr); }
+  .log-view article p { grid-column: 1 / -1; }
+}
+@media (max-width: 767px) {
+  .candidate { flex-wrap: wrap; align-items: start; }
+  .candidate > div { min-width: 0; overflow-wrap: anywhere; }
 }
 
 /* 本地资产 */
@@ -382,7 +391,6 @@
 
 .asset-row button, .asset-row code { flex-shrink: 0; }
 
-.asset-pager { margin-top: var(--s-4); }
 
 .asset-versions { border-top: 1px solid var(--line); margin-top: var(--s-5); padding-top: var(--s-4); }
 

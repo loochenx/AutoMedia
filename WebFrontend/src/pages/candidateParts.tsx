@@ -46,7 +46,7 @@ export function CandidateCard({ item, busy, onSelect }: { item: TaskCandidate; b
           {quality.join(" · ")}
           <Status
             value={item.linkState || (item.transferType === "share" ? "unchecked" : "not_applicable")}
-            label={linkStateLabel(item.linkState || "not_applicable")}
+            label={linkStateLabel(item.linkState || (item.transferType === "share" ? "unchecked" : "not_applicable"))}
           />
         </p>
         <p className="candidate-origin">

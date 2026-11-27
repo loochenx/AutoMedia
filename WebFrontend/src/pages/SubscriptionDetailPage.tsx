@@ -36,6 +36,10 @@ function refreshResultLabel(value?: string | null): string {
 
 export function SubscriptionDetailPage() {
   const { subscriptionId = "" } = useParams();
+  return <SubscriptionDetailPageContent key={subscriptionId} subscriptionId={subscriptionId} />;
+}
+
+function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: string }) {
   const [params, setSearchParams] = useSearchParams();
   const { state: returnState } = useLocation();
   const setParams: typeof setSearchParams = (next, options) => setSearchParams(next, { ...options, state: returnState });
@@ -55,21 +59,21 @@ export function SubscriptionDetailPage() {
   );
   const detail = useQuery({
     queryKey: ["subscription", subscriptionId],
-    queryFn: ({ signal }) => api<SubscriptionDetail>(`/api/v1/subscriptions/${subscriptionId}`, { signal }),
+    queryFn: ({ signal }) => api<SubscriptionDetail>(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, { signal }),
     enabled: Boolean(subscriptionId),
   });
   const history = useQuery({
     queryKey: ["subscription-history", subscriptionId, historyOffset],
     enabled: Boolean(subscriptionId) && historyOpen,
     queryFn: ({ signal }) => api<components["schemas"]["SubscriptionHistory"]>(
-      `/api/v1/subscriptions/${subscriptionId}/history?offset=${historyOffset}`,
+      `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/history?offset=${historyOffset}`,
       { signal },
     ),
   });
   const mapping = useQuery({
     queryKey: ["season-aliases", subscriptionId],
     queryFn: ({ signal }) => api<EpisodeMappingOverview>(
-      `/api/v1/subscriptions/${subscriptionId}/season-aliases`,
+      `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/season-aliases`,
       { signal },
     ),
     enabled: Boolean(subscriptionId) && detail.data?.kind === "tv" && (settingsOpen || params.get("action") === "mapping"),
@@ -104,6 +108,7 @@ export function SubscriptionDetailPage() {
   const closeCandidates = () => setParams((current) => {
     const next = new URLSearchParams(current);
     next.delete("task");
+    next.delete("scan");
     next.delete("action");
     return next;
   }, { replace: true });
@@ -130,7 +135,7 @@ export function SubscriptionDetailPage() {
   const canEdit = !archived;
   const inventoryAvailable = detail.data.inventoryState !== "unavailable";
   const updateSubscription = async (changes: { enabled?: boolean; season?: number; wholeSeries?: boolean; startEpisode?: number }) => {
-    await api(`/api/v1/subscriptions/${subscriptionId}`, { method: "PUT", body: JSON.stringify(changes) });
+    await api(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, { method: "PUT", body: JSON.stringify(changes) });
     await refresh();
   };
   const { badge, upcomingRelease } = subscriptionPresentation(detail.data);
@@ -165,7 +170,7 @@ export function SubscriptionDetailPage() {
       primary: true,
       disabled: action.busy,
       onSelect: () => void action.run(
-        () => post(`/api/v1/subscriptions/${subscriptionId}/reconcile`), "已安排核对",
+        () => post(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/reconcile`), "已安排核对",
       ),
     }] : []),
     ...(active ? [{
@@ -176,7 +181,7 @@ export function SubscriptionDetailPage() {
       overflow: true,
       disabled: action.busy,
       onSelect: () => void action.run(async () => {
-        const result = await post(`/api/v1/subscriptions/${subscriptionId}/prewarm`);
+        const result = await post(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/prewarm`);
         await refresh();
         return result;
       }, "刷新已开始"),
@@ -222,7 +227,7 @@ export function SubscriptionDetailPage() {
         message: "清理本订阅历史并重新执行，保留媒体、资源和交付凭据。",
         confirmLabel: "重跑",
         onConfirm: () => void action.run(async () => {
-          const result = await post(`/api/v1/subscriptions/${subscriptionId}/restart`);
+          const result = await post(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/restart`);
           await refresh();
           return result;
         }, "已安排重跑"),
@@ -234,7 +239,7 @@ export function SubscriptionDetailPage() {
       primary: true,
       disabled: action.busy,
       onSelect: () => void action.run(async () => {
-        const result = await post(`/api/v1/subscriptions/${subscriptionId}/restore`);
+        const result = await post(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/restore`);
         await refresh();
         return result;
       }, "订阅已恢复"),
@@ -250,7 +255,7 @@ export function SubscriptionDetailPage() {
         message: "停止新任务，保留历史。",
         confirmLabel: "归档",
         onConfirm: () => void action.run(async () => {
-          const result = await api(`/api/v1/subscriptions/${subscriptionId}`, { method: "DELETE" });
+          const result = await api(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, { method: "DELETE" });
           await refresh();
           return result;
         }, "已归档"),
@@ -260,17 +265,17 @@ export function SubscriptionDetailPage() {
 
   const taskActions = {
     onRetry: (taskId: string) => void action.run(async () => {
-      const result = await post(`/api/v1/tasks/${taskId}/retry`);
+      const result = await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/retry`);
       await refresh();
       return result;
     }, "已重新进入队列"),
     onCancel: (taskId: string) => void action.run(async () => {
-      const result = await post(`/api/v1/tasks/${taskId}/cancel`);
+      const result = await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/cancel`);
       await refresh();
       return result;
     }, "已取消本次任务"),
     onResearch: (taskId: string) => void action.run(async () => {
-      const result = await post<{ candidateCount: number }>(`/api/v1/tasks/${taskId}/candidates/refresh`);
+      const result = await post<{ candidateCount: number }>(`/api/v1/tasks/${encodeURIComponent(taskId)}/candidates/refresh`);
       await refresh();
       return result;
     }, (result) => result?.candidateCount
@@ -343,7 +348,7 @@ export function SubscriptionDetailPage() {
             void action.run(() => updateSubscription({
               ...(selected === "" ? { wholeSeries: true } : { season: Number(selected) }),
               startEpisode: Number(values.get("startEpisode")),
-            }), "已保存订阅范围");
+            }), "已保存订阅范围", { commitDraft: true, target: event.currentTarget });
           }}>
             <label>订阅季<input type="number" min="0" name="season" placeholder="整剧" defaultValue={season ?? ""} /></label>
             <label>起始集<input type="number" min="1" name="startEpisode" required defaultValue={startEpisode || 1} /></label>
@@ -395,7 +400,7 @@ export function SubscriptionDetailPage() {
               disabled={mappingAction.busy || probeRunning(mapping.data)}
               onClick={() => void mappingAction.run(async () => {
                 const result = await post(
-                  `/api/v1/subscriptions/${subscriptionId}/season-aliases/probe`,
+                  `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/season-aliases/probe`,
                 );
                 await mapping.refetch();
                 return result;

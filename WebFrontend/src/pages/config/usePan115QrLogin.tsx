@@ -39,7 +39,6 @@ export function usePan115QrLogin({
   const action = useActionFeedback();
   const [qr, setQr] = useState<Pan115QrToken | null>(null);
   const [status, setStatus] = useState("");
-  const [qrImageError, setQrImageError] = useState("");
   const completed = useRef(onDone);
   useEffect(() => { completed.current = onDone; }, [onDone]);
 
@@ -49,6 +48,7 @@ export function usePan115QrLogin({
     let exchanged = false;
     let timer: number | undefined;
     const poll = async () => {
+      if (document.hidden) { timer = window.setTimeout(() => void poll(), 3000); return; }
       const query = `uid=${encodeURIComponent(qr.uid)}&time=${encodeURIComponent(qr.time)}&sign=${encodeURIComponent(qr.sign)}&app=${encodeURIComponent(qr.app || loginApp)}`;
       try {
         const state = await api<Pan115QrStatus>(`/api/v1/drives/115/qrcode/status?${query}`);
@@ -79,10 +79,8 @@ export function usePan115QrLogin({
       } catch (reason) {
         if (!stopped) {
           setStatus(reason instanceof Error ? reason.message : "扫码状态查询失败");
-          if (exchanged) {
-            stopped = true;
-            setQr(null);
-          }
+          stopped = true;
+          setQr(null);
         }
       } finally {
         if (!stopped) timer = window.setTimeout(() => void poll(), 3000);
@@ -97,7 +95,6 @@ export function usePan115QrLogin({
 
   const start = () => void action.run(async () => {
     const token = await api<Pan115QrToken>(`/api/v1/drives/115/qrcode/token?app=${encodeURIComponent(loginApp)}`);
-    setQrImageError("");
     setQr(token);
     setStatus("请使用 115 App 扫码并确认");
     return token;
@@ -112,18 +109,14 @@ export function usePan115QrLogin({
     setStatus("二维码加载失败，请重新生成");
   };
 
-  const handleImageLoad = () => setQrImageError("");
-
   return {
     action,
     qr,
     qrUrl,
     status,
-    qrImageError,
     scanning: Boolean(qr),
     start,
     handleImageError,
-    handleImageLoad,
   };
 }
 
@@ -131,25 +124,20 @@ export function Pan115QrBox({
   qrUrl,
   alt,
   status,
-  qrImageError,
   onError,
-  onLoad,
 }: {
   qrUrl: string;
   alt: string;
   status: string;
-  qrImageError: string;
   onError: () => void;
-  onLoad: () => void;
 }) {
   if (!qrUrl) {
     return status ? <span className="muted">{status}</span> : null;
   }
   return (
     <div className="qr-login">
-      <img src={qrUrl} alt={alt} onError={onError} onLoad={onLoad} />
+      <img src={qrUrl} alt={alt} onError={onError} />
       <span className="muted">{status}</span>
-      {qrImageError && <span className="error-text">{qrImageError}</span>}
     </div>
   );
 }

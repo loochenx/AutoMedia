@@ -14,6 +14,10 @@ type DetailTab = "info" | "sources" | "classification" | "history";
 
 export function ResourceDetailPage() {
   const { resourceId = "" } = useParams();
+  return <ResourceDetailPageContent key={resourceId} resourceId={resourceId} />;
+}
+
+function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
   const [params] = useSearchParams();
   const client = useQueryClient();
   const action = useActionFeedback();
@@ -27,7 +31,7 @@ export function ResourceDetailPage() {
   const back = <DetailBackLink to={listUrl("/resources", params)}>返回资源检索</DetailBackLink>;
   const detail = useQuery({
     queryKey: ["resource", resourceId],
-    queryFn: ({ signal }) => api<ResourceDetail>(`/api/v1/resources/${resourceId}`, { signal }),
+    queryFn: ({ signal }) => api<ResourceDetail>(`/api/v1/resources/${encodeURIComponent(resourceId)}`, { signal }),
     enabled: Boolean(resourceId),
   });
   const mediaOptions = useQuery({
@@ -60,7 +64,7 @@ export function ResourceDetailPage() {
     if (!media) return;
     const resource = detail.data;
     void action.run(async () => {
-      const result = await post(`/api/v1/resources/${resourceId}/bind-media`, {
+      const result = await post(`/api/v1/resources/${encodeURIComponent(resourceId)}/bind-media`, {
         tmdbId: media.tmdbId,
         mediaKind: media.mediaKind,
         title: media.title,

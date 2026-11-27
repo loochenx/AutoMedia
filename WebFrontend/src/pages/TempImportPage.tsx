@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { fileSizeLabel, stateLabel } from "../uiLabels";
 import { api, post } from "../api";
 import { ActionNotice, ErrorState, Loading, OffsetPager, PageHeader, SegmentedFilter, useConfirm } from "../components/UI";
 import { useUnsavedChanges } from "../contexts/NavigationContext";
@@ -93,7 +94,7 @@ export function TempImportPage() {
   const runId = startedRunId ?? summary.data?.runId;
   const active = useQuery({
     queryKey: ["temp-import-run", runId],
-    queryFn: ({ signal }) => api<Summary>(`/api/v1/temp-import/runs/${runId}`, { signal }),
+    queryFn: ({ signal }) => api<Summary>(`/api/v1/temp-import/runs/${encodeURIComponent(runId ?? "")}`, { signal }),
     enabled: !!runId,
     initialData: () => summary.data?.runId === runId ? summary.data : undefined,
     initialDataUpdatedAt: summary.dataUpdatedAt,
@@ -102,12 +103,20 @@ export function TempImportPage() {
   const current = active.data;
   const live = hasLiveWork(current);
   const groups = useQuery({
-    queryKey: ["temp-import-groups", runId, filter, offset, live],
-    queryFn: ({ signal }) => api<Page>(`/api/v1/temp-import/runs/${runId}/groups?status=${filter}&offset=${offset}&limit=30`, { signal }),
+    queryKey: ["temp-import-groups", runId, filter, offset],
+    queryFn: ({ signal }) => api<Page>(`/api/v1/temp-import/runs/${encodeURIComponent(runId ?? "")}/groups?status=${filter}&offset=${offset}&limit=30`, { signal }),
     enabled: !!runId,
     staleTime: 0,
     refetchInterval: live ? visiblePoll : false,
   });
+  const pollingRun = useRef<string | null>(null);
+  useEffect(() => {
+    if (runId && !live && pollingRun.current === runId) {
+      void client.invalidateQueries({ queryKey: ["temp-import-groups", runId] });
+      void client.invalidateQueries({ queryKey: ["temp-import-group", runId] });
+    }
+    pollingRun.current = live ? runId ?? null : null;
+  }, [client, live, runId]);
   const updateDraft = (key: string, next: GroupDraft | undefined, saved?: GroupDraft) => setDrafts(current => {
     if (saved && current.get(key) !== saved) return current;
     const updated = new Map(current);
@@ -130,7 +139,10 @@ export function TempImportPage() {
     setDrafts(new Map());
     setOffset(0);
     setFilter("attention");
-    await client.invalidateQueries({ queryKey: ["temp-import-run", result.jobId], exact: true });
+    await Promise.all([
+      client.invalidateQueries({ queryKey: ["temp-import-run", result.jobId], exact: true }),
+      client.invalidateQueries({ queryKey: ["temp-import-latest"] }),
+    ]);
     return result;
   }, "已开始整理");
   const requestStart = () => {
@@ -214,11 +226,15 @@ type HistoricalPreview = { jobId: string; state: string; total: number;
     plan?: { cloudPath?: string }; recycle?: string[]; result?: { status?: string; actualPath?: string } }[] };
 
 export function TempImportHistoryPage() {
-  const { previewId } = useParams();
+  const { previewId = "" } = useParams();
+  return <TempImportHistoryPageContent key={previewId} previewId={previewId} />;
+}
+
+function TempImportHistoryPageContent({ previewId }: { previewId: string }) {
   const [offset, setOffset] = useState(0);
   const history = useQuery({
     queryKey: ["temp-import-history", previewId, offset],
-    queryFn: ({ signal }) => api<HistoricalPreview>(`/api/v1/temp-import/previews/${previewId}?offset=${offset}&limit=50`, { signal }),
+    queryFn: ({ signal }) => api<HistoricalPreview>(`/api/v1/temp-import/previews/${encodeURIComponent(previewId)}?offset=${offset}&limit=50`, { signal }),
     enabled: !!previewId,
   });
   return <>
@@ -226,9 +242,9 @@ export function TempImportHistoryPage() {
     <p className="muted">历史记录只供查看。</p>
     {history.isLoading ? <Loading /> : history.error ? <ErrorState error={history.error} /> :
       <section className="panel temp-import-list">
-        <p className="muted">{history.data?.state} · 共 {history.data?.total || 0} 个视频</p>
+        <p className="muted">{stateLabel(history.data?.state)} · 共 {history.data?.total || 0} 个视频</p>
         {history.data?.items.map(item => <article className="temp-import-row" key={item.fileId}>
-          <strong>{item.source.path}</strong><p className="muted">{item.result?.status || item.status}</p>
+          <strong>{item.source.path}</strong><p className="muted">{stateLabel(item.result?.status || item.status)}</p>
           {item.plan?.cloudPath && <p>目标：{item.plan.cloudPath}</p>}
           {item.recycle?.map(path => <p className="op-failed" key={path}>回收站：{path}</p>)}
         </article>)}
@@ -255,7 +271,7 @@ function GroupEditor({ runId, groupId, savedDraft, onDraftChange, onChanged }: {
   useUnsavedChanges(conflict !== null);
   const detail = useQuery({
     queryKey: ["temp-import-group", runId, groupId],
-    queryFn: ({ signal }) => api<Detail>(`/api/v1/temp-import/runs/${runId}/groups/${groupId}`, { signal }),
+    queryFn: ({ signal }) => api<Detail>(`/api/v1/temp-import/runs/${encodeURIComponent(runId)}/groups/${encodeURIComponent(groupId)}`, { signal }),
   });
   if (detail.isLoading) return <Loading />;
   if (detail.error) return <ErrorState error={detail.error} />;
@@ -293,7 +309,7 @@ function GroupEditor({ runId, groupId, savedDraft, onDraftChange, onChanged }: {
       })),
     };
     const result = await post<{ requiresConfirmation?: boolean; token?: string; conflict?: Conflict }>(
-      `/api/v1/temp-import/runs/${runId}/groups/${groupId}/import`, payload);
+      `/api/v1/temp-import/runs/${encodeURIComponent(runId)}/groups/${encodeURIComponent(groupId)}/import`, payload);
     if (result.requiresConfirmation && result.token && result.conflict) {
       setConflict({ token: result.token, detail: result.conflict });
     } else {
@@ -304,7 +320,7 @@ function GroupEditor({ runId, groupId, savedDraft, onDraftChange, onChanged }: {
     return result;
   }, result => result.requiresConfirmation ? "核对后确认入库" : "已提交入库");
   const retry = () => void action.run(async () => {
-    const result = await post(`/api/v1/temp-import/runs/${runId}/groups/${groupId}/retry`);
+    const result = await post(`/api/v1/temp-import/runs/${encodeURIComponent(runId)}/groups/${encodeURIComponent(groupId)}/retry`);
     await onChanged();
     return result;
   }, "已重新排队");
@@ -349,7 +365,7 @@ function GroupEditor({ runId, groupId, savedDraft, onDraftChange, onChanged }: {
       {conflict.detail.files.map(file => <div key={file.fileId}>
         <p>保留或入库：{file.target || file.source.path}</p>
         {file.toRecycle.map(path => <p className="op-failed" key={path}>进入 115 回收站：{path}</p>)}
-        {file.sameEpisode.map(row => <p key={row.path}>库中同集：{row.path} · {row.size} 字节</p>)}
+        {file.sameEpisode.map(row => <p key={row.path}>库中同集：{row.path} · {fileSizeLabel(row.size)}</p>)}
       </div>)}
       <button className="primary" type="button" disabled={action.busy} onClick={() => submit(conflict.token)}>确认本组并入库</button>
     </div>}

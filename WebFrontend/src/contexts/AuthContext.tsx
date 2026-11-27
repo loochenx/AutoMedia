@@ -44,19 +44,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let disposed = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController;
+    let generation = 0;
     const check = async () => {
-      controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8000);
+      const request = ++generation;
+      clearTimeout(retry);
+      controller?.abort();
+      const current = new AbortController();
+      controller = current;
+      const timeout = setTimeout(() => current.abort(), 8000);
       try {
         const session = await api<{ authenticated: boolean; csrfToken?: string }>("/api/v1/auth/session", { signal: controller.signal });
-        if (disposed) return;
+        if (disposed || generation !== request) return;
         if (session.authenticated) {
           configureApi({ csrf: session.csrfToken });
           setAuthenticated(true);
           setReconnecting(false);
         } else signedOut();
       } catch (error) {
-        if (disposed) return;
+        if (disposed || generation !== request) return;
         const unavailable = !(error instanceof ApiError) || error.status >= 500;
         if (unavailable && window.location.pathname === "/manage/updates" && (readSavedRun() || readUpdateIntent())) {
           configureApi({ csrf: null });
@@ -66,11 +71,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         } else signedOut();
       } finally {
         clearTimeout(timeout);
-        if (!disposed) setLoading(false);
+        if (!disposed && generation === request) setLoading(false);
       }
     };
-    void check();
-    return () => { disposed = true; clearTimeout(retry); controller?.abort(); };
+    const refresh = () => void check();
+    const changed = (event: StorageEvent) => {
+      if (event.key === "automedia.auth.changed") refresh();
+    };
+    window.addEventListener("storage", changed);
+    window.addEventListener("automedia:refresh-session", refresh);
+    refresh();
+    return () => {
+      disposed = true;
+      clearTimeout(retry);
+      controller?.abort();
+      window.removeEventListener("storage", changed);
+      window.removeEventListener("automedia:refresh-session", refresh);
+    };
   }, [signedOut]);
 
   const login = async (username: string, password: string) => {
@@ -81,6 +98,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     client.clear();
     configureApi({ csrf: session.csrfToken });
     setAuthenticated(true);
+    writeStored("automedia.auth.changed", String(Date.now()));
   };
 
   const logout = async () => {
@@ -92,6 +110,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     }
     signedOut();
+    writeStored("automedia.auth.changed", String(Date.now()));
   };
 
   return (

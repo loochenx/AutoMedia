@@ -5,24 +5,11 @@ import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { Dialog, Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, Stat, Status } from "../components/UI";
 import { useDebouncedValue, useFilters } from "../hooks";
-import type { CursorPage, DashboardResponse, ResourceListItem } from "../types";
+import type { CursorPage, DashboardResponse, ResourceListItem, ResourceStats } from "../types";
 import { dateTimeLabel, linkStateLabel, sourceLabel } from "../uiLabels";
 import { detailUrl, legacyDetailUrl } from "./detailNav";
 import { MessageIntakeDialog } from "./messageIntake";
 import { resourceDate, resourceKind, transferLabel } from "./resourceParts";
-
-type ResourceStats = {
-  resourceCount: number;
-  availableCount: number;
-  uncheckedCount: number;
-  suspectedCount: number;
-  permanentInvalidCount: number;
-  latestResourceAt?: string | null;
-  latestResourceProvider?: string | null;
-  latestTelegramSyncAt?: string | null;
-  transferTypeCounts?: Record<string, number>;
-  notCheckableCount?: number;
-};
 
 type TelegramStats = {
   channelCount?: number;
