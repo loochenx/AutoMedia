@@ -91,6 +91,8 @@ AutoMedia 使用 `AUTOMEDIA_AGENT_PUBLIC_HOST`、`AUTOMEDIA_AGENT_LAN_AUTHORITY`
 
 Agent 使用自身页面的手动更新和自动更新开关，AutoMedia 不再接管其日常镜像更新，也不改写原有开关值。PanSou 继续由控制器每天检查并按策略更新；自建服务使用同提交套件，更新时冻结摘要且不改变 Compose。既有 Agent 镜像更新事务保留恢复能力；首次从旧执行器接管的步骤见[系统更新](system-updates.md)。独立主服务发布工具的权限和恢复边界见[发布与恢复](nas-release-recovery.md)。
 
+使用未展平的 Compose 模板时，主机和更新控制器都要能按同一路径读取 PanSou 环境文件。模板使用安装目录中的 `.env.pansou`。如果现有 `PANSOU_ENV_FILE` 指向挂载范围外，请将该文件复制到安装目录，保留原内容和受限权限，并在部署的 `.env` 中更新路径。控制器用户需要读取权限。已把 PanSou 环境写入私有 Compose 的部署可以继续使用该配置。
+
 PanSou 保留镜像内置后端监控，当前间隔 30 秒、超时 10 秒、连续失败 3 次后重启后端。隔离验收中，杀死后端约 28 秒恢复，SIGSTOP 卡死约 121 秒恢复。该监控覆盖后端，不能代替整个容器或 Nginx 的故障处理；Docker `unhealthy` 本身不会触发 `restart: unless-stopped`。运行中不再依赖独立 Autoheal 服务。
 
 验收需检查带签名的文件入口、实际读取视频及拖动进度；局域网和真实外网应分别测试。Agent 自检绿色、私有观察成功或本地访问公网域名都不能代替异地播放器验收。恢复入口见[发布与恢复](nas-release-recovery.md)。额外稳定性观察、等待自然交付样本或补充实机证据已取消为清理前提；保留已有播放验证及当前可执行回归的真实结果，不把自检改写成实播结论。

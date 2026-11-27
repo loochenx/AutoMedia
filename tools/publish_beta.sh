@@ -19,7 +19,8 @@ revision=$(git rev-parse HEAD)
 image=$(python3 -c 'from tools.release_catalog import REPOSITORY; print(REPOSITORY)')
 base_version="v$(python3 -c 'from app.version import VERSION; print(VERSION)')"
 version="${base_version}-beta.${revision:0:12}"
-if [[ $(tools/registry_tag_exists.sh "$image:$base_version") == true ]]; then
+stable_exists=$(tools/registry_tag_exists.sh "$image:$base_version")
+if [[ $stable_exists != false ]]; then
     echo "Stable release $base_version is already published; bump VERSION before publishing a beta." >&2
     exit 1
 fi
@@ -75,6 +76,8 @@ if [[ $catalog_exists == false ]]; then
 fi
 catalog_digest=$(PYTHONPATH=tools python3 -c 'from publish_release_set import resolve; import sys; print(resolve(sys.argv[1]))' "$catalog_ref")
 docker pull "$catalog_digest"
+catalog_labels=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "io.automedia.role"}}' "$catalog_digest")
+[[ $catalog_labels == "$revision catalog" ]] || { echo "Unexpected catalog labels" >&2; exit 1; }
 container=$(docker create --network none --entrypoint /not-executed "$catalog_digest")
 trap 'docker rm -f "$container" >/dev/null 2>&1 || true; rm -rf -- "$stage"' EXIT
 docker cp "$container:/release-set.json" "$stage/published.json"
