@@ -659,19 +659,46 @@ def test_only_untouched_future_jobs_are_quiescent(change):
     assert release.safe_scheduled_job(job, now=now) is (change is None)
 
 
-def test_future_job_survives_backup_and_cutover_unchanged(prepared):
+@pytest.mark.parametrize('changes,expected', [
+    ({}, True),
+    ({'state': 'running'}, False),
+    ({'state': 'waiting_retry'}, False),
+    ({'stage': 'recovered'}, False),
+    ({'kind': 'asset_inventory_scan'}, False),
+    ({'lease_until': '2026-11-12T00:10:00+00:00'}, False),
+    ({'next_run_at': '2026-11-12T00:05:00+00:00'}, False),
+])
+def test_telegram_sync_requires_an_explicit_unleased_deferral(changes, expected):
+    from datetime import datetime, timezone
+    now = datetime(2026, 11, 12, tzinfo=timezone.utc)
+    job = dict(kind='telegram_sync', stage='sync', state='queued',
+               started_at='2026-11-11T23:30:00+00:00', lease_until=None,
+               next_run_at='2026-11-12T01:00:00+00:00')
+    job.update(changes)
+    assert release.safe_scheduled_job(job, now=now) is expected
+
+
+@pytest.mark.parametrize('deferred', [False, True])
+def test_future_job_survives_backup_and_cutover_unchanged(prepared, deferred):
     from datetime import datetime, timedelta, timezone
     path = prepared.root / 'data/automedia.sqlite'
     following = (datetime.now(timezone.utc) + timedelta(hours=4)).isoformat()
+    kind, stage, started = (
+        ('telegram_sync', 'sync', datetime.now(timezone.utc).isoformat())
+        if deferred else ('asset_inventory_scan', 'queued', None)
+    )
     with sqlite3.connect(path) as conn:
-        for field in ('started_at', 'lease_until', 'next_run_at'):
+        for field in ('started_at', 'lease_until', 'next_run_at', 'kind', 'stage'):
             conn.execute('ALTER TABLE job_run ADD COLUMN ' + field + ' TEXT')
-        conn.execute("INSERT INTO job_run(state,next_run_at) VALUES('queued',?)", (following,))
+        conn.execute(
+            "INSERT INTO job_run(state,next_run_at,kind,stage,started_at) VALUES('queued',?,?,?,?)",
+            (following, kind, stage, started),
+        )
     subject = verified(prepared)
     subject.switch()
     with sqlite3.connect(path) as conn:
-        assert conn.execute('SELECT state,next_run_at,started_at,lease_until FROM job_run').fetchall() == [
-            ('queued', following, None, None)]
+        assert conn.execute('SELECT state,next_run_at,started_at,lease_until,kind,stage FROM job_run').fetchall() == [
+            ('queued', following, started, None, kind, stage)]
 
 
 def test_future_job_becoming_due_blocks_cutover(prepared):
