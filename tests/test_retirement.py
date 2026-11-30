@@ -44,7 +44,7 @@ def test_upgrade_removes_execution_tables_and_preserves_historical_business_fact
     assert not tables.intersection(RETIRED_TABLES)
     assert not conn.execute("SELECT 1 FROM automation_schedule WHERE id='emby.sync'").fetchone()
     Database.run_migrations(conn)
-    before.update(episode_hold_reason=None, episode_held_at=None, notice_attempted_at=None)
+    before.update(episode_hold_reason=None, episode_held_at=None, notice_attempted_at=None, replaces_task_id=None)
     assert conn.execute('SELECT COUNT(*) FROM schema_migration WHERE version=?',(VERSION,)).fetchone()[0] == 1
     assert dict(conn.execute("SELECT * FROM pipeline_task WHERE id='old'").fetchone()) == before
     assert conn.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'

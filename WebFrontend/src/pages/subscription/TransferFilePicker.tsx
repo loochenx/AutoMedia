@@ -29,7 +29,7 @@ export function TransferFilePicker({
   taskId: string;
   verify?: boolean;
   onDone: () => Promise<void>;
-  onConfirmed: (adopted?: boolean) => void;
+  onConfirmed: (result?: "adopted" | "replaced") => void;
 }) {
   const files = useQuery({
     queryKey: ["transfer-files", taskId, verify],
@@ -67,18 +67,18 @@ export function TransferFilePicker({
           await onDone();
           return true;
         });
-        if (outcome) onConfirmed(true);
+        if (outcome) onConfirmed("adopted");
       })()}>核验并收编已有文件</button>
       <ActionNotice feedback={action.feedback} />
     </section>;
   }
-  if (!rows.length) {
+  if (!rows.length && !recovery?.canReplaceSource) {
     return <Empty hint={recovery?.reason || "请核对原结果或换源。"}>未收到视频文件</Empty>;
   }
   return (
     <section className="candidate-section">
-      <p>指认后按这一集的季集重命名入库，原文件名不参与命名。</p>
-      {recovery && <p>{recovery.reason}</p>}
+      {rows.length > 0 && <p>指认后按这一集的季集重命名入库，原文件名不参与命名。</p>}
+      {recovery && rows.length > 0 && <p>{recovery.reason}</p>}
       {rows.map((file) => (
         <article className="candidate" key={file.fileId}>
           <div>
@@ -105,6 +105,20 @@ export function TransferFilePicker({
           </button>
         </article>
       ))}
+      {recovery?.canReplaceSource && recovery.transferVersion && <>
+        <p>换源会为本集重新找资源，并保留原转存记录。</p>
+        <button disabled={action.busy} onClick={() => void (async () => {
+          const outcome = await action.run(async () => {
+            await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/replace-source`, {
+              taskVersion: recovery.taskVersion,
+              transferVersion: recovery.transferVersion,
+            });
+            await onDone();
+            return true;
+          });
+          if (outcome) onConfirmed("replaced");
+        })()}>换源补集</button>
+      </>}
       <ActionNotice feedback={action.feedback} />
     </section>
   );

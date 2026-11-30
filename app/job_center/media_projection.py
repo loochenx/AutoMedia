@@ -6,7 +6,9 @@ import sqlite3
 from datetime import datetime
 from typing import Any, Dict, Optional
 from app.application.delivery_reservation import DeliveryReservationService
-from app.contracts.task_status import can_select_task_candidate, task_failure_message, task_status_fields
+from app.contracts.task_status import (
+    can_select_task_candidate, requires_episode_source_review, task_failure_message, task_status_fields,
+)
 from app.domain import transfer_label, transfer_type_for_url
 from app.pipeline_store import PipelineStore, utcnow
 from .constants import (
@@ -202,7 +204,8 @@ class MediaJobProjection:
             and task.get("completion_policy") not in {"legacy_emby", "legacy_dual"}
             and pipeline_state not in {"completed", "adopted", "cancelled"}
         )
-        reservation_retry_blocked = DeliveryReservationService.requires_manual_reconciliation(task)
+        source_review = requires_episode_source_review(task)
+        reservation_retry_blocked = source_review or DeliveryReservationService.requires_manual_reconciliation(task)
         if delivery_held:
             state = "waiting_user"
         elif pipeline_state in {"completed", "adopted"}:
@@ -255,7 +258,7 @@ class MediaJobProjection:
             "nextRunAt": task.get("next_run_at"),
             "canRetry": not legacy_disabled
             and (delivery_held or (bool(task.get("retryable")) and not reservation_retry_blocked)),
-            "canCancel": (not delivery_held)
+            "canCancel": not (delivery_held or source_review)
             and pipeline_state
             in {
                 "pending_search",
@@ -365,7 +368,10 @@ class MediaJobProjection:
                     for event in self.tasks.progress_events(task_id)
                 ],
                 "children": [],
-                "relatedTasks": [],
+                "relatedTasks": [{
+                    "type": "media_pipeline", "id": f"media:{task['replaces_task_id']}",
+                    "title": "查看原转存记录", "relation": "original_transfer",
+                }] if task.get("replaces_task_id") else [],
             }
         )
         return item

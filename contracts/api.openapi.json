@@ -7336,6 +7336,24 @@
         "title": "RegisterRequest",
         "type": "object"
       },
+      "ReplaceTransferSource": {
+        "properties": {
+          "taskVersion": {
+            "title": "Taskversion",
+            "type": "string"
+          },
+          "transferVersion": {
+            "title": "Transferversion",
+            "type": "string"
+          }
+        },
+        "required": [
+          "taskVersion",
+          "transferVersion"
+        ],
+        "title": "ReplaceTransferSource",
+        "type": "object"
+      },
       "ResourceBindMediaCommand": {
         "properties": {
           "coverageKind": {
@@ -14588,6 +14606,11 @@
       "TransferRecoveryReview": {
         "additionalProperties": true,
         "properties": {
+          "canReplaceSource": {
+            "default": false,
+            "title": "Canreplacesource",
+            "type": "boolean"
+          },
           "localAssetId": {
             "anyOf": [
               {
@@ -21296,6 +21319,55 @@
           }
         },
         "summary": "Confirm Transfer File"
+      }
+    },
+    "/api/v1/tasks/{task_id}/replace-source": {
+      "post": {
+        "operationId": "replace_source_api_v1_tasks__task_id__replace_source_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceTransferSource"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskActionResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Replace Source"
       }
     },
     "/api/v1/tasks/{task_id}/retry": {

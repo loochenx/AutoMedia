@@ -13,6 +13,7 @@ from app.domain import (
     has_auto_exclusion,
     normalize_title,
     resource_url_with_access,
+    subscription_titles,
     transfer_label,
     transfer_type_for_url,
 )
@@ -116,8 +117,8 @@ class ResourceCatalogQueries:
         if media_kind == "tv":
             media = self.conn.execute("SELECT title,original_title FROM catalog_media WHERE tmdb_id=? AND media_kind='tv'", (tmdb_id,)).fetchone()
             titles = [value for value in media if value] if media else []
-            for sub in self.conn.execute("SELECT aliases FROM subscription WHERE tmdb_id=? AND kind='tv'", (tmdb_id,)):
-                titles.extend(value.strip() for value in str(sub["aliases"] or "").replace("，", ",").split(",") if value.strip())
+            for sub in self.conn.execute("SELECT * FROM subscription WHERE tmdb_id=? AND kind='tv'", (tmdb_id,)):
+                titles.extend(subscription_titles(dict(sub)))
             aliases = SeasonAliasStore(self.conn).applied_map(tmdb_id)
             blocking = SiblingStore(self.conn).blocking_titles(tmdb_id)
             rows = [row for row in rows if row["match_state"] == "confirmed"
@@ -273,8 +274,8 @@ class ResourceCatalogQueries:
                              (media["normalized_title"],)).fetchone()[0] != 1:
             return []
         titles = {media["title"], media["original_title"]} - {None}
-        for sub in self.conn.execute("SELECT title,original_title,aliases FROM subscription WHERE tmdb_id=? AND kind='tv'", (tmdb_id,)):
-            titles.update(value for value in [sub["title"], sub["original_title"], *str(sub["aliases"] or "").replace("，", ",").split(",")] if value)
+        for sub in self.conn.execute("SELECT * FROM subscription WHERE tmdb_id=? AND kind='tv'", (tmdb_id,)):
+            titles.update(subscription_titles(dict(sub)))
         rows = self.conn.execute(
             """SELECT item.*, NULL AS binding_id, 'tentative' AS match_state, 0 AS binding_confidence,
                 media.title AS media_title,media.tmdb_id,origin.id AS origin_id,origin.provider,

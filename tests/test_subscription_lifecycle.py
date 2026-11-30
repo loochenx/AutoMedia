@@ -209,6 +209,56 @@ def test_resource_refresh_finds_old_pending_work_but_respects_new_scope(tmp_path
     conn.close()
 
 
+def test_tmdb_english_title_extends_search_and_keeps_episode_checks(tmp_path, monkeypatch):
+    from app.services.candidate_evidence import require_candidate_evidence
+
+    conn, engine = engine_for(tmp_path)
+    sub = {**movie_subscription("english-title"), "kind": "tv", "season": 1,
+           "title": "沧元图", "original_title": "滄元圖", "aliases": "已有别名"}
+    engine.subscription_repo.add(sub)
+    requests = []
+
+    def tmdb_response(request):
+        requests.append(request)
+        if request.url.path.endswith("/season/1"):
+            return httpx.Response(200, json={"episodes": [
+                {"season_number": 1, "episode_number": 1, "air_date": "2000-01-01"},
+            ]})
+        return httpx.Response(200, json={
+            "id": sub["tmdb_id"], "seasons": [{"season_number": 1, "episode_count": 1}],
+            "translations": {"translations": [
+                {"iso_639_1": "es", "iso_3166_1": "ES", "data": {"name": "Otro título"}},
+                {"iso_639_1": "en", "iso_3166_1": "GB", "data": {"name": "The British Title"}},
+                {"iso_639_1": "en", "iso_3166_1": "US", "data": {"name": "The Demon Hunter"}},
+            ]},
+        })
+
+    tmdb = TMDBClient("test", base_url="https://tmdb.example")
+    monkeypatch.setattr(tmdb, "_httpx_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(tmdb_response)))
+    engine.tmdb = tmdb
+    task, = asyncio.run(engine.reconcile_subscription(sub, force=True))["createdTasks"]
+    saved = engine.subscription_repo.get(sub["id"])
+    assert len(requests) == 2
+    assert requests[0].url.params["append_to_response"] == "translations"
+    assert saved["tmdb_english_title"] == "The Demon Hunter"
+    assert saved["aliases"] == "已有别名"
+    assert [row["title"] for row in engine.resource_prewarm_queries(saved)] == [
+        "沧元图", "滄元圖", "已有别名", "The Demon Hunter",
+    ]
+
+    target = "magnet:?xt=urn:btih:" + "6" * 40
+    wrong_ep = "magnet:?xt=urn:btih:" + "7" * 40
+    engine.resources.ingest("pansou", "The Demon Hunter S01E01 1080p", target, source_key="right-episode")
+    engine.resources.ingest("pansou", "The Demon Hunter S01E02 2160p", wrong_ep, source_key="wrong-episode")
+    asyncio.run(engine.search.run(task))
+    task = engine.store.get_task(task["id"])
+    candidate = engine.store.selected_candidate(task["id"])
+    assert task["state"] == "pending_transfer"
+    assert candidate["transfer_url"] == target
+    assert require_candidate_evidence(engine.store, task, candidate)
+    conn.close()
+
+
 def test_series_completion_requires_every_season_but_an_earlier_season_can_finish():
     sub = {"kind": "tv", "season": None, "start_episode": 1}
     manifest = {"season_counts_json": '{"1":1,"2":1}', "status": "Ended",

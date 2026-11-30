@@ -73,6 +73,15 @@ def can_select_task_candidate(task: Mapping[str, Any]) -> bool:
     )
 
 
+def requires_episode_source_review(task: Mapping[str, Any]) -> bool:
+    return (
+        task.get("state") == "failed"
+        and task.get("media_kind") == "tv"
+        and task.get("failure_code") == "file_not_matched"
+        and bool(task.get("delivery_reservation_id"))
+    )
+
+
 def _delivery_hold_reason(value: Any) -> tuple[str | None, str | None]:
     """Keep the diagnostic code while presenting a short actionable reason."""
     if not isinstance(value, str) or not value:

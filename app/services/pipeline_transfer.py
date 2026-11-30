@@ -14,6 +14,7 @@ from app.application.delivery_reservation import (
     DeliveryReservationService,
 )
 from app.application.pipeline_delivery_context import DeliveryContextError
+from app.application.transfer_recovery import replacement_target_present
 from app.contracts.delivery_reservation import ReservationRequest
 
 from app.domain import (
@@ -29,7 +30,9 @@ from app.resource_catalog import PERMANENT_SHARE_CODES, ResourceCatalog
 from app.services.notify import season_line
 from app.services.organizer import VIDEO_EXTENSIONS
 from app.services.episode_eligibility import EpisodeEligibility
+from app.services.library_inventory import InventoryUnavailable
 from app.services.candidate_evidence import require_candidate_evidence
+from app.services.replacement_sources import replaced_source_keys, replacement_source_key
 from app.services.pan115 import (
     CloudFile,
     Pan115AccessCodeError,
@@ -349,6 +352,15 @@ class TransferStage:
                 TaskState.PENDING_SEARCH,
             )
             return
+        predecessor = task.get("replaces_task_id")
+        if predecessor and replacement_source_key(candidate["transfer_url"]) in replaced_source_keys(self.conn, predecessor):
+            self.store.fail(
+                task["id"], "transfer", "replacement_source_reused",
+                "这条来源已用于本集的原转存，请重新检索其他来源", True, TaskState.PENDING_SEARCH,
+            )
+            return
+        if predecessor and not self._replacement_target_missing(task, delivery_context):
+            return
         transfer_type = transfer_type_for_url(candidate["transfer_url"])
         if not require_candidate_evidence(self.store, task, candidate):
             return
@@ -443,8 +455,9 @@ class TransferStage:
                     if task.get("media_kind") == "tv" and task.get("episode") is not None
                     else None,
                     source_sha256=resource_share_hash(candidate["transfer_url"]),
-                    version_intent=self._context_text(delivery_context, "version_intent")
-                    or "default",
+                    version_intent=f"explicit:{predecessor}" if predecessor else (
+                        self._context_text(delivery_context, "version_intent") or "default"
+                    ),
                 )
             )
         except (DeliveryReservationError, TypeError, ValueError) as exc:
@@ -577,6 +590,8 @@ class TransferStage:
                 if not require_candidate_evidence(self.store, current, candidate):
                     return
                 if not EpisodeEligibility(self.conn).allow(current, owned=True):
+                    return
+                if predecessor and not self._replacement_target_missing(current, delivery_context):
                     return
             if reservation_decision is not None:
                 action = reservation_decision.action
@@ -894,6 +909,16 @@ class TransferStage:
             {"transfer_job_id": transfer["id"], "cloud_drive_id": drive["id"]},
             utcnow(),
         )
+
+    def _replacement_target_missing(self, task: Dict[str, Any], context: Any) -> bool:
+        try:
+            if not replacement_target_present(self.conn, task, context):
+                return True
+        except InventoryUnavailable:
+            self.store.release(task["id"], utcnow() + timedelta(seconds=60))
+            return False
+        self._fail_reserved_task(task, "replacement_episode_present", "库存已有本集，已停止换源")
+        return False
 
     def _delay_link_recheck(
         self, task: Dict[str, Any], detail: str, expires_at: Optional[str]

@@ -15,6 +15,7 @@ from app.domain import (
 )
 
 from app.repositories import require_drive_for_binding, write_transaction
+from app.services.replacement_sources import replaced_source_keys, replacement_source_key
 from app.pipeline_store_common import (
     TERMINAL_TRANSFER_STATES,
     SHARED_NOT_RECEIVABLE_WINDOW,
@@ -125,6 +126,11 @@ class PipelineStoreTransfers:
         now = iso()
         with write_transaction(self.conn):
             require_drive_for_binding(self.conn, drive_id)
+            source = replacement_source_key(url)
+            for task_id in task_ids:
+                task = self.dependencies.get_task(task_id)
+                if source in replaced_source_keys(self.conn, task.get("replaces_task_id")):
+                    raise ValueError("这条分享已用于本集的原转存，请选择其他来源")
             if row is None:
                 transfer_id = str(uuid.uuid4())
                 self.conn.execute(
@@ -221,6 +227,8 @@ class PipelineStoreTransfers:
         ).fetchone()
         candidate_id = row["id"] if row else str(uuid.uuid4())
         task_row = self.dependencies.get_task(task_id)
+        if replacement_source_key(url) in replaced_source_keys(self.conn, task_row.get("replaces_task_id")):
+            raise ValueError("这条来源已用于本集的原转存，请选择其他来源")
         titles = [value for value in (work_title, task_row.get("title")) if value]
         verdict = (
             CandidateMatcher.evaluate(

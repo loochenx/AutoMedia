@@ -84,9 +84,10 @@ class PipelineStore:
         return self._catalog
 
     def create_task(
-        self, subscription: Dict[str, Any], season: int = 0, episode: int = 0
+        self, subscription: Dict[str, Any], season: int = 0, episode: int = 0,
+        *, replaces: tuple[str, FrozenDeliveryContext] | None = None,
     ) -> Tuple[Dict[str, Any], bool]:
-        return self._lifecycle.create_task(subscription, season, episode)
+        return self._lifecycle.create_task(subscription, season, episode, replaces=replaces)
 
     def get_task(self, task_id: str) -> Dict[str, Any]:
         return self._lifecycle.get_task(task_id)

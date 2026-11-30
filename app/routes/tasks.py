@@ -39,6 +39,11 @@ class AdoptExistingFile(BaseModel):
     assetVersionId: str
 
 
+class ReplaceTransferSource(BaseModel):
+    taskVersion: str
+    transferVersion: str
+
+
 class BatchTaskCommand(BaseModel):
     taskIds: List[str]
 
@@ -183,6 +188,18 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(404,'任务或库存证据不存在') from None
         except ValueError as exc:
             raise redacted_http_error(409,exc) from None
+
+    @router.post("/tasks/{task_id}/replace-source", status_code=202, response_model=TaskActionResult, response_model_exclude_unset=True)
+    async def replace_source(task_id: str, payload: ReplaceTransferSource):
+        try:
+            replacement = services.api_pipeline.transfer_recovery.replace_source(
+                task_id, task_version=payload.taskVersion, transfer_version=payload.transferVersion,
+            )
+            return {**to_camel(replacement), "jobId": f"media:{replacement['id']}"}
+        except KeyError:
+            raise HTTPException(404, "任务不存在") from None
+        except ValueError as exc:
+            raise redacted_http_error(409, exc) from None
 
     @router.post("/tasks/{task_id}/select-candidate", response_model=TaskActionResult, response_model_exclude_unset=True)
     async def choose_candidate(task_id: str, payload: SelectCandidate):

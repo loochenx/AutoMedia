@@ -452,9 +452,11 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
             taskId={candidateTaskId}
             verify={params.get("action") === "check-transfer"}
             onDone={refresh}
-            onConfirmed={(adopted) => {
+            onConfirmed={(result) => {
               closeCandidates();
-              action.report({ tone: "success", message: adopted ? "已核验并收编" : "文件已确认，整理中" });
+              const message = result === "adopted" ? "已核验并收编"
+                : result === "replaced" ? "已排队重新找源" : "文件已确认，整理中";
+              action.report({ tone: "success", message });
             }}
           />
         </Dialog>
