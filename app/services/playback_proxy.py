@@ -11,7 +11,9 @@ bytes from us instead, fetched under a User-Agent we control on both ends.
 import logging
 from typing import AsyncIterator, Dict, Mapping
 
+import anyio
 import httpx
+from starlette.types import Receive, Scope, Send
 from fastapi import HTTPException
 from fastapi.responses import Response, StreamingResponse
 
@@ -88,10 +90,11 @@ class Upstream:
         if self._closed:
             return
         self._closed = True
-        try:
-            await self.response.aclose()
-        finally:
-            await self.client.aclose()
+        with anyio.CancelScope(shield=True):
+            try:
+                await self.response.aclose()
+            finally:
+                await self.client.aclose()
 
     def body(self) -> AsyncIterator[bytes]:
         async def chunks() -> AsyncIterator[bytes]:
@@ -125,8 +128,9 @@ async def open_upstream(
     request = client.build_request(method, url, headers=dict(headers))
     try:
         response = await client.send(request, stream=True)
-    except Exception:
-        await client.aclose()
+    except BaseException:
+        with anyio.CancelScope(shield=True):
+            await client.aclose()
         raise
     return Upstream(client, response)
 
@@ -143,14 +147,23 @@ async def probe(url: str, headers: Mapping[str, str]) -> Response:
     )
 
 
+class PlaybackStream(StreamingResponse):
+    def __init__(self, upstream: Upstream):
+        self.upstream = upstream
+        super().__init__(upstream.body(), status_code=upstream.response.status_code,
+                         headers=_passthrough_headers(upstream.response))
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self.upstream.aclose()
+
+
 async def stream(url: str, headers: Mapping[str, str]) -> StreamingResponse:
     """Relay the CDN response body to a caller that cannot fetch it itself."""
     upstream = await open_upstream("GET", url, _upstream_headers(headers))
     if upstream.response.status_code >= 400:
         await upstream.aclose()
         raise _refuse(upstream.response.status_code)
-    return StreamingResponse(
-        upstream.body(),
-        status_code=upstream.response.status_code,
-        headers=_passthrough_headers(upstream.response),
-    )
+    return PlaybackStream(upstream)

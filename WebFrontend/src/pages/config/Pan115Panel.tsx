@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, QrCode } from "lucide-react";
 import { useState } from "react";
+import { stateLabel } from "../../uiLabels";
 import { api, post } from "../../api";
 import { ActionNotice, Dialog, Empty, ErrorState, Loading, MoreMenu, Status, useConfirm } from "../../components/UI";
 import { useActionFeedback, useVisiblePollInterval } from "../../hooks";
@@ -67,18 +68,20 @@ export function Drives() {
                   <strong>{drive.name}</strong>
                   <p>登录端 {drive.loginApp || "web"} · 凭证 {credentialInvalid ? "已失效" : credentialConfigured ? "已配置" : "未配置"} · 队列 {state?.queueDepth || 0}</p>
                   {drive.capabilities && (
-                    <p className="muted">账号 {drive.capabilities.account || "未知"} · 文件 {drive.capabilities.files || "未知"} · 目录 {drive.capabilities.folders || "未知"} · 接收记录 {drive.capabilities.receiveHistory || "未知"}</p>
+                    <p className="muted">账号 {stateLabel(drive.capabilities.account)} · 文件 {stateLabel(drive.capabilities.files)} · 目录 {stateLabel(drive.capabilities.folders)} · 接收记录 {stateLabel(drive.capabilities.receiveHistory)}</p>
                   )}
                 </div>
                 <Status value={status.value} label={status.label} />
                 <div className="drive-actions">
                   <DriveCredentialForm drive={drive} onDone={() => void refresh()} />
-                  <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/drives/${drive.id}/capabilities/check`); await refresh(); return result; }, "能力检查完成")}>检查能力</button>
+                  <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/drives/${encodeURIComponent(drive.id)}/capabilities/check`); await refresh(); return result; }, "能力检查完成")}>检查能力</button>
                   <button disabled={action.busy} onClick={() => void action.run(async () => {
-                    const result = await post<DriveTestResult>(`/api/v1/drives/${drive.id}/test`);
+                    const result = await post<DriveTestResult>(`/api/v1/drives/${encodeURIComponent(drive.id)}/test`);
                     await refresh();
+                    if (result.credentialValid === false) throw new Error("115 Cookie 已失效");
+                    if (result.ok !== true) throw new Error("115 接口不可用");
                     return result;
-                  }, (result) => result?.credentialValid === false ? "115 Cookie 已失效" : result?.ok === false ? "115 接口不可用" : "连接正常")}>测试账号</button>
+                  }, "连接正常")}>测试账号</button>
                   <MoreMenu label={`更多操作：${drive.name}`} items={[
                     {
                       key: "transfer",
@@ -96,7 +99,7 @@ export function Drives() {
                         message: `删除「${drive.name}」后，引用该账号的 STRM 可能无法播放。`,
                         confirmLabel: "确认删除",
                         onConfirm: () => void action.run(async () => {
-                          const result = await api(`/api/v1/drives/${drive.id}`, { method: "DELETE" });
+                          const result = await api(`/api/v1/drives/${encodeURIComponent(drive.id)}`, { method: "DELETE" });
                           await refresh();
                           return result;
                         }, "网盘账号已删除"),
@@ -149,9 +152,7 @@ function DriveForm({ onDone }: { onDone: () => void }) {
           qrUrl={qr.qrUrl}
           alt="115 登录二维码"
           status={qr.status}
-          qrImageError={qr.qrImageError}
           onError={qr.handleImageError}
-          onLoad={qr.handleImageLoad}
         />
       </div>
       <ActionNotice feedback={qr.action.feedback} />
@@ -179,9 +180,7 @@ function DriveCredentialForm({ drive, onDone }: { drive: Drive; onDone: () => vo
         qrUrl={qr.qrUrl}
         alt={`${drive.name} 登录二维码`}
         status={qr.status}
-        qrImageError={qr.qrImageError}
         onError={qr.handleImageError}
-        onLoad={qr.handleImageLoad}
       />
       {qr.action.feedback && <span className="muted">{qr.action.feedback.message}</span>}
     </div>
@@ -200,8 +199,15 @@ function TransferTestForm({ drive }: { drive: Drive }) {
         event.preventDefault();
         if (!ready) return;
         void action.run(
-          () => post<DriveTransferTestResult>(`/api/v1/drives/${drive.id}/transfer-test`, { shareUrl: shareUrl.trim(), targetCid: targetCid.trim(), confirm: true }),
+          async () => {
+            const result = await post<DriveTransferTestResult>(`/api/v1/drives/${encodeURIComponent(drive.id)}/transfer-test`, { shareUrl: shareUrl.trim(), targetCid: targetCid.trim(), confirm: true });
+            if (!result.ok || !["completed", "processing"].includes(result.transferState || "")) {
+              throw new Error(result.providerMessage || "115 未确认转存成功");
+            }
+            return result;
+          },
           (result) => result?.transferType === "ed2k" || result?.transferType === "magnet" ? "115 离线下载任务已提交" : "115 转存任务已提交",
+          { commitDraft: true, target: event.currentTarget },
         );
       }}
     >

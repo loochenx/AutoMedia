@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
+import { useDebouncedValue } from "../hooks";
 import { api } from "../api";
 import { Empty, ErrorState, FilterBar, ImeInput, Loading, Status } from "../components/UI";
 import { logLevelLabels } from "../uiLabels";
@@ -17,6 +18,7 @@ const DAY = { month: "numeric", day: "numeric" } as const;
 const CLOCK = { hour: "2-digit", minute: "2-digit" } as const;
 
 function moment(value: string): string {
+  if (!Number.isFinite(Date.parse(value))) return "时间未知";
   return new Date(value).toLocaleString("zh-CN", { ...DAY, ...CLOCK });
 }
 
@@ -26,6 +28,7 @@ function windowLabel(since: string, until: string): string {
   if (!until) return `${moment(since)} 之后`;
   const start = new Date(since);
   const end = new Date(until);
+  if (!Number.isFinite(+start) || !Number.isFinite(+end)) return "时间未知";
   return start.toDateString() === end.toDateString()
     ? `${moment(since)} – ${end.toLocaleTimeString("zh-CN", CLOCK)}`
     : `${moment(since)} – ${moment(until)}`;
@@ -52,7 +55,8 @@ export function LogsPanel() {
     return current;
   });
 
-  const query = new URLSearchParams({ level, category, limit: "200" });
+  const debouncedCategory = useDebouncedValue(category);
+  const query = new URLSearchParams({ level, category: debouncedCategory, limit: "200" });
   if (since) query.set("since", since);
   if (until) query.set("until", until);
   const logs = useQuery({
@@ -81,7 +85,7 @@ export function LogsPanel() {
           options: [["", "全部级别"], ["ERROR", "错误"], ["WARNING", "警告"], ["INFO", "信息"]],
         }]}
       >
-        <ImeInput value={category} onChange={(event) => patch({ category: event.target.value })} placeholder="分类" />
+        <ImeInput aria-label="日志分类" value={category} onChange={(event) => patch({ category: event.target.value })} placeholder="分类" />
       </FilterBar>
       {logs.isLoading ? <Loading /> : logs.error ? <ErrorState error={logs.error} /> : !logs.data?.items.length ? (
         <Empty hint={since || until
@@ -91,7 +95,7 @@ export function LogsPanel() {
         <section className="log-view">
           {logs.data.items.map((item, index) => (
             <article key={`${item.timestamp}-${index}`}>
-              <time>{new Date(item.timestamp).toLocaleString("zh-CN")}</time>
+              <time>{moment(item.timestamp)}</time>
               <Status value={item.level.toLowerCase()} label={logLevelLabels[item.level] || item.level} />
               <code>{item.category}</code>
               <p>{item.message}</p>

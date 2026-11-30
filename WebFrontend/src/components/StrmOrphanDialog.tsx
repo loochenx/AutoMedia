@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import { useState } from "react";
 import { api, post } from "../api";
-import { useActionFeedback } from "../hooks";
+import { markFormSaved, useActionFeedback } from "../hooks";
 import { strmOrphanReasonLabel } from "../uiLabels";
 import type { StrmOrphanDeleteResponse, StrmOrphanListResponse } from "../types";
 import { ActionNotice, Dialog, Empty, ErrorState, Loading, useConfirm } from "./UI";
@@ -82,7 +82,7 @@ export function StrmOrphanDialog({ onClose }: { onClose: () => void }) {
             >
               选中可安全删除的 {safe.length} 个
             </button>
-            <button type="button" disabled={!selected.size} onClick={() => setSelected(new Set())}>
+            <button type="button" disabled={!selected.size} onClick={event => { setSelected(new Set()); markFormSaved(event.currentTarget); }}>
               取消选择
             </button>
           </div>

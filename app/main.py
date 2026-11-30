@@ -2,7 +2,7 @@ import asyncio
 import collections
 import json
 import logging
-from contextlib import nullcontext, asynccontextmanager, suppress
+from contextlib import AsyncExitStack, nullcontext, asynccontextmanager, suppress
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -33,7 +33,7 @@ from app.profiling import lag_probe, memory_probe, summary_reporter
 from app.runtime import ServiceProxy
 from app.security import SAFE_METHODS, SecurityManager, apply_security_headers, redact_sensitive
 from app.services import playback_proxy
-from app.services.agent_playback_runtime import AgentPlaybackSupervisor
+from app.services.agent_playback_runtime import AgentPlaybackSupervisor, AuxiliaryServer
 from app.services.library_inventory import InventoryUnavailable
 from app.services.pan115 import Pan115FileGoneError, make_drive_client
 from app.services.pan115_guard import (
@@ -174,9 +174,14 @@ async def resolve_redirect(
 ):
     # Checked before anything else: an unsigned request must not reach the
     # drive lookup, let alone spend a 115 request.
-    if not verify_signature(path, pickcode, drive_id or "", signature):
+    try:
+        valid = verify_signature(path, pickcode, drive_id or "", signature)
+    except SigningKeyUnavailable as exc:
+        return await signing_key_unavailable(request, exc)
+    if not valid:
         raise HTTPException(403, "播放链接签名无效")
-    drive = _playback_drive(drive_id or "")
+    with services.db_conn.request_scope() if services.initialized else nullcontext():
+        drive = _playback_drive(drive_id or "")
     if drive is None:
         raise HTTPException(502, "未配置云盘")
     # 115 binds the direct link to the User-Agent that asked for it. A caller
@@ -234,9 +239,10 @@ async def redirect_only(request: Request, path: str, pickcode: str = "", driveId
 
 async def run_redirect_server() -> None:
     global _redirect_server
-    _redirect_server = uvicorn.Server(
+    _redirect_server = AuxiliaryServer(
         uvicorn.Config(
-            redirect_app, host="0.0.0.0", port=11580, log_level="warning"
+            redirect_app, host="0.0.0.0", port=11580, log_level="warning",
+            log_config=None, access_log=False, proxy_headers=False, timeout_graceful_shutdown=5,
         )
     )
     try:
@@ -293,7 +299,7 @@ class RedirectSupervisor:
             _redirect_server.should_exit = True
         if self.task and not self.task.done():
             try:
-                await asyncio.wait_for(self.task, timeout=5)
+                await asyncio.wait_for(self.task, timeout=7)
             except asyncio.TimeoutError:
                 self.task.cancel()
                 with suppress(asyncio.CancelledError):
@@ -367,28 +373,27 @@ def _configure_file_logging() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     security.validate_configuration()
-    services.initialize()
-    from app.application.player_access import PlayerAccess
-    PlayerAccess(services.db_conn.connection(), security).sync_credentials()
-    _configure_file_logging()
-    await services.bootstrap()
-    await redirect_supervisor.start()
-    # 迟滞探针要在所有后台循环起来之后才开始量，否则会把 bootstrap 期间
-    # 一次性的迁移和建表算成日常阻塞。
-    lag_probe.start()
-    memory_probe.start()
-    summary_reporter.start()
-    try:
+    async with AsyncExitStack() as cleanup:
+        cleanup.push_async_callback(Pan115GuardRegistry.close_all)
+        cleanup.push_async_callback(services.close)
+        cleanup.push_async_callback(redirect_supervisor.stop)
+        cleanup.push_async_callback(lag_probe.stop)
+        cleanup.push_async_callback(memory_probe.stop)
+        cleanup.push_async_callback(summary_reporter.stop)
+        cleanup.push_async_callback(agent_playback_supervisor.stop)
+        services.initialize()
+        from app.application.player_access import PlayerAccess
+        PlayerAccess(services.db_conn.connection(), security).sync_credentials()
+        _configure_file_logging()
+        await services.bootstrap()
+        await redirect_supervisor.start()
+        # 迟滞探针要在所有后台循环起来之后才开始量，否则会把 bootstrap 期间
+        # 一次性的迁移和建表算成日常阻塞。
+        lag_probe.start()
+        memory_probe.start()
+        summary_reporter.start()
         await agent_playback_supervisor.start()
         yield
-    finally:
-        await agent_playback_supervisor.stop()
-        await summary_reporter.stop()
-        await memory_probe.stop()
-        await lag_probe.stop()
-        await redirect_supervisor.stop()
-        await services.close()
-        await Pan115GuardRegistry.close_all()
 
 
 app = FastAPI(title="AutoMedia", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)

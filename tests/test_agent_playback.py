@@ -58,7 +58,7 @@ def run(coro):
 def test_agent_verifies_raw_file_entry_before_managed_resolution():
     seen = []
     resolved = []
-    raw_file = "/f/1900000000/agent-token/TV/%E4%B8%AD%E6%96%87%20a.strm?x=%2f&x=+"
+    raw_file = "/f/1900000000/agent-token/TV/%E4%B8%AD%E6%96%87%20100%25.strm?x=%2f&x=+"
 
     async def resolver(request, *parameters):
         assert len(seen) == 1
@@ -232,6 +232,8 @@ def test_known_hosts_preserve_ui_access(host):
     ("/ui/api/unknown", "POST", 404),
     ("/ui/api/config", "DELETE", 405),
     (FILE, "POST", 405),
+    ("/f/test//clip.strm", "GET", 400),
+    ("/f/test/clip%2Fpart.strm", "GET", 400),
     ("/ui/api/update", "GET", 405),
 ])
 def test_route_and_method_boundary(path, method, status):

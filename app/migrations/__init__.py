@@ -45,10 +45,41 @@ def discover() -> List[Tuple[int, str, ModuleType]]:
     return found
 
 
+def execute_statements(conn: sqlite3.Connection, script: str) -> None:
+    """Execute legacy SQL scripts inside the caller's transaction."""
+    start = 0
+    for end, char in enumerate(script, 1):
+        if char == ";" and sqlite3.complete_statement(script[start:end]):
+            conn.execute(script[start:end])
+            start = end
+    if script[start:].strip():
+        conn.execute(script[start:])
+
+
+class MigrationConnection:
+    """Historical migrations may nest context managers or call executescript."""
+    def __init__(self, conn: sqlite3.Connection):
+        self.conn = conn
+        self.execute = conn.execute
+        self.executemany = conn.executemany
+
+    def executescript(self, script: str) -> None:
+        execute_statements(self.conn, script)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+
 def run_post_v15_migrations(
     conn: sqlite3.Connection, applied: Iterable[str]
 ) -> None:
     versions = set(applied)
     for _, version, module in discover():
         if version not in versions:
-            module.apply(conn)
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                if not conn.execute("SELECT 1 FROM schema_migration WHERE version=?", (version,)).fetchone():
+                    module.apply(MigrationConnection(conn))

@@ -1,6 +1,6 @@
 import sqlite3
 import logging
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, ExitStack, contextmanager
 from contextvars import ContextVar
 from threading import Lock
 from collections.abc import Iterator
@@ -59,9 +59,9 @@ class RequestDatabase:
 class RequestConnection:
     """Route repositories resolve to the current request's SQLite connection."""
 
-    def __init__(self, fallback: sqlite3.Connection):
+    def __init__(self, fallback: sqlite3.Connection, *, scopes: "RequestConnection | None" = None):
         self.fallback = fallback
-        self._current: ContextVar[Optional[RequestDatabase]] = ContextVar(
+        self._current: ContextVar[Optional[RequestDatabase]] = scopes._current if scopes else ContextVar(
             "automedia_request_connection", default=None
         )
 
@@ -91,6 +91,16 @@ class RequestConnection:
 
 class AppServices:
     def __init__(self):
+        with ExitStack() as startup:
+            self._initialize(startup)
+            startup.pop_all()
+
+    def _initialize(self, startup: ExitStack):
+        def open_connection():
+            conn = Database.connect()
+            startup.callback(conn.close)
+            return conn
+
         AppPaths.check_legacy_database()
         # Bootstrap only before the first database is created. A missing key on
         # an existing installation must keep blocking scans and frozen tasks.
@@ -101,13 +111,13 @@ class AppServices:
         Database.initialize()
         # Each execution owner gets a dedicated SQLite connection. HTTP routes
         # use db_conn; workers never borrow it.
-        self.api_fallback_conn = Database.connect()
+        self.api_fallback_conn = open_connection()
         self.db_conn = RequestConnection(self.api_fallback_conn)
-        self.pipeline_conn = Database.connect()
-        self.telegram_conn = Database.connect()
-        self.job_conn = Database.connect()
-        self.bot_conn = Database.connect()
-        self.scheduler_conn = Database.connect()
+        self.pipeline_conn = open_connection()
+        self.telegram_conn = open_connection()
+        self.job_conn = open_connection()
+        self.bot_conn = open_connection()
+        self.scheduler_conn = open_connection()
         self.db_cloud_repo = CloudDriveRepo(self.db_conn)
         self.db_subscription_repo = SubscriptionRepo(self.db_conn)
         self.db_strm_orphan_repo = StrmOrphanRepo(self.db_conn)
@@ -132,8 +142,9 @@ class AppServices:
             self.tmdb_client,
             self.notify_router,
         )
+        telegram_db = cast(sqlite3.Connection, RequestConnection(self.telegram_conn, scopes=self.db_conn))
         self.telegram_source = TelegramSourceService(
-            self.telegram_conn, ResourceCatalog(self.telegram_conn)
+            telegram_db, ResourceCatalog(telegram_db)
         )
         self.pipeline.telegram_source = self.telegram_source
         # Job handlers have their own repositories and connection; this view
@@ -206,7 +217,15 @@ class AppServices:
             self.api_jobs.enqueue_share_scan,
             self.api_jobs.enqueue_season_alias_probe,
         )
-        self.telegram_bot = TelegramBotInbox(self, self.bot_conn)
+        self.bot_pipeline = PipelineEngine(
+            self.bot_conn, SubscriptionRepo(self.bot_conn), CloudDriveRepo(self.bot_conn),
+            self.config, self.tmdb_client, self.notify_router,
+        )
+        bot_jobs = JobCenter(self.bot_conn, self.bot_pipeline, self.telegram_source)
+        self.bot_pipeline.job_center = PipelineJobs(
+            bot_jobs.enqueue_metadata_scrape, bot_jobs.enqueue_share_scan, bot_jobs.enqueue_season_alias_probe,
+        )
+        self.telegram_bot = TelegramBotInbox(self, self.bot_conn, pipeline=self.bot_pipeline)
 
     def _make_tmdb(self) -> Optional[TMDBClient]:
         key = CredentialStore.get("tmdb.api_key")
@@ -251,23 +270,17 @@ class AppServices:
         self.job_pipeline.reload(self.config, self.tmdb_client)
         self.scheduler_pipeline.reload(self.config, self.tmdb_client)
         self.api_pipeline.reload(self.config, self.tmdb_client)
+        self.bot_pipeline.reload(self.config, self.tmdb_client)
         self.telegram_bot.reload()
 
     async def close(self) -> None:
-        await self.scheduler.stop()
-        await self.telegram_bot.stop()
-        await self.pipeline.stop()
-        await self.jobs.stop()
-        await self.telegram_source.close()
-        for conn in (
-            self.scheduler_conn,
-            self.bot_conn,
-            self.job_conn,
-            self.telegram_conn,
-            self.pipeline_conn,
-            self.api_fallback_conn,
-        ):
-            conn.close()
+        async with AsyncExitStack() as cleanup:
+            for conn in (self.api_fallback_conn, self.pipeline_conn, self.telegram_conn,
+                         self.job_conn, self.bot_conn, self.scheduler_conn):
+                cleanup.callback(conn.close)
+            for stop in (self.telegram_source.close, self.jobs.stop, self.pipeline.stop,
+                         self.telegram_bot.stop, self.scheduler.stop):
+                cleanup.push_async_callback(stop)
 
 
 class ServiceProxy:

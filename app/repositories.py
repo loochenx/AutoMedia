@@ -79,10 +79,11 @@ class CloudDriveRepo:
 
     def add(self, drive: Dict[str, Any]):
         created_at = datetime.now().isoformat()
-        with self.conn:
+        with write_transaction(self.conn):
             self.conn.execute(
-                """INSERT OR REPLACE INTO cloud_drive_instance (id, name, kind, is_default, created_at)
-                   VALUES (?, ?, ?, ?, ?)""",
+                """INSERT INTO cloud_drive_instance (id, name, kind, is_default, created_at)
+                   VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+                   name=excluded.name, kind=excluded.kind, is_default=excluded.is_default""",
                 (drive["id"], drive["name"], drive["kind"], 1 if drive.get("is_default") else 0, created_at)
             )
             for k, v in drive.get("configs", {}).items():
@@ -92,6 +93,22 @@ class CloudDriveRepo:
                        VALUES (?, ?, ?)""",
                     (drive["id"], k, val_str)
                 )
+
+            if drive["kind"] == "pan115":
+                self._ensure_default_drive()
+
+    def _ensure_default_drive(self) -> None:
+        # Older releases could mark every QR account as the default.
+        # Keep the account that existing callers selected first.
+        primary = self.conn.execute("""
+            SELECT id FROM cloud_drive_instance WHERE kind='pan115'
+            ORDER BY is_default DESC, created_at DESC, id LIMIT 1
+        """).fetchone()
+        if primary:
+            self.conn.execute("""
+                UPDATE cloud_drive_instance SET is_default=(id=?)
+                WHERE kind='pan115' AND is_default<>(id=?)
+            """, (primary[0], primary[0]))
 
     def delete(self, id: str):
         with write_transaction(self.conn):
@@ -140,6 +157,7 @@ class CloudDriveRepo:
             self.conn.execute("DELETE FROM pan115_runtime_state WHERE drive_id = ?", (id,))
             self.conn.execute("DELETE FROM cloud_drive_config WHERE drive_id = ?", (id,))
             self.conn.execute("DELETE FROM cloud_drive_instance WHERE id = ?", (id,))
+            self._ensure_default_drive()
 
 
 class SubscriptionRepo:
@@ -246,14 +264,6 @@ class SubscriptionRepo:
                 """UPDATE subscription
                    SET enabled = 0, archived_at = ?
                    WHERE id = ? AND archived_at IS NULL""",
-                (datetime.now().isoformat(), id),
-            )
-            self.conn.execute(
-                """UPDATE pipeline_task
-                   SET state = 'cancelled', updated_at = ?
-                   WHERE subscription_id = ?
-                     AND state = 'pending_search'
-                     AND delivery_reservation_id IS NULL AND transfer_job_id IS NULL""",
                 (datetime.now().isoformat(), id),
             )
 

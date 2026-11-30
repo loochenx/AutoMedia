@@ -44,7 +44,7 @@ class SystemUpdates:
                 )
                 # The owner publishes optional metadata before its envelope.
                 # Retry that brief publication window without accepting stale owners.
-                for _ in range(3):
+                for _ in range(12):
                     if candidate.heartbeatAt <= envelope.heartbeatAt:
                         break
                     time.sleep(.005)

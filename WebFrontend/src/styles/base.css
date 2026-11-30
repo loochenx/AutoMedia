@@ -88,7 +88,7 @@ textarea { resize: vertical; min-height: 92px; }
 /* 输入框有设计过的焦点环，按钮和链接却还用浏览器默认的琥珀色——它没进
    token 体系，而且和 --warning 是同一族颜色，键盘走到一个危险按钮上时读
    起来像状态而不像焦点。统一到 accent。 */
-button:focus-visible, a:focus-visible, summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible, button:focus-visible, a:focus-visible, summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 a { text-underline-offset: 3px; }
 
@@ -143,5 +143,5 @@ summary:has(> .disclosure-meta)::after { margin-inline-start: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { scroll-behavior: auto; animation-duration: .01ms; transition-duration: .01ms; }
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; animation-iteration-count: 1 !important; }
 }

@@ -19,10 +19,10 @@ SESSION_COOKIE = "automedia_session"
 SESSION_TTL_SECONDS = 24 * 60 * 60
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 AUTHORIZATION_PATTERN = re.compile(
-    r"(?i)(authorization)\s*[:=]\s*(?:bearer\s+)?[^\s,;]+"
+    r"(?i)(authorization)[\"']?\s*[:=]\s*[\"']?(?:(?:bearer|basic)\s+)?[^\"'\s,;]+"
 )
 SENSITIVE_PATTERN = re.compile(
-    r"(?i)[\"']?(authorization|cookie|token|access[_-]?token|access[_-]?code|passcode|api[_-]?key|secret|password|uid|cid|seid|kid|sign|receive[_-]?code|pick[_-]?code)[\"']?\s*[:=]\s*[\"']?([^\"'\s,;&]+)"
+    r"(?i)[\"']?(authorization|cookie|token|access[_-]?token|access[_-]?code|passcode|api[_-]?key|secret|password|uid|cid|seid|kid|sig(?:n)?|api_hash|automedia_session|receive[_-]?code|pick[_-]?code)[\"']?\s*[:=]\s*[\"']?([^\"'\s,;&]+)"
 )
 # 分享码写在路径里，不是 ``key=value``，上面那条正则看不见它。日志里出现整条
 # 115 链接的场合不少——外部返回、异常消息——而一个分享码落了盘，就等于把这份
@@ -33,6 +33,7 @@ SHARE_PATH_PATTERN = re.compile(r"(?i)(/s/)[^?#\s\"']+")
 def redact_sensitive(value: Any) -> str:
     redacted = AUTHORIZATION_PATTERN.sub(r"\1=[REDACTED]", str(value))
     redacted = SENSITIVE_PATTERN.sub(r"\1=[REDACTED]", redacted)
+    redacted = re.sub(r"(?i)(https?://)[^/@\s]+@", r"\1[REDACTED]@", redacted)
     redacted = SHARE_PATH_PATTERN.sub(r"\1***", redacted)
     return re.sub(r"(?i)bot\d+:[^/\s]+", "bot[REDACTED]", redacted)
 
@@ -54,6 +55,13 @@ class LoginRateLimiter:
         self._lock = threading.Lock()
 
     def _prune(self, key: str, now: float) -> Deque[float]:
+        if key not in self._attempts and len(self._attempts) >= 4096:
+            # Use a shared bucket while all tracked clients are still active.
+            oldest = next(iter(self._attempts))
+            if not self._attempts[oldest] or now - self._attempts[oldest][-1] >= self.window_seconds:
+                del self._attempts[oldest]
+            else:
+                key = "<overflow>"
         attempts = self._attempts[key]
         while attempts and now - attempts[0] >= self.window_seconds:
             attempts.popleft()
@@ -70,7 +78,10 @@ class LoginRateLimiter:
 
     def record_failure(self, key: str) -> None:
         with self._lock:
-            self._prune(key, time.monotonic()).append(time.monotonic())
+            now = time.monotonic()
+            attempts = self._prune(key, now)
+            if len(attempts) < self.limit:
+                attempts.append(now)
 
     def reset(self, key: str) -> None:
         with self._lock:

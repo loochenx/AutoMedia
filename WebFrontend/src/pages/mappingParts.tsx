@@ -343,7 +343,7 @@ export function EpisodeMappingDialog({
   // ——判得死的算完就生效，判不死的就是失败，没有中间态可以让人一键采信。
   const reject = (entry: MappingEntry) => void action.run(async () => {
     const result = await post(
-      `/api/v1/subscriptions/${subscriptionId}/episode-mapping/${entry.tmdbId}/reject`,
+      `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/episode-mapping/${entry.tmdbId}/reject`,
     );
     await onChanged();
     return result;
@@ -353,7 +353,7 @@ export function EpisodeMappingDialog({
   // 作业跑完、弹窗轮询刷新出那一行才看得到。
   const mapFrom = (entry: MappingEntry) => void action.run(async () => {
     const result = await post(
-      `/api/v1/subscriptions/${subscriptionId}/tmdb-siblings/${entry.tmdbId}/map`,
+      `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/tmdb-siblings/${entry.tmdbId}/map`,
     );
     await onChanged();
     return result;
@@ -362,7 +362,7 @@ export function EpisodeMappingDialog({
   const setState = (entry: MappingEntry, state: TmdbSibling["state"]) =>
     void action.run(async () => {
       const result = await post(
-        `/api/v1/subscriptions/${subscriptionId}/tmdb-siblings/${entry.tmdbId}`,
+        `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/tmdb-siblings/${entry.tmdbId}`,
         { state },
       );
       await onChanged();
@@ -371,7 +371,7 @@ export function EpisodeMappingDialog({
 
   const add = () => void action.run(async () => {
     const result = await post(
-      `/api/v1/subscriptions/${subscriptionId}/tmdb-siblings`,
+      `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/tmdb-siblings`,
       { tmdbId: Number(draft) },
     );
     setDraft("");
@@ -385,7 +385,7 @@ export function EpisodeMappingDialog({
     const group = data?.self?.groups?.find((item) => item.id === groupId);
     void action.run(async () => {
       const result = await post(
-        `/api/v1/subscriptions/${subscriptionId}/season-aliases/group`,
+        `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/season-aliases/group`,
         { groupId },
       );
       await onChanged();
@@ -489,12 +489,12 @@ export function EpisodeMappingDialog({
       <div className="candidate-tools">
         <input
           type="number"
-          min="1"
+          min="1" aria-label="TMDB ID"
           value={draft}
           placeholder="搜漏了就粘 TMDB ID"
           onChange={(event) => setDraft(event.target.value)}
         />
-        <button disabled={action.busy || !Number(draft)} onClick={add}>加入名单</button>
+        <button disabled={action.busy || !Number.isSafeInteger(Number(draft)) || Number(draft) < 1} onClick={add}>加入名单</button>
       </div>
       <ActionNotice feedback={action.feedback} />
     </>

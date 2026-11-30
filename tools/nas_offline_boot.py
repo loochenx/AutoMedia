@@ -34,6 +34,7 @@ class AgentFixture(BaseHTTPRequestHandler):
 def main():
     if os.environ.get("AUTOMEDIA_DISABLE_WORKER") != "true":
         raise RuntimeError("Offline playback fixture requires disabled workers")
+    os.environ["AUTOMEDIA_ADMIN_USERNAME"] = os.environ.get("AUTOMEDIA_ADMIN_USERNAME") or "automedia"
     os.environ["AUTOMEDIA_AGENT_PLAYBACK_ENABLED"] = "true"
     os.environ["AUTOMEDIA_AGENT_UPSTREAM_URL"] = "http://127.0.0.1:18097"
     server = ThreadingHTTPServer(("127.0.0.1", 18097), AgentFixture)

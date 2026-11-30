@@ -310,7 +310,7 @@ class FilesystemLibrary(EpisodeCache):
         for row in self._identity_rows("SELECT tmdb_id,season,episode,air_date FROM tmdb_episode_cache", tv_ids):
             if schedule_state(row["air_date"]) == AirState.DUE:
                 aired_by_id.setdefault(row["tmdb_id"], set()).add((row["season"], row["episode"]))
-        for row in self._identity_rows("SELECT * FROM subscription WHERE enabled=1 AND archived_at IS NULL", tv_ids, has_where=True):
+        for row in self._identity_rows("SELECT * FROM subscription WHERE enabled=1 AND archived_at IS NULL", identities, has_where=True):
             subscriptions_by_id.setdefault((row["kind"], row["tmdb_id"]), []).append(dict(row))
         active: dict[tuple, int] = {}
         finished = tuple(FINISHED_STATE_VALUES)
@@ -414,6 +414,12 @@ class FilesystemLibrary(EpisodeCache):
             "SELECT tmdb_id FROM tmdb_series_status WHERE fetched_at>=?", (cutoff,))}
         return [{"tmdbId": item["tmdb_id"], "title": item["title"]} for item in self.media()
                 if item["kind"] == "tv" and item["tmdb_id"] not in stale]
+
+    async def scrape_targets_async(self) -> list[dict]:
+        from app.file_work import read_snapshot
+        return await read_snapshot(self.conn, lambda own: FilesystemLibrary(
+            own, self.root_id, self.binding_version, self.configured_path,
+        ).scrape_targets())
 
     def scrape_targets(self) -> list[dict]:
         # Resolve each exact work directory, including multiple versions and categories.

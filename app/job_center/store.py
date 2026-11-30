@@ -286,7 +286,7 @@ class JobStore:
             if state in {"failed", "waiting_user", "waiting_retry"}
             else state
         )
-        with self.conn:
+        with write_transaction(self.conn):
             self.conn.execute(
                 """UPDATE job_run SET state = ?, stage = ?, failure_code = ?,
                    failure_detail = ?, next_run_at = ?, lease_until = NULL,
@@ -358,28 +358,28 @@ class JobStore:
         return replaced
 
     def request_cancel(self, job_id: str) -> Dict[str, Any]:
-        job = self.get(job_id)
-        if job['kind'] == 'strm_video_size_maintain' and self.conn.execute(
-            "SELECT 1 FROM video_size_publication WHERE job_id=? AND state IN ('prepared','switched')",
-            (job_id,),
-        ).fetchone():
-            raise ValueError('大小清单已进入发布恢复阶段，请等待本轮确认完成；可停用自动维护以停止后续任务')
-        if job["state"] == "queued":
-            return self.finish(job_id, "cancelled", "排队作业已取消")
-        if job["state"] not in {"running", "waiting_retry", "waiting_user"}:
-            raise ValueError("当前状态不可取消")
-        if job["state"] in {"waiting_retry", "waiting_user"}:
-            return self.finish(job_id, "cancelled", "作业已取消")
-        with self.conn:
+        with write_transaction(self.conn):
+            job = self.get(job_id)
+            if job['kind'] == 'strm_video_size_maintain' and self.conn.execute(
+                "SELECT 1 FROM video_size_publication WHERE job_id=? AND state IN ('prepared','switched')",
+                (job_id,),
+            ).fetchone():
+                raise ValueError('大小清单已进入发布恢复阶段，请等待本轮确认完成；可停用自动维护以停止后续任务')
+            if job["state"] == "queued":
+                return self.finish(job_id, "cancelled", "排队作业已取消")
+            if job["state"] not in {"running", "waiting_retry", "waiting_user"}:
+                raise ValueError("当前状态不可取消")
+            if job["state"] in {"waiting_retry", "waiting_user"}:
+                return self.finish(job_id, "cancelled", "作业已取消")
             self.conn.execute(
-                "UPDATE job_run SET cancel_requested = 1, updated_at = ? WHERE id = ?",
+                "UPDATE job_run SET cancel_requested = 1, updated_at = ? WHERE id = ? AND state = 'running'",
                 (iso(), job_id),
             )
             self._event_locked(
                 job_id, job["state"], job["state"], job.get("stage"),
                 "已请求取消，将在下一个安全检查点停止",
             )
-        return self.get(job_id)
+            return self.get(job_id)
 
     def cancel_queued_for_subscription(self, subscription_id: str, *, commit: bool = True) -> int:
         """Cancel work that has not started as part of a subscription command."""
@@ -399,29 +399,31 @@ class JobStore:
         return len(rows)
 
     def retry(self, job_id: str) -> Dict[str, Any]:
-        job = self.get(job_id)
-        if job["state"] != "failed":
-            raise ValueError("仅失败作业可以重试")
-        active = self.conn.execute(
-            """SELECT id FROM job_run WHERE dedupe_key = ? AND id != ?
-               AND state IN ('queued', 'running', 'waiting_user', 'waiting_retry')
-               LIMIT 1""",
-            (job["dedupe_key"], job_id),
-        ).fetchone()
-        if active:
-            raise ValueError("同类作业已在运行或排队，请等待完成")
-        now = iso()
-        metadata = job["metadata_json"]
-        if job["kind"] == "subscription_reconcile" and job.get("failure_code") == "tmdb_season_unavailable":
-            metadata = json.dumps({**_json(metadata), "seasonRetryAttempts": 0}, ensure_ascii=False)
         try:
             with write_transaction(self.conn):
+                job = self.get(job_id)
+                if job["state"] != "failed":
+                    raise ValueError("仅失败作业可以重试")
+                active = self.conn.execute(
+                    """SELECT id FROM job_run WHERE dedupe_key = ? AND id != ?
+                       AND state IN ('queued', 'running', 'waiting_user', 'waiting_retry')
+                       LIMIT 1""",
+                    (job["dedupe_key"], job_id),
+                ).fetchone()
+                if active:
+                    raise ValueError("同类作业已在运行或排队，请等待完成")
+                now = iso()
+                metadata = job["metadata_json"]
+                if job["kind"] == "subscription_reconcile" and job.get("failure_code") == "tmdb_season_unavailable":
+                    metadata = json.dumps({**_json(metadata), "seasonRetryAttempts": 0}, ensure_ascii=False)
+                if job["kind"] == "temp_import_apply":
+                    metadata = json.dumps({**_json(metadata), "moveCursor": 0}, ensure_ascii=False)
                 self._check_drive_bindings(job["kind"], _json(metadata))
                 self.conn.execute(
                     """UPDATE job_run SET state = 'queued', stage = 'queued',
                        failure_code = NULL, failure_detail = NULL,
                        cancel_requested = 0, next_run_at = ?, lease_until = NULL,
-                       completed_at = NULL, history_hidden_at = NULL, updated_at = ?, metadata_json = ? WHERE id = ?""",
+                       completed_at = NULL, history_hidden_at = NULL, updated_at = ?, metadata_json = ? WHERE id = ? AND state = 'failed'""",
                     (now, now, metadata, job_id),
                 )
                 self._event_locked(

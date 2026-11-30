@@ -10,6 +10,8 @@ import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from app.file_work import file_io, filesystem_work
+from app.services.local_media import LocalMediaWrites
 from app.services.strm import atomic_write_bytes, atomic_write_text
 from app.services.local_media import unlink_bound_file
 from app.contracts.media import (
@@ -144,11 +146,32 @@ class MetadataScraper:
         self.image_base_url = image_base_url.rstrip("/")
         self.writes = writes
 
-    def _write_nfo(self, path: Path, content: str) -> None:
-        if self.writes is not None:
-            self.writes.write_text(path, content)
+    async def _local(self, operation, *args):
+        if self.writes is None:
+            return await file_io(operation, *args, writes=None)
+        writes = self.writes
+
+        def run(own, stop):
+            if stop.is_set():
+                raise RuntimeError("刮削已取消")
+            writer = LocalMediaWrites(own, writes.config, root=writes.root, owner_id=writes.owner_id)
+            return operation(*args, writes=writer)
+
+        return await filesystem_work(writes.conn, lambda: None, run)
+
+    @staticmethod
+    def _write_nfo(path: Path, content: str, *, writes):
+        if writes is not None:
+            writes.write_text(path, content)
         else:
             atomic_write_text(path, content)
+
+    @staticmethod
+    def _write_artwork(path: Path, payload: bytes, *, writes):
+        if writes is not None:
+            writes.write_artwork(path, payload)
+        else:
+            atomic_write_bytes(path, payload)
 
     async def scrape(
         self,
@@ -183,9 +206,9 @@ class MetadataScraper:
 
         nfo_path = media_dir / ("tvshow.nfo" if is_tv else "movie.nfo")
         content = render_nfo(details)
-        nfo_written = force or self._differs(nfo_path, content)
+        nfo_written = force or await file_io(self._differs, nfo_path, content)
         if nfo_written:
-            self._write_nfo(nfo_path, content)
+            await self._local(self._write_nfo, nfo_path, content)
 
         images: List[str] = []
         for poster_key, size, filename in (
@@ -207,10 +230,7 @@ class MetadataScraper:
                     "Downloading %s for TMDB %s failed: %s", filename, tmdb_id, exc
                 )
                 continue
-            if self.writes is not None:
-                self.writes.write_artwork(target, payload)
-            else:
-                atomic_write_bytes(target, payload)
+            await self._local(self._write_artwork, target, payload)
             images.append(filename)
 
         seasons = (
@@ -240,14 +260,14 @@ class MetadataScraper:
         if not media_dir.is_dir():
             return []
         results: List[Dict[str, Any]] = []
-        for season_dir in sorted(item for item in media_dir.iterdir() if item.is_dir()):
+        for season_dir in await file_io(lambda: sorted(item for item in media_dir.iterdir() if item.is_dir())):
             folder = SEASON_FOLDER.match(season_dir.name)
             if not folder:
                 continue
             number = int(folder.group(1))
             # Pruning asks TMDB nothing, and a season TMDB cannot describe
             # collects orphans just the same, so it runs before the lookup.
-            removed = self._prune_orphan_nfo(season_dir, writes=self.writes)
+            removed = await self._local(self._prune_orphan_nfo, season_dir)
             try:
                 details = await self.tmdb.season_details(tmdb_id, number)
             except Exception as exc:
@@ -264,13 +284,13 @@ class MetadataScraper:
             written: List[str] = []
             season_nfo = season_dir / "season.nfo"
             body = render_season_nfo(details)
-            if force or self._differs(season_nfo, body):
-                self._write_nfo(season_nfo, body)
+            if force or await file_io(self._differs, season_nfo, body):
+                await self._local(self._write_nfo, season_nfo, body)
                 written.append(season_nfo.name)
             episodes = {
                 int(item["episode"]): item for item in details.get("episodes") or []
             }
-            for strm in sorted(season_dir.glob("*.strm")):
+            for strm in await file_io(lambda directory: sorted(directory.glob("*.strm")), season_dir):
                 found = EPISODE_IN_NAME.search(strm.name)
                 # A file whose name claims a different season than the folder it
                 # sits in is not one we can describe with any confidence.
@@ -281,9 +301,9 @@ class MetadataScraper:
                     continue
                 target = strm.with_suffix(".nfo")
                 content = render_episode_nfo(episode)
-                if not force and not self._differs(target, content):
+                if not force and not await file_io(self._differs, target, content):
                     continue
-                self._write_nfo(target, content)
+                await self._local(self._write_nfo, target, content)
                 written.append(target.name)
             results.append(
                 {"season": number, "written": written, "removed": removed}

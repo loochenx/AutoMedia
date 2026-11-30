@@ -34,7 +34,7 @@ export function TransferFilePicker({
   const files = useQuery({
     queryKey: ["transfer-files", taskId, verify],
     queryFn: ({ signal }) => api<components["schemas"]["TransferFilePage"]>(
-      `/api/v1/tasks/${taskId}/transfer-files${verify ? "?verify=true" : ""}`,
+      `/api/v1/tasks/${encodeURIComponent(taskId)}/transfer-files${verify ? "?verify=true" : ""}`,
       { signal },
     ),
     refetchOnWindowFocus: false,
@@ -59,7 +59,7 @@ export function TransferFilePicker({
       <p>{recovery.reason}</p>
       <button className="primary" disabled={action.busy} onClick={() => void (async () => {
         const outcome = await action.run(async () => {
-          await post(`/api/v1/tasks/${taskId}/adopt-existing`, {
+          await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/adopt-existing`, {
             fileId: recovery.suggestedFileId, taskVersion: recovery.taskVersion,
             transferVersion: recovery.transferVersion, assetId: recovery.localAssetId,
             assetVersionId: recovery.localAssetVersionId,
@@ -91,7 +91,7 @@ export function TransferFilePicker({
             disabled={action.busy || (recovery != null && !["ready", "choose_file"].includes(recovery.status))}
             onClick={() => void (async () => {
               const outcome = await action.run(async () => {
-                await post(`/api/v1/tasks/${taskId}/confirm-file`, {
+                await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/confirm-file`, {
                   fileId: file.fileId, taskVersion: recovery?.taskVersion,
                   transferVersion: recovery?.transferVersion ?? undefined,
                 });
@@ -121,7 +121,7 @@ export function SubscriptionCandidates({
 }) {
   const candidates = useQuery({
     queryKey: ["candidates", taskId],
-    queryFn: ({ signal }) => api<TaskCandidate[]>(`/api/v1/tasks/${taskId}/candidates`, { signal }),
+    queryFn: ({ signal }) => api<TaskCandidate[]>(`/api/v1/tasks/${encodeURIComponent(taskId)}/candidates`, { signal }),
   });
   const action = useActionFeedback();
   if (candidates.isLoading) return <Loading />;
@@ -130,8 +130,8 @@ export function SubscriptionCandidates({
   return (
     <section className="candidate-section">
       <div className="candidate-tools">
-        <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/refresh`); await candidates.refetch(); await onDone(); return result; }, "候选已刷新")}><RefreshCw size={15} />从资源库刷新</button>
-        {hasCheckable && <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${taskId}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测链接有效性</button>}
+        <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/candidates/refresh`); await candidates.refetch(); await onDone(); return result; }, "候选已刷新")}><RefreshCw size={15} />从资源库刷新</button>
+        {hasCheckable && <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测链接有效性</button>}
       </div>
       {!candidates.data?.length ? <Empty hint="可重新检索或添加来源。">暂无候选资源</Empty> : candidates.data.map((item) => (
         <CandidateCard
@@ -140,7 +140,7 @@ export function SubscriptionCandidates({
           busy={action.busy}
           onSelect={() => void (async () => {
             const outcome = await action.run(async () => {
-              await post(`/api/v1/tasks/${taskId}/select-candidate`, {
+              await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/select-candidate`, {
                 candidateId: item.id,
                 force: item.transferType === "share" && ["locked", "uncertain", "unsupported"].includes(item.linkState || ""),
               });

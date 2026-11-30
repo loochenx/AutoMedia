@@ -69,6 +69,7 @@ def _client(*, ensure_side_effect=None):
             side_effect=ensure_side_effect,
         ),
         list=AsyncMock(return_value=[]),
+        share_root_file_ids=AsyncMock(return_value=["file"]),
         offload=AsyncMock(return_value={
             "type": "share", "provider_state": "pending",
             "provider_receive_id": "receive-a", "target_cid": "incoming",

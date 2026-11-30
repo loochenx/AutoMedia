@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Check } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api, patch, post } from "../../api";
 import { ActionNotice, ErrorState, Loading, useConfirm } from "../../components/UI";
 import { useActionFeedback } from "../../hooks";
@@ -13,9 +13,9 @@ export function Pansou() {
   });
   const action = useActionFeedback();
   const confirmation = useConfirm();
-  const [address, setAddress] = useState("");
+  const [draft, setAddress] = useState<string | null>(null);
+  const address = draft ?? settings.data?.pansouAPIAddress ?? "";
   const [token, setToken] = useState("");
-  useEffect(() => setAddress(settings.data?.pansouAPIAddress || ""), [settings.data]);
   if (settings.isLoading) return <Loading />;
   if (settings.error) return <ErrorState error={settings.error} />;
   return (
@@ -24,7 +24,7 @@ export function Pansou() {
         <h2>PanSou</h2>
         <button
           disabled={action.busy || !address.trim()}
-          onClick={() => void action.run(() => post("/api/v1/settings/test/pansou", { pansouAPIAddress: address.trim() }), "连接正常")}
+          onClick={() => void action.run(() => post("/api/v1/settings/test/pansou", { pansouAPIAddress: address.trim(), pansouToken: token }), "连接正常")}
         >
           <Check size={16} />测试
         </button>
@@ -37,8 +37,9 @@ export function Pansou() {
             const result = await patch("/api/v1/settings", { pansouAPIAddress: address.trim(), pansouToken: token });
             setToken("");
             await settings.refetch();
+            setAddress(null);
             return result;
-          }, "已保存", { commitDraft: true });
+          }, "已保存", { commitDraft: true, target: event.currentTarget });
         }}
       >
         <label>服务地址<input value={address} onChange={(event) => setAddress(event.target.value)} /></label>

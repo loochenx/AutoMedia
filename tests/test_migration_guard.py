@@ -1,7 +1,7 @@
 """静态守卫：`app/migrations/` 里的 apply(conn) 不能提前提交外层事务。
 
-`Database.run_migrations` 用一个 `with conn:` 包住所有迁移，单个 apply 里再嵌
-一层 `with conn` 会把这个外层事务提前提交；`conn.executescript(...)` 在 sqlite3
+`Database.run_migrations` 逐个迁移持有显式写事务。迁移函数直接接收原生连接时，
+嵌套的 `with conn` 会提前提交事务；`conn.executescript(...)` 在 sqlite3
 的 legacy 事务模式下执行前会先隐式 COMMIT，效果一样。两者都必须靠 AST 检查——
 下面会看到，v42、v57 的注释里就写了 "`with conn` would commit it early" 这种
 提醒别人的话，纯文本搜索会把注释也当成命中。
@@ -133,3 +133,37 @@ def test_migrations_from_v40_do_not_commit_transaction_early():
 def test_guard_only_matches_real_syntax_not_comments_or_strings(source, expect_hit):
     violations = find_transaction_guard_violations(source)
     assert bool(violations) is expect_hit
+
+
+def test_interrupted_legacy_migration_rolls_back_ddl_and_can_resume(monkeypatch):
+    import sqlite3
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from app import migrations
+
+    fail = True
+
+    def first(db):
+        db.execute("INSERT INTO schema_migration VALUES ('v101_first')")
+
+    def second(db):
+        with db:
+            db.executescript("CREATE TABLE sample(value); INSERT INTO sample VALUES ('a;b');")
+        db.execute("INSERT INTO schema_migration VALUES ('v102_second')")
+        if fail:
+            raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(migrations, "discover", lambda: [
+        (101, "v101_first", SimpleNamespace(apply=first)),
+        (102, "v102_second", SimpleNamespace(apply=second)),
+    ])
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE schema_migration(version TEXT PRIMARY KEY)")
+        with pytest.raises(RuntimeError, match="interrupted"):
+            migrations.run_post_v15_migrations(db, ())
+        assert db.execute("SELECT version FROM schema_migration").fetchall() == [("v101_first",)]
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='sample'").fetchone()
+        fail = False
+        migrations.run_post_v15_migrations(db, ())
+        assert db.execute("SELECT value FROM sample").fetchall() == [("a;b",)]

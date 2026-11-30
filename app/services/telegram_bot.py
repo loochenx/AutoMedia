@@ -136,13 +136,13 @@ def render_preview_card(
                     else f"（消息里写的是《{said}》）"
                 )
                 lines.append(f"  → {match['title']}：可补 {fills} 集{note}")
-            actionable += 1
+            if not known:
+                actionable += 1
         if row.get("hasAccessCode"):
             lines.append("  带访问码，已一并读到")
         if known:
             seen = str(known.get("firstSeenAt") or "")[:10]
             lines.append(f"  ⚠ 资源库已有（{seen} 收录）")
-            actionable -= 1
     buttons = [{"text": "算了", "callback_data": f"c:{token}:no"}]
     if actionable > 0:
         buttons.insert(0, {"text": "确认", "callback_data": f"c:{token}:ok"})
@@ -254,8 +254,13 @@ class TelegramBotInbox:
     就等于确认了上一批。
     """
 
-    def __init__(self, services: Any, conn: sqlite3.Connection):
+    @property
+    def pipeline(self) -> Any:
+        return self._pipeline if self._pipeline is not None else self.services.pipeline
+
+    def __init__(self, services: Any, conn: sqlite3.Connection, *, pipeline=None):
         self.services = services
+        self._pipeline = pipeline
         self.conn = conn
         # 读作业状态走自己的连接。API 的那条是给 HTTP 请求的，后台任务不借——
         # test_runtime_owners_use_distinct_sqlite_connections 守着这条。
@@ -594,7 +599,7 @@ class TelegramBotInbox:
             option["id"] for option in session.options if option["id"] in session.chosen
         ]
         try:
-            session.preview = self.services.pipeline.preview_message_links(
+            session.preview = self.pipeline.preview_message_links(
                 session.text, self.last_scope,
             )
         except Exception as exc:
@@ -620,7 +625,7 @@ class TelegramBotInbox:
         try:
             # 原文跟着确认一起回去：115 分享离了访问码没用，而码是写在链接旁边的
             # 散文里的，重读同一段原文能把它捞回来，全程没出过服务端。
-            result = self.services.pipeline.commit_message_links(
+            result = self.pipeline.commit_message_links(
                 session.text, selections,
             )
         except Exception as exc:
@@ -685,7 +690,7 @@ class TelegramBotInbox:
         try:
             # 这里也不碰 115：转存写成 pending，由引擎自己的转存步接手，保留它
             # 原本的基线快照、超时和失败处理。
-            result = self.services.pipeline.commit_manual_pack(
+            result = self.pipeline.commit_manual_pack(
                 watch.subscription_id, str(preview.get("url") or ""),
                 [
                     {

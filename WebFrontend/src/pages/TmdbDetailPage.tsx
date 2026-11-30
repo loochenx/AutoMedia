@@ -24,7 +24,7 @@ export function TmdbDetailPage() {
   const action = useActionFeedback();
   const compact = useCompactHeader();
   const submitting = useRef(false);
-  const [selectedSeason, setSelectedSeason] = useState<number | null>(null);
+  const [draftSeason, setSelectedSeason] = useState<number | null>(null);
   const [startEpisode, setStartEpisode] = useState("1");
   const kind = mediaType === "movie" ? "movie" : "tv";
   // 从搜索结果进来的占绝大多数，退回去要回到那一屏结果而不是列表；地址里的
@@ -42,7 +42,7 @@ export function TmdbDetailPage() {
   const back = <DetailBackLink to={backUrl}>{fromAdd ? "返回搜索结果" : "返回订阅"}</DetailBackLink>;
   const detail = useQuery({
     queryKey: ["discover-detail", kind, tmdbId],
-    queryFn: ({ signal }) => api<TmdbDiscoveryDetail>(`/api/v1/discovery/${kind}/${tmdbId}`, { signal }),
+    queryFn: ({ signal }) => api<TmdbDiscoveryDetail>(`/api/v1/discovery/${kind}/${encodeURIComponent(tmdbId)}`, { signal }),
     enabled: Boolean(tmdbId),
   });
 
@@ -53,10 +53,11 @@ export function TmdbDetailPage() {
     ? (seasonOptions.find((item) => !item.subscriptionId)?.season ?? seasonOptions[0]?.season ?? 1)
     : null;
 
+  const selectedSeason = draftSeason ?? defaultSeason;
   useEffect(() => {
-    setSelectedSeason(defaultSeason);
+    setSelectedSeason(null);
     setStartEpisode("1");
-  }, [defaultSeason, kind, tmdbId]);
+  }, [kind, tmdbId]);
 
   const parsedStartEpisode = Number(startEpisode);
   const validStartEpisode = Number.isInteger(parsedStartEpisode) && parsedStartEpisode >= 1;
@@ -155,9 +156,8 @@ export function TmdbDetailPage() {
                 </select>
               </label>
               {!subscribed && <label>
-                从第几集开始
+                起始集数
                 <input
-                  aria-label="起始集数"
                   aria-invalid={!validStartEpisode || undefined}
                   aria-describedby={!validStartEpisode ? "subscription-start-error" : undefined}
                   type="number"

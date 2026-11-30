@@ -75,3 +75,20 @@ it("复制兼容接口返回 false 时报告失败并移除临时输入框", asy
     else Reflect.deleteProperty(document, "execCommand");
   }
 });
+
+it("查看历史作业不登记作业，提交新作业只登记一次", async () => {
+  const onJob = vi.fn();
+  configureApi({ onJob });
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ jobId: "job" })));
+  try {
+    await api("/api/v1/telegram/sync/status");
+    expect(onJob).not.toHaveBeenCalled();
+    await api("/api/v1/telegram/sync", { method: "POST" });
+    expect(onJob).toHaveBeenCalledOnce();
+    configureApi({ onJob: null });
+    await api("/api/v1/telegram/sync", { method: "POST" });
+    expect(onJob).toHaveBeenCalledOnce();
+  } finally {
+    configureApi({ onJob: null });
+  }
+});

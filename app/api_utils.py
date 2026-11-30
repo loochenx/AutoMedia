@@ -72,6 +72,10 @@ def to_camel(value: Any) -> Any:
     if isinstance(value, dict):
         result = {}
         for key, item in value.items():
+            if key in {"organizer_proof_json", "delivery_context_json", "drivemby_gate_json", "reconcile_token"}:
+                continue
+            if key == "pickcode" and "subscription_id" in value and "state" in value:
+                continue
             # Cache only bounded schema-like keys, never response values.
             camel = (_camel_key_cached(key) if isinstance(key, str) and len(key) <= 128
                      else _camel_key_uncached(key))

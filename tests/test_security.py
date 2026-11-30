@@ -65,6 +65,14 @@ def test_redacts_common_secret_shapes():
     assert "UID=1" not in output
 
 
+@pytest.mark.parametrize("message", [
+    '{"Authorization": "Bearer test-sensitive"}', "sig=test-sensitive", "api_hash=test-sensitive",
+    "automedia_session=test-sensitive", "http://proxy:test-sensitive@host:8080",
+])
+def test_credentials_are_redacted_in_serialized_messages(message):
+    assert "test-sensitive" not in redact_sensitive(message)
+
+
 def test_share_codes_hide_even_though_they_sit_in_the_path():
     """分享码写在路径里，不是 ``key=value``，``SENSITIVE_PATTERN`` 看不见它。
 

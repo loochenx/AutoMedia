@@ -792,27 +792,16 @@ class Pan115Client:
             async with get_httpx_client(self.proxy, direct=self.direct) as client:
                 return await client.request(method, url, **kwargs)
 
-        response = await self.guard.execute(
+        return await self.guard.execute(
             operation,
             kind=kind,
+            authenticated=True,
             priority=priority,
             cache_key=cache_key,
             cache_ttl=cache_ttl,
             cache_predicate=cache_predicate,
             bypass_cache=bypass_cache,
         )
-        # HTTP 状态码在协调器里就分好类了（见 ``Pan115RequestCoordinator.
-        # _inspect_response``）：4xx 是 Pan115PermanentError，5xx 是
-        # Pan115TransientError 并且已经自己退避重试过。这里不再
-        # ``raise_for_status``——它抛的是裸 httpx 异常，文本带整条 URL，上层也
-        # 认不出该不该重试，正是这两件事让「重试」变成了白等。
-        try:
-            payload = response.json()
-        except ValueError:
-            # 不只是 JSONDecodeError：二进制响应解码失败抛的是 UnicodeDecodeError。
-            return response
-        self.guard.inspect_payload(payload)
-        return response
 
     async def list(
         self, path: str, *, strict: bool = False, fresh: bool = False,
@@ -1281,13 +1270,20 @@ class Pan115Client:
                     self.invalidate_directory_path_cache(curr_path)
             return current_id
 
+    @staticmethod
+    def _confirm_file_write(response: httpx.Response) -> None:
+        payload = response.json()
+        if not isinstance(payload, dict) or payload.get("state") not in (True, 1):
+            raise RuntimeError("115 未确认文件操作成功")
+
     async def rename_file(self, fid: str, new_name: str):
         headers = self._apply_cookie({"Content-Type": "application/x-www-form-urlencoded"})
         data = {"fid": fid, "file_name": new_name}
-        await self._request(
+        response = await self._request(
             "POST", "https://webapi.115.com/files/edit", data=data, headers=headers,
             kind="write", priority=30,
         )
+        self._confirm_file_write(response)
 
     def invalidate_directory_cache(self, cid: str) -> None:
         # 目录列表是一页一个 key（``list:{cid}:{offset}``），所以要连着页码一起
@@ -1324,10 +1320,11 @@ class Pan115Client:
         data: Dict[str, Any] = {"pid": to_cid, "files_id": ",".join(ids)}
         for index, fid in enumerate(ids):
             data[f"fid[{index}]"] = fid
-        await self._request(
+        response = await self._request(
             "POST", "https://webapi.115.com/files/move", data=data, headers=headers,
             kind="write", priority=30,
         )
+        self._confirm_file_write(response)
         self.invalidate_directory_cache(to_cid)
 
     @staticmethod
@@ -1774,6 +1771,8 @@ class Pan115Client:
             ),
             "",
         )
+        if not receive_code and parsed.fragment:
+            receive_code = parsed.fragment.rsplit("=", 1)[-1]
         return share_code, receive_code
 
     async def validate_share(self, url: str) -> Dict[str, Any]:
@@ -1818,6 +1817,10 @@ class Pan115Client:
             raise Pan115ShareInvalidError("115 分享链接已明确失效或取消", failure)
         raise Pan115ShareUncertainError("115 未明确确认分享状态，已保留原状态")
 
+    async def share_root_file_ids(self, url: str) -> List[str]:
+        share_code, receive_code = self._share_credentials(url)
+        return await self._share_file_ids(share_code, receive_code, api_base=self._share_api_base(url))
+
     async def offload(
         self,
         url: str,
@@ -1836,15 +1839,8 @@ class Pan115Client:
         )
         if is_115_share:
             share_code, receive_code = self._share_credentials(url)
-            if not receive_code and "#" in url:
-                frag = url.split("#")[-1]
-                if "=" in frag:
-                    receive_code = frag.split("=")[-1]
-                else:
-                    receive_code = frag
-
             api_base = self._share_api_base(url)
-            cid = await self.ensure_dir_id(remote_path)
+            cid = target_cid or await self.ensure_dir_id(remote_path)
             # A caller that already knows which files it wants has read the
             # share itself; asking 115 for the root listing again would only
             # widen the request back to the whole pack.
@@ -1969,10 +1965,11 @@ class Pan115Client:
         data = {"fid[0]": fid, "ignore_warn": "1"}
         if parent_cid:
             data["pid"] = parent_cid
-        await self._request(
+        response = await self._request(
             "POST", "https://webapi.115.com/rb/delete", data=data, headers=headers,
             kind="write", priority=30,
         )
+        self._confirm_file_write(response)
         self._forget_stale_recycled()
         self._recycled[str(fid)] = time.monotonic()
         if parent_cid:

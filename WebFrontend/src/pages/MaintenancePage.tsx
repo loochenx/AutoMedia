@@ -59,7 +59,7 @@ export function MaintenancePage() {
   const items = operations.data?.items || [];
 
   const toggle = (operation: Operation) => void action.run(async () => {
-    const result = await api(`/api/v1/operations/${operation.id}/schedule`, {
+    const result = await api(`/api/v1/operations/${encodeURIComponent(operation.id)}/schedule`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ enabled: !operation.enabled, cron: operation.cron }),
@@ -70,7 +70,7 @@ export function MaintenancePage() {
 
   const run = (operation: Operation) => {
     const start = () => void action.run(async () => {
-      const result = await post(`/api/v1/operations/${operation.id}/run`);
+      const result = await post(`/api/v1/operations/${encodeURIComponent(operation.id)}/run`);
       await refresh();
       return result;
     }, "已开始");

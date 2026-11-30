@@ -31,7 +31,11 @@ describe("Dialog", () => {
     fireEvent.click(screen.getByText("内容"));
     expect(onClose).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("dialog"));
+    fireEvent.pointerDown(screen.getByText("内容"));
+    fireEvent.click(screen.getByRole("dialog"), { detail: 1 });
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.pointerDown(screen.getByRole("dialog"));
+    fireEvent.click(screen.getByRole("dialog"), { detail: 1 });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

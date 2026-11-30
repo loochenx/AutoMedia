@@ -38,10 +38,14 @@ export function linkTail(url: string): string {
   return hash ? hash[1].slice(0, 12) : url.slice(0, 24);
 }
 
+function seasonLabel(season?: number | null) {
+  return season == null ? "整剧" : season === 0 ? "特别篇" : `第 ${season} 季`;
+}
+
 function pickLabel(item: PickableSubscription): string {
   return item.kind === "movie"
     ? `比对 ${item.title}`
-    : `比对 ${item.title} 第 ${item.season || 1} 季`;
+    : `比对 ${item.title} ${seasonLabel(item.season)}`;
 }
 
 function gapLabel(item: PickableSubscription): string {
@@ -145,7 +149,7 @@ function ComposeScreen({
               </span>
               <span className="pack-file">
                 <span className="muted">
-                  {item.kind === "movie" ? "电影" : `第 ${item.season || 1} 季`}
+                  {item.kind === "movie" ? "电影" : `${seasonLabel(item.season)}`}
                 </span>
               </span>
               <span className="pack-meta">
@@ -300,7 +304,7 @@ function PickPanelShell({
   return (
     <section className="pack-panel">
       {attachedTaskCount > 0 && (
-        <p className="muted">{attachedTaskCount} 集已排入 115 离线下载，进度在任务中心。</p>
+        <p className="muted">{attachedTaskCount} 项已排入 115 任务队列，进度在任务中心。</p>
       )}
       {tabs.length > 1 && (
         <div className="work-tabs" role="group" aria-label="待挑集作品">
@@ -455,13 +459,14 @@ function PickScreen({
   }, { replace: true });
 
   useEffect(() => {
+    if (loading) return;
     if (current) {
       if (current.id !== sub || params.get("scan") !== current.scan.jobId) go(current);
     } else if (sub || params.get("scan")) {
       go(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [current?.id, current?.scan.jobId, sub, params]);
+  }, [loading, current?.id, current?.scan.jobId, sub, params]);
 
   const advance = () => {
     const next = open.find((work) => work.id !== current?.id);

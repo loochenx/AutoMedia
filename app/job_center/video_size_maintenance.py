@@ -1,6 +1,5 @@
 """Recoverable size maintenance. Scheduler enqueues; workers own all file/network I/O."""
 
-import asyncio
 import json
 import re
 import stat
@@ -14,6 +13,7 @@ from app.config import AppPaths
 from app.db import CloudDriveRepo
 from app.pipeline_store import iso, utcnow
 from app.repositories import require_drive_for_binding
+from app.file_work import file_io
 from app.services.filesystem_catalog.binding import verify_binding
 from app.services.filesystem_catalog.query import CatalogQuery
 from app.services.filesystem_catalog.reader import CatalogReadError, RootReader, load_signing_key
@@ -317,17 +317,7 @@ class VideoSizeMaintenanceJobs:
         self.size_context = context
         self.reconcile_confirmed = reconcile_confirmed
 
-    async def _io(self, operation, *args, **kwargs):
-        task = asyncio.create_task(asyncio.to_thread(operation, *args, **kwargs))
-        try:
-            return await asyncio.shield(task)
-        except asyncio.CancelledError:
-            # Never leave a detached thread switching a pointer after shutdown.
-            try:
-                await asyncio.shield(task)
-            except Exception:
-                pass
-            raise
+    _io = staticmethod(file_io)
 
     def enqueue(self, root_id: str, *, renew_all: bool = False, source: str = 'manual') -> dict:
         root, drives = self.size_context(root_id, require_healthy=True)
@@ -558,7 +548,7 @@ class VideoSizeMaintenanceJobs:
                     supplement = _validate_head_supplement_record(
                         stored, job, frozen, collected_sha256,
                     )
-                collected = merge_head_supplement(
+                collected = await self._io(merge_head_supplement,
                     collected, supplement, now=utcnow(),
                 )
                 head_provenance = _head_provenance(
@@ -566,14 +556,14 @@ class VideoSizeMaintenanceJobs:
                 )
         self._context(root['id'], frozen)
         self.execution.checkpoint(job['id'])
-        report = merge_video_size_report(plan, collected, context={
+        report = await self._io(merge_video_size_report, plan, collected, context={
             'root_id': root['id'], 'binding_version': root['binding_version'],
             'job_id': job['id'], 'account_context': frozen['credentials'],
         })
         report['agent_binding_digest'] = frozen['agentBinding']
         if head_provenance is not None:
             report['head_supplement'] = head_provenance
-        validate_video_size_report(report)
+        await self._io(validate_video_size_report, report)
         await self._io(validate_current_video_sizes, Path(root['path']), key, set(drives), report)
         binding, _ = agent_binding()
         relay = {'schema': 1, 'enabled': True, **binding,
@@ -660,9 +650,9 @@ class VideoSizeMaintenanceJobs:
             raise _JobDeferred()
         from app.services.video_size_publication import publication_read_lock
         with publication_read_lock(evidence_path()):
-            current = load_size_publication(evidence_path(), 'evidence')
+            current = await self._io(load_size_publication, evidence_path(), 'evidence')
             if (current.revision != revision
-                or confirmed_relay(revision, row['scope_count'], row['switched_at']) is None):
+                or await self._io(confirmed_relay, revision, row['scope_count'], row['switched_at']) is None):
                 raise VideoSizeMaintenanceError('size_publication_confirmation_changed')
             with catalog_transaction(self.execution.conn):
                 self.state.mark(row['generation'], 'confirmed')

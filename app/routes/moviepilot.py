@@ -42,10 +42,16 @@ def create_router(services: Any, security: SecurityManager) -> APIRouter:
     async def require_player(request: Request):
         access().authenticate(request)
 
+    async def limited_body(request: Request) -> bytearray:
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > 16384:
+                raise HTTPException(413, "请求过大")
+            raw.extend(chunk)
+        return raw
+
     async def body(request: Request):
-        raw = await request.body()
-        if len(raw) > 16384:
-            raise HTTPException(413, "订阅请求过大")
+        raw = await limited_body(request)
         try:
             result = json.loads(raw)
         except (ValueError, UnicodeDecodeError):
@@ -73,10 +79,8 @@ def create_router(services: Any, security: SecurityManager) -> APIRouter:
     @router.post("/login/access-token")
     async def login(request: Request):
         access().require_enabled()
-        if request.headers.get("Content-Type", "").split(";", 1)[0] == "application/x-www-form-urlencoded":
-            raw = await request.body()
-            if len(raw) > 16384:
-                raise HTTPException(413, "登录请求过大")
+        if request.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() == "application/x-www-form-urlencoded":
+            raw = await limited_body(request)
             form = parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True)
             values = {key: value[0] for key, value in form.items() if len(value) == 1}
         else:

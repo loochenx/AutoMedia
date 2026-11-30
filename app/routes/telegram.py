@@ -132,6 +132,8 @@ def create_router(services: Any) -> APIRouter:
             for key, value in values.items():
                 if key not in allowed:
                     continue
+                if key == "trustScore" and value is None:
+                    raise HTTPException(422, "可信度不能为空")
                 if key == "trustScore":
                     value = max(0, min(int(value), 100))
                 if key == "enabled":

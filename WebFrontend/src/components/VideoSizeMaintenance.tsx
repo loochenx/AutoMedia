@@ -6,20 +6,8 @@ import { ActionNotice, ErrorState, Loading, Status, SwitchField, useConfirm } fr
 import { useActionFeedback } from "../hooks";
 import { dateTimeLabel, stateLabel } from "../uiLabels";
 
-type Summary = {
-  enabled: boolean;
-  autoPublish: boolean;
-  state: string;
-  coverageCount: number;
-  strmCount: number;
-  pendingCount: number;
-  observedAt: string | null;
-  earliestExpiresAt: string | null;
-  nextCheckAt: string | null;
-  lastError: string | null;
-  lastJob: { jobId: string; state: string } | null;
-  publication: { generation: string; state: string; relayConfirmedAt: string | null } | null;
-};
+import type { components } from "../generated/api";
+type Summary = components["schemas"]["VideoSizeMaintenanceSummary"];
 
 const maintenanceLabels: Record<string, string> = {
   not_configured: "尚未配置",
@@ -60,11 +48,12 @@ export function VideoSizeMaintenance({ rootId }: { rootId: string }) {
   const [enabled, setEnabled] = useState(false);
   const [autoPublish, setAutoPublish] = useState(false);
   const syncedRoot = useRef<string | null>(null);
-  const path = `/api/v1/assets/roots/${rootId}/video-size-maintenance`;
+  const path = `/api/v1/assets/roots/${encodeURIComponent(rootId)}/video-size-maintenance`;
   const summary = useQuery({
     queryKey: ["asset-inventory", "video-size-maintenance", rootId],
     queryFn: () => api<Summary>(path),
     refetchInterval: query => {
+      if (query.state.status === "error" || document.hidden) return false;
       const state = query.state.data?.lastJob?.state;
       const running = state != null && ["queued", "running", "waiting_retry"].includes(state);
       return running || query.state.data?.state === "publishing" ? 3000 : false;
@@ -90,7 +79,7 @@ export function VideoSizeMaintenance({ rootId }: { rootId: string }) {
   const save = () => void action.run(async () => {
     const result = await api<Summary>(path, {
       method: "PUT",
-      body: JSON.stringify({ enabled, autoPublish }),
+      body: JSON.stringify({ enabled, autoPublish: enabled && autoPublish }),
     });
     setEnabled(result.enabled);
     setAutoPublish(result.autoPublish);
@@ -99,7 +88,7 @@ export function VideoSizeMaintenance({ rootId }: { rootId: string }) {
     return result;
   }, enabled ? "大小维护策略已保存" : "大小维护已停用");
   const requestSave = () => {
-    if (!summary.data?.autoPublish && autoPublish) {
+    if (enabled && !summary.data?.autoPublish && autoPublish) {
       confirmation.ask({
         title: "启用自动发布",
         message: "启用后会将核验到的视频大小同步到 Drivemby；不转存或下载视频。",
@@ -127,14 +116,14 @@ export function VideoSizeMaintenance({ rootId }: { rootId: string }) {
       </div>
       <p className="muted">最近采集：{timeLabel(summary.data.observedAt)} · 最早到期：{timeLabel(summary.data.earliestExpiresAt)}</p>
       <p className="muted">下次检查：{timeLabel(summary.data.nextCheckAt)}</p>
-      <SwitchField label="启用自动维护" checked={enabled} disabled={action.busy} onChange={setEnabled} />
+      <SwitchField label="启用自动维护" checked={enabled} disabled={action.busy} onChange={next => { setEnabled(next); if (!next) setAutoPublish(false); }} />
       <SwitchField label="自动向 Drivemby 更新大小元数据" checked={autoPublish} disabled={action.busy || !enabled} onChange={setAutoPublish} />
       <div className="button-row">
         <button disabled={action.busy} onClick={requestSave}>保存维护策略</button>
         <button className="primary" disabled={action.busy} onClick={() => run(false)}>核验并更新大小</button>
         <button disabled={action.busy} onClick={() => run(true)}>重新核验全部大小</button>
       </div>
-      {summary.data.lastJob && <p><Link to={`/jobs/${summary.data.lastJob.jobId}`}>查看大小核验作业 · {stateLabel(summary.data.lastJob.state)}</Link></p>}
+      {summary.data.lastJob && <p><Link to={`/jobs/${encodeURIComponent(summary.data.lastJob.jobId)}`}>查看大小核验作业 · {stateLabel(summary.data.lastJob.state)}</Link></p>}
       {summary.data.publication && <p className="muted">发布状态：{publicationLabel(summary.data.publication.state)} · 大小保护加载确认：{timeLabel(summary.data.publication.relayConfirmedAt)}</p>}
       {summary.data.publication && <p className="muted break-all">发布代次：{summary.data.publication.generation}</p>}
       {summary.data.lastError && <p role="status">最近失败：{summary.data.lastError}</p>}

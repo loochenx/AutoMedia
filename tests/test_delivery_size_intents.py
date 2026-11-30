@@ -125,7 +125,7 @@ def add_intent(h, suffix: str, *, sha: str = SHA_A, path: str | None = None):
     return intent_id, version_id, receipt_id, ref
 
 
-def enable(h, *, auto_publish=False):
+def enable(h, *, auto_publish=True):
     h.conn.execute(
         "INSERT OR REPLACE INTO video_size_schedule VALUES ('root-1',1,?)",
         (int(auto_publish),),
@@ -168,6 +168,15 @@ def test_disabled_policy_keeps_pending_visible_and_does_not_enqueue(setup):
     assert setup.conn.execute("SELECT COUNT(*) FROM job_run").fetchone()[0] == 0
 
 
+def test_preview_only_policy_does_not_enqueue_repeated_delivery_jobs(setup):
+    intent_id, *_ = add_intent(setup, "a")
+    enable(setup, auto_publish=False)
+    for _ in range(2):
+        assert setup.service.enqueue_due(NOW)["queued"] == 0
+    assert row(setup, intent_id)["state"] == "pending"
+    assert setup.conn.execute("SELECT COUNT(*) FROM job_run").fetchone()[0] == 0
+
+
 def test_delivery_incomplete_root_waits_for_independent_inventory_and_keeps_pending(setup):
     first, *_ = add_intent(setup, "a")
     second, *_ = add_intent(setup, "b")
@@ -203,7 +212,7 @@ def test_healthy_root_groups_pending_intents_into_one_existing_worker_job(setup)
 
 def test_running_existing_size_job_claims_intent_without_replacing_worker(setup):
     intent_id, *_ = add_intent(setup, "a")
-    enable(setup)
+    enable(setup, auto_publish=False)
     result = setup.center.store.enqueue(
         module="system", kind="strm_video_size_maintain", title="维护原视频大小",
         source="manual", target_type="asset_root", target_id="root-1",
@@ -219,7 +228,7 @@ def test_running_existing_size_job_claims_intent_without_replacing_worker(setup)
 
 def test_queued_manual_job_keeps_its_manual_publish_semantics_when_intent_is_merged(setup):
     intent_id, *_ = add_intent(setup, "a")
-    enable(setup)
+    enable(setup, auto_publish=False)
     result = setup.center.store.enqueue(
         module="system", kind="strm_video_size_maintain", title="维护原视频大小",
         source="manual", target_type="asset_root", target_id="root-1",

@@ -113,7 +113,10 @@ def run_supplement(root, report, allowlist_path, transport, **kwargs):
 def test_exact_missing_entry_uses_loopback_and_same_user_agent_without_reading_body(
     tmp_path, monkeypatch
 ):
-    root, ref, target, raw, report, _allowlist, path = fixture_context(tmp_path)
+    root, ref, target, raw, report, allowlist, path = fixture_context(tmp_path)
+    report["selected_refs"] = [ref]
+    allowlist["entries"].append({**allowlist["entries"][0], "ref": "Other/Unselected.strm"})
+    path.write_text(json.dumps(allowlist))
     original = copy.deepcopy(report)
     requests = []
     bodies = []

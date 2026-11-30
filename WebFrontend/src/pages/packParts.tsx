@@ -89,17 +89,19 @@ export function PackFillDialog({
   const scan = useQuery({
     queryKey: ["pack-scan", subscriptionId, jobId],
     queryFn: () => api<PackScanResult>(
-      `/api/v1/subscriptions/${subscriptionId}/pack/scan/${encodeURIComponent(jobId || "")}`,
+      `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/pack/scan/${encodeURIComponent(jobId || "")}`,
     ),
     enabled: Boolean(jobId),
     // 一次 115 目录读取要一秒，一个分享扫完通常在分钟级；两秒一问既跟得上进度，
     // 也不会把速率预算浪费在轮询上。
     refetchInterval: (query) => {
+      if (query.state.status === "error" || document.hidden) return false;
       const state = query.state.data?.state;
       return state && ["succeeded", "failed", "cancelled"].includes(state) ? false : 2000;
     },
   });
 
+  useEffect(() => setChoices({}), [jobId, subscriptionId]);
   const preview = scan.data?.preview;
   const rows = useMemo(() => preview?.rows || [], [preview?.rows]);
   const backLabel = onRestart?.label || "换个链接";
@@ -114,21 +116,18 @@ export function PackFillDialog({
   const resumable = useQuery({
     queryKey: ["pack-resume", subscriptionId],
     queryFn: () => api<{ scan: Resumable | null }>(
-      `/api/v1/subscriptions/${subscriptionId}/pack/scan`,
+      `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/pack/scan`,
     ),
     enabled: !jobId,
   });
   const previous = resumable.data?.scan;
 
   useEffect(() => {
-    if (!rows.length) return;
-    setChoices((current) => {
-      if (Object.keys(current).length) return current;
-      return Object.fromEntries(rows.map((row) => [
-        row.taskId,
-        { fileId: defaultFileId(row), checked: row.selected },
-      ]));
-    });
+    setChoices(current => Object.fromEntries(rows.map(row => {
+      const choice = current[row.taskId];
+      const valid = choice && row.options.some(option => option.fileId === choice.fileId);
+      return [row.taskId, valid ? choice : { fileId: defaultFileId(row), checked: row.selected }];
+    })));
   }, [rows]);
 
   const selected = rows.filter((row) => choices[row.taskId]?.checked && choices[row.taskId]?.fileId);
@@ -179,7 +178,7 @@ export function PackFillDialog({
               const button = event.currentTarget;
               void action.run(async () => {
                 const result = await post<{ jobId: string }>(
-                  `/api/v1/subscriptions/${subscriptionId}/pack/scan`,
+                  `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/pack/scan`,
                   { url: url.trim() },
                 );
                 if (button.isConnected) {
@@ -338,7 +337,7 @@ export function PackFillDialog({
             const button = event.currentTarget;
             void action.run(async () => {
               const result = await post<{ episodeCount: number }>(
-                `/api/v1/subscriptions/${subscriptionId}/pack/commit`,
+                `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/pack/commit`,
                 {
                   url: preview.url,
                   selections: selected.map((row) => ({

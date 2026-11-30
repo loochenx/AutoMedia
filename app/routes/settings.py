@@ -139,16 +139,20 @@ def create_router(services: Any) -> APIRouter:
 
     @router.post("/test/tmdb", response_model=ServiceTestResult, response_model_exclude_unset=True)
     async def test_tmdb(payload: TMDBTest):
-        key = (payload.tmdbAPIKey or CredentialStore.get("tmdb.api_key") or "").strip()
-        if not key: raise HTTPException(400, "TMDB API Key 不能为空")
+        saved_base = (services.config.tmdbAPIBaseURL or "").strip().rstrip("/")
         base_url = (payload.tmdbAPIBaseURL or services.config.tmdbAPIBaseURL or "").strip()
+        use_saved = (base_url.rstrip("/") in {saved_base, *TMDB_API_BASE_URL_CHOICES}
+                     and (not payload.httpProxy or payload.httpProxy == services.http_proxy))
+        key = (payload.tmdbAPIKey or (CredentialStore.get("tmdb.api_key") if use_saved else "") or "").strip()
+        if not key: raise HTTPException(400, "TMDB API Key 不能为空")
         if not await TMDBClient(key, payload.httpProxy, base_url).ping(): raise HTTPException(400, "TMDB 连接或密钥验证失败")
         return {"status": "success", "message": "TMDB 连接成功"}
 
     @router.post("/test/pansou", response_model=PansouTestResult, response_model_exclude_unset=True)
     async def test_pansou(payload: PansouTest):
         if not payload.pansouAPIAddress.strip(): raise HTTPException(400, "盘搜地址不能为空")
-        token = (payload.pansouToken or CredentialStore.get("pansou.api_token") or "").strip()
+        same_address = payload.pansouAPIAddress.strip().rstrip("/") == (services.config.pansouAPIAddress or "").strip().rstrip("/")
+        token = (payload.pansouToken or (CredentialStore.get("pansou.api_token") if same_address else "") or "").strip()
         engine = PansouSearchEngine(payload.pansouAPIAddress.strip(), None, token)
         try:
             async with asyncio.timeout(10):

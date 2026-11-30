@@ -238,27 +238,33 @@ class SuiteUpdate:
             time.sleep(.5)
         raise RuntimeError('executor_did_not_start')
 
-    @contextmanager
-    def execution_locks(self):
-        root_lock = (self.owner.root / '.release.lock').open('a')
+    def _wait_lock(self, lock):
         deadline = time.monotonic() + 120
         while True:
             try:
-                fcntl.flock(root_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    root_lock.close()
                     raise RuntimeError('executor_release_lock_timeout') from None
                 self.owner.heartbeat()
                 time.sleep(.5)
+
+    @contextmanager
+    def execution_locks(self):
+        root_lock = (self.owner.root / '.release.lock').open('a')
+        try:
+            self._wait_lock(root_lock)
+        except BaseException:
+            root_lock.close()
+            raise
         try:
             from compose_file import recover
             recover(self.owner.root)
             self.load()
             if not self.plan.get('nextImage') and self.plan['phase'] not in {'controller_started', 'awaiting_owner', 'committed', 'recovery_failed'}:
                 self.owner_lock = (self.owner.private / '.controller.lock').open('a')
-                fcntl.flock(self.owner_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self._wait_lock(self.owner_lock)
             yield
         finally:
             if self.owner_lock:
@@ -521,7 +527,7 @@ class SuiteUpdate:
             main = self.batch / 'main/backup'
             if (main / 'state.json').exists():
                 state = json.loads((main / 'state.json').read_bytes())
-                if state.get('switch_started') or (state.get('backup_started') and not state.get('verified')):
+                if state.get('switch_started') or state.get('stop_started') or (state.get('backup_started') and not state.get('verified')):
                     Release(main).recover()
             self.switch_relay(self.plan['previous']['drivemby-size-relay'])
             for service in ('automedia', 'drivemby-size-relay'):

@@ -472,7 +472,7 @@ class TempOrganizeJobs:
                 + ("…" if len(sidecars) > self.dependencies.temp_organize_report_limit else ""),
             )
         self.dependencies.jobs.update_metadata(job["id"], {
-            **_json(job["metadata_json"]),
+            **_json(self.dependencies.jobs.get(job["id"])["metadata_json"]),
             "unknownFiles": unknown[:200],
             "keptSidecars": sidecars[:200],
             "tally": tally,
@@ -490,11 +490,18 @@ class TempOrganizeJobs:
             self.dependencies.jobs.relate(
                 job["id"], "job_run", follow["jobId"], "related", f"补建 {subpath} 的 STRM",
             )
-            scrape = self.dependencies.enqueue_metadata_scrape(
-                tmdb_id=info["tmdbId"], kind=info["kind"],
-                media_dir=info["dir"], source="temp_organize",
-                inventory_context=inventory_context,
-            )
+            try:
+                scrape = self.dependencies.enqueue_metadata_scrape(
+                    tmdb_id=info["tmdbId"], kind=info["kind"],
+                    media_dir=info["dir"], source="temp_organize",
+                    inventory_context=inventory_context,
+                )
+            except ValueError as exc:
+                if str(exc) != "followup_inventory_context_conflict":
+                    raise
+                errors += 1
+                self.dependencies.jobs.progress(job["id"], "organize", f"{subpath} 有其他目录上下文的刮削作业，请稍后补扫")
+                continue
             self.dependencies.jobs.relate(
                 job["id"], "job_run", scrape["jobId"], "related", f"刮削 {subpath}",
             )

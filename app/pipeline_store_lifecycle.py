@@ -710,6 +710,16 @@ class PipelineStoreLifecycle:
         return self.get_task(task_id)
 
     def retry(self, task_id: str) -> Dict[str, Any]:
+        from app.application.delivery_reservation import DeliveryReservationError
+        try:
+            with write_transaction(self.conn):
+                return self._retry_locked(task_id)
+        except DeliveryReservationError as exc:
+            raise ValueError("原转存结果仍需人工核对，不能再次提交 115") from exc
+
+    def _retry_locked(self, task_id: str) -> Dict[str, Any]:
+        from app.application.delivery_reservation import DeliveryReservationService
+
         task = self.get_task(task_id)
         if task.get("episode_hold_reason"):
             raise ValueError("尚未到播出日期或日期未知，请先核对排期")
@@ -721,22 +731,10 @@ class PipelineStoreLifecycle:
             task.get("delivery_reservation_id")
             and task.get("failure_stage") == "transfer"
         ):
-            from app.application.delivery_reservation import (
-                DeliveryReservationError,
-                DeliveryReservationService,
-            )
-
             if DeliveryReservationService.can_rotate_failure_code(
                 task.get("failure_code"),
             ):
-                try:
-                    DeliveryReservationService(
-                        self.conn,
-                    ).prepare_confirmed_no_effect_retry(task_id)
-                except DeliveryReservationError as exc:
-                    raise ValueError(
-                        "原转存结果仍需人工核对，不能再次提交 115"
-                    ) from exc
+                DeliveryReservationService(self.conn).prepare_confirmed_no_effect_retry(task_id, commit=False)
             elif DeliveryReservationService.requires_manual_reconciliation(task):
                 raise ValueError("原转存结果仍需人工核对，不能再次提交 115")
         # A season-pack transfer is one provider operation shared by several
@@ -791,12 +789,10 @@ class PipelineStoreLifecycle:
                         task.get("failure_code"),
                     )
                 ):
-                    from app.application.delivery_reservation import DeliveryReservationService
-
                     reservation_service = DeliveryReservationService(self.conn)
                     for row in retryable_group:
                         if row["id"] != task_id and row["delivery_reservation_id"]:
-                            reservation_service.prepare_confirmed_no_effect_retry(row["id"])
+                            reservation_service.prepare_confirmed_no_effect_retry(row["id"], commit=False)
                 started = utcnow()
                 now = iso(started)
                 # 整组回到「待转存」，只有被点的那一集带着 retry_transfer_id ——
@@ -809,41 +805,40 @@ class PipelineStoreLifecycle:
                 # 一看候选没有 resource_id 就直接返回空，谁也不会再来接它们。于是
                 # 一次同链接补的十集，重试之后只有被点的那一集能走完。
                 later = iso(started + SHARED_RETRY_SIBLING_DELAY)
-                with self.conn:
-                    for row in retryable_group:
-                        leader = row["id"] == task_id
-                        self.conn.execute(
-                            """UPDATE pipeline_task SET state = ?, failure_stage = NULL,
-                               failure_code = NULL, failure_detail = NULL,
-                               retryable = 0, next_run_at = ?, lease_until = NULL,
-                               retry_transfer_id = ?, attempt_count = ?, updated_at = ? WHERE id = ?""",
-                            (
-                                resume.value,
-                                now if leader else later,
-                                transfer_id if leader else None,
-                                int(row["attempt_count"] or 0) + 1,
-                                now,
-                                row["id"],
-                            ),
-                        )
-                        self.dependencies._add_event_locked(
-                            row["id"],
-                            row["subscription_id"],
-                            "retry",
-                            TaskState.FAILED.value,
+                for row in retryable_group:
+                    leader = row["id"] == task_id
+                    self.conn.execute(
+                        """UPDATE pipeline_task SET state = ?, failure_stage = NULL,
+                           failure_code = NULL, failure_detail = NULL,
+                           retryable = 0, next_run_at = ?, lease_until = NULL,
+                           retry_transfer_id = ?, attempt_count = ?, updated_at = ? WHERE id = ? AND state = 'failed'""",
+                        (
                             resume.value,
-                            (
-                                "共享转存组已重置，本集重新选源并再问一次115"
-                                if refused
-                                else "共享转存组已重置，本集重新提交一次115转存"
-                            )
-                            if leader
-                            else (
-                                "共享转存组已重置，本集稍后跟着重新选源"
-                                if refused
-                                else "共享转存组已重置，本集等同一次115转存的结果"
-                            ),
+                            now if leader else later,
+                            transfer_id if leader else None,
+                            int(row["attempt_count"] or 0) + 1,
+                            now,
+                            row["id"],
+                        ),
+                    )
+                    self.dependencies._add_event_locked(
+                        row["id"],
+                        row["subscription_id"],
+                        "retry",
+                        TaskState.FAILED.value,
+                        resume.value,
+                        (
+                            "共享转存组已重置，本集重新选源并再问一次115"
+                            if refused
+                            else "共享转存组已重置，本集重新提交一次115转存"
                         )
+                        if leader
+                        else (
+                            "共享转存组已重置，本集稍后跟着重新选源"
+                            if refused
+                            else "共享转存组已重置，本集等同一次115转存的结果"
+                        ),
+                    )
                 return self.get_task(task_id)
             if refused or task.get("failure_code") in {
                 "share_receive_rejected",
@@ -859,7 +854,7 @@ class PipelineStoreLifecycle:
                     if refused
                     else "已安排一次受控转存重试，先核验原转存结果",
                     {"retry_transfer_id": transfer_id},
-                    utcnow(),
+                    utcnow(), commit=False,
                 )
         target = TaskState(task.get("resume_state") or TaskState.PENDING_SEARCH.value)
         return self.transition(
@@ -875,7 +870,7 @@ class PipelineStoreLifecycle:
                 "retry_transfer_id": None,
                 "attempt_count": int(task.get("attempt_count") or 0) + 1,
             },
-            utcnow(),
+            utcnow(), commit=False,
         )
 
     def cancel(self, task_id: str) -> Dict[str, Any]:

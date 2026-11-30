@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any
 
 from app.pipeline_store import iso, utcnow
+from app.repositories import write_transaction
 
 from .capabilities import JobExecution
 
@@ -38,8 +39,8 @@ class DeliverySizeIntents:
         placeholders = ",".join("?" for _ in intent_ids)
         self.conn.execute(
             f"""UPDATE video_size_collection_intent SET last_error=?,updated_at=?
-                WHERE id IN ({placeholders}) AND state='pending'""",
-            (code, self._stamp(now), *intent_ids),
+                WHERE id IN ({placeholders}) AND state='pending' AND last_error IS NOT ?""",
+            (code, self._stamp(now), *intent_ids, code),
         )
 
     def _recover_terminal_claims(self, *, now: datetime | None = None) -> int:
@@ -168,41 +169,42 @@ class DeliverySizeIntents:
                 with self.conn:
                     self._set_error([row["id"]], "size_intent_root_not_healthy", now=now)
                 continue
-            policy = self.conn.execute(
-                "SELECT enabled FROM video_size_schedule WHERE root_id=?", (row["root_id"],),
-            ).fetchone()
-            if policy is None or not policy["enabled"]:
-                disabled += 1
-                with self.conn:
-                    self._set_error([row["id"]], "size_maintenance_disabled", now=now)
-                continue
             groups.setdefault(row["root_id"], []).append(row)
 
         queued = 0
         claimed = 0
         for root_id, pending in groups.items():
-            job = self._active_size_job(root_id)
-            if job is None:
-                result = self.execution.jobs.enqueue(
-                    module="system",
-                    kind="strm_video_size_maintain",
-                    title="维护原视频大小",
-                    source="delivery",
-                    target_type="asset_root",
-                    target_id=root_id,
-                    mode="maintain",
-                    priority=65,
-                    metadata={
-                        "automatic": True,
-                        "deliverySizeIntentIds": sorted(row["id"] for row in pending),
-                        "selectedRefs": sorted(row["path"] for row in pending),
-                    },
-                    progress_total=4,
-                    progress_unit="阶段",
-                )
-                job = result["job"]
-                queued += int(not result["deduplicated"])
-            with self.conn:
+            with write_transaction(self.conn):
+                policy = self.conn.execute(
+                    "SELECT enabled, auto_publish FROM video_size_schedule WHERE root_id=?", (root_id,),
+                ).fetchone()
+                job = self._active_size_job(root_id)
+                manual = job is not None and job["source"] == "manual"
+                if not policy or not policy["enabled"] or (not policy["auto_publish"] and not manual):
+                    disabled += len(pending)
+                    self._set_error([row["id"] for row in pending], "size_maintenance_disabled", now=now)
+                    continue
+                if job is None:
+                    result = self.execution.jobs.enqueue(
+                        module="system",
+                        kind="strm_video_size_maintain",
+                        title="维护原视频大小",
+                        source="delivery",
+                        target_type="asset_root",
+                        target_id=root_id,
+                        mode="maintain",
+                        priority=65,
+                        metadata={
+                            "automatic": True,
+                            "deliverySizeIntentIds": sorted(row["id"] for row in pending),
+                            "selectedRefs": sorted(row["path"] for row in pending),
+                        },
+                        progress_total=4,
+                        progress_unit="阶段",
+                        commit=False,
+                    )
+                    job = result["job"]
+                    queued += int(not result["deduplicated"])
                 try:
                     self._merge_metadata(job, pending, int(pending[0]["current_binding_version"]))
                 except DeliverySizeIntentError as exc:

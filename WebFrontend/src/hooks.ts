@@ -58,11 +58,11 @@ export function useActionFeedback() {
   const run = useCallback(async <T,>(
     operation: () => Promise<T>,
     successMessage?: string | ((value: T) => string),
-    options?: { commitDraft?: boolean },
+    options?: { commitDraft?: boolean; target?: Element | null },
   ): Promise<T | undefined> => {
     if (inFlight.current) return undefined;
     inFlight.current = true;
-    const scope = document.activeElement?.closest("form, dialog") ?? null;
+    const scope = options?.target ?? document.activeElement?.closest("form, dialog") ?? null;
     setBusy(true);
     setFeedback(null);
     try {
