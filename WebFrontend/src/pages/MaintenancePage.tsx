@@ -40,12 +40,6 @@ function LastRun({ operation }: { operation: Operation }) {
   );
 }
 
-/**
- * 全站唯一的触发面。以前「跑一次某个作业」散在四个地方——自动化页、任务中心的
- * 「维护」菜单、配置中心的各服务面板、首页页头——同一件事有三个入口、两条 API、
- * 三种叫法。现在每一行都来自 /api/v1/operations，触发只发 /operations/{id}/run，
- * 定时是行上的一个可选属性而不是另一类东西。
- */
 export function MaintenancePage() {
   const client = useQueryClient();
   const action = useActionFeedback();

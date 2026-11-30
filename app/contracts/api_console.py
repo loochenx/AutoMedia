@@ -20,9 +20,7 @@ from app.contracts.api_responses import (
 )
 
 
-# ---------------------------------------------------------------------------
 # Common & async responses
-# ---------------------------------------------------------------------------
 
 
 class StatusResult(TransportModel):
@@ -36,9 +34,7 @@ class AsyncJobAccepted(TransportModel):
     deduplicated: bool | None = None
 
 
-# ---------------------------------------------------------------------------
 # Integrations / Cloud Drives (115)
-# ---------------------------------------------------------------------------
 
 
 class Pan115Capabilities(TransportModel):
@@ -165,9 +161,7 @@ class Pan115QrCookieResult(TransportModel):
     message: str | None = None
 
 
-# ---------------------------------------------------------------------------
 # Settings & Player Subscriptions
-# ---------------------------------------------------------------------------
 
 
 class SettingsInventoryConfig(TransportModel):
@@ -230,9 +224,7 @@ class PlayerSubscriptionSettingsResponse(TransportModel):
     tokenLifetimeDays: int
 
 
-# ---------------------------------------------------------------------------
 # Telegram
-# ---------------------------------------------------------------------------
 
 
 class TelegramAccountState(TransportModel):
@@ -327,9 +319,7 @@ class TelegramStatsResponse(TelegramAccountState):
     lastSyncedAt: str | None = None
 
 
-# ---------------------------------------------------------------------------
 # Resources
-# ---------------------------------------------------------------------------
 
 
 class ResourceCoverageGroup(TransportModel):
@@ -519,9 +509,7 @@ class ResourceBindResult(TransportModel):
     refreshedTaskCount: int
 
 
-# ---------------------------------------------------------------------------
 # Dashboard
-# ---------------------------------------------------------------------------
 
 
 class DashboardRecentTask(TransportModel):
@@ -609,9 +597,7 @@ class DashboardResponse(TransportModel):
     resources: ResourceStats | None = None
 
 
-# ---------------------------------------------------------------------------
 # Library & Discovery
-# ---------------------------------------------------------------------------
 
 
 class LibraryItem(TransportModel):
@@ -730,9 +716,7 @@ class DiscoveryDetailResponse(TransportModel):
     firstAirDate: str | None = None
 
 
-# ---------------------------------------------------------------------------
 # Subscriptions extensions (mapping, siblings, pack scan)
-# ---------------------------------------------------------------------------
 
 
 class SubscriptionCreateResult(TransportModel):
@@ -899,9 +883,7 @@ class PackCommitResult(TransportModel):
     fileCount: int
 
 
-# ---------------------------------------------------------------------------
 # Tasks extensions (candidates & actions)
-# ---------------------------------------------------------------------------
 
 
 class TaskActionResult(TransportModel):
@@ -999,9 +981,7 @@ class CandidateCheckResult(TransportModel):
     candidates: list[TaskCandidateItem]
 
 
-# ---------------------------------------------------------------------------
 # Message intake
-# ---------------------------------------------------------------------------
 
 
 class MessageFill(TransportModel):
@@ -1057,9 +1037,7 @@ class MessageCommitResponse(TransportModel):
     attachedTaskCount: int
 
 
-# ---------------------------------------------------------------------------
 # Temp import
-# ---------------------------------------------------------------------------
 
 
 class TempImportDirectories(TransportModel):
@@ -1189,9 +1167,7 @@ class TempImportSourcesResponse(TransportModel):
     rootFiles: int
 
 
-# ---------------------------------------------------------------------------
 # Operations, Notifications, System STRM orphans
-# ---------------------------------------------------------------------------
 
 
 class OperationRun(TransportModel):

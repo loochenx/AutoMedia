@@ -234,9 +234,6 @@ async def redirect_only(request: Request, path: str, pickcode: str = "", driveId
     return await resolve_redirect(request, path, pickcode, driveId, sig)
 
 
-
-
-
 async def run_redirect_server() -> None:
     global _redirect_server
     _redirect_server = AuxiliaryServer(
@@ -319,18 +316,7 @@ class RedirectSupervisor:
 
 
 class JsonLogFormatter(logging.Formatter):
-    """写文件的那一份日志。以前把堆栈整个丢了。
-
-    2026-09-06 查一个 ValueError 时才发现：它每六小时把一个 Telegram 频道钉死
-    在同一条消息上，已经二十小时没进新资源，而落盘的日志里只有一行
-    ``Telegram channel sync failed: ValueError``——没有堆栈，谁也说不出它是哪
-    一行抛的。堆栈当时只进过 ``docker logs``，容器一重建就没了。
-
-    但堆栈的最后一行是 ``str(exc)``，外部返回的整条 URL 常常就在里面，所以落盘
-    前必须脱敏。``SensitiveDataFilter`` 现在已经把回溯一起脱了，这里再过一遍是
-    因为本类不该假设自己一定挂着那个 filter——``redact_sensitive`` 幂等，白跑
-    一趟的代价只有一次正则。
-    """
+    """写入 JSON 日志时对消息和回溯脱敏，包括未安装日志过滤器的调用场景。"""
 
     # 一条日志不该把整个文件挤满。留尾不留头：异常本身和最靠近它的那几帧在末尾。
     TRACEBACK_LIMIT = 4000
@@ -570,11 +556,6 @@ async def redirect(request: Request, path: str, pickcode: str = "", driveId: Opt
         return JSONResponse({"detail": "播放请求过于频繁，请稍后重试"}, status_code=429,
                             headers={"Retry-After": "60"})
     return await resolve_redirect(request, path, pickcode, driveId, sig)
-
-
-# Also on the management port, so the endpoint can be exercised the same way
-# /redirect is. Added after the security middleware, which makes it the outer
-
 
 
 @app.get("/api/v1/system/status")

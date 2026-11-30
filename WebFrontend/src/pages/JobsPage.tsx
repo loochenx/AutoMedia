@@ -80,13 +80,9 @@ export function JobsPage() {
       params.get("state") || readStored("automedia.jobs.state")
     ),
   ) || buckets[0];
-  // 功能是分段内部的细分，不记忆：换一段之后，上次选的功能在这一段里多半是空的。
-  // 旧的 ?module= 不再翻译：它那套 4 个模块和这里的 7 个功能对不上（media 一个
-  // 就横跨转存、整理、STRM），硬折出来的筛选比不筛更容易骗人。旧链接直接落到
-  // 默认视图。
+  // 功能筛选按当前分段重置。旧链接的 module 值无法对应到当前功能，落到默认视图。
   const activeFunction = params.get("function") || "";
-  // Job detail used to open in a drawer over this page. Keep the old query
-  // parameters working for bookmarks and the task tracker's older links.
+  // 兼容旧书签和任务追踪器发出的详情链接。
   const legacyJobId = params.get("job") || params.get("task");
   const queryClient = useQueryClient();
   const action = useActionFeedback();
