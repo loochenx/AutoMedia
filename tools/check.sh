@@ -64,9 +64,7 @@ if wants backend; then
     "$PYTHON" -m mypy app tests/current_pipeline.py
 
     echo "==> 3. Pytest + coverage"
-    # 736 个测试没有慢的单点，时间摊得很均匀——这种形状最吃并行。``--dist loadfile``
-    # 让同一个文件的测试留在同一个 worker 里：conftest 在**导入时**就给每个进程开了
-    # 各自的临时数据目录，按文件切分才不会让同一份 fixture 在两个进程里各建一遍。
+    # 按文件分发测试，让同一文件的 fixture 在同一个 worker 里复用。
     "$PYTHON" -m pytest -q -n auto --dist loadfile \
         --cov=app --cov-report=term-missing --cov-fail-under=80
 fi

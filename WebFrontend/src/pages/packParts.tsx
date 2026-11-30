@@ -45,14 +45,8 @@ function defaultFileId(row: PackRow): string {
 }
 
 /**
- * 手动补集：贴一个分享链接，把它读成「哪一集对应哪个文件」，人工确认后再转存。
- *
- * 三屏：填链接 → 等扫描 → 核对表格。扫描只读不写，确认之前 115 上什么都不会变，
- * 所以中途关掉对话框没有任何后果。
- *
- * 作业号存在地址里而不是组件里。扫描是分钟级的 115 目录读取，还占着账号的速率
- * 预算；它以前活在 useState 里，弹窗一关就没了，而任务中心并不渲染这张核对表，
- * 于是那次扫描只能重来一遍。放进 `?scan=` 之后，关窗口、刷新、后退都能接回去。
+ * 扫描只读取 115 分享目录，人工确认后才转存。
+ * 将作业号写入 `?scan=`，让刷新或返回时能继续核对已有扫描。
  */
 export function PackFillDialog({
   subscriptionId,
@@ -198,8 +192,7 @@ export function PackFillDialog({
   }
 
   if (scan.isLoading) return <Loading>正在读取这次扫描的进度</Loading>;
-  // 地址里的作业号可能已经过期或对不上这条订阅，那时接口回 404。这一屏以前是
-  // 死路：既然扫描号现在能从地址带进来，它就必须留一个出口。
+  // 地址中的扫描号可能已过期，提供重新扫描的入口。
   if (scan.error) {
     return (
       <section className="pack-panel">

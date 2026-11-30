@@ -54,8 +54,6 @@ export function SubscriptionsPage() {
   const [filters, update] = useFilters({ q: "", status: "" });
   const keyword = filters.q.trim();
   const discover = params.get("discover") === "1";
-  // Detail used to open in a drawer over this page. Keep the old query
-  // parameter working for bookmarks and the task tracker's older links.
   const legacyId = params.get("id");
   const archived = filters.status === "archived";
   const list = useQuery({

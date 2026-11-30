@@ -22,7 +22,6 @@
 
 .poster > span:not(.status) { display: grid; height: 100%; place-items: center; color: var(--muted); font-size: var(--fs-2); }
 
-/* 角标可能同时有两个，纵向堆在右上角；单个时视觉位置和以前一致。 */
 .poster-badges { position: absolute; top: 8px; right: 8px; display: flex; flex-direction: column; align-items: flex-end; gap: var(--s-2); max-width: calc(100% - 16px); }
 
 .poster-badges .status { max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
@@ -262,9 +261,7 @@
 
 .resource-refresh-meta { margin: var(--s-3) 0 var(--s-4); font-size: var(--fs-2); }
 
-/* 一份 DOM。以前是一张桌面表格加一份手机卡片列表，同一条资源在页面上存在
-   两次，加一列要改两处，两处还各有一套字号——列宽换成一个变量，手机上把它
-   改成堆叠，行本身只写一遍。整行可点也是顺带修好的：桌面上以前只有标题是。 */
+/* 桌面表头与资源行共享列宽，窄屏在同一资源行内重新布局。 */
 .resource-list { --resource-row: 36fr 12fr 10fr 18fr 11fr 13fr; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); }
 
 .resource-head, .resource-row { display: grid; grid-template-columns: var(--resource-row); align-items: center; gap: var(--s-5); padding: var(--s-4) var(--s-5); }

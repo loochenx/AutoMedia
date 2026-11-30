@@ -405,8 +405,6 @@ class PolicySource:
         })
 
 
-
-
 def end_headers(headers) -> dict:
     nominated = {s.strip().lower() for s in headers.get("connection", "").split(",")}
     return {key: value for key, value in headers.items() if key.lower() not in HOP | nominated}

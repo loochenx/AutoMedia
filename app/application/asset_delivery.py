@@ -45,7 +45,6 @@ _ACTIVE_EXECUTIONS: dict[str, int] = {}
 _EXECUTION_LOCK = threading.RLock()
 
 
-
 class AssetDeliveryError(ValueError):
     def __init__(self, code: str):
         super().__init__(code)

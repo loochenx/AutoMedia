@@ -132,8 +132,6 @@
 
 .section-heading h2, .section-head h2 { margin: 0; }
 
-/* 一条筛选条的全部布局规则就这几行。四个页面各自的 grid 修饰类没了：
-   谁的次级筛选多到排不下，谁就折进「更多筛选」，而不是再开一条断点规则。 */
 .filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: var(--s-5); }
 
 .filter-bar > * { width: auto; min-width: 140px; }

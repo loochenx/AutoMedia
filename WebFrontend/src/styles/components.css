@@ -24,7 +24,6 @@
 
 .list-row p { margin: var(--s-2) 0 0; color: var(--muted); font-size: var(--fs-3); }
 
-/* .list-row 是 space-between，多个按钮直接摆进去会被推得东一个西一个。 */
 .row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
 
 .button-row { display: flex; flex-wrap: wrap; gap: var(--s-3); }
@@ -170,7 +169,7 @@
 
 @keyframes loading-turn { to { transform: rotate(360deg); } }
 
-.empty.error, .form-error, .error-text { color: var(--danger); }
+.empty.error, .form-error { color: var(--danger); }
 
 .form-error { min-height: 24px; }
 

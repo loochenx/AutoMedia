@@ -174,12 +174,6 @@ class EpisodeIdentityStore:
         row=self.conn.execute('SELECT protocol,execution_enabled FROM episode_identity_runtime WHERE singleton=1').fetchone()
         return bool(row and row['protocol']==1 and row['execution_enabled']==1)
 
-    def record_event(self, series_id: str, kind: str, detail: dict) -> None:
-        with self.write():
-            self.conn.execute('INSERT INTO episode_identity_event VALUES(?,?,?,?,?)',
-                              (str(uuid4()),series_id,kind,canonical_json(detail),utc_stamp()))
-
-
     def record_resolution(self, resolution: Resolution, *, confirmed_by: str = 'resolver') -> None:
         if confirmed_by not in ('resolver','user','file') or (resolution.claim.mode!='auto' and confirmed_by=='resolver'):
             raise EpisodeIdentityError('source_mode_confirmation_required')

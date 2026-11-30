@@ -88,28 +88,6 @@ class EpisodeCache:
             (int(tmdb_id),),
         ).fetchall()]
 
-    def tmdb_episodes_fetched_at(
-        self, tmdb_id: int, season: Optional[int] = None,
-    ) -> Optional[datetime]:
-        """The oldest cache timestamp behind this show's aired-episode list.
-
-        The oldest rather than the newest: the aired set is only as trustworthy
-        as its stalest season, and a caller deciding it has everything needs to
-        know how old the worst part of that answer is.
-        """
-        sql = "SELECT MIN(fetched_at) AS fetched_at FROM tmdb_episode_cache WHERE tmdb_id = ?"
-        params: List[Any] = [int(tmdb_id)]
-        if season is not None:
-            sql += " AND season = ?"
-            params.append(int(season))
-        row = self.conn.execute(sql, params).fetchone()
-        if not row or not row["fetched_at"]:
-            return None
-        try:
-            return datetime.fromisoformat(row["fetched_at"])
-        except ValueError:
-            return None
-
     def tmdb_season_fetched_at(self, tmdb_id: int, season: int) -> Optional[datetime]:
         row = self.conn.execute(
             """SELECT COALESCE(

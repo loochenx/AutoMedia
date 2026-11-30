@@ -21,8 +21,6 @@ export function ResourcesPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const [filters, update] = useFilters({ query: "", cloudType: "", transferType: "", provider: "", linkState: "" });
-  // Detail used to open in a drawer over this page. Keep the old query
-  // parameter working for bookmarks and older links.
   const legacyId = params.get("id");
   const keyword = useDebouncedValue(filters.query);
   const qs = new URLSearchParams({ ...filters, query: keyword, sort: "latest_published", limit: "50" });
@@ -42,8 +40,6 @@ export function ResourcesPage() {
     staleTime: 10_000,
     select: dashboard => dashboard.connections?.pansou?.resourceRefresh,
   });
-  // 加载过的页留在 react-query 的缓存里，所以进详情再返回时整张列表还在，
-  // 不用像以前那样把游标写进地址栏再原样带回来。
   const list = useInfiniteQuery({
     queryKey: ["resources", qs.toString()],
     initialPageParam: "",

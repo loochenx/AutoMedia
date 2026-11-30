@@ -148,8 +148,6 @@ export function LoginPage() {
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (submitting.current) return;
-    // 空密码以前是把按钮置灰。深色底上的暗蓝按钮看起来像坏了，而不像「还差点
-    // 什么」——让它一直可按，按下去用同一条报错线路说清楚缺的是什么。
     if (!username.trim()) {
       setError("请输入用户名");
       setInvalidField("username");

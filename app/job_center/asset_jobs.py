@@ -22,7 +22,6 @@ from app.services.local_mutations import has_table, recover_local_mutations
 from .constants import _JobDeferred, _json
 
 
-
 @dataclass(frozen=True)
 class AssetCatalogDependencies:
     conn: sqlite3.Connection
