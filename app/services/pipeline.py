@@ -193,6 +193,8 @@ class PipelineEngine:
         return context
 
     def retry_task(self, task_id: str) -> dict:
+        from app.contracts.task_status import requires_episode_source_review
+
         task = self.store.get_task(task_id)
         if task.get("completion_policy") != "asset_delivery_v1":
             raise ValueError("历史任务仅供查阅，请通过当前订阅创建任务")
@@ -200,6 +202,8 @@ class PipelineEngine:
         if self.delivery_maintenance_hold:
             raise ValueError("新交付流程维护中，恢复兼容版本后才能继续")
         if not reason:
+            if requires_episode_source_review(task):
+                raise ValueError("请在本集的「指认文件」中核对原转存或换源补集")
             return self.store.retry(task_id)
         self._asset_delivery_context(task)
         return self.store.release_delivery_hold(task_id, reason)
@@ -499,7 +503,7 @@ class PipelineEngine:
         season: Optional[int] = None,
         priority: int = 60,
         reason: str = "subscription",
-        max_jobs: int = 3,
+        max_jobs: int = 4,
         force: bool = False,
     ) -> int:
         return self.resource_supply.prewarm_subscription(

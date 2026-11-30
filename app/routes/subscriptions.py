@@ -15,7 +15,7 @@ from app.application.subscriptions import (
     SubscriptionNotFound, SubscriptionValidationError,
 )
 from app.contracts.subscriptions import SubscriptionCommand
-from app.contracts.task_status import can_select_task_candidate, task_failure_message
+from app.contracts.task_status import can_select_task_candidate, requires_episode_source_review, task_failure_message
 from app.contracts.api_console import (
     AsyncJobAccepted,
     EpisodeMappingOverview,
@@ -58,10 +58,11 @@ logger = logging.getLogger("product")  # 日志名沿用拆分前的 "product"�
 def _task_episode_fields(services: Any, task: Dict[str, Any]) -> Dict[str, Any]:
     state = str(task.get("state") or "")
     function = services.job_read_model.pipeline_function(task)
+    source_review = requires_episode_source_review(task)
     can_cancel = state in {
         "pending_search", "waiting_resource", "awaiting_selection", "pending_transfer",
         "failed",
-    }
+    } and not source_review
     # 待选源 is the one state that is guaranteed to hold candidates: 等待资源
     # is entered precisely because the catalog matched nothing, so offering
     # 选源 there only ever opened an empty chooser.  That episode gets
@@ -78,6 +79,8 @@ def _task_episode_fields(services: Any, task: Dict[str, Any]) -> Dict[str, Any]:
     retryable = bool(task.get("retryable")) and not (
         DeliveryReservationService.requires_manual_reconciliation(task)
     )
+    if source_review and not task.get("delivery_hold_reason"):
+        retryable = False
     failure = None
     if task.get("failure_code") or task.get("failure_detail"):
         failure = {

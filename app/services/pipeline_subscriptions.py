@@ -86,6 +86,14 @@ class SubscriptionReconciliation:
         if (error := getattr(details, "fetch_error", None)) is not None:
             raise error
 
+        if (english_title := getattr(details, "english_title", None)) and english_title != subscription.get("tmdb_english_title"):
+            with self.conn:
+                self.conn.execute(
+                    "UPDATE subscription SET tmdb_english_title=? WHERE id=? AND tmdb_id=? AND kind='tv'",
+                    (english_title, subscription["id"], tmdb_id),
+                )
+            subscription["tmdb_english_title"] = english_title
+
         counts = details.expected_episodes
         previous_counts = schedule_seasons(manifest)
         last_aired = getattr(details, "last_aired_season", None)

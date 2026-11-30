@@ -245,6 +245,27 @@ describe("订阅详情的分集定位", () => {
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/confirm-file"))).toBe(false);
   });
 
+  it("原转存缺少本集时可以带着原任务版本逐集换源", async () => {
+    const mismatch = { ...detail, episodes: [{
+      season: 2, episode: 9, status: "failed", taskId: "task-9", canConfirmFile: true,
+    }] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (String(input).includes("/transfer-files")) return response({
+        files: [], recovery: { status: "choose_file", reason: "未收到本集",
+          canReplaceSource: true, taskVersion: "task-v1", transferVersion: "transfer-v1" },
+      });
+      if (String(input).includes("/replace-source")) return response({ id: "task-new", state: "pending_search" });
+      return response(mismatch);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderPage("/subscriptions/sub-1");
+    fireEvent.click(await screen.findByRole("button", { name: "指认文件" }));
+    fireEvent.click(await screen.findByRole("button", { name: "换源补集" }));
+    await screen.findByText("已排队重新找源");
+    const submitted = fetchMock.mock.calls.find(([input]) => String(input).endsWith("/tasks/task-9/replace-source"));
+    expect(JSON.parse(String(submitted?.[1]?.body))).toEqual({ taskVersion: "task-v1", transferVersion: "transfer-v1" });
+  });
+
   it("超时任务只能核对原目录，不会因此重新提交转存", async () => {
     const pending = { ...detail, episodes: [{
       season: 2, episode: 9, status: "failed", taskId: "task-9", canRetry: false,
@@ -262,6 +283,7 @@ describe("订阅详情的分集定位", () => {
     fireEvent.click(await screen.findByRole("button", { name: "核对原文件" }));
     expect(await screen.findByText("原远端提交结果仍需核实")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "就是这个" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "换源补集" })).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/confirm-file"))).toBe(false);
   });
 

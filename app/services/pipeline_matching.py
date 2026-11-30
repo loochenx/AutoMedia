@@ -11,6 +11,7 @@ from app.domain import (
     download_link_size,
     observed_season_from_files,
     parse_resource_structure,
+    subscription_titles as subscription_titles,
 )
 from app.repositories import SubscriptionRepo
 from app.services.organizer import VIDEO_EXTENSIONS
@@ -19,12 +20,6 @@ from app.services.share_pick import names_work
 
 
 Row = dict[str, Any]
-
-
-def subscription_titles(subscription: Row) -> list[str]:
-    values = [subscription.get("title"), subscription.get("original_title")]
-    values.extend(str(subscription.get("aliases") or "").replace("，", ",").split(","))
-    return list(dict.fromkeys(value.strip() for value in values if value and value.strip()))
 
 
 def file_sizes(files: Sequence[Row]) -> list[tuple[str, int]]:

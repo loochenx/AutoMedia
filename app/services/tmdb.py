@@ -69,6 +69,7 @@ class TMDBTVDetailsResult:
         self.overview = overview
         self.first_air_date = first_air_date
         self.fetch_error: Exception | None = None
+        self.english_title: str | None = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -88,6 +89,25 @@ class TMDBTVDetailsResult:
 
 class TMDBSearchUnavailable(RuntimeError):
     pass
+
+
+def _english_series_title(detail: dict, tmdb_id: int) -> str | None:
+    if detail.get("id") != tmdb_id:
+        return None
+    payload = detail.get("translations")
+    rows = payload.get("translations") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        return None
+    titles: dict[str, str] = {}
+    for row in rows:
+        if not isinstance(row, dict) or row.get("iso_639_1") != "en":
+            continue
+        data = row.get("data")
+        name = data.get("name") if isinstance(data, dict) else None
+        region = row.get("iso_3166_1")
+        if isinstance(name, str) and isinstance(region, str) and 4 <= len(name.strip()) <= 200:
+            titles.setdefault(region, " ".join(name.split()))
+    return titles.get("US") or titles.get("GB") or next(iter(titles.values()), None)
 
 
 class TMDBClient:
@@ -189,7 +209,8 @@ class TMDBClient:
 
         params = {
             "api_key": self.api_key,
-            "language": "zh-CN"
+            "language": "zh-CN",
+            "append_to_response": "translations",
         }
 
         try:
@@ -238,6 +259,7 @@ class TMDBClient:
                     overview=detail.get("overview"),
                     first_air_date=detail.get("first_air_date")
                 )
+                result.english_title = _english_series_title(detail, tmdb_id)
         except Exception as e:
             logger.warning("Failed to fetch TMDB details for %s (%s)", tmdb_id, type(e).__name__)
             # Cache a dummy empty response with a short TTL (5 min) to avoid hammering

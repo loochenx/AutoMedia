@@ -9,6 +9,7 @@ from app.domain import (
     observed_coverage_json,
     origin_works,
     has_auto_exclusion,
+    subscription_titles,
 )
 from app.services.season_alias import SeasonAliasStore, SiblingStore, translate_groups
 from app.pipeline_store import iso
@@ -241,7 +242,7 @@ class ResourceCatalogCoverage:
         那一份，拿它当证据就是拿别人的季号替这部剧作证。
         """
 
-        titles = self._subscription_titles(subscription)
+        titles = subscription_titles(subscription)
         patterns = [f"%{normalize_title(title)}%" for title in titles if normalize_title(title)]
         if not patterns:
             return []
@@ -300,7 +301,7 @@ class ResourceCatalogCoverage:
         media = self.ensure_media_for_subscription(subscription)
         media_kind = media["media_kind"]
         target_season = int(subscription.get("season") or 0)
-        titles = self._subscription_titles(subscription)
+        titles = subscription_titles(subscription)
         if not titles:
             return 0
         patterns = [f"%{normalize_title(title)}%" for title in titles if normalize_title(title)]
@@ -622,17 +623,6 @@ class ResourceCatalogCoverage:
             )
         self._refresh_structured_profile_locked(resource_id)
         return True
-
-    @staticmethod
-    def _subscription_titles(subscription: Dict[str, Any]) -> List[str]:
-        values = [
-            subscription.get("title"),
-            subscription.get("original_title") or subscription.get("originalTitle"),
-        ]
-        values.extend(str(subscription.get("aliases") or "").replace("，", ",").split(","))
-        return list(
-            dict.fromkeys(str(value).strip() for value in values if str(value or "").strip())
-        )
 
     @staticmethod
     def _title_matches(value: str, titles: Sequence[str]) -> bool:

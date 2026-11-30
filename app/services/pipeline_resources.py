@@ -28,6 +28,7 @@ from app.services.season_alias import (
 from app.services.pipeline_matching import (
     subscription_titles,
 )
+from app.services.replacement_sources import replaced_source_keys, replacement_source_key
 
 
 logger = logging.getLogger("pipeline.resources")
@@ -91,7 +92,7 @@ class ResourceSupply:
         season: Optional[int] = None,
         priority: int = 60,
         reason: str = "subscription",
-        max_jobs: int = 3,
+        max_jobs: int = 4,
         force: bool = False,
     ) -> int:
         """Schedule conservative local-catalog misses for one subscription.
@@ -142,7 +143,10 @@ class ResourceSupply:
             if not eligibility["eligible"]:
                 return []
             seasons = eligibility["seasons"]
-        titles = self._titles(subscription)[:3]
+        titles = subscription_titles(subscription, include_tmdb=False)[:3]
+        english_title = subscription.get("tmdb_english_title")
+        if english_title and english_title not in titles:
+            titles.append(english_title)
         return [
             {"title": title, "season": target_season}
             for target_season in seasons
@@ -172,7 +176,7 @@ class ResourceSupply:
             }
         states = sorted(self._RESOURCE_SEARCH_STATES)
         tasks = self.conn.execute(
-            f"""SELECT tmdb_id,media_kind,season,episode,state FROM pipeline_task
+            f"""SELECT tmdb_id,media_kind,season,episode,state,replaces_task_id FROM pipeline_task
                 WHERE subscription_id=? AND history_hidden_at IS NULL
                   AND state IN ({','.join('?' for _ in states)})
                   AND episode_hold_reason IS NULL AND delivery_hold_reason IS NULL
@@ -185,6 +189,7 @@ class ResourceSupply:
         seasons: set[int] = set()
         waiting = 0
         for task in tasks:
+            excluded = replaced_source_keys(self.conn, task["replaces_task_id"])
             ranked = self.resources.structured_search(
                 int(task["tmdb_id"]),
                 task["media_kind"],
@@ -192,8 +197,10 @@ class ResourceSupply:
                 task["episode"],
                 subscription.get("resolution"),
                 subscription.get("quality"),
-                1,
+                100 if excluded else 1,
             )
+            if excluded:
+                ranked = [item for item in ranked if replacement_source_key(item["url"]) not in excluded]
             invalid = self.store.known_invalid_resources(
                 [item["url"] for item in ranked if item.get("transfer_type") == "share"]
             )

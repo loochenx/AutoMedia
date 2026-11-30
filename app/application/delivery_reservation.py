@@ -260,6 +260,9 @@ class DeliveryReservationService:
             task = dict(task_row)
             if task.get("completion_policy") != "asset_delivery_v1":
                 raise DeliveryReservationError("reservation_policy_not_enabled")
+            predecessor = task.get("replaces_task_id")
+            if predecessor and version_intent != f"explicit:{predecessor}":
+                raise DeliveryReservationError("reservation_replacement_identity_conflict")
             task_identity = (
                 f"movie:{int(task['tmdb_id'])}" if task["media_kind"] == "movie"
                 else f"tv:{int(task['tmdb_id'])}:s{int(task['season'])}:e{int(task['episode'])}"

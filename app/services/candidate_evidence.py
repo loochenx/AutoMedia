@@ -3,7 +3,7 @@
 import sqlite3
 from typing import Any
 
-from app.domain import TaskState
+from app.domain import TaskState, subscription_titles
 from app.pipeline_store import PipelineStore
 from app.services.episode_evidence import origin_fingerprint
 from app.services.resource_parsing import PARSER_VERSION
@@ -31,9 +31,8 @@ def require_candidate_evidence(store: PipelineStore, task: dict[str, Any], candi
             WHERE b.resource_id=? AND b.match_state='confirmed' AND m.tmdb_id=? AND m.media_kind='tv'""",
             (candidate.get("resource_id"), task["tmdb_id"])).fetchone()
         if not manual:
-            subscription = store.conn.execute("SELECT title,original_title,aliases FROM subscription WHERE id=?", (task["subscription_id"],)).fetchone()
-            titles = [value for value in [subscription["title"], subscription["original_title"],
-                      *str(subscription["aliases"] or "").replace("，", ",").split(",")] if value]
+            subscription = store.conn.execute("SELECT * FROM subscription WHERE id=?", (task["subscription_id"],)).fetchone()
+            titles = subscription_titles(dict(subscription))
             valid = source_covers(dict(origin), titles, SeasonAliasStore(store.conn).applied_map(int(task["tmdb_id"])),
                                   int(task["season"]), int(task["episode"]), candidate["origin_id"],
                                   blocking=SiblingStore(store.conn).blocking_titles(int(task["tmdb_id"])))

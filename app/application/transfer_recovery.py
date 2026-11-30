@@ -10,15 +10,25 @@ from pathlib import PurePosixPath
 import sqlite3
 from typing import Any, Protocol
 
-from app.application.pipeline_delivery_context import DeliveryContextError, FrozenDeliveryContext
+from app.application.pipeline_delivery_context import DeliveryContextError, FrozenDeliveryContext, output_task_projection
 from app.application.completed_transfer_adoption import CompletedTransferAdoption
 from app.domain import TaskState
 from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
+from app.repositories import write_transaction
+from app.services.episode_eligibility import subscription_wants_task
+from app.services.library_inventory import FilesystemLibrary
 from app.services.organizer import VIDEO_EXTENSIONS
 from app.services.pan115 import CloudFile
 
 
 Row = dict[str, Any]
+
+
+def replacement_target_present(conn: sqlite3.Connection, task: Row, context: FrozenDeliveryContext) -> bool:
+    output = output_task_projection(task, context)
+    library = FilesystemLibrary(conn, context.root_id, context.binding_version, context.local_root)
+    _, files = library.verified_media_snapshot("tv", output["tmdb_id"])
+    return any((item["season"], item["episode"]) == (output["season"], output["episode"]) for item in files)
 
 
 class RecoveryDrive(Protocol):
@@ -38,6 +48,7 @@ class RecoveryReview:
     suggested_file_id: str | None = None
     local_asset_id: str | None = None
     local_asset_version_id: str | None = None
+    can_replace_source: bool = False
 
 
 @dataclass(frozen=True)
@@ -179,7 +190,10 @@ class CompletedTransferRecovery:
             chosen = self.select(task, transfer.get("discovered_files") or [], transfer)
             common = (task_id, task["updated_at"], transfer["id"], transfer["updated_at"])
             if chosen is None:
-                return RecoveryReview(*common, "choose_file", "请指认原转存中对应本集的文件", "file_ambiguous")
+                return RecoveryReview(
+                    *common, "choose_file", "未找到唯一对应本集的文件，请核对原转存", "file_ambiguous",
+                    can_replace_source=self._can_replace_source(task, transfer, context),
+                )
             _proof(chosen)
             candidate = self.local_adoption.candidate(task,context)
             if candidate is not None:
@@ -191,6 +205,65 @@ class CompletedTransferRecovery:
             code = exc.code if isinstance(exc, DeliveryContextError) else "recovery_blocked"
             reason = "冻结目录、账号或密钥已变化，请先核对" if isinstance(exc, DeliveryContextError) else str(exc)
             return RecoveryReview(*common, "blocked", reason, code)
+
+    def _require_replaceable(self, task: Row, transfer: Row, context: FrozenDeliveryContext) -> None:
+        if (transfer.get("submit_result") or {}).get("snapshotTruncated"):
+            raise ValueError("原转存文件清单不完整，请先核对目录")
+        if (
+            task.get("media_kind") != "tv"
+            or task.get("episode_hold_reason")
+            or not subscription_wants_task(self.conn, task["id"])
+            or any(task.get(key) for key in (
+                "cloud_file_id", "transferred_cloud_file_id", "local_strm_path", "organizer_intent_json", "delivery_intent_id",
+                "delivery_receipt_id", "drivemby_gate_json",
+            ))
+        ):
+            raise ValueError("本集已有文件处理或交付记录，或已超出当前订阅范围")
+        other = self.conn.execute(
+            """SELECT 1 FROM pipeline_task
+               WHERE tmdb_id=? AND media_kind='tv' AND season=? AND episode=?
+                 AND id<>? AND replaces_task_id IS NOT NULL
+                 AND state NOT IN ('adopted','cancelled','completed') LIMIT 1""",
+            (task["tmdb_id"], task["season"], task["episode"], task["id"]),
+        ).fetchone()
+        if other:
+            raise ValueError("本集已有换源任务，请先核对该任务")
+        if replacement_target_present(self.conn, task, context):
+            raise ValueError("当前库存已有本集，请先核对现有文件")
+
+    def _can_replace_source(self, task: Row, transfer: Row, context: FrozenDeliveryContext) -> bool:
+        try:
+            self._require_replaceable(task, transfer, context)
+        except ValueError:
+            return False
+        return True
+
+    def replace_source(self, task_id: str, *, task_version: str, transfer_version: str) -> Row:
+        with write_transaction(self.conn):
+            existing = self.conn.execute(
+                "SELECT id FROM pipeline_task WHERE replaces_task_id=?", (task_id,),
+            ).fetchone()
+            if existing is not None:
+                return self.store.get_task(existing["id"])
+            task, transfer, context = self._state(task_id)
+            if task["updated_at"] != task_version or transfer["updated_at"] != transfer_version:
+                raise ValueError("任务或转存结果已变化，请刷新后重新核对")
+            if self.select(task, transfer.get("discovered_files") or [], transfer) is not None:
+                raise ValueError("原转存已有本集匹配文件，请先核对该文件")
+            self._require_replaceable(task, transfer, context)
+            subscription = self.conn.execute(
+                "SELECT * FROM subscription WHERE id=?", (task["subscription_id"],),
+            ).fetchone()
+            self.store.transition(
+                task_id, TaskState.CANCELLED, "transfer", "原转存记录已保留，本集另行换源",
+                commit=False,
+            )
+            replacement, created = self.store.create_task(
+                dict(subscription), task["season"], task["episode"], replaces=(task_id, context),
+            )
+            if not created or not replacement.get("delivery_context_json"):
+                raise ValueError("本集换源任务无法创建，请重新核对交付目录")
+            return replacement
 
     async def inspect_remote(self, task_id: str) -> RecoveryRemoteCheck:
         """Bounded read only: finding a file cannot settle an uncertain submit."""

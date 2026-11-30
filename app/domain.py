@@ -5,7 +5,7 @@ import unicodedata
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 from urllib.parse import (
     parse_qsl, urlencode, urlunsplit,
 )
@@ -23,6 +23,14 @@ from app.services.resource_parsing import (
     origin_works as origin_works, origin_works_json as origin_works_json,
     observed_coverage as observed_coverage, observed_coverage_json as observed_coverage_json,
 )
+
+
+def subscription_titles(subscription: Mapping[str, Any], *, include_tmdb: bool = True) -> list[str]:
+    values = [subscription.get("title"), subscription.get("original_title") or subscription.get("originalTitle")]
+    values.extend(str(subscription.get("aliases") or "").replace("，", ",").split(","))
+    if include_tmdb:
+        values.append(subscription.get("tmdb_english_title"))
+    return list(dict.fromkeys(value.strip() for value in values if isinstance(value, str) and value.strip()))
 
 
 class TaskState(str, Enum):

@@ -50,6 +50,8 @@ class PipelineStoreLifecycle:
         subscription: Dict[str, Any],
         season: int = 0,
         episode: int = 0,
+        *,
+        replaces: tuple[str, FrozenDeliveryContext] | None = None,
     ) -> Tuple[Dict[str, Any], bool]:
         task_id = str(uuid.uuid4())
         now = iso()
@@ -65,10 +67,10 @@ class PipelineStoreLifecycle:
             ).fetchone()
             if existing is not None:
                 return _task_dict(existing), False
-            context = (
+            replaces_task_id = replaces[0] if replaces else None
+            context = replaces[1] if replaces else (
                 self.delivery_context_factory(subscription, int(season), int(episode))
-                if self.delivery_context_factory
-                else None
+                if self.delivery_context_factory else None
             )
             with write_transaction(self.conn):
                 if context is not None:
@@ -77,8 +79,9 @@ class PipelineStoreLifecycle:
                     """INSERT INTO pipeline_task
                        (id, subscription_id, tmdb_id, media_kind, title, season,
                         episode, state, next_run_at, created_at, updated_at,
-                        completion_policy,asset_delivery_status,business_stage,frozen_cloud_root,delivery_context_json)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        completion_policy,asset_delivery_status,business_stage,frozen_cloud_root,delivery_context_json,
+                        replaces_task_id)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         task_id,
                         subscription["id"],
@@ -96,6 +99,7 @@ class PipelineStoreLifecycle:
                         "resource_search",
                         context.cloud_root if context else None,
                         context.serialize() if context else None,
+                        replaces_task_id,
                     ),
                 )
                 self.dependencies._add_event_locked(
@@ -104,7 +108,7 @@ class PipelineStoreLifecycle:
                     "reconcile",
                     None,
                     TaskState.PENDING_SEARCH.value,
-                    "缺失内容已进入处理队列",
+                    "已保留原转存记录，为本集重新检索来源" if replaces_task_id else "缺失内容已进入处理队列",
                 )
             return self.get_task(task_id), True
         except sqlite3.IntegrityError:

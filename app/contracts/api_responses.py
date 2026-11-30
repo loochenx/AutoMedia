@@ -90,6 +90,7 @@ class TransferRecoveryReview(TransportModel):
     suggestedFileId: str | None = None
     localAssetId: str | None = None
     localAssetVersionId: str | None = None
+    canReplaceSource: bool = False
 
 
 class TransferRemoteCheck(TransportModel):

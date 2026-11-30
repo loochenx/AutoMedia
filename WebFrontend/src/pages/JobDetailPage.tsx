@@ -42,6 +42,7 @@ export function JobDetailPage() {
   if (!detail.data) return <><BackLink /><Empty>任务不存在或已被清理</Empty></>;
 
   const job = detail.data;
+  const originalTransfer = job.relatedTasks?.find((item) => item.relation === "original_transfer");
   const semantics = taskSemantics(job);
   const currentReason = job.error?.message || job.deliveryHoldReason || job.providerMessage
     || job.assetDeliveryReason || job.presentationReason;
@@ -107,6 +108,7 @@ export function JobDetailPage() {
           </div>
         </section>}
         {job.kind === "media_pipeline" && <PipelineSteps current={job.pipelineState || undefined} completionPolicy={job.completionPolicy} assetDeliveryStatus={job.assetDeliveryStatus} />}
+        {originalTransfer && <Link className="button-link" to={`/jobs/${encodeURIComponent(originalTransfer.id)}`}>{originalTransfer.title}</Link>}
         {windowStart && <Link className="button-link job-log-link" to={`/jobs?${logWindow}`}>查看相关日志</Link>}
         <details className="secondary-details job-run-details">
           <summary>执行记录与任务信息{Boolean(job.events?.length) && <span className="disclosure-meta">{job.events?.length} 条</span>}</summary>

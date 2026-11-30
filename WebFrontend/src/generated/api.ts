@@ -2024,6 +2024,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{task_id}/replace-source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Replace Source */
+        post: operations["replace_source_api_v1_tasks__task_id__replace_source_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{task_id}/retry": {
         parameters: {
             query?: never;
@@ -4661,6 +4678,13 @@ export interface components {
             /** Mountconfirmed */
             mountConfirmed: boolean;
         };
+        /** ReplaceTransferSource */
+        ReplaceTransferSource: {
+            /** Taskversion */
+            taskVersion: string;
+            /** Transferversion */
+            transferVersion: string;
+        };
         /** ResourceBindMediaCommand */
         ResourceBindMediaCommand: {
             /** Coveragekind */
@@ -6581,6 +6605,11 @@ export interface components {
         };
         /** TransferRecoveryReview */
         TransferRecoveryReview: {
+            /**
+             * Canreplacesource
+             * @default false
+             */
+            canReplaceSource?: boolean;
             /** Localassetid */
             localAssetId?: string | null;
             /** Localassetversionid */
@@ -10755,6 +10784,41 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskActionResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    replace_source_api_v1_tasks__task_id__replace_source_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplaceTransferSource"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };

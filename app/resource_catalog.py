@@ -1,7 +1,7 @@
 from __future__ import annotations
 import sqlite3
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
-from app.domain import normalize_title
+from app.domain import normalize_title, subscription_titles
 from app.services.resource_coverage import ResourceCoverage
 from app.resource_catalog_common import (
     logger as logger,
@@ -205,7 +205,7 @@ class ResourceCatalog:
 
     @staticmethod
     def _subscription_titles(subscription: Dict[str, Any]) -> List[str]:
-        return ResourceCatalogCoverage._subscription_titles(subscription)
+        return subscription_titles(subscription)
 
     @staticmethod
     def _title_matches(value: str, titles: Sequence[str]) -> bool:
