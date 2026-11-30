@@ -52,7 +52,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="nav-group"><NavigationLinks /></div>
       </nav>
       <button className="sidebar-toggle" onClick={toggle} title={collapsed ? "展开侧栏" : "收起侧栏"} aria-label={collapsed ? "展开侧栏" : "收起侧栏"}>{collapsed ? <PanelLeftOpen size={20} /> : <PanelLeftClose size={20} />}<span>收起侧栏</span></button>
-      <button className="logout" disabled={sessionAction.busy} onClick={signOut} title="退出登录"><LogOut size={20} /><span>退出登录</span></button>
+      <button className="logout" disabled={sessionAction.busy} onClick={signOut} title="退出登录" aria-label="退出登录"><LogOut size={20} /><span>退出登录</span></button>
     </aside>
     <div className="app-topbar"><Link to="/library" className="topbar-brand"><img className="brand-mark" src="/automedia.svg" alt="" width={24} height={24} />AutoMedia</Link><NotificationBell onOpen={() => setNotifications(true)} /></div>
     <main ref={main} className="main-content" id="main-content" tabIndex={-1}>

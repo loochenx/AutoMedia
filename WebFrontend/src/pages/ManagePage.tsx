@@ -64,7 +64,7 @@ export function ManagePage() {
         </div>
         {dashboard.isLoading ? <Loading /> : recentImported.length > 0
           ? <div className="system-status-list">{recentImported.map((task, index) => <article className="list-row" key={task.id || index}>
-            <div><strong>{task.title || "未命名媒体"}</strong><p>{task.season && task.episode != null ? `第 ${task.season} 季第 ${task.episode} 集` : "电影"}</p></div>
+            <div><strong>{task.title || "未命名媒体"}</strong><p>{task.season != null && task.episode != null && (task.season > 0 || task.episode > 0) ? `第 ${task.season} 季第 ${task.episode} 集` : "电影"}</p></div>
             <time dateTime={task.completedAt || task.updatedAt || undefined}>{dateTimeLabel(task.completedAt || task.updatedAt)}</time>
           </article>)}</div>
           : <Empty>暂无入库记录</Empty>}

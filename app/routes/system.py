@@ -62,7 +62,10 @@ def create_router(services: Any) -> APIRouter:
     async def delete_strm_orphans(payload: StrmOrphanCleanup, request: Request):
         conn = services.db_conn.connection()
         config = deepcopy(services.config)
-        frozen = LocalMediaWrites(conn, config).root
+        try:
+            frozen = LocalMediaWrites(conn, config).root
+        except (KeyError, ValueError):
+            raise HTTPException(409, "请先核对媒体根目录绑定") from None
         paths = tuple(payload.paths)
         owner_id = "http:orphans:" + str(uuid4())
 

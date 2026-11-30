@@ -440,13 +440,16 @@ it("未观察到原批次时通过回执恢复完成状态，不永久停在排�
     let body: object;
     if (String(input).endsWith('/resolve')) body = { requestId: identifier, state: 'finished', operation: 'update', run: done };
     else if (init?.method) { accepted = true; body = { requestId: identifier }; }
-    else body = accepted ? { ...base, run: { ...done, id: later, services: [] } } : base;
+    else body = accepted ? { ...base, run: { ...done, id: later, services: [] },
+      runDetails: { runId: later, operation: 'check', phase: 'succeeded', updatedAt: done.startedAt } } : base;
     return new Response(JSON.stringify(body), { status: init?.method && !String(input).endsWith('/resolve') ? 202 : 200, headers: { 'Content-Type': 'application/json' } });
   });
   renderPage(fetchMock);
   const button = await screen.findByRole('button', { name: '一键更新' });
   await waitFor(() => expect(button).toBeEnabled()); fireEvent.click(button);
-  await screen.findByRole('heading', { name: '更新完成' });
+  await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/resolve'))).toBe(true));
+  await screen.findByText('检查完成');
+  expect(screen.queryByRole('heading', { name: '更新完成' })).toBeNull();
   expect(screen.queryByRole('heading', { name: '已排队' })).toBeNull();
   expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/run'))).toHaveLength(1);
 });

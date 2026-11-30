@@ -71,7 +71,7 @@ def test_management_read_models_and_validation_branches(monkeypatch):
     monkeypatch.setattr(
         integration_routes.Pan115Client,
         "folders",
-        AsyncMock(return_value={"currentCid": "0", "folders": [], "crumbs": []}),
+        AsyncMock(return_value={"currentCid": "0", "currentPath": "", "folders": [], "crumbs": []}),
     )
     client, headers = _client(monkeypatch)
     try:
@@ -345,6 +345,7 @@ def test_subscription_resource_job_and_mapping_api_lifecycle(monkeypatch):
             },
         )
         assert created.status_code == 200
+        assert "reconcileToken" not in created.json()
         subscription_id = created.json()["id"]
         assert client.get(f"/api/v1/subscriptions/{subscription_id}").status_code == 200
         assert client.put(
@@ -380,7 +381,11 @@ def test_subscription_resource_job_and_mapping_api_lifecycle(monkeypatch):
         )
         task, _ = main.services.pipeline.store.create_task(subscription, 0, 0)
         task_id = task["id"]
-        assert client.get(f"/api/v1/tasks/{task_id}").status_code == 200
+        main.services.pipeline.store.set_fields(task_id, pickcode="private-pickcode")
+        detail = client.get(f"/api/v1/tasks/{task_id}")
+        assert detail.status_code == 200
+        assert {"pickcode", "organizerProofJson", "deliveryContextJson", "drivembyGateJson"}.isdisjoint(detail.json())
+        assert main.services.pipeline.store.get_task(task_id)["pickcode"] == "private-pickcode"
         assert client.get(f"/api/v1/tasks/{task_id}/candidates").status_code == 200
         assert client.post(
             f"/api/v1/tasks/{task_id}/candidates/check", headers=headers
@@ -514,7 +519,7 @@ def test_drive_and_server_crud_with_mocked_connection_checks(monkeypatch):
     monkeypatch.setattr(
         integration_routes.Pan115Client,
         "folders",
-        AsyncMock(return_value={"currentCid": "0", "folders": [], "crumbs": []}),
+        AsyncMock(return_value={"currentCid": "0", "currentPath": "", "folders": [], "crumbs": []}),
     )
     # Patch the class, not main.services: that is a ServiceProxy which drops
     # its AppServices when the client shuts down, so an instance-level patch
@@ -539,7 +544,7 @@ def test_drive_and_server_crud_with_mocked_connection_checks(monkeypatch):
             "id": drive_id,
             "name": "测试 115",
             "kind": "pan115",
-            "configs": {"cookie": "UID=test"},
+            "configs": {"cookie": "UID=test", "userAgent": "custom-agent"},
             "is_default": True,
         })
         folders = client.get("/api/v1/drives/115/folders")
@@ -552,8 +557,11 @@ def test_drive_and_server_crud_with_mocked_connection_checks(monkeypatch):
         assert client.put(
             f"/api/v1/drives/{drive_id}",
             headers=headers,
-            json={"name": "新名称", "clearCookie": True},
+            json={"name": "新名称", "clearCookie": True, "clearUserAgent": True},
         ).status_code == 200
+        assert not main.services.db_conn.execute(
+            "SELECT 1 FROM cloud_drive_config WHERE drive_id=? AND key IN ('cookie', 'userAgent')", (drive_id,)
+        ).fetchone()
         assert client.delete(
             f"/api/v1/drives/{drive_id}", headers=headers
         ).status_code == 200

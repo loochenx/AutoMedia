@@ -44,17 +44,6 @@ class Pan115QRLogin:
             return {"User-Agent": "UPhone/1.0.0"}
         return {}
 
-    @staticmethod
-    def _status_url(uid: str, time_val: int, sign: str) -> str:
-        # 115 issues tokens for several client namespaces, but the client-
-        # specific status paths for Android/iOS currently redirect to the web
-        # home page.  The web status endpoint accepts every issued token and
-        # returns the actual scan state immediately.
-        return (
-            "https://qrcodeapi.115.com/api/1.0/web/1.0/status/"
-            f"?uid={uid}&time={time_val}&sign={sign}"
-        )
-
     @classmethod
     async def _status_payload(
         cls,
@@ -71,13 +60,13 @@ class Pan115QRLogin:
         UI receives an error.
         """
         urls = [
-            cls._status_url(uid, time_val, sign),
+            "https://qrcodeapi.115.com/api/1.0/web/1.0/status/",
             "https://qrcodeapi.115.com/get/status/",
         ]
         last_error: Optional[Exception] = None
         for index, url in enumerate(urls):
             try:
-                params = None if "?" in url else {
+                params = {
                     "uid": uid, "time": time_val, "sign": sign,
                 }
                 response = await cls._request(

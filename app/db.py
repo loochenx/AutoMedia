@@ -5,7 +5,7 @@ import logging
 import uuid
 from datetime import datetime
 from app.config import AppPaths
-from app.migrations import run_post_v15_migrations
+from app.migrations import execute_statements, run_post_v15_migrations
 from app.domain import (
     normalize_share_url,
     normalize_title,
@@ -71,6 +71,7 @@ class Database:
     def run_migrations(cls, conn: sqlite3.Connection):
         logger.info("Checking database migrations...")
         with conn:
+            conn.execute("BEGIN IMMEDIATE")
             # 1. Create migrations table if not exists
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS schema_migration (
@@ -266,7 +267,7 @@ class Database:
                         if "duplicate column" not in str(exc).lower():
                             raise
 
-                conn.executescript("""
+                execute_statements(conn, """
                     CREATE TABLE IF NOT EXISTS emby_media_snapshot (
                         id TEXT PRIMARY KEY,
                         server_id TEXT NOT NULL,
@@ -597,7 +598,7 @@ class Database:
                     except sqlite3.OperationalError as exc:
                         if "duplicate column" not in str(exc).lower():
                             raise
-                conn.executescript("""
+                execute_statements(conn, """
                     CREATE TABLE IF NOT EXISTS resource_item (
                         id TEXT PRIMARY KEY,
                         share_hash TEXT NOT NULL UNIQUE,
@@ -804,7 +805,7 @@ class Database:
 
             if "v13_telegram_sources" not in applied:
                 logger.info("Applying migration v13_telegram_sources...")
-                conn.executescript("""
+                execute_statements(conn, """
                     CREATE TABLE IF NOT EXISTS telegram_account_state (
                         id INTEGER PRIMARY KEY CHECK(id = 1),
                         status TEXT NOT NULL DEFAULT 'logged_out',
@@ -896,7 +897,7 @@ class Database:
 
             if "v14_unified_job_center" not in applied:
                 logger.info("Applying migration v14_unified_job_center...")
-                conn.executescript("""
+                execute_statements(conn, """
                     CREATE TABLE IF NOT EXISTS job_run (
                         id TEXT PRIMARY KEY,
                         module TEXT NOT NULL,
@@ -986,7 +987,7 @@ class Database:
                     except sqlite3.OperationalError as exc:
                         if "duplicate column" not in str(exc).lower():
                             raise
-                conn.executescript("""
+                execute_statements(conn, """
                     CREATE TABLE IF NOT EXISTS resource_validation_event (
                         id TEXT PRIMARY KEY,
                         resource_id TEXT NOT NULL,
@@ -1071,7 +1072,7 @@ class Database:
                     ("v15_resource_library", now),
                 )
 
-            run_post_v15_migrations(conn, applied)
+        run_post_v15_migrations(conn, applied)
         logger.info("Database migrations check complete.")
 
 

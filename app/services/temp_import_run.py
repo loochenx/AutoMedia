@@ -529,7 +529,7 @@ class TempImportRun:
             folder_years = set(re.findall(r"(?<!\d)(?:19|20)\d{2}(?!\d)", folder))
             year_conflict = bool(
                 folder_years
-                and not str(group["releaseDate"] or "").startswith(next(iter(folder_years)))
+                and (len(folder_years) != 1 or str(group["releaseDate"] or "")[:4] not in folder_years)
             )
             kind_conflict = ("电影" in folder and group["kind"] != "movie") or (
                 "剧集" in folder and group["kind"] == "movie"
@@ -964,7 +964,7 @@ class TempImportRun:
             raise ValueError("同组有重复版本，请跳过其中一份")
         years = set(re.findall(r"(?<!\d)(?:19|20)\d{2}(?!\d)", row["folder"]))
         mismatch = normalize_title(row["query"]) != normalize_title(selection["title"]) or bool(
-            years and not str(selection["releaseDate"] or "").startswith(next(iter(years)))
+            years and (len(years) != 1 or str(selection["releaseDate"] or "")[:4] not in years)
         )
         recycle = any(
             item["recycle"] or item["sameEpisode"] or (item["plan"] or {}).get("keptExisting")

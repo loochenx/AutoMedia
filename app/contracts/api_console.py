@@ -129,11 +129,12 @@ class Pan115FolderPathItem(TransportModel):
 
 
 class Pan115FolderPage(TransportModel):
-    cid: str | None = None
+    currentCid: str
+    currentPath: str
     driveId: str | None = None
     driveName: str | None = None
     folders: list[Pan115FolderItem] = Field(default_factory=list)
-    path: list[Pan115FolderPathItem] | None = None
+    crumbs: list[Pan115FolderPathItem]
 
 
 class Pan115QrToken(TransportModel):
@@ -447,7 +448,42 @@ class ResourcePage(TransportModel):
     total: int | None = None
 
 
+class VideoSizeJobSummary(TransportModel):
+    jobId: str
+    state: str
+
+
+class VideoSizePublicationSummary(TransportModel):
+    generation: str
+    state: str
+    relayConfirmedAt: str | None
+
+
+class VideoSizeMaintenanceSummary(TransportModel):
+    enabled: bool
+    autoPublish: bool
+    state: str
+    coverageCount: int
+    strmCount: int
+    pendingCount: int
+    observedAt: str | None
+    earliestExpiresAt: str | None
+    nextCheckAt: str | None
+    lastError: str | None
+    lastJob: VideoSizeJobSummary | None
+    publication: VideoSizePublicationSummary | None
+
+
 class ResourceStats(TransportModel):
+    suspectedCount: int | None = None
+    restoredCount: int | None = None
+    transferTypeCounts: dict[str, int] | None = None
+    states: dict[str, int] | None = None
+    origins: dict[str, int] | None = None
+    fetchQueueDepth: int | None = None
+    latestResourceAt: str | None = None
+    latestResourceProvider: str | None = None
+    latestTelegramSyncAt: str | None = None
     resourceCount: int | None = None
     availableCount: int | None = None
     uncheckedCount: int | None = None
@@ -458,6 +494,7 @@ class ResourceStats(TransportModel):
 
 
 class ResourceMediaOption(TransportModel):
+    id: str
     tmdbId: int
     mediaKind: str
     title: str

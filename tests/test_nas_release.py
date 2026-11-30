@@ -156,12 +156,12 @@ def test_recovery_failure_is_explicit_and_preserves_data_and_logs(prepared):
     assert (subject.backup / "failure-state.json").is_file()
 
 
-def test_stop_failure_enters_compatible_recovery_before_migration(prepared):
+def test_stop_failure_restarts_base_image_before_migration(prepared):
     subject = verified(prepared)
     subject.fault = "stop"
     with pytest.raises(OSError, match="stop failed"):
         subject.switch()
-    assert subject.image == "hold"
+    assert subject.image == "base"
     assert not any(event[0] == "migrate" for event in subject.events)
 
 

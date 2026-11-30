@@ -1,8 +1,10 @@
 import uuid
 import logging
+import httpx
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+from app.repositories import write_transaction
 from fastapi import APIRouter, Body, HTTPException, Response
 from pydantic import BaseModel
 
@@ -126,7 +128,7 @@ def create_router(services: Any) -> APIRouter:
 
     def reset_capability_probe(drive_id: str, configs: Dict[str, Any]) -> None:
         """Clear probe results after a credential or client changes."""
-        with services.db_conn:
+        with write_transaction(services.db_conn):
             services.db_conn.execute(
                 """INSERT INTO pan115_capability_probe
                    (drive_id, login_app, credential_source, user_agent_configured,
@@ -206,33 +208,31 @@ def create_router(services: Any) -> APIRouter:
 
     @router.put("/drives/{drive_id}", response_model=DriveMutationResult, response_model_exclude_unset=True)
     async def update_drive(drive_id: str, payload: DriveUpdate):
-        drive = next((item for item in services.db_cloud_repo.fetch_all() if item["id"] == drive_id), None)
-        if not drive: raise HTTPException(404, "云盘不存在")
-        if payload.cookie is not None:
-            raise HTTPException(400, "115 Cookie 必须通过扫码登录获取")
-        configs = dict(drive["configs"])
-        if payload.clearCookie:
-            configs.pop("cookie", None)
-        if payload.loginApp is not None:
-            try:
-                configs["loginApp"] = Pan115QRLogin.normalize_app(payload.loginApp)
-            except ValueError as exc:
-                raise redacted_http_error(400, exc) from exc
-        if payload.credentialSource is not None:
-            configs["credentialSource"] = payload.credentialSource.strip()[:32] or "manual"
-        if payload.clearUserAgent:
-            configs.pop("userAgent", None)
-        elif payload.userAgent is not None:
-            configs["userAgent"] = payload.userAgent.strip()[:256]
-        drive["name"] = payload.name or drive["name"]; drive["configs"] = configs
-        services.db_cloud_repo.add(drive)
-        if payload.clearCookie:
-            with services.db_conn:
-                services.db_conn.execute(
-                    "DELETE FROM cloud_drive_config WHERE drive_id = ? AND key = 'cookie'",
-                    (drive_id,),
-                )
-        reset_capability_probe(drive_id, configs)
+        with write_transaction(services.db_conn):
+            drive = next((item for item in services.db_cloud_repo.fetch_all() if item["id"] == drive_id), None)
+            if not drive: raise HTTPException(404, "云盘不存在")
+            if payload.cookie is not None:
+                raise HTTPException(400, "115 Cookie 必须通过扫码登录获取")
+            configs = dict(drive["configs"])
+            if payload.clearCookie:
+                configs.pop("cookie", None)
+            if payload.loginApp is not None:
+                try:
+                    configs["loginApp"] = Pan115QRLogin.normalize_app(payload.loginApp)
+                except ValueError as exc:
+                    raise redacted_http_error(400, exc) from exc
+            if payload.credentialSource is not None:
+                configs["credentialSource"] = payload.credentialSource.strip()[:32] or "manual"
+            if payload.clearUserAgent:
+                configs.pop("userAgent", None)
+            elif payload.userAgent is not None:
+                configs["userAgent"] = payload.userAgent.strip()[:256]
+            drive["name"] = payload.name or drive["name"]; drive["configs"] = configs
+            services.db_cloud_repo.add(drive)
+            for remove, key in ((payload.clearCookie, "cookie"), (payload.clearUserAgent, "userAgent")):
+                if remove:
+                    services.db_conn.execute("DELETE FROM cloud_drive_config WHERE drive_id=? AND key=?", (drive_id, key))
+            reset_capability_probe(drive_id, configs)
         await Pan115GuardRegistry.reset(drive_id)
         return {"status": "ok", "cookieConfigured": bool(configs.get("cookie")), "loginApp": configs.get("loginApp", "web")}
 
@@ -326,7 +326,7 @@ def create_router(services: Any) -> APIRouter:
         except HTTPException:
             raise
         except Pan115CredentialError as exc:
-            raise HTTPException(401, "115 Cookie 已失效") from exc
+            raise HTTPException(409, "115 Cookie 已失效") from exc
         except Pan115AccessCodeError as exc:
             raise HTTPException(400, "115 分享访问码无效") from exc
         except Pan115ShareInvalidError as exc:
@@ -394,9 +394,16 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(400, "只能浏览默认 115 云盘")
         drive = default_drive
         if not drive: raise HTTPException(400, "未配置 115 云盘")
-        result = await Pan115Client(
-            drive["id"], drive["name"], drive["configs"], services.http_proxy
-        ).folders(cid)
+        try:
+            result = await Pan115Client(
+                drive["id"], drive["name"], drive["configs"], services.http_proxy
+            ).folders(cid)
+        except Pan115CredentialError:
+            raise HTTPException(409, "115 登录已失效，请重新登录") from None
+        except Pan115CircuitOpenError as exc:
+            raise HTTPException(503, "115 请求保护中", headers={"Retry-After": str(exc.retry_after)}) from None
+        except (httpx.HTTPError, RuntimeError, ValueError):
+            raise HTTPException(502, "115 目录暂时不可用") from None
         result["driveId"] = drive["id"]
         result["driveName"] = drive["name"]
         return result
@@ -486,20 +493,21 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(500, "115 扫码换取 Cookie 失败") from exc
 
         drive_id = values.driveId or str(uuid.uuid4())
-        existing = find_drive(values.driveId) if values.driveId else None
-        if values.driveId and (not existing or existing.get("kind") != "pan115"):
-            raise HTTPException(404, "115 云盘不存在")
-        name = (values.name or (existing or {}).get("name") or "115 网盘").strip()[:80] or "115 网盘"
-        configs = dict((existing or {}).get("configs") or {})
-        configs.update({"cookie": cookie, "loginApp": selected_app, "credentialSource": "qr"})
-        services.db_cloud_repo.add({
-            "id": drive_id,
-            "name": name,
-            "kind": "pan115",
-            "configs": configs,
-            "is_default": bool((existing or {}).get("is_default", True)),
-        })
-        reset_capability_probe(drive_id, configs)
+        with write_transaction(services.db_conn):
+            existing = find_drive(values.driveId) if values.driveId else None
+            if values.driveId and (not existing or existing.get("kind") != "pan115"):
+                raise HTTPException(404, "115 云盘不存在")
+            name = (values.name or (existing or {}).get("name") or "115 网盘").strip()[:80] or "115 网盘"
+            configs = dict((existing or {}).get("configs") or {})
+            configs.update({"cookie": cookie, "loginApp": selected_app, "credentialSource": "qr"})
+            services.db_cloud_repo.add({
+                "id": drive_id,
+                "name": name,
+                "kind": "pan115",
+                "configs": configs,
+                "is_default": bool(existing and existing["is_default"]),
+            })
+            reset_capability_probe(drive_id, configs)
         await Pan115GuardRegistry.reset(drive_id)
         return {
             "status": "success",

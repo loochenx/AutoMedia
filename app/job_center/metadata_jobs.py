@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 from dataclasses import dataclass
 import asyncio
 from pathlib import Path
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, Sequence
 
 from app.services.local_media import LocalMediaWrites
 from app.services.scraper import (
@@ -127,13 +127,13 @@ class MetadataJobs:
                 # but not the path; the folder name carries the id, so the same
                 # scan that drives the sweep resolves it.
                 targets = [
-                    item for item in self.scrape_targets(root)
+                    item for item in await self.dependencies.inventory.scrape_targets_async()
                     if item["tmdbId"] == tmdb_id
                 ]
                 if not targets:
                     raise RuntimeError("媒体库本地目录中没有该 TMDB 条目")
         else:
-            targets = self.scrape_targets(root)
+            targets = await self.dependencies.inventory.scrape_targets_async()
 
         total = len(targets)
         self.dependencies.jobs.progress(
@@ -168,7 +168,3 @@ class MetadataJobs:
         root_id = self.dependencies.writes.root_id
         if root_id and (changed or force):
             self.dependencies.catalog_jobs.enqueue_scan(root_id, "metadata")
-
-
-    def scrape_targets(self, root: Path) -> List[Dict[str, Any]]:
-        return self.dependencies.inventory.scrape_targets()

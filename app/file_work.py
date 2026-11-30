@@ -27,6 +27,17 @@ READ_QUERY_PROGRESS_OPCODES = 10000
 T = TypeVar("T")
 
 
+async def file_io(operation, *args, **kwargs):
+    """Drain outstanding I/O before its caller releases file handles or locks."""
+    task = asyncio.create_task(asyncio.to_thread(operation, *args, **kwargs))
+    try:
+        return await asyncio.shield(task)
+    finally:
+        while not task.done():
+            with suppress(asyncio.CancelledError):
+                await asyncio.shield(task)
+
+
 async def filesystem_work(
     conn: sqlite3.Connection,
     checkpoint: Callable[[], None],

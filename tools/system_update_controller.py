@@ -221,7 +221,7 @@ class Controller:
                 return details
         except ValueError:
             pass
-        return UpdateRunDetails(runId=run.id, operation='update' if run.services else None,
+        return UpdateRunDetails(runId=run.id, operation=None,
                                 phase=run.phase, updatedAt=now())
 
     def record_failure(self, error):
@@ -330,7 +330,8 @@ class Controller:
                         elif installed_version and candidate:
                             installed_base = tuple(map(int, installed_version[1:].split('-')[0].split('.')))
                             candidate_base = tuple(map(int, candidate[1:].split('-')[0].split('.')))
-                            if candidate_base < installed_base:
+                            if (candidate_base < installed_base or
+                                (candidate_base == installed_base and '-beta.' in candidate and '-beta.' not in installed_version)):
                                 item.reason = '所选通道版本较低，请等待新版'
 
                     except (OSError, subprocess.SubprocessError, KeyError):
@@ -555,7 +556,7 @@ class Controller:
         elif transaction["kind"] in {"automedia", "mediaauto"}:
             release = Release(batch / "backup")
             state = json.loads(release.state_path.read_text())
-            if state.get("switch_started") or (state.get("backup_started") and not state.get("verified")):
+            if state.get("switch_started") or state.get("stop_started") or (state.get("backup_started") and not state.get("verified")):
                 release.recover()
         self.last_recovery = True
         self.save_transaction(None)
@@ -764,7 +765,13 @@ class Controller:
         thread = threading.Thread(target=beat, daemon=True)
         thread.start()
         try:
-            self.recover_interrupted()
+            try:
+                self.recover_interrupted()
+            except Exception as exc:
+                self.status.available = False
+                self.status.reason = "中断恢复尚未完成，请检查更新控制器与本批恢复材料"
+                self.record_failure(exc)
+                self.persist()
             self.heartbeat()
             while not self.stop.is_set():
                 if self.passive.is_set():

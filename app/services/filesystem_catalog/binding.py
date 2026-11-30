@@ -25,6 +25,8 @@ def _existing_marker(reader: RootReader) -> str | None:
             return name
         except FileNotFoundError:
             continue
+        except OSError as exc:
+            raise CatalogReadError("file_unavailable") from exc
     return None
 
 

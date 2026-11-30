@@ -5,15 +5,19 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { api, copyText, post, safeExternalUrl } from "../api";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, Tabs, useConfirm, SegmentedFilter } from "../components/UI";
 import { useActionFeedback } from "../hooks";
-import type { ResourceDetail, ResourceOrigin } from "../types";
+import type { ResourceDetail, ResourceMediaOption, ResourceOrigin } from "../types";
 import { dateTimeLabel, linkStateLabel, sourceLabel, validationResultLabels } from "../uiLabels";
 import { listUrl } from "./detailNav";
-import { type MediaOption, resourceDate, resourceKind, transferLabel } from "./resourceParts";
+import { resourceDate, resourceKind, transferLabel } from "./resourceParts";
 
 type DetailTab = "info" | "sources" | "classification" | "history";
 
 export function ResourceDetailPage() {
   const { resourceId = "" } = useParams();
+  return <ResourceDetailPageContent key={resourceId} resourceId={resourceId} />;
+}
+
+function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
   const [params] = useSearchParams();
   const client = useQueryClient();
   const action = useActionFeedback();
@@ -27,12 +31,12 @@ export function ResourceDetailPage() {
   const back = <DetailBackLink to={listUrl("/resources", params)}>返回资源检索</DetailBackLink>;
   const detail = useQuery({
     queryKey: ["resource", resourceId],
-    queryFn: ({ signal }) => api<ResourceDetail>(`/api/v1/resources/${resourceId}`, { signal }),
+    queryFn: ({ signal }) => api<ResourceDetail>(`/api/v1/resources/${encodeURIComponent(resourceId)}`, { signal }),
     enabled: Boolean(resourceId),
   });
   const mediaOptions = useQuery({
     queryKey: ["resource-media-options"],
-    queryFn: ({ signal }) => api<MediaOption[]>("/api/v1/resources/media-options", { signal }),
+    queryFn: ({ signal }) => api<ResourceMediaOption[]>("/api/v1/resources/media-options", { signal }),
   });
   const refresh = () => {
     void client.invalidateQueries({ queryKey: ["resources"] });
@@ -60,7 +64,7 @@ export function ResourceDetailPage() {
     if (!media) return;
     const resource = detail.data;
     void action.run(async () => {
-      const result = await post(`/api/v1/resources/${resourceId}/bind-media`, {
+      const result = await post(`/api/v1/resources/${encodeURIComponent(resourceId)}/bind-media`, {
         tmdbId: media.tmdbId,
         mediaKind: media.mediaKind,
         title: media.title,
@@ -241,7 +245,7 @@ function ClassificationPanel(props: {
   busy: boolean;
   editing: boolean;
   setEditing: (value: boolean) => void;
-  mediaOptions: MediaOption[];
+  mediaOptions: ResourceMediaOption[];
   mediaId: string;
   setMediaId: (value: string) => void;
   season: string;

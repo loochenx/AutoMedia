@@ -190,6 +190,7 @@ class _QueueItem:
     cache_key: Optional[str] = field(default=None, compare=False)
     cache_ttl: float = field(default=0, compare=False)
     cache_predicate: Optional[Callable[[Any], bool]] = field(default=None, compare=False)
+    authenticated: bool = field(default=False, compare=False)
 
 
 class Pan115RequestCoordinator:
@@ -364,6 +365,7 @@ class Pan115RequestCoordinator:
         cache_ttl: float = 0,
         cache_predicate: Optional[Callable[[Any], bool]] = None,
         bypass_cache: bool = False,
+        authenticated: bool = False,
     ) -> Any:
         if self.closed:
             raise RuntimeError("115 request coordinator is closed")
@@ -398,6 +400,7 @@ class Pan115RequestCoordinator:
             effective_cache_key,
             cache_ttl,
             cache_predicate,
+            authenticated,
         )
         if effective_cache_key:
             self.inflight[effective_cache_key] = future
@@ -435,13 +438,16 @@ class Pan115RequestCoordinator:
 
                 result = None
                 for attempt in range(3):
+                    if self.credential_valid is False:
+                        raise Pan115CredentialError("115 凭证已失效，请重新登录")
                     self.last_request_monotonic = time.monotonic()
                     self.last_request_at = utcnow()
                     try:
                         async with aspan(f"pan115.request.{item.kind}"):
                             result = await item.operation()
-                        self._inspect_response(result)
-                        self.credential_valid = True
+                        self._inspect_response(result, authenticated=item.authenticated)
+                        if self.credential_valid is None:
+                            self.credential_valid = True
                         break
                     except (Pan115RiskError, Pan115CredentialError, Pan115PermanentError):
                         # 前两个要熔断/停号，第三个再发一次也是同样的回答——
@@ -453,7 +459,7 @@ class Pan115RequestCoordinator:
                         httpx.RemoteProtocolError,
                         Pan115TransientError,
                     ) as exc:
-                        if attempt >= 2:
+                        if item.kind == "write" or attempt >= 2:
                             raise
                         delay = self.RETRY_DELAYS[attempt] + random.uniform(0.0, 1.0)
                         hinted = getattr(exc, "retry_after", None)
@@ -497,7 +503,7 @@ class Pan115RequestCoordinator:
                     # 一起带走。
                     logger.exception("115 请求保护状态写入失败")
 
-    def _inspect_response(self, response: Any) -> None:
+    def _inspect_response(self, response: Any, *, authenticated: bool = False) -> None:
         """把一个响应判成四类之一：正常、凭证没了、风控、坏了但可以再试。
 
         HTTP 状态码的判定原本在协调器**外面**（``pan115._request`` 的
@@ -539,8 +545,11 @@ class Pan115RequestCoordinator:
         # 503 一律当风控，一次网关抽风就能换来 30 分钟熔断。
         if retry_after is not None:
             raise Pan115RiskError("115 返回请求频率限制", retry_after)
-        if RISK_PATTERN.search(_response_message_text(response)):
+        message = _response_message_text(response)
+        if RISK_PATTERN.search(message):
             raise Pan115RiskError("115 返回风控提示")
+        if authenticated and CREDENTIAL_PATTERN.search(message):
+            raise Pan115CredentialError("115 凭证已失效，请重新登录")
 
     def inspect_payload(self, payload: Any, check_credentials: bool = True) -> None:
         text = provider_message_text(payload)

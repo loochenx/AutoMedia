@@ -450,16 +450,14 @@ class AutoOrganizer:
             else:
                 await write(drive_client.delete_file_id, item.id, parent_cid)
 
-        if intent["keptExisting"]:
-            drive_client.invalidate_directory_cache(target_cid)
-            return final_result(intent)
-
-        if target_item is not None:
-            return final_result(intent)
-        if source_unchanged and source["name"] != target["name"]:
-            await write(drive_client.rename_file, source["id"], target["name"])
-        await write(drive_client.move_file_id, source["id"], target_cid)
+        if not intent["keptExisting"] and target_item is None:
+            if source_unchanged and source["name"] != target["name"]:
+                await write(drive_client.rename_file, source["id"], target["name"])
+            await write(drive_client.move_file_id, source["id"], target_cid)
         drive_client.invalidate_directory_cache(target_cid)
+        verified = await drive_client.list(intent["targetFolder"], strict=True, fresh=True)
+        if not any(exact(item, target) for item in verified):
+            raise ValueError("organizer_target_changed")
         return final_result(intent)
 
     async def organize_task_file(

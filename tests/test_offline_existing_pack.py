@@ -44,6 +44,7 @@ def test_duplicate_offline_pack_requires_matching_folder_identity(
         client = SimpleNamespace(
             ensure_dir_id=AsyncMock(return_value="incoming"),
             list=AsyncMock(side_effect=listed),
+            share_root_file_ids=AsyncMock(return_value=["file"]),
             offload=AsyncMock(return_value={
                 "type": "offline", "provider_state": "unknown",
                 "provider_receive_id": "existing-download", "target_cid": "incoming",

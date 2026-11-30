@@ -4,16 +4,7 @@ import { useState } from "react";
 import { api, ApiError } from "../api";
 import { Dialog } from "./UI";
 
-type Crumb = { cid: string; name: string };
-type FolderItem = { cid: string; name: string; pid: string };
-type FolderResponse = {
-  currentCid: string;
-  currentPath: string;
-  folders: FolderItem[];
-  crumbs: Crumb[];
-  driveId: string;
-  driveName: string;
-};
+import type { Pan115FolderPage as FolderResponse } from "../types";
 
 export function CloudFolderPicker({
   label,
@@ -49,7 +40,7 @@ export function CloudFolderPicker({
             <button type="button" className="primary" disabled={!currentPath} onClick={() => { onSelect(currentPath); onClose(); }}><Check size={16} />选择此目录</button>
           </div>
           <div className="folder-list" aria-label="子文件夹">
-            {folders.data?.folders.length ? folders.data.folders.map((folder) => <button type="button" className="folder-list-item" key={folder.cid} onClick={() => setCid(folder.cid)}><Folder size={18} /><span>{folder.name}</span><ChevronRight size={16} /></button>) : <p className="muted">暂无子文件夹</p>}
+            {folders.data?.folders?.length ? folders.data.folders.map((folder) => <button type="button" className="folder-list-item" key={folder.cid} onClick={() => setCid(folder.cid)}><Folder size={18} /><span>{folder.name}</span><ChevronRight size={16} /></button>) : <p className="muted">暂无子文件夹</p>}
           </div>
         </>}
       </div>

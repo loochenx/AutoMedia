@@ -7,11 +7,11 @@ let jobHandler: ((job: AsyncJobResponse) => void) | null = null;
 export function configureApi(options: {
   csrf?: string | null;
   onUnauthorized?: () => void;
-  onJob?: (job: AsyncJobResponse) => void;
+  onJob?: ((job: AsyncJobResponse) => void) | null;
 }) {
   if ("csrf" in options) csrfToken = options.csrf ?? null;
   if (options.onUnauthorized) unauthorizedHandler = options.onUnauthorized;
-  if (options.onJob) jobHandler = options.onJob;
+  if ("onJob" in options) jobHandler = options.onJob ?? null;
 }
 
 export class ApiError extends Error {
@@ -29,11 +29,12 @@ export async function api<T>(
 ): Promise<T> {
   const requestSession = csrfToken;
   const method = (init.method || "GET").toUpperCase();
+  const mutation = !["GET", "HEAD", "OPTIONS"].includes(method);
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  if (!["GET", "HEAD", "OPTIONS"].includes(method) && csrfToken) {
+  if (mutation && csrfToken) {
     headers.set("X-CSRF-Token", csrfToken);
   }
   const response = await fetch(path, {
@@ -41,7 +42,7 @@ export async function api<T>(
     headers,
     credentials: "same-origin",
   });
-  if (response.status === 401 && requestSession === csrfToken) {
+  if (response.status === 401 && requestSession !== null && requestSession === csrfToken && path !== "/api/v1/auth/login") {
     unauthorizedHandler?.();
   }
   const contentType = response.headers.get("content-type") || "";
@@ -49,6 +50,9 @@ export async function api<T>(
     ? await response.json()
     : await response.text();
   if (!response.ok) {
+    if (response.status === 403 && payload?.detail === "CSRF 校验失败" && requestSession === csrfToken) {
+      window.dispatchEvent(new Event("automedia:refresh-session"));
+    }
     throw new ApiError(
       response.status,
       typeof payload === "object" && typeof payload?.detail === "string"
@@ -59,7 +63,7 @@ export async function api<T>(
   }
   if (requestSession && requestSession !== csrfToken) throw new Error("会话已变更");
   if (
-    requestSession === csrfToken && payload &&
+    mutation && requestSession === csrfToken && payload &&
     typeof payload === "object" &&
     typeof payload.jobId === "string"
   ) {
@@ -102,7 +106,7 @@ export async function timedApi<T>(path: string, init: RequestInit = {}, timeoutM
 export function safeExternalUrl(value?: string | null): string | null {
   if (!value) return null;
   try {
-    const url = new URL(value, window.location.origin);
+    const url = new URL(value);
     return ["http:", "https:"].includes(url.protocol) ? url.href : null;
   } catch {
     return null;

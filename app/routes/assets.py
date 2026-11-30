@@ -4,8 +4,11 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Path as PathParameter, Query, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from app.file_work import read_snapshot
+from app.contracts.api_console import AsyncJobAccepted, VideoSizeMaintenanceSummary
 from app.api_utils import redacted_http_error, to_camel
 from app.contracts.api_responses import (
     InventoryAssetPage, InventoryOverview, InventoryRoot, InventoryScan, InventoryVersion,
@@ -151,21 +154,22 @@ def create_router(services: Any) -> APIRouter:
             raise redacted_http_error(409, exc) from None
 
     @router.get("/roots/{root_id}/video-sizes/{job_id}")
-    async def video_size_report(root_id: str, job_id: str):
+    def video_size_report(root_id: str, job_id: str):
         try:
-            return services.api_jobs.video_sizes.view(root_id, job_id)
+            with services.db_conn.request_scope():
+                return JSONResponse(services.api_jobs.video_sizes.view(root_id, job_id))
         except (KeyError, ValueError):
             raise HTTPException(404, "未找到视频大小证据") from None
 
-    @router.get("/roots/{root_id}/video-size-maintenance")
+    @router.get("/roots/{root_id}/video-size-maintenance", response_model=VideoSizeMaintenanceSummary, response_model_exclude_unset=True)
     async def video_size_maintenance(root_id: str):
         from app.application.video_size_maintenance_view import video_size_maintenance_summary
         try:
-            return to_camel(video_size_maintenance_summary(services.db_conn.connection(), root_id))
+            return to_camel(await read_snapshot(services.db_conn.connection(), lambda own: video_size_maintenance_summary(own, root_id)))
         except CatalogStateError as exc:
             raise redacted_http_error(404, exc) from None
 
-    @router.put("/roots/{root_id}/video-size-maintenance")
+    @router.put("/roots/{root_id}/video-size-maintenance", response_model=VideoSizeMaintenanceSummary, response_model_exclude_unset=True)
     async def video_size_maintenance_schedule(root_id: str, payload: VideoSizeScheduleRequest):
         try:
             services.api_jobs.video_size_maintenance.configure(root_id, payload.enabled, payload.autoPublish)
@@ -173,7 +177,7 @@ def create_router(services: Any) -> APIRouter:
             raise redacted_http_error(409, exc) from None
         return await video_size_maintenance(root_id)
 
-    @router.post("/roots/{root_id}/video-size-maintenance/run", status_code=202)
+    @router.post("/roots/{root_id}/video-size-maintenance/run", status_code=202, response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def maintain_video_sizes(root_id: str, payload: VideoSizeMaintenanceRequest):
         try:
             return services.api_jobs.video_size_maintenance.enqueue(root_id, renew_all=payload.renewAll)

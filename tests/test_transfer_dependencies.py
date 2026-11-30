@@ -45,7 +45,7 @@ def independent_stage(tmp_path, monkeypatch):
                 "target_cid": "incoming", "provider_file_refs": []}
 
     client = SimpleNamespace(ensure_dir_id=AsyncMock(return_value="incoming"),
-                             list=AsyncMock(return_value=[]), offload=AsyncMock(side_effect=offload))
+                             list=AsyncMock(return_value=[]), share_root_file_ids=AsyncMock(return_value=["file"]), offload=AsyncMock(side_effect=offload))
     drive = {"id": "test-drive", "name": "测试云盘"}
     dependencies = TransferDependencies(
         conn=conn, store=store, resources=ResourceCatalog(conn), get_config=lambda: current["config"],

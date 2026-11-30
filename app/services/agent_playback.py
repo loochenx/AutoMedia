@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 import inspect
 import json
+import re
 from urllib.parse import parse_qsl, urlsplit
 
 import anyio
@@ -324,13 +325,22 @@ class AgentPlaybackService:
                 return JSONResponse({"detail": "Agent 配置必须是 JSON 对象"}, status_code=400)
             if not isinstance(data, dict):
                 return JSONResponse({"detail": "Agent 配置必须是 JSON 对象"}, status_code=400)
-        raw_path = request.scope.get("raw_path", path.encode("utf-8"))
+        raw_path = request.scope.get("raw_path") or path.encode("utf-8")
         # ASGI raw_path does not contain query_string. Never accept a target
         # authority or a control character through the incoming request path.
-        if not raw_path.startswith(b"/") or any(c < 32 for c in raw_path) or b"\\" in raw_path:
+        if not raw_path.startswith(b"/") or any(c < 32 or c == 127 for c in raw_path) or b"\\" in raw_path:
+            return Response(status_code=400)
+        if (any(segment in {b".", b".."} for segment in raw_path.split(b"/"))
+                or b"//" in raw_path or any(escape in raw_path.lower()
+                for escape in (b"%2e", b"%2f", b"%5c", b"%0", b"%1", b"%7f"))
+                or re.search(rb"%25[0-9a-fA-F]{2}", raw_path)
+                or b"?" in raw_path or b"#" in raw_path):
+            return Response(status_code=400)
+        url = self._url(raw_path, request.scope.get("query_string", b""))
+        if url.path != path or (file_entry and not url.raw_path.startswith(b"/f/")):
             return Response(status_code=400)
         upstream_request = httpx.Request(
-            method, self._url(raw_path, request.scope.get("query_string", b"")),
+            method, url,
             headers=self._request_headers(request, json_body=config_write), content=body,
         )
         try:

@@ -1,4 +1,4 @@
-from typing import Any, List, Optional
+from typing import Annotated, Any, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
@@ -27,14 +27,14 @@ class PermanentRecheckCommand(BaseModel):
 
 
 class ResourceBindMediaCommand(BaseModel):
-    tmdbId: int
+    tmdbId: int = Field(gt=0, le=2**63-1)
     mediaKind: str
     title: str
     originalTitle: Optional[str] = None
     releaseDate: Optional[str] = None
     firstAirDate: Optional[str] = None
-    season: Optional[int] = None
-    episodes: List[int] = Field(default_factory=list)
+    season: Optional[int] = Field(default=None, ge=0, le=2**63-1)
+    episodes: List[Annotated[int, Field(ge=0, le=2**63-1)]] = Field(default_factory=list)
     coverageKind: Optional[str] = None
 
 

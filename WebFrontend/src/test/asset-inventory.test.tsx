@@ -120,13 +120,13 @@ describe("本地资产索引", () => {
   });
   it("真实交付、人工导入与扫描证据分别展示，未提供证据时不编造历史", async () => {
     renderPage({ provenance: [
-      { kind: "subscription_delivery", recordId: "receipt-1", taskId: "task-1", observedAt: scan.finishedAt },
-      { kind: "manual_import", recordId: "mutation-1", jobId: "import-1", observedAt: scan.finishedAt },
+      { kind: "subscription_delivery", recordId: "receipt-1", taskId: "task/1", observedAt: scan.finishedAt },
+      { kind: "manual_import", recordId: "mutation-1", jobId: "import#1", observedAt: scan.finishedAt },
       { kind: "local_scan", recordId: "scan-evidence-1", observedAt: scan.finishedAt },
     ] });
     expect(await screen.findByText(/订阅交付凭据/)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "查看交付任务" })).toHaveAttribute("href", "/jobs/media:task-1");
-    expect(screen.getByRole("link", { name: "查看导入作业" })).toHaveAttribute("href", "/jobs/job:import-1");
+    expect(screen.getByRole("link", { name: "查看交付任务" })).toHaveAttribute("href", "/jobs/media:task%2F1");
+    expect(screen.getByRole("link", { name: "查看导入作业" })).toHaveAttribute("href", "/jobs/job:import%231");
     expect(screen.getByText(/本地扫描证据/)).toBeTruthy();
   });
   it("读取失败可见，不伪装成空索引", async () => {

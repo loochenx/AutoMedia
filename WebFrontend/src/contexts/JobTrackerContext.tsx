@@ -28,7 +28,7 @@ function completionKeys(jobs: JobSummary[]) {
       ["library", "library-item", "library-options", "subscriptions", "subscription", "asset-inventory", "operations", "candidates", "transfer-files"].forEach(key => keys.add(key));
     }
     if (job.module === "resources" || job.module === "sync" || job.function === "search") {
-      ["resources", "resource", "resource-stats", "resource-media-options", "subscriptions", "subscription", "candidates", "season-aliases"].forEach(key => keys.add(key));
+      ["operations", "resources", "resource", "resource-stats", "resource-media-options", "subscriptions", "subscription", "candidates", "season-aliases"].forEach(key => keys.add(key));
     }
   }
   return keys;
@@ -96,6 +96,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
         ]);
       },
     });
+    return () => configureApi({ onJob: null });
   }, [queryClient]);
   useEffect(() => () => {
     completionTimers.current.forEach((timer) => window.clearTimeout(timer));

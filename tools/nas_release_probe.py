@@ -277,7 +277,7 @@ def main():
     probe = urllib.request.Request("http://127.0.0.1:8098/readyz")
     with client.open(probe, timeout=5) as response:
         assert json.load(response)["ready"]
-    username = os.environ.get("AUTOMEDIA_ADMIN_USERNAME", "automedia").strip()
+    username = (os.environ.get("AUTOMEDIA_ADMIN_USERNAME") or "automedia").strip()
     credentials = {"username": username, "password": os.environ["AUTOMEDIA_ADMIN_PASSWORD"]}
     login = request("/api/v1/auth/login", credentials)
     for path in ("/api/v1/resources?limit=1", "/api/v1/jobs/summary",

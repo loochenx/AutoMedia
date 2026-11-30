@@ -577,3 +577,59 @@ def test_the_registry_never_borrows_a_callers_connection(tmp_path):
             await Pan115GuardRegistry.reset("drive-own-conn")
 
     asyncio.run(scenario())
+
+
+def test_coordinator_does_not_repeat_an_unconfirmed_write(tmp_path, monkeypatch):
+    calls = 0
+
+    async def submit():
+        nonlocal calls
+        calls += 1
+        raise httpx.ReadTimeout("response unavailable")
+
+    async def scenario():
+        conn = database(tmp_path)
+        coordinator = Pan115RequestCoordinator("write-timeout", conn)
+        monkeypatch.setattr(coordinator, "RETRY_DELAYS", (0, 0))
+        try:
+            with pytest.raises(httpx.ReadTimeout):
+                await coordinator.execute(submit, kind="write")
+        finally:
+            await coordinator.close()
+            conn.close()
+    asyncio.run(scenario())
+    assert calls == 1
+
+
+def test_queued_read_stops_after_provider_invalidates_credentials(tmp_path, monkeypatch):
+    from app.services.pan115_guard import Pan115CredentialError
+
+    async def scenario():
+        conn = database(tmp_path)
+        coordinator = Pan115RequestCoordinator("queue-logout", conn)
+        monkeypatch.setattr(coordinator, "READ_INTERVAL", 0)
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def expired():
+            started.set()
+            await release.wait()
+            return httpx.Response(200, request=httpx.Request("GET", "https://example.test/files"),
+                                  json={"state": False, "msg": "登录已失效"})
+
+        async def pending():
+            pytest.fail("queued request reached provider after logout")
+
+        try:
+            first = asyncio.create_task(coordinator.execute(expired, authenticated=True))
+            await started.wait()
+            second = asyncio.create_task(coordinator.execute(pending))
+            await asyncio.sleep(0)
+            release.set()
+            results = await asyncio.gather(first, second, return_exceptions=True)
+            assert all(isinstance(result, Pan115CredentialError) for result in results)
+            assert coordinator.credential_valid is False
+        finally:
+            await coordinator.close()
+            conn.close()
+
+    asyncio.run(scenario())

@@ -9,7 +9,7 @@ def healthy(path=Path('/tmp/updater-health.json')):
     value = json.loads(path.read_bytes())
     stamp = datetime.fromisoformat(value['heartbeat'])
     return (value['pid'] == 1 and value['container'] == os.environ.get('HOSTNAME')
-            and 0 <= (datetime.now(timezone.utc) - stamp).total_seconds() < 60)
+            and -10 <= (datetime.now(timezone.utc) - stamp).total_seconds() < 60)
 
 
 if __name__ == '__main__':

@@ -1250,3 +1250,18 @@ def test_offline_submission_names_the_codes_that_never_change_their_answer(monke
     assert caught.value.provider_code == "10004"
     assert caught.value.code == "offline_link_rejected"
     assert "换一个来源" in str(caught.value)
+
+
+@pytest.mark.parametrize(("method", "args"), [
+    ("rename_file", ("f1", "name.mkv")),
+    ("move_file_ids", (["f1"], "target")),
+    ("delete_file_id", ("f1", "source")),
+])
+def test_rejected_file_write_preserves_recycle_and_directory_state(monkeypatch, method, args):
+    client = Pan115Client("rejected-write", "115", {"cookie": "UID=test"})
+    monkeypatch.setattr(client, "_request", AsyncMock(return_value=reply({"state": False})))
+    monkeypatch.setattr(client, "invalidate_directory_cache",
+                        lambda *_: pytest.fail("rejected mutation invalidated the directory"))
+    with pytest.raises(RuntimeError, match="115 未确认"):
+        asyncio.run(getattr(client, method)(*args))
+    assert "f1" not in client._recycled

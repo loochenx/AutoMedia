@@ -6797,16 +6797,20 @@
       "Pan115FolderPage": {
         "additionalProperties": true,
         "properties": {
-          "cid": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Cid"
+          "crumbs": {
+            "items": {
+              "$ref": "#/components/schemas/Pan115FolderPathItem"
+            },
+            "title": "Crumbs",
+            "type": "array"
+          },
+          "currentCid": {
+            "title": "Currentcid",
+            "type": "string"
+          },
+          "currentPath": {
+            "title": "Currentpath",
+            "type": "string"
           },
           "driveId": {
             "anyOf": [
@@ -6836,22 +6840,13 @@
             },
             "title": "Folders",
             "type": "array"
-          },
-          "path": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/Pan115FolderPathItem"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Path"
           }
         },
+        "required": [
+          "currentCid",
+          "currentPath",
+          "crumbs"
+        ],
         "title": "Pan115FolderPage",
         "type": "object"
       },
@@ -7356,6 +7351,8 @@
           },
           "episodes": {
             "items": {
+              "maximum": 9.223372036854776e+18,
+              "minimum": 0.0,
               "type": "integer"
             },
             "title": "Episodes",
@@ -7401,6 +7398,8 @@
           "season": {
             "anyOf": [
               {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 0.0,
                 "type": "integer"
               },
               {
@@ -7414,6 +7413,8 @@
             "type": "string"
           },
           "tmdbId": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
             "title": "Tmdbid",
             "type": "integer"
           }
@@ -8278,6 +8279,10 @@
             ],
             "title": "Firstairdate"
           },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
           "mediaKind": {
             "title": "Mediakind",
             "type": "string"
@@ -8325,6 +8330,7 @@
           }
         },
         "required": [
+          "id",
           "tmdbId",
           "mediaKind",
           "title"
@@ -8710,6 +8716,50 @@
             ],
             "title": "Expiredcount"
           },
+          "fetchQueueDepth": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetchqueuedepth"
+          },
+          "latestResourceAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latestresourceat"
+          },
+          "latestResourceProvider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latestresourceprovider"
+          },
+          "latestTelegramSyncAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latesttelegramsyncat"
+          },
           "notCheckableCount": {
             "anyOf": [
               {
@@ -8720,6 +8770,20 @@
               }
             ],
             "title": "Notcheckablecount"
+          },
+          "origins": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origins"
           },
           "permanentInvalidCount": {
             "anyOf": [
@@ -8742,6 +8806,56 @@
               }
             ],
             "title": "Resourcecount"
+          },
+          "restoredCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restoredcount"
+          },
+          "states": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "States"
+          },
+          "suspectedCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suspectedcount"
+          },
+          "transferTypeCounts": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transfertypecounts"
           },
           "uncheckedCount": {
             "anyOf": [
@@ -9693,6 +9807,8 @@
       "SiblingAdd": {
         "properties": {
           "tmdbId": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
             "title": "Tmdbid",
             "type": "integer"
           }
@@ -9994,6 +10110,7 @@
           "season": {
             "anyOf": [
               {
+                "maximum": 9.223372036854776e+18,
                 "minimum": 0.0,
                 "type": "integer"
               },
@@ -10005,6 +10122,7 @@
           },
           "startEpisode": {
             "default": 1,
+            "maximum": 9.223372036854776e+18,
             "minimum": 1.0,
             "title": "Startepisode",
             "type": "integer"
@@ -11182,6 +11300,7 @@
           "season": {
             "anyOf": [
               {
+                "maximum": 9.223372036854776e+18,
                 "minimum": 0.0,
                 "type": "integer"
               },
@@ -11194,6 +11313,7 @@
           "startEpisode": {
             "anyOf": [
               {
+                "maximum": 9.223372036854776e+18,
                 "minimum": 1.0,
                 "type": "integer"
               },
@@ -15316,6 +15436,25 @@
         "title": "VideoSizeCollectionRequest",
         "type": "object"
       },
+      "VideoSizeJobSummary": {
+        "additionalProperties": true,
+        "properties": {
+          "jobId": {
+            "title": "Jobid",
+            "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobId",
+          "state"
+        ],
+        "title": "VideoSizeJobSummary",
+        "type": "object"
+      },
       "VideoSizeMaintenanceRequest": {
         "properties": {
           "renewAll": {
@@ -15325,6 +15464,146 @@
           }
         },
         "title": "VideoSizeMaintenanceRequest",
+        "type": "object"
+      },
+      "VideoSizeMaintenanceSummary": {
+        "additionalProperties": true,
+        "properties": {
+          "autoPublish": {
+            "title": "Autopublish",
+            "type": "boolean"
+          },
+          "coverageCount": {
+            "title": "Coveragecount",
+            "type": "integer"
+          },
+          "earliestExpiresAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earliestexpiresat"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "lastError": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lasterror"
+          },
+          "lastJob": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VideoSizeJobSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nextCheckAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextcheckat"
+          },
+          "observedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observedat"
+          },
+          "pendingCount": {
+            "title": "Pendingcount",
+            "type": "integer"
+          },
+          "publication": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VideoSizePublicationSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "strmCount": {
+            "title": "Strmcount",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled",
+          "autoPublish",
+          "state",
+          "coverageCount",
+          "strmCount",
+          "pendingCount",
+          "observedAt",
+          "earliestExpiresAt",
+          "nextCheckAt",
+          "lastError",
+          "lastJob",
+          "publication"
+        ],
+        "title": "VideoSizeMaintenanceSummary",
+        "type": "object"
+      },
+      "VideoSizePublicationSummary": {
+        "additionalProperties": true,
+        "properties": {
+          "generation": {
+            "title": "Generation",
+            "type": "string"
+          },
+          "relayConfirmedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relayconfirmedat"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generation",
+          "state",
+          "relayConfirmedAt"
+        ],
+        "title": "VideoSizePublicationSummary",
         "type": "object"
       },
       "VideoSizeScheduleRequest": {
@@ -16324,7 +16603,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/VideoSizeMaintenanceSummary"
+                }
               }
             },
             "description": "Successful Response"
@@ -16369,7 +16650,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/VideoSizeMaintenanceSummary"
+                }
               }
             },
             "description": "Successful Response"
@@ -16416,7 +16699,9 @@
           "202": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/AsyncJobAccepted"
+                }
               }
             },
             "description": "Successful Response"
@@ -16787,6 +17072,8 @@
             "name": "tmdb_id",
             "required": true,
             "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
               "title": "Tmdb Id",
               "type": "integer"
             }
@@ -19418,6 +19705,8 @@
             "name": "source_tmdb_id",
             "required": true,
             "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
               "title": "Source Tmdb Id",
               "type": "integer"
             }
@@ -20086,6 +20375,8 @@
             "name": "sibling_tmdb_id",
             "required": true,
             "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
               "title": "Sibling Tmdb Id",
               "type": "integer"
             }
@@ -20145,6 +20436,8 @@
             "name": "sibling_tmdb_id",
             "required": true,
             "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
               "title": "Sibling Tmdb Id",
               "type": "integer"
             }

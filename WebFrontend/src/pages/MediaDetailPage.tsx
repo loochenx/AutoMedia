@@ -20,7 +20,7 @@ export function MediaDetailPage() {
   const back = <DetailBackLink to={returnUrl}>返回媒体库</DetailBackLink>;
   const detail = useQuery({
     queryKey: ["library-item", mediaId],
-    queryFn: () => api<LibraryDetail>(`/api/v1/library/${mediaId}`),
+    queryFn: () => api<LibraryDetail>(`/api/v1/library/${encodeURIComponent(mediaId)}`),
     enabled: Boolean(mediaId),
   });
 
@@ -80,7 +80,7 @@ export function MediaDetailPage() {
               className="primary"
               disabled={action.busy}
               onClick={() => void action.run(async () => {
-                const result = await post(`/api/v1/library/${mediaId}/subscribe`);
+                const result = await post(`/api/v1/library/${encodeURIComponent(mediaId)}/subscribe`);
                 await client.invalidateQueries({ queryKey: ["library"] });
                 await detail.refetch();
                 return result;
@@ -93,7 +93,7 @@ export function MediaDetailPage() {
             <button
               disabled={action.busy}
               onClick={() => void action.run(
-                () => post(`/api/v1/library/${mediaId}/scrape`),
+                () => post(`/api/v1/library/${encodeURIComponent(mediaId)}/scrape`),
                 "已开始重新刮削",
               )}
             >

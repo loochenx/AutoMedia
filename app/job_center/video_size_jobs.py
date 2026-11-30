@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import uuid
 
+from app.file_work import file_io
 from app.config import AppPaths
 from app.db import CloudDriveRepo
 from app.services.filesystem_catalog.binding import verify_binding
@@ -139,7 +140,7 @@ class VideoSizeJobs:
         report.update(root_id=root["id"], binding_version=root["binding_version"], job_id=job["id"],
                       account_context=frozen["credentials"], media_writes=0, cloud_writes=0,
                       activated=False)
-        save_report(job["id"], report)
+        await file_io(save_report, job["id"], report)
         matched, issues = len(report["entries"]), len(report["issues"])
         detail = f"已核验 {matched} 个视频大小，{issues} 项待核对；尚未修改云端大小"
         self.execution.jobs.progress(job["id"], "asset_publish", detail, matched, matched + issues)

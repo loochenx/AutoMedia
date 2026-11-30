@@ -40,7 +40,8 @@ from app.services.pan115 import (
     Pan115ShareReceiveRejectedError,
     Pan115ShareUncertainError,
 )
-from app.services.pan115_guard import Pan115PermanentError, safe_error_text
+import httpx
+from app.services.pan115_guard import Pan115CircuitOpenError, Pan115TransientError, Pan115PermanentError, safe_error_text
 from app.services.pansou import PansouSearchError
 from app.services.transfer_dependencies import TransferDependencies
 
@@ -527,20 +528,41 @@ class TransferStage:
             return
         if transfer["state"] == "pending":
             target_dir = str(transfer.get("target_dir") or "").strip()
-            # 提交前要用到的两次 115 请求（建目录、读基线）放在许可**之前**。
-            # 许可一旦消费，这条转存就只许核对、不许再自动提交；以前这两次请求
+            # 建目录、读取分享文件和目标目录基线都在取得提交许可前完成。
+            # 许可一旦消费，这条转存就只许核对、不许再自动提交；以前这些请求
             # 排在许可之后，于是一次读超时或者熔断就能把一条什么都没提交的任务
             # 送进「需人工核对」。只有即将拿到许可的所有者才做：等待别人提交的
             # 任务仍然一次 115 都不碰。从基线到真正提交之间没有别的 await，
             # 基线并不会因为提前而变旧。
             baseline: Optional[TempSnapshot] = None
+            cid = None
+            file_ids = transfer.get("selected_file_ids") or None
             if reservation_decision is None or reservation_decision.action == "authorize_submit":
                 if not require_candidate_evidence(self.store, self.store.get_task(task["id"]), candidate):
                     return
                 if not EpisodeEligibility(self.conn).allow(self.store.get_task(task["id"]), owned=True):
                     return
-                await client.ensure_dir_id(target_dir)
-                baseline = await self._snapshot_temp(client, target_dir)
+                try:
+                    cid = await client.ensure_dir_id(target_dir)
+                    if not file_ids and transfer_type_for_url(candidate["transfer_url"]) == "share":
+                        file_ids = await client.share_root_file_ids(candidate["transfer_url"])
+                    baseline = await self._snapshot_temp(client, target_dir)
+                except (Pan115CircuitOpenError, Pan115TransientError, httpx.TransportError) as exc:
+                    delay = max(30, getattr(exc, "retry_after", None) or 0)
+                    self.store.release(task["id"], utcnow() + timedelta(seconds=delay))
+                    return
+                except Pan115ShareInvalidError as exc:
+                    self.store.update_transfer(transfer["id"], state="failed", failure_code=exc.code)
+                    await self._retire_share_if_corroborated(candidate, exc.code, str(exc))
+                    schedule_invalid_share_retry(self.store, task, str(exc))
+                    return
+                except Pan115AccessCodeError as exc:
+                    self._fail_access_code(task, transfer, candidate, exc)
+                    return
+                except Pan115ShareUncertainError as exc:
+                    self.store.fail(task["id"], "transfer", "share_preflight_failed",
+                                    safe_error_text(exc), True, TaskState.PENDING_SEARCH)
+                    return
                 current = self.store.get_task(task["id"])
                 if current["state"] == TaskState.CANCELLED.value or current.get("delivery_hold_reason"):
                     return
@@ -634,23 +656,10 @@ class TransferStage:
                 result = await client.offload(
                     candidate["transfer_url"],
                     target_dir,
-                    file_ids=transfer.get("selected_file_ids") or None,
+                    target_cid=cid, file_ids=file_ids,
                 )
             except Pan115AccessCodeError as exc:
-                if candidate.get("origin_id"):
-                    self.resources.mark_origin_access_error(candidate["origin_id"], str(exc))
-                self.store.update_transfer(
-                    transfer["id"], state="failed", failure_code="access_code_invalid"
-                )
-                self.store.fail(
-                    task["id"],
-                    "transfer",
-                    "access_code_invalid",
-                    "该来源访问码无效，已禁用此来源"
-                    if candidate.get("origin_id") else "访问码无效，请核对后重试",
-                    True,
-                    TaskState.PENDING_SEARCH,
-                )
+                self._fail_access_code(task, transfer, candidate, exc)
                 return
             except Pan115ShareInvalidError as exc:
                 self.store.update_transfer(transfer["id"], state="failed", failure_code=exc.code)
@@ -913,6 +922,16 @@ class TransferStage:
             "分享链接已失效，等待检测缓存过期后重新搜索",
             {"selected_candidate_id": None, "forced_candidate_id": None},
             run_at,
+        )
+
+    def _fail_access_code(self, task, transfer, candidate, error: Pan115AccessCodeError) -> None:
+        if candidate.get("origin_id"):
+            self.resources.mark_origin_access_error(candidate["origin_id"], str(error))
+        self.store.update_transfer(transfer["id"], state="failed", failure_code="access_code_invalid")
+        self.store.fail(
+            task["id"], "transfer", "access_code_invalid",
+            "该来源访问码无效，已禁用此来源" if candidate.get("origin_id") else "访问码无效，请核对后重试",
+            True, TaskState.PENDING_SEARCH,
         )
 
     async def _retire_share_if_corroborated(

@@ -1,4 +1,15 @@
 export const stateLabels: Record<string, string> = {
+  moved: "已移动",
+  ready: "就绪",
+  invalid: "无效",
+  ok: "正常",
+  unverified: "未核验",
+  unknown_signature: "签名未知",
+  unsigned: "未签名",
+  foreign: "外部来源",
+  rate_limited: "请求受限",
+  unsupported: "不支持",
+  network_error: "网络异常",
   queued: "排队中",
   running: "执行中",
   waiting_user: "待处理",
@@ -277,6 +288,7 @@ export const assetScanLabels: Record<string, string> = {
   rejected: "未发布", abandoned: "扫描已中断", delivery: "交付登记",
 };
 export const assetObservationLabels: Record<string, string> = {
+  foreign: "外部来源", unsigned: "未签名", unknown_signature: "签名未知", unverified: "未核验",
   verified: "签名已验证", unidentified: "身份待核对", invalid: "文件无效",
   external: "外部链接", signature_unchecked: "签名未验证",
 };
@@ -370,17 +382,6 @@ export function dateTimeLabel(value?: string | null): string {
   if (!value) return "—";
   const date = new Date(value);
   return Number.isNaN(date.valueOf()) ? value : date.toLocaleString("zh-CN");
-}
-
-export function countdownLabel(value?: string | null): string {
-  if (!value) return "—";
-  const target = new Date(value).valueOf();
-  if (Number.isNaN(target)) return value;
-  const minutes = Math.round((target - Date.now()) / 60000);
-  if (minutes <= 0) return "即将执行";
-  if (minutes < 60) return `${minutes} 分钟后`;
-  if (minutes < 60 * 24) return `${Math.round(minutes / 60)} 小时后`;
-  return `${Math.round(minutes / (60 * 24))} 天后`;
 }
 
 const TMDB_HOST_LABELS: Record<string, string> = {

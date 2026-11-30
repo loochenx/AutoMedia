@@ -166,6 +166,7 @@ export function Dialog({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement | null>(null);
+  const pressedBackdrop = useRef(false);
   const { dirty, reset } = useFormDrafts(ref, presentation === "fullscreen");
   const [discard, setDiscard] = useState(false);
   const requestClose = () => {
@@ -201,7 +202,8 @@ export function Dialog({
       }}
       // A backdrop click lands on the dialog element itself; anything inside
       // reports one of the children as the target.
-      onClick={(event) => { if (event.target === ref.current) requestClose(); }}
+      onPointerDown={event => { pressedBackdrop.current = event.target === ref.current; }}
+      onClick={event => { if ((pressedBackdrop.current || event.detail === 0) && event.target === ref.current) requestClose(); }}
     >
       <header className="dialog-head">
         <h2>{title}</h2>

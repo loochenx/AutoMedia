@@ -454,3 +454,21 @@ def test_channel_policy_requires_capability_and_request_id_binds_channel(tmp_pat
         assert client.put(path, json=dict(payload, channel='stable'), headers=headers).status_code == 409
     message = UpdateRequest.model_validate_json((service.channel / 'requests/request.json').read_bytes())
     assert message.channel == 'beta' and set(message.services) == SUITE_UPDATE_SERVICES
+
+
+def test_compacted_receipt_still_blocks_late_submission(tmp_path):
+    import os
+    from uuid import uuid4
+
+    service, _ = bridge_at(tmp_path / "channel")
+    request_id = uuid4()
+    assert service.request_status(request_id).state == "not_received"
+    directory = service.channel / "requests" / ".receipts"
+    receipt = directory / f"{request_id}.json"
+    for path in (receipt, directory / ".lock"):
+        os.utime(path, (1, 1))
+    with pytest.raises(UpdateConflict):
+        service.submit("check", request_id=request_id)
+    assert not receipt.exists()
+    assert not (directory.parent / "request.json").exists()
+    assert service.request_status(request_id).state == "not_received"

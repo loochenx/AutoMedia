@@ -291,6 +291,14 @@ class Release:
     def recover(self):
         self.cleanup_probe()
         state = json.loads(self.state_path.read_text())
+        if state.get("stop_started") and not state.get("switch_started"):
+            if self.inspect(self.container)["Image"] != self.control["base_image"]:
+                raise RuntimeError("停机后生产镜像已变化，请核对现状")
+            self.compose("start", "automedia")
+            self.ready()
+            state.update(phase="verified", stop_started=False)
+            write_json(self.state_path, state)
+            return {"recovered": True, "image": self.control["base_image"], "data_rewound": False}
         if not state.get("switch_started"):
             if not state.get("backup_started") or state.get("verified"):
                 raise RuntimeError("本批尚未开始切换，无需恢复")
@@ -315,7 +323,7 @@ class Release:
         args = ["docker", "run", "-d", "--name", name, "--network", "none", "--read-only",
                 "--label", "automedia.release.batch=" + str(self.backup),
                 "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--env-file", str(self.root / ".env"), "-e", "AUTOMEDIA_DISABLE_WORKER=true",
-                "-e", "AUTOMEDIA_DATA_DIR=/data", "-e", "PYTHONPATH=/app", "-v", f"{data}:/data",
+                "-e", "AUTOMEDIA_COOKIE_SECURE=false", "-e", "AUTOMEDIA_DATA_DIR=/data", "-e", "PYTHONPATH=/app", "-v", f"{data}:/data",
                 "-v", f"{media}:/media:ro", "-v", f"{self.backup}:/release:ro",
                 "--entrypoint", "python", image, "/release/nas_offline_boot.py"]
         created = False
@@ -447,7 +455,7 @@ class Release:
         if self.inspect(self.container)["Image"] != self.control["base_image"]:
             raise RuntimeError("生产镜像已变化，需重新准备本批")
         self.require_idle()
-        state.update(phase="stopping", switch_started=True)
+        state.update(phase="stopping", stop_started=True)
         write_json(self.state_path, state)
         try:
             self.progress('cutover_backup', '准备切换')
@@ -459,7 +467,7 @@ class Release:
             if database_facts(cutover / "automedia.sqlite", columns)[1] != before:
                 raise RuntimeError("停机数据副本与正式数据不一致")
             write_json(self.backup / "cutover-facts.json", {"columns": columns, "facts": before})
-            state.update(phase="migrating")
+            state.update(phase="migrating", switch_started=True)
             write_json(self.state_path, state)
             self.progress('migration', '迁移当前数据')
             self.offline(self.control["candidate_image"], self.root / "data", MIGRATE)

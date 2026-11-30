@@ -154,9 +154,13 @@ def test_incoming_winner_resume_keeps_deleted_paths_and_original_decision():
     journal = None
     value = drive([])
 
-    async def listing(path, strict=True):
+    async def listing(path, strict=True, fresh=False):
         del strict
         if path == TARGET:
+            if moved:
+                assert fresh
+                name = "测试电影.2026.mkv"
+                return [CloudFile(source.id, name, f"{TARGET}/{name}", source.size, False, pickcode=source.pickcode)]
             return [] if old_deleted else [old]
         if path == "/incoming" and not moved:
             name = "测试电影.2026.mkv" if renamed else source.name
@@ -229,9 +233,13 @@ def test_same_name_loser_delete_crash_then_resume_takeover():
     journal = None
     value = drive([])
 
-    async def listing(path, strict=True):
+    async def listing(path, strict=True, fresh=False):
         del strict
         if path == TARGET:
+            if moved:
+                assert fresh
+                name = "测试电影.2026.mkv"
+                return [CloudFile(source.id, name, f"{TARGET}/{name}", source.size, False, pickcode=source.pickcode)]
             return [] if deleted else [old]
         if path == "/incoming" and not moved:
             return [source]
@@ -310,7 +318,7 @@ def test_same_name_loser_must_match_journal_before_delete():
     }
     value = drive([])
 
-    async def listing(path, strict=True):
+    async def listing(path, strict=True, fresh=False):
         del strict
         if path == TARGET:
             return [changed]
@@ -341,7 +349,7 @@ def test_incoming_resume_validates_winner_before_deleting_library_copy(source_st
     )
     value = drive([])
 
-    async def listing(path, strict=True):
+    async def listing(path, strict=True, fresh=False):
         del strict
         if path == TARGET:
             return [old]

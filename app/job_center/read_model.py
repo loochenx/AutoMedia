@@ -462,6 +462,7 @@ class JobReadModel:
             key=lambda item: (
                 STATE_ORDER.get(item["state"], 99),
                 -(self._timestamp(item.get("updatedAt"))),
+                item["id"],
             )
         )
         bounded = items[:bounded_limit]
