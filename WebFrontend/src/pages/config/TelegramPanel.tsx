@@ -102,7 +102,7 @@ function useTelegramAccount() {
   const account = useQuery({
     queryKey: ["telegram-account"],
     queryFn: ({ signal }) => api<TelegramAccountState>("/api/v1/telegram/account", { signal }),
-    refetchInterval: poll,
+    refetchInterval: query => query.state.status === "error" ? false : poll,
   });
   return { account, authorized: ["authorized", "completed"].includes(account.data?.status || "") };
 }
@@ -171,7 +171,7 @@ export function TelegramChannels() {
     queryKey: ["telegram-channels"],
     queryFn: ({ signal }) => api<TelegramChannelItem[]>("/api/v1/telegram/channels", { signal }),
     enabled: authorized,
-    refetchInterval: channelsPoll,
+    refetchInterval: query => query.state.status === "error" ? false : channelsPoll,
   });
   const recentIndex = useQuery({
     queryKey: ["telegram-recent-index"],

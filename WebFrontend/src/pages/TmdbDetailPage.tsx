@@ -42,7 +42,7 @@ export function TmdbDetailPage() {
   const back = <DetailBackLink to={backUrl}>{fromAdd ? "返回搜索结果" : "返回订阅"}</DetailBackLink>;
   const detail = useQuery({
     queryKey: ["discover-detail", kind, tmdbId],
-    queryFn: ({ signal }) => api<TmdbDiscoveryDetail>(`/api/v1/discovery/${kind}/${tmdbId}`, { signal }),
+    queryFn: ({ signal }) => api<TmdbDiscoveryDetail>(`/api/v1/discovery/${kind}/${encodeURIComponent(tmdbId)}`, { signal }),
     enabled: Boolean(tmdbId),
   });
 

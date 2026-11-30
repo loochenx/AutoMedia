@@ -5,10 +5,10 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { api, copyText, post, safeExternalUrl } from "../api";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, Tabs, useConfirm, SegmentedFilter } from "../components/UI";
 import { useActionFeedback } from "../hooks";
-import type { ResourceDetail, ResourceOrigin } from "../types";
+import type { ResourceDetail, ResourceMediaOption, ResourceOrigin } from "../types";
 import { dateTimeLabel, linkStateLabel, sourceLabel, validationResultLabels } from "../uiLabels";
 import { listUrl } from "./detailNav";
-import { type MediaOption, resourceDate, resourceKind, transferLabel } from "./resourceParts";
+import { resourceDate, resourceKind, transferLabel } from "./resourceParts";
 
 type DetailTab = "info" | "sources" | "classification" | "history";
 
@@ -36,7 +36,7 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
   });
   const mediaOptions = useQuery({
     queryKey: ["resource-media-options"],
-    queryFn: ({ signal }) => api<MediaOption[]>("/api/v1/resources/media-options", { signal }),
+    queryFn: ({ signal }) => api<ResourceMediaOption[]>("/api/v1/resources/media-options", { signal }),
   });
   const refresh = () => {
     void client.invalidateQueries({ queryKey: ["resources"] });
@@ -245,7 +245,7 @@ function ClassificationPanel(props: {
   busy: boolean;
   editing: boolean;
   setEditing: (value: boolean) => void;
-  mediaOptions: MediaOption[];
+  mediaOptions: ResourceMediaOption[];
   mediaId: string;
   setMediaId: (value: string) => void;
   season: string;

@@ -229,5 +229,4 @@
   .filter-bar .filter-search { flex: 1 1 100%; }
   .filter-bar > .segmented { flex: 1 1 100%; width: 100%; }
   .filter-bar > .more-filters { width: auto; }
-  .more-filters-panel { right: auto; left: 0; width: 100%; }
 }

@@ -123,7 +123,7 @@ export function VideoSizeMaintenance({ rootId }: { rootId: string }) {
         <button className="primary" disabled={action.busy} onClick={() => run(false)}>核验并更新大小</button>
         <button disabled={action.busy} onClick={() => run(true)}>重新核验全部大小</button>
       </div>
-      {summary.data.lastJob && <p><Link to={`/jobs/${summary.data.lastJob.jobId}`}>查看大小核验作业 · {stateLabel(summary.data.lastJob.state)}</Link></p>}
+      {summary.data.lastJob && <p><Link to={`/jobs/${encodeURIComponent(summary.data.lastJob.jobId)}`}>查看大小核验作业 · {stateLabel(summary.data.lastJob.state)}</Link></p>}
       {summary.data.publication && <p className="muted">发布状态：{publicationLabel(summary.data.publication.state)} · 大小保护加载确认：{timeLabel(summary.data.publication.relayConfirmedAt)}</p>}
       {summary.data.publication && <p className="muted break-all">发布代次：{summary.data.publication.generation}</p>}
       {summary.data.lastError && <p role="status">最近失败：{summary.data.lastError}</p>}

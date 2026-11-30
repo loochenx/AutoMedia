@@ -23,8 +23,8 @@ function Provenance({ items }: { items?: AssetProvenance[] }) {
   return <div className="muted">{items.map((item) => <p key={`${item.kind}:${item.recordId}`}>
     {item.kind === "subscription_delivery" ? "订阅交付凭据" : item.kind === "manual_import" ? "人工导入记录" : "本地扫描证据"}
     {item.observedAt ? ` · ${dateTimeLabel(item.observedAt)}` : ""}
-    {item.taskId ? <> · <Link to={`/jobs/media:${item.taskId}`}>查看交付任务</Link></>
-      : item.jobId ? <> · <Link to={`/jobs/job:${item.jobId}`}>查看导入作业</Link></>
+    {item.taskId ? <> · <Link to={`/jobs/media:${encodeURIComponent(item.taskId)}`}>查看交付任务</Link></>
+      : item.jobId ? <> · <Link to={`/jobs/job:${encodeURIComponent(item.jobId)}`}>查看导入作业</Link></>
       : <> · <code title={item.recordId}>{item.recordId.slice(0, 12)}</code></>}
   </p>)}</div>;
 }
@@ -109,7 +109,7 @@ export function AssetInventoryPage() {
         <h2>登记媒体目录</h2>
         <p className="break-all">{overview.data?.configuredPath}</p>
         <p className="muted">确认挂载并登记后开始首次扫描；周期刷新默认关闭。</p>
-        {registration ? <Link to={`/jobs/${registration.id}`}>查看登记作业 · {stateLabel(registration.state)}</Link>
+        {registration ? <Link to={`/jobs/${encodeURIComponent(registration.id)}`}>查看登记作业 · {stateLabel(registration.state)}</Link>
           : <button className="primary" disabled={action.busy} onClick={register}>确认并登记</button>}
       </section>}
       {root && <>
@@ -147,7 +147,7 @@ export function AssetInventoryPage() {
               const result = await api(`/api/v1/assets/roots/${encodeURIComponent(root.id)}/schedule`, { method: "PUT", body: JSON.stringify({ enabled: !root.schedule.enabled }) });
               await refresh(); return result;
             }, root.schedule.enabled ? "周期刷新已停用" : "周期刷新已启用")}>{root.schedule.enabled ? "停用周期刷新" : "启用每 15 分钟刷新"}</button>
-            {lastJob && <Link to={`/jobs/${lastJob.id}`}>查看扫描作业 · {stateLabel(lastJob.state)}</Link>}
+            {lastJob && <Link to={`/jobs/${encodeURIComponent(lastJob.id)}`}>查看扫描作业 · {stateLabel(lastJob.state)}</Link>}
           </div>
           {!!root.schedule.enabled && <p className="muted">每 15 分钟扫描 · 下次 {dateTimeLabel(root.schedule.nextScanAt)}</p>}
         </section>
