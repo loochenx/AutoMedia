@@ -1,7 +1,6 @@
 """Media task projection over explicit local facts; no orchestration dependency."""
 
 from __future__ import annotations
-import json
 import sqlite3
 from datetime import datetime
 from typing import Any, Dict, Optional
@@ -21,14 +20,6 @@ from .constants import (
 )
 
 _UNFETCHED = object()
-_DELIVERY_COLUMNS = (
-    "asset_delivered_at",
-    "state",
-    "updated_at",
-    "checked_at",
-    "result_json",
-    "last_error",
-)
 
 
 class MediaJobProjection:
@@ -46,7 +37,7 @@ class MediaJobProjection:
     def __init__(self, conn: sqlite3.Connection, tasks: PipelineStore):
         self.conn, self.tasks = conn, tasks
 
-    def delivery_rows(self, tasks: list[dict]) -> dict[tuple[str, str], dict]:
+    def _delivery_times(self, tasks: list[dict]) -> dict[tuple[str, str], str]:
         receipts = sorted(
             {
                 task["delivery_receipt_id"]
@@ -54,30 +45,25 @@ class MediaJobProjection:
                 if isinstance(task.get("delivery_receipt_id"), str) and task["delivery_receipt_id"]
             }
         )
-        result: dict[tuple[str, str], dict] = {}
+        result: dict[tuple[str, str], str] = {}
         for offset in range(0, len(receipts), 400):
             group = receipts[offset : offset + 400]
             rows = self.conn.execute(
-                f"""SELECT receipt.id AS receipt_id,receipt.task_id,
-                          receipt.committed_at AS asset_delivered_at,
-                          observation.state,observation.updated_at,
-                          observation.checked_at,observation.result_json,observation.last_error
-                     FROM asset_delivery_receipt receipt
-                LEFT JOIN presentation_observation observation ON observation.source_receipt_id=receipt.id
-                    WHERE receipt.id IN ({",".join("?" for _ in group)})""",
+                f"""SELECT id, task_id, committed_at FROM asset_delivery_receipt
+                    WHERE id IN ({",".join("?" for _ in group)})""",
                 group,
             )
             for row in rows:
-                result.setdefault(
-                    (row["receipt_id"], row["task_id"]),
-                    {key: row[key] for key in _DELIVERY_COLUMNS},
-                )
+                result[(row["id"], row["task_id"])] = row["committed_at"]
         return result
 
     def items(self, tasks: list[dict]) -> list[dict]:
-        facts = self.delivery_rows(tasks)
+        delivery_times = self._delivery_times(tasks)
         return [
-            self.item(task, delivery=facts.get((str(task.get("delivery_receipt_id") or ""), str(task["id"]))))
+            self.item(
+                task,
+                delivered_at=delivery_times.get((str(task.get("delivery_receipt_id") or ""), str(task["id"]))),
+            )
             for task in tasks
         ]
 
@@ -192,7 +178,7 @@ class MediaJobProjection:
         }
 
     def item(
-        self, task: Dict[str, Any], include_transfer: bool = False, *, delivery: object = _UNFETCHED
+        self, task: Dict[str, Any], include_transfer: bool = False, *, delivered_at: object = _UNFETCHED
     ) -> Dict[str, Any]:
         pipeline_state = task["state"]
         legacy_disabled = str(task.get("completion_policy") or "").startswith("legacy_")
@@ -284,33 +270,10 @@ class MediaJobProjection:
             "season": task.get("season"),
             "episode": task.get("episode"),
         }
-        presentation = None
-        presentation_reason = None
         receipt_id = task.get("delivery_receipt_id")
-        status_task = dict(task)
-        if isinstance(receipt_id, str) and receipt_id:
-            if delivery is _UNFETCHED:
-                delivery = self.delivery_rows([task]).get((receipt_id, task["id"]))
-            if isinstance(delivery, dict):
-                value = dict(delivery)
-                status_task["asset_delivered_at"] = value.pop("asset_delivered_at")
-                presentation = value if value.get("state") else None
-                try:
-                    parsed = json.loads(value.get("result_json") or "{}")
-                except (TypeError, ValueError):
-                    parsed = {}
-                presentation_reason = (
-                    parsed.get("reason") if isinstance(parsed, dict) else None
-                ) or value.get("last_error")
-        result.update(
-            task_status_fields(
-                status_task,
-                presentation=presentation,
-                presentation_reason=(
-                    presentation_reason if isinstance(presentation_reason, str) else None
-                ),
-            )
-        )
+        if delivered_at is _UNFETCHED and isinstance(receipt_id, str) and receipt_id:
+            delivered_at = self._delivery_times([task]).get((receipt_id, task["id"]))
+        result.update(task_status_fields({**task, "asset_delivered_at": delivered_at}))
         if delivery_held:
             # Existing failure rendering is intentionally reused by the list,
             # detail and notification cards.  The hold reason is not a failed

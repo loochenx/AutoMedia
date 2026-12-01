@@ -1,6 +1,5 @@
 from pathlib import PurePosixPath
 from typing import Any, Dict, Optional, Tuple
-import uuid
 
 from app.config import (
     JOB_RETENTION_CHOICES,
@@ -13,8 +12,6 @@ from app.config import (
 )
 from app.services.strm import is_loopback_base_url
 from app.services.tmdb import TMDBClient
-from app.services.drivemby import DrivembyClient, DrivembyError
-from app.services.drivemby_observation_config import prepare_observation_config
 from app.application.pipeline_delivery_context import prepare_delivery_config
 from app.application.inventory_policy import prepare_inventory_policy
 
@@ -49,21 +46,7 @@ class SettingsApplicationService:
     async def update(
         self, values: Dict[str, Any]
     ) -> Tuple[AppConfig, Optional[str]]:
-        connection = None
-        password = str(values.get("drivembyConnectionPassword") or "").strip()
-        if password:
-            username = str(values.get("drivembyUsername") or CredentialStore.get("drivemby.username") or "").strip()
-            try:
-                async with DrivembyClient() as client:
-                    await client.authenticate(username, password)
-                    connection = {"drivemby.access_token": client.token, "drivemby.user_id": client.user_id,
-                                  "drivemby.username": username, "drivemby.connection_revision": uuid.uuid4().hex}
-            except DrivembyError as exc:
-                raise ValueError("Drivemby 连接失败：" + exc.code) from None
-            finally:
-                password = ""
-
-        target, _, _ = self._prepare(values, connection)
+        target, _ = self._prepare(values)
         warning = None
         new_tmdb = str(values.get("tmdbAPIKey") or "").strip()
         tmdb_proxy = target.httpProxy if target.tmdbUseProxy else None
@@ -73,16 +56,12 @@ class SettingsApplicationService:
         # Network validation may yield to another settings or credential writer.
         # Rebase this PATCH on the latest state; no await separates this final
         # merge, validation, atomic publication and runtime reload.
-        target, secrets, observation_identity = self._prepare(values, connection)
+        target, secrets = self._prepare(values)
         save_config_and_secrets(target, secrets)
         self.runtime.reload_config()
-        if observation_identity != (target.drivembyObservation, {k: v for k, v in secrets.items() if k.startswith("drivemby.")}):
-            self.runtime.api_jobs.presentation.configuration_changed()
         return target, warning
 
-    def _prepare(
-        self, values: Dict[str, Any], connection: Optional[Dict[str, str]],
-    ) -> Tuple[AppConfig, Dict[str, str], tuple]:
+    def _prepare(self, values: Dict[str, Any]) -> Tuple[AppConfig, Dict[str, str]]:
         current = self.runtime.config
         config_values = current.to_dict()
         delivery = prepare_delivery_config(values.get("assetDelivery", getattr(current, "assetDelivery", None)))
@@ -97,17 +76,7 @@ class SettingsApplicationService:
         inventory = prepare_inventory_policy(getattr(self.runtime, "db_conn", None),
             values.get("inventory", current.inventory), config_values["localMediaRoot"])
 
-        observation = prepare_observation_config(values.get("drivembyObservation", current.drivembyObservation), config_values["localMediaRoot"])
         secrets = CredentialStore.load()
-        observation_identity = (current.drivembyObservation, {k: v for k, v in secrets.items() if k.startswith("drivemby.")})
-        if connection:
-            secrets.update(connection)
-        if values.get("clearDrivembyConnection"):
-            for key in list(secrets):
-                if key.startswith("drivemby."):
-                    secrets.pop(key)
-        if (observation or {}).get("enabled") and not (secrets.get("drivemby.access_token") and secrets.get("drivemby.user_id")):
-            raise ValueError("启用 Drivemby 观察前必须配置有效连接；清除连接时请同时关闭观察")
         self._merge_secret(
             secrets,
             "tmdb.api_key",
@@ -167,12 +136,11 @@ class SettingsApplicationService:
             cloudPathPickerResetVersion=config_values.get(
                 "cloudPathPickerResetVersion", 1
             ),
-            drivembyObservation=observation,
             assetDelivery=delivery,
             inventory=inventory,
         )
 
-        return target, secrets, observation_identity
+        return target, secrets
 
     @staticmethod
     def _merge_secret(

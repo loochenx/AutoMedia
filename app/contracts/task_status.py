@@ -95,18 +95,8 @@ def _delivery_hold_reason(value: Any) -> tuple[str | None, str | None]:
     return value, "交付状态待核对"
 
 
-def task_status_fields(
-    task: Mapping[str, Any],
-    *,
-    presentation: Mapping[str, Any] | None = None,
-    presentation_reason: str | None = None,
-) -> dict[str, Any]:
-    """Render business status without relabelling legacy or unknown work.
-
-    ``presentation=None`` is distinct from a known negative observation.  New
-    asset-delivery tasks therefore expose ``unknown`` until the independent
-    observer has a durable row; legacy tasks keep their historical semantics.
-    """
+def task_status_fields(task: Mapping[str, Any]) -> dict[str, Any]:
+    """Render local delivery status and historical completion policies."""
 
     state = str(task.get("state") or "")
     policy = str(task.get("completion_policy") or "legacy_emby")
@@ -128,22 +118,6 @@ def task_status_fields(
             )
     elif not policy.startswith("legacy_") and state in {"completed", "adopted"}:
         state_label = "策略待核对"
-
-    if presentation is None:
-        presentation_status = None if policy.startswith("legacy_") else "unknown"
-        presentation_updated_at = None
-        presentation_observed_at = None
-    else:
-        raw_status = presentation.get("state")
-        presentation_status = (
-            raw_status if isinstance(raw_status, str) and raw_status else "unknown"
-        )
-        raw_updated = presentation.get("updated_at")
-        presentation_updated_at = raw_updated if isinstance(raw_updated, str) else None
-        raw_checked = presentation.get("checked_at")
-        presentation_observed_at = (
-            raw_checked if isinstance(raw_checked, str) else presentation_updated_at
-        )
 
     delivered_at = task.get("asset_delivered_at")
     if not isinstance(delivered_at, str):
@@ -172,10 +146,6 @@ def task_status_fields(
         "businessStage": task.get("business_stage"),
         "assetDeliveryStatus": delivery,
         "assetDeliveredAt": delivered_at,
-        "presentationStatus": presentation_status,
-        "presentationUpdatedAt": presentation_updated_at,
-        "presentationObservedAt": presentation_observed_at,
-        "presentationReason": presentation_reason,
         "deliveryHeld": delivery_held,
         "deliveryHoldCode": hold_code if delivery_held else None,
         "deliveryHoldReason": hold_reason,

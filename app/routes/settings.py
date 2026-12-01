@@ -49,10 +49,6 @@ class SettingsSave(BaseModel):
     taskEventRetentionDays: Optional[int] = None
     logBufferSize: Optional[int] = None
     assetDelivery: Optional[Dict[str, Any]] = None
-    drivembyObservation: Optional[Dict[str, Any]] = None
-    drivembyUsername: Optional[str] = None
-    drivembyConnectionPassword: Optional[str] = None
-    clearDrivembyConnection: bool = False
 
 
 class TMDBTest(BaseModel):
@@ -79,7 +75,6 @@ def create_router(services: Any) -> APIRouter:
     async def settings():
         return {
             "assetDelivery": services.config.assetDelivery,
-            "drivembyObservation": services.config.drivembyObservation,
             "inventory": services.config.inventory,
             "tmdbAPIKeyConfigured": bool(CredentialStore.get("tmdb.api_key")),
             "redirectBaseURL": services.config.redirectBaseURL,
@@ -116,8 +111,6 @@ def create_router(services: Any) -> APIRouter:
             "jobRetentionDays": services.config.jobRetentionDays,
             "taskEventRetentionDays": services.config.taskEventRetentionDays,
             "logBufferSize": services.config.logBufferSize,
-            "drivembyConnectionConfigured": bool(CredentialStore.get("drivemby.access_token")
-                                                  and CredentialStore.get("drivemby.user_id")),
         }
 
 

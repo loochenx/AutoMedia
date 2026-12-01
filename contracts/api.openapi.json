@@ -3459,50 +3459,6 @@
               }
             ]
           },
-          "presentationObservedAt": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Presentationobservedat"
-          },
-          "presentationReason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Presentationreason"
-          },
-          "presentationStatus": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Presentationstatus"
-          },
-          "presentationUpdatedAt": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Presentationupdatedat"
-          },
           "progress": {
             "anyOf": [
               {
@@ -4391,50 +4347,6 @@
                 "type": "null"
               }
             ]
-          },
-          "presentationObservedAt": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Presentationobservedat"
-          },
-          "presentationReason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Presentationreason"
-          },
-          "presentationStatus": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Presentationstatus"
-          },
-          "presentationUpdatedAt": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Presentationupdatedat"
           },
           "progress": {
             "anyOf": [
@@ -9243,29 +9155,6 @@
             ],
             "title": "Assetdelivery"
           },
-          "drivembyConnectionConfigured": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Drivembyconnectionconfigured"
-          },
-          "drivembyObservation": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Drivembyobservation"
-          },
           "enableTgIntake": {
             "title": "Enabletgintake",
             "type": "boolean"
@@ -9461,11 +9350,6 @@
             ],
             "title": "Assetdelivery"
           },
-          "clearDrivembyConnection": {
-            "default": false,
-            "title": "Cleardrivembyconnection",
-            "type": "boolean"
-          },
           "clearPansouToken": {
             "default": false,
             "title": "Clearpansoutoken",
@@ -9485,40 +9369,6 @@
             "default": false,
             "title": "Cleartgbottoken",
             "type": "boolean"
-          },
-          "drivembyConnectionPassword": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Drivembyconnectionpassword"
-          },
-          "drivembyObservation": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Drivembyobservation"
-          },
-          "drivembyUsername": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Drivembyusername"
           },
           "enableTgIntake": {
             "anyOf": [
@@ -12385,50 +12235,6 @@
               }
             ],
             "title": "Nextrunat"
-          },
-          "presentationObservedAt": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Presentationobservedat"
-          },
-          "presentationReason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Presentationreason"
-          },
-          "presentationStatus": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Presentationstatus"
-          },
-          "presentationUpdatedAt": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Presentationupdatedat"
           },
           "retryable": {
             "title": "Retryable",
@@ -15651,7 +15457,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "4.0.38"
+    "version": "4.0.39"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -15671,80 +15477,6 @@
           }
         },
         "summary": "Overview"
-      }
-    },
-    "/api/v1/assets/presentation-observations/{observation_id}": {
-      "get": {
-        "operationId": "presentation_observation_api_v1_assets_presentation_observations__observation_id__get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "observation_id",
-            "required": true,
-            "schema": {
-              "title": "Observation Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Presentation Observation"
-      }
-    },
-    "/api/v1/assets/presentation-observations/{observation_id}/retry": {
-      "post": {
-        "operationId": "retry_presentation_observation_api_v1_assets_presentation_observations__observation_id__retry_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "observation_id",
-            "required": true,
-            "schema": {
-              "title": "Observation Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Retry Presentation Observation"
       }
     },
     "/api/v1/assets/register": {

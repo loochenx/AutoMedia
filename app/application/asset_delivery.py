@@ -1,4 +1,4 @@
-"""Recoverable STRM delivery without provider or presentation side effects.
+"""Recoverable local STRM delivery.
 
 The public steps deliberately expose the filesystem/database boundary:
 
@@ -857,13 +857,6 @@ class AssetDelivery:
                     state,created_at,updated_at) VALUES (?,?,?,?,?,?,'pending',?,?)""",
                 (size_intent_id, intent.root_id, version_id, source_receipt,
                  intent.relative_path, intent.expected_sha256, stamp, stamp),
-            )
-            observation_id = str(uuid5(NAMESPACE_URL, f"mediaauto:presentation:{version_id}"))
-            self.conn.execute(
-                """INSERT OR IGNORE INTO presentation_observation
-                   (id,root_id,asset_version_id,source_receipt_id,state,created_at,updated_at)
-                   VALUES (?,?,?,?,'pending',?,?)""",
-                (observation_id, intent.root_id, version_id, source_receipt, stamp, stamp),
             )
             self.conn.execute(
                 """UPDATE artifact_write_intent SET state='committed',committed_change_seq=?,

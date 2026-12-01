@@ -26,10 +26,6 @@ def test_legacy_task_keeps_original_completion_semantics():
         "businessStage": None,
         "assetDeliveryStatus": "not_applicable",
         "assetDeliveredAt": None,
-        "presentationStatus": None,
-        "presentationUpdatedAt": None,
-        "presentationObservedAt": None,
-        "presentationReason": None,
         "deliveryHeld": False,
         "deliveryHoldCode": None,
         "deliveryHoldReason": None,
@@ -37,7 +33,7 @@ def test_legacy_task_keeps_original_completion_semantics():
     }
 
 
-def test_asset_delivery_is_labelled_without_claiming_presentation():
+def test_verified_asset_delivery_exposes_the_receipt_time():
     fields = task_status_fields(
         {
             "state": "completed",
@@ -49,38 +45,16 @@ def test_asset_delivery_is_labelled_without_claiming_presentation():
     )
 
     assert fields["stateLabel"] == "已交付"
-    assert fields["presentationStatus"] == "unknown"
     assert fields["assetDeliveredAt"] == "2026-10-17T10:00:00+00:00"
-
-
-def test_indexed_observation_exposes_time_and_reason():
-    fields = task_status_fields(
-        {
-            "state": "completed",
-            "completion_policy": "asset_delivery_v1",
-            "asset_delivery_status": "delivered",
-        },
-        presentation={
-            "state": "indexed",
-            "updated_at": "2026-10-17T11:00:00+00:00",
-        },
-        presentation_reason="file_evidence_matches",
-    )
-
-    assert fields["presentationStatus"] == "indexed"
-    assert fields["presentationObservedAt"] == "2026-10-17T11:00:00+00:00"
-    assert fields["presentationReason"] == "file_evidence_matches"
 
 
 def test_unknown_state_is_not_downgraded_to_a_success_label():
     fields = task_status_fields(
-        {"state": "future_state", "completion_policy": "future_policy"},
-        presentation={"state": "future_observation", "updated_at": None},
+        {"state": "future_state", "completion_policy": "future_policy"}
     )
 
     assert fields["stateLabel"] == "future_state"
     assert fields["assetDeliveryStatus"] == "unknown"
-    assert fields["presentationStatus"] == "future_observation"
 
 
 def test_contradictory_delivery_and_unknown_completion_policy_are_visible():

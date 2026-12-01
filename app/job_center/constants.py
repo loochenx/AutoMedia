@@ -38,7 +38,7 @@ LANE_KINDS = {
     "sync": {
         "telegram_sync", "telegram_recent_index",
         "telegram_access_code_backfill", "telegram_access_code_reconcile",
-        "telegram_index_clear", "presentation_observe",
+        "telegram_index_clear",
     },
 }
 # Telegram can occasionally wait indefinitely while Telethon reconnects.  A

@@ -89,16 +89,16 @@ describe("任务中心分段", () => {
     expect(screen.queryByText("任务信息")).toBeNull();
   });
 
-  it("交付状态只显示一次，播放端状态独立保留", async () => {
+  it("已交付任务只显示一次交付状态", async () => {
     mount({ functions: { delivery: { succeeded: 1 } } }, [{
       id: "delivered-1", title: "已交付测试", kind: "media_pipeline", module: "media",
       state: "completed", source: "subscription", stage: "completed",
       completionPolicy: "asset_delivery_v1", assetDeliveryStatus: "delivered",
-      presentationStatus: "pending", canRetry: false, canCancel: false,
+      canRetry: false, canCancel: false,
     }], "/jobs?state=done");
 
     expect(await screen.findAllByText("已交付")).toHaveLength(1);
-    expect(screen.getByText(/播放端待识别/)).toBeInTheDocument();
+    expect(screen.queryByText(/播放端/)).toBeNull();
   });
 
   it("浏览器拒绝本地存储时仍可打开页面和切换分段", async () => {

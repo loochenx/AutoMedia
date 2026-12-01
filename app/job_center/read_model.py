@@ -719,7 +719,7 @@ class JobReadModel:
             "nextRunAt": row.get("next_run_at"),
             **({"subscriptionId": row["target_id"]} if row["kind"] == "subscription_reconcile"
                and row.get("target_type") == "subscription" and row.get("target_id") not in {None, "all"} else {}),
-            "canRetry": row["state"] == "failed" and not (row["kind"] == "emby_sync"),
+            "canRetry": row["state"] == "failed" and row["kind"] not in {"emby_sync", "presentation_observe"},
             "canCancel": row["state"] in ACTIVE_STATES,
             "cancelRequested": bool(row.get("cancel_requested")),
             "error": (

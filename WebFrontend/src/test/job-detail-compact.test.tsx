@@ -44,16 +44,16 @@ describe("任务详情", () => {
     expect(steps.every((step) => step.className === "done")).toBe(true);
   });
 
-  it("新交付策略把完成与播放端观察分开，历史记录保留原有语义", async () => {
+  it("显示本地交付时间，历史任务保留原有入库语义", async () => {
     const { container } = mountDetail({
       id: "job-delivery", kind: "media_pipeline", module: "media", title: "交付测试",
       state: "completed", completionPolicy: "asset_delivery_v1", pipelineState: "completed",
       assetDeliveryStatus: "delivered", assetDeliveredAt: "2026-10-17T08:00:00Z",
-      presentationStatus: "pending", presentationReason: "等待播放端索引", events: [],
+      events: [],
     });
     expect((await screen.findAllByText("已交付")).length).toBeGreaterThan(0);
-    expect(screen.getByText("待识别")).toBeInTheDocument();
-    expect(screen.getByText("等待播放端索引")).toBeInTheDocument();
+    expect(screen.getByText("交付时间")).toBeInTheDocument();
+    expect(screen.queryByText("播放端")).toBeNull();
     expect([...container.querySelectorAll(".stepper li")].at(-1)?.textContent).toBe("交付");
     expect(screen.queryByText("已入库")).toBeNull();
 
@@ -76,10 +76,9 @@ describe("任务详情", () => {
     const { container } = mountDetail({
       id: "job-delivery-pending", kind: "media_pipeline", module: "media", title: "待核对交付",
       state: "completed", completionPolicy: "asset_delivery_v1", pipelineState: "completed",
-      assetDeliveryStatus: "pending", presentationStatus: "indexed", events: [],
+      assetDeliveryStatus: "pending", events: [],
     });
     expect((await screen.findAllByText("交付待核对")).length).toBeGreaterThan(0);
-    expect(screen.getByText("已识别")).toBeInTheDocument();
     expect(screen.queryByText("已交付")).toBeNull();
     expect([...container.querySelectorAll(".stepper li")].at(-1)?.textContent).toBe("交付待核对");
     expect([...container.querySelectorAll(".stepper li")].at(-1)?.className).toBe("current");

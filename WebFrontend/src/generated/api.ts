@@ -21,40 +21,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/assets/presentation-observations/{observation_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Presentation Observation */
-        get: operations["presentation_observation_api_v1_assets_presentation_observations__observation_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/assets/presentation-observations/{observation_id}/retry": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Retry Presentation Observation */
-        post: operations["retry_presentation_observation_api_v1_assets_presentation_observations__observation_id__retry_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/assets/register": {
         parameters: {
             query?: never;
@@ -3548,14 +3514,6 @@ export interface components {
             /** Nextrunat */
             nextRunAt?: string | null;
             pipelineState?: components["schemas"]["TaskState"] | null;
-            /** Presentationobservedat */
-            presentationObservedAt?: string | null;
-            /** Presentationreason */
-            presentationReason?: string | null;
-            /** Presentationstatus */
-            presentationStatus?: string | null;
-            /** Presentationupdatedat */
-            presentationUpdatedAt?: string | null;
             progress?: components["schemas"]["JobProgress"] | null;
             /** Providercode */
             providerCode?: string | null;
@@ -3784,14 +3742,6 @@ export interface components {
             /** Nextrunat */
             nextRunAt?: string | null;
             pipelineState?: components["schemas"]["TaskState"] | null;
-            /** Presentationobservedat */
-            presentationObservedAt?: string | null;
-            /** Presentationreason */
-            presentationReason?: string | null;
-            /** Presentationstatus */
-            presentationStatus?: string | null;
-            /** Presentationupdatedat */
-            presentationUpdatedAt?: string | null;
             progress?: components["schemas"]["JobProgress"] | null;
             /** Providercode */
             providerCode?: string | null;
@@ -5180,12 +5130,6 @@ export interface components {
             assetDelivery?: {
                 [key: string]: unknown;
             } | null;
-            /** Drivembyconnectionconfigured */
-            drivembyConnectionConfigured?: boolean | null;
-            /** Drivembyobservation */
-            drivembyObservation?: {
-                [key: string]: unknown;
-            } | null;
             /** Enabletgintake */
             enableTgIntake: boolean;
             /** Enabletgnotify */
@@ -5245,11 +5189,6 @@ export interface components {
                 [key: string]: unknown;
             } | null;
             /**
-             * Cleardrivembyconnection
-             * @default false
-             */
-            clearDrivembyConnection?: boolean;
-            /**
              * Clearpansoutoken
              * @default false
              */
@@ -5269,14 +5208,6 @@ export interface components {
              * @default false
              */
             clearTgBotToken?: boolean;
-            /** Drivembyconnectionpassword */
-            drivembyConnectionPassword?: string | null;
-            /** Drivembyobservation */
-            drivembyObservation?: {
-                [key: string]: unknown;
-            } | null;
-            /** Drivembyusername */
-            drivembyUsername?: string | null;
             /** Enabletgintake */
             enableTgIntake?: boolean | null;
             /** Enabletgnotify */
@@ -6033,14 +5964,6 @@ export interface components {
             mediaKind: "movie" | "tv";
             /** Nextrunat */
             nextRunAt?: string | null;
-            /** Presentationobservedat */
-            presentationObservedAt?: string | null;
-            /** Presentationreason */
-            presentationReason?: string | null;
-            /** Presentationstatus */
-            presentationStatus?: string | null;
-            /** Presentationupdatedat */
-            presentationUpdatedAt?: string | null;
             /** Retryable */
             retryable: boolean;
             /** Season */
@@ -6973,68 +6896,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InventoryOverview"];
-                };
-            };
-        };
-    };
-    presentation_observation_api_v1_assets_presentation_observations__observation_id__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                observation_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    retry_presentation_observation_api_v1_assets_presentation_observations__observation_id__retry_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                observation_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

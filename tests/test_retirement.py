@@ -5,7 +5,10 @@ import sqlite3
 import pytest
 
 from app.db import Database
+from app.job_center.read_model import JobReadModel
+from app.job_center.store import JobStore
 from app.migrations import discover
+from app.migrations.v104_retire_presentation_observation import VERSION as PRESENTATION_RETIREMENT
 from app.migrations.v86_retire_remote_inventory import RETIRED_TABLES, VERSION, apply
 from app.config import AppConfig, AppPaths
 from app.application.pipeline_delivery_context import DeliveryContextError
@@ -65,14 +68,61 @@ def test_upgrade_rejects_unfinished_historical_work_without_deleting_inventory(m
 def test_retired_settings_are_removed_from_disk_without_losing_current_configuration(tmp_path, monkeypatch):
     path = tmp_path/'config.json'
     monkeypatch.setattr(AppPaths,'CONFIG',path)
-    values = {**AppConfig(tempDir='/incoming',targetDir='/Media').to_dict(),
-              'embyEnabled':True,'embyBaseURL':'http://old.invalid','drivembyPilot':{'enabled':True},'scrapeMode':'emby'}
-    path.write_text(json.dumps(values))
+    retired = {'embyEnabled':True,'embyBaseURL':'http://old.invalid','drivembyPilot':{'enabled':True},
+               'drivembyObservation':{'enabled':True},'scrapeMode':'emby'}
+    path.write_text(json.dumps({**AppConfig(tempDir='/incoming',targetDir='/Media').to_dict(), **retired}))
     config = AppConfig.load()
     saved = json.loads(path.read_text())
     assert config.tempDir == '/incoming' and config.targetDir == '/Media'
-    assert not {'embyEnabled','embyBaseURL','drivembyPilot','scrapeMode'}.intersection(saved)
+    assert not retired.keys() & saved.keys()
     assert config.inventory == {'source':'filesystem'}
+
+
+def test_upgrade_cancels_outstanding_presentation_jobs_and_keeps_history():
+    with sqlite3.connect(':memory:') as conn:
+        conn.row_factory = sqlite3.Row
+        Database.run_migrations(conn)
+        store = JobStore(conn)
+        states = ('queued', 'running', 'waiting_user', 'waiting_resource', 'waiting_retry')
+        active = {
+            state: store.enqueue(module='sync', kind='presentation_observe', title='旧版展示识别',
+                                 source='test', target_id=state)['job']['id']
+            for state in states
+        }
+        failed = store.enqueue(module='sync', kind='presentation_observe', title='旧版失败记录',
+                               source='test')['job']['id']
+        unrelated = store.enqueue(module='system', kind='strm_video_sizes', title='在途大小维护',
+                                  source='test')['job']
+        stamp = '2026-12-01T00:00:00Z'
+        for state, job_id in active.items():
+            conn.execute(
+                """UPDATE job_run SET state=?, next_run_at=?, lease_until=?, progress_current=1,
+                   progress_total=4, failure_code='http_429' WHERE id=?""",
+                (state, stamp, stamp, job_id),
+            )
+        conn.execute("UPDATE job_run SET state='failed', failure_code='http_429' WHERE id=?", (failed,))
+        failed_before = store.get(failed)
+        conn.execute('DELETE FROM schema_migration WHERE version=?', (PRESENTATION_RETIREMENT,))
+        conn.commit()
+
+        Database.run_migrations(conn)
+        Database.run_migrations(conn)
+
+        for state, job_id in active.items():
+            job = store.get(job_id)
+            assert job['state'] == 'cancelled' and job['completed_at']
+            assert job['next_run_at'] is job['lease_until'] is job['failure_code'] is None
+            assert (job['progress_current'], job['progress_total']) == (1, 4)
+            assert conn.execute('SELECT COUNT(*) FROM job_event WHERE job_id=?', (job_id,)).fetchone()[0] == 2
+            event = conn.execute(
+                "SELECT from_state, to_state, detail FROM job_event WHERE job_id=? AND to_state='cancelled'", (job_id,),
+            ).fetchone()
+            assert tuple(event) == (state, 'cancelled', '展示识别功能已停用')
+        assert store.get(failed) == failed_before
+        assert JobReadModel(conn, store).detail(f'job:{failed}')['canRetry'] is False
+        assert store.get(unrelated['id']) == unrelated
+        assert not conn.execute('PRAGMA foreign_key_check').fetchall()
+    conn.close()
 
 
 def test_unconfigured_install_never_creates_an_unfrozen_or_legacy_task(tmp_path):
@@ -88,14 +138,20 @@ def test_removed_endpoints_are_api_errors_and_old_switches_cannot_be_reenabled(m
     from test_api_auth import authenticated_client
     client, csrf = authenticated_client(monkeypatch)
     try:
-        for route in ['/api/v1/servers','/api/v1/library-mappings','/api/v1/settings/drivemby/tasks','/api/v1/library/poster/server/item']:
+        observation = '/api/v1/assets/presentation-observations/old'
+        for route in ['/api/v1/servers','/api/v1/library-mappings','/api/v1/settings/drivemby/tasks',
+                      '/api/v1/library/poster/server/item', observation]:
             response = client.get(route)
             assert response.status_code == 404
             assert response.headers['content-type'].startswith('application/json')
-        for values in [{'embyEnabled':True},{'drivembyPilot':{'enabled':True}}]:
+        assert client.post(observation + '/retry', headers={'X-CSRF-Token':csrf}).status_code == 404
+        for values in [{'embyEnabled':True},{'drivembyPilot':{'enabled':True}},
+                       {'drivembyObservation':{'enabled':True}}, {'drivembyUsername':'old'},
+                       {'drivembyConnectionPassword':'old'}, {'clearDrivembyConnection':True}]:
             assert client.patch('/api/v1/settings',json=values,headers={'X-CSRF-Token':csrf}).status_code == 422
         settings=client.get('/api/v1/settings').json()
-        assert not {'embyEnabled','embyBaseURL','drivembyPilot','scrapeMode'}.intersection(settings)
+        assert not {'embyEnabled','embyBaseURL','drivembyPilot','drivembyObservation',
+                    'drivembyConnectionConfigured','scrapeMode'}.intersection(settings)
         assert not any(item['id']=='emby.sync' for item in client.get('/api/v1/operations').json()['items'])
     finally:
         client.__exit__(None,None,None)

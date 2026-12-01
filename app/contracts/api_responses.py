@@ -42,10 +42,6 @@ class TaskStatus(TransportModel):
     assetDeliveryStatus: str | None = None
     assetDeliveredAt: str | None = None
     assetDeliveryReason: str | None = None
-    presentationStatus: str | None = None
-    presentationObservedAt: str | None = None
-    presentationUpdatedAt: str | None = None
-    presentationReason: str | None = None
     deliveryHeld: bool = False
     deliveryHoldCode: str | None = None
     deliveryHoldReason: str | None = None

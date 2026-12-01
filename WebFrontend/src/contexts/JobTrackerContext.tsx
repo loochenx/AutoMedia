@@ -24,7 +24,7 @@ function completionKeys(jobs: JobSummary[]) {
   const keys = new Set(["jobs", "job", "job-summary", "dashboard", "notifications"]);
   for (const job of jobs) {
     if (job.kind === "subscription_reconcile" && job.subscriptionId) continue;
-    if (job.module === "media" || job.module === "system" || job.kind === "presentation_observe") {
+    if (job.module === "media" || job.module === "system") {
       ["library", "library-item", "library-options", "subscriptions", "subscription", "asset-inventory", "operations", "candidates", "transfer-files"].forEach(key => keys.add(key));
     }
     if (job.module === "resources" || job.module === "sync" || job.function === "search") {

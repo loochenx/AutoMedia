@@ -331,7 +331,7 @@ def test_http_job_commands_temp_import_and_projection_use_each_request_connectio
         source="test", target_type="presentation_observation", target_id="missing-observation",
         metadata={"observationId": "missing-observation"},
     )["job"]
-    runtime.jobs.store.request_cancel(failed["id"])
+    runtime.jobs.store.finish(failed["id"], "failed", "旧版展示识别失败", failure_code="http_429")
     owner_sql = []
     owners = [runtime.api_fallback_conn, runtime.pipeline_conn, runtime.job_conn,
               runtime.scheduler_conn, runtime.telegram_conn, runtime.bot_conn]
@@ -363,7 +363,7 @@ def test_http_job_commands_temp_import_and_projection_use_each_request_connectio
         assert summary.status_code == 200
         retried = client.post(f"/api/v1/jobs/job:{failed['id']}/retry", headers=headers)
         assert retried.status_code == 409
-        assert retried.json()["detail"] == "当前展示观察不可重试"
+        assert retried.json()["detail"] == "展示识别功能已停用"
         assert len(requests) == 5
         assert len({id(connection) for connection, _ in requests}) == 5
         assert not owner_sql
@@ -371,7 +371,8 @@ def test_http_job_commands_temp_import_and_projection_use_each_request_connectio
         assert any("INSERT OR IGNORE INTO temp_import_directory" in sql for sql in requests[1][1])
         assert any("temp_import_directory" in sql and "SELECT" in sql for sql in requests[2][1])
         assert any("FROM job_run" in sql for sql in requests[3][1])
-        assert any("UPDATE presentation_observation" in sql for sql in requests[4][1])
+        assert any("FROM job_run" in sql for sql in requests[4][1])
+        assert not any("UPDATE job_run" in sql for sql in requests[4][1])
         for connection, _ in requests:
             with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
                 connection.execute("SELECT 1")
@@ -392,9 +393,7 @@ def test_runtime_request_views_never_start_extra_workers_or_schedulers(monkeypat
     assert runtime.api_jobs.conn is runtime.db_conn
     assert runtime.api_jobs.pipeline is runtime.api_pipeline
     assert runtime.api_jobs.temp_import_run.conn is runtime.db_conn
-    assert runtime.api_jobs.presentation.execution.conn is runtime.db_conn
     assert runtime.api_jobs.telegram.conn is runtime.db_conn
-    assert runtime.job_commands.retry_presentation == runtime.api_jobs.presentation.retry
     assert runtime.job_commands.conn is runtime.db_conn
     assert runtime.job_read_model.tasks is runtime.api_pipeline.store
     assert runtime.telegram_bot.jobs.tasks.conn is runtime.bot_conn

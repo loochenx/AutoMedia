@@ -145,7 +145,7 @@ def test_secret_fields_are_redacted(monkeypatch):
         assert settings.json()["tmdbAPIKeyConfigured"] is True
         assert settings.json()["tgBotTokenConfigured"] is True
         assert settings.json()["telegramUserAPIConfigured"] is True
-        assert settings.json()["drivembyConnectionConfigured"] is True
+        assert "drivembyConnectionConfigured" not in settings.json()
     finally:
         client.__exit__(None, None, None)
 
