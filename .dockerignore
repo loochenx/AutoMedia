@@ -14,6 +14,7 @@ __pycache__
 data
 *.sqlite*
 .env
+docker-compose.yml
 **/.env
 **/.env.*
 WebFrontend/node_modules

@@ -8,16 +8,11 @@ if TYPE_CHECKING:
     from app.application.pipeline_delivery_context import FrozenDeliveryContext
 from app.domain import TaskState
 from app.pipeline_store_common import (
-    TERMINAL_TRANSFER_STATES as TERMINAL_TRANSFER_STATES,
-    SHARED_RETRY_SIBLING_DELAY as SHARED_RETRY_SIBLING_DELAY,
     SHARED_NOT_RECEIVABLE_WINDOW as SHARED_NOT_RECEIVABLE_WINDOW,
-    _RETRY_FROM_SEARCH_CODES as _RETRY_FROM_SEARCH_CODES,
     TransferAlreadySubmittedError as TransferAlreadySubmittedError,
     utcnow as utcnow,
     iso as iso,
     parse_iso as parse_iso,
-    _task_dict as _task_dict,
-    RUNNABLE_TASK_STATES,
 )
 
 from app.pipeline_store_lifecycle import PipelineStoreLifecycle, PipelineStoreLifecycleDependencies
@@ -63,8 +58,6 @@ class PipelineStore:
             ),
         )
 
-    RUNNABLE_STATES = RUNNABLE_TASK_STATES
-
     @property
     def delivery_context_factory(self) -> Optional[Callable[..., FrozenDeliveryContext]]:
         return self._lifecycle.delivery_context_factory
@@ -91,12 +84,6 @@ class PipelineStore:
 
     def get_task(self, task_id: str) -> Dict[str, Any]:
         return self._lifecycle.get_task(task_id)
-
-    def has_active_lease(self, subscription_id: str) -> bool:
-        return self._lifecycle.has_active_lease(subscription_id)
-
-    def has_unsettled_task(self, subscription_id: str) -> bool:
-        return self._lifecycle.has_unsettled_task(subscription_id)
 
     def has_unsafe_activity(self, subscription_id: str) -> bool:
         return self._lifecycle.has_unsafe_activity(subscription_id)
@@ -127,11 +114,6 @@ class PipelineStore:
 
     def acquire_next(self, lease_seconds: int = 60) -> Optional[Dict[str, Any]]:
         return self._lifecycle.acquire_next(lease_seconds)
-
-    def pending_organize_siblings(
-        self, task_id: str, cloud_drive_id: str, limit: int
-    ) -> List[Dict[str, Any]]:
-        return self._lifecycle.pending_organize_siblings(task_id, cloud_drive_id, limit)
 
     def claim_lease(self, task_id: str, lease_seconds: int) -> bool:
         return self._lifecycle.claim_lease(task_id, lease_seconds)
@@ -189,16 +171,6 @@ class PipelineStore:
     def progress_events(self, task_id: str) -> List[Dict[str, Any]]:
         return self._events.progress_events(task_id)
 
-    def _event_rows(self, task_id: str) -> Any:
-        return self._events._event_rows(task_id)
-
-    def _render_events(self, task_id: str, rows: Any) -> List[Dict[str, Any]]:
-        return self._events._render_events(task_id, rows)
-
-    @staticmethod
-    def _legacy_transfer_detail(detail: Optional[str], transfer_url: str) -> Optional[str]:
-        return PipelineStoreEvents._legacy_transfer_detail(detail, transfer_url)
-
     def last_event_detail(self, task_id: str) -> str:
         return self._events.last_event_detail(task_id)
 
@@ -255,9 +227,6 @@ class PipelineStore:
     def candidates(self, task_id: str, internal: bool = False) -> List[Dict[str, Any]]:
         return self._candidates.candidates(task_id, internal)
 
-    def _attach_display_names(self, items: List[Dict[str, Any]]) -> None:
-        return self._candidates._attach_display_names(items)
-
     def link_health_for(self, urls: Sequence[str]) -> Dict[str, Dict[str, Any]]:
         return self._candidates.link_health_for(urls)
 
@@ -283,11 +252,6 @@ class PipelineStore:
         self, task_id: str, candidate_id: str, force: bool = False
     ) -> Dict[str, Any]:
         return self._candidates.select_candidate(task_id, candidate_id, force)
-
-    def _select_candidate_locked(
-        self, task_id: str, candidate_id: str, force: bool
-    ) -> Dict[str, Any]:
-        return self._candidates._select_candidate_locked(task_id, candidate_id, force)
 
     def selected_candidate(self, task_id: str) -> Optional[Dict[str, Any]]:
         return self._candidates.selected_candidate(task_id)
@@ -346,13 +310,6 @@ class PipelineStore:
             reuse_completed=reuse_completed,
             reuse_transfer_id=reuse_transfer_id,
             exclude_transfer_id=exclude_transfer_id,
-        )
-
-    def _inherited_file_selection(
-        self, task_id: str, share_digest: str, drive_id: str, target_dir: str, transfer_type: str
-    ) -> Optional[str]:
-        return self._transfers._inherited_file_selection(
-            task_id, share_digest, drive_id, target_dir, transfer_type
         )
 
     def get_transfer(self, transfer_id: str) -> Dict[str, Any]:

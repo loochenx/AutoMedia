@@ -1,0 +1,123 @@
+name: automedia
+services:
+  automedia:
+    <<: &bridge {network_mode: bridge, restart: unless-stopped}
+    image: "${AUTOMEDIA_IMAGE:-automedia}"
+    pull_policy: never
+    container_name: automedia
+    ports:
+      - "1158:1158"
+      - "11580:11580"
+      - "${AUTOMEDIA_HOST_IP:-192.168.0.4}:8097:8098"
+      - "${AUTOMEDIA_BRIDGE_IP:-172.17.0.1}:8097:8098"
+    volumes:
+      - <<: &bind {type: bind, bind: {create_host_path: false}}
+        source: ${AUTOMEDIA_INSTALL_ROOT:-/vol1/1000/Docker/automedia}/data
+        target: /data
+      - &media {<<: *bind, source: "${AUTOMEDIA_MEDIA_ROOT:-/vol1/1000/Media}", target: /media}
+      - {<<: *bind, source: "${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}/channel/status",
+         target: /run/automedia-updates/status, read_only: true}
+      - {<<: *bind, source: "${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}/channel/requests",
+         target: /run/automedia-updates/requests}
+    environment:
+      TZ: Asia/Shanghai
+      AUTOMEDIA_BRIDGE_IP: "${AUTOMEDIA_BRIDGE_IP:-172.17.0.1}"
+      AUTOMEDIA_ADMIN_USERNAME: "${AUTOMEDIA_ADMIN_USERNAME:-automedia}"
+      AUTOMEDIA_ADMIN_PASSWORD: "${AUTOMEDIA_ADMIN_PASSWORD:?Keep the existing admin password}"
+      AUTOMEDIA_COOKIE_SECURE: "${AUTOMEDIA_COOKIE_SECURE:-false}"
+      AUTOMEDIA_AGENT_PLAYBACK_ENABLED: "true"
+      AUTOMEDIA_AGENT_UPSTREAM_URL: http://${AUTOMEDIA_BRIDGE_IP:-172.17.0.1}:18097
+      AUTOMEDIA_AGENT_PUBLIC_HOST: ${AUTOMEDIA_AGENT_PUBLIC_HOST:-drivemby.fn.250410.xyz}
+      AUTOMEDIA_AGENT_LAN_AUTHORITY: ${AUTOMEDIA_HOST_IP:-192.168.0.4}:8097
+      AUTOMEDIA_AGENT_MANAGED_REDIRECT_ORIGINS: http://${AUTOMEDIA_BRIDGE_IP:-172.17.0.1}:11580,http://${AUTOMEDIA_HOST_IP:-192.168.0.4}:11580
+
+  drivemby-agent:
+    <<: *bridge
+    image: registry.cn-hangzhou.aliyuncs.com/inch-studio/drivemby-agent:latest
+    pull_policy: always
+    container_name: automedia-drivemby-agent
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+    ports: ["${AUTOMEDIA_BRIDGE_IP:-172.17.0.1}:18097:8097"]
+    environment:
+      DRIVEMBY_URL: http://127.0.0.1:8099
+    volumes:
+      - &media-ro {<<: *media, read_only: true}
+      - drivemby_agent_data:/data
+
+  drivemby-size-relay:
+    image: "${DRIVEMBY_SIZE_RELAY_IMAGE:?Set the verified local relay image}"
+    pull_policy: never
+    container_name: automedia-drivemby-size-relay
+    network_mode: service:drivemby-agent
+    depends_on:
+      drivemby-agent: {condition: service_started, restart: true}
+    restart: unless-stopped
+    read_only: true
+    user: "0:0"
+    cap_drop: [ALL]
+    # The entrypoint drops NET_ADMIN and SETPCAP after network setup.
+    cap_add: [NET_ADMIN, SETPCAP, DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+    environment:
+      DRIVEMBY_AGENT_LAN_IP: "${AUTOMEDIA_HOST_IP:-192.168.0.4}"
+      DRIVEMBY_AGENT_BRIDGE_IP: "${AUTOMEDIA_BRIDGE_IP:-172.17.0.1}"
+    tmpfs: ["/tmp:size=8m,mode=1777", "/data:size=1m,mode=0700"]
+    volumes:
+      - {<<: *bind, source: "${DRIVEMBY_SIZE_EVIDENCE_DIR:?Keep the current evidence directory}", target: /run/video-size-evidence, read_only: true}
+      - {<<: *bind, source: "${DRIVEMBY_SIZE_STATUS_DIR:?Keep the current ACK directory}", target: /run/video-size-status}
+      - *media-ro
+      - {<<: *bind, source: "${AUTOMEDIA_STRM_SIGN_KEY:?Keep the existing signing key}", target: /run/strm-sign.key, read_only: true}
+      - drivemby_agent_data:/agent-data:ro
+    command: [
+      --evidence-dir, /run/video-size-evidence,
+      --status-dir, /run/video-size-status,
+      --root, /media,
+      --agent-identity, /agent-data/agent.json,
+      --signing-key, /run/strm-sign.key,
+      --snapshot-lease-seconds, "${DRIVEMBY_SNAPSHOT_LEASE_SECONDS:-300}"]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/healthz', timeout=20)"]
+      interval: 30s
+      timeout: 25s
+      retries: 2
+
+  pansou:
+    <<: *bridge
+    image: ghcr.io/fish2018/pansou-web:latest
+    pull_policy: always
+    container_name: pansou-app
+    ports: ["805:80"]
+    volumes: [pansou_data:/app/data]
+    env_file:
+      - {path: "${PANSOU_ENV_FILE:?Set the frozen existing PanSou environment file}", format: raw}
+
+  update-controller:
+    <<: *bridge
+    image: "${AUTOMEDIA_UPDATER_IMAGE:-automedia-updater:current}"
+    pull_policy: never
+    container_name: automedia-update-controller
+    environment:
+      AUTOMEDIA_INSTALL_ROOT: &install-root "${AUTOMEDIA_INSTALL_ROOT:-/vol1/1000/Docker/automedia}"
+      AUTOMEDIA_UPDATE_ROOT: &update-root "${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}"
+      AUTOMEDIA_MEDIA_ROOT: "${AUTOMEDIA_MEDIA_ROOT:-/vol1/1000/Media}"
+    user: "1000:1001"
+    group_add: ["${AUTOMEDIA_DOCKER_GID:-994}"]
+    read_only: true
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ["/tmp:size=32m,mode=1777", "/data:size=1m,mode=0700"]
+    volumes:
+      - {<<: *bind, source: /var/run/docker.sock, target: /var/run/docker.sock}
+      - {<<: *bind, source: *install-root, target: *install-root}
+      - {<<: *bind, source: *update-root, target: *update-root}
+      - {<<: *bind, source: "${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}/registry", target: /registry, read_only: true}
+
+volumes:
+  drivemby_agent_data: {external: true, name: "${DRIVEMBY_AGENT_DATA_VOLUME:-mediaauto-drivemby-test_drivemby_agent_data}"}
+  pansou_data: {external: true, name: pansou_pansou-data}

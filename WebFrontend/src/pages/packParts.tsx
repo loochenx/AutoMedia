@@ -247,7 +247,6 @@ export function PackFillDialog({
         {preview.seasonUnknownCount ? `，另有 ${preview.seasonUnknownCount} 集季号不明` : ""}
       </p>
       {preview.truncatedNote && <p className="pack-warn">{preview.truncatedNote}</p>}
-      {/* 一个整包分享常常一次对上十几集，一集一集点过去太笨——照搬孤儿清单那对按钮。 */}
       <div className="button-row">
         <button
           type="button"

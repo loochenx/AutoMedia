@@ -25,7 +25,7 @@ def scope(paths: list[str]) -> dict[str, str]:
         # The schema exporter is shared with the generated TypeScript contract.
         python_tool = path.startswith("tools/") and path.endswith(".py") and path != "tools/export_api_contracts.py"
         if python_tool or path.startswith(("app/", "tests/", "deploy/")) or path in {
-            "docker-compose.yml", ".python-version", "requirements.in", "requirements.txt",
+            "compose.yaml", ".python-version", "requirements.in", "requirements.txt",
             "requirements-dev.in", "requirements-dev.txt",
         }:
             jobs["backend"] = "full"

@@ -11,7 +11,6 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.domain import (
-    SETTLED_STATE_SQL,
     TRANSITIONS,
     TaskState,
 )
@@ -128,32 +127,6 @@ class PipelineStoreLifecycle:
         if row is None:
             raise KeyError(task_id)
         return _task_dict(row)
-
-    def has_active_lease(self, subscription_id: str) -> bool:
-        """Whether this subscription has a pipeline task at an active safe boundary."""
-        row = self.conn.execute(
-            """SELECT 1 FROM pipeline_task
-               WHERE subscription_id = ? AND lease_until IS NOT NULL
-                 AND lease_until > ? LIMIT 1""",
-            (subscription_id, iso()),
-        ).fetchone()
-        return row is not None
-
-    def has_unsettled_task(self, subscription_id: str) -> bool:
-        """Whether this subscription still has a task that has not landed.
-
-        Failure counts as unsettled on purpose: a failed episode is work that
-        did not get done, and a retry -- or the adoption pass, once the local catalog
-        reports the file -- will move it.  Only adopted/completed/cancelled
-        mean there is nothing left to do here.
-        """
-        row = self.conn.execute(
-            f"""SELECT 1 FROM pipeline_task
-               WHERE subscription_id = ? AND state NOT IN {SETTLED_STATE_SQL}
-               LIMIT 1""",
-            (subscription_id,),
-        ).fetchone()
-        return row is not None
 
     def has_unsafe_activity(self, subscription_id: str) -> bool:
         """Return true while any task/transfer cannot safely be discarded.
@@ -398,29 +371,6 @@ class PipelineStoreLifecycle:
         if updated.rowcount != 1:
             return None
         return self.get_task(row["id"])
-
-    def pending_organize_siblings(
-        self, task_id: str, cloud_drive_id: str, limit: int
-    ) -> List[Dict[str, Any]]:
-        """还在等整理、和这条任务用同一个云盘的其它任务。
-
-        整理阶段会把同一个目标目录的一批任务合并成一次搬运。目标目录要靠命名
-        规则算出来，SQL 里表达不了，所以这里只做能索引的那部分筛选，剩下的交
-        给调用方逐条比对——因此多取一些候选，别让筛掉的那几条占了名额。
-        """
-        now = iso()
-        rows = self.conn.execute(
-            """SELECT * FROM pipeline_task
-               WHERE state = 'pending_organize'
-                 AND delivery_hold_reason IS NULL AND episode_hold_reason IS NULL
-                 AND cloud_drive_id = ?
-                 AND id != ?
-                 AND (next_run_at IS NULL OR next_run_at <= ?)
-                 AND (lease_until IS NULL OR lease_until <= ?)
-               ORDER BY created_at ASC LIMIT ?""",
-            (cloud_drive_id, task_id, now, now, max(int(limit), 0)),
-        ).fetchall()
-        return [dict(row) for row in rows]
 
     def claim_lease(self, task_id: str, lease_seconds: int) -> bool:
         """租下一条没人拿着的任务。拿到返回 True，被别人抢先了返回 False。"""

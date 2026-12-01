@@ -219,14 +219,6 @@ export function entryTitleLine(entry: MappingEntry): string {
   ].filter(Boolean).join(" · ");
 }
 
-/**
- * 「共四季 · S01E52/S02E54/S03E59/S04E35」。
- *
- * 这一句才是这次要摆出来的东西：52+54+59+35 = 200，挨着本订阅那行的
- * 「共一季 · S01E200」，「发布组的第 3 季就是本订阅第 107 集起」自己就跳出来了。
- * 查不到季集结构时返回空串——写「共 0 季」是在陈述一个假事实，那条剧只是还没
- * 被探测补上这一列而已。
- */
 export function seasonLine(seasons: TmdbSeasonShape[]): string {
   if (!seasons.length) return "";
   const count = seasons.length <= 10

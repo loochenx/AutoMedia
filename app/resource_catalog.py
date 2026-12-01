@@ -4,7 +4,6 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from app.domain import normalize_title, subscription_titles
 from app.services.resource_coverage import ResourceCoverage
 from app.resource_catalog_common import (
-    logger as logger,
     PERMANENT_SHARE_CODES as PERMANENT_SHARE_CODES,
     title_converters,
     evidence_label as evidence_label,
@@ -211,15 +210,6 @@ class ResourceCatalog:
     def _title_matches(value: str, titles: Sequence[str]) -> bool:
         return ResourceCatalogCoverage._title_matches(value, titles)
 
-    def _note_sibling_skip(self, resource_id: str, sibling: Optional[Dict[str, Any]]) -> None:
-        return self._coverage._note_sibling_skip(resource_id, sibling)
-
-    @staticmethod
-    def _sibling_blocked(
-        value: str, titles: Sequence[str], blocking: Sequence[Dict[str, Any]]
-    ) -> Optional[Dict[str, Any]]:
-        return ResourceCatalogCoverage._sibling_blocked(value, titles, blocking)
-
     def _upsert_binding(
         self,
         resource_id: str,
@@ -306,15 +296,8 @@ class ResourceCatalog:
     def resource_detail(self, resource_id: str) -> Dict[str, Any]:
         return self._queries.resource_detail(resource_id)
 
-    def media_bindings(self, resource_id: str) -> List[Dict[str, Any]]:
-        return self._queries.media_bindings(resource_id)
-
     def media_options(self, query: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
         return self._queries.media_options(query, limit)
-
-    @staticmethod
-    def _encode_keyset_cursor(sort: str, value: Any, resource_id: str) -> str:
-        return ResourceCatalogQueries._encode_keyset_cursor(sort, value, resource_id)
 
     @staticmethod
     def _decode_keyset_cursor(
@@ -336,22 +319,8 @@ class ResourceCatalog:
     def _origin_rows_for(self, resource_ids: Sequence[str]) -> Dict[str, List[Dict[str, Any]]]:
         return self._queries._origin_rows_for(resource_ids)
 
-    def _origin_coverage_groups(self, origin_ids: Sequence[str]) -> Dict[str, List[Dict[str, Any]]]:
-        return self._queries._origin_coverage_groups(origin_ids)
-
     def display_profiles_for(self, resource_ids: Sequence[str]) -> Dict[str, Dict[str, Any]]:
         return self._queries.display_profiles_for(resource_ids)
-
-    def _display_profiles(
-        self,
-        item_rows: Sequence[Dict[str, Any]],
-        origins_by_resource: Dict[str, List[Dict[str, Any]]],
-    ) -> Dict[str, Dict[str, Any]]:
-        return self._queries._display_profiles(item_rows, origins_by_resource)
-
-    @staticmethod
-    def _date_year(value: Optional[str]) -> Optional[int]:
-        return ResourceCatalogQueries._date_year(value)
 
     def mark_origin_access_error(self, origin_id: str, detail: str) -> None:
         return self._validation.mark_origin_access_error(origin_id, detail)
@@ -461,9 +430,6 @@ class ResourceCatalog:
         retry_after: Optional[int] = None,
     ) -> str:
         return self._fetch.finish_fetch(job, state, count, error_code, retry_after)
-
-    def query_id_for_job(self, job: Dict[str, Any]) -> str:
-        return self._fetch.query_id_for_job(job)
 
     def stats(self) -> Dict[str, Any]:
         return self._statistics.snapshot()

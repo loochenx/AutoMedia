@@ -1,5 +1,4 @@
 from __future__ import annotations
-import logging
 from functools import lru_cache
 
 from app.services.resource_labels import (
@@ -12,8 +11,6 @@ try:
 except ImportError:  # pragma: no cover - compatibility fallback is intentional.
     OpenCC = None
 
-
-logger = logging.getLogger("resource_catalog")
 
 # A share leaves the candidate pool for good only on an explicit verdict.
 # `share_unavailable_confirmed` is the one two sources agreed on: 115 refused

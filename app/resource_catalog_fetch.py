@@ -9,7 +9,6 @@ from app.domain import (
 )
 from app.pipeline_store import iso, utcnow
 from app.services.resource_labels import (
-    evidence_label as evidence_label,
     query_hash as _query_hash,
 )
 
@@ -200,15 +199,6 @@ class ResourceCatalogFetch:
                 (error_code, iso(now), iso(now), job["id"]),
             )
         return query_id
-
-    def query_id_for_job(self, job: Dict[str, Any]) -> str:
-        row = self.conn.execute(
-            "SELECT id FROM resource_query WHERE provider = ? AND query_hash = ?",
-            (job["provider"], job["query_hash"]),
-        ).fetchone()
-        if row:
-            return row["id"]
-        return self.finish_fetch(job, "running", 0)
 
     def prewarm_state(self, titles: Sequence[str], media_kind: str, season: int) -> Dict[str, Any]:
         hashes = [_query_hash(title, media_kind, season) for title in titles if title]

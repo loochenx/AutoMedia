@@ -97,7 +97,13 @@ import sys
 import tempfile
 
 root = Path(sys.argv[1])
-raw = (root / "docker-compose.yml").read_text()
+runtime = root / "docker-compose.yml"
+template = root / "compose.yaml"
+raw = ""
+templates = [template]
+if runtime.is_file():
+    raw = runtime.read_text()
+    templates = [runtime, template if template.is_file() else root / "deploy/automedia-runtime.compose.yml"]
 try:
     deployed = json.loads(raw)
 except ValueError:
@@ -106,8 +112,7 @@ environment = os.environ.copy()
 with ExitStack() as cleanup:
     if raw.startswith('# AutoMedia managed runtime Compose\n') or (isinstance(deployed, dict) and isinstance(deployed.get("services"), dict)):
         # The NAS keeps resolved private YAML (legacy JSON is also accepted).
-        # Compare it with the template
-        # using its actual env file, without shell overrides winning precedence.
+        # Compare it with the source or packaged template using the deployment's env.
         env_file = root / ".env"
         if not env_file.is_file():
             raise SystemExit("Frozen runtime Compose requires its existing .env")
@@ -126,22 +131,22 @@ with ExitStack() as cleanup:
             DRIVEMBY_SIZE_EVIDENCE_DIR=str(fixture / "evidence"), DRIVEMBY_SIZE_STATUS_DIR=str(fixture / "status"),
             AUTOMEDIA_STRM_SIGN_KEY=str(fixture / "sign.key"), DRIVEMBY_SNAPSHOT_LEASE_SECONDS="300")
     configs = []
-    for relative in ("docker-compose.yml", "deploy/automedia-runtime.compose.yml"):
+    for path in templates:
         result = subprocess.run(["docker", "compose", "--project-name", "automedia",
             "--project-directory", str(root), "--env-file", str(env_file),
-            "-f", str(root / relative), "config", "--format", "json"],
+            "-f", str(path), "config", "--format", "json"],
             capture_output=True, text=True, check=False, env=environment)
         if result.returncode:
-            raise SystemExit("Compose validation failed: " + relative)
+            raise SystemExit("Compose validation failed: " + path.name)
         try:
             configs.append(json.loads(result.stdout))
         except ValueError:
-            raise SystemExit("Compose returned invalid JSON: " + relative) from None
+            raise SystemExit("Compose returned invalid JSON: " + path.name) from None
     if env_file == root / ".env":
         from tools.nas_compose_guard import effective_config
         configs = [effective_config(config) for config in configs]
-    if configs[0] != configs[1]:
-        raise SystemExit("Root and migration Compose templates differ")
+    if len(configs) == 2 and configs[0] != configs[1]:
+        raise SystemExit("Runtime Compose differs from the template")
 COMPOSE_CHECK
     else
         echo "提示: 未安装 Docker，跳过 Compose 配置检查"

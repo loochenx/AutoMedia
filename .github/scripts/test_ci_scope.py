@@ -22,7 +22,7 @@ class ScopeTests(unittest.TestCase):
 
     def test_operations_changes_and_shared_build_inputs(self):
         backend = {"backend": "full", "frontend": "skip", "e2e": "skip", "docker": "run"}
-        for path in ("tools/nas_release.py", "deploy/automedia-runtime.compose.yml", "docker-compose.yml",
+        for path in ("tools/nas_release.py", "deploy/update-controller.Dockerfile", "compose.yaml",
                      "requirements-dev.txt", ".python-version"):
             with self.subTest(path=path):
                 self.assertEqual(ci_scope.scope([path, "tests/test_nas_release.py"]), backend)
