@@ -307,7 +307,7 @@ def test_routes_reject_unknown_targets_and_return_durable_request_id(tmp_path):
 def test_legacy_status_cannot_offer_incomplete_suite_update(tmp_path):
     service, value = bridge_at(tmp_path/'channel')
     value['protocol'] = 1
-    value['status']['components'].append({'id':'automedia','name':'AutoMedia','currentVersion':'old','source':'legacy','canUpdate':True})
+    value['status']['components'].append({'id':'automedia','name':'Legacy display name','currentVersion':'old','source':'legacy','canUpdate':True})
     (service.channel/'status/current.json').write_text(json.dumps(value))
     status = service.status()
     assert status.available
