@@ -3,6 +3,17 @@ import type { components } from "./generated/api";
 export type SystemUpdateStatus = components["schemas"]["SystemUpdateView"];
 export type UpdateRequestReceipt = components["schemas"]["UpdateRequestReceipt"];
 export type UpdateAccepted = components["schemas"]["UpdateAccepted"];
+export type EpisodeResolutionPage = components["schemas"]["EpisodeResolutionPage"];
+export type EpisodeSourceResolution = components["schemas"]["EpisodeSourceResolution"];
+export type EpisodeResolutionCommand = components["schemas"]["EpisodeResolutionCommand"];
+export type EpisodeResolutionAccepted = components["schemas"]["EpisodeResolutionAccepted"];
+export type NumberingChoice = components["schemas"]["NumberingChoice"];
+export type NumberingOption = components["schemas"]["NumberingOption"];
+export type EpisodeWorkView = components["schemas"]["EpisodeWorkView"];
+export type NativeEpisodePage = components["schemas"]["NativeEpisodePage"];
+export type NativeEpisodeItem = components["schemas"]["NativeEpisodeItem"];
+export type AssociationCommand = components["schemas"]["AssociationCommand"];
+export type AssociationAccepted = components["schemas"]["AssociationAccepted"];
 
 export type JobSummary = components["schemas"]["JobSummary"];
 export type JobDetail = components["schemas"]["JobDetail"];

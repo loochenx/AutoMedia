@@ -15,6 +15,7 @@ from app.contracts.api_console import (
 )
 from app.pipeline_store import PipelineStore
 from app.resource_catalog import ResourceCatalog
+from app.routes.episode_resources import create_router as episode_resolution_router
 
 
 class ResourceCheckCommand(BaseModel):
@@ -49,6 +50,7 @@ def _unique_ids(values: List[str], maximum: int) -> List[str]:
 
 def create_router(services: Any) -> APIRouter:
     router = APIRouter(prefix="/api/v1/resources")
+    router.include_router(episode_resolution_router(services))
 
     @router.get("", response_model=ResourcePage, response_model_exclude_unset=True)
     async def resources(

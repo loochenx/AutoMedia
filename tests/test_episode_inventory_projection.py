@@ -1,0 +1,192 @@
+"""Legacy files keep their evidence while confirmed episode coordinates converge."""
+
+import asyncio
+from datetime import timedelta
+import hashlib
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from app.application.asset_inventory import scan_root
+from app.application.inventory_reconciliation import adopt_local_assets, missing_plan, subscription_counts
+from app.config import AppPaths
+from app.contracts.episode_identity import EpisodeIdentityError
+from app.episode_store import EpisodeCache
+from app.job_center.constants import _JobDeferred
+from app.job_center.episode_identity_jobs import EpisodeIdentityJobs, EpisodeIdentityJobDependencies
+from app.job_center.store import JobStore
+from app.pipeline_store import iso, utcnow
+from app.services.episode_identity.inventory_backfill import backfill_inventory_page
+from app.services.filesystem_catalog.library import AssetLibraryQuery
+from app.services.library_inventory import InventoryUnavailable
+from app.services.strm import build_strm_url
+from test_episode_identity_context import bound as bound
+from test_episode_task_creation import enable
+from test_pipeline_delivery_context import delivery as delivery
+
+
+def _file(engine, tmdb, season, episode, variant=''):
+    show = Path(engine.config.localMediaRoot) / '动漫' / f'沧元图 {{tmdb-{tmdb}}}'
+    directory = show / f'Season {season}'
+    directory.mkdir(parents=True, exist_ok=True)
+    (show / 'tvshow.nfo').write_text(f'<tvshow><tmdbid>{tmdb}</tmdbid><title>沧元图</title></tvshow>')
+    target = directory / f'沧元图.S{season:02d}E{episode:02d}{variant}.strm'
+    target.write_text(build_strm_url('http://nas:11580', '/Media/test.mkv', f'pick-{tmdb}{variant}', 'drive-a',
+                                    key=AppPaths.STRM_KEY.read_bytes()))
+    return target
+
+
+def _scan(conn, library):
+    result = scan_root(conn, library.root_id, signing_key=AppPaths.STRM_KEY.read_bytes())
+    assert result['status'] == 'published'
+    return result['id']
+
+
+def test_primary_inventory_deduplicates_content_and_preserves_old_filters_and_versions(bound, monkeypatch):
+    conn, engine, _, alias, _ = enable(bound,monkeypatch)
+    main_file = _file(engine,229192,1,54)
+    alias_file = _file(engine,987654,2,1)
+    library = engine.snapshots.local_reader()
+    scan = _scan(conn, library)
+    with pytest.raises(InventoryUnavailable) as unavailable:
+        library.present_episodes(987654)
+    assert unavailable.value.code == 'identity_inventory_backfill_pending'
+    assert backfill_inventory_page(conn,library.root_id,scan,checkpoint=lambda:None).recorded == 2
+
+    EpisodeCache(conn).replace_tmdb_episodes(987654,[{'season':2,'episode':n,'air_date':'2000-01-01'} for n in (1,2)])
+    page = library.media_page(kind='tv',limit=1)
+    assert page['total'] == 1 and page['nextCursor'] is None
+    item = page['items'][0]
+    assert item['tmdb_id'] == 229192 and item['presentEpisodeCount'] == 1
+    assert item['expectedEpisodeCount'] == 1 and item['missingEpisodeCount'] == 0
+    assert library.present_episodes(229192) == {(1,54)}
+    assert library.present_episodes(987654) == {(2,1)}
+    assert library.media_item(f'asset:{library.root_id}:tv:987654')['id'] == item['id']
+    assert [(row['season'],row['episode']) for row in library.episodes_for_item(item)] == [(1,54)]
+    assert missing_plan(conn,library,alias)['missing'] == [(2,2)]
+    assert subscription_counts(conn,library,[alias])[0]['missing_count'] == 1
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routes.library import create_router
+    app = FastAPI()
+    app.include_router(create_router(SimpleNamespace(library=lambda:library,db_subscription_repo=engine.subscription_repo,
+        api_pipeline=engine)))
+    with TestClient(app) as client:
+        detail = client.get(f'/library/asset:{library.root_id}:tv:987654').json()
+    assert detail['tmdbId'] == 229192 and detail['expectedEpisodeCount'] == 1 and detail['missingEpisodeCount'] == 0
+    assert [(row['season'],row['episode'],row['status']) for row in detail['episodes']] == [(1,54,'completed')]
+
+    catalog = AssetLibraryQuery(conn)
+    grouped = catalog.media_page(library.root_id,tmdb_id=987654)['items']
+    assert [(row['tmdb_id'],row['file_count'],row['episode_count']) for row in grouped] == [(229192,2,1)]
+    assert catalog.episodes(library.root_id,987654)['items'] == [
+        {'season':2,'episode':1,'file_count':2,'status':'indexed'},
+    ]
+    files = catalog.files(library.root_id,'tv',987654)['items']
+    assert len({row['version_id'] for row in files}) == 2
+    assert all((row['tmdb_id'],row['season'],row['episode']) == (987654,2,1) for row in files)
+    assert catalog.stats(library.root_id)['additional_version_count'] == 1
+    assert main_file.exists() and alias_file.exists()
+    assert conn.execute('SELECT count(*) FROM asset_delivery_receipt').fetchone()[0] == 0
+    assert conn.execute('SELECT count(*) FROM local_adoption_receipt').fetchone()[0] == 0
+
+
+def test_withdrawn_mapping_changes_current_projection_without_rewriting_scan_evidence(bound, monkeypatch):
+    conn, engine, _, _, _ = enable(bound,monkeypatch)
+    _file(engine,987654,2,1)
+    library = engine.snapshots.local_reader()
+    scan = _scan(conn,library)
+    backfill_inventory_page(conn,library.root_id,scan,checkpoint=lambda:None)
+    old = tuple(conn.execute('SELECT * FROM episode_inventory_asset').fetchone())
+    assert library.present_episodes(229192) == {(1,54)}
+    with conn:
+        conn.execute("UPDATE episode_external_alias SET state='withdrawn' WHERE tmdb_id=987654")
+    assert library.present_episodes(229192) == set()
+    assert library.present_episodes(987654) == {(2,1)}
+    assert library.media()[0]['tmdb_id'] == 987654
+    assert tuple(conn.execute('SELECT * FROM episode_inventory_asset').fetchone()) == old
+    newer = _scan(conn,library)
+    assert backfill_inventory_page(conn,library.root_id,newer,checkpoint=lambda:None).recorded == 0
+    assert tuple(conn.execute('SELECT * FROM episode_inventory_asset').fetchone()) == old
+
+
+def test_backfill_is_resumable_and_never_publishes_a_stale_or_cancelled_page(bound, monkeypatch):
+    from app.services.episode_identity import inventory_backfill
+    conn, engine, _, _, _ = enable(bound,monkeypatch)
+    _file(engine,229192,1,54)
+    _file(engine,987654,2,1)
+    library = engine.snapshots.local_reader()
+    scan = _scan(conn,library)
+    monkeypatch.setattr(inventory_backfill,'PAGE_SIZE',1)
+
+    def stop():
+        raise InterruptedError
+
+    with pytest.raises(InterruptedError):
+        backfill_inventory_page(conn,library.root_id,scan,checkpoint=stop)
+    assert conn.execute('SELECT count(*) FROM episode_inventory_asset').fetchone()[0] == 0
+    assert conn.execute('SELECT count(*) FROM episode_inventory_backfill').fetchone()[0] == 0
+
+    jobs = JobStore(conn)
+    worker = EpisodeIdentityJobs(EpisodeIdentityJobDependencies(conn,jobs,lambda _:None,None))
+    identifier, = worker.enqueue_inventory_due(utcnow())
+    assert worker.enqueue_inventory_due(utcnow()) == []
+    with pytest.raises(_JobDeferred):
+        asyncio.run(worker.project_inventory(jobs.get(identifier)))
+    assert json.loads(jobs.get(identifier)['metadata_json'])['scanId'] == scan
+    assert conn.execute('SELECT completed_at FROM episode_inventory_backfill').fetchone()[0] is None
+    asyncio.run(worker.project_inventory(jobs.get(identifier)))
+    assert conn.execute('SELECT completed_at FROM episode_inventory_backfill').fetchone()[0] is not None
+    assert conn.execute('SELECT count(*) FROM episode_inventory_asset').fetchone()[0] == 2
+
+    _scan(conn,library)
+    with pytest.raises(EpisodeIdentityError,match='identity_inventory_scan_changed'):
+        backfill_inventory_page(conn,library.root_id,scan,checkpoint=lambda:None)
+    with pytest.raises(InventoryUnavailable):
+        library.present_episodes(229192)
+
+
+@pytest.mark.parametrize('case', ['reuse','quality','leased','two_versions','replace','changed_mapping'])
+def test_untouched_alias_task_reuses_only_one_verified_current_version(bound, monkeypatch, case):
+    conn, engine, old, alias, _ = enable(bound,monkeypatch)
+    with conn:
+        conn.execute("UPDATE pipeline_task SET state='cancelled' WHERE id=?", (old['id'],))
+    task, _ = engine.store.create_task(alias,2,1)
+    library = engine.snapshots.local_reader()
+    path = _file(engine,229192,1,54)
+    if case == 'two_versions':
+        _file(engine,229192,1,54,'.1080p')
+    scan = _scan(conn,library)
+    backfill_inventory_page(conn,library.root_id,scan,checkpoint=lambda:None)
+    original = path.read_bytes()
+    if case == 'replace':
+        path.write_bytes(original+b'changed')
+    if case == 'quality':
+        with conn:conn.execute("UPDATE subscription SET quality='BluRay' WHERE id=?", (alias['id'],))
+    if case == 'leased':
+        engine.store.set_fields(task['id'],lease_until=iso(utcnow()+timedelta(minutes=2)))
+    if case == 'changed_mapping':
+        adopt = engine.store.adopt_local_asset
+        def change(proof):
+            with conn:conn.execute("UPDATE episode_external_alias SET state='withdrawn' WHERE tmdb_id=987654")
+            return adopt(proof)
+        monkeypatch.setattr(engine.store,'adopt_local_asset',change)
+
+    if case in ('replace','changed_mapping'):
+        with pytest.raises(ValueError):
+            adopt_local_assets(conn,engine.store,library,alias)
+    else:
+        assert adopt_local_assets(conn,engine.store,library,alias) == int(case=='reuse')
+    receipt = conn.execute('SELECT * FROM local_adoption_receipt WHERE task_id=?', (task['id'],)).fetchone()
+    evidence = conn.execute('SELECT * FROM episode_inventory_reuse WHERE task_id=?', (task['id'],)).fetchone()
+    if case == 'reuse':
+        assert receipt['scan_id'] == scan and receipt['sha256'] == hashlib.sha256(original).hexdigest()
+        assert evidence['episode_id'] == bound[-2] and evidence['asset_version_id'] == receipt['asset_version_id']
+        assert engine.store.get_task(task['id'])['state'] == 'adopted'
+        assert path.read_bytes() == original
+    else:
+        assert receipt is None and evidence is None
+        assert engine.store.get_task(task['id'])['state'] == 'pending_search'
+    assert conn.execute('SELECT count(*) FROM asset_delivery_receipt').fetchone()[0] == 0

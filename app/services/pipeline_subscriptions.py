@@ -14,8 +14,10 @@ from app.application.subscription_progress import SCHEDULE_MAX_AGE, schedule_sea
 from app.domain import series_ended
 from app.episode_store import EpisodeCache
 from app.api_utils import tmdb_poster_path
+from app.application.pipeline_delivery_context import DeliveryContextError
 from app.pipeline_store import PipelineStore, iso, utcnow
 from app.services.library_inventory import InventoryUnavailable, LibraryInventory
+from app.services.episode_identity.inventory_projection import projection_enabled
 from app.services.pipeline_search import SearchStage
 from app.services.episode_eligibility import EpisodeEligibility
 
@@ -128,6 +130,22 @@ class SubscriptionReconciliation:
         cache.record_subscription_schedule(tmdb_id, counts, last_aired, status)
         return details.first_air_date, tmdb_poster_path(details.poster_path), min(retry_times, default=None)
 
+    async def _adopt(self, library, subscription, snapshot):
+        if subscription["kind"] != "tv" or not projection_enabled(self.conn, int(subscription["tmdb_id"])):
+            return adopt_local_assets(self.conn, self.store, library, subscription, snapshot=snapshot)
+
+        from app.file_work import filesystem_work
+        from app.services.library_inventory import FilesystemLibrary
+
+        def adopt(own, stop):
+            def checkpoint():
+                if stop.is_set():
+                    raise InterruptedError("identity_inventory_reuse_cancelled")
+            reader = FilesystemLibrary(own, library.root_id, library.binding_version, library.configured_path)
+            return adopt_local_assets(own, PipelineStore(own), reader, subscription, snapshot=snapshot, checkpoint=checkpoint)
+
+        return await filesystem_work(self.conn, lambda: None, adopt)
+
     async def reconcile_subscription(
         self,
         subscription: Dict[str, Any],
@@ -143,7 +161,7 @@ class SubscriptionReconciliation:
         snapshot = library.verified_media_snapshot(subscription["kind"], tmdb_id)
         state, files = snapshot
         present = {(row["season"] or 0, row["episode"] or 0) for row in files}
-        adopted = adopt_local_assets(self.conn, self.store, library, subscription, snapshot=snapshot)
+        adopted = await self._adopt(library, subscription, snapshot)
 
         cache = EpisodeCache(self.conn)
         manifest = cache.subscription_schedule(tmdb_id) if is_series else None
@@ -182,7 +200,7 @@ class SubscriptionReconciliation:
                 snapshot = library.verified_media_snapshot(subscription["kind"], tmdb_id)
                 state, files = snapshot
                 present = {(row["season"] or 0, row["episode"] or 0) for row in files}
-                adopted += adopt_local_assets(self.conn, self.store, library, subscription, snapshot=snapshot)
+                adopted += await self._adopt(library, subscription, snapshot)
             progress = subscription_progress(
                 subscription, cache.cached_episodes(tmdb_id), present, cache.subscription_schedule(tmdb_id), status,
             )
@@ -198,7 +216,12 @@ class SubscriptionReconciliation:
         naming = {**subscription, "first_air_date": subscription.get("first_air_date") or first_air_date}
         created_tasks = []
         for season, episode in sorted(missing):
-            task, created = self.store.create_task(naming, season, episode)
+            try:
+                task, created = self.store.create_task(naming, season, episode)
+            except DeliveryContextError as exc:
+                if exc.code != "episode_output_not_ready":
+                    raise
+                continue
             if created:
                 created_tasks.append(task)
         with self.conn:

@@ -599,7 +599,7 @@ class TelegramBotInbox:
             option["id"] for option in session.options if option["id"] in session.chosen
         ]
         try:
-            session.preview = self.pipeline.preview_message_links(
+            session.preview = await self.pipeline.preview_message_links_async(
                 session.text, self.last_scope,
             )
         except Exception as exc:
@@ -625,7 +625,7 @@ class TelegramBotInbox:
         try:
             # 原文跟着确认一起回去：115 分享离了访问码没用，而码是写在链接旁边的
             # 散文里的，重读同一段原文能把它捞回来，全程没出过服务端。
-            result = self.pipeline.commit_message_links(
+            result = await self.pipeline.commit_message_links_async(
                 session.text, selections,
             )
         except Exception as exc:
@@ -690,7 +690,7 @@ class TelegramBotInbox:
         try:
             # 这里也不碰 115：转存写成 pending，由引擎自己的转存步接手，保留它
             # 原本的基线快照、超时和失败处理。
-            result = self.pipeline.commit_manual_pack(
+            result = await self.pipeline.commit_manual_pack_async(
                 watch.subscription_id, str(preview.get("url") or ""),
                 [
                     {

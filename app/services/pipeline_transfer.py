@@ -13,7 +13,7 @@ from app.application.delivery_reservation import (
     DeliveryReservationError,
     DeliveryReservationService,
 )
-from app.application.pipeline_delivery_context import DeliveryContextError
+from app.application.pipeline_delivery_context import DeliveryContextError, FrozenDeliveryContextV2
 from app.application.transfer_recovery import replacement_target_present
 from app.contracts.delivery_reservation import ReservationRequest
 
@@ -420,6 +420,8 @@ class TransferStage:
         drive, client = self.dependencies.drive(drive_id)
         target_dir = self._reserved_target_dir(task, delivery_context)
         if (
+            not isinstance(delivery_context,FrozenDeliveryContextV2)
+            and
             (not forced or candidate.get("coverage_kind") == "unverified_episode")
             and transfer_type == "share"
             and self.dependencies.season_is_guessed(task, candidate)
@@ -435,11 +437,21 @@ class TransferStage:
         except (TypeError, ValueError) as exc:
             self._fail_reserved_task(task, str(exc), "任务冻结配置已变化，未请求 115")
             return
-        reuse_completed, reuse_transfer_id = self._completed_transfer_answers(
-            task, candidate["transfer_url"], drive["id"], target_dir=target_dir
-        )
+        if isinstance(delivery_context,FrozenDeliveryContextV2):
+            from app.services.episode_identity.execution_files import completed_identity_transfer
+            reuse_completed,reuse_transfer_id=await completed_identity_transfer(self.conn,task['id'],candidate['transfer_url'],drive['id'],target_dir)
+        else:
+            reuse_completed, reuse_transfer_id = self._completed_transfer_answers(
+                task, candidate["transfer_url"], drive["id"], target_dir=target_dir
+            )
         reservation_decision = None
         try:
+            proof = None
+            if isinstance(delivery_context,FrozenDeliveryContextV2):
+                from app.services.episode_identity.candidates import candidate_proof
+                with self.conn:
+                    self.conn.execute('BEGIN')
+                    proof = candidate_proof(self.conn, self.store.get_task(task['id']), candidate)
             reservation_decision = DeliveryReservationService(self.conn).reserve(
                 ReservationRequest(
                     task_id=task["id"],
@@ -458,7 +470,8 @@ class TransferStage:
                     version_intent=f"explicit:{predecessor}" if predecessor else (
                         self._context_text(delivery_context, "version_intent") or "default"
                     ),
-                )
+                ),
+                identity_proof=proof,
             )
         except (DeliveryReservationError, TypeError, ValueError) as exc:
             code = getattr(exc, "code", "reservation_context_invalid")
@@ -549,7 +562,8 @@ class TransferStage:
             # 基线并不会因为提前而变旧。
             baseline: Optional[TempSnapshot] = None
             cid = None
-            file_ids = transfer.get("selected_file_ids") or None
+            preflight_selection = tuple(transfer.get("selected_file_ids") or ())
+            file_ids = list(preflight_selection) or None
             if reservation_decision is None or reservation_decision.action == "authorize_submit":
                 if not require_candidate_evidence(self.store, self.store.get_task(task["id"]), candidate):
                     return
@@ -610,7 +624,10 @@ class TransferStage:
                         if exc.code == "reservation_demand_changed":
                             self.store.release(task["id"])
                             return
-                        self._fail_reserved_task(task, exc.code, "转存提交授权失败，已停止自动提交")
+                        detail = ("同一 115 来源已有重叠的转存，请先核对原结果"
+                                  if exc.code == "identity_prior_acquisition_requires_reconciliation"
+                                  else "转存提交授权失败，已停止自动提交")
+                        self._fail_reserved_task(task, exc.code, detail)
                         return
                 if action != "submit_once":
                     if action in {"wait_owner", "wait_shared_transfer"}:
@@ -658,18 +675,24 @@ class TransferStage:
                 last_receive_checked_at=None,
                 receive_check_count=0,
             )
+            submission_url = candidate["transfer_url"]
             if reservation_decision is not None:
                 try:
-                    DeliveryReservationService(self.conn).assert_submit_active(
+                    submission = DeliveryReservationService(self.conn).assert_submit_active(
                         reservation_decision.reservation.id, task["id"]
                     )
                 except DeliveryReservationError as exc:
                     if exc.code != "reservation_task_held":
                         self._fail_reserved_task(task, exc.code, "转存提交许可已失效，未请求 115")
                     return
+                if submission is not None:
+                    if (submission.url != submission_url or submission.target_dir != target_dir
+                            or tuple(submission.selected_file_ids) != preflight_selection):
+                        self._fail_reserved_task(task, "identity_submit_request_changed", "转存请求已变化，未请求 115")
+                        return
             try:
                 result = await client.offload(
-                    candidate["transfer_url"],
+                    submission_url,
                     target_dir,
                     target_cid=cid, file_ids=file_ids,
                 )
@@ -1486,6 +1509,16 @@ class TransferStage:
                 )
                 self.store.release(task["id"], utcnow() + timedelta(seconds=delay))
                 return
+        if isinstance(self._delivery_context(task),FrozenDeliveryContextV2):
+            from app.services.episode_identity.execution_files import settle_received_files_async
+            def checkpoint() -> None:
+                current=self.store.get_task(task['id'])
+                settled=(current['state']=='pending_organize' or current['state']=='failed'
+                    and current.get('failure_code') in {'file_identity_unconfirmed','file_target_conflict'})
+                if (current['state']!='transferring' and not settled) or current.get('delivery_hold_reason'):
+                    raise DeliveryContextError('delivery_task_inactive')
+            await settle_received_files_async(self.conn,task['id'],checkpoint)
+            return
         selected = self.dependencies.select_file(
             task, transfer.get("discovered_files") or [], transfer
         )

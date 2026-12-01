@@ -30,6 +30,7 @@ class PipelineStore:
         conn: sqlite3.Connection,
         *,
         delivery_context_factory: Optional[Callable[..., FrozenDeliveryContext]] = None,
+        identity_initializer: Callable[[str,FrozenDeliveryContext],FrozenDeliveryContext] | None = None,
     ):
         self.conn = conn
         self._catalog: Optional[ResourceCatalog] = None
@@ -39,6 +40,7 @@ class PipelineStore:
                 _add_event_locked=lambda *args, **kwargs: self._add_event_locked(*args, **kwargs)
             ),
             delivery_context_factory,
+            identity_initializer,
         )
         self._events = PipelineStoreEvents(conn)
         self._candidates = PipelineStoreCandidates(
@@ -100,8 +102,8 @@ class PipelineStore:
     ) -> List[Dict[str, Any]]:
         return self._lifecycle.list_tasks(state, subscription_id, limit, failure_stage)
 
-    def tasks_for_media(self, tmdb_id: int) -> List[Dict[str, Any]]:
-        return self._lifecycle.tasks_for_media(tmdb_id)
+    def tasks_for_media(self, tmdb_id: int, *, related_tmdb_ids: tuple[int,...] = ()) -> List[Dict[str, Any]]:
+        return self._lifecycle.tasks_for_media(tmdb_id,related_tmdb_ids=related_tmdb_ids)
 
     def counts(self) -> Dict[str, int]:
         return self._lifecycle.counts()

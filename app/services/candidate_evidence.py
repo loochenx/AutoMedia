@@ -1,6 +1,7 @@
 """Fence a selected numbering claim before provider side effects."""
 
 import sqlite3
+import json
 from typing import Any
 
 from app.domain import TaskState, subscription_titles
@@ -24,8 +25,23 @@ def candidate_current(conn: sqlite3.Connection, candidate: dict[str, Any]) -> bo
 
 
 def require_candidate_evidence(store: PipelineStore, task: dict[str, Any], candidate: dict[str, Any]) -> bool:
-    valid = candidate_current(store.conn, candidate)
-    if valid and task.get("media_kind") == "tv" and candidate.get("origin_id") and candidate.get("coverage_kind") != "unverified_episode":
+    identity=json.loads(task.get('delivery_context_json') or '{}').get('schema')==2
+    if identity:
+        from app.services.episode_identity.candidates import candidate_proof
+        from app.contracts.episode_identity import EpisodeIdentityError
+        from app.application.pipeline_delivery_context import DeliveryContextError
+        own=not store.conn.in_transaction
+        if own:store.conn.execute('BEGIN')
+        try:
+            candidate_proof(store.conn,task,candidate)
+            valid=True
+        except (EpisodeIdentityError,DeliveryContextError):
+            valid=False
+        finally:
+            if own:store.conn.rollback()
+    else:
+        valid = candidate_current(store.conn, candidate)
+    if valid and not identity and task.get("media_kind") == "tv" and candidate.get("origin_id") and candidate.get("coverage_kind") != "unverified_episode":
         origin = store.conn.execute("SELECT * FROM resource_origin WHERE id=?", (candidate["origin_id"],)).fetchone()
         manual = store.conn.execute("""SELECT 1 FROM resource_media_binding b JOIN catalog_media m ON m.id=b.media_id
             WHERE b.resource_id=? AND b.match_state='confirmed' AND m.tmdb_id=? AND m.media_kind='tv'""",

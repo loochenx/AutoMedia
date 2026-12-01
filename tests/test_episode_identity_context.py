@@ -1,5 +1,5 @@
 """V2 is recoverable while execution is off; V1 facts keep their exact envelope."""
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import json
 
@@ -99,6 +99,7 @@ def prepared_permit(bound):
     engine.store.replace_candidates(task['id'],[{'id':'identity-candidate','title':'沧元图 S02E01','url':'https://115.com/s/identity-v2','resource_id':resource,'origin_id':origin}])
     task=engine.store.set_fields(task['id'],selected_candidate_id='identity-candidate')
     conn.execute('BEGIN IMMEDIATE')
+    conn.execute("UPDATE resource_candidate SET selected=1 WHERE id='identity-candidate'")
     series=conn.execute('SELECT series_id FROM episode_identity WHERE id=?',(v2.episode_identity_id,)).fetchone()[0]
     claim=SourceClaim(series,origin,source_fingerprint(conn,origin),(1,),2,'seasonal')
     proof=EpisodeResolver(conn).resolve(claim)
@@ -134,6 +135,103 @@ def test_identity_validation_and_one_shot_permit_share_transaction_and_restart(b
     # Creation off does not erase the already-consumed permit or frozen proof.
     with conn:conn.execute('UPDATE episode_identity_runtime SET execution_enabled=0')
     restarted.assert_submit_active(reservation,task['id'])
+
+
+def test_candidate_link_must_match_the_proven_resource_before_permission(bound):
+    from datetime import timedelta
+    from app.application.delivery_reservation import DeliveryReservationError
+    from app.services.episode_identity.permit import attach_identity_proof
+    conn,service,task,reservation,proof=prepared_permit(bound)
+    with conn:
+        conn.execute('BEGIN IMMEDIATE')
+        attach_identity_proof(conn,reservation,task['id'],proof)
+        conn.execute("UPDATE resource_candidate SET url='https://115.com/s/unrelated' WHERE task_id=?",(task['id'],))
+    with pytest.raises(DeliveryReservationError,match='identity_submit_request_changed'):
+        service.authorize_submit(reservation,task['id'],'worker',lease_until=datetime.now(timezone.utc)+timedelta(minutes=2))
+    assert service.get(reservation).submit_attempt_count==0
+    assert conn.execute('SELECT count(*) FROM delivery_transfer_submit_guard').fetchone()[0]==0
+    assert conn.execute('SELECT count(*) FROM episode_transfer_submission').fetchone()[0]==0
+
+
+@pytest.mark.parametrize('change', ['selected_file_ids_json', 'target_dir', 'url', 'lease_until'])
+def test_consumed_request_cannot_drift_or_submit_after_lease_expiry(bound,change):
+    from datetime import timedelta
+    from app.application.delivery_reservation import DeliveryReservationError
+    from app.services.episode_identity.permit import attach_identity_proof
+    conn,service,task,reservation,proof=prepared_permit(bound)
+    transfer=service.get(reservation).transfer_job_id
+    with conn:
+        conn.execute('BEGIN IMMEDIATE')
+        attach_identity_proof(conn,reservation,task['id'],proof)
+        conn.execute('UPDATE transfer_job SET selected_file_ids_json=? WHERE id=?', ('["source-file"]',transfer))
+    deadline=datetime.now(timezone.utc)+timedelta(minutes=2)
+    assert service.authorize_submit(reservation,task['id'],'worker',lease_until=deadline).action=='submit_once'
+    request=service.assert_submit_active(reservation,task['id'])
+    assert request.selected_file_ids==('source-file',)
+    assert request.url=='https://115.com/s/identity-v2'
+    assert request.target_dir==json.loads(task['delivery_context_json'])['transfer_target_dir']
+    with conn:
+        if change=='lease_until':
+            conn.execute('UPDATE delivery_reservation SET lease_until=? WHERE id=?',((deadline-timedelta(minutes=3)).isoformat(),reservation))
+        else:
+            values={'selected_file_ids_json':'[]','target_dir':'/elsewhere','url':'https://115cdn.com/s/identity-v2'}
+            conn.execute(f'UPDATE transfer_job SET {change}=? WHERE id=?',(values[change],transfer))
+    with pytest.raises(DeliveryReservationError,match='reconciliation_required' if change=='lease_until' else 'identity_submit_request_changed'):
+        service.assert_submit_active(reservation,task['id'])
+    assert service.authorize_submit(reservation,task['id'],'restart',lease_until=deadline).action=='recover_required'
+    assert conn.execute('SELECT count(*) FROM episode_transfer_submission').fetchone()[0]==1
+
+
+@pytest.mark.parametrize(('previous_files','new_files','allowed'), [
+    ((), ('b',), False), (('a','b'), ('b','c'), False),
+    (('a','b'), (), False), (('a','b'), ('c',), True),
+])
+def test_acquisition_permit_fences_overlapping_files_across_output_scopes(bound,previous_files,new_files,allowed):
+    from datetime import timedelta
+    from app.application.delivery_reservation import DeliveryReservationError
+    from app.contracts.delivery_reservation import ReservationRequest
+    from app.domain import resource_share_hash
+    from app.services.episode_identity.permit import attach_identity_proof
+
+    conn,service,first,reservation,proof=prepared_permit(bound)
+    _,engine,_,_,primary,episode,snapshot=bound
+    first_transfer=service.get(reservation).transfer_job_id
+    with conn:
+        conn.execute('BEGIN IMMEDIATE')
+        attach_identity_proof(conn,reservation,first['id'],proof)
+        conn.execute('UPDATE transfer_job SET selected_file_ids_json=? WHERE id=?',(json.dumps(previous_files),first_transfer))
+    deadline=datetime.now(timezone.utc)+timedelta(minutes=2)
+    service.authorize_submit(reservation,first['id'],'first-worker',lease_until=deadline)
+
+    second,_=engine.store.create_task(primary,1,54)
+    naming=engine._asset_delivery_context(second)
+    with conn:
+        conn.execute('BEGIN IMMEDIATE')
+        context=replace(freeze_episode_context(conn,naming,episode,snapshot,output_naming=primary,quality_policy={}),
+                        transfer_target_dir='/incoming/new-scope')
+        EpisodeIdentityStore(conn).bind_task(second['id'],episode,snapshot)
+        conn.execute("UPDATE pipeline_task SET state='pending_transfer',delivery_context_json=? WHERE id=?",
+                     (context.serialize(),second['id']))
+    original=engine.store.selected_candidate(first['id'])
+    engine.store.replace_candidates(second['id'],[{**original,'id':'second-output-candidate'}])
+    with conn:
+        conn.execute("UPDATE resource_candidate SET selected=1 WHERE id='second-output-candidate'")
+        conn.execute("UPDATE pipeline_task SET selected_candidate_id='second-output-candidate' WHERE id=?",(second['id'],))
+    url=original['transfer_url']
+    decision=service.reserve(ReservationRequest(second['id'],context.root_id,context.binding_version,context.drive_id,
+        'tv',229192,1,54,resource_share_hash(url)),identity_proof=proof)
+    transfer=engine.store.find_or_create_transfer(second['id'],url,context.drive_id,context.transfer_target_dir)
+    with conn:
+        conn.execute('UPDATE transfer_job SET selected_file_ids_json=? WHERE id=?',(json.dumps(new_files),transfer['id']))
+    identifier=decision.reservation.id
+    service.bind_transfer(identifier,second['id'],transfer['id'])
+    if allowed:
+        assert service.authorize_submit(identifier,second['id'],'second-worker',lease_until=deadline).action=='submit_once'
+    else:
+        with pytest.raises(DeliveryReservationError,match='identity_prior_acquisition_requires_reconciliation'):
+            service.authorize_submit(identifier,second['id'],'second-worker',lease_until=deadline)
+        assert service.get(identifier).submit_attempt_count==0
+    assert conn.execute('SELECT count(*) FROM delivery_transfer_submit_guard').fetchone()[0]==(2 if allowed else 1)
 
 
 def test_changed_source_cannot_consume_permit_or_reset_existing_authorization(bound):
@@ -234,3 +332,29 @@ def test_reconfirming_equivalent_new_snapshot_does_not_invalidate_frozen_permit(
     assert fresh.snapshot_id!=proof.snapshot_id and fresh.dependency_sha256==proof.dependency_sha256
     identities.record_resolution(fresh,confirmed_by='user');conn.commit()
     assert service.authorize_submit(reservation,task['id'],'worker',lease_until=datetime.now(timezone.utc)+timedelta(minutes=2)).action=='submit_once'
+
+
+@pytest.mark.parametrize('air_date',[None,'2100-01-01'])
+def test_latest_provider_schedule_overrides_stale_legacy_due_cache_before_permit(bound,air_date):
+    from app.contracts.episode_identity import EpisodeIdentityError, utc_stamp
+    from app.contracts.episode_metadata import ProviderEpisode, ProviderGroup, ProviderSeason, ProviderSegment, ProviderSnapshot
+    from app.services.episode_identity import EpisodeResolver
+    from app.services.episode_identity.metadata_store import EpisodeMetadataStore
+    from app.services.episode_identity.publication import publish_observations
+    from app.services.episode_identity.permit import attach_identity_proof
+    conn,service,task,reservation,proof=prepared_permit(bound)
+    episode=ProviderEpisode(1054,NativeCoordinate(229192,1,54),'第 54 集',air_date)
+    group=ProviderGroup('split',7,1,1,(ProviderSegment('part-two',1,(
+        ProviderEpisode(1054,episode.native,episode.title,air_date,0),)),),utc_stamp(),None)
+    value=ProviderSnapshot(229192,utc_stamp(),'沧元图',None,(ProviderSeason(1,1,(episode,),utc_stamp(),None),),(group,),None)
+    conn.execute('BEGIN IMMEDIATE')
+    EpisodeMetadataStore(conn).save(value,expected_revision=0)
+    publish_observations(conn,229192)
+    fresh=EpisodeResolver(conn).resolve(proof.claim)
+    assert fresh.status == 'resolved' and fresh.dependency_sha256 == proof.dependency_sha256
+    EpisodeIdentityStore(conn).record_resolution(fresh,confirmed_by='user')
+    with pytest.raises(EpisodeIdentityError,match='identity_episode_not_due'):
+        attach_identity_proof(conn,reservation,task['id'],fresh)
+    conn.commit()
+    assert service.get(reservation).submit_attempt_count == 0
+    assert conn.execute('SELECT count(*) FROM delivery_transfer_submit_guard').fetchone()[0] == 0

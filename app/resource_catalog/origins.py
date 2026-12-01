@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Callable
 import json
 import sqlite3
+from app.transactions import repository_write
 import uuid
 from datetime import timedelta
 from typing import Any, Dict, Iterable, Optional, Tuple
@@ -90,7 +91,7 @@ class ResourceCatalogOrigins:
         origin_key = source_key or _source_key(
             provider, source_name, source_url, share_hash, title, published_at, access_code
         )
-        with self.conn:
+        with repository_write(self.conn):
             if row:
                 self.conn.execute(
                     """UPDATE resource_item SET last_seen_at = ?, updated_at = ?,

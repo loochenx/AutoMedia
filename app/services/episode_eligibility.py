@@ -2,6 +2,7 @@
 
 import sqlite3
 import uuid
+import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -42,7 +43,12 @@ class EpisodeEligibility:
         if (task.get("state") not in PRE_TRANSFER
                 or str(task.get("completion_policy") or "").startswith("legacy_")):
             return True
-        if task["media_kind"] == "movie":
+        context=json.loads(task.get('delivery_context_json') or '{}')
+        if context.get('schema')==2:
+            from app.services.episode_identity.schedule import episode_air_state
+            state=episode_air_state(self.conn,context['episode_identity_id'],context['output_tmdb_id'],
+                                    context['output_season'],context['output_episode'])
+        elif task["media_kind"] == "movie":
             row = self.conn.execute("SELECT release_date FROM subscription WHERE id=?", (task["subscription_id"],)).fetchone()
             state = schedule_state(row["release_date"] if row else None)
             if state == AirState.UNKNOWN:

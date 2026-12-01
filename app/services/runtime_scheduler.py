@@ -35,6 +35,8 @@ class SchedulerJobs(Protocol):
     @property
     def asset_catalog(self) -> DueSchedule: ...
     @property
+    def episode_identity_jobs(self) -> DueSchedule: ...
+    @property
     def video_size_maintenance(self) -> DueSchedule: ...
     @property
     def delivery_size_intents(self) -> DueFollowup: ...
@@ -74,12 +76,13 @@ class RuntimeScheduler:
         current = now or utcnow()
         for name in (
             "asset_catalog",
+            "episode_identity_jobs",
             "video_size_maintenance",
             "delivery_size_intents",
         ):
             try:
                 followup = getattr(self.jobs, name)
-                if name in {"asset_catalog", "video_size_maintenance"}:
+                if name in {"asset_catalog", "episode_identity_jobs", "video_size_maintenance"}:
                     followup.enqueue_due(current)
                 else:
                     followup.enqueue_due()

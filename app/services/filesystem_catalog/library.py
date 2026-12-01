@@ -6,17 +6,25 @@ from pathlib import PurePosixPath
 import sqlite3
 
 from app.services.filesystem_catalog.query import CatalogQuery
+from app.services.episode_identity.inventory_projection import inventory_projection, projection_enabled, projection_ready
 
 
 # Current scan observations can carry newer facts than the deduplicated version.
 # Malformed identity fields remain unresolved rather than being coerced to IDs.
 # A JSON pair keeps scan/path keys exact without SQLite's row-value IN null scan.
-def library_source(*, identity_filters: tuple[str, ...] = ()) -> str:
+def library_source(*, identity_filters: tuple[str, ...] = (), asset_id_filter: bool = False,
+                   related_tmdb_filter: bool = False) -> str:
     if set(identity_filters) - {"kind", "tmdb_id"}:
         raise ValueError("invalid_identity_filter")
     where = " AND ".join(f"json_extract(data,'$.identity.{field}')=:{field}" for field in identity_filters) or "1=1"
+    if related_tmdb_filter:
+        where += """ AND (json_extract(data,'$.identity.tmdb_id')=:tmdb_id OR
+            (json_extract(data,'$.identity.kind')='tv' AND json_extract(data,'$.identity.tmdb_id') IN (
+                SELECT related.tmdb_id FROM episode_external_series requested JOIN episode_external_series related
+                ON related.series_id=requested.series_id WHERE requested.tmdb_id=:tmdb_id)))"""
     observation_sql = """CASE WHEN json_valid(COALESCE(o.observation_json,v.observation_json))
         THEN COALESCE(o.observation_json,v.observation_json) ELSE '{}' END"""
+    asset_filter = 'AND a.id=:asset_id' if asset_id_filter else ''
     return f"""
 WITH issue_paths AS MATERIALIZED (
     SELECT DISTINCT i.scan_id,i.path FROM asset_scan_issue i
@@ -30,7 +38,7 @@ WITH issue_paths AS MATERIALIZED (
     FROM media_asset a
     LEFT JOIN asset_version v ON v.id=a.current_version_id AND v.asset_id=a.id
     LEFT JOIN asset_scan_observation o ON o.scan_id=a.last_seen_scan_id AND o.path=a.path
-    WHERE a.root_id=:root
+    WHERE a.root_id=:root {asset_filter}
 ), parsed AS MATERIALIZED (
     SELECT id,path,current_version_id,state,last_seen_scan_id,version_id,has_issue,
            json_extract(data,'$.identity.kind') AS kind,
@@ -93,8 +101,16 @@ class AssetLibraryQuery:
             raise ValueError("invalid_page")
         return limit, offset
 
-    def _rows(self, tail: str, params: dict) -> list[dict]:
-        return [dict(row) for row in self.conn.execute(SOURCE + tail, params)]
+    def _rows(self, tail: str, params: dict, *, source: str = SOURCE) -> list[dict]:
+        return [dict(row) for row in self.conn.execute(source + tail, params)]
+
+    def _source(self, params: dict) -> tuple[str,str]:
+        if (params.get('kind') != 'movie' and projection_enabled(self.conn,params.get('tmdb_id'))
+                and projection_ready(self.conn,params['root'])):
+            filtered = 'tmdb_id' in params
+            base = library_source(identity_filters=('kind',) if params.get('kind') else (),related_tmdb_filter=filtered)
+            return base+inventory_projection(request_coordinates=filtered,filter_tmdb=filtered), 'inventory'
+        return SOURCE,'verified'
 
     @staticmethod
     def _media(row: dict) -> dict:
@@ -113,15 +129,21 @@ class AssetLibraryQuery:
         params = {"root": root_id, **values}
         with self.catalog.snapshot():
             result = self._envelope(root_id, now)
+            source, relation = self._source(params)
+            grouped = 'output_tmdb_id' if relation == 'inventory' else 'tmdb_id'
+            season = 'output_season' if relation == 'inventory' else 'season'
+            episode = 'output_episode' if relation == 'inventory' else 'episode'
+            representative = ('COALESCE(min(CASE WHEN native_tmdb_id=output_tmdb_id THEN path END),min(path))'
+                              if relation == 'inventory' else 'min(path)')
             rows = self._rows(f"""
-                SELECT kind,tmdb_id,count(*) AS file_count,count(*) OVER() AS total,
-                       count(DISTINCT CASE WHEN kind='tv' THEN printf('%d:%d',season,episode) END) AS episode_count,
-                       json_group_array(DISTINCT category) AS categories,min(path) AS representative_path
-                FROM verified WHERE {where} GROUP BY kind,tmdb_id
-                ORDER BY kind,tmdb_id LIMIT :limit OFFSET :offset
-            """, {**params, "limit": limit, "offset": offset})
+                SELECT kind,{grouped} tmdb_id,count(*) AS file_count,count(*) OVER() AS total,
+                       count(DISTINCT CASE WHEN kind='tv' THEN printf('%d:%d',{season},{episode}) END) AS episode_count,
+                       json_group_array(DISTINCT category) AS categories,{representative} AS representative_path
+                FROM {relation} WHERE {where} GROUP BY kind,{grouped}
+                ORDER BY kind,{grouped} LIMIT :limit OFFSET :offset
+            """, {**params, "limit": limit, "offset": offset},source=source)
             total = rows[0]["total"] if rows else self._rows(
-                f"SELECT count(*) AS n FROM (SELECT kind,tmdb_id FROM verified WHERE {where} GROUP BY kind,tmdb_id)", params,
+                f"SELECT count(*) AS n FROM (SELECT kind,{grouped} FROM {relation} WHERE {where} GROUP BY kind,{grouped})", params,source=source,
             )[0]["n"]
             for row in rows:
                 row.pop("total")
@@ -141,6 +163,13 @@ class AssetLibraryQuery:
                        count(DISTINCT CASE WHEN eligible=1 AND kind='tv' AND season=0 THEN printf('%d:%d',tmdb_id,episode) END) AS special_episode_count
                 FROM facts
             """, {"root": root_id})[0]
+            source, relation = self._source({'root':root_id})
+            if relation == 'inventory':
+                logical = self._rows('''SELECT count(DISTINCT CASE WHEN kind='tv' THEN tmdb_id END) tv_count,
+                    count(DISTINCT CASE WHEN kind='tv' THEN printf('%d:%d:%d',tmdb_id,season,episode) END) episode_count,
+                    count(DISTINCT CASE WHEN kind='tv' AND season=0 THEN printf('%d:%d',tmdb_id,episode) END) special_episode_count
+                    FROM inventory''', {'root':root_id},source=source)[0]
+                totals.update(logical)
             return {**result, **totals, "media_count": totals["movie_count"] + totals["tv_count"],
                     "additional_version_count": totals["verified_file_count"] - totals["movie_count"] - totals["episode_count"]}
 
@@ -156,12 +185,13 @@ class AssetLibraryQuery:
         params = {"root": root_id, **values}
         with self.catalog.snapshot():
             result = self._envelope(root_id, now)
+            source, relation = self._source(params)
             rows = self._rows(f"""
-                SELECT season,episode,count(*) AS file_count,count(*) OVER() AS total FROM verified WHERE {where}
+                SELECT season,episode,count(*) AS file_count,count(*) OVER() AS total FROM {relation} WHERE {where}
                 GROUP BY season,episode ORDER BY season,episode LIMIT :limit OFFSET :offset
-            """, {**params, "limit": limit, "offset": offset})
+            """, {**params, "limit": limit, "offset": offset},source=source)
             total = rows[0]["total"] if rows else self._rows(
-                f"SELECT count(*) AS n FROM (SELECT season,episode FROM verified WHERE {where} GROUP BY season,episode)", params,
+                f"SELECT count(*) AS n FROM (SELECT season,episode FROM {relation} WHERE {where} GROUP BY season,episode)", params,source=source,
             )[0]["n"]
             for row in rows:
                 row.pop("total")
@@ -175,12 +205,13 @@ class AssetLibraryQuery:
         params = {"root": root_id, **values}
         with self.catalog.snapshot():
             result = self._envelope(root_id, now)
+            source, relation = self._source(params)
             rows = self._rows(f"""
                 SELECT id,version_id,path,kind,tmdb_id,season,episode,last_seen_scan_id,count(*) OVER() AS total,
                        sha256,ownership
-                FROM verified WHERE {where} ORDER BY path,id LIMIT :limit OFFSET :offset
-            """, {**params, "limit": limit, "offset": offset})
-            total = rows[0]["total"] if rows else self._rows(f"SELECT count(*) AS n FROM verified WHERE {where}", params)[0]["n"]
+                FROM {relation} WHERE {where} ORDER BY path,id LIMIT :limit OFFSET :offset
+            """, {**params, "limit": limit, "offset": offset},source=source)
+            total = rows[0]["total"] if rows else self._rows(f"SELECT count(*) AS n FROM {relation} WHERE {where}", params,source=source)[0]["n"]
             for row in rows:
                 row.pop("total")
             return {**result, "items": rows, "total": total, "limit": limit, "offset": offset}

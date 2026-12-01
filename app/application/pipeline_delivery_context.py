@@ -170,33 +170,76 @@ def output_task_projection(task: dict, context: FrozenDeliveryContext) -> dict:
             'tmdb_id':context.output_tmdb_id,'season':context.output_season,'episode':context.output_episode}
 
 
-def _validate_episode_context(conn: sqlite3.Connection, task: dict, context: FrozenDeliveryContextV2) -> None:
-    from app.services.episode_identity import EpisodeIdentityStore
+def frozen_output_task(task: dict) -> dict:
+    """Project an already settled record without consulting live metadata.
+
+    Notifications and scrape jobs must retain the committed output even when
+    an administrator later withdraws the current numbering relationship.
+    """
+    value=json.loads(task.get('delivery_context_json') or '{}')
+    if value.get('schema')!=2:
+        return dict(task)
+    try:
+        context=FrozenDeliveryContextV2(**value)
+        if ((task['tmdb_id'],task['media_kind'],task['season'],task['episode'])!=
+                (context.tmdb_id,context.media_kind,context.season,context.episode)
+                or context.output_tmdb_id<1 or context.output_season<0 or context.output_episode<1
+                or json.loads(context.naming_json).get('tmdb_id')!=context.output_tmdb_id):
+            raise ValueError
+    except (ValueError,KeyError,TypeError,AttributeError):
+        raise DeliveryContextError('delivery_context_invalid') from None
+    return output_task_projection(task,context)
+
+
+def _episode_binding_naming(context: FrozenDeliveryContextV2) -> dict:
     from uuid import UUID
     try:
-        if str(UUID(context.episode_identity_id))!=context.episode_identity_id:
-            raise ValueError
+        if str(UUID(context.episode_identity_id))!=context.episode_identity_id:raise ValueError
     except (ValueError,TypeError,AttributeError):
         raise DeliveryContextError('delivery_episode_identity_invalid') from None
     try:
         naming=json.loads(context.naming_json)
-        if not isinstance(naming,dict) or set(naming)-{'title','release_date','first_air_date','tmdb_id','category'}:
-            raise ValueError
+        if not isinstance(naming,dict) or set(naming)-{'title','release_date','first_air_date','tmdb_id','category'}:raise ValueError
     except (ValueError,TypeError):
         raise DeliveryContextError('delivery_context_invalid') from None
-    binding=conn.execute("""SELECT b.*,s.revision,s.state FROM episode_task_binding b
-        JOIN episode_index_snapshot s ON s.id=b.snapshot_id WHERE b.task_id=?""",(task['id'],)).fetchone()
-    output=EpisodeIdentityStore(conn).output(context.episode_identity_id)
-    expected=(context.output_tmdb_id,context.output_season,context.output_episode)
-    request=conn.execute("SELECT episode_id FROM episode_external_alias WHERE tmdb_id=? AND season=? AND episode=? AND state='active'",
-                         (context.tmdb_id,context.season,context.episode)).fetchone()
-    if (not binding or binding['episode_id']!=context.episode_identity_id or binding['revision']!=context.mapping_revision
-            or binding['state']!='published' or output is None
-            or (output.tmdb_id,output.season,output.episode)!=expected
-            or tuple(binding[k] for k in ('output_tmdb_id','output_season','output_episode'))!=expected
-            or not request or request['episode_id']!=context.episode_identity_id
-            or naming.get('tmdb_id')!=context.output_tmdb_id):
-        raise DeliveryContextError('delivery_episode_mapping_changed')
+    return naming
+
+
+def validate_episode_bindings(conn: sqlite3.Connection,values: list[tuple[dict,FrozenDeliveryContextV2]]) -> None:
+    """Batch the same frozen facts for a bounded preview/coordination operation."""
+    if len(values)>1000 or len({task['id'] for task,_ in values})!=len(values):
+        raise DeliveryContextError('delivery_episode_binding_input_invalid')
+    names={task['id']:_episode_binding_naming(context) for task,context in values}
+    bindings={};requests={};outputs: dict[str,list[tuple[int,int,int]]]={}
+    for offset in range(0,len(values),400):
+        batch=values[offset:offset+400];marks=','.join('?' for _ in batch)
+        for row in conn.execute(f"""SELECT b.*,s.revision,s.state FROM episode_task_binding b
+            JOIN episode_index_snapshot s ON s.id=b.snapshot_id WHERE b.task_id IN({marks})""",[task['id'] for task,_ in batch]):
+            bindings[row['task_id']]=row
+        raw=json.dumps([[task['id'],context.tmdb_id,context.season,context.episode] for task,context in batch])
+        for row in conn.execute("""SELECT json_extract(q.value,'$[0]') task_id,a.episode_id FROM json_each(?) q
+            JOIN episode_external_alias a ON a.tmdb_id=json_extract(q.value,'$[1]') AND a.season=json_extract(q.value,'$[2]')
+            AND a.episode=json_extract(q.value,'$[3]') WHERE a.state='active'""",(raw,)):
+            requests[row['task_id']]=row['episode_id']
+        identifiers=list({context.episode_identity_id for _,context in batch})
+        id_marks=','.join('?' for _ in identifiers)
+        for identifier in identifiers:outputs[identifier]=[]
+        for row in conn.execute(f"""SELECT a.episode_id,a.tmdb_id,a.season,a.episode FROM episode_identity e
+            JOIN episode_series s ON s.id=e.series_id JOIN episode_external_alias a ON a.episode_id=e.id
+            WHERE e.id IN({id_marks}) AND a.tmdb_id=s.primary_tmdb_id AND a.state='active'
+            AND NOT EXISTS(SELECT 1 FROM episode_content_redirect r WHERE r.episode_id=e.id AND r.state='active')""",identifiers):
+            outputs[row['episode_id']].append((row['tmdb_id'],row['season'],row['episode']))
+    for task,context in values:
+        binding=bindings.get(task['id']);expected=(context.output_tmdb_id,context.output_season,context.output_episode)
+        if (not binding or binding['episode_id']!=context.episode_identity_id or binding['revision']!=context.mapping_revision
+                or binding['state']!='published' or outputs.get(context.episode_identity_id)!=[expected]
+                or tuple(binding[k] for k in ('output_tmdb_id','output_season','output_episode'))!=expected
+                or requests.get(task['id'])!=context.episode_identity_id or names[task['id']].get('tmdb_id')!=context.output_tmdb_id):
+            raise DeliveryContextError('delivery_episode_mapping_changed')
+
+
+def validate_episode_binding(conn: sqlite3.Connection, task: dict, context: FrozenDeliveryContextV2) -> None:
+    validate_episode_bindings(conn,[(task,context)])
 
 
 def _root(conn: sqlite3.Connection, root_id: str) -> dict:
@@ -297,7 +340,7 @@ def validate_delivery_context(
         if (context.mapping_revision<1 or context.output_tmdb_id<1 or context.output_season<0
                 or context.output_episode<1 or re.fullmatch(r'[0-9a-f]{64}',context.quality_policy_sha256) is None):
             raise DeliveryContextError('delivery_context_invalid')
-        _validate_episode_context(conn,task,context)
+        validate_episode_binding(conn,task,context)
     if (task["tmdb_id"], task["media_kind"], task["season"], task["episode"]) != (
         context.tmdb_id, context.media_kind, context.season, context.episode,
     ) or task.get("frozen_cloud_root") != context.cloud_root:

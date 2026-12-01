@@ -62,10 +62,20 @@ from .temp_import_jobs import TempImportJobs, TempImportJobsDependencies
 from .temp_organize_jobs import TempOrganizeJobs, TempOrganizeJobsDependencies
 from .strm_jobs import StrmJobs, StrmJobsDependencies
 from .aliases_jobs import AliasJobs, AliasJobsDependencies
+from .episode_identity_jobs import EpisodeIdentityJobs, EpisodeIdentityJobDependencies,enqueue_metadata_job
 from .execution_utils import _run_with_progress_timeout as _run_with_progress_timeout
 
 
 class JobCenter:
+    @property
+    def episode_identity_jobs(self) -> EpisodeIdentityJobs:
+        return EpisodeIdentityJobs(EpisodeIdentityJobDependencies(
+            self.conn,self.store,self._checkpoint,self.pipeline.tmdb,
+        ))
+
+    def enqueue_episode_metadata(self, tmdb_id: int, source: str = 'scheduled') -> dict:
+        return self._public(enqueue_metadata_job(self.store,tmdb_id,source))
+
     @property
     def local_writes(self) -> LocalMediaWrites:
         return LocalMediaWrites(self.conn, self.pipeline.config)
@@ -116,6 +126,7 @@ class JobCenter:
                 resources=self.pipeline.resources,
                 subscriptions=self.pipeline.subscription_repo,
                 titles=self.pipeline.titles,
+                drive=lambda identifier:self.pipeline.drive(identifier),
             )
         )
 
@@ -1025,40 +1036,13 @@ class JobCenter:
     ) -> Dict[str, Any]:
         """Read a hand-pasted pack and work out which missing episode is which.
 
-        The scan only reads.  Nothing is received, and no resource record is
-        written -- the job exists to produce the table a person confirms, and
-        its result lives in the job's own metadata until they do.
+        The job only reads the provider. V2 retains the original listing on
+        its own connection; no receive or library file write occurs here.
         """
 
-        title = "手动补集扫描"
-        subscription = next(
-            (
-                item
-                for item in self.pipeline.subscription_repo.fetch_all(True)
-                if item["id"] == subscription_id
-            ),
-            None,
-        )
-        if subscription:
-            title = f"手动补集扫描 · {subscription['title']}"
-        return self._public(
-            self.store.enqueue(
-                module="resources",
-                kind="share_cherry_pick",
-                title=title,
-                source=source,
-                target_type="subscription",
-                target_id=subscription_id,
-                # Pasting a second link while the first is still being read is a
-                # new question, not a repeat of the old one.
-                mode=str(uuid.uuid5(uuid.NAMESPACE_URL, url)),
-                priority=10,
-                metadata={"url": url, "subscriptionId": subscription_id},
-                progress_total=None,
-                progress_unit="目录",
-                indeterminate=True,
-            )
-        )
+        from .resources_enqueue import enqueue_share_scan
+        subscription=next((item for item in self.pipeline.subscription_repo.fetch_all(True) if item['id']==subscription_id),None)
+        return enqueue_share_scan(self.store,subscription or {'id':subscription_id,'title':None},url,source)
 
     def enqueue_season_alias_probe(
         self,
@@ -1346,6 +1330,9 @@ class JobCenter:
             "resource_permanent_recheck": self._resource_permanent_recheck,
             "share_cherry_pick": self._share_cherry_pick,
             "season_alias_probe": self._season_alias_probe,
+            "episode_metadata_sync": self._episode_metadata_sync,
+            "episode_source_projection": self._episode_source_projection,
+            "episode_inventory_backfill": self._episode_inventory_backfill,
         }
         handler = handlers.get(job["kind"])
         if not handler:
@@ -1485,6 +1472,15 @@ class JobCenter:
         return await self.resources_jobs.resource_link_check(job)
 
     _MAX_SIBLINGS = 8
+
+    async def _episode_metadata_sync(self, job: dict) -> None:
+        return await self.episode_identity_jobs.execute(job)
+
+    async def _episode_source_projection(self,job: dict) -> None:
+        return await self.episode_identity_jobs.project_sources(job)
+
+    async def _episode_inventory_backfill(self, job: dict) -> None:
+        return await self.episode_identity_jobs.project_inventory(job)
 
     async def _season_alias_probe(self, job: Dict[str, Any]) -> None:
         return await self.aliases_jobs.season_alias_probe(job)

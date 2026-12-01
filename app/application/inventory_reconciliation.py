@@ -1,5 +1,6 @@
 """Read-only missing plans and evidence-backed adoption, never provider writes."""
 
+from collections.abc import Callable
 import hashlib
 import json
 import sqlite3
@@ -16,6 +17,10 @@ from app.services.filesystem_catalog.binding import verify_binding
 from app.services.filesystem_catalog.reader import CatalogReadError, RootReader
 from app.services.library_inventory import FilesystemLibrary, InventoryUnavailable
 from pathlib import Path
+from app.application.pipeline_delivery_context import FrozenDeliveryContextV2, read_delivery_key
+from app.config import AppPaths
+from app.services.episode_identity.inventory_projection import projection_enabled
+from app.services.episode_identity.inventory_reuse import matches_reuse_stream, check_reuse_policy
 
 
 def missing_plan(conn: sqlite3.Connection, library: FilesystemLibrary, subscription: dict) -> dict:
@@ -93,26 +98,29 @@ def subscription_counts(conn: sqlite3.Connection, library: FilesystemLibrary | N
 
 
 def adopt_local_assets(conn: sqlite3.Connection, store: PipelineStore, library: FilesystemLibrary,
-                       subscription: dict, *, snapshot: tuple[dict, list[dict]] | None = None) -> int:
+                       subscription: dict, *, snapshot: tuple[dict, list[dict]] | None = None,
+                       checkpoint: Callable[[], None] = lambda: None) -> int:
     """Adopt untouched work and close unused reservations when the local file is verified."""
     state, rows = snapshot if snapshot is not None else library.verified_media_snapshot(
         subscription["kind"], subscription["tmdb_id"],
     )
-    if not rows:
+    if not rows and (subscription["kind"] != "tv" or not projection_enabled(conn, subscription["tmdb_id"])):
         return 0
     proofs = {(row["season"] or 0, row["episode"] or 0): row for row in rows}
-    tasks = [row for row in conn.execute("""SELECT id,season,episode,delivery_reservation_id FROM pipeline_task
+    tasks = [dict(row) for row in conn.execute("""SELECT * FROM pipeline_task
         WHERE subscription_id=? AND state IN ('pending_search','waiting_resource','awaiting_selection','pending_transfer')
         AND (lease_until IS NULL OR lease_until<=?)
         AND ((transfer_job_id IS NULL AND delivery_reservation_id IS NULL)
              OR (state='pending_transfer' AND delivery_reservation_id IS NOT NULL))
         AND delivery_intent_id IS NULL AND delivery_receipt_id IS NULL
         AND delivery_hold_reason IS NULL AND drivemby_gate_json IS NULL""",
-        (subscription["id"], iso())) if (row["season"], row["episode"]) in proofs]
+        (subscription["id"], iso()))]
     if not tasks:
         return 0
     root = library.require_snapshot(state)
     reservations = DeliveryReservationService(conn)
+    reuse_candidates: dict[str,list[dict]] | None = None
+    key: bytes | None = None
     adopted = 0
     try:
         with RootReader(Path(root["path"])) as reader:
@@ -120,13 +128,40 @@ def adopt_local_assets(conn: sqlite3.Connection, store: PipelineStore, library: 
             for task in tasks:
                 if task["delivery_reservation_id"] and not reservations.can_cancel_task_claim(task["id"]):
                     continue
-                row = proofs[task["season"], task["episode"]]
+                checkpoint()
                 try:
-                    digest = hashlib.sha256(reader.read(row["path"], 65536).data).hexdigest()
+                    envelope = json.loads(task.get('delivery_context_json') or '{}')
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(envelope,dict):
+                    continue
+                context = FrozenDeliveryContextV2(**envelope) if envelope.get('schema') == 2 else None
+                if context is not None:
+                    if not check_reuse_policy(conn,task,context):
+                        continue
+                    if reuse_candidates is None:
+                        reuse_candidates = {}
+                        for file in library.verified_files(subscription['kind'], subscription['tmdb_id'], use_episode_identity=True):
+                            if file.get('episode_id') and file['ownership'] == 'managed':
+                                reuse_candidates.setdefault(file['episode_id'],[]).append(file)
+                    candidates = reuse_candidates.get(context.episode_identity_id,[])
+                    row = candidates[0] if len(candidates) == 1 else None
+                else:
+                    row = proofs.get((task["season"], task["episode"]))
+                if row is None:
+                    continue
+                try:
+                    data = reader.read(row["path"], 65536).data
+                    digest = hashlib.sha256(data).hexdigest()
                 except (CatalogReadError, OSError):
                     raise InventoryUnavailable("inventory_file_changed") from None
                 if digest != row["sha256"]:
                     raise InventoryUnavailable("inventory_file_changed")
+                if context is not None:
+                    key = key if key is not None else read_delivery_key(AppPaths.STRM_KEY)
+                    if not matches_reuse_stream(data,key,context):
+                        continue
+                checkpoint()
                 if task["delivery_reservation_id"]:
                     with conn:
                         conn.execute("BEGIN IMMEDIATE")

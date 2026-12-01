@@ -59,8 +59,14 @@ class ResourceCatalogQueries:
         preferred_resolution: Optional[str] = None,
         preferred_quality: Optional[str] = None,
         limit: int = 100,
+        *, episode_identity_id: str | None = None,
     ) -> List[Dict[str, Any]]:
         """Return candidates only from canonical, already-structured resources."""
+
+        if episode_identity_id is not None:
+            from app.services.episode_identity.candidates import identity_resource_rows
+            return self._rank_structured_rows(identity_resource_rows(self.conn,episode_identity_id),media_kind,season,episode,
+                preferred_resolution,preferred_quality,limit)
 
         params: List[Any] = [int(tmdb_id), media_kind, iso()]
         coverage_clause = ""
@@ -104,6 +110,7 @@ class ResourceCatalogQueries:
                   AND binding.match_state IN ('auto', 'confirmed')
                   AND binding.confidence >= 90
                   AND item.permanent_state IS NULL AND origin.enabled = 1
+                  AND origin.provider!='manual_identity'
                   AND (binding.match_state='confirmed' OR origin.parser_version={PARSER_VERSION})
                   AND (origin.stale_at IS NULL OR origin.stale_at > ?)
                   {coverage_clause}
@@ -123,11 +130,15 @@ class ResourceCatalogQueries:
             rows = [row for row in rows if row["match_state"] == "confirmed"
                     or source_covers(dict(row), titles, aliases, season, episode, row["origin_id"], blocking=blocking)]
             rows = [*rows, *self._unseasoned_rows(tmdb_id, episode, blocking)]
+        return self._rank_structured_rows(rows,media_kind,season,episode,preferred_resolution,preferred_quality,limit)
+
+    def _rank_structured_rows(self,rows: Sequence[Any],media_kind: str,season: int,episode: int,
+                             preferred_resolution: str | None,preferred_quality: str | None,limit: int) -> list[dict]:
         grouped: Dict[str, Dict[str, Any]] = {}
         for raw in rows:
             row = dict(raw)
             verified = row["binding_id"] is not None
-            origin_proof = origin_fingerprint({**row, "title": row["origin_title"], "work_title": row["origin_work_title"]})
+            origin_proof = row.get('identity_source_sha256') or origin_fingerprint({**row, "title": row["origin_title"], "work_title": row["origin_work_title"]})
             item = grouped.setdefault(
                 row["id"],
                 {
@@ -161,11 +172,11 @@ class ResourceCatalogQueries:
                     # 一条资源可以有好几个来源，标题各写各的。只要**有一个**来源的季号
                     # 是解析猜出来的，这条就算存疑——转存前那道闸宁可多问一句。
                     "season_guessed": False,
-                    "match_reasons": ["已绑定 TMDB 媒体", "已结构化覆盖季集"] if verified else ["标题声明集号，转存前核对分享文件；尚未确认季号"],
-                    "coverage_kind": self.coverage.for_task(
+                    "match_reasons": ["已核对稳定剧集身份", "主 TMDB 输出坐标有效"] if row.get('identity_matched') else ["已绑定 TMDB 媒体", "已结构化覆盖季集"] if verified else ["标题声明集号，转存前核对分享文件；尚未确认季号"],
+                    "coverage_kind": 'episode' if row.get('identity_matched') else self.coverage.for_task(
                         row["binding_id"], media_kind, season, episode
                     ) if verified else "unverified_episode",
-                    "coverage_episode_count": self.coverage.count(row["binding_id"]) if verified else 0,
+                    "coverage_episode_count": 1 if row.get('identity_matched') else self.coverage.count(row["binding_id"]) if verified else 0,
                     **CandidateQuality.score(
                         " ".join(
                             value
@@ -204,7 +215,7 @@ class ResourceCatalogQueries:
             )
             if item["auto_excluded"]:
                 item["high_confidence"] = False
-            item["season_guessed"] = item["season_guessed"] or bool(row.get("season_guessed"))
+            item["season_guessed"] = item["season_guessed"] or (bool(row.get("season_guessed")) and not row.get('identity_matched'))
             item["access_code_configured"] = item["access_code_configured"] or bool(
                 row.get("access_code")
             )
