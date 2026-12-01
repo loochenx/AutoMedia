@@ -1,6 +1,7 @@
 """Only complete immutable release sets can authorize suite updates."""
 import importlib
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -83,6 +84,8 @@ def test_downloads_overlap_with_two_workers_before_any_validation(catalog_module
             completed.append(reference)
 
     def inspect(reference):
+        if reference in images and reference not in completed:
+            raise subprocess.CalledProcessError(1, ['docker', 'image', 'inspect', reference])
         assert len(completed) == 4
         return images.get(reference) or next(value for value in images.values() if value['Id'] == reference)
 
@@ -105,11 +108,16 @@ def test_parallel_download_failure_or_invalid_set_never_accepted(catalog_module,
     elif fault == 'hold':
         hold['Config']['Env'] = []
 
+    downloaded = set()
+
     def pull(command, reference):
         if fault == 'download' and reference == catalog.images['hold']:
             raise RuntimeError('download failed')
+        downloaded.add(reference)
 
     def inspect(reference):
+        if reference in images and reference not in downloaded:
+            raise subprocess.CalledProcessError(1, ['docker', 'image', 'inspect', reference])
         assert fault != 'download', 'A failed download must prevent validation'
         return images.get(reference) or next(value for value in images.values() if value['Id'] == reference)
 
