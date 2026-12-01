@@ -225,7 +225,7 @@ def test_only_exact_file_evidence_match_can_be_indexed():
     assert classify_result("confirmed", "playback_works").state == "manual_review"
     assert classify_result("pending", "file_evidence_matches").state == "manual_review"
     pending = classify_result("pending", "http_429", 99999)
-    assert (pending.state, pending.retry_after) == ("pending", 3600)
+    assert (pending.state, pending.retry_after) == ("pending", 99999)
 
 
 def test_settings_fingerprint_contains_no_secret_and_detects_rotation(facts):

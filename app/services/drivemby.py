@@ -7,6 +7,9 @@ dependencies. A failed/partial read cannot become an empty production library.
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from math import ceil
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -40,6 +43,20 @@ def number(value: Any) -> int | None:
     if isinstance(value, str) and value.isascii() and value.isdigit():
         return int(value)
     return None
+
+
+def _retry_after_seconds(value: str | None) -> int | None:
+    if not value:
+        return None
+    if (delay := number(value)) is not None:
+        return delay
+    try:
+        retry_at = parsedate_to_datetime(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if retry_at.tzinfo is None:
+        retry_at = retry_at.replace(tzinfo=timezone.utc)
+    return max(0, ceil((retry_at - datetime.now(timezone.utc)).total_seconds()))
 
 
 def relative_path(value: Any) -> str:
@@ -114,7 +131,7 @@ class DrivembyClient:
             async with self.http.stream("POST" if login is not None else "GET", self.base + path,
                                         params=params, headers=headers, json=login) as response:
                 if response.status_code != 200:
-                    retry = number(response.headers.get("Retry-After"))
+                    retry = _retry_after_seconds(response.headers.get("Retry-After"))
                     raise DrivembyError(f"http_{response.status_code}", retry)
                 chunks = bytearray()
                 async for chunk in response.aiter_bytes():

@@ -130,7 +130,6 @@ _RETRY_REASONS = frozenset(
         "file_entry_unavailable",
         "network_unavailable",
         "http_408",
-        "http_429",
         "http_500",
         "http_502",
         "http_503",
@@ -188,6 +187,8 @@ def classify_result(status: str, reason: str, retry_after: int | None = None) ->
         return PresentationOutcome("reauth_required", reason, stamp)
     if reason in _BINDING_REASONS:
         return PresentationOutcome("binding_changed", reason, stamp)
+    if reason == "http_429":
+        return PresentationOutcome("pending", reason, stamp, max(30, retry_after or 60))
     if reason in _RETRY_REASONS or reason.startswith("active_size_evidence_"):
         delay = max(30, min(int(retry_after or 60), 3600))
         return PresentationOutcome("pending", reason, stamp, delay)

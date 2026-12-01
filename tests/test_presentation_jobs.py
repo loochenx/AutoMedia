@@ -5,6 +5,7 @@ from __future__ import annotations
 from app.job_center.commands import JobCommands
 
 import asyncio
+from datetime import timedelta
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,8 @@ from app.job_center.capabilities import JobExecution
 from app.job_center.presentation_jobs import PresentationJobs
 from app.job_center.read_model import JobReadModel
 from app.job_center.store import JobStore
+from app.migrations import v103_presentation_rate_limit
+from app.pipeline_store import iso, parse_iso, utcnow
 from test_presentation_observation import (
     FakeClient,
     config,
@@ -38,6 +41,8 @@ class Harness:
         root = tmp_path / "media"
         root.mkdir()
         self.conn = make_database(tmp_path / "jobs.sqlite", root)
+        with self.conn:
+            v103_presentation_rate_limit.apply(self.conn)
         self.center = Center(self.conn)
         self.config = config(root)
         self.credentials = credentials()
@@ -224,6 +229,72 @@ def test_pending_evidence_keeps_same_job_in_waiting_retry(tmp_path):
     assert observation["job_id"] == queued["id"]
     assert value.jobs.enqueue_due() == 0
     value.conn.close()
+
+
+def test_429_cooldown_survives_worker_restart_and_defers_a_new_job(harness):
+    h = harness
+    h.result = SimpleNamespace(status="pending", reason="http_429", retry_after=7200)
+    first = h.jobs.enqueue("observation", "scheduled")["job"]
+    with pytest.raises(_JobDeferred):
+        asyncio.run(h.jobs.execute(h.acquire()))
+    actual = h.center.store.get(first["id"])
+    assert actual["state"] == "waiting_retry" and actual["failure_code"] == "http_429"
+    assert parse_iso(actual["next_run_at"]) > utcnow() + timedelta(seconds=7195)
+    assert h.calls == 1
+
+    h.center.store.finish(first["id"], "cancelled", "test cancellation")
+    restarted = PresentationJobs(
+        h.jobs.execution,
+        config_getter=h.jobs.config_getter,
+        credentials_getter=h.jobs.credentials_getter,
+        adapter_factory=h.jobs.adapter_factory,
+        client_factory=h.jobs.client_factory,
+    )
+    second = restarted.enqueue("observation", "scheduled")["job"]
+    with pytest.raises(_JobDeferred):
+        asyncio.run(restarted.execute(h.acquire()))
+    waiting = h.center.store.get(second["id"])
+    assert (waiting["failure_code"], waiting["next_run_at"]) == (
+        "drivemby_rate_limit_cooldown", actual["next_run_at"],
+    )
+    assert h.calls == 1
+    assert restarted.observations.state("observation")["last_error"] == "http_429"
+
+    with h.conn:
+        expired = iso(utcnow() - timedelta(seconds=1))
+        h.conn.execute("UPDATE presentation_rate_limit SET retry_at=?", (expired,))
+        h.conn.execute("UPDATE job_run SET next_run_at=? WHERE id=?", (expired, second["id"]))
+    h.result = SimpleNamespace(status="pending", reason="http_429", retry_after=30)
+    with pytest.raises(_JobDeferred):
+        asyncio.run(restarted.execute(h.acquire()))
+    waiting = h.center.store.get(second["id"])
+    assert parse_iso(waiting["next_run_at"]) > utcnow() + timedelta(seconds=115)
+    assert h.calls == 2
+
+    with h.conn:
+        h.conn.execute("UPDATE presentation_rate_limit SET retry_at=?", (expired,))
+        h.conn.execute("UPDATE job_run SET next_run_at=? WHERE id=?", (expired, second["id"]))
+    h.result = SimpleNamespace(status="confirmed", reason="file_evidence_matches", retry_after=None)
+    asyncio.run(restarted.execute(h.acquire()))
+    assert h.calls == 3
+    assert restarted.observations.state("observation")["state"] == "indexed"
+    assert h.conn.execute("SELECT COUNT(*) FROM presentation_rate_limit").fetchone()[0] == 0
+
+
+def test_pausing_observation_can_settle_jobs_during_cooldown(harness):
+    h = harness
+    h.result = SimpleNamespace(status="pending", reason="http_429", retry_after=90)
+    first = h.jobs.enqueue("observation", "scheduled")["job"]
+    with pytest.raises(_JobDeferred):
+        asyncio.run(h.jobs.execute(h.acquire()))
+    cooldown = h.center.store.get(first["id"])["next_run_at"]
+    h.config["drivembyObservation"]["enabled"] = False
+    h.jobs.configuration_changed()
+
+    asyncio.run(h.jobs.execute(h.acquire()))
+    assert h.calls == 1
+    assert h.jobs.observations.state("observation")["state"] == "not_configured"
+    assert h.conn.execute("SELECT retry_at FROM presentation_rate_limit").fetchone()[0] == cooldown
 
 
 def test_user_cancel_stays_cancelled_until_explicit_observation_retry(harness):

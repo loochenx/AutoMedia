@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+import asyncio
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from app.application.presentation_observation import (
@@ -14,7 +15,7 @@ from app.application.presentation_observation import (
     settings_fingerprint,
 )
 from app.config import CredentialStore
-from app.pipeline_store import iso, utcnow
+from app.pipeline_store import iso, parse_iso, utcnow
 from app.services.drivemby import DrivembyClient
 from app.services.drivemby_observer import DrivembyObserver
 
@@ -39,6 +40,7 @@ class PresentationJobs:
         self.credentials_getter = credentials_getter or CredentialStore.load
         self.adapter_factory = adapter_factory
         self.client_factory = client_factory
+        self._observe_lock = asyncio.Lock()
 
     def enqueue(self, observation_id: str, source: str = "system") -> dict[str, Any]:
         observation = self.observations.state(observation_id)
@@ -192,6 +194,36 @@ class PresentationJobs:
         return self.enqueue(observation_id, "manual")
 
     async def execute(self, job: dict[str, Any]) -> None:
+        # Both sync workers use the same handler and cooldown. Only a single
+        # observation can probe after the deadline, including after a restart.
+        async with self._observe_lock:
+            await self._execute(job)
+
+    def _defer_rate_limited(self, job_id: str, retry_at: datetime, *, observed: bool) -> None:
+        self.execution.jobs.finish(
+            job_id, "waiting_retry", "Drivemby 限流，等待共用冷却期结束",
+            failure_code="http_429" if observed else "drivemby_rate_limit_cooldown",
+            failure_detail="Drivemby 请求受限，展示识别将在冷却后继续。",
+            next_run_at=iso(retry_at),
+        )
+        raise _JobDeferred()
+
+    def _record_rate_limit(self, retry_after: int | None, previous_limits: int) -> datetime:
+        count = min(previous_limits + 1, 7)
+        now = utcnow()
+        delay = max(min(60 * 2 ** (count - 1), 3600), retry_after or 0)
+        maximum = (datetime.max.replace(tzinfo=timezone.utc) - now).days * 86400
+        retry_at = now + timedelta(seconds=min(delay, maximum))
+        with self.execution.conn:
+            self.execution.conn.execute(
+                """INSERT INTO presentation_rate_limit(id,retry_at,consecutive_limits) VALUES (1,?,?)
+                   ON CONFLICT(id) DO UPDATE SET retry_at=excluded.retry_at,
+                     consecutive_limits=excluded.consecutive_limits""",
+                (iso(retry_at), count),
+            )
+        return retry_at
+
+    async def _execute(self, job: dict[str, Any]) -> None:
         metadata = _json(job.get("metadata_json"))
         observation_id = metadata.get("observationId")
         asset_version_id = metadata.get("assetVersionId")
@@ -255,6 +287,16 @@ class PresentationJobs:
                 indeterminate=False,
             )
             return
+        throttle = self.execution.conn.execute(
+            "SELECT retry_at,consecutive_limits FROM presentation_rate_limit WHERE id=1"
+        ).fetchone()
+        observation_config = (
+            config.get("drivembyObservation") if isinstance(config, dict) else getattr(config, "drivembyObservation", None)
+        )
+        if throttle and isinstance(observation_config, dict) and observation_config.get("enabled") is True:
+            retry_at = parse_iso(throttle["retry_at"])
+            if retry_at and retry_at > utcnow():
+                self._defer_rate_limited(job["id"], retry_at, observed=False)
         outcome = await observe_presentation(
             context,
             config,
@@ -263,6 +305,11 @@ class PresentationJobs:
             adapter_factory=self.adapter_factory,
             client_factory=self.client_factory,
         )
+        limited_until = None
+        if outcome.reason == "http_429":
+            # The provider response is a shared fact even if this particular
+            # job was cancelled while its read was in flight.
+            limited_until = self._record_rate_limit(outcome.retry_after, throttle["consecutive_limits"] if throttle else 0)
         self.execution.checkpoint(job["id"])
         # Re-read all receipt/root/version facts after the awaited network and
         # NAS HEAD sequence. commit() repeats the same check under BEGIN IMMEDIATE.
@@ -278,6 +325,8 @@ class PresentationJobs:
             else:
                 self.observations.commit(context, outcome, job_id=job["id"])
         if outcome.state == "pending":
+            if limited_until is not None:
+                self._defer_rate_limited(job["id"], limited_until, observed=True)
             delay = max(30, min(int(outcome.retry_after or 60), 3600))
             self.execution.jobs.finish(
                 job["id"],
@@ -287,6 +336,9 @@ class PresentationJobs:
                 next_run_at=iso(utcnow() + timedelta(seconds=delay)),
             )
             raise _JobDeferred()
+        if throttle and outcome.state == "indexed":
+            with self.execution.conn:
+                self.execution.conn.execute("DELETE FROM presentation_rate_limit WHERE id=1")
         self.execution.jobs.progress(
             job["id"],
             "presentation_observed",

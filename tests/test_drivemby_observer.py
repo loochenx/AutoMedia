@@ -6,6 +6,7 @@ import os
 import uuid
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
@@ -17,6 +18,24 @@ from app.services.drivemby_observer import (
     DrivembyObserver, FileExpectation, NasBinding, digest, read_strm,
 )
 from app.services.video_size_publication import SizePublicationStore, digest as publication_digest
+
+
+def test_rate_limit_accepts_retry_after_as_an_http_date():
+    deadline = datetime.now(timezone.utc) + timedelta(hours=2)
+    transport = httpx.MockTransport(lambda _: httpx.Response(
+        429, headers={"Retry-After": format_datetime(deadline, usegmt=True)},
+    ))
+
+    async def query():
+        async with DrivembyClient(transport=transport) as client:
+            client.token = "fixture-token"
+            client.user_id = "fixture-user"
+            with pytest.raises(DrivembyError, match="http_429") as error:
+                await client.catalog(1, "tv")
+            assert error.value.retry_after is not None
+            assert 7195 <= error.value.retry_after <= 7200
+
+    asyncio.run(query())
 
 
 RAW = b"http://172.17.0.1:11580/redirect?path=movie&pickcode=private&sig=secret"
