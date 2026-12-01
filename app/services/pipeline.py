@@ -3,11 +3,9 @@ import logging
 import sqlite3
 import time
 from datetime import datetime, timedelta
-from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from app.application.transfer_recovery import CompletedTransferRecovery
-from app.services.runtime_scheduler import next_local_cron as next_local_cron
 
 from app.application.asset_delivery import AssetDeliveryError
 from app.application.pipeline_delivery_context import (
@@ -47,12 +45,7 @@ from app.services.pan115_guard import (
     Pan115TransientError,
     safe_error_text,
 )
-from app.services.pipeline_transfer import (
-    TransferStage,
-    schedule_invalid_share_retry,
-    # 只有转存阶段用它；tests/test_pipeline_engine.py 从 pipeline 模块按名字读，这里显式再导出。
-    TRANSFER_RECEIVE_MAX_CHECKS as TRANSFER_RECEIVE_MAX_CHECKS,
-)
+from app.services.pipeline_transfer import TransferStage
 from app.services.season_alias import (
     SeasonAliasStore,
 )
@@ -786,11 +779,6 @@ class PipelineEngine:
             )
         )
 
-    # 转存阶段的实现搬去了 pipeline_transfer.TransferStage，这些转发留给
-    # process() 和直接调用它们的测试。
-    SHARED_TRANSFER_NOTES = TransferStage.SHARED_TRANSFER_NOTES
-    SNAPSHOT_MAX_DIRECTORIES = TransferStage.SNAPSHOT_MAX_DIRECTORIES
-
     async def _submit_transfer(self, task: Dict[str, Any]) -> None:
         from app.services.episode_eligibility import EpisodeEligibility
         if not EpisodeEligibility(self.conn).allow(self.store.get_task(task["id"]), owned=True):
@@ -800,9 +788,6 @@ class PipelineEngine:
 
     async def _confirm_transfer(self, task: Dict[str, Any]) -> None:
         return await self.transfer._confirm_transfer(task)
-
-    def _schedule_invalid_share_retry(self, task: Dict[str, Any], detail: str) -> None:
-        return schedule_invalid_share_retry(self.store, task, detail)
 
     async def _pansou_check(
         self,
@@ -849,9 +834,6 @@ class PipelineEngine:
 
     async def _deliver_asset(self, task: Dict[str, Any]) -> None:
         await self.delivery.deliver(task)
-
-    def _enqueue_metadata_scrape(self, task: Dict[str, Any], local_path: Path) -> None:
-        self.delivery.enqueue_metadata(task, local_path)
 
     def _require_cloud_path(
         self,

@@ -31,6 +31,7 @@ from app.pipeline_store import (
 )
 from app.services.pansou import PansouSearchEngine, PansouSearchError
 from app.services.pipeline import PipelineEngine, parse_iso
+from app.services.pipeline_transfer import schedule_invalid_share_retry
 
 
 def database(tmp_path):
@@ -710,9 +711,7 @@ def test_invalid_share_marker_survives_task_returning_to_search(tmp_path):
     store.update_transfer(transfer["id"], state="failed", failure_code="share_invalid")
     with conn:
         conn.execute("UPDATE pipeline_task SET state = 'pending_transfer' WHERE id = ?", (task["id"],))
-    engine = PipelineEngine.__new__(PipelineEngine)
-    engine.store = store
-    engine._schedule_invalid_share_retry(store.get_task(task["id"]), "分享已失效")
+    schedule_invalid_share_retry(store, store.get_task(task["id"]), "分享已失效")
 
     retried = store.get_task(task["id"])
     assert retried["state"] == TaskState.PENDING_SEARCH.value

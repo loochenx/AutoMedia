@@ -35,8 +35,9 @@ from app.services.pan115_guard import (
     Pan115TransientError,
 )
 from app.services.pansou import PansouSearchEngine, PansouSearchError, ResourceHit
-import app.services.pipeline as pipeline_module
-from app.services.pipeline import PipelineEngine, next_local_cron, parse_iso
+from app.services.pipeline import PipelineEngine, parse_iso
+from app.services.pipeline_transfer import TRANSFER_RECEIVE_MAX_CHECKS, TransferStage
+from app.services.runtime_scheduler import next_local_cron
 
 
 def test_next_local_cron_uses_local_wall_clock():
@@ -895,7 +896,7 @@ def test_one_refused_share_answers_for_the_whole_batch(tmp_path, monkeypatch):
     second_after = engine.store.get_task(second["id"])
     assert first_after["transfer_job_id"] == second_after["transfer_job_id"]
     assert second_after["failure_code"] == "share_not_receivable"
-    assert second_after["failure_detail"] == PipelineEngine.SHARED_TRANSFER_NOTES[
+    assert second_after["failure_detail"] == TransferStage.SHARED_TRANSFER_NOTES[
         "share_not_receivable"
     ]
     # 结论是「换源」，转述它的这一集也该停在换源那一步，不是停在原地重试。
@@ -2655,7 +2656,7 @@ def test_confirmation_stops_after_the_receive_check_cap(monkeypatch, tmp_path):
     # A clock that never reaches the deadline still must not poll forever.
     engine.store.update_transfer(
         transfer_id,
-        receive_check_count=pipeline_module.TRANSFER_RECEIVE_MAX_CHECKS,
+        receive_check_count=TRANSFER_RECEIVE_MAX_CHECKS,
         last_checked_at=iso(utcnow() - timedelta(minutes=3)),
     )
     asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
@@ -3174,11 +3175,11 @@ def test_strm_generation_queues_the_folder_that_holds_it(tmp_path):
     root = tmp_path / "media"
 
     # 电影的 STRM 就落在条目目录里；剧集还隔着一层 Season N。
-    engine._enqueue_metadata_scrape(
+    engine.delivery.enqueue_metadata(
         {"tmdb_id": 438631, "media_kind": "movie"},
         root / "电影" / "沙丘 (2021) {tmdb-438631}" / "沙丘.strm",
     )
-    engine._enqueue_metadata_scrape(
+    engine.delivery.enqueue_metadata(
         {"tmdb_id": 259537, "media_kind": "tv"},
         root / "剧集" / "剑来 (2024) {tmdb-259537}" / "Season 1" / "S01E01.strm",
     )
@@ -3190,9 +3191,9 @@ def test_strm_generation_queues_the_folder_that_holds_it(tmp_path):
     ]
 
     # 没匹配到 TMDB、没配 Key 都只是不刮，入库照常走完。
-    engine._enqueue_metadata_scrape({"tmdb_id": None, "media_kind": "tv"}, root / "a.strm")
+    engine.delivery.enqueue_metadata({"tmdb_id": None, "media_kind": "tv"}, root / "a.strm")
     engine.tmdb = None
-    engine._enqueue_metadata_scrape({"tmdb_id": 1, "media_kind": "tv"}, root / "a.strm")
+    engine.delivery.enqueue_metadata({"tmdb_id": 1, "media_kind": "tv"}, root / "a.strm")
     assert len(queued) == 2
 
     # 派作业失败同样不能掀翻已经落盘的 STRM。
@@ -3200,7 +3201,7 @@ def test_strm_generation_queues_the_folder_that_holds_it(tmp_path):
     engine.job_center = SimpleNamespace(
         enqueue_metadata_scrape=Mock(side_effect=RuntimeError("作业中心不可用"))
     )
-    engine._enqueue_metadata_scrape({"tmdb_id": 1, "media_kind": "movie"}, root / "a.strm")
+    engine.delivery.enqueue_metadata({"tmdb_id": 1, "media_kind": "movie"}, root / "a.strm")
     conn.close()
 
 
@@ -3810,7 +3811,7 @@ def test_a_truncated_directory_walk_says_so_instead_of_just_not_finding(tmp_path
     )
 
     detail = engine.store.get_task(task["id"])["failure_detail"]
-    assert f"超过 {engine.SNAPSHOT_MAX_DIRECTORIES} 层" in detail
+    assert f"超过 {TransferStage.SNAPSHOT_MAX_DIRECTORIES} 层" in detail
     assert "可能有文件没读到" in detail
 
 
