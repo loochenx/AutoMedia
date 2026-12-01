@@ -50,7 +50,7 @@ flowchart TD
 | 订阅管理 | 创建、恢复、暂停、归档，记录季范围、起始集和偏好 | 订阅及核对作业 | `application/subscriptions.py`、`subscription_commands.py` |
 | 本地资产与库存 | 绑定目录，验证 STRM、身份与版本，发布扫描代次 | 当前库存、问题项、版本历史 | `services/filesystem_catalog/`、`library_inventory.py` |
 | 缺集核对 | 将 TMDB 已播出集合与可信库存比较 | 缺集任务、本地收编记录 | `PipelineEngine.reconcile_subscription`、`inventory_reconciliation.py` |
-| 资源中心 | 采集、去重、结构化、关联作品、判断覆盖和链接健康 | 可参与选源的资源 | `resource_catalog.py`、资源相关 services/jobs |
+| 资源中心 | 采集、去重、结构化、关联作品、判断覆盖和链接健康 | 可参与选源的资源 | `resource_catalog/`、资源相关 services/jobs |
 | 媒体流水线 | 推进选源、转存、整理与交付 | 任务、事件、交付凭据 | `services/pipeline*.py`、`pipeline_store.py` |
 | 人工视频入库 | 识别人工入库目录，规划移动与同集处理 | 导入结果、STRM、待处理组 | `services/temp_import*.py`、`job_center/temp_import_jobs.py` |
 | 维护与调度 | 扫描、补建 STRM、刮削、临时目录整理、预热等 | 可追踪的后台作业 | `job_center/`、`routes/operations.py` |

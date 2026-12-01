@@ -38,7 +38,9 @@ def test_domain_components_cannot_import_orchestration_owners():
         APP / "services" / f"pipeline_{name}.py"
         for name in ("subscriptions", "resources", "manual", "intake")
     ]
-    modules += list(APP.glob("pipeline_store_*.py")) + list(APP.glob("resource_catalog_*.py"))
+    catalog = list((APP / "resource_catalog").rglob("*.py"))
+    assert (APP / "resource_catalog" / "queries.py") in catalog
+    modules += list(APP.glob("pipeline_store_*.py")) + catalog
     for path in modules:
         tree = ast.parse(path.read_text())
         forbidden = {"app.runtime", "app.services.pipeline", "app.job_center.center"}

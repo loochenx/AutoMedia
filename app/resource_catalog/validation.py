@@ -11,7 +11,7 @@ from app.pipeline_store import iso
 
 from app.security import redact_sensitive
 
-from app.resource_catalog_common import PERMANENT_SHARE_CODES
+from app.resource_catalog.common import PERMANENT_SHARE_CODES
 
 
 class ResourceCatalogValidation:
