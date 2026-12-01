@@ -86,5 +86,6 @@ docker rm "$container" >/dev/null
 trap 'rm -rf -- "$stage"' EXIT
 mkdir -p "output/beta-$revision"
 sudo python3 tools/suite_integration.py --disposable-beta-vm --catalog "$stage/published.json" \
+    --browser "$(command -v node)" "$(cd WebFrontend && node -p "require('playwright').chromium.executablePath()")" \
     --registry-config "$reader_config" --output "output/beta-$revision/acceptance.json"
 docker buildx imagetools create --prefer-index=false -t "$image:release-beta" "$catalog_digest"

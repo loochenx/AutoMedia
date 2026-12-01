@@ -35,6 +35,16 @@ def sync_dir(path):
         os.close(fd)
 
 
+def read_pointer(folder, name):
+    try:
+        revision = os.readlink(folder / name)
+    except FileNotFoundError:
+        return None
+    if not REVISION.fullmatch(revision):
+        raise ValueError("invalid_code_pointer")
+    return revision
+
+
 def point(folder, name, revision):
     link = folder / name
     if revision is None:
@@ -66,12 +76,9 @@ class CodeUpdates:
     def active(self):
         if not self.base:
             return None
-        link = self.folder / "current"
-        if not link.is_symlink():
+        revision = read_pointer(self.folder, "current")
+        if revision is None:
             return self.base
-        revision = os.readlink(link)
-        if not REVISION.fullmatch(revision):
-            raise ValueError("invalid_active_code")
         record = validate(json.loads((self.folder / revision / "code-release.json").read_bytes()))
         if record["revision"] != revision or record["runtime"] != self.base["runtime"]:
             raise ValueError("invalid_active_code")
@@ -164,14 +171,16 @@ class CodeUpdates:
                 tree.rename(dest)
                 sync_dir(self.folder)
 
-    def verify(self, record):
+    def verify(self, record, *, restarted):
         deadline = time.monotonic() + 120
         while True:
             try:
                 result = self.owner.docker.call("exec", "automedia", "python", "-c", PROBE,
                                                 timeout=12, capture=True, max_bytes=2048)
                 backend, index, process = json.loads(result)
-                if (backend == record["backend"] and index == record["index"] and REVISION.fullmatch(process)):
+                if (backend == record["backend"] and index == record["index"]
+                        and isinstance(process, str) and REVISION.fullmatch(process)
+                        and (not restarted or process == record["revision"])):
                     return process
             except (subprocess.SubprocessError, ValueError, OSError):
                 pass
@@ -183,12 +192,21 @@ class CodeUpdates:
         if not self.deployed() or transaction["base"] != self.base["revision"]:
             raise RuntimeError("code_recovery_base_changed")
         self.owner.phase("recovering", "恢复上一个应用版本")
-        point(self.folder, "previous", None)
         point(self.folder, "current", transaction["previous"])
+        # Journals from v4.0.40 only recorded the old current pointer.
+        point(self.folder, "previous", transaction.get("previousAssets"))
         if transaction["restart"]:
             self.owner.docker.call("restart", "--time", "60", "automedia")
-        self.verify(self.active())
+        self.verify(self.active(), restarted=transaction["restart"])
         self.owner.save_transaction(None)
+
+    def resume_verified(self, transaction):
+        if not self.deployed() or transaction["base"] != self.base["revision"]:
+            raise RuntimeError("code_recovery_base_changed")
+        if read_pointer(self.folder, "current") != transaction["target"]:
+            raise RuntimeError("code_recovery_target_changed")
+        transaction["process"] = self.verify(self.active(), restarted=transaction["restart"])
+        self.complete(transaction)
 
     def complete(self, transaction):
         owner = self.owner
@@ -222,8 +240,9 @@ class CodeUpdates:
             restart = before["backend"] != target["backend"]
             if restart:
                 owner.wait_idle()
-            transaction = dict(kind="code", base=self.base["revision"], restart=restart,
-                               previous=None if before == self.base else before["revision"])
+            transaction = dict(kind="code", base=self.base["revision"], restart=restart, target=target["revision"],
+                               previous=read_pointer(self.folder, "current"),
+                               previousAssets=read_pointer(self.folder, "previous"))
             owner.save_transaction(transaction)
             try:
                 owner.phase("updating", "切换应用代码" if restart else "切换网页资源")
@@ -237,13 +256,13 @@ class CodeUpdates:
                 if restart:
                     owner.docker.call("start", "automedia")
                 owner.phase("validating", "检查网页和主服务就绪状态")
-                process = self.verify(target)
+                process = self.verify(target, restarted=restart)
             except Exception as error:
                 owner.record_failure(error)
                 self.recover(transaction)
                 raise
             owner.status.run.steps[0].state = "succeeded"
-            transaction.update(verified=True, target=target["revision"], process=process, official=official)
+            transaction.update(verified=True, process=process, official=official)
             owner.save_transaction(transaction)
             self.complete(transaction)
         elif official:
