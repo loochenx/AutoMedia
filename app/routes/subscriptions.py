@@ -52,7 +52,7 @@ from app.services.season_alias import (
 )
 
 
-logger = logging.getLogger("product")  # 日志名沿用拆分前的 "product"：这次只是搬文件，日志输出不跟着变。
+logger = logging.getLogger("product")
 
 
 def _task_episode_fields(services: Any, task: Dict[str, Any]) -> Dict[str, Any]:

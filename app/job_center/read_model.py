@@ -156,10 +156,6 @@ class JobReadModel:
             "clearableFailedCount": clearable_failed,
         }
 
-    # 积压是报给人看的，所以按界面上的「功能」聚合，不按调度用的 lane。两者
-    # 其实是同一个划分（一条 lane 就是一个 module），但界面上只该有一套名字：
-    # 告警里写的「检索」，正是筛选条里那个「检索」。按 module 分组还顺带治了
-    # 原先按 kind 白名单查询的漏洞——新增的作业种类忘了登记就统计不到。
     def queue_summary(self) -> Dict[str, Any]:
         # 等待时间要从「本该开始跑的时刻」算起，不是从作业被创建那一刻。
         # 带退避的作业创建于半天前却约在一小时后重试，按创建时间算就会报出

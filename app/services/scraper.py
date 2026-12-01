@@ -15,7 +15,6 @@ from app.services.local_media import LocalMediaWrites
 from app.services.strm import atomic_write_bytes, atomic_write_text
 from app.services.local_media import unlink_bound_file
 from app.contracts.media import (
-    TMDB_FOLDER_ID as TMDB_FOLDER_ID,
     tmdb_id_from_folder as tmdb_id_from_folder,
 )
 

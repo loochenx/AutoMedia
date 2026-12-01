@@ -1710,9 +1710,6 @@ class TransferStage:
                 f"（临时目录层级超过 {self.SNAPSHOT_MAX_DIRECTORIES} 层，"
                 "只走了前面这些，可能有文件没读到）"
             )
-        # 出路有两条，都写在失败里：包已经完整收在手里了，重收一次收到的还是同样
-        # 几个文件，所以重试走的是换源（见 pipeline_store._RETRY_FROM_SEARCH_CODES），
-        # 而人如果看得出包里哪个文件就是这一集，直接指认它。
         self.store.fail(
             task["id"],
             "transfer",

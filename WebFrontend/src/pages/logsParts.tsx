@@ -34,11 +34,6 @@ function windowLabel(since: string, until: string): string {
     : `${moment(since)} – ${moment(until)}`;
 }
 
-/**
- * 运行日志。它曾经是一个顶级入口，和任务详情的事件流各说各的——同一次失败在
- * 两处都有记录，却没有任何一句话说明该看哪个。现在它是任务中心的一个页签，
- * 并且接受一个时间窗：从某个作业跳过来时，只显示它运行的那几分钟。
- */
 export function LogsPanel() {
   const [params, setParams] = useSearchParams();
   const level = params.get("level") || "";

@@ -24,7 +24,6 @@ from app.pipeline_store import iso, utcnow
 from app.services.resource_coverage import ResourceCoverage
 from app.services.resource_parsing import PARSER_VERSION
 from app.services.resource_labels import (
-    evidence_label as evidence_label,
     source_key as _source_key,
 )
 

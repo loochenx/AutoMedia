@@ -22,7 +22,6 @@ from app.services.resource_coverage import ResourceCoverage
 from app.services.resource_labels import (
     coverage_label as _coverage_label,
     display_name as _display_name,
-    evidence_label as evidence_label,
 )
 
 from app.security import redact_sensitive

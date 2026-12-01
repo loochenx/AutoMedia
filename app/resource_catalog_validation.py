@@ -8,9 +8,6 @@ from app.domain import (
     resource_url_with_access,
 )
 from app.pipeline_store import iso
-from app.services.resource_labels import (
-    evidence_label as evidence_label,
-)
 
 from app.security import redact_sensitive
 

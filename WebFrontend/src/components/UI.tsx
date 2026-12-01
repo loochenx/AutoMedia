@@ -73,11 +73,6 @@ export type HeaderAction = {
   onSelect: () => void;
 };
 
-/**
- * 页头。标题之外只放操作，而「手机上留几个」这条规则写在这里，不写在各页里：
- * 订阅详情曾经一口气挂出五个按钮，390pt 上它们平分一行，每个都读不完自己的
- * 名字。现在窄屏一律「1 个主操作 + 更多」，宽屏按各页给的顺序摊开。
- */
 export function PageHeader({
   title,
   actions = [],

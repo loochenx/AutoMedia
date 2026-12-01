@@ -1,9 +1,6 @@
 """运行日志的内存环形缓冲。
 
-`/api/v1/logs` 读的就是这里，没有对应的表——进程重启一律清空。它此前是
-`app/main.py` 里的一个模块级单例；搬出来是为了让 `app/runtime.py` 在
-`reload_config()` 里按新配置改容量，而 runtime 不能 import main（main 反过来
-import runtime）。
+`/api/v1/logs` 读的就是这里，没有对应的表，进程重启一律清空。
 """
 
 import collections

@@ -240,9 +240,6 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
     <>
       {children}
       {authenticated && confirmation.element}
-      {/* 浮窗只跟这台浏览器上刚刚亲手触发的那几个作业，任务中心才是全部——
-          它过去就叫「任务」，和侧栏的「任务中心」重名，于是「N 待处理」到底
-          在数谁，谁也说不准。名字说清范围，底下那个按钮说清去哪看全部。 */}
       {authenticated && sorted.length > 0 && !/^\/(jobs|config|subscriptions\/tmdb|library\/import)(\/|$)/.test(location.pathname) && (
         <aside className={`job-float ${collapsed ? "collapsed" : ""}`} aria-label="我触发的任务">
           <button
