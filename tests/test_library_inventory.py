@@ -18,7 +18,7 @@ from app.services.filesystem_catalog.binding import MARKER
 from app.services.library_inventory import InventoryUnavailable
 from app.services.strm import build_strm_url
 from app.pipeline_store import iso, utcnow
-from test_pipeline_engine import engine_for, movie_subscription
+from current_pipeline import engine_for, movie_subscription
 
 
 @pytest.fixture

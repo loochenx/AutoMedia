@@ -13,20 +13,11 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.routes.assets import create_router as assets_router
 from app.routes.diagnostics import create_router as diagnostics_router
-from app.routes.integrations import create_router as integrations_router
-from app.routes.jobs import create_router as jobs_router
-from app.routes.moviepilot import create_router as moviepilot_router, is_player_route
-from app.routes.notifications import create_router as notifications_router
-from app.routes.product import create_router as product_router
-from app.routes.resources import create_router as resources_router
-from app.routes.settings import create_router as settings_router
-from app.routes.system_updates import create_router as system_updates_router
-from app.routes.telegram import create_router as telegram_router
+from app.routes.management_api import include_management_routes
+from app.routes.moviepilot import is_player_route
 from app.config import AppPaths, env_setting
 from app.log_buffer import log_buffer_handler
 from app.profiling import lag_probe, memory_probe, summary_reporter
@@ -427,38 +418,6 @@ async def security_middleware(request: Request, call_next):
         return response
 
 
-class LoginPayload(BaseModel):
-    username: str
-    password: str
-
-
-@app.post("/api/v1/auth/login")
-async def login(payload: LoginPayload, request: Request):
-    client = security.client_key(request)
-    security.rate_limiter.check(client)
-    if not security.verify_credentials(payload.username, payload.password):
-        security.rate_limiter.record_failure(client)
-        raise HTTPException(401, "用户名或密码错误")
-    security.rate_limiter.reset(client)
-    token, csrf = security.create_session()
-    response = JSONResponse({"authenticated": True, "csrfToken": csrf})
-    security.set_session_cookie(response, token)
-    return response
-
-
-@app.get("/api/v1/auth/session")
-async def auth_session(request: Request):
-    session = security.authenticate_request(request)
-    return {"authenticated": bool(session), "csrfToken": session["csrf"] if session else None}
-
-
-@app.post("/api/v1/auth/logout")
-async def logout():
-    response = JSONResponse({"authenticated": False})
-    security.clear_session_cookie(response)
-    return response
-
-
 @app.get("/healthz")
 async def health():
     return "ok"
@@ -558,8 +517,7 @@ async def redirect(request: Request, path: str, pickcode: str = "", driveId: Opt
     return await resolve_redirect(request, path, pickcode, driveId, sig)
 
 
-@app.get("/api/v1/system/status")
-async def system_status():
+def _system_status() -> dict:
     seconds = int((datetime.now().astimezone() - started_at).total_seconds())
     components = _component_status()
     return {
@@ -575,73 +533,8 @@ async def system_status():
     }
 
 
-@app.get("/api/v1/system/version")
-async def version():
-    return {"version": VERSION, "architecture": "FastAPI + SQLite WAL"}
-
-
-def _log_moment(value: Optional[str]) -> Optional[datetime]:
-    """时间窗的端点可能来自作业记录（UTC），日志自己记的是本地时区。两边的
-    字符串直接比大小会差整整八小时，所以一律解析成带时区的时刻再比。"""
-
-    if not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.astimezone()
-
-
-@app.get("/api/v1/logs")
-async def logs(
-    level: Optional[str] = None,
-    category: Optional[str] = None,
-    cursor: Optional[str] = None,
-    since: Optional[str] = None,
-    until: Optional[str] = None,
-    limit: int = 100,
-):
-    bounded = max(1, min(int(limit), 500))
-    records = list(reversed(log_buffer_handler.buffer))
-    if level:
-        records = [item for item in records if item["level"] == level.upper()]
-    if category:
-        records = [
-            item for item in records if item["category"].startswith(category)
-        ]
-    window_start = _log_moment(since)
-    window_end = _log_moment(until)
-    if window_start or window_end:
-        def inside(item: dict) -> bool:
-            moment = _log_moment(item["timestamp"])
-            if moment is None:
-                return False
-            if window_start and moment < window_start:
-                return False
-            return not (window_end and moment > window_end)
-
-        records = [item for item in records if inside(item)]
-    if cursor:
-        records = [item for item in records if item["timestamp"] < cursor]
-    page = records[:bounded]
-    return {
-        "items": page,
-        "nextCursor": page[-1]["timestamp"] if len(records) > len(page) else None,
-    }
-
-
-app.include_router(product_router(services))
-app.include_router(resources_router(services))
-app.include_router(jobs_router(services))
-app.include_router(notifications_router(services))
-app.include_router(integrations_router(services))
-app.include_router(settings_router(services))
-app.include_router(telegram_router(services))
+include_management_routes(app, services, security, _system_status)
 app.include_router(diagnostics_router(services))
-app.include_router(assets_router(services))
-app.include_router(moviepilot_router(services, security))
-app.include_router(system_updates_router(services), prefix="/api/v1")
 
 @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"], include_in_schema=False)
 async def unknown_api(path: str):

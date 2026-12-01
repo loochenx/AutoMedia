@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Suspense } from "react";
 import { matchPath, NavLink, Outlet, useLocation } from "react-router-dom";
-import { fetchUpdateStatus, updateQueryKey, updateStatusFreshMs } from "../pages/systemUpdateModel";
+import { fetchUpdateStatus, updateQueryKey, updateStatusFreshMs } from "../features/system-updates/model";
 
 const sections = {
   library: [

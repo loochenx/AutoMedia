@@ -13,13 +13,13 @@ from app.job_center.read_model import JobReadModel
 from app.pipeline_store import iso, utcnow
 from app.services.tmdb import TMDBClient
 from job_fixtures import pipeline_double
-from test_pipeline_engine import _ready_for_submit, engine_for, movie_subscription
+from current_pipeline import ready_for_submit, engine_for, movie_subscription
 
 
 @pytest.mark.parametrize("change", ["pause", "archive", "during_baseline"])
 def test_subscription_stop_fences_new_provider_submissions(tmp_path, monkeypatch, change):
     conn, engine = engine_for(tmp_path)
-    task, _ = _ready_for_submit(monkeypatch, engine, "lifecycle")
+    task, _ = ready_for_submit(monkeypatch, engine, "lifecycle")
     subscription_id = task["subscription_id"]
     commands = SubscriptionCommands(conn)
 

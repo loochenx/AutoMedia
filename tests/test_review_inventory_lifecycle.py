@@ -24,7 +24,7 @@ from app.services.local_media import LocalMediaWrites
 from app.services.pan115 import CloudFile
 from app.services.strm import build_strm_url
 from app.services.strm_plan import build_plan
-from test_pipeline_engine import engine_for
+from current_pipeline import engine_for
 
 
 @pytest.mark.parametrize("existing", ["fresh", "key", "database"])

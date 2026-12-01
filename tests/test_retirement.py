@@ -12,7 +12,7 @@ from app.migrations.v104_retire_presentation_observation import VERSION as PRESE
 from app.migrations.v86_retire_remote_inventory import RETIRED_TABLES, VERSION, apply
 from app.config import AppConfig, AppPaths
 from app.application.pipeline_delivery_context import DeliveryContextError
-from test_pipeline_engine import engine_for, movie_subscription
+from current_pipeline import engine_for, movie_subscription
 
 
 def v85_database(monkeypatch):

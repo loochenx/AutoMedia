@@ -93,7 +93,7 @@ def test_replaced_sidecar_cleanup_is_limited_to_the_configured_media_root(tmp_pa
 
 
 def test_engine_builds_each_stage_from_current_configuration(tmp_path):
-    from test_pipeline_engine import engine_for
+    from current_pipeline import engine_for
 
     conn, engine = engine_for(tmp_path)
     try:

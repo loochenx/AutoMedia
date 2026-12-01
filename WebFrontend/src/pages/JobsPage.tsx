@@ -8,7 +8,7 @@ import type { components } from "../generated/api";
 import { readStored, writeStored } from "../storage";
 import type { CursorPage, JobCounts, JobSummary, JobSummaryResponse } from "../types";
 import { dateTimeLabel, pipelineStageLabel, sourceLabel } from "../uiLabels";
-import { jobDetailUrl, jobRetryLabel, requestJobRetry, subscriptionUrl, taskSemanticsSummary, taskStateLabel } from "./jobParts";
+import { jobDetailUrl, jobRetryLabel, requestJobRetry, subscriptionUrl, taskSemanticsSummary, taskStateLabel } from "../features/jobs/presentation";
 import { LogsPanel } from "./logsParts";
 
 function jobMetadata(job: JobSummary, state: string) {

@@ -16,7 +16,7 @@ from app.config import AppConfig, AppPaths
 from app.contracts.delivery_reservation import ReservationRequest
 from app.services.notify import format_ingest_batch
 from app.services.pan115 import CloudFile
-from test_pipeline_engine import engine_for, movie_subscription
+from current_pipeline import engine_for, movie_subscription
 
 
 @pytest.fixture

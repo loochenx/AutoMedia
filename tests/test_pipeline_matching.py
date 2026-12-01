@@ -175,7 +175,7 @@ def test_cross_connection_matching_dependencies_are_rejected(matcher):
 
 
 def test_engine_wires_matching_directly_without_being_retained_by_the_matcher(tmp_path):
-    from test_pipeline_engine import engine_for
+    from current_pipeline import engine_for
     conn, engine = engine_for(tmp_path)
     try:
         stage = engine.transfer

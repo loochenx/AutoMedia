@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SystemUpdatesPage } from "../pages/SystemUpdatesPage";
-import { fetchUpdateStatus, updateCacheKey, updateQueryKey } from "../pages/systemUpdateModel";
+import { fetchUpdateStatus, updateCacheKey, updateQueryKey } from "../features/system-updates/model";
 
 const base = {
   available: true, automatic: true, suiteAutomatic: false, checkedAt: "2026-10-26T12:00:00Z", intervalHours: 24,

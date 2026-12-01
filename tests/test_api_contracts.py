@@ -47,6 +47,28 @@ def test_offline_schema_matches_artifact_without_runtime_or_credentials(monkeypa
     assert rendered_schema() == rendered_schema()
 
 
+def test_export_matches_all_runtime_management_operations():
+    from app.main import app
+
+    runtime = app.openapi()["paths"]
+    internal = {
+        "/healthz", "/readyz", "/redirect", "/api/v1/diagnostics/timings",
+        "/api/v1/diagnostics/timings/reset", "/api/v1/diagnostics/loop-sample",
+    }
+    exported = contract_schema()["paths"]
+    assert set(runtime) - internal == set(exported)
+    for path, operations in exported.items():
+        assert operations == runtime[path], path
+
+
+def test_session_contract_distinguishes_null_from_an_absent_field():
+    from app.contracts.management import SessionStatus
+
+    assert SessionStatus.model_validate({"authenticated": False, "csrfToken": None}).csrfToken is None
+    with pytest.raises(ValidationError):
+        SessionStatus.model_validate({"authenticated": False})
+
+
 def test_contract_export_process_does_not_import_main_or_initialize_paths(tmp_path):
     script = "from tools.export_api_contracts import contract_schema; import sys; contract_schema(); assert 'app.main' not in sys.modules"
     result = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True)

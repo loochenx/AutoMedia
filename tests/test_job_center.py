@@ -4479,7 +4479,7 @@ def test_network_retry_budget_and_non_reconcile_failures_remain_terminal(tmp_pat
 
 
 def test_failed_season_guard_can_select_a_source_without_replaying_transfer(tmp_path):
-    from app.routes.subscriptions import _task_episode_fields
+    from app.application.subscription_queries import task_episode_fields
     connection = database(tmp_path)
     subscription = {'id': 'source-fix', 'title': '换源剧集', 'tmdb_id': 11001, 'season': 1,
                     'kind': 'tv', 'enabled': True, 'start_episode': 1, 'category': '剧集'}
@@ -4493,15 +4493,14 @@ def test_failed_season_guard_can_select_a_source_without_replaying_transfer(tmp_
     pipeline.fail(task['id'], 'transfer', 'season_unknown', '分享中没有目标文件', True, TaskState.PENDING_SEARCH)
     candidate = pipeline.replace_candidates(task['id'], [{'title': '换源剧集 S01E03', 'url': 'https://115.com/s/source-fix'}])[0]
     read = JobReadModel(connection, JobStore(connection), tasks=pipeline)
-    services = SimpleNamespace(job_read_model=read)
     assert read.detail('media:' + task['id'])['canSelectCandidate'] is True
-    assert _task_episode_fields(services, pipeline.get_task(task['id']))['canSelectCandidate'] is True
+    assert task_episode_fields(read, pipeline.get_task(task['id']))['canSelectCandidate'] is True
     for fields in [dict(delivery_hold_reason='delivery_binding_changed'), dict(completion_policy='legacy_emby'),
                    dict(failure_code='file_not_matched'), dict(transfer_job_id='already-received'),
                    dict(cloud_file_id='received-file'), dict(local_strm_path='/media/already.strm')]:
         guarded = {**pipeline.get_task(task['id']), **fields}
         assert read.media.item(guarded)['canSelectCandidate'] is False
-        assert _task_episode_fields(services, guarded)['canSelectCandidate'] is False
+        assert task_episode_fields(read, guarded)['canSelectCandidate'] is False
     with connection:
         connection.execute("UPDATE pipeline_task SET failure_code='file_not_matched' WHERE id=?", (task['id'],))
     with pytest.raises(ValueError, match='不能直接换源'):

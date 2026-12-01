@@ -9,6 +9,7 @@ import app.main as main
 import app.routes.integrations as integration_routes
 import app.routes.notifications as notification_routes
 import app.routes.subscriptions as subscription_routes
+from app.application.subscription_queries import task_episode_fields
 from app.config import AppConfig
 from app.domain import TaskState
 from app.runtime import AppServices
@@ -936,7 +937,7 @@ def test_episode_actions_offer_manual_selection_only_where_candidates_exist():
     ))
 
     def fields(state):
-        return subscription_routes._task_episode_fields(services, {"id": "t", "state": state})
+        return task_episode_fields(services.job_read_model, {"id": "t", "state": state})
 
     waiting = fields(TaskState.WAITING_RESOURCE.value)
     assert waiting["canSelectCandidate"] is False
@@ -958,7 +959,7 @@ def test_historical_uncertain_reservation_does_not_offer_retry():
         pipeline_function=lambda task: "transfer",
         pipeline_function_label=lambda task: "转存",
     ))
-    fields = subscription_routes._task_episode_fields(services, {
+    fields = task_episode_fields(services.job_read_model, {
         "id": "historical-uncertain",
         "state": TaskState.FAILED.value,
         "failure_stage": "transfer",

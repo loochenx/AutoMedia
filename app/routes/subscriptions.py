@@ -7,15 +7,11 @@ from pydantic import BaseModel, Field
 
 from app.api_utils import public_poster_url, redacted_http_error, to_camel
 from app.application.subscription_commands import SubscriptionConflict
-from app.application.subscription_progress import progress_status, schedule_seasons, subscription_progress
-from app.episode_store import EpisodeCache
-from app.application.delivery_reservation import DeliveryReservationService
 from app.application.subscriptions import (
     SubscriptionAlreadyExists,
     SubscriptionNotFound, SubscriptionValidationError,
 )
 from app.contracts.subscriptions import SubscriptionCommand
-from app.contracts.task_status import can_select_task_candidate, requires_episode_source_review, task_failure_message
 from app.contracts.api_console import (
     AsyncJobAccepted,
     EpisodeMappingOverview,
@@ -30,15 +26,9 @@ from app.contracts.api_console import (
     TmdbSiblingUpdateResult,
 )
 from app.contracts.api_responses import SubscriptionListItem, SubscriptionDetail, SubscriptionHistory
-from app.contracts.episodes import AirState, schedule_state
-from app.services.episode_eligibility import PRE_TRANSFER
-from app.domain import FINISHED_STATE_VALUES, SETTLED_STATE_SQL, subscription_includes_episode
 from app.pipeline_store import TransferAlreadySubmittedError
-from app.pipeline_store_common import _task_dict
-from app.services.library_inventory import InventoryUnavailable
 from app.job_center.store import JobStore
 from app.resource_catalog import ResourceCatalog
-from app.security import redact_sensitive
 from app.services.season_alias import (
     AliasRuleStore,
     SeasonAliasStore,
@@ -48,59 +38,10 @@ from app.services.season_alias import (
     counts_the_same_episodes,
     family_marker,
     sibling_seasons,
-    untranslate,
 )
 
 
 logger = logging.getLogger("product")
-
-
-def _task_episode_fields(services: Any, task: Dict[str, Any]) -> Dict[str, Any]:
-    state = str(task.get("state") or "")
-    function = services.job_read_model.pipeline_function(task)
-    source_review = requires_episode_source_review(task)
-    can_cancel = state in {
-        "pending_search", "waiting_resource", "awaiting_selection", "pending_transfer",
-        "failed",
-    } and not source_review
-    # 待选源 is the one state that is guaranteed to hold candidates: 等待资源
-    # is entered precisely because the catalog matched nothing, so offering
-    # 选源 there only ever opened an empty chooser.  That episode gets
-    # 重新匹配 instead -- the action that can actually change the situation.
-    can_select = can_select_task_candidate(task) and not (
-        DeliveryReservationService.requires_manual_reconciliation(task)
-    )
-    can_research = state == "waiting_resource"
-    # 「一个文件也对不上」是唯一一条能靠人指认文件走出去的失败：包已经完整收在
-    # 手里，缺的只是「哪一个是这一集」这个答案。
-    can_confirm_file = (
-        state == "failed" and task.get("failure_code") == "file_not_matched"
-    )
-    retryable = bool(task.get("retryable")) and not (
-        DeliveryReservationService.requires_manual_reconciliation(task)
-    )
-    if source_review and not task.get("delivery_hold_reason"):
-        retryable = False
-    failure = None
-    if task.get("failure_code") or task.get("failure_detail"):
-        failure = {
-            "code": task.get("failure_code"),
-            "message": task_failure_message(task.get("failure_code"), redact_sensitive(str(task.get("failure_detail") or ""))[:500]),
-        }
-    return {
-        "taskId": task["id"],
-        "pipelineState": state,
-        "function": function,
-        "functionLabel": services.job_read_model.pipeline_function_label(task),
-        "failureStage": task.get("failure_stage"),
-        "retryable": retryable,
-        "canRetry": retryable,
-        "canCancel": can_cancel,
-        "canSelectCandidate": can_select,
-        "canResearch": can_research,
-        "canConfirmFile": can_confirm_file,
-        "failure": failure,
-    }
 
 
 def _mapping_seasons(
@@ -269,27 +210,6 @@ class PackCommit(BaseModel):
 def create_router(services: Any) -> APIRouter:
     router = APIRouter()
 
-    def subscription_poster(subscription: Dict[str, Any]) -> Optional[str]:
-        """The TMDB artwork if the row has it, otherwise 播放器's own.
-
-        ``poster_path`` is only filled in for subscriptions created from a TMDB
-        search; one created from the library page, or before that column
-        existed, has nothing.  A list row could carry that gap quietly behind a
-        44px thumbnail -- a wall of posters cannot -- so fall back to the image
-        播放器 already holds for the same TMDB id.  Display only: the column
-        still holds TMDB paths and nothing else.
-        """
-        poster = public_poster_url(subscription.get("poster_path"))
-        if poster:
-            return poster
-        tmdb_id = subscription.get("tmdb_id")
-        if not tmdb_id:
-            return None
-        media = services.library().media_by_tmdb(
-            int(tmdb_id), subscription.get("kind")
-        )
-        return public_poster_url((media or {}).get("poster_url"))
-
     @router.get("/subscriptions", response_model=list[SubscriptionListItem], response_model_exclude_unset=True)
     async def subscriptions(includeArchived: bool = Query(False), archivedOnly: bool = Query(False)):
         result = []
@@ -308,150 +228,17 @@ def create_router(services: Any) -> APIRouter:
 
     @router.get("/subscriptions/{subscription_id}", response_model=SubscriptionDetail, response_model_exclude_unset=True)
     async def subscription_detail(subscription_id: str):
-        subscription = services.db_subscription_repo.get(subscription_id)
-        if not subscription:
+        detail = services.subscription_detail(subscription_id)
+        if detail is None:
             raise HTTPException(404, "订阅不存在")
-        tasks = [_task_dict(row) for row in services.db_conn.execute(
-            f"""SELECT * FROM pipeline_task WHERE subscription_id=? AND history_hidden_at IS NULL
-                AND state NOT IN {SETTLED_STATE_SQL} ORDER BY updated_at DESC,id DESC""", (subscription_id,),
-        )]
-        tmdb_id = int(subscription["tmdb_id"])
-        is_series = subscription["kind"] == "tv"
-        episode_cache = EpisodeCache(services.db_conn.connection())
-        manifest = episode_cache.subscription_schedule(tmdb_id) if is_series else None
-        cached = episode_cache.cached_episodes(tmdb_id) if is_series else []
-        series_status = episode_cache.series_status(tmdb_id) if is_series else None
-        usable_inventory = True
-        poster = public_poster_url(subscription.get("poster_path"))
-        present = set()
-        try:
-            library = services.library()
-            if is_series:
-                present = library.present_episodes(tmdb_id)
-            else:
-                movie = library.media_by_tmdb(tmdb_id, "movie")
-                if movie:
-                    present = {(0, 0)}
-                    poster = poster or public_poster_url(movie.get("poster_url"))
-            if not poster and is_series:
-                poster = subscription_poster(subscription)
-        except InventoryUnavailable:
-            usable_inventory = False
-        progress = subscription_progress(subscription, cached, present, manifest, series_status)
-        active_subscription = subscription["enabled"] and subscription["archived_at"] is None and subscription["reconcile_token"] is None
-        seasons = schedule_seasons(manifest)
-
-        def in_scope(key: tuple[int, int]) -> bool:
-            return subscription_includes_episode(subscription, key) and (
-                not manifest or subscription["season"] is not None or key[0] in seasons
-            )
-
-        # 卡片上只写着 S01E155，可这部剧的资源全按 S03E49 命名——为什么某个包能
-        # 对上，界面上一个字都看不出来。整部剧的对照一次读出来（5 行），下面 200
-        # 集的循环里跑的是纯算术，不再查库。
-        applied = (
-            SeasonAliasStore(services.db_conn).applied_map(int(subscription["tmdb_id"]))
-            if subscription["kind"] == "tv" else {}
-        )
-
-        def alias_rows(season: int, episode: int) -> List[Dict[str, int]]:
-            return [
-                {"season": alias_season, "episode": alias_episode}
-                for alias_season, alias_episode in untranslate(applied, season, episode, aggregate=True)
-            ]
-
-        by_key: Dict[tuple, Dict[str, Any]] = {}
-        for episode in cached:
-            key = (int(episode["season"]), int(episode["episode"]))
-            if not in_scope(key):
-                continue
-            air_state = schedule_state(episode.get("air_date"))
-            by_key[key] = {
-                "season": key[0], "episode": key[1], "title": episode.get("title"),
-                "aliases": alias_rows(key[0], key[1]),
-                "airDate": episode.get("air_date"), "aired": air_state == AirState.DUE,
-                "airState": air_state.value, "airEvidence": "tmdb_schedule",
-                "inventoryState": "unknown" if not usable_inventory else "present" if key in present else "missing",
-                "status": "completed" if key in present else (
-                    "not_in_library" if air_state == AirState.DUE else
-                    "not_aired" if air_state == AirState.SCHEDULED else "air_date_unknown"),
-                "taskId": None, "pipelineState": None, "function": None,
-                "functionLabel": None, "failureStage": None, "retryable": False,
-                "canRetry": False, "canCancel": False, "canSelectCandidate": False,
-                "canResearch": False, "canConfirmFile": False, "failure": None,
-            }
-        movie_task = None
-        for task in reversed(tasks):
-            key = (int(task["season"]), int(task["episode"]))
-            fields = _task_episode_fields(services, task)
-            if not active_subscription and task["state"] in PRE_TRANSFER:
-                fields.update(canResearch=False, canSelectCandidate=False)
-            if not is_series:
-                air_state = schedule_state(subscription.get("release_date"))
-                movie_task = {
-                    "season": 0, "episode": 0, "status": task["state"], **fields,
-                    "airDate": subscription.get("release_date"), "aired": air_state == AirState.DUE,
-                    "airState": air_state.value, "inventoryState": "present" if present else
-                        "missing" if usable_inventory else "unknown",
-                }
-                continue
-            if not in_scope(key):
-                continue
-            row = by_key.setdefault(key, {
-                "season": key[0], "episode": key[1], "title": None,
-                "aliases": alias_rows(key[0], key[1]),
-                "airDate": None, "aired": False, "airState": "unknown",
-                "airEvidence": "tmdb_schedule", "inventoryState": "missing" if usable_inventory else "unknown", "status": "air_date_unknown",
-                "taskId": None, "pipelineState": None, "function": None,
-                "functionLabel": None, "failureStage": None, "retryable": False,
-                "canRetry": False, "canCancel": False,
-                "canSelectCandidate": False, "canResearch": False,
-                "canConfirmFile": False, "failure": None,
-            })
-            if row["status"] != "completed":
-                held_by_schedule = row["airState"] != "due" and task["state"] in PRE_TRANSFER
-                if held_by_schedule:
-                    fields.update(canRetry=False, canResearch=False, canSelectCandidate=False)
-                    row.update(fields)
-                else:
-                    row.update({"status": task["state"], **fields})
-        active = [
-            task for task in tasks if task["state"] not in FINISHED_STATE_VALUES
-            and not task.get("episode_hold_reason") and not task.get("delivery_hold_reason")
-            and (task["state"] not in PRE_TRANSFER or (
-                active_subscription and (not is_series or in_scope((task["season"], task["episode"])))
-            ))
-        ]
-        subscription.pop("reconcile_token", None)
-        return {
-            **to_camel(subscription), "posterURL": poster,
-            "status": progress_status(subscription["kind"], progress) if usable_inventory else None,
-            "inventoryState": "current" if usable_inventory else "unavailable",
-            "tasks": to_camel(tasks), "movieTask": movie_task,
-            "episodes": [by_key[key] for key in sorted(by_key)],
-            "activeTaskCount": len(active), "expectedCount": len(progress.expected),
-            "presentCount": len(progress.expected & progress.present) if usable_inventory else None,
-            "missingCount": len(progress.missing) if usable_inventory else None,
-            "prewarm": services.api_pipeline.resources.prewarm_state(
-                services.api_pipeline.titles(subscription),
-                subscription["kind"], int(subscription.get("season") or 0),
-            ),
-            "resourceRefresh": to_camel(
-                services.api_pipeline.resource_refresh_state(subscription_id)
-            ),
-        }
+        return detail
 
     @router.get("/subscriptions/{subscription_id}/history", response_model=SubscriptionHistory, response_model_exclude_unset=True)
     async def subscription_history(subscription_id: str, offset: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=100)):
-        if not services.db_subscription_repo.get(subscription_id):
+        history = services.subscription_queries().history(subscription_id, offset, limit)
+        if history is None:
             raise HTTPException(404, "订阅不存在")
-        rows = services.db_conn.execute(
-            f"""SELECT * FROM pipeline_task WHERE subscription_id=? AND history_hidden_at IS NULL
-                AND state IN {SETTLED_STATE_SQL} ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?""",
-            (subscription_id, limit + 1, offset),
-        ).fetchall()
-        return {"items": to_camel([_task_dict(row) for row in rows[:limit]]),
-                "nextOffset": offset + limit if len(rows) > limit else None}
+        return history
 
     async def create_subscription(payload: SubscriptionCreate) -> Dict[str, Any]:
         application = services.subscription_application()

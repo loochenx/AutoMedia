@@ -87,3 +87,26 @@ def test_read_model_uses_current_inventory_configuration_without_caching_presenc
     unavailable = next(row for row in queries.list() if row["id"] == "local-movie")
     assert unavailable["missing_count"] is None
     assert unavailable["inventory_state"] == "unavailable"
+
+
+def test_archived_history_paginates_visible_settled_tasks_on_the_request_connection(connection):
+    add_subscription(connection, "archived", 901, archived=True)
+    queries = SubscriptionQueries(connection, AppConfig)
+    assert queries.history("unknown", 0, 1) is None
+    with connection:
+        for identifier, state, hidden in [
+            ("a", "completed", None), ("b", "cancelled", None),
+            ("c", "completed", "2026-01-01"), ("d", "pending_search", None),
+        ]:
+            connection.execute(
+                """INSERT INTO pipeline_task
+                   (id, subscription_id, tmdb_id, media_kind, title, state, history_hidden_at, created_at, updated_at)
+                   VALUES (?, 'archived', 901, 'movie', 'movie', ?, ?, '2026-01-01', '2026-01-01')""",
+                (identifier, state, hidden),
+            )
+        first = queries.history("archived", 0, 1)
+        last = queries.history("archived", first["nextOffset"], 1)
+        assert [row["id"] for row in first["items"]] == ["b"]
+        assert [row["id"] for row in last["items"]] == ["a"]
+        assert last["nextOffset"] is None
+        assert connection.in_transaction

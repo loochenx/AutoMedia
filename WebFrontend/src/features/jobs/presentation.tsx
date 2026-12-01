@@ -1,6 +1,6 @@
-import type { ConfirmRequest } from "../components/UI";
-import type { JobSummary } from "../types";
-import { pipelineStageLabel, stateLabel } from "../uiLabels";
+import type { ConfirmRequest } from "../../components/UI";
+import type { JobSummary } from "../../types";
+import { pipelineStageLabel, stateLabel } from "../../uiLabels";
 
 // 将待办与执行状态合并为五个业务阶段。
 const phases: { stage: string; states: string[] }[] = [
