@@ -12,6 +12,15 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(docs, {"backend": "skip", "frontend": "skip", "e2e": "skip", "docker": "run"})
         self.assertEqual(ci_scope.scope(["app/main.py", "tests/test_api_contracts.py"]), dict(docs, backend="full"))
 
+    def test_derived_images_follow_runtime_inputs(self):
+        for path in ("tools/suite_update.py", "deploy/update-controller.Dockerfile"):
+            self.assertEqual(ci_scope.derived_images([path]), "updater")
+        self.assertEqual(ci_scope.derived_images(["deploy/relay-network-init.sh"]), "relay")
+        self.assertEqual(ci_scope.derived_images(["tools/suite_update.py", "deploy/drivemby-size-relay.Dockerfile"]), "relay updater")
+        for path in ("Dockerfile", ".dockerignore", "requirements.txt", "app/version.py", ".github/workflows/ci.yml"):
+            self.assertEqual(ci_scope.derived_images([path]), "relay updater")
+        self.assertEqual(ci_scope.derived_images(["docs/architecture.md", "WebFrontend/src/App.tsx"]), "")
+
     def test_cross_stack_and_unknown_inputs(self):
         web = ci_scope.scope(["WebFrontend/src/App.tsx"])
         self.assertEqual(web, dict(ci_scope.ALL, backend="web"))

@@ -51,7 +51,7 @@ flowchart TD
 | 本地资产与库存 | 绑定目录，验证 STRM、身份与版本，发布扫描代次 | 当前库存、问题项、版本历史 | `services/filesystem_catalog/`、`library_inventory.py` |
 | 缺集核对 | 将 TMDB 已播出集合与可信库存比较 | 缺集任务、本地收编记录 | `PipelineEngine.reconcile_subscription`、`inventory_reconciliation.py` |
 | 资源中心 | 采集、去重、结构化、关联作品、判断覆盖和链接健康 | 可参与选源的资源 | `resource_catalog/`、资源相关 services/jobs |
-| 媒体流水线 | 推进选源、转存、整理与交付 | 任务、事件、交付凭据 | `services/pipeline*.py`、`pipeline_store.py` |
+| 媒体流水线 | 推进选源、转存、整理与交付 | 任务、事件、交付凭据 | `services/pipeline*.py`、`pipeline_store/` |
 | 人工视频入库 | 识别人工入库目录，规划移动与同集处理 | 导入结果、STRM、待处理组 | `services/temp_import*.py`、`job_center/temp_import_jobs.py` |
 | 维护与调度 | 扫描、补建 STRM、刮削、临时目录整理、预热等 | 可追踪的后台作业 | `job_center/`、`routes/operations.py` |
 | 原视频大小 | 取证、续期、合并证据和发布代次 | 大小证据、中继清单与确认 | `services/video_size_*`、`strm_video_sizes.py` |
@@ -318,7 +318,7 @@ Agent 直接运行官方镜像，从启动起仅有 `DAC_OVERRIDE`。自定义�
 
 ## 12. 前端页面与业务对应
 
-管理端采用 React 19、TypeScript、React Router 和 TanStack Query。路由定义页面，查询缓存管理服务端读模型，统一 API 包装处理会话、CSRF、错误和异步跟踪。
+管理端采用 React 19、TypeScript、React Router 和 TanStack Query。更新状态与缓存位于 `src/features/system-updates/`，作业链接、状态展示与重试交互位于 `src/features/jobs/`，供页面、导航和全局上下文复用。路由定义页面，查询缓存管理服务端读模型，统一 API 包装处理会话、CSRF、错误和异步跟踪。
 
 | 模块 | 地址 | 主要业务 |
 | --- | --- | --- |
@@ -349,7 +349,7 @@ Agent 直接运行官方镜像，从启动起仅有 `DAC_OVERRIDE`。自定义�
 
 订阅修改统一进入 `SubscriptionCommands`，管理端与 Rex 保留不同入口策略。Pipeline 编排阶段执行，订阅核对、资源供给、人工补集与消息接入由独立服务承担；Runtime 持有唯一调度器，JobCenter 处理器接收类型化能力对象，不持有整个 Engine 或 Center 的弱引用。持久化按任务生命周期、事件、候选、转存以及资源采集、来源、覆盖、查询和验证拆分，组合门面共享调用方的同一连接，不在跨域事实之间另行提交。
 
-订阅列表的库存和进度投影统一由 `SubscriptionQueries` 完成，`SubscriptionRepo` 负责订阅行读取及归档筛选。网页请求与 Telegram Bot 分别使用自己的连接，沿用批量库存读取和调用方事务；配置按当前运行时解析。Bot 按同一读模型的缺失数量提供补集范围，库存不可用的 `null` 与未上映内容的零缺失均不作为可补集目标。
+订阅列表的库存与进度、详情的剧集及任务投影、已完成任务的历史分页统一由 `SubscriptionQueries` 读取，`SubscriptionRepo` 负责订阅行读取及归档筛选。网页请求与 Telegram Bot 分别使用自己的连接，沿用批量库存读取和调用方事务；配置按当前运行时解析。Bot 按同一读模型的缺失数量提供补集范围，库存不可用的 `null` 与未上映内容的零缺失均不作为可补集目标。
 
 执行单元为：
 
@@ -420,7 +420,7 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 
 任务、作业、订阅和库存的公开响应由 `contracts/api_responses.py` 定义，真实路由使用同一模型；缺省字段继续省略，显式 null、数值布尔及历史附加列保持原有传输语义。任务状态复用领域枚举，作业状态单独定义。
 
-`tools/export_api_contracts.py` 仅装配路由并离线导出 `contracts/api.openapi.json`，不导入应用启动模块、不创建运行服务、不读取生产数据或凭据。锁定版本的 openapi-typescript 生成前端类型。后端门禁检查 schema，前端门禁检查生成文件；页面仍使用原 API 包装、React Query 与 JobTracker。
+运行时和离线导出共用 `app/routes/management_api.py` 注册管理端及播放器路由。会话、系统状态、版本和日志使用生成契约，诊断、健康检查和公开重定向由主程序注册。`tools/export_api_contracts.py` 离线生成 `contracts/api.openapi.json`，无需启动服务或读取生产数据和凭据。锁定版本的 openapi-typescript 生成前端类型。后端门禁检查 schema，前端门禁检查生成文件；页面仍使用原 API 包装、React Query 与 JobTracker。
 
 本地资产根详情增加 `localChanges`，包含待恢复数量和最多 20 条最近冲突。人工核对继续使用原扫描动作，不新增轮询。本地修改数量与最近冲突由同一条索引查询读取，不扫描已完成修改历史。资产及版本的来源投影按页批量读取真实交付凭据、带实际文件摘要和绑定的人工导入记录、已发布扫描证据；交付登记不标成完整扫描，不为人工导入补造订阅完成历史。
 

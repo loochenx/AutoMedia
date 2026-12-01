@@ -31,6 +31,7 @@ jobs:
       e2e: ${{ steps.scope.outputs.e2e }}
       docker: ${{ steps.scope.outputs.docker }}
       specs: ${{ steps.scope.outputs.specs }}
+      roles: ${{ steps.scope.outputs.roles }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -150,9 +151,24 @@ jobs:
         with:
           context: .
           tags: automedia:ci
+          load: ${{ needs.changes.result == 'skipped' || needs.changes.outputs.roles != '' }}
           push: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Check updater image
+        if: needs.changes.result == 'skipped' || contains(needs.changes.outputs.roles, 'updater')
+        run: |
+          docker buildx build --builder default --load --build-arg AUTOMEDIA_RUNTIME_IMAGE=automedia:ci \
+            -f deploy/update-controller.Dockerfile -t automedia-updater:ci .
+          docker run --rm --network none --read-only --tmpfs /data:size=1m --tmpfs /tmp:size=8m \
+            automedia-updater:ci --self-test
+      - name: Check relay image
+        if: needs.changes.result == 'skipped' || contains(needs.changes.outputs.roles, 'relay')
+        run: |
+          docker buildx build --builder default --load --build-arg AUTOMEDIA_RUNTIME_IMAGE=automedia:ci \
+            -f deploy/drivemby-size-relay.Dockerfile -t automedia-relay:ci .
+          docker run --rm --network none --read-only --tmpfs /data:size=1m --tmpfs /tmp:size=8m \
+            --entrypoint python automedia-relay:ci -c 'import app.services.drivemby_size_relay'
       - run: make check-compose
         env:
           AUTOMEDIA_ADMIN_PASSWORD: check-only-password
