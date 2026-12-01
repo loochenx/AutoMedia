@@ -26,12 +26,18 @@ def source_at(root):
 
 def test_bundle_roundtrip_contains_runtime_and_excludes_secrets_and_caches(tmp_path):
     source = source_at(tmp_path / "source")
+    template = source / "compose.yaml"
+    template.write_text("name: automedia\nservices: {}\n")
+    (source / "docker-compose.yml").write_text("private frozen deployment")
     archive, destination = tmp_path / "release.tar.gz", tmp_path / "staging"
     bundle.pack(source, archive)
     bundle.unpack(archive, destination)
     assert (destination / "app/main.py").read_bytes() == (source / "app/main.py").read_bytes()
     assert (destination / "WebFrontend/dist/index.html").read_text() == "ready"
     assert (destination / ".dockerignore").read_text() == "data\n.env"
+    assert (destination / "deploy/automedia-runtime.compose.yml").read_bytes() == template.read_bytes()
+    assert not (destination / "compose.yaml").exists()
+    assert not (destination / "docker-compose.yml").exists()
     assert not (destination / "app/.env").exists()
     assert not (destination / "WebFrontend/node_modules").exists()
     assert not (destination / "app/__pycache__").exists()

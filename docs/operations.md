@@ -57,7 +57,7 @@ STRM/NFO 维护使用持久化修改意图。资产页的“本地修改待核�
 
 ## 统一运行项目
 
-`automedia` Compose 项目包含四个业务服务及一个专用更新控制器，沿用 Docker 默认 `bridge`。配置见根目录 `docker-compose.yml` 和与其保持一致的 `deploy/automedia-runtime.compose.yml`，镜像和私有路径输入见 `deploy/runtime.env.example`。
+`automedia` Compose 项目包含四个业务服务及一个专用更新控制器，沿用 Docker 默认 `bridge`。仓库根目录的 `compose.yaml` 是唯一源码模板，镜像和私有路径输入见 `deploy/runtime.env.example`。发布包将模板存为 `deploy/automedia-runtime.compose.yml`，供旧版升级程序读取。NAS 使用安装目录中的 `docker-compose.yml`。
 
 AutoMedia 的 GitHub 仓库为 `loochenx/AutoMedia`，私有镜像仓库为 `ghcr.io/loochenx/automedia`。NAS 部署使用 `automedia` Compose 项目名与 `AUTOMEDIA_*` 环境变量。已有安装切换前须核对挂载路径、数据库和外部卷，详见[首次部署统一命名的套件](system-updates.md#首次部署统一命名的套件)。
 

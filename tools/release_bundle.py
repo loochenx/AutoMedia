@@ -43,15 +43,15 @@ def pack(source: Path, archive: Path) -> None:
     source, archive = source.resolve(), archive.resolve()
     if archive.is_relative_to(source):
         raise ValueError("bundle_output_inside_source")
-    selected = []
+    selected: dict[str, Path] = {}
     total = 0
 
-    def add(path: Path):
+    def add(path: Path, name: str):
         nonlocal total
         if path.is_symlink():
             raise ValueError("bundle_source_symlink")
-        if path.is_file() and allowed(path.relative_to(source).as_posix()):
-            selected.append(path)
+        if name not in selected and path.is_file() and allowed(name):
+            selected[name] = path
             total += path.stat().st_size
             if len(selected) > MAX_FILES or total > MAX_BYTES:
                 raise ValueError("bundle_limit_exceeded")
@@ -67,20 +67,20 @@ def pack(source: Path, archive: Path) -> None:
             if path.is_dir():
                 walk(path)
             else:
-                add(path)
+                add(path, path.relative_to(source).as_posix())
 
+    add(source / "compose.yaml", "deploy/automedia-runtime.compose.yml")
     for folder in sorted(DIRECTORIES):
         walk(source / folder)
     for name in sorted(FILES):
-        add(source / name)
-    names = {path.relative_to(source).as_posix() for path in selected}
-    if not {"app/main.py", "WebFrontend/dist/index.html", "tools/nas_release.py"}.issubset(names):
+        add(source / name, name)
+    if not {"app/main.py", "WebFrontend/dist/index.html", "tools/nas_release.py"}.issubset(selected):
         raise ValueError("bundle_runtime_incomplete")
-    manifest = {path.relative_to(source).as_posix(): digest_file(path) for path in selected}
+    manifest = {name: digest_file(path) for name, path in selected.items()}
     import io
     with tarfile.open(archive, "w:gz") as output:
-        for path in selected:
-            output.add(path, arcname=path.relative_to(source).as_posix(), recursive=False)
+        for name, path in selected.items():
+            output.add(path, arcname=name, recursive=False)
         content = json.dumps(manifest, sort_keys=True).encode()
         info = tarfile.TarInfo(MANIFEST)
         info.size = len(content)

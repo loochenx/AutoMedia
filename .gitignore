@@ -21,6 +21,7 @@ WebFrontend/test-results/
 WebFrontend/playwright-report/
 
 # Local configuration and persistent runtime data
+/docker-compose.yml
 .env
 .env.*
 !.env.example

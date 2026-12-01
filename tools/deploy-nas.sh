@@ -96,11 +96,12 @@ remote "umask 077; mkdir $(quote "$STAGING")" < /dev/null
         --exclude='./.git' --exclude='./.venv' \
         --exclude='./WebFrontend/node_modules' --exclude='./.coverage' \
         --exclude='./.mypy_cache' --exclude='./.pytest_cache' --exclude='./.ruff_cache' \
-        --exclude='*/__pycache__' --exclude='./data' --exclude='./.env' -czf - .
+        --exclude='*/__pycache__' --exclude='./data' --exclude='./.env' --exclude='./docker-compose.yml' -czf - .
 ) | remote "tar -xzf - -C $(quote "$STAGING")"
 remote "$vars sh -s" <<'BUILD'
 set -eu
 cp "$NAS_ROOT/.env" "$STAGING/.env"
+cp "$STAGING/compose.yaml" "$STAGING/docker-compose.yml"
 # Compare the secret-free repository template with the live runtime, then keep
 # its exact deployment bytes for nas_release.py's strict cutover guard.
 python3 "$STAGING/tools/nas_compose_guard.py" --root "$NAS_ROOT" --staging "$STAGING"

@@ -22,7 +22,7 @@ COPY docs/ docs/
 COPY tests/ tests/
 COPY contracts/ contracts/
 COPY WebFrontend/ WebFrontend/
-COPY Dockerfile .dockerignore requirements.txt requirements-dev.txt README.md CLAUDE.md pyproject.toml ./
+COPY Dockerfile .dockerignore requirements.txt requirements-dev.txt README.md CLAUDE.md pyproject.toml compose.yaml ./
 COPY --from=frontend /frontend/dist/ WebFrontend/dist/
 RUN python tools/release_bundle.py pack /release /release.tar.gz
 
