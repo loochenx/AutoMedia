@@ -15,27 +15,22 @@ services:
       - "${AUTOMEDIA_HOST_IP:-192.168.0.4}:8097:8098"
       - "${AUTOMEDIA_BRIDGE_IP:-172.17.0.1}:8097:8098"
     volumes:
-      - type: bind
+      - <<: &existing-host-bind
+          type: bind
+          bind:
+            create_host_path: false
         source: ${AUTOMEDIA_INSTALL_ROOT:-/vol1/1000/Docker/automedia}/data
         target: /data
-        bind:
-          create_host_path: false
-      - type: bind
+      - <<: *existing-host-bind
         source: ${AUTOMEDIA_MEDIA_ROOT:-/vol1/1000/Media}
         target: /media
-        bind:
-          create_host_path: false
-      - type: bind
+      - <<: *existing-host-bind
         source: ${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}/channel/status
         target: /run/automedia-updates/status
         read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
+      - <<: *existing-host-bind
         source: ${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}/channel/requests
         target: /run/automedia-updates/requests
-        bind:
-          create_host_path: false
     environment:
       TZ: Asia/Shanghai
       AUTOMEDIA_BRIDGE_IP: "${AUTOMEDIA_BRIDGE_IP:-172.17.0.1}"
@@ -64,12 +59,10 @@ services:
     environment:
       DRIVEMBY_URL: http://127.0.0.1:8099
     volumes:
-      - type: bind
+      - <<: *existing-host-bind
         source: ${AUTOMEDIA_MEDIA_ROOT:-/vol1/1000/Media}
         target: /media
         read_only: true
-        bind:
-          create_host_path: false
       - drivemby_agent_data:/data
 
   drivemby-size-relay:
@@ -95,29 +88,21 @@ services:
       - /tmp:size=8m,mode=1777
       - /data:size=1m,mode=0700
     volumes:
-      - type: bind
+      - <<: *existing-host-bind
         source: "${DRIVEMBY_SIZE_EVIDENCE_DIR:?Keep the current evidence directory}"
         target: /run/video-size-evidence
         read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
+      - <<: *existing-host-bind
         source: "${DRIVEMBY_SIZE_STATUS_DIR:?Keep the current ACK directory}"
         target: /run/video-size-status
-        bind:
-          create_host_path: false
-      - type: bind
+      - <<: *existing-host-bind
         source: ${AUTOMEDIA_MEDIA_ROOT:-/vol1/1000/Media}
         target: /media
         read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
+      - <<: *existing-host-bind
         source: "${AUTOMEDIA_STRM_SIGN_KEY:?Keep the existing signing key}"
         target: /run/strm-sign.key
         read_only: true
-        bind:
-          create_host_path: false
       - drivemby_agent_data:/agent-data:ro
     command:
       - --evidence-dir
@@ -176,27 +161,19 @@ services:
       - /tmp:size=32m,mode=1777
       - /data:size=1m,mode=0700
     volumes:
-      - type: bind
+      - <<: *existing-host-bind
         source: /var/run/docker.sock
         target: /var/run/docker.sock
-        bind:
-          create_host_path: false
-      - type: bind
+      - <<: *existing-host-bind
         source: ${AUTOMEDIA_INSTALL_ROOT:-/vol1/1000/Docker/automedia}
         target: ${AUTOMEDIA_INSTALL_ROOT:-/vol1/1000/Docker/automedia}
-        bind:
-          create_host_path: false
-      - type: bind
+      - <<: *existing-host-bind
         source: ${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}
         target: ${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}
-        bind:
-          create_host_path: false
-      - type: bind
+      - <<: *existing-host-bind
         source: ${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}/registry
         target: /registry
         read_only: true
-        bind:
-          create_host_path: false
 
 volumes:
   drivemby_agent_data:
