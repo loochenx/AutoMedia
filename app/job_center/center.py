@@ -228,13 +228,6 @@ class JobCenter:
             )
         )
 
-    @property
-    def local_inventory(self) -> bool:
-        return (
-            self.pipeline.config.inventory.get("source")
-            == "filesystem"
-        )
-
     def __init__(
         self, conn: sqlite3.Connection, pipeline: JobPipeline, telegram: TelegramSourceService,
         *, recover_sync_jobs: Callable[[], int] | None = None,

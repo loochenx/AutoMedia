@@ -6,7 +6,6 @@ from app.services.tmdb import TMDBClient
 import logging
 from datetime import timedelta
 from typing import Any, Dict, Optional
-from app.services.runtime_scheduler import next_local_cron as next_local_cron
 
 import httpx
 
@@ -17,9 +16,6 @@ from app.episode_store import EpisodeCache
 from app.api_utils import tmdb_poster_path
 from app.pipeline_store import PipelineStore, iso, utcnow
 from app.services.library_inventory import InventoryUnavailable, LibraryInventory
-from app.services.pipeline_transfer import (
-    TRANSFER_RECEIVE_MAX_CHECKS as TRANSFER_RECEIVE_MAX_CHECKS,
-)
 from app.services.pipeline_search import SearchStage
 from app.services.episode_eligibility import EpisodeEligibility
 
