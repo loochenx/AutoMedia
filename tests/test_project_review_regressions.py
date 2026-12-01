@@ -28,7 +28,7 @@ from app.services.settings import SettingsApplicationService
 from app.services.strm_orphans import delete_orphans
 from app.services.strm_plan import build_plan
 from app.security import SecurityManager
-from test_pipeline_engine import engine_for
+from current_pipeline import engine_for
 
 
 @pytest.fixture

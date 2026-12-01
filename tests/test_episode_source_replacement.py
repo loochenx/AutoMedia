@@ -13,7 +13,7 @@ from app.contracts.delivery_reservation import ReservationRequest
 from app.domain import TaskState, resource_share_hash
 from app.job_center.media_projection import MediaJobProjection
 from app.routes.tasks import create_router
-from test_pipeline_engine import engine_for, movie_subscription
+from current_pipeline import engine_for, movie_subscription
 
 
 ORIGINAL = "magnet:?xt=urn:btih:" + "1" * 40

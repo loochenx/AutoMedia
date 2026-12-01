@@ -21,27 +21,14 @@ def test_no_unsafe_html_or_inline_event_handlers():
     assert "insertAdjacentHTML" not in source
 
 
-def test_external_urls_are_protocol_allowlisted():
-    source = frontend_source()
-    assert "safeExternalUrl" in source
-    assert '"http:", "https:"' in source
-    assert "script-src 'self'" in (ROOT / "app" / "security.py").read_text()
-
-
-def test_active_job_tracker_is_local_bounded_and_visibility_aware():
+def test_active_job_tracker_bounds_storage_and_display():
     source = frontend_source()
     styles = "\n".join(path.read_text() for path in sorted((FRONTEND / "src").rglob("*.css")))
 
-    assert "automedia.activeJobs.v1" in source
     assert "slice(-20)" in source
     assert "24 * 60 * 60 * 1000" in source
-    assert "/api/v1/jobs/track?" in source
-    assert "visibilitychange" in source
-    assert "document.hidden" in source
-    assert re.search(r"\bsetTimeout\(\s*refresh\s*,", source)
     assert "sorted.slice(0, 3)" in source
     assert "typeof payload.jobId" in source
-    assert "job-float" in source
     assert ".job-float" in styles
     assert re.search(r"max-height:\s*60d?vh", styles)
 

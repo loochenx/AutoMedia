@@ -9,7 +9,7 @@ from app.domain import TaskState
 from app.pipeline_store import iso, utcnow
 from app.services.pan115 import CloudFile
 from app.services.pipeline_transfer import TransferStage
-from test_pipeline_engine import engine_for, movie_subscription
+from current_pipeline import engine_for, movie_subscription
 
 
 @pytest.mark.parametrize("legacy_completed", [False, True])

@@ -87,6 +87,14 @@ def _guarded_migration_files() -> list[Path]:
     return sorted(files)
 
 
+def test_migration_numbers_are_unique():
+    versions = {}
+    for path in _MIGRATIONS_DIR.glob("v*_*.py"):
+        number = int(path.name[1:].split("_", 1)[0])
+        assert number not in versions, (versions.get(number), path.name)
+        versions[number] = path.name
+
+
 def test_migrations_from_v40_do_not_commit_transaction_early():
     messages = []
     for path in _guarded_migration_files():

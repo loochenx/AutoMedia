@@ -16,7 +16,7 @@ from app.domain import (
 )
 
 from app.repositories import require_drive_for_binding, write_transaction
-from app.pipeline_store_common import (
+from app.pipeline_store.common import (
     RUNNABLE_TASK_STATES,
     SHARED_RETRY_SIBLING_DELAY,
     _RETRY_FROM_SEARCH_CODES,

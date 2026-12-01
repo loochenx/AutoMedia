@@ -22,13 +22,10 @@ export type EpisodeMappingOverview = components["schemas"]["EpisodeMappingOvervi
 export type DashboardResponse = components["schemas"]["DashboardResponse"];
 export type DashboardDrive = components["schemas"]["DashboardDrive"];
 
-export interface SystemStatus {
-  components?: Record<string, {
-    ready?: boolean;
-    disabled?: boolean;
-    lastError?: string | null;
-  }>;
-}
+export type SystemStatus = components["schemas"]["SystemStatus"];
+export type SessionStatus = components["schemas"]["SessionStatus"];
+export type LoginResult = components["schemas"]["LoginResult"];
+export type LogPage = components["schemas"]["LogPage"];
 
 export type AsyncJobResponse = components["schemas"]["AsyncJobAccepted"];
 

@@ -14,7 +14,7 @@ from app.services.filesystem_catalog.store import CatalogStore
 from app.services.local_media import LocalMediaWrites
 from app.services.local_mutations import LocalMutationCoordinator, local_changes, recover_local_mutations
 from app.services.strm import build_strm_url
-from test_pipeline_engine import engine_for
+from current_pipeline import engine_for
 
 
 @pytest.fixture

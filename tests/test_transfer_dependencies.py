@@ -14,7 +14,7 @@ from app.pipeline_store import PipelineStore
 from app.resource_catalog import ResourceCatalog
 from app.services.pipeline_transfer import TransferStage
 from app.services.transfer_dependencies import TransferDependencies
-from test_pipeline_engine import engine_for
+from current_pipeline import engine_for
 
 
 @pytest.fixture

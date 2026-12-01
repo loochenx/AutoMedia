@@ -4,7 +4,7 @@ import { useNavigate } from "react-router-dom";
 
 import { api } from "../api";
 import { useActionFeedback, useVisiblePollInterval } from "../hooks";
-import { jobDetailUrl } from "../pages/jobParts";
+import { jobDetailUrl } from "../features/jobs/presentation";
 import { dateTimeLabel } from "../uiLabels";
 import type { NotificationItem, NotificationsResponse as Notifications } from "../types";
 import { ActionNotice, Dialog, ErrorState, Loading } from "./UI";

@@ -1,7 +1,7 @@
-import type { SystemUpdateStatus } from "../types";
-import { ApiError, timedApi } from "../api";
-import { readStored, writeStored } from "../storage";
-import { updatePhaseLabel, updateVersionLabel } from "../uiLabels";
+import type { SystemUpdateStatus } from "../../types";
+import { ApiError, timedApi } from "../../api";
+import { readStored, writeStored } from "../../storage";
+import { updatePhaseLabel, updateVersionLabel } from "../../uiLabels";
 
 export type UpdateRun = NonNullable<SystemUpdateStatus["run"]>;
 export type UpdateOperation = "check" | "update" | "policy";

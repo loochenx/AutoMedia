@@ -8,7 +8,7 @@ from typing import Any
 from app.application.delivery_reservation import DeliveryReservationError, DeliveryReservationService
 from app.domain import TaskState, resource_access_code, resource_share_hash, resource_url_hash
 from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
-from app.pipeline_store_common import SHARED_NOT_RECEIVABLE_WINDOW
+from app.pipeline_store.common import SHARED_NOT_RECEIVABLE_WINDOW
 from app.resource_catalog import ResourceCatalog
 from app.services.replacement_sources import replaced_source_keys, replacement_source_key
 

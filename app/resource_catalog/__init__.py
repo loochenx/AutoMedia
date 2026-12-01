@@ -3,22 +3,22 @@ import sqlite3
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from app.domain import normalize_title, subscription_titles
 from app.services.resource_coverage import ResourceCoverage
-from app.resource_catalog_common import (
+from app.resource_catalog.common import (
     PERMANENT_SHARE_CODES as PERMANENT_SHARE_CODES,
     title_converters,
     evidence_label as evidence_label,
 )
 
-from app.resource_catalog_origins import ResourceCatalogOrigins, ResourceCatalogOriginsDependencies
-from app.resource_catalog_coverage import (
+from app.resource_catalog.origins import ResourceCatalogOrigins, ResourceCatalogOriginsDependencies
+from app.resource_catalog.coverage import (
     ResourceCatalogCoverage,
 )
-from app.resource_catalog_queries import ResourceCatalogQueries, ResourceCatalogQueriesDependencies
-from app.resource_catalog_validation import (
+from app.resource_catalog.queries import ResourceCatalogQueries, ResourceCatalogQueriesDependencies
+from app.resource_catalog.validation import (
     ResourceCatalogValidation,
 )
-from app.resource_catalog_fetch import ResourceCatalogFetch
-from app.resource_catalog_stats import ResourceCatalogStats
+from app.resource_catalog.fetch import ResourceCatalogFetch
+from app.resource_catalog.stats import ResourceCatalogStats
 
 
 class ResourceCatalog:

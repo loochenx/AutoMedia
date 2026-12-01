@@ -66,17 +66,12 @@ describe("数据保留", () => {
     expect(within(logs).getByRole("button", { pressed: true })).toHaveTextContent("5000 条");
   });
 
-  // 0 天不是「立刻删光」，界面上必须写成「永久保留」，否则这一项非常危险。
-  it("0 在界面上叫「永久保留」", async () => {
-    renderRetentionTab();
-    const job = await screen.findByLabelText("作业记录保留期");
-    expect(within(job).getByRole("button", { name: "永久保留" })).toBeVisible();
-  });
-
   it("改动以数字提交，不是下拉里的字符串", async () => {
     const fetchMock = renderRetentionTab();
-    fireEvent.click(within(await screen.findByLabelText("作业记录保留期")).getByRole("button", { name: "1 年" }));
-    fireEvent.click(within(screen.getByLabelText("任务时间线保留期")).getByRole("button", { name: "90 天" }));
+    const events = within(await screen.findByLabelText("任务时间线保留期"));
+    expect(events.getByRole("button", { name: "永久保留", pressed: true })).toBeVisible();
+    fireEvent.click(within(screen.getByLabelText("作业记录保留期")).getByRole("button", { name: "1 年" }));
+    fireEvent.click(events.getByRole("button", { name: "90 天" }));
     fireEvent.click(screen.getByRole("button", { name: /保存设置/ }));
 
     await waitFor(() => {

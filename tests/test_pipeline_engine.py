@@ -7,8 +7,11 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from app.config import AppConfig, AppPaths
-from app.db import CloudDriveRepo, Database,  SubscriptionRepo
+from current_pipeline import (
+    engine_for, movie_subscription, guessed_season_setup, guessed_candidate, share_health, ready_for_submit,
+)
+
+from app.config import AppPaths
 from app.domain import (
     STATE_LABELS,
     TaskState,
@@ -35,7 +38,7 @@ from app.services.pan115_guard import (
     Pan115TransientError,
 )
 from app.services.pansou import PansouSearchEngine, PansouSearchError, ResourceHit
-from app.services.pipeline import PipelineEngine, parse_iso
+from app.services.pipeline import parse_iso
 from app.services.pipeline_transfer import TRANSFER_RECEIVE_MAX_CHECKS, TransferStage
 from app.services.runtime_scheduler import next_local_cron
 
@@ -46,53 +49,6 @@ def test_next_local_cron_uses_local_wall_clock():
     assert next_local_cron("15 */12 * * *", current) == datetime(
         2026, 8, 6, 0, 15, tzinfo=local
     )
-
-
-def engine_for(tmp_path, *, configured=True):
-    AppPaths.ROOT = tmp_path
-    AppPaths.DB = tmp_path / "automedia.sqlite"
-    AppPaths.CONFIG = tmp_path / "config.json"
-    AppPaths.SECRETS = tmp_path / "secrets.json"
-    AppPaths.SESSION_KEY = tmp_path / ".session-key"
-    AppPaths.TELEGRAM_SESSION = tmp_path / "telegram.session.enc"
-    AppPaths.LOGS = tmp_path / "logs"
-    Database.close_connection()
-    Database.initialize()
-    conn = Database.connect()
-    config = AppConfig(
-        tempDir="/incoming",
-        targetDir="/Media",
-        localMediaRoot=str(tmp_path / "media"),
-        redirectBaseURL="https://media.example.com",
-        pansouAPIAddress="http://pansou.invalid",
-    )
-    engine = PipelineEngine(
-        conn,
-        SubscriptionRepo(conn),
-        CloudDriveRepo(conn),
-        config,
-        None,
-        SimpleNamespace(send=AsyncMock()),
-    )
-    if configured:
-        from current_pipeline import configure_delivery
-        configure_delivery(engine, tmp_path)
-    return conn, engine
-
-
-def movie_subscription(identifier="movie-sub"):
-    return {
-        "id": identifier,
-        "title": "测试电影",
-        "original_title": "Test Movie",
-        "tmdb_id": 901,
-        "season": None,
-        "kind": "movie",
-        "enabled": True,
-        "start_episode": 1,
-        "category": "电影",
-        "aliases": "",
-    }
 
 
 def park_at_manual_selection(engine, task, subscription):
@@ -174,29 +130,6 @@ def test_waiting_for_a_resource_says_so_once_however_long_it_waits(tmp_path):
     conn.close()
 
 
-def _guessed_season_setup(tmp_path):
-    """一部有「翻不动的发布组季号」的剧，外加一条季号靠兜底猜出来的候选。"""
-
-    conn, engine = engine_for(tmp_path)
-    subscription = movie_subscription("gate")
-    subscription.update({
-        "kind": "tv", "tmdb_id": 107371, "title": "一念永恒",
-        "original_title": None, "season": 1, "category": "剧集",
-    })
-    engine.subscription_repo.add(subscription)
-    # 「更新至59集」——标题里一个季号都没写，第 1 季是解析凭空造的。生产上这
-    # 一份包里装的是第 3 季，8.5 GB 转回来一集也对不上。
-    engine.resources.ingest(
-        "pansou", "一念永恒 更新至59集",
-        "https://115cdn.com/s/gate-guessed?password=1234",
-        source_key="pipeline:gate", access_code="1234",
-    )
-    engine.resources.classify_for_subscription(
-        dict(engine.subscription_repo.fetch_all(True)[0])
-    )
-    return conn, engine, subscription
-
-
 def test_a_guessed_season_is_no_longer_stopped_at_search(tmp_path):
     """季号是系统填的，选源阶段不再拦——判据挪到了转存前。
 
@@ -209,7 +142,7 @@ def test_a_guessed_season_is_no_longer_stopped_at_search(tmp_path):
     不着在这里猜。
     """
 
-    conn, engine, subscription = _guessed_season_setup(tmp_path)
+    conn, engine, subscription = guessed_season_setup(tmp_path)
     with conn:
         for episode in range(1, 53):
             conn.execute(
@@ -231,17 +164,6 @@ def test_a_guessed_season_is_no_longer_stopped_at_search(tmp_path):
     conn.close()
 
 
-def _guessed_candidate(conn):
-    """一条季号靠系统填出来的候选，share_hash 取库里那份真的。"""
-
-    row = conn.execute("SELECT share_hash FROM resource_item").fetchone()
-    url = "https://115cdn.com/s/gate-guessed?password=1234"
-    return {
-        "url": url, "transfer_url": url,
-        "share_hash": str(row["share_hash"]), "season_guessed": 1,
-    }
-
-
 def _reads_right(engine, conn, task, names, error=None):
     """真实路径上这一步发生在「待转存」，测试也从那一格出发。"""
 
@@ -253,7 +175,7 @@ def _reads_right(engine, conn, task, names, error=None):
         side_effect=error, return_value=list(names or []),
     ), walk_share=AsyncMock(return_value={"files": [], "truncated": None}))
     return asyncio.run(engine._season_reads_right(
-        engine.store.get_task(task["id"]), _guessed_candidate(conn), client,
+        engine.store.get_task(task["id"]), guessed_candidate(conn), client,
     ))
 
 
@@ -266,7 +188,7 @@ def test_the_pack_names_its_own_season_before_a_byte_is_spent(tmp_path):
     带 id 也带名字，转存那条路只要了 id。
     """
 
-    conn, engine, _ = _guessed_season_setup(tmp_path)
+    conn, engine, _ = guessed_season_setup(tmp_path)
     stored = dict(engine.subscription_repo.fetch_all(True)[0])
     task, _ = engine.store.create_task(stored, 1, 7)
 
@@ -294,7 +216,7 @@ def test_a_season_the_alias_explains_is_not_a_mismatch(tmp_path):
     TMDB 第 1 季的第 107 集起，两个坐标说的是同一集片子。
     """
 
-    conn, engine, _ = _guessed_season_setup(tmp_path)
+    conn, engine, _ = guessed_season_setup(tmp_path)
     now = iso(utcnow())
     with conn:
         conn.execute(
@@ -322,7 +244,7 @@ def test_a_mismatch_under_an_alias_says_which_episodes_the_pack_really_holds(tmp
     等于让人自己去算偏移；把翻过来的编号也写上，一眼就知道差在哪儿。
     """
 
-    conn, engine, _ = _guessed_season_setup(tmp_path)
+    conn, engine, _ = guessed_season_setup(tmp_path)
     now = iso(utcnow())
     with conn:
         conn.execute(
@@ -349,7 +271,7 @@ def test_a_mismatch_under_an_alias_says_which_episodes_the_pack_really_holds(tmp
 def test_without_an_alias_the_line_stays_as_short_as_it_was(tmp_path):
     """没有对照就没什么可翻的，那半句话不该凭空长出来。"""
 
-    conn, engine, _ = _guessed_season_setup(tmp_path)
+    conn, engine, _ = guessed_season_setup(tmp_path)
     stored = dict(engine.subscription_repo.fetch_all(True)[0])
     task, _ = engine.store.create_task(stored, 1, 7)
 
@@ -368,7 +290,7 @@ def test_a_pack_that_never_says_its_season_goes_to_a_person(tmp_path):
     「不知道」。标题解析当初就是在这一步编出第 1 季的，实测三次全错。
     """
 
-    conn, engine, _ = _guessed_season_setup(tmp_path)
+    conn, engine, _ = guessed_season_setup(tmp_path)
     stored = dict(engine.subscription_repo.fetch_all(True)[0])
     task, _ = engine.store.create_task(stored, 1, 7)
 
@@ -392,7 +314,7 @@ def test_a_share_that_cannot_be_read_is_not_a_licence_to_transfer(tmp_path):
     理由接着往下走。
     """
 
-    conn, engine, _ = _guessed_season_setup(tmp_path)
+    conn, engine, _ = guessed_season_setup(tmp_path)
     stored = dict(engine.subscription_repo.fetch_all(True)[0])
     task, _ = engine.store.create_task(stored, 1, 7)
 
@@ -656,16 +578,6 @@ def _rearm_with_baseline(tmp_path, slug, listed_ids):
 
 
 
-def _share_health(url: str, state: str) -> dict:
-    return {
-        resource_url_hash(url): {
-            "state": state,
-            "summary": "链接失效" if state == "bad" else "链接可用",
-            "expires_at": iso(utcnow() + timedelta(hours=1)),
-        }
-    }
-
-
 def _share_refused_by_115(monkeypatch, tmp_path, slug, second_opinion, error=None):
     """Submit one share that 115 refuses, and let PanSou answer for itself."""
     conn, engine = engine_for(tmp_path)
@@ -685,7 +597,7 @@ def _share_refused_by_115(monkeypatch, tmp_path, slug, second_opinion, error=Non
     # The gate before the submit sees a healthy link; the corroborating check
     # after 115 refuses is the one that carries the second opinion.
     monkeypatch.setattr(engine, "_pansou_check", AsyncMock(side_effect=[
-        _share_health(url, "ok"), _share_health(url, second_opinion),
+        share_health(url, "ok"), share_health(url, second_opinion),
     ]))
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
@@ -772,7 +684,7 @@ def test_share_fallback_requires_a_proven_rejection(tmp_path, monkeypatch, refus
     assert "/original?" in original
 
     async def check_links(candidates, **_kwargs):
-        return _share_health(candidates[0]["transfer_url"], "ok")
+        return share_health(candidates[0]["transfer_url"], "ok")
 
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
@@ -808,7 +720,7 @@ def test_share_fallback_requires_a_proven_rejection(tmp_path, monkeypatch, refus
 
 def test_manual_retry_can_revisit_the_only_refused_share(tmp_path, monkeypatch):
     conn, engine = engine_for(tmp_path)
-    task, candidate = _ready_for_submit(monkeypatch, engine, "manual-only-source")
+    task, candidate = ready_for_submit(monkeypatch, engine, "manual-only-source")
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
@@ -904,25 +816,6 @@ def test_one_refused_share_answers_for_the_whole_batch(tmp_path, monkeypatch):
     conn.close()
 
 
-def _ready_for_submit(monkeypatch, engine, slug):
-    """检索到候选、链接检测判「可用」，就等着调 ``offload`` 了。"""
-
-    subscription = movie_subscription(slug)
-    engine.subscription_repo.add(subscription)
-    engine.resources.ingest(
-        "pansou", "测试电影 Test Movie 2026 1080p",
-        f"https://115.com/s/{slug}?password=1234",
-        source_key=f"pipeline:{slug}", source_name="PanSou", access_code="1234",
-    )
-    task, _ = engine.store.create_task(subscription, 0, 0)
-    asyncio.run(engine._search(task))
-    candidate = engine.store.selected_candidate(task["id"])
-    monkeypatch.setattr(engine, "_pansou_check", AsyncMock(
-        return_value=_share_health(candidate["transfer_url"], "ok"),
-    ))
-    return task, candidate
-
-
 def test_submit_transfer_fails_fast_with_no_candidate_selected(tmp_path):
     """待转存却没有候选，是数据不该出现的状态，不能去敲 115。"""
 
@@ -944,7 +837,7 @@ def test_link_check_outage_delays_without_ever_reaching_115(monkeypatch, tmp_pat
     """PanSou 查不动，那一步之后压根没资格问 115。"""
 
     conn, engine = engine_for(tmp_path)
-    task, candidate = _ready_for_submit(monkeypatch, engine, "link-check-down")
+    task, candidate = ready_for_submit(monkeypatch, engine, "link-check-down")
     monkeypatch.setattr(
         engine, "_pansou_check", AsyncMock(side_effect=PansouSearchError("盘搜连不上")),
     )
@@ -968,7 +861,7 @@ def test_a_guessed_season_that_reads_wrong_never_reaches_offload(monkeypatch, tm
     选出来的 client 上敲 ``offload``。
     """
 
-    conn, engine, subscription = _guessed_season_setup(tmp_path)
+    conn, engine, subscription = guessed_season_setup(tmp_path)
     with conn:
         for episode in range(1, 53):
             conn.execute(
@@ -984,7 +877,7 @@ def test_a_guessed_season_that_reads_wrong_never_reaches_offload(monkeypatch, tm
     candidate = engine.store.selected_candidate(task["id"])
     assert candidate["season_guessed"]
     monkeypatch.setattr(engine, "_pansou_check", AsyncMock(
-        return_value=_share_health(candidate["transfer_url"], "ok"),
+        return_value=share_health(candidate["transfer_url"], "ok"),
     ))
     drive_client = SimpleNamespace(
         share_root_names=AsyncMock(return_value=[
@@ -1006,7 +899,7 @@ def test_a_guessed_season_that_reads_wrong_never_reaches_offload(monkeypatch, tm
 
 def test_a_bad_access_code_disables_the_origin_and_requeues_search(monkeypatch, tmp_path):
     conn, engine = engine_for(tmp_path)
-    task, candidate = _ready_for_submit(monkeypatch, engine, "bad-access-code")
+    task, candidate = ready_for_submit(monkeypatch, engine, "bad-access-code")
     assert candidate.get("origin_id")
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
@@ -1034,7 +927,7 @@ def test_an_ambiguous_share_refusal_is_suspected_not_invalidated(monkeypatch, tm
     """115 说不清楚就是说不清楚——不能替它写成「分享已失效」。"""
 
     conn, engine = engine_for(tmp_path)
-    task, candidate = _ready_for_submit(monkeypatch, engine, "ambiguous-refusal")
+    task, candidate = ready_for_submit(monkeypatch, engine, "ambiguous-refusal")
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
@@ -1108,7 +1001,7 @@ def test_an_ambiguous_offline_receive_requires_manual_reconciliation(monkeypatch
 
 def test_offload_explicit_failure_is_reported_with_115s_own_message(monkeypatch, tmp_path):
     conn, engine = engine_for(tmp_path)
-    task, _candidate = _ready_for_submit(monkeypatch, engine, "offload-explicit-failure")
+    task, _candidate = ready_for_submit(monkeypatch, engine, "offload-explicit-failure")
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
@@ -1130,7 +1023,7 @@ def test_offload_explicit_failure_is_reported_with_115s_own_message(monkeypatch,
 
 def test_offload_landing_in_another_folder_fails_the_transfer_with_our_own_verdict(monkeypatch, tmp_path):
     conn, engine = engine_for(tmp_path)
-    task, _candidate = _ready_for_submit(monkeypatch, engine, "offload-target-mismatch")
+    task, _candidate = ready_for_submit(monkeypatch, engine, "offload-target-mismatch")
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
@@ -1159,7 +1052,7 @@ def test_offload_completed_without_files_waits_on_the_provider_answer(monkeypatc
     """115 说完成了但没带文件引用，也不能当空手而归——要立刻回去核验目录。"""
 
     conn, engine = engine_for(tmp_path)
-    task, _candidate = _ready_for_submit(monkeypatch, engine, "completed-no-refs")
+    task, _candidate = ready_for_submit(monkeypatch, engine, "completed-no-refs")
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
@@ -1182,7 +1075,7 @@ def test_offload_completed_with_refs_is_discovered_immediately(monkeypatch, tmp_
     """带着文件引用回来的「完成」不必再等一轮才发现文件。"""
 
     conn, engine = engine_for(tmp_path)
-    task, _candidate = _ready_for_submit(monkeypatch, engine, "completed-with-refs")
+    task, _candidate = ready_for_submit(monkeypatch, engine, "completed-with-refs")
     # 转存目录是按订阅拼出来的一个子目录，不是 tempDir 本身——引用的路径必须
     # 落在这个子目录下，否则会被 ``_provider_file_refs_to_files`` 当成别处的文件滤掉。
     target_dir = engine._transfer_target_dir(engine.store.get_task(task["id"]))
@@ -1211,7 +1104,7 @@ def test_offload_duplicate_without_a_provider_id_waits_to_reconcile(monkeypatch,
     """「重复」但没给接收编号，还不到能确认的地步，先记成待核对。"""
 
     conn, engine = engine_for(tmp_path)
-    task, _candidate = _ready_for_submit(monkeypatch, engine, "duplicate-no-id")
+    task, _candidate = ready_for_submit(monkeypatch, engine, "duplicate-no-id")
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
         list=AsyncMock(return_value=[]),
@@ -1251,7 +1144,7 @@ def test_a_share_that_transfers_again_stops_being_suspect(monkeypatch, tmp_path)
         candidate["share_hash"], "share_not_receivable", "上一次 115 拒绝转存",
     )
     monkeypatch.setattr(engine, "_pansou_check", AsyncMock(
-        return_value=_share_health(candidate["transfer_url"], "ok"),
+        return_value=share_health(candidate["transfer_url"], "ok"),
     ))
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(return_value="incoming"),
@@ -4122,11 +4015,11 @@ def test_the_other_show_in_the_title_does_not_make_this_season_a_guess(tmp_path)
     转存前。
     """
 
-    conn, engine, subscription = _guessed_season_setup(tmp_path)
+    conn, engine, subscription = guessed_season_setup(tmp_path)
     task, _ = engine.store.create_task(subscription, 1, 165)
 
     def guessed_here(title):
-        candidate = dict(_guessed_candidate(conn), title=title)
+        candidate = dict(guessed_candidate(conn), title=title)
         return engine._season_is_guessed_here(
             engine.store.get_task(task["id"]), candidate,
         )
@@ -4143,9 +4036,9 @@ def test_the_other_show_in_the_title_does_not_make_this_season_a_guess(tmp_path)
 def test_a_candidate_whose_season_was_written_down_is_never_read_again(tmp_path):
     """整条标题都没有可疑季号时，闸连问都不问——不该多打一次 115。"""
 
-    conn, engine, subscription = _guessed_season_setup(tmp_path)
+    conn, engine, subscription = guessed_season_setup(tmp_path)
     task, _ = engine.store.create_task(subscription, 1, 165)
-    candidate = dict(_guessed_candidate(conn), season_guessed=0,
+    candidate = dict(guessed_candidate(conn), season_guessed=0,
                      title="名称: 一念永恒S03E59")
     assert not engine._season_is_guessed_here(
         engine.store.get_task(task["id"]), candidate,
@@ -4160,7 +4053,7 @@ def test_a_task_the_gate_stopped_can_still_be_retried(tmp_path):
     就此卡死在失败那一格，界面上按什么都没用。
     """
 
-    conn, engine, subscription = _guessed_season_setup(tmp_path)
+    conn, engine, subscription = guessed_season_setup(tmp_path)
     task, _ = engine.store.create_task(subscription, 1, 7)
 
     assert not _reads_right(engine, conn, task, ["一念永恒 第7集.mkv"])
@@ -4179,7 +4072,7 @@ def test_a_resume_state_failed_cannot_reach_is_refused_on_the_spot(tmp_path):
     任务上——写错的人早就走了，收到报错的是用户。
     """
 
-    conn, engine, subscription = _guessed_season_setup(tmp_path)
+    conn, engine, subscription = guessed_season_setup(tmp_path)
     task, _ = engine.store.create_task(subscription, 1, 7)
     with pytest.raises(ValueError, match="failed 恢复不到 awaiting_selection"):
         engine.store.fail(
@@ -4646,7 +4539,7 @@ def test_a_rejected_submission_lands_the_transfer_record_too(tmp_path, monkeypat
 
 
 def test_an_unseasoned_share_preview_file_cannot_prove_the_full_episode(tmp_path):
-    conn, engine, _ = _guessed_season_setup(tmp_path)
+    conn, engine, _ = guessed_season_setup(tmp_path)
     try:
         sub = dict(engine.subscription_repo.fetch_all(True)[0])
         task, _ = engine.store.create_task(sub, 1, 7)
@@ -4655,7 +4548,7 @@ def test_an_unseasoned_share_preview_file_cannot_prove_the_full_episode(tmp_path
             share_root_names=AsyncMock(return_value=['一念永恒 S01E07 预告.mkv']),
             walk_share=AsyncMock(return_value={'files': [{'name': '一念永恒 S01E07-trailer.mkv', 'parents': []}]}),
         )
-        candidate = {**_guessed_candidate(conn), 'coverage_kind': 'unverified_episode'}
+        candidate = {**guessed_candidate(conn), 'coverage_kind': 'unverified_episode'}
         assert not asyncio.run(engine._season_reads_right(engine.store.get_task(task['id']), candidate, client))
         assert engine.store.get_task(task['id'])['failure_code'] == 'season_unknown'
     finally:
@@ -4671,7 +4564,7 @@ def test_a_failed_pre_submit_read_does_not_consume_the_submit_permit(monkeypatch
     from app.services.pan115_guard import Pan115TransientError
 
     conn, engine = engine_for(tmp_path)
-    task, _candidate = _ready_for_submit(monkeypatch, engine, "pre-submit-read-fails")
+    task, _candidate = ready_for_submit(monkeypatch, engine, "pre-submit-read-fails")
     drive_client = SimpleNamespace(
         ensure_dir_id=AsyncMock(side_effect=Pan115TransientError("115 服务端暂时不可用")),
         list=AsyncMock(return_value=[]),

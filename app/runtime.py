@@ -243,6 +243,13 @@ class AppServices:
     def subscription_queries(self) -> SubscriptionQueries:
         return SubscriptionQueries(self.db_conn.connection(), lambda: self.config)
 
+    def subscription_detail(self, subscription_id: str) -> dict | None:
+        return self.subscription_queries().detail(
+            subscription_id, jobs=self.job_read_model,
+            prewarm_state=self.api_pipeline.resources.prewarm_state,
+            refresh_state=self.api_pipeline.resource_refresh_state,
+        )
+
     async def bootstrap(self) -> None:
         try:
             await self.telegram_source.restore()

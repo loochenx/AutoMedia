@@ -11,7 +11,7 @@ from app.domain import (
     canonical_share_url,
 )
 
-from app.pipeline_store_common import utcnow, iso
+from app.pipeline_store.common import utcnow, iso
 
 
 class PipelineStoreEvents:

@@ -10,7 +10,7 @@ import pytest
 from app.resource_catalog import ResourceCatalog
 from app.pipeline_store import PipelineStore
 from app.services.resource_health import health_is_current, resource_link_state
-from app.resource_catalog_stats import ResourceCatalogStats
+from app.resource_catalog.stats import ResourceCatalogStats
 from test_resource_catalog import database
 
 
@@ -180,7 +180,7 @@ def test_http_statistics_own_a_thread_connection_and_drain_on_cancel(tmp_path, m
 
 
 def test_statistics_classify_equivalent_health_groups_once(tmp_path, monkeypatch):
-    import app.resource_catalog_stats as statistics
+    import app.resource_catalog.stats as statistics
 
     catalog = ResourceCatalog(database(tmp_path))
     for index in range(100):
@@ -246,7 +246,7 @@ def test_latest_resource_matches_legacy_aggregate_across_nulls_and_reposts(tmp_p
 
 
 def test_canonical_protocols_do_not_reenter_python_for_each_legacy_row(tmp_path, monkeypatch):
-    import app.resource_catalog_stats as statistics
+    import app.resource_catalog.stats as statistics
     from app.domain import transfer_type_for_url
     conn = database(tmp_path)
     urls = ['https://115.com/s/a','http://115.com/s/b','magnet:?xt=example','MAGNET:bad',

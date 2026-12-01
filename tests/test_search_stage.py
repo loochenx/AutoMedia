@@ -15,7 +15,7 @@ from app.domain import TaskState
 from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
 from app.resource_catalog import ResourceCatalog
 from app.services.pipeline_search import NO_LOCAL_RESOURCE, SearchDependencies, SearchStage
-from test_pipeline_engine import engine_for, movie_subscription
+from current_pipeline import engine_for, movie_subscription
 
 
 @pytest.fixture

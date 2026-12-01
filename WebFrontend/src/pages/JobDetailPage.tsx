@@ -5,7 +5,7 @@ import { api, post, safeExternalUrl } from "../api";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { stateLabel } from "../contexts/JobTrackerContext";
 import { useActionFeedback } from "../hooks";
-import { PipelineSteps, childTypeLabel, formatDuration, isFinishedJob, jobRetryLabel, requestJobRetry, subscriptionUrl, taskSemantics, taskStateLabel } from "./jobParts";
+import { PipelineSteps, childTypeLabel, formatDuration, isFinishedJob, jobRetryLabel, requestJobRetry, subscriptionUrl, taskSemantics, taskStateLabel } from "../features/jobs/presentation";
 import type { JobDetail } from "../types";
 import { dateTimeLabel, pipelineStageLabel, providerStateLabel, transferStateLabel } from "../uiLabels";
 

@@ -10,7 +10,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { configureApi, post, timedApi } from "../api";
 import { ActionNotice, useConfirm } from "../components/UI";
 import type { AsyncJobResponse, JobSummary } from "../types";
-import { jobRetryLabel, requestJobRetry, subscriptionUrl, taskSemanticsSummary, taskStateLabel } from "../pages/jobParts";
+import { jobRetryLabel, requestJobRetry, subscriptionUrl, taskSemanticsSummary, taskStateLabel } from "../features/jobs/presentation";
 import { pipelineStageLabel, stateLabel as localizedStateLabel } from "../uiLabels";
 import { useAuth } from "./AuthContext";
 import { useActionFeedback } from "../hooks";

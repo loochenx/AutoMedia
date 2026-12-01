@@ -11,7 +11,8 @@ import {
   useState,
 } from "react";
 import { api, ApiError, configureApi, post, timedApi } from "../api";
-import { readSavedRun, readUpdateIntent, saveUpdateIntent, runHeading, updateCacheKey } from "../pages/systemUpdateModel";
+import { readSavedRun, readUpdateIntent, saveUpdateIntent, runHeading, updateCacheKey } from "../features/system-updates/model";
+import type { LoginResult, SessionStatus } from "../types";
 import { writeStored } from "../storage";
 
 interface AuthState {
@@ -53,7 +54,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       controller = current;
       const timeout = setTimeout(() => current.abort(), 8000);
       try {
-        const session = await api<{ authenticated: boolean; csrfToken?: string }>("/api/v1/auth/session", { signal: controller.signal });
+        const session = await api<SessionStatus>("/api/v1/auth/session", { signal: controller.signal });
         if (disposed || generation !== request) return;
         if (session.authenticated) {
           configureApi({ csrf: session.csrfToken });
@@ -91,10 +92,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [signedOut]);
 
   const login = async (username: string, password: string) => {
-    const session = await post<{
-      authenticated: boolean;
-      csrfToken: string;
-    }>("/api/v1/auth/login", { username, password });
+    const session = await post<LoginResult>("/api/v1/auth/login", { username, password });
     client.clear();
     configureApi({ csrf: session.csrfToken });
     setAuthenticated(true);

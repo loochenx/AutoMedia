@@ -362,6 +362,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Login */
+        post: operations["login_api_v1_auth_login_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Logout */
+        post: operations["logout_api_v1_auth_logout_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Auth Session */
+        get: operations["auth_session_api_v1_auth_session_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dashboard": {
         parameters: {
             query?: never;
@@ -874,6 +925,23 @@ export interface paths {
         put?: never;
         /** Login */
         post: operations["login_api_v1_login_access_token_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Logs */
+        get: operations["logs_api_v1_logs_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1672,6 +1740,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** System Status */
+        get: operations["system_status_api_v1_system_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/strm/generate": {
         parameters: {
             query?: never;
@@ -1825,6 +1910,23 @@ export interface paths {
         put?: never;
         /** Update */
         post: operations["update_api_v1_system_updates_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/version": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Version */
+        get: operations["version_api_v1_system_version_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2704,6 +2806,17 @@ export interface components {
             deletedJobs: number;
             /** Hiddenmediatasks */
             hiddenMediaTasks: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ComponentStatus */
+        ComponentStatus: {
+            /** Disabled */
+            disabled?: boolean | null;
+            /** Lasterror */
+            lastError?: string | null;
+            /** Ready */
+            ready: boolean;
         } & {
             [key: string]: unknown;
         };
@@ -4040,6 +4153,49 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** LogEntry */
+        LogEntry: {
+            /** Category */
+            category: string;
+            /** Level */
+            level: string;
+            /** Message */
+            message: string;
+            /** Timestamp */
+            timestamp: string;
+        };
+        /** LogPage */
+        LogPage: {
+            /** Items */
+            items: components["schemas"]["LogEntry"][];
+            /** Nextcursor */
+            nextCursor: string | null;
+        };
+        /** LoginPayload */
+        LoginPayload: {
+            /** Password */
+            password: string;
+            /** Username */
+            username: string;
+        };
+        /** LoginResult */
+        LoginResult: {
+            /**
+             * Authenticated
+             * @constant
+             */
+            authenticated: true;
+            /** Csrftoken */
+            csrfToken: string;
+        };
+        /** LogoutResult */
+        LogoutResult: {
+            /**
+             * Authenticated
+             * @constant
+             */
+            authenticated: false;
+        };
         /** MessageCommit */
         MessageCommit: {
             /** Selections */
@@ -5109,6 +5265,13 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** SessionStatus */
+        SessionStatus: {
+            /** Authenticated */
+            authenticated: boolean;
+            /** Csrftoken */
+            csrfToken: string | null;
+        };
         /** SettingsInventoryConfig */
         SettingsInventoryConfig: {
             /** Bindingversion */
@@ -5705,6 +5868,20 @@ export interface components {
              */
             mode?: string;
         };
+        /** SystemStatus */
+        SystemStatus: {
+            /** Components */
+            components: {
+                [key: string]: components["schemas"]["ComponentStatus"];
+            };
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "degraded";
+            /** Uptimeseconds */
+            uptimeSeconds: number;
+        };
         /**
          * SystemUpdateView
          * @description HTTP-only projection; the v1/v2 channel envelope stays unchanged.
@@ -5746,6 +5923,13 @@ export interface components {
             suiteVersion?: string | null;
             /** Targetversion */
             targetVersion?: string | null;
+        };
+        /** SystemVersion */
+        SystemVersion: {
+            /** Architecture */
+            architecture: string;
+            /** Version */
+            version: string;
         };
         /** TMDBTest */
         TMDBTest: {
@@ -7599,6 +7783,79 @@ export interface operations {
             };
         };
     };
+    login_api_v1_auth_login_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    logout_api_v1_auth_logout_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogoutResult"];
+                };
+            };
+        };
+    };
+    auth_session_api_v1_auth_session_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionStatus"];
+                };
+            };
+        };
+    };
     dashboard_api_v1_dashboard_get: {
         parameters: {
             query?: never;
@@ -8523,6 +8780,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    logs_api_v1_logs_get: {
+        parameters: {
+            query?: {
+                level?: string | null;
+                category?: string | null;
+                cursor?: string | null;
+                since?: string | null;
+                until?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -10113,6 +10406,26 @@ export interface operations {
             };
         };
     };
+    system_status_api_v1_system_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemStatus"];
+                };
+            };
+        };
+    };
     generate_strm_api_v1_system_strm_generate_post: {
         parameters: {
             query?: never;
@@ -10367,6 +10680,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    version_api_v1_system_version_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemVersion"];
                 };
             };
         };

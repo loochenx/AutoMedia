@@ -354,7 +354,7 @@ class JobCenter:
         )
 
     def enqueue_resource_reparse(self) -> dict:
-        from app.pipeline_store_common import parse_iso
+        from app.pipeline_store.common import parse_iso
         recent = self.store.recent_for_target("resource_reparse", "2", limit=1)
         if recent:
             last = recent[0]

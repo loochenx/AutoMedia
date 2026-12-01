@@ -124,6 +124,7 @@ describe("Telegram 频道面板", () => {
     await screen.findByText("资源频道");
     expect(screen.getByRole("heading", { name: "频道白名单" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "索引进度" })).toBeInTheDocument();
+    expect(await screen.findByText(/92,748 条/)).toBeInTheDocument();
 
     // 四个数字是解析器自检，不驱动操作；摊开摆着会被当成可以相加的一排。
     const details = document.querySelector("details.index-diagnostics") as HTMLDetailsElement;
@@ -163,11 +164,6 @@ describe("Telegram 频道面板", () => {
     });
     expect(await screen.findByText("频道同步异常")).toBeInTheDocument();
     expect(screen.getByText("2 个频道不可访问")).toBeInTheDocument();
-  });
-
-  it("六位数分位，不用一位一位数", async () => {
-    renderPanel(<TelegramChannels />, indexed);
-    expect(await screen.findByText(/92,748 条/)).toBeInTheDocument();
   });
 });
 

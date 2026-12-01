@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { JobDetailPage } from "../pages/JobDetailPage";
-import { PipelineSteps } from "../pages/jobParts";
+import { PipelineSteps } from "../features/jobs/presentation";
 
 afterEach(() => {
   cleanup();
