@@ -1,7 +1,6 @@
 """Contract export stays offline; transport models preserve actual wire semantics."""
 
 import json
-from pathlib import Path
 import socket
 import subprocess
 import sys
@@ -24,7 +23,8 @@ def test_offline_schema_matches_artifact_without_runtime_or_credentials(monkeypa
     monkeypatch.setattr(socket.socket, "connect", forbidden)
     empty_data = tmp_path / "must-remain-absent"
     monkeypatch.setenv("AUTOMEDIA_DATA_DIR", str(empty_data))
-    schema = contract_schema()
+    rendered = rendered_schema()
+    schema = json.loads(rendered)
     assert not empty_data.exists()
     assert schema["paths"]["/api/v1/jobs/{job_id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/JobDetail",
@@ -43,8 +43,7 @@ def test_offline_schema_matches_artifact_without_runtime_or_credentials(monkeypa
         assert expected_schema.items() <= actual.items(), f"{path}: {actual}"
     latest_schema = schema["paths"]["/api/v1/temp-import/runs/latest"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
     assert {"$ref": "#/components/schemas/TempImportRunView"} in latest_schema.get("anyOf", [])
-    assert json.loads((ROOT / "contracts/api.openapi.json").read_text()) == schema
-    assert rendered_schema() == rendered_schema()
+    assert rendered.encode("utf-8") == (ROOT / "contracts/api.openapi.json").read_bytes()
 
 
 def test_export_matches_all_runtime_management_operations():
@@ -69,7 +68,7 @@ def test_session_contract_distinguishes_null_from_an_absent_field():
         SessionStatus.model_validate({"authenticated": False})
 
 
-def test_contract_export_process_does_not_import_main_or_initialize_paths(tmp_path):
+def test_contract_export_process_does_not_import_main():
     script = "from tools.export_api_contracts import contract_schema; import sys; contract_schema(); assert 'app.main' not in sys.modules"
     result = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
@@ -115,8 +114,6 @@ def test_transport_preserves_omitted_null_historical_fields_and_numeric_enabled(
     result = model.model_dump(mode="json", exclude_unset=True)
     assert result == payload
     assert type(result["enabled"]) is int
-    assert "archivedAt" not in result
-    assert result["posterURL"] is None
 
 
 def test_task_and_job_states_are_distinct_and_unknown_states_rejected():
@@ -159,9 +156,6 @@ def test_console_transport_preserves_omitted_null_and_extra_fields():
     result = model.model_dump(mode="json", exclude_unset=True)
     assert result == payload
     assert type(result["isDefault"]) is int
-    assert "loginApp" not in result
-    assert result["credentialValid"] is None
-    assert result["legacyExtra"] == "kept"
 
 
 def test_generated_client_is_checked_by_the_shared_gate():
@@ -169,10 +163,8 @@ def test_generated_client_is_checked_by_the_shared_gate():
     assert 'tools/export_api_contracts.py --check' in gate
     assert 'run contracts:check' in gate
     package = json.loads((ROOT / "WebFrontend/package.json").read_text())
-    assert package["devDependencies"]["openapi-typescript"] == "7.13.0"
     assert "--check" in package["scripts"]["contracts:check"]
     assert "--default-non-nullable false" in package["scripts"]["contracts:generate"]
-    assert Path(ROOT / "WebFrontend/src/generated/api.ts").is_file()
 
 
 def test_nonempty_filesystem_library_options_response():

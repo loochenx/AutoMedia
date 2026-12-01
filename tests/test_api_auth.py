@@ -50,7 +50,8 @@ def test_public_health_and_protected_management_api(monkeypatch):
     with TestClient(main.app) as client:
         health = client.get("/healthz")
         assert health.status_code == 200
-        assert "default-src 'self'" in health.headers["content-security-policy"]
+        directives = {part.strip() for part in health.headers["content-security-policy"].split(";")}
+        assert {"default-src 'self'", "script-src 'self'"} <= directives
         assert health.headers["x-content-type-options"] == "nosniff"
         assert client.get("/api/v1/settings").status_code == 401
         assert client.post("/api/v1/auth/login", json={"username": "automedia", "password": "wrong-password"}).status_code == 401
