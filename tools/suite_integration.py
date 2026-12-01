@@ -325,6 +325,56 @@ def run_case(images, fault=None, *, disposable_vm=False):
     return {'case':fault or 'success-and-noop','run':final,'facts':len(facts),'agentPreserved':True}
 
 
+def verify_code_release():
+    """Exercise the published HTTPS layers and the real read-only mount on the disposable NAS."""
+    program = """
+import json, os, tempfile
+from pathlib import Path
+from code_package import extract, sha
+from code_registry import discover, download
+from code_update import point
+from system_update_controller import Controller
+
+owner = Controller(Path(os.environ.get('AUTOMEDIA_INSTALL_ROOT', '/vol1/1000/Docker/automedia')),
+                   Path(os.environ.get('AUTOMEDIA_UPDATE_ROOT', '/vol1/1000/Docker/automedia-updates')),
+                   Path('/vol1/1000/Media'))
+code = owner.code
+assert code.deployed()
+with owner.exclusive():
+    base = code.base
+    candidate, layer = discover(owner.release_channel)
+    assert candidate == base
+    previous_process = code.verify(base)
+    assert previous_process == base['revision']
+    folder = code.folder
+    folder.mkdir(parents=True, exist_ok=True)
+    revision = sha(b'disposable application update fixture')[:40]
+    tree = folder / revision
+    tree.mkdir()
+    with tempfile.TemporaryDirectory(dir=owner.private) as tmp:
+        archive = Path(tmp) / 'app.zip'
+        download(layer, archive)
+        extract(archive, tree, candidate)
+    index = tree / 'WebFrontend/dist/index.html'
+    index.write_bytes(index.read_bytes() + b'<!-- release-test -->')
+    probe = dict(base, revision=revision, index=sha(index.read_bytes()))
+    (tree / 'code-release.json').write_text(json.dumps(probe))
+    try:
+        point(folder, 'current', revision)
+        assert code.verify(probe) == previous_process
+        owner.docker.call('restart', '--time', '60', 'automedia')
+        assert code.verify(probe) == revision
+    finally:
+        point(folder, 'current', None)
+        owner.docker.call('restart', '--time', '60', 'automedia')
+        assert code.verify(base) == previous_process
+"""
+    before = {name: inspect(name)['Id'] for name in NAMES}
+    docker('exec', 'automedia-update-controller', 'python', '-c', program)
+    assert before == {name: inspect(name)['Id'] for name in NAMES}
+    return {'case': 'code-package-https-frontend-backend-and-rollback', 'containersPreserved': True}
+
+
 def repair_registration():
     # Reproduce the old multi-file label, including a subsequently removed file.
     legacy = WORK/'private/legacy-compose.json'
@@ -434,6 +484,7 @@ def main():
         images=setup(catalog,args.registry_config,beta=args.disposable_beta_vm)
         print('synthetic inventory and initial services ready', flush=True)
         results=[run_case(images,'kill',disposable_vm=args.disposable_beta_vm),run_case(images,'daemon',disposable_vm=args.disposable_beta_vm),run_case(images)]
+        results.append(verify_code_release())
         results.append(repair_registration())
         results.append(upgrade_after_digest_registration(images))
         args.output.write_text(json.dumps({'passed':True,'results':results},indent=2))

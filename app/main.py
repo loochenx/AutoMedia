@@ -2,6 +2,7 @@ import asyncio
 import collections
 import json
 import logging
+import os
 from contextlib import AsyncExitStack, nullcontext, asynccontextmanager, suppress
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
@@ -91,6 +92,20 @@ logger = logging.getLogger("main")
 
 
 class SPAStaticFiles(StaticFiles):
+    active_files: StaticFiles | None = None
+    previous_files: StaticFiles | None = None
+
+    def lookup_path(self, path: str):
+        if self.active_files and self.active_files.directory and Path(self.active_files.directory).is_dir():
+            found = self.active_files.lookup_path(path)
+            if found[1] is not None or not path.startswith("assets/"):
+                return found
+            if self.previous_files:
+                previous = self.previous_files.lookup_path(path)
+                if previous[1] is not None:
+                    return previous
+        return super().lookup_path(path)
+
     async def get_response(self, path: str, scope):
         try:
             response = await super().get_response(path, scope)
@@ -504,7 +519,8 @@ async def readiness():
         if not component.get("optional")
     )
     return JSONResponse(
-        {"ready": ready, "components": components},
+        {"ready": ready, "components": components, "codeBackend": os.getenv("AUTOMEDIA_PROCESS_BACKEND"),
+         "codeProcess": os.getenv("AUTOMEDIA_PROCESS_RELEASE")},
         status_code=200 if ready else 503,
     )
 
@@ -548,7 +564,14 @@ frontend = (
     else frontend_root
 )
 if frontend.exists():
-    app.mount("/", SPAStaticFiles(directory=str(frontend), html=True), name="frontend")
+    static = SPAStaticFiles(directory=str(frontend), html=True)
+    if code_root := os.getenv("AUTOMEDIA_CODE_ROOT"):
+        # Resolve the atomic links for each request. Keep old hashed assets
+        # available for pages opened just before the switch.
+        static.active_files = StaticFiles(directory=Path(code_root) / "current/WebFrontend/dist", check_dir=False)
+        static.previous_files = StaticFiles(directory=Path(code_root) / "previous/WebFrontend/dist", check_dir=False)
+        static.all_directories = [Path("/app/WebFrontend/dist")]
+    app.mount("/", static, name="frontend")
 
 
 if __name__ == "__main__":

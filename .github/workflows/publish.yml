@@ -152,7 +152,7 @@ jobs:
             --entrypoint python "$relay_digest" -c 'import app.services.drivemby_size_relay'
           if [ "$CATALOG_EXISTS" = false ]; then
             docker buildx build --platform linux/amd64 --push --build-arg "AUTOMEDIA_REVISION=$REVISION" \
-              -f deploy/release-catalog.Dockerfile -t "$IMAGE:release-$REVISION" /tmp/automedia-release-catalog
+              --build-arg "AUTOMEDIA_RUNTIME_IMAGE=$normal_digest" -f deploy/release-catalog.Dockerfile -t "$IMAGE:release-$REVISION" /tmp/automedia-release-catalog
           fi
           catalog_digest=$(PYTHONPATH=tools python3 -c 'from publish_release_set import resolve; import sys; print(resolve(sys.argv[1]))' "$IMAGE:release-$REVISION")
           docker pull "$catalog_digest"

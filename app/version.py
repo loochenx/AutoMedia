@@ -1,9 +1,12 @@
 """Release identity, independent of application startup and private configuration."""
 
+import json
+import os
+from pathlib import Path
 import re
 from datetime import datetime, timezone
 
-VERSION = "4.0.39"
+VERSION = "4.0.40"
 
 
 def version_label(value: object) -> str | None:
@@ -48,3 +51,14 @@ def official_image_version(metadata: dict, *, tag: str | None = None) -> str | N
             build = date.astimezone(timezone.utc).date().isoformat()
             return channel + ' · 构建 ' + build if channel else '滚动构建 ' + build
     return channel
+
+
+def active_version() -> str:
+    root = os.getenv("AUTOMEDIA_CODE_ROOT")
+    if root:
+        try:
+            value = json.loads((Path(root) / "current/code-release.json").read_bytes())["version"]
+            return value.removeprefix("v")
+        except FileNotFoundError:
+            pass
+    return VERSION

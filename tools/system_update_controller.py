@@ -29,6 +29,7 @@ from app.version import image_version, official_image_version
 from nas_release import Release, ReleaseBusy, prepare, validate_image_role
 from release_bundle import unpack
 from release_catalog import Catalog, SUITE, ROLE_SERVICE, catalog_source, load_catalog, freeze_images
+from code_update import CodeUpdates
 from agent_group import AGENT_NAME, RELAY_NAME, AgentGroup
 from update_feedback import MESSAGES, failure_code, failure_for
 
@@ -170,6 +171,7 @@ class Controller:
                         if item.id in SUITE:
                             item.canUpdate = item.updateAvailable = False
                             item.latestVersion = None
+        self.code = CodeUpdates(self)
         self.last_recovery = False
 
     @property
@@ -271,8 +273,7 @@ class Controller:
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
-    def refresh(self, *, pull):
-        components = []
+    def image_catalog(self, pull):
         catalog = self.catalog
         catalog_error = self.catalog_error
         cached_unavailable = not pull and catalog is None and bool(catalog_error)
@@ -295,6 +296,19 @@ class Controller:
                 catalog_error = MESSAGES[failure_code(error, 'checking')]
             self.catalog_error = catalog_error
             self.state['catalogSnapshot'] = {'catalog': None, 'error': catalog_error}
+        return catalog, catalog_error
+
+    def refresh(self, *, pull):
+        deployed = self.code.deployed()
+        self.code.discover(pull, deployed=deployed)
+        if self.code.target:
+            catalog = catalog_error = None
+            self.catalog = self.catalog_error = None
+            self.state.pop("catalogSnapshot", None)
+        else:
+            catalog, catalog_error = self.image_catalog(pull)
+        active = self.code.active() if deployed else None
+        components = []
         suite_matches = []
         actual_suite = {}
         actual_versions = set()
@@ -310,9 +324,14 @@ class Controller:
             if service in SUITE:
                 item.automatic = self.suite_automatic
                 actual_suite[service] = image
+                if active and service == "automedia":
+                    item.currentVersion = active["version"]
                 actual_versions.add(item.currentVersion)
                 item.reason = catalog_error
-                if catalog:
+                if self.code.target:
+                    self.code.component(item, active)
+                    target_version = self.code.target["version"]
+                elif catalog:
                     role = next(role for role, name in ROLE_SERVICE.items() if name == service)
                     item.source = catalog.images[role]
                     # Local immutable reference comparison detects partial installations.
@@ -322,18 +341,6 @@ class Controller:
                         if role == 'normal':
                             target_version = item.latestVersion
                         matches = latest["Id"] == image
-                        installed_version = image_version(metadata)
-                        candidate = image_version(latest)
-                        beta_source = catalog_source(self.release_channel).split(':')[-1].startswith('release-beta')
-                        if beta_source != bool(candidate and '-beta.' in candidate):
-                            item.reason = '套件版本与更新通道不符'
-                        elif installed_version and candidate:
-                            installed_base = tuple(map(int, installed_version[1:].split('-')[0].split('.')))
-                            candidate_base = tuple(map(int, candidate[1:].split('-')[0].split('.')))
-                            if (candidate_base < installed_base or
-                                (candidate_base == installed_base and '-beta.' in candidate and '-beta.' not in installed_version)):
-                                item.reason = '所选通道版本较低，请等待新版'
-
                     except (OSError, subprocess.SubprocessError, KeyError):
                         matches = False
                         item.reason = '候选镜像未就绪，请检查更新'
@@ -357,6 +364,18 @@ class Controller:
                     item.canUpdate = True
                 except (OSError, subprocess.SubprocessError, ValueError, KeyError):
                     item.reason = "无法读取发布源，请检查网络及私有镜像拉取权限"
+            if service in SUITE and item.canUpdate and item.latestVersion:
+                candidate = self.code.target["version"] if self.code.target else item.latestVersion
+                beta = catalog_source(self.release_channel).split(":")[-1].startswith("release-beta")
+                if beta != ("-beta." in candidate):
+                    item.reason = "套件版本与更新通道不符"
+                elif item.currentVersion.startswith("v") and candidate.startswith("v"):
+                    installed_base = tuple(map(int, item.currentVersion[1:].split("-")[0].split(".")))
+                    candidate_base = tuple(map(int, candidate[1:].split("-")[0].split(".")))
+                    if (candidate_base < installed_base or
+                        (candidate_base == installed_base and "-beta." in candidate and "-beta." not in item.currentVersion)):
+                        item.reason = "所选通道版本较低，请等待新版"
+                item.canUpdate = item.reason is None
             components.append(item)
         suite_items = [item for item in components if item.id in SUITE]
         if any(not item.canUpdate for item in suite_items):
@@ -368,6 +387,8 @@ class Controller:
             self.status.targetVersion = target_version
             current_version = next(iter(actual_versions)) if len(actual_versions) == 1 else None
             self.status.suiteVersion = current_version if catalog and len(suite_matches) == 3 and all(suite_matches) else None
+            if active:
+                self.status.suiteVersion = active["version"]
             if self.status.suiteVersion is None:
                 try:
                     installed = json.loads((self.private / 'installed-release.json').read_bytes())
@@ -540,6 +561,10 @@ class Controller:
         if not transaction or transaction.get("verified"):
             return
         self.phase("restarting", "更新未完成，恢复服务并保留当前数据和故障现场")
+        if transaction["kind"] == "code":
+            self.code.recover(transaction)
+            self.last_recovery = True
+            return
         if transaction["kind"] == "pansou":
             previous = transaction["previous"]
             if not re.fullmatch(r"sha256:[a-f0-9]{64}", previous):
@@ -562,6 +587,14 @@ class Controller:
         self.save_transaction(None)
 
     def recover_interrupted(self):
+        transaction = self.state.get("transaction") or {}
+        if transaction.get("kind") == "code" and transaction.get("verified"):
+            with self.exclusive():
+                if not self.code.deployed() or transaction["base"] != self.code.base["revision"]:
+                    raise RuntimeError("code_recovery_base_changed")
+                self.code.verify(self.code.active())
+                self.code.complete(transaction)
+            return
         if (self.state.get('transaction') or {}).get('kind') == 'upstreams':
             from upstream_batch import run_upstreams
             with self.exclusive():
@@ -633,6 +666,7 @@ class Controller:
                                 raise ValueError('release_catalog_is_pinned')
                             if request.channel != self.release_channel:
                                 self.state['releaseChannel'] = request.channel
+                                self.state.pop('codeCandidate', None)
                                 self.state.pop('catalogSnapshot', None)
                                 self.catalog = self.catalog_error = None
                                 if self.status.checkedAt:
@@ -670,6 +704,9 @@ class Controller:
                             selected = [*SUITE, *[name for name in selected if name not in SUITE]]
                             self.status.run.services = selected
                             self.status.run.steps = [UpdateStep(service=name) for name in selected]
+                            if self.code.target:
+                                self.code.install(selected)
+                                return
                             SuiteUpdate(self).delegate(selected)
                             raise Delegated()
                         pinned_official = {service: self.docker.image(PANSOU_IMAGE)['Id'] for service in selected}

@@ -72,7 +72,7 @@ done
 python3 tools/publish_release_set.py --beta --revision "$revision" --output "$stage/catalog/release-set.json"
 if [[ $catalog_exists == false ]]; then
     docker buildx build --builder default --platform linux/amd64 --push -f "$stage/source/deploy/release-catalog.Dockerfile" \
-        --build-arg "AUTOMEDIA_REVISION=$revision" -t "$catalog_ref" "$stage/catalog"
+        --build-arg "AUTOMEDIA_RUNTIME_IMAGE=$normal_digest" --build-arg "AUTOMEDIA_REVISION=$revision" -t "$catalog_ref" "$stage/catalog"
 fi
 catalog_digest=$(PYTHONPATH=tools python3 -c 'from publish_release_set import resolve; import sys; print(resolve(sys.argv[1]))' "$catalog_ref")
 docker pull "$catalog_digest"

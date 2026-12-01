@@ -1,0 +1,188 @@
+"""Exercise the NAS code path through the same request and recovery entry points."""
+import hashlib
+import io
+import json
+import shutil
+import tarfile
+from types import SimpleNamespace
+from zipfile import ZipFile
+
+import httpx
+import pytest
+
+from test_system_update_controller import controller_module, prepared, request  # noqa: F401
+
+
+@pytest.fixture
+def releases(prepared, monkeypatch, tmp_path):  # noqa: F811
+    import code_package as pkg
+    import code_update as updates
+    import code_registry as registry
+
+    owner, docker, module = prepared
+    source = tmp_path / "source"
+    for name in pkg.BASE_FILES | {"app/main.py", "WebFrontend/dist/index.html"}:
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('VERSION = "1.0.0"' if name == "app/version.py" else name)
+    records = {}
+
+    def build(number, *, backend=False):
+        revision = str(number) * 40
+        (source / "WebFrontend/dist/index.html").write_text(f"<p>{number}</p>")
+        (source / "app/version.py").write_text(f'VERSION = "1.0.{number}"')
+        if backend:
+            (source / "app/main.py").write_text(f"print({number})")
+        directory = tmp_path / revision
+        pkg.pack(source, directory, revision, f"v1.0.{number}")
+        record = json.loads((directory / "code-release.json").read_bytes())
+        records[revision] = directory / "app-code.zip"
+        return record
+
+    base = build(1)
+    owner.code.base = base
+    monkeypatch.setattr(updates, "BASE_RECORD", tmp_path / base["revision"] / "code-release.json")
+    monkeypatch.setattr(registry, "download", lambda layer, path: shutil.copyfile(records[layer], path))
+    catalog = {"schema": 1, "revision": base["revision"], "protocol": 2,
+               "images": {k: f"ghcr.io/loochenx/automedia@sha256:{str(i)*64}" for i, k in enumerate(
+                   ("normal", "hold", "relay", "updater"), 1)}}
+    images = {role: docker.containers[module.NAMES[service]]["Image"] for role, service in module.ROLE_SERVICE.items()}
+    (owner.private / "installed-release.json").write_text(json.dumps(dict(catalog=catalog, images=images)))
+    main = docker.containers["automedia"]
+    main["Config"]["Cmd"] = ["python", "/opt/automedia/start.py"]
+    main["Mounts"] = [dict(Destination="/run/automedia-updates/status", RW=False, Source=str(owner.channel/"status"))]
+    for image in images.values():
+        docker.images[image]["Config"]["Labels"]["org.opencontainers.image.version"] = base["version"]
+    state = {"process": base, "target": base, "fail": None}
+    monkeypatch.setattr(registry, "discover", lambda channel: (state["target"], state["target"]["revision"]))
+    original = docker.call
+
+    def call(command, *args, **kwargs):
+        result = original(command, *args, **kwargs)
+        if command in {"restart", "start"}:
+            state["process"] = owner.code.active()
+        if command == "exec":
+            active = owner.code.active()
+            if active == state["fail"]:
+                raise RuntimeError("simulated_unhealthy_release")
+            return json.dumps([state["process"]["backend"], active["index"], state["process"]["revision"]]).encode()
+        return result
+    monkeypatch.setattr(docker, "call", call)
+    monkeypatch.setattr(updates.Release, "require_idle", lambda self: None)
+    return SimpleNamespace(owner=owner, state=state, build=build, base=base, docker=docker, source=source, module=module)
+
+
+def test_ui_then_backend_then_failed_backend_and_restart_recovery(releases):
+    ctx = releases
+    owner = ctx.owner
+    ui = ctx.build(2)
+    assert ui["backend"] == ctx.base["backend"]
+    ctx.state["target"] = ui
+    owner.execute(request("check"))
+    owner.execute(request("update", ["automedia"]))
+    assert owner.status.run.phase == "succeeded" and owner.status.suiteVersion == "v1.0.2"
+    assert owner.code.active() == ui and ctx.state["process"] == ctx.base
+    assert not any(call[0] in {"stop", "restart", "start", "compose"} for call in ctx.docker.calls)
+    assert not any(call[0] == "pull" and "automedia" in call[1] for call in ctx.docker.calls)
+
+    backend = ctx.build(3, backend=True)
+    ctx.state["target"] = backend
+    owner.execute(request("check"))
+    owner.execute(request("update", ["automedia"]))
+    assert owner.status.run.phase == "succeeded" and ctx.state["process"] == backend
+    assert owner.code.active() == backend
+    assert ctx.docker.calls.count(("stop", "--time", "60", "automedia")) == 1
+
+    failed = ctx.build(4, backend=True)
+    ctx.state.update(target=failed, fail=failed)
+    owner.execute(request("check"))
+    owner.execute(request("update", ["automedia"]))
+    assert owner.status.run.phase == "failed" and owner.status.available
+    assert owner.code.active() == backend and ctx.state["process"] == backend
+    assert owner.state["transaction"] is None
+
+    import code_update
+    owner.begin_request(request("update", ["automedia"]))
+    owner.save_transaction(dict(kind="code", previous=backend["revision"], base=ctx.base["revision"], restart=True))
+    code_update.point(owner.code.folder, "current", failed["revision"])
+    restarted = ctx.module.Controller(owner.root, owner.work, owner.media, docker=ctx.docker)
+    restarted.recover_interrupted()
+    assert restarted.code.active() == backend and restarted.state["transaction"] is None
+
+
+def test_incompatible_runtime_and_channel_downgrade(releases, monkeypatch):
+    ctx = releases
+    ctx.state["target"] = ctx.build(2)
+    ctx.owner.execute(request("update", ["automedia"]))
+    ctx.state["target"] = ctx.base
+    ctx.owner.execute(request("check"))
+    assert not any(c.canUpdate for c in ctx.owner.status.components if c.id in ctx.module.SUITE)
+    migration = ctx.source / "app/migrations/new.py"
+    migration.parent.mkdir()
+    migration.touch()
+    incompatible = ctx.build(3)
+    assert incompatible["runtime"] != ctx.base["runtime"]
+    ctx.state["target"] = incompatible
+    calls = []
+    monkeypatch.setattr(ctx.owner, "image_catalog", lambda pull: (calls.append(pull), "image fallback"))
+    ctx.owner.execute(request("check"))
+    assert calls == [True] and ctx.owner.code.target is None
+
+
+def test_unverified_archive_cannot_switch(releases):
+    import code_package
+    ctx = releases
+    path = ctx.source / "invalid.zip"
+    with ZipFile(path, "w") as f:
+        for name in ("app/main.py", "app/version.py", "WebFrontend/dist/index.html", "../escape"):
+            f.writestr(name, "")
+    with pytest.raises(ValueError, match="digest"):
+        code_package.extract(path, ctx.source / "out", ctx.base)
+    with pytest.raises(ValueError, match="contents"):
+        code_package.extract(path, ctx.source / "out", dict(ctx.base, package=code_package.sha(path.read_bytes())))
+    assert not (ctx.source / "escape").exists()
+
+
+def test_registry_reads_pinned_layers_without_forwarding_reader_token(releases, tmp_path):
+    import code_registry as reg
+    record = releases.base
+    blobs = {}
+
+    def blob(content):
+        digest = "sha256:" + hashlib.sha256(content).hexdigest()
+        blobs[digest] = content
+        return {"digest": digest, "size": len(content)}
+
+    def layer(name, content):
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode="w:gz") as tar:
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
+        return blob(stream.getvalue())
+
+    config = blob(json.dumps({"config": {"Labels": {"io.automedia.role": "catalog",
+        "org.opencontainers.image.revision": record["revision"]}}}).encode())
+    package = layer("app-code.zip", b"fixture")
+    manifest = blob(json.dumps(dict(config=config, layers=[{}, package, layer("code-release.json", json.dumps(record).encode())])).encode())
+    def serve(req):
+        if req.url.host == "storage.example":
+            assert "authorization" not in req.headers
+            return httpx.Response(200, content=blobs[req.url.path[1:]])
+        if req.url.path == "/token":
+            assert req.headers["authorization"] == "Basic fixture"
+            return httpx.Response(200, json={"token": "reader"})
+        assert req.headers["authorization"] == "Bearer reader"
+        key = req.url.path.split("/")[-1]
+        if key == "release-latest":
+            return httpx.Response(200, json={"manifests": [dict(manifest, platform=dict(os="linux", architecture="amd64"))]})
+        return httpx.Response(307, headers={"Location": "https://storage.example/" + key})
+    auth = tmp_path / "reader.json"
+    auth.write_text(json.dumps({"auths": {reg.HOST: {"auth": "fixture"}}}))
+    with httpx.Client(transport=httpx.MockTransport(serve)) as client:
+        reader = reg.Registry(client, auth)
+        actual, descriptor = reader.candidate("stable")
+        assert actual == record and reader.file(descriptor, "app-code.zip", 1024) == b"fixture"
+        blobs[descriptor["digest"]] = b"changed"
+        with pytest.raises(ValueError, match="digest"):
+            reader.file(descriptor, "app-code.zip", 1024)
