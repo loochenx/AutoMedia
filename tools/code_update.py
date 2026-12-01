@@ -1,0 +1,254 @@
+"""Switch a verified application release on the controller-owned read-only mount."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import time
+from uuid import uuid4
+
+import httpx
+
+from code_package import REVISION, extract, validate
+import code_registry
+from nas_release import Release
+from release_catalog import Catalog, ROLE_SERVICE, catalog_source
+
+BASE_RECORD = Path("/opt/automedia/code-release.json")
+PROBE = """
+import hashlib, json, urllib.request
+def read(path):
+    return urllib.request.urlopen('http://127.0.0.1:1158/' + path, timeout=4).read()
+health = json.loads(read('readyz'))
+assert health['ready']
+print(json.dumps([health['codeBackend'], hashlib.sha256(read('')).hexdigest(), health['codeProcess']]))
+"""
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def point(folder, name, revision):
+    link = folder / name
+    if revision is None:
+        link.unlink(missing_ok=True)
+    else:
+        if not REVISION.fullmatch(revision):
+            raise ValueError("invalid_code_pointer")
+        temporary = folder / (".link-" + uuid4().hex)
+        temporary.symlink_to(revision)
+        temporary.replace(link)
+    sync_dir(folder)
+
+
+class CodeUpdates:
+    def __init__(self, owner):
+        self.owner = owner
+        self.base = None
+        self.target = None
+        self.layer = None
+        if BASE_RECORD.exists():
+            record = json.loads(BASE_RECORD.read_bytes())
+            if REVISION.fullmatch(record["revision"]):
+                self.base = validate(record)
+
+    @property
+    def folder(self):
+        return self.owner.channel / "status/code" / self.base["revision"]
+
+    def active(self):
+        if not self.base:
+            return None
+        link = self.folder / "current"
+        if not link.is_symlink():
+            return self.base
+        revision = os.readlink(link)
+        if not REVISION.fullmatch(revision):
+            raise ValueError("invalid_active_code")
+        record = validate(json.loads((self.folder / revision / "code-release.json").read_bytes()))
+        if record["revision"] != revision or record["runtime"] != self.base["runtime"]:
+            raise ValueError("invalid_active_code")
+        return record
+
+    def deployed(self):
+        if not self.base:
+            return False
+        receipt = self.owner.private / "installed-release.json"
+        try:
+            installed = json.loads(receipt.read_bytes())
+            revision = Catalog.parse(json.dumps(installed["catalog"]).encode()).revision
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+        if revision != self.base["revision"]:
+            return False
+        for role, service in ROLE_SERVICE.items():
+            name = "automedia" if role == "normal" else "automedia-" + service
+            container = self.owner.docker.inspect(name)
+            if container["Image"] != installed.get("images", {}).get(role):
+                return False
+            if role == "normal":
+                if container["Config"].get("Cmd") != ["python", "/opt/automedia/start.py"]:
+                    return False
+                if not any(m["Destination"] == "/run/automedia-updates/status" and not m["RW"]
+                           and m["Source"] == str(self.owner.channel / "status") for m in container["Mounts"]):
+                    return False
+        return True
+
+    def discover(self, pull, *, deployed):
+        self.target = self.layer = None
+        if not deployed or os.environ.get("AUTOMEDIA_RELEASE_CATALOG"):
+            return
+        channel = self.owner.release_channel
+        if pull:
+            self.owner.state.pop("codeCandidate", None)
+            try:
+                record, layer = code_registry.discover(channel)
+            except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, EOFError, tarfile.TarError):
+                return  # Older catalogs and installations retain the image path.
+            self.owner.state["codeCandidate"] = [channel, record, layer]
+        saved = self.owner.state.get("codeCandidate")
+        if saved and saved[0] == channel:
+            record = validate(saved[1])
+            if record["runtime"] == self.base["runtime"]:
+                self.target, self.layer = record, saved[2]
+
+    def component(self, item, active):
+        release = self.target
+        if item.id == "automedia":
+            item.currentVersion = active["version"]
+            item.latestVersion = release["version"]
+            item.updateAvailable = release["revision"] != active["revision"]
+        else:
+            item.latestVersion = item.currentVersion
+        item.source = catalog_source(self.owner.release_channel)
+        item.canUpdate = True
+
+    def stage(self):
+        target = self.target
+        self.folder.mkdir(parents=True, exist_ok=True)
+        dest = self.folder / target["revision"]
+        # Re-verify from the pinned registry blob on retry. Never reuse a
+        # partially written directory as a new release.
+        if dest.is_symlink() or dest == (self.folder / "current").resolve():
+            raise ValueError("code_already_active")
+        with tempfile.TemporaryDirectory(dir=self.folder, prefix=".stage-") as tmp:
+            tmp = Path(tmp)
+            payload = tmp / "app-code.zip"
+            code_registry.download(self.layer, payload)
+            tree = tmp / "tree"
+            tree.mkdir()
+            extract(payload, tree, target)
+            if dest.exists():
+                from filecmp import cmp
+                files = {p.relative_to(tree) for p in tree.rglob("*") if p.is_file()}
+                if files != {p.relative_to(dest) for p in dest.rglob("*") if p.is_file()} or not all(
+                    cmp(tree / p, dest / p, shallow=False) for p in files
+                ):
+                    raise ValueError("code_release_changed")
+            else:
+                # Order data, directory entries, then the durable switch journal.
+                for path in tree.rglob("*"):
+                    if path.is_dir():
+                        sync_dir(path)
+                    else:
+                        with path.open("rb") as stream:
+                            os.fsync(stream.fileno())
+                sync_dir(tree)
+                tree.rename(dest)
+                sync_dir(self.folder)
+
+    def verify(self, record):
+        deadline = time.monotonic() + 120
+        while True:
+            try:
+                result = self.owner.docker.call("exec", "automedia", "python", "-c", PROBE,
+                                                timeout=12, capture=True, max_bytes=2048)
+                backend, index, process = json.loads(result)
+                if (backend == record["backend"] and index == record["index"] and REVISION.fullmatch(process)):
+                    return process
+            except (subprocess.SubprocessError, ValueError, OSError):
+                pass
+            if time.monotonic() >= deadline:
+                raise RuntimeError("code_release_health_failed")
+            time.sleep(1)
+
+    def recover(self, transaction):
+        if not self.deployed() or transaction["base"] != self.base["revision"]:
+            raise RuntimeError("code_recovery_base_changed")
+        self.owner.phase("recovering", "恢复上一个应用版本")
+        point(self.folder, "previous", None)
+        point(self.folder, "current", transaction["previous"])
+        if transaction["restart"]:
+            self.owner.docker.call("restart", "--time", "60", "automedia")
+        self.verify(self.active())
+        self.owner.save_transaction(None)
+
+    def complete(self, transaction):
+        owner = self.owner
+        keep = {transaction["target"], transaction["previous"], transaction["process"]}
+        for path in self.folder.iterdir():
+            if path.is_dir() and REVISION.fullmatch(path.name) and path.name not in keep:
+                shutil.rmtree(path)
+        owner.status.available = True
+        owner.status.reason = None
+        if transaction["official"]:
+            from upstream_batch import begin_upstreams
+            begin_upstreams(owner, transaction["official"], preserve_steps=True)
+        else:
+            owner.refresh(pull=False)
+            # Publish the terminal result and clear the journal in the same persist.
+            owner.state["transaction"] = None
+            owner.finish(True, "应用代码更新完成并通过验收")
+
+    def install(self, selected):
+        from app.contracts.system_updates import UpdateStep
+        from upstream_batch import begin_upstreams
+        owner = self.owner
+        before, target = self.active(), self.target
+        owner.status.run.targetVersion = target["version"]
+        owner.status.run.steps = [UpdateStep(service=s, state="skipped" if s in
+            ("update-controller", "drivemby-size-relay") else "pending") for s in selected]
+        official = {"pansou": owner.docker.image("ghcr.io/fish2018/pansou-web:latest")["Id"]} if "pansou" in selected else {}
+        if before["revision"] != target["revision"]:
+            owner.phase("pulling", "下载并校验应用代码包")
+            self.stage()
+            restart = before["backend"] != target["backend"]
+            if restart:
+                owner.wait_idle()
+            transaction = dict(kind="code", base=self.base["revision"], restart=restart,
+                               previous=None if before == self.base else before["revision"])
+            owner.save_transaction(transaction)
+            try:
+                owner.phase("updating", "切换应用代码" if restart else "切换网页资源")
+                if restart:
+                    owner.docker.call("stop", "--time", "60", "automedia")
+                    idle = object.__new__(Release)
+                    idle.root = owner.root
+                    idle.require_idle()
+                point(self.folder, "previous", transaction["previous"])
+                point(self.folder, "current", target["revision"])
+                if restart:
+                    owner.docker.call("start", "automedia")
+                owner.phase("validating", "检查网页和主服务就绪状态")
+                process = self.verify(target)
+            except Exception as error:
+                owner.record_failure(error)
+                self.recover(transaction)
+                raise
+            owner.status.run.steps[0].state = "succeeded"
+            transaction.update(verified=True, target=target["revision"], process=process, official=official)
+            owner.save_transaction(transaction)
+            self.complete(transaction)
+        elif official:
+            owner.status.run.steps[0].state = "skipped"
+            begin_upstreams(owner, official, preserve_steps=True)
+        else:
+            owner.status.run.steps[0].state = "skipped"
+            owner.finish(True, "应用已是最新版本")

@@ -72,10 +72,11 @@ def run_upstreams(owner):
     if not failed:shutil.rmtree(batch)
 
 
-def begin_upstreams(owner, images):
+def begin_upstreams(owner, images, *, preserve_steps=False):
     if not images or set(images) - {'pansou'}:
         raise ValueError('unavailable_update_target')
-    owner.status.run.steps=[UpdateStep(service=name) for name in images]
+    if not preserve_steps:
+        owner.status.run.steps=[UpdateStep(service=name) for name in images]
     owner.state['transaction']={'kind':'upstreams','images':images,'component':None,'deferred':[]}
     owner.persist()
     run_upstreams(owner)

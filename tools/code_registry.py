@@ -1,0 +1,94 @@
+"""Fetch immutable code payloads over HTTPS using the NAS's existing GHCR reader."""
+import io
+import json
+from pathlib import Path
+import re
+import tarfile
+
+import httpx
+
+from code_package import LIMIT, sha, validate
+from release_catalog import REPOSITORY, catalog_source
+
+HOST, PACKAGE = REPOSITORY.split("/", 1)
+API = f"https://{HOST}/v2/{PACKAGE}"
+ACCEPT = ", ".join(("application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json",
+                    "application/vnd.docker.distribution.manifest.list.v2+json", "application/vnd.docker.distribution.manifest.v2+json"))
+
+
+class Registry:
+    def __init__(self, client, config=Path("/registry/config.json")):
+        self.client = client
+        auth = json.loads(config.read_bytes())["auths"][HOST]["auth"]
+        response = client.get(f"https://{HOST}/token", params={"service": HOST, "scope": f"repository:{PACKAGE}:pull"},
+                              headers={"Authorization": "Basic " + auth})
+        response.raise_for_status()
+        self.token = response.json()["token"]
+
+    def get(self, endpoint, *, limit, digest=None):
+        url = API + "/" + endpoint
+        headers = {"Accept": ACCEPT, "Authorization": "Bearer " + self.token}
+        for _ in range(4):
+            with self.client.stream("GET", url, headers=headers) as response:
+                if response.is_redirect:
+                    next_url = response.url.join(response.headers["location"])
+                    if next_url.scheme != "https" or next_url.username or next_url.password:
+                        raise ValueError("invalid_registry_redirect")
+                    if next_url.host != HOST:
+                        headers = {}
+                    url = str(next_url)
+                    continue
+                response.raise_for_status()
+                data = bytearray()
+                for part in response.iter_bytes(chunk_size=65536):
+                    data.extend(part)
+                    if len(data) > limit:
+                        raise ValueError("code_registry_size_limit")
+                if digest is not None and "sha256:" + sha(data) != digest:
+                    raise ValueError("code_registry_digest")
+                return bytes(data)
+        raise ValueError("code_registry_redirect_limit")
+
+    def blob(self, descriptor, limit):
+        digest = descriptor["digest"]
+        if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest) or not 0 < descriptor["size"] <= limit:
+            raise ValueError("invalid_code_blob")
+        return self.get("blobs/" + digest, digest=digest, limit=limit)
+
+    def file(self, descriptor, name, limit):
+        raw = self.blob(descriptor, limit + 65536)
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r|*") as archive:
+            for member in archive:
+                if member.name.removeprefix("./") == name and member.isfile() and member.size <= limit:
+                    return archive.extractfile(member).read()
+        raise ValueError("catalog_code_file_missing")
+
+    def candidate(self, channel):
+        tag = catalog_source(channel).split(":")[-1]
+        manifest = json.loads(self.get("manifests/" + tag, limit=262144))
+        if "manifests" in manifest:
+            (platform,) = [m for m in manifest["manifests"] if m.get("platform", {}).get("os") == "linux"
+                           and m["platform"].get("architecture") == "amd64"]
+            digest = platform["digest"]
+            if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+                raise ValueError("invalid_catalog_digest")
+            manifest = json.loads(self.get("manifests/" + digest, limit=262144, digest=digest))
+        config = json.loads(self.blob(manifest["config"], 262144))
+        labels = config["config"]["Labels"]
+        if labels["io.automedia.role"] != "catalog" or len(manifest["layers"]) != 3:
+            raise ValueError("catalog_without_code")
+        _, payload, metadata = manifest["layers"]
+        record = validate(json.loads(self.file(metadata, "code-release.json", 4096)))
+        if labels["org.opencontainers.image.revision"] != record["revision"]:
+            raise ValueError("code_catalog_revision")
+        return record, payload
+
+
+def discover(channel):
+    with httpx.Client(timeout=30) as client:
+        return Registry(client).candidate(channel)
+
+
+def download(descriptor, path):
+    with httpx.Client(timeout=60) as client:
+        path.write_bytes(Registry(client).file(descriptor, "app-code.zip", LIMIT))

@@ -9,7 +9,7 @@ from app.contracts.management import (
 )
 from app.log_buffer import log_buffer_handler
 from app.security import SecurityManager
-from app.version import VERSION
+from app.version import active_version
 
 
 def _log_moment(value: Optional[str]) -> Optional[datetime]:
@@ -56,7 +56,7 @@ def create_router(security: SecurityManager, process_status: Callable[[], dict])
 
     @router.get("/system/version", response_model=SystemVersion)
     async def version():
-        return {"version": VERSION, "architecture": "FastAPI + SQLite WAL"}
+        return {"version": active_version(), "architecture": "FastAPI + SQLite WAL"}
 
     @router.get("/logs", response_model=LogPage)
     async def logs(
