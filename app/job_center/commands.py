@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-import json
 import sqlite3
 from typing import Any, Dict, Protocol
 
@@ -35,14 +34,12 @@ class JobCommands:
         projections: JobProjections,
         *,
         retry_media: Callable[[str], dict] | None = None,
-        retry_presentation: Callable[[str], dict] | None = None,
         retry_video_size: Callable[[str], dict] | None = None,
     ):
         if tasks.conn is not conn or store.conn is not conn or projections.conn is not conn:
             raise ValueError("job_commands_connection_mismatch")
         self.conn, self.tasks, self.store, self.projections = conn, tasks, store, projections
         self.retry_media = retry_media
-        self.retry_presentation = retry_presentation
         self.retry_video_size = retry_video_size
 
     def clear_completed(self) -> dict:
@@ -92,6 +89,8 @@ class JobCommands:
         job = self.store.get(stored_id)
         if job["kind"] == "emby_sync":
             raise ValueError("旧 Emby 作业已保留，请扫描本地资产")
+        if job["kind"] == "presentation_observe":
+            raise ValueError("展示识别功能已停用")
         if job["kind"] in {"strm_video_size_maintain", "strm_video_sizes"}:
             if self.retry_video_size is None:
                 raise ValueError("视频大小重试服务不可用")
@@ -99,26 +98,6 @@ class JobCommands:
             if not isinstance(result, dict) or not isinstance(result.get("jobId"), str):
                 raise ValueError("视频大小重试结果无效")
             return {**self.projections.detail("job:" + result["jobId"]), "jobId": result["jobId"]}
-        if job["kind"] == "presentation_observe":
-            try:
-                metadata = json.loads(job.get("metadata_json") or "{}")
-            except (TypeError, ValueError):
-                metadata = None
-            if (
-                job.get("target_type") != "presentation_observation"
-                or not isinstance(job.get("target_id"), str)
-                or not job["target_id"]
-                or not isinstance(metadata, dict)
-                or metadata.get("observationId") != job["target_id"]
-            ):
-                raise ValueError("展示观察任务缺少可重试目标")
-            if self.retry_presentation is None:
-                raise ValueError("展示观察重试服务不可用")
-            result = self.retry_presentation(job["target_id"])
-            new_job = result.get("job") if isinstance(result, dict) else None
-            if not isinstance(new_job, dict) or not isinstance(new_job.get("id"), str):
-                raise ValueError("展示观察重试结果无效")
-            return self.projections.detail(f"job:{new_job['id']}")
         return self.projections._job_item(self.store.retry(stored_id))
 
     def cancel(self, job_id: str) -> Dict[str, Any]:

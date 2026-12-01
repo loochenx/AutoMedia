@@ -1,4 +1,4 @@
-"""Frozen production pipeline integration; all provider/presentation edges fake."""
+"""Frozen production pipeline integration with fake provider calls."""
 
 import asyncio
 import json
@@ -60,7 +60,6 @@ def ready_task(delivery):
 @pytest.mark.parametrize('previous_scan_version', [False, True])
 def test_scan_after_delivery_preserves_receipt_version_and_followups(delivery, previous_scan_version):
     from app.application.asset_inventory import scan_root
-    from app.application.presentation_observation import PresentationObservation
     from app.services.library_inventory import FilesystemLibrary
 
     conn, engine, root, _ = delivery
@@ -81,17 +80,16 @@ def test_scan_after_delivery_preserves_receipt_version_and_followups(delivery, p
     assert scan_root(conn, root['id'], signing_key=AppPaths.STRM_KEY.read_bytes())['status'] == 'published'
     assert conn.execute('SELECT current_version_id FROM media_asset WHERE id=?', (receipt['asset_id'],)).fetchone()[0] == receipt['asset_version_id']
     assert dict(conn.execute('SELECT * FROM asset_delivery_receipt').fetchone()) == receipt
-    observer = PresentationObservation(conn)
-    observation_id = conn.execute('SELECT id FROM presentation_observation').fetchone()[0]
-    assert observer.context(observation_id).asset_version_id == receipt['asset_version_id']
+    size_intent = conn.execute('SELECT * FROM video_size_collection_intent').fetchone()
+    assert size_intent['asset_version_id'] == receipt['asset_version_id']
+    assert size_intent['source_receipt_id'] == receipt['id']
     library = FilesystemLibrary(conn, root['id'], root['binding_version'], engine.config.localMediaRoot)
     assert library.media_by_tmdb(901, 'movie')['title'] == 'Scanned metadata'
 
 
 @pytest.mark.parametrize('change', ['identity', 'content'])
-def test_scan_still_invalidates_delivery_followups_for_real_changes(delivery, change):
+def test_scan_creates_a_new_asset_version_for_real_changes(delivery, change):
     from app.application.asset_inventory import scan_root
-    from app.application.presentation_observation import PresentationObservation, PresentationObservationError
 
     conn, engine, root, _ = delivery
     asyncio.run(engine._generate_strm(ready_task(delivery)))
@@ -102,8 +100,7 @@ def test_scan_still_invalidates_delivery_followups_for_real_changes(delivery, ch
         local.write_text(local.read_text() + 'changed')
     scan_root(conn, root['id'], signing_key=AppPaths.STRM_KEY.read_bytes())
     assert conn.execute('SELECT current_version_id FROM media_asset WHERE id=?', (receipt['asset_id'],)).fetchone()[0] != receipt['asset_version_id']
-    with pytest.raises(PresentationObservationError, match='presentation_context_changed'):
-        PresentationObservation(conn).context(conn.execute('SELECT id FROM presentation_observation').fetchone()[0])
+    assert dict(conn.execute('SELECT * FROM asset_delivery_receipt').fetchone()) == receipt
 
 
 
@@ -185,7 +182,7 @@ def test_missing_key_is_not_created_and_symlink_key_is_rejected(delivery, tmp_pa
         engine.store.create_task(subscription)
 
 
-def test_pipeline_file_commit_completes_without_presentation_and_preserves_audit_on_clear(delivery):
+def test_pipeline_completes_after_strm_verification_and_preserves_audit_on_clear(delivery):
     conn, engine, _root, subscription = delivery
     task = ready_task(delivery)
     asyncio.run(engine.process(task))
@@ -194,7 +191,7 @@ def test_pipeline_file_commit_completes_without_presentation_and_preserves_audit
     assert completed['stateLabel'] == '已交付'
     assert Path(completed['local_strm_path']).is_file()
     assert conn.execute('SELECT COUNT(*) FROM asset_delivery_receipt').fetchone()[0] == 1
-    assert conn.execute("SELECT COUNT(*) FROM presentation_observation WHERE state='pending'").fetchone()[0] == 1
+    assert conn.execute('SELECT COUNT(*) FROM presentation_observation').fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM video_size_collection_intent WHERE state='pending'").fetchone()[0] == 1
     assert '资产已交付' in format_ingest_batch([completed])
     assert 'Emby' not in format_ingest_batch([completed])

@@ -133,7 +133,6 @@ def test_scheduler_only_enqueues_external_maintenance(connection, monkeypatch):
         "asset_catalog",
         "video_size_maintenance",
         "delivery_size_intents",
-        "presentation",
     ):
         getattr(jobs, name).enqueue_due.assert_called_once()
 

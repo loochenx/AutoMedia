@@ -125,21 +125,6 @@ def create_router(services: Any) -> APIRouter:
     async def roots():
         return read("roots")
 
-    @router.get("/presentation-observations/{observation_id}")
-    async def presentation_observation(observation_id: str):
-        from app.application.presentation_observation import PresentationObservation, PresentationObservationError
-        try:
-            return to_camel(PresentationObservation(services.db_conn.connection()).state(observation_id))
-        except PresentationObservationError as exc:
-            raise redacted_http_error(404, exc) from None
-
-    @router.post("/presentation-observations/{observation_id}/retry", status_code=202)
-    async def retry_presentation_observation(observation_id: str):
-        try:
-            return services.api_jobs._public(services.api_jobs.presentation.retry(observation_id))
-        except (ValueError, RuntimeError) as exc:
-            raise redacted_http_error(409, exc) from None
-
     @router.get("/roots/{root_id}", response_model=InventoryRoot, response_model_exclude_unset=True)
     async def root(root_id: str):
         return read("root", root_id)

@@ -16,10 +16,9 @@ AutoMedia 管理从“希望收集一部作品”到“可供播放器访问的�
 | 库存事实 | 当前绑定的媒体目录里，哪些内容有可信证据？ | 完整扫描、`media_asset`、`asset_version` |
 | 转存事实 | 115 是否接受操作，目标文件是否已确认？ | `transfer_job` 与提供方文件证据 |
 | 交付事实 | 本任务是否交付了已验证、可追溯的本地资产？ | `asset_delivery_receipt` |
-| 播放端识别 | Drivemby 是否识别了对应文件和播放入口？ | `presentation_observation` |
 | 实际播放 | 此刻能否取得直链并读取视频？ | 当次播放请求及其响应 |
 
-订阅成功表示意图已记录。交付成功不要求播放器已经识别；播放器已识别也不能永久保证外部视频仍可播放。
+订阅成功表示意图已记录。签名 STRM 通过本地核验并提交回执后，媒体任务即完成交付。
 
 ## 2. 业务总图
 
@@ -36,8 +35,6 @@ flowchart TD
     I --> J[签名 STRM 原子写入与交付凭据]
     J --> C
     J --> K[视频大小取证与发布]
-    J --> L[播放端独立识别]
-    K --> L
     M[人工视频入库及维护] --> C
 ```
 
@@ -58,7 +55,7 @@ flowchart TD
 | 人工视频入库 | 识别人工入库目录，规划移动与同集处理 | 导入结果、STRM、待处理组 | `services/temp_import*.py`、`job_center/temp_import_jobs.py` |
 | 维护与调度 | 扫描、补建 STRM、刮削、临时目录整理、预热等 | 可追踪的后台作业 | `job_center/`、`routes/operations.py` |
 | 原视频大小 | 取证、续期、合并证据和发布代次 | 大小证据、中继清单与确认 | `services/video_size_*`、`strm_video_sizes.py` |
-| 播放端接入 | Rex 协议、Drivemby 观察、Agent 原生入口与签名解析 | 订阅列表、识别结果、直链跳转 | `routes/moviepilot.py`、`presentation_observation.py`、`services/agent_playback*.py`、`main.py` |
+| 播放端接入 | Rex 协议、Agent 原生入口与签名解析 | 订阅列表、直链跳转 | `routes/moviepilot.py`、`services/agent_playback*.py`、`main.py` |
 | 运维与通知 | 配置、账号、风控、状态、日志、通知和发布恢复 | 可诊断状态与恢复手段 | `runtime.py`、`security.py`、`notify.py`、项目根目录 `tools/` |
 
 ## 4. 核心对象与身份关系
@@ -90,7 +87,7 @@ v4.0.14 增加独立的稳定作品／剧集身份、连续与分季逐集索引
 | 根目录 → 多个扫描代次 | 每次观察有独立结果，通过校验才能发布 |
 | 根目录 + 相对路径 → 资产 → 多个版本 | 文件变化可以追溯 |
 | 写入意图 → 多个任务声明 → 交付凭据 | 一次已验证写入可满足多个匹配任务 |
-| 资产版本 → 大小意图与识别观察 | 后续维护绑定具体版本，不能沿用被替换文件的结论 |
+| 资产版本 → 大小采集意图 | 后续维护绑定具体版本 |
 
 ## 5. 自动订阅的完整流程
 
@@ -144,9 +141,9 @@ v4.0.14 增加独立的稳定作品／剧集身份、连续与分季逐集索引
 
 ### 5.7 交付本地资产
 
-生成签名 `/redirect` URL，准备写入意图，原子发布 STRM，再回读校验内容、路径、签名和来源。校验后在数据库事务中一起写入资产版本、交付凭据、任务完成状态以及大小和识别的后续意图。
+生成签名 `/redirect` URL，准备写入意图，原子发布 STRM，再回读校验内容、路径、签名和来源。校验后在数据库事务中一起写入资产版本、交付凭据、任务完成状态和大小采集意图。
 
-任务完成依据是已验证资产及交付凭据。元数据刮削、原视频大小和播放端识别在交付后继续推进，各有自己的作业、错误与重试记录。
+任务完成依据是已验证资产及交付凭据。元数据刮削和原视频大小在交付后继续推进，各有自己的作业、错误与重试记录。
 
 ### 5.8 收编本地已有内容
 
@@ -209,7 +206,7 @@ v93 只增量建表、加列及索引，所有旧字段和记录保持原样，�
 
 小范围未解释消失先记 `missing_candidate`，后续至少间隔 30 分钟再次确认才能成为 `missing_confirmed`。一次消失超过有效存量的 10% 或超过 100 个文件会拒绝发布，要求检查。系统自己确认完成的删除单独记录，不按未知丢失处理。
 
-周期扫描需显式启用，间隔 15 分钟。本地变更补扫独立于周期计划、大小采集和播放端观察：比较根目录 `change_seq` 与已发布扫描的基准序号，持久化去重和重试退避保证关闭这些计划后仍可恢复库存。扫描本身不创建缺集任务。
+周期扫描需显式启用，间隔 15 分钟。本地变更补扫独立于周期计划和大小采集。补扫比较根目录 `change_seq` 与已发布扫描的基准序号，使用持久化去重和重试退避。扫描本身不创建缺集任务。
 
 维护 STRM/NFO 写删先保存 `local_mutation_intent`，固定根目录身份和绑定版本。准备事务增加变更序号，文件操作在事务外进行并同步父目录，收尾事务提交修改事实；扫描发布同时拒绝未完成本地修改和交付写入。恢复只核对实际文件，不重放写入或删除；目录不可用保留待恢复，绑定或内容冲突保留诊断。启动恢复先于开放写入和 worker，活动集合与租约保护仍在运行的操作。
 
@@ -259,15 +256,13 @@ v93 只增量建表、加列及索引，所有旧字段和记录保持原样，�
 
 任务中心将媒体任务、维护作业及资源/Telegram 子执行等投影为统一读模型，保留来源和关联。一次扫描成功、一轮资源刷新成功和一集交付成功，完成的是不同目标。
 
-### 9.3 识别、大小与媒体库
-
-播放端观察使用 `pending`、`indexed`、`reauth_required`、`binding_changed`、`manual_review`、`not_configured`；尚无记录时，新交付任务公开状态可为 `unknown`。
+### 9.3 大小与媒体库
 
 大小维护界面使用 `not_configured`、`pending`、`publishing`、`valid`、`expiring`、`expired`、`failed`；底层发布使用 `verified` 或 `prepared → switched → confirmed`，以及 `failed`、`superseded`。
 
 媒体库另有 `not_in_library`、`partial`、`complete`、`current_complete`、`ended`、`in_library`。播出是否完结、库存是否存在、是否核对收齐、是否有任务运行，各自依赖不同证据。没有订阅或已播出依据时，不能凭“有文件”断言全剧收齐。
 
-## 10. 原视频大小、识别与播放
+## 10. 原视频大小与播放
 
 ### 10.1 大小取证和发布
 
@@ -277,15 +272,7 @@ STRM 是短文本，字节数与原视频不同。大小维护解析签名指针
 
 发布先生成不可变代次，再切换 `active.json`，等待大小中继校验并确认同一代次。关闭自动发布时可只保存验证结果。中继在 Agent 上报元数据时按证据替换对应大小字段，不读取视频内容。
 
-发布 `confirmed` 依据中继加载和验证确认；播放器目录是否体现正确大小，由后续独立观察核对，具有独立状态。
-
-### 10.2 播放端独立观察
-
-观察器从交付凭据取得预期资产，核对本地哈希、来源绑定、远端目录的媒体身份与相对路径、原视频大小、播放入口及原始 STRM，检查前后确认文件与大小证据未变化。
-
-当前 `entryMode=agent-direct` 使用桥侧 `http://172.17.0.1:18097` 私有 Agent，HEAD 禁止跟随重定向，直接验证 Agent 返回的原始 STRM 与大小证据，不调用 115 或视频 CDN。目录中的局域网文件入口仍为 `192.168.0.4:8097`；同一媒体存在多个入口时按身份和大小核对候选，选择受信任的局域网入口。失败不会撤销交付凭据，认证、映射、暂未同步和证据冲突分别处理，可单独恢复或重试。观察结果明确保留 `public_playback_verified=false`，实际播放另行验收。
-
-### 10.3 实际播放
+### 10.2 实际播放
 
 ```mermaid
 flowchart LR
@@ -354,7 +341,7 @@ Agent 直接运行官方镜像，从启动起仅有 `DAC_OVERRIDE`。自定义�
 | --- | --- | --- |
 | 启动装配 | `main.py`、`runtime.py` | 生命周期、鉴权、实例与连接归属 |
 | HTTP 接口 | `routes/` | 校验、协议适配、调用用例和返回 |
-| 应用用例 | `application/` | 订阅事务与读模型、库存核对、上下文、预留、交付与观察 |
+| 应用用例 | `application/` | 订阅事务与读模型、库存核对、上下文、预留、交付 |
 | 状态契约 | `domain.py`、`contracts/` | 合法流转、稳定输入输出和公开状态 |
 | 持久化 | `db.py`、`repositories.py`、各 Store | Schema、迁移、事务、查询与证据 |
 | 能力服务 | `services/` | 解析、库存、阶段逻辑、整理、外部客户端和播放 |
@@ -368,7 +355,7 @@ Agent 直接运行官方镜像，从启动起仅有 `DAC_OVERRIDE`。自定义�
 
 - 一个 Pipeline Worker：获取媒体任务租约，按阶段推进，启动恢复过期租约。
 - 一个 RuntimeScheduler：独立连接，每 30 秒只判断到期和入队。网络健康检查、缓存清理和通知进入运行维护作业，不在调度循环直接执行。
-- JobCenter 三条 lane：`system` 1 槽、`resources` 1 槽、`sync` 2 槽。扫描和本地维护属于 `system`，资源采集/检查属于 `resources`，Telegram 和识别属于 `sync`。
+- JobCenter 三条 lane：`system` 1 槽、`resources` 1 槽、`sync` 2 槽。扫描和本地维护属于 `system`，资源采集/检查属于 `resources`，Telegram 同步属于 `sync`。
 - Telegram Bot 自己的轮询与交互生命周期。
 - 每个 115 账号共享请求协调器，统一排队、缓存、限速与熔断，影响使用该账号的转存、维护和播放解析。
 
@@ -385,7 +372,7 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 | 资源中心 | `resource_item`、`resource_origin`、查询/结果/采集作业表、健康和覆盖关联 |
 | 库存 | `asset_root`、`asset_scan`、`asset_scan_observation`、`asset_scan_issue`、`media_asset`、`asset_version`、`asset_refresh_retry` |
 | 副作用与交付 | `delivery_reservation*`、`delivery_transfer_submit_guard`、`artifact_write_intent`、`artifact_write_claim`、`local_mutation_intent`、`asset_delivery_receipt`、`local_adoption_receipt` |
-| 大小与识别 | `video_size_collection_intent`、`video_size_schedule`、`video_size_publication`、`presentation_observation` |
+| 视频大小 | `video_size_collection_intent`、`video_size_schedule`、`video_size_publication` |
 | 作业与运行 | `job_run`、`job_relation`、`job_event`、`automation_schedule`、扫描计划、提供方运行状态 |
 | 人工导入 | `temp_import_directory`、`temp_import_group`、`temp_import_file` 与作业元数据 |
 | 元数据和消息 | TMDB 缓存，Telegram 账号/频道/消息/同步记录，通知相关记录 |
@@ -410,7 +397,7 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 
 日志和错误统一脱敏。数据库与备份也包含敏感数据，不能仅排除 `secrets.json` 就把它们视为可公开材料。
 
-首次运行需要管理员密码、115 账号和目录、TMDB、本地目录登记与扫描，并选择库存根目录/绑定版本和全范围交付配置。PanSou、Telegram、Drivemby 按需连接：缺资源源影响候选供给，缺 Drivemby 连接不改变已提交交付。
+首次运行需要管理员密码、115 账号和目录、TMDB、本地目录登记与扫描，并选择库存根目录/绑定版本和全范围交付配置。PanSou 和 Telegram 按需连接，为选源提供候选。
 
 首次建库前生成 STRM 密钥；既有安装丢失密钥时阻止相关扫描与任务继续，不自动换密钥使旧资产失效。
 
@@ -420,7 +407,6 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 | 长期等待资源 | 覆盖、预热范围、PanSou/Telegram、季集映射 |
 | 转存待核对 | 预留所有权、提交结果、目录和实际文件 |
 | 交付已暂停 | 冻结目录、账号、密钥、命名配置及维护暂停标志 |
-| 已交付但未识别 | 大小发布、认证、映射、观察与文件入口 |
 | 大小发布中 | 活动代次、中继确认是否匹配且有效 |
 | 播放失败 | 当次签名、风控、远端文件、User-Agent 和网络 |
 
@@ -430,9 +416,9 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 
 ## 16. 契约、追溯与保留约束
 
-任务中心查询由 `JobReadModel` 投影，重试、取消、清除及通知已读由 `JobCommands` 执行。媒体投影独立于作业编排，按页批量读取真实交付凭据和识别记录，每批最多 400 个凭据 ID；取消任务才按需读取最后事件，其他状态不查询无关事件。共享转存数量用索引计数，不加载整组任务。读模型只接受本连接的任务仓储及补集缺口回调，不持有 Pipeline；命令只接受同连接仓储、必要回调与结果投影。Telegram Bot 的查询使用 Bot 连接，不借用 Pipeline 连接。JobCenter 通过结构化能力协议装配既有小处理器，配置和 TMDB 客户端仍随 Runtime 重载可见；不使用动态属性回退掩盖缺少的必需依赖。
+任务中心查询由 `JobReadModel` 投影，重试、取消、清除及通知已读由 `JobCommands` 执行。媒体投影独立于作业编排，按页批量读取交付凭据，每批最多 400 个凭据 ID；取消任务才按需读取最后事件，其他状态不查询无关事件。共享转存数量用索引计数，不加载整组任务。读模型只接受本连接的任务仓储及补集缺口回调，不持有 Pipeline；命令只接受同连接仓储、必要回调与结果投影。Telegram Bot 的查询使用 Bot 连接，不借用 Pipeline 连接。JobCenter 通过结构化能力协议装配既有小处理器，配置和 TMDB 客户端仍随 Runtime 重载可见；不使用动态属性回退掩盖缺少的必需依赖。
 
-任务、作业、订阅和库存的公开响应由 `contracts/api_responses.py` 定义，真实路由使用同一模型；缺省字段继续省略，显式 null、数值布尔及历史附加列保持原有传输语义。任务状态复用领域枚举，作业状态单独定义，交付和播放端状态不合并。
+任务、作业、订阅和库存的公开响应由 `contracts/api_responses.py` 定义，真实路由使用同一模型；缺省字段继续省略，显式 null、数值布尔及历史附加列保持原有传输语义。任务状态复用领域枚举，作业状态单独定义。
 
 `tools/export_api_contracts.py` 仅装配路由并离线导出 `contracts/api.openapi.json`，不导入应用启动模块、不创建运行服务、不读取生产数据或凭据。锁定版本的 openapi-typescript 生成前端类型。后端门禁检查 schema，前端门禁检查生成文件；页面仍使用原 API 包装、React Query 与 JobTracker。
 
@@ -449,11 +435,11 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 3. [库存读模型](../app/services/library_inventory.py)、[扫描编排](../app/application/asset_inventory.py)、[扫描发布](../app/services/filesystem_catalog/store.py)。
 4. [流水线](../app/services/pipeline.py)、[选源](../app/services/pipeline_search.py)、[转存](../app/services/pipeline_transfer.py)、[整理](../app/services/pipeline_organize.py)。
 5. [冻结上下文](../app/application/pipeline_delivery_context.py)、[预留](../app/application/delivery_reservation.py)、[交付事务](../app/application/asset_delivery.py)。
-6. [交付后大小意图](../app/job_center/delivery_size_intents.py)、[大小发布](../app/job_center/video_size_maintenance.py)、[识别](../app/application/presentation_observation.py)。
+6. [交付后大小意图](../app/job_center/delivery_size_intents.py)、[大小发布](../app/job_center/video_size_maintenance.py)。
 7. [人工入库](../app/services/temp_import_run.py)、[作业中心](../app/job_center/center.py)、[维护操作](../app/job_center/operations.py)。
 8. [前端路由](../WebFrontend/src/App.tsx)、[统一请求](../WebFrontend/src/api.ts)、[作业跟踪](../WebFrontend/src/contexts/JobTrackerContext.tsx)。
 
-关键行为可对照 `tests/test_subscription_commands.py`、`test_filesystem_inventory.py`、`test_delivery_reservation.py`、`test_asset_delivery.py`、`test_presentation_observation.py`、`test_video_size_maintenance_jobs.py` 和 `test_review_inventory_lifecycle.py`，新增契约、来源与架构边界测试覆盖本轮收敛；具体门禁结果保存于本批实施记录。
+关键行为可对照 `tests/test_subscription_commands.py`、`test_filesystem_inventory.py`、`test_delivery_reservation.py`、`test_asset_delivery.py`、`test_video_size_maintenance_jobs.py` 和 `test_review_inventory_lifecycle.py`。
 
 ## 系统更新边界
 

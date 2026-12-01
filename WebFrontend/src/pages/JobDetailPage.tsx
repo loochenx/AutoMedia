@@ -44,8 +44,7 @@ export function JobDetailPage() {
   const job = detail.data;
   const originalTransfer = job.relatedTasks?.find((item) => item.relation === "original_transfer");
   const semantics = taskSemantics(job);
-  const currentReason = job.error?.message || job.deliveryHoldReason || job.providerMessage
-    || job.assetDeliveryReason || job.presentationReason;
+  const currentReason = job.error?.message || job.deliveryHoldReason || job.providerMessage || job.assetDeliveryReason;
   // 用任务起止时间定位日志；运行中的任务仅限定起点。
   const logWindow = new URLSearchParams({ view: "logs" });
   const windowStart = job.startedAt || job.createdAt;
@@ -97,14 +96,11 @@ export function JobDetailPage() {
           </div>
         </details>}
         {semantics && <section className="panel">
-          <div className="panel-head"><h3>交付与识别</h3></div>
+          <div className="panel-head"><h3>交付状态</h3></div>
           <div className="detail-grid">
             <span>资产交付</span><strong>{semantics.delivery}</strong>
             {semantics.deliveryAt && <><span>交付时间</span><strong>{dateTimeLabel(semantics.deliveryAt)}</strong></>}
             {semantics.deliveryReason && semantics.deliveryReason !== currentReason && <><span>交付说明</span><strong>{semantics.deliveryReason}</strong></>}
-            {semantics.presentation && <><span>播放端</span><strong>{semantics.presentation}</strong></>}
-            {semantics.presentationAt && <><span>检查时间</span><strong>{dateTimeLabel(semantics.presentationAt)}</strong></>}
-            {semantics.presentationReason && semantics.presentationReason !== currentReason && <><span>播放端说明</span><strong>{semantics.presentationReason}</strong></>}
           </div>
         </section>}
         {job.kind === "media_pipeline" && <PipelineSteps current={job.pipelineState || undefined} completionPolicy={job.completionPolicy} assetDeliveryStatus={job.assetDeliveryStatus} />}

@@ -1,9 +1,9 @@
 import { expect, test } from "@playwright/test";
 
 const cases = [
-  { name: "已交付仍单独等待识别", policy: "asset_delivery_v1", delivery: "delivered", presentation: "pending", label: "已交付", step: "交付" },
-  { name: "识别成功不能替代交付回执", policy: "asset_delivery_v1", delivery: "pending", presentation: "indexed", label: "交付待核对", step: "交付待核对" },
-  { name: "旧任务保留入库语义", policy: "legacy_emby", delivery: undefined, presentation: undefined, label: "已入库", step: "历史入库" },
+  { name: "STRM 核验完成即已交付", policy: "asset_delivery_v1", delivery: "delivered", label: "已交付", step: "交付" },
+  { name: "交付回执待核对", policy: "asset_delivery_v1", delivery: "pending", label: "交付待核对", step: "交付待核对" },
+  { name: "旧任务保留入库语义", policy: "legacy_emby", delivery: undefined, label: "已入库", step: "历史入库" },
 ];
 
 for (const sample of cases) {
@@ -17,7 +17,7 @@ for (const sample of cases) {
       else if (pathname === "/api/v1/jobs/delivery-test") body = {
         id: "delivery-test", kind: "media_pipeline", module: "media", title: "沧元图 S01E100 · 交付状态验收",
         state: "completed", pipelineState: "completed", completionPolicy: sample.policy,
-        assetDeliveryStatus: sample.delivery, presentationStatus: sample.presentation, events: [],
+        assetDeliveryStatus: sample.delivery, events: [],
       };
       await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
     });
@@ -27,7 +27,7 @@ for (const sample of cases) {
     await expect(page.locator(".stepper li").last()).toHaveText(sample.step);
     if (sample.policy === "asset_delivery_v1") {
       await expect(page.getByText("已入库", { exact: true })).toHaveCount(0);
-      await expect(page.getByText(sample.presentation === "indexed" ? "已识别" : "待识别", { exact: true })).toBeVisible();
+      await expect(page.getByText("播放端", { exact: true })).toHaveCount(0);
       if (sample.delivery !== "delivered") await expect(page.locator(".stepper li").last()).not.toHaveClass("done");
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

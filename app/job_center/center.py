@@ -51,7 +51,6 @@ from .capabilities import JobExecution
 from .asset_jobs import AssetCatalogJobs, AssetCatalogDependencies
 from .video_size_maintenance import VideoSizeMaintenanceJobs
 from .video_size_jobs import VideoSizeJobs
-from .presentation_jobs import PresentationJobs
 from .delivery_size_intents import DeliverySizeIntents
 
 
@@ -269,7 +268,6 @@ class JobCenter:
             self.video_sizes.context,
             reconcile_confirmed=lambda *args: self.delivery_size_intents.reconcile_confirmed(*args),
         )
-        self.presentation = PresentationJobs(execution)
         self.delivery_size_intents = DeliverySizeIntents(execution)
         self.temp_import_run = TempImportRun(
             TempImportRunDependencies(
@@ -1332,7 +1330,6 @@ class JobCenter:
             "asset_inventory_scan": self.asset_catalog.scan,
             "strm_video_sizes": self.video_sizes.execute,
             "strm_video_size_maintain": self.video_size_maintenance.execute,
-            "presentation_observe": self.presentation.execute,
             "subscription_reconcile": self._reconcile,
             "subscription_restart": self._restart_subscription,
             "resource_prewarm": self._prewarm,

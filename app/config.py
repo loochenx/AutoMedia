@@ -234,8 +234,7 @@ class AppConfig:
                  logBufferSize: int = DEFAULT_LOG_BUFFER_SIZE,
                  cloudPathPickerResetVersion: int = CLOUD_PATH_PICKER_RESET_VERSION,
                  assetDelivery: Optional[Dict[str, Any]] = None,
-                 inventory: Optional[Dict[str, Any]] = None,
-                 drivembyObservation: Optional[Dict[str, Any]] = None):
+                 inventory: Optional[Dict[str, Any]] = None):
         self.redirectBaseURL = redirectBaseURL
         self.tmdbAPIKey = tmdbAPIKey
         self.tmdbAPIBaseURL = tmdbAPIBaseURL or DEFAULT_TMDB_API_BASE_URL
@@ -271,7 +270,6 @@ class AppConfig:
         self.cloudPathPickerResetVersion = cloudPathPickerResetVersion
         self.assetDelivery = dict(assetDelivery) if assetDelivery is not None else {"enabled": False}
         self.inventory = dict(inventory) if inventory is not None else {"source": "filesystem"}
-        self.drivembyObservation = dict(drivembyObservation) if drivembyObservation is not None else None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -295,7 +293,6 @@ class AppConfig:
             "cloudPathPickerResetVersion": self.cloudPathPickerResetVersion,
             "assetDelivery": self.assetDelivery,
             "inventory": self.inventory,
-            "drivembyObservation": self.drivembyObservation,
         }
 
     @classmethod
@@ -312,7 +309,7 @@ class AppConfig:
             inventory_retired = data.get("inventory") == {"source":"emby"}
             if inventory_retired:
                 data["inventory"] = {"source":"filesystem"}
-            retired_keys = {"embyEnabled", "embyBaseURL", "drivembyPilot", "scrapeMode"}
+            retired_keys = {"embyEnabled", "embyBaseURL", "drivembyPilot", "drivembyObservation", "scrapeMode"}
             changed = inventory_retired or bool(retired_keys.intersection(data))
             for name in retired_keys:
                 data.pop(name, None)
@@ -372,7 +369,6 @@ class AppConfig:
                 logBufferSize=data.get("logBufferSize", DEFAULT_LOG_BUFFER_SIZE),
                 assetDelivery=data.get("assetDelivery"),
                 inventory=data.get("inventory"),
-                drivembyObservation=data.get("drivembyObservation"),
                 cloudPathPickerResetVersion=max(
                     reset_version, CLOUD_PATH_PICKER_RESET_VERSION
                 ),

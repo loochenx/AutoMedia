@@ -13,10 +13,6 @@ def projection():
     conn = sqlite3.connect(':memory:')
     conn.row_factory = sqlite3.Row
     conn.execute('CREATE TABLE asset_delivery_receipt(id TEXT PRIMARY KEY,task_id TEXT UNIQUE,committed_at TEXT)')
-    conn.execute('''CREATE TABLE presentation_observation(
-        id TEXT PRIMARY KEY,source_receipt_id TEXT,state TEXT,updated_at TEXT,
-        checked_at TEXT,result_json TEXT,last_error TEXT)''')
-    conn.execute('CREATE INDEX presentation_observation_by_receipt ON presentation_observation(source_receipt_id)')
     yield MediaJobProjection(conn, PipelineStore(conn))
     conn.close()
 
@@ -35,8 +31,6 @@ def test_one_page_uses_bounded_bulk_reads_and_same_public_projection(projection,
     with conn:
         conn.executemany('INSERT INTO asset_delivery_receipt VALUES(?,?,?)',
                          [(t['delivery_receipt_id'],t['id'],'2026-10-29T02:00:00Z') for t in tasks])
-        conn.execute('INSERT INTO presentation_observation VALUES(?,?,?,?,?,?,?)',
-                     ('observation','receipt-0','indexed','2026-10-29T03:00:00Z','2026-10-29T03:00:00Z','{}',None))
     expected = [projection.item(task) for task in tasks]
     statements = []
     conn.set_trace_callback(statements.append)
@@ -46,7 +40,6 @@ def test_one_page_uses_bounded_bulk_reads_and_same_public_projection(projection,
         conn.set_trace_callback(None)
     assert actual == expected
     assert actual[0]['assetDeliveredAt'] == '2026-10-29T02:00:00Z'
-    assert actual[0]['presentationStatus'] == 'indexed'
     assert len(statements) == queries
 
 
@@ -57,11 +50,9 @@ def test_missing_and_other_tasks_receipts_do_not_manufacture_delivery_facts(proj
         conn.execute('INSERT INTO asset_delivery_receipt VALUES(?,?,?)', ('receipt-0','another-task','2026-10-29T02:00:00Z'))
     before = conn.total_changes
     item = projection.items([task])[0]
-    assert item['assetDeliveredAt'] is None and item['presentationObservedAt'] is None
+    assert item['assetDeliveredAt'] is None
     assert item == projection.item(task)
     assert conn.total_changes == before
-    plan = conn.execute('EXPLAIN QUERY PLAN SELECT * FROM presentation_observation WHERE source_receipt_id=?', ('receipt-0',))
-    assert any('presentation_observation_by_receipt' in row['detail'] for row in plan)
 
 
 def test_list_and_summary_read_event_stage_only_for_cancelled_tasks(tmp_path):

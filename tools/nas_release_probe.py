@@ -114,9 +114,6 @@ def assert_new_delivery(source: sqlite3.Connection, *, signing_key_path: Path,
     from app.application.pipeline_asset_delivery import deliver_pipeline_asset
     from app.application.pipeline_delivery_context import capture_delivery_context, read_delivery_key
     from app.domain import TaskState
-    from app.job_center.capabilities import JobExecution
-    from app.job_center.presentation_jobs import PresentationJobs
-    from app.job_center.store import JobStore
     from app.pipeline_store import PipelineStore
     from app.services.filesystem_catalog.query import CatalogQuery
     from app.services.local_media import LocalMediaWrites
@@ -220,14 +217,6 @@ def assert_new_delivery(source: sqlite3.Connection, *, signing_key_path: Path,
             assert private.execute("""SELECT 1 FROM video_size_collection_intent
                 WHERE source_receipt_id=? AND asset_version_id=? AND state='pending'""",
                 (receipt["id"], asset["version_id"])).fetchone()
-            observation = private.execute("SELECT id,state FROM presentation_observation WHERE source_receipt_id=?",
-                                          (receipt["id"],)).fetchone()
-            assert observation is not None and observation["state"] == "pending"
-            jobs = JobStore(private)
-            presentation = PresentationJobs(JobExecution(private, jobs, lambda _: None, lambda value: value,
-                                                         lambda: config))
-            queued = presentation.enqueue(observation["id"], "scheduled")
-            assert queued["job"]["kind"] == "presentation_observe" and queued["job"]["state"] == "queued"
             assert private.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             assert not private.execute("PRAGMA foreign_key_check").fetchall()
             result = {"new_delivery_verified": True, "new_delivery": {
@@ -235,7 +224,7 @@ def assert_new_delivery(source: sqlite3.Connection, *, signing_key_path: Path,
                 "provider_transfer": "explicit_local_fixture", "signed_strm": True,
                 "tracked_nfo": True, "receipt_committed": True, "scan_published": True,
                 "receipt_version_preserved": True, "provenance": "subscription_delivery",
-                "size_intent": "pending", "presentation_job": "queued", "relay_ack_verified": False,
+                "size_intent": "pending", "relay_ack_verified": False,
                 "library_query_verified": True,
             }}
         finally:

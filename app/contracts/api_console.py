@@ -173,8 +173,6 @@ class SettingsInventoryConfig(TransportModel):
 class SettingsResponse(TransportModel):
     inventory: SettingsInventoryConfig | None = None
     assetDelivery: dict[str, Any] | None = None
-    drivembyObservation: dict[str, Any] | None = None
-    drivembyConnectionConfigured: bool | None = None
     tmdbAPIKeyConfigured: bool
     redirectBaseURL: str
     tmdbAPIBaseURL: str

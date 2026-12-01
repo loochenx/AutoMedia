@@ -467,7 +467,7 @@ def test_commit_failure_rolls_back_every_business_fact_then_retry_is_atomic(setu
     assert len(result["receipts"]) == 1
 
 
-def test_retry_after_commit_is_idempotent_and_followups_are_per_version(setup):
+def test_retry_after_commit_is_idempotent_and_creates_only_the_size_followup(setup):
     service, intent, payload = prepare(setup)
     verification = service.publish_file(
         intent.id, payload, signing_key=KEY, drive_ids=frozenset({"drive-a"}), now=NOW,
@@ -485,7 +485,7 @@ def test_retry_after_commit_is_idempotent_and_followups_are_per_version(setup):
     assert prepared_again.frozen_cloud_root == "/Media"
     assert service.conn.execute("SELECT COUNT(*) FROM asset_version").fetchone()[0] == 1
     assert service.conn.execute("SELECT COUNT(*) FROM video_size_collection_intent").fetchone()[0] == 1
-    assert service.conn.execute("SELECT COUNT(*) FROM presentation_observation").fetchone()[0] == 1
+    assert service.conn.execute("SELECT COUNT(*) FROM presentation_observation").fetchone()[0] == 0
     task = service.conn.execute("SELECT * FROM pipeline_task WHERE id='task-1'").fetchone()
     assert task["state"] == "completed" and task["completion_policy"] == "asset_delivery_v1"
     assert task["asset_delivery_status"] == "delivered"

@@ -196,7 +196,6 @@ class AppServices:
         self.job_commands = JobCommands(
             request_conn, self.api_pipeline.store, self.job_read_model.store, self.job_read_model,
             retry_media=self.api_pipeline.retry_task,
-            retry_presentation=self.api_jobs.presentation.retry,
             retry_video_size=self.api_jobs.retry_video_size,
         )
         self.pipeline_enqueue = JobCenter(

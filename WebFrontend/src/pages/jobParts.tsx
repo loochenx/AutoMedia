@@ -64,18 +64,9 @@ export function jobDetailUrl(jobId: string) {
   return `/jobs/${encodeURIComponent(jobId)}`;
 }
 
-const presentationLabels: Record<string, string> = {
-  pending: "待识别", waiting: "待识别", unidentified: "待识别",
-  indexed: "已识别", identified: "已识别", recognized: "已识别", verified: "已识别",
-  not_configured: "待配置", needs_configuration: "待配置",
-  reauth_required: "需重登", needs_reauth: "需重登",
-  binding_changed: "绑定待核对",
-  manual_review: "待核对", needs_review: "待核对", failed: "待核对", unknown: "未核对",
-};
-
 type DeliverySummary = Pick<JobSummary,
   "completionPolicy" | "state" | "assetDeliveryStatus" | "assetDeliveredAt" | "assetDeliveryReason"
-  | "presentationStatus" | "presentationObservedAt" | "presentationReason" | "deliveryHeld" | "deliveryHoldReason"
+  | "deliveryHeld" | "deliveryHoldReason"
 >;
 
 export function taskStateLabel(job: Pick<JobSummary, "state" | "kind" | "completionPolicy" | "assetDeliveryStatus" | "deliveryHeld">) {
@@ -88,24 +79,19 @@ export function taskStateLabel(job: Pick<JobSummary, "state" | "kind" | "complet
   return stateLabel(job.state);
 }
 
-/** 交付回执与播放端索引状态独立呈现。 */
 export function taskSemantics(job: DeliverySummary) {
   if (job.deliveryHeld) {
-    return { delivery: "交付暂停", presentation: null, deliveryAt: undefined,
-      deliveryReason: job.deliveryHoldReason, presentationAt: undefined, presentationReason: undefined };
+    return { delivery: "交付暂停", deliveryReason: job.deliveryHoldReason };
   }
   if (job.completionPolicy === "asset_delivery_v1") {
     const delivered = job.state === "completed" && job.assetDeliveryStatus === "delivered";
     const delivery = delivered
       ? "已交付"
       : "交付待核对";
-    const presentation = presentationLabels[job.presentationStatus || ""] || "状态待核对";
-    return { delivery, presentation, deliveryAt: job.assetDeliveredAt, deliveryReason: job.assetDeliveryReason,
-      presentationAt: job.presentationObservedAt, presentationReason: job.presentationReason };
+    return { delivery, deliveryAt: job.assetDeliveredAt, deliveryReason: job.assetDeliveryReason };
   }
   if (job.completionPolicy && !["legacy_emby", "legacy_dual"].includes(job.completionPolicy)) {
-    return { delivery: "策略待核对", presentation: null, deliveryAt: undefined, deliveryReason: undefined,
-      presentationAt: undefined, presentationReason: undefined };
+    return { delivery: "策略待核对" };
   }
   return null;
 }
@@ -114,8 +100,7 @@ export function taskSemanticsSummary(job: DeliverySummary) {
   const semantics = taskSemantics(job);
   if (!semantics) return "";
   const label = taskStateLabel({ ...job, kind: "media_pipeline" });
-  return [semantics.delivery !== label ? semantics.delivery : null,
-    semantics.presentation ? `播放端${semantics.presentation}` : null].filter(Boolean).join(" · ");
+  return semantics.delivery === label ? "" : semantics.delivery;
 }
 
 export function PipelineSteps({ current, completionPolicy, assetDeliveryStatus }: {

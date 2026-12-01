@@ -68,7 +68,7 @@ function JobProgress({ job }: { job: JobSummary }) {
 
 function jobReason(job: JobSummary): string {
   return job.error?.message || job.error?.code || job.deliveryHoldReason
-    || job.providerMessage || job.assetDeliveryReason || job.presentationReason || "";
+    || job.providerMessage || job.assetDeliveryReason || "";
 }
 
 export function JobsPage() {
