@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from app.resource_catalog import ResourceCatalog
     from app.application.pipeline_delivery_context import FrozenDeliveryContext
 from app.domain import TaskState
-from app.pipeline_store_common import (
+from app.pipeline_store.common import (
     SHARED_NOT_RECEIVABLE_WINDOW as SHARED_NOT_RECEIVABLE_WINDOW,
     TransferAlreadySubmittedError as TransferAlreadySubmittedError,
     utcnow as utcnow,
@@ -15,13 +15,13 @@ from app.pipeline_store_common import (
     parse_iso as parse_iso,
 )
 
-from app.pipeline_store_lifecycle import PipelineStoreLifecycle, PipelineStoreLifecycleDependencies
-from app.pipeline_store_events import PipelineStoreEvents
-from app.pipeline_store_candidates import (
+from app.pipeline_store.lifecycle import PipelineStoreLifecycle, PipelineStoreLifecycleDependencies
+from app.pipeline_store.events import PipelineStoreEvents
+from app.pipeline_store.candidates import (
     PipelineStoreCandidates,
     PipelineStoreCandidatesDependencies,
 )
-from app.pipeline_store_transfers import PipelineStoreTransfers, PipelineStoreTransfersDependencies
+from app.pipeline_store.transfers import PipelineStoreTransfers, PipelineStoreTransfersDependencies
 
 
 class PipelineStore:

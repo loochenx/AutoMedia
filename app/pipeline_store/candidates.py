@@ -20,7 +20,7 @@ from app.domain import (
     transfer_type_for_url,
 )
 
-from app.pipeline_store_common import utcnow, iso
+from app.pipeline_store.common import utcnow, iso
 from app.contracts.task_status import can_select_task_candidate
 
 

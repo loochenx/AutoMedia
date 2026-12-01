@@ -16,7 +16,7 @@ from app.domain import (
 
 from app.repositories import require_drive_for_binding, write_transaction
 from app.services.replacement_sources import replaced_source_keys, replacement_source_key
-from app.pipeline_store_common import (
+from app.pipeline_store.common import (
     TERMINAL_TRANSFER_STATES,
     SHARED_NOT_RECEIVABLE_WINDOW,
     TransferAlreadySubmittedError,

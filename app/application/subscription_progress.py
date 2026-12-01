@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from app.contracts.episodes import AirState, schedule_state
 from app.domain import series_ended, subscription_includes_episode, subscription_status
-from app.pipeline_store_common import parse_iso, utcnow
+from app.pipeline_store.common import parse_iso, utcnow
 
 Episode = tuple[int, int]
 SCHEDULE_MAX_AGE = timedelta(days=7)
