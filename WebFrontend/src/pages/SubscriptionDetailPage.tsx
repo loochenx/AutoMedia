@@ -3,11 +3,12 @@ import { Archive, Layers, PackagePlus, RefreshCw, RotateCcw, Search } from "luci
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
+import { EpisodeIdentityMapping } from "../components/EpisodeIdentityPanel";
 import { MediaOverview } from "../components/MediaOverview";
 import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, type HeaderAction, Loading, OffsetPager, PageHeader, Status, useConfirm } from "../components/UI";
 import { useActionFeedback, useVisiblePollInterval } from "../hooks";
 import type { components } from "../generated/api";
-import type { EpisodeMappingOverview, SubscriptionDetail, SubscriptionEpisode } from "../types";
+import type { EpisodeMappingOverview, EpisodeWorkView, SubscriptionDetail, SubscriptionEpisode } from "../types";
 import { dateTimeLabel, episodeStatusLabel } from "../uiLabels";
 import { EpisodeMappingDialog, mappingSummary, probeRunning } from "./mappingParts";
 import { PackFillDialog } from "./packParts";
@@ -70,13 +71,18 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       { signal },
     ),
   });
+  const episodeWork = useQuery({
+    queryKey: ["episode-work", detail.data?.tmdbId],
+    queryFn: () => api<EpisodeWorkView>(`/api/v1/episode-identities/${detail.data!.tmdbId}`),
+    enabled: detail.data?.kind === "tv" && (settingsOpen || params.get("action") === "mapping"),
+  });
   const mapping = useQuery({
     queryKey: ["season-aliases", subscriptionId],
     queryFn: ({ signal }) => api<EpisodeMappingOverview>(
       `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/season-aliases`,
       { signal },
     ),
-    enabled: Boolean(subscriptionId) && detail.data?.kind === "tv" && (settingsOpen || params.get("action") === "mapping"),
+    enabled: Boolean(subscriptionId) && detail.data?.kind === "tv" && episodeWork.isFetched && !episodeWork.data?.executionSupported && (settingsOpen || params.get("action") === "mapping"),
     refetchInterval: (query) => (
       probeRunning(query.state.data as EpisodeMappingOverview | undefined) ? visiblePoll : false
     ),
@@ -359,11 +365,11 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
             <dt>活动任务</dt><dd>{detail.data.activeTaskCount || 0}</dd>
             <dt>资源刷新</dt><dd>{refreshResultLabel(detail.data.resourceRefresh?.lastResult)}</dd>
             <dt>下次可刷新</dt><dd>{dateTimeLabel(detail.data.resourceRefresh?.nextEligibleAt)}</dd>
-            {mapping.data && (
+            {(mapping.data || episodeWork.data?.executionSupported) && (
               <>
                 <dt>剧集映射</dt>
                 <dd>
-                  {mappingLine.tone
+                  {episodeWork.data?.executionSupported ? `主 TMDB ${episodeWork.data.primaryTmdbId || "待确认"} · 统一编号对应` : mappingLine.tone
                     ? <Status value={mappingLine.tone} label={mappingLine.text} />
                     : mappingLine.text}
                 </dd>
@@ -395,7 +401,9 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       {params.get("action") === "mapping" && (
         <Dialog
           title="剧集映射"
-          actions={
+          onClose={closeCandidates}
+        >
+          <EpisodeIdentityMapping tmdbId={detail.data.tmdbId}>
             <button
               disabled={mappingAction.busy || probeRunning(mapping.data)}
               onClick={() => void mappingAction.run(async () => {
@@ -408,9 +416,6 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
             >
               {probeRunning(mapping.data) ? "正在探测" : "重新探测"}
             </button>
-          }
-          onClose={closeCandidates}
-        >
           {mapping.isLoading ? <Loading /> : mapping.error ? (
             <ErrorState error={mapping.error} />
           ) : (
@@ -428,6 +433,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
               }}
             />
           )}
+          </EpisodeIdentityMapping>
         </Dialog>
       )}
       {params.get("action") === "pack" && (

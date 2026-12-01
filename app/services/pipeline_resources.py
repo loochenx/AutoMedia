@@ -1,6 +1,7 @@
 from __future__ import annotations
 from typing import Callable
 import sqlite3
+import json
 from app.config import AppConfig
 from app.db import SubscriptionRepo
 from app.services.pipeline_capabilities import PipelineJobs
@@ -172,7 +173,7 @@ class ResourceSupply:
             }
         states = sorted(self._RESOURCE_SEARCH_STATES)
         tasks = self.conn.execute(
-            f"""SELECT tmdb_id,media_kind,season,episode,state,replaces_task_id FROM pipeline_task
+            f"""SELECT tmdb_id,media_kind,season,episode,state,replaces_task_id,delivery_context_json FROM pipeline_task
                 WHERE subscription_id=? AND history_hidden_at IS NULL
                   AND state IN ({','.join('?' for _ in states)})
                   AND episode_hold_reason IS NULL AND delivery_hold_reason IS NULL
@@ -185,6 +186,7 @@ class ResourceSupply:
         seasons: set[int] = set()
         waiting = 0
         for task in tasks:
+            context = json.loads(task["delivery_context_json"] or "{}")
             excluded = replaced_source_keys(self.conn, task["replaces_task_id"])
             ranked = self.resources.structured_search(
                 int(task["tmdb_id"]),
@@ -194,6 +196,7 @@ class ResourceSupply:
                 subscription.get("resolution"),
                 subscription.get("quality"),
                 100 if excluded else 1,
+                episode_identity_id=context.get("episode_identity_id") if context.get("schema") == 2 else None,
             )
             if excluded:
                 ranked = [item for item in ranked if replacement_source_key(item["url"]) not in excluded]

@@ -8,7 +8,7 @@
 import asyncio
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock,AsyncMock
 
 import httpx
 import pytest
@@ -102,6 +102,9 @@ def fake_pipeline(**overrides):
     )
     for key, value in overrides.items():
         setattr(base, key, value)
+    base.preview_message_links_async=AsyncMock(side_effect=base.preview_message_links)
+    base.commit_message_links_async=AsyncMock(side_effect=base.commit_message_links)
+    base.commit_manual_pack_async=AsyncMock(side_effect=base.commit_manual_pack)
     return base
 
 

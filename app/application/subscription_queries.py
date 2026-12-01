@@ -45,7 +45,8 @@ def task_episode_fields(jobs: JobReadModel, task: Dict[str, Any]) -> Dict[str, A
     # 「一个文件也对不上」是唯一一条能靠人指认文件走出去的失败：包已经完整收在
     # 手里，缺的只是「哪一个是这一集」这个答案。
     can_confirm_file = (
-        state == "failed" and task.get("failure_code") == "file_not_matched"
+        state == "failed" and task.get("failure_code") in {"file_not_matched", "file_identity_unconfirmed", "file_target_conflict"}
+        and not task.get("delivery_hold_reason")
     )
     retryable = bool(task.get("retryable")) and not (
         DeliveryReservationService.requires_manual_reconciliation(task)

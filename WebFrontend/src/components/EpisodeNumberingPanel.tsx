@@ -1,0 +1,114 @@
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { api } from "../api";
+import { useActionFeedback } from "../hooks";
+import type { EpisodeResolutionAccepted, EpisodeResolutionCommand, EpisodeResolutionPage, EpisodeSourceResolution, NumberingChoice, NumberingOption } from "../types";
+import { episodeCoordinateLabel, numberingStatusLabel } from "../uiLabels";
+import { ActionNotice, Dialog, Empty, ErrorState, Loading, Status } from "./UI";
+
+function choiceKey(choice: NumberingChoice): string {
+  return JSON.stringify([choice.mode || "auto", choice.variantId || null, choice.sourceTmdbId || null]);
+}
+
+export function EpisodeNumberingPanel({ resourceId, origins }: { resourceId: string; origins: Record<string, string> }) {
+  const client = useQueryClient();
+  const action = useActionFeedback();
+  const [editing, setEditing] = useState<EpisodeSourceResolution | null>(null);
+  const queryKey = ["resource-episode-resolution", resourceId];
+  const data = useInfiniteQuery({
+    queryKey,
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) => api<EpisodeResolutionPage>(`/api/v1/resources/${resourceId}/episode-resolution${pageParam ? `?cursor=${encodeURIComponent(pageParam)}` : ""}`),
+    getNextPageParam: (last) => last.nextCursor || undefined,
+  });
+  const pages = data.data?.pages || [];
+  const rows = pages.flatMap(page => page.items || []);
+  const options = pages.flatMap(page => page.seriesOptions || []);
+  const currentOptions = editing ? options.find(item => item.seriesId === editing.seriesId) : undefined;
+  async function apply(choice: NumberingChoice, preview: EpisodeSourceResolution) {
+    if (!editing) return;
+    const selected = editing;
+    await action.run(async () => {
+      const payload: EpisodeResolutionCommand = {
+        statementId: selected.statementId, originId: selected.originId,
+        episodes: [selected.declaredEpisode], expectedRevision: selected.revision,
+        mode: choice.mode || "auto", variantId: choice.variantId, sourceTmdbId: choice.sourceTmdbId,
+        expectedTargets: (preview.targets || []).filter(target => target.output).map(target => ({
+          declaredEpisode: selected.declaredEpisode, episodeId: target.episodeId, output: target.output!,
+        })),
+      };
+      const result = await api<EpisodeResolutionAccepted>(`/api/v1/resources/${resourceId}/episode-resolution`, { method: "PUT", body: JSON.stringify(payload) });
+      await client.invalidateQueries({ queryKey });
+      await client.invalidateQueries({ queryKey: ["resource", resourceId] });
+      setEditing(null);
+      return result;
+    }, "该集编号方案已确认");
+  }
+  return <section className="resource-tab-panel episode-numbering-panel" aria-label="剧集编号对应">
+    <h2>剧集编号对应</h2>
+    <ActionNotice feedback={action.feedback} />
+    {data.isPending ? <Loading /> : data.error ? <ErrorState error={data.error} /> : <>
+      {pages.some(page => page.pending) && <p role="status">后台正在补齐编号资料，已明确的对应可以继续查看。</p>}
+      {!rows.length ? <Empty>暂无已核对的原始剧集声明</Empty> : <div className="episode-numbering-list">
+        {rows.map(row => <article className="episode-numbering-row" key={`${row.statementId}:${row.declaredEpisode}`}>
+          <div className="episode-numbering-heading"><strong>{row.workTitle}</strong><Status value={row.status} label={numberingStatusLabel(row.status, row.reason, row.declaredSeason == null)} /></div>
+          <p>{origins[row.originId] || "资源来源"} · {row.declaredSeason == null ? `原始未标季号 · E${row.declaredEpisode}` : `原始编号：${episodeCoordinateLabel(row.declaredSeason, row.declaredEpisode)}`}</p>
+          <NumberingTargets row={row} />
+          <button className="quiet" disabled={action.busy || row.status === "excluded"} onClick={() => setEditing(row)}>核对该集编号</button>
+        </article>)}
+      </div>}
+      {data.hasNextPage && <button disabled={data.isFetchingNextPage} onClick={() => void data.fetchNextPage()}>查看更多编号</button>}
+    </>}
+    {editing && <NumberingDialog key={`${editing.statementId}:${editing.declaredEpisode}`} row={editing} resourceId={resourceId}
+      options={currentOptions?.options || []} truncated={currentOptions?.truncated || false} busy={action.busy}
+      onClose={() => setEditing(null)} onApply={apply} />}
+  </section>;
+}
+
+function NumberingTargets({ row }: { row: EpisodeSourceResolution }) {
+  const targets = row.targets || [];
+  if (!targets.length) return <p>尚无有效输出坐标。</p>;
+  return <ul className="episode-numbering-targets">{targets.map(target => <li key={target.episodeId}>
+    <strong>{target.output ? `整理输出：TMDB ${target.output.tmdbId} · ${episodeCoordinateLabel(target.output.season, target.output.episode)}` : "主 TMDB／输出坐标待确认"}</strong>
+    <span>连续：{(target.continuous || []).map(value => episodeCoordinateLabel(value.season, value.episode)).join("、") || "待补齐"}</span>
+    <span>分季：{(target.seasonal || []).map(value => episodeCoordinateLabel(value.season, value.episode)).join("、") || "待补齐"}</span>
+  </li>)}</ul>;
+}
+
+function NumberingDialog({ row, resourceId, options, truncated, busy, onClose, onApply }: {
+  row: EpisodeSourceResolution; resourceId: string; options: NumberingOption[]; truncated: boolean; busy: boolean;
+  onClose: () => void; onApply: (choice: NumberingChoice, preview: EpisodeSourceResolution) => Promise<void>;
+}) {
+  const [choice, setChoice] = useState(choiceKey(row.selected));
+  const selected = options.find(option => choiceKey(option) === choice);
+  const preview = useQuery({
+    queryKey: ["resource-episode-resolution-preview", resourceId, row.statementId, row.declaredEpisode, row.revision, choice],
+    enabled: Boolean(selected),
+    queryFn: () => {
+      const params = new URLSearchParams({ statementId: row.statementId, declaredEpisode: String(row.declaredEpisode), previewMode: selected?.mode || "auto" });
+      if (selected?.variantId) params.set("previewVariantId", selected.variantId);
+      if (selected?.sourceTmdbId) params.set("previewSourceTmdbId", String(selected.sourceTmdbId));
+      return api<EpisodeResolutionPage>(`/api/v1/resources/${resourceId}/episode-resolution?${params}`);
+    },
+  });
+  const projected = preview.data?.items?.[0];
+  const targets = projected?.targets || [];
+  const unchanged = projected?.revision === row.revision;
+  const canSave = selected && projected && unchanged && ((selected.mode || "auto") === "auto" || projected.status === "resolved" && targets.length === 1 && targets[0].output);
+  return <Dialog title="核对该集编号" presentation="sheet" onClose={onClose}>
+    <p>{row.workTitle} · {row.declaredSeason == null ? `未标季号 E${row.declaredEpisode}` : episodeCoordinateLabel(row.declaredSeason, row.declaredEpisode)}</p>
+    <label>这份来源使用的编号方案<select value={choice} disabled={busy} onChange={event => setChoice(event.target.value)}>
+      {!selected && <option value={choice} disabled>原方案已变化，请重新选择</option>}
+      {options.map(option => <option key={choiceKey(option)} value={choiceKey(option)}>{option.label}</option>)}
+    </select></label>
+    {truncated && <p role="status">方案较多，请先限定资源来源后核对。</p>}
+    {preview.isFetching ? <Loading /> : preview.error ? <ErrorState error={preview.error} /> : projected ? <>
+      <Status value={projected.status} label={numberingStatusLabel(projected.status, projected.reason, projected.declaredSeason == null)} />
+      <NumberingTargets row={projected} />
+      {!unchanged && <p role="alert">来源已变化，请关闭并刷新后核对。</p>}
+    </> : <p>编号资料正在变化，请刷新后重试。</p>}
+    <p>只确认这份来源的这一集，不合并作品，也不改写已有媒体文件。</p>
+    <div className="button-row"><button disabled={busy} onClick={onClose}>取消</button>
+      <button className="primary" disabled={busy || preview.isFetching || !canSave} onClick={() => { if (selected && projected) void onApply(selected, projected); }}>确认该集方案</button></div>
+  </Dialog>;
+}

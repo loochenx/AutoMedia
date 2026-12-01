@@ -4,11 +4,12 @@ from typing import Callable, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from app.application.pipeline_delivery_context import FrozenDeliveryContext
+import json
 import sqlite3
 import uuid
-from contextlib import nullcontext
+from contextlib import nullcontext,contextmanager
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 from app.domain import (
     TRANSITIONS,
@@ -22,6 +23,7 @@ from app.pipeline_store.common import (
     _RETRY_FROM_SEARCH_CODES,
     utcnow,
     iso,
+    parse_iso,
     _task_dict,
 )
 
@@ -39,10 +41,28 @@ class PipelineStoreLifecycle:
         conn: sqlite3.Connection,
         dependencies: PipelineStoreLifecycleDependencies,
         delivery_context_factory: Optional[Callable[..., FrozenDeliveryContext]] = None,
+        identity_initializer: Callable[[str,FrozenDeliveryContext],FrozenDeliveryContext] | None = None,
     ):
         self.conn = conn
         self.dependencies = dependencies
         self.delivery_context_factory = delivery_context_factory
+        self.identity_initializer=identity_initializer
+
+    @contextmanager
+    def _create_transaction(self) -> Iterator[None]:
+        own=not self.conn.in_transaction
+        savepoint='task_create_'+uuid.uuid4().hex
+        self.conn.execute('BEGIN IMMEDIATE' if own else f'SAVEPOINT {savepoint}')
+        try:
+            yield
+            if own:self.conn.commit()
+            else:self.conn.execute(f'RELEASE SAVEPOINT {savepoint}')
+        except BaseException:
+            if own:self.conn.rollback()
+            else:
+                self.conn.execute(f'ROLLBACK TO SAVEPOINT {savepoint}')
+                self.conn.execute(f'RELEASE SAVEPOINT {savepoint}')
+            raise
 
     def create_task(
         self,
@@ -71,7 +91,11 @@ class PipelineStoreLifecycle:
                 self.delivery_context_factory(subscription, int(season), int(episode))
                 if self.delivery_context_factory else None
             )
-            with write_transaction(self.conn):
+            with self._create_transaction():
+                existing=self.conn.execute('''SELECT * FROM pipeline_task WHERE subscription_id=? AND season=? AND episode=?
+                    AND state NOT IN('adopted','cancelled','completed') ORDER BY created_at DESC LIMIT 1''',
+                    (subscription['id'],int(season),int(episode))).fetchone()
+                if existing is not None:return _task_dict(existing),False
                 if context is not None:
                     require_drive_for_binding(self.conn, context.drive_id)
                 self.conn.execute(
@@ -101,6 +125,9 @@ class PipelineStoreLifecycle:
                         replaces_task_id,
                     ),
                 )
+                if context is not None and self.identity_initializer is not None:
+                    context=self.identity_initializer(task_id,context)
+                    self.conn.execute('UPDATE pipeline_task SET delivery_context_json=? WHERE id=?',(context.serialize(),task_id))
                 self.dependencies._add_event_locked(
                     task_id,
                     subscription["id"],
@@ -284,12 +311,14 @@ class PipelineStoreLifecycle:
         ).fetchall()
         return [_task_dict(row) for row in rows]
 
-    def tasks_for_media(self, tmdb_id: int) -> List[Dict[str, Any]]:
-        rows = self.conn.execute(
-            """SELECT * FROM pipeline_task WHERE tmdb_id = ? AND history_hidden_at IS NULL
-               ORDER BY updated_at DESC""",
-            (int(tmdb_id),),
-        ).fetchall()
+    def tasks_for_media(self, tmdb_id: int, *, related_tmdb_ids: tuple[int,...] = ()) -> List[Dict[str, Any]]:
+        if related_tmdb_ids:
+            rows = self.conn.execute('''SELECT * FROM pipeline_task WHERE tmdb_id IN (SELECT value FROM json_each(?))
+                AND media_kind='tv' AND history_hidden_at IS NULL ORDER BY updated_at DESC''',
+                (json.dumps([int(tmdb_id),*related_tmdb_ids]),))
+        else:
+            rows = self.conn.execute('''SELECT * FROM pipeline_task WHERE tmdb_id=? AND history_hidden_at IS NULL
+                ORDER BY updated_at DESC''', (int(tmdb_id),))
         return [_task_dict(row) for row in rows]
 
     def counts(self) -> Dict[str, int]:
@@ -520,6 +549,12 @@ class PipelineStoreLifecycle:
         with self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
             task = self.get_task(proof["task_id"])
+            try:
+                envelope = json.loads(task.get('delivery_context_json') or '{}')
+            except (TypeError, ValueError):
+                return False
+            if not isinstance(envelope, dict):
+                return False
             if (task.get("lease_until") and task["lease_until"] > iso()) or task["state"] not in {
                 "pending_search",
                 "waiting_resource",
@@ -537,7 +572,20 @@ class PipelineStoreLifecycle:
                 )
             ):
                 return False
-            row = self.conn.execute(
+            episode_id = None
+            if envelope.get('schema') == 2:
+                from app.application.pipeline_delivery_context import FrozenDeliveryContextV2
+                from app.services.episode_identity.inventory_reuse import check_reuse_policy, validate_reuse
+
+                context = FrozenDeliveryContextV2(**envelope)
+                lease = parse_iso(task.get('lease_until'))
+                if (lease is not None and lease > utcnow() or any(task.get(key) for key in (
+                    'episode_hold_reason','organizer_intent_json','organizer_proof_json','cloud_file_id','transferred_cloud_file_id',
+                )) or not check_reuse_policy(self.conn,task,context)):
+                    return False
+                validate_reuse(self.conn,task,context,proof)
+                episode_id = context.episode_identity_id
+            elif not self.conn.execute(
                 """SELECT 1 FROM media_asset a
                 JOIN asset_version v ON v.id=a.current_version_id
                 JOIN asset_root r ON r.id=a.root_id
@@ -557,8 +605,7 @@ class PipelineStoreLifecycle:
                     "season": task["season"],
                     "episode": task["episode"],
                 },
-            ).fetchone()
-            if row is None:
+            ).fetchone():
                 raise ValueError("本地资产证据已变化，请重新扫描")
             self.conn.execute(
                 """INSERT INTO local_adoption_receipt VALUES
@@ -566,6 +613,9 @@ class PipelineStoreLifecycle:
                  :binding_version,:change_seq,:verified_at)""",
                 {**proof, "verified_at": iso()},
             )
+            if episode_id is not None:
+                self.conn.execute('INSERT INTO episode_inventory_reuse VALUES(?,?,?,?)',
+                                  (task['id'],episode_id,proof['asset_version_id'],proof['binding_version']))
             self.conn.execute(
                 """UPDATE pipeline_task SET state='adopted',completed_at=?,updated_at=?,
                 lease_until=NULL,next_run_at=NULL,retryable=0 WHERE id=?""",

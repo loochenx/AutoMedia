@@ -86,9 +86,10 @@ def test_compose_error_does_not_print_private_diagnostics(check_runtime):
     assert "private" not in result.stdout + result.stderr
 
 
-def test_managed_yaml_uses_existing_runtime_environment(check_runtime):
+@pytest.mark.parametrize("brand", ["AutoMedia", "mediaauto"])
+def test_managed_yaml_uses_existing_runtime_environment(check_runtime, brand):
     root, env = check_runtime
-    frozen = '# AutoMedia managed runtime Compose\nname: automedia\nservices: {}\n'
+    frozen = f'# {brand} managed runtime Compose\nname: automedia\nservices: {{}}\n'
     (root / 'docker-compose.yml').write_text(frozen)
     (root / 'compose.yaml').write_text("name: automedia\n")
     (root / '.env').write_text('AUTOMEDIA_ADMIN_PASSWORD=private-runtime-secret\n')

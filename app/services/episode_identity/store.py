@@ -8,7 +8,7 @@ from typing import Iterator, Sequence
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from app.contracts.episode_identity import (
-    EpisodeIdentityError, IndexEntry, NativeCoordinate, Resolution, canonical_json, digest, resolution_leaf, utc_stamp,
+    EpisodeIdentityError, IndexEntry, NativeCoordinate, Resolution, ResolutionStatus, canonical_json, digest, resolution_leaf, utc_stamp,
 )
 
 
@@ -147,6 +147,8 @@ class EpisodeIdentityStore:
             return identifier
 
     def output(self, episode_id: str) -> NativeCoordinate | None:
+        from .associations import canonical_episode
+        episode_id=canonical_episode(self.conn,episode_id)
         rows = self.conn.execute("""SELECT a.tmdb_id,a.season,a.episode FROM episode_identity e
             JOIN episode_series s ON s.id=e.series_id JOIN episode_external_alias a ON a.episode_id=e.id
             WHERE e.id=? AND a.tmdb_id=s.primary_tmdb_id AND a.state='active'""", (episode_id,)).fetchall()
@@ -174,6 +176,12 @@ class EpisodeIdentityStore:
         row=self.conn.execute('SELECT protocol,execution_enabled FROM episode_identity_runtime WHERE singleton=1').fetchone()
         return bool(row and row['protocol']==1 and row['execution_enabled']==1)
 
+    def record_event(self, series_id: str, kind: str, detail: dict) -> None:
+        with self.write():
+            self.conn.execute('INSERT INTO episode_identity_event VALUES(?,?,?,?,?)',
+                              (str(uuid4()),series_id,kind,canonical_json(detail),utc_stamp()))
+
+
     def record_resolution(self, resolution: Resolution, *, confirmed_by: str = 'resolver') -> None:
         if confirmed_by not in ('resolver','user','file') or (resolution.claim.mode!='auto' and confirmed_by=='resolver'):
             raise EpisodeIdentityError('source_mode_confirmation_required')
@@ -185,6 +193,19 @@ class EpisodeIdentityStore:
                 raw=canonical_json(leaf.payload())
                 if leaf.snapshot_id is None or len(raw.encode())>1048576:
                     raise EpisodeIdentityError('episode_proof_invalid')
+                if leaf.claim.declaration_id is not None:
+                    from .source_store import EpisodeSourceStore
+                    EpisodeSourceStore(self.conn).validate(leaf.claim)
+                    self.conn.execute('''INSERT INTO episode_statement_resolution VALUES(?,?,?,?,?,?,?,?)
+                        ON CONFLICT(statement_id,claim_episode) DO UPDATE SET snapshot_id=excluded.snapshot_id,state=excluded.state,
+                        confirmed_by=excluded.confirmed_by,proof_json=excluded.proof_json,proof_sha256=excluded.proof_sha256,updated_at=excluded.updated_at''',
+                        (leaf.claim.declaration_id,number,leaf.snapshot_id,leaf.status.value,confirmed_by,raw,digest(leaf.payload()),utc_stamp()))
+                    self.conn.execute('DELETE FROM episode_statement_target WHERE statement_id=? AND claim_episode=?',
+                                      (leaf.claim.declaration_id,number))
+                    if leaf.status==ResolutionStatus.RESOLVED and len(leaf.targets)==1:
+                        self.conn.execute('INSERT INTO episode_statement_target VALUES(?,?,?)',
+                                          (leaf.claim.declaration_id,number,leaf.targets[0]))
+                    continue
                 self.conn.execute("""INSERT INTO episode_source_resolution
                     (origin_id,series_id,claim_season,claim_episode,snapshot_id,source_sha256,confirmed_by,proof_json,proof_sha256,state,updated_at)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(origin_id,series_id,claim_season,claim_episode) DO UPDATE SET

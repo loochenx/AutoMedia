@@ -226,7 +226,7 @@ def _work_segments(raw: str) -> List[str]:
     return [part.strip() for part in parts if part.strip()]
 
 
-def parse_resource_structure(value: str) -> ResourceStructure:
+def parse_resource_structure(value: str, *, identity_claims: bool = False) -> ResourceStructure:
     """Extract season/episode coverage without guessing a media identity.
 
     A declared ``全 N 集`` pack retains both its ``season_pack`` marker and the
@@ -240,24 +240,24 @@ def parse_resource_structure(value: str) -> ResourceStructure:
 
     segments = _work_segments(unicodedata.normalize("NFKC", value or "").strip())
     if len(segments) < 2:
-        whole = _parse_one_work(value)
+        whole = _parse_one_work(value, identity_claims=identity_claims)
         return replace(
             whole,
-            works=(ResourceWorkCoverage(
+            works=whole.works if identity_claims else (ResourceWorkCoverage(
                 whole.title, whole.coverage_groups, whole.season_guessed, whole.episodes if whole.season is None else (),
             ),),
         )
-    parsed = [_read_work_segment(segment) for segment in segments]
+    parsed = [_read_work_segment(segment, identity_claims=identity_claims) for segment in segments]
     named = [
         structure for structure in parsed
         if normalize_title(structure.title)
         and bool(structure.episodes)
     ]
     if len(named) < 2:
-        whole = _parse_one_work(value)
+        whole = _parse_one_work(value, identity_claims=identity_claims)
         return replace(
             whole,
-            works=(ResourceWorkCoverage(
+            works=whole.works if identity_claims else (ResourceWorkCoverage(
                 whole.title, whole.coverage_groups, whole.season_guessed, whole.episodes if whole.season is None else (),
             ),),
         )
@@ -267,7 +267,7 @@ def parse_resource_structure(value: str) -> ResourceStructure:
     return replace(
         head,
         works=tuple(
-            ResourceWorkCoverage(
+            structure.works[0] if identity_claims else ResourceWorkCoverage(
                 structure.title, structure.coverage_groups, structure.season_guessed,
                 structure.episodes if structure.season is None else (),
             )
@@ -279,10 +279,10 @@ def parse_resource_structure(value: str) -> ResourceStructure:
     )
 
 
-def _read_work_segment(segment: str) -> ResourceStructure:
+def _read_work_segment(segment: str, *, identity_claims: bool = False) -> ResourceStructure:
     """多作品标题里的一段。集号一个都没读出来时，再看看名字后面那串数字。"""
 
-    structure = _parse_one_work(segment)
+    structure = _parse_one_work(segment, identity_claims=identity_claims)
     if any(group.episodes for group in structure.coverage_groups):
         return structure
     trailing = _RESOURCE_TRAILING_EPISODE_RE.search(segment)
@@ -291,11 +291,11 @@ def _read_work_segment(segment: str) -> ResourceStructure:
     # 写成中文集号而不是 ``E119``：季号没人写出来，而「第 N 集」这种写法在
     # ``_parse_one_work`` 里本来就兜底到第 1 季，和 ``更 N 集`` 是同一条规矩。
     return _parse_one_work(
-        _RESOURCE_TRAILING_EPISODE_RE.sub(f" 第{trailing.group(1)}集", segment)
+        _RESOURCE_TRAILING_EPISODE_RE.sub(f" 第{trailing.group(1)}集", segment), identity_claims=identity_claims
     )
 
 
-def _parse_one_work(value: str) -> ResourceStructure:
+def _parse_one_work(value: str, *, identity_claims: bool = False) -> ResourceStructure:
     """一部作品的解析。整串标题、或多作品标题里的一段，走的都是这里。"""
 
     raw = claim_text(value).strip()
@@ -326,6 +326,8 @@ def _parse_one_work(value: str) -> ResourceStructure:
     # 补上了——那是真写出来的，不能算猜。所以逐个落点记：自带显式季号的不记，
     # 拿兜底值的才记。
     declared_season = default_season is not None
+    unknown_season = -1 if identity_claims else 0
+    fallback_season = default_season if default_season is not None else unknown_season
     guessed_seasons: set[int] = set()
     up_to_matches = list(_RESOURCE_UP_TO_EPISODE_RE.finditer(raw))
     # Chinese resource posts commonly use “更182集” / “更新至第182集”
@@ -356,7 +358,7 @@ def _parse_one_work(value: str) -> ResourceStructure:
         if overlaps_url(match.span()):
             continue
         episode_range_spans.append(match.span())
-        resolved_season = int(match.group(1)) if match.group(1) else (default_season or 0)
+        resolved_season = int(match.group(1)) if match.group(1) else fallback_season
         if not match.group(1) and not declared_season:
             guessed_seasons.add(resolved_season)
         start, end = int(match.group(2)), int(match.group(3))
@@ -368,7 +370,7 @@ def _parse_one_work(value: str) -> ResourceStructure:
 
     for match in _RESOURCE_CHINESE_EPISODE_RANGE_RE.finditer(raw):
         episode_range_spans.append(match.span())
-        resolved_season = default_season or 0
+        resolved_season = fallback_season
         if not declared_season:
             guessed_seasons.add(resolved_season)
         start, end = int(match.group(1)), int(match.group(2))
@@ -380,7 +382,7 @@ def _parse_one_work(value: str) -> ResourceStructure:
 
     for match in up_to_matches:
         episode_range_spans.append(match.span())
-        resolved_season = default_season or 0
+        resolved_season = fallback_season
         if not declared_season:
             guessed_seasons.add(resolved_season)
         end = int(match.group(1))
@@ -394,7 +396,7 @@ def _parse_one_work(value: str) -> ResourceStructure:
         if any(start <= match.start() and match.end() <= end for start, end in episode_range_spans):
             continue
         explicit_season, english_episode, chinese_episode = match.groups()
-        resolved_season = int(explicit_season) if explicit_season else (default_season or 0)
+        resolved_season = int(explicit_season) if explicit_season else fallback_season
         number = english_episode or chinese_episode
         if number:
             if not explicit_season and not declared_season:
@@ -402,21 +404,23 @@ def _parse_one_work(value: str) -> ResourceStructure:
             grouped.setdefault(resolved_season, set()).add(int(number))
             group_kinds.setdefault(resolved_season, "episodes")
 
-    if not any(grouped.values()):
+    if identity_claims or not any(grouped.values()):
         for match in _RESOURCE_ANIME_EPISODE_RE.finditer(raw):
             if overlaps_url(match.span()):
+                continue
+            if any(start <= match.start() and match.end() <= end for start,end in episode_range_spans):
                 continue
             number = int(match.group(1) or match.group(2))
             if not number or number in _RESOURCE_ANIME_EPISODE_FALSE_FRIENDS:
                 continue
-            resolved_season = default_season or 0
+            resolved_season = fallback_season
             if not declared_season:
                 guessed_seasons.add(resolved_season)
             grouped.setdefault(resolved_season, set()).add(number)
             group_kinds.setdefault(resolved_season, "episodes")
 
     if not any(grouped.values()):
-        bracket_season = default_season or 0
+        bracket_season = fallback_season
         for match in _RESOURCE_BRACKET_EPISODE_RANGE_RE.finditer(raw):
             if overlaps_url(match.span()):
                 continue
@@ -447,8 +451,8 @@ def _parse_one_work(value: str) -> ResourceStructure:
             group_kinds[resolved_season] = "season_pack"
 
     full = _RESOURCE_FULL_SEASON_RE.search(raw)
-    if full and (default_season or 0) not in grouped:
-        resolved_season = default_season or 0
+    if full and fallback_season not in grouped:
+        resolved_season = fallback_season
         count = int(full.group(1))
         if count <= _MAX_ENUMERATED_EPISODES and not declared_season:
             guessed_seasons.add(resolved_season)
@@ -467,14 +471,14 @@ def _parse_one_work(value: str) -> ResourceStructure:
             episodes=tuple(sorted(episode for episode in grouped[value] if episode > 0)),
             coverage_kind=group_kinds.get(value, "episodes" if grouped[value] else "season"),
         )
-        for value in sorted(grouped) if value > 0
+        for value in sorted(grouped) if value >= (0 if identity_claims else 1)
     )
     # 有任何一段的季号是造出来的，这一份就算「季号存疑」。没解析出覆盖的不算：
     # 那不是「猜错了季号」，是「压根没读出季集」，两回事。
     season_guessed = bool(guessed_seasons) and bool(grouped)
     season = coverage_groups[0].season if coverage_groups else None
-    unseasoned = tuple(sorted(grouped.get(0, set()) | {int(m.group(1)) for m in _RESOURCE_UNSEASONED_EPISODE_RE.finditer(raw)
-                              if int(m.group(1)) > 0})) if not coverage_groups else ()
+    unseasoned = tuple(sorted(grouped.get(unknown_season, set()) | ({int(m.group(1)) for m in _RESOURCE_UNSEASONED_EPISODE_RE.finditer(raw)
+                              if int(m.group(1)) > 0} if not coverage_groups else set()))) if identity_claims or not coverage_groups else ()
     season_guessed = season_guessed or bool(unseasoned)
     episodes = coverage_groups[0].episodes if coverage_groups else unseasoned
     coverage_kind = (
@@ -546,6 +550,8 @@ def _parse_one_work(value: str) -> ResourceStructure:
         episodes=episodes,
         coverage_kind=coverage_kind, confidence=min(confidence, 100),
         coverage_groups=coverage_groups, season_guessed=season_guessed,
+        works=(ResourceWorkCoverage(title[:512],coverage_groups,season_guessed,
+               unseasoned or (episodes if season is None else ())),) if identity_claims else (),
     )
 
 

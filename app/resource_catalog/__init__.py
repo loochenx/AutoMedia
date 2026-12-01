@@ -96,6 +96,9 @@ class ResourceCatalog:
             transfer_type=transfer_type,
         )
 
+    def bind_work_identity(self,resource_id: str,subscription: Dict[str,Any]) -> Dict[str,Any]:
+        return self._coverage.bind_work_identity(resource_id,subscription)
+
     def ingest_pansou(self, query_id: str, hits: Iterable[Any]) -> int:
         return self._origins.ingest_pansou(query_id, hits)
 
@@ -243,9 +246,11 @@ class ResourceCatalog:
         preferred_resolution: Optional[str] = None,
         preferred_quality: Optional[str] = None,
         limit: int = 100,
+        *, episode_identity_id: str | None = None,
     ) -> List[Dict[str, Any]]:
         return self._queries.structured_search(
-            tmdb_id, media_kind, season, episode, preferred_resolution, preferred_quality, limit
+            tmdb_id, media_kind, season, episode, preferred_resolution, preferred_quality, limit,
+            episode_identity_id=episode_identity_id,
         )
 
     def search(

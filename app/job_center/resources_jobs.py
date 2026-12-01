@@ -57,6 +57,7 @@ class ResourceJobsDependencies:
     record_refresh: Callable[..., None]
     subscriptions: SubscriptionRepo
     titles: Callable[[dict], list[str]]
+    drive: Callable[[str],tuple[dict,Pan115Client]]
 
 
 class ResourceJobs:
@@ -283,7 +284,12 @@ class ResourceJobs:
                 "no_waiting_episodes", "这部作品当前没有等待资源的集，不需要补集"
             )
         titles = self.dependencies.titles(subscription)
-        _, client = self.dependencies.default_drive()
+        from app.services.episode_identity.manual_preview import identity_pack_tasks,save_preview
+        import json
+        identity_tasks=identity_pack_tasks(self.dependencies.conn,subscription_id)
+        drive_ids={json.loads(task['delivery_context_json'])['drive_id'] for task in identity_tasks}
+        if len(drive_ids)>1:raise _JobExecutionError('identity_manual_scan_scope_changed','待补集任务的冻结账户不同，请先核对任务范围')
+        drive,client=self.dependencies.drive(next(iter(drive_ids))) if drive_ids else self.dependencies.default_drive()
         self.dependencies.jobs.progress(
             job["id"], "scan", "正在读取分享目录", 0, None, indeterminate=True,
         )
@@ -314,11 +320,27 @@ class ResourceJobs:
         # 包里的文件名按发布组的季号写，缺集按 TMDB 的季号写。已生效的对照是
         # 两者之间唯一的桥：不递进去，一部靠对照才搜得到源的剧扫出来必然是
         # 「一集都没对上」，而那句话读起来像「这个包没用」。
+        identity_rows=[]
+        if identity_tasks:
+            from app.file_work import filesystem_work
+            def prepare(own,stop):
+                def checkpoint():
+                    if stop.is_set():raise InterruptedError('manual_preview_cancelled')
+                own.set_progress_handler(lambda:int(stop.is_set()),1000)
+                own.execute('BEGIN IMMEDIATE')
+                try:
+                    rows=save_preview(own,subscription,job['id'],url,drive['id'],walk['files'],walk['truncated'] is None,checkpoint)
+                    checkpoint();own.commit();return rows
+                finally:own.rollback();own.set_progress_handler(None,0)
+            identity_rows=await filesystem_work(self.dependencies.conn,lambda:self.dependencies.checkpoint(job['id']),prepare)
+        identity_ids={row['taskId'] for row in identity_rows}
+        legacy_gaps=[gap for gap in gaps if gap['taskId'] not in identity_ids]
         aliases = (
             self.dependencies.aliases.applied_map(int(subscription["tmdb_id"]))
-            if subscription.get("kind") == "tv" else {}
+            if legacy_gaps and subscription.get("kind") == "tv" else {}
         )
-        rows = build_preview(walk["files"], gaps, titles, aliases)
+        by_task={row['taskId']:row for row in [*identity_rows,*build_preview(walk['files'],legacy_gaps,titles,aliases)]}
+        rows=[by_task[gap['taskId']] for gap in gaps if gap['taskId'] in by_task]
         matched = [row for row in rows if row["status"] == "matched"]
         unknown = [row for row in rows if row["status"] == "season_unknown"]
         self.dependencies.jobs.progress(

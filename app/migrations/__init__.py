@@ -82,4 +82,10 @@ def run_post_v15_migrations(
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
                 if not conn.execute("SELECT 1 FROM schema_migration WHERE version=?", (version,)).fetchone():
-                    module.apply(MigrationConnection(conn))
+                    legacy = getattr(module, "LEGACY_VERSION", None)
+                    if legacy and conn.execute("SELECT 1 FROM schema_migration WHERE version=?", (legacy,)).fetchone():
+                        # Preview databases already ran this DDL under its full original name.
+                        conn.execute("INSERT INTO schema_migration(version, applied_at) SELECT ?, applied_at "
+                                     "FROM schema_migration WHERE version=?", (version, legacy))
+                    else:
+                        module.apply(MigrationConnection(conn))

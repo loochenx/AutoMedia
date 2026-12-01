@@ -3,6 +3,8 @@ from typing import Callable
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
+import json
+from app.transactions import repository_write
 
 from app.application.pipeline_delivery_context import (
     FrozenDeliveryContext,
@@ -115,6 +117,7 @@ class ManualPacks:
         """
 
         subscription = self._subscription(subscription_id)
+        if len(selections)>1000:raise ValueError('一次最多选择 1000 集')
         wanted = {item["taskId"]: item for item in self.manual_pack_gaps(subscription_id)}
         chosen: List[Dict[str, Any]] = []
         for item in selections:
@@ -133,27 +136,37 @@ class ManualPacks:
             )
         if not chosen:
             raise ValueError("没有选择任何一集")
+        if len({item['taskId'] for item in chosen})!=len(chosen):raise ValueError('同一任务只能选择一个文件')
+
+        tasks=[self.store.get_task(item['taskId']) for item in chosen]
+        if any(json.loads(task.get('delivery_context_json') or '{}').get('schema')==2 for task in tasks):
+            if any(json.loads(task.get('delivery_context_json') or '{}').get('schema')!=2 for task in tasks):
+                raise ValueError('历史任务与新身份任务请分开补集，以保留各自冻结范围')
+            from app.services.episode_identity.manual_command import commit_prepared_pack
+            contexts=[self._asset_delivery_context(task) for task in tasks]
+            return commit_prepared_pack(self.store.conn,tasks,contexts,url,chosen)
 
         first = self.store.get_task(chosen[0]["taskId"])
         context = self._asset_delivery_context(first)
         drive, _ = self._drive(context.drive_id)
         target_dir = self._transfer_target_dir(first)
-        transfer = self.store.create_manual_transfer(
-            url,
-            drive["id"],
-            target_dir,
-            [item["taskId"] for item in chosen],
-            [item["fileId"] for item in chosen],
-        )
-        for item in chosen:
-            self.store.attach_manual_candidate(
-                item["taskId"],
+        with repository_write(self.store.conn):
+            transfer = self.store.create_manual_transfer(
                 url,
-                item["fileName"],
-                work_title=subscription.get("title"),
-                # 人在预览表上挑中的那个文件名是外面给的，可以拿来实打实比一次。
-                evidence_title=item["fileName"],
+                drive["id"],
+                target_dir,
+                [item["taskId"] for item in chosen],
+                [item["fileId"] for item in chosen],
             )
+            for item in chosen:
+                self.store.attach_manual_candidate(
+                    item["taskId"],
+                    url,
+                    item["fileName"],
+                    work_title=subscription.get("title"),
+                    # 人在预览表上挑中的那个文件名是外面给的，可以拿来实打实比一次。
+                    evidence_title=item["fileName"],
+                )
         return {
             "transferId": transfer["id"],
             "targetDir": target_dir,

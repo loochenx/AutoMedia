@@ -8,6 +8,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from app.application.transfer_recovery import CompletedTransferRecovery
 
 from app.application.asset_delivery import AssetDeliveryError
+from app.contracts.episode_identity import EpisodeIdentityError
 from app.application.pipeline_delivery_context import (
     DeliveryContextError,
     FrozenDeliveryContext,
@@ -90,7 +91,9 @@ class PipelineEngine:
         self.config = config
         self.tmdb = tmdb_client
         self.notify = notify_router
-        self.store = PipelineStore(conn, delivery_context_factory=self._capture_delivery_context)
+        from app.services.episode_identity.task_creation import initialize_task_identity
+        self.store = PipelineStore(conn, delivery_context_factory=self._capture_delivery_context,
+            identity_initializer=lambda identifier,context:initialize_task_identity(self.conn,identifier,context))
         self.snapshots = LibraryInventory(conn, lambda: self.config)
         self.resources = ResourceCatalog(conn)
         self.season_aliases = SeasonAliasStore(conn)
@@ -302,6 +305,8 @@ class PipelineEngine:
             current = self.store.get_task(task["id"])
             if isinstance(exc, DeliveryContextError):
                 self.store.hold_delivery_task(task["id"], exc.code)
+            elif isinstance(exc, EpisodeIdentityError):
+                self.store.hold_delivery_task(task['id'],str(exc))
             elif isinstance(exc, (ValueError, FileExistsError, KeyError)):
                 self.store.fail(
                     task["id"],
@@ -927,13 +932,25 @@ class PipelineEngine:
     def manual_movie_gap(self, subscription_id: str) -> Optional[Dict[str, Any]]:
         return self.manual_packs.manual_movie_gap(subscription_id)
 
-    def _message_link_fills(
-        self, subscription: Dict[str, Any], structure: Any, transfer_type: str
-    ) -> List[Dict[str, Any]]:
-        return self.message_intake._message_link_fills(subscription, structure, transfer_type)
+    async def commit_manual_pack_async(self,subscription_id: str,url: str,selections: Sequence[Dict[str,Any]]) -> dict:
+        import json
+        ids=json.dumps([item.get('taskId') for item in selections])
+        if self.conn.execute('''SELECT 1 FROM pipeline_task WHERE id IN(SELECT value FROM json_each(?))
+            AND json_extract(delivery_context_json,'$.schema')=2 LIMIT 1''',(ids,)).fetchone():
+            from app.services.episode_identity.manual_command import commit_identity_pack_async
+            return await commit_identity_pack_async(self.conn,self.config,subscription_id,url,selections,AppPaths.STRM_KEY)
+        return self.commit_manual_pack(subscription_id,url,selections)
 
     def preview_message_links(self, text: str, subscription_ids: Sequence[str]) -> Dict[str, Any]:
         return self.message_intake.preview_message_links(text, subscription_ids)
+
+    async def preview_message_links_async(self,text: str,subscription_ids: Sequence[str]) -> dict:
+        from app.application.message_commands import message_work_async
+        return await message_work_async(self.conn,text,subscription_ids=subscription_ids)
+
+    async def commit_message_links_async(self,text: str,selections: Sequence[dict]) -> dict:
+        from app.application.message_commands import message_work_async
+        return await message_work_async(self.conn,text,selections=selections)
 
     def _known_resources(self, urls: Iterable[str]) -> Dict[str, Dict[str, Any]]:
         return self.message_intake._known_resources(urls)
@@ -981,6 +998,9 @@ class PipelineEngine:
         return drive, Pan115Client(
             drive["id"], drive["name"], drive.get("configs", {}), self.config.httpProxy, self.conn
         )
+
+    def drive(self,drive_id: str) -> Tuple[Dict[str,Any],Pan115Client]:
+        return self._drive(drive_id)
 
     @staticmethod
     def _stage(state: str) -> str:

@@ -486,7 +486,7 @@ class JobStore:
         task_ids = [str(item) for item in pipeline_task_ids]
         previous_jobs = self.conn.execute(
             """SELECT COUNT(*) FROM job_run
-               WHERE target_type = 'subscription' AND target_id = ? AND id != ?""",
+               WHERE target_type = 'subscription' AND target_id = ? AND id != ? AND history_hidden_at IS NULL""",
             (subscription_id, keep_job_id),
         ).fetchone()[0]
         relation_count = 0
@@ -504,9 +504,14 @@ class JobStore:
                         WHERE item_type = 'pipeline_task' AND item_id IN ({placeholders})""",
                     task_ids,
                 )
+            retained=self._retained_history_sql()
             self.conn.execute(
-                """DELETE FROM job_run
-                   WHERE target_type = 'subscription' AND target_id = ? AND id != ?""",
+                f"""UPDATE job_run SET history_hidden_at=? WHERE target_type='subscription' AND target_id=? AND id!=? AND ({retained})""",
+                (iso(),subscription_id,keep_job_id),
+            )
+            self.conn.execute(
+                f"""DELETE FROM job_run
+                   WHERE target_type = 'subscription' AND target_id = ? AND id != ? AND NOT ({retained})""",
                 (subscription_id, keep_job_id),
             )
         return {"jobs": int(previous_jobs), "relations": int(relation_count)}
@@ -562,6 +567,12 @@ class JobStore:
                     compacted += changed.rowcount
         return compacted
 
+    @staticmethod
+    def _retained_history_sql() -> str:
+        return """kind IN ('temp_import_run','temp_import_apply') OR (kind='share_cherry_pick' AND EXISTS(
+            SELECT 1 FROM episode_manual_pack_scan scan JOIN episode_manual_source_scope source ON source.scan_job_id=scan.job_id
+            WHERE scan.job_id=job_run.id))"""
+
     def _clear_history(self, states: tuple[str, ...], cutoff: Optional[str] = None) -> int:
         """Manual import jobs own recovery facts, even after their UI is cleared."""
         placeholders = ",".join("?" for _ in states)
@@ -570,10 +581,10 @@ class JobStore:
         if cutoff is not None:
             where += " AND completed_at < ?"
             params = (*params, cutoff)
-        retained = "kind IN ('temp_import_run','temp_import_apply')"
+        retained = self._retained_history_sql()
         count = int(self.conn.execute(f"SELECT COUNT(*) FROM job_run WHERE {where}", params).fetchone()[0])
         self.conn.execute(
-            f"UPDATE job_run SET history_hidden_at=? WHERE {where} AND {retained}",
+            f"UPDATE job_run SET history_hidden_at=? WHERE {where} AND ({retained})",
             (iso(), *params),
         )
         self.conn.execute(f"DELETE FROM job_run WHERE {where} AND NOT ({retained})", params)

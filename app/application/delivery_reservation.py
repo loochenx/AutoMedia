@@ -14,7 +14,7 @@ import sqlite3
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
-from typing import Iterator
+from typing import TYPE_CHECKING, Iterator
 from uuid import UUID, uuid4
 
 from app.contracts.delivery_reservation import (
@@ -26,6 +26,9 @@ from app.contracts.delivery_reservation import (
     ResolutionDecision,
 )
 
+if TYPE_CHECKING:
+    from app.contracts.episode_identity import Resolution
+    from app.services.episode_identity.submission import ProviderSubmission
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _SAFE_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}")
@@ -49,6 +52,7 @@ TRANSFER_RECONCILIATION_CODES = frozenset({
     "provider_completed_no_files",
     "transfer_timeout",
     "reservation_reconciliation_required",
+    "identity_prior_acquisition_requires_reconciliation",
 })
 
 
@@ -212,10 +216,24 @@ class DeliveryReservationService:
                     return self.get(reservation.id)
         active_ids = {row["task_id"] for row in active}
         if owner not in active_ids:
-            owner = active[0]["task_id"] if active else None
+            from app.services.episode_identity.permit import task_identity_context
+            next_participant = active[0] if active else None
+            owner = next_participant["task_id"] if next_participant is not None else None
+            source = reservation.chosen_source_sha256
+            if (next_participant is not None and next_participant["source_sha256"] != source
+                    and reservation.phase in {"reserved", "bound"}
+                    and task_identity_context(self.conn, next_participant["task_id"]) is not None
+                    and not self._submit_started(reservation)):
+                # Before a permit the next_participant can use its own proposal. The
+                # original transfer row and links remain available to its pack.
+                self.conn.execute(
+                    "UPDATE delivery_reservation SET transfer_job_id=NULL,phase='reserved' WHERE id=?",
+                    (reservation.id,),
+                )
+                source = next_participant["source_sha256"]
             self.conn.execute(
-                "UPDATE delivery_reservation SET owner_task_id=? WHERE id=?",
-                (owner, reservation.id),
+                "UPDATE delivery_reservation SET owner_task_id=?,chosen_source_sha256=? WHERE id=?",
+                (owner, source, reservation.id),
             )
             reservation = self.get(reservation.id)
         return reservation
@@ -239,8 +257,8 @@ class DeliveryReservationService:
             action = "recover_required"
         return ReservationDecision(reservation=reservation, task_id=task_id, action=action)
 
-    def reserve(self, request: ReservationRequest,
-                *, now: datetime | None = None) -> ReservationDecision:
+    def reserve(self, request: ReservationRequest, *, now: datetime | None = None,
+                identity_proof: Resolution | None = None) -> ReservationDecision:
         """Create or join the lifetime reservation for one media/version identity."""
         identity_key, version_intent = self._validate_request(request)
         stamp = _stamp(now)
@@ -314,6 +332,8 @@ class DeliveryReservationService:
                            SET state='active',cancelled_at=NULL,updated_at=? WHERE task_id=?""",
                         (stamp, request.task_id),
                     )
+                if identity_proof is not None:
+                    self._attach_proof(prior.id, request.task_id, identity_proof)
                 prior = self._repair_owner(self.get(prior.id))
                 return self._decision(prior, request.task_id)
             if task["state"] != "pending_transfer":
@@ -367,8 +387,19 @@ class DeliveryReservationService:
             )
             if changed.rowcount != 1:
                 raise DeliveryReservationError("reservation_task_claim_conflict")
+            if identity_proof is not None:
+                self._attach_proof(reservation.id, request.task_id, identity_proof)
             reservation = self._repair_owner(self.get(reservation.id))
             return self._decision(reservation, request.task_id)
+
+    def _attach_proof(self, reservation_id: str, task_id: str, proof: Resolution) -> None:
+        from app.contracts.episode_identity import EpisodeIdentityError
+        from app.services.episode_identity.permit import attach_identity_proof
+
+        try:
+            attach_identity_proof(self.conn, reservation_id, task_id, proof)
+        except EpisodeIdentityError as exc:
+            raise DeliveryReservationError(str(exc)) from None
 
     def bind_transfer(self, reservation_id: str, task_id: str, transfer_job_id: str,
                       *, now: datetime | None = None) -> ReservationDecision:
@@ -507,13 +538,13 @@ class DeliveryReservationService:
             ).fetchone()
             if linked is None:
                 raise DeliveryReservationError("reservation_transfer_missing")
-            self._assert_identity_permit(reservation_id,task_id,new_authorization=True)
             self.conn.execute(
                 """INSERT INTO delivery_transfer_submit_guard
                    (transfer_job_id,leader_reservation_id,authorized_at)
                    VALUES (?,?,?)""",
                 (reservation.transfer_job_id, reservation_id, stamp),
             )
+            self._verify_identity_submission(reservation, task_id, new_authorization=True)
             changed_reservation = self.conn.execute(
                 """UPDATE delivery_reservation
                    SET phase='reconcile_required',submit_attempt_count=1,
@@ -546,16 +577,32 @@ class DeliveryReservationService:
                 reservation=self.get(reservation_id), task_id=task_id, action="submit_once",
             )
 
-    def _assert_identity_permit(self, reservation_id: str, task_id: str, *, new_authorization: bool) -> None:
+    def _verify_identity_submission(
+        self, reservation: DeliveryReservation, task_id: str,
+        *, new_authorization: bool,
+    ) -> ProviderSubmission | None:
         from app.services.episode_identity.permit import assert_identity_permit
+        from app.services.episode_identity.submission import authorized_request, freeze_submission
         from app.contracts.episode_identity import EpisodeIdentityError
         try:
-            assert_identity_permit(self.conn,reservation_id,task_id,new_authorization=new_authorization)
+            proof = assert_identity_permit(self.conn, reservation.id, task_id, new_authorization=new_authorization)
+            if proof is None:
+                return None
+            transfer = self.conn.execute(
+                """SELECT id,url,drive_id,target_dir,transfer_type,selected_file_ids_json
+                   FROM transfer_job WHERE id=?""", (reservation.transfer_job_id,),
+            ).fetchone()
+            if new_authorization:
+                freeze_submission(self.conn, transfer, task_id, proof, reservation.chosen_source_sha256)
+                return None
+            if reservation.lease_until is None or datetime.fromisoformat(reservation.lease_until) <= datetime.now(timezone.utc):
+                raise EpisodeIdentityError("reservation_reconciliation_required")
+            return authorized_request(self.conn, transfer, task_id, proof)
         except (EpisodeIdentityError,ValueError,KeyError,TypeError) as exc:
             code=str(exc) if isinstance(exc,EpisodeIdentityError) else 'identity_submit_proof_invalid'
             raise DeliveryReservationError(code) from None
 
-    def assert_submit_active(self, reservation_id: str, task_id: str) -> None:
+    def assert_submit_active(self, reservation_id: str, task_id: str) -> ProviderSubmission | None:
         """Verify every durable permit fact immediately before provider submit."""
         with _transaction(self.conn):
             reservation = self.get(reservation_id)
@@ -606,7 +653,7 @@ class DeliveryReservationService:
                 or linked is None
             ):
                 raise DeliveryReservationError("reservation_submit_inactive")
-            self._assert_identity_permit(reservation_id,task_id,new_authorization=False)
+            return self._verify_identity_submission(reservation, task_id, new_authorization=False)
 
     def record_outcome(
         self, reservation_id: str, transfer_job_id: str, callback_id: str, outcome: str,
@@ -869,6 +916,12 @@ class DeliveryReservationService:
                 raise DeliveryReservationError("reservation_retry_unsafe")
             if not self._confirmed_no_effect_failure(task, reservation):
                 raise DeliveryReservationError("reservation_retry_unsafe")
+            from app.services.episode_identity.permit import task_identity_context
+            if task_identity_context(self.conn, task_id) is not None:
+                self.conn.execute(
+                    "UPDATE episode_transfer_submission SET no_effect_at=? WHERE transfer_job_id=? AND no_effect_at IS NULL",
+                    (stamp, reservation.transfer_job_id),
+                )
             changed = self.conn.execute(
                 """UPDATE delivery_reservation
                    SET phase='reserved',transfer_job_id=NULL,owner_task_id=?,

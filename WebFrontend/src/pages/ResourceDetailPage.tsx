@@ -5,6 +5,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { api, copyText, post, safeExternalUrl } from "../api";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, Tabs, useConfirm, SegmentedFilter } from "../components/UI";
 import { useActionFeedback } from "../hooks";
+import { EpisodeNumberingPanel } from "../components/EpisodeNumberingPanel";
 import type { ResourceDetail, ResourceMediaOption, ResourceOrigin } from "../types";
 import { dateTimeLabel, linkStateLabel, sourceLabel, validationResultLabels } from "../uiLabels";
 import { listUrl } from "./detailNav";
@@ -132,7 +133,11 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
             { key: "history", label: "验证记录" },
           ]}
         >
-          {activeTab === "info" && <ResourceInfo resource={resource} busy={action.busy} onCheck={() => run(false)} onPermanentCheck={() => run(true)} />}
+          {activeTab === "info" && <>
+            <ResourceInfo resource={resource} busy={action.busy} onCheck={() => run(false)} onPermanentCheck={() => run(true)} />
+            {(resource.structuredKind === "tv" || resource.mediaBindings?.some(binding => binding.media.mediaKind === "tv")) &&
+              <EpisodeNumberingPanel resourceId={resourceId} origins={Object.fromEntries(resource.origins.map(origin => [origin.id, origin.sourceName || sourceLabel(origin.provider)]))} />}
+          </>}
           {activeTab === "sources" && <ResourceSources origins={resource.origins} busy={action.busy} onCopy={url => void action.run(() => copyText(url), "已复制")} />}
           {activeTab === "classification" && (
             <ClassificationPanel

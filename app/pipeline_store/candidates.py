@@ -480,6 +480,15 @@ class PipelineStoreCandidates:
         ).fetchone()
         if candidate is None:
             raise KeyError(candidate_id)
+        task=self.dependencies.get_task(task_id)
+        if json.loads(task.get('delivery_context_json') or '{}').get('schema')==2:
+            from app.services.episode_identity.candidates import candidate_proof
+            from app.contracts.episode_identity import EpisodeIdentityError
+            from app.application.pipeline_delivery_context import DeliveryContextError
+            try:
+                candidate_proof(self.conn,task,dict(candidate))
+            except (EpisodeIdentityError,DeliveryContextError):
+                raise ValueError('资源编号尚未对应当前剧集，请先核对该来源编号') from None
         transfer_type = candidate["transfer_type"] or transfer_type_for_url(candidate["url"])
         health = (
             None

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import subprocess
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -100,9 +101,15 @@ def load_catalog(docker, *, pull: bool, channel: str = 'stable') -> Catalog:
 def freeze_images(docker, catalog: Catalog, *, pull: bool = True) -> dict:
     # Only downloads overlap. Validation and acceptance remain ordered and run
     # after every pull has finished; no worker changes controller state.
+    def ensure_local(reference):
+        try:
+            docker.image(reference)
+        except subprocess.CalledProcessError:
+            docker.call('pull', reference)
+
     if pull:
         with ThreadPoolExecutor(max_workers=2, thread_name_prefix='release-pull') as pool:
-            downloads = [pool.submit(docker.call, 'pull', reference)
+            downloads = [pool.submit(ensure_local, reference)
                          for reference in catalog.images.values()]
             for download in downloads:
                 download.result()
