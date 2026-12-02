@@ -20,7 +20,7 @@ import time
 sys.path[:0] = [str(Path(__file__).resolve().parent), "/app"]
 import code_registry
 from app.contracts.system_updates import ACTIVE_UPDATE_PHASES, UpdateComponent
-from code_update import CodeUpdates, point, read_pointer
+from code_update import BASE_RECORD, CodeUpdates, point, read_pointer, sync_dir
 from nas_release import Release, ReleaseBusy, database_facts, migration_preserves_facts
 from release_catalog import catalog_source
 from update_owner import UpdateOwner, now
@@ -30,51 +30,79 @@ LAUNCHER = "/opt/automedia/start.py"
 CHILD = dict(user=1000, group=1001, extra_groups=[], cwd="/app", start_new_session=True)
 
 
-def migrate(data):
-    """Run as the business UID before opening any listeners or starting workers."""
-    from app.db import Database
+def migrate(data, revision):
+    """Preflight and resume forward migrations with the business UID and no workers."""
     from app.config import AppPaths
+    from app.db import Database
     from app.migrations import discover
 
     AppPaths.check_legacy_database()
     path = data / "automedia.sqlite"
+    pending = data / ".automedia-migration"
     if not path.exists():
+        if pending.exists():
+            raise RuntimeError("migration_database_missing")
         Database.initialize()
         return
+
     def versions(conn):
         return {row[0] for row in conn.execute("SELECT version FROM schema_migration")}
+
     with closing(sqlite3.connect(":memory:")) as schema, closing(sqlite3.connect(path)) as live:
         schema.row_factory = sqlite3.Row
         Database.run_migrations(schema)
         expected = versions(schema)
-        if not live.execute("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").fetchone():
-            Database.initialize()
-            return
-        applied = versions(live)
-        aliases = {getattr(module, "LEGACY_VERSION", None) for _, _, module in discover()}
-        if applied - expected - aliases:
-            raise RuntimeError("database_requires_newer_image")
-        if expected <= applied:
-            return
-        release = object.__new__(Release)
-        release.root = data.parent
-        release.require_idle()
-        with tempfile.TemporaryDirectory(dir=data, prefix=".migration-") as tmp:
-            original, candidate = (Path(tmp) / name for name in ("before.sqlite", "candidate.sqlite"))
-            with closing(sqlite3.connect(original)) as before, closing(sqlite3.connect(candidate)) as after:
-                live.backup(before)
-                before.backup(after)
-                after.row_factory = sqlite3.Row
-                after.execute("PRAGMA foreign_keys=ON")
-                Database.run_migrations(after)
-                if versions(after) != expected | applied:
-                    raise RuntimeError("candidate_schema_mismatch")
-            columns, facts = database_facts(original)
-            if not migration_preserves_facts(original, candidate, columns, facts):
-                raise RuntimeError("candidate_migration_changed_facts")
-            Database.initialize()
-            if versions(live) != expected | applied or not migration_preserves_facts(original, path, columns, facts):
-                raise RuntimeError("live_migration_changed_facts")
+        if not pending.exists():
+            if not live.execute("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").fetchone():
+                Database.initialize()
+                return
+            applied = versions(live)
+            aliases = {getattr(module, "LEGACY_VERSION", None) for _, _, module in discover()}
+            if applied - expected - aliases:
+                raise RuntimeError("database_requires_newer_image")
+            if expected <= applied:
+                return
+            release = object.__new__(Release)
+            release.root = data.parent
+            release.require_idle()
+            with tempfile.TemporaryDirectory(dir=data, prefix=".migration-") as tmp:
+                snapshot = Path(tmp) / "snapshot"
+                snapshot.mkdir(mode=0o700)
+                original, candidate = snapshot / "before.sqlite", Path(tmp) / "candidate.sqlite"
+                with closing(sqlite3.connect(original)) as before, closing(sqlite3.connect(candidate)) as after:
+                    live.backup(before)
+                    before.backup(after)
+                    after.row_factory = sqlite3.Row
+                    after.execute("PRAGMA foreign_keys=ON")
+                    Database.run_migrations(after)
+                    if versions(after) != expected | applied:
+                        raise RuntimeError("candidate_schema_mismatch")
+                columns, facts = database_facts(original)
+                if not migration_preserves_facts(original, candidate, columns, facts):
+                    raise RuntimeError("candidate_migration_changed_facts")
+                with original.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                    os.fsync(stream.fileno())
+                with (snapshot / "target.json").open("x") as stream:
+                    json.dump({"revision": revision, "before": digest, "versions": sorted(expected | applied)}, stream)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                sync_dir(snapshot)
+                snapshot.rename(pending)
+                sync_dir(data)
+        # A retry always checks the original facts, even if SQLite already committed the last migration.
+        original = pending / "before.sqlite"
+        manifest = json.loads((pending / "target.json").read_bytes())
+        with original.open("rb") as stream:
+            if manifest["revision"] != revision or manifest["before"] != hashlib.file_digest(stream, "sha256").hexdigest():
+                raise RuntimeError("migration_checkpoint_mismatch")
+        columns, facts = database_facts(original)
+        Database.initialize()
+        if versions(live) != set(manifest["versions"]) or not migration_preserves_facts(original, path, columns, facts):
+            raise RuntimeError("live_migration_changed_facts")
+        with tempfile.TemporaryDirectory(dir=data, prefix=".migration-verified-") as completed:
+            pending.rename(Path(completed) / "snapshot")
+            sync_dir(data)
 
 
 class ProcessCode(CodeUpdates):
@@ -199,6 +227,8 @@ class Supervisor(UpdateOwner):
         code = self.code
         if not code.base:
             raise RuntimeError("image_release_identity_missing")
+        if self.state.get("runtimeBase") and not Path("/data/automedia.sqlite").is_file():
+            raise RuntimeError("previous_database_mount_missing")
         if not code.deployed():
             subprocess.run([sys.executable, "-I", __file__, "--migrate"], check=True, **CHILD)
             code.start()
@@ -264,7 +294,7 @@ def main():
             sys.exit(75)
         return
     if sys.argv[1:] == ["--migrate"] and os.getuid() == 1000:
-        migrate(Path("/data"))
+        migrate(Path("/data"), json.loads(BASE_RECORD.read_bytes())["revision"])
         return
     if os.getuid() != 0 or sys.argv[1:]:
         raise RuntimeError("invalid_supervisor_invocation")
