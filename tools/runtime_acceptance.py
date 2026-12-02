@@ -46,7 +46,9 @@ def inside(mode):
         for kind in ("web", "bad", "backend"):
             files = original.copy()
             if kind == "web":
-                files["WebFrontend/dist/index.html"] = b'<button onclick="import(\'/assets/old-chunk.js\').then(m=>this.textContent=m.default)">load</button>'
+                files["WebFrontend/dist/index.html"] = b'<button>load</button><script type="module" src="/assets/old-page.js"></script>'
+                files["WebFrontend/dist/assets/old-page.js"] = (b"const b=document.querySelector('button');"
+                    b"b.onclick=async()=>{b.textContent=(await import('./old-chunk.js')).default}")
                 files["WebFrontend/dist/assets/old-chunk.js"] = b'export default "retained"'
             else:
                 files["app/main.py"] = (b'raise RuntimeError("synthetic candidate failure")' if kind == "bad"
@@ -159,7 +161,7 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
     args = ["--init", "--name", name, "--restart", "unless-stopped", "--read-only", "--tmpfs", "/tmp:mode=1777",
             "--user", "0:0", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
             "-p", "127.0.0.1::1158", *volumes, "-v", f"{store}:/opt/automedia/private/store",
-            "-v", f"{status}:{PUBLIC}:ro", "-v", f"{store}/channel/requests:/run/automedia-updates/requests",
+            "-v", f"{store}/registry:/opt/automedia/private/store/registry:ro", "-v", f"{status}:{PUBLIC}:ro", "-v", f"{store}/channel/requests:/run/automedia-updates/requests",
             "-e", "AUTOMEDIA_DISABLE_WORKER=true", "-e", "AUTOMEDIA_ADMIN_PASSWORD=" + secrets.token_urlsafe(24)]
     for cap in ["KILL", "SETUID", "SETGID", "DAC_OVERRIDE"]:
         args.extend(["--cap-add", cap])
@@ -207,7 +209,7 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
               const b=await chromium.launch({executablePath:process.argv[1]});
               try {const p=await b.newPage();await p.goto(process.argv[2]);
                 await p.getByRole('button',{name:'load'}).waitFor();console.log('opened');
-                await p.waitForFunction(async()=>!(await (await fetch('/',{cache:'no-store'})).text()).includes('old-chunk.js'));
+                await p.waitForFunction(async()=>{const r=await fetch('/',{cache:'no-store'});return r.ok&&(await r.text()).includes('id="root"')},null,{polling:500,timeout:150000});
                 await p.getByRole('button',{name:'load'}).click();await p.getByText('retained').waitFor();
                 await p.reload();await p.locator('#root').waitFor({state:'attached'});
               } finally {await b.close()} })().catch(e=>{console.error(e);process.exit(1)})"""

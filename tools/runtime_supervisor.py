@@ -269,6 +269,12 @@ def main():
     if os.getuid() != 0 or sys.argv[1:]:
         raise RuntimeError("invalid_supervisor_invocation")
     os.umask(0o022)
+    public = Path("/run/automedia-updates")
+    for name in ("status", "requests"):
+        if not (public / name).samefile(STORE / "channel" / name):
+            raise RuntimeError("update_channel_mount_mismatch")
+    if not all(os.statvfs(path).f_flag & os.ST_RDONLY for path in ("/app", public / "status", STORE / "registry")):
+        raise RuntimeError("update_mount_must_be_read_only")
     private = STORE / "private"
     private.mkdir(mode=0o700, exist_ok=True)
     with (private / ".controller.lock").open("a") as lock:
