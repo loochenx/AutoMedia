@@ -35,6 +35,7 @@ class UpdateModel(BaseModel):
 
 
 class UpdateComponent(UpdateModel):
+    method: Literal["web", "backend", "nas"] | None = None
     id: UpdateServiceID
     name: str = Field(max_length=80)
     currentVersion: str = Field(max_length=160)

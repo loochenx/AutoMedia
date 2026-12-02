@@ -7257,6 +7257,8 @@ export interface components {
             id: "automedia" | "drivemby-agent" | "drivemby-size-relay" | "pansou" | "update-controller";
             /** Latestversion */
             latestVersion?: string | null;
+            /** Method */
+            method?: ("web" | "backend" | "nas") | null;
             /** Name */
             name: string;
             /** Reason */

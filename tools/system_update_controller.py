@@ -128,6 +128,37 @@ class Docker:
         raise RuntimeError("service_health_timeout")
 
 
+class NasDocker(Docker):
+    """Resolve fixed service names in the controller's own Compose project."""
+
+    def __init__(self, root, log):
+        super().__init__(root, log)
+        container = json.loads(super().call("inspect", os.environ["HOSTNAME"], capture=True))[0]
+        labels = container["Config"]["Labels"]
+        self.project = labels["com.docker.compose.project"]
+        if not self.project or labels["com.docker.compose.service"] != "update-controller":
+            raise ValueError("nas_controller_project_invalid")
+
+    def call(self, *args, **kwargs):
+        if args[:2] == ("image", "inspect"):
+            return super().call(*args, **kwargs)
+        command = args[0]
+        if command == "inspect":
+            logical = args[1]
+            service = next(service for service, name in NAMES.items() if name == logical)
+        elif command in {"exec", "start", "stop", "restart"} and "automedia" in args:
+            logical = service = "automedia"
+        else:
+            raise ValueError("nas_manages_image_updates")
+        result = super().call("ps", "-aq", "--no-trunc", "--filter", f"label=com.docker.compose.project={self.project}",
+                              "--filter", f"label=com.docker.compose.service={service}",
+                              "--filter", "label=com.docker.compose.oneoff=False", capture=True, max_bytes=1024)
+        identifier = result.decode().strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", identifier):
+            raise ValueError("nas_service_identity_ambiguous")
+        return super().call(*(identifier if arg == logical else arg for arg in args), **kwargs)
+
+
 class Controller:
     def __init__(self, root: Path, work: Path, media: Path, docker=None):
         self.root, self.work, self.media = root, work, media
@@ -137,7 +168,11 @@ class Controller:
         self.channel = work / "channel"
         self.private = work / "private"
         self.private.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.docker = docker or Docker(root, self.private / "controller.log")
+        image_owner = os.environ.get("AUTOMEDIA_IMAGE_OWNER", "controller")
+        if image_owner not in {"controller", "nas"}:
+            raise ValueError("unknown_image_owner")
+        self.nas_images = image_owner == "nas"
+        self.docker = docker or (NasDocker if self.nas_images else Docker)(root, self.private / "controller.log")
         self.guard = threading.RLock()
         self.state_path = self.private / "state.json"
         self.state = {"handled": [], "transaction": None}
@@ -301,7 +336,7 @@ class Controller:
     def refresh(self, *, pull):
         deployed = self.code.deployed()
         self.code.discover(pull, deployed=deployed)
-        if self.code.target:
+        if self.code.target or self.nas_images:
             catalog = catalog_error = None
             self.catalog = self.catalog_error = None
             self.state.pop("catalogSnapshot", None)
@@ -314,7 +349,7 @@ class Controller:
         actual_versions = set()
         target_version = None
         for service, name in NAMES.items():
-            if service not in MANAGED_UPDATE_SERVICES:
+            if service not in MANAGED_UPDATE_SERVICES or (self.nas_images and service != "automedia"):
                 continue
             current = self.docker.inspect(name)
             image = current["Image"]
@@ -330,7 +365,16 @@ class Controller:
                 item.reason = catalog_error
                 if self.code.target:
                     self.code.component(item, active)
+                    if self.nas_images:
+                        item.method = "web" if self.code.target["backend"] == active["backend"] else "backend"
                     target_version = self.code.target["version"]
+                elif self.nas_images:
+                    item.method = "nas"
+                    saved = self.state.get("codeCandidate") if deployed else None
+                    target_version = saved[1]["version"] if saved and saved[0] == self.release_channel else None
+                    item.latestVersion = target_version
+                    item.reason = ("此版本需到飞牛更新镜像" if target_version else
+                                   "请核对飞牛项目镜像与发布源后重新检查")
                 elif catalog:
                     role = next(role for role, name in ROLE_SERVICE.items() if name == service)
                     item.source = catalog.images[role]
@@ -389,7 +433,7 @@ class Controller:
             self.status.suiteVersion = current_version if catalog and len(suite_matches) == 3 and all(suite_matches) else None
             if active:
                 self.status.suiteVersion = active["version"]
-            if self.status.suiteVersion is None:
+            if self.status.suiteVersion is None and not self.nas_images:
                 try:
                     installed = json.loads((self.private / 'installed-release.json').read_bytes())
                     Catalog.parse(json.dumps(installed['catalog']).encode())
@@ -588,6 +632,8 @@ class Controller:
 
     def recover_interrupted(self):
         transaction = self.state.get("transaction") or {}
+        if self.nas_images and transaction and transaction.get("kind") != "code":
+            raise RuntimeError("legacy_update_needs_original_controller")
         if transaction.get("kind") == "code" and transaction.get("verified"):
             with self.exclusive():
                 self.code.resume_verified(transaction)
@@ -654,6 +700,8 @@ class Controller:
         try:
             with self.exclusive():
                 if request.operation == "policy":
+                    if self.nas_images and not request.services:
+                        raise ValueError("nas_manages_image_updates")
                     if request.automatic is None or (request.services and (
                             len(request.services) != len(SUITE) or set(request.services) != set(SUITE))):
                         raise ValueError("invalid_update_policy")
@@ -696,6 +744,11 @@ class Controller:
                         if not request.services or len(set(request.services)) != len(request.services) or not set(request.services) <= allowed:
                             raise ValueError("unavailable_update_target")
                         selected = list(request.services)
+                        if self.nas_images:
+                            if selected != ["automedia"] or not self.code.target:
+                                raise ValueError("nas_manages_image_updates")
+                            self.code.install(selected)
+                            return
                         if set(selected) & set(SUITE):
                             from suite_update import SuiteUpdate, Delegated
                             selected = [*SUITE, *[name for name in selected if name not in SUITE]]
@@ -770,6 +823,9 @@ class Controller:
     def automatic_services(self):
         components = {item.id: item for item in self.status.components}
         selected = []
+        if self.nas_images:
+            app = components.get("automedia")
+            return ["automedia"] if self.suite_automatic and app and app.canUpdate and app.updateAvailable else []
         if (self.suite_automatic and all(name in components and components[name].canUpdate for name in SUITE)
                 and any(components[name].updateAvailable for name in SUITE)):
             selected.extend(SUITE)

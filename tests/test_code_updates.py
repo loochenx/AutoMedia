@@ -256,3 +256,36 @@ def test_registry_reads_pinned_layers_without_forwarding_reader_token(releases, 
         blobs[descriptor["digest"]] = b"changed"
         with pytest.raises(ValueError, match="digest"):
             reader.file(descriptor, "app-code.zip", 1024)
+
+
+def test_nas_project_uses_installed_image_set_without_legacy_receipt(releases, monkeypatch):
+    import code_registry
+    from release_catalog import Catalog, ROLE_SERVICE
+    ctx = releases
+    owner, docker = ctx.owner, ctx.docker
+    owner.nas_images = True
+    receipt = owner.private / "installed-release.json"
+    installed = json.loads(receipt.read_bytes())
+    receipt.unlink()
+    catalog = Catalog.parse(json.dumps(installed["catalog"]).encode())
+    for role in ROLE_SERVICE:
+        image = docker.images[installed["images"][role]]
+        image.update(Architecture="amd64", Os="linux")
+        image["Config"]["Labels"].update({"org.opencontainers.image.revision": catalog.revision, "io.automedia.role": role})
+        image["Config"]["Entrypoint"] = {
+            "normal": None, "updater": ["python", "/controller/system_update_controller.py"],
+            "relay": ["/usr/local/sbin/automedia-relay-init.sh", "python", "-m", "app.services.drivemby_size_relay"],
+        }[role]
+        docker.images[catalog.images[role]] = image
+    monkeypatch.setattr(code_registry, "installed_catalog", lambda base: catalog)
+    monkeypatch.setattr(owner, "image_catalog", lambda *a, **kw: pytest.fail("NAS owns images"))
+    ctx.state["target"] = ctx.build(2)
+    owner.execute(request("update", ["automedia"]))
+    assert owner.status.run.phase == "succeeded" and owner.status.suiteVersion == "v1.0.2"
+    assert [(c.id, c.method) for c in owner.status.components] == [("automedia", "web")]
+    assert not any(call[0] == "pull" for call in docker.calls)
+    ctx.state["target"] = dict(ctx.build(3), runtime="e"*64)
+    owner.execute(request("check"))
+    assert not owner.status.components[0].canUpdate and owner.status.components[0].method == "nas"
+    docker.containers["automedia-drivemby-size-relay"]["Image"] = "unknown"
+    assert not owner.code.deployed()

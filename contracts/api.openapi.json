@@ -15901,6 +15901,22 @@
             ],
             "title": "Latestversion"
           },
+          "method": {
+            "anyOf": [
+              {
+                "enum": [
+                  "web",
+                  "backend",
+                  "nas"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method"
+          },
           "name": {
             "maxLength": 80,
             "title": "Name",
@@ -16644,7 +16660,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "4.0.40"
+    "version": "4.0.41"
   },
   "openapi": "3.1.0",
   "paths": {

@@ -80,6 +80,7 @@ export function SystemUpdatesPage() {
   const officials = components.filter(component => !suiteServices.has(component.id));
   const mixed = value?.suiteVersion === null && new Set(suite.map(component => component.currentVersion)).size > 1;
   const suiteCurrent = value?.suiteVersion ?? (mixed ? null : suite[0]?.currentVersion);
+  const method = suite.find(component => component.id === "automedia")?.method;
   const suiteTarget = value?.targetVersion || suite[0]?.latestVersion;
 
   useEffect(() => {
@@ -198,10 +199,10 @@ export function SystemUpdatesPage() {
       </section>}
       <section className="panel update-versions">
         <div className="section-heading"><h2>组件版本</h2><span className="muted" role="status">{run?.phase === "succeeded" && operation === "check" ? "检查完成" : value.checkedAt ? `检查于 ${dateTimeLabel(value.checkedAt)}` : "尚未检查"}</span></div>
-        {!!eligible.length && !running && <p className="muted">更新时服务会短暂断开。</p>}
+        {!!eligible.length && !running && <p className="muted">{method === "web" ? "刷新页面生效，后台任务继续。" : method === "backend" ? "等待任务结束后重启主服务。" : "更新时服务会短暂断开。"}</p>}
         {!!suite.length && <div className="update-suite">
           <div className="list-row suite-version">
-            <div><h3>自建套件</h3><p>{mixed ? "版本未统一" : versionRange(suiteCurrent, suiteTarget)}</p></div>
+            <div><h3>{method ? "AutoMedia" : "自建套件"}</h3><p>{mixed ? "版本未统一" : versionRange(suiteCurrent, suiteTarget)}</p></div>
             <Status value={availability(suite) === "最新" ? "ok" : "warning"} label={availability(suite)} />
             {!mixed && <p className="suite-components">{suite.map(component => component.name).join(" · ")}</p>}
           </div>
@@ -222,8 +223,8 @@ export function SystemUpdatesPage() {
         <div className="form-grid">
           <SwitchField label="自建套件" checked={value.suiteAutomatic ?? false} disabled={value.releaseChannel === "beta" || value.suiteAutomatic == null || !fresh || !value.available || running || action.busy || !!unconfirmedAt}
             onChange={automatic => submit("policy", { target: "suite", automatic })} />
-          <SwitchField label="PanSou" checked={value.automatic ?? true} disabled={!fresh || !value.available || running || action.busy || !!unconfirmedAt}
-            onChange={automatic => submit("policy", { automatic })} />
+          {!method && <SwitchField label="PanSou" checked={value.automatic ?? true} disabled={!fresh || !value.available || running || action.busy || !!unconfirmedAt}
+            onChange={automatic => submit("policy", { automatic })} />}
         </div>
       </section>
     </div>}
