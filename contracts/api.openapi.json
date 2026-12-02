@@ -12406,6 +12406,16 @@
             "title": "Available",
             "type": "boolean"
           },
+          "blockers": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UpdateBlockers"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "canCancel": {
             "anyOf": [
               {
@@ -12469,6 +12479,18 @@
             "default": 24,
             "title": "Intervalhours",
             "type": "integer"
+          },
+          "planToken": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plantoken"
           },
           "reason": {
             "anyOf": [
@@ -15881,6 +15903,31 @@
         "title": "UpdateAccepted",
         "type": "object"
       },
+      "UpdateBlockers": {
+        "additionalProperties": false,
+        "properties": {
+          "jobIds": {
+            "items": {
+              "pattern": "^[A-Za-z0-9_.:-]{1,128}$",
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Jobids",
+            "type": "array"
+          },
+          "taskIds": {
+            "items": {
+              "pattern": "^[A-Za-z0-9_.:-]{1,128}$",
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Taskids",
+            "type": "array"
+          }
+        },
+        "title": "UpdateBlockers",
+        "type": "object"
+      },
       "UpdateComponent": {
         "additionalProperties": false,
         "properties": {
@@ -16388,6 +16435,18 @@
       "UpdateSelection": {
         "additionalProperties": false,
         "properties": {
+          "planToken": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plantoken"
+          },
           "services": {
             "items": {
               "enum": [

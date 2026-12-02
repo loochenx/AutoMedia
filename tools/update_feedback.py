@@ -2,7 +2,7 @@
 import errno
 import subprocess
 
-from app.contracts.system_updates import UpdateFailure, UpdateFailureCode, UpdatePhase, UpdateRun, UpdateStage
+from app.contracts.system_updates import INSTALL_PLAN_CHANGED, UpdateFailure, UpdateFailureCode, UpdatePhase, UpdateRun, UpdateStage
 from nas_release import ReleaseBusy
 
 
@@ -61,6 +61,8 @@ def failure_code(error: BaseException, phase: UpdatePhase) -> UpdateFailureCode:
 def failure_for(error: BaseException, run: UpdateRun, stage: UpdateStage | None) -> UpdateFailure:
     code = failure_code(error, run.phase)
     service = next((step.service for step in run.steps if step.state == "running"), None)
+    if error.args == ("install_plan_changed",):
+        return UpdateFailure(code="deployment_changed", message=INSTALL_PLAN_CHANGED, phase=run.phase)
     return UpdateFailure(code=code, message=MESSAGES[code], phase=run.phase, stage=stage, service=service)
 
 

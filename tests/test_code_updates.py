@@ -5,7 +5,7 @@ import json
 import shutil
 import tarfile
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 import httpx
@@ -100,6 +100,9 @@ def test_ui_then_backend_then_failed_backend_and_restart_recovery(releases):
     owner.execute(request("check"))
     owner.execute(request("update", ["automedia"]))
     assert owner.status.run.phase == "failed" and owner.status.available
+    assert owner.run_details().failure.service == "automedia"
+    assert owner.code.app_step().state == "recovered"
+    assert "v1.0.3" in owner.code.app_step().message
     assert owner.code.active() == backend and ctx.state["process"] == backend
     assert (owner.code.folder / "previous").readlink().name == ui["revision"]
     assert owner.state["transaction"] is None
@@ -111,6 +114,19 @@ def test_ui_then_backend_then_failed_backend_and_restart_recovery(releases):
     restarted = ctx.module.Controller(owner.root, owner.work, owner.media, docker=ctx.docker)
     restarted.recover_interrupted()
     assert restarted.code.active() == backend and restarted.state["transaction"] is None
+    assert restarted.code.app_step().state == "recovered"
+
+
+def test_unverified_rollback_keeps_journal_and_locks_updates(releases, monkeypatch):
+    ctx = releases
+    broken = ctx.build(2, backend=True)
+    ctx.state.update(target=broken, fail=broken)
+    monkeypatch.setattr(ctx.owner.code, "verify_recovery", Mock(side_effect=RuntimeError("unhealthy")))
+    ctx.owner.execute(request("update", ["automedia"]))
+    assert ctx.owner.state["transaction"] and not ctx.owner.status.available
+    step = ctx.owner.code.app_step()
+    assert step.state == "failed" and "待核实" in step.message
+    assert ctx.owner.run_details().failure.phase == "validating"
 
 
 @pytest.mark.parametrize("restart_during_cleanup", [False, True])

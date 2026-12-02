@@ -76,7 +76,12 @@ class SystemUpdateStatus(UpdateModel):
     run: UpdateRun | None = None
 
 
+INSTALL_PLAN_CHANGED = "更新内容已变化，请核对新的安装预览后再更新。"
+PlanToken = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+
+
 class UpdateSelection(UpdateModel):
+    planToken: PlanToken | None = None
     services: list[ManagedUpdateServiceID] = Field(min_length=1, max_length=5)
 
 
@@ -97,6 +102,7 @@ class UpdateAccepted(UpdateModel):
 
 
 class UpdateRequest(UpdateModel):
+    planToken: PlanToken | None = None
     id: UUID
     operation: UpdateOperation
     services: list[UpdateServiceID] = Field(default_factory=list, max_length=5)
@@ -106,6 +112,8 @@ class UpdateRequest(UpdateModel):
 
     @model_validator(mode="after")
     def valid_operation(self):
+        if self.planToken is not None and (self.operation != "update" or self.services != ["automedia"]):
+            raise ValueError("invalid_install_plan")
         if self.operation == "update":
             valid = bool(self.services) and len(set(self.services)) == len(self.services) and self.automatic is None
         elif self.operation == "policy":
@@ -161,8 +169,29 @@ class UpdateDrain(UpdateModel):
     jobs: int = Field(ge=0)
 
 
+BlockerID = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")]
+
+
+class UpdateBlockers(UpdateModel):
+    taskIds: list[BlockerID] = Field(default_factory=list, max_length=5)
+    jobIds: list[BlockerID] = Field(default_factory=list, max_length=5)
+
+
+class UpdateIdleReport(UpdateDrain):
+    blockers: UpdateBlockers
+
+
+class UpdateInstallContext(UpdateModel):
+    """Optional supervisor details published beside the old heartbeat and policy."""
+    heartbeatAt: AwareDatetime
+    planToken: PlanToken | None = None
+    blockers: UpdateBlockers | None = None
+
+
 class SystemUpdateView(SystemUpdateStatus):
     """HTTP-only projection; the v1/v2 channel envelope stays unchanged."""
+    planToken: PlanToken | None = None
+    blockers: UpdateBlockers | None = None
     canCancel: bool | None = None
     drain: UpdateDrain | None = None
     connected: bool = False

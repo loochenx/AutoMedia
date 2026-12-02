@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from app.contracts.system_updates import (
     MANAGED_UPDATE_SERVICES, SUITE_UPDATE_SERVICES as SUITE, SystemUpdateStatus, UpdateEnvelope,
-    UpdatePolicyMetadata, UpdateRequest, UpdateRun, UpdateRunDetails,
+    UpdateInstallContext, UpdatePolicyMetadata, UpdateRequest, UpdateRun, UpdateRunDetails,
 )
 from app.update_channel import read_channel_file
 from update_feedback import Delegated, UpdateCancelled, failure_for
@@ -40,6 +40,9 @@ def atomic_json(path: Path, value: dict, *, mode=0o600):
 class UpdateOwner:
     supports_cancel = False
     drain_counts = None
+    supports_install_context = False
+    blockers = None
+    plan_token = None
 
     def __init__(self, work):
         self.work = work
@@ -88,7 +91,8 @@ class UpdateOwner:
             run = self.status.run
             if run and run.phase in {'succeeded', 'failed'}:
                 entry = {'run': run.model_dump(mode='json'), 'operation': details.operation if details else None}
-                entry['run']['steps'] = []
+                entry['run']['steps'] = [step for step in entry['run']['steps']
+                                         if step['service'] == 'automedia' and step['state'] in {'recovered', 'failed'}]
                 history = [item for item in history if item['run']['id'] != str(run.id)] + [entry]
                 self.state['requestHistory'] = history[-100:]
             if history and (history != previous_history or not (self.channel / 'status/request-history.json').exists()):
@@ -135,6 +139,10 @@ class UpdateOwner:
             policy = UpdatePolicyMetadata(heartbeatAt=envelope.heartbeatAt, suiteAutomatic=self.suite_automatic,
                                           canCancel=True if waiting else None, drain=self.drain_counts if waiting else None,
                                           releaseChannel=None if os.environ.get('AUTOMEDIA_RELEASE_CATALOG') else self.release_channel)
+            if self.supports_install_context:
+                context = UpdateInstallContext(heartbeatAt=envelope.heartbeatAt, planToken=self.plan_token,
+                                               blockers=self.blockers if waiting else None)
+                atomic_json(self.channel / "status/install-context.json", context.model_dump(mode="json"), mode=0o644)
             atomic_json(self.channel / 'status/automatic-policy.json', policy.model_dump(mode='json', exclude_none=True), mode=0o644)
             atomic_json(self.channel / "status/current.json", envelope.model_dump(mode="json"), mode=0o644)
 
@@ -190,6 +198,7 @@ class UpdateOwner:
                             if os.environ.get('AUTOMEDIA_RELEASE_CATALOG'):
                                 raise ValueError('release_catalog_is_pinned')
                             if request.channel != self.release_channel:
+                                self.plan_token = None
                                 self.state['releaseChannel'] = request.channel
                                 self.state.pop('codeCandidate', None)
                                 self.state.pop('catalogSnapshot', None)
@@ -220,6 +229,8 @@ class UpdateOwner:
                     self.phase("checking", "核对已检查的更新镜像" if reuse else "检查已配置的发布源")
                     self.refresh(pull=not reuse)
                     if request.operation == "update":
+                        if request.planToken is not None and request.planToken != self.plan_token:
+                            raise ValueError("install_plan_changed")
                         allowed = {item.id for item in self.status.components if item.canUpdate}
                         if not request.services or len(set(request.services)) != len(request.services) or not set(request.services) <= allowed:
                             raise ValueError("unavailable_update_target")

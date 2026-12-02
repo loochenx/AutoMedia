@@ -19,7 +19,7 @@ import time
 # Isolated Python starts without the working directory. Import only baked code.
 sys.path[:0] = [str(Path(__file__).resolve().parent), "/app"]
 import code_registry
-from app.contracts.system_updates import ACTIVE_UPDATE_PHASES, UpdateComponent, UpdateDrain
+from app.contracts.system_updates import ACTIVE_UPDATE_PHASES, UpdateBlockers, UpdateComponent, UpdateDrain, UpdateIdleReport
 from app.update_channel import cancel_path, cutover_lock
 from code_update import BASE_RECORD, REVISION, CodeUpdates, point, read_pointer, sync_dir
 from nas_release import Release, ReleaseBusy, database_facts, migration_preserves_facts
@@ -120,8 +120,9 @@ class ProcessCode(CodeUpdates):
     def require_idle(self):
         result = subprocess.run([sys.executable, "-I", __file__, "--idle"], stdout=subprocess.PIPE, **CHILD)
         if result.returncode == 75:
-            counts = UpdateDrain.model_validate_json(result.stdout)
-            raise ReleaseBusy("application_busy", tasks=counts.tasks, jobs=counts.jobs)
+            report = UpdateIdleReport.model_validate_json(result.stdout)
+            raise ReleaseBusy("application_busy", tasks=report.tasks, jobs=report.jobs,
+                              task_ids=report.blockers.taskIds, job_ids=report.blockers.jobIds)
         result.check_returncode()
 
     def start(self):
@@ -169,6 +170,7 @@ class ProcessCode(CodeUpdates):
 class Supervisor(UpdateOwner):
     nas_images = True
     supports_cancel = True
+    supports_install_context = True
     root = Path("/")
     exclusive = staticmethod(nullcontext)
 
@@ -183,7 +185,7 @@ class Supervisor(UpdateOwner):
         self.persist()
 
     def wait_idle(self):
-        self.drain_counts = None
+        self.drain_counts = self.blockers = None
         self.drain.touch()
         self.phase("waiting_idle", "等待当前任务和排队作业完成")
         deadline = time.monotonic() + 1800
@@ -197,8 +199,9 @@ class Supervisor(UpdateOwner):
             except ReleaseBusy as busy:
                 with self.guard:
                     counts = UpdateDrain(tasks=busy.tasks, jobs=busy.jobs)
-                    if counts != self.drain_counts:
-                        self.drain_counts = counts
+                    blockers = UpdateBlockers(taskIds=busy.task_ids, jobIds=busy.job_ids)
+                    if (counts, blockers) != (self.drain_counts, self.blockers):
+                        self.drain_counts, self.blockers = counts, blockers
                         self.heartbeat()
                 if time.monotonic() >= deadline:
                     raise RuntimeError("idle_timeout") from None
@@ -248,6 +251,10 @@ class Supervisor(UpdateOwner):
         else:
             item.reason = "请检查发布源和镜像读取权限"
         with self.guard:
+            self.plan_token = None
+            if item.updateAvailable and item.canUpdate:
+                identity = [self.release_channel, active["revision"], item.method, self.code.target]
+                self.plan_token = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
             self.status.components = [item]
             self.status.suiteVersion = active["version"]
             self.status.targetVersion = item.latestVersion
@@ -292,7 +299,8 @@ class Supervisor(UpdateOwner):
             self.state["runtimeBase"] = code.base["revision"]
             self.status.checkedAt = None
         code.start()
-        process = code.verify_recovery(code.active(), restarted=True)
+        active = code.active()
+        process = code.verify_recovery(active, restarted=True)
         self.status.available, self.status.reason = True, None
         if journal and journal.get("verified"):
             if journal["base"] == code.base["revision"]:
@@ -303,8 +311,14 @@ class Supervisor(UpdateOwner):
                 self.finish(True, "上一版应用更新已验收，镜像交接完成")
         elif journal or (self.status.run and self.status.run.phase in ACTIVE_UPDATE_PHASES):
             self.record_failure(RuntimeError("update_interrupted"))
+            if journal or any(step.service == "automedia" and step.state == "running" for step in self.status.run.steps):
+                if journal and journal["base"] == code.base["revision"]:
+                    code.recovered(active)
+                else:
+                    step = code.app_step()
+                    step.state, step.message = "failed", f"当前运行 {active['version']}，已通过就绪检查。"
             self.state["transaction"] = None
-            self.finish(False, "上一次更新已中断，已恢复并验证应用")
+            self.finish(False, "上一次更新已中断，已核对当前应用版本")
         if self.status.run:
             cancel_path(self.channel / "requests", self.status.run.id).unlink(missing_ok=True)
         self.drain.unlink(missing_ok=True)
@@ -342,7 +356,9 @@ def main():
         try:
             release.require_idle()
         except ReleaseBusy as busy:
-            print(UpdateDrain(tasks=busy.tasks, jobs=busy.jobs).model_dump_json())
+            report = UpdateIdleReport(tasks=busy.tasks, jobs=busy.jobs,
+                                    blockers=UpdateBlockers(taskIds=busy.task_ids, jobIds=busy.job_ids))
+            print(report.model_dump_json())
             sys.exit(75)
         return
     if sys.argv[1:] == ["--migrate"] and os.getuid() == 1000:

@@ -206,6 +206,7 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
     browser_process = None
     try:
         wait(lambda: terminal() and view()["components"][0]["canUpdate"])
+        assert json.loads((status / "install-context.json").read_bytes())["planToken"]
         assert facts() == {"before-cutover"}
         history = json.loads((status / "request-history.json").read_bytes())
         assert any(entry["run"]["id"] == old_request and entry["run"]["phase"] == "succeeded" for entry in history)
@@ -248,6 +249,7 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
                                CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
         cancelled = begin("update")
         wait(lambda: json.loads((status / "automatic-policy.json").read_bytes()).get("drain") == {"tasks": 0, "jobs": 1})
+        assert json.loads((status / "install-context.json").read_bytes())["blockers"] == {"taskIds": [], "jobIds": ["test-drain"]}
         docker("exec", "-u", "1000:1001", name, "python", "-c",
                "from app.services.system_updates import SystemUpdates;from pathlib import Path;from uuid import UUID;"
                "SystemUpdates(Path('/run/automedia-updates')).cancel(UUID(" + repr(cancelled) + "))")
@@ -261,6 +263,9 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
             (fixture / "target").write_text(target)
             submit("check")
             submit("update", expected)
+            if target == "bad":
+                step = next(step for step in terminal()["steps"] if step["service"] == "automedia")
+                assert step["state"] == "recovered" and base["version"] in step["message"]
             link = (status / "code" / base["revision"] / "current").readlink().name
             assert link == (base["revision"] if target == "bad" else json.loads((fixture/"backend.json").read_bytes())["revision"])
         assert child() != original and facts() == {"before-cutover", "after-cutover"}

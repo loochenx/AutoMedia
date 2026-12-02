@@ -2,11 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { Link } from "react-router-dom";
-import { ApiError, timedApi } from "../api";
+import { ApiError, copyText, timedApi } from "../api";
 import { ActionNotice, ErrorState, Loading, PageHeader, Status, SwitchField } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import type { SystemUpdateStatus, UpdateAccepted, UpdateRequestReceipt } from "../types";
-import { dateTimeLabel, updateComponentLabel, updateStageLabel, updateStepLabel, updateVersionLabel } from "../uiLabels";
+import { dateTimeLabel, updateComponentLabel, updatePhaseLabel, updateStageLabel, updateStepLabel, updateVersionLabel } from "../uiLabels";
 import { activeUpdatePhases, createUpdateRequestId, elapsedLabel, fetchUpdateStatus, managedUpdateServices, readSavedRun, runHeading, runOperation, saveRun, suiteServices, updateQueryKey, updateStatusFreshMs, readUpdateIntent, saveUpdateIntent, type UpdateIntent, type UpdateOperation, type UpdateRun } from "../features/system-updates/model";
 
 type Component = NonNullable<SystemUpdateStatus["components"]>[number];
@@ -30,6 +30,29 @@ function VersionRow({ component }: { component: Component }) {
     <div><strong>{component.name}</strong><p>{versionRange(component.currentVersion, component.latestVersion)}</p>{component.reason && <p>{component.reason}</p>}</div>
     <Status value={label === "最新" ? "ok" : "warning"} label={label} />
   </article>;
+}
+
+type RunStep = NonNullable<UpdateRun["steps"]>[number];
+
+function Steps({ steps, failure }: { steps: RunStep[]; failure?: string }) {
+  if (!steps.length) return null;
+  return <ul className="update-steps">{steps.map(step => <li key={step.service}>
+    <span>{updateComponentLabel(step.service)}</span>
+    <Status value={step.state === "recovered" ? "warning" : step.state || "pending"} label={updateStepLabel(step.state || "pending")} />
+    {step.message && step.message !== "沿用当前数据" && step.message !== failure && <p>{step.message}</p>}
+  </li>)}</ul>;
+}
+
+function CopyDiagnostics({ text }: { text: string }) {
+  const [result, setResult] = useState<"copied" | "manual" | null>(null);
+  return <div className="update-diagnostics">
+    <button type="button" onClick={async () => {
+      try { await copyText(text); setResult("copied"); }
+      catch { setResult("manual"); }
+    }}>复制诊断信息</button>
+    {result === "copied" && <span role="status">已复制</span>}
+    {result === "manual" && <label>请手动复制诊断信息<textarea readOnly rows={5} value={text} onFocus={event => event.target.select()} /></label>}
+  </div>;
 }
 
 export function SystemUpdatesPage() {
@@ -122,7 +145,7 @@ export function SystemUpdatesPage() {
     return () => clearInterval(timer);
   }, [running]);
 
-  const submit = (operation: "check" | "run" | "policy", body?: { services?: Component["id"][]; automatic?: boolean; target?: "suite"; channel?: "stable" | "beta" }) => void action.run(async () => {
+  const submit = (operation: "check" | "run" | "policy", body?: { services?: Component["id"][]; planToken?: string; automatic?: boolean; target?: "suite"; channel?: "stable" | "beta" }) => void action.run(async () => {
     const kind = operation === "run" ? "update" : operation;
     const submitted: UpdateIntent = { id: createUpdateRequestId(), operation: kind, createdAt: Date.now() };
     setSubmitting(kind);
@@ -166,6 +189,17 @@ export function SystemUpdatesPage() {
     }
   }, "已请求取消更新");
   const failure = details?.failure;
+  const steps = run?.steps || [];
+  const visibleSteps = steps.filter(step => step.state !== "skipped" || step.message);
+  const skipped = steps.filter(step => step.state === "skipped" && !step.message);
+  const failureStage = failure ? updateStageLabel(failure.stage) || updatePhaseLabel(failure.phase) : null;
+  const diagnostics = run && [`请求 ${run.id}`, failureStage, failure?.message, run.message,
+    ...steps.filter(step => step.message).map(step => `${updateComponentLabel(step.service)} · ${step.message}`),
+    value?.reason].filter(Boolean).join("\n");
+  const previewComponents = components.filter(item => eligible.includes(item.id) ||
+    (suiteServices.has(item.id) && eligible.some(id => suiteServices.has(id))));
+  const previewReady = value?.planToken !== null;
+  const preview = fresh && previewReady && value?.available && !running && eligible.length > 0;
   const title = run ? (running && updateStageLabel(details?.stage)) || runHeading(run, operation) : "";
 
   return <>
@@ -176,9 +210,10 @@ export function SystemUpdatesPage() {
         {(submitting === "check" || (running && operation === "check")) && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
         {disconnected || unconfirmedAt ? "重新连接" : run?.phase === "failed" ? "重新检查" : "检查更新"}
       </button>
-      <button type="button" className="primary" disabled={!fresh || !value?.available || !eligible.length || running || action.busy || !!unconfirmedAt}
+      <button type="button" className="primary" disabled={!fresh || !previewReady || !value?.available || !eligible.length || running || action.busy || !!unconfirmedAt}
         aria-busy={submitting === "update" || (running && operation === "update")}
-        onClick={() => submit("run", { services: eligible })}>
+        aria-describedby={preview ? "install-preview" : undefined}
+        onClick={() => submit("run", { services: eligible, planToken: value?.planToken ?? undefined })}>
         {(submitting === "update" || (running && operation === "update")) && <LoaderCircle size={16} className="spin" aria-hidden="true" />}一键更新
       </button>
     </div>} />
@@ -186,18 +221,32 @@ export function SystemUpdatesPage() {
     {status.isPending && !value ? <Loading /> : status.isError && !value ? <ErrorState error={status.error} /> : value && <div className="detail-stack">
       {disconnected && <p role="status" className="form-callout">{noResponse ? `正在重连${run ? "，已保留最后进度" : ""}。` : value.reason || "更新控制器离线。"}</p>}
       {!value.available && !disconnected && <p role="status" className="form-callout">{value.reason || "更新服务暂不可用"}</p>}
-      {run && !(run.phase === "succeeded" && operation !== "update") && <section className="panel update-run" aria-live="polite" aria-labelledby="update-run-heading">
-        <div className="section-heading"><h2 id="update-run-heading">{title}</h2></div>
+      {fresh && !running && !previewReady && eligible.length > 0 && <p role="status">安装预览暂不可用，请重新检查更新。</p>}
+      {preview && <section className="panel install-preview" id="install-preview" aria-label="安装预览">
+        <h2>安装预览</h2>
+        {method === "web" || method === "backend" ? <>
+          <strong>AutoMedia · {versionRange(suiteCurrent, suiteTarget)}</strong>
+          <p>{method === "web" ? "只更新网页，刷新页面生效。后台任务继续运行。" : "等待在途任务结束后重启 AutoMedia，页面会短暂断开。"}</p>
+        </> : <>
+          <strong>{previewComponents.map(item => item.name).join(" · ")}</strong>
+          <p>{eligible.some(id => suiteServices.has(id)) ? "当前执行器将在安装时核对套件，服务可能短暂中断。" : "更新所选组件时，该组件可能短暂中断。"}</p>
+        </>}
+      </section>}
+      {run && !(run.phase === "succeeded" && operation !== "update") && <section className="panel update-run" aria-labelledby="update-run-heading">
+        <div className="section-heading"><h2 aria-live="polite" id="update-run-heading">{title}</h2></div>
         {run.message && run.message !== title && !failure && <p>{run.message}</p>}
         {failure && <p className="job-failure">{failure.service ? `${updateComponentLabel(failure.service)}：` : ""}{failure.message}</p>}
-        {failure?.stage && <p className="muted">失败阶段：{updateStageLabel(failure.stage)}</p>}
+        {failureStage && <p className="muted">失败阶段：{failureStage}</p>}
         <p className="muted">{run.finishedAt ? dateTimeLabel(run.finishedAt) : `用时 ${elapsedLabel(run.startedAt, clock)}`}</p>
-        {!!run.steps?.length && <ul className="update-steps">{run.steps.map(step => <li key={step.service}>
-          <span>{updateComponentLabel(step.service)}</span><Status value={step.state === "recovered" ? "warning" : step.state || "pending"} label={updateStepLabel(step.state || "pending")} />
-          {step.message && step.message !== "沿用当前数据" && step.message !== failure?.message && <p className="muted">{step.message}</p>}
-        </li>)}</ul>}
+        <Steps steps={visibleSteps} failure={failure?.message} />
+        {skipped.length > 0 && <details><summary>已跳过 {skipped.length} 个组件</summary><Steps steps={skipped} /></details>}
+        {run.phase === "failed" && run.message !== "更新已取消" && diagnostics && <CopyDiagnostics key={run.id} text={diagnostics} />}
         {run.steps?.some(step => step.message === "沿用当前数据") && <p className="muted">已恢复组件沿用当前数据。</p>}
         {run.phase === "waiting_idle" && value.drain && <p className="muted">待结束的任务 {value.drain.tasks} 项，作业 {value.drain.jobs} 项</p>}
+        {run.phase === "waiting_idle" && value.blockers && <div className="update-blockers">
+          {value.blockers.taskIds?.map(id => <Link key={`media:${id}`} to={`/jobs/media:${encodeURIComponent(id)}`}>任务 {id}</Link>)}
+          {value.blockers.jobIds?.map(id => <Link key={`job:${id}`} to={`/jobs/job:${encodeURIComponent(id)}`}>作业 {id}</Link>)}
+        </div>}
         {run.phase === "waiting_idle" && <div className="update-actions">
           <Link className="button-link" to="/jobs">查看任务</Link>
           {value.canCancel && <button type="button" disabled={!fresh || action.busy} onClick={() => cancelUpdate(run.id)}>取消本次更新</button>}
@@ -210,7 +259,6 @@ export function SystemUpdatesPage() {
       </section>}
       <section className="panel update-versions">
         <div className="section-heading"><h2>组件版本</h2><span className="muted" role="status">{run?.phase === "succeeded" && operation === "check" ? "检查完成" : value.checkedAt ? `检查于 ${dateTimeLabel(value.checkedAt)}` : "尚未检查"}</span></div>
-        {!!eligible.length && !running && <p className="muted">{method === "web" ? "刷新页面生效，后台任务继续。" : method === "backend" ? "等待任务结束后重启主服务。" : "更新时服务会短暂断开。"}</p>}
         {!!suite.length && <div className="update-suite">
           <div className="list-row suite-version">
             <div><h3>{method ? "AutoMedia" : "自建套件"}</h3><p>{mixed ? "版本未统一" : versionRange(suiteCurrent, suiteTarget)}</p></div>
@@ -222,22 +270,21 @@ export function SystemUpdatesPage() {
         </div>}
         <div className="list">{officials.map(component => <VersionRow key={component.id} component={component} />)}</div>
       </section>
-      {value.releaseChannel && <section className="panel">
-        <label>{method ? "应用更新通道" : "自建套件更新通道"}
+      <details className="panel update-settings"><summary>更新设置</summary>
+        {value.releaseChannel && <label>{method ? "应用更新通道" : "自建套件更新通道"}
           <select value={value.releaseChannel} disabled={!fresh || !value.available || running || action.busy || !!unconfirmedAt}
             onChange={event => submit("policy", { target: "suite", automatic: false, channel: event.target.value === "beta" ? "beta" : "stable" })}>
             <option value="stable">正式版</option><option value="beta">Beta（手动安装）</option>
           </select>
-        </label>
-      </section>}
-      <section className="panel"><div className="section-heading"><h2>自动更新</h2></div>
+        </label>}
+        <h3>自动更新</h3>
         <div className="form-grid">
           <SwitchField label={method ? "AutoMedia" : "自建套件"} checked={value.suiteAutomatic ?? false} disabled={value.releaseChannel === "beta" || value.suiteAutomatic == null || !fresh || !value.available || running || action.busy || !!unconfirmedAt}
             onChange={automatic => submit("policy", { target: "suite", automatic })} />
           {!method && <SwitchField label="PanSou" checked={value.automatic ?? true} disabled={!fresh || !value.available || running || action.busy || !!unconfirmedAt}
             onChange={automatic => submit("policy", { automatic })} />}
         </div>
-      </section>
+      </details>
     </div>}
   </>;
 }
