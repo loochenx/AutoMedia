@@ -12,7 +12,7 @@ from app.contracts.system_updates import (
     UpdatePolicyMetadata, UpdateRequest, UpdateRun, UpdateRunDetails,
 )
 from app.update_channel import read_channel_file
-from update_feedback import Delegated, failure_for
+from update_feedback import Delegated, UpdateCancelled, failure_for
 
 
 def now():
@@ -38,6 +38,9 @@ def atomic_json(path: Path, value: dict, *, mode=0o600):
 
 
 class UpdateOwner:
+    supports_cancel = False
+    drain_counts = None
+
     def __init__(self, work):
         self.work = work
         self.channel = work / "channel"
@@ -128,7 +131,9 @@ class UpdateOwner:
             if self.passive.is_set():
                 return
             envelope = UpdateEnvelope(heartbeatAt=now(), status=self.status)
+            waiting = self.supports_cancel and self.status.run and self.status.run.phase == "waiting_idle"
             policy = UpdatePolicyMetadata(heartbeatAt=envelope.heartbeatAt, suiteAutomatic=self.suite_automatic,
+                                          canCancel=True if waiting else None, drain=self.drain_counts if waiting else None,
                                           releaseChannel=None if os.environ.get('AUTOMEDIA_RELEASE_CATALOG') else self.release_channel)
             atomic_json(self.channel / 'status/automatic-policy.json', policy.model_dump(mode='json', exclude_none=True), mode=0o644)
             atomic_json(self.channel / "status/current.json", envelope.model_dump(mode="json"), mode=0o644)
@@ -210,7 +215,7 @@ class UpdateOwner:
                     # Reuse a recent checked set, but always revalidate local images.
                     # Explicit checks and stale/absent snapshots still use the registry.
                     checked = self.status.checkedAt
-                    reuse = (request.operation == "update" and checked is not None
+                    reuse = (request.operation == "update" and checked is not None and not self.state.get("registryRetryAt")
                              and timedelta(0) <= now() - checked <= timedelta(minutes=15))
                     self.phase("checking", "核对已检查的更新镜像" if reuse else "检查已配置的发布源")
                     self.refresh(pull=not reuse)
@@ -223,6 +228,8 @@ class UpdateOwner:
                     elif request.services or request.automatic is not None:
                         raise ValueError("invalid_check_request")
                 self.finish(True, "更新完成并通过验收" if request.operation == "update" else "版本检查完成" if request.operation == "check" else "自动更新设置已保存")
+        except UpdateCancelled:
+            self.finish(False, "更新已取消")
         except Delegated:
             return
         except Exception as error:

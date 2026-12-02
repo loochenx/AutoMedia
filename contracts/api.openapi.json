@@ -12406,6 +12406,17 @@
             "title": "Available",
             "type": "boolean"
           },
+          "canCancel": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancancel"
+          },
           "checkedAt": {
             "anyOf": [
               {
@@ -12430,6 +12441,16 @@
             "default": false,
             "title": "Connected",
             "type": "boolean"
+          },
+          "drain": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UpdateDrain"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "heartbeatAt": {
             "anyOf": [
@@ -15954,6 +15975,27 @@
         "title": "UpdateComponent",
         "type": "object"
       },
+      "UpdateDrain": {
+        "additionalProperties": false,
+        "properties": {
+          "jobs": {
+            "minimum": 0.0,
+            "title": "Jobs",
+            "type": "integer"
+          },
+          "tasks": {
+            "minimum": 0.0,
+            "title": "Tasks",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tasks",
+          "jobs"
+        ],
+        "title": "UpdateDrain",
+        "type": "object"
+      },
       "UpdateFailure": {
         "additionalProperties": false,
         "properties": {
@@ -16660,7 +16702,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "4.0.43"
+    "version": "4.0.44"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -22449,6 +22491,46 @@
           }
         },
         "summary": "Policy"
+      }
+    },
+    "/api/v1/system/updates/requests/{request_id}/cancel": {
+      "post": {
+        "operationId": "cancel_api_v1_system_updates_requests__request_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel"
       }
     },
     "/api/v1/system/updates/requests/{request_id}/resolve": {

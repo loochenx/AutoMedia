@@ -130,8 +130,8 @@ with ExitStack() as cleanup:
         fixture = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="automedia-compose-check-")))
         (fixture / "pansou.env").write_text("")
         env_file = Path("/dev/null")
-        environment.update(AUTOMEDIA_IMAGE="validation-only-app", AUTOMEDIA_ADMIN_PASSWORD="check-only-password", AUTOMEDIA_COOKIE_SECURE="false",
-            DRIVEMBY_SIZE_RELAY_IMAGE="validation-only-relay",
+        environment.update(AUTOMEDIA_NAS_REVISION="0" * 40, AUTOMEDIA_NAS_TAG_PREFIX="",
+            AUTOMEDIA_RUNTIME_ROLE="sha", AUTOMEDIA_ADMIN_PASSWORD="check-only-password", AUTOMEDIA_COOKIE_SECURE="false",
             PANSOU_ENV_FILE=str(fixture / "pansou.env"),
             DRIVEMBY_SIZE_EVIDENCE_DIR=str(fixture / "evidence"), DRIVEMBY_SIZE_STATUS_DIR=str(fixture / "status"),
             AUTOMEDIA_STRM_SIGN_KEY=str(fixture / "sign.key"), DRIVEMBY_SNAPSHOT_LEASE_SECONDS="300")

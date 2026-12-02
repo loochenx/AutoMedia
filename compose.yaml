@@ -2,7 +2,7 @@ name: automedia
 services:
   automedia:
     <<: &bridge {network_mode: bridge, restart: unless-stopped, pull_policy: missing}
-    image: "${AUTOMEDIA_IMAGE:?Set the verified AutoMedia image}"
+    image: "ghcr.io/loochenx/automedia:${AUTOMEDIA_NAS_TAG_PREFIX:-}${AUTOMEDIA_RUNTIME_ROLE:-sha}-${AUTOMEDIA_NAS_REVISION:?Set the verified release commit}"
     container_name: automedia
     command: [python, -I, /opt/automedia/supervisor.py]
     user: "0:0"
@@ -57,7 +57,7 @@ services:
       - drivemby_agent_data:/data
 
   drivemby-size-relay:
-    image: "${DRIVEMBY_SIZE_RELAY_IMAGE:?Set the verified local relay image}"
+    image: "ghcr.io/loochenx/automedia:${AUTOMEDIA_NAS_TAG_PREFIX:-}relay-${AUTOMEDIA_NAS_REVISION}"
     pull_policy: missing
     container_name: automedia-drivemby-size-relay
     network_mode: service:drivemby-agent

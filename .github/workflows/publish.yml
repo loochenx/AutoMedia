@@ -155,7 +155,6 @@ jobs:
           cmp /tmp/automedia-release-catalog/release-set.json /tmp/automedia-release-catalog/published.json
           docker rm "$container" >/dev/null
           trap - EXIT
-          echo "relay_digest=$relay_digest" >> "$GITHUB_OUTPUT"
           echo "normal_digest=$normal_digest" >> "$GITHUB_OUTPUT"
           echo "catalog_digest=$catalog_digest" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v7
@@ -176,13 +175,18 @@ jobs:
         with:
           name: suite-acceptance
           path: /tmp/automedia-suite-integration*
+      - name: Retain tested NAS release set
+        uses: actions/upload-artifact@v4
+        with:
+          name: nas-release-set
+          path: /tmp/automedia-release-catalog/published.json
+          if-no-files-found: error
       - name: Publish update pointer
         env:
           IMAGE: ${{ steps.release.outputs.image }}
           REVISION: ${{ steps.release.outputs.revision }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.release.outputs.version }}
-          RELAY_DIGEST: ${{ steps.verify.outputs.relay_digest }}
           NORMAL_DIGEST: ${{ steps.verify.outputs.normal_digest }}
           CATALOG_DIGEST: ${{ steps.verify.outputs.catalog_digest }}
         run: |
@@ -190,7 +194,6 @@ jobs:
           current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
           if [ "$current" = "$REVISION" ]; then
             docker buildx imagetools create --tag "$IMAGE:$VERSION" "$NORMAL_DIGEST"
-            docker buildx imagetools create --tag "$IMAGE:relay-latest" "$RELAY_DIGEST"
             docker buildx imagetools create --tag "$IMAGE:latest" "$NORMAL_DIGEST"
             docker buildx imagetools create --tag "$IMAGE:release-latest" "$CATALOG_DIGEST"
           fi

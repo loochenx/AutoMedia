@@ -125,16 +125,18 @@ class CodeUpdates:
                     return False
         return True
 
-    def discover(self, pull, *, deployed):
+    def discover(self, pull, *, deployed, strict=False):
         self.target = self.layer = None
         if not deployed or os.environ.get("AUTOMEDIA_RELEASE_CATALOG"):
             return
         channel = self.owner.release_channel
         if pull:
-            self.owner.state.pop("codeCandidate", None)
             try:
                 record, layer = code_registry.discover(channel)
-            except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, EOFError, tarfile.TarError):
+            except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, EOFError, tarfile.TarError) as error:
+                if strict:
+                    raise RuntimeError("update_source_unavailable") from error
+                self.owner.state.pop("codeCandidate", None)
                 return  # Older catalogs and installations retain the image path.
             self.owner.state["codeCandidate"] = [channel, record, layer]
         saved = self.owner.state.get("codeCandidate")
@@ -207,11 +209,12 @@ class CodeUpdates:
     def restart(self):
         self.owner.docker.call("restart", "--time", "60", "automedia")
 
-    def verify(self, record, *, restarted):
+    def verify(self, record, *, restarted, probe=None):
+        probe = probe or self.probe
         deadline = time.monotonic() + 120
         while True:
             try:
-                backend, index, process = self.probe()
+                backend, index, process = probe()
                 if (backend == record["backend"] and index == record["index"]
                         and isinstance(process, str) and REVISION.fullmatch(process)
                         and (not restarted or process == record["revision"])):
@@ -222,6 +225,9 @@ class CodeUpdates:
                 raise RuntimeError("code_release_health_failed")
             time.sleep(1)
 
+    def verify_recovery(self, record, *, restarted):
+        return self.verify(record, restarted=restarted)
+
     def recover(self, transaction):
         if not self.deployed() or transaction["base"] != self.base["revision"]:
             raise RuntimeError("code_recovery_base_changed")
@@ -231,7 +237,7 @@ class CodeUpdates:
         point(self.folder, "previous", transaction.get("previousAssets"))
         if transaction["restart"]:
             self.restart()
-        self.verify(self.active(), restarted=transaction["restart"])
+        self.verify_recovery(self.active(), restarted=transaction["restart"])
         self.owner.save_transaction(None)
 
     def resume_verified(self, transaction):

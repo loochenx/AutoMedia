@@ -158,6 +158,13 @@ export function SystemUpdatesPage() {
   });
 
   const reconnect = () => void status.refetch();
+  const cancelUpdate = (id: string) => void action.run(async () => {
+    try {
+      await timedApi<UpdateAccepted>(`${path}/requests/${id}/cancel`, { method: "POST" });
+    } finally {
+      await status.refetch();
+    }
+  }, "已请求取消更新");
   const failure = details?.failure;
   const title = run ? (running && updateStageLabel(details?.stage)) || runHeading(run, operation) : "";
 
@@ -190,7 +197,11 @@ export function SystemUpdatesPage() {
           {step.message && step.message !== "沿用当前数据" && step.message !== failure?.message && <p className="muted">{step.message}</p>}
         </li>)}</ul>}
         {run.steps?.some(step => step.message === "沿用当前数据") && <p className="muted">已恢复组件沿用当前数据。</p>}
-        {run.phase === "waiting_idle" && <Link className="button-link" to="/jobs?state=running">查看任务</Link>}
+        {run.phase === "waiting_idle" && value.drain && <p className="muted">待结束的任务 {value.drain.tasks} 项，作业 {value.drain.jobs} 项</p>}
+        {run.phase === "waiting_idle" && <div className="update-actions">
+          <Link className="button-link" to="/jobs">查看任务</Link>
+          {value.canCancel && <button type="button" disabled={!fresh || action.busy} onClick={() => cancelUpdate(run.id)}>取消本次更新</button>}
+        </div>}
         {run.phase === "succeeded" && operation === "update" && <button type="button" onClick={() => window.location.reload()}>刷新页面</button>}
         {details?.stageStartedAt && running && <div className="update-times muted">
           <span>阶段开始 {dateTimeLabel(details.stageStartedAt)}</span>

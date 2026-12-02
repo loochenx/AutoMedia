@@ -57,6 +57,15 @@ def create_router(services: UpdateServices) -> APIRouter:
         selected = sorted(SUITE_UPDATE_SERVICES) if payload.target == "suite" else None
         return await submit("policy", selected, automatic=payload.automatic, channel=payload.channel, request_id=request_id)
 
+    @router.post("/system/updates/requests/{request_id}/cancel", status_code=202, response_model=UpdateAccepted)
+    async def cancel(request_id: UUID):
+        try:
+            return await asyncio.to_thread(services.system_updates.cancel, request_id)
+        except UpdateConflict as exc:
+            raise HTTPException(409, detail="当前更新无法取消") from exc
+        except (UpdateUnavailable, OSError) as exc:
+            raise HTTPException(503, detail="更新执行器暂不可用") from exc
+
     @router.post("/system/updates/requests/{request_id}/resolve", response_model=UpdateRequestReceipt,
                 response_model_exclude_unset=True)
     async def request_status(request_id: UUID):

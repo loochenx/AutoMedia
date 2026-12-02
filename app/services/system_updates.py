@@ -13,7 +13,7 @@ from app.contracts.system_updates import (
     UpdateOperation, UpdatePolicyMetadata, UpdateRequest, UpdateRequestReceipt, UpdateRun, UpdateRunDetails, UpdateServiceID,
 )
 from app.security import redact_sensitive
-from app.update_channel import read_channel_file
+from app.update_channel import cancel_path, cutover_lock, read_channel_file
 
 
 class UpdateUnavailable(ValueError):
@@ -61,6 +61,10 @@ class SystemUpdates:
             status = SystemUpdateView.model_validate(envelope.status.model_dump(exclude_unset=True))
             if policy is not None:
                 status.suiteAutomatic = policy.suiteAutomatic
+                if policy.canCancel is not None:
+                    status.canCancel = policy.canCancel
+                if policy.drain is not None:
+                    status.drain = policy.drain
                 if policy.releaseChannel is not None:
                     status.releaseChannel = policy.releaseChannel
             status.components = [component for component in status.components if component.id in MANAGED_UPDATE_SERVICES]
@@ -117,6 +121,25 @@ class SystemUpdates:
             return status
         except (OSError, ValueError):
             return SystemUpdateView(available=False, connected=False, reason="更新执行器未连接或状态不可用")
+
+    def cancel(self, request_id: UUID) -> UpdateAccepted:
+        requests = self.channel / "requests"
+        with cutover_lock(requests) as directory:
+            status = self.status()
+            if not status.available or not status.connected:
+                raise UpdateUnavailable("更新执行器暂不可用")
+            if status.run and status.run.id == request_id and status.run.phase == "failed" and status.run.message == "更新已取消":
+                return UpdateAccepted(requestId=request_id)
+            if not (status.canCancel and status.run and status.run.id == request_id and status.run.phase == "waiting_idle"):
+                raise UpdateConflict("当前更新无法取消")
+            name = cancel_path(requests, request_id).name
+            try:
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+            except FileExistsError:
+                return UpdateAccepted(requestId=request_id)
+            os.close(fd)
+            os.fsync(directory)
+            return UpdateAccepted(requestId=request_id)
 
     def request_status(self, request_id: UUID) -> UpdateRequestReceipt:
         from app.services.update_receipts import ReceiptStore

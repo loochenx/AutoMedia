@@ -45,7 +45,7 @@ def failure_code(error: BaseException, phase: UpdatePhase) -> UpdateFailureCode:
         code = "service_unhealthy"
     elif reason.startswith(("catalog_", "release_image_", "release_relay_", "release_updater_", "suite_catalog_")):
         code = "incompatible_release"
-    elif reason == 'unavailable_update_target':
+    elif reason in {'unavailable_update_target', 'update_source_unavailable'}:
         code = "source_unavailable"
     elif phase == "recovering":
         code = "recovery_failed"
@@ -66,3 +66,8 @@ def failure_for(error: BaseException, run: UpdateRun, stage: UpdateStage | None)
 
 class Delegated(BaseException):
     """The daemon must yield ownership, not mark the accepted request complete."""
+
+
+
+class UpdateCancelled(Exception):
+    """The owner stopped waiting for idle before any cutover."""

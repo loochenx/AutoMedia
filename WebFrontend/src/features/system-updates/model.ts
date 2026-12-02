@@ -74,6 +74,7 @@ export function saveRun(status: SystemUpdateStatus, operation?: UpdateOperation)
 }
 
 export function runHeading(run: UpdateRun, operation?: UpdateOperation): string {
+  if (run.phase === "failed" && run.message === "更新已取消") return run.message;
   if (run.phase === "failed") return operation === "check" ? "检查失败" : operation === "policy" ? "设置失败" : operation === "update" ? "更新失败" : "操作失败";
   if (run.phase === "succeeded") return operation === "check" ? "检查完成" : operation === "policy" ? "设置已保存" : operation === "update" ? "更新完成" : "已完成";
   return updatePhaseLabel(run.phase);
