@@ -18,6 +18,8 @@ BASE_FILES = {
     "app/services/strm_video_sizes.py", "app/services/video_size_publication.py",
     "app/services/filesystem_catalog/__init__.py", "app/services/filesystem_catalog/reader.py",
 }
+PUBLISH_ONLY = {"tools/publish_beta.sh", "tools/publish_release_set.py",
+                "tools/registry_tag_exists.sh", "tools/suite_integration.py"}
 
 
 def sha(data):
@@ -49,6 +51,8 @@ def pack(source, destination, revision, version):
     with ZipFile(payload, "w") as archive:
         for path in sorted(paths):
             name = path.relative_to(source).as_posix()
+            if name in PUBLISH_ONLY:
+                continue
             if path.is_symlink():
                 raise ValueError("code_package_symlink")
             data = path.read_bytes()

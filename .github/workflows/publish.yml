@@ -169,9 +169,16 @@ jobs:
           trap - EXIT
           echo "normal_digest=$normal_digest" >> "$GITHUB_OUTPUT"
           echo "catalog_digest=$catalog_digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Install release acceptance browser
+        working-directory: WebFrontend
+        run: npm ci --no-audit --no-fund && npx --no-install playwright install --with-deps chromium
       - name: Test real suite handover and Docker restart on disposable runner
         run: |
           sudo --preserve-env=GITHUB_ACTIONS python3 tools/suite_integration.py --disposable-ci \
+            --browser "$(command -v node)" "$(cd WebFrontend && node -p "require('playwright').chromium.executablePath()")" \
             --catalog /tmp/automedia-release-catalog/published.json \
             --registry-config "$HOME/.docker/config.json" --output /tmp/automedia-suite-integration.json
       - name: Retain isolated acceptance results

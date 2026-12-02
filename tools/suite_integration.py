@@ -54,10 +54,10 @@ def wait(predicate, *, seconds=240, progress=None):
 def state():return json.loads((WORK/'channel/status/current.json').read_bytes())['status']
 
 
-def request():
+def request(service='drivemby-size-relay'):
     identifier=str(uuid4())
     path=WORK/'channel/requests/request.json'
-    value={'id':identifier,'operation':'update','services':['drivemby-size-relay'],'automatic':None,'createdAt':datetime.now(timezone.utc).isoformat()}
+    value={'id':identifier,'operation':'update','services':[service],'automatic':None,'createdAt':datetime.now(timezone.utc).isoformat()}
     temporary=path.with_suffix('.new');temporary.write_text(json.dumps(value));os.chown(temporary,1000,1001);temporary.chmod(0o600);temporary.replace(path)
     return identifier
 
@@ -165,7 +165,7 @@ conn.close()
     common={'network_mode':'bridge','restart':'unless-stopped'}
     services={
       'automedia':{**common,'container_name':'automedia','image':'automedia:current','volumes':[str(ROOT/'data')+':/data',str(MEDIA)+':/media',str(WORK/'channel/status')+':/run/automedia-updates/status:ro',str(WORK/'channel/requests')+':/run/automedia-updates/requests'],
-                   'ports':['172.17.0.1:8097:8098'],'environment':{'AUTOMEDIA_ADMIN_PASSWORD':'integration-only-password','AUTOMEDIA_DISABLE_WORKER':'true','AUTOMEDIA_AGENT_PLAYBACK_ENABLED':'true','AUTOMEDIA_AGENT_UPSTREAM_URL':'http://172.17.0.1:18097'}},
+                   'ports':['172.17.0.1:8097:8098','127.0.0.1:11158:1158'],'environment':{'AUTOMEDIA_ADMIN_PASSWORD':'integration-only-password','AUTOMEDIA_DISABLE_WORKER':'true','AUTOMEDIA_AGENT_PLAYBACK_ENABLED':'true','AUTOMEDIA_AGENT_UPSTREAM_URL':'http://172.17.0.1:18097'}},
       'drivemby-agent':{**common,'container_name':'automedia-drivemby-agent','image':official,'user':'0:0','cap_drop':['ALL'],'cap_add':['DAC_OVERRIDE'],'security_opt':['no-new-privileges:true'],
                         'ports':['172.17.0.1:18097:8097'],'environment':{'DRIVEMBY_URL':'http://127.0.0.1:8099'},'volumes':[str(fixture/'agent-data')+':/data',str(MEDIA)+':/media:ro']},
       'drivemby-size-relay':{'container_name':'automedia-drivemby-size-relay','image':'automedia-relay:current','restart':'unless-stopped','network_mode':'service:drivemby-agent','user':'0:0','cap_drop':['ALL'],'cap_add':['NET_ADMIN','SETPCAP','DAC_OVERRIDE'],'security_opt':['no-new-privileges:true'],'read_only':True,'tmpfs':['/tmp:size=8m','/data:size=1m'],
@@ -213,7 +213,12 @@ def inspect_ref(reference):
     return json.loads(docker('image','inspect',reference))[0]['Id']
 
 
-def compose(*args):return docker('compose','--project-name','automedia','--project-directory',ROOT,'--env-file',ROOT/'.env','-f',ROOT/'docker-compose.yml',*args)
+COMPOSE = ['docker', 'compose', '--project-name', 'automedia', '--project-directory', str(ROOT),
+           '--env-file', str(ROOT/'.env'), '-f', str(ROOT/'docker-compose.yml')]
+
+
+def compose(*args):
+    return subprocess.check_output([*COMPOSE, *args], stderr=subprocess.STDOUT)
 
 
 def crash_executor(snapshot, *, disposable_vm=False):
@@ -325,54 +330,153 @@ def run_case(images, fault=None, *, disposable_vm=False):
     return {'case':fault or 'success-and-noop','run':final,'facts':len(facts),'agentPreserved':True}
 
 
-def verify_code_release():
-    """Exercise the published HTTPS layers and the real read-only mount on the disposable NAS."""
-    program = """
-import json, os, tempfile
-from pathlib import Path
-from code_package import extract, sha
-from code_registry import discover, download
-from code_update import point
-from system_update_controller import Controller
+def code_acceptance(step):
+    """Run inside the single disposable controller, with the published package as the update target."""
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+    from code_package import extract, pack, sha
+    from code_registry import discover
+    from code_update import point
+    from release_bundle import unpack
+    from system_update_controller import Controller, now
 
-owner = Controller(Path(os.environ.get('AUTOMEDIA_INSTALL_ROOT', '/vol1/1000/Docker/automedia')),
-                   Path(os.environ.get('AUTOMEDIA_UPDATE_ROOT', '/vol1/1000/Docker/automedia-updates')),
-                   Path('/vol1/1000/Media'))
-code = owner.code
-assert code.deployed()
-with owner.exclusive():
+    owner = Controller(ROOT, WORK, MEDIA)
+    code = owner.code
     base = code.base
-    candidate, layer = discover(owner.release_channel)
-    assert candidate == base
-    previous_process = code.verify(base)
-    assert previous_process == base['revision']
+    assert code.deployed()
     folder = code.folder
-    folder.mkdir(parents=True, exist_ok=True)
-    revision = sha(b'disposable application update fixture')[:40]
-    tree = folder / revision
-    tree.mkdir()
-    with tempfile.TemporaryDirectory(dir=owner.private) as tmp:
-        archive = Path(tmp) / 'app.zip'
-        download(layer, archive)
-        extract(archive, tree, candidate)
-    index = tree / 'WebFrontend/dist/index.html'
-    index.write_bytes(index.read_bytes() + b'<!-- release-test -->')
-    probe = dict(base, revision=revision, index=sha(index.read_bytes()))
-    (tree / 'code-release.json').write_text(json.dumps(probe))
-    try:
-        point(folder, 'current', revision)
-        assert code.verify(probe) == previous_process
+    old_ui, old_backend = (sha(name)[:40] for name in (b'acceptance-ui', b'acceptance-backend'))
+
+    if step == 'prepare':
+        assert code.active() == base
+        folder.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=owner.private) as tmp:
+            source = Path(tmp) / 'source'
+            unpack(Path('/opt/automedia/release.tar.gz'), source)
+            (source/'deploy/automedia-runtime.compose.yml').rename(source/'compose.yaml')
+            dist = source/'WebFrontend/dist'
+            for revision in (old_backend, old_ui):
+                if revision == old_backend:
+                    (source/'app/acceptance_backend.py').write_text('MARKER = 1')
+                else:
+                    (source/'app/acceptance_backend.py').unlink()
+                    (dist/'index.html').write_text('<button>Open details</button><script type="module" src="/assets/fixture-nav.js"></script>')
+                    (dist/'assets/fixture-nav.js').write_text(
+                        "document.querySelector('button').onclick = async () => "
+                        "{ document.body.textContent = (await import('./fixture-details.js')).default }")
+                    (dist/'assets/fixture-details.js').write_text("export default 'Previous release details'")
+                version = base['version'].split('-')[0]
+                if '-beta.' in base['version']:
+                    version += '-beta.' + revision[:12]
+                package = Path(tmp) / revision
+                pack(source, package, revision, version)
+                record = json.loads((package/'code-release.json').read_bytes())
+                assert record['runtime'] == base['runtime']
+                assert (record['backend'] == base['backend']) == (revision == old_ui)
+                tree = (owner.private if revision == old_backend else folder) / revision
+                tree.mkdir()
+                extract(package/'app-code.zip', tree, record)
+        point(folder, 'current', old_ui)
         owner.docker.call('restart', '--time', '60', 'automedia')
-        assert code.verify(probe) == revision
-    finally:
+        assert code.verify(code.active(), restarted=True) == old_ui
+        return
+
+    # Freeze the real published candidate before exercising the ordinary cached one-click request.
+    target, layer = discover(owner.release_channel)
+    assert target == base
+    del os.environ['AUTOMEDIA_RELEASE_CATALOG']
+    channel = 'beta' if '-beta.' in base['version'] else 'stable'
+    owner.state.update(releaseChannel=channel, codeCandidate=[channel, target, layer])
+    owner.status.checkedAt = now()
+
+    def update():
+        identifier = request('automedia')
+        assert owner.consume() and str(owner.status.run.id) == identifier
+
+    if step == 'exercise':
+        with patch.object(code, 'complete', side_effect=SystemExit):
+            try:
+                update()
+            except SystemExit:
+                pass
+        assert owner.state['transaction']['verified']
+        point(folder, 'current', old_ui)
+        owner = Controller(ROOT, WORK, MEDIA)
+        try:
+            owner.recover_interrupted()
+        except RuntimeError as exc:
+            assert str(exc) == 'code_recovery_target_changed'
+        else:
+            raise AssertionError('wrong release accepted')
+        assert owner.state['transaction']['target'] == base['revision']
+        point(folder, 'current', base['revision'])
+        owner.recover_interrupted()
+        assert owner.status.run.phase == 'succeeded' and owner.consume()
+        code = owner.code
+        assert code.verify(base, restarted=False) == old_ui
+
+        # Install the backend fixture as the starting state for a failed upgrade.
+        # Preserve the open page's assets until the browser navigates after rollback.
+        (owner.private/old_backend).rename(folder/old_backend)
+        point(folder, 'previous', old_ui)
+        point(folder, 'current', old_backend)
+        owner.docker.call('restart', '--time', '60', 'automedia')
+        assert code.verify(code.active(), restarted=True) == old_backend
+        verify = code.verify
+
+        def fail_after_switch(record, *, restarted):
+            process = verify(record, restarted=restarted)
+            if record == base:
+                raise RuntimeError('acceptance_fault_after_restart')
+            return process
+
+        with patch.object(code, 'verify', side_effect=fail_after_switch):
+            update()
+        assert owner.status.run.phase == 'failed' and owner.status.available
+        assert code.active()['revision'] == old_backend and (folder/'previous').readlink().name == old_ui
+    elif step == 'finish':
+        update()
+        assert owner.status.run.phase == 'succeeded' and code.verify(base, restarted=True) == base['revision']
         point(folder, 'current', None)
+        point(folder, 'previous', None)
         owner.docker.call('restart', '--time', '60', 'automedia')
-        assert code.verify(base) == previous_process
-"""
+        code.verify(base, restarted=True)
+
+
+def verify_code_release(browser):
+    runner = [*COMPOSE, 'run', '--rm', '-T', '--no-deps', '--entrypoint', 'python', 'update-controller', '-c']
+    driver = 'from suite_integration import code_acceptance; code_acceptance'
+    # Keep one owner of the request journal while injecting failures.
     before = {name: inspect(name)['Id'] for name in NAMES}
-    docker('exec', 'automedia-update-controller', 'python', '-c', program)
+    compose('stop', 'update-controller')
+    try:
+        subprocess.run([*runner, driver + "('prepare')"], check=True)
+        script = """
+const { chromium } = require('playwright');
+const { execFileSync } = require('node:child_process');
+(async () => {
+    const [executablePath, command, ...args] = process.argv.slice(1);
+    const browser = await chromium.launch({ executablePath });
+    try {
+        const page = await browser.newPage();
+        await page.goto('http://127.0.0.1:11158/');
+        const details = page.getByRole('button', {name: 'Open details'});
+        await details.waitFor();
+        execFileSync(command, args, {stdio: 'inherit'});
+        await details.click();
+        await page.getByText('Previous release details', {exact: true}).waitFor();
+    } finally {
+        await browser.close();
+    }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        subprocess.run([browser[0], '-e', script, browser[1], *runner, driver + "('exercise')"],
+                       cwd=Path(__file__).resolve().parents[1]/'WebFrontend', check=True)
+        subprocess.run([*runner, driver + "('finish')"], check=True)
+    finally:
+        compose('start', 'update-controller')
     assert before == {name: inspect(name)['Id'] for name in NAMES}
-    return {'case': 'code-package-https-frontend-backend-and-rollback', 'containersPreserved': True}
+    return {'case': 'code-package-one-click-recovery-and-browser-rollback', 'containersPreserved': True}
 
 
 def repair_registration():
@@ -462,6 +566,7 @@ def main():
     mode.add_argument('--disposable-ci', action='store_true')
     mode.add_argument('--disposable-beta-vm', action='store_true')
     parser.add_argument('--catalog',type=Path,required=True);parser.add_argument('--registry-config',type=Path,required=True);parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--browser', nargs=2, required=True, metavar=('NODE', 'CHROMIUM'))
     args=parser.parse_args()
     if os.getuid() != 0:
         raise RuntimeError('disposable_runner_root_required')
@@ -484,7 +589,7 @@ def main():
         images=setup(catalog,args.registry_config,beta=args.disposable_beta_vm)
         print('synthetic inventory and initial services ready', flush=True)
         results=[run_case(images,'kill',disposable_vm=args.disposable_beta_vm),run_case(images,'daemon',disposable_vm=args.disposable_beta_vm),run_case(images)]
-        results.append(verify_code_release())
+        results.append(verify_code_release(args.browser))
         results.append(repair_registration())
         results.append(upgrade_after_digest_registration(images))
         args.output.write_text(json.dumps({'passed':True,'results':results},indent=2))

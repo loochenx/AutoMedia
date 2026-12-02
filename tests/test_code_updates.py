@@ -5,6 +5,7 @@ import json
 import shutil
 import tarfile
 from types import SimpleNamespace
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import httpx
@@ -34,7 +35,8 @@ def releases(prepared, monkeypatch, tmp_path):  # noqa: F811
         if backend:
             (source / "app/main.py").write_text(f"print({number})")
         directory = tmp_path / revision
-        pkg.pack(source, directory, revision, f"v1.0.{number}")
+        with patch.object(pkg.subprocess, "check_output", return_value=b"fixture-system-package\t1.0\n"):
+            pkg.pack(source, directory, revision, f"v1.0.{number}")
         record = json.loads((directory / "code-release.json").read_bytes())
         records[revision] = directory / "app-code.zip"
         return record
@@ -99,6 +101,7 @@ def test_ui_then_backend_then_failed_backend_and_restart_recovery(releases):
     owner.execute(request("update", ["automedia"]))
     assert owner.status.run.phase == "failed" and owner.status.available
     assert owner.code.active() == backend and ctx.state["process"] == backend
+    assert (owner.code.folder / "previous").readlink().name == ui["revision"]
     assert owner.state["transaction"] is None
 
     import code_update
@@ -108,6 +111,73 @@ def test_ui_then_backend_then_failed_backend_and_restart_recovery(releases):
     restarted = ctx.module.Controller(owner.root, owner.work, owner.media, docker=ctx.docker)
     restarted.recover_interrupted()
     assert restarted.code.active() == backend and restarted.state["transaction"] is None
+
+
+@pytest.mark.parametrize("restart_during_cleanup", [False, True])
+def test_resume_verifies_journal_target_before_cleanup(releases, restart_during_cleanup):
+    from code_update import point
+    ctx = releases
+    owner = ctx.owner
+    ui = ctx.build(2)
+    ctx.state["target"] = ui
+    with patch.object(owner.code, "complete", side_effect=SystemExit), pytest.raises(SystemExit):
+        owner.execute(request("update", ["automedia"]))
+    journal = owner.state["transaction"]
+    assert journal["verified"] and journal["target"] == ui["revision"]
+    point(owner.code.folder, "current", None)
+    restarted = ctx.module.Controller(owner.root, owner.work, owner.media, docker=ctx.docker)
+    with pytest.raises(RuntimeError, match="code_recovery_target_changed"):
+        restarted.recover_interrupted()
+    assert restarted.state["transaction"] == journal and restarted.status.run.phase != "succeeded"
+    point(owner.code.folder, "current", ui["revision"])
+    if restart_during_cleanup:
+        ctx.docker.call("restart", "automedia")
+    restarted.recover_interrupted()
+    assert restarted.status.run.phase == "succeeded" and restarted.state["transaction"] is None
+    assert ctx.state["process"] == (ui if restart_during_cleanup else ctx.base)
+
+
+def test_restarted_backend_requires_target_process_even_with_matching_digests(releases, monkeypatch):
+    import code_update
+    ctx = releases
+    backend = ctx.build(2, backend=True)
+    ctx.state["target"] = backend
+    original = ctx.docker.call
+
+    def wrong_process(command, *args, **kwargs):
+        result = original(command, *args, **kwargs)
+        if command == "exec" and ctx.owner.code.active() == backend:
+            return json.dumps([backend["backend"], backend["index"], ctx.base["revision"]]).encode()
+        return result
+
+    monkeypatch.setattr(ctx.docker, "call", wrong_process)
+    with patch.object(code_update, "time", monotonic=iter([0, 121, 122]).__next__):
+        ctx.owner.execute(request("update", ["automedia"]))
+    assert ctx.owner.status.run.phase == "failed" and ctx.owner.code.active() == ctx.base
+    assert ctx.owner.state["transaction"] is None
+
+
+def test_only_publish_tools_are_excluded_from_runtime(releases):
+    ctx = releases
+    tools = ctx.source / "tools"
+    tools.mkdir()
+    publish_scripts = [tools / name for name in ("publish_beta.sh", "publish_release_set.py",
+                                                  "registry_tag_exists.sh", "suite_integration.py")]
+    for path in publish_scripts:
+        path.write_text("publish-only change")
+    original = ctx.build(2)
+    for path in publish_scripts:
+        path.unlink()
+    assert ctx.build(2) == original
+    for name in ("tools/system_update_controller.py", "tools/start_application.py", "app/services/drivemby_size_relay.py",
+                 "app/migrations/new.py", "requirements.txt", "compose.yaml"):
+        path = ctx.source / name
+        path.parent.mkdir(exist_ok=True)
+        with path.open("a") as output:
+            output.write("runtime change")
+        changed = ctx.build(2)
+        assert changed["runtime"] != original["runtime"], name
+        original = changed
 
 
 def test_incompatible_runtime_and_channel_downgrade(releases, monkeypatch):

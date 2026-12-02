@@ -590,10 +590,7 @@ class Controller:
         transaction = self.state.get("transaction") or {}
         if transaction.get("kind") == "code" and transaction.get("verified"):
             with self.exclusive():
-                if not self.code.deployed() or transaction["base"] != self.code.base["revision"]:
-                    raise RuntimeError("code_recovery_base_changed")
-                self.code.verify(self.code.active())
-                self.code.complete(transaction)
+                self.code.resume_verified(transaction)
             return
         if (self.state.get('transaction') or {}).get('kind') == 'upstreams':
             from upstream_batch import run_upstreams
