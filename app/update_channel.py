@@ -3,10 +3,13 @@
 Keep this module independent of HTTP, credentials and application startup.
 """
 
+from contextlib import contextmanager
+import fcntl
 import os
 from pathlib import Path
 import stat
 import time
+from uuid import UUID
 
 
 def read_channel_file(parent: Path, name: str, limit: int) -> bytes:
@@ -35,3 +38,19 @@ def read_channel_file(parent: Path, name: str, limit: int) -> bytes:
 
 def draining() -> bool:
     return Path("/run/automedia-updates/status/draining").is_file()
+
+
+
+def cancel_path(requests: Path, run_id: UUID) -> Path:
+    return requests / f"cancel-{run_id}"
+
+
+@contextmanager
+def cutover_lock(requests: Path):
+    """Order acceptance of a cancellation against the start of cutover."""
+    fd = os.open(requests, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield fd
+    finally:
+        os.close(fd)

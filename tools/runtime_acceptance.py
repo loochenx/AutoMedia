@@ -1,6 +1,7 @@
 """Verify the published NAS runtime on isolated data with real child processes."""
 import argparse
 from contextlib import closing
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -100,11 +101,11 @@ def inside(mode):
                 time.sleep(.1)
 
     verify, save = supervisor.ProcessCode.verify, supervisor.Supervisor.save_transaction
-    def verify_candidate(code, record, *, restarted):
+    def verify_candidate(code, record, *, restarted, probe=None):
         journal = code.owner.state.get("transaction") or {}
         if journal.get("target") == record["revision"] and not journal.get("verified"):
             checkpoint("pending")
-        return verify(code, record, restarted=restarted)
+        return verify(code, record, restarted=restarted, probe=probe)
     def save_verified(owner, transaction):
         save(owner, transaction)
         if transaction and transaction.get("verified"):
@@ -156,8 +157,16 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
                              "--entrypoint", "cat", normal, str(RECORD)))
     channel = "beta" if "-beta." in base["version"] else "stable"
     retained = str(uuid4())
-    (store / "private/state.json").write_text(json.dumps(dict(releaseChannel=channel, handled=[retained],
-         transaction=None, status=dict(available=True, components=[]))))
+    old_request = str(uuid4())
+    old_base, old_target = (uuid4().hex + "0" * 8 for _ in range(2))
+    old_folder = status / "code" / old_base
+    old_folder.mkdir()
+    (old_folder / "current").symlink_to(old_target)
+    (store / "private/state.json").write_text(json.dumps(dict(
+        releaseChannel=channel, handled=[retained],
+        transaction=dict(kind="code", base=old_base, target=old_target, previous=None, restart=True, verified=True, official={}),
+        status=dict(available=True, components=[], run=dict(id=old_request, phase="validating", services=["automedia"],
+                                                             startedAt=datetime.now(timezone.utc).isoformat())))))
     (fixture / "target").write_text("base")
     volumes[3] += ":ro"
     args = ["--init", "--name", name, "--restart", "unless-stopped", "--read-only", "--tmpfs", "/tmp:mode=1777",
@@ -198,6 +207,9 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
     try:
         wait(lambda: terminal() and view()["components"][0]["canUpdate"])
         assert facts() == {"before-cutover"}
+        history = json.loads((status / "request-history.json").read_bytes())
+        assert any(entry["run"]["id"] == old_request and entry["run"]["phase"] == "succeeded" for entry in history)
+        assert os.readlink(old_folder / "current") == old_target
         with closing(sqlite3.connect(data / "automedia.sqlite")) as db, db:
             assert db.execute("SELECT 1 FROM schema_migration WHERE version='v115_episode_inventory_projection'").fetchone()
             assert db.execute("SELECT COUNT(*) FROM schema_migration WHERE version IN "
@@ -228,6 +240,23 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
             browser_process.stdin.write(b"verified\n")
             browser_process.stdin.close()
             assert browser_process.wait(timeout=65) == 0
+        (fixture / "target").write_text("backend")
+        submit("check")
+        with closing(sqlite3.connect(data / "automedia.sqlite")) as db, db:
+            db.execute("""INSERT INTO job_run(id,module,kind,title,source,dedupe_key,state,created_at,updated_at)
+                        VALUES('test-drain','system','acceptance','acceptance','test','test','queued',
+                               CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+        cancelled = begin("update")
+        wait(lambda: json.loads((status / "automatic-policy.json").read_bytes()).get("drain") == {"tasks": 0, "jobs": 1})
+        docker("exec", "-u", "1000:1001", name, "python", "-c",
+               "from app.services.system_updates import SystemUpdates;from pathlib import Path;from uuid import UUID;"
+               "SystemUpdates(Path('/run/automedia-updates')).cancel(UUID(" + repr(cancelled) + "))")
+        finish(cancelled, "failed")
+        wait(lambda: not (status / "draining").exists())
+        assert terminal()["message"] == "更新已取消" and child() == original
+        with closing(sqlite3.connect(data / "automedia.sqlite")) as db, db:
+            assert db.execute("SELECT state FROM job_run WHERE id='test-drain'").fetchone() == ("queued",)
+            db.execute("DELETE FROM job_run WHERE id='test-drain'")
         for target, expected in (("bad", "failed"), ("backend", "succeeded")):
             (fixture / "target").write_text(target)
             submit("check")
@@ -270,7 +299,7 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
             finally:
                 docker("rm", "-f", pause)
         assert facts() == {"before-cutover", "after-cutover"}
-        return {"webProcessPreserved": True, "badBackendRolledBack": True, "retrySucceeded": True,
+        return {"webProcessPreserved": True, "badBackendRolledBack": True, "retrySucceeded": True, "drainCancelled": True,
                 "dataPreserved": True, "registry": not offline, "daemonRestart": restart_daemon,
                 "browser": bool(browser), "hold": bool(hold), "journalRecovery": ["pending", "verified"]}
     finally:

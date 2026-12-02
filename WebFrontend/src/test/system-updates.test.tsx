@@ -477,3 +477,25 @@ it("自动确认期间的重连点击不会变成检查提交", async () => {
   expect(fetchMock.mock.calls.filter(([url, init]) => init?.method && !String(url).endsWith('/resolve'))).toHaveLength(1);
   expect(screen.getByRole('button', { name: '检查更新' })).toBeEnabled();
 });
+
+it("只在执行器仍接受取消时提交当前批次", async () => {
+  const run = { id: "10000000-0000-0000-0000-000000000001", phase: "waiting_idle", services: ["automedia"], startedAt: base.checkedAt };
+  const post = vi.fn();
+  let cancelled = false;
+  renderPage(async (input, init) => {
+    if (init?.method === "POST") {
+      post(String(input));
+      cancelled = true;
+      return Response.json({ requestId: run.id }, { status: 202 });
+    }
+    return Response.json({
+      ...base, canCancel: !cancelled, drain: cancelled ? null : { tasks: 1, jobs: 2 },
+      run: cancelled ? { ...run, phase: "failed", message: "更新已取消" } : run,
+    });
+  });
+  expect(await screen.findByText("待结束的任务 1 项，作业 2 项")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "取消本次更新" }));
+  expect(await screen.findByRole("heading", { name: "更新已取消" })).toBeInTheDocument();
+  expect(post).toHaveBeenCalledExactlyOnceWith(`/api/v1/system/updates/requests/${run.id}/cancel`);
+  expect(screen.queryByRole("button", { name: "取消本次更新" })).not.toBeInTheDocument();
+});

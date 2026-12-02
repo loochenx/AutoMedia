@@ -1985,6 +1985,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/updates/requests/{request_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel */
+        post: operations["cancel_api_v1_system_updates_requests__request_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/updates/requests/{request_id}/resolve": {
         parameters: {
             query?: never;
@@ -6322,6 +6339,8 @@ export interface components {
             automatic?: boolean;
             /** Available */
             available: boolean;
+            /** Cancancel */
+            canCancel?: boolean | null;
             /** Checkedat */
             checkedAt?: string | null;
             /** Components */
@@ -6331,6 +6350,7 @@ export interface components {
              * @default false
              */
             connected?: boolean;
+            drain?: components["schemas"]["UpdateDrain"] | null;
             /** Heartbeatat */
             heartbeatAt?: string | null;
             /**
@@ -7270,6 +7290,13 @@ export interface components {
              * @default false
              */
             updateAvailable?: boolean;
+        };
+        /** UpdateDrain */
+        UpdateDrain: {
+            /** Jobs */
+            jobs: number;
+            /** Tasks */
+            tasks: number;
         };
         /** UpdateFailure */
         UpdateFailure: {
@@ -11270,6 +11297,37 @@ export interface operations {
                 "application/json": components["schemas"]["UpdatePolicy"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateAccepted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_api_v1_system_updates_requests__request_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             202: {

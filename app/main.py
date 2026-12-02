@@ -518,8 +518,11 @@ def _component_status() -> dict:
 
 
 @app.get("/readyz")
-async def readiness():
+async def readiness(local: bool = False):
     components = _component_status()
+    playback = components["agentPlayback"]
+    if local and playback["enabled"]:
+        playback["ready"] = playback["listenerReady"] and playback["monitorReady"]
     ready = all(
         component["ready"] for component in components.values()
         if not component.get("optional")

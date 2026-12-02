@@ -33,6 +33,11 @@ MIGRATE = "from app.db import Database; Database.initialize()"
 class ReleaseBusy(RuntimeError):
     """A quiescence check failed before the next release phase could proceed."""
 
+    def __init__(self, message, *, tasks=0, jobs=0):
+        super().__init__(message)
+        self.tasks = tasks
+        self.jobs = jobs
+
 
 def write_json(path: Path, value: dict) -> None:
     temporary = path.with_suffix(".tmp")
@@ -268,7 +273,7 @@ class Release:
                                         "('running','queued','waiting_retry')").fetchall()
             jobs = sum(not safe_scheduled_job(dict(row)) for row in pending_jobs)
         if tasks or jobs:
-            raise ReleaseBusy("存在在途任务或排队作业，未开始切换")
+            raise ReleaseBusy("存在在途任务或排队作业，未开始切换", tasks=tasks, jobs=jobs)
 
     def use_image(self, image: str):
         self.run(["docker", "image", "tag", image, self.control["alias"]])

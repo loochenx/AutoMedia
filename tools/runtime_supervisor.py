@@ -19,11 +19,13 @@ import time
 # Isolated Python starts without the working directory. Import only baked code.
 sys.path[:0] = [str(Path(__file__).resolve().parent), "/app"]
 import code_registry
-from app.contracts.system_updates import ACTIVE_UPDATE_PHASES, UpdateComponent
-from code_update import BASE_RECORD, CodeUpdates, point, read_pointer, sync_dir
+from app.contracts.system_updates import ACTIVE_UPDATE_PHASES, UpdateComponent, UpdateDrain
+from app.update_channel import cancel_path, cutover_lock
+from code_update import BASE_RECORD, REVISION, CodeUpdates, point, read_pointer, sync_dir
 from nas_release import Release, ReleaseBusy, database_facts, migration_preserves_facts
 from release_catalog import catalog_source
 from update_owner import UpdateOwner, now
+from update_feedback import UpdateCancelled
 
 STORE = Path("/opt/automedia/private/store")
 LAUNCHER = "/opt/automedia/start.py"
@@ -116,9 +118,10 @@ class ProcessCode(CodeUpdates):
         return self.base is not None and not os.environ.get("AUTOMEDIA_CODE_DISABLED")
 
     def require_idle(self):
-        result = subprocess.run([sys.executable, "-I", __file__, "--idle"], **CHILD)
+        result = subprocess.run([sys.executable, "-I", __file__, "--idle"], stdout=subprocess.PIPE, **CHILD)
         if result.returncode == 75:
-            raise ReleaseBusy("application_busy")
+            counts = UpdateDrain.model_validate_json(result.stdout)
+            raise ReleaseBusy("application_busy", tasks=counts.tasks, jobs=counts.jobs)
         result.check_returncode()
 
     def start(self):
@@ -140,7 +143,10 @@ class ProcessCode(CodeUpdates):
         self.stop()
         self.start()
 
-    def probe(self):
+    def verify_recovery(self, record, *, restarted):
+        return self.verify(record, restarted=restarted, probe=lambda: self.probe(local=True))
+
+    def probe(self, *, local=False):
         if self.owner.child.poll() is not None:
             raise RuntimeError("application_exited")
         def read(path, limit):
@@ -152,7 +158,7 @@ class ProcessCode(CodeUpdates):
                     raise ValueError("application_not_ready")
                 return body
         try:
-            health = json.loads(read("/readyz", 65536))
+            health = json.loads(read("/readyz?local=true" if local else "/readyz", 65536))
             if not health.get("ready"):
                 raise ValueError("application_not_ready")
             return health.get("codeBackend"), hashlib.sha256(read("/", 4 << 20)).hexdigest(), health.get("codeProcess")
@@ -162,6 +168,7 @@ class ProcessCode(CodeUpdates):
 
 class Supervisor(UpdateOwner):
     nas_images = True
+    supports_cancel = True
     root = Path("/")
     exclusive = staticmethod(nullcontext)
 
@@ -176,28 +183,51 @@ class Supervisor(UpdateOwner):
         self.persist()
 
     def wait_idle(self):
+        self.drain_counts = None
         self.drain.touch()
         self.phase("waiting_idle", "等待当前任务和排队作业完成")
         deadline = time.monotonic() + 1800
+        requests = self.channel / "requests"
+        marker = cancel_path(requests, self.status.run.id)
         while True:
+            if marker.exists():
+                raise UpdateCancelled()
             try:
                 self.code.require_idle()
-                return
-            except ReleaseBusy:
+            except ReleaseBusy as busy:
+                with self.guard:
+                    counts = UpdateDrain(tasks=busy.tasks, jobs=busy.jobs)
+                    if counts != self.drain_counts:
+                        self.drain_counts = counts
+                        self.heartbeat()
                 if time.monotonic() >= deadline:
                     raise RuntimeError("idle_timeout") from None
                 time.sleep(2)
+                continue
+            with cutover_lock(requests):
+                if marker.exists():
+                    raise UpdateCancelled()
+                self.phase("updating", "切换应用代码")
+                return
 
-    def apply(self, selected):
+    def execute(self, request):
         try:
-            super().apply(selected)
+            super().execute(request)
         finally:
-            if not self.state.get("transaction"):
-                self.drain.unlink(missing_ok=True)
+            if request.operation == "update":
+                cancel_path(self.channel / "requests", request.id).unlink(missing_ok=True)
+                if not self.state.get("transaction"):
+                    self.drain.unlink(missing_ok=True)
 
     def refresh(self, *, pull):
         active = self.code.active()
-        self.code.discover(pull, deployed=self.code.deployed())
+        try:
+            self.code.discover(pull, deployed=self.code.deployed(), strict=True)
+        except RuntimeError:
+            self.state["registryRetryAt"] = (now() + timedelta(minutes=5)).isoformat()
+            raise
+        if pull:
+            self.state.pop("registryRetryAt", None)
         item = UpdateComponent(id="automedia", name="AutoMedia", source=catalog_source(self.release_channel),
                                currentVersion=active["version"], automatic=self.suite_automatic, method="nas")
         saved = self.state.get("codeCandidate")
@@ -243,32 +273,50 @@ class Supervisor(UpdateOwner):
             self.persist()
             return
         if journal:
-            if (journal.get("kind") != "code" or journal.get("base") != code.base["revision"]
+            previous_base = journal.get("base", "")
+            if (journal.get("kind") != "code" or not REVISION.fullmatch(previous_base)
                     or journal.get("official") or not self.status.run):
                 raise RuntimeError("finish_previous_release_before_handover")
+            folder = code.folder.parent / previous_base
             if journal.get("verified"):
-                if read_pointer(code.folder, "current") != journal["target"]:
+                if read_pointer(folder, "current") != journal["target"]:
                     raise RuntimeError("code_recovery_target_changed")
             else:
-                point(code.folder, "current", journal["previous"])
-                point(code.folder, "previous", journal.get("previousAssets"))
+                point(folder, "current", journal["previous"])
+                point(folder, "previous", journal.get("previousAssets"))
         # A previous project may have left discovery state for another image base.
         if self.state.get("runtimeBase") != code.base["revision"]:
             subprocess.run([sys.executable, "-I", __file__, "--migrate"], check=True, **CHILD)
             self.state.pop("codeCandidate", None)
+            self.state.pop("registryRetryAt", None)
             self.state["runtimeBase"] = code.base["revision"]
             self.status.checkedAt = None
         code.start()
-        code.verify(code.active(), restarted=True)
+        process = code.verify_recovery(code.active(), restarted=True)
         self.status.available, self.status.reason = True, None
         if journal and journal.get("verified"):
-            code.resume_verified(journal)
+            if journal["base"] == code.base["revision"]:
+                journal["process"] = process
+                code.complete(journal)
+            else:
+                self.state["transaction"] = None
+                self.finish(True, "上一版应用更新已验收，镜像交接完成")
         elif journal or (self.status.run and self.status.run.phase in ACTIVE_UPDATE_PHASES):
             self.record_failure(RuntimeError("update_interrupted"))
             self.state["transaction"] = None
             self.finish(False, "上一次更新已中断，已恢复并验证应用")
+        if self.status.run:
+            cancel_path(self.channel / "requests", self.status.run.id).unlink(missing_ok=True)
         self.drain.unlink(missing_ok=True)
         self.refresh(pull=False)
+
+    def should_check(self, current):
+        registry_retry = self.state.get("registryRetryAt")
+        if registry_retry:
+            return current >= datetime.fromisoformat(registry_retry)
+        checked = self.status.checkedAt
+        retry = datetime.fromisoformat(self.state.get("retryAt", "1970-01-01T00:00:00+00:00"))
+        return current >= retry and (checked is None or current - checked >= timedelta(days=1))
 
     def serve(self):
         try:
@@ -278,11 +326,8 @@ class Supervisor(UpdateOwner):
                     self.heartbeat()
             threading.Thread(target=beat, daemon=True).start()
             while self.child.poll() is None:
-                if self.status.available and not self._consume():
-                    checked = self.status.checkedAt
-                    retry = datetime.fromisoformat(self.state.get("retryAt", "1970-01-01T00:00:00+00:00"))
-                    if now() >= retry and (checked is None or now() - checked >= timedelta(days=1)):
-                        self.daily_check()
+                if self.status.available and not self._consume() and self.should_check(now()):
+                    self.daily_check()
                 time.sleep(1)
             raise RuntimeError("application_exited")
         finally:
@@ -296,7 +341,8 @@ def main():
         release.root = Path("/")
         try:
             release.require_idle()
-        except ReleaseBusy:
+        except ReleaseBusy as busy:
+            print(UpdateDrain(tasks=busy.tasks, jobs=busy.jobs).model_dump_json())
             sys.exit(75)
         return
     if sys.argv[1:] == ["--migrate"] and os.getuid() == 1000:

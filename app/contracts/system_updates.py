@@ -156,8 +156,15 @@ class UpdateRunDetails(UpdateModel):
     failure: UpdateFailure | None = None
 
 
+class UpdateDrain(UpdateModel):
+    tasks: int = Field(ge=0)
+    jobs: int = Field(ge=0)
+
+
 class SystemUpdateView(SystemUpdateStatus):
     """HTTP-only projection; the v1/v2 channel envelope stays unchanged."""
+    canCancel: bool | None = None
+    drain: UpdateDrain | None = None
     connected: bool = False
     heartbeatAt: AwareDatetime | None = None
     runDetails: UpdateRunDetails | None = None
@@ -170,6 +177,8 @@ class UpdatePolicyMetadata(UpdateModel):
     schemaVersion: Literal[1] = 1
     heartbeatAt: AwareDatetime
     suiteAutomatic: bool
+    canCancel: bool | None = None
+    drain: UpdateDrain | None = None
     releaseChannel: ReleaseChannel | None = None
 
 

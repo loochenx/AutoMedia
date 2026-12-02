@@ -124,5 +124,5 @@ class AgentPlaybackSupervisor:
         listener_ready = bool(self.server and self.server.started and self.task and not self.task.done())
         monitor_ready = bool(self.monitor and not self.monitor.done())
         return {"ready": listener_ready and monitor_ready and self.agent_ready,
-                "enabled": True, "listenerReady": listener_ready,
+                "enabled": True, "listenerReady": listener_ready, "monitorReady": monitor_ready,
                 "agentReady": self.agent_ready, "lastError": self.last_error}
