@@ -39,6 +39,8 @@ def inside(mode):
             assert not conn.execute("SELECT 1 FROM schema_migration WHERE version LIKE 'v115_%'").fetchone()
             conn.execute("INSERT INTO subscription(id,tmdb_id,kind,title,created_at) VALUES('sample',12000,'movie','Fixture','2026-01-01')")
             conn.execute("INSERT INTO player_subscription_id VALUES(27,'sample','2026','2026-01-01')")
+            conn.executemany("INSERT INTO schema_migration VALUES (?, '2025-01-01')",
+                             [("v12_telegram_source",), ("v13_telegram_resource",)])
             conn.execute("CREATE TABLE acceptance_fact(id TEXT PRIMARY KEY)")
             conn.execute("INSERT INTO acceptance_fact VALUES('before-cutover')")
         with ZipFile(package) as archive:
@@ -198,6 +200,8 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
         assert facts() == {"before-cutover"}
         with closing(sqlite3.connect(data / "automedia.sqlite")) as db, db:
             assert db.execute("SELECT 1 FROM schema_migration WHERE version='v115_episode_inventory_projection'").fetchone()
+            assert db.execute("SELECT COUNT(*) FROM schema_migration WHERE version IN "
+                              "('v12_telegram_source','v13_telegram_resource')").fetchone() == (2,)
             db.execute("INSERT INTO acceptance_fact VALUES('after-cutover')")
         docker("exec", "-u", "1000:1001", name, "python", "-c",
                "import os;assert not os.access('/opt/automedia/private/store/private/state.json',os.R_OK);"

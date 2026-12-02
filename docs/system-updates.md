@@ -1,6 +1,6 @@
 # 系统更新
 
-v4.0.42 起，飞牛管理 Docker 镜像。AutoMedia 管理页只更新与当前镜像兼容的应用代码。常驻服务为 AutoMedia、Drivemby Agent、大小中继和 PanSou。更新目录由主容器中的固定启动程序独占，四个服务均无需 Docker socket。
+四容器版由飞牛管理 Docker 镜像。已有生产安装使用 v4.0.43 或更新版本，兼容保留早期 Telegram 迁移记录的数据库。AutoMedia 管理页只更新与当前镜像兼容的应用代码。常驻服务为 AutoMedia、Drivemby Agent、大小中继和 PanSou。更新目录由主容器中的固定启动程序独占，四个服务均无需 Docker socket。
 
 | 改动 | 执行方式 | 业务影响 |
 | --- | --- | --- |

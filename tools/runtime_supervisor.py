@@ -28,6 +28,8 @@ from update_owner import UpdateOwner, now
 STORE = Path("/opt/automedia/private/store")
 LAUNCHER = "/opt/automedia/start.py"
 CHILD = dict(user=1000, group=1001, extra_groups=[], cwd="/app", start_new_session=True)
+LEGACY_TELEGRAM_RECORDS = {"v12_telegram_source", "v13_telegram_resource"}
+CURRENT_TELEGRAM_RECORDS = {"v12_resource_catalog", "v13_telegram_sources"}
 
 
 def migrate(data, revision):
@@ -58,6 +60,10 @@ def migrate(data, revision):
                 return
             applied = versions(live)
             aliases = {getattr(module, "LEGACY_VERSION", None) for _, _, module in discover()}
+            # Older production databases retain the original Telegram records alongside
+            # both current baseline records. Require the current schema markers as well.
+            if CURRENT_TELEGRAM_RECORDS <= applied:
+                aliases.update(LEGACY_TELEGRAM_RECORDS)
             if applied - expected - aliases:
                 raise RuntimeError("database_requires_newer_image")
             if expected <= applied:
