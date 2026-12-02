@@ -209,18 +209,20 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
               const b=await chromium.launch({executablePath:process.argv[1]});
               try {const p=await b.newPage();await p.goto(process.argv[2]);
                 await p.getByRole('button',{name:'load'}).waitFor();console.log('opened');
-                await p.waitForFunction(async()=>{const r=await fetch('/',{cache:'no-store'});return r.ok&&(await r.text()).includes('id="root"')},null,{polling:500,timeout:150000});
+                await new Promise(resolve=>process.stdin.once('data', resolve));
                 await p.getByRole('button',{name:'load'}).click();await p.getByText('retained').waitFor();
                 await p.reload();await p.locator('#root').waitFor({state:'attached'});
               } finally {await b.close()} })().catch(e=>{console.error(e);process.exit(1)})"""
             port = docker("port", name, "1158/tcp").decode().strip()
             browser_process = subprocess.Popen([*browser[:1], "-e", program, browser[1], "http://" + port],
-                            cwd=Path(__file__).resolve().parents[1] / "WebFrontend", stdout=subprocess.PIPE)
+                            cwd=Path(__file__).resolve().parents[1] / "WebFrontend", stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             if browser_process.stdout.readline().strip() != b"opened":
                 raise RuntimeError("previous_page_not_loaded")
         submit("update")
         assert child() == original
         if browser_process:
+            browser_process.stdin.write(b"verified\n")
+            browser_process.stdin.close()
             assert browser_process.wait(timeout=65) == 0
         for target, expected in (("bad", "failed"), ("backend", "succeeded")):
             (fixture / "target").write_text(target)

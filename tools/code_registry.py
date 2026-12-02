@@ -1,4 +1,5 @@
 """Fetch immutable code payloads over HTTPS using the NAS's existing GHCR reader."""
+from contextlib import contextmanager
 import io
 import json
 from pathlib import Path
@@ -20,9 +21,8 @@ CONFIG = Path("/registry/config.json")
 
 
 class Registry:
-    def __init__(self, client, config=None):
+    def __init__(self, client, auth):
         self.client = client
-        auth = json.loads((config or CONFIG).read_bytes())["auths"][HOST]["auth"]
         response = client.get(f"https://{HOST}/token", params={"service": HOST, "scope": f"repository:{PACKAGE}:pull"},
                               headers={"Authorization": "Basic " + auth})
         response.raise_for_status()
@@ -89,15 +89,22 @@ class Registry:
         return record, payload
 
 
+@contextmanager
+def open_registry(timeout):
+    config = json.loads(CONFIG.read_bytes())
+    proxy = config.get("proxies", {}).get("default", {}).get("httpsProxy")
+    with httpx.Client(timeout=timeout, proxy=proxy) as client:
+        yield Registry(client, config["auths"][HOST]["auth"])
+
+
 def discover(channel):
-    with httpx.Client(timeout=30) as client:
-        return Registry(client).candidate(channel)
+    with open_registry(30) as registry:
+        return registry.candidate(channel)
 
 
 def installed_catalog(base):
     prefix = "release-beta-" if "-beta." in base["version"] else "release-"
-    with httpx.Client(timeout=30) as client:
-        registry = Registry(client)
+    with open_registry(30) as registry:
         revision, (release_set, _, metadata) = registry.catalog_layers(prefix + base["revision"])
         catalog = Catalog.parse(registry.file(release_set, "release-set.json", 65536))
         if (catalog.revision != revision or revision != base["revision"]
@@ -107,5 +114,5 @@ def installed_catalog(base):
 
 
 def download(descriptor, path):
-    with httpx.Client(timeout=60) as client:
-        path.write_bytes(Registry(client).file(descriptor, "app-code.zip", LIMIT))
+    with open_registry(60) as registry:
+        path.write_bytes(registry.file(descriptor, "app-code.zip", LIMIT))

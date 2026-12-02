@@ -23,7 +23,7 @@ docker compose run --rm -T --no-deps --entrypoint python update-controller -c \
   'import os; from pathlib import Path; from nas_release import Release; r=object.__new__(Release); r.root=Path(os.environ["AUTOMEDIA_INSTALL_ROOT"]); r.require_idle()'
 ```
 
-首次安装时创建原部署约定的业务目录、外部卷及更新目录下的 `private`、`registry`、`channel/status`、`channel/requests`。业务进程以 UID 1000、GID 1001 读写数据、媒体与请求目录，并读取状态目录。私有目录限制为 0700，仓库读取配置保存为 `registry/config.json`，权限 0600。飞牛拉取私有镜像需要在飞牛中另外配置镜像仓库登录。
+首次安装时创建原部署约定的业务目录、外部卷及更新目录下的 `private`、`registry`、`channel/status`、`channel/requests`。业务进程以 UID 1000、GID 1001 读写数据、媒体与请求目录，并读取状态目录。私有目录限制为 0700，仓库读取配置保存为 `registry/config.json`，权限 0600。飞牛拉取私有镜像需要在飞牛中另外配置镜像仓库登录。需要代理访问 GHCR 时，可在该私有 JSON 的 `proxies.default.httpsProxy` 中设置 NAS 已验证的代理地址，只有发布目录与代码包下载使用它。
 
 ## 更新与恢复
 
