@@ -8,7 +8,7 @@ import tarfile
 import httpx
 
 from code_package import LIMIT, sha, validate
-from release_catalog import REPOSITORY, catalog_source
+from release_catalog import Catalog, REPOSITORY, catalog_source
 
 HOST, PACKAGE = REPOSITORY.split("/", 1)
 API = f"https://{HOST}/v2/{PACKAGE}"
@@ -63,8 +63,7 @@ class Registry:
                     return archive.extractfile(member).read()
         raise ValueError("catalog_code_file_missing")
 
-    def candidate(self, channel):
-        tag = catalog_source(channel).split(":")[-1]
+    def catalog_layers(self, tag):
         manifest = json.loads(self.get("manifests/" + tag, limit=262144))
         if "manifests" in manifest:
             (platform,) = [m for m in manifest["manifests"] if m.get("platform", {}).get("os") == "linux"
@@ -77,9 +76,12 @@ class Registry:
         labels = config["config"]["Labels"]
         if labels["io.automedia.role"] != "catalog" or len(manifest["layers"]) != 3:
             raise ValueError("catalog_without_code")
-        _, payload, metadata = manifest["layers"]
+        return labels["org.opencontainers.image.revision"], manifest["layers"]
+
+    def candidate(self, channel):
+        revision, (_, payload, metadata) = self.catalog_layers(catalog_source(channel).split(":")[-1])
         record = validate(json.loads(self.file(metadata, "code-release.json", 4096)))
-        if labels["org.opencontainers.image.revision"] != record["revision"]:
+        if revision != record["revision"]:
             raise ValueError("code_catalog_revision")
         return record, payload
 
@@ -87,6 +89,18 @@ class Registry:
 def discover(channel):
     with httpx.Client(timeout=30) as client:
         return Registry(client).candidate(channel)
+
+
+def installed_catalog(base):
+    prefix = "release-beta-" if "-beta." in base["version"] else "release-"
+    with httpx.Client(timeout=30) as client:
+        registry = Registry(client)
+        revision, (release_set, _, metadata) = registry.catalog_layers(prefix + base["revision"])
+        catalog = Catalog.parse(registry.file(release_set, "release-set.json", 65536))
+        if (catalog.revision != revision or revision != base["revision"]
+                or validate(json.loads(registry.file(metadata, "code-release.json", 4096))) != base):
+            raise ValueError("nas_image_catalog_mismatch")
+        return catalog
 
 
 def download(descriptor, path):

@@ -87,18 +87,35 @@ class CodeUpdates:
     def deployed(self):
         if not self.base:
             return False
-        receipt = self.owner.private / "installed-release.json"
-        try:
-            installed = json.loads(receipt.read_bytes())
-            revision = Catalog.parse(json.dumps(installed["catalog"]).encode()).revision
-        except (OSError, ValueError, KeyError, TypeError):
-            return False
-        if revision != self.base["revision"]:
-            return False
+        images = {}
+        if self.owner.nas_images:
+            cached = self.owner.state.get("nasBaseCatalog")
+            try:
+                if cached and cached.get("revision") == self.base["revision"]:
+                    catalog = Catalog.parse(json.dumps(cached).encode())
+                else:
+                    catalog = code_registry.installed_catalog(self.base)
+                    self.owner.state["nasBaseCatalog"] = catalog.payload()
+                for role in ROLE_SERVICE:
+                    image = self.owner.docker.image(catalog.images[role])
+                    catalog.validate_image(role, image)
+                    images[role] = image["Id"]
+            except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError,
+                    EOFError, tarfile.TarError):
+                return False
+        else:
+            try:
+                installed = json.loads((self.owner.private / "installed-release.json").read_bytes())
+                revision = Catalog.parse(json.dumps(installed["catalog"]).encode()).revision
+                if revision != self.base["revision"]:
+                    return False
+                images = installed["images"]
+            except (OSError, ValueError, KeyError, TypeError):
+                return False
         for role, service in ROLE_SERVICE.items():
             name = "automedia" if role == "normal" else "automedia-" + service
             container = self.owner.docker.inspect(name)
-            if container["Image"] != installed.get("images", {}).get(role):
+            if container["Image"] != images.get(role):
                 return False
             if role == "normal":
                 if container["Config"].get("Cmd") != ["python", "/opt/automedia/start.py"]:

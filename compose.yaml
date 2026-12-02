@@ -3,7 +3,7 @@ services:
   automedia:
     <<: &bridge {network_mode: bridge, restart: unless-stopped}
     image: "${AUTOMEDIA_IMAGE:-automedia}"
-    pull_policy: never
+    pull_policy: ${AUTOMEDIA_IMAGE_PULL_POLICY:-never}
     container_name: automedia
     ports:
       - "1158:1158"
@@ -49,7 +49,7 @@ services:
 
   drivemby-size-relay:
     image: "${DRIVEMBY_SIZE_RELAY_IMAGE:?Set the verified local relay image}"
-    pull_policy: never
+    pull_policy: ${AUTOMEDIA_IMAGE_PULL_POLICY:-never}
     container_name: automedia-drivemby-size-relay
     network_mode: service:drivemby-agent
     depends_on:
@@ -97,9 +97,10 @@ services:
   update-controller:
     <<: *bridge
     image: "${AUTOMEDIA_UPDATER_IMAGE:-automedia-updater:current}"
-    pull_policy: never
+    pull_policy: ${AUTOMEDIA_IMAGE_PULL_POLICY:-never}
     container_name: automedia-update-controller
     environment:
+      AUTOMEDIA_IMAGE_OWNER: ${AUTOMEDIA_IMAGE_OWNER:-controller}
       AUTOMEDIA_INSTALL_ROOT: &install-root "${AUTOMEDIA_INSTALL_ROOT:-/vol1/1000/Docker/automedia}"
       AUTOMEDIA_UPDATE_ROOT: &update-root "${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}"
       AUTOMEDIA_MEDIA_ROOT: "${AUTOMEDIA_MEDIA_ROOT:-/vol1/1000/Media}"
