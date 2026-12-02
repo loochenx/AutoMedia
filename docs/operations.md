@@ -57,7 +57,7 @@ STRM/NFO 维护使用持久化修改意图。资产页的“本地修改待核�
 
 ## 统一运行项目
 
-`automedia` Compose 项目包含四个业务服务及一个专用更新控制器，沿用 Docker 默认 `bridge`。仓库根目录的 `compose.yaml` 是唯一源码模板，镜像和私有路径输入见 `deploy/runtime.env.example`。发布包将模板存为 `deploy/automedia-runtime.compose.yml`，供旧版升级程序读取。NAS 使用安装目录中的 `docker-compose.yml`。
+`automedia` Compose 项目包含四个业务服务，沿用 Docker 默认 `bridge`。仓库根目录的 `compose.yaml` 是唯一源码模板，镜像和私有路径输入见 `deploy/runtime.env.example`。镜像中的模板位于 `/opt/automedia/compose.yaml`。NAS 使用安装目录中的 `docker-compose.yml`。
 
 AutoMedia 的 GitHub 仓库为 `loochenx/AutoMedia`，私有镜像仓库为 `ghcr.io/loochenx/automedia`。NAS 部署使用 `automedia` Compose 项目名与 `AUTOMEDIA_*` 环境变量。已有安装切换前须核对挂载路径、数据库和外部卷，详见[首次部署统一命名的套件](system-updates.md#首次部署统一命名的套件)。
 
@@ -67,7 +67,6 @@ AutoMedia 的 GitHub 仓库为 `loochenx/AutoMedia`，私有镜像仓库为 `ghc
 | Drivemby Agent | 容器 `8097`，仅发布桥侧 `172.17.0.1:18097` | 原 Agent 外部卷；媒体只读 |
 | 大小中继 | 与 Agent 共享网络空间，`127.0.0.1:8099` | 媒体、证据、身份和签名密钥只读；ACK 目录可写 |
 | PanSou | NAS `805` → 容器 `80` | 原 `pansou_pansou-data` 外部卷，保留原搜索与代理环境 |
-| 更新控制器 | 不开放网络端口 | 独占 Docker socket，使用项目外更新目录；主服务仅通过有限文件协议通信 |
 
 播放 `/f` 先由真实 Agent 校验文件令牌，AutoMedia 仅接受已登记来源的签名 STRM 跳转，再复用原签名校验和 115 解析。有 User-Agent 时通常直接返回最终视频地址；无 User-Agent 保留兼容中转。图片、字幕和必要的 Agent 管理路由继续转交 Agent，管理登录仍由 Agent 验证，AutoMedia 管理 API 不从此入口开放。
 
@@ -81,11 +80,11 @@ AutoMedia 使用 `AUTOMEDIA_AGENT_PUBLIC_HOST`、`AUTOMEDIA_AGENT_LAN_AUTHORITY`
 
 ## 升级与自恢复
 
-管理 → 系统更新提供版本检查、一键升级和独立的自动更新设置。PanSou 使用官方 latest，保留原有自动更新开关。AutoMedia、大小中继、控制器通过同提交的发布套件升级；其自动更新默认关闭，开启后按每日计划整套更新，保留兼容暂停镜像和独立实例交接。更新控制器的首次安装、权限和恢复流程见[系统更新](system-updates.md)。
+管理 → 系统更新提供应用代码检查、安装及正式版自动更新设置。飞牛负责镜像升级。切换与恢复见[系统更新](system-updates.md)。
 
 Agent 使用自身页面的手动更新和自动更新开关，AutoMedia 不再接管其日常镜像更新，也不改写原有开关值。PanSou 继续由控制器每天检查并按策略更新；自建服务使用同提交套件，更新时冻结摘要且不改变 Compose。既有 Agent 镜像更新事务保留恢复能力；首次从旧执行器接管的步骤见[系统更新](system-updates.md)。独立主服务发布工具的权限和恢复边界见[发布与恢复](nas-release-recovery.md)。
 
-使用未展平的 Compose 模板时，主机和更新控制器都要能按同一路径读取 PanSou 环境文件。模板使用安装目录中的 `.env.pansou`。如果现有 `PANSOU_ENV_FILE` 指向挂载范围外，请将该文件复制到安装目录，保留原内容和受限权限，并在部署的 `.env` 中更新路径。控制器用户需要读取权限。已把 PanSou 环境写入私有 Compose 的部署可以继续使用该配置。
+部署时沿用 PanSou 的私有环境文件和原外部卷。
 
 PanSou 保留镜像内置后端监控，当前间隔 30 秒、超时 10 秒、连续失败 3 次后重启后端。隔离验收中，杀死后端约 28 秒恢复，SIGSTOP 卡死约 121 秒恢复。该监控覆盖后端，不能代替整个容器或 Nginx 的故障处理；Docker `unhealthy` 本身不会触发 `restart: unless-stopped`。运行中不再依赖独立 Autoheal 服务。
 

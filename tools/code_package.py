@@ -19,7 +19,7 @@ BASE_FILES = {
     "app/services/filesystem_catalog/__init__.py", "app/services/filesystem_catalog/reader.py",
 }
 PUBLISH_ONLY = {"tools/publish_beta.sh", "tools/publish_release_set.py",
-                "tools/registry_tag_exists.sh", "tools/suite_integration.py"}
+                "tools/registry_tag_exists.sh", "tools/runtime_acceptance.py"}
 
 
 def sha(data):

@@ -188,13 +188,30 @@ class CodeUpdates:
                 tree.rename(dest)
                 sync_dir(self.folder)
 
+    def probe(self):
+        result = self.owner.docker.call("exec", "automedia", "python", "-c", PROBE,
+                                      timeout=12, capture=True, max_bytes=2048)
+        return json.loads(result)
+
+    def stop(self):
+        self.owner.docker.call("stop", "--time", "60", "automedia")
+
+    def start(self):
+        self.owner.docker.call("start", "automedia")
+
+    def require_idle(self):
+        release = object.__new__(Release)
+        release.root = self.owner.root
+        release.require_idle()
+
+    def restart(self):
+        self.owner.docker.call("restart", "--time", "60", "automedia")
+
     def verify(self, record, *, restarted):
         deadline = time.monotonic() + 120
         while True:
             try:
-                result = self.owner.docker.call("exec", "automedia", "python", "-c", PROBE,
-                                                timeout=12, capture=True, max_bytes=2048)
-                backend, index, process = json.loads(result)
+                backend, index, process = self.probe()
                 if (backend == record["backend"] and index == record["index"]
                         and isinstance(process, str) and REVISION.fullmatch(process)
                         and (not restarted or process == record["revision"])):
@@ -213,7 +230,7 @@ class CodeUpdates:
         # Journals from v4.0.40 only recorded the old current pointer.
         point(self.folder, "previous", transaction.get("previousAssets"))
         if transaction["restart"]:
-            self.owner.docker.call("restart", "--time", "60", "automedia")
+            self.restart()
         self.verify(self.active(), restarted=transaction["restart"])
         self.owner.save_transaction(None)
 
@@ -244,7 +261,6 @@ class CodeUpdates:
 
     def install(self, selected):
         from app.contracts.system_updates import UpdateStep
-        from upstream_batch import begin_upstreams
         owner = self.owner
         before, target = self.active(), self.target
         owner.status.run.targetVersion = target["version"]
@@ -264,14 +280,12 @@ class CodeUpdates:
             try:
                 owner.phase("updating", "切换应用代码" if restart else "切换网页资源")
                 if restart:
-                    owner.docker.call("stop", "--time", "60", "automedia")
-                    idle = object.__new__(Release)
-                    idle.root = owner.root
-                    idle.require_idle()
+                    self.stop()
+                    self.require_idle()
                 point(self.folder, "previous", transaction["previous"])
                 point(self.folder, "current", target["revision"])
                 if restart:
-                    owner.docker.call("start", "automedia")
+                    self.start()
                 owner.phase("validating", "检查网页和主服务就绪状态")
                 process = self.verify(target, restarted=restart)
             except Exception as error:
@@ -283,6 +297,7 @@ class CodeUpdates:
             owner.save_transaction(transaction)
             self.complete(transaction)
         elif official:
+            from upstream_batch import begin_upstreams
             owner.status.run.steps[0].state = "skipped"
             begin_upstreams(owner, official, preserve_steps=True)
         else:

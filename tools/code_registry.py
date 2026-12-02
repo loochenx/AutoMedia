@@ -16,10 +16,13 @@ ACCEPT = ", ".join(("application/vnd.oci.image.index.v1+json", "application/vnd.
                     "application/vnd.docker.distribution.manifest.list.v2+json", "application/vnd.docker.distribution.manifest.v2+json"))
 
 
+CONFIG = Path("/registry/config.json")
+
+
 class Registry:
-    def __init__(self, client, config=Path("/registry/config.json")):
+    def __init__(self, client, config=None):
         self.client = client
-        auth = json.loads(config.read_bytes())["auths"][HOST]["auth"]
+        auth = json.loads((config or CONFIG).read_bytes())["auths"][HOST]["auth"]
         response = client.get(f"https://{HOST}/token", params={"service": HOST, "scope": f"repository:{PACKAGE}:pull"},
                               headers={"Authorization": "Basic " + auth})
         response.raise_for_status()

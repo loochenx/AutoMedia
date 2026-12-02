@@ -35,14 +35,14 @@ class Catalog:
             raise ValueError('catalog_oversize')
         value = json.loads(raw)
         if (not isinstance(value, dict) or set(value) != {'schema', 'revision', 'protocol', 'images'}
-                or type(value['schema']) is not int or value['schema'] != 1 or value['protocol'] != 2
+                or type(value['schema']) is not int or value['schema'] != 1 or type(value['protocol']) is not int or value['protocol'] not in (2, 3)
                 or not isinstance(value['revision'], str) or not re.fullmatch(r'[a-f0-9]{40}', value['revision'])
-                or not isinstance(value['images'], dict) or set(value['images']) != set(ROLES)):
+                or not isinstance(value['images'], dict) or set(value['images']) != (set(ROLES) if value['protocol'] == 2 else {'normal', 'hold', 'relay'})):
             raise ValueError('catalog_contract_invalid')
         for reference in value['images'].values():
             if not isinstance(reference, str) or not re.fullmatch(re.escape(REPOSITORY) + r'@sha256:[a-f0-9]{64}', reference):
                 raise ValueError('catalog_image_not_allowed')
-        return cls(value['revision'], value['images'])
+        return cls(value['revision'], value['images'], value['protocol'])
 
     def payload(self) -> dict:
         return {'schema': 1, 'revision': self.revision, 'protocol': self.protocol, 'images': self.images}

@@ -11,6 +11,7 @@ from typing import Protocol
 
 from croniter import croniter
 
+from app.update_channel import draining
 from app.pipeline_store import iso, parse_iso, utcnow
 from app.services.telegram_source import INCREMENTAL_SYNC_INTERVAL
 
@@ -73,6 +74,8 @@ class RuntimeScheduler:
         self.task = None
 
     def tick(self, now: datetime | None = None) -> None:
+        if draining():
+            return
         current = now or utcnow()
         for name in (
             "asset_catalog",

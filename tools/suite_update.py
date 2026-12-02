@@ -29,10 +29,6 @@ CONTROLLER = 'automedia-update-controller'
 NAMES = {'automedia': 'automedia', 'drivemby-size-relay': RELAY_NAME, 'update-controller': CONTROLLER}
 
 
-class Delegated(BaseException):
-    """The daemon must yield ownership, not mark the accepted request complete."""
-
-
 def validate_plan(plan: dict, batch: Path):
     if (plan.get('schema') != 2 or str(UUID(plan['id'])) != batch.name
             or not re.fullmatch(r'[a-f0-9]{32}', plan.get('token', ''))

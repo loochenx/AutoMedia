@@ -31,3 +31,7 @@ def read_channel_file(parent: Path, name: str, limit: int) -> bytes:
             os.close(fd)
     finally:
         os.close(directory)
+
+
+def draining() -> bool:
+    return Path("/run/automedia-updates/status/draining").is_file()

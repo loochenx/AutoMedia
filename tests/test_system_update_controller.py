@@ -588,9 +588,10 @@ def test_progress_survives_owner_restart_and_heartbeat_does_not_fake_progress(pr
     details = SystemUpdates(owner.channel).status().runDetails
     initial = details.stageStartedAt
     progress_time = details.updatedAt
-    monkeypatch.setattr(module, 'now', lambda: progress_time + timedelta(seconds=20))
+    future = progress_time + timedelta(seconds=20)
+    monkeypatch.setattr('update_owner.now', lambda: future)
     owner.heartbeat()
-    current = SystemUpdates(owner.channel).status(now=module.now())
+    current = SystemUpdates(owner.channel).status(now=future)
     assert current.connected
     assert current.heartbeatAt > current.runDetails.updatedAt
     assert current.runDetails.stageStartedAt == initial
@@ -600,7 +601,7 @@ def test_progress_survives_owner_restart_and_heartbeat_does_not_fake_progress(pr
     raw = json.loads((owner.channel / 'status/current.json').read_bytes())
     assert set(raw) == {'protocol', 'heartbeatAt', 'status'}
     assert 'runDetails' not in raw['status'] and 'connected' not in raw['status']
-    assert SystemUpdates(owner.channel).status(now=module.now()).runDetails.stage == 'hold_probe'
+    assert SystemUpdates(owner.channel).status(now=future).runDetails.stage == 'hold_probe'
 
 
 def test_public_failure_keeps_original_stage_through_recovery_without_exception_text(prepared):

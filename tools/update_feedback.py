@@ -62,3 +62,7 @@ def failure_for(error: BaseException, run: UpdateRun, stage: UpdateStage | None)
     code = failure_code(error, run.phase)
     service = next((step.service for step in run.steps if step.state == "running"), None)
     return UpdateFailure(code=code, message=MESSAGES[code], phase=run.phase, stage=stage, service=service)
+
+
+class Delegated(BaseException):
+    """The daemon must yield ownership, not mark the accepted request complete."""

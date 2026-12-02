@@ -162,7 +162,7 @@ def test_only_publish_tools_are_excluded_from_runtime(releases):
     tools = ctx.source / "tools"
     tools.mkdir()
     publish_scripts = [tools / name for name in ("publish_beta.sh", "publish_release_set.py",
-                                                  "registry_tag_exists.sh", "suite_integration.py")]
+                                                  "registry_tag_exists.sh", "runtime_acceptance.py")]
     for path in publish_scripts:
         path.write_text("publish-only change")
     original = ctx.build(2)

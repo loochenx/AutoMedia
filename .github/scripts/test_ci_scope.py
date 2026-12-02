@@ -14,11 +14,11 @@ class ScopeTests(unittest.TestCase):
 
     def test_derived_images_follow_runtime_inputs(self):
         for path in ("tools/suite_update.py", "deploy/update-controller.Dockerfile"):
-            self.assertEqual(ci_scope.derived_images([path]), "updater")
+            self.assertEqual(ci_scope.derived_images([path]), "")
         self.assertEqual(ci_scope.derived_images(["deploy/relay-network-init.sh"]), "relay")
-        self.assertEqual(ci_scope.derived_images(["tools/suite_update.py", "deploy/drivemby-size-relay.Dockerfile"]), "relay updater")
+        self.assertEqual(ci_scope.derived_images(["tools/suite_update.py", "deploy/drivemby-size-relay.Dockerfile"]), "relay")
         for path in ("Dockerfile", ".dockerignore", "requirements.txt", "app/version.py", ".github/workflows/ci.yml"):
-            self.assertEqual(ci_scope.derived_images([path]), "relay updater")
+            self.assertEqual(ci_scope.derived_images([path]), "relay")
         self.assertEqual(ci_scope.derived_images(["docs/architecture.md", "WebFrontend/src/App.tsx"]), "")
 
     def test_cross_stack_and_unknown_inputs(self):
