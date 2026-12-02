@@ -1,10 +1,18 @@
 name: automedia
 services:
   automedia:
-    <<: &bridge {network_mode: bridge, restart: unless-stopped}
-    image: "${AUTOMEDIA_IMAGE:-automedia}"
-    pull_policy: ${AUTOMEDIA_IMAGE_PULL_POLICY:-never}
+    <<: &bridge {network_mode: bridge, restart: unless-stopped, pull_policy: missing}
+    image: "${AUTOMEDIA_IMAGE:?Set the verified AutoMedia image}"
     container_name: automedia
+    command: [python, -I, /opt/automedia/supervisor.py]
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, KILL, DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+    init: true
+    stop_grace_period: 75s
+    tmpfs: ["/tmp:mode=1777"]
     ports:
       - "1158:1158"
       - "11580:11580"
@@ -19,6 +27,8 @@ services:
          target: /run/automedia-updates/status, read_only: true}
       - {<<: *bind, source: "${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}/channel/requests",
          target: /run/automedia-updates/requests}
+      - {<<: *bind, source: "${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}", target: /opt/automedia/private/store}
+      - {<<: *bind, source: "${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}/registry", target: /opt/automedia/private/store/registry, read_only: true}
     environment:
       TZ: Asia/Shanghai
       AUTOMEDIA_BRIDGE_IP: "${AUTOMEDIA_BRIDGE_IP:-172.17.0.1}"
@@ -34,7 +44,6 @@ services:
   drivemby-agent:
     <<: *bridge
     image: registry.cn-hangzhou.aliyuncs.com/inch-studio/drivemby-agent:latest
-    pull_policy: always
     container_name: automedia-drivemby-agent
     user: "0:0"
     cap_drop: [ALL]
@@ -49,7 +58,7 @@ services:
 
   drivemby-size-relay:
     image: "${DRIVEMBY_SIZE_RELAY_IMAGE:?Set the verified local relay image}"
-    pull_policy: ${AUTOMEDIA_IMAGE_PULL_POLICY:-never}
+    pull_policy: missing
     container_name: automedia-drivemby-size-relay
     network_mode: service:drivemby-agent
     depends_on:
@@ -58,7 +67,6 @@ services:
     read_only: true
     user: "0:0"
     cap_drop: [ALL]
-    # The entrypoint drops NET_ADMIN and SETPCAP after network setup.
     cap_add: [NET_ADMIN, SETPCAP, DAC_OVERRIDE]
     security_opt: [no-new-privileges:true]
     environment:
@@ -87,37 +95,12 @@ services:
   pansou:
     <<: *bridge
     image: ghcr.io/fish2018/pansou-web:latest
-    pull_policy: always
     container_name: pansou-app
     ports: ["805:80"]
     volumes: [pansou_data:/app/data]
     env_file:
       - {path: "${PANSOU_ENV_FILE:?Set the frozen existing PanSou environment file}", format: raw}
 
-  update-controller:
-    <<: *bridge
-    image: "${AUTOMEDIA_UPDATER_IMAGE:-automedia-updater:current}"
-    pull_policy: ${AUTOMEDIA_IMAGE_PULL_POLICY:-never}
-    container_name: automedia-update-controller
-    environment:
-      AUTOMEDIA_IMAGE_OWNER: ${AUTOMEDIA_IMAGE_OWNER:-controller}
-      AUTOMEDIA_INSTALL_ROOT: &install-root "${AUTOMEDIA_INSTALL_ROOT:-/vol1/1000/Docker/automedia}"
-      AUTOMEDIA_UPDATE_ROOT: &update-root "${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}"
-      AUTOMEDIA_MEDIA_ROOT: "${AUTOMEDIA_MEDIA_ROOT:-/vol1/1000/Media}"
-    user: "1000:1001"
-    group_add: ["${AUTOMEDIA_DOCKER_GID:-994}"]
-    read_only: true
-    mem_limit: 256m
-    cpus: 1.0
-    pids_limit: 128
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    tmpfs: ["/tmp:size=32m,mode=1777", "/data:size=1m,mode=0700"]
-    volumes:
-      - {<<: *bind, source: /var/run/docker.sock, target: /var/run/docker.sock}
-      - {<<: *bind, source: *install-root, target: *install-root}
-      - {<<: *bind, source: *update-root, target: *update-root}
-      - {<<: *bind, source: "${AUTOMEDIA_UPDATE_ROOT:-/vol1/1000/Docker/automedia-updates}/registry", target: /registry, read_only: true}
 
 volumes:
   drivemby_agent_data: {external: true, name: "${DRIVEMBY_AGENT_DATA_VOLUME:-mediaauto-drivemby-test_drivemby_agent_data}"}

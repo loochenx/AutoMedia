@@ -56,8 +56,8 @@ if wants backend; then
         tools/release_bundle.py tools/system_update_controller.py tools/nas_update_install.py \
         tools/agent_group.py tools/nas_official_agent.py tools/compose_file.py tools/nas_compose_repair.py \
         tools/release_catalog.py tools/suite_update.py tools/suite_probe.py tools/updater_health.py tools/official_versions.py tools/update_feedback.py \
-        tools/publish_release_set.py tools/bootstrap_suite_updates.py tools/suite_integration.py tools/upstream_batch.py \
-        tools/code_package.py tools/code_registry.py tools/code_update.py tools/start_application.py \
+        tools/publish_release_set.py tools/bootstrap_suite_updates.py tools/upstream_batch.py \
+        tools/code_package.py tools/code_registry.py tools/code_update.py tools/start_application.py tools/runtime_supervisor.py tools/runtime_acceptance.py tools/update_owner.py \
         tools/image_deployment.py tools/task_recovery_audit.py tools/nas_background_workload.py tools/rex_subscription_diagnostic.py \
         tools/drivemby_size_relay_fixture.py tools/run_drivemby_size_relay_directory_fixture.py
 
@@ -130,7 +130,7 @@ with ExitStack() as cleanup:
         fixture = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="automedia-compose-check-")))
         (fixture / "pansou.env").write_text("")
         env_file = Path("/dev/null")
-        environment.update(AUTOMEDIA_ADMIN_PASSWORD="check-only-password", AUTOMEDIA_COOKIE_SECURE="false",
+        environment.update(AUTOMEDIA_IMAGE="validation-only-app", AUTOMEDIA_ADMIN_PASSWORD="check-only-password", AUTOMEDIA_COOKIE_SECURE="false",
             DRIVEMBY_SIZE_RELAY_IMAGE="validation-only-relay",
             PANSOU_ENV_FILE=str(fixture / "pansou.env"),
             DRIVEMBY_SIZE_EVIDENCE_DIR=str(fixture / "evidence"), DRIVEMBY_SIZE_STATUS_DIR=str(fixture / "status"),

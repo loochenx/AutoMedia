@@ -162,7 +162,7 @@ def test_only_publish_tools_are_excluded_from_runtime(releases):
     tools = ctx.source / "tools"
     tools.mkdir()
     publish_scripts = [tools / name for name in ("publish_beta.sh", "publish_release_set.py",
-                                                  "registry_tag_exists.sh", "suite_integration.py")]
+                                                  "registry_tag_exists.sh", "runtime_acceptance.py")]
     for path in publish_scripts:
         path.write_text("publish-only change")
     original = ctx.build(2)
@@ -213,7 +213,7 @@ def test_unverified_archive_cannot_switch(releases):
     assert not (ctx.source / "escape").exists()
 
 
-def test_registry_reads_pinned_layers_without_forwarding_reader_token(releases, tmp_path):
+def test_registry_reads_pinned_layers_without_forwarding_reader_token(releases, tmp_path, monkeypatch):
     import code_registry as reg
     record = releases.base
     blobs = {}
@@ -248,9 +248,12 @@ def test_registry_reads_pinned_layers_without_forwarding_reader_token(releases, 
             return httpx.Response(200, json={"manifests": [dict(manifest, platform=dict(os="linux", architecture="amd64"))]})
         return httpx.Response(307, headers={"Location": "https://storage.example/" + key})
     auth = tmp_path / "reader.json"
-    auth.write_text(json.dumps({"auths": {reg.HOST: {"auth": "fixture"}}}))
-    with httpx.Client(transport=httpx.MockTransport(serve)) as client:
-        reader = reg.Registry(client, auth)
+    proxy = "http://proxy.example:3128"
+    auth.write_text(json.dumps({"auths": {reg.HOST: {"auth": "fixture"}}, "proxies": {"default": {"httpsProxy": proxy}}}))
+    monkeypatch.setattr(reg, "CONFIG", auth)
+    client = httpx.Client(transport=httpx.MockTransport(serve))
+    with patch.object(reg.httpx, "Client", return_value=client) as factory, reg.open_registry(30) as reader:
+        factory.assert_called_once_with(timeout=30, proxy=proxy)
         actual, descriptor = reader.candidate("stable")
         assert actual == record and reader.file(descriptor, "app-code.zip", 1024) == b"fixture"
         blobs[descriptor["digest"]] = b"changed"

@@ -204,7 +204,7 @@ export function SystemUpdatesPage() {
           <div className="list-row suite-version">
             <div><h3>{method ? "AutoMedia" : "自建套件"}</h3><p>{mixed ? "版本未统一" : versionRange(suiteCurrent, suiteTarget)}</p></div>
             <Status value={availability(suite) === "最新" ? "ok" : "warning"} label={availability(suite)} />
-            {!mixed && <p className="suite-components">{suite.map(component => component.name).join(" · ")}</p>}
+            {!mixed && suite.length > 1 && <p className="suite-components">{suite.map(component => component.name).join(" · ")}</p>}
           </div>
           {mixed && suite.map(component => <VersionRow key={component.id} component={component} />)}
           {[...new Set(suite.map(component => component.reason).filter(Boolean))].map(reason => <p className="muted" key={reason}>{reason}</p>)}
@@ -212,7 +212,7 @@ export function SystemUpdatesPage() {
         <div className="list">{officials.map(component => <VersionRow key={component.id} component={component} />)}</div>
       </section>
       {value.releaseChannel && <section className="panel">
-        <label>自建套件更新通道
+        <label>{method ? "应用更新通道" : "自建套件更新通道"}
           <select value={value.releaseChannel} disabled={!fresh || !value.available || running || action.busy || !!unconfirmedAt}
             onChange={event => submit("policy", { target: "suite", automatic: false, channel: event.target.value === "beta" ? "beta" : "stable" })}>
             <option value="stable">正式版</option><option value="beta">Beta（手动安装）</option>
@@ -221,7 +221,7 @@ export function SystemUpdatesPage() {
       </section>}
       <section className="panel"><div className="section-heading"><h2>自动更新</h2></div>
         <div className="form-grid">
-          <SwitchField label="自建套件" checked={value.suiteAutomatic ?? false} disabled={value.releaseChannel === "beta" || value.suiteAutomatic == null || !fresh || !value.available || running || action.busy || !!unconfirmedAt}
+          <SwitchField label={method ? "AutoMedia" : "自建套件"} checked={value.suiteAutomatic ?? false} disabled={value.releaseChannel === "beta" || value.suiteAutomatic == null || !fresh || !value.available || running || action.busy || !!unconfirmedAt}
             onChange={automatic => submit("policy", { target: "suite", automatic })} />
           {!method && <SwitchField label="PanSou" checked={value.automatic ?? true} disabled={!fresh || !value.available || running || action.busy || !!unconfirmedAt}
             onChange={automatic => submit("policy", { automatic })} />}

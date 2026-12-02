@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.update_channel import draining
 from app.routes.diagnostics import create_router as diagnostics_router
 from app.routes.management_api import include_management_routes
 from app.routes.moviepilot import is_player_route
@@ -427,6 +428,11 @@ async def security_middleware(request: Request, call_next):
             response = JSONResponse({"detail": "CSRF 校验失败"}, status_code=403)
             apply_security_headers(response)
             return response
+    if (request.method not in SAFE_METHODS and draining() and request.url.path != "/api/v1/auth/login"
+            and not request.url.path.startswith("/api/v1/system/updates/requests/")):
+        response = JSONResponse({"detail": "正在更新，请稍后重试"}, status_code=503, headers={"Retry-After": "5"})
+        apply_security_headers(response)
+        return response
     with services.db_conn.request_scope() if services.initialized else nullcontext():
         response = await call_next(request)
         apply_security_headers(response)

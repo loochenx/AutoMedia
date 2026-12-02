@@ -27,10 +27,9 @@ fi
 sha_exists=$(tools/registry_tag_exists.sh "$image:beta-sha-$revision")
 hold_exists=$(tools/registry_tag_exists.sh "$image:beta-hold-$revision")
 relay_exists=$(tools/registry_tag_exists.sh "$image:beta-relay-$revision")
-updater_exists=$(tools/registry_tag_exists.sh "$image:beta-updater-$revision")
 catalog_ref="$image:release-beta-$revision"
 catalog_exists=$(tools/registry_tag_exists.sh "$catalog_ref")
-if [[ $sha_exists == false && ($hold_exists == true || $relay_exists == true || $updater_exists == true || $catalog_exists == true) ]]; then
+if [[ $sha_exists == false && ($hold_exists == true || $relay_exists == true || $catalog_exists == true) ]]; then
     echo "Derived beta tags or catalog already exist without beta-sha-$revision; refusing to mix immutable tags." >&2
     exit 1
 fi
@@ -43,20 +42,18 @@ make check
 make e2e
 
 # Use separate commit tags so publishing stable and beta from one commit is safe.
-for role in sha hold relay updater; do
+for role in sha hold relay; do
     reference="$image:beta-$role-$revision"
     case $role in
         sha) exists=$sha_exists ;;
         hold) exists=$hold_exists ;;
         relay) exists=$relay_exists ;;
-        updater) exists=$updater_exists ;;
     esac
     if [[ $exists == false ]]; then
         case $role in
             sha) args=(-f "$stage/source/Dockerfile" --build-arg "AUTOMEDIA_REVISION=$revision" --build-arg "AUTOMEDIA_VERSION=$version") ;;
             hold) args=(-f "$stage/source/deploy/automedia-hold.Dockerfile") ;;
             relay) args=(-f "$stage/source/deploy/drivemby-size-relay.Dockerfile") ;;
-            updater) args=(-f "$stage/source/deploy/update-controller.Dockerfile") ;;
         esac
         if [[ $role != sha ]]; then args+=(--build-arg "AUTOMEDIA_RUNTIME_IMAGE=$normal_digest"); fi
         docker buildx build --builder default --platform linux/amd64 --push "${args[@]}" -t "$reference" "$stage/source"
@@ -85,7 +82,7 @@ cmp "$stage/catalog/release-set.json" "$stage/published.json"
 docker rm "$container" >/dev/null
 trap 'rm -rf -- "$stage"' EXIT
 mkdir -p "output/beta-$revision"
-sudo python3 tools/suite_integration.py --disposable-beta-vm --catalog "$stage/published.json" \
+sudo python3 tools/runtime_acceptance.py --disposable-beta-vm --catalog "$stage/published.json" \
     --browser "$(command -v node)" "$(cd WebFrontend && node -p "require('playwright').chromium.executablePath()")" \
     --registry-config "$reader_config" --output "output/beta-$revision/acceptance.json"
 docker buildx imagetools create --prefer-index=false -t "$image:release-beta" "$catalog_digest"

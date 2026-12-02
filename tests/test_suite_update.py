@@ -359,24 +359,6 @@ def test_catalog_check_verifies_cached_roles_and_pulls_missing(prepared,suite_mo
     assert not any(call[0] == 'pull' for call in docker.calls)
 
 
-def test_ci_crash_uses_checked_host_process_without_marking_manual_stop(suite_modules,monkeypatch):
-    integration=importlib.import_module('suite_integration')
-    import signal
-    monkeypatch.setenv('GITHUB_ACTIONS','true')
-    monkeypatch.setattr(integration.os,'getuid',lambda:0)
-    current={'Image':image(3),'Config':{'Labels':{'automedia.update.executor':'batch'}},
-             'State':{'Running':True,'Pid':4321},'HostConfig':{'RestartPolicy':{'Name':'unless-stopped'}}}
-    monkeypatch.setattr(integration,'inspect',lambda _:current)
-    monkeypatch.setattr(integration,'docker',lambda *a,**k:pytest.fail('Docker kill suppresses automatic restart'))
-    killed=[];monkeypatch.setattr(integration.os,'kill',lambda *a:killed.append(a))
-    snapshot={'executorName':'checked','executorImage':image(3),'id':'batch'}
-    integration.crash_executor(snapshot)
-    assert killed==[(4321,signal.SIGKILL)]
-    current['Config']['Labels']['automedia.update.executor']='unrelated'
-    with pytest.raises(RuntimeError,match='identity_invalid'):integration.crash_executor(snapshot)
-    assert len(killed)==1
-
-
 @pytest.mark.parametrize('matching',[False,True])
 def test_handover_checkpoint_does_not_confuse_same_image_with_same_batch(prepared,monkeypatch,matching):
     runner,owner,docker=prepared
@@ -428,21 +410,6 @@ def test_recovery_recreates_stopped_relay_even_when_image_is_unchanged(prepared,
     assert bool(calls) is not running
     if not running:assert '--force-recreate' in calls[0]
     assert checked==[True]
-
-
-def test_isolated_release_unpack_has_exact_tool_paths_and_preserves_data(tmp_path,suite_modules):
-    integration=importlib.import_module('suite_integration')
-    bundle=importlib.import_module('release_bundle')
-    source=tmp_path/'payload';source.mkdir()
-    for name in ['app/main.py','WebFrontend/dist/index.html','tools/nas_release.py','tools/drivemby_size_relay_fixture.py','deploy/automedia-runtime.compose.yml']:
-        path=source/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('fixture')
-    archive=tmp_path/'release.tar.gz';bundle.pack(source,archive)
-    root=tmp_path/'root';(root/'data').mkdir(parents=True);(root/'data/identity').write_text('preserved')
-    integration.install_source_payload(root,archive)
-    assert (root/'tools/drivemby_size_relay_fixture.py').read_text()=='fixture'
-    assert (root/'deploy/automedia-runtime.compose.yml').is_file()
-    assert not (root/'tools/tools').exists() and not (root/'source').exists()
-    assert (root/'data/identity').read_text()=='preserved'
 
 
 def test_executor_error_after_commit_never_rolls_back_accepted_suite(prepared, monkeypatch):

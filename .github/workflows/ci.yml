@@ -151,17 +151,24 @@ jobs:
         with:
           context: .
           tags: automedia:ci
-          load: ${{ needs.changes.result == 'skipped' || needs.changes.outputs.roles != '' }}
+          load: true
+          build-args: |
+            AUTOMEDIA_REVISION=${{ github.sha }}
+            AUTOMEDIA_VERSION=v0.0.0
           push: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Check updater image
-        if: needs.changes.result == 'skipped' || contains(needs.changes.outputs.roles, 'updater')
+      - name: Verify application hot update and rollback
         run: |
-          docker buildx build --builder default --load --build-arg AUTOMEDIA_RUNTIME_IMAGE=automedia:ci \
-            -f deploy/update-controller.Dockerfile -t automedia-updater:ci .
-          docker run --rm --network none --read-only --tmpfs /data:size=1m --tmpfs /tmp:size=8m \
-            automedia-updater:ci --self-test
+          docker build --build-arg AUTOMEDIA_RUNTIME_IMAGE=automedia:ci \
+            -f deploy/automedia-hold.Dockerfile -t automedia-hold:ci .
+          sudo python3 - <<'PYTHON'
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from tools.runtime_acceptance import exercise
+          with TemporaryDirectory() as root:
+              print(exercise(Path(root), "automedia:ci", "automedia-hold:ci", None, None, offline=True))
+          PYTHON
       - name: Check relay image
         if: needs.changes.result == 'skipped' || contains(needs.changes.outputs.roles, 'relay')
         run: |

@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-SERVICES = ("automedia", "automedia-drivemby-agent", "automedia-drivemby-size-relay", "pansou-app", "automedia-update-controller")
+SERVICES = ("automedia", "automedia-drivemby-agent", "automedia-drivemby-size-relay", "pansou-app")
 PATHS = (
     "/api/v1/dashboard", "/api/v1/library?limit=20", "/api/v1/jobs/summary",
     "/api/v1/subscriptions", "/api/v1/assets/overview",

@@ -53,18 +53,13 @@ def scope(paths: list[str]) -> dict[str, str]:
 
 
 def derived_images(paths: list[str]) -> str:
-    roles = set()
     for path in paths:
-        if path == "deploy/update-controller.Dockerfile" or (path.startswith("tools/") and path.endswith(".py")):
-            roles.add("updater")
-        elif path in {"deploy/drivemby-size-relay.Dockerfile", "deploy/relay-network-init.sh"}:
-            roles.add("relay")
-        elif path.startswith(("app/", ".github/")) or path in {
+        if path.startswith(("app/", ".github/")) or path in {
             "Dockerfile", ".dockerignore", "requirements.in", "requirements.txt", "compose.yaml",
+            "deploy/drivemby-size-relay.Dockerfile", "deploy/relay-network-init.sh",
         }:
-            # Both roles inherit the normal image and import application modules.
-            return "relay updater"
-    return " ".join(sorted(roles))
+            return "relay"
+    return ""
 
 
 def github_api(path: str):
@@ -121,7 +116,7 @@ def main() -> None:
     except subprocess.SubprocessError:
         # A missing or unreachable base must never suppress a check.
         jobs = ALL.copy()
-        roles = "relay updater"
+        roles = "relay"
     else:
         paths = [os.fsdecode(p) for p in changed.split(b"\0") if p]
         jobs = scope(paths)

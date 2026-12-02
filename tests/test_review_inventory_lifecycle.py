@@ -232,22 +232,3 @@ def test_paused_release_probe_can_seed_an_empty_private_history(library, monkeyp
     identifier=probe.pause_sample(conn)
     assert probe.pause_sample(conn)==identifier
     assert conn.execute('SELECT count(*) FROM pipeline_task').fetchone()[0]==1
-
-
-def test_suite_fixture_is_identified_before_requiring_current_inventory(library,tmp_path,monkeypatch):
-    import importlib
-    monkeypatch.syspath_prepend(str(Path(__file__).parents[1]/'tools'))
-    from app.config import AppConfig
-    from app.services.library_inventory import LibraryInventory
-    fixture=importlib.import_module('drivemby_size_relay_fixture')
-    integration=importlib.import_module('suite_integration')
-    media=tmp_path/'synthetic';media.mkdir()
-    for index in range(4):
-        path=media/f'电影/Fixture{index}/video.strm';path.parent.mkdir(parents=True)
-        path.write_bytes(fixture.signed_raw(f'/Fixture/{index}.mkv',f'fixture{index}',fixture.MANAGED_DRIVE))
-    other=media/'电影/Other/other.strm';other.parent.mkdir();other.write_text('http://127.0.0.1:1/never-played')
-    integration.identify_synthetic_media(media)
-    conn=library[0];root=register_root(conn,media,initialize_marker=True,mount_confirmed=True)
-    assert scan_root(conn,root['id'],signing_key=fixture.KEY)['status']=='published'
-    config=AppConfig(localMediaRoot=str(media),inventory={'source':'filesystem','rootId':root['id'],'bindingVersion':root['binding_version']})
-    LibraryInventory(conn,lambda:config).require_current()
