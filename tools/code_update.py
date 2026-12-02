@@ -11,6 +11,8 @@ from uuid import uuid4
 
 import httpx
 
+from app.contracts.system_updates import UpdateStep
+from update_feedback import UpdateCancelled
 from code_package import REVISION, extract, validate
 import code_registry
 from nas_release import Release
@@ -228,16 +230,36 @@ class CodeUpdates:
     def verify_recovery(self, record, *, restarted):
         return self.verify(record, restarted=restarted)
 
+    def app_step(self):
+        steps = self.owner.status.run.steps
+        for step in steps:
+            if step.service == "automedia":
+                return step
+        step = UpdateStep(service="automedia")
+        steps.append(step)
+        return step
+
+    def recovered(self, record):
+        step = self.app_step()
+        step.state, step.message = "recovered", f"已恢复到 {record['version']}，已通过就绪检查。"
+
     def recover(self, transaction):
-        if not self.deployed() or transaction["base"] != self.base["revision"]:
-            raise RuntimeError("code_recovery_base_changed")
-        self.owner.phase("recovering", "恢复上一个应用版本")
-        point(self.folder, "current", transaction["previous"])
-        # Journals from v4.0.40 only recorded the old current pointer.
-        point(self.folder, "previous", transaction.get("previousAssets"))
-        if transaction["restart"]:
-            self.restart()
-        self.verify_recovery(self.active(), restarted=transaction["restart"])
+        try:
+            if not self.deployed() or transaction["base"] != self.base["revision"]:
+                raise RuntimeError("code_recovery_base_changed")
+            self.owner.phase("recovering", "恢复上一个应用版本")
+            point(self.folder, "current", transaction["previous"])
+            # Journals from v4.0.40 only recorded the old current pointer.
+            point(self.folder, "previous", transaction.get("previousAssets"))
+            if transaction["restart"]:
+                self.restart()
+            active = self.active()
+            self.verify_recovery(active, restarted=transaction["restart"])
+        except Exception:
+            step = self.app_step()
+            step.state, step.message = "failed", "恢复未完成，当前版本待核实。"
+            raise
+        self.recovered(active)
         self.owner.save_transaction(None)
 
     def resume_verified(self, transaction):
@@ -266,7 +288,6 @@ class CodeUpdates:
             owner.finish(True, "应用代码更新完成并通过验收")
 
     def install(self, selected):
-        from app.contracts.system_updates import UpdateStep
         owner = self.owner
         before, target = self.active(), self.target
         owner.status.run.targetVersion = target["version"]
@@ -274,11 +295,21 @@ class CodeUpdates:
             ("update-controller", "drivemby-size-relay") else "pending") for s in selected]
         official = {"pansou": owner.docker.image("ghcr.io/fish2018/pansou-web:latest")["Id"]} if "pansou" in selected else {}
         if before["revision"] != target["revision"]:
-            owner.phase("pulling", "下载并校验应用代码包")
-            self.stage()
+            step = self.app_step()
+            step.state = "running"
             restart = before["backend"] != target["backend"]
-            if restart:
-                owner.wait_idle()
+            try:
+                owner.phase("pulling", "下载并校验应用代码包")
+                self.stage()
+                if restart:
+                    owner.wait_idle()
+            except UpdateCancelled:
+                step.state, step.message = "skipped", "已取消，应用版本未切换。"
+                raise
+            except Exception as error:
+                owner.record_failure(error)
+                step.state, step.message = "failed", "应用版本尚未切换。"
+                raise
             transaction = dict(kind="code", base=self.base["revision"], restart=restart, target=target["revision"],
                                previous=read_pointer(self.folder, "current"),
                                previousAssets=read_pointer(self.folder, "previous"))
@@ -298,14 +329,14 @@ class CodeUpdates:
                 owner.record_failure(error)
                 self.recover(transaction)
                 raise
-            owner.status.run.steps[0].state = "succeeded"
+            step.state = "succeeded"
             transaction.update(verified=True, process=process, official=official)
             owner.save_transaction(transaction)
             self.complete(transaction)
         elif official:
             from upstream_batch import begin_upstreams
-            owner.status.run.steps[0].state = "skipped"
+            self.app_step().state = "skipped"
             begin_upstreams(owner, official, preserve_steps=True)
         else:
-            owner.status.run.steps[0].state = "skipped"
+            self.app_step().state = "skipped"
             owner.finish(True, "应用已是最新版本")

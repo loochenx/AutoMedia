@@ -8,10 +8,10 @@ from uuid import UUID
 from fastapi import APIRouter, Header, HTTPException
 
 from app.contracts.system_updates import (
-    SUITE_UPDATE_SERVICES, ReleaseChannel, SystemUpdateView, UpdateAccepted, UpdateOperation, UpdatePolicy, UpdateRequestReceipt, UpdateSelection,
+    INSTALL_PLAN_CHANGED, SUITE_UPDATE_SERVICES, ReleaseChannel, SystemUpdateView, UpdateAccepted, UpdateOperation, UpdatePolicy, UpdateRequestReceipt, UpdateSelection,
     UpdateServiceID,
 )
-from app.services.system_updates import SystemUpdates, UpdateConflict, UpdateUnavailable
+from app.services.system_updates import SystemUpdates, UpdateConflict, UpdatePlanChanged, UpdateUnavailable
 
 
 class UpdateServices(Protocol):
@@ -27,8 +27,12 @@ def create_router(services: UpdateServices) -> APIRouter:
         return await asyncio.to_thread(services.system_updates.status)
 
     async def submit(operation: UpdateOperation, selected: Sequence[UpdateServiceID] | None = None,
-                     *, automatic: bool | None = None, channel: ReleaseChannel | None = None, request_id: UUID | None = None):
+                     *, automatic: bool | None = None, channel: ReleaseChannel | None = None, request_id: UUID | None = None,
+                     plan_token: str | None = None):
         try:
+            if plan_token is not None:
+                return await asyncio.to_thread(services.system_updates.submit, operation, selected,
+                                               plan_token=plan_token, request_id=request_id)
             if channel is not None:
                 return await asyncio.to_thread(services.system_updates.submit, operation, selected,
                                                automatic=automatic, channel=channel, request_id=request_id)
@@ -36,6 +40,8 @@ def create_router(services: UpdateServices) -> APIRouter:
                 return await asyncio.to_thread(services.system_updates.submit, operation, selected, automatic=automatic)
             return await asyncio.to_thread(services.system_updates.submit, operation, selected,
                                            automatic=automatic, request_id=request_id)
+        except UpdatePlanChanged as exc:
+            raise HTTPException(409, detail=INSTALL_PLAN_CHANGED) from exc
         except UpdateConflict as exc:
             raise HTTPException(409, detail="更新已排队或执行中") from exc
         except (UpdateUnavailable, OSError, ValueError) as exc:
@@ -49,7 +55,7 @@ def create_router(services: UpdateServices) -> APIRouter:
     @router.post("/system/updates/run", status_code=202, response_model=UpdateAccepted,
                  response_model_exclude_unset=True)
     async def update(payload: UpdateSelection, request_id: Annotated[UUID | None, Header(alias="X-Update-Request-ID")] = None):
-        return await submit("update", payload.services, request_id=request_id)
+        return await submit("update", payload.services, request_id=request_id, plan_token=payload.planToken)
 
     @router.put("/system/updates/policy", status_code=202, response_model=UpdateAccepted,
                 response_model_exclude_unset=True)

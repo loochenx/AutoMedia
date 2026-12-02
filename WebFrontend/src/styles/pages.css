@@ -708,7 +708,15 @@
 
 .update-run .section-heading, .update-versions .section-heading { flex-wrap: wrap; gap: var(--s-2); }
 
-.update-run h2 { margin: 0; }
+.update-run h2, .install-preview h2 { margin: 0; }
+
+.install-preview, .update-diagnostics, .update-blockers { display: grid; gap: var(--s-2); }
+.install-preview p { margin: 0; }
+.update-diagnostics { justify-items: start; }
+.update-diagnostics label, .update-diagnostics textarea { width: 100%; }
+.update-blockers { margin-bottom: var(--s-3); overflow-wrap: anywhere; }
+.update-settings summary, .update-run summary { cursor: pointer; }
+.update-settings[open] summary { margin-bottom: var(--s-4); }
 
 .update-steps { list-style: none; padding: 0; margin: var(--s-4) 0; display: grid; gap: var(--s-3); }
 

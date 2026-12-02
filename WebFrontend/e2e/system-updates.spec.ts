@@ -55,6 +55,7 @@ test("HTTP NAS 页面可检查更新、保存策略和一键更新", async ({ pa
   await page.getByRole("button", { name: "检查更新" }).click();
   await expect(page.getByText("检查完成", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "检查更新" })).toHaveAttribute("aria-busy", "false");
+  await page.getByText("更新设置", { exact: true }).click();
   await expect(page.getByRole("heading", { name: "自动更新" })).toBeVisible();
   const suite = page.getByRole("switch", { name: "自建套件" });
   await suite.click();
@@ -229,6 +230,7 @@ test("320px 下失败原因、混合版本及恢复结果可读", async ({ page 
   await expect(page.getByText("版本未统一")).toBeVisible();
   await expect(page.getByText("已恢复组件沿用当前数据。")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  await page.getByText("更新设置", { exact: true }).click();
   await expect(page.getByRole("heading", { name: "自动更新" })).toBeVisible();
   await expect(page.getByRole("switch", { name: "PanSou" })).toBeDisabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -305,4 +307,38 @@ test("提交断线后刷新仍能确认原请求，未送达时允许手动重�
   expect(intent).not.toBe(firstIntent);
   await expect(page.getByText('未能确认请求结果，请核对当前更新记录。')).toBeVisible();
   await expect(page.getByRole('button', { name: '一键更新' })).toBeEnabled();
+});
+
+
+test("预览从网页更新变为后台重启时，须再次手动提交", async ({ page }) => {
+  const web = "a".repeat(64), backend = "b".repeat(64);
+  const submissions: string[] = [];
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/updates/run")) {
+      submissions.push(route.request().postDataJSON().planToken);
+      if (submissions.length === 1) {
+        await route.fulfill({ status: 409, json: { detail: "更新内容已变化，请核对新的安装预览后再更新。" } });
+      } else {
+        await route.fulfill({ status: 202, json: { requestId: route.request().headers()["x-update-request-id"] } });
+      }
+      return;
+    }
+    const changed = submissions.length > 0;
+    await route.fulfill({ json: path.endsWith("/auth/session") ? { authenticated: true, csrfToken: "test" }
+      : path.endsWith("/system/updates") ? { available: true, connected: true, planToken: changed ? backend : web,
+        components: [{ id: "automedia", name: "AutoMedia", currentVersion: "v4.0.44", latestVersion: "v4.0.45",
+          method: changed ? "backend" : "web", canUpdate: true, updateAvailable: true }] }
+      : { items: [] } });
+  });
+  await page.goto("/manage/updates");
+  const install = page.getByRole("button", { name: "一键更新" });
+  const preview = page.getByRole("region", { name: "安装预览" });
+  await expect(preview).toContainText("后台任务继续运行");
+  await install.click();
+  await expect(page.getByText("更新内容已变化，请核对新的安装预览后再更新。")).toBeVisible();
+  await expect(preview).toContainText("重启 AutoMedia");
+  expect(submissions).toEqual([web]);
+  await install.click();
+  await expect.poll(() => submissions).toEqual([web, backend]);
 });

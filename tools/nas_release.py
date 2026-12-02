@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -33,10 +34,12 @@ MIGRATE = "from app.db import Database; Database.initialize()"
 class ReleaseBusy(RuntimeError):
     """A quiescence check failed before the next release phase could proceed."""
 
-    def __init__(self, message, *, tasks=0, jobs=0):
+    def __init__(self, message, *, tasks=0, jobs=0, task_ids=(), job_ids=()):
         super().__init__(message)
         self.tasks = tasks
         self.jobs = jobs
+        self.task_ids = task_ids
+        self.job_ids = job_ids
 
 
 def write_json(path: Path, value: dict) -> None:
@@ -266,14 +269,26 @@ class Release:
         with closing(sqlite3.connect((self.root / "data/automedia.sqlite").as_uri() + "?mode=ro", uri=True)) as conn:
             conn.execute("PRAGMA query_only=ON")
             conn.row_factory = sqlite3.Row
-            pending = conn.execute("SELECT * FROM pipeline_task WHERE state NOT IN "
-                                   "('completed','adopted','cancelled','failed','waiting_resource')").fetchall()
-            tasks = sum(not (safe_search_backoff(dict(row)) or safe_held_search(dict(row))) for row in pending)
-            pending_jobs = conn.execute("SELECT * FROM job_run WHERE state IN "
-                                        "('running','queued','waiting_retry')").fetchall()
-            jobs = sum(not safe_scheduled_job(dict(row)) for row in pending_jobs)
+            def blockers(query, safe):
+                count, ids = 0, []
+                for row in conn.execute(query):
+                    item = dict(row)
+                    if safe(item):
+                        continue
+                    count += 1
+                    key = item.get("id")
+                    if len(ids) < 5 and isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", key):
+                        ids.append(key)
+                return count, ids
+
+            tasks, task_ids = blockers("SELECT * FROM pipeline_task WHERE state NOT IN "
+                                       "('completed','adopted','cancelled','failed','waiting_resource')",
+                                       lambda row: safe_search_backoff(row) or safe_held_search(row))
+            jobs, job_ids = blockers("SELECT * FROM job_run WHERE state IN ('running','queued','waiting_retry')",
+                                     safe_scheduled_job)
         if tasks or jobs:
-            raise ReleaseBusy("存在在途任务或排队作业，未开始切换", tasks=tasks, jobs=jobs)
+            raise ReleaseBusy("存在在途任务或排队作业，未开始切换", tasks=tasks, jobs=jobs,
+                              task_ids=task_ids, job_ids=job_ids)
 
     def use_image(self, image: str):
         self.run(["docker", "image", "tag", image, self.control["alias"]])

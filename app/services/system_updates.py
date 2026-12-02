@@ -9,8 +9,8 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from app.contracts.system_updates import (
-    ACTIVE_UPDATE_PHASES, MANAGED_UPDATE_SERVICES, SUITE_UPDATE_SERVICES, ReleaseChannel, SystemUpdateView, UpdateAccepted, UpdateEnvelope,
-    UpdateOperation, UpdatePolicyMetadata, UpdateRequest, UpdateRequestReceipt, UpdateRun, UpdateRunDetails, UpdateServiceID,
+    ACTIVE_UPDATE_PHASES, INSTALL_PLAN_CHANGED, MANAGED_UPDATE_SERVICES, SUITE_UPDATE_SERVICES, ReleaseChannel, SystemUpdateView, UpdateAccepted, UpdateEnvelope,
+    UpdateInstallContext, UpdateOperation, UpdatePolicyMetadata, UpdateRequest, UpdateRequestReceipt, UpdateRun, UpdateRunDetails, UpdateServiceID,
 )
 from app.security import redact_sensitive
 from app.update_channel import cancel_path, cutover_lock, read_channel_file
@@ -24,6 +24,10 @@ class UpdateConflict(ValueError):
     pass
 
 
+class UpdatePlanChanged(UpdateConflict):
+    pass
+
+
 class SystemUpdates:
     MAX_STATUS_BYTES = 64 * 1024
 
@@ -34,32 +38,33 @@ class SystemUpdates:
         try:
             if not self.channel.is_absolute() or self.channel.is_symlink():
                 raise ValueError("invalid_update_channel")
-            envelope = UpdateEnvelope.model_validate_json(
-                read_channel_file(self.channel / "status", "current.json", self.MAX_STATUS_BYTES)
-            )
-            policy = None
-            try:
-                candidate = UpdatePolicyMetadata.model_validate_json(
-                    read_channel_file(self.channel / "status", "automatic-policy.json", 4096)
-                )
-                # The owner publishes optional metadata before its envelope.
-                # Retry that brief publication window without accepting stale owners.
-                for _ in range(12):
-                    if candidate.heartbeatAt <= envelope.heartbeatAt:
-                        break
-                    time.sleep(.005)
-                    envelope = UpdateEnvelope.model_validate_json(
-                        read_channel_file(self.channel / "status", "current.json", self.MAX_STATUS_BYTES)
-                    )
-                if envelope.protocol == 2 and candidate.heartbeatAt == envelope.heartbeatAt:
-                    policy = candidate
-            except (OSError, ValueError):
-                pass
+            directory = self.channel / "status"
+            for attempt in range(13):
+                envelope = UpdateEnvelope.model_validate_json(read_channel_file(directory, "current.json", self.MAX_STATUS_BYTES))
+                try:
+                    policy = UpdatePolicyMetadata.model_validate_json(read_channel_file(directory, "automatic-policy.json", 4096))
+                except (OSError, ValueError):
+                    policy = None
+                try:
+                    context = UpdateInstallContext.model_validate_json(read_channel_file(directory, "install-context.json", 4096))
+                except (OSError, ValueError):
+                    context = None
+                # Sidecars precede the matching envelope. A rollback can leave an older sidecar behind.
+                if attempt == 12 or not any(item and item.heartbeatAt > envelope.heartbeatAt for item in (policy, context)):
+                    break
+                time.sleep(.005)
             if envelope.heartbeatAt.tzinfo is None:
                 raise ValueError("update_heartbeat_missing_timezone")
             age = ((now or datetime.now(timezone.utc)) - envelope.heartbeatAt).total_seconds()
             status = SystemUpdateView.model_validate(envelope.status.model_dump(exclude_unset=True))
-            if policy is not None:
+            if context and context.heartbeatAt > envelope.heartbeatAt:
+                # A new preview is being published. Do not present an unbound install action.
+                status.planToken = None
+            if envelope.protocol == 2 and context and context.heartbeatAt == envelope.heartbeatAt:
+                status.planToken = context.planToken
+                if status.run and status.run.phase == "waiting_idle":
+                    status.blockers = context.blockers
+            if envelope.protocol == 2 and policy and policy.heartbeatAt == envelope.heartbeatAt:
                 status.suiteAutomatic = policy.suiteAutomatic
                 if policy.canCancel is not None:
                     status.canCancel = policy.canCancel
@@ -177,12 +182,15 @@ class SystemUpdates:
                 state="not_received" if record.get('state') == 'not_received' else "unconfirmed")
 
     def submit(self, operation: UpdateOperation, services: Sequence[UpdateServiceID] | None = None,
-               *, automatic: bool | None = None, channel: ReleaseChannel | None = None, request_id: UUID | None = None) -> UpdateAccepted:
+               *, automatic: bool | None = None, channel: ReleaseChannel | None = None, request_id: UUID | None = None,
+               plan_token: str | None = None) -> UpdateAccepted:
         if request_id is None:
-            return self._submit(operation, services, channel=channel, automatic=automatic)
+            return self._submit(operation, services, channel=channel, automatic=automatic, plan_token=plan_token)
         from app.services.update_receipts import ReceiptStore
         store = ReceiptStore(self.channel / "requests")
         payload: dict[str, object] = {"operation": operation, "services": list(dict.fromkeys(services or [])), "automatic": automatic}
+        if plan_token is not None:
+            payload["planToken"] = plan_token
         if channel is not None:
             payload["channel"] = channel
         with store.locked():
@@ -195,7 +203,7 @@ class SystemUpdates:
             # Interruption here is ambiguous, never permission to resubmit.
             store.write(request_id, {"state": "prepared", "payload": payload})
             try:
-                result = self._submit(operation, services, channel=channel, automatic=automatic, request_id=request_id)
+                result = self._submit(operation, services, channel=channel, automatic=automatic, request_id=request_id, plan_token=plan_token)
             except (UpdateUnavailable, UpdateConflict):
                 store.write(request_id, {"state": "not_received"})
                 raise
@@ -205,6 +213,7 @@ class SystemUpdates:
     def _submit(
         self, operation: UpdateOperation, services: Sequence[UpdateServiceID] | None = None,
         *, automatic: bool | None = None, channel: ReleaseChannel | None = None, request_id: UUID | None = None,
+        plan_token: str | None = None,
     ) -> UpdateAccepted:
         status = self.status()
         if not status.available:
@@ -213,6 +222,12 @@ class SystemUpdates:
             raise UpdateConflict("已有更新正在进行")
         selected = list(dict.fromkeys(services or []))
         if operation == "update":
+            if plan_token is not None and (plan_token != status.planToken or selected != ["automedia"]):
+                raise UpdatePlanChanged(INSTALL_PLAN_CHANGED)
+            if ("planToken" in status.model_fields_set and status.planToken is None
+                    and any(c.id in selected and c.canUpdate and c.updateAvailable for c in status.components)):
+                raise UpdatePlanChanged("安装预览暂不可用，请重新检查更新。")
+            plan_token = status.planToken
             allowed = {component.id for component in status.components
                        if component.canUpdate and component.id in MANAGED_UPDATE_SERVICES}
             if not selected or any(service not in allowed for service in selected):
@@ -227,7 +242,7 @@ class SystemUpdates:
             raise UpdateUnavailable("当前更新控制器不支持切换通道")
         request = UpdateRequest(
             id=request_id or uuid4(), operation=operation, services=selected,
-            channel=channel, automatic=automatic, createdAt=datetime.now(timezone.utc),
+            channel=channel, planToken=plan_token, automatic=automatic, createdAt=datetime.now(timezone.utc),
         )
         directory = os.open(self.channel / "requests", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         name = f".{request.id}.tmp"
@@ -235,7 +250,8 @@ class SystemUpdates:
             fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
             try:
                 with os.fdopen(fd, "w") as stream:
-                    json.dump(request.model_dump(mode="json", exclude={"channel"} if channel is None else set()), stream)
+                    excluded = {key for key in ("channel", "planToken") if getattr(request, key) is None}
+                    json.dump(request.model_dump(mode="json", exclude=excluded), stream)
                     stream.flush()
                     os.fsync(stream.fileno())
                 # A producer never overwrites a request which has not been consumed.

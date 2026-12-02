@@ -2,6 +2,7 @@
 import asyncio
 from datetime import datetime, timedelta
 import json
+import sqlite3
 from pathlib import Path
 from unittest.mock import Mock
 from uuid import uuid4
@@ -137,3 +138,68 @@ def test_cancel_idle_wait_is_fenced_from_cutover(supervisor, monkeypatch):
     assert owner.status.run.phase == "updating"
     with pytest.raises(UpdateConflict):
         bridge.cancel(owner.status.run.id)
+
+
+@pytest.mark.parametrize("changed", ["backend", "revision", "runtime"])
+def test_install_rechecks_the_preview_before_switch(supervisor, monkeypatch, changed):
+    owner = supervisor
+    bridge = SystemUpdates(owner.channel)
+    target = dict(owner.code.base, revision="b" * 40, version="v4.0.44")
+    monkeypatch.setattr("code_registry.discover", lambda _: (dict(target), {"fixture": True}))
+    install = Mock()
+    monkeypatch.setattr(owner.code, "install", install)
+    owner.execute(request("check"))
+    token = bridge.status().planToken
+    assert token and bridge.status().components[0].method == "web"
+    intent = bridge.submit("update", ["automedia"], plan_token=token, request_id=uuid4())
+    # The original receipt is idempotent, including its preview identity.
+    assert bridge.submit("update", ["automedia"], plan_token=token, request_id=intent.requestId) == intent
+    with pytest.raises(UpdateConflict):
+        bridge.submit("update", ["automedia"], plan_token="0" * 64, request_id=intent.requestId)
+    owner.status.checkedAt -= timedelta(minutes=16)
+    target[changed] = "e" * len(target[changed])
+    assert owner._consume()
+    assert bridge.status().runDetails.failure.code == "deployment_changed"
+    assert bridge.status().run.phase == "failed"
+    assert owner.state["transaction"] is None
+    install.assert_not_called()
+    with pytest.raises(UpdateConflict, match="安装预览"):
+        bridge.submit("update", ["automedia"], plan_token=token)
+    if changed != "runtime":
+        current = bridge.status().planToken
+        assert current and current != token
+        bridge.submit("update", ["automedia"], plan_token=current)
+        owner._consume()
+        install.assert_called_once_with(["automedia"])
+
+
+def test_wait_exposes_only_jobs_that_block_cutover(supervisor, monkeypatch, tmp_path):
+    from nas_release import Release
+    from update_feedback import UpdateCancelled
+
+    (tmp_path / "data").mkdir()
+    with sqlite3.connect(tmp_path / "data/automedia.sqlite") as db:
+        db.execute("CREATE TABLE pipeline_task(id TEXT, state TEXT)")
+        db.executemany("INSERT INTO pipeline_task VALUES (?, ?)", [(f"t{i}", "running") for i in range(7)]
+                       + [("ignore", "waiting_resource"), ("private/path", "running")])
+        db.execute("CREATE TABLE job_run(id TEXT, state TEXT, started_at TEXT, lease_until TEXT, next_run_at TEXT)")
+        db.executemany("INSERT INTO job_run VALUES (?, ?, NULL, NULL, ?)", [
+            ("j1", "waiting_retry", None), ("future", "queued", "2999-01-01T00:00:00+00:00")])
+    release = object.__new__(Release)
+    release.root = tmp_path
+    owner = supervisor
+    bridge = SystemUpdates(owner.channel)
+    owner.begin_request(request("update"))
+    monkeypatch.setattr(owner.code, "require_idle", release.require_idle)
+    def inspect_wait(_):
+        view = bridge.status()
+        assert view.canCancel and (view.drain.tasks, view.drain.jobs) == (8, 1)
+        assert view.blockers.jobIds == ["j1"]
+        assert len(view.blockers.taskIds) == 5 and all(key.startswith("t") for key in view.blockers.taskIds)
+        bridge.cancel(view.run.id)
+
+    monkeypatch.setattr("runtime_supervisor.time.sleep", inspect_wait)
+    with pytest.raises(UpdateCancelled):
+        owner.wait_idle()
+    owner.finish(False, "更新已取消")
+    assert bridge.status().blockers is None

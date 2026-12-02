@@ -43,7 +43,7 @@ describe("系统更新", () => {
     });
     renderPage(fetchMock);
     await screen.findByText('组件版本');
-    fireEvent.click(screen.getByText('自动更新', { exact: true }));
+    fireEvent.click(screen.getByText('更新设置', { exact: true }));
     const suite = screen.getByRole('switch', { name: '自建套件' });
     const pansou = screen.getByRole('switch', { name: 'PanSou' });
     expect(suite).not.toBeChecked(); expect(pansou).toBeChecked();
@@ -55,7 +55,7 @@ describe("系统更新", () => {
     expect(suite).toBeChecked();
     cleanup(); renderPage(fetchMock);
     await screen.findByText('组件版本');
-    fireEvent.click(screen.getByText('自动更新', { exact: true }));
+    fireEvent.click(screen.getByText('更新设置', { exact: true }));
     const reopened = screen.getByRole('switch', { name: '自建套件' });
     expect(reopened).toBeChecked();
     expect(screen.getByRole('switch', { name: 'PanSou' })).not.toBeChecked();
@@ -86,7 +86,7 @@ describe("系统更新", () => {
     });
     renderPage(fetchMock);
     await screen.findByText('组件版本');
-    fireEvent.click(screen.getByText('自动更新', { exact: true }));
+    fireEvent.click(screen.getByText('更新设置', { exact: true }));
     const suite = screen.getByRole('switch', { name: '自建套件' });
     fireEvent.click(suite);
     await waitFor(() => expect(suite).toBeChecked());
@@ -97,7 +97,7 @@ describe("系统更新", () => {
   it("旧执行器禁用自建套件开关，保留 PanSou 原策略入口", async () => {
     mount({ ...base, suiteAutomatic: undefined });
     await screen.findByText('组件版本');
-    fireEvent.click(screen.getByText('自动更新', { exact: true }));
+    fireEvent.click(screen.getByText('更新设置', { exact: true }));
     expect(screen.getByRole('switch', { name: '自建套件' })).toBeDisabled();
     expect(screen.getByRole('switch', { name: '自建套件' })).not.toBeChecked();
     expect(screen.getByRole('switch', { name: 'PanSou' })).toBeEnabled();
@@ -110,7 +110,7 @@ describe("系统更新", () => {
     const check = await screen.findByRole("button", { name: "检查更新" });
     await waitFor(() => expect(check).toBeEnabled());
     if (operation === "policy") {
-      fireEvent.click(screen.getByText("自动更新", { exact: true }));
+      fireEvent.click(screen.getByText("更新设置", { exact: true }));
       fireEvent.click(screen.getByRole("switch", { name: "PanSou" }));
     } else {
       fireEvent.click(operation === "run" ? screen.getByRole("button", { name: "一键更新" }) : check);
@@ -271,7 +271,7 @@ it("一键更新排除旧执行器返回的 Agent，默认策略修改仍作用�
   ] });
   const update = await screen.findByRole("button", { name: "一键更新" });
   await waitFor(() => expect(update).toBeEnabled());
-  fireEvent.click(screen.getByText("自动更新", { exact: true }));
+  fireEvent.click(screen.getByText("更新设置", { exact: true }));
   expect(screen.getByRole("switch", { name: "PanSou" })).toBeChecked();
   expect(screen.queryByText("drivemby-agent")).toBeNull();
   fireEvent.click(update);
@@ -498,4 +498,38 @@ it("只在执行器仍接受取消时提交当前批次", async () => {
   expect(await screen.findByRole("heading", { name: "更新已取消" })).toBeInTheDocument();
   expect(post).toHaveBeenCalledExactlyOnceWith(`/api/v1/system/updates/requests/${run.id}/cancel`);
   expect(screen.queryByRole("button", { name: "取消本次更新" })).not.toBeInTheDocument();
+});
+
+
+it.each([
+  ["web", "只更新网页，刷新页面生效。后台任务继续运行。"],
+  ["backend", "等待在途任务结束后重启 AutoMedia，页面会短暂断开。"],
+])("提交所展示的 %s 安装预览", async (method, description) => {
+  const planToken = "a".repeat(64);
+  const fetchMock = mount({ ...base, planToken, components: [{ ...base.components[0], id: "automedia",
+    name: "AutoMedia", method, currentVersion: "v4.0.44", latestVersion: "v4.0.45" }] });
+  await screen.findByText(description);
+  fireEvent.click(screen.getByRole("button", { name: "一键更新" }));
+  await waitFor(() => expect(fetchMock.mock.calls.find(([url]) => String(url).endsWith("/run"))?.[1]?.body)
+    .toBe(JSON.stringify({ services: ["automedia"], planToken })));
+});
+
+it("等待时可以打开具体任务和作业", async () => {
+  mount({ ...base, run: { id: "wait", phase: "waiting_idle", services: ["automedia"], startedAt: new Date().toISOString() },
+    drain: { tasks: 7, jobs: 1 }, blockers: { taskIds: ["pipeline-1"], jobIds: ["job-1"] } });
+  expect(await screen.findByRole("link", { name: "任务 pipeline-1" })).toHaveAttribute("href", "/jobs/media:pipeline-1");
+  expect(screen.getByRole("link", { name: "作业 job-1" })).toHaveAttribute("href", "/jobs/job:job-1");
+  expect(screen.getByText("待结束的任务 7 项，作业 1 项")).toBeVisible();
+});
+
+it("恢复结果保留版本，并支持在无剪贴板权限时手动复制", async () => {
+  const message = "已恢复到 v4.0.44，已通过就绪检查。";
+  mount({ ...base, run: { id: "restore", phase: "failed", services: ["automedia"], startedAt: new Date().toISOString(),
+    steps: [{ service: "automedia", state: "recovered", message }] },
+    runDetails: { runId: "restore", phase: "failed", operation: "update", failure: { code: "verification_failed",
+      message: "更新验证失败", phase: "validating", service: "automedia" } } });
+  expect(await screen.findByText(message)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "复制诊断信息" }));
+  const manual = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "请手动复制诊断信息" });
+  expect(manual.value).toContain(message);
 });

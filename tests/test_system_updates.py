@@ -472,3 +472,31 @@ def test_compacted_receipt_still_blocks_late_submission(tmp_path):
     assert not receipt.exists()
     assert not (directory.parent / "request.json").exists()
     assert service.request_status(request_id).state == "not_received"
+
+
+def test_install_route_requires_the_displayed_plan_and_ignores_stale_owner_metadata(tmp_path):
+    service, envelope = bridge_at(tmp_path / "channel")
+    directory = service.channel / "status"
+    envelope["status"]["components"] = [{"id": "automedia", "name": "AutoMedia", "currentVersion": "v4.0.44",
+                                        "source": "stable", "method": "web", "canUpdate": True, "updateAvailable": True}]
+    (directory / "current.json").write_text(json.dumps(envelope))
+    path = directory / "install-context.json"
+    token = "a" * 64
+    path.write_text(json.dumps({"heartbeatAt": envelope["heartbeatAt"], "planToken": token}))
+    app = FastAPI()
+    app.include_router(create_router(SimpleNamespace(system_updates=service)))
+    body = {"services": ["automedia"], "planToken": token}
+    with TestClient(app) as client:
+        assert client.get("/system/updates").json()["planToken"] == token
+        rejected = client.post("/system/updates/run", json=dict(body, planToken="b" * 64))
+        assert rejected.status_code == 409 and "安装预览" in rejected.json()["detail"]
+        mailbox = service.channel / "requests/request.json"
+        assert not mailbox.exists()
+        assert client.post("/system/updates/run", json=body).status_code == 202
+        assert json.loads(mailbox.read_text())["planToken"] == token
+        mailbox.unlink()
+        old = datetime.fromisoformat(envelope["heartbeatAt"]) - timedelta(minutes=2)
+        path.write_text(json.dumps({"heartbeatAt": old.isoformat(), "planToken": token}))
+        assert "planToken" not in client.get("/system/updates").json()
+        assert client.post("/system/updates/run", json={"services": ["automedia"]}).status_code == 202
+        assert "planToken" not in json.loads(mailbox.read_text())

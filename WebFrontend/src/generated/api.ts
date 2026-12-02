@@ -6339,6 +6339,7 @@ export interface components {
             automatic?: boolean;
             /** Available */
             available: boolean;
+            blockers?: components["schemas"]["UpdateBlockers"] | null;
             /** Cancancel */
             canCancel?: boolean | null;
             /** Checkedat */
@@ -6359,6 +6360,8 @@ export interface components {
              * @constant
              */
             intervalHours?: 24;
+            /** Plantoken */
+            planToken?: string | null;
             /** Reason */
             reason?: string | null;
             /** Releasechannel */
@@ -7256,6 +7259,13 @@ export interface components {
              */
             requestId: string;
         };
+        /** UpdateBlockers */
+        UpdateBlockers: {
+            /** Jobids */
+            jobIds?: string[];
+            /** Taskids */
+            taskIds?: string[];
+        };
         /** UpdateComponent */
         UpdateComponent: {
             /**
@@ -7410,6 +7420,8 @@ export interface components {
         };
         /** UpdateSelection */
         UpdateSelection: {
+            /** Plantoken */
+            planToken?: string | null;
             /** Services */
             services: ("automedia" | "drivemby-size-relay" | "pansou" | "update-controller")[];
         };
