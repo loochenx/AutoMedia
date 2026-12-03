@@ -16761,7 +16761,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "4.0.47"
+    "version": "4.0.48"
   },
   "openapi": "3.1.0",
   "paths": {
