@@ -4,8 +4,11 @@ from __future__ import annotations
 import sqlite3
 from datetime import timedelta
 from typing import Callable, Awaitable, TYPE_CHECKING
+from app.application.pipeline_delivery_context import DeliveryContextError
+from app.services.episode_identity.rematch import rematch_task
 from app.db import SubscriptionRepo
 from app.pipeline_store import PipelineStore
+from app.repositories import write_transaction
 from app.resource_catalog import ResourceCatalog
 from app.services.library_inventory import InventoryUnavailable, LibraryInventory
 from app.job_center.store import JobStore
@@ -51,6 +54,33 @@ class SubscriptionJobs:
     def __init__(self, dependencies: SubscriptionJobsDependencies):
         self.dependencies = dependencies
 
+
+    def rematch_episode(self, job: dict) -> None:
+        deps = self.dependencies
+        deps.checkpoint(job["id"])
+        if job["target_type"] != "pipeline_task":
+            raise ValueError("identity_rematch_target_invalid")
+        try:
+            with write_transaction(deps.conn):
+                detail, task = rematch_task(deps.conn, job["target_id"], deps.task_store)
+                if task:
+                    deps.jobs.relate(job["id"], "pipeline_task", task["id"], "related", deps.task_title(task))
+                deps.jobs.finish(job["id"], "succeeded", detail)
+        except (InventoryUnavailable, DeliveryContextError) as exc:
+            if exc.code == "identity_rematch_execution_evidence":
+                deps.jobs.finish(job["id"], "waiting_user", "原任务已有执行记录，请人工核对", failure_code=exc.code)
+                return
+            # Keep the same durable job while metadata, an active task, or the library catches up.
+            delay = min(3600, 60 * 2 ** min(6, max(0, job["attempt_count"] - 1)))
+            detail = {
+                "episode_output_not_ready": "等待确认当前剧集编号",
+                "identity_rematch_air_date_pending": "等待确认本集已播出",
+                "identity_inventory_unverified": "等待确认库存文件的剧集编号",
+                "identity_rematch_quality_unverified": "等待确认库存文件符合订阅画质要求",
+                "identity_rematch_active_task": "等待同一集的现有任务处理完成",
+            }.get(exc.code, str(exc) if isinstance(exc, InventoryUnavailable) else "等待交付条件就绪")
+            deps.jobs.finish(job["id"], "waiting_retry", detail, failure_code=exc.code,
+                             next_run_at=iso(utcnow() + timedelta(seconds=delay)))
 
     async def reconcile(self, job: Dict[str, Any]) -> None:
         metadata = _json(job["metadata_json"])

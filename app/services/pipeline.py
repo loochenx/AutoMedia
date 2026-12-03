@@ -92,9 +92,9 @@ class PipelineEngine:
         self.tmdb = tmdb_client
         self.notify = notify_router
         from app.services.episode_identity.task_creation import initialize_task_identity
-        self.store = PipelineStore(conn, delivery_context_factory=self._capture_delivery_context,
-            identity_initializer=lambda identifier,context:initialize_task_identity(self.conn,identifier,context))
         self.snapshots = LibraryInventory(conn, lambda: self.config)
+        self.store = PipelineStore(conn, delivery_context_factory=self._capture_delivery_context,
+            identity_initializer=lambda identifier,context:initialize_task_identity(self.conn, identifier, context, self.snapshots))
         self.resources = ResourceCatalog(conn)
         self.season_aliases = SeasonAliasStore(conn)
         self.organizer = AutoOrganizer()
