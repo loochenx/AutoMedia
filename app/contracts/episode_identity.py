@@ -1,6 +1,9 @@
 """Identity values are independent of runtime configuration and credentials."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from uuid import NAMESPACE_URL, uuid4, uuid5
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -32,8 +35,35 @@ def digest(value: object) -> str:
     return hashlib.sha256(canonical_json(value).encode()).hexdigest()
 
 
+_replay_time: ContextVar[datetime | None] = ContextVar("episode_migration_time", default=None)
+
+
+@contextmanager
+def migration_time(stamp: str):
+    """Use the recorded cutover time when the NAS verifies an independent replay."""
+    instant = datetime.fromisoformat(stamp)
+    if instant.tzinfo is None:
+        raise ValueError("episode_migration_time_missing_timezone")
+    token = _replay_time.set(instant)
+    try:
+        yield
+    finally:
+        _replay_time.reset(token)
+
+
+def episode_now() -> datetime:
+    return _replay_time.get() or datetime.now(timezone.utc)
+
+
+def publication_id(kind: str, key: tuple) -> str:
+    instant = _replay_time.get()
+    if instant is None:
+        return str(uuid4())
+    return str(uuid5(NAMESPACE_URL, canonical_json(["automedia-v117", kind, key, instant.isoformat()])))
+
+
 def utc_stamp() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return episode_now().isoformat()
 
 
 @dataclass(frozen=True)

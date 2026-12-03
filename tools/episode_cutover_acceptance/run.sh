@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Use two historical checkouts and a locally installed AutoMedia runtime image.
+set -euo pipefail
+: "${1:?usage: run.sh stable-checkout preview-checkout local-image}"
+: "${2:?missing preview checkout}"
+: "${3:?missing local application image}"
+stable_checkout=$(realpath "$1")
+preview_checkout=$(realpath "$2")
+base_image=$3
+project_root=$PWD
+scripts="$project_root/tools/episode_cutover_acceptance"
+mkdir -p .tmp/episode-cutover
+expdir=$(mktemp -d "$PWD/.tmp/episode-cutover/accept.XXXXXX")
+echo "Acceptance copies: $expdir"
+image_prefix="automedia-cutover-$(basename "$expdir" | tr '[:upper:]' '[:lower:]')"
+images=()
+cleanup() {
+  for tag in "${images[@]}"; do docker image rm "$tag" >/dev/null; done
+}
+trap cleanup EXIT
+
+build_application() {
+  local checkout=$1 variant=$2 context="$expdir/build-$2" tag="$image_prefix:$2"
+  mkdir -p "$context"
+  tar -C "$checkout" --exclude=__pycache__ -cf - app tools | tar -C "$context" -xf -
+  cat >"$context/Dockerfile" <<'DOCKER'
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+USER root
+RUN rm -rf /app/app /app/tools
+COPY --chown=1000:1001 app /app/app
+COPY --chown=1000:1001 tools /app/tools
+USER 1000:1001
+DOCKER
+  docker build --pull=false --network none --build-arg "BASE_IMAGE=$base_image" -t "$tag" "$context" >"$context/build.log" 2>&1
+  images+=("$tag")
+}
+
+run_step() {
+  docker run --rm --network none \
+    --mount "type=bind,src=$scripts/check_copy.py,dst=/app/accept.py,readonly" \
+    --mount "type=bind,src=$fixture,dst=$fixture,readonly" \
+    --mount "type=bind,src=$box,dst=/data" "$image_prefix:$1" python /app/accept.py /data "$2"
+}
+
+build_application "$project_root" candidate
+for variant in stable preview; do
+  box="$expdir/$variant"
+  fixture="$box/historical"
+  mkdir -p "$fixture"
+  checkout=$stable_checkout
+  if [[ $variant == preview ]]; then checkout=$preview_checkout; fi
+  build_application "$checkout" "$variant"
+  (cd "$checkout" && AUTOMEDIA_DATA_DIR="$fixture" MEDIAAUTO_DATA_DIR="$fixture" PYTHONPATH=.:tests \
+    "$project_root/.venv/bin/python" "$scripts/seed_history.py" "$fixture" "$variant") >"$box/seed.log" 2>&1
+  cp "$fixture/copy.sqlite" "$box/automedia.sqlite"
+  run_step "$variant" boot >"$box/check.log" 2>&1
+  run_step "$variant" before >>"$box/check.log" 2>&1
+  rc=0
+  run_step candidate crash >>"$box/check.log" 2>&1 || rc=$?
+  test "$rc" = 73
+  run_step candidate after >>"$box/check.log" 2>&1
+  tail -1 "$box/check.log"
+  run_step candidate boot >>"$box/check.log" 2>&1
+  tail -1 "$box/check.log"
+done

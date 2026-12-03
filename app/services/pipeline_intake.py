@@ -85,7 +85,6 @@ class MessageIntake:
         rather than being guessed into the first gap.
         """
 
-        target_season = int(subscription.get("season") or 0)
         if subscription.get("kind") == "movie":
             # 一个点名了季的链接不会是这部电影。
             if structure.kind == "tv":
@@ -104,21 +103,8 @@ class MessageIntake:
         if not gaps:
             return MessageLinkFills([])
         from app.services.episode_identity.manual_preview import message_identity_gaps
-        identity_ids,identity_gaps=message_identity_gaps(self.conn,subscription,url,transfer_type,gaps)
-        gaps=[gap for gap in gaps if gap['taskId'] not in identity_ids]
-        if transfer_type == "share":
-            season = int(structure.season or 0)
-            if season and target_season and season != target_season:
-                return MessageLinkFills(identity_gaps)
-            return MessageLinkFills([*identity_gaps,*gaps])
-        wanted = {
-            (int(group.season or 0) or target_season, int(episode))
-            for group in structure.coverage_groups
-            for episode in group.episodes
-        }
-        if not wanted:
-            return MessageLinkFills(identity_gaps,bool(identity_gaps))
-        return MessageLinkFills([*identity_gaps,*[gap for gap in gaps if (int(gap['season']),int(gap['episode'])) in wanted]],bool(identity_gaps))
+        _, matched = message_identity_gaps(self.conn, subscription, url, transfer_type, gaps)
+        return MessageLinkFills(matched, bool(matched) and transfer_type != "share")
 
     def preview_message_links(
         self,

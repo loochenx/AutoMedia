@@ -342,7 +342,8 @@ def test_cancelled_owner_rotates_without_cancelling_shared_claim(monkeypatch, tm
 
 
 def test_episode_reservations_share_one_season_pack_submit(monkeypatch, tmp_path):
-    conn, engine = _engine(tmp_path)
+    from current_pipeline import engine_for, search_episode_pack
+    conn, engine = engine_for(tmp_path)
     subscription = {
         "id": "season-pack", "title": "测试剧集", "original_title": "Test Show",
         "tmdb_id": 777, "season": 1, "kind": "tv", "enabled": True,
@@ -353,22 +354,10 @@ def test_episode_reservations_share_one_season_pack_submit(monkeypatch, tmp_path
         conn.executemany("INSERT INTO tmdb_episode_cache(tmdb_id,season,episode,air_date,aired,fetched_at) VALUES (777,1,?,'2000-01-01',1,'2000-01-01')", [(1,), (2,)])
     tasks = [engine.store.create_task(subscription, 1, episode)[0] for episode in (1, 2)]
     url = "https://115cdn.com/s/season-pack"
-    for task in tasks:
-        engine.store.replace_candidates(task["id"], [{
-            "title": "测试剧集 S01E01-E12", "url": url,
-            "high_confidence": True, "season_matched": True,
-            "episode_matched": True,
-        }])
-        engine.store.transition(task["id"], TaskState.SEARCHING, "search", "测试")
-        candidate = engine.store.candidates(task["id"])[0]
-        engine.store.select_candidate(task["id"], candidate["id"], force=True)
-        _enable_new_policy(engine, task["id"])
+    search_episode_pack(engine, subscription, tasks, url, "测试剧集 S01E01-E02")
     client = _client()
-    context = SimpleNamespace(**{
-        **_context().__dict__, "tmdb_id": 777, "media_kind": "tv",
-        "transfer_target_dir": "/incoming/Test Show {tmdb-777}",
-    })
-    _install_provider(monkeypatch, engine, client, context)
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id":drive_id},client))
+    monkeypatch.setattr(engine, "_pansou_check", AsyncMock(return_value={}))
 
     for task in tasks:
         asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))

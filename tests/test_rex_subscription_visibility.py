@@ -64,7 +64,8 @@ def test_cancel_native_then_readd_preserves_id_preferences_and_history(conn):
     commands = SubscriptionCommands(conn)
     original = native(conn, 1202, "tv", 0, category="纪录片", resolution="4K", quality="HDR", start_episode=3)
     external_id = commands.player_items()[0]["player_id"]
-    task, _ = PipelineStore(conn).create_task(original.subscription, 0, 3)
+    from current_pipeline import configured_store
+    task, _ = configured_store(conn).create_task(original.subscription, 0, 3)
     commands.remove_player(1202, 0)
     saved = SubscriptionRepo(conn).fetch_all(True)[0]
     assert not saved["enabled"] and saved["archived_at"] and saved["player_cancelled_at"]

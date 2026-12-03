@@ -45,6 +45,8 @@ def catalog(tmp_path):
         apply(conn)
         v76_asset_scan_schedule.apply(conn)
         v94_inventory_quarantine_index.apply(conn)
+        from app.migrations import v95_episode_identity
+        v95_episode_identity.apply(conn)
     yield conn
     conn.close()
 

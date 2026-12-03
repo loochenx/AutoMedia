@@ -92,12 +92,12 @@ def test_context_rotation_across_await_blocks_submit_without_an_engine(independe
     async def rotate_during_read(*args):
         await asyncio.sleep(0)
         current["context"] = SimpleNamespace(**{**vars(context), "binding_version": 2})
-        return True
+        return {}
 
     task = stage.store.set_fields(task["id"], completion_policy="asset_delivery_v1", forced_candidate_id=None)
     stage = TransferStage(replace(stage.dependencies,
         delivery_context=lambda task: current["context"],
-        season_is_guessed=lambda task, candidate: True, check_season=rotate_during_read))
+        check_links=rotate_during_read))
     asyncio.run(stage._submit_transfer(task))
     saved = stage.store.get_task(task["id"])
     assert saved["state"] == TaskState.PENDING_TRANSFER.value

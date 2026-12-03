@@ -1,15 +1,12 @@
 """Fence a selected numbering claim before provider side effects."""
 
 import sqlite3
-import json
 from typing import Any
 
-from app.domain import TaskState, subscription_titles
+from app.domain import TaskState
 from app.pipeline_store import PipelineStore
 from app.services.episode_evidence import origin_fingerprint
 from app.services.resource_parsing import PARSER_VERSION
-from app.services.season_alias import SeasonAliasStore, SiblingStore
-from app.services.resource_numbering import source_covers
 
 
 def current_origin_fingerprint(conn: sqlite3.Connection, origin_id: str) -> str | None:
@@ -25,7 +22,7 @@ def candidate_current(conn: sqlite3.Connection, candidate: dict[str, Any]) -> bo
 
 
 def require_candidate_evidence(store: PipelineStore, task: dict[str, Any], candidate: dict[str, Any]) -> bool:
-    identity=json.loads(task.get('delivery_context_json') or '{}').get('schema')==2
+    identity=task['media_kind'] == 'tv'
     if identity:
         from app.services.episode_identity.candidates import candidate_proof
         from app.contracts.episode_identity import EpisodeIdentityError
@@ -41,17 +38,6 @@ def require_candidate_evidence(store: PipelineStore, task: dict[str, Any], candi
             if own:store.conn.rollback()
     else:
         valid = candidate_current(store.conn, candidate)
-    if valid and not identity and task.get("media_kind") == "tv" and candidate.get("origin_id") and candidate.get("coverage_kind") != "unverified_episode":
-        origin = store.conn.execute("SELECT * FROM resource_origin WHERE id=?", (candidate["origin_id"],)).fetchone()
-        manual = store.conn.execute("""SELECT 1 FROM resource_media_binding b JOIN catalog_media m ON m.id=b.media_id
-            WHERE b.resource_id=? AND b.match_state='confirmed' AND m.tmdb_id=? AND m.media_kind='tv'""",
-            (candidate.get("resource_id"), task["tmdb_id"])).fetchone()
-        if not manual:
-            subscription = store.conn.execute("SELECT * FROM subscription WHERE id=?", (task["subscription_id"],)).fetchone()
-            titles = subscription_titles(dict(subscription))
-            valid = source_covers(dict(origin), titles, SeasonAliasStore(store.conn).applied_map(int(task["tmdb_id"])),
-                                  int(task["season"]), int(task["episode"]), candidate["origin_id"],
-                                  blocking=SiblingStore(store.conn).blocking_titles(int(task["tmdb_id"])))
     if valid:
         return True
     if any(task.get(key) for key in ("transfer_job_id", "delivery_reservation_id", "delivery_intent_id", "delivery_receipt_id")):

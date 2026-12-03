@@ -99,8 +99,20 @@ def _read_submission(conn: sqlite3.Connection, transfer: sqlite3.Row) -> tuple[s
     return row, request
 
 
-def received_submission(conn: sqlite3.Connection, transfer: sqlite3.Row) -> tuple[SourceClaim, ProviderSubmission]:
+def received_submission(conn: sqlite3.Connection, transfer: sqlite3.Row, task_id: str) -> tuple[SourceClaim, ProviderSubmission]:
     """Use the submitting task's evidence, even when another demand is consuming the result."""
+    inherited = conn.execute("""SELECT r.request_sha256,o.source_json FROM episode_cutover_request r
+        LEFT JOIN episode_cutover_owner o ON o.transfer_id=r.transfer_id AND o.task_id=? WHERE r.transfer_id=? AND NOT EXISTS(SELECT 1 FROM episode_transfer_submission WHERE transfer_job_id=?)""",
+        (task_id, transfer['id'], transfer['id'])).fetchone()
+    if inherited:
+        request = _request(transfer)
+        if not inherited['source_json'] or digest(asdict(request)) != inherited['request_sha256']:
+            raise EpisodeIdentityError('identity_original_transfer_review')
+        old = json.loads(inherited['source_json'])
+        old['episodes'] = tuple(old['episodes'])
+        inherited_claim = SourceClaim(**old)
+        EpisodeSourceStore(conn).frozen_statement(inherited_claim)
+        return inherited_claim, request
     row, request = _read_submission(conn, transfer)
     value = json.loads(row['proof_json'])
     if digest(value) != row['proof_sha256']:

@@ -5,7 +5,7 @@ import json
 import pytest
 
 from app.contracts.episode_identity import EpisodeIdentityError
-from app.services.episode_identity import EpisodeIdentityStore, EpisodeResolver
+from app.services.episode_identity import EpisodeResolver
 from app.services.episode_identity.files import (
     assert_same_received_content,assert_task_file_evidence,attach_task_file_evidence,
     record_original_observation,
@@ -93,4 +93,3 @@ def test_source_and_task_evidence_rollback_together_without_resetting_submit_gua
     conn.rollback()
     assert conn.execute('SELECT count(*) FROM episode_task_file_evidence').fetchone()[0] == 0
     assert conn.execute('SELECT count(*) FROM delivery_transfer_submit_guard').fetchone()[0] == 1
-    assert EpisodeIdentityStore(conn).execution_enabled()

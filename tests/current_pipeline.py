@@ -147,3 +147,39 @@ def ready_for_submit(monkeypatch, engine, slug):
         return_value=share_health(candidate["transfer_url"], "ok"),
     ))
     return task, candidate
+
+
+def configured_store(conn):
+    """Store-level fixtures create ordinary demands with real frozen delivery terms."""
+    from app.application.pipeline_delivery_context import capture_delivery_context
+    from app.pipeline_store import PipelineStore
+    directory = Path(conn.execute('PRAGMA database_list').fetchone()[2]).parent
+    media = directory / 'store-media'
+    media.mkdir(exist_ok=True)
+    key = directory / 'store-signing.key'
+    if not key.exists():
+        key.write_bytes(b'store-fixture-signing-key-32-bytes')
+    root = conn.execute('SELECT * FROM asset_root WHERE path=?', (str(media),)).fetchone()
+    if root is None:
+        root = register_root(conn, media, initialize_marker=True, mount_confirmed=True)
+        scan_root(conn, root['id'], signing_key=key.read_bytes())
+    drives = CloudDriveRepo(conn)
+    configured = next((d for d in drives.fetch_all() if d['kind'] == 'pan115'), None)
+    if configured is None:
+        drives.add({'id':'store-fixture','name':'115 fixture','kind':'pan115','configs':{'cookie':'fixture'}})
+        configured = drives.fetch_all()[0]
+    config = AppConfig(tempDir='/incoming',targetDir='/Media',localMediaRoot=str(media),
+        redirectBaseURL='https://media.example.com',assetDelivery={'enabled':True,'scope':'all',
+        'driveId':configured['id'],'rootId':root['id']})
+    def capture(subscription, season, episode):
+        return capture_delivery_context(conn,config,drives.fetch_all(),subscription,season,episode,signing_key_path=key)
+    return PipelineStore(conn,delivery_context_factory=capture)
+
+
+def search_episode_pack(engine, subscription, tasks, url, title):
+    """Ingest a finite original statement and use the same candidate proof as the worker."""
+    resource, _ = engine.resources.ingest("telegram", title, url, source_key=url)
+    engine.resources.bind_work_identity(resource, subscription)
+    for task in tasks:
+        asyncio.run(engine._search(task))
+        assert engine.store.get_task(task["id"])["state"] == "pending_transfer"

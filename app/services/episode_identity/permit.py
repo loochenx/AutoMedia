@@ -14,11 +14,12 @@ def task_identity_context(conn: sqlite3.Connection, task_id: str) -> tuple[sqlit
     task=conn.execute('SELECT * FROM pipeline_task WHERE id=?',(task_id,)).fetchone()
     if task is None:
         raise EpisodeIdentityError('identity_task_missing')
-    # Legacy tests and historical schemas do not carry a frozen V2 envelope.
-    if 'delivery_context_json' not in task.keys() or not task['delivery_context_json']:
+    if task['media_kind'] != 'tv':
         return None
-    value=json.loads(task['delivery_context_json'])
-    return (task,value) if value.get('schema')==2 else None
+    value = json.loads(task['delivery_context_json'] or '{}')
+    if value.get('schema') != 2 or not value.get('episode_identity_id'):
+        raise EpisodeIdentityError('identity_context_v2_required')
+    return task, value
 
 
 def _validate(conn: sqlite3.Connection, task_id: str, payload: dict) -> tuple[str, str, str]:
@@ -93,8 +94,6 @@ def attach_identity_proof(conn: sqlite3.Connection, reservation_id: str, task_id
     """Caller joins this to its write transaction; no separate provider permit."""
     identities=EpisodeIdentityStore(conn)
     with identities.write():
-        if not identities.execution_enabled():
-            raise EpisodeIdentityError('identity_execution_not_enabled')
         payload=asdict(resolution)
         episode,scope,policy=_validate(conn,task_id,payload)
         reservation=conn.execute('SELECT * FROM delivery_reservation WHERE id=?',(reservation_id,)).fetchone()
@@ -134,8 +133,6 @@ def assert_identity_permit(conn: sqlite3.Connection, reservation_id: str, task_i
     context=task_identity_context(conn,task_id)
     if context is None:
         return None
-    if new_authorization and not EpisodeIdentityStore(conn).execution_enabled():
-        raise EpisodeIdentityError('identity_execution_not_enabled')
     if new_authorization and not conn.execute("""SELECT 1 FROM delivery_reservation_claim c
         JOIN subscription s ON s.id=c.subscription_id WHERE c.reservation_id=? AND c.state='active'
         AND s.enabled=1 AND s.archived_at IS NULL LIMIT 1""",(reservation_id,)).fetchone():

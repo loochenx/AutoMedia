@@ -1,4 +1,5 @@
 from app.episode_store import EpisodeCache
+from current_pipeline import configured_store
 import asyncio
 import json
 import sqlite3
@@ -25,7 +26,6 @@ from app.domain import (
 )
 from app.pipeline_store import (
     SHARED_NOT_RECEIVABLE_WINDOW,
-    PipelineStore,
     iso,
     utcnow,
 )
@@ -378,7 +378,7 @@ def test_link_health_cache_and_bad_candidate_cannot_be_selected(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     task, _ = store.create_task(sub, 1, 3)
     candidate = store.replace_candidates(task["id"], [{"title": "资源", "url": "https://115.com/s/bad"}])[0]
     store.cache_link_health([{"url": candidate["url"], "state": "bad", "summary": "已失效", "checked_at": iso(), "expires_at": iso(utcnow() + timedelta(hours=1)), "cache_hit": True}])
@@ -392,7 +392,7 @@ def test_task_event_pruning_spares_running_tasks_and_keeps_the_task_row(tmp_path
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
 
     settled, _ = store.create_task(sub, 1, 3)
     store.transition(settled["id"], TaskState.CANCELLED, "cancel", "不追了")
@@ -430,7 +430,7 @@ def test_irrelevant_candidates_are_removed_and_empty_task_is_requeued(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     task, _ = store.create_task(sub, 1, 3)
     store.transition(task["id"], TaskState.SEARCHING, "search", "搜索")
     store.replace_candidates(task["id"], [{
@@ -449,7 +449,7 @@ def test_task_dedup_transition_retry_and_lease_recovery(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     first, created = store.create_task(sub, 1, 3)
     duplicate, duplicate_created = store.create_task(sub, 1, 3)
     assert created is True and duplicate_created is False
@@ -482,7 +482,7 @@ def test_correcting_a_settled_task_does_not_restate_when_it_landed(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     task, _ = store.create_task(sub, 1, 3)
     conn.execute(
         "UPDATE pipeline_task SET state = ? WHERE id = ?",
@@ -513,7 +513,7 @@ def test_a_task_that_moves_on_stops_carrying_its_old_failure(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     task, _ = store.create_task(sub, 1, 177)
     store.transition(task["id"], TaskState.SEARCHING, "search", "开始检索")
     store.transition(task["id"], TaskState.PENDING_TRANSFER, "search", "已选源")
@@ -538,7 +538,7 @@ def test_startup_recovers_future_leases_and_intermediate_states(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     searching, _ = store.create_task(sub, 1, 3)
     organizing, _ = store.create_task(sub, 1, 4)
     generating, _ = store.create_task(sub, 1, 5)
@@ -569,7 +569,7 @@ def test_paused_subscription_blocks_search_but_not_later_stages(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     task, _ = store.create_task(sub, 1, 3)
     with conn:
         conn.execute("UPDATE subscription SET enabled = 0 WHERE id = ?", (sub["id"],))
@@ -587,7 +587,7 @@ def test_search_retry_uses_bounded_backoff(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     task, _ = store.create_task(sub, 1, 3)
     store.transition(task["id"], TaskState.SEARCHING, "search", "搜索")
     engine = PipelineEngine.__new__(PipelineEngine)
@@ -604,7 +604,7 @@ def test_post_search_business_retry_is_bounded_and_resumes_stage(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     task, _ = store.create_task(sub, 1, 3)
     with conn:
         conn.execute(
@@ -641,7 +641,7 @@ def test_candidate_store_sorts_by_quality_score(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     task, _ = store.create_task(sub, 1, 3)
     candidates = store.replace_candidates(task["id"], [
         {"title": "1080p AVC", "url": "https://115.com/s/low", "high_confidence": True, "quality_score": 20},
@@ -654,7 +654,7 @@ def test_season_pack_transfer_is_shared_across_episode_tasks(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     first, _ = store.create_task(sub, 1, 2)
     second, _ = store.create_task(sub, 1, 3)
     url = "https://115.com/s/season-pack?password=abcd"
@@ -668,7 +668,7 @@ def test_same_share_in_different_target_directories_is_not_reused(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     first, _ = store.create_task(sub, 1, 2)
     second, _ = store.create_task(sub, 1, 3)
     url = "https://115.com/s/target-aware"
@@ -683,7 +683,7 @@ def test_invalid_season_pack_is_shared_without_another_transfer_attempt(tmp_path
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     first, _ = store.create_task(sub, 1, 2)
     second, _ = store.create_task(sub, 1, 3)
     url = "https://115.com/s/expired-season-pack"
@@ -704,7 +704,7 @@ def test_invalid_share_marker_survives_task_returning_to_search(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     task, _ = store.create_task(sub, 1, 2)
     url = "https://115.com/s/permanently-invalid"
     transfer = store.find_or_create_transfer(task["id"], url, "drive-1", "/115暂存")
@@ -723,7 +723,7 @@ def test_transient_failed_transfer_relinks_task_to_replacement_job(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     task, _ = store.create_task(sub, 1, 2)
     url = "https://115.com/s/transient-season-pack"
     first = store.find_or_create_transfer(task["id"], url, "drive-1", "/115暂存")
@@ -739,7 +739,7 @@ def test_manual_retry_does_not_reuse_any_older_unconfirmed_failure(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     task, _ = store.create_task(sub, 1, 2)
     url = "https://115.com/s/manual-retry"
 
@@ -769,7 +769,7 @@ def test_a_fresh_refusal_answers_the_batch_but_not_forever(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     first, _ = store.create_task(sub, 1, 2)
     sibling, _ = store.create_task(sub, 1, 3)
     latecomer, _ = store.create_task(sub, 1, 4)
@@ -798,7 +798,7 @@ def test_retrying_a_refused_share_goes_back_to_picking_a_source(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     task, _ = store.create_task(sub, 1, 2)
     url = "https://115.com/s/refused-retry"
     refused = store.find_or_create_transfer(task["id"], url, "drive-1", "/115暂存")
@@ -823,7 +823,7 @@ def test_retrying_one_refused_episode_takes_the_whole_group_back_to_search(tmp_p
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     leader, _ = store.create_task(sub, 1, 2)
     sibling, _ = store.create_task(sub, 1, 3)
     url = "https://115.com/s/refused-group"
@@ -855,7 +855,7 @@ def test_finished_season_pack_is_reused_by_a_sibling_episode(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     first, _ = store.create_task(sub, 1, 2)
     second, _ = store.create_task(sub, 1, 3)
     url = "https://115.com/s/finished-pack"
@@ -872,7 +872,7 @@ def test_a_grown_season_pack_gets_its_own_receive_instead_of_the_old_one(tmp_pat
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     first, _ = store.create_task(sub, 1, 2)
     latecomer, _ = store.create_task(sub, 1, 9)
     url = "https://115.com/s/growing-pack"
@@ -892,7 +892,7 @@ def test_completed_transfer_lookup_is_scoped_like_the_reuse_it_feeds(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     task, _ = store.create_task(sub, 1, 2)
     url = "https://115.com/s/scoped-pack"
     done = store.find_or_create_transfer(task["id"], url, "drive-1", "/115暂存")
@@ -909,7 +909,7 @@ def test_a_long_wait_shows_only_where_the_task_moved(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     task, _ = store.create_task(sub, 1, 3)
 
     # 一集迟迟没有资源，调度器每过一轮就把它重推一遍：检索 → 等待资源 → 待检索。
@@ -933,7 +933,7 @@ def test_a_retry_puts_the_task_back_on_the_timeline(tmp_path):
     conn = database(tmp_path)
     sub = subscription()
     SubscriptionRepo(conn).add(sub)
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     task, _ = store.create_task(sub, 1, 3)
     store.transition(task["id"], TaskState.SEARCHING, "search", "开始检索")
     store.transition(task["id"], TaskState.PENDING_TRANSFER, "search", "已选定资源")
@@ -1013,7 +1013,7 @@ def test_import_trend_compares_two_equal_windows(tmp_path):
     """首页的「近 7 天入库」得有个参照系，所以上一个 7 天要单独数一遍。"""
     connection = database(tmp_path)
     SubscriptionRepo(connection).add(subscription())
-    store = PipelineStore(connection)
+    store = configured_store(connection)
     now = utcnow()
     ages = [1, 3, 6, 9, 11, 20]
     for index, days in enumerate(ages):

@@ -29,7 +29,7 @@ from .store import EpisodeIdentityStore
 def validated_output_task(conn: sqlite3.Connection,task: dict) -> dict:
     """Validate the mapping and original file inside a caller's snapshot."""
     value=json.loads(task.get('delivery_context_json') or '{}')
-    if value.get('schema')==2:
+    if task['media_kind'] == 'tv':
         if not conn.in_transaction:
             raise RuntimeError('identity_output_requires_snapshot')
         context=FrozenDeliveryContextV2(**value)
@@ -90,7 +90,7 @@ def settle_received_files(conn: sqlite3.Connection, task_id: str, *, checkpoint:
     listed=json.loads(raw)
     if not isinstance(listed,list):
         raise EpisodeIdentityError('original_file_evidence_corrupt')
-    source,submission=received_submission(conn,transfer)
+    source,submission=received_submission(conn,transfer,task_id)
     files=capture_original_files(listed,transfer['target_dir'])
     matches=resolve_original_files(conn,source,files,checkpoint=checkpoint)
     target=context['episode_identity_id']
@@ -145,10 +145,16 @@ def select_received_file(conn: sqlite3.Connection,task: dict,files: list[dict],t
     own=not conn.in_transaction
     if own:conn.execute('BEGIN')
     try:
+        if not task.get('id') or not transfer.get('id') or task.get('transfer_job_id')!=transfer['id']:
+            return None
+        if conn.execute("""SELECT 1 FROM episode_cutover_owner o JOIN episode_cutover_request r ON r.transfer_id=o.transfer_id
+            WHERE o.task_id=? AND r.transfer_id=? AND o.source_json IS NULL AND NOT EXISTS(
+                SELECT 1 FROM episode_transfer_submission s WHERE s.transfer_job_id=r.transfer_id)""", (task['id'], transfer['id'])).fetchone():
+            return None
         original=_original_transfer(conn,task,require_complete=False)
         if original['id']!=transfer['id'] or original['updated_at']!=transfer['updated_at']:
             return None
-        source,_=received_submission(conn,original)
+        source,_=received_submission(conn,original,task["id"])
         observed=capture_original_files(files,original['target_dir'])
         target=json.loads(task['delivery_context_json'])['episode_identity_id']
         matches=resolve_original_files(conn,source,observed)
@@ -201,7 +207,7 @@ async def completed_identity_transfer(conn: sqlite3.Connection,task_id: str,url:
                 if prior:return True,row['id']
                 raw=row['discovered_files_json'] or '[]'
                 if len(raw.encode())>MAX_FILE_OBSERVATION_BYTES:continue
-                try:source,_=received_submission(own,row)
+                try:source,_=received_submission(own,row,task_id)
                 except EpisodeIdentityError:continue
                 files=capture_original_files(json.loads(raw),row['target_dir'])
                 matches=resolve_original_files(own,source,files,checkpoint=check)

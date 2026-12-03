@@ -182,10 +182,6 @@ class PipelineEngine:
         )
         if context is None:
             raise DeliveryContextError("delivery_policy_retired")
-        from app.application.pipeline_delivery_context import FrozenDeliveryContextV2
-        from app.services.episode_identity import EXECUTION_SUPPORTED
-        if isinstance(context,FrozenDeliveryContextV2) and not EXECUTION_SUPPORTED:
-            raise DeliveryContextError('identity_execution_not_enabled')
         return context
 
     def retry_task(self, task_id: str) -> dict:
@@ -198,10 +194,23 @@ class PipelineEngine:
         if self.delivery_maintenance_hold:
             raise ValueError("新交付流程维护中，恢复兼容版本后才能继续")
         if not reason:
+            if task.get("failure_code")=="original_transfer_failed":
+                raise ValueError("115 已确认原请求失败，请核对原接收记录")
             if requires_episode_source_review(task):
                 raise ValueError("请在本集的「指认文件」中核对原转存或换源补集")
+            original = self.conn.execute("""SELECT t.id FROM episode_cutover_owner o
+                JOIN transfer_job t ON t.id=o.transfer_id WHERE o.task_id=?""", (task_id,)).fetchall()
+            if original and task['state'] in ('failed', 'pending_transfer', 'transferring'):
+                if len(original) != 1 or task['transfer_job_id'] != original[0][0]:
+                    raise DeliveryContextError("identity_original_transfer_review")
+                self._asset_delivery_context(task)
+                return self.store.set_fields(task_id, state="transferring", next_run_at=iso(), lease_until=None)
             return self.store.retry(task_id)
-        self._asset_delivery_context(task)
+        from app.services.episode_identity.cutover import resolve_review
+        from app.repositories import write_transaction
+        with write_transaction(self.conn):
+            resolve_review(self.conn, task_id, self._capture_delivery_context)
+            self._asset_delivery_context(self.store.get_task(task_id))
         return self.store.release_delivery_hold(task_id, reason)
 
     def start(self) -> None:
@@ -570,8 +579,6 @@ class PipelineEngine:
     def _classify_collected_resources(self, query: Optional[str] = None) -> Dict[str, int]:
         return self.resource_supply._classify_collected_resources(query)
 
-    def _enqueue_season_alias_probes(self, subscription_ids: Sequence[str], days: int = 1) -> None:
-        return self.resource_supply._enqueue_season_alias_probes(subscription_ids, days)
 
     def subscription_settled(self, subscription: Dict[str, Any]) -> bool:
         return self.reconciliation.subscription_settled(subscription)
@@ -933,13 +940,8 @@ class PipelineEngine:
         return self.manual_packs.manual_movie_gap(subscription_id)
 
     async def commit_manual_pack_async(self,subscription_id: str,url: str,selections: Sequence[Dict[str,Any]]) -> dict:
-        import json
-        ids=json.dumps([item.get('taskId') for item in selections])
-        if self.conn.execute('''SELECT 1 FROM pipeline_task WHERE id IN(SELECT value FROM json_each(?))
-            AND json_extract(delivery_context_json,'$.schema')=2 LIMIT 1''',(ids,)).fetchone():
-            from app.services.episode_identity.manual_command import commit_identity_pack_async
-            return await commit_identity_pack_async(self.conn,self.config,subscription_id,url,selections,AppPaths.STRM_KEY)
-        return self.commit_manual_pack(subscription_id,url,selections)
+        from app.services.episode_identity.manual_command import commit_identity_pack_async
+        return await commit_identity_pack_async(self.conn, self.config, subscription_id, url, selections, AppPaths.STRM_KEY)
 
     def preview_message_links(self, text: str, subscription_ids: Sequence[str]) -> Dict[str, Any]:
         return self.message_intake.preview_message_links(text, subscription_ids)

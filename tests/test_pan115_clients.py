@@ -1265,3 +1265,39 @@ def test_rejected_file_write_preserves_recycle_and_directory_state(monkeypatch, 
     with pytest.raises(RuntimeError, match="115 未确认"):
         asyncio.run(getattr(client, method)(*args))
     assert "f1" not in client._recycled
+
+
+def test_original_receive_requires_one_exact_history_record(monkeypatch):
+    client = Pan115Client("cutover-history", "115", {})
+    original = {"share_code":"original","cid":"target","create_time":"1760000000","id":"one","status":"processing"}
+    rows = [{**original,"share_code":"original-copy"}, {**original,"cid":"other"}]
+    async def history(method, path, **kwargs):
+        assert method=="GET" and kwargs["kind"]=="read"
+        return reply({"state":True,"data":rows})
+    monkeypatch.setattr(client,"_request",history)
+    def read(receipt=None):
+        return asyncio.run(client.share_receive_status("original","target",submitted_at="2025-10-09T08:53:20+00:00",
+                                                      provider_receive_id=receipt, exact_request=True))
+    assert read()["state"]=="not_found"
+    rows.append(original)
+    assert read()["providerReceiveId"]=="one"
+    rows.append({**original,"id":"two"})
+    assert read()["reason"]=="original_request_ambiguous"
+    assert read("two")["providerReceiveId"]=="two"
+
+
+def test_original_offline_receive_uses_hash_time_and_destination(monkeypatch):
+    client = Pan115Client("cutover-offline-history", "115", {})
+    original={"info_hash":"abc","wp_path_id":"4455","create_time":"1760000000","status":11}
+    rows=[{**original,"wp_path_id":"8899"},{**original,"create_time":"1750000000"}]
+    async def history(method, path, **kwargs):
+        assert method=="GET" and kwargs["params"]["ac"]=="task_lists"
+        return reply({"state":True,"tasks":rows})
+    monkeypatch.setattr(client,"_request",history)
+    def read():
+        return asyncio.run(client.offline_task_status("abc",original_target="4455",submitted_at="2025-10-09T08:53:20+00:00"))
+    assert read()["state"]=="not_found"
+    rows.append(original)
+    assert (read()["state"],read()["providerTargetCid"])==("completed","4455")
+    rows.append(dict(original))
+    assert read()["reason"]=="original_request_ambiguous"

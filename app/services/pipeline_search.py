@@ -141,9 +141,18 @@ class SearchStage:
         self, task: Task, subscription: Task, *, classify: bool = True,
     ) -> tuple[list[Task], list[Task]]:
         context=json.loads(task.get('delivery_context_json') or '{}')
-        identity=context.get('episode_identity_id') if context.get('schema')==2 else None
-        if classify and identity is None:
-            self.resources.classify_for_subscription(subscription)
+        identity=context.get('episode_identity_id') if task['media_kind'] == 'tv' else None
+        if task['media_kind'] == 'tv' and not identity:
+            return [], []
+        if classify:
+            self.resources.classify_subscription_work(subscription)
+            if identity:
+                from app.repositories import write_transaction
+                from app.services.episode_identity.source_projection import project_source_page
+                with write_transaction(self.store.conn):
+                    series = self.store.conn.execute("SELECT series_id FROM episode_identity WHERE id=?", (identity,)).fetchone()
+                    if series:
+                        project_source_page(self.store.conn, series["series_id"], checkpoint=lambda: None)
         ranked = self.resources.structured_search(
             int(task["tmdb_id"]),
             task["media_kind"],

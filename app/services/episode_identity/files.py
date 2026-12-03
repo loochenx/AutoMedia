@@ -70,13 +70,8 @@ def resolve_original_files(conn: sqlite3.Connection,source: SourceClaim,files: S
     owners={r['series_id'] for r in conn.execute('''SELECT DISTINCT s.series_id FROM episode_source_statement_head h
         JOIN episode_source_statement s ON s.id=h.statement_id WHERE h.origin_id=? AND h.active=1''',(source.origin_id,))}
     source_only=owners=={source.series_id}
-    titles=[statement['title']]
-    for row in conn.execute('''SELECT m.title,m.original_title,NULL aliases FROM catalog_media m
-        JOIN episode_external_series e ON e.tmdb_id=m.tmdb_id WHERE e.series_id=? AND m.media_kind='tv'
-        UNION ALL SELECT sub.title,sub.original_title,sub.aliases FROM subscription sub
-        JOIN episode_external_series e ON e.tmdb_id=sub.tmdb_id WHERE e.series_id=? AND sub.kind='tv' ''',(source.series_id,source.series_id)):
-        titles.extend(row[k] for k in ('title','original_title') if row[k])
-        titles.extend(title.strip() for title in str(row['aliases'] or '').replace('，',',').split(',') if title.strip())
+    from .manual_preview import work_titles
+    titles=[statement["title"], *work_titles(conn,source.series_id)]
     return resolve_file_coordinates(conn,source.series_id,files,titles,source_only=source_only,source=source,checkpoint=checkpoint)
 
 
@@ -135,7 +130,7 @@ def resolve_file_coordinates(conn: sqlite3.Connection,series_id: str,files: Sequ
     lookup={}
     for season,numbers in grouped.items():
         checkpoint()
-        value=resolver.resolve_coordinates(CoordinateQuery(series_id,tuple(sorted(numbers)),season))
+        value=resolver.resolve_coordinates(CoordinateQuery(series_id,tuple(sorted(numbers)),season),origin_id=source.origin_id if source else None)
         lookup.update({(season,m.declared_episode):(value,m) for m in value.matches})
     fallback: dict[int | None,set[int]]={}
     confirmed=EpisodeSourceStore(conn).confirmed_coordinates(source) if source is not None and source.mode!='auto' else set()
@@ -226,7 +221,7 @@ def attach_task_file_evidence(conn: sqlite3.Connection,task_id: str,observation_
                 or transfer['target_dir']!=context['transfer_target_dir']):
             raise EpisodeIdentityError('original_file_transfer_scope_changed')
         from .submission import received_submission
-        actual_source,_=received_submission(conn,transfer)
+        actual_source,_=received_submission(conn,transfer,task_id)
         if actual_source!=source:
             raise EpisodeIdentityError('identity_consumed_source_changed')
         match=next((m for m in resolve_original_files(conn,source,files) if m.file.file_id==file_id),None)
@@ -257,11 +252,11 @@ def assert_task_file_evidence(conn: sqlite3.Connection,task_id: str) -> Original
         raise EpisodeIdentityError('original_file_evidence_corrupt')
     context=json.loads(row['delivery_context_json'])
     raw=dict(value['query']);raw['episodes']=tuple(raw['episodes']);query=CoordinateQuery(**raw)
+    _,source,_=_read_observation(conn,row['observation_id'])
     if query.mode!='auto':
-        _,source,_=_read_observation(conn,row['observation_id'])
         if (source.mode,source.variant_id,source.source_tmdb_id,source.season)!=(query.mode,query.variant_id,query.source_tmdb_id,query.season) or not set(query.episodes)<=EpisodeSourceStore(conn).confirmed_coordinates(source):
             raise EpisodeIdentityError('original_file_interpretation_withdrawn')
-    current=EpisodeResolver(conn).resolve_coordinates(query)
+    current=EpisodeResolver(conn).resolve_coordinates(query,origin_id=source.origin_id)
     if (current.status!=ResolutionStatus.RESOLVED or len(current.matches)!=1
             or current.matches[0].episode_ids!=(row['episode_id'],)
             or context.get('episode_identity_id')!=row['episode_id']

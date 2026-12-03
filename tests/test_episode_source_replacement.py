@@ -13,7 +13,7 @@ from app.contracts.delivery_reservation import ReservationRequest
 from app.domain import TaskState, resource_share_hash
 from app.job_center.media_projection import MediaJobProjection
 from app.routes.tasks import create_router
-from current_pipeline import engine_for, movie_subscription
+from current_pipeline import engine_for, movie_subscription, search_episode_pack
 
 
 ORIGINAL = "magnet:?xt=urn:btih:" + "1" * 40
@@ -29,7 +29,12 @@ def mismatch(tmp_path, monkeypatch):
     }
     engine.subscription_repo.add(sub)
     task, _ = engine.store.create_task(sub, 1, 2)
-    task = engine.store.set_fields(task["id"], state="pending_transfer")
+    search_episode_pack(engine, sub, [task], ORIGINAL, '沧元图 S01E02')
+    provider = SimpleNamespace(ensure_dir_id=AsyncMock(return_value="staging"),list=AsyncMock(return_value=[]),
+        offload=AsyncMock(return_value={"provider_state":"pending","provider_receive_id":"original-receipt","target_cid":"staging"}))
+    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id":drive_id},provider))
+    asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
+    assert provider.offload.await_count == 1
     context = engine._asset_delivery_context(task)
     transfer = engine.store.find_or_create_transfer(
         task["id"], ORIGINAL, context.drive_id, context.transfer_target_dir,
@@ -47,8 +52,8 @@ def mismatch(tmp_path, monkeypatch):
         drive_id=context.drive_id, media_kind="tv", tmdb_id=task["tmdb_id"], season=1, episode=2,
         source_sha256=transfer["share_hash"],
     )
-    original = reservations.reserve(request).reservation
-    reservations.bind_transfer(original.id, task["id"], transfer["id"])
+    original = reservations.get(engine.store.get_task(task['id'])['delivery_reservation_id'])
+    engine.transfer._sync_reservation_outcome(task['id'])
     task = engine.store.fail(
         task["id"], "transfer", "file_not_matched", "收到的是第 1 集", True, TaskState.PENDING_SEARCH,
     )

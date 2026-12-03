@@ -10,6 +10,9 @@ from app.domain import STATE_LABELS, TaskState
 
 
 _DELIVERY_HOLD_REASONS = {
+    "identity_coordinates_review": "剧集编号待核对，请确认作品的编号关联后重试",
+    "identity_original_transfer_review": "原转存可能已提交，请核对原请求的接收记录和文件",
+    "identity_delivery_terms_missing": "历史任务缺少有效的目录或账户凭据，请核对原交付记录",
     "delivery_root_binding_invalid": "目录绑定待核对",
     "resource_evidence_changed": "资源编号已变，请核对原转存",
     "delivery_maintenance_hold": "维护中，暂缓交付",
@@ -85,7 +88,7 @@ def requires_episode_source_review(task: Mapping[str, Any]) -> bool:
     return (
         task.get("state") == "failed"
         and task.get("media_kind") == "tv"
-        and task.get("failure_code") == "file_not_matched"
+        and task.get("failure_code") in {"file_not_matched","file_identity_unconfirmed","file_target_conflict"}
         and bool(task.get("delivery_reservation_id"))
     )
 
@@ -142,10 +145,10 @@ def task_status_fields(task: Mapping[str, Any]) -> dict[str, Any]:
         # A maintenance hold keeps the original pipeline state so recovery can
         # resume from the frozen boundary.  It must still render as attention,
         # never as an in-flight or completed delivery.
-        state_label = "交付暂停"
+        state_label = "待核对" if str(hold_code).startswith("identity_") else "交付暂停"
 
     episode_held = bool(task.get("episode_hold_reason")) and state not in {"completed", "adopted", "cancelled"}
-    if episode_held:
+    if episode_held and not delivery_held:
         state_label = "待播出" if task.get("episode_hold_reason") == "scheduled" else "排期待确认"
 
     return {

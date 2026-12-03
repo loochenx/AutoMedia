@@ -4,15 +4,8 @@ import sqlite3
 
 
 def projection_enabled(conn: sqlite3.Connection, tmdb_id: int | None = None) -> bool:
-    from . import EXECUTION_SUPPORTED
-
-    if not EXECUTION_SUPPORTED:
-        return False
-    return conn.execute('''SELECT 1 FROM episode_identity_runtime runtime
-        WHERE runtime.execution_enabled=1 AND EXISTS (
-            SELECT 1 FROM episode_execution_scope scope
-            JOIN episode_external_series member ON member.series_id=scope.series_id
-            WHERE scope.state='enabled' AND (? IS NULL OR member.tmdb_id=?))''', (tmdb_id, tmdb_id)).fetchone() is not None
+    return conn.execute("""SELECT 1 FROM episode_external_series
+        WHERE (? IS NULL OR tmdb_id=?) LIMIT 1""", (tmdb_id, tmdb_id)).fetchone() is not None
 
 
 _READY = '''SELECT r.binding_version,r.published_scan_id FROM asset_root r
@@ -29,7 +22,6 @@ def projection_ready(conn: sqlite3.Connection, root_id: str) -> bool:
 
 _OUTPUT_JOINS = '''JOIN episode_external_series member ON member.tmdb_id=native.tmdb_id
     JOIN episode_identity e ON e.id=native.episode_id AND e.series_id=member.series_id
-    JOIN episode_execution_scope scope ON scope.series_id=e.series_id AND scope.state='enabled'
     JOIN episode_series series ON series.id=e.series_id
     JOIN episode_external_alias output ON output.episode_id=e.id AND output.tmdb_id=series.primary_tmdb_id
         AND output.state='active' AND (output.season=0)=(native.season=0)'''

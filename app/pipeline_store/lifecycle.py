@@ -41,7 +41,7 @@ class PipelineStoreLifecycle:
         conn: sqlite3.Connection,
         dependencies: PipelineStoreLifecycleDependencies,
         delivery_context_factory: Optional[Callable[..., FrozenDeliveryContext]] = None,
-        identity_initializer: Callable[[str,FrozenDeliveryContext],FrozenDeliveryContext] | None = None,
+        identity_initializer: Callable[[str,FrozenDeliveryContext],FrozenDeliveryContext | None] | None = None,
     ):
         self.conn = conn
         self.dependencies = dependencies
@@ -121,13 +121,20 @@ class PipelineStoreLifecycle:
                         "not_started",
                         "resource_search",
                         context.cloud_root if context else None,
-                        context.serialize() if context else None,
+                        context.serialize() if context and context.media_kind != 'tv' else None,
                         replaces_task_id,
                     ),
                 )
-                if context is not None and self.identity_initializer is not None:
-                    context=self.identity_initializer(task_id,context)
-                    self.conn.execute('UPDATE pipeline_task SET delivery_context_json=? WHERE id=?',(context.serialize(),task_id))
+                if str(subscription.get("kind") or "tv") == "tv":
+                    from app.services.episode_identity.cutover import hold_for_identity
+                    from app.services.episode_identity.demand import bind_demand
+                    if context is None:
+                        hold_for_identity(self.conn, task_id, None, "identity_delivery_terms_missing")
+                    else:
+                        context = (self.identity_initializer(task_id, context) if self.identity_initializer
+                                   else bind_demand(self.conn, task_id, context))
+                        self.conn.execute("UPDATE pipeline_task SET delivery_context_json=? WHERE id=?",
+                                          (context.serialize() if context else None, task_id))
                 self.dependencies._add_event_locked(
                     task_id,
                     subscription["id"],
@@ -573,7 +580,9 @@ class PipelineStoreLifecycle:
             ):
                 return False
             episode_id = None
-            if envelope.get('schema') == 2:
+            if task['media_kind'] == 'tv':
+                if not envelope.get('episode_identity_id'):
+                    return False
                 from app.application.pipeline_delivery_context import FrozenDeliveryContextV2
                 from app.services.episode_identity.inventory_reuse import check_reuse_policy, validate_reuse
 

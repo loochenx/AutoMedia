@@ -209,6 +209,8 @@ class CompletedTransferRecovery:
             return RecoveryReview(*common, "blocked", reason, code)
 
     def _require_replaceable(self, task: Row, transfer: Row, context: FrozenDeliveryContext) -> None:
+        if self.conn.execute("SELECT 1 FROM episode_cutover_owner WHERE task_id=?", (task["id"],)).fetchone():
+            raise ValueError("请在原转存任务中核对已接收文件")
         if (transfer.get("submit_result") or {}).get("snapshotTruncated"):
             raise ValueError("原转存文件清单不完整，请先核对目录")
         if (
@@ -383,6 +385,8 @@ class CompletedTransferRecovery:
                 raise ValueError("该任务或原文件已有恢复记录，请重新核对") from None
             if isinstance(context,FrozenDeliveryContextV2):
                 from app.services.episode_identity.execution_files import settle_received_files
+                from app.services.episode_identity.cutover import confirm_original_source
+                confirm_original_source(self.conn, latest, latest_transfer, file_id)
                 settle_received_files(self.conn,task_id,checkpoint=lambda:None,selected_file_id=file_id)
                 return self.store.get_task(task_id)
             return self.store.transition(

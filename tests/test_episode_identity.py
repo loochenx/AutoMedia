@@ -68,7 +68,6 @@ def republish(indexed,**changes):
 
 def test_foundation_defaults_disabled_and_explicit_transactions(indexed):
     conn,store,series,ids,*_=indexed
-    assert not store.execution_enabled()
     with pytest.raises(RuntimeError,match='caller_transaction'):store.register_series(42)
     with pytest.raises(RuntimeError,match='read_snapshot'):EpisodeResolver(conn).resolve(indexed[-1])
     with writing(conn):
@@ -281,7 +280,6 @@ def test_readonly_episode_audit_groups_only_same_confirmed_episode_and_scope(ind
     assert rows['ambiguous']['canonical'] is None
     assert rows['special']['canonical']['season'] == 0
     assert rows['special']['canonical']['episode_id'] != rows['regular']['canonical']['episode_id']
-    assert not store.execution_enabled()
     assert tuple(conn.iterdump()) == before
 
 

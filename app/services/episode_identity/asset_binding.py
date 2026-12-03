@@ -13,7 +13,7 @@ def bind_delivered_version(conn: sqlite3.Connection,version_id: str,tasks: list[
     with EpisodeIdentityStore(conn).write():
         for task,receipt_id in zip(tasks,receipt_ids,strict=True):
             context=json.loads(task.get('delivery_context_json') or '{}')
-            if context.get('schema')!=2:
+            if task['media_kind'] != 'tv':
                 continue
             output=validated_output_task(conn,task)
             values=(version_id,context['episode_identity_id'],output['tmdb_id'],output['season'],output['episode'])

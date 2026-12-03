@@ -1,11 +1,12 @@
 """Read-only deterministic numbering; no dates guessed and no provider access."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from dataclasses import asdict, replace
 import json
 import sqlite3
 
+from app.contracts.episode_identity import episode_now
 from app.contracts.episode_identity import (
     CoordinateQuery, CoordinateResolution, EpisodeIdentityError, EpisodeMatch, Resolution, ResolutionStatus, SourceClaim, NativeCoordinate, digest, resolution_dependency, coordinate_leaf,
 )
@@ -24,7 +25,7 @@ def source_fingerprint(conn: sqlite3.Connection, origin_id: str) -> str | None:
     if value.get('stale_at'):
         try:
             expires=datetime.fromisoformat(value['stale_at'].replace('Z','+00:00'))
-            if expires.tzinfo is None or expires<=datetime.now(timezone.utc):
+            if expires.tzinfo is None or expires<=episode_now():
                 return None
         except (ValueError,TypeError):
             return None
@@ -82,12 +83,12 @@ class EpisodeResolver:
                                    (series['active_snapshot_id'],series_id,series['revision'])).fetchone() if series else None
         return series,snapshot
 
-    def resolve_coordinates(self,query: CoordinateQuery, *, now: datetime | None = None) -> CoordinateResolution:
+    def resolve_coordinates(self,query: CoordinateQuery, *, now: datetime | None = None, origin_id: str | None = None) -> CoordinateResolution:
         series,snapshot=self._active_rows(query.series_id)
-        now=now or datetime.now(timezone.utc)
+        now=now or episode_now()
         if now.tzinfo is None:
             raise EpisodeIdentityError('resolution_time_naive')
-        status,reason,matches=self._numbers(query,series,snapshot,now)
+        status,reason,matches=self._numbers(query,series,snapshot,now,origin_id=origin_id)
         dependency=digest([asdict(query),status.value,reason,[asdict(m) for m in matches]])
         return CoordinateResolution(query,status,reason,snapshot['id'] if snapshot else None,
                                     snapshot['revision'] if snapshot else 0,matches,dependency)
@@ -95,7 +96,7 @@ class EpisodeResolver:
     def resolve(self, claim: SourceClaim, *, now: datetime | None = None) -> Resolution:
         if not self.conn.in_transaction:
             raise RuntimeError('episode_identity_requires_read_snapshot')
-        now=now or datetime.now(timezone.utc)
+        now=now or episode_now()
         if now.tzinfo is None:
             raise EpisodeIdentityError('resolution_time_naive')
         series,snapshot=self._active_rows(claim.series_id)
@@ -115,11 +116,11 @@ class EpisodeResolver:
             status=ResolutionStatus.CONFLICT;reason='source_changed'
         if status!=ResolutionStatus.RESOLVED:
             return self._result(claim,status,reason,snapshot,())
-        status,reason,matches=self._numbers(claim,series,snapshot,now)
+        status,reason,matches=self._numbers(claim,series,snapshot,now,origin_id=claim.origin_id)
         return self._result(claim,status,reason,snapshot,matches)
 
     def _numbers(self,claim: SourceClaim | CoordinateQuery,series: sqlite3.Row | None,snapshot: sqlite3.Row | None,
-                 now: datetime) -> tuple[ResolutionStatus,str,tuple[EpisodeMatch,...]]:
+                 now: datetime, *, origin_id: str | None = None) -> tuple[ResolutionStatus,str,tuple[EpisodeMatch,...]]:
         status,reason=ResolutionStatus.RESOLVED,'resolved'
         if series is None or not series['primary_tmdb_id']:
             return ResolutionStatus.CONFLICT,'primary_tmdb_required',()
@@ -139,6 +140,47 @@ class EpisodeResolver:
             from .provider_resolution import resolve_variants
             return resolve_variants(self.conn,claim,snapshot,manifest,
                                     primary=series['primary_tmdb_id'],members=members,now=now)
+        if manifest.get("nativeOnly") is True:
+            season = claim.season
+            if season is None and claim.mode == "auto":
+                schedule = self.conn.execute("SELECT * FROM tmdb_subscription_schedule WHERE tmdb_id=?",
+                    (series["primary_tmdb_id"],)).fetchone()
+                if schedule:
+                    seasons = json.loads(schedule["season_counts_json"])
+                    observed = datetime.fromisoformat(schedule["fetched_at"])
+                    if (isinstance(seasons, dict) and set(seasons) == {"1"} and type(seasons["1"]) is int
+                            and max(claim.episodes) <= seasons["1"] and observed.tzinfo
+                            and timedelta(0) <= now - observed <= MAX_METADATA_AGE):
+                        season = 1
+            if len(members) != 1 or season is None or claim.mode not in ("auto", "native") or claim.variant_id is not None:
+                return ResolutionStatus.INCOMPLETE, "native_coordinate_required", ()
+            matches = []
+            for number in claim.episodes:
+                coordinate = NativeCoordinate(series["primary_tmdb_id"], season, number)
+                if claim.mode == "auto":
+                    origin = origin_id
+                    mappings = self.conn.execute("""SELECT origin_id,source_sha256,episode_id,active FROM episode_index_source_coordinate
+                        WHERE snapshot_id=? AND season=? AND episode=? AND (origin_id='' OR origin_id=? OR ? IS NULL)""",
+                        (snapshot["id"],season,number,origin,origin)).fetchall()
+                    if mappings:
+                        targets = {r["episode_id"] for r in mappings}
+                        scoped = [r for r in mappings if r["origin_id"]]
+                        # A filename alone cannot inherit a different publisher's declaration.
+                        verified = not scoped or (origin and all(r["source_sha256"] == source_fingerprint(self.conn,origin) for r in scoped))
+                        target = next(iter(targets)) if verified and len(targets)==1 and all(r["active"] for r in mappings) else None
+                        output = self.store.output(target) if target else None
+                        matches.append(EpisodeMatch(number,(target,),output) if target and output else
+                                       EpisodeMatch(number,(),None,"source_coordinates_ambiguous",ResolutionStatus.CONFLICT))
+                        continue
+                alias = self.conn.execute("""SELECT episode_id FROM episode_external_alias WHERE tmdb_id=?
+                    AND season=? AND episode=? AND state='active'""", (coordinate.tmdb_id, coordinate.season, number)).fetchone()
+                if alias is None or self.store.output(alias[0]) != coordinate:
+                    matches.append(EpisodeMatch(number, (), None, "native_output_coordinate_missing", ResolutionStatus.CONFLICT))
+                    continue
+                matches.append(EpisodeMatch(number, (alias[0],), coordinate))
+            if any(not item.episode_ids for item in matches):
+                return ResolutionStatus.CONFLICT, "native_output_coordinate_missing", tuple(matches)
+            return ResolutionStatus.RESOLVED, "resolved", tuple(matches)
         if not fresh:
             return ResolutionStatus.INCOMPLETE,'metadata_incomplete_or_stale',()
         if claim.variant_id is not None:

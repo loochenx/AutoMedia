@@ -26,7 +26,8 @@ def has_execution_evidence(conn: sqlite3.Connection, task_id: str) -> bool:
             SELECT transfer_job_id FROM original UNION SELECT transfer_job_id FROM reservation
             UNION SELECT transfer_job_id FROM transfer_job_task WHERE task_id=:id)
         SELECT 1 FROM original
-        WHERE delivery_intent_id IS NOT NULL OR delivery_receipt_id IS NOT NULL
+        WHERE EXISTS (SELECT 1 FROM episode_cutover_owner WHERE task_id=:id)
+           OR delivery_intent_id IS NOT NULL OR delivery_receipt_id IS NOT NULL
            OR organizer_intent_json IS NOT NULL OR organizer_proof_json IS NOT NULL
            OR cloud_file_id IS NOT NULL OR transferred_cloud_file_id IS NOT NULL
            OR delivery_hold_reason IS NOT NULL
@@ -46,22 +47,14 @@ _READY_DEMAND = """
     JOIN pipeline_task t ON t.id=r.task_id AND t.subscription_id=r.subscription_id
     JOIN subscription sub ON sub.id=r.subscription_id AND sub.tmdb_id=t.tmdb_id
     JOIN episode_external_series member ON member.tmdb_id=t.tmdb_id
-    JOIN episode_execution_scope scope ON scope.series_id=member.series_id
-    WHERE r.state='pending' AND t.state='cancelled' AND scope.state='enabled'
+    WHERE r.state='pending' AND t.state='cancelled'
       AND t.media_kind='tv' AND sub.kind='tv' AND sub.enabled=1 AND sub.archived_at IS NULL
       AND sub.reconcile_token IS NULL AND t.episode>=COALESCE(sub.start_episode,1)
       AND (sub.season=t.season OR (sub.season IS NULL AND t.season>0))
 """
 
 
-def _execution_enabled(conn: sqlite3.Connection) -> bool:
-    from . import EXECUTION_SUPPORTED
-    return EXECUTION_SUPPORTED and EpisodeIdentityStore(conn).execution_enabled()
-
-
 def due_rematches(conn: sqlite3.Connection, now: datetime) -> list[str]:
-    if not _execution_enabled(conn):
-        return []
     rows = conn.execute("SELECT r.task_id " + _READY_DEMAND + """
         AND r.task_id NOT IN (
             SELECT target_id FROM job_run WHERE kind='episode_mapping_rematch'
@@ -79,7 +72,7 @@ def rematch_task(conn: sqlite3.Connection, task_id: str, tasks: PipelineStore) -
     row = conn.execute("SELECT sub.*, t.season request_season, t.episode request_episode, "
                        "r.association_id " + _READY_DEMAND + " AND r.task_id=?",
                        (task_id,)).fetchone()
-    if row is None or not _execution_enabled(conn):
+    if row is None:
         return "当前没有可重新匹配的需求", None
 
     try:

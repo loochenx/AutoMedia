@@ -7,7 +7,7 @@ from collections.abc import Callable
 
 from app.application.pipeline_delivery_context import FrozenDeliveryContextV2,validate_episode_bindings
 from app.contracts.episode_identity import EpisodeIdentityError,canonical_json,digest,utc_stamp
-from app.domain import resource_share_hash
+from app.domain import resource_share_hash, subscription_titles
 from .files import resolve_file_coordinates
 from app.contracts.episode_source import OriginalFileObservation
 from .manual_sources import capture_share_files
@@ -16,7 +16,7 @@ from .manual_sources import capture_share_files
 def identity_pack_tasks(conn: sqlite3.Connection,subscription_id: str) -> list[dict]:
     rows=conn.execute('''SELECT * FROM pipeline_task WHERE subscription_id=? AND state='waiting_resource'
         AND delivery_hold_reason IS NULL AND episode_hold_reason IS NULL
-        AND json_extract(delivery_context_json,'$.schema')=2 ORDER BY season,episode,id LIMIT 1001''',(subscription_id,)).fetchall()
+        AND media_kind='tv' AND EXISTS(SELECT 1 FROM episode_task_binding b WHERE b.task_id=pipeline_task.id) ORDER BY season,episode,id LIMIT 1001''',(subscription_id,)).fetchall()
     if len(rows)>1000:raise EpisodeIdentityError('identity_manual_task_limit')
     return [dict(row) for row in rows]
 
@@ -49,11 +49,11 @@ def message_identity_gaps(conn: sqlite3.Connection,subscription: dict,url: str,t
 
 def work_titles(conn: sqlite3.Connection,series_id: str) -> list[str]:
     titles=[]
-    for row in conn.execute('''SELECT sub.title,sub.original_title,sub.aliases FROM subscription sub
+    for row in conn.execute('''SELECT sub.title,sub.original_title,sub.aliases,sub.tmdb_english_title FROM subscription sub
         JOIN episode_external_series e ON e.tmdb_id=sub.tmdb_id WHERE e.series_id=? AND sub.kind='tv'
-        UNION ALL SELECT m.title,m.original_title,NULL FROM catalog_media m
+        UNION ALL SELECT m.title,m.original_title,NULL,NULL FROM catalog_media m
         JOIN episode_external_series e ON e.tmdb_id=m.tmdb_id WHERE e.series_id=? AND m.media_kind='tv' ''',(series_id,series_id)):
-        titles.extend([row['title'],row['original_title'],*str(row['aliases'] or '').replace('，',',').split(',')])
+        titles.extend(subscription_titles(dict(row)))
     return [title for title in titles if title]
 
 

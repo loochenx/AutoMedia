@@ -37,7 +37,7 @@ def test_episode_upgrade_preserves_existing_facts_and_is_repeatable(tmp_path, mo
         after = dict(conn.execute("SELECT version, applied_at FROM schema_migration"))
         assert markers.items() <= after.items()
         assert all(version in after for _, version, _ in v2)
-        assert conn.execute("SELECT execution_enabled FROM episode_identity_runtime").fetchone()[0] == 0
+        assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='episode_identity_runtime'").fetchone()
         assert list(conn.execute("SELECT * FROM episode_series WHERE id=?", (series,))) == before
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
         Database.run_migrations(conn)

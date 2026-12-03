@@ -103,7 +103,7 @@ class TempOrganizeJobs:
                              AND (transfer.failure_code IN ({marks}) OR task.failure_code IN ({marks})))
                             OR
                             (transfer.state='completed' AND (
-                                (task.state='failed' AND task.failure_code='file_not_matched')
+                                (task.state='failed' AND task.failure_code IN ('file_not_matched','file_identity_unconfirmed','file_target_conflict'))
                                 OR task.state IN ('pending_search','searching','waiting_resource',
                                                   'awaiting_selection','pending_transfer','transferring')
                             ))

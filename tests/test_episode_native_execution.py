@@ -21,8 +21,6 @@ from test_pipeline_delivery_context import delivery as delivery
 
 
 def ready(bound,monkeypatch):
-    from app.services import episode_identity
-    monkeypatch.setattr(episode_identity,'EXECUTION_SUPPORTED',True)
     conn,task,_,files=received(bound)
     asyncio.run(settle_received_files_async(conn,task['id'],lambda:None))
     engine=bound[1]

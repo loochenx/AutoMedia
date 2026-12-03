@@ -1315,7 +1315,7 @@ def test_a_mapping_reaches_the_catalog_without_a_second_click(monkeypatch):
     剩下的按钮只有「这是错的」，它要连已经生效的一起退回去。
     """
 
-    from app.pipeline_store import PipelineStore
+    from current_pipeline import configured_store
     from app.services.season_alias import AliasCandidate, SeasonAliasStore
 
     unique = int(uuid.uuid4().int % 1_000_000_000)
@@ -1331,7 +1331,7 @@ def test_a_mapping_reaches_the_catalog_without_a_second_click(monkeypatch):
             item for item in main.services.db_subscription_repo.fetch_all(True)
             if item["id"] == subscription_id
         )
-        store = PipelineStore(main.services.db_conn)
+        store = configured_store(main.services.db_conn)
         waiting, _ = store.create_task(dict(subscription), 1, 107)
         store.transition(waiting["id"], TaskState.SEARCHING, "search", "检索")
         store.transition(waiting["id"], TaskState.WAITING_RESOURCE, "search", "等资源")

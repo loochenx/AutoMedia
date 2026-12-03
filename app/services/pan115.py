@@ -1670,6 +1670,7 @@ class Pan115Client:
         *,
         submitted_at: Optional[str] = None,
         provider_receive_id: Optional[str] = None,
+        exact_request: bool = False,
     ) -> Dict[str, Any]:
         """Read the provider receive history for a previously submitted share.
 
@@ -1712,16 +1713,25 @@ class Pan115Client:
 
         share_text = str(share_code or "").strip()
         submitted = _parse_provider_timestamp(submitted_at)
+        matches = []
+        uncertain = False
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            flattened = json.dumps(row, ensure_ascii=False, separators=(",", ":"))
             provider_id = _provider_receive_id(row)
             id_match = bool(
                 provider_receive_id and provider_id
                 and provider_receive_id == provider_id
             )
-            share_match = bool(share_text and share_text in flattened)
+            if exact_request:
+                nested = row.get("data")
+                values = (row, nested) if isinstance(nested, dict) else (row,)
+                share_match = bool(share_text and any(record.get(key) == share_text for record in values
+                                       for key in ("share_code", "shareCode")))
+                if provider_receive_id and not id_match:
+                    continue
+            else:
+                share_match = bool(share_text and share_text in json.dumps(row, ensure_ascii=False))
             # A target CID by itself is not enough: many receive records can
             # share the same destination.  Match by provider ID or share
             # code, otherwise the record must remain unconfirmed.
@@ -1733,6 +1743,12 @@ class Pan115Client:
                     continue
             row_time = _provider_row_timestamp(row)
             normalized = parse_share_receive_response(row)
+            if exact_request and not id_match:
+                if normalized.get("providerTargetCid") and str(normalized["providerTargetCid"]) != str(target_cid):
+                    continue
+                if not (submitted and row_time and provider_id and normalized.get("providerTargetCid")):
+                    uncertain = True
+                    continue
             result = {
                 "found": True,
                 "state": normalized.get("state") or _provider_receive_state(row),
@@ -1752,7 +1768,13 @@ class Pan115Client:
                 result["providerNextCheckAt"] = normalized["providerNextCheckAt"]
             if provider_id:
                 result["providerReceiveId"] = provider_id
-            return result
+            if not exact_request:
+                return result
+            matches.append(result)
+        if exact_request and (uncertain or len(matches)>1 or (matches and not provider_receive_id and len(rows)>=1150)):
+            return {"found":False, "state":"unknown", "reason":"original_request_ambiguous"}
+        if matches:
+            return matches[0]
         return {"found": False, "state": "not_found"}
 
     @staticmethod
@@ -1918,7 +1940,7 @@ class Pan115Client:
             "provider_next_check_at": normalized.get("providerNextCheckAt"),
         }
 
-    async def offline_task_status(self, task_id: str) -> Dict[str, Any]:
+    async def offline_task_status(self, task_id: str, *, original_target: str | None = None, submitted_at: str | None = None) -> Dict[str, Any]:
         """Read one 115 cloud-download task without submitting another task."""
         response = await self._request(
             "GET", "https://clouddownload.115.com/",
@@ -1932,15 +1954,26 @@ class Pan115Client:
         except (ValueError, TypeError):
             return {"found": False, "state": "unknown", "providerMessage": "115 离线任务响应格式异常"}
         nodes = _provider_nodes(payload)
+        original_records = []
+        unknown = False
+        submitted = _parse_provider_timestamp(submitted_at)
         for node in nodes:
             values = [node.get(key) for key in ("task_id", "taskId", "offline_id", "offlineId", "info_hash", "infoHash", "hash", "id")]
             if str(task_id) not in {str(value) for value in values if value not in (None, "")}:
                 continue
+            target = next((str(node[k]) for k in ("wp_path_id","save_path_id","target_cid","targetCid","cid") if node.get(k)),None)
+            stamp = _provider_row_timestamp(node)
+            if original_target is not None:
+                if (target and target != original_target) or (submitted and stamp and abs((stamp-submitted).total_seconds())>1800):
+                    continue
+                if not (target and stamp and submitted):
+                    unknown = True
+                    continue
             state_value = node.get("status", node.get("state"))
             state = _provider_state_token(state_value)
             if isinstance(state_value, (int, float)):
                 state = {12: "pending", 11: "completed", 9: "failed"}.get(int(state_value), "unknown")
-            return {
+            record = {
                 "found": True, "state": state or "unknown",
                 "providerReceiveId": str(task_id),
                 "providerProgress": _provider_progress([node]),
@@ -1949,6 +1982,14 @@ class Pan115Client:
                 "providerNextCheckAt": _provider_next_check_at([node]),
                 "providerFileRefs": _provider_file_refs([node]),
             }
+            if original_target is None:
+                return record
+            record.update(providerTargetCid=target,recordAt=stamp.isoformat() if stamp else None)
+            original_records.append(record)
+        if unknown or len(original_records)>1 or (original_records and len(nodes)>=100):
+            return {"found": False, "state":"unknown", "reason":"original_request_ambiguous"}
+        if original_records:
+            return original_records[0]
         return {"found": False, "state": "not_found", "providerReceiveId": str(task_id)}
 
     async def delete_file_id(self, fid: str, parent_cid: Optional[str] = None):

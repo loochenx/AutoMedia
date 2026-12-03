@@ -114,7 +114,7 @@ def add_task(
                (id,subscription_id,tmdb_id,media_kind,title,season,episode,state,cloud_drive_id,
                 cloud_file_id,transferred_cloud_file_id,cloud_path,pickcode,updated_at,completion_policy,
                 asset_delivery_status,frozen_cloud_root,expected_relative_path)
-               VALUES (?, 'sub-1',1,'tv','Example',1,1,'generating_strm','drive-a',?,?,
+               VALUES (?, 'sub-1',1,'movie','Example',0,0,'generating_strm','drive-a',?,?,
                        ?,?,?,?,'not_started',?,?)""",
             (
                 task_id, "file-" + pickcode, "file-" + pickcode,

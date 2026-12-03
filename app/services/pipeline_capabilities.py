@@ -8,4 +8,4 @@ from typing import Callable
 class PipelineJobs:
     enqueue_metadata_scrape: Callable[..., dict]
     enqueue_share_scan: Callable[[str, str, str], dict]
-    enqueue_season_alias_probe: Callable[[str, str], dict]
+    enqueue_episode_metadata: Callable[[int, str], dict]

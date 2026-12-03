@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import asdict, replace
-from datetime import datetime, timezone
+from datetime import datetime
 import json
 import sqlite3
-from uuid import uuid4
 from typing import cast
 
+from app.contracts.episode_identity import episode_now, publication_id
 from app.contracts.episode_identity import EpisodeIdentityError, ExpectedEpisodeTarget, NumberingMode, SourceClaim, canonical_json, digest, utc_stamp
 from app.contracts.resources import download_link_filename, normalize_title
 from app.services.resource_parsing import claim_text, number_claim
@@ -31,7 +31,7 @@ def original_fingerprint(row: dict, *, now: datetime | None = None) -> str | Non
     if row['stale_at']:
         try:
             expiry=datetime.fromisoformat(row['stale_at'].replace('Z','+00:00'))
-            if expiry.tzinfo is None or expiry <= (now or datetime.now(timezone.utc)):
+            if expiry.tzinfo is None or expiry <= (now or episode_now()):
                 return None
         except (ValueError,TypeError):
             return None
@@ -56,11 +56,11 @@ def binding_titles_many(conn: sqlite3.Connection,resource_ids: list[str]) -> dic
     names: dict[str,list[str]]={}
     for offset in range(0,len(series),400):
         ids=series[offset:offset+400];marks=','.join('?' for _ in ids)
-        for row in conn.execute(f'''SELECT e.series_id,s.title,s.original_title,s.aliases FROM subscription s
+        for row in conn.execute(f'''SELECT e.series_id,s.title,s.original_title,s.aliases,s.tmdb_english_title FROM subscription s
             JOIN episode_external_series e ON e.tmdb_id=s.tmdb_id WHERE s.kind='tv' AND e.series_id IN({marks})''',ids):
             target=names.setdefault(row['series_id'],[])
-            target.extend(str(row[k]) for k in ('title','original_title') if row[k])
-            target.extend(s.strip() for s in str(row['aliases'] or '').replace('，',',').split(',') if s.strip())
+            from app.domain import subscription_titles
+            target.extend(subscription_titles(dict(row)))
     for works in result.values():
         for series_id,values in works.items():values.extend(names.get(series_id,[]))
     return result
@@ -95,7 +95,7 @@ class EpisodeSourceStore:
             origins.update((r['id'],dict(r)) for r in self.conn.execute(f'''SELECT o.*,i.share_url,i.permanent_state
                 FROM resource_origin o JOIN resource_item i ON i.id=o.resource_id WHERE o.id IN({marks})''',ids))
         titles=binding_titles_many(self.conn,list({r['resource_id'] for r in origins.values()}))
-        now=datetime.now(timezone.utc)
+        now=episode_now()
         fingerprints={key:original_fingerprint(row,now=now) for key,row in origins.items()}
         result={}
         for claim in claims:
@@ -146,7 +146,7 @@ class EpisodeSourceStore:
                 prior=self.conn.execute('''SELECT id FROM episode_source_statement WHERE origin_id=? AND series_id=?
                     AND work_scope=? AND claim_season=? AND source_sha256=?''',
                     (origin_id,series_id,declaration.work_scope,season,sha)).fetchone()
-                identifier=prior['id'] if prior else str(uuid4())
+                identifier=prior['id'] if prior else publication_id('source', (origin_id,series_id,declaration.work_scope,season,sha))
                 if prior is None:
                     self.conn.execute('INSERT INTO episode_source_statement VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
                         (identifier,origin_id,series_id,declaration.work_scope,work_title,season,

@@ -112,8 +112,6 @@ def test_settlement_requires_callers_transaction(bound):
 
 
 def test_transfer_stage_uses_identity_evidence_without_calling_legacy_file_selection(bound,monkeypatch):
-    from app.services import episode_identity
-    monkeypatch.setattr(episode_identity,'EXECUTION_SUPPORTED',True)
     conn,task,_,files=received(bound)
     engine=bound[1];stage=engine.transfer
     legacy=Mock(side_effect=AssertionError('legacy selection cannot prove V2 identity'))
@@ -127,8 +125,6 @@ def test_transfer_stage_uses_identity_evidence_without_calling_legacy_file_selec
 
 @pytest.mark.parametrize('changed', [False,True])
 def test_transfer_stage_uses_frozen_provider_request_after_preflight(bound,monkeypatch,changed):
-    from app.services import episode_identity
-    monkeypatch.setattr(episode_identity,'EXECUTION_SUPPORTED',True)
     conn,service,task,reservation=prepared_statement_permit(bound)
     engine=bound[1]
     engine.store.set_fields(task['id'],forced_candidate_id='identity-candidate')
@@ -166,10 +162,8 @@ def test_manual_selection_can_choose_one_proven_version_without_bypassing_identi
 def test_conflict_recovery_requires_original_file_positive_proof_and_keeps_the_permit(bound,monkeypatch):
     from app.application.delivery_reservation import DeliveryReservationService
     from app.contracts.episode_identity import IndexEntry,NativeCoordinate,utc_stamp
-    from app.services import episode_identity
     from app.services.episode_identity import EpisodeIdentityStore
 
-    monkeypatch.setattr(episode_identity,'EXECUTION_SUPPORTED',True)
     conn,task,transfer,files=received(bound,('沧元图 S03E08.mkv',),complete=True)
     engine=bound[1]
     target=bound[-2]

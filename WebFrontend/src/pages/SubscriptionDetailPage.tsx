@@ -6,11 +6,10 @@ import { api, post } from "../api";
 import { EpisodeIdentityMapping } from "../components/EpisodeIdentityPanel";
 import { MediaOverview } from "../components/MediaOverview";
 import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, type HeaderAction, Loading, OffsetPager, PageHeader, Status, useConfirm } from "../components/UI";
-import { useActionFeedback, useVisiblePollInterval } from "../hooks";
+import { useActionFeedback } from "../hooks";
 import type { components } from "../generated/api";
-import type { EpisodeMappingOverview, EpisodeWorkView, SubscriptionDetail, SubscriptionEpisode } from "../types";
+import type { EpisodeWorkView, SubscriptionDetail, SubscriptionEpisode } from "../types";
 import { dateTimeLabel, episodeStatusLabel } from "../uiLabels";
-import { EpisodeMappingDialog, mappingSummary, probeRunning } from "./mappingParts";
 import { PackFillDialog } from "./packParts";
 import { listUrl } from "./detailNav";
 import { subscriptionPresentation } from "./subscriptionParts";
@@ -47,7 +46,6 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const client = useQueryClient();
   const action = useActionFeedback();
   const confirmation = useConfirm();
-  const visiblePoll = useVisiblePollInterval(3000);
   const candidateTaskId = params.get("task");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -76,18 +74,6 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     queryFn: () => api<EpisodeWorkView>(`/api/v1/episode-identities/${detail.data!.tmdbId}`),
     enabled: detail.data?.kind === "tv" && (settingsOpen || params.get("action") === "mapping"),
   });
-  const mapping = useQuery({
-    queryKey: ["season-aliases", subscriptionId],
-    queryFn: ({ signal }) => api<EpisodeMappingOverview>(
-      `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/season-aliases`,
-      { signal },
-    ),
-    enabled: Boolean(subscriptionId) && detail.data?.kind === "tv" && episodeWork.isFetched && !episodeWork.data?.executionSupported && (settingsOpen || params.get("action") === "mapping"),
-    refetchInterval: (query) => (
-      probeRunning(query.state.data as EpisodeMappingOverview | undefined) ? visiblePoll : false
-    ),
-  });
-  const mappingAction = useActionFeedback();
   const grid = useRef<HTMLDivElement | null>(null);
   const scrolledTo = useRef<string | null>(null);
   const episodesLoaded = Boolean(detail.data);
@@ -147,7 +133,6 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const { badge, upcomingRelease } = subscriptionPresentation(detail.data);
   const { season, startEpisode } = detail.data;
   const isSeries = (detail.data.kind || "tv") === "tv";
-  const mappingLine = mappingSummary(mapping.data);
   const waitingResource = (detail.data.episodes || []).filter(
     (episode) => episode.status === "waiting_resource",
   ).length;
@@ -365,16 +350,10 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
             <dt>活动任务</dt><dd>{detail.data.activeTaskCount || 0}</dd>
             <dt>资源刷新</dt><dd>{refreshResultLabel(detail.data.resourceRefresh?.lastResult)}</dd>
             <dt>下次可刷新</dt><dd>{dateTimeLabel(detail.data.resourceRefresh?.nextEligibleAt)}</dd>
-            {(mapping.data || episodeWork.data?.executionSupported) && (
-              <>
-                <dt>剧集映射</dt>
-                <dd>
-                  {episodeWork.data?.executionSupported ? `主 TMDB ${episodeWork.data.primaryTmdbId || "待确认"} · 统一编号对应` : mappingLine.tone
-                    ? <Status value={mappingLine.tone} label={mappingLine.text} />
-                    : mappingLine.text}
-                </dd>
-              </>
-            )}
+            {episodeWork.data && <>
+              <dt>剧集映射</dt>
+              <dd>主 TMDB {episodeWork.data.primaryTmdbId || "待确认"}</dd>
+            </>}
           </dl>
         </details>
         <details className="secondary-details" onToggle={(event) => setHistoryOpen(event.currentTarget.open)}>
@@ -403,37 +382,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
           title="剧集映射"
           onClose={closeCandidates}
         >
-          <EpisodeIdentityMapping tmdbId={detail.data.tmdbId}>
-            <button
-              disabled={mappingAction.busy || probeRunning(mapping.data)}
-              onClick={() => void mappingAction.run(async () => {
-                const result = await post(
-                  `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/season-aliases/probe`,
-                );
-                await mapping.refetch();
-                return result;
-              }, "探测已开始")}
-            >
-              {probeRunning(mapping.data) ? "正在探测" : "重新探测"}
-            </button>
-          {mapping.isLoading ? <Loading /> : mapping.error ? (
-            <ErrorState error={mapping.error} />
-          ) : (
-            <EpisodeMappingDialog
-              subscriptionId={subscriptionId}
-              tmdbId={detail.data.tmdbId}
-              title={detail.data.title}
-              posterURL={detail.data.posterURL}
-              firstAirDate={detail.data.firstAirDate}
-              data={mapping.data}
-              action={mappingAction}
-              onChanged={async () => {
-                await mapping.refetch();
-                await refresh();
-              }}
-            />
-          )}
-          </EpisodeIdentityMapping>
+          <EpisodeIdentityMapping tmdbId={detail.data.tmdbId} />
         </Dialog>
       )}
       {params.get("action") === "pack" && (

@@ -280,13 +280,12 @@ def main():
     delivery = {"new_delivery_verified": False, "new_delivery_skipped": "compatible_hold"}
     conn = Database.connect()
     try:
-        from app.services.episode_identity import EpisodeIdentityStore
-        protocol=conn.execute('SELECT protocol FROM episode_identity_runtime WHERE singleton=1').fetchone()
-        assert protocol is not None and protocol[0]==1, '剧集身份兼容协议缺失'
-        # Reading compatibility must not enable creation or start new workers.
-        before=conn.total_changes
-        EpisodeIdentityStore(conn).execution_enabled()
-        assert conn.total_changes==before
+        assert conn.execute("SELECT 1 FROM schema_migration WHERE version='v117_episode_identity_cutover'").fetchone()
+        assert not conn.execute("""SELECT 1 FROM pipeline_task t WHERE t.media_kind='tv'
+            AND t.completion_policy='asset_delivery_v1' AND t.state NOT IN ('completed','adopted','cancelled')
+            AND t.delivery_hold_reason IS NULL AND NOT EXISTS(
+                SELECT 1 FROM episode_task_binding b WHERE b.task_id=t.id
+                AND b.episode_id=json_extract(t.delivery_context_json,'$.episode_identity_id')) LIMIT 1""").fetchone()
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
         if hold:

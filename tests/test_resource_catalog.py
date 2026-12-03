@@ -1700,7 +1700,8 @@ def _failed_unmatched_task(connection, url, season, files):
     第 3 季，任务要第 1 季，于是失败——但没人把这件事写回资源库。
     """
 
-    store = PipelineStore(connection)
+    from current_pipeline import configured_store
+    store = configured_store(connection)
     subscription = {
         "id": "sub-backfill", "title": "一念永恒", "tmdb_id": 107371,
         "kind": "tv", "season": season,

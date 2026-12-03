@@ -481,7 +481,7 @@ class PipelineStoreCandidates:
         if candidate is None:
             raise KeyError(candidate_id)
         task=self.dependencies.get_task(task_id)
-        if json.loads(task.get('delivery_context_json') or '{}').get('schema')==2:
+        if task['media_kind'] == 'tv':
             from app.services.episode_identity.candidates import candidate_proof
             from app.contracts.episode_identity import EpisodeIdentityError
             from app.application.pipeline_delivery_context import DeliveryContextError
