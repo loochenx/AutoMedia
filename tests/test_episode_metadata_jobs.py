@@ -39,7 +39,7 @@ def test_metadata_job_saves_with_own_connection_without_transaction_over_network
     assert conn.execute('SELECT count(*) FROM episode_series').fetchone()[0]==1
     assert conn.execute('SELECT count(*) FROM episode_index_snapshot').fetchone()[0]==1
     assert conn.execute('SELECT count(*) FROM episode_index_variant').fetchone()[0]>0
-    assert conn.execute('SELECT execution_enabled FROM episode_identity_runtime').fetchone()[0]==0
+    assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='episode_identity_runtime'").fetchone()
     assert conn.execute('SELECT count(*) FROM transfer_job').fetchone()[0]==0
     assert not conn.in_transaction
     conn.close()

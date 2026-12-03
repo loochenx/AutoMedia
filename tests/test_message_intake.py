@@ -174,17 +174,14 @@ def test_only_the_chosen_subscriptions_are_compared(engine):
     )
 
 
-def test_a_title_that_disagrees_is_flagged_and_still_selectable(engine):
+def test_a_different_work_cannot_claim_an_episode_by_its_number(engine):
     other = waiting(
         engine, sub_id="sub-other", title="斗破苍穹", kind="tv", season=1,
         tmdb=333, episodes=((1, 14),),
     )
     preview = engine.preview_message_links(MESSAGE, [other["id"]])
-    hit = row_of(preview, "ed2k")["matches"][0]
-    # 你指名了是哪一部，字符串比不过你——它只挂一句提示，仍然可勾。
-    assert hit["titleAgrees"] is False
-    assert hit["fills"]
-    assert row_of(preview, "ed2k")["state"] == "matched"
+    assert not row_of(preview, "ed2k")["matches"]
+    assert row_of(preview, "ed2k")["state"] != "matched"
 
 
 def test_a_movie_link_finds_the_movie_and_a_season_link_does_not(engine):
@@ -311,10 +308,7 @@ def test_confirming_an_offline_link_forces_it_onto_the_chosen_episode(engine):
     ).fetchone()
     assert candidate["url"] == MAGNET
     assert candidate["source"] == "人工链接"
-    # 人工链接不进资源目录：它是给这一集选的，不该被推荐给别人。
-    assert engine.conn.execute(
-        "SELECT COUNT(*) FROM resource_item"
-    ).fetchone()[0] == 0
+    assert engine.conn.execute("SELECT task_id FROM episode_manual_source_scope").fetchone()[0] == task["id"]
 
 
 def test_a_share_bound_for_a_series_is_handed_to_the_scan(engine):

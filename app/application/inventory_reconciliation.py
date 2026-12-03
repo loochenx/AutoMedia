@@ -135,7 +135,9 @@ def adopt_local_assets(conn: sqlite3.Connection, store: PipelineStore, library: 
                     continue
                 if not isinstance(envelope,dict):
                     continue
-                context = FrozenDeliveryContextV2(**envelope) if envelope.get('schema') == 2 else None
+                if task['media_kind'] == 'tv' and 'episode_identity_id' not in envelope:
+                    continue
+                context = FrozenDeliveryContextV2(**envelope) if task['media_kind'] == 'tv' else None
                 if context is not None:
                     if not check_reuse_policy(conn,task,context):
                         continue

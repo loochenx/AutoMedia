@@ -55,7 +55,7 @@ def test_standalone_matcher_reads_without_writing_or_mutating_inputs(matcher):
     original = deepcopy((requested, files))
     before = matcher.conn.total_changes
     with reads_only(matcher.conn):
-        assert matcher.select_file(requested, files) is files[0]
+        assert matcher.select_file(requested, files) is None
         assert matcher.subscription("mine")["enabled"] is True
     assert (requested, files) == original
     assert matcher.conn.total_changes == before
@@ -69,7 +69,7 @@ def test_archived_other_subscription_still_excludes_its_unnamed_target_episode(m
         matcher.conn.execute("UPDATE subscription SET archived_at='2026-10-01' WHERE id='other'")
     mine, other = video("07.mkv"), video("遮天.S01E07.mkv")
     with reads_only(matcher.conn):
-        assert matcher.select_file(task(), [other, mine]) is mine
+        assert matcher.select_file(task(), [other, mine]) is None
 
 
 def test_series_target_root_identifies_buried_files_but_not_neighboring_prefix(matcher):
@@ -78,7 +78,7 @@ def test_series_target_root_identifies_buried_files_but_not_neighboring_prefix(m
     assert not path_names_series(buried["path"], ["一念永恒"])
     assert path_names_series(buried["path"], ["一念永恒"], target)
     assert not path_names_series(target + "-other/PACK/Season 1/07.mkv", ["一念永恒"], target)
-    assert matcher.select_file(task(), [buried], {"target_dir": target}) is buried
+    assert matcher.select_file(task(), [buried], {"target_dir": target}) is None
 
 
 def test_movie_target_root_is_not_share_title_evidence(matcher):
@@ -98,16 +98,16 @@ def test_movie_selects_largest_named_video_and_retains_equal_size_order(matcher)
     assert matcher.select_file(task(media_kind="movie"), [first, second, larger]) is larger
 
 
-def test_tied_series_prefers_only_self_named_file_and_leaves_real_ambiguity(matcher):
+def test_self_named_and_duplicate_files_both_require_the_original_request(matcher):
     target = "/incoming/一念永恒"
     bare = video("07.mkv", path=target + "/07.mkv")
     mine = video("一念永恒.S01E07.mkv", path=target + "/一念永恒.S01E07.mkv")
     duplicate = {**mine, "id": "second-release"}
-    assert matcher.select_file(task(), [bare, mine], {"target_dir": target}) is mine
+    assert matcher.select_file(task(), [bare, mine], {"target_dir": target}) is None
     assert matcher.select_file(task(), [mine, duplicate], {"target_dir": target}) is None
 
 
-def test_applied_alias_changes_are_visible_to_an_existing_matcher(matcher):
+def test_legacy_alias_alone_never_authorizes_a_file(matcher):
     requested = task(episode=140)
     matching = video("一念永恒.S03E34.mkv")
     partial = [video(f"一念永恒.S03E{number:02d}.mkv") for number in range(1, 17)]
@@ -118,15 +118,15 @@ def test_applied_alias_changes_are_visible_to_an_existing_matcher(matcher):
         "state": "active", "reason": "测试已应用规则", "matches": [], "alternatives": [],
     }, applied_by="user")
     with reads_only(matcher.conn):
-        assert matcher.select_file(requested, [matching]) is matching
+        assert matcher.select_file(requested, [matching]) is None
         assert matcher.observed_wrong_season(requested, partial) is None
     # The partial pack does not contain E140, but its season is still legitimate.
     assert matcher.select_file(requested, partial) is None
 
 
-def test_special_episode_zero_keeps_its_coordinates(matcher):
+def test_special_and_regular_episode_require_original_request_evidence(matcher):
     special, regular = video("一念永恒.S00E01.mkv"), video("一念永恒.S01E01.mkv")
-    assert matcher.select_file(task(season=0, episode=1), [regular, special]) is special
+    assert matcher.select_file(task(season=0, episode=1), [regular, special]) is None
 
 
 @pytest.mark.parametrize("title,guessed", [
@@ -143,14 +143,13 @@ def test_missing_subscription_stays_conservative_without_changing_known_season(m
     missing = task(subscription_id="deleted")
     assert matcher.season_is_guessed(missing, {"season_guessed": 1, "title": "一念永恒E7"})
     assert not matcher.season_is_guessed(missing, {"season_guessed": 0})
-    with pytest.raises(KeyError, match="deleted"):
-        matcher.select_file(missing, [])
+    assert matcher.select_file(missing, []) is None
 
 
-def test_offline_size_fallback_requires_one_video_and_rejects_share_pack_size(matcher):
+def test_offline_size_and_share_pack_size_cannot_bind_an_episode(matcher):
     item = video("unknown.mkv", size=2519122504)
     transfer = {"transfer_type": "ed2k", "url": "ed2k://|file|183 4K.mp4|2519122504|91D140E4951068404770151D9E7EFCCD|/"}
-    assert matcher.select_file(task(episode=183), [item], transfer) is item
+    assert matcher.select_file(task(episode=183), [item], transfer) is None
     assert file_declared_by_link(transfer, [item, {**item, "id": "duplicate"}]) is None
     assert file_declared_by_link({**transfer, "transfer_type": "share"}, [item]) is None
     assert matcher.select_file(task(episode=183), [{**item, "name": "cover.jpg"}], transfer) is None

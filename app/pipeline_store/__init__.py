@@ -30,7 +30,7 @@ class PipelineStore:
         conn: sqlite3.Connection,
         *,
         delivery_context_factory: Optional[Callable[..., FrozenDeliveryContext]] = None,
-        identity_initializer: Callable[[str,FrozenDeliveryContext],FrozenDeliveryContext] | None = None,
+        identity_initializer: Callable[[str,FrozenDeliveryContext],FrozenDeliveryContext | None] | None = None,
     ):
         self.conn = conn
         self._catalog: Optional[ResourceCatalog] = None

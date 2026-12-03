@@ -13,7 +13,7 @@ from app.application.delivery_reservation import (
     DeliveryReservationError,
     DeliveryReservationService,
 )
-from app.application.pipeline_delivery_context import DeliveryContextError, FrozenDeliveryContextV2
+from app.application.pipeline_delivery_context import DeliveryContextError
 from app.application.transfer_recovery import replacement_target_present
 from app.contracts.delivery_reservation import ReservationRequest
 
@@ -419,15 +419,6 @@ class TransferStage:
             return
         drive, client = self.dependencies.drive(drive_id)
         target_dir = self._reserved_target_dir(task, delivery_context)
-        if (
-            not isinstance(delivery_context,FrozenDeliveryContextV2)
-            and
-            (not forced or candidate.get("coverage_kind") == "unverified_episode")
-            and transfer_type == "share"
-            and self.dependencies.season_is_guessed(task, candidate)
-            and (not await self.dependencies.check_season(task, candidate, client))
-        ):
-            return
         try:
             delivery_context = self._revalidate_delivery_context(task, delivery_context)
             target_dir = self._reserved_target_dir(task, delivery_context)
@@ -437,7 +428,7 @@ class TransferStage:
         except (TypeError, ValueError) as exc:
             self._fail_reserved_task(task, str(exc), "任务冻结配置已变化，未请求 115")
             return
-        if isinstance(delivery_context,FrozenDeliveryContextV2):
+        if task['media_kind'] == 'tv':
             from app.services.episode_identity.execution_files import completed_identity_transfer
             reuse_completed,reuse_transfer_id=await completed_identity_transfer(self.conn,task['id'],candidate['transfer_url'],drive['id'],target_dir)
         else:
@@ -447,7 +438,7 @@ class TransferStage:
         reservation_decision = None
         try:
             proof = None
-            if isinstance(delivery_context,FrozenDeliveryContextV2):
+            if task['media_kind'] == 'tv':
                 from app.services.episode_identity.candidates import candidate_proof
                 with self.conn:
                     self.conn.execute('BEGIN')
@@ -1132,6 +1123,172 @@ class TransferStage:
             if task.get("completion_policy") == "asset_delivery_v1":
                 self._sync_reservation_outcome(task["id"])
 
+    async def _confirm_inherited(self, task: dict, transfer: dict, saved: Any) -> None:
+        """Only provider history for the original request can settle an inherited permit."""
+        from dataclasses import asdict
+        from app.contracts.episode_identity import digest
+        from app.services.episode_identity.submission import _request
+        from app.services.episode_identity.cutover import hold_for_identity
+
+        transfer_id = transfer["id"]
+        task_id = task["id"]
+        from app.contracts.episode_identity import EpisodeIdentityError
+        from app.repositories import write_transaction
+
+        def active() -> bool:
+            current = self.store.get_task(task_id)
+            return (
+                current["state"] == "transferring"
+                and current["transfer_job_id"] == transfer_id
+                and not current.get("delivery_hold_reason")
+            )
+
+        def hold(reason: str) -> None:
+            with write_transaction(self.conn):
+                if active():
+                    hold_for_identity(self.conn, task_id, None, reason)
+
+        original = self.conn.execute(
+            "SELECT * FROM transfer_job WHERE id=?", (transfer_id,)
+        ).fetchone()
+        try:
+            fingerprint = digest(asdict(_request(original)))
+        except EpisodeIdentityError:
+            hold("identity_original_transfer_review")
+            return
+        context = self._delivery_context(task)
+        if (
+            saved["request_sha256"] != fingerprint
+            or context.drive_id != transfer["drive_id"]
+            or context.transfer_target_dir != transfer["target_dir"]
+        ):
+            hold("identity_original_transfer_review")
+            return
+
+        if transfer["state"] not in ("completed", "failed", "cancelled"):
+            _, client = self.dependencies.drive(context.drive_id)
+            provider_id = transfer.get("provider_receive_id")
+            target = await client.get_dir_id(transfer["target_dir"])
+            if not target or transfer.get("provider_target_cid") not in (None, "", target):
+                hold("identity_original_transfer_review")
+                return
+            since = transfer.get("submitted_at") or saved["authorized_at"]
+            if transfer["transfer_type"] == "share":
+                share, _ = Pan115Client._share_credentials(transfer["url"])
+                status = await client.share_receive_status(
+                    share,
+                    target,
+                    submitted_at=since,
+                    provider_receive_id=provider_id,
+                    exact_request=True,
+                )
+            elif provider_id:
+                status = await client.offline_task_status(provider_id)
+            else:
+                from app.domain import download_link_hash
+
+                content_hash = download_link_hash(transfer["url"])
+                if not content_hash:
+                    hold("identity_original_transfer_review")
+                    return
+                status = await client.offline_task_status(
+                    content_hash, original_target=target, submitted_at=since
+                )
+            self._delivery_context(self.store.get_task(task_id))
+            if status.get("reason") == "original_request_ambiguous":
+                hold("identity_original_transfer_review")
+                return
+            receipt = status.get("providerReceiveId") if status.get("found") is not False else None
+            same_id = bool(receipt and provider_id and receipt == provider_id)
+            observed, authorized = parse_iso(status.get("recordAt")), parse_iso(since)
+            timed = bool(
+                observed and authorized and abs((observed - authorized).total_seconds()) <= 1800
+            )
+            if (provider_id and receipt and provider_id != receipt) or (
+                status.get("providerTargetCid") and str(status["providerTargetCid"]) != target
+            ):
+                hold("identity_original_transfer_review")
+                return
+            # A shared directory or an old receive of the same share is insufficient evidence.
+            if same_id or (timed and receipt and str(status.get("providerTargetCid")) == target):
+                fields = {
+                    "provider_receive_id": receipt,
+                    "provider_target_cid": target,
+                    "provider_checked_at": iso(),
+                    "state": "transferring",
+                }
+                refs = status.get("providerFileRefs") or transfer.get("provider_file_refs") or []
+                if refs:
+                    fields["provider_file_refs"] = refs
+                if status.get("state") == "failed":
+                    fields.update(
+                        state="failed",
+                        receive_phase="failed",
+                        failure_code="original_transfer_failed",
+                    )
+                if status.get("state") == "completed" and refs:
+                    listing = await self._snapshot_temp(client, transfer["target_dir"])
+                    files = self._provider_file_refs_to_files(
+                        refs, transfer["target_dir"], listing.files, listing.directories
+                    )
+                    if files:
+                        fields.update(
+                            state="completed", receive_phase="completed", discovered_files=files
+                        )
+                # A callback may have committed its result while the reads were in flight.
+                with write_transaction(self.conn):
+                    current_task = self.store.get_task(task_id)
+                    if (
+                        current_task["transfer_job_id"] != transfer_id
+                        or current_task["state"] != "transferring"
+                        or current_task.get("delivery_hold_reason")
+                        or self._delivery_context(current_task) != context
+                    ):
+                        return
+                    current = self.store.get_transfer(transfer_id)
+                    if current["updated_at"] == transfer["updated_at"] and current["state"] not in (
+                        "completed",
+                        "failed",
+                        "cancelled",
+                    ):
+                        transfer = self.store.update_transfer(transfer_id, **fields)
+                    else:
+                        transfer = current
+        with write_transaction(self.conn):
+            if not active():
+                return
+            transfer = self.store.get_transfer(transfer_id)
+            if transfer["state"] in ("failed", "cancelled"):
+                self.store.fail(
+                    task_id,
+                    "transfer",
+                    "original_transfer_failed",
+                    "115 已确认原请求失败，已保留原回执",
+                    False,
+                    TaskState.TRANSFERRING,
+                )
+                return
+            if transfer["state"] != "completed":
+                self.store.release(
+                    task_id, utcnow() + timedelta(seconds=TRANSFER_DISCOVERY_POLL_SECONDS)
+                )
+                return
+            if not saved["source_json"]:
+                self.store.fail(
+                    task_id,
+                    "transfer",
+                    "file_identity_unconfirmed",
+                    "原转存已确认，请在「指认文件」中核对接收文件及剧集编号",
+                    False,
+                    TaskState.TRANSFERRING,
+                )
+                return
+        from app.services.episode_identity.execution_files import settle_received_files_async
+
+        await settle_received_files_async(
+            self.conn, task_id, lambda: self._delivery_context(self.store.get_task(task_id))
+        )
+
     async def _confirm_transfer_impl(self, task: Dict[str, Any]) -> None:
         if not task.get("transfer_job_id"):
             if not self.dependencies.require_cloud_path(
@@ -1148,6 +1305,17 @@ class TransferStage:
             )
             return
         transfer = self.store.get_transfer(task["transfer_job_id"])
+        inherited = self.conn.execute(
+            """SELECT saved.*,owner.source_json,g.authorized_at FROM episode_cutover_request saved
+            JOIN episode_cutover_owner owner ON owner.transfer_id=saved.transfer_id
+            LEFT JOIN delivery_transfer_submit_guard g ON g.transfer_job_id=saved.transfer_id
+            WHERE owner.task_id=? AND saved.transfer_id=? AND NOT EXISTS (
+                SELECT 1 FROM episode_transfer_submission v WHERE v.transfer_job_id=saved.transfer_id)""",
+            (task["id"], transfer["id"]),
+        ).fetchone()
+        if inherited is not None:
+            await self._confirm_inherited(task, transfer, inherited)
+            return
         target_dir = str(transfer.get("target_dir") or "").strip()
         if not target_dir:
             self.store.fail(
@@ -1164,10 +1332,19 @@ class TransferStage:
         if transfer["state"] == "failed":
             failure_code = str(transfer.get("failure_code") or "transfer_failed")
             confirmed_no_effect = (
-                (failure_code == "share_receive_rejected" and transfer.get("provider_code") == "4200045")
-                or (failure_code == "share_not_receivable" and transfer.get("provider_code") == "4100018")
-                or failure_code in {
-                    "access_code_invalid", "share_invalid", "share_expired",
+                (
+                    failure_code == "share_receive_rejected"
+                    and transfer.get("provider_code") == "4200045"
+                )
+                or (
+                    failure_code == "share_not_receivable"
+                    and transfer.get("provider_code") == "4100018"
+                )
+                or failure_code
+                in {
+                    "access_code_invalid",
+                    "share_invalid",
+                    "share_expired",
                     "share_cancelled",
                 }
             ) and not (
@@ -1225,13 +1402,20 @@ class TransferStage:
             deadline_expired = bool(deadline and utcnow() >= deadline)
             submit_result = dict(transfer.get("submit_result") or {})
             receive_result = submit_result.get("result") or {}
-            duplicate_share = receive_result.get("type") == "share" and receive_result.get("duplicate")
-            verify_hits = (duplicate_share and transfer.get("discovered_files")
-                           and submit_result.get("duplicateSearchMatchedCount"))
+            duplicate_share = receive_result.get("type") == "share" and receive_result.get(
+                "duplicate"
+            )
+            verify_hits = (
+                duplicate_share
+                and transfer.get("discovered_files")
+                and submit_result.get("duplicateSearchMatchedCount")
+            )
             if verify_hits:
                 # A normal directory snapshot can be cached for 110 seconds.
                 # Sample known deep hits directly during the 30-second stability polls.
-                verified = await self._recover_duplicate_received_files(task, client, transfer, target_dir)
+                verified = await self._recover_duplicate_received_files(
+                    task, client, transfer, target_dir
+                )
                 transfer = self.store.get_transfer(transfer["id"])
                 submit_result = dict(transfer.get("submit_result") or {})
                 snapshot = TempSnapshot(verified, True, {})
@@ -1512,15 +1696,24 @@ class TransferStage:
                 )
                 self.store.release(task["id"], utcnow() + timedelta(seconds=delay))
                 return
-        if isinstance(self._delivery_context(task),FrozenDeliveryContextV2):
+        if task["media_kind"] == "tv":
+            self._delivery_context(task)
             from app.services.episode_identity.execution_files import settle_received_files_async
+
             def checkpoint() -> None:
-                current=self.store.get_task(task['id'])
-                settled=(current['state']=='pending_organize' or current['state']=='failed'
-                    and current.get('failure_code') in {'file_identity_unconfirmed','file_target_conflict'})
-                if (current['state']!='transferring' and not settled) or current.get('delivery_hold_reason'):
-                    raise DeliveryContextError('delivery_task_inactive')
-            await settle_received_files_async(self.conn,task['id'],checkpoint)
+                current = self.store.get_task(task["id"])
+                settled = (
+                    current["state"] == "pending_organize"
+                    or current["state"] == "failed"
+                    and current.get("failure_code")
+                    in {"file_identity_unconfirmed", "file_target_conflict"}
+                )
+                if (current["state"] != "transferring" and not settled) or current.get(
+                    "delivery_hold_reason"
+                ):
+                    raise DeliveryContextError("delivery_task_inactive")
+
+            await settle_received_files_async(self.conn, task["id"], checkpoint)
             return
         selected = self.dependencies.select_file(
             task, transfer.get("discovered_files") or [], transfer
@@ -1622,7 +1815,9 @@ class TransferStage:
             except Exception as exc:
                 submit_result["duplicateSearchStatus"] = "error"
                 self.store.update_transfer(transfer["id"], submit_result=submit_result)
-                logger.warning("duplicate receive reconciliation search failed (%s)", type(exc).__name__)
+                logger.warning(
+                    "duplicate receive reconciliation search failed (%s)", type(exc).__name__
+                )
                 return []
             submit_result["duplicateSearchStatus"] = "ok"
             submit_result["duplicateSearchResultCount"] = len(results)

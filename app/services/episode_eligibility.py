@@ -44,7 +44,7 @@ class EpisodeEligibility:
                 or str(task.get("completion_policy") or "").startswith("legacy_")):
             return True
         context=json.loads(task.get('delivery_context_json') or '{}')
-        if context.get('schema')==2:
+        if task['media_kind'] == 'tv' and context.get('episode_identity_id'):
             from app.services.episode_identity.schedule import episode_air_state
             state=episode_air_state(self.conn,context['episode_identity_id'],context['output_tmdb_id'],
                                     context['output_season'],context['output_episode'])
@@ -54,7 +54,7 @@ class EpisodeEligibility:
             if state == AirState.UNKNOWN:
                 state = AirState.DUE
         else:
-            state = self.state(int(task["tmdb_id"]), int(task["season"]), int(task["episode"]))
+            state = AirState.UNKNOWN
         reason = None if state == AirState.DUE else state.value
         previous = task.get("episode_hold_reason")
         lease = parse_iso(task.get("lease_until"))

@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from current_pipeline import (
+    search_episode_pack,
     engine_for, movie_subscription, guessed_season_setup, guessed_candidate, share_health, ready_for_submit,
 )
 
@@ -130,37 +131,13 @@ def test_waiting_for_a_resource_says_so_once_however_long_it_waits(tmp_path):
     conn.close()
 
 
-def test_a_guessed_season_is_no_longer_stopped_at_search(tmp_path):
-    """季号是系统填的，选源阶段不再拦——判据挪到了转存前。
-
-    这里曾经拦过一道，判据是「这部剧还有没跟 TMDB 对上号的季」。那个条件挂错
-    了地方：一部剧的季号刚全部对上号的那一刻，恰恰证明它两套编号不是一回事，
-    最不该在这时候放行——生产上正是这么塌的，一次迁移让四段对照同时生效，五
-    分钟后就转错了一个包；而八部一条对照都没有的剧反倒一路畅通。
-
-    现在选源照常选，真正的判据在转存前：那时候读一眼包里的文件名就有答案，用
-    不着在这里猜。
-    """
-
-    conn, engine, subscription = guessed_season_setup(tmp_path)
-    with conn:
-        for episode in range(1, 53):
-            conn.execute(
-                """INSERT INTO tmdb_episode_cache
-                   (tmdb_id, season, episode, air_date, aired, fetched_at)
-                   VALUES (?, ?, ?, ?, 1, ?)""",
-                (107371, 1, episode, "2020-08-12", iso(utcnow())),
-            )
-    stored = dict(engine.subscription_repo.fetch_all(True)[0])
-    # 这部剧确实还有对不上号的季——曾经就是这个信号在拦人。
-    assert engine.resources.pending_publisher_seasons(stored) == []
-
-    task, _ = engine.store.create_task(stored, 1, 7)
-    asyncio.run(engine._search(engine.store.get_task(task["id"])))
-
-    task = engine.store.get_task(task["id"])
-    assert task["state"] == TaskState.PENDING_TRANSFER.value
-    assert engine.store.selected_candidate(task["id"]) is not None
+def test_an_unbounded_season_claim_waits_for_source_evidence(tmp_path):
+    conn, engine, sub = guessed_season_setup(tmp_path)
+    task, _ = engine.store.create_task(sub, 1, 7)
+    asyncio.run(engine._search(task))
+    assert engine.store.get_task(task['id'])['state'] == 'waiting_resource'
+    assert engine.store.selected_candidate(task['id']) is None
+    assert not conn.execute("SELECT 1 FROM delivery_transfer_submit_guard").fetchone()
     conn.close()
 
 
@@ -777,16 +754,7 @@ def test_one_refused_share_answers_for_the_whole_batch(tmp_path, monkeypatch):
     first, _ = engine.store.create_task(subscription, 1, 1)
     second, _ = engine.store.create_task(subscription, 1, 2)
     url = "https://115cdn.com/s/refused-pack?password=1234"
-    for task in (first, second):
-        engine.store.replace_candidates(task["id"], [{
-            "title": "测试剧集 S01E01-E12",
-            "url": url,
-            "high_confidence": True,
-            "season_matched": True,
-            "episode_matched": True,
-        }])
-        engine.store.transition(task["id"], TaskState.SEARCHING, "search", "测试")
-        engine.store.select_candidate(task["id"], engine.store.candidates(task["id"])[0]["id"])
+    search_episode_pack(engine, subscription, (first,second), url, "测试剧集 S01E01-E02")
 
     monkeypatch.setattr(engine, "_pansou_check", AsyncMock(return_value={}))
     drive_client = SimpleNamespace(
@@ -853,47 +821,16 @@ def test_link_check_outage_delays_without_ever_reaching_115(monkeypatch, tmp_pat
     conn.close()
 
 
-def test_a_guessed_season_that_reads_wrong_never_reaches_offload(monkeypatch, tmp_path):
-    """转存前读出来的季号对不上，``_submit_transfer`` 自己也不该再往下走一步。
-
-    ``_season_reads_right`` 本身已经单测过；这里补的是调用方那半句
-    ``return``——没有它，判定失败之后代码会接着往下跑到 ``_default_drive``
-    选出来的 client 上敲 ``offload``。
-    """
-
-    conn, engine, subscription = guessed_season_setup(tmp_path)
-    with conn:
-        for episode in range(1, 53):
-            conn.execute(
-                """INSERT INTO tmdb_episode_cache
-                   (tmdb_id, season, episode, air_date, aired, fetched_at)
-                   VALUES (?, ?, ?, ?, 1, ?)""",
-                (107371, 1, episode, "2020-08-12", iso(utcnow())),
-            )
-    stored = dict(engine.subscription_repo.fetch_all(True)[0])
-    task, _ = engine.store.create_task(stored, 1, 7)
-    asyncio.run(engine._search(engine.store.get_task(task["id"])))
-    assert engine.store.get_task(task["id"])["state"] == TaskState.PENDING_TRANSFER.value
-    candidate = engine.store.selected_candidate(task["id"])
-    assert candidate["season_guessed"]
-    monkeypatch.setattr(engine, "_pansou_check", AsyncMock(
-        return_value=share_health(candidate["transfer_url"], "ok"),
-    ))
-    drive_client = SimpleNamespace(
-        share_root_names=AsyncMock(return_value=[
-            "一念永恒.Yi.Nian.Yong.Heng.S03E07.2024.2160p.WEB-DL.H265.mkv",
-        ]),
-        walk_share=AsyncMock(return_value={"files": [{
-            "name": "一念永恒.S03E07.mkv", "parents": [],
-        }]}),
-        ensure_dir_id=AsyncMock(), list=AsyncMock(), offload=AsyncMock(),
-    )
-    monkeypatch.setattr(engine, "_drive", lambda drive_id: ({"id": "drive", "name": "115"}, drive_client))
-    monkeypatch.setattr(engine, "_drive", lambda _id: ({"id": "drive", "name": "115"}, drive_client))
-    asyncio.run(engine._submit_transfer(engine.store.get_task(task["id"])))
-    drive_client.offload.assert_not_awaited()
-    # 真实季号写回了资源库，任务直接回待搜索——不是失败，是省了一次错转存。
-    assert engine.store.get_task(task["id"])["state"] == TaskState.PENDING_SEARCH.value
+def test_a_guessed_season_after_restart_never_reaches_offload(monkeypatch, tmp_path):
+    conn, engine, sub = guessed_season_setup(tmp_path)
+    task, _ = engine.store.create_task(sub, 1, 7)
+    client = SimpleNamespace(offload=AsyncMock())
+    monkeypatch.setattr(engine, "_drive", lambda identifier: ({"id":identifier},client))
+    asyncio.run(engine._search(task))
+    engine.store.recover_expired_leases()
+    assert engine.store.selected_candidate(task['id']) is None
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+    client.offload.assert_not_awaited()
     conn.close()
 
 
@@ -1370,16 +1307,7 @@ def test_rejected_season_share_is_submitted_once_and_reused(tmp_path, monkeypatc
     first, _ = engine.store.create_task(subscription, 1, 1)
     second, _ = engine.store.create_task(subscription, 1, 2)
     url = "https://115cdn.com/s/season-pack?password=1234"
-    for task in (first, second):
-        engine.store.replace_candidates(task["id"], [{
-            "title": "测试剧集 S01E01-E12",
-            "url": url,
-            "high_confidence": True,
-            "season_matched": True,
-            "episode_matched": True,
-        }])
-        engine.store.transition(task["id"], TaskState.SEARCHING, "search", "测试")
-        engine.store.select_candidate(task["id"], engine.store.candidates(task["id"])[0]["id"])
+    search_episode_pack(engine, subscription, (first,second), url, "测试剧集 S01E01-E02")
 
     monkeypatch.setattr(
         engine,
@@ -1410,7 +1338,7 @@ def test_rejected_season_share_is_submitted_once_and_reused(tmp_path, monkeypatc
     conn.close()
 
 
-def test_a_season_pack_that_grew_gets_its_own_receive_for_the_new_episode(
+def test_a_growing_pack_without_proof_does_not_trigger_a_second_receive(
     tmp_path, monkeypatch,
 ):
     """A finished pack answers the episodes it holds; the rest reach 115 again.
@@ -1429,17 +1357,7 @@ def test_a_season_pack_that_grew_gets_its_own_receive_for_the_new_episode(
     sibling, _ = engine.store.create_task(subscription, 1, 3)
     latecomer, _ = engine.store.create_task(subscription, 1, 9)
     url = "https://115cdn.com/s/growing-pack?password=1234"
-    for task in (received, sibling, latecomer):
-        engine.store.replace_candidates(task["id"], [{
-            "title": "测试剧集 S01E01-",
-            "url": url,
-            "high_confidence": True,
-            "season_matched": True,
-            "episode_matched": True,
-        }])
-        engine.store.transition(task["id"], TaskState.SEARCHING, "search", "测试")
-        engine.store.select_candidate(task["id"], engine.store.candidates(task["id"])[0]["id"])
-
+    search_episode_pack(engine, subscription, [received,sibling,latecomer], url, "测试剧集 S01E02-E09")
     # The pack as it was received: E02 and E03, nothing beyond.
     done = engine.store.find_or_create_transfer(
         received["id"], url, "drive", engine._transfer_target_dir(received),
@@ -1474,13 +1392,10 @@ def test_a_season_pack_that_grew_gets_its_own_receive_for_the_new_episode(
     assert sibling_after["state"] == TaskState.TRANSFERRING.value
     assert "已复用整季转存结果" in engine.store.events(sibling["id"])[-1]["detail"]
 
-    # E09 is not, so it gets its own receive that really reaches 115 -- rather
-    # than being told a request is in flight and failing on someone else's files.
+    # The original pack has no proven new file. Keep the original receive for verification.
     late_after = engine.store.get_task(latecomer["id"])
-    assert late_after["transfer_job_id"] not in (None, done["id"])
-    assert late_after["failure_code"] is None
-    assert drive_client.offload.await_count == 1
-    assert "growing-pack" in drive_client.offload.await_args[0][0]
+    assert late_after["transfer_job_id"] == done["id"]
+    drive_client.offload.assert_not_awaited()
     conn.close()
 
 
@@ -1497,7 +1412,7 @@ def test_a_finished_pack_is_only_consulted_when_one_exists(tmp_path):
     conn.close()
 
 
-def test_the_pack_that_holds_this_episode_wins_over_the_newer_narrow_one(tmp_path):
+def test_unverified_historical_packs_cannot_be_claimed_by_filename(tmp_path):
     """同一个分享收了两次，得挑手里真有这一集的那一条。
 
     人挑着补一集时收的是窄的一次，只有那一个文件；整包那次收得更早。只问最
@@ -1531,7 +1446,7 @@ def test_the_pack_that_holds_this_episode_wins_over_the_newer_narrow_one(tmp_pat
         ],
     )
 
-    assert engine.transfer._completed_transfer_answers(task, url, "drive") == (True, whole["id"])
+    assert engine.transfer._completed_transfer_answers(task, url, "drive") == (False, None)
     conn.close()
 
 
@@ -3239,176 +3154,18 @@ def test_a_receive_lands_in_a_directory_named_after_the_series(tmp_path):
     conn.close()
 
 
-def test_the_directory_we_made_for_this_receive_speaks_for_its_files(tmp_path):
-    """分享自带的目录会落在我们建的那层下面，把剧名挤出文件名三段窗口。
-
-    目录是按订阅建的，里面的文件就都是这部剧的——不必再从文件名里找剧名。
-    """
-
-    conn, engine = engine_for(tmp_path)
-    subscription = {**movie_subscription("nested-share"), "kind": "tv", "season": 1,
-                    "tmdb_id": 902, "title": "测试剧集"}
-    engine.subscription_repo.add(subscription)
-    task, _ = engine.store.create_task(subscription, 1, 7)
-    target = engine._transfer_target_dir(task)
-    buried = {"id": "1", "name": "07.mkv",
-              "path": f"{target}/PACK-1080P/Season 1/07.mkv"}
-
-    # 埋到第三层之后，文件名、上级、上上级三段里一个剧名都读不出来。
-    assert not engine._path_names_series(buried["path"], ["测试剧集"])
-    # 但转存目录自己就写着剧名，这一层足以说明这些文件是谁的。
-    assert engine._select_discovered_file(
-        task, [buried], {"target_dir": target},
-    ) is buried
-    # 另一部订阅的文件哪怕混进来，也仍旧要按各自的目录归属算。
-    intruder = {"id": "2", "name": "07.mkv", "path": "/incoming/别的剧 {tmdb-999}/07.mkv"}
-    engine.subscription_repo.add({**movie_subscription("other-show"), "kind": "tv",
-                                  "season": 1, "tmdb_id": 999, "title": "别的剧"})
-    assert engine._select_discovered_file(
-        task, [buried, intruder], {"target_dir": target},
-    ) is buried
-    conn.close()
-
-
-def test_a_file_naming_another_series_never_wins_on_the_episode_number(tmp_path):
-    """同一个临时目录里，剧名先说话，集号再说话。
-
-    115 把每一次离线下载都摊进同一个 ``/MediaTemp``。2026-08 的那一批里，将夜
-    更新到 14–19、仙逆更新到 151–155，集号刚好错开才各自认领成功；集号一旦撞上，
-    两个文件会以同样的分数并列、双双出局，任务卡在「未找到匹配文件」。
-    """
-
+@pytest.mark.parametrize("filename", [
+    "测试剧集/Season 1/07.mkv", "测试剧集/PACK/Season 1/07.mkv", "测试剧集.S01E07.mkv",
+    "同名剧.S01E07.mkv", "测试剧集-其他/07.mkv", "07.mkv", "renamed.mkv",
+])
+def test_unbound_provider_files_never_win_by_path_name_or_size(tmp_path,filename):
     _, engine = engine_for(tmp_path)
-    mine = {"id": "1", "name": "[Doomdos] - 将夜 - 第19话 - [4K].mp4",
-            "path": "/MediaTemp/将夜 第19话/[Doomdos] - 将夜 - 第19话 - [4K].mp4"}
-    theirs = {"id": "2", "name": "[Shridhuu] 仙逆 Xian Ni - 19 [4k].mp4",
-              "path": "/MediaTemp/仙逆 19/[Shridhuu] 仙逆 Xian Ni - 19 [4k].mp4"}
-
-    engine.subscription_repo.add({**movie_subscription("ever-night"), "kind": "tv",
-                                  "season": 1, "tmdb_id": 905, "title": "将夜"})
-    engine.subscription_repo.add({**movie_subscription("xian-ni"), "kind": "tv",
-                                  "season": 1, "tmdb_id": 907, "title": "仙逆"})
-    task = {"media_kind": "tv", "season": 1, "episode": 19,
-            "subscription_id": "ever-night"}
-    assert engine._select_discovered_file(task, [mine, theirs]) is mine
-    # 别人的剧集号对得上也不算数：剩它一个也不选，它写着另一部订阅的剧名。
-    assert engine._select_discovered_file(task, [theirs]) is None
-
-
-def test_the_series_name_may_sit_one_or_two_directories_up(tmp_path):
-    """剧名写在上级或上上级目录名里也算数，文件名自己可以只剩集号。"""
-
-    _, engine = engine_for(tmp_path)
-    engine.subscription_repo.add({**movie_subscription("ever-night-dirs"), "kind": "tv",
-                                  "season": 1, "tmdb_id": 906, "title": "将夜"})
-    task = {"media_kind": "tv", "season": 1, "episode": 19,
-            "subscription_id": "ever-night-dirs"}
-    parent = {"id": "1", "path": "/MediaTemp/将夜/E19.mp4", "name": "E19.mp4"}
-    grandparent = {"id": "2", "path": "/将夜/Season 1/E19.mp4", "name": "E19.mp4"}
-    assert engine._select_discovered_file(task, [parent]) is parent
-    assert engine._select_discovered_file(task, [grandparent]) is grandparent
-    # 再往上就不算：那是临时根目录，说不了这个文件的事。
-    stranger = {"id": "3", "path": "/将夜/x/Season 1/E19.mp4", "name": "E19.mp4"}
-    theirs = {"id": "4", "path": "/仙逆/x/Season 1/E19.mp4", "name": "E19.mp4"}
-    assert engine._select_discovered_file(task, [stranger, theirs]) is None
-
-
-def test_a_directory_that_names_nobody_still_falls_back_to_the_episode(tmp_path):
-    """整个目录都没提剧名时，剧名筛不出信息，仍旧只能靠集号。
-
-    115 收下一份分享后会把文件摊平，剧名和季号一个字都不剩——见
-    ``test_flat_temp_directory_file_is_read_by_its_leading_episode_number``。
-    """
-
-    _, engine = engine_for(tmp_path)
-    task = {"media_kind": "tv", "season": 1, "episode": 182,
-            "subscription_id": _mortal_journey(engine, "flat-temp")}
-    stripped = {"id": "1", "path": "/MediaTemp/182 4K.mp4", "name": "182 4K.mp4"}
-    assert engine._select_discovered_file(task, [stripped]) is stripped
-
-
-def test_a_renamed_offline_file_is_found_by_the_size_its_link_declared(tmp_path):
-    """115 把离线文件名里的空格吃掉后，靠链接声明的大小认回这个文件。
-
-    ``183 4K.mp4`` 落到 115 上叫 ``1834K.mp4``，季集匹配无从下手；同目录
-    里还躺着别的任务的文件，所以只有大小唯一命中时才算认出来。
-    """
-
-    _, engine = engine_for(tmp_path)
-    task = {"media_kind": "tv", "season": 1, "episode": 183,
-            "subscription_id": _mortal_journey(engine)}
-    mine = {"id": "1", "name": "1834K.mp4", "size": 2519122504}
-    neighbour = {"id": "2", "name": "ARecordofaMortalsJourney.S01E184.mp4", "size": 2479018799}
-    transfer = {
-        "transfer_type": "ed2k",
-        "url": "ed2k://|file|183 4K.mp4|2519122504|91D140E4951068404770151D9E7EFCCD|/",
-    }
-
-    assert engine._select_discovered_file(task, [mine, neighbour], transfer) is mine
-    # 没有链接可读时不猜。
-    assert engine._select_discovered_file(task, [mine, neighbour]) is None
-    # 大小对不上就不是这个文件。
-    assert engine._select_discovered_file(task, [neighbour], transfer) is None
-    # 大小撞车时也不猜。
-    twin = {"id": "3", "name": "another.mp4", "size": 2519122504}
-    assert engine._select_discovered_file(task, [mine, twin], transfer) is None
-    # 分享是一整包，从里面读出的大小不代表这一集。
-    share = {"transfer_type": "share", "url": "https://115cdn.com/s/abc?password=1"}
-    assert engine._select_discovered_file(task, [mine, neighbour], share) is None
-
-
-def test_a_name_that_still_says_the_episode_beats_a_matching_size(tmp_path):
-    """名字还认得出季集时，就不该退到按大小猜。"""
-
-    _, engine = engine_for(tmp_path)
-    task = {"media_kind": "tv", "season": 1, "episode": 184,
-            "subscription_id": _mortal_journey(engine)}
-    named = {"id": "1", "name": "ARecordofaMortalsJourney.S01E184.mp4", "size": 111}
-    same_size_as_link = {"id": "2", "name": "unrelated.mp4", "size": 2479018799}
-    transfer = {
-        "transfer_type": "ed2k",
-        "url": "ed2k://|file|x.S01E184.mp4|2479018799|0A4D8CE88316E178104F791344B7B1BC|/",
-    }
-
-    assert engine._select_discovered_file(
-        task, [named, same_size_as_link], transfer
-    ) is named
-
-
-def test_a_stranger_in_our_own_directory_does_not_block_the_episode(tmp_path):
-    """收进本剧目录里的别人一集，不该把同集号的自家文件一起拖下水。
-
-    转存目录是我们按订阅命名的，所以目录本身就替里面每个文件作证「这是遮天」
-    ——平铺的分享把剧名从文件名里洗掉时，这是唯一的线索。可它是无差别作证的：
-    那份遮天整包里混进一集《一念永恆》，集号刚好也是 173，两个文件同分并列，
-    E173 就卡在「未找到匹配文件」，还去 115 白收了一次。
-    """
-
-    _, engine = engine_for(tmp_path)
-    engine.subscription_repo.add({**movie_subscription("cover-sky"), "kind": "tv",
-                                  "season": 1, "tmdb_id": 224839, "title": "遮天"})
-    target = "/MediaTemp/遮天 (2023) {tmdb-224839}"
-    transfer = {"target_dir": target}
-    task = {"media_kind": "tv", "season": 1, "episode": 173,
-            "subscription_id": "cover-sky"}
-    mine = {"id": "1", "name": "遮天.2023.S01E173.mp4",
-            "path": f"{target}/遮天.2023.S01E173.mp4"}
-    stranger = {"id": "2", "name": "一念永恆.2020.S01E173.mp4",
-                "path": f"{target}/一念永恆.2020.S01E173.mp4"}
-    # 文件名自己报出剧名的那个说了算：目录只说得清「在哪」。
-    assert engine._select_discovered_file(task, [mine, stranger], transfer) is mine
-
-    # 拆并列而已，不参与筛选——名字里只剩集号的平铺分享照旧靠目录说话。
-    flat = {"id": "3", "name": "173.mp4", "path": f"{target}/173.mp4"}
-    assert engine._select_discovered_file(task, [flat], transfer) is flat
-
-    # 并列的两个都报了剧名，或者都没报，就仍旧不猜。
-    twin = {"id": "4", "name": "遮天.S01E173.4K.mp4",
-            "path": f"{target}/遮天.S01E173.4K.mp4"}
-    assert engine._select_discovered_file(task, [mine, twin], transfer) is None
-    anonymous = [{"id": "5", "name": "S01E173.mp4", "path": f"{target}/S01E173.mp4"},
-                 {"id": "6", "name": "S01E173.4K.mp4", "path": f"{target}/S01E173.4K.mp4"}]
-    assert engine._select_discovered_file(task, anonymous, transfer) is None
+    sub = _eternal_moment(engine)
+    task, _ = engine.store.create_task(sub,1,7)
+    file = {"id":"remote-file","name":filename.rsplit("/",1)[-1],"path":"/incoming/"+filename,"size":4096}
+    transfer = {"url":"ed2k://|file|测试剧集.S01E07.mkv|4096|55555555555555555555555555555555|/",
+                "target_dir":"/incoming","transfer_type":"ed2k"}
+    assert engine._select_discovered_file(task,[file],transfer) is None
 
 
 def test_task_event_prune_also_runs_on_a_freshly_booted_machine(
@@ -3650,15 +3407,8 @@ def _transferring_task(engine, subscription, season=1, episode=1):
     """一条已经选好资源、正在转存的任务——失败只能从这里发生。"""
 
     task, _ = engine.store.create_task(subscription, season, episode)
-    engine.store.replace_candidates(task["id"], [{
-        "title": "一念永恒 (2020) 更新至16集",
-        "url": "https://115cdn.com/s/eternal?password=1234",
-        "high_confidence": True, "season_matched": True, "episode_matched": True,
-    }])
-    engine.store.transition(task["id"], TaskState.SEARCHING, "search", "测试")
-    engine.store.select_candidate(
-        task["id"], engine.store.candidates(task["id"])[0]["id"],
-    )
+    search_episode_pack(engine, subscription, [task], "https://115cdn.com/s/eternal?password=1234",
+                        f"{subscription['title']} S{season:02d}E{episode:02d}")
     engine.store.transition(task["id"], TaskState.TRANSFERRING, "transfer", "测试")
     return engine.store.get_task(task["id"])
 
@@ -3946,7 +3696,7 @@ def _applied_alias(engine, tmdb_id=907, publisher_season=3, offset=106, span=59)
     }, applied_by="user")
 
 
-def test_a_file_named_the_publisher_way_is_claimed_by_the_tmdb_task(tmp_path):
+def test_a_legacy_publisher_alias_cannot_prove_a_received_file(tmp_path):
     """任务要 TMDB 的 S01E107，包里写的是 ``一念永恒.S03E01.mkv``。
 
     对照应用之后，任务的坐标反着翻一次就认得出它——这一步不做的话，转存回来
@@ -3965,7 +3715,7 @@ def test_a_file_named_the_publisher_way_is_claimed_by_the_tmdb_task(tmp_path):
     assert engine._select_discovered_file(task, [item]) is None
 
     _applied_alias(engine)
-    assert engine._select_discovered_file(task, [item]) is item
+    assert engine._select_discovered_file(task, [item]) is None
 
 
 def test_a_pack_the_alias_explains_is_not_reported_as_the_wrong_season(tmp_path):
@@ -4405,11 +4155,11 @@ def test_resource_classification_is_timed_as_one_synchronous_block(tmp_path, mon
 
     # 整段一次，同族名单一次。
     assert counted["pipeline.classify"] == 1
-    assert counted["classify.siblings"] == 1
+    assert "classify.siblings" not in counted
     # 里面两段按订阅数走：不带 query 时一个都不筛，全部订阅每轮都要过一遍。
     # 这正是它贵的原因，采样得能看出「贵在按订阅数摊开」。
     assert counted["classify.match"] == 2
-    assert counted["classify.seasons"] == 2
+    assert "classify.seasons" not in counted
     conn.close()
 
 

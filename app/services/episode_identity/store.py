@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime
 import sqlite3
 from typing import Iterator, Sequence
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
+from app.contracts.episode_identity import episode_now, publication_id
 from app.contracts.episode_identity import (
     EpisodeIdentityError, IndexEntry, NativeCoordinate, Resolution, ResolutionStatus, canonical_json, digest, resolution_leaf, utc_stamp,
 )
@@ -109,7 +110,7 @@ class EpisodeIdentityStore:
                 *, manifest: dict, fetched_at: str) -> str:
         """A partial index may publish; only its explicitly complete schemes infer."""
         when = datetime.fromisoformat(fetched_at)
-        now = datetime.now(timezone.utc)
+        now = episode_now()
         if when.tzinfo is None or when > now:
             raise EpisodeIdentityError('metadata_timestamp_invalid')
         if type(expected_revision) is not int or expected_revision < 0 or len(entries) > 100000:
@@ -137,7 +138,8 @@ class EpisodeIdentityStore:
                     e.episode_id for e in entries if e.scheme==scheme and e.season>0
                 }!=main_ids:
                     raise EpisodeIdentityError('index_completeness_mismatch')
-            identifier = str(uuid4()); stamp = utc_stamp()
+            identifier = publication_id("snapshot", (series_id, expected_revision + 1))
+            stamp = utc_stamp()
             self.conn.execute("INSERT INTO episode_index_snapshot VALUES(?,?,?,?,?,'published',?)",
                               (identifier, series_id, expected_revision+1, raw, fetched_at, stamp))
             self.conn.executemany('INSERT INTO episode_index_entry VALUES(?,?,?,?,?)',
@@ -171,10 +173,6 @@ class EpisodeIdentityStore:
                 raise EpisodeIdentityError('task_episode_binding_frozen')
             if not prior:
                 self.conn.execute('INSERT INTO episode_task_binding VALUES(?,?,?,?,?,?,?)',(*values,utc_stamp()))
-
-    def execution_enabled(self) -> bool:
-        row=self.conn.execute('SELECT protocol,execution_enabled FROM episode_identity_runtime WHERE singleton=1').fetchone()
-        return bool(row and row['protocol']==1 and row['execution_enabled']==1)
 
     def record_event(self, series_id: str, kind: str, detail: dict) -> None:
         with self.write():

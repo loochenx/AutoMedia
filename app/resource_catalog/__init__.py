@@ -153,6 +153,9 @@ class ResourceCatalog:
     def _alias_sources(self, subscription: Dict[str, Any]) -> List[Dict[str, Any]]:
         return self._coverage._alias_sources(subscription)
 
+    def classify_subscription_work(self, subscription: Dict[str, Any]) -> int:
+        return self._coverage.classify_subscription_work(subscription)
+
     def classify_for_subscription(self, subscription: Dict[str, Any]) -> int:
         return self._coverage.classify_for_subscription(subscription)
 

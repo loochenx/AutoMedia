@@ -30,7 +30,7 @@ from app.services.pan115_guard import (
     Pan115CredentialError,
 )
 from app.services.pansou import PansouSearchError
-from app.services.share_pick import SHARE_WALK_NOTES, build_preview, names_work
+from app.services.share_pick import SHARE_WALK_NOTES, names_work
 
 from .constants import (
     _JobDeferred,
@@ -317,30 +317,23 @@ class ResourceJobs:
         except Pan115ShareUncertainError as exc:
             raise _JobExecutionError("share_uncertain", str(exc)) from exc
 
-        # 包里的文件名按发布组的季号写，缺集按 TMDB 的季号写。已生效的对照是
-        # 两者之间唯一的桥：不递进去，一部靠对照才搜得到源的剧扫出来必然是
-        # 「一集都没对上」，而那句话读起来像「这个包没用」。
-        identity_rows=[]
-        if identity_tasks:
-            from app.file_work import filesystem_work
-            def prepare(own,stop):
-                def checkpoint():
-                    if stop.is_set():raise InterruptedError('manual_preview_cancelled')
-                own.set_progress_handler(lambda:int(stop.is_set()),1000)
-                own.execute('BEGIN IMMEDIATE')
-                try:
-                    rows=save_preview(own,subscription,job['id'],url,drive['id'],walk['files'],walk['truncated'] is None,checkpoint)
-                    checkpoint();own.commit();return rows
-                finally:own.rollback();own.set_progress_handler(None,0)
-            identity_rows=await filesystem_work(self.dependencies.conn,lambda:self.dependencies.checkpoint(job['id']),prepare)
-        identity_ids={row['taskId'] for row in identity_rows}
-        legacy_gaps=[gap for gap in gaps if gap['taskId'] not in identity_ids]
-        aliases = (
-            self.dependencies.aliases.applied_map(int(subscription["tmdb_id"]))
-            if legacy_gaps and subscription.get("kind") == "tv" else {}
-        )
-        by_task={row['taskId']:row for row in [*identity_rows,*build_preview(walk['files'],legacy_gaps,titles,aliases)]}
-        rows=[by_task[gap['taskId']] for gap in gaps if gap['taskId'] in by_task]
+        from app.file_work import filesystem_work
+        def prepare(own, stop):
+            def checkpoint():
+                if stop.is_set():
+                    raise InterruptedError('manual_preview_cancelled')
+            own.set_progress_handler(lambda: int(stop.is_set()), 1000)
+            own.execute('BEGIN IMMEDIATE')
+            try:
+                rows = save_preview(own, subscription, job['id'], url, drive['id'], walk['files'],
+                                    walk['truncated'] is None, checkpoint)
+                checkpoint()
+                own.commit()
+                return rows
+            finally:
+                own.rollback()
+                own.set_progress_handler(None, 0)
+        rows = await filesystem_work(self.dependencies.conn, lambda: self.dependencies.checkpoint(job['id']), prepare)
         matched = [row for row in rows if row["status"] == "matched"]
         unknown = [row for row in rows if row["status"] == "season_unknown"]
         self.dependencies.jobs.progress(

@@ -1,5 +1,6 @@
 from job_fixtures import pipeline_double
 from app.job_center.commands import JobCommands
+from current_pipeline import configured_store
 from app.episode_store import EpisodeCache
 import sqlite3
 from pathlib import Path
@@ -28,7 +29,7 @@ from app.job_center.operations import (
     GROUPS, OPERATIONS, OPERATIONS_BY_ID, SCHEDULABLE_IDS,
 )
 from app.job_center.center import _run_with_progress_timeout
-from app.pipeline_store import PipelineStore, iso, utcnow
+from app.pipeline_store import iso, utcnow
 from app.services.organizer import AutoOrganizer
 from app.resource_catalog import ResourceCatalog
 from app.services.pan115 import CloudFile
@@ -254,7 +255,7 @@ def test_clear_completed_removes_jobs_and_hides_media_history(tmp_path):
         "category": "剧集",
     }
     SubscriptionRepo(connection).add(subscription)
-    pipeline_store = PipelineStore(connection)
+    pipeline_store = configured_store(connection)
     media_task, _ = pipeline_store.create_task(subscription, 1, 1)
     pipeline_store.set_fields(media_task["id"], state="completed")
     with connection:
@@ -311,7 +312,7 @@ def test_clear_failed_removes_only_failed_jobs_and_spares_media(tmp_path):
         "category": "剧集",
     }
     SubscriptionRepo(connection).add(subscription)
-    pipeline_store = PipelineStore(connection)
+    pipeline_store = configured_store(connection)
     media_task, _ = pipeline_store.create_task(subscription, 1, 1)
     pipeline_store.set_fields(media_task["id"], state="failed")
 
@@ -416,7 +417,7 @@ def _notification_fixture(tmp_path):
         "season": 1, "kind": "tv", "enabled": True, "start_episode": 1,
         "category": "剧集",
     })
-    pipeline_store = PipelineStore(connection)
+    pipeline_store = configured_store(connection)
     store = JobStore(connection)
     read = JobReadModel(connection, store, tasks=pipeline_store)
     return connection, pipeline_store, store, read
@@ -709,7 +710,7 @@ def test_waiting_for_a_resource_is_not_waiting_for_a_person(tmp_path):
         "category": "剧集",
     }
     SubscriptionRepo(connection).add(subscription)
-    pipeline = PipelineStore(connection)
+    pipeline = configured_store(connection)
     parked, _ = pipeline.create_task(subscription, 1, 7)
     pipeline.transition(parked["id"], TaskState.SEARCHING, "search", "检索")
     pipeline.transition(
@@ -753,7 +754,7 @@ def test_media_pipeline_is_adapted_without_copying(tmp_path):
         "category": "剧集",
     }
     SubscriptionRepo(connection).add(subscription)
-    pipeline = PipelineStore(connection)
+    pipeline = configured_store(connection)
     task, _ = pipeline.create_task(subscription, 1, 2)
     pipeline.transition(task["id"], TaskState.SEARCHING, "search", "检索")
     pipeline.transition(
@@ -784,7 +785,7 @@ def test_compact_failure_projection_keeps_raw_task_and_events(tmp_path):
         "category": "剧集",
     }
     SubscriptionRepo(connection).add(subscription)
-    pipeline = PipelineStore(connection)
+    pipeline = configured_store(connection)
     task, _ = pipeline.create_task(subscription, 1, 8)
     pipeline.transition(task["id"], TaskState.SEARCHING, "search", "检索")
     reason = "转存完成后，未找到与本任务季集明确匹配的视频文件：S01E08，请核对分享包。"
@@ -809,7 +810,7 @@ def test_held_delivery_renders_as_recoverable_attention(tmp_path):
         "category": "剧集",
     }
     SubscriptionRepo(connection).add(subscription)
-    pipeline = PipelineStore(connection)
+    pipeline = configured_store(connection)
     task, _ = pipeline.create_task(subscription, 1, 1)
     with connection:
         connection.execute(
@@ -838,7 +839,7 @@ def test_historical_uncertain_reservation_hides_retry_in_list_and_detail(tmp_pat
         "enabled": True, "start_episode": 1, "category": "电影",
     }
     SubscriptionRepo(connection).add(subscription)
-    pipeline = PipelineStore(connection)
+    pipeline = configured_store(connection)
     task, _ = pipeline.create_task(subscription, 0, 0)
     now = datetime.now(timezone.utc)
     with connection:
@@ -887,7 +888,7 @@ def test_unknown_policy_hold_hides_candidate_selection_and_machine_code(tmp_path
         "category": "剧集",
     }
     SubscriptionRepo(connection).add(subscription)
-    pipeline = PipelineStore(connection)
+    pipeline = configured_store(connection)
     task, _ = pipeline.create_task(subscription, 1, 1)
     pipeline.transition(task["id"], TaskState.SEARCHING, "search", "检索")
     pipeline.transition(task["id"], TaskState.AWAITING_SELECTION, "search", "等待选源")
@@ -918,7 +919,7 @@ def test_parent_relations_are_split_into_blocking_and_related(tmp_path):
     job = enqueue(store, "relations")["job"]
     store.relate(job["id"], "resource_fetch", "fetch-1", "blocking", "标题查询")
     store.relate(job["id"], "pipeline_task", "task-1", "related", "S01E01")
-    read = JobReadModel(connection, store, tasks=PipelineStore(connection))
+    read = JobReadModel(connection, store, tasks=configured_store(connection))
     detail = read.detail(f"job:{job['id']}")
     assert detail["children"][0]["id"] == "fetch-1"
     assert detail["relatedTasks"][0]["id"] == "task-1"
@@ -929,7 +930,7 @@ def test_job_tracker_batch_preserves_order_deduplicates_and_reports_missing(tmp_
     store = JobStore(connection)
     first = enqueue(store, "track-first")["job"]
     second = enqueue(store, "track-second")["job"]
-    read = JobReadModel(connection, store, tasks=PipelineStore(connection))
+    read = JobReadModel(connection, store, tasks=configured_store(connection))
 
     result = read.track([
         f"job:{second['id']}",
@@ -965,7 +966,7 @@ def test_reconcile_parent_finishes_after_linking_nonblocking_media_tasks(tmp_pat
     }
     repo = SubscriptionRepo(connection)
     repo.add(subscription)
-    pipeline_store = PipelineStore(connection)
+    pipeline_store = configured_store(connection)
 
     class FakePipeline:
         def __init__(self):
@@ -1007,7 +1008,7 @@ def test_reconcile_parent_finishes_after_linking_nonblocking_media_tasks(tmp_pat
 def test_subscription_history_reset_keeps_other_subscription_and_current_receipts(tmp_path):
     connection = database(tmp_path)
     repo = SubscriptionRepo(connection)
-    store = PipelineStore(connection)
+    store = configured_store(connection)
     for identifier, tmdb in [("first",70001),("other",70002)]:
         repo.add({"id":identifier,"title":identifier,"tmdb_id":tmdb,"kind":"movie","enabled":True})
     first, _ = store.create_task(repo.fetch_all()[1])
@@ -1023,7 +1024,7 @@ def test_subscription_history_reset_keeps_other_subscription_and_current_receipt
 def test_resource_link_check_and_permanent_recheck_restore_share(tmp_path):
     connection = database(tmp_path)
     resources = ResourceCatalog(connection)
-    pipeline_store = PipelineStore(connection)
+    pipeline_store = configured_store(connection)
     url = "https://115.com/s/recheck-job"
     resource_id, _ = resources.ingest(
         "telegram", "复核作业测试资源", url,
@@ -1100,7 +1101,7 @@ def test_all_job_handlers_and_read_model_variants(tmp_path):
         "category": "剧集",
     }
     repo.add(subscription)
-    pipeline_store = PipelineStore(connection)
+    pipeline_store = configured_store(connection)
     resources = ResourceCatalog(connection)
 
     class FullPipeline:
@@ -1547,7 +1548,7 @@ def test_state_buckets_count_and_filter_terminal_tasks(tmp_path):
         "category": "剧集",
     }
     SubscriptionRepo(connection).add(subscription)
-    pipeline_store = PipelineStore(connection)
+    pipeline_store = configured_store(connection)
     adopted, _ = pipeline_store.create_task(subscription, 1, 1)
     pipeline_store.set_fields(adopted["id"], state="adopted")
     waiting, _ = pipeline_store.create_task(subscription, 1, 2)
@@ -1715,7 +1716,7 @@ class _TempPipeline:
             tempDir=temp_dir, targetDir="/Media",
             localMediaRoot=str(media_root or ""), organizeDedupeRule=rule,
         )
-        self.store = PipelineStore(connection)
+        self.store = configured_store(connection)
         self.subscription_repo = SubscriptionRepo(connection)
         self.organizer = AutoOrganizer()
         if media_root:
@@ -2433,7 +2434,7 @@ def _nine_gates_library(tmp_path, connection, drive_tree, *, library_file=None):
         ]
         (season / library_file["name"]).with_suffix(".strm").write_text("old", encoding="utf-8")
         (season / library_file["name"]).with_suffix(".nfo").write_text("<nfo/>", encoding="utf-8")
-        store = PipelineStore(connection)
+        store = configured_store(connection)
         task, _ = store.create_task(NINE_GATES, 1, 1)
         store.set_fields(
             task["id"], state="completed", cloud_path=cloud_path,
@@ -2524,7 +2525,7 @@ def test_a_leftover_that_loses_the_comparison_goes_and_the_library_stays(tmp_pat
     assert library not in drive.deleted
     assert [item.path for item in drive.tree[NINE_GATES_SEASON]] == [library]
     # 库里那份还在，指着它的任务和 STRM 也就不该被动过。
-    assert PipelineStore(connection).get_task(task_id)["cloud_path"] == library
+    assert configured_store(connection).get_task(task_id)["cloud_path"] == library
     season = media_root / "剧集" / "九门 (2026) {tmdb-271016}" / "Season 1"
     assert (season / "九门.2026.S01E01.第1集.1080p.strm").exists()
     assert "库里已有同集删除 1 个" in center.store.events(job_id)[-1]["detail"]
@@ -2553,7 +2554,7 @@ def test_a_better_leftover_replaces_the_library_copy_and_repoints_the_task(tmp_p
     assert old in drive.deleted
     assert [item.path for item in drive.tree[NINE_GATES_SEASON]] == [replacement]
 
-    task = PipelineStore(connection).get_task(task_id)
+    task = configured_store(connection).get_task(task_id)
     assert task["cloud_path"] == replacement
     assert task["pickcode"] == "new-pc"
     # 终态任务原地改字段，状态不该被这次整理推走。
@@ -2598,7 +2599,7 @@ def test_the_dedupe_event_names_both_files_so_the_deletion_can_be_checked(tmp_pa
     ]
     # 任务被改指到了另一个文件，改指的理由要留在这个任务自己的时间线上——
     # 从媒体卡片点进来的人看不到作业。
-    task_detail = PipelineStore(connection).events(task_id)[-1]["detail"]
+    task_detail = configured_store(connection).events(task_id)[-1]["detail"]
     assert task_detail.splitlines() == [
         "整理临时目录：同集只留画质更优的一份，任务已改指该文件",
         *audit,
@@ -2629,7 +2630,7 @@ def test_a_preview_says_what_it_would_do_and_then_does_none_of_it(tmp_path):
     )
     drive = _TempDrive(tree)
     center = _cleanup_center(connection, drive, media_root=media_root)
-    store = PipelineStore(connection)
+    store = configured_store(connection)
     season = media_root / "剧集" / "九门 (2026) {tmdb-271016}" / "Season 1"
     library = f"{NINE_GATES_SEASON}/九门.2026.S01E01.第1集.1080p.mp4"
 
@@ -2800,7 +2801,7 @@ def test_temp_cleanup_preserves_recovery_evidence(tmp_path, receive_state, failu
     )
     drive = _TempDrive(tree)
     center = _cleanup_center(connection, drive, media_root=media_root)
-    store = PipelineStore(connection)
+    store = configured_store(connection)
     transfer = store.find_or_create_transfer(task_id, "https://115.com/s/pack", "drive-a", folder)
     store.update_transfer(
         transfer["id"], state=receive_state,
@@ -3187,17 +3188,34 @@ def _cherry_pick_center(connection, walk, aliases=None):
         "id": "sub-pack", "title": "吞噬星空", "original_title": "Swallowed Star",
         "aliases": "", "kind": "tv", "season": 1, "tmdb_id": 12345,
     }
+    from app.episode_store import EpisodeCache
+    from app.services.episode_identity import EpisodeIdentityStore
+    from app.contracts.episode_identity import IndexEntry, NativeCoordinate, utc_stamp
+    subscription.update(enabled=True, start_episode=1, category="动漫")
+    SubscriptionRepo(connection).add(subscription)
+    store = configured_store(connection)
+    EpisodeCache(connection).record_subscription_schedule(12345, {1: 200}, 1, "Ended")
+    if aliases:
+        identities = EpisodeIdentityStore(connection)
+        connection.execute("BEGIN IMMEDIATE")
+        series = identities.register_series(12345)
+        episode_id = identities.register_native(NativeCoordinate(12345, 1, 155))
+        manifest = {"sources":[{"tmdbId":12345,"expectedSeasons":[1],"receivedSeasons":[1],
+            "groupsComplete":True,"expectedEpisodeCounts":{"1":1},"receivedEpisodeCounts":{"1":1}}],
+            "continuousComplete":True,"seasonalComplete":True}
+        identities.publish(series, 0, [IndexEntry("seasonal",3,49,episode_id),IndexEntry("continuous",1,155,episode_id)], manifest=manifest, fetched_at=utc_stamp())
+        connection.commit()
+    gaps = []
+    for number in ([155] if aliases else [85, 86]):
+        task, _ = store.create_task(subscription, 1, number)
+        store.set_fields(task["id"], state="waiting_resource")
+        gaps.append({"taskId":task["id"],"season":1,"episode":number,"title":None})
     pipeline = SimpleNamespace(
-        subscription_repo=SimpleNamespace(fetch_all=lambda *args: [subscription]),
-        manual_pack_gaps=lambda subscription_id: [
-            {"taskId": "task-85", "season": 1, "episode": 85, "title": None},
-            {"taskId": "task-86", "season": 1, "episode": 86, "title": None},
-        ],
+        store=store, subscription_repo=SubscriptionRepo(connection),
+        manual_pack_gaps=lambda subscription_id: gaps,
         titles=lambda item: ["吞噬星空", "Swallowed Star"],
-        default_drive=lambda: ({"id": "drive-1", "name": "115"}, client),
-        season_aliases=SimpleNamespace(
-            applied_map=lambda *args, **kwargs: dict(aliases or {}),
-        ),
+        drive=lambda identifier: ({"id": identifier, "name": "115"}, client),
+        default_drive=lambda: ({"id":"store-fixture","name":"115"},client),
     )
     return JobCenter(connection, pipeline_double(connection, pipeline), SimpleNamespace()), client
 
@@ -3221,7 +3239,7 @@ def test_share_cherry_pick_runs_in_the_resources_lane_and_only_reads(tmp_path):
 
     preview = _json(center.store.get(job["jobId"])["metadata_json"])["preview"]
     assert preview["matchedCount"] == 1
-    assert [row["status"] for row in preview["rows"]] == ["matched", "missing"]
+    assert [row["status"] for row in preview["rows"]] == ["matched", "identity_review"]
     assert preview["rows"][0]["fileId"] == "f85"
     # 触顶要如实说，不能让一份不全的结果看起来是完整的。
     assert preview["truncated"] == "directory_limit"
@@ -3289,9 +3307,6 @@ def test_a_pack_named_by_the_publishers_season_is_translated_before_matching(tmp
             "tmdb_season": 1, "episode_offset": 106,
         }]},
     )
-    center.pipeline.manual_pack_gaps = lambda subscription_id: [
-        {"taskId": "task-155", "season": 1, "episode": 155, "title": None},
-    ]
     job = center.enqueue_share_scan("sub-pack", "https://115.com/s/pack?password=1234")
     asyncio.run(center._execute(center.store.acquire_for_lane("resources")))
 
@@ -3506,11 +3521,10 @@ def test_a_scan_stops_offering_the_episodes_that_left_waiting(tmp_path):
     assert len(read_model.pack_scan(job["jobId"], "sub-pack")["preview"]["rows"]) == 2
 
     # 85 被转存走了，缺口只剩 86。照片没变，缺口变了——听缺口的。
-    center.pipeline.manual_pack_gaps = lambda subscription_id: [
-        {"taskId": "task-86", "season": 1, "episode": 86, "title": None},
-    ]
+    remaining = [gap for gap in center.pipeline.manual_pack_gaps("sub-pack") if gap["episode"] == 86]
+    center.pipeline.manual_pack_gaps = lambda subscription_id: remaining
     preview = read_model.pack_scan(job["jobId"], "sub-pack")["preview"]
-    assert [row["taskId"] for row in preview["rows"]] == ["task-86"]
+    assert [row["taskId"] for row in preview["rows"]] == [remaining[0]["taskId"]]
     # 计数跟着剩下的行走，不然表格说一套、表头说另一套。
     assert (preview["wantedCount"], preview["matchedCount"]) == (1, 0)
     connection.close()
@@ -3580,7 +3594,7 @@ def test_a_running_task_is_not_reported_as_waiting_for_a_retry(tmp_path):
         "category": "剧集",
     }
     SubscriptionRepo(connection).add(subscription)
-    store = PipelineStore(connection)
+    store = configured_store(connection)
     later = iso(utcnow() + timedelta(seconds=120))
 
     def projected(episode, **fields):
@@ -3611,7 +3625,7 @@ def _alias_pipeline(connection, **fields):
     """探测作业跑完会重新分类、唤醒等资源的任务——假 pipeline 得接得住这两下。"""
 
     return SimpleNamespace(
-        store=PipelineStore(connection), config=AppConfig(),
+        store=configured_store(connection), config=AppConfig(),
         refresh_awaiting_selection_candidates=lambda subscription, **_: 0,
         **fields,
     )
@@ -4484,7 +4498,7 @@ def test_failed_season_guard_can_select_a_source_without_replaying_transfer(tmp_
     subscription = {'id': 'source-fix', 'title': '换源剧集', 'tmdb_id': 11001, 'season': 1,
                     'kind': 'tv', 'enabled': True, 'start_episode': 1, 'category': '剧集'}
     SubscriptionRepo(connection).add(subscription)
-    pipeline = PipelineStore(connection)
+    pipeline = configured_store(connection)
     task, _ = pipeline.create_task(subscription, 1, 3)
     with connection:
         connection.execute("UPDATE pipeline_task SET completion_policy='asset_delivery_v1' WHERE id=?", (task['id'],))
@@ -4508,9 +4522,9 @@ def test_failed_season_guard_can_select_a_source_without_replaying_transfer(tmp_
     assert pipeline.selected_candidate(task['id']) is None
     with connection:
         connection.execute("UPDATE pipeline_task SET failure_code='season_unknown' WHERE id=?", (task['id'],))
-    selected = pipeline.select_candidate(task['id'], candidate['id'])
-    assert selected['state'] == 'pending_transfer'
-    assert selected['selected_candidate_id'] == candidate['id']
+    with pytest.raises(ValueError):
+        pipeline.select_candidate(task['id'], candidate['id'])
+    assert pipeline.selected_candidate(task['id']) is None
     assert connection.execute('SELECT count(*) FROM transfer_job').fetchone()[0] == 0
     connection.close()
 

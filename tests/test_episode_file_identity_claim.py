@@ -41,7 +41,7 @@ def test_conflicting_manual_source_interpretations_stop_before_a_second_file_bin
 
     primary=bound[4]
     second,_=engine.store.create_task(primary,1,1)
-    context=engine._asset_delivery_context(second)
+    context=engine._capture_delivery_context(primary,1,1)
     conn.execute('BEGIN IMMEDIATE')
     v2=freeze_episode_context(conn,context,ep1,snapshot,output_naming=primary,quality_policy={})
     identities.bind_task(second['id'],ep1,snapshot)

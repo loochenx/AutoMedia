@@ -396,21 +396,21 @@ class JobCenter:
 
         def finish(conn, stop):
             catalog = ResourceCatalog(conn)
-            needs_alias = []
+            tmdb_ids = []
             for row in conn.execute("SELECT * FROM subscription WHERE enabled=1 AND archived_at IS NULL").fetchall():
                 if stop.is_set():
                     return []
                 subscription = dict(row)
-                catalog.classify_for_subscription(subscription)
+                catalog.classify_subscription_work(subscription)
                 EpisodeEligibility(conn).reconcile(subscription["id"])
                 PipelineStore(conn).wake_waiting_resources(subscription["tmdb_id"], subscription["kind"])
-                if catalog.unmapped_publisher_seasons(subscription):
-                    needs_alias.append(subscription["id"])
-            return needs_alias
+                if subscription["kind"] == "tv":
+                    tmdb_ids.append(subscription["tmdb_id"])
+            return tmdb_ids
 
-        needs_alias = await filesystem_work(self.conn, lambda: self._checkpoint(job["id"]), finish)
-        for subscription_id in needs_alias:
-            self.enqueue_season_alias_probe(subscription_id, "auto")
+        tmdb_ids = await filesystem_work(self.conn, lambda: self._checkpoint(job["id"]), finish)
+        for tmdb_id in set(tmdb_ids):
+            self.enqueue_episode_metadata(tmdb_id, "auto")
         self._checkpoint(job["id"])
         with self.conn:
             self.conn.execute("UPDATE resource_parse_state SET complete=1,updated_at=? WHERE version=?",

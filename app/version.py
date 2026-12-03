@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from datetime import datetime, timezone
 
-VERSION = "4.0.47"
+VERSION = "4.0.48"
 
 
 def version_label(value: object) -> str | None:

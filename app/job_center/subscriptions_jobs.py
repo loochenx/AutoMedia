@@ -106,7 +106,7 @@ class SubscriptionJobs:
             self.dependencies.checkpoint(job["id"])
             try:
                 if metadata.get("classifyResources") and not continuing_seasons:
-                    self.dependencies.resources.classify_for_subscription(subscription)
+                    self.dependencies.resources.classify_subscription_work(subscription)
                 result = await self.reconcile_subscription(job, subscription, force=mode == "refresh" and not continuing_seasons)
             except InventoryUnavailable:
                 raise

@@ -71,9 +71,8 @@ def attach_manual_source(conn: sqlite3.Connection,task_id: str,url: str,original
                          *, scan_job_id: str | None=None,file: OriginalFileObservation | None=None) -> dict:
     """Caller commits the real source, proof, candidate and state together."""
     if not conn.in_transaction:raise RuntimeError('manual_source_requires_transaction')
-    from . import EXECUTION_SUPPORTED
     from app.config import env_setting
-    if not EXECUTION_SUPPORTED or not EpisodeIdentityStore(conn).execution_enabled() or env_setting('ASSET_DELIVERY_HOLD').lower() in {'true','1'}:
+    if env_setting('ASSET_DELIVERY_HOLD').lower() in {'true','1'}:
         raise EpisodeIdentityError('identity_execution_not_enabled')
     store=PipelineStore(conn);task=store.get_task(task_id)
     if (task['state']!='waiting_resource' or any(task.get(key) for key in (

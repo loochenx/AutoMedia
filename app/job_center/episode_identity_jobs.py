@@ -83,7 +83,7 @@ class EpisodeIdentityJobs:
         rows = deps.conn.execute('''SELECT r.id,s.id scan_id FROM asset_root r
             JOIN asset_scan s ON s.id=r.published_scan_id AND s.root_id=r.id
             LEFT JOIN episode_inventory_backfill b ON b.root_id=r.id
-            WHERE EXISTS (SELECT 1 FROM episode_execution_scope WHERE state IN ('preparing','enabled'))
+            WHERE EXISTS (SELECT 1 FROM episode_external_series)
             AND r.health='healthy' AND s.status='published' AND s.binding_version=r.binding_version
             AND s.base_change_seq=r.change_seq AND s.finished_at>? AND s.finished_at<=?
             AND NOT EXISTS (SELECT 1 FROM asset_scan_issue i WHERE i.scan_id=s.id)

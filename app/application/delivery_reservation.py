@@ -561,10 +561,13 @@ class DeliveryReservationService:
                     action=action,
                 )
             transfer = self.conn.execute(
-                "SELECT state FROM transfer_job WHERE id=?", (reservation.transfer_job_id,),
+                "SELECT * FROM transfer_job WHERE id=?", (reservation.transfer_job_id,),
             ).fetchone()
             if transfer is None:
                 raise DeliveryReservationError("reservation_transfer_missing")
+            from app.services.episode_identity.cutover import prior_request
+            if prior_request(self.conn, transfer, task_id):
+                raise DeliveryReservationError("reservation_reconciliation_required")
             if transfer["state"] != "pending" or reservation.submit_attempt_count != 0:
                 self.conn.execute(
                     """UPDATE delivery_reservation
@@ -676,9 +679,12 @@ class DeliveryReservationService:
                 (reservation.transfer_job_id,),
             ).fetchone()
             transfer = self.conn.execute(
-                "SELECT state FROM transfer_job WHERE id=?",
+                "SELECT * FROM transfer_job WHERE id=?",
                 (reservation.transfer_job_id,),
             ).fetchone()
+            from app.services.episode_identity.cutover import prior_request
+            if transfer is not None and prior_request(self.conn, transfer, task_id):
+                raise DeliveryReservationError("reservation_reconciliation_required")
             linked = self.conn.execute(
                 """SELECT 1 FROM transfer_job_task
                    WHERE transfer_job_id=? AND task_id=?""",
@@ -760,10 +766,12 @@ class DeliveryReservationService:
             )
             self.conn.execute(
                 """UPDATE delivery_reservation
-                   SET phase=?,last_error_code=?,updated_at=? WHERE id=?""",
+                   SET phase=?,last_error_code=?,updated_at=?,
+                       lease_owner=CASE WHEN ?='completed' THEN NULL ELSE lease_owner END,
+                       lease_until=CASE WHEN ?='completed' THEN NULL ELSE lease_until END WHERE id=?""",
                 (
                     phase, transfer["failure_code"] if phase == "failed" else None,
-                    stamp, reservation_id,
+                    stamp, phase, phase, reservation_id,
                 ),
             )
             return self._decision(self.get(reservation_id))

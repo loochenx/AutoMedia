@@ -15,8 +15,6 @@ from test_pipeline_delivery_context import delivery as delivery
 
 
 def enable(bound,monkeypatch):
-    from app.services import episode_identity
-    monkeypatch.setattr(episode_identity,'EXECUTION_SUPPORTED',True)
     conn,engine,old,_,primary,ep,_=bound
     native=ProviderEpisode(1054,NativeCoordinate(229192,1,54),'第 54 集','2000-01-01')
     alternate=replace(native,provider_id=11054,native=NativeCoordinate(987654,2,1))
@@ -24,10 +22,8 @@ def enable(bound,monkeypatch):
     for coordinate,item,title in ((native.native,native,'沧元图'),(alternate.native,alternate,'沧元图第二季')):
         EpisodeMetadataStore(conn).save(ProviderSnapshot(coordinate.tmdb_id,utc_stamp(),title,'2023-06-22',
             (ProviderSeason(coordinate.season,1,(item,),utc_stamp(),None),),(),None),expected_revision=0)
-    snapshot=publish_observations(conn,229192)
+    publish_observations(conn,229192)
     series=conn.execute('SELECT series_id FROM episode_identity WHERE id=?',(ep,)).fetchone()[0]
-    conn.execute("INSERT INTO episode_execution_scope VALUES(?,'enabled',1,?,?)",(series,snapshot,utc_stamp()))
-    conn.execute('UPDATE episode_identity_runtime SET execution_enabled=1')
     conn.commit()
     sub=next(row for row in engine.subscription_repo.fetch_all() if row['id']==old['subscription_id'])
     return conn,engine,old,sub,series
@@ -50,14 +46,11 @@ def test_new_task_binding_and_native_envelope_commit_atomically(bound,monkeypatc
     assert conn.execute('SELECT delivery_context_json FROM pipeline_task WHERE id=?',(old['id'],)).fetchone()[0]==original
 
 
-@pytest.mark.parametrize('failure',['missing_output','unprepared_work','binding_failure'])
-def test_creation_failure_leaves_no_task_binding_or_event(bound,monkeypatch,failure):
+def test_creation_failure_leaves_no_task_binding_or_event(bound,monkeypatch):
     conn,engine,old,subscription,series=enable(bound,monkeypatch)
     with conn:
         conn.execute("UPDATE pipeline_task SET state='cancelled' WHERE id=?",(old['id'],))
-        if failure=='missing_output':conn.execute("UPDATE episode_external_alias SET state='withdrawn' WHERE tmdb_id=229192")
-        if failure=='unprepared_work':conn.execute("UPDATE episode_execution_scope SET state='preparing' WHERE series_id=?",(series,))
-        if failure=='binding_failure':conn.execute("CREATE TRIGGER reject_binding BEFORE INSERT ON episode_task_binding BEGIN SELECT RAISE(ABORT,'binding-failed'); END")
+        conn.execute("CREATE TRIGGER reject_binding BEFORE INSERT ON episode_task_binding BEGIN SELECT RAISE(ABORT,'binding-failed'); END")
     before=tuple(conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0] for table in ('pipeline_task','episode_task_binding','pipeline_event'))
     with pytest.raises((DeliveryContextError,sqlite3.IntegrityError)):
         engine.store.create_task(subscription,2,1)
@@ -76,10 +69,10 @@ def test_caller_transaction_remains_open_and_can_rollback_all_creation_facts(bou
     assert conn.execute('SELECT 1 FROM episode_task_binding WHERE task_id=?',(task['id'],)).fetchone() is None
 
 
-def test_unenrolled_work_keeps_legacy_task_creation_when_other_works_use_v2(bound,monkeypatch):
+def test_single_numbering_work_uses_v2_without_enrollment(bound,monkeypatch):
     conn,engine,_old,subscription,_=enable(bound,monkeypatch)
     unrelated={**subscription,'id':'unrelated-tv','tmdb_id':78901,'title':'另一部剧','season':1}
     engine.subscription_repo.add(unrelated)
     task,created=engine.store.create_task(unrelated,1,1)
-    assert created and json.loads(task['delivery_context_json'])['schema']==1
-    assert conn.execute('SELECT 1 FROM episode_task_binding WHERE task_id=?',(task['id'],)).fetchone() is None
+    assert created and json.loads(task['delivery_context_json'])['schema']==2
+    assert conn.execute('SELECT 1 FROM episode_task_binding WHERE task_id=?',(task['id'],)).fetchone() is not None

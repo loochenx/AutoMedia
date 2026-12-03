@@ -113,6 +113,35 @@ def migration_preserves_facts(before_path: Path, after_path: Path, columns: dict
                 expected_columns = {table: names for table, names in columns.items() if table not in retired_tables}
                 expected_facts = database_facts(expected_path, expected_columns)[1]
                 return migration_preserves_facts(expected_path, after_path, expected_columns, expected_facts)
+        cutover = "v117_episode_identity_cutover"
+        if cutover not in old_versions and cutover in new_versions:
+            from app.migrations import discover, run_post_v15_migrations
+            from app.migrations.v117_episode_identity_cutover import replay
+            if database_facts(before_path, columns)[1] != before:
+                return False
+            with tempfile.TemporaryDirectory(prefix="automedia-episode-cutover-") as directory:
+                expected_path = Path(directory) / "expected.sqlite"
+                with closing(sqlite3.connect(expected_path)) as expected:
+                    old.backup(expected)
+                    expected.row_factory = sqlite3.Row
+                    expected.execute("PRAGMA foreign_keys=ON")
+                    later = {version for number, version, _ in discover() if number >= 117}
+                    run_post_v15_migrations(expected, old_versions | later)
+                    stamp = new.execute("SELECT applied_at FROM schema_migration WHERE version=?", (cutover,)).fetchone()[0]
+                    with expected:
+                        expected.execute("BEGIN IMMEDIATE")
+                        replay(expected, stamp)
+                retired = {"episode_identity_runtime", "episode_execution_scope"}
+                if any(new.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone() for table in retired):
+                    return False
+                expected_columns = {table: names for table, names in columns.items() if table not in retired}
+                generated, _ = database_facts(expected_path)
+                for name in ("episode_index_source_coordinate", "episode_identity_review", "episode_cutover_request", "episode_cutover_owner",
+                             "episode_task_binding", "episode_external_alias", "episode_external_series",
+                             "episode_identity", "episode_series", "episode_index_snapshot",
+                             "episode_source_statement", "episode_source_statement_head"):
+                    expected_columns[name] = generated[name]
+                return database_facts(expected_path, expected_columns)[1] == database_facts(after_path, expected_columns)[1]
     after = database_facts(after_path, columns)[1]
     changed = {table for table in before if before[table] != after[table]}
     if changed - {"player_subscription_id"}:
@@ -265,7 +294,7 @@ class Release:
             time.sleep(1)
         raise RuntimeError("主服务未就绪，详情保留在本批日志中")
 
-    def require_idle(self):
+    def require_idle(self, *, migrating_episode_tasks: bool = False):
         with closing(sqlite3.connect((self.root / "data/automedia.sqlite").as_uri() + "?mode=ro", uri=True)) as conn:
             conn.execute("PRAGMA query_only=ON")
             conn.row_factory = sqlite3.Row
@@ -283,7 +312,13 @@ class Release:
 
             tasks, task_ids = blockers("SELECT * FROM pipeline_task WHERE state NOT IN "
                                        "('completed','adopted','cancelled','failed','waiting_resource')",
-                                       lambda row: safe_search_backoff(row) or safe_held_search(row))
+                                       lambda row: safe_search_backoff(row) or safe_held_search(row) or (
+                                           migrating_episode_tasks and row.get("media_kind") == "tv"
+                                           and row.get("completion_policy") == "asset_delivery_v1"
+                                           and row.get("state") in (
+                                               "pending_search", "searching", "pending_transfer", "transferring", "awaiting_selection",
+                                               "pending_organize", "organizing", "pending_strm", "generating_strm",
+                                               "pending_delivery", "awaiting_delivery")))
             jobs, job_ids = blockers("SELECT * FROM job_run WHERE state IN ('running','queued','waiting_retry')",
                                      safe_scheduled_job)
         if tasks or jobs:

@@ -8,7 +8,7 @@ from app.services.pipeline_capabilities import PipelineJobs
 import asyncio
 import logging
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional
 
 from app.domain import (
     TaskState,
@@ -19,9 +19,6 @@ from app.profiling import span
 from app.resource_catalog import ResourceCatalog
 from app.services.pansou import PansouSearchEngine, PansouSearchError
 from app.services.episode_eligibility import ACTIVE_SUBSCRIPTION_SQL
-from app.services.season_alias import (
-    SiblingStore,
-)
 from app.services.pipeline_matching import (
     subscription_titles,
 )
@@ -181,7 +178,7 @@ class ResourceSupply:
             (subscription["id"], *states, season, season),
         ).fetchall()
         if tasks:
-            self.resources.classify_for_subscription(subscription)
+            self.resources.classify_subscription_work(subscription)
         missing = 0
         seasons: set[int] = set()
         waiting = 0
@@ -196,7 +193,7 @@ class ResourceSupply:
                 subscription.get("resolution"),
                 subscription.get("quality"),
                 100 if excluded else 1,
-                episode_identity_id=context.get("episode_identity_id") if context.get("schema") == 2 else None,
+                episode_identity_id=context.get("episode_identity_id"),
             )
             if excluded:
                 ranked = [item for item in ranked if replacement_source_key(item["url"]) not in excluded]
@@ -416,12 +413,7 @@ class ResourceSupply:
     def _classify_collected_resources(self, query: Optional[str] = None) -> Dict[str, int]:
         target = normalize_title(query or "")
         bound = woken = refreshed = checked = 0
-        needs_alias: List[str] = []
-        # 同族名单还没建过的剧也要探一次——季号对得上不代表 TMDB 没把它拆成
-        # 好几条，「完美世界合集篇」正是这么被吸进《完美世界》的。
-        needs_siblings: List[str] = []
-        with span("classify.siblings"):
-            known_siblings = SiblingStore(self.conn).known_owners()
+        metadata_targets: list[int] = []
         for subscription in self.subscription_repo.fetch_all():
             if not subscription.get("enabled"):
                 continue
@@ -434,14 +426,9 @@ class ResourceSupply:
                 continue
             checked += 1
             with span("classify.match"):
-                added = self.resources.classify_for_subscription(subscription)
-            if subscription.get("kind") == "tv":
-                with span("classify.seasons"):
-                    unmapped = self.resources.unmapped_publisher_seasons(subscription)
-                if unmapped:
-                    needs_alias.append(str(subscription["id"]))
-                elif int(subscription["tmdb_id"]) not in known_siblings:
-                    needs_siblings.append(str(subscription["id"]))
+                added = self.resources.classify_subscription_work(subscription)
+            if added and subscription.get("kind") == "tv":
+                metadata_targets.append(subscription["tmdb_id"])
             if not added:
                 continue
             bound += added
@@ -454,11 +441,7 @@ class ResourceSupply:
                 subscription,
                 season=int(subscription.get("season") or 0) or None,
             )
-        # 分类循环走完了才排队：``classify_for_subscription`` 里绝不能打 TMDB。
-        self._enqueue_season_alias_probes(needs_alias)
-        # 只为建名单的那一批放到一周一次：名单建起来就基本不变了，而季号对照
-        # 是每天都值得再试一次的事。
-        self._enqueue_season_alias_probes(needs_siblings, days=7)
+        self._enqueue_identity_metadata(metadata_targets)
         return {
             "subscriptions": checked,
             "bindings": bound,
@@ -466,27 +449,12 @@ class ResourceSupply:
             "refreshed": refreshed,
         }
 
-    def _enqueue_season_alias_probes(self, subscription_ids: Sequence[str], days: int = 1) -> None:
-        """给还没对照过的剧排一个探测作业，``days`` 天最多一次。
-
-        探不出结果的剧（证据不够，比如资源都没有发布日期）不会留下任何一行
-        ``season_alias``——没有节流的话，每一轮分类都会替它再打一遍 TMDB。
-        """
-
-        if not subscription_ids or not self.job_center:
+    def _enqueue_identity_metadata(self, tmdb_ids: list[int]) -> None:
+        if self.job_center is None:
             return
-        cutoff = (utcnow() - timedelta(days=days)).isoformat()
-        for subscription_id in dict.fromkeys(subscription_ids):
-            recent = self.conn.execute(
-                """SELECT 1 FROM job_run
-                    WHERE kind = 'season_alias_probe' AND target_id = ?
-                      AND COALESCE(completed_at, created_at) > ?
-                    LIMIT 1""",
-                (subscription_id, cutoff),
-            ).fetchone()
-            if recent:
-                continue
-            try:
-                self.job_center.enqueue_season_alias_probe(subscription_id, "auto")
-            except Exception:
-                logger.exception("排队剧集映射探测失败：%s", subscription_id)
+        cutoff = (utcnow() - timedelta(days=1)).isoformat()
+        for tmdb_id in dict.fromkeys(tmdb_ids):
+            recent = self.conn.execute("""SELECT 1 FROM job_run WHERE kind='episode_metadata_sync'
+                AND target_id=? AND COALESCE(completed_at,created_at)>? LIMIT 1""", (str(tmdb_id),cutoff)).fetchone()
+            if not recent:
+                self.job_center.enqueue_episode_metadata(tmdb_id, "auto")

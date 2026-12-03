@@ -28,23 +28,23 @@ def bound(delivery):  # noqa: F811
     manifest={'sources':[{'tmdbId':n,'expectedSeasons':[1] if n==229192 else [2], 'receivedSeasons':[1] if n==229192 else [2],'groupsComplete':True,'expectedEpisodeCounts':{'1':1} if n==229192 else {'2':1},'receivedEpisodeCounts':{'1':1} if n==229192 else {'2':1}} for n in (229192,987654)],'continuousComplete':True,'seasonalComplete':True}
     snap=identities.publish(series,0,[IndexEntry('continuous',1,54,ep),IndexEntry('seasonal',2,1,ep)],manifest=manifest,fetched_at=datetime.now(timezone.utc).isoformat())
     conn.commit()
-    task,_=engine.store.create_task(requested,2,1);context=engine._asset_delivery_context(task)
-    conn.execute('BEGIN IMMEDIATE');identities.bind_task(task['id'],ep,snap);conn.commit()
+    context = engine._capture_delivery_context(requested, 2, 1)
+    task,_ = engine.store.create_task(requested, 2, 1)
     return conn,engine,task,context,primary,ep,snap
 
 
-def test_capture_is_gated_and_existing_task_envelope_is_not_rewritten(bound):
-    conn,_engine,task,context,naming,ep,snap=bound
-    original=task['delivery_context_json'];conn.execute('BEGIN IMMEDIATE')
-    with pytest.raises(DeliveryContextError,match='identity_execution_not_enabled'):
-        freeze_episode_context(conn,context,ep,snap,output_naming=naming,quality_policy={})
+def test_creation_freezes_a_verified_identity_even_without_legacy_flags(bound):
+    conn,engine,task,context,naming,ep,snap=bound
+    assert engine._asset_delivery_context(task).episode_identity_id == ep
+    conn.execute('BEGIN IMMEDIATE')
+    assert freeze_episode_context(conn,context,ep,snap,output_naming=naming,quality_policy={}).schema == 2
     conn.rollback()
-    assert conn.execute('SELECT delivery_context_json FROM pipeline_task WHERE id=?',(task['id'],)).fetchone()[0]==original
+    assert engine.store.get_task(task['id'])['delivery_context_json'] == task['delivery_context_json']
 
 
 def capture(bound):
     conn,_engine,_task,context,naming,ep,snap=bound
-    conn.execute('BEGIN IMMEDIATE');conn.execute('UPDATE episode_identity_runtime SET execution_enabled=1')
+    conn.execute('BEGIN IMMEDIATE')
     result=freeze_episode_context(conn,context,ep,snap,output_naming=naming,quality_policy={'resolution':'2160p'})
     conn.commit();return result
 
@@ -58,12 +58,9 @@ def test_v2_uses_primary_native_output_and_preserves_request_identity(bound):
     assert (projected['tmdb_id'],projected['season'],projected['episode'])==(229192,1,54)
     assert (task['tmdb_id'],task['season'],task['episode'])==(987654,2,1)
     stored=engine.store.set_fields(task['id'],delivery_context_json=v2.serialize())
-    # A compatible hold must still read V2 when creation is disabled.
-    with conn:conn.execute('UPDATE episode_identity_runtime SET execution_enabled=0')
     from app.config import AppPaths
     assert validate_delivery_context(conn,engine.config,engine.drive_repo.fetch_all(),stored,signing_key_path=AppPaths.STRM_KEY)==v2
-    with pytest.raises(DeliveryContextError,match='identity_execution_not_enabled'):
-        engine._asset_delivery_context(stored)
+    assert engine._asset_delivery_context(stored) == v2
     assert 'test-private-cookie' not in v2.serialize()
 
 
@@ -132,8 +129,6 @@ def test_identity_validation_and_one_shot_permit_share_transaction_and_restart(b
     restarted=DeliveryReservationService(conn)
     assert restarted.authorize_submit(reservation,task['id'],'worker-next',lease_until=datetime.now(timezone.utc)+timedelta(minutes=2)).action=='recover_required'
     assert restarted.get(reservation).submit_attempt_count==1
-    # Creation off does not erase the already-consumed permit or frozen proof.
-    with conn:conn.execute('UPDATE episode_identity_runtime SET execution_enabled=0')
     restarted.assert_submit_active(reservation,task['id'])
 
 
@@ -204,7 +199,7 @@ def test_acquisition_permit_fences_overlapping_files_across_output_scopes(bound,
     service.authorize_submit(reservation,first['id'],'first-worker',lease_until=deadline)
 
     second,_=engine.store.create_task(primary,1,54)
-    naming=engine._asset_delivery_context(second)
+    naming=engine._capture_delivery_context(primary,1,54)
     with conn:
         conn.execute('BEGIN IMMEDIATE')
         context=replace(freeze_episode_context(conn,naming,episode,snapshot,output_naming=primary,quality_policy={}),
@@ -284,9 +279,9 @@ def test_same_episode_cannot_get_two_identity_delivery_slots_under_alias_tmdb(bo
     conn.execute('BEGIN IMMEDIATE');attach_identity_proof(conn,reservation,task['id'],proof);conn.commit()
     _c,engine,_task,_ctx,naming,ep,snap=bound
     primary=engine.subscription_repo.get('primary-series') if hasattr(engine.subscription_repo,'get') else naming
-    second,_=engine.store.create_task(primary,1,54);context=engine._asset_delivery_context(second)
+    second,_=engine.store.create_task(primary,1,54)
     conn.execute('BEGIN IMMEDIATE');EpisodeIdentityStore(conn).bind_task(second['id'],ep,snap);conn.commit()
-    other=(conn,engine,second,context,naming,ep,snap);v2=capture(other)
+    other=(conn,engine,second,engine._capture_delivery_context(primary,1,54),naming,ep,snap);v2=capture(other)
     engine.store.set_fields(second['id'],delivery_context_json=v2.serialize(),state='pending_transfer')
     original=conn.execute('SELECT resource_id,origin_id FROM resource_candidate WHERE id=?',('identity-candidate',)).fetchone()
     engine.store.replace_candidates(second['id'],[{'id':'primary-candidate','title':'沧元图 S02E01','url':'https://115.com/s/identity-v2',**dict(original)}])

@@ -289,25 +289,13 @@ class ResourceCatalogCoverage:
                 )
         return kept
 
-    def classify_for_subscription(self, subscription: Dict[str, Any]) -> int:
-        """Bind only locally collected, high-confidence resources to a subscription.
-
-        The matcher is intentionally strict: title must match a subscription
-        title/alias, TV resources must declare the selected season, and a
-        resource without observable episode/season-pack coverage stays
-        unresolved.  This is what prevents different shows from sharing a
-        generic PanSou result.
-        """
-
-        media = self.ensure_media_for_subscription(subscription)
-        media_kind = media["media_kind"]
-        target_season = int(subscription.get("season") or 0)
+    def _matching_origins(self, subscription):
         titles = subscription_titles(subscription)
         if not titles:
-            return 0
+            return
         patterns = [f"%{normalize_title(title)}%" for title in titles if normalize_title(title)]
         if not patterns:
-            return 0
+            return
         title_clause = " OR ".join("item.normalized_title LIKE ?" for _ in patterns)
         rows = self.conn.execute(
             f"""SELECT item.id AS resource_id, item.permanent_state,
@@ -324,22 +312,10 @@ class ResourceCatalogCoverage:
                          origin.last_seen_at DESC LIMIT 500""",
             [PARSER_VERSION, *patterns],
         ).fetchall()
-        # 发布组的季号和 TMDB 的不是一套编号。已经被人应用过的对照在这里生效：
-        # 资源写着 S03E01，翻成 TMDB 的 S01E107 再往下比，订阅要的那一集才找得到
-        # 源。没有对照就原样放行——翻译不了就保持现状。
-        aliases = (
-            SeasonAliasStore(self.conn).applied_map(
-                int(media["tmdb_id"]),
-                media_kind,
-            )
-            if media_kind == "tv"
-            else {}
-        )
         # 已知兄弟默认不绑。TMDB 把一部剧拆成好几条，而 ``_title_matches`` 是
         # 子串匹配——「完美世界合集篇」今天会被吸到《完美世界》名下，把重剪版
         # 的集号记成正片的。名单一次读出来，别在循环里查库。
-        blocking = SiblingStore(self.conn).blocking_titles(int(media["tmdb_id"]))
-        bound = 0
+        blocking = SiblingStore(self.conn).blocking_titles(int(subscription["tmdb_id"]))
         for row in rows:
             source = dict(row)
             # 一个分享装两部剧时，标题里每一段各说各的作品和集号。整串一起比对
@@ -383,6 +359,51 @@ class ResourceCatalogCoverage:
                 if sibling:
                     self._note_sibling_skip(str(source["resource_id"]), sibling)
                     continue
+            yield source, segments, titles, blocking
+
+    def classify_subscription_work(self, subscription: Dict[str, Any]) -> int:
+        """Bind the work only. Episode coverage is projected from the original statements."""
+        if subscription.get("kind") != "tv":
+            return self.classify_for_subscription(subscription)
+        media = self.ensure_media_for_subscription(subscription)
+        count = 0
+        for source, _, titles, _ in self._matching_origins(subscription):
+            if source.get("structured_kind") != "tv":
+                continue
+            existing = self.conn.execute("""SELECT match_state FROM resource_media_binding
+                WHERE resource_id=? AND media_id=?""", (source["resource_id"],media["id"])).fetchone()
+            if not existing:
+                self._upsert_binding(source["resource_id"],media["id"],"auto",90,"subscription_match",
+                    {"originId":source["origin_id"],"matchedTitles":titles},[])
+            count += 1
+        return count
+
+    def classify_for_subscription(self, subscription: Dict[str, Any]) -> int:
+        """Bind only locally collected, high-confidence resources to a subscription.
+
+        The matcher is intentionally strict: title must match a subscription
+        title/alias, TV resources must declare the selected season, and a
+        resource without observable episode/season-pack coverage stays
+        unresolved.  This is what prevents different shows from sharing a
+        generic PanSou result.
+        """
+
+        media = self.ensure_media_for_subscription(subscription)
+        media_kind = media["media_kind"]
+        target_season = int(subscription.get("season") or 0)
+        # 发布组的季号和 TMDB 的不是一套编号。已经被人应用过的对照在这里生效：
+        # 资源写着 S03E01，翻成 TMDB 的 S01E107 再往下比，订阅要的那一集才找得到
+        # 源。没有对照就原样放行——翻译不了就保持现状。
+        aliases = (
+            SeasonAliasStore(self.conn).applied_map(
+                int(media["tmdb_id"]),
+                media_kind,
+            )
+            if media_kind == "tv"
+            else {}
+        )
+        bound = 0
+        for source, segments, titles, blocking in self._matching_origins(subscription):
             structured_kind = source.get("structured_kind")
             if media_kind == "movie":
                 if structured_kind == "tv":

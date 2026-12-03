@@ -204,17 +204,17 @@ class AppServices:
         self.pipeline.job_center = PipelineJobs(
             self.pipeline_enqueue.enqueue_metadata_scrape,
             self.pipeline_enqueue.enqueue_share_scan,
-            self.pipeline_enqueue.enqueue_season_alias_probe,
+            self.pipeline_enqueue.enqueue_episode_metadata,
         )
         self.job_pipeline.job_center = PipelineJobs(
             self.jobs.enqueue_metadata_scrape,
             self.jobs.enqueue_share_scan,
-            self.jobs.enqueue_season_alias_probe,
+            self.jobs.enqueue_episode_metadata,
         )
         self.api_pipeline.job_center = PipelineJobs(
             self.api_jobs.enqueue_metadata_scrape,
             self.api_jobs.enqueue_share_scan,
-            self.api_jobs.enqueue_season_alias_probe,
+            self.api_jobs.enqueue_episode_metadata,
         )
         self.bot_pipeline = PipelineEngine(
             self.bot_conn, SubscriptionRepo(self.bot_conn), CloudDriveRepo(self.bot_conn),
@@ -222,7 +222,7 @@ class AppServices:
         )
         bot_jobs = JobCenter(self.bot_conn, self.bot_pipeline, self.telegram_source)
         self.bot_pipeline.job_center = PipelineJobs(
-            bot_jobs.enqueue_metadata_scrape, bot_jobs.enqueue_share_scan, bot_jobs.enqueue_season_alias_probe,
+            bot_jobs.enqueue_metadata_scrape, bot_jobs.enqueue_share_scan, bot_jobs.enqueue_episode_metadata,
         )
         self.telegram_bot = TelegramBotInbox(self, self.bot_conn, pipeline=self.bot_pipeline)
 

@@ -67,13 +67,18 @@ def base_schema(conn: sqlite3.Connection) -> None:
 
 
 @pytest.fixture
-def setup(tmp_path):
+def setup(tmp_path, monkeypatch):
+    # These protocol tests construct the v79 schema. Identity proof consumption
+    # is exercised with a complete schema in test_episode_identity_context.
+    monkeypatch.setattr("app.services.episode_identity.permit.task_identity_context", lambda conn, task_id: None)
+    from app.migrations.v117_episode_identity_cutover import create_review_tables
     db_path = tmp_path / "reservation.sqlite"
     conn = connect(db_path)
     with conn:
         base_schema(conn)
         v79_delivery_reservation.apply(conn)
         conn.execute("INSERT INTO asset_root VALUES ('root-a',3)")
+        create_review_tables(conn)
     yield conn, db_path
     conn.close()
 
@@ -882,7 +887,6 @@ def test_episode_audit_detects_existing_cross_number_reservations_without_mutati
     assert 'drive-a' not in json.dumps(report)
     assert 'root-a' not in json.dumps(report)
     assert tuple(conn.iterdump()) == before
-    assert not store.execution_enabled()
 
 
 def test_episode_audit_unknown_tmdb_is_not_an_empty_success(tmp_path):
@@ -941,7 +945,6 @@ def test_two_cross_number_workers_can_consume_only_one_submit_permit(setup):
         "delivery_reservation_id": reservations[loser], "failure_stage": "transfer",
         "failure_code": blocked,
     })
-    assert not store.execution_enabled()
 
 
 @pytest.mark.parametrize("independent", ["explicit_version", "withdrawn_alias", "different_bound_policy"])

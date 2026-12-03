@@ -68,11 +68,6 @@ def _assert_observed_alias(observed: dict[NativeCoordinate,int | None],alias: di
         raise EpisodeIdentityError('identity_association_alias_changed')
 
 
-def _scope_preparing(conn: sqlite3.Connection,series: str) -> None:
-    conn.execute('''INSERT INTO episode_execution_scope VALUES(?,'preparing',1,NULL,?) ON CONFLICT(series_id)
-        DO UPDATE SET state='preparing',revision=episode_execution_scope.revision+1,updated_at=excluded.updated_at''',(series,utc_stamp()))
-
-
 def _publish_if_cached(conn: sqlite3.Connection,series_id: str) -> None:
     member=conn.execute('''SELECT e.tmdb_id FROM episode_external_series e JOIN episode_provider_head h ON h.tmdb_id=e.tmdb_id
         WHERE e.series_id=? ORDER BY e.tmdb_id LIMIT 1''',(series_id,)).fetchone()
@@ -212,7 +207,6 @@ def associate_series(conn: sqlite3.Connection, *, command_id: str,primary_tmdb_i
                 (target_id,now,secondary_tmdb_id,source_id))
         conn.execute('UPDATE episode_series SET active_snapshot_id=NULL,revision=revision+1,updated_at=? WHERE id=?',(now,secondary['id']))
         conn.execute('UPDATE episode_source_statement_head SET active=0,revision=revision+1,updated_at=? WHERE series_id=? AND active=1',(now,secondary['id']))
-        _scope_preparing(conn,primary['id']);_scope_preparing(conn,secondary['id'])
         _publish_if_cached(conn,primary['id'])
         applied_aliases=_aliases(conn,secondary_tmdb_id)
         previous_coords={(r['season'],r['episode']) for r in aliases}
@@ -281,7 +275,6 @@ def withdraw_association(conn: sqlite3.Connection,association_id: str, *, expect
         for identity in before['identities']:
             conn.execute('UPDATE episode_identity SET series_id=? WHERE id=?',(link['secondary_series_id'],identity['id']))
         conn.execute('UPDATE episode_series_association SET state=\'withdrawn\',revision=revision+1,updated_at=? WHERE id=?',(utc_stamp(),association_id))
-        _scope_preparing(conn,link['primary_series_id']);_scope_preparing(conn,link['secondary_series_id'])
         _publish_if_cached(conn,link['primary_series_id']);_publish_if_cached(conn,link['secondary_series_id'])
         result=_reconcile_tasks(conn,association_id,(link['primary_series_id'],link['secondary_series_id']))
         conn.execute('UPDATE episode_series_association SET applied_json=? WHERE id=?',

@@ -141,8 +141,6 @@ def freeze_episode_context(
     if not conn.in_transaction:
         raise RuntimeError('episode_context_requires_caller_transaction')
     identities=EpisodeIdentityStore(conn)
-    if not identities.execution_enabled():
-        raise DeliveryContextError('identity_execution_not_enabled')
     output=identities.output(episode_id)
     snapshot=conn.execute("SELECT * FROM episode_index_snapshot WHERE id=? AND state='published'",(snapshot_id,)).fetchone()
     identity=conn.execute('SELECT series_id FROM episode_identity WHERE id=?',(episode_id,)).fetchone()
@@ -320,12 +318,12 @@ def validate_delivery_context(
         raise DeliveryContextError("delivery_policy_unknown")
     try:
         value = json.loads(task["delivery_context_json"])
-        context = (FrozenDeliveryContextV2(**value) if value.get("schema")==2 else FrozenDeliveryContext(**value))
+        context = (FrozenDeliveryContextV2(**value) if task["media_kind"] == "tv" else FrozenDeliveryContext(**value))
         integer_fields={"schema","binding_version","tmdb_id","season","episode"}
         if isinstance(context,FrozenDeliveryContextV2):
             integer_fields.update({"mapping_revision","output_tmdb_id","output_season","output_episode"})
         if (
-            type(context.schema) is not int or context.schema not in (1,2)
+            type(context.schema) is not int or context.schema != (2 if task["media_kind"] == "tv" else 1)
             or any(type(value[field]) is not int for field in integer_fields)
             or context.binding_version < 1 or context.tmdb_id <= 0
             or any(not isinstance(v, str) or not v for k, v in value.items() if k not in integer_fields)

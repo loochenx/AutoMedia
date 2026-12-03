@@ -401,7 +401,7 @@ def test_runtime_request_views_never_start_extra_workers_or_schedulers(monkeypat
     assert runtime.jobs.recover_index_channels == runtime.telegram_source.recover_recent_index_channels
     assert runtime.api_pipeline.job_center.enqueue_metadata_scrape.__self__ is runtime.api_jobs
     assert runtime.api_pipeline.job_center.enqueue_share_scan.__self__ is runtime.api_jobs
-    assert runtime.api_pipeline.job_center.enqueue_season_alias_probe.__self__ is runtime.api_jobs
+    assert runtime.api_pipeline.job_center.enqueue_episode_metadata.__self__ is runtime.api_jobs
     assert RuntimeScheduler.INTERVAL_SECONDS == 30
     monkeypatch.setenv("AUTOMEDIA_DISABLE_WORKER", "false")
     monkeypatch.setattr(runtime.telegram_source, "restore", AsyncMock())
@@ -448,7 +448,7 @@ def test_pipeline_enqueue_callbacks_share_owner_and_roll_back_with_task(monkeypa
                 identifiers.append(callbacks.enqueue_share_scan(
                     identifier, "https://115.com/s/owner-fixture?password=fixture", "test-owner"
                 )["jobId"])
-                identifiers.append(callbacks.enqueue_season_alias_probe(identifier, "auto")["jobId"])
+                identifiers.append(callbacks.enqueue_episode_metadata(90000+len(identifiers), "auto")["jobId"])
                 assert conn.in_transaction
                 assert all(runtime.pipeline_enqueue.store.get(item)["state"] == "queued"
                            for item in identifiers)

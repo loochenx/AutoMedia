@@ -17,20 +17,10 @@ from test_episode_task_creation import enable
 from test_pipeline_delivery_context import delivery as delivery
 
 
-def enable_current_scope(conn):
-    with conn:
-        conn.execute("""UPDATE episode_execution_scope SET state='enabled', enabled_snapshot_id=(
-            SELECT active_snapshot_id FROM episode_series WHERE id=series_id)
-            WHERE series_id=(SELECT series_id FROM episode_external_series WHERE tmdb_id=777777)""")
-
-
 @pytest.fixture
 def pending(bound, monkeypatch):
     conn, engine, *_ = enable(bound, monkeypatch)
     add_secondary(conn, identifier=777777, provider=77001, count=1, season=1)
-    with conn:
-        conn.execute("""INSERT INTO episode_execution_scope SELECT s.id,'enabled',1,s.active_snapshot_id,?
-            FROM episode_series s WHERE s.primary_tmdb_id=777777""", (utc_stamp(),))
     sub = {"id": "other-order", "title": "另一编号", "kind": "tv", "tmdb_id": 777777, "season": 1}
     engine.subscription_repo.add(sub)
     prior, created = engine.store.create_task(sub, 1, 1)
@@ -40,8 +30,7 @@ def pending(bound, monkeypatch):
     association = associate_series(conn, **command(conn, [pair], secondary=777777))
     conn.commit()
     assert association["rematch"] == 1
-    assert due_rematches(conn, utcnow()) == []  # The association is preparing.
-    enable_current_scope(conn)
+    assert due_rematches(conn, utcnow()) == [prior["id"]]
     return conn, engine, prior, association["id"]
 
 
@@ -70,7 +59,6 @@ def test_scheduler_rematches_the_latest_mapping_after_restart(pending, withdraw)
         conn.execute("BEGIN IMMEDIATE")
         withdraw_association(conn, association, expected_revision=1)
         conn.commit()
-        enable_current_scope(conn)
 
     restarted = JobCenter(conn, engine, None)
     asyncio.run(restarted._worker_step("system"))
@@ -112,8 +100,6 @@ def test_retry_waits_for_inventory_and_closes_demand_filled_under_another_number
 
 
 @pytest.mark.parametrize("change", [
-    "UPDATE episode_identity_runtime SET execution_enabled=0",
-    "UPDATE episode_execution_scope SET state='preparing'",
     "UPDATE subscription SET start_episode=2 WHERE id='other-order'",
     "UPDATE subscription SET archived_at='2026-01-01' WHERE id='other-order'",
 ])

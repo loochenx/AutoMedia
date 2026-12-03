@@ -72,7 +72,10 @@ def migrate(data, revision):
                 return
             release = object.__new__(Release)
             release.root = data.parent
-            release.require_idle()
+            if "v117_episode_identity_cutover" not in applied and "v117_episode_identity_cutover" in expected:
+                release.require_idle(migrating_episode_tasks=True)
+            else:
+                release.require_idle()
             with tempfile.TemporaryDirectory(dir=data, prefix=".migration-") as tmp:
                 snapshot = Path(tmp) / "snapshot"
                 snapshot.mkdir(mode=0o700)

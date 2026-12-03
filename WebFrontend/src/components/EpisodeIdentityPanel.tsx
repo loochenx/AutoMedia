@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { api } from "../api";
 import { useUnsavedChanges } from "../contexts/DraftContext";
 import { useActionFeedback } from "../hooks";
@@ -13,12 +13,10 @@ type Pair = NonNullable<AssociationCommand["pairs"]>[number];
 const coordinate = (value: Pair["source"]) => episodeCoordinateLabel(value.season, value.episode);
 const sameCoordinate = (a: Pair["source"], b: Pair["source"]) => a.tmdbId === b.tmdbId && a.season === b.season && a.episode === b.episode;
 
-/** Compatibility builds retain the original view; errors never enable old writes. */
-export function EpisodeIdentityMapping({ tmdbId, children }: { tmdbId: number; children: ReactNode }) {
+export function EpisodeIdentityMapping({ tmdbId }: { tmdbId: number }) {
   const query = useQuery({ queryKey: ["episode-work", tmdbId], queryFn: () => api<EpisodeWorkView>(`/api/v1/episode-identities/${tmdbId}`) });
   if (query.isPending) return <Loading />;
   if (query.error) return <ErrorState error={query.error} />;
-  if (!query.data.executionSupported) return <>{children}</>;
   return <EpisodeIdentityPanel key={query.data.seriesId} work={query.data} />;
 }
 

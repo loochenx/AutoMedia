@@ -215,7 +215,7 @@ class AliasJobs:
         WHERE 只认 ``waiting_resource``，``failed`` 的任务一条不动。
         """
 
-        self.dependencies.resources.classify_for_subscription(subscription)
+        self.dependencies.resources.classify_subscription_work(subscription)
         woken = self.dependencies.task_store.wake_waiting_resources(
             int(subscription["tmdb_id"]), "tv",
         )

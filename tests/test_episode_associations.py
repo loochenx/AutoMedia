@@ -186,9 +186,6 @@ def test_only_affected_v2_tasks_are_rematched_or_held_and_v1_envelopes_stay_froz
     with conn:conn.execute("UPDATE pipeline_task SET state='cancelled' WHERE id=?",(old['id'],))
     unaffected,_=engine.store.create_task(subscription,2,1)
     add_secondary(conn,identifier=777777,provider=77001,count=2,season=1)
-    secondary=conn.execute('SELECT series_id FROM episode_external_series WHERE tmdb_id=777777').fetchone()[0]
-    snapshot=conn.execute('SELECT active_snapshot_id FROM episode_series WHERE id=?',(secondary,)).fetchone()[0]
-    with conn:conn.execute("INSERT INTO episode_execution_scope VALUES(?,'enabled',1,?,?)",(secondary,snapshot,utc_stamp()))
     sub={'id':'third-sub','title':'另一个 TMDB 编排','kind':'tv','tmdb_id':777777,'enabled':True}
     engine.subscription_repo.add(sub)
     pending,_=engine.store.create_task(sub,1,1)
@@ -212,24 +209,10 @@ def test_only_affected_v2_tasks_are_rematched_or_held_and_v1_envelopes_stay_froz
     assert conn.execute('SELECT count(*) FROM episode_identity').fetchone()[0]==original_ids
     assert conn.execute('SELECT count(*) FROM episode_mapping_rematch').fetchone()[0]==1
     assert all(engine.store.get_task(identifier)['delivery_context_json']==value for identifier,value in before.items())
-    assert json.loads(before[old['id']])['schema']==1
+    assert json.loads(before[old['id']])['schema']==2
     assert conn.execute('SELECT count(*) FROM delivery_transfer_submit_guard').fetchone()[0]==0
 
-    # Normal demand reconciliation can still run with V2 execution disabled.
-    # A pending rematch must not quietly create an unbound V1 task.
     from app.application.pipeline_delivery_context import DeliveryContextError
-    from app.services import episode_identity
-    monkeypatch.setattr(episode_identity, "EXECUTION_SUPPORTED", False)
-    with pytest.raises(DeliveryContextError, match="episode_output_not_ready"):
-        engine.store.create_task(sub, 1, 1)
-    monkeypatch.setattr(episode_identity, "EXECUTION_SUPPORTED", True)
-    with pytest.raises(DeliveryContextError, match="episode_output_not_ready"):
-        engine.store.create_task(sub, 1, 1)  # association still preparing
-    series = conn.execute("SELECT series_id FROM episode_external_series WHERE tmdb_id=777777").fetchone()[0]
-    with conn:
-        conn.execute("""UPDATE episode_execution_scope SET state='enabled',
-            enabled_snapshot_id=(SELECT active_snapshot_id FROM episode_series WHERE id=?) WHERE series_id=?""",
-            (series, series))
     with conn:
         conn.execute("UPDATE subscription SET enabled=0 WHERE id=?", (sub["id"],))
     with pytest.raises(DeliveryContextError, match="episode_output_not_ready"):

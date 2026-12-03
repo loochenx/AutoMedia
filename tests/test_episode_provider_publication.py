@@ -12,7 +12,7 @@ from app.contracts.episode_identity import NativeCoordinate, ResolutionStatus, S
 from app.contracts.episode_metadata import ProviderEpisode, ProviderGroup, ProviderSeason, ProviderSegment, ProviderSnapshot
 from app.db import Database
 from app.resource_catalog import ResourceCatalog
-from app.services.episode_identity import EpisodeIdentityStore, EpisodeResolver
+from app.services.episode_identity import EpisodeResolver
 from app.services.episode_identity.metadata_store import EpisodeMetadataStore
 from app.services.episode_identity.publication import publish_observations
 from app.services.episode_identity.resolver import source_fingerprint
@@ -72,7 +72,6 @@ def test_true_group_coordinates_preserve_native_output_and_do_not_extrapolate(pu
     assert resolve(conn,replace(claim,episodes=(1,))).status == ResolutionStatus.AMBIGUOUS
     unique = resolve(conn,replace(claim,season=None,episodes=(100,)))
     assert unique.status == ResolutionStatus.RESOLVED and unique.matches[0].output.episode == 100
-    assert not EpisodeIdentityStore(conn).execution_enabled()
 
 
 def test_unknown_id_blocks_its_own_coordinate_without_erasing_other_proofs(published):

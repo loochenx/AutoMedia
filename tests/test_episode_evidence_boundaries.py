@@ -8,9 +8,10 @@ from datetime import date
 import pytest
 
 from app.contracts.episodes import AirState, schedule_state
+from current_pipeline import configured_store
 from app.db import Database, SubscriptionRepo
 from app.episode_store import EpisodeCache
-from app.pipeline_store import PipelineStore, iso
+from app.pipeline_store import iso
 from app.resource_catalog import ResourceCatalog
 from app.services.episode_evidence import rule_digest
 from app.services.episode_eligibility import EpisodeEligibility
@@ -133,7 +134,7 @@ def test_reparse_is_bounded_resumable_and_does_not_rewrite_user_binding(conn, su
 
 
 def task_for(conn, subscription, air_date):
-    store = PipelineStore(conn)
+    store = configured_store(conn)
     task, _ = store.create_task(subscription, 1, 100)
     task = store.set_fields(task["id"], state="waiting_resource", completion_policy="asset_delivery_v1")
     EpisodeCache(conn).replace_tmdb_episodes(229192, [{"season": 1, "episode": 100, "air_date": air_date, "aired": True}])

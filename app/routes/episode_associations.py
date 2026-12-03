@@ -22,8 +22,7 @@ def create_router(services: IdentityRequestServices) -> APIRouter:
     router=APIRouter(prefix='/episode-identities')
 
     def commands_enabled() -> bool:
-        from app.services.episode_identity import EXECUTION_SUPPORTED
-        return EXECUTION_SUPPORTED and env_setting('ASSET_DELIVERY_HOLD').lower() not in {'true','1'}
+        return env_setting('ASSET_DELIVERY_HOLD').lower() not in {'true','1'}
 
     async def work(operation: Callable[[sqlite3.Connection],T], *, write: bool=False) -> T:
         if write and not commands_enabled():raise HTTPException(409,'统一剧集执行尚未启用，当前仅可查看编号资料')
@@ -40,8 +39,7 @@ def create_router(services: IdentityRequestServices) -> APIRouter:
 
     @router.get('/{tmdb_id}',response_model=EpisodeWorkView,response_model_exclude_unset=True)
     async def read(tmdb_id: int=Path(gt=0,le=MAX_SQLITE_INT)):
-        from app.services.episode_identity import EXECUTION_SUPPORTED
-        return await work(lambda own:work_view(own,tmdb_id,commands_enabled=commands_enabled(),execution_supported=EXECUTION_SUPPORTED))
+        return await work(lambda own:work_view(own,tmdb_id,commands_enabled=commands_enabled()))
 
     @router.get('/{tmdb_id}/episodes',response_model=NativeEpisodePage,response_model_exclude_unset=True)
     async def episodes(tmdb_id: int=Path(gt=0,le=MAX_SQLITE_INT),cursor: str | None=Query(default=None,max_length=512),

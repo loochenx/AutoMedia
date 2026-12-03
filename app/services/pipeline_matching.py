@@ -3,12 +3,10 @@
 from collections.abc import Sequence
 from pathlib import Path
 import sqlite3
-import json
 from typing import Any
 
 from app.domain import (
     CandidateMatcher,
-    EpisodeFileMatcher,
     download_link_size,
     observed_season_from_files,
     parse_resource_structure,
@@ -127,7 +125,7 @@ class PipelineFileMatcher:
     def select_file(
         self, task: Row, files: Sequence[Row], transfer: Row | None = None
     ) -> Row | None:
-        if json.loads(task.get('delivery_context_json') or '{}').get('schema')==2:
+        if task['media_kind'] == 'tv':
             from app.services.episode_identity.execution_files import select_received_file
             if transfer is None:return None
             return select_received_file(self.conn,task,list(files),transfer)
@@ -148,49 +146,4 @@ class PipelineFileMatcher:
                 else None
             )
 
-        named = [
-            item
-            for item in videos
-            if path_names_series(item.get("path") or item["name"], titles, target_dir)
-        ]
-        if not named:
-            others = [
-                title
-                for other in self.subscriptions.fetch_all(include_archived=True)
-                if other["id"] != task["subscription_id"]
-                for title in subscription_titles(other)
-            ]
-            named = [
-                item
-                for item in videos
-                if not path_names_series(item.get("path") or item["name"], others)
-            ]
-
-        # Keep the original fuzzy scorer, including applied publisher aliases.
-        coordinates = [(int(task["season"]), int(task["episode"]))]
-        coordinates.extend(self.alias_coordinates(task))
-        ranked = []
-        for item in named:
-            value = item.get("path") or item["name"]
-            score = max(
-                EpisodeFileMatcher.score(value, season, episode) for season, episode in coordinates
-            )
-            if score:
-                ranked.append((score, item))
-        if ranked:
-            best = max(score for score, _ in ranked)
-            winners = [item for score, item in ranked if score == best]
-            if len(winners) > 1:
-                # A filename's own title breaks a tie created by shared folders.
-                self_named = [
-                    item
-                    for item in winners
-                    if CandidateMatcher.title_matched(
-                        Path(item.get("path") or item["name"]).name, titles
-                    )
-                ]
-                if len(self_named) == 1:
-                    winners = self_named
-            if len(winners) == 1:
-                return winners[0]
-        return file_declared_by_link(transfer, videos)
+        return None

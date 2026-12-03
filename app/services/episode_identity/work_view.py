@@ -4,13 +4,12 @@ import sqlite3
 
 from app.contracts.episode_associations import AssociatedTMDB,AssociationSummary,EpisodeWorkView
 from .resolver import MAX_METADATA_AGE
-from .store import EpisodeIdentityStore
 
 
-def work_view(conn: sqlite3.Connection,tmdb_id: int, *, commands_enabled: bool,execution_supported: bool) -> EpisodeWorkView:
+def work_view(conn: sqlite3.Connection,tmdb_id: int, *, commands_enabled: bool) -> EpisodeWorkView:
     if not conn.in_transaction:raise RuntimeError('identity_work_requires_snapshot')
-    series=conn.execute('''SELECT s.*,x.state execution_state FROM episode_external_series e JOIN episode_series s ON s.id=e.series_id
-        LEFT JOIN episode_execution_scope x ON x.series_id=s.id WHERE e.tmdb_id=?''',(tmdb_id,)).fetchone()
+    series=conn.execute('''SELECT s.* FROM episode_external_series e JOIN episode_series s ON s.id=e.series_id
+        WHERE e.tmdb_id=?''',(tmdb_id,)).fetchone()
     if series is None:raise KeyError(tmdb_id)
     rows=conn.execute('''SELECT e.tmdb_id,p.complete,p.fetched_at,
         COALESCE((SELECT m.title FROM catalog_media m WHERE m.media_kind='tv' AND m.tmdb_id=e.tmdb_id LIMIT 1),
@@ -31,8 +30,7 @@ def work_view(conn: sqlite3.Connection,tmdb_id: int, *, commands_enabled: bool,e
         members.append(AssociatedTMDB(tmdbId=row['tmdb_id'],title=row['title'] or f"TMDB {row['tmdb_id']}",
             primary=row['tmdb_id']==series['primary_tmdb_id'],metadataComplete=bool(row['complete']),metadataFresh=fresh,
             metadataFetchedAt=row['fetched_at'],nativeEpisodeCount=row['native_count'],mappedEpisodeCount=row['mapped_count']))
-    enabled=execution_supported and EpisodeIdentityStore(conn).execution_enabled()
     return EpisodeWorkView(seriesId=series['id'],requestedTmdbId=tmdb_id,primaryTmdbId=series['primary_tmdb_id'],revision=series['revision'],
-        executionState=(series['execution_state'] or 'preparing') if enabled else 'disabled',executionSupported=execution_supported,
+        executionState='enabled',executionSupported=True,
         commandsEnabled=commands_enabled,members=members,associations=[AssociationSummary(id=row['id'],primaryTmdbId=row['primary_tmdb_id'],
             secondaryTmdbId=row['secondary_tmdb_id'],revision=row['revision'],state=row['state']) for row in links[:100]],associationsTruncated=len(links)>100)

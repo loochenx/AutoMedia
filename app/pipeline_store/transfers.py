@@ -234,7 +234,7 @@ class PipelineStoreTransfers:
             task_row = self.dependencies.get_task(task_id)
             if replacement_source_key(url) in replaced_source_keys(self.conn, task_row.get("replaces_task_id")):
                 raise ValueError("这条来源已用于本集的原转存，请选择其他来源")
-            if json.loads(task_row.get('delivery_context_json') or '{}').get('schema')==2:
+            if task_row['media_kind'] == 'tv':
                 from app.contracts.resources import download_link_filename
                 from app.services.episode_identity.manual_sources import attach_manual_source
                 external_name=download_link_filename(url) if transfer_type!='share' else None

@@ -17,8 +17,6 @@ from test_episode_provider_publication import published as published
 
 @pytest.fixture
 def client(published,monkeypatch):
-    from app.services import episode_identity
-    monkeypatch.setattr(episode_identity,'EXECUTION_SUPPORTED',True)
     conn=published[0]
     path=conn.execute('PRAGMA database_list').fetchone()[2]
     request=sqlite3.connect(path,check_same_thread=False);request.row_factory=sqlite3.Row
@@ -46,7 +44,7 @@ def test_work_view_uses_cached_small_fields_and_never_exports_internal_evidence(
     assert body['seriesId']==series and body['requestedTmdbId']==body['primaryTmdbId']==229192
     assert body['members'][0]['nativeEpisodeCount']==100 and body['members'][0]['mappedEpisodeCount']==100
     assert body['members'][0]['metadataFresh'] and body['members'][0]['metadataComplete']
-    assert body['executionState']=='disabled' and body['commandsEnabled']
+    assert body['executionState']=='enabled' and body['commandsEnabled']
     assert not any(token in result.text for token in ('sha256','manifest_json','proof_json','cookie'))
     assert conn.execute('SELECT count(*) FROM episode_series_association').fetchone()[0]==0
     assert client.get('/api/v1/episode-identities/777777').status_code==404
@@ -85,11 +83,9 @@ def test_stale_revision_and_invalid_primary_confirmation_cannot_modify_the_graph
     assert conn.execute('SELECT count(*) FROM episode_content_redirect').fetchone()[0]==0
 
 
-@pytest.mark.parametrize('gate',['unsupported','hold'])
-def test_compatibility_and_disabled_execution_code_never_enable_new_identity_commands(published,client,monkeypatch,gate):
+def test_compatibility_and_disabled_execution_code_never_enable_new_identity_commands(published,client,monkeypatch):
     conn,_,_,_=published;add_secondary(conn)
-    if gate=='unsupported':monkeypatch.setattr('app.services.episode_identity.EXECUTION_SUPPORTED',False)
-    else:monkeypatch.setenv('AUTOMEDIA_ASSET_DELIVERY_HOLD','true')
+    monkeypatch.setenv('AUTOMEDIA_ASSET_DELIVERY_HOLD','true')
     request=command(conn)
     response=client.put(f"/api/v1/episode-identities/associations/{request['command_id']}",json=payload(request))
     assert response.status_code==409

@@ -103,11 +103,19 @@ class FilesystemLibrary(EpisodeCache):
             projected = self._projected_files(kind,tmdb_id)
             return projected if projected is not None else self._query_files(kind,tmdb_id)
 
+    def _has_related_files(self, tmdb_id: int | None) -> bool:
+        source = library_source(identity_filters=("kind",), related_tmdb_filter=tmdb_id is not None)
+        return self.conn.execute(source + " SELECT 1 FROM verified LIMIT 1",
+                                 {"kind": "tv", "tmdb_id": tmdb_id, "root": self.root_id}).fetchone() is not None
+
     def _projected_files(self, kind: str | None = None, tmdb_id: int | None = None,
                          *, all_request_coordinates: bool = False) -> list[dict] | None:
         if kind == 'movie' or not projection_enabled(self.conn, None if all_request_coordinates else tmdb_id):
             return None
         if not projection_ready(self.conn, self.root_id):
+            # An empty verified TV inventory cannot contain an alias under a different TMDB.
+            if not self._has_related_files(tmdb_id):
+                return self._query_files(kind, tmdb_id) if kind != "tv" else []
             raise InventoryUnavailable('identity_inventory_backfill_pending')
         values = {key: value for key, value in {'kind':kind, 'tmdb_id':tmdb_id}.items() if value is not None}
         where = ' AND '.join(f'{key}=:{key}' for key in values) or '1=1'
@@ -128,6 +136,8 @@ class FilesystemLibrary(EpisodeCache):
         with self.catalog.snapshot():
             self.require_current()
             if not projection_enabled(self.conn, tmdb_id) or not projection_ready(self.conn, self.root_id):
+                if not self._has_related_files(tmdb_id):
+                    return None
                 raise InventoryUnavailable("identity_inventory_backfill_pending")
             source = library_source(identity_filters=("kind",), related_tmdb_filter=True) + inventory_projection(
                 request_coordinates=False, filter_tmdb=False)

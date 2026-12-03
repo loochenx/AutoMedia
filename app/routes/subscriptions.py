@@ -494,7 +494,7 @@ def create_router(services: Any) -> APIRouter:
         for season in seasons:
             store.reject(tmdb_id, season)
         if was_applied:
-            ResourceCatalog(services.db_conn).classify_for_subscription(item)
+            ResourceCatalog(services.db_conn).classify_subscription_work(item)
         return {"rejectedCount": len(seasons)}
 
     @router.get("/subscriptions/{subscription_id}/tmdb-siblings", response_model=TmdbSiblingsResponse, response_model_exclude_unset=True)
@@ -583,7 +583,7 @@ def create_router(services: Any) -> APIRouter:
         )
         if not updated:
             raise HTTPException(404, "同族条目不在名单里")
-        ResourceCatalog(services.db_conn).classify_for_subscription(item)
+        ResourceCatalog(services.db_conn).classify_subscription_work(item)
         return {"sibling": _sibling_view(updated)}
 
     @router.post("/subscriptions/{subscription_id}/pack/scan", response_model=AsyncJobAccepted, response_model_exclude_unset=True)

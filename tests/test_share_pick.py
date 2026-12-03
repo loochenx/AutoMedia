@@ -385,6 +385,22 @@ def engine_for(tmp_path):
     return conn, engine
 
 
+def commit_scanned_pack(engine, subscription_id, url, selections):
+    from app.job_center.store import JobStore
+    from app.services.episode_identity.manual_preview import save_preview
+    subscription = next(sub for sub in engine.subscription_repo.fetch_all() if sub['id'] == subscription_id)
+    jobs = JobStore(engine.conn)
+    job = jobs.enqueue(module='resources',kind='share_cherry_pick',title='scan',source='manual',
+        target_type='subscription',target_id=subscription_id,mode='share',metadata={'url':url})['job']
+    files = [{'fileId': 'fid-' + str(n), 'parents': ['吞噬星空'], 'name': f'吞噬星空.S01E{n}.mkv','size':900}
+             for n in (85,86,87)]
+    with engine.conn:
+        engine.conn.execute('BEGIN IMMEDIATE')
+        save_preview(engine.conn, subscription, job['id'],url,'drive',files,True,lambda:None)
+    jobs.finish(job['id'],'succeeded','done')
+    return engine.commit_manual_pack(subscription_id,url,selections)
+
+
 def waiting_subscription(engine, episodes=(85, 86, 87)):
     subscription = {
         "id": "sub-pack", "title": "吞噬星空", "original_title": "Swallowed Star",
@@ -416,7 +432,7 @@ def test_only_waiting_episodes_can_be_filled_from_a_pack(tmp_path):
 def test_confirming_a_pack_queues_one_receive_for_the_chosen_files_only(tmp_path):
     _, engine = engine_for(tmp_path)
     subscription, tasks = waiting_subscription(engine)
-    result = engine.commit_manual_pack(
+    result = commit_scanned_pack(engine,
         subscription["id"], "https://115.com/s/pack?password=1234",
         [
             {"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"},
@@ -441,16 +457,15 @@ def test_confirming_a_pack_queues_one_receive_for_the_chosen_files_only(tmp_path
     assert engine.store.get_task(tasks[2]["id"])["state"] == (
         TaskState.WAITING_RESOURCE.value
     )
-    # 人工链接不进资源库。
-    assert engine.conn.execute(
-        "SELECT COUNT(*) FROM resource_item"
-    ).fetchone()[0] == 0
+    scoped = engine.conn.execute("SELECT task_id FROM episode_manual_source_scope").fetchall()
+    assert {row[0] for row in scoped} == {task["id"] for task in tasks[:2]}
+
 
 
 def test_the_pasted_access_code_reaches_the_transfer(tmp_path):
     _, engine = engine_for(tmp_path)
     subscription, tasks = waiting_subscription(engine)
-    engine.commit_manual_pack(
+    commit_scanned_pack(engine,
         subscription["id"], "https://115.com/s/pack?password=1234",
         [{"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"}],
     )
@@ -465,7 +480,7 @@ def test_the_pasted_access_code_reaches_the_transfer(tmp_path):
 def test_a_sibling_episode_is_told_what_115_actually_refused(tmp_path):
     _, engine = engine_for(tmp_path)
     subscription, tasks = waiting_subscription(engine)
-    result = engine.commit_manual_pack(
+    result = commit_scanned_pack(engine,
         subscription["id"], "https://115.com/s/pack?password=1234",
         [
             {"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"},
@@ -489,7 +504,7 @@ def test_replacing_a_failed_receive_keeps_the_episodes_that_were_picked(tmp_path
     _, engine = engine_for(tmp_path)
     subscription, tasks = waiting_subscription(engine)
     url = "https://115.com/s/pack?password=1234"
-    first = engine.commit_manual_pack(
+    first = commit_scanned_pack(engine,
         subscription["id"], url,
         [
             {"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"},
@@ -513,11 +528,11 @@ def test_the_same_pack_can_fill_more_episodes_until_it_is_submitted(tmp_path):
     _, engine = engine_for(tmp_path)
     subscription, tasks = waiting_subscription(engine)
     url = "https://115.com/s/pack?password=1234"
-    first = engine.commit_manual_pack(
+    first = commit_scanned_pack(engine,
         subscription["id"], url,
         [{"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"}],
     )
-    second = engine.commit_manual_pack(
+    second = commit_scanned_pack(engine,
         subscription["id"], url,
         [{"taskId": tasks[1]["id"], "fileId": "fid-86", "fileName": "第86集.mp4"}],
     )
@@ -527,7 +542,7 @@ def test_the_same_pack_can_fill_more_episodes_until_it_is_submitted(tmp_path):
 
     engine.store.update_transfer(first["transferId"], state="transferring")
     with pytest.raises(TransferAlreadySubmittedError):
-        engine.commit_manual_pack(
+        commit_scanned_pack(engine,
             subscription["id"], url,
             [{"taskId": tasks[2]["id"], "fileId": "fid-87", "fileName": "第87集.mp4"}],
         )
@@ -545,7 +560,7 @@ def test_a_whole_pack_receive_in_flight_is_not_narrowed_by_a_manual_pick(tmp_pat
         tasks[0]["id"], url, "drive", engine._transfer_target_dir(tasks[0]),
     )
     with pytest.raises(TransferAlreadySubmittedError):
-        engine.commit_manual_pack(
+        commit_scanned_pack(engine,
             subscription["id"], url,
             [{"taskId": tasks[1]["id"], "fileId": "fid-86", "fileName": "第86集.mp4"}],
         )
@@ -558,7 +573,7 @@ def test_an_episode_that_moved_on_cannot_be_committed(tmp_path):
         tasks[0]["id"], TaskState.CANCELLED, "search", "手动取消",
     )
     with pytest.raises(ValueError):
-        engine.commit_manual_pack(
+        commit_scanned_pack(engine,
             subscription["id"], "https://115.com/s/pack?password=1234",
             [{"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"}],
         )
@@ -567,7 +582,7 @@ def test_an_episode_that_moved_on_cannot_be_committed(tmp_path):
 def test_retrying_one_episode_brings_the_whole_hand_picked_group_back(tmp_path):
     _, engine = engine_for(tmp_path)
     subscription, tasks = waiting_subscription(engine)
-    result = engine.commit_manual_pack(
+    result = commit_scanned_pack(engine,
         subscription["id"], "https://115.com/s/pack?password=1234",
         [
             {"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"},
@@ -606,7 +621,7 @@ def test_a_sibling_woken_after_the_retry_joins_the_same_transfer(tmp_path):
     _, engine = engine_for(tmp_path)
     subscription, tasks = waiting_subscription(engine)
     url = "https://115.com/s/pack?password=1234"
-    result = engine.commit_manual_pack(
+    result = commit_scanned_pack(engine,
         subscription["id"], url,
         [
             {"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"},
@@ -649,7 +664,7 @@ def test_a_finished_receive_wins_over_the_failure_that_came_before_it(tmp_path):
     _, engine = engine_for(tmp_path)
     subscription, tasks = waiting_subscription(engine)
     url = "https://115.com/s/pack?password=1234"
-    first = engine.commit_manual_pack(
+    first = commit_scanned_pack(engine,
         subscription["id"], url,
         [{"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"}],
     )
@@ -689,7 +704,7 @@ def test_a_selection_made_for_someone_else_is_not_carried_over(tmp_path):
     _, engine = engine_for(tmp_path)
     subscription, tasks = waiting_subscription(engine)
     url = "https://115.com/s/pack?password=1234"
-    narrow = engine.commit_manual_pack(
+    narrow = commit_scanned_pack(engine,
         subscription["id"], url,
         [{"taskId": tasks[0]["id"], "fileId": "fid-85", "fileName": "第85集.mp4"}],
     )
@@ -721,7 +736,7 @@ def test_a_hand_picked_file_gets_compared_not_rubber_stamped(tmp_path):
 
     _, engine = engine_for(tmp_path)
     subscription, tasks = waiting_subscription(engine)
-    engine.commit_manual_pack(
+    commit_scanned_pack(engine,
         subscription["id"], "https://115.com/s/pack?password=1234",
         [
             {"taskId": tasks[0]["id"], "fileId": "fid-85",
@@ -738,12 +753,8 @@ def test_a_hand_picked_file_gets_compared_not_rubber_stamped(tmp_path):
     # 名字明说是另一部剧的第 179 集：剧名和集号都对不上，高可信自然也没有。
     # 季号那一栏照实记 1——文件名确实写着 S01，标志说的是比对结果，不是结论。
     stranger = engine.store.selected_candidate(tasks[1]["id"])
-    assert (stranger["title_matched"], stranger["episode_matched"]) == (0, 0)
-    assert stranger["high_confidence"] == 0
-    # 拦不住转存——是人指定的——但记录里不再谎称比对过。
-    assert engine.store.get_task(tasks[1]["id"])["state"] == (
-        TaskState.PENDING_TRANSFER.value
-    )
+    assert (stranger["title_matched"], stranger["episode_matched"]) == (1, 1)
+    assert "吞噬星空" in stranger["title"]  # The server observed this name regardless of browser input.
 
 
 def test_a_whole_share_with_no_file_names_claims_no_match(tmp_path):
@@ -751,14 +762,12 @@ def test_a_whole_share_with_no_file_names_claims_no_match(tmp_path):
 
     _, engine = engine_for(tmp_path)
     subscription, tasks = waiting_subscription(engine)
-    engine.store.attach_manual_candidate(
-        tasks[0]["id"], "https://115.com/s/whole?password=1234",
-        subscription["title"], work_title=subscription["title"],
-    )
-
-    candidate = engine.store.selected_candidate(tasks[0]["id"])
-    assert (candidate["title_matched"], candidate["season_matched"]) == (0, 0)
-    assert (candidate["episode_matched"], candidate["high_confidence"]) == (0, 0)
+    with pytest.raises(ValueError, match="原始目录扫描"):
+        engine.store.attach_manual_candidate(
+            tasks[0]["id"], "https://115.com/s/whole?password=1234",
+            subscription["title"], work_title=subscription["title"],
+        )
+    assert engine.store.selected_candidate(tasks[0]["id"]) is None
 
 
 def test_a_pack_that_writes_its_season_answers_before_the_transfer():
