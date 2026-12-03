@@ -70,7 +70,7 @@ GitHub 同步源码、文档、配置模板、依赖锁文件和开发规范。�
 
 正式发版先统一递增 `app/version.py`、`pyproject.toml`、前端包及锁文件中的版本，再更新契约；提交或 PR 标题包含 `[release]`，也兼容 `Release v...` 提交。完整 CI 与镜像恢复验收通过后才更新发布指针。
 
-私有镜像包为 `ghcr.io/loochenx/automedia`。正式版使用 GitHub Actions 发布，Beta 在独立发布机本地验收并推送，默认订阅正式版。发布与首次切换步骤见[系统更新](docs/system-updates.md#正式版与-beta)。
+容器镜像包为 `ghcr.io/loochenx/automedia`。正式版使用 GitHub Actions 发布，Beta 在独立发布机本地验收并推送，默认订阅正式版。发布与首次切换步骤见[系统更新](docs/system-updates.md#正式版与-beta)。
 
 NAS 常驻 AutoMedia、Drivemby Agent、大小中继和 PanSou。沿用原 bridge、端口和数据卷。飞牛负责镜像更新；管理页可热更新网页，或等待作业完成后重启单个业务进程。五容器安装先升级到 v4.0.41，再按[切换步骤](docs/system-updates.md#从五容器切换)迁移。
 

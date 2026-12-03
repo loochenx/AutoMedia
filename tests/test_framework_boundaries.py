@@ -135,8 +135,7 @@ def test_scheduler_only_enqueues_external_maintenance(connection, monkeypatch):
     jobs.enqueue_runtime_maintenance.assert_called_once_with()
     for name in (
         "asset_catalog",
-        "video_size_maintenance",
-        "delivery_size_intents",
+        "episode_identity_jobs",
     ):
         getattr(jobs, name).enqueue_due.assert_called_once()
 

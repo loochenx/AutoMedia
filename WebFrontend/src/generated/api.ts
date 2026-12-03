@@ -8032,12 +8032,12 @@ export interface operations {
         };
         responses: {
             /** @description Successful Response */
-            200: {
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["VideoSizeMaintenanceSummary"];
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -8067,12 +8067,12 @@ export interface operations {
         };
         responses: {
             /** @description Successful Response */
-            202: {
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AsyncJobAccepted"];
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

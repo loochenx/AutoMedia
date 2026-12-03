@@ -15,7 +15,7 @@ def catalog_module(monkeypatch):
 
 def payload(module):
     return {'schema': 1, 'protocol': 2, 'revision': 'a' * 40,
-            'images': {role: module.REPOSITORY + '@sha256:' + str(i) * 64 for i, role in enumerate(module.ROLES, 1)}}
+            'images': {role: module.REPOSITORY + '@sha256:' + str(i) * 64 for i, role in enumerate(("normal", "hold", "relay", "updater"), 1)}}
 
 
 def test_roundtrip_catalog_is_digest_only(catalog_module):
@@ -158,3 +158,37 @@ def test_channel_catalogs_and_pinned_acceptance(catalog_module, monkeypatch):
     monkeypatch.setenv('AUTOMEDIA_RELEASE_CATALOG', 'registry.invalid/project:release-beta')
     with pytest.raises(ValueError, match='source_invalid'):
         catalog_module.catalog_source('beta')
+
+
+def test_current_protocol_only_publishes_normal_and_compatible_hold(catalog_module, monkeypatch, tmp_path):
+    import sys
+    import publish_release_set
+    from types import SimpleNamespace
+
+    references = []
+
+    def resolve(reference):
+        references.append(reference)
+        return catalog_module.REPOSITORY + "@sha256:" + str(len(references)) * 64
+
+    revision, output = "a" * 40, tmp_path / "release-set.json"
+    monkeypatch.setattr(publish_release_set, "resolve", resolve)
+    monkeypatch.setattr(sys, "argv", ["publish", "--revision", revision, "--output", str(output), "--beta"])
+    publish_release_set.main()
+    assert references == [f"{catalog_module.REPOSITORY}:beta-{role}-{revision}" for role in ("sha", "hold")]
+    record = catalog_module.Catalog.parse(output.read_bytes())
+    assert record.protocol == 4 and set(record.images) == {"normal", "hold"}
+    images = release_metadata(record)
+    docker = SimpleNamespace(image=lambda value: next(
+        item for key, item in images.items() if value in (key, item["Id"])
+    ))
+    assert set(catalog_module.freeze_images(docker, record, pull=False)) == {"normal", "hold"}
+
+    legacy = payload(catalog_module)
+    legacy["protocol"] = 3
+    del legacy["images"]["updater"]
+    assert catalog_module.Catalog.parse(json.dumps(legacy).encode()).payload() == legacy
+    with pytest.raises(ValueError, match="catalog_contract_invalid"):
+        catalog_module.Catalog.parse(json.dumps({
+            **legacy, "protocol": record.protocol,
+        }).encode())

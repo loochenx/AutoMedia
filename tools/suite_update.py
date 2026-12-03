@@ -157,6 +157,8 @@ class SuiteUpdate:
         catalog = owner.catalog
         if catalog is None:
             raise RuntimeError('suite_catalog_missing')
+        if not set(ROLE_SERVICE) <= set(catalog.images):
+            raise RuntimeError('suite_catalog_requires_nas_topology_migration')
         owner.phase('validating', '冻结自建套件')
         # refresh/bootstrap already pulled this immutable set. Recheck local
         # identities without another registry round trip for every image.

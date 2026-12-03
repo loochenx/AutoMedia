@@ -18,7 +18,10 @@ from app.version import image_version
 
 REPOSITORY = 'ghcr.io/loochenx/automedia'
 SUITE = ('automedia', 'drivemby-size-relay', 'update-controller')
-ROLES = ('normal', 'hold', 'relay', 'updater')
+ROLES = ('normal', 'hold')
+LEGACY_ROLES = {2: {*ROLES, 'relay', 'updater'}, 3: {*ROLES, 'relay'}}
+PROTOCOL = 4
+PROTOCOL_ROLES = {**LEGACY_ROLES, PROTOCOL: set(ROLES)}
 ROLE_SERVICE = {'normal': 'automedia', 'relay': 'drivemby-size-relay', 'updater': 'update-controller'}
 IMAGE_ID = re.compile(r'sha256:[a-f0-9]{64}')
 
@@ -27,7 +30,7 @@ IMAGE_ID = re.compile(r'sha256:[a-f0-9]{64}')
 class Catalog:
     revision: str
     images: dict[str, str]
-    protocol: int = 2
+    protocol: int = PROTOCOL
 
     @classmethod
     def parse(cls, raw: bytes) -> Catalog:
@@ -35,9 +38,9 @@ class Catalog:
             raise ValueError('catalog_oversize')
         value = json.loads(raw)
         if (not isinstance(value, dict) or set(value) != {'schema', 'revision', 'protocol', 'images'}
-                or type(value['schema']) is not int or value['schema'] != 1 or type(value['protocol']) is not int or value['protocol'] not in (2, 3)
+                or type(value['schema']) is not int or value['schema'] != 1 or type(value['protocol']) is not int or value['protocol'] not in PROTOCOL_ROLES
                 or not isinstance(value['revision'], str) or not re.fullmatch(r'[a-f0-9]{40}', value['revision'])
-                or not isinstance(value['images'], dict) or set(value['images']) != (set(ROLES) if value['protocol'] == 2 else {'normal', 'hold', 'relay'})):
+                or not isinstance(value['images'], dict) or set(value['images']) != PROTOCOL_ROLES[value['protocol']]):
             raise ValueError('catalog_contract_invalid')
         for reference in value['images'].values():
             if not isinstance(reference, str) or not re.fullmatch(re.escape(REPOSITORY) + r'@sha256:[a-f0-9]{64}', reference):
@@ -145,7 +148,7 @@ def main():
         parser.add_argument('--' + role, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    value = {'schema': 1, 'protocol': 2, 'revision': args.revision,
+    value = {'schema': 1, 'protocol': PROTOCOL, 'revision': args.revision,
              'images': {role: REPOSITORY + '@' + getattr(args, role) for role in ROLES}}
     catalog = Catalog.parse(json.dumps(value).encode())
     args.output.write_text(json.dumps(catalog.payload(), sort_keys=True))

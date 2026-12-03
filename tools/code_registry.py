@@ -1,4 +1,4 @@
-"""Fetch immutable code payloads over HTTPS using the NAS's existing GHCR reader."""
+"""Fetch immutable code payloads over HTTPS using anonymous or configured GHCR read access."""
 from contextlib import contextmanager
 import io
 import json
@@ -23,8 +23,13 @@ CONFIG = Path("/registry/config.json")
 class Registry:
     def __init__(self, client, auth):
         self.client = client
-        response = client.get(f"https://{HOST}/token", params={"service": HOST, "scope": f"repository:{PACKAGE}:pull"},
-                              headers={"Authorization": "Basic " + auth})
+        token_url = f"https://{HOST}/token"
+        params = {"service": HOST, "scope": f"repository:{PACKAGE}:pull"}
+        response = client.get(token_url, params=params,
+                              headers={"Authorization": "Basic " + auth} if auth else {})
+        if auth and response.status_code in (401, 403):
+            # A public package remains readable after an old token expires.
+            response = client.get(token_url, params=params, headers={})
         response.raise_for_status()
         self.token = response.json()["token"]
 
@@ -91,10 +96,14 @@ class Registry:
 
 @contextmanager
 def open_registry(timeout):
-    config = json.loads(CONFIG.read_bytes())
+    try:
+        config = json.loads(CONFIG.read_bytes())
+    except FileNotFoundError:
+        config = {}
     proxy = config.get("proxies", {}).get("default", {}).get("httpsProxy")
+    auth = config.get("auths", {}).get(HOST, {}).get("auth")
     with httpx.Client(timeout=timeout, proxy=proxy) as client:
-        yield Registry(client, config["auths"][HOST]["auth"])
+        yield Registry(client, auth)
 
 
 def discover(channel):

@@ -484,7 +484,7 @@ def test_retry_after_commit_is_idempotent_and_creates_only_the_size_followup(set
     assert prepared_again.id == intent.id and prepared_again.state == "committed"
     assert prepared_again.frozen_cloud_root == "/Media"
     assert service.conn.execute("SELECT COUNT(*) FROM asset_version").fetchone()[0] == 1
-    assert service.conn.execute("SELECT COUNT(*) FROM video_size_collection_intent").fetchone()[0] == 1
+    assert service.conn.execute("SELECT COUNT(*) FROM video_size_collection_intent").fetchone()[0] == 0
     assert service.conn.execute("SELECT COUNT(*) FROM presentation_observation").fetchone()[0] == 0
     task = service.conn.execute("SELECT * FROM pipeline_task WHERE id='task-1'").fetchone()
     assert task["state"] == "completed" and task["completion_policy"] == "asset_delivery_v1"
@@ -656,25 +656,6 @@ def test_staged_scans_from_before_and_during_delivery_cannot_revert_it(setup):
     root_row = store.root(root_id)
     assert root_row["published_scan_id"] is None
     assert store.scan("delivery:" + intent.id)["status"] == "delivery"
-
-
-def test_size_intent_only_binds_and_confirms_an_existing_r3a_job(setup):
-    service, intent, payload = prepare(setup)
-    verification = service.publish_file(
-        intent.id, payload, signing_key=KEY, drive_ids=frozenset({"drive-a"}), now=NOW,
-    )
-    service.commit(verification, now=NOW)
-    pending = service.pending_size_intents()
-    assert len(pending) == 1 and pending[0]["state"] == "pending"
-    bound = service.bind_size_job(pending[0]["id"], "existing-r3a-job", now=NOW)
-    assert bound["state"] == "running" and bound["job_id"] == "existing-r3a-job"
-    assert service.bind_size_job(pending[0]["id"], "existing-r3a-job")["job_id"] == "existing-r3a-job"
-    finished = service.finish_size_job(
-        pending[0]["id"], "existing-r3a-job", succeeded=True, now=NOW,
-    )
-    assert finished["state"] == "completed"
-    assert service.pending_size_intents() == []
-
 
 
 def test_active_delivery_execution_is_not_offered_to_recovery(setup):

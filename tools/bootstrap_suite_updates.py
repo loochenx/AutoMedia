@@ -11,7 +11,7 @@ from uuid import uuid4
 from app.contracts.system_updates import UpdateRun
 from nas_update_install import atomic_bytes
 from release_bundle import unpack
-from release_catalog import SUITE, freeze_images, load_catalog
+from release_catalog import ROLE_SERVICE, SUITE, freeze_images, load_catalog
 from suite_update import CONTROLLER, SuiteUpdate
 from system_update_controller import Controller, now
 from compose_file import load, dump
@@ -26,6 +26,8 @@ def normalized_environment(raw: bytes):
 
 def bootstrap(owner):
     owner.catalog = load_catalog(owner.docker, pull=True)
+    if not set(ROLE_SERVICE) <= set(owner.catalog.images):
+        raise RuntimeError("suite_catalog_requires_nas_topology_migration")
     images = freeze_images(owner.docker, owner.catalog)
     if owner.docker.inspect('automedia')['Image'] != images['normal']:
         raise RuntimeError('deploy_the_v1_v2_compatible_main_image_first')

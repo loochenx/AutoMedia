@@ -16761,7 +16761,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "4.0.48"
+    "version": "4.0.49"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -17706,12 +17706,10 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "410": {
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VideoSizeMaintenanceSummary"
-                }
+                "schema": {}
               }
             },
             "description": "Successful Response"
@@ -17755,12 +17753,10 @@
           "required": true
         },
         "responses": {
-          "202": {
+          "410": {
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AsyncJobAccepted"
-                }
+                "schema": {}
               }
             },
             "description": "Successful Response"

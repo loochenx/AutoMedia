@@ -25,6 +25,6 @@
 - 日常推送只做 CI。正式发版递增版本，并在提交或 PR 标题中包含 `[release]`；兼容 `Release v...` 提交。
 - 正式版走 GitHub Actions。Beta 使用专用发布机运行 `tools/publish_beta.sh`，本地通过检查及整套恢复验收后更新私有包 `ghcr.io/loochenx/automedia` 的 `release-beta`。
 - 发布必须通过 CI、镜像和恢复门禁。NAS 镜像由飞牛升级，兼容应用代码默认由用户在网页手动升级，未经本次任务授权不操作生产。
-- 四个常驻服务、现有 bridge 和数据卷保持既有边界。禁止全局 prune、卷清理、`down -v` 或旧数据库回灌。
+- 三个常驻服务、现有 bridge 和数据卷保持既有边界。禁止全局 prune、卷清理、`down -v` 或旧数据库回灌。
 
 架构见 `docs/architecture.md`，运维见 `docs/operations.md`，更新与恢复见 `docs/system-updates.md`、`docs/nas-release-recovery.md`。

@@ -46,7 +46,7 @@ class AgentPlaybackSupervisor:
         ).split(",") if value.strip())
         config = AgentPlaybackConfig(
             env_setting("AGENT_UPSTREAM_URL", "http://172.17.0.1:18097"),
-            env_setting("AGENT_PUBLIC_HOST", "drivemby.fn.250410.xyz"),
+            env_setting("AGENT_PUBLIC_HOST", "playback.example.invalid"),
             env_setting("AGENT_LAN_AUTHORITY", "192.168.0.4:8097"),
             origins,
         )

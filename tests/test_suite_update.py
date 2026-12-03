@@ -50,9 +50,9 @@ def prepared(tmp_path, suite_modules):
     docker = Docker();owner = module.Controller(root,work,media,docker=docker)
     identifier=uuid4(); owner.status.run=UpdateRun(id=identifier,services=list(catalog_module.SUITE),phase='validating',startedAt=datetime.now(timezone.utc),steps=[UpdateStep(service=x) for x in catalog_module.SUITE])
     runner=suite.SuiteUpdate(owner);runner.batch.mkdir()
-    catalog=catalog_module.Catalog.parse(json.dumps({'schema':1,'protocol':2,'revision':'a'*40,'images':{role:catalog_module.REPOSITORY+'@'+image(i) for i,role in enumerate(catalog_module.ROLES,6)}}).encode())
+    catalog=catalog_module.Catalog.parse(json.dumps({'schema':1,'protocol':2,'revision':'a'*40,'images':{role:catalog_module.REPOSITORY+'@'+image(i) for i,role in enumerate(("normal", "hold", "relay", "updater"),6)}}).encode())
     runner.plan={'schema':2,'id':str(identifier),'token':'b'*32,'catalog':catalog.payload(),
-                 'images':dict(zip(catalog_module.ROLES,[image(6),image(7),image(8),image(9)],strict=True)),
+                 'images':dict(zip(("normal", "hold", "relay", "updater"),[image(6),image(7),image(8),image(9)],strict=True)),
                  'previous':{'automedia':image(1),'drivemby-size-relay':image(2),'update-controller':image(3)},
                  'executorName':catalog_module.catalog_name(runner.batch),'executorImage':image(3),
                  'selected':list(catalog_module.SUITE),'official':{},'phase':'prepared','committed':False,'restored':False}

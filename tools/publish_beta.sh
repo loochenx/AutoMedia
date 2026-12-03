@@ -26,10 +26,9 @@ if [[ $stable_exists != false ]]; then
 fi
 sha_exists=$(tools/registry_tag_exists.sh "$image:beta-sha-$revision")
 hold_exists=$(tools/registry_tag_exists.sh "$image:beta-hold-$revision")
-relay_exists=$(tools/registry_tag_exists.sh "$image:beta-relay-$revision")
 catalog_ref="$image:release-beta-$revision"
 catalog_exists=$(tools/registry_tag_exists.sh "$catalog_ref")
-if [[ $sha_exists == false && ($hold_exists == true || $relay_exists == true || $catalog_exists == true) ]]; then
+if [[ $sha_exists == false && ($hold_exists == true || $catalog_exists == true) ]]; then
     echo "Derived beta tags or catalog already exist without beta-sha-$revision; refusing to mix immutable tags." >&2
     exit 1
 fi
@@ -42,18 +41,16 @@ make check
 make e2e
 
 # Use separate commit tags so publishing stable and beta from one commit is safe.
-for role in sha hold relay; do
+for role in sha hold; do
     reference="$image:beta-$role-$revision"
     case $role in
         sha) exists=$sha_exists ;;
         hold) exists=$hold_exists ;;
-        relay) exists=$relay_exists ;;
     esac
     if [[ $exists == false ]]; then
         case $role in
             sha) args=(-f "$stage/source/Dockerfile" --build-arg "AUTOMEDIA_REVISION=$revision" --build-arg "AUTOMEDIA_VERSION=$version") ;;
             hold) args=(-f "$stage/source/deploy/automedia-hold.Dockerfile") ;;
-            relay) args=(-f "$stage/source/deploy/drivemby-size-relay.Dockerfile") ;;
         esac
         if [[ $role != sha ]]; then args+=(--build-arg "AUTOMEDIA_RUNTIME_IMAGE=$normal_digest"); fi
         docker buildx build --builder default --platform linux/amd64 --push "${args[@]}" -t "$reference" "$stage/source"
