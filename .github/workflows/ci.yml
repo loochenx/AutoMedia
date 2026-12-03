@@ -1,12 +1,15 @@
 name: CI
-run-name: ${{ github.event.pull_request.draft && 'Draft CI' || 'CI' }} ${{ github.sha }}
+run-name: CI ${{ github.sha }}
 
 on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
@@ -16,7 +19,7 @@ jobs:
   changes:
     # Manual runs and release pushes always run all four jobs.
     if: >-
-      (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+      github.event_name == 'pull_request' ||
       (github.event_name == 'push' && github.event.head_commit.message &&
        !contains(github.event.head_commit.message, '[release]') &&
        !startsWith(github.event.head_commit.message, 'Release v'))
@@ -50,7 +53,7 @@ jobs:
   backend:
     needs: changes
     if: >-
-      !cancelled() && needs.changes.result != 'failure' && !github.event.pull_request.draft && needs.changes.outputs.backend != 'skip'
+      !cancelled() && needs.changes.result != 'failure' && needs.changes.outputs.backend != 'skip'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -84,7 +87,7 @@ jobs:
   frontend:
     needs: changes
     if: >-
-      !cancelled() && needs.changes.result != 'failure' && !github.event.pull_request.draft && needs.changes.outputs.frontend != 'skip'
+      !cancelled() && needs.changes.result != 'failure' && needs.changes.outputs.frontend != 'skip'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -99,7 +102,7 @@ jobs:
   e2e:
     needs: changes
     if: >-
-      !cancelled() && needs.changes.result != 'failure' && !github.event.pull_request.draft && needs.changes.outputs.e2e != 'skip'
+      !cancelled() && needs.changes.result != 'failure' && needs.changes.outputs.e2e != 'skip'
     runs-on: ubuntu-24.04
     container:
       # Match the Playwright version in package-lock.json. The official image
@@ -142,7 +145,7 @@ jobs:
   docker:
     needs: changes
     if: >-
-      !cancelled() && needs.changes.result != 'failure' && !github.event.pull_request.draft && needs.changes.outputs.docker != 'skip'
+      !cancelled() && needs.changes.result != 'failure' && needs.changes.outputs.docker != 'skip'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7

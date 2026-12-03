@@ -90,7 +90,7 @@ def passed_merge(before: str, paths: list[str]) -> int | None:
         )
         tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
         for run in runs["workflow_runs"]:
-            # Draft and pre-optimisation runs never have this title.
+            # Older runs that skipped draft PRs never used this title for drafts.
             title = re.fullmatch(r"CI ([0-9a-f]{40})", run["display_title"])
             if not title or (run.get("head_repository") or {}).get("full_name") != repo:
                 continue
